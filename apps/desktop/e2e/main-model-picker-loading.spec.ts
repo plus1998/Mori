@@ -7,6 +7,30 @@ function fixtureUrl(query = ""): string {
   return new URL(`/e2e/fixtures/main-model-picker.html${query}`, rendererUrl).href;
 }
 
+test("overflowing Login accounts can be scrolled by mouse and keyboard without selecting an account", async ({ page }) => {
+  await page.goto(fixtureUrl("?manyLoginAccounts"));
+  await page.locator(".composer-model-trigger").click();
+  const accounts = page.getByRole("group", { name: "Accounts", exact: true });
+  await expect(accounts.getByRole("button")).toHaveCount(6);
+  await expect(accounts).toHaveCSS("scrollbar-width", "auto");
+  expect(await accounts.evaluate((list) => list.scrollWidth)).toBeGreaterThan(
+    await accounts.evaluate((list) => list.clientWidth),
+  );
+
+  const scrollLeft = () => accounts.evaluate((list) => list.scrollLeft);
+  await accounts.hover();
+  await page.mouse.wheel(0, 360);
+  await expect.poll(scrollLeft).toBeGreaterThan(0);
+
+  await page.getByRole("button", { name: "ChatGPT OAuth", exact: true }).focus();
+  await page.keyboard.press("Tab");
+  await expect(accounts).toBeFocused();
+  const beforeKey = await scrollLeft();
+  await page.keyboard.press("ArrowLeft");
+  await expect.poll(scrollLeft).toBeLessThan(beforeKey);
+  await expect(accounts.getByRole("button", { pressed: true })).toHaveAccessibleName(/^Local Login account/);
+});
+
 test("Login Fast remains selected across panel reopen and thinking-effort changes", async ({ page }) => {
   await page.goto(fixtureUrl());
   const trigger = page.locator(".composer-model-trigger");

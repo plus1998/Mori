@@ -40,7 +40,13 @@ Object.assign(window, {
     },
     async listCandidateModels() { return [{ id: "custom-model", resolvedSupportsReasoning: true }]; },
     async openAIAccountsList() {
-      return [{ id: "login-account", name: "Local Login account", isLoggedIn: true }];
+      const extraAccounts = new URLSearchParams(location.search).has("manyLoginAccounts")
+        ? Array.from({ length: 5 }, (_, index) => ({
+          id: `extra-login-account-${index + 1}`,
+          name: `Extra Login account ${index + 1}`,
+          isLoggedIn: true,
+        })) : [];
+      return [{ id: "login-account", name: "Local Login account", isLoggedIn: true }, ...extraAccounts];
     },
     async chatGptSubscriptionAccountsList() {
       if (pending === "oauth-accounts") return never();

@@ -353,6 +353,7 @@ export function ComposerMainModelPicker({
   const selectedProvider = providers.find((provider) => provider.id === source);
   const accountMode = modelPickerAccountMode(source, purpose);
   const accountSource = accountMode === "select";
+  const horizontalAccounts = source === "login" && accountSource;
   const accounts = !accountSource ? [] : source === "login" ? loginAccounts : oauthAccounts;
 
   const oauthModels = useMemo(() => accountModels?.accountId === accountId
@@ -409,6 +410,25 @@ export function ComposerMainModelPicker({
     });
     return () => cancelAnimationFrame(frame);
   }, [open, source, providers.length, availableModels.length, model?.modelId]);
+
+  useEffect(() => {
+    const list = accountListRef.current;
+    if (!open || !horizontalAccounts || !list) return;
+
+    const handleWheel = (event: WheelEvent) => {
+      if (!event.cancelable || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      const unit = event.deltaMode;
+      if (event.deltaX || !event.deltaY) return;
+      const step = unit === WheelEvent.DOM_DELTA_LINE ? 16
+        : unit === WheelEvent.DOM_DELTA_PAGE ? list.clientWidth : 1;
+      const previous = list.scrollLeft;
+      list.scrollLeft += event.deltaY * step;
+      if (list.scrollLeft !== previous) event.preventDefault();
+    };
+
+    list.addEventListener("wheel", handleWheel, { passive: false });
+    return () => list.removeEventListener("wheel", handleWheel);
+  }, [open, horizontalAccounts]);
 
   useEffect(() => {
     if (!open || accountPositionedRef.current || (source !== "login" && source !== "oauth") ||
@@ -597,7 +617,11 @@ export function ComposerMainModelPicker({
               className="chatgpt-inline-link" disabled={readOnly} onClick={() => chooseAccount(mainAccountId)}>
               {t("composer.mainPicker.useMainAccount")}</button> : null}
             </div>
-            <div ref={accountListRef} className="composer-main-model-picker-account-list">
+            <div ref={accountListRef}
+              className={`composer-main-model-picker-account-list${horizontalAccounts ? " is-horizontal" : ""}`}
+              role={horizontalAccounts ? "group" : undefined}
+              aria-label={horizontalAccounts ? t("composer.mainPicker.accounts") : undefined}
+              tabIndex={horizontalAccounts && visibleAccounts.length ? 0 : undefined}>
               {accounts.length ? visibleAccounts.map((account) => <button key={account.id} type="button"
                 className={account.id === accountId ? "is-selected" : ""}
                 aria-pressed={account.id === accountId}

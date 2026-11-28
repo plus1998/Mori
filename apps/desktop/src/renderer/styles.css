@@ -39114,6 +39114,38 @@ body,
   scrollbar-width: thin;
 }
 
+/* Use a visible, draggable native scrollbar for the horizontal account cards. */
+.composer-main-model-picker-account-list.is-horizontal {
+  scrollbar-width: auto !important;
+}
+
+.composer-main-model-picker-account-list.is-horizontal::-webkit-scrollbar {
+  display: block !important;
+  height: 10px !important;
+}
+
+.composer-main-model-picker-account-list.is-horizontal::-webkit-scrollbar-track {
+  display: block !important;
+  background: var(--popover-hover) !important;
+  border-radius: 5px;
+}
+
+.composer-main-model-picker-account-list.is-horizontal::-webkit-scrollbar-thumb {
+  display: block !important;
+  background: var(--workspace-panel-scrollbar-thumb-hover) !important;
+  border-radius: 5px;
+}
+
+.composer-main-model-picker-account-list.is-horizontal::-webkit-scrollbar-thumb:hover {
+  background: var(--popover-muted) !important;
+}
+
+.composer-main-model-picker-account-list.is-horizontal:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  border-radius: 8px;
+}
+
 .composer-main-model-picker-account-list button {
   flex: none;
   width: auto;
