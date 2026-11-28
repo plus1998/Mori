@@ -398,8 +398,6 @@ const TOOL_DEFINITIONS: Record<
 
 };
 
-import type { McpToolDefinition } from "./mcp-streamable-http";
-
 const unscopedTools = new Set([
   "agent_browser_tools_profiles",
   "agent_browser_list_devices",
@@ -418,7 +416,7 @@ export function requireAgentBrowserTabId(args: Record<string, unknown>): string 
   return args.tabId.trim();
 }
 
-export function agentBrowserCoreToolsCatalog(): McpToolDefinition[] {
+export function agentBrowserCoreToolsCatalog(): Array<{ name: string; description: string; inputSchema: JsonSchema }> {
   return AGENT_BROWSER_CORE_TOOL_NAMES.map((name) => {
     const def = TOOL_DEFINITIONS[name];
     const schema = def.inputSchema;

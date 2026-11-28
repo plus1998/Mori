@@ -8,9 +8,10 @@ import type { TaskPanelHomeTool } from "./task-panel-tabs";
 import { startPointerDragSession } from "./pointer-drag-session";
 
 export function BrowserTaskWorkspace({
-  instances, activeBrowserId, surfaceActive, split, splitBusy = false,
+  hideProjectTools = false, instances, activeBrowserId, surfaceActive, split, splitBusy = false,
   onChangeSplit, onToggleSplit, onSelectBrowser, onOpenTool,
 }: {
+  hideProjectTools?: boolean;
   instances: readonly TaskPanelBrowserInstance[];
   activeBrowserId: string | undefined;
   surfaceActive: boolean;
@@ -84,7 +85,7 @@ export function BrowserTaskWorkspace({
                 </select>
               </div>
             ) : null}
-            <BrowserPanel active={focused && surfaceActive} visible={visible && surfaceActive}
+            <BrowserPanel hideProjectTools={hideProjectTools} active={focused && surfaceActive} visible={visible && surfaceActive}
               browserId={instance.id} onOpenTool={(id, tool) => onOpenTool(browserTaskTabId(id), tool)}
               onToggleSplit={() => onToggleSplit(instance.id)} split={splitVisible} splitBusy={splitBusy} />
           </div>

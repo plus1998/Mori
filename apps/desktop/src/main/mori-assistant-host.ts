@@ -1,3 +1,4 @@
+import { isPromptImageAttachmentRecord, PromptImageFileStore } from "./prompt-image-file-store";
 import path from "node:path";
 import { BrowserWindow, dialog, ipcMain, type NativeImage } from "electron";
 import { MORI_ASSISTANT_CHANNELS as C } from "../shared/mori-assistant";
@@ -139,17 +140,26 @@ export class MoriAssistantHost {
       });
       this.handlers.push(channel);
     };
-    handle(C.snapshot, (cursor?: string) => this.service.snapshot(cursor));
+    handle(C.snapshot, (cursor?: string, includeFeed?: boolean) => this.service.snapshot(cursor, includeFeed === true));
     handle(C.saveSettings, async (value) => {
       await this.service.saveSettings(value);
       return this.service.snapshot();
     });
-    handle(C.send, async (request: { text: string; commandId: string }) => {
+    const promptImages = new PromptImageFileStore(deps.dataDir);
+    handle(C.send, async (request: { text: string; commandId: string; attachments?: unknown }) => {
       if (!request || typeof request.text !== "string" || typeof request.commandId !== "string")
         throw new Error("助手消息参数无效。");
       if (!this.service.settings.enabled) throw new Error("请先在设置中启用助手。");
       // A turn outlives the IPC acknowledgement. Progress and errors arrive as state.
-      const accepted = await this.service.enqueue(request.text, "desktop", request.commandId);
+      const attachments = request.attachments ?? [];
+      if (!Array.isArray(attachments) || attachments.length > 5) throw new Error("最多可附加 5 张图片。");
+      const images = await Promise.all(attachments.map(attachment => {
+        if (!isPromptImageAttachmentRecord(attachment) || !attachment.data || attachment.data.length > Math.ceil(5 * 1024 * 1024 / 3) * 4) {
+          throw new Error("图片格式无效或超过 5 MB。");
+        }
+        return promptImages.persistImageBytes(Buffer.from(attachment.data, "base64"), attachment.mediaType);
+      }));
+      const accepted = await this.service.enqueue(request.text, "desktop", request.commandId, undefined, undefined, images);
       void accepted.completion.catch(deps.reportError);
       return { accepted: true };
     });
@@ -160,16 +170,8 @@ export class MoriAssistantHost {
     handle(C.respond, (request: { id: string; answer: string }) =>
       this.service.respond(request.id, request.answer),
     );
-    handle(C.floating, (visible: boolean) => (visible ? this.windows.showPanel() : this.windows.hidePanel()));
-    handle(C.toggleFloating, () => this.windows.togglePanel());
-    handle(C.show, async () => {
-      this.windows.hidePanel();
-      await deps.showMain();
-    });
-    handle(C.openTask, async (id: string) => {
-      this.windows.hidePanel();
-      await deps.openThread(id);
-    });
+    handle(C.show, () => deps.showMain());
+    handle(C.openTask, (id: string) => deps.openThread(id));
     handle(C.wechatBind, () => this.wechat.bind());
     handle(C.wechatDisconnect, () => this.wechat.disconnect());
     handle(C.ballMove, (delta: { x: number; y: number }) => this.windows.moveBall(delta.x, delta.y));

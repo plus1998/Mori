@@ -168,7 +168,7 @@ import {
 } from "./activity-log";
 import { dispatchBrowserLinkOpen, isHttpishHref, openPublishedHtmlInBrowser } from "./browser-link";
 import { copyTextToClipboard } from "./clipboard";
-import { COMPOSER_MAX_IMAGES, readImageFileAsAttachment } from "./composer-attachments";
+import { COMPOSER_MAX_IMAGES, readImageFileAsAttachment, readPromptImageData } from "./composer-attachments";
 import {
   advanceComposerAgentSilenceClock,
   COMPOSER_FLOATING_LOADING_DELAY_MS,
@@ -691,6 +691,8 @@ export interface ActivityLogViewProps {
   context?: ThreadContextSnapshot;
   billing?: ThreadBillingSnapshot;
   conversationV2?: ConversationV2RendererState;
+  userMessageLabels?: Readonly<Record<string, string>> | undefined;
+  showQueuedUserMessages?: boolean | undefined;
   /** The host's projection of the same V2 state, shared with its navigator/panels. */
   conversationV2Projection?: ThreadRunProjectionSnapshot;
   agentDisplayNames?: RuntimeAgentDisplayNames;
@@ -726,6 +728,7 @@ function conversationV2MessageToTimelineItem(
   message: ConversationMessage,
   at: string,
   requestId?: string,
+  userMessageLabel?: string,
 ): ThreadRunProjectionTimelineItem {
   const isThinking = message.channel === "thinking";
   // A subagent's narration belongs to that agent's transcript, not to the main
@@ -781,6 +784,7 @@ function conversationV2MessageToTimelineItem(
     at,
     metadata: {
       conversationV2MessageId: message.messageId,
+      conversationV2ConversationId: message.conversationId,
       ...(isRetryNotice && message.retryAt ? { retryAt: message.retryAt } : {}),
       ...(isThinking && message.startedAt ? { thinkingStartedAt: message.startedAt } : {}),
       conversationV2TurnId: message.turnId,
@@ -789,6 +793,7 @@ function conversationV2MessageToTimelineItem(
       conversationV2Channel: message.channel,
       conversationV2Status: message.status,
       ...(message.origin ? { messageOrigin: message.origin } : {}),
+      ...(userMessageLabel ? { userMessageLabel } : {}),
       ...(isRetryNotice
         ? { liveType: "request.retry_scheduled", activityOrigin: "sdk.api_retry", willRetry: true }
         : {}),
@@ -963,6 +968,7 @@ export function buildConversationV2OnlyProjection(
     | "historyRevision"
   >,
   thread?: Pick<ThreadSummary, "createdAt" | "status">,
+  options?: Pick<ActivityLogViewProps, "userMessageLabels" | "showQueuedUserMessages">,
 ): ThreadRunProjectionSnapshot {
   const at = thread?.createdAt ?? "1970-01-01T00:00:00.000Z";
   const runs = [...conversationV2.runs.values()].sort((left, right) => left.versionSeq - right.versionSeq);
@@ -1022,7 +1028,7 @@ export function buildConversationV2OnlyProjection(
     // `message.accepted` is the durable acknowledgement of a user send. The
     // queue panel owns this row until the runtime finalizes it; otherwise the
     // same prompt would be rendered twice.
-    if (isQueuedConversationV2UserMessage(message)) {
+    if (isQueuedConversationV2UserMessage(message) && !options?.showQueuedUserMessages) {
       continue;
     }
     const ownerAgentId = message.agentId?.trim();
@@ -1031,6 +1037,7 @@ export function buildConversationV2OnlyProjection(
       message,
       message.occurredAt ?? at,
       conversationV2.projectionExtras?.answerRequestIds?.[message.messageId],
+      options?.userMessageLabels?.[message.messageId],
     );
     if (!agentId) {
       mainTimeline.push(item);
@@ -1959,11 +1966,14 @@ export const ActivityLogView = memo(function ActivityLogView(props: ActivityLogV
       props.conversationV2
         ? reconcileActivityProjectionThreadStatus(
             props.conversationV2Projection ??
-              buildConversationV2OnlyProjection(props.conversationV2, props.thread),
+              buildConversationV2OnlyProjection(props.conversationV2, props.thread, {
+                userMessageLabels: props.userMessageLabels,
+                showQueuedUserMessages: props.showQueuedUserMessages,
+              }),
             props.thread,
           )
         : undefined,
-    [props.conversationV2, props.conversationV2Projection, props.thread?.createdAt, props.thread?.status],
+    [props.conversationV2, props.conversationV2Projection, props.thread?.createdAt, props.thread?.status, props.userMessageLabels, props.showQueuedUserMessages],
   );
   if (!projection?.sourceEventCount) {
     if (props.thread?.prompt && !isThreadStoppedForFinalSummary(props.thread.status)) {
@@ -5004,10 +5014,13 @@ function ProjectionTimelineEntry({
       <UserPromptBlock
         text={item.text}
         deliveryFailed={item.metadata?.conversationV2Status === "failed"}
+        originLabel={typeof item.metadata?.userMessageLabel === "string" ? item.metadata.userMessageLabel : undefined}
         {...(isConversationMessageOrigin(item.metadata?.messageOrigin)
           ? { origin: item.metadata.messageOrigin }
           : {})}
-        images={readPromptImagePreviews(item.metadata)}
+        images={readPromptImagePreviews(item.metadata, true)}
+        imageContextKey={typeof item.metadata?.conversationV2ConversationId === "string"
+          ? `thread:${item.metadata.conversationV2ConversationId}` : undefined}
         anchorId={item.id}
         {...(item.at ? { createdAt: item.at } : {})}
         {...(rewindTarget && { rewindTarget })}
@@ -6379,11 +6392,48 @@ function UnknownItemBlock({
   );
 }
 
+function UserPromptImage({ image, index, contextKey, onOpen }: {
+  image: PromptImagePreview;
+  index: number;
+  contextKey: string | undefined;
+  onOpen: (image: PromptImagePreview, alt: string, label: string) => void;
+}) {
+  const { t } = useTranslation();
+  const { contentRef, mediaType } = image;
+  const [loaded, setLoaded] = useState<{ contentRef: string; data?: string }>();
+  useEffect(() => {
+    const readChunk = window.eco?.readPromptImageChunk;
+    if (image.data || !contentRef) return;
+    if (!contextKey || !readChunk) {
+      setLoaded({ contentRef });
+      return;
+    }
+    let current = true;
+    void readPromptImageData({ contentRef, mediaType, contextKey, readChunk }).then(
+      ({ data }) => { if (current) setLoaded({ contentRef, data }); },
+      () => { if (current) setLoaded({ contentRef }); },
+    );
+    return () => { current = false; };
+  }, [contentRef, contextKey, image.data, mediaType]);
+  const data = image.data ?? (loaded?.contentRef === contentRef ? loaded?.data : undefined);
+  const alt = t("activity.userImageAlt", { count: index + 1 });
+  const label = t("activity.userImageOpen", { count: index + 1 });
+  return (
+    <button type="button" className="run-log-user-prompt-image" disabled={!data}
+      onClick={() => { if (data) onOpen({ ...image, data }, alt, label); }} aria-label={label}>
+      {data ? <img src={`data:${mediaType};base64,${data}`} alt={alt} loading="lazy" />
+        : <span>{t(loaded?.contentRef === contentRef ? "app.imagePreviewUnavailable" : "common.loading")}</span>}
+    </button>
+  );
+}
+
 function UserPromptBlock({
   text,
   deliveryFailed = false,
   origin,
+  originLabel,
   images = [],
+  imageContextKey,
   className,
   anchorId,
   createdAt,
@@ -6399,7 +6449,9 @@ function UserPromptBlock({
   text: string;
   deliveryFailed?: boolean;
   origin?: ConversationMessageOrigin;
+  originLabel?: string | undefined;
   images?: readonly PromptImagePreview[];
+  imageContextKey?: string | undefined;
   className?: string;
   anchorId?: string;
   createdAt?: string;
@@ -6668,12 +6720,12 @@ function UserPromptBlock({
       className={["run-log-user-prompt", className].filter(Boolean).join(" ")}
       {...(anchorId && { "data-user-message-anchor-id": anchorId })}
     >
-      {origin && (
+      {origin || originLabel ? (
         <span className="run-log-user-prompt-origin">
-          <Clock3 size={12} aria-hidden />
-          {i18n.t("scheduling.messageOrigin")}
+          {origin ? <Clock3 size={12} aria-hidden /> : null}
+          {originLabel ?? i18n.t("scheduling.messageOrigin")}
         </span>
-      )}
+      ) : null}
       {editing ? (
         <div
           className="run-log-user-prompt-edit"
@@ -6803,33 +6855,15 @@ function UserPromptBlock({
             ) : null}
             {images.length > 0 ? (
               <div className="run-log-user-prompt-images">
-                {images.map((image, index) => {
-                  const alt = i18n.t("activity.userImageAlt", {
-                    count: index + 1,
-                  });
-                  const src = `data:${image.mediaType};base64,${image.data}`;
-                  return (
-                    <button
-                      key={image.id}
-                      type="button"
-                      className="run-log-user-prompt-image"
-                      onClick={() =>
-                        setLightboxImage({
-                          image,
-                          alt,
-                          label: i18n.t("activity.userImageOpen", {
-                            count: index + 1,
-                          }),
-                        })
-                      }
-                      aria-label={i18n.t("activity.userImageOpen", {
-                        count: index + 1,
-                      })}
-                    >
-                      <img src={src} alt={alt} loading="lazy" />
-                    </button>
-                  );
-                })}
+                {images.map((image, index) => (
+                  <UserPromptImage
+                    key={image.id}
+                    image={image}
+                    index={index}
+                    contextKey={imageContextKey}
+                    onOpen={(loaded, alt, label) => setLightboxImage({ image: loaded, alt, label })}
+                  />
+                ))}
               </div>
             ) : null}
             <div className={["run-log-user-prompt-body-wrap", expanded ? "expanded" : "collapsed"].join(" ")}>

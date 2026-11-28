@@ -8834,6 +8834,8 @@ function registerIpcHandlers(): void {
     currentProject: () => currentWorkspace?.path,
     computerUse: new MoriComputerUse({ gateway: computerUseGateway, settings: () => computerUseSettingsStore.get(), imageView: imageViewGateway }),
     mcp: new MoriAssistantMcp(mcpStore, new McpHubGateway()),
+    browserSettings: () => browserSettingsStore.get(),
+    callBrowserTool: (name, args, signal, runSignal) => requireBrowserHost().callMoriBrowserTool(name, args, signal, runSignal),
     defaultRuntimeConfig: (coreKind = "codex", workspacePath) => buildTaskRuntimeDefaults(coreKind, workspacePath),
     manageModels: (name, args) => modelManagementService.invoke(name, args),
     defaultScheduleProfile: (requestedCoreKind, workspacePath) => {

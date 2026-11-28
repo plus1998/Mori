@@ -63,5 +63,6 @@ export function moriToolActivity(name: string, args: Record<string, unknown>): s
     return MORI_COMPUTER_ACTIVITIES[args.name] ?? `正在调用电脑工具 ${args.name}`;
   if (name === "mori_mcp_call_tool" && typeof args.name === "string")
     return `正在调用 MCP 工具 ${args.name}`;
+  if (name.startsWith("agent_browser_")) return "正在操作 Mori 浏览器";
   return MORI_TOOL_ACTIVITIES[name] ?? `正在调用工具 ${name}`;
 }

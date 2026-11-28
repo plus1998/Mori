@@ -10,6 +10,7 @@ export const MORI_TASK_MCP_SERVER = "mori_tasks";
 export const MORI_MODEL_MCP_SERVER = "mori_models";
 export const MORI_SCHEDULING_MCP_SERVER = "mori_scheduling";
 export const MORI_EXTERNAL_MCP_SERVER = "mori_mcp";
+export const MORI_BROWSER_MCP_SERVER = "mori_browser";
 const SECRET_HEADER = "x-mori-tool-secret";
 
 /** Runtime-local capability endpoint. Existing native threads gain these tools on resume. */
@@ -41,7 +42,10 @@ export class MoriAssistantToolGateway {
             try {
               const result = await this.call(name, args, `${this.serverName}-${randomUUID()}`, signal);
               if (name === "mori_mcp_call_tool") return result as McpToolCallResult;
-              return { content: [{ type: "text", text: JSON.stringify(result) }] };
+              const text = this.serverName === MORI_BROWSER_MCP_SERVER && typeof result === "string"
+                ? result
+                : JSON.stringify(result);
+              return { content: [{ type: "text", text }] };
             } catch (error) {
               return {
                 isError: true,

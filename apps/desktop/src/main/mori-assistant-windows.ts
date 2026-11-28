@@ -26,7 +26,6 @@ export function isMoriAssistantWindow(window: BrowserWindow): boolean {
 
 export class MoriAssistantWindows {
   private ball: BrowserWindow | undefined;
-  private panel: BrowserWindow | undefined;
   private noticeWindow: BrowserWindow | undefined;
   private noticeQueue: MoriNotice[] = [];
   private notice: MoriNotice | undefined;
@@ -34,7 +33,7 @@ export class MoriAssistantWindows {
   private noticeCreation: Promise<void> | undefined;
   private tray: Tray | undefined;
   private readonly shortcut = new GlobalShortcutBinding(globalShortcut, () => {
-    void this.showPanel().catch(this.options.reportError);
+    void this.options.showMain().catch(this.options.reportError);
   });
   private shortcutSuspended = false;
   private moveTimer: ReturnType<typeof setTimeout> | undefined;
@@ -83,12 +82,6 @@ export class MoriAssistantWindows {
           {
             label: "与 Mori 对话",
             click: () => {
-              void this.showPanel().catch(this.options.reportError);
-            },
-          },
-          {
-            label: "打开 Mori",
-            click: () => {
               void this.options.showMain().catch(this.options.reportError);
             },
           },
@@ -97,32 +90,28 @@ export class MoriAssistantWindows {
         ]),
       );
       this.tray.on("click", () => {
-        void this.showPanel().catch(this.options.reportError);
+        void this.options.showMain().catch(this.options.reportError);
       });
     } else if ((!settings.enabled || !settings.backgroundEnabled) && this.tray) {
       this.tray.destroy();
       this.tray = undefined;
     }
-    if (!settings.enabled) {
-      this.panel?.destroy();
-      this.panel = undefined;
-    }
     return conflict;
   }
 
-  private async create(mode: "ball" | "panel" | "notice", ballSize = 64): Promise<BrowserWindow> {
+  private async create(mode: "ball" | "notice", ballSize = 64): Promise<BrowserWindow> {
     const window = new BrowserWindow({
-      width: mode === "ball" ? ballSize : mode === "notice" ? 280 : 430,
-      height: mode === "ball" ? ballSize : mode === "notice" ? 96 : 640,
+      width: mode === "ball" ? ballSize : 280,
+      height: mode === "ball" ? ballSize : 96,
       frame: false,
-      transparent: mode !== "panel",
-      ...(mode !== "panel" ? { backgroundColor: "#00000000" } : {}),
-      hasShadow: mode === "panel",
+      transparent: true,
+      backgroundColor: "#00000000",
+      hasShadow: false,
       alwaysOnTop: true,
       skipTaskbar: true,
-      resizable: mode === "panel",
-      minWidth: mode === "ball" ? MORI_PET_SIZE_MIN : mode === "notice" ? 280 : 360,
-      minHeight: mode === "ball" ? MORI_PET_SIZE_MIN : mode === "notice" ? 96 : 420,
+      resizable: false,
+      minWidth: mode === "ball" ? MORI_PET_SIZE_MIN : 280,
+      minHeight: mode === "ball" ? MORI_PET_SIZE_MIN : 96,
       show: false,
       title: "Mori 助手",
       ...(this.options.icon ? { icon: this.options.icon } : {}),
@@ -163,12 +152,6 @@ export class MoriAssistantWindows {
     }
     window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     window.webContents.on("will-navigate", (event) => event.preventDefault());
-    window.on("close", (event) => {
-      if (mode === "panel") {
-        event.preventDefault();
-        window.hide();
-      }
-    });
     if (process.env.VITE_DEV_SERVER_URL) {
       const url = new URL(process.env.VITE_DEV_SERVER_URL);
       url.searchParams.set("mori", mode);
@@ -394,48 +377,6 @@ export class MoriAssistantWindows {
     this.positionNotice();
   }
 
-  private panelCreation: Promise<BrowserWindow> | undefined;
-  async showPanel(): Promise<void> {
-    if (!this.panel || this.panel.isDestroyed()) {
-      this.panelCreation ??= this.create("panel");
-      try {
-        this.panel = await this.panelCreation;
-      } finally {
-        this.panelCreation = undefined;
-      }
-    }
-    const anchor =
-      this.ball && !this.ball.isDestroyed()
-        ? this.ball.getBounds()
-        : screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
-    const area = screen.getDisplayNearestPoint({ x: anchor.x, y: anchor.y }).workArea;
-    const bounds = this.panel.getBounds();
-    const width = Math.min(bounds.width, area.width);
-    const height = Math.min(bounds.height, area.height);
-    const x = Math.max(
-      area.x,
-      Math.min(
-        anchor.x - width + (this.ball && !this.ball.isDestroyed() ? anchor.width : 64),
-        area.x + area.width - width,
-      ),
-    );
-    const y = Math.max(area.y, Math.min(anchor.y - height - 12, area.y + area.height - height));
-    this.panel.setBounds({ x, y, width, height });
-    this.panel.show();
-    this.panel.focus();
-  }
-
-  hidePanel(): void {
-    this.panel?.hide();
-  }
-  async togglePanel(): Promise<void> {
-    if (this.panelCreation) await this.panelCreation;
-    if (this.panel && !this.panel.isDestroyed() && this.panel.isVisible()) {
-      this.hidePanel();
-    } else {
-      await this.showPanel();
-    }
-  }
   get currentNotice(): MoriNotice | undefined {
     return this.notice;
   }
@@ -536,7 +477,6 @@ export class MoriAssistantWindows {
     if (this.moveTimer) clearTimeout(this.moveTimer);
     this.stopPetMonitoring?.();
     this.tray?.destroy();
-    this.panel?.destroy();
     this.ball?.destroy();
     this.clearNotices();
   }

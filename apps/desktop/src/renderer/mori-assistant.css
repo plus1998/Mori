@@ -19,14 +19,6 @@
 .mori-panel {
   --mori-feed-width: var(--feed-max-width, 750px);
   --mori-gutter: 24px;
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  min-width: 0;
-  min-height: 0;
-  background: var(--bg-main);
-  position: relative;
-  font-weight: 400;
 }
 .shell > .codex-main {
   grid-column: -2 / -1;
@@ -34,58 +26,41 @@
 }
 /* Keep the inactive work page measured: feed and terminal resize observers must
    not interpret switching to Mori as a zero-height viewport. */
-.codex-main[hidden] {
-  display: flex;
-  visibility: hidden;
+.codex-main-scroll.is-inactive-project-conversation {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
   pointer-events: none;
 }
+
+.mori-main-view {
+  --window-chrome-top: max(48px, env(titlebar-area-height, 48px));
+  --workspace-toolbar-clearance: var(--window-chrome-top);
+  --conversation-title-inset: var(--content-inline-start);
+  --conversation-title-gap: 12px;
+}
+
 .mori-panel-header {
-  min-height: 64px;
   box-sizing: border-box;
   flex: none;
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 12px 22px;
-  border-bottom: 0;
   -webkit-app-region: drag;
 }
-.mori-panel .mori-panel-header .settings-ui-button {
-  width: 32px;
-  height: 32px;
-  padding: 0;
-  border: 0;
-  border-radius: 8px;
-  color: var(--text-secondary);
-  -webkit-app-region: no-drag;
+.mori-panel-header > .mori-mark,
+.mori-panel-header > .mori-heading {
+  align-self: center;
 }
-.shell-sidebar-hidden .mori-main-view {
-  --mori-chrome-inset: var(--window-sidebar-toolbar-inset-new-thread);
-}
-html[data-platform="darwin"] .shell-sidebar-hidden .mori-main-view {
-  --mori-chrome-inset: var(--macos-window-controls-safe-inline-start-new-thread);
-}
-.mori-main-view .mori-panel-header {
-  padding-left: var(--mori-chrome-inset, 22px);
-}
-/* Windows/Linux: the native Window Controls Overlay (min/max/close) paints over
-   the top-right corner of the frameless main window; keep header actions clear. */
-html[data-platform="win32"] .mori-main-view .mori-panel-header,
-html[data-platform="linux"] .mori-main-view .mori-panel-header {
-  padding-right: calc(22px + var(--window-controls-overlay-end, 0px));
-}
-.mori-panel .mori-panel-header .settings-ui-button:hover:not(:disabled),
-.mori-panel .mori-panel-header .settings-ui-button.is-selected {
-  color: var(--text-primary);
-  background: var(--mori-soft);
+.mori-panel-header > .mori-mark {
+  width: 28px;
+  height: 28px;
 }
 .mori-heading {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 2px;
   flex: 1;
   min-width: 0;
-  margin-left: 3px;
 }
 .mori-heading strong {
   font-size: 16px;
@@ -143,7 +118,7 @@ html[data-platform="linux"] .mori-main-view .mori-panel-header {
   flex: 1;
   min-width: 0;
   min-height: 0;
-  padding: 28px max(var(--mori-gutter), calc((100% - var(--mori-feed-width)) / 2));
+  padding-block: calc(var(--workspace-toolbar-clearance) + var(--content-top-inset)) 12px;
   scrollbar-gutter: stable;
   overscroll-behavior: contain;
 }
@@ -225,54 +200,6 @@ html[data-platform="linux"] .mori-main-view .mori-panel-header {
   color: var(--text-secondary);
   margin-top: 2px;
 }
-.mori-message {
-  min-width: 0;
-  max-width: 100%;
-  margin: 0 0 28px;
-  line-height: 1.625;
-  overflow-wrap: anywhere;
-}
-
-.mori-panel .mori-messages > .mori-message.is-user {
-  /* Mori owns row geometry, including inside .codex-main where the virtual Feed
-     clears .run-log-user-prompt margins. The inner bubble keeps shared visuals. */
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  width: 100%;
-  margin: 0 0 28px;
-  box-sizing: border-box;
-  background: transparent;
-  padding: 0;
-  border-radius: 0;
-}
-.mori-message-label {
-  font-size: 12px;
-  color: var(--text-secondary);
-  margin-bottom: 8px;
-  font-weight: 400;
-  line-height: 18px;
-}
-
-.mori-message-actions {
-  display: flex;
-  gap: 4px;
-  margin-top: 8px;
-}
-.mori-panel .mori-message-actions .settings-ui-button {
-  width: 28px;
-  height: 28px;
-  min-height: 28px;
-  padding: 0;
-  border: 0;
-  border-radius: 8px;
-  color: var(--text-secondary);
-  opacity: 0;
-}
-.mori-panel .mori-message:hover .mori-message-actions .settings-ui-button,
-.mori-panel .mori-message:focus-within .mori-message-actions .settings-ui-button {
-  opacity: 1;
-}
 .mori-activity {
   display: flex;
   flex-wrap: wrap;
@@ -298,114 +225,6 @@ html[data-platform="linux"] .mori-main-view .mori-panel-header {
   border-radius: 12px;
   background: var(--danger-soft);
 }
-.mori-composer {
-  margin: 0 auto 20px;
-  padding: 12px 12px 10px;
-  border: 0;
-  border-radius: var(--composer-outer-radius);
-  width: calc(100% - var(--mori-gutter) * 2);
-  max-width: var(--mori-feed-width);
-  min-width: 0;
-  background: var(--composer-surface-bg);
-  box-shadow: var(--composer-primary-shadow);
-  flex: none;
-  box-sizing: border-box;
-}
-.mori-composer:focus-within {
-  outline: none;
-}
-/* Roomier input surface that grows with the draft, like the main Composer. The
-   min/max heights are mirrored by MORI_COMPOSER_MIN_HEIGHT/MAX_HEIGHT in
-   MoriAssistant.tsx; the textarea never collapses below ~2.5 lines. */
-.mori-composer textarea {
-  display: block;
-  border: 0;
-  outline: none;
-  background: transparent;
-  resize: none;
-  width: 100%;
-  box-sizing: border-box;
-  font: inherit;
-  font-size: 15px;
-  line-height: 1.6;
-  padding: 10px 2px 8px;
-  min-height: 76px;
-  max-height: 200px;
-  overflow-y: auto;
-}
-.mori-composer textarea:focus-visible {
-  outline: none;
-}
-.mori-composer textarea::placeholder {
-  color: var(--text-muted);
-}
-.mori-composer-bottom {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-.mori-model {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  max-width: min(240px, calc(100% - 88px));
-  padding: 0 4px;
-  border-radius: 8px;
-  color: var(--composer-toolbar-icon);
-  font-size: 13px;
-}
-.mori-panel .mori-model .settings-ui-select[data-variant="inline"] {
-  width: 100%;
-  min-width: 0;
-  max-width: 100%;
-  min-height: 28px;
-  padding: 3px 0;
-  border: 0;
-  border-radius: 0;
-  appearance: none;
-  background: transparent;
-  color: inherit;
-  font-size: 13px;
-  font-weight: 400;
-  line-height: 20px;
-  text-overflow: ellipsis;
-  cursor: pointer;
-}
-.mori-model select:disabled {
-  cursor: default;
-  opacity: 0.7;
-}
-.mori-model svg {
-  flex: none;
-}
-.mori-model option {
-  background: var(--bg-main);
-  color: var(--text-primary);
-}
-.mori-composer-spacer {
-  flex: 1;
-  min-width: 0;
-}
-
-.mori-panel .mori-composer-bottom .mori-stop {
-  width: 32px;
-  height: 32px;
-  min-height: 32px;
-  border: 0;
-  border-radius: 50%;
-  color: var(--composer-toolbar-icon);
-  padding: 0;
-  flex: none;
-}
-.mori-composer-hint {
-  margin-top: 8px;
-  font-size: 12px;
-  color: var(--text-secondary);
-  line-height: 16px;
-}
-
 .mori-disabled-footer {
   width: calc(100% - var(--mori-gutter) * 2);
   max-width: var(--mori-feed-width);
@@ -437,41 +256,33 @@ html[data-platform="linux"] .mori-main-view .mori-panel-header {
   font-size: 12px;
   padding: 6px 12px;
 }
-.mori-history {
-  position: absolute;
-  top: 60px;
-  right: 16px;
-  width: min(340px, calc(100% - 32px));
-  z-index: 5;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-elevated);
-  box-shadow: var(--shadow-popover);
-  padding: 8px;
-  border-radius: 16px;
-  box-sizing: border-box;
+.mori-main-view .is-task-panel-fullscreen .mori-panel {
+  opacity: 0;
 }
-.mori-history-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0 3px 6px;
+
+.mori-card-history {
+  list-style: none;
+  padding: 0;
+  margin: 2px 0 0;
 }
-.mori-history-heading strong {
-  font-size: 13px;
-  font-weight: 500;
+.mori-card-history .workspace-resource-row-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.mori-history-heading button {
-  border: 0;
-  padding: 5px;
-  color: var(--text-muted);
+.mori-card-sessions .mori-muted {
+  padding: 4px 12px;
+  margin: 0;
+  font-size: 12px;
 }
 .mori-history-search {
   display: flex;
   align-items: center;
   gap: 7px;
-  background: var(--mori-soft);
+  background: var(--nav-hover);
   border-radius: 7px;
-  padding: 8px;
+  padding: 4px 8px;
+  margin: 3px 8px;
   color: var(--text-muted);
 }
 .mori-history-search .settings-ui-input {
@@ -483,45 +294,6 @@ html[data-platform="linux"] .mori-main-view .mori-panel-header {
   outline: 0;
   background: transparent;
   font-size: 13px;
-}
-.mori-history-list {
-  margin-top: 8px;
-  max-height: min(350px, 50vh);
-  overflow: auto;
-}
-.mori-history-list > p {
-  color: var(--text-muted);
-  font-size: 12px;
-  padding: 6px;
-}
-.mori-panel .mori-history-list .settings-ui-button {
-  text-align: left;
-  justify-content: space-between;
-  width: 100%;
-  border: 0;
-  border-radius: 8px;
-  gap: 12px;
-  padding: 10px;
-}
-.mori-history-list button > span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 12px;
-}
-.mori-history-list button small {
-  display: block;
-  color: var(--text-muted);
-  font-size: 10px;
-  margin-top: 5px;
-}
-.mori-history-list button > svg {
-  flex: none;
-  color: var(--text-primary);
-}
-.mori-history-list button.is-selected {
-  background: var(--mori-soft);
 }
 .mori-history-more {
   font-size: 12px;
@@ -898,30 +670,6 @@ html[data-platform="linux"] .mori-main-view .mori-panel-header {
   border-radius: 10px;
   line-height: 0;
 }
-.mori-embedded-settings {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
-  padding: 12px;
-}
-.mori-embedded-settings > button {
-  border: 0;
-  color: var(--text-muted);
-  font-size: 12px;
-}
-.mori-embedded-settings > .mori-settings {
-  padding: 20px 8px 0;
-}
-html[data-mori-surface="panel"],
-html[data-mori-surface="panel"] body,
-html[data-mori-surface="panel"] #root {
-  width: 100%;
-  height: 100%;
-  min-height: 0;
-  margin: 0;
-  overflow: hidden;
-  background: var(--bg-main);
-}
 /* Outrank platform/theme root backgrounds, regardless of stylesheet order. */
 :root[data-mori-surface="ball"][data-theme],
 :root[data-mori-surface="ball"][data-theme] body,
@@ -1162,38 +910,6 @@ html[data-mori-surface="panel"] #root {
   color: #af514b;
   font: 600 16px / 1 system-ui;
 }
-.mori-panel.is-floating .mori-panel-header {
-  padding: 10px 13px;
-  min-height: 62px;
-}
-.mori-panel.is-floating .mori-heading small {
-  font-size: 10px;
-}
-
-.mori-panel.is-floating .mori-composer {
-  margin-bottom: 12px;
-}
-.mori-panel.is-floating .mori-empty {
-  padding: 20px 4px;
-}
-.mori-panel.is-floating .mori-empty h2 {
-  font-size: 22px;
-}
-.mori-panel.is-floating .mori-empty p {
-  font-size: 12px;
-}
-.mori-panel.is-floating .mori-starters button {
-  padding: 10px 12px;
-}
-
-.mori-panel.is-floating .mori-settings-grid {
-  grid-template-columns: 1fr;
-}
-
-.mori-panel.is-floating .mori-disabled-footer {
-  flex-direction: column;
-  text-align: center;
-}
 @media (prefers-reduced-motion: reduce) {
   .mori-panel *,
   .mori-settings * {
@@ -1202,14 +918,8 @@ html[data-mori-surface="panel"] #root {
   }
 }
 @media (max-width: 700px) {
-  .shell-sidebar-hidden .mori-main-view .mori-panel-header {
-    padding: 48px 16px 12px;
-  }
   .mori-settings-grid {
     grid-template-columns: 1fr;
-  }
-  .mori-panel-header {
-    padding: 12px 16px;
   }
   .mori-panel {
     --mori-gutter: 16px;
@@ -1221,11 +931,6 @@ html[data-mori-surface="panel"] #root {
     width: 100%;
     flex-basis: 100%;
   }
-}
-
-.codex-main[hidden] * {
-  /* biome-ignore lint/complexity/noImportantStyles: Persistent browser guests set inline visibility; inactive pages must hide the entire subtree. */
-  visibility: hidden !important;
 }
 
 .mori-computer-capability {
@@ -1396,36 +1101,10 @@ html[data-mori-surface="panel"] #root {
 }
 
 /* Feed typography, user bubbles and send controls come from the main chat classes. */
-.mori-panel.is-floating {
-  --mori-gutter: 16px;
-}
 .mori-messages > * {
   min-width: 0;
   max-width: 100%;
 }
-.mori-message.is-user .mori-user-message-content {
-  --run-log-user-prompt-bg: color-mix(in srgb, var(--codex-log-chip) 94%, white 6%);
-  --run-log-user-prompt-fg: var(--codex-log-chip-text);
-  --run-log-user-prompt-muted: color-mix(in srgb, var(--codex-log-chip-text) 62%, transparent);
-  width: fit-content;
-  max-width: min(456px, 85%);
-  min-width: 0;
-}
-.mori-user-message-content .run-log-user-prompt-body {
-  font-size: var(--ui-font-size);
-  line-height: calc(var(--ui-font-size) + 6px);
-}
-.mori-composer .mori-send {
-  padding: 0;
-}
-.mori-model:hover {
-  background: var(--composer-toolbar-hover-bg);
-}
-.mori-model:focus-within {
-  outline: 2px solid var(--border-strong);
-  outline-offset: 2px;
-}
-.mori-model .settings-ui-input:focus-visible,
 .mori-history-search .settings-ui-input:focus-visible {
   outline: none;
 }
@@ -1485,8 +1164,21 @@ html[data-mori-surface="panel"] #root {
   background: var(--nav-hover);
   font-size: 13px;
 }
-@media (hover: none) {
-  .mori-panel .mori-message-actions .settings-ui-button {
-    opacity: 1;
-  }
+
+.workspace-floating-cards > .mori-cards-sections {
+  padding: 12px;
+}
+.workspace-floating-cards .mori-cards-sections .workspace-mori-card-action {
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 10px;
+}
+.mori-card-sessions > .workspace-panel-section {
+  margin-top: 6px;
+}
+.mori-card-sessions .workspace-panel-section-header {
+  padding-inline: 10px;
+}
+.mori-card-sessions .workspace-panel-section-body {
+  padding-inline: 0;
 }

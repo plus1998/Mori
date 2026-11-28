@@ -2926,7 +2926,7 @@ button.sidebar-settings-meta {
   display: flex;
   align-items: stretch;
   justify-content: flex-start;
-  gap: 16px;
+  gap: var(--conversation-title-gap, 16px);
   flex: 0 0 auto;
   min-width: 0;
   width: 100%;
@@ -31231,7 +31231,7 @@ html[data-platform="win32"][data-windows-backdrop="win11"] .settings-nav {
   width: 100%;
   height: var(--window-chrome-top, 40px);
   min-height: var(--window-chrome-top, 40px);
-  padding-left: 10px;
+  padding-left: var(--conversation-title-inset, 10px);
   padding-right: var(--toolbar-edge-inset);
   pointer-events: auto;
   -webkit-app-region: drag;
@@ -33114,7 +33114,7 @@ html[data-platform="darwin"] :is(.run-log, .codex-composer, .codex-sidebar) {
   }
 
   .codex-main:not(.codex-main-landing) .codex-main-topbar {
-    padding-left: 10px;
+    padding-left: var(--conversation-title-inset, 10px);
     padding-right: var(--toolbar-edge-inset);
   }
 

@@ -648,6 +648,7 @@ export function SubagentTaskDrawer({
   onOpenGenerationSettings,
   onSelectGenerationTool,
   onOpenHomeTool,
+  browserOnly = false,
   onNavigateNewTab,
   onSelectNewTab,
   onNewBrowserTab,
@@ -721,6 +722,7 @@ export function SubagentTaskDrawer({
   generationToolsActive?: boolean;
   onOpenGenerationSettings: (kind: "image" | "speech") => void;
   onSelectGenerationTool: (tabId: string) => void;
+  browserOnly?: boolean;
   onOpenHomeTool: (sourceTabId: string, tool: TaskPanelHomeTool) => void;
   onNavigateNewTab: (tabId: string, url: string) => Promise<void>;
   onSelectNewTab: (tabId: string) => void;
@@ -1356,7 +1358,7 @@ export function SubagentTaskDrawer({
             role="tabpanel"
             hidden={activeTab !== tabId}
           >
-            <TaskPanelNewTab tabId={tabId} onOpenTool={onOpenHomeTool} onNavigate={onNavigateNewTab} />
+            <TaskPanelNewTab hideProjectTools={browserOnly} tabId={tabId} onOpenTool={onOpenHomeTool} onNavigate={onNavigateNewTab} />
           </div>
         ))}
         {filesSelected ? (
@@ -1401,7 +1403,7 @@ export function SubagentTaskDrawer({
             />
           </div>
         ) : null}
-        <BrowserTaskWorkspace instances={browserTabs} activeBrowserId={activeBrowserId}
+        <BrowserTaskWorkspace hideProjectTools={browserOnly} instances={browserTabs} activeBrowserId={activeBrowserId}
           surfaceActive={surfaceActive} split={browserSplit} splitBusy={browserSplitBusy}
           onChangeSplit={onChangeBrowserSplit} onToggleSplit={onToggleBrowserSplit}
           onSelectBrowser={onSelectBrowser} onOpenTool={onOpenHomeTool} />

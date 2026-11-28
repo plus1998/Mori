@@ -51,7 +51,7 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
   shortcut(
     "mori-floating",
     "呼出 Mori",
-    "全局快捷键；Mori 启用时呼出悬浮对话",
+    "全局快捷键；Mori 启用时切换到主窗口中的 Mori 对话",
     "global",
     "CommandOrControl+Shift+M",
   ),

@@ -21,6 +21,9 @@ export function isBuiltinAgentBrowserSkillName(name: string): boolean {
   );
 }
 
+/** All Mori conversations and the human browser panel use this scope. */
+export const MORI_BROWSER_SCOPE_ID = "__mori_browser__";
+
 /** Scope id when the user browses without an active Eco thread (not injectable to Agent). */
 export const ECO_BROWSER_PERSONAL_SCOPE_ID = "__personal__";
 
@@ -287,6 +290,7 @@ export interface BrowserViewState {
   visible: boolean;
   cdpPort?: number;
   agentIntegrationEnabled: boolean;
+  moriBrowserActive?: boolean;
   agentBrowserAvailable: boolean;
   agentBrowserUnavailableReason?: string;
   /**
@@ -408,6 +412,7 @@ export function resolveBrowserScopePartition(
   scopeId: string,
   options?: { workspacePath?: string | null },
 ): string {
+  if (scopeId === MORI_BROWSER_SCOPE_ID) return "persist:eco-mori-browser";
   const workspacePath = options?.workspacePath?.trim();
   if (isPersonalBrowserScopeId(scopeId)) {
     if (workspacePath) {

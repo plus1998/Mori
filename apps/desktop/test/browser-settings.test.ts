@@ -17,6 +17,7 @@ import {
   isBrowserSettingsSnapshot,
   isBrowserTaskTabId,
   isEcoAgentBrowserEnabledInSettingsMap,
+  MORI_BROWSER_SCOPE_ID,
   normalizeBrowserNavigateUrl,
   normalizeBrowserSettingsSnapshot,
   parseBrowserTaskTabId,
@@ -27,6 +28,13 @@ import {
   resolveBrowserScopePartition,
   shouldAutoApproveEcoAgentBrowserTools,
 } from "../src/shared/browser";
+
+test("the Mori browser has a persistent partition independent of the active project", () => {
+  const partition = resolveBrowserScopePartition(MORI_BROWSER_SCOPE_ID);
+  expect(partition).toBe("persist:eco-mori-browser");
+  expect(resolveBrowserScopePartition(MORI_BROWSER_SCOPE_ID, { workspacePath: "/other-project" })).toBe(partition);
+  expect(partitionForBrowserWorkspace("/other-project")).not.toBe(partition);
+});
 
 test("browser integration defaults on and preserves an explicit off setting", () => {
   expect(defaultBrowserSettings()).toEqual({

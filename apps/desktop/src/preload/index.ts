@@ -344,16 +344,14 @@ const api = {
     ipcRenderer.on(IPC_CHANNELS.keyboardShortcutsChanged, listener);
     return () => ipcRenderer.off(IPC_CHANNELS.keyboardShortcutsChanged, listener);
   },
-  moriAssistantSnapshot(cursor?: string): Promise<MoriAssistantSnapshot> { return ipcRenderer.invoke(MORI.snapshot, cursor); },
+  moriAssistantSnapshot(cursor?: string, includeFeed?: boolean): Promise<MoriAssistantSnapshot> { return ipcRenderer.invoke(MORI.snapshot, cursor, includeFeed); },
   moriAssistantSaveSettings(settings: MoriAssistantSettings): Promise<MoriAssistantSnapshot> { return ipcRenderer.invoke(MORI.saveSettings, settings); },
-  moriAssistantSend(text: string, commandId: string): Promise<{ accepted: true }> { return ipcRenderer.invoke(MORI.send, { text, commandId }); },
+  moriAssistantSend(text: string, commandId: string, attachments?: PromptImageAttachment[]): Promise<{ accepted: true }> { return ipcRenderer.invoke(MORI.send, { text, commandId, attachments }); },
   moriAssistantCancel(): Promise<void> { return ipcRenderer.invoke(MORI.cancel); },
   moriAssistantSetDraft(text: string): Promise<void> { return ipcRenderer.invoke(MORI.draft, text); },
   moriAssistantNewSession(): Promise<void> { return ipcRenderer.invoke(MORI.newSession); },
   moriAssistantSelectSession(id: string): Promise<void> { return ipcRenderer.invoke(MORI.selectSession, id); },
   moriAssistantRespond(id: string, answer: string): Promise<void> { return ipcRenderer.invoke(MORI.respond, { id, answer }); },
-  moriAssistantFloating(visible: boolean): Promise<void> { return ipcRenderer.invoke(MORI.floating, visible); },
-  moriAssistantToggleFloating(): Promise<void> { return ipcRenderer.invoke(MORI.toggleFloating); },
   moriAssistantShowMain(): Promise<void> { return ipcRenderer.invoke(MORI.show); },
   moriAssistantOpenTask(id: string): Promise<void> { return ipcRenderer.invoke(MORI.openTask, id); },
   moriAssistantBindWechat(): Promise<void> { return ipcRenderer.invoke(MORI.wechatBind); },

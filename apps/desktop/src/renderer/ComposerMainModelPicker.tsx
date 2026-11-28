@@ -26,7 +26,7 @@ type Account = { id: string; name: string; available?: boolean; statusLabel?: st
 type PickerModel = { id: string; name: string; candidateModelId?: string;
   supportsFast?: boolean;
   reasoningEfforts?: ThinkingEffort[]; reasoningUnknown?: boolean; unsupportedCatalogEfforts?: string[] };
-type ProviderOption = { id: Source; name: string; color?: string; icon?: string; models: PickerModel[] };
+export type ComposerModelProviderOption = { id: Source; name: string; color?: string; icon?: string; models: PickerModel[] };
 const THINKING_EFFORTS: readonly ThinkingEffort[] = ["off", "low", "medium", "high", "xhigh", "max"];
 function catalogThinkingEfforts(levels: readonly string[]): ThinkingEffort[] {
   return [...new Set(levels.map((value) => value === "none" ? "off" : value)
@@ -74,8 +74,8 @@ export function buildMainModelProviderOptions(
   candidates: readonly CommitModelOptionView[],
   loginModels: readonly { modelId: string; displayName: string; reasoningEfforts?: string[]; supportsFast?: boolean }[],
   includeLogin: boolean,
-): ProviderOption[] {
-  const custom = new Map<string, ProviderOption>();
+): ComposerModelProviderOption[] {
+  const custom = new Map<string, ComposerModelProviderOption>();
   for (const candidate of candidates) {
     if (!candidate.candidateModelId || candidate.providerId === "openai" ||
       candidate.providerId === "eco-coding-chatgpt") continue;
@@ -122,6 +122,7 @@ export function ComposerMainModelPicker({
   onClear,
   onManageAccounts,
   allowModelRefresh = false,
+  providerOptions,
 }: {
   anchorRef: RefObject<HTMLElement | null>;
   model?: ModelRef | undefined;
@@ -135,6 +136,8 @@ export function ComposerMainModelPicker({
   onClear?: (() => void | Promise<void>) | undefined;
   onManageAccounts?: (() => void) | undefined;
   allowModelRefresh?: boolean;
+  /** A caller-owned catalog whose accounts are managed outside the Composer. */
+  providerOptions?: readonly ComposerModelProviderOption[] | undefined;
   openRequest?: number;
   disabled?: boolean | undefined;
   readOnly?: boolean | undefined;
@@ -177,6 +180,7 @@ export function ComposerMainModelPicker({
   const [accountModelsLoading, setAccountModelsLoading] = useState(false);
   const switchAccountIntent = useRef(false);
   const includeLogin = purpose === "subagent" || (purpose === "main" && coreKind === "codex");
+  const managedCatalog = providerOptions !== undefined;
   const supportsThinking = purpose === "main" || purpose === "subagent";
   const selectionLabel = t(purpose === "subagent" ? "composer.route.subagentModel" : purpose === "main" ? "composer.route.mainModel" : purpose === "auxiliary"
     ? "composer.route.auxiliaryModel" : purpose === "vision" ? "composer.route.visionModel" : "composer.route.approvalModel");
@@ -187,7 +191,7 @@ export function ComposerMainModelPicker({
   const [error, setError] = useState<string>();
 
   useEffect(() => {
-    if (!model?.providerId || !window.eco) return;
+    if (managedCatalog || !model?.providerId || !window.eco) return;
     let cancelled = false;
     if (model.providerId === "eco-coding-chatgpt") {
       void window.eco.chatGptSubscriptionAccountsList().then((accounts) => {
@@ -208,7 +212,7 @@ export function ComposerMainModelPicker({
       }).catch((cause: unknown) => { if (!cancelled) setError(String(cause)); });
     }
     return () => { cancelled = true; };
-  }, [model?.providerId, purpose, includeLogin]);
+  }, [model?.providerId, purpose, includeLogin, managedCatalog]);
 
   useEffect(() => {
     if (!open) return;
@@ -221,7 +225,7 @@ export function ComposerMainModelPicker({
   }, [open, model?.providerId, model?.accountId]);
 
   useEffect(() => {
-    if (!open || !window.eco) return;
+    if (managedCatalog || !open || !window.eco) return;
     let cancelled = false;
     const eco = window.eco;
     loadedAccountSourcesRef.current.clear();
@@ -278,7 +282,7 @@ export function ComposerMainModelPicker({
     });
 
     return () => { cancelled = true; };
-  }, [open, purpose, includeLogin]);
+  }, [open, purpose, includeLogin, managedCatalog]);
 
   const refreshLoginModels = async () => {
     const eco = window.eco;
@@ -331,7 +335,7 @@ export function ComposerMainModelPicker({
   }, [open, source, loginAccountIds, purpose, includeLogin]);
 
   useEffect(() => {
-    if (!open || source === "login" || source === "oauth" || !source || !window.eco) return;
+    if (managedCatalog || !open || source === "login" || source === "oauth" || !source || !window.eco) return;
     let cancelled = false;
     void window.eco.listCandidateModels(source).then((models) => {
       if (!cancelled) {
@@ -346,13 +350,13 @@ export function ComposerMainModelPicker({
       }
     });
     return () => { cancelled = true; };
-  }, [open, source]);
+  }, [open, source, managedCatalog]);
 
-  const providers = useMemo(() => buildMainModelProviderOptions(candidates, loginModels,
-    includeLogin), [candidates, loginModels, includeLogin]);
+  const providers = useMemo(() => providerOptions ?? buildMainModelProviderOptions(candidates, loginModels,
+    includeLogin), [candidates, loginModels, includeLogin, providerOptions]);
   const selectedProvider = providers.find((provider) => provider.id === source);
   const accountMode = modelPickerAccountMode(source, purpose);
-  const accountSource = accountMode === "select";
+  const accountSource = !managedCatalog && accountMode === "select";
   const horizontalAccounts = source === "login" && accountSource;
   const accounts = !accountSource ? [] : source === "login" ? loginAccounts : oauthAccounts;
 

@@ -94,6 +94,11 @@ export interface ThreadUsageSummary {
 }
 
 export interface WorkspaceFloatingCardsProps {
+  moriBrowser?: {
+    open: boolean;
+    onToggle: () => void;
+    sessionControlsRef: (element: HTMLDivElement | null) => void;
+  };
   worktreeControl?: ReactNode;
   workspace?: WorkspaceInfo;
   workspacePath?: string;
@@ -230,7 +235,7 @@ function subagentRoleLabel(role: string, displayNames?: RuntimeAgentDisplayNames
   return resolveRuntimeAgentName(role, displayNames) ?? resolveSubagentRunDisplayTitle(role);
 }
 
-function WorkspacePanelSection({
+export function WorkspacePanelSection({
   id,
   title,
   summary,
@@ -795,6 +800,7 @@ function HtmlHostWorkspaceCardBody({
 }
 
 export function WorkspaceFloatingCards({
+  moriBrowser,
   worktreeControl,
   workspace,
   workspacePath,
@@ -930,6 +936,26 @@ export function WorkspaceFloatingCards({
   async function handlePullSuccess() {
     setCommitsRefreshKey((current) => current + 1);
     await onPullSuccess?.();
+  }
+
+  if (moriBrowser) {
+    const label = t("moriUi.moriAssistant.browser");
+    return (
+      <section className="workspace-floating-cards" aria-label={t("app.workspacePanel")}>
+        <div className="workspace-floating-cards-sections mori-cards-sections">
+          <div className="workspace-panel-section">
+            <button type="button" className="workspace-resource-row workspace-mori-card-action"
+              aria-expanded={moriBrowser.open}
+              aria-controls={moriBrowser.open ? "task-panel" : undefined}
+              onClick={moriBrowser.onToggle}>
+              <span className="workspace-resource-row-icon" aria-hidden><Globe size={16} /></span>
+              <OverflowFadeText className="workspace-resource-row-title">{label}</OverflowFadeText>
+            </button>
+          </div>
+          <div className="workspace-panel-section" ref={moriBrowser.sessionControlsRef} />
+        </div>
+      </section>
+    );
   }
 
   return (

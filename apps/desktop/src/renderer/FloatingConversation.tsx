@@ -1,3 +1,4 @@
+import { ConversationChatShell } from "./ConversationWorkspaceLayout";
 import { Check, ChevronUp, GripVertical, LoaderCircle, MessageSquare, Minus, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
@@ -82,10 +83,10 @@ export function FloatingConversation({
 
   return (
     <>
-      <div
+      <ConversationChatShell
         ref={conversationRef}
+        landing={landing}
         className={[
-          "codex-chat-shell", landing ? "is-landing" : "is-conversation",
           enabled ? "is-floating-conversation" : "",
           enabled && focus.focused ? "is-floating-active" : "",
           enabled && feedOpen ? "is-floating-feed-open" : "",
@@ -135,7 +136,7 @@ export function FloatingConversation({
         ) : null}
         {children}
         {composer}
-      </div>
+      </ConversationChatShell>
       {!minimized && notification && conversationRef.current ? createPortal(notification, conversationRef.current) : null}
       {enabled && minimized && portalTarget ? createPortal(
         <div className="floating-conversation-launcher">

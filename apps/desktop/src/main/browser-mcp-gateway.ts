@@ -181,6 +181,15 @@ export class BrowserMcpGateway {
       ...(authToken !== undefined ? { authToken } : {}),
       toolName: name,
     });
+    return this.callScopeTool(threadId, name, args, signal);
+  }
+
+  async callScopeTool(
+    threadId: string,
+    name: string,
+    args: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<AgentBrowserMcpToolResult> {
     // Keep calls ordered within a conversation, including tab creation and closure.
     const previous = this.threadCalls.get(threadId) ?? Promise.resolve();
     const call = previous

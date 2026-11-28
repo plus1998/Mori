@@ -1,3 +1,4 @@
+import type { ConversationFeedWindow } from "./conversation-feed-window";
 import type { ConversationMessage } from "@eco/shared";
 import type { ComputerUseActionApprovalMode } from "./computer-use";
 import type { MoriAvatarSettings } from "./mori-avatar";
@@ -81,6 +82,7 @@ export interface MoriAssistantSnapshot {
   currentThreadId?: string;
   draft: string;
   messages: ConversationMessage[];
+  feed?: ConversationFeedWindow;
   hasMoreMessages: boolean;
   messageCursor?: string;
   sourceByMessage: MoriAssistantState["sourceByMessage"];
@@ -122,8 +124,6 @@ export const MORI_ASSISTANT_CHANNELS = {
   newSession: "mori-assistant:new-session",
   selectSession: "mori-assistant:select-session",
   respond: "mori-assistant:respond",
-  floating: "mori-assistant:floating",
-  toggleFloating: "mori-assistant:toggle-floating",
   show: "mori-assistant:show",
   openTask: "mori-assistant:open-task",
   changed: "mori-assistant:changed",

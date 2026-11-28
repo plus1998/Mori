@@ -172,6 +172,8 @@ async function fixture(options: {
   defaultRuntimeConfig?: MoriAssistantDeps["defaultRuntimeConfig"];
   settingsChanged?: MoriAssistantDeps["settingsChanged"];
   manageModels?: MoriAssistantDeps["manageModels"];
+  callBrowserTool?: MoriAssistantDeps["callBrowserTool"];
+  browserSettings?: MoriAssistantDeps["browserSettings"];
 } = {}) {
   const root = await fs.realpath(await temp());
   const executable = path.join(root, "fake-codex");
@@ -181,7 +183,7 @@ async function fixture(options: {
 const readline=require('node:readline');
 const send=x=>process.stdout.write(JSON.stringify(x)+'\\n');
 const epoch=require('node:crypto').randomUUID();
-let thread='native-assistant-'+epoch, turn=0, text='', computer, tasks, models, scheduling, mcp, accountId;
+let thread='native-assistant-'+epoch, turn=0, text='', computer, tasks, models, scheduling, browser, mcp, accountId;
 const callMcp=async(server,name,args,quotaAfter=false)=>{
  const headers={...server.http_headers,'Content-Type':'application/json','Accept':'application/json, text/event-stream'};
  const init=await fetch(server.url,{method:'POST',headers,body:JSON.stringify({jsonrpc:'2.0',id:'init',method:'initialize',params:{protocolVersion:'2025-03-26',capabilities:{},clientInfo:{name:'test',version:'1'}}})});
@@ -228,6 +230,7 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
   models=m.params.config?.mcp_servers?.mori_models;
   scheduling=m.params.config?.mcp_servers?.mori_scheduling;
   mcp=m.params.config?.mcp_servers?.mori_mcp;
+  browser=m.params.config?.mcp_servers?.mori_browser;
   require('node:fs').appendFileSync(${JSON.stringify(path.join(root, "runtime-workspaces.jsonl"))},JSON.stringify({cwd:process.cwd(),threadCwd:m.params.cwd,method:m.method,taskTools:tasks?.enabled_tools,modelTools:models?.enabled_tools,schedulingTools:scheduling?.enabled_tools,model:m.params.model,modelProvider:m.params.modelProvider})+'\\n');
   result={thread:{id:thread}};
  }
@@ -243,7 +246,7 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
   }
   else if(text.startsWith('mcp-tool:')||text.startsWith('activity-mcp-tool:')){
    const request=JSON.parse(text.slice(text.indexOf('mcp-tool:')+'mcp-tool:'.length).split('\\n')[0]);
-   callMcp(mcp?.enabled_tools.includes(request.name)?mcp:computer?.enabled_tools.includes(request.name)?computer:scheduling?.enabled_tools.includes(request.name)?scheduling:models?.enabled_tools.includes(request.name)?models:tasks,request.name,request.args).catch(error=>send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:String(error)}}}}));
+   callMcp(browser?.enabled_tools.includes(request.name)?browser:mcp?.enabled_tools.includes(request.name)?mcp:computer?.enabled_tools.includes(request.name)?computer:scheduling?.enabled_tools.includes(request.name)?scheduling:models?.enabled_tools.includes(request.name)?models:tasks,request.name,request.args).catch(error=>send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:String(error)}}}}));
   }
   else if(text.includes('SCHEDULE_TOOL:')){
    const request=JSON.parse(text.slice(text.indexOf('SCHEDULE_TOOL:')+'SCHEDULE_TOOL:'.length));
@@ -341,6 +344,8 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
   mcpStore.initialize();
   const service = new MoriAssistantService({
     mcp: new MoriAssistantMcp(mcpStore, new McpHubGateway()),
+    ...(options.callBrowserTool ? { callBrowserTool: options.callBrowserTool } : {}),
+    ...(options.browserSettings ? { browserSettings: options.browserSettings } : {}),
     schedules: schedulingStore,
     notifyScheduled: async (threadId, notification, text, id) => {
       if (notificationError) throw new Error(notificationError);
@@ -911,6 +916,40 @@ async function assistantTool(
   expect(tools[0]?.name).toBe(name);
   return tools[0]!;
 }
+
+test("Mori browser tools are available after resuming a conversation and honor browser open approval", async () => {
+  const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
+  const f = await fixture({
+    browserSettings: () => ({ openApprovalMode: "always_ask", agentIntegrationEnabled: true }),
+    callBrowserTool: async (name, args) => {
+      calls.push({ name, args });
+      return "fixture-browser-tab";
+    },
+  });
+  try {
+    await f.service.send("开始对话");
+    const threadId = f.service.store.state.currentThreadId!;
+    await f.service.cancel();
+    await f.service.newSession();
+    await f.service.selectSession(threadId);
+    const args = { url: "https://example.test" };
+    const pending = assistantTool(f, "agent_browser_tab_new", args);
+    const approval = await waitForApproval(f.service);
+    expect(approval.kind).toBe("approval");
+    expect(calls).toEqual([]);
+    await f.service.respond(approval.id, "允许");
+    expect(await pending).toMatchObject({ status: "completed", output: "fixture-browser-tab" });
+    expect(calls).toEqual([{ name: "agent_browser_tab_new", args }]);
+    const toolResult = JSON.parse((await fs.readFile(path.join(f.root, "runtime-tool-results.jsonl"), "utf8")).trim());
+    expect(toolResult.result.content).toEqual([{ type: "text", text: "fixture-browser-tab" }]);
+    const snapshot = await f.service.snapshot(undefined, true);
+    expect(snapshot.feed?.conversationId).toBe(threadId);
+    expect(snapshot.feed?.tools.some(tool => tool.name === "agent_browser_tab_new")).toBe(true);
+  } finally {
+    await f.service.close();
+    f.db.close();
+  }
+});
 
 async function assistantMcpServer(f: Awaited<ReturnType<typeof fixture>>) {
   const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
@@ -2174,6 +2213,15 @@ test("existing task prompts stay hidden across history pages without hiding user
     expect(emptyPages).toBeGreaterThan(0);
     expect(visible).toEqual([quote, `收到：${quote}`, "允许"]);
     expect(v2.getMessage(threadId, "mori-user-legacy-task-0")?.body).toContain("原始 JSON");
+    const feedVisible: string[] = [];
+    let feedCursor: string | undefined;
+    do {
+      const { feed } = await f.service.snapshot(feedCursor, true);
+      expect(feed?.conversationId).toBe(threadId);
+      feedVisible.unshift(...(feed?.messages.map(message => message.body) ?? []));
+      feedCursor = feed?.olderCursor;
+    } while (feedCursor);
+    expect(feedVisible).toEqual(visible);
     v2.validateIntegrity(threadId);
   } finally {
     await f.service.close();
@@ -2318,7 +2366,7 @@ async function waitForApproval(service: MoriAssistantService) {
     if (input) return input;
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
-  throw new Error("Computer Use approval did not arrive");
+  throw new Error("Mori approval did not arrive");
 }
 
 test("Mori screenshot MCP restores a missing runtime config once and reuses it after resume", async () => {

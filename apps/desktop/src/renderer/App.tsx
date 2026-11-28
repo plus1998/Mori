@@ -1,3 +1,4 @@
+import { ConversationWorkspaceLayout } from "./ConversationWorkspaceLayout";
 import type { ConversationFeedWindowRequest } from "../shared/conversation-feed-window";
 import { boundConversationFeedState } from "./conversation-v2-feed-window-state";
 import { mergeTimelineFeedWindow } from "./conversation-v2-feed-scroll-state";
@@ -25,7 +26,7 @@ import { BrowserSelectionPreview } from "./BrowserSelectionPreview";
 import { FollowUpQueuePanel } from "./FollowUpQueuePanel";
 import { ComposerPromptCacheBaseline } from "./composer-prompt-cache-baseline";
 import { startTaskPanelResizeSession } from "./task-panel-resize-session";
-import { BROWSER_SELECTION_INSERT_EVENT, BROWSER_SELECTION_REVEAL_EVENT } from "./browser-selection-events";
+import { BROWSER_SELECTION_INSERT_EVENT, BROWSER_SELECTION_REVEAL_EVENT, MORI_BROWSER_ATTACH_EVENT } from "./browser-selection-events";
 import { CodexQuotaReminder } from "./CodexQuotaReminder";
 import { isCodexAuthThread, codexAccountIdForThread, withCodexLoginAccount } from "../shared/codex-auth-thread";
 import {
@@ -129,6 +130,7 @@ import {
   defaultBrowserSettings,
   isBrowserTaskTabId,
   parseBrowserTaskTabId,
+  MORI_BROWSER_SCOPE_ID,
 } from "../shared/browser";
 import { deriveSkillsEnabled, type ProjectSkillsSettingsSnapshot } from "../shared/composer-skills-settings";
 import type { ComputerUseSettingsSnapshot } from "../shared/computer-use";
@@ -421,7 +423,8 @@ import {
   BROWSER_SCREENSHOT_CAPTURED_EVENT,
   type BrowserScreenshotCaptured,
 } from "./browser-screenshot-events";
-import { ImageLightbox } from "./image-lightbox";
+import { ComposerSurface } from "./ComposerSurface";
+import { ComposerAttachmentStrip } from "./ComposerAttachmentStrip";
 import {
   LazyActivityLogView,
   LazyAsrSettingsPanel,
@@ -1299,6 +1302,7 @@ function ActivityUserMessageNavigator({
 
 function App() {
   const [moriOpen, setMoriOpen] = useState(false);
+  const [moriCardsTarget, setMoriCardsTarget] = useState<HTMLDivElement | null>(null);
   const moriOpenRef = useRef(false);
   useLayoutEffect(() => { moriOpenRef.current = moriOpen; }, [moriOpen]);
   const moriProjectOpenRef = useRef<(projectPath: string) => void>(() => {});
@@ -1761,8 +1765,6 @@ function App() {
   const [prompt, setPrompt] = useState("");
   const [composerRewindTarget, setComposerRewindTarget] = useState<ComposerRewindTarget>();
   const [composerAttachments, setComposerAttachments] = useState<ComposerImageAttachment[]>([]);
-  const [composerLightboxId, setComposerLightboxId] = useState<string | null>(null);
-  const closeComposerLightbox = useCallback(() => setComposerLightboxId(null), []);
   const [plannerCapability, setPlannerCapability] = useState<RouteCapabilityHint>();
   const [composerImageNotice, setComposerImageNotice] = useState<string>();
   const [isOpening, setIsOpening] = useState(false);
@@ -4048,7 +4050,8 @@ function App() {
     }
     return getProjectTerminalState(terminalByProject, activeWorkspacePath);
   }, [activeWorkspacePath, terminalByProject]);
-  const browserScopeId = activeThread?.id ?? browserPersonalScopeId(currentProjectPath);
+  const browserThreadId = moriOpen ? MORI_BROWSER_SCOPE_ID : activeThread?.id;
+  const browserScopeId = browserThreadId ?? browserPersonalScopeId(currentProjectPath);
   const browserScopeIdRef = useRef(browserScopeId);
   browserScopeIdRef.current = browserScopeId;
   const browserInstanceIds = useBrowserInstanceIds(browserScopeId);
@@ -4248,7 +4251,7 @@ function App() {
     }
   }, [imageGalleryOpen, imageGalleryQueue.length]);
   const workspacePanelResponsiveDefaultOpen = Boolean(
-    activeThread && shouldAutoOpenWorkspacePanel(activityWorkspaceLayoutMode),
+    (moriOpen || activeThread) && shouldAutoOpenWorkspacePanel(activityWorkspaceLayoutMode),
   );
   const workspacePanelResolvedOpen = workspacePanelOpenByScope[browserScopeId] ?? workspacePanelResponsiveDefaultOpen;
   useLayoutEffect(() => {
@@ -4320,14 +4323,14 @@ function App() {
     });
   }, [activeWorkspacePath, currentProjectName, currentProjectPath, storedTerminalByProject]);
   const toggleWorkspacePanelForCurrentProject = useCallback(() => {
-    if (!currentProjectPath) {
+    if (!moriOpen && !currentProjectPath) {
       return;
     }
     setWorkspacePanelOpenByScope((current) => ({
       ...current,
       [browserScopeId]: !(current[browserScopeId] ?? workspacePanelResponsiveDefaultOpen),
     }));
-  }, [browserScopeId, currentProjectPath, workspacePanelResponsiveDefaultOpen]);
+  }, [browserScopeId, currentProjectPath, moriOpen, workspacePanelResponsiveDefaultOpen]);
   const pendingPlan = activeThread ? pendingPlansByThread[activeThread.id] : undefined;
   const approvedPlan = activeThread ? approvedPlansByThread[activeThread.id] : undefined;
   const taskPanelPlan = pendingPlan ?? approvedPlan;
@@ -4351,11 +4354,6 @@ function App() {
   composerEditorKeyRef.current = composerEditorKey;
   const composerEditorTextRef = useRef(composerEditorText);
   composerEditorTextRef.current = composerEditorText;
-  const composerPreviewAttachments = composerEditorImages.filter(attachment => attachment.previewUrl);
-  const composerLightboxIndex = composerPreviewAttachments.findIndex(attachment => attachment.id === composerLightboxId);
-  const composerLightbox = composerPreviewAttachments[composerLightboxIndex];
-  const composerLightboxNumber = composerLightbox ? composerEditorImages.indexOf(composerLightbox) + 1 : 0;
-  const composerLightboxAlt = `${t("app.pastedImages")} ${composerLightboxNumber}`;
   const attentionItems = useMemo(
     () =>
       visibleSidebarAttentionItems(
@@ -6197,7 +6195,6 @@ function App() {
           : undefined,
       );
       setComposerImageNotice(undefined);
-      setComposerLightboxId(null);
       prevComposerContextKeyRef.current = composerContextKey;
 
       const requestId = ++composerDraftLoadRequestRef.current;
@@ -6802,7 +6799,7 @@ function App() {
   useEffect(() => {
     void window.eco
       ?.browserSetUiScope?.({
-        threadId: activeThread?.id ?? null,
+        threadId: browserThreadId ?? null,
         ...(currentProjectPath ? { workspacePath: currentProjectPath } : {}),
       })
       .then(() => {
@@ -6811,7 +6808,7 @@ function App() {
           void window.eco?.browserSetVisible?.({ visible: false });
         }
       });
-  }, [activeThread?.id, currentProjectPath]);
+  }, [browserThreadId, currentProjectPath]);
 
   useEffect(() => {
     const unsubscribe = browserStateStore.onStateChange((state) => {
@@ -6991,7 +6988,7 @@ function App() {
     const eco = window.eco;
     const state = browserStateStore.getState();
     const scopeId = browserScopeIdRef.current;
-    if (!eco || !currentProjectPath || state?.uiScopeId !== scopeId || browserSplitBusy) return;
+    if (!eco || (!currentProjectPath && !browserThreadId) || state?.uiScopeId !== scopeId || browserSplitBusy) return;
     if (!state.instances.some(instance => instance.id === browserId)) return;
     const otherId = openTaskPanelTabIds.map(id => parseBrowserTaskTabId(id)).find(id =>
       id && id !== browserId && state.instances.some(instance => instance.id === id));
@@ -7004,7 +7001,7 @@ function App() {
     try {
       const next = await eco.browserOpen({
         newBrowser: true, reveal: false,
-        ...(activeThread?.id ? { threadId: activeThread.id } : { workspacePath: currentProjectPath }),
+        ...(browserThreadId ? { threadId: browserThreadId } : currentProjectPath ? { workspacePath: currentProjectPath } : {}),
       });
       if (request !== browserSplitRequestRef.current || scopeId !== browserScopeIdRef.current || next.uiScopeId !== scopeId) return;
       const newId = next.focusedBrowserId;
@@ -7021,12 +7018,12 @@ function App() {
     } finally {
       if (request === browserSplitRequestRef.current) setBrowserSplitBusy(false);
     }
-  }, [activeThread?.id, browserSplit, browserSplitBusy, currentProjectPath, openTaskPanelTabIds, selectBrowserTaskTab, showAppMessageError, t]);
+  }, [browserThreadId, browserSplit, browserSplitBusy, currentProjectPath, openTaskPanelTabIds, selectBrowserTaskTab, showAppMessageError, t]);
 
   const openBrowserTaskPanel = useCallback(
     (options?: string | { browserId?: string; url?: string; webChatSiteId?: string }) => {
       const requestedScopeId = browserScopeIdRef.current;
-      if (!currentProjectPath) {
+      if ((!currentProjectPath && !browserThreadId)) {
         return;
       }
       const resolved = typeof options === "string" ? { browserId: options } : (options ?? {});
@@ -7054,7 +7051,7 @@ function App() {
           newBrowser: true,
           ...(resolved.webChatSiteId ? { webChatSiteId: resolved.webChatSiteId } : {}),
           ...(resolved.url ? { url: resolved.url } : {}),
-          ...(activeThread?.id ? { threadId: activeThread.id } : { workspacePath: currentProjectPath }),
+          ...(browserThreadId ? { threadId: browserThreadId } : currentProjectPath ? { workspacePath: currentProjectPath } : {}),
         })
         .then((state) => {
           if (
@@ -7071,13 +7068,13 @@ function App() {
         })
         .catch((error) => showAppMessageError(error instanceof Error ? error.message : String(error)));
     },
-    [activeThread?.id, currentProjectPath, revealTaskPanel, selectBrowserTaskTab, showAppMessageError],
+    [browserThreadId, currentProjectPath, revealTaskPanel, selectBrowserTaskTab, showAppMessageError],
   );
 
   const navigateNewTaskPanelTab = useCallback(
     async (sourceTabId: string, url: string) => {
       const eco = window.eco;
-      if (!eco || !currentProjectPath || pendingNewTabNavigationsRef.current.has(sourceTabId)) return;
+      if (!eco || (!currentProjectPath && !browserThreadId) || pendingNewTabNavigationsRef.current.has(sourceTabId)) return;
       const requestedScopeId = browserScopeIdRef.current;
       pendingNewTabNavigationsRef.current.add(sourceTabId);
       try {
@@ -7085,7 +7082,7 @@ function App() {
           url,
           reveal: false,
           newBrowser: true,
-          ...(activeThread?.id ? { threadId: activeThread.id } : { workspacePath: currentProjectPath }),
+          ...(browserThreadId ? { threadId: browserThreadId } : currentProjectPath ? { workspacePath: currentProjectPath } : {}),
         });
         if (next.uiScopeId !== requestedScopeId || requestedScopeId !== browserScopeIdRef.current) return;
         const browserId = next.focusedBrowserId;
@@ -7107,7 +7104,7 @@ function App() {
         }
       }
     },
-    [activeThread?.id, currentProjectPath, showAppMessageError],
+    [browserThreadId, currentProjectPath, showAppMessageError],
   );
 
   const detachTaskPanelBrowserTab = useCallback((tabId: string) => {
@@ -7121,7 +7118,7 @@ function App() {
   }, [showAppMessageError]);
 
   const toggleTaskPanelForCurrentProject = useCallback(() => {
-    if (!currentProjectPath) {
+    if (!currentProjectPath && !browserThreadId) {
       return;
     }
     if (taskDrawerOpen) {
@@ -7149,6 +7146,7 @@ function App() {
     revealTaskPanel();
   }, [
     activeSubagentCards,
+    browserThreadId,
     currentProjectPath,
     dismissTaskPanel,
     openBrowserTaskPanel,
@@ -7157,11 +7155,23 @@ function App() {
     taskDrawerOpen,
   ]);
 
+  const [pendingWebChatItem, setPendingWebChatItem] = useState<WebChatItem>();
+  useEffect(() => {
+    if (moriOpen || !browserScopeReady || !pendingWebChatItem) return;
+    setPendingWebChatItem(undefined);
+    openBrowserTaskPanel({ url: pendingWebChatItem.url, webChatSiteId: pendingWebChatItem.id });
+  }, [browserScopeReady, moriOpen, openBrowserTaskPanel, pendingWebChatItem]);
+
   const openWebChatItem = useCallback(
     (item: WebChatItem) => {
+      if (moriOpen) {
+        setPendingWebChatItem(item);
+        setMoriOpen(false);
+        return;
+      }
       openBrowserTaskPanel({ url: item.url, webChatSiteId: item.id });
     },
-    [openBrowserTaskPanel],
+    [moriOpen, openBrowserTaskPanel],
   );
 
   const toggleBrowserForCurrentProject = useCallback(() => {
@@ -7241,8 +7251,8 @@ function App() {
         toggleFileTreeForCurrentProject();
         return;
       case "toggle-browser":
-        setMoriOpen(false);
-        toggleBrowserForCurrentProject();
+        if (moriOpen) toggleTaskPanelForCurrentProject();
+        else toggleBrowserForCurrentProject();
         return;
       default: {
         const exhaustiveCommand: never = command;
@@ -8014,7 +8024,7 @@ function App() {
   );
 
   useLayoutEffect(() => {
-    if (!currentProjectPath || !activeThread) {
+    if (!moriOpen && (!currentProjectPath || !activeThread)) {
       setActivityWorkspaceLayoutMode("feed-only");
       return undefined;
     }
@@ -8049,7 +8059,7 @@ function App() {
       observer.disconnect();
       window.removeEventListener("resize", update);
     };
-  }, [activeThread?.id, currentProjectPath]);
+  }, [activeThread?.id, currentProjectPath, moriOpen]);
 
   useLayoutEffect(() => {
     if (!currentProjectPath || !activeThread) {
@@ -10584,7 +10594,7 @@ function App() {
   const openTaskPanelHomeTool = useCallback(
     async (sourceTabId: string, tool: TaskPanelHomeTool) => {
       const eco = window.eco;
-      if (!eco) return;
+      if (!eco || moriOpenRef.current) return;
       const browserId = parseBrowserTaskTabId(sourceTabId);
       if (browserId && replacingBrowserHomeIdsRef.current.has(browserId)) return;
       if (browserId) replacingBrowserHomeIdsRef.current.add(browserId);
@@ -12567,13 +12577,13 @@ function App() {
   }
 
   const showLanding = !activeThread;
-  const showWorkspacePanel = Boolean(currentProjectPath);
+  const showWorkspacePanel = moriOpen || Boolean(currentProjectPath);
   useEffect(() => {
     if (window.eco?.platform !== "win32" && window.eco?.platform !== "linux") {
       return;
     }
-    void window.eco.setWindowTitlebarMode(showLanding ? "landing" : "conversation");
-  }, [showLanding]);
+    void window.eco.setWindowTitlebarMode(showLanding && !moriOpen ? "landing" : "conversation");
+  }, [moriOpen, showLanding]);
   const workspaceCardsLayoutMode = workspacePanelLayoutForMode(activityWorkspaceLayoutMode);
   const workspaceCardsPanelOpen = Boolean(showWorkspacePanel && workspacePanelResolvedOpen);
   const codexBackgroundTerminalsForActiveThread = useMemo(
@@ -12589,7 +12599,7 @@ function App() {
     [activeThread?.id, claudeBackgroundTasks],
   );
   useEffect(() => {
-    if (!workspaceCardsPanelOpen && !runningResourcesOpen) {
+    if ((!workspaceCardsPanelOpen || moriOpen) && !runningResourcesOpen) {
       return;
     }
     void refreshCodexBackgroundTerminals();
@@ -12611,12 +12621,12 @@ function App() {
     workspaceCardsPanelOpen,
   ]);
   useEffect(() => {
-    if (showWorkspacePanel) {
+    if (showWorkspacePanel && !moriOpen) {
       void refreshGitStatus();
     }
-  }, [showWorkspacePanel, workspaceCardsPanelOpen, activeThread?.id, refreshGitStatus]);
+  }, [moriOpen, showWorkspacePanel, workspaceCardsPanelOpen, activeThread?.id, refreshGitStatus]);
   const workspaceCardsDockedLayout = Boolean(
-    workspaceCardsPanelOpen && !showLanding && workspaceCardsLayoutMode === "docked",
+    workspaceCardsPanelOpen && (moriOpen || !showLanding) && workspaceCardsLayoutMode === "docked",
   );
   const taskPanelOpen = Boolean(showWorkspacePanel && taskDrawerOpen);
   const taskPanelLayoutOpen = Boolean(showWorkspacePanel && taskPanelLayoutPresent);
@@ -12629,13 +12639,18 @@ function App() {
   const chromeFsSlotOpen = taskPanelPhase === "open" || taskPanelPhase === "fullscreen";
   const activityUserMessageNavHidden = !activityMessageNavSpaceVisible;
   const activityFeedPanelLayout = activityWorkspaceLayoutMode === "feed-panel";
+  const conversationWorkspaceLayout = {
+    hasWorkspacePanel: showWorkspacePanel,
+    cardsDocked: workspaceCardsDockedLayout,
+    feedPanelLayout: activityFeedPanelLayout,
+  };
   const showWorkspaceActionGroupA = shouldShowWorkspaceActionGroupA({
     settingsOpen,
-    showWorkspacePanel,
+    showWorkspacePanel: showWorkspacePanel && !moriOpen,
   });
   const showPanelChromeGroupB = shouldShowPanelChromeGroupB({
     settingsOpen,
-    showWorkspacePanel,
+    showWorkspacePanel: showWorkspacePanel && (!moriOpen || taskPanelLayoutOpen),
   });
   const rightPanelStyle = {
     "--workspace-panel-width": `${WORKSPACE_CARDS_PANEL_WIDTH_PX}px`,
@@ -12692,7 +12707,7 @@ function App() {
             )}
           </button>
         </span>
-        <button
+        {!moriOpen ? <button
           type="button"
           className={
             currentTerminalState?.open ? "codex-main-toolbar-button is-active" : "codex-main-toolbar-button"
@@ -12704,7 +12719,7 @@ function App() {
           aria-controls="terminal-panel"
         >
           <PanelBottom size={15} aria-hidden />
-        </button>
+        </button> : null}
         <button
           type="button"
           className={taskPanelOpen ? "codex-main-toolbar-button is-active" : "codex-main-toolbar-button"}
@@ -12720,6 +12735,24 @@ function App() {
     ) : null;
 
   // A group (workspace): web chat + workpanel — rides the feed topbar. Hidden on settings.
+  const renderWorkspaceCardsToggle = () => (
+    <button
+      type="button"
+      className={
+        workspaceCardsPanelOpen ? "codex-main-toolbar-button is-active" : "codex-main-toolbar-button"
+      }
+      onClick={toggleWorkspacePanelForCurrentProject}
+      title={workspaceCardsPanelOpen ? t("app.workspaceCardsCollapse") : t("app.workspaceCardsOpen")}
+      aria-label={
+        workspaceCardsPanelOpen ? t("app.workspaceCardsCollapse") : t("app.workspaceCardsOpen")
+      }
+      aria-expanded={workspaceCardsPanelOpen}
+      aria-controls="workspace-cards-panel"
+    >
+      <SlidersHorizontal size={15} aria-hidden />
+    </button>
+  );
+
   const renderWorkspaceTopbarActions = () =>
     showWorkspaceActionGroupA ? (
       <div className="codex-main-topbar-actions" aria-label={t("app.workspaceControls")}>
@@ -12782,21 +12815,7 @@ function App() {
             onSelect={openWebChatItem}
             onListChange={setWebChatList}
           />
-          <button
-            type="button"
-            className={
-              workspaceCardsPanelOpen ? "codex-main-toolbar-button is-active" : "codex-main-toolbar-button"
-            }
-            onClick={toggleWorkspacePanelForCurrentProject}
-            title={workspaceCardsPanelOpen ? t("app.workspaceCardsCollapse") : t("app.workspaceCardsOpen")}
-            aria-label={
-              workspaceCardsPanelOpen ? t("app.workspaceCardsCollapse") : t("app.workspaceCardsOpen")
-            }
-            aria-expanded={workspaceCardsPanelOpen}
-            aria-controls="workspace-cards-panel"
-          >
-            <SlidersHorizontal size={15} aria-hidden />
-          </button>
+          {renderWorkspaceCardsToggle()}
         </div>
       </div>
     ) : null;
@@ -12834,9 +12853,10 @@ function App() {
             open={taskPanelLayoutOpen}
             surfaceActive={taskPanelOpen && !taskPanelExiting}
             fullscreen={taskPanelFullscreenOpen}
-            cards={activeSubagentCards}
+            browserOnly={moriOpen}
+            cards={moriOpen ? [] : activeSubagentCards}
             v2Only={Boolean(activeConversationV2)}
-            {...(taskPanelPlan && { plan: taskPanelPlan })}
+            {...(!moriOpen && taskPanelPlan && { plan: taskPanelPlan })}
             activeTab={taskPanelActiveTab}
             openTabIds={openTaskPanelTabIds}
             onReorderTabs={(source, target, position) =>
@@ -13079,6 +13099,7 @@ function App() {
     const insert = (event: Event) => {
       const selection = (event as CustomEvent<BrowserSelection>).detail;
       if (!selection || selection.scopeId !== browserScopeIdRef.current) return;
+      if (moriOpenRef.current) { setTaskPanelFullscreen(false); return; }
       if (composerDisabled) { showAppMessageError(t("browser.selection.composerDisabled")); return; }
       const editorKey = composerEditorKeyRef.current;
       const current = composerEditorTextRef.current;
@@ -13106,9 +13127,12 @@ function App() {
       setSelectedSubagentAgentId(undefined);
       revealTaskPanel();
     };
+    const attachMoriBrowser = () => setTaskPanelFullscreen(false);
+    window.addEventListener(MORI_BROWSER_ATTACH_EVENT, attachMoriBrowser);
     window.addEventListener(BROWSER_SELECTION_INSERT_EVENT, insert);
     window.addEventListener(BROWSER_SELECTION_REVEAL_EVENT, reveal);
     return () => {
+      window.removeEventListener(MORI_BROWSER_ATTACH_EVENT, attachMoriBrowser);
       window.removeEventListener(BROWSER_SELECTION_INSERT_EVENT, insert);
       window.removeEventListener(BROWSER_SELECTION_REVEAL_EVENT, reveal);
     };
@@ -13534,29 +13558,11 @@ function App() {
           }
           composer={
             asrSession.active ? (
-              <div
-                className={[
-                  "codex-composer",
-                  "is-voice-recording",
-                  composerCompact ? "is-compact" : "",
-                  composerIconOnly ? "is-icon-only" : "",
-                ]
-                  .filter(Boolean)
-                  .join(" ")}
-                ref={composerAnchorRef}
-              >
+              <ComposerSurface ref={composerAnchorRef} compact={composerCompact} iconOnly={composerIconOnly} voiceRecording>
                 <AsrVoiceComposer session={asrSession} />
-              </div>
+              </ComposerSurface>
             ) : (
-              <div
-                className={[
-                  "codex-composer",
-                  composerCompact ? "is-compact" : "",
-                  composerIconOnly ? "is-icon-only" : "",
-                ]
-                  .filter(Boolean)
-                  .join(" ")}
-                ref={composerAnchorRef}
+              <ComposerSurface ref={composerAnchorRef} compact={composerCompact} iconOnly={composerIconOnly}
                 onDragOver={handleComposerDragOver}
                 onDrop={handleComposerDrop}
               >
@@ -13604,68 +13610,12 @@ function App() {
                       onDismiss={() => void dismissPendingClarification()}
                     />
                   ) : null}
-                  {composerEditorImages.length > 0 ? (
-                    <ul className="composer-attachments" aria-label={t("app.pastedImages")}>
-                      {composerEditorImages.map((attachment, index) => {
-                        const alt = `${t("app.pastedImages")} ${index + 1}`;
-                        const openLabel = t("app.openPastedImage", { count: index + 1 });
-                        return (
-                          <li key={attachment.id} className="composer-attachment">
-                            <button
-                              type="button"
-                              className="composer-attachment-preview"
-                              disabled={!attachment.previewUrl}
-                              onClick={() => {
-                                if (!attachment.previewUrl) return;
-                                setComposerLightboxId(attachment.id);
-                              }}
-                              aria-label={attachment.previewUrl ? openLabel : t("app.imagePreviewUnavailable")}
-                            >
-                              {attachment.previewUrl ? (
-                                <img src={attachment.previewUrl} alt={alt} />
-                              ) : (
-                                <span className="composer-attachment-preview-missing">
-                                  {t("app.imagePreviewUnavailable")}
-                                </span>
-                              )}
-                            </button>
-                            <button
-                              type="button"
-                              className="composer-attachment-remove"
-                              aria-label={t("app.removeImage")}
-                              disabled={Boolean(answerRequest && clarificationBusy)}
-                              onClick={() => removeComposerAttachment(attachment.id)}
-                            >
-                              <X size={14} />
-                            </button>
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  ) : null}
-                  {composerLightbox?.previewUrl ? (
-                    <ImageLightbox
-                      src={composerLightbox.previewUrl}
-                      alt={composerLightboxAlt}
-                      title={composerLightboxAlt}
-                      dialogLabel={t("app.openPastedImage", { count: composerLightboxNumber })}
-                      {...(composerPreviewAttachments.length > 1
-                        ? {
-                            navigation: {
-                              index: composerLightboxIndex,
-                              count: composerPreviewAttachments.length,
-                              onPrevious: () => setComposerLightboxId(
-                                composerPreviewAttachments[composerLightboxIndex - 1]?.id ?? composerLightbox.id,
-                              ),
-                              onNext: () => setComposerLightboxId(
-                                composerPreviewAttachments[composerLightboxIndex + 1]?.id ?? composerLightbox.id,
-                              ),
-                            },
-                          }
-                        : {})}
-                      onClose={closeComposerLightbox}
-                    />
-                  ) : null}
+                  <ComposerAttachmentStrip
+                    key={composerEditorKey}
+                    attachments={composerEditorImages}
+                    removeDisabled={Boolean(answerRequest && clarificationBusy)}
+                    onRemove={removeComposerAttachment}
+                  />
                   <ComposerSkillsInput
                     key={composerEditorKey}
                     ref={composerRef}
@@ -13912,7 +13862,7 @@ function App() {
                     </p>
                   )}
                 </div>
-              </div>
+              </ComposerSurface>
             )
           }
         />
@@ -14292,12 +14242,10 @@ function App() {
       />
 
       <section
-        hidden={moriOpen}
-        inert={moriOpen ? true : undefined}
-        aria-hidden={moriOpen ? true : undefined}
         className={[
           "codex-main",
-          showLanding ? "codex-main-landing" : "",
+          moriOpen ? "mori-main-view" : "",
+          showLanding && !moriOpen ? "codex-main-landing" : "",
           currentProjectPath ? "codex-main-has-toolbar" : "",
         ]
           .filter(Boolean)
@@ -14313,11 +14261,11 @@ function App() {
             taskPanelExiting ? "is-task-panel-exiting" : "",
             taskPanelFullscreenOpen ? "is-task-panel-fullscreen" : "",
             taskPanelPhase !== "closed" ? `is-task-phase-${taskPanelPhase}` : "",
-            !showLanding && !activityFeedBootReady ? "is-booting" : "",
+            !moriOpen && !showLanding && !activityFeedBootReady ? "is-booting" : "",
           ]
             .filter(Boolean)
             .join(" ")}
-          aria-busy={!showLanding && !activityFeedBootReady}
+          aria-busy={!moriOpen && !showLanding && !activityFeedBootReady}
           style={rightPanelStyle}
         >
           <div
@@ -14330,8 +14278,17 @@ function App() {
               .filter(Boolean)
               .join(" ")}
           >
+            {moriOpen ? (
+              <MoriAssistantPanel
+                layout={conversationWorkspaceLayout}
+                cardsTarget={moriCardsTarget}
+                browserFullscreen={taskPanelFullscreenOpen}
+                cardsControl={!settingsOpen ? renderWorkspaceCardsToggle() : null}
+                onSettings={() => { setSettingsSection("moriAssistant"); setSettingsOpen(true); }}
+              />
+            ) : null}
             <AnimatePresence>
-              {imageGalleryOpen && imageGalleryQueue.length > 0 ? (
+              {!moriOpen && imageGalleryOpen && imageGalleryQueue.length > 0 ? (
                 <SuspensePanel>
                   <LazyImageGalleryFloat
                     key="image-gallery-float"
@@ -14344,19 +14301,12 @@ function App() {
                 </SuspensePanel>
               ) : null}
             </AnimatePresence>
-            <div
-              className={[
-                "codex-main-scroll",
-                showWorkspacePanel ? "has-workspace-panel" : "",
-                workspaceCardsDockedLayout ? "is-workspace-cards-docked" : "",
-                activityFeedPanelLayout ? "is-feed-panel-layout" : "",
-                !showLanding && currentProjectPath && !topbarSolid ? "is-topbar-clear" : "",
-                !showLanding && currentProjectPath && topbarSolid ? "is-topbar-solid" : "",
-              ]
-                .filter(Boolean)
-                .join(" ")}
-            >
-              {currentProjectPath ? (
+            <ConversationWorkspaceLayout
+              layout={conversationWorkspaceLayout}
+              inactive={moriOpen}
+              topbar={!showLanding && currentProjectPath ? topbarSolid ? "solid" : "clear" : undefined}
+              scrollBodyRef={scrollBodyRef}
+              header={currentProjectPath ? (
                 <header
                   ref={topbarRef}
                   className={["codex-main-topbar", showLanding || topbarSolid ? "is-solid" : "is-clear"]
@@ -14432,210 +14382,207 @@ function App() {
                   {renderWorkspaceTopbarActions()}
                 </header>
               ) : null}
-              <div className="codex-main-left-column">
-                <div ref={scrollBodyRef} className="codex-main-scroll-body">
-                  <FloatingConversation
-                    enabled={taskPanelFullscreenOpen}
-                    landing={showLanding}
-                    paneRef={mainPaneRef}
-                    threadId={activeThread?.id}
-                    title={activeThread?.title}
-                    status={floatingConversationStatus}
-                    overlayHeight={composerInputOverlaysHeight}
-                    timeline={displayProjection?.timeline}
-                    requiresApproval={showComposerDockApproval}
-                    onViewResult={requestActivityFeedForceScroll}
-                    onRestore={() => {
-                      if (showBlockingComposerDockApproval) {
-                        composerAnchorRef.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus({ preventScroll: true });
-                      } else {
-                        composerRef.current?.focus();
-                      }
-                    }}
-                    composer={<AppRenderContent render={renderComposer} />}
+              belowConversation={Object.entries(terminalByProject).map(([workspacePath, terminalState]) => {
+                if (terminalState.tabs.length === 0) {
+                  return null;
+                }
+                const isCurrentProject = workspacePath === activeWorkspacePath;
+                const workspaceLabel =
+                  projects.find((item) => item.path === workspacePath)?.name ?? pathToName(workspacePath);
+                return (
+                  <div
+                    key={workspacePath}
+                    className="codex-terminal-project-slot"
+                    hidden={!isCurrentProject}
                   >
-                    {showLanding ? (
-                      <div className="codex-landing">
-                        <div className="codex-landing-brand">
-                          <img
-                            className="codex-landing-logo"
-                            src="./splash-icon.png"
-                            alt=""
-                            width={72}
-                            height={72}
-                          />
-                          <h1 className="codex-hero">
-                            {currentProjectPath
-                              ? homeProjectPath && isHomeProjectPath(currentProjectPath, homeProjectPath)
-                                ? t("app.landing.home")
-                                : t("app.landing.project", { project: currentProjectName })
-                              : t("app.landing.openProject")}
-                          </h1>
-                          {taskPanelFullscreenOpen ? <p className="floating-conversation-empty">{t("composer.floating.empty")}</p> : null}
-                          {showProjectSkillsPanel && composerSupportsSkills ? (
-                            <ComposerSkillsBar
-                              availableSkills={projectCoreSkills}
-                              skillsNeedingLink={projectAgentsOnly}
-                              referencedSkillNames={referencedSkillNames}
-                              linking={skillsLinking}
-                              {...(skillsLinkResult && { lastLinkResult: skillsLinkResult })}
-                              {...(composerCoreKind === "claude" && {
-                                onLinkAgents: linkProjectAgentsSkills,
-                              })}
-                            />
-                          ) : null}
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="codex-feed-stack">
-                        {activeThread ? <PlanExecutionLinks threadId={activeThread.id} excludePlanId={showPlanApproval ? pendingPlan?.referenceId : undefined} onNavigate={threadId => void navigatePlanConversation(threadId)} /> : null}
-                        <div
-                          className={["activity-feed", !activityFeedBootReady ? "is-booting" : ""]
-                            .filter(Boolean)
-                            .join(" ")}
-                        >
-                          <div className="activity-messages-shell">
-                            {feedWindowLoading ? <div className="feed-history-loading" role="status"><LoaderCircle size={12} className="is-spinning" /><span>{t("feed.window.loading")}</span></div> : null}
-                            <div className="activity-feed-top-mask" aria-hidden />
-                            <ActivityUserMessageNavigator
-                              items={activityUserMessageNavItems}
-                              hidden={activityUserMessageNavHidden}
-                              {...(activeActivityUserMessageNavId && {
-                                activeId: activeActivityUserMessageNavId,
-                              })}
-                              onJump={jumpToActivityUserMessage}
-                            />
-                            <div
-                              ref={activityMessagesRef}
-                              className="activity-messages"
-                              role="region"
-                              aria-label={activeThread?.title}
-                              // biome-ignore lint/a11y/noNoninteractiveTabindex: Scrollable history supports PageUp/PageDown and Home/End.
-                              tabIndex={0}
-                              aria-busy={!activityFeedBootReady || feedWindowLoading}
-                            >
-                              <div ref={activityFeedContentRef} className="activity-feed-content">
-                              {activityFeedBootReady ? (
-                                <SuspensePanel>
-                                  <ReadAloudThreadContext value={activeThread?.id ?? ""}>
-                                  <OpenTtsArtifactContext value={openTtsArtifact}>
-                                  <TtsArtifactsContext
-                                    value={activeThread ? (ttsArtifactsByThread[activeThread.id] ?? []) : []}
-                                  >
-                                    <LazyActivityLogView
-                                      key={activeThread?.id}
-                                      {...(activeThread && { thread: activeThread })}
-                                      {...(activeThread &&
-                                        conversationV2ByThread[activeThread.id] && {
-                                          conversationV2: conversationV2ByThread[activeThread.id],
-                                        })}
-                                      {...(v2RunProjection && { conversationV2Projection: v2RunProjection })}
-                                      onRestorePrompt={restorePrompt}
-                                      onLoadUserMessageEdit={activityLoadUserMessageEdit}
-                                      onRewriteUserMessage={activityRewriteUserMessage}
-                                      {...(activeThread &&
-                                      activeThread.coreKind !== "acp"
-                                        ? { onForkMessage: activityForkMessage }
-                                        : {})}
-                                      onRetryFailedRequest={activityRetryFailedRequest}
-                                      onSwitchCodexAccount={openConversationModelPicker}
-                                      onOpenChatGptSubscriptionAccounts={
-                                        openChatGptSubscriptionAccounts
-                                      }
-                                      onPlannerLayoutChange={handleActivityPlannerLayoutChange}
-                                      onComposerAgentSilenceChange={setComposerAgentSilenceVisible}
-                                      onFeedEndAnchorChange={handleFeedEndAnchorChange}
-                                      feedUserDetached={feedUserDetached || userDetachedFromBottomRef.current}
-                                      {...(Object.keys(activityModelByRole).length > 0 && {
-                                        modelByRole: activityModelByRole,
-                                      })}
-                                      agentDisplayNames={activeRuntimeAgentDisplayNames}
-                                      agentThemes={activeRuntimeAgentThemes}
-                                      {...(taskDrawerOpen &&
-                                        selectedSubagentAgentId && { selectedSubagentAgentId })}
-                                      onOpenSubagent={openSubagentTaskDrawer}
-                                      onOpenImageGenerationTool={openImageGenerationTool}
-                                      onOpenImageDisplayTool={openImageDisplayTool}
-                                      onOpenImageDisplayArtifact={openImageDisplayArtifact}
-                                      onLoadProjectionDetail={loadConversationV2ProjectionDetail}
-                                      thinkingDisplayMode={thinkingDisplayPreferences.mode}
-                                      {...(activeSubagentTimings && {
-                                        subagentTimings: activeSubagentTimings,
-                                      })}
-                                      {...(activeSubagentMetrics && {
-                                        subagentMetrics: activeSubagentMetrics,
-                                      })}
-                                    />
-                                  </TtsArtifactsContext>
-                                  </OpenTtsArtifactContext>
-                                  </ReadAloudThreadContext>
-                                </SuspensePanel>
-                              ) : null}
-                              <div ref={activityEndRef} className="activity-scroll-anchor" aria-hidden />
-                              </div>
-                            </div>
-                            {activityFeedScrollJump ? (
-                              <button
-                                type="button"
-                                className="activity-feed-scroll-jump is-visible"
-                                onClick={handleActivityFeedScrollJump}
-                                aria-label={
-                                  activityFeedScrollJump === "top"
-                                    ? t("app.scrollTop")
-                                    : t("app.scrollBottom")
-                                }
-                                title={
-                                  activityFeedScrollJump === "top"
-                                    ? t("app.scrollTop")
-                                    : t("app.scrollBottom")
-                                }
-                              >
-                                {activityFeedScrollJump === "top" ? (
-                                  <ChevronUp size={18} />
-                                ) : (
-                                  <ChevronDown size={18} />
-                                )}
-                              </button>
-                            ) : null}
-                          </div>
-                        </div>
-                      </div>
-                    )}
-                  </FloatingConversation>
-                </div>
-                {Object.entries(terminalByProject).map(([workspacePath, terminalState]) => {
-                  if (terminalState.tabs.length === 0) {
-                    return null;
+                    <SuspensePanel>
+                      <LazyTerminalPanel
+                        workspacePath={workspacePath}
+                        workspaceLabel={workspaceLabel}
+                        state={terminalState}
+                        isCurrentProject={isCurrentProject}
+                        onStateChange={(next) => updateProjectTerminal(workspacePath, next)}
+                        onSessionExit={handleTerminalSessionExit}
+                        sessionPresentations={terminalSessionPresentations}
+                        {...(isCurrentProject && {
+                          injectedSessionId: injectedTerminalSessionId,
+                          onInjectedSessionConsumed: () => setInjectedTerminalSessionId(null),
+                        })}
+                      />
+                    </SuspensePanel>
+                  </div>
+                );
+              })}
+            >
+              <FloatingConversation
+                enabled={!moriOpen && taskPanelFullscreenOpen}
+                landing={showLanding}
+                paneRef={mainPaneRef}
+                threadId={activeThread?.id}
+                title={activeThread?.title}
+                status={floatingConversationStatus}
+                overlayHeight={composerInputOverlaysHeight}
+                timeline={displayProjection?.timeline}
+                requiresApproval={showComposerDockApproval}
+                onViewResult={requestActivityFeedForceScroll}
+                onRestore={() => {
+                  if (showBlockingComposerDockApproval) {
+                    composerAnchorRef.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus({ preventScroll: true });
+                  } else {
+                    composerRef.current?.focus();
                   }
-                  const isCurrentProject = workspacePath === activeWorkspacePath;
-                  const workspaceLabel =
-                    projects.find((item) => item.path === workspacePath)?.name ?? pathToName(workspacePath);
-                  return (
-                    <div
-                      key={workspacePath}
-                      className="codex-terminal-project-slot"
-                      hidden={!isCurrentProject}
-                    >
-                      <SuspensePanel>
-                        <LazyTerminalPanel
-                          workspacePath={workspacePath}
-                          workspaceLabel={workspaceLabel}
-                          state={terminalState}
-                          isCurrentProject={isCurrentProject}
-                          onStateChange={(next) => updateProjectTerminal(workspacePath, next)}
-                          onSessionExit={handleTerminalSessionExit}
-                          sessionPresentations={terminalSessionPresentations}
-                          {...(isCurrentProject && {
-                            injectedSessionId: injectedTerminalSessionId,
-                            onInjectedSessionConsumed: () => setInjectedTerminalSessionId(null),
+                }}
+                composer={<AppRenderContent render={renderComposer} />}
+              >
+                {showLanding ? (
+                  <div className="codex-landing">
+                    <div className="codex-landing-brand">
+                      <img
+                        className="codex-landing-logo"
+                        src="./splash-icon.png"
+                        alt=""
+                        width={72}
+                        height={72}
+                      />
+                      <h1 className="codex-hero">
+                        {currentProjectPath
+                          ? homeProjectPath && isHomeProjectPath(currentProjectPath, homeProjectPath)
+                            ? t("app.landing.home")
+                            : t("app.landing.project", { project: currentProjectName })
+                          : t("app.landing.openProject")}
+                      </h1>
+                      {taskPanelFullscreenOpen ? <p className="floating-conversation-empty">{t("composer.floating.empty")}</p> : null}
+                      {showProjectSkillsPanel && composerSupportsSkills ? (
+                        <ComposerSkillsBar
+                          availableSkills={projectCoreSkills}
+                          skillsNeedingLink={projectAgentsOnly}
+                          referencedSkillNames={referencedSkillNames}
+                          linking={skillsLinking}
+                          {...(skillsLinkResult && { lastLinkResult: skillsLinkResult })}
+                          {...(composerCoreKind === "claude" && {
+                            onLinkAgents: linkProjectAgentsSkills,
                           })}
                         />
-                      </SuspensePanel>
+                      ) : null}
                     </div>
-                  );
-                })}
-              </div>
-            </div>
+                  </div>
+                ) : (
+                  <div className="codex-feed-stack">
+                    {activeThread ? <PlanExecutionLinks threadId={activeThread.id} excludePlanId={showPlanApproval ? pendingPlan?.referenceId : undefined} onNavigate={threadId => void navigatePlanConversation(threadId)} /> : null}
+                    <div
+                      className={["activity-feed", !activityFeedBootReady ? "is-booting" : ""]
+                        .filter(Boolean)
+                        .join(" ")}
+                    >
+                      <div className="activity-messages-shell">
+                        {feedWindowLoading ? <div className="feed-history-loading" role="status"><LoaderCircle size={12} className="is-spinning" /><span>{t("feed.window.loading")}</span></div> : null}
+                        <div className="activity-feed-top-mask" aria-hidden />
+                        <ActivityUserMessageNavigator
+                          items={activityUserMessageNavItems}
+                          hidden={activityUserMessageNavHidden}
+                          {...(activeActivityUserMessageNavId && {
+                            activeId: activeActivityUserMessageNavId,
+                          })}
+                          onJump={jumpToActivityUserMessage}
+                        />
+                        <div
+                          ref={activityMessagesRef}
+                          className="activity-messages"
+                          role="region"
+                          aria-label={activeThread?.title}
+                          // biome-ignore lint/a11y/noNoninteractiveTabindex: Scrollable history supports PageUp/PageDown and Home/End.
+                          tabIndex={0}
+                          aria-busy={!activityFeedBootReady || feedWindowLoading}
+                        >
+                          <div ref={activityFeedContentRef} className="activity-feed-content">
+                          {activityFeedBootReady ? (
+                            <SuspensePanel>
+                              <ReadAloudThreadContext value={activeThread?.id ?? ""}>
+                              <OpenTtsArtifactContext value={openTtsArtifact}>
+                              <TtsArtifactsContext
+                                value={activeThread ? (ttsArtifactsByThread[activeThread.id] ?? []) : []}
+                              >
+                                <LazyActivityLogView
+                                  key={activeThread?.id}
+                                  {...(activeThread && { thread: activeThread })}
+                                  {...(activeThread &&
+                                    conversationV2ByThread[activeThread.id] && {
+                                      conversationV2: conversationV2ByThread[activeThread.id],
+                                    })}
+                                  {...(v2RunProjection && { conversationV2Projection: v2RunProjection })}
+                                  onRestorePrompt={restorePrompt}
+                                  onLoadUserMessageEdit={activityLoadUserMessageEdit}
+                                  onRewriteUserMessage={activityRewriteUserMessage}
+                                  {...(activeThread &&
+                                  activeThread.coreKind !== "acp"
+                                    ? { onForkMessage: activityForkMessage }
+                                    : {})}
+                                  onRetryFailedRequest={activityRetryFailedRequest}
+                                  onSwitchCodexAccount={openConversationModelPicker}
+                                  onOpenChatGptSubscriptionAccounts={
+                                    openChatGptSubscriptionAccounts
+                                  }
+                                  onPlannerLayoutChange={handleActivityPlannerLayoutChange}
+                                  onComposerAgentSilenceChange={setComposerAgentSilenceVisible}
+                                  onFeedEndAnchorChange={handleFeedEndAnchorChange}
+                                  feedUserDetached={feedUserDetached || userDetachedFromBottomRef.current}
+                                  {...(Object.keys(activityModelByRole).length > 0 && {
+                                    modelByRole: activityModelByRole,
+                                  })}
+                                  agentDisplayNames={activeRuntimeAgentDisplayNames}
+                                  agentThemes={activeRuntimeAgentThemes}
+                                  {...(taskDrawerOpen &&
+                                    selectedSubagentAgentId && { selectedSubagentAgentId })}
+                                  onOpenSubagent={openSubagentTaskDrawer}
+                                  onOpenImageGenerationTool={openImageGenerationTool}
+                                  onOpenImageDisplayTool={openImageDisplayTool}
+                                  onOpenImageDisplayArtifact={openImageDisplayArtifact}
+                                  onLoadProjectionDetail={loadConversationV2ProjectionDetail}
+                                  thinkingDisplayMode={thinkingDisplayPreferences.mode}
+                                  {...(activeSubagentTimings && {
+                                    subagentTimings: activeSubagentTimings,
+                                  })}
+                                  {...(activeSubagentMetrics && {
+                                    subagentMetrics: activeSubagentMetrics,
+                                  })}
+                                />
+                              </TtsArtifactsContext>
+                              </OpenTtsArtifactContext>
+                              </ReadAloudThreadContext>
+                            </SuspensePanel>
+                          ) : null}
+                          <div ref={activityEndRef} className="activity-scroll-anchor" aria-hidden />
+                          </div>
+                        </div>
+                        {activityFeedScrollJump ? (
+                          <button
+                            type="button"
+                            className="activity-feed-scroll-jump is-visible"
+                            onClick={handleActivityFeedScrollJump}
+                            aria-label={
+                              activityFeedScrollJump === "top"
+                                ? t("app.scrollTop")
+                                : t("app.scrollBottom")
+                            }
+                            title={
+                              activityFeedScrollJump === "top"
+                                ? t("app.scrollTop")
+                                : t("app.scrollBottom")
+                            }
+                          >
+                            {activityFeedScrollJump === "top" ? (
+                              <ChevronUp size={18} />
+                            ) : (
+                              <ChevronDown size={18} />
+                            )}
+                          </button>
+                        ) : null}
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </FloatingConversation>
+            </ConversationWorkspaceLayout>
             {showWorkspacePanel ? (
               <aside
                 ref={workspaceCardsPanelRef}
@@ -14650,13 +14597,20 @@ function App() {
                   .join(" ")}
                 aria-label={t("app.workspacePanel")}
                 aria-hidden={!workspaceCardsPanelOpen}
+                inert={moriOpen && !workspaceCardsPanelOpen ? true : undefined}
                 style={
                   {
-                    "--workspace-terminal-height": `${currentTerminalState?.open ? currentTerminalState.height : 0}px`,
+                    "--workspace-terminal-height": `${!moriOpen && currentTerminalState?.open ? currentTerminalState.height : 0}px`,
                   } as CSSProperties
                 }
               >
-                <WorkspaceFloatingCards
+                {moriOpen ? (
+                  <WorkspaceFloatingCards moriBrowser={{
+                    open: taskPanelOpen,
+                    onToggle: toggleTaskPanelForCurrentProject,
+                    sessionControlsRef: setMoriCardsTarget,
+                  }} />
+                ) : <WorkspaceFloatingCards
                   {...((showLanding || activeThread?.workLocation?.worktree) && {
                     worktreeControl: (
                       <ThreadWorktreeControl
@@ -14801,7 +14755,7 @@ function App() {
                       setScriptsDialogOpen(true);
                     },
                   })}
-                />
+                />}
               </aside>
             ) : null}
           </div>
@@ -14810,7 +14764,7 @@ function App() {
             <LazyBrowserWebviewLayer />
           </SuspensePanel>
           {showPanelChromeGroupB ? renderPanelControlButtons() : null}
-          {!showLanding && !activityFeedBootReady ? (
+          {!moriOpen && !showLanding && !activityFeedBootReady ? (
             <div
               className="codex-main-boot-loading"
               role="status"
@@ -14828,12 +14782,6 @@ function App() {
           ) : null}
         </div>
       </section>
-
-      {moriOpen ? (
-        <section className="codex-main mori-main-view" aria-label="Mori" inert={settingsOpen ? true : undefined} aria-hidden={settingsOpen ? true : undefined}>
-          <MoriAssistantPanel onClose={() => setMoriOpen(false)} onSettings={() => { setSettingsSection("moriAssistant"); setSettingsOpen(true); }} />
-        </section>
-      ) : null}
 
       {terminalSettingsProject ? (
         <ProjectTerminalSettingsDialog
@@ -15655,6 +15603,6 @@ installVitePreloadRecovery();
 document.documentElement.lang = i18n.resolvedLanguage ?? "zh-CN";
 createRoot(document.getElementById("root") as HTMLElement).render(
   <I18nextProvider i18n={i18n}>
-    {new URLSearchParams(window.location.search).get("mori") === "ball" ? <MoriAssistantSurface mode="ball" /> : new URLSearchParams(window.location.search).get("mori") === "notice" ? <MoriAssistantSurface mode="notice" /> : new URLSearchParams(window.location.search).get("mori") === "panel" ? <MoriAssistantSurface mode="panel" /> : <App />}
+    {new URLSearchParams(window.location.search).get("mori") === "ball" ? <MoriAssistantSurface mode="ball" /> : new URLSearchParams(window.location.search).get("mori") === "notice" ? <MoriAssistantSurface mode="notice" /> : <App />}
   </I18nextProvider>,
 );

@@ -1,7 +1,8 @@
 import { afterEach, expect, mock, test } from "bun:test";
 import { EventEmitter } from "node:events";
-import { MORI_ASSISTANT_CHANNELS } from "../src/shared/mori-assistant";
+import { DEFAULT_MORI_ASSISTANT_SETTINGS, MORI_ASSISTANT_CHANNELS } from "../src/shared/mori-assistant";
 
+let registeredShortcut: (() => void) | undefined;
 let cursor = { x: 0, y: 0 };
 let idleSeconds = 0;
 let cursorReads = 0;
@@ -48,7 +49,13 @@ mock.module("electron", () => ({
   app: {},
   powerMonitor,
   BrowserWindow: PetWindow,
-  globalShortcut: { unregister() {} },
+  globalShortcut: {
+    register(_accelerator: string, callback: () => void) {
+      registeredShortcut = callback;
+      return true;
+    },
+    unregister() { registeredShortcut = undefined; },
+  },
   Menu: {},
   Tray: class {},
   screen: {
@@ -62,7 +69,7 @@ const instances: InstanceType<typeof MoriAssistantWindows>[] = [];
 afterEach(() => {
   for (const instance of instances.splice(0)) instance.close();
 });
-async function setup(idle = 0) {
+async function setup(idle = 0, showMain = async () => {}) {
   cursor = { x: 0, y: 0 };
   idleSeconds = idle;
   cursorReads = 0;
@@ -70,7 +77,7 @@ async function setup(idle = 0) {
     preload: "test",
     renderer: "test",
     store: { state: { ballPosition: { x: 0, y: 0 } }, save: async () => {} } as never,
-    showMain: async () => {},
+    showMain,
     reportError: (error) => {
       throw error;
     },
@@ -80,6 +87,15 @@ async function setup(idle = 0) {
   const ball = (windows as unknown as { ball: PetWindow }).ball;
   return { windows, ball };
 }
+
+test("the Mori global shortcut activates the main conversation", async () => {
+  const showMain = mock(async () => {});
+  const { windows } = await setup(0, showMain);
+  await windows.apply({ ...DEFAULT_MORI_ASSISTANT_SETTINGS, enabled: true });
+  expect(registeredShortcut).toBeDefined();
+  registeredShortcut?.();
+  expect(showMain).toHaveBeenCalledTimes(1);
+});
 
 test("transparent pixels pass through, frame changes restore input, and dragging retains capture outside the pet", async () => {
   const { windows, ball } = await setup();

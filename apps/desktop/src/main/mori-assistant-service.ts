@@ -1,3 +1,5 @@
+import { requiresBrowserOpenApproval, type BrowserSettingsSnapshot } from "../shared/browser";
+import { agentBrowserCoreToolsCatalog } from "./agent-browser-core-tools";
 import { isCoreKind, type CoreKind } from "@eco/runtime/core-runtime";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
@@ -58,6 +60,9 @@ const tool = (
   description,
   inputSchema: { type: "object", properties, required, additionalProperties: false },
 });
+const MORI_BROWSER_TOOLS: AssistantTool[] = agentBrowserCoreToolsCatalog()
+  .filter(tool => !["agent_browser_files_get", "agent_browser_cdp"].includes(tool.name));
+
 export const MORI_ASSISTANT_TOOLS: AssistantTool[] = [
   ...MORI_TODO_TOOLS,
   ...MORI_MODEL_TOOLS,
@@ -111,7 +116,7 @@ export const MORI_ASSISTANT_TOOLS: AssistantTool[] = [
   ),
   tool(
     "mori_start_task",
-    "新建 Agent 工作会话并立即开始任务，返回 threadId，后台继续执行。普通任务必须提供 projectPath 和 prompt；执行待办时提供 todoId，使用原待办所属项目及完整引用，prompt 可补充要求，不能另选项目。任务需要微信图片时，传入对应的 wechatImageMessageId。当前请求来自微信或用户明确要求微信通知时，可设置 notifyWechat。",
+    "新建 Agent 工作会话并立即开始任务，返回 threadId，后台继续执行。普通任务必须提供 projectPath 和 prompt；执行待办时提供 todoId，使用原待办所属项目及完整引用，prompt 可补充要求，不能另选项目。任务需要对话里的图片时，传入对应的 wechatImageMessageId。当前请求来自微信或用户明确要求微信通知时，可设置 notifyWechat。",
     {
       todoId: text,
       projectPath: text,
@@ -135,7 +140,7 @@ export const MORI_ASSISTANT_TOOLS: AssistantTool[] = [
   ),
   tool(
     "mori_send_to_task",
-    "向现有 Agent 工作会话发送消息、微信图片或待办；运行中按现有机制排队。text、wechatImageMessageId 和 todoId 至少提供一项；待办必须与目标会话属于同一项目，发送原待办引用以便 Agent 读取图片和回写状态。发送成功只表示已接收，不表示待办已完成。",
+    "向现有 Agent 工作会话发送消息、对话图片或待办；运行中按现有机制排队。text、wechatImageMessageId 和 todoId 至少提供一项；待办必须与目标会话属于同一项目，发送原待办引用以便 Agent 读取图片和回写状态。发送成功只表示已接收，不表示待办已完成。",
     { threadId: text, text, todoId: text, wechatImageMessageId: text },
     ["threadId"],
   ),
@@ -177,6 +182,8 @@ export interface MoriAssistantDeps {
   onUsage?(record: AccountUsageRecord, aggregate: boolean): void;
   currentProject(): string | undefined;
   computerUse: MoriComputerUseAccess;
+  browserSettings?: () => BrowserSettingsSnapshot;
+  callBrowserTool?: (name: string, args: Record<string, unknown>, signal: AbortSignal, runSignal: AbortSignal) => Promise<string>;
   mcp: MoriAssistantMcp;
   openThread(id: string): Promise<void>;
   changed(): void;
@@ -315,13 +322,20 @@ export class MoriAssistantService {
     }, 60);
   }
 
-  async snapshot(cursor?: string): Promise<MoriAssistantSnapshot> {
+  async snapshot(cursor?: string, includeFeed = false): Promise<MoriAssistantSnapshot> {
     const state = this.store.state;
     const id = state.currentThreadId;
     const page =
       id && this.deps.conversations.conversationV2().hasConversation(id)
         ? this.deps.conversations.conversationV2().messagesPage(id, cursor, 60)
         : undefined;
+    const feed = includeFeed && id && page ? this.deps.conversations.conversationV2().feedWindow({
+      conversationId: id,
+      ...(cursor ? { beforeCursor: cursor } : {}),
+    }) : undefined;
+    if (feed) feed.messages = feed.messages.filter(
+      message => message.role !== "user" || state.sourceByMessage[message.messageId] !== "task",
+    );
     const messages = page?.messages ?? [];
     if (!cursor) {
       const byId = new Map(messages.map((message) => [message.messageId, message]));
@@ -341,6 +355,7 @@ export class MoriAssistantService {
       sessions: [...state.sessions],
       ...(id ? { currentThreadId: id } : {}),
       draft: state.draft,
+      ...(feed ? { feed } : {}),
       // Task wakeups carry model instructions and raw transcripts, not user input.
       // Keep them in V2/native context, but exclude them from every UI history page.
       // Cursors still refer to the unfiltered page so older messages stay reachable.
@@ -481,7 +496,7 @@ export class MoriAssistantService {
       throw new Error("请输入 1–100000 个字符。");
     if (!this.settings.enabled) throw new Error("请先在助手设置中启用 Mori。");
     if (this.closed || this.stopped) throw new Error("助手服务已停止。");
-    const prompt = value.trim() || "[微信图片]";
+    const prompt = value.trim() || (source === "wechat" ? "[微信图片]" : "[图片]");
     this.pendingSends += 1;
     const prepare = this.prepareQueue.then(() =>
       this.acceptMessage(scheduled?.occurrence.definition.prompt ?? prompt, source, commandId, targetThreadId, images),
@@ -779,7 +794,7 @@ export class MoriAssistantService {
       cwd: this.workspacePath,
       connection,
       resolveSystemProxy: this.deps.resolveSystemProxy,
-      tools: MORI_ASSISTANT_TOOLS,
+      tools: this.deps.callBrowserTool ? [...MORI_ASSISTANT_TOOLS, ...MORI_BROWSER_TOOLS] : MORI_ASSISTANT_TOOLS,
       callTool: (name, args, callId, signal) => this.executeTool(name, args, callId, signal),
       onText: (id, text, final) => this.persistText(id, text, final),
       ...(this.deps.onUsage ? { onUsage: this.deps.onUsage } : {}),
@@ -892,17 +907,18 @@ export class MoriAssistantService {
     return this.activeSource === "wechat" || explicitlyRequestsWechat(this.activePrompt);
   }
 
-  private wechatTaskAttachments(messageId: string): PromptImageAttachment[] {
+  private taskImageAttachments(messageId: string): PromptImageAttachment[] {
     if (!messageId) return [];
     const threadId = this.activeThreadId;
-    const message = threadId && this.store.state.sourceByMessage[messageId] === "wechat"
+    const source = this.store.state.sourceByMessage[messageId];
+    const message = threadId && (source === "wechat" || source === "desktop")
       ? this.deps.conversations.conversationV2().getMessage(threadId, messageId)
       : undefined;
     if (!message || message.role !== "user" || message.isDeleted || !message.attachments?.length)
-      throw new Error("当前 Mori 会话中找不到这条微信图片消息。");
+      throw new Error("当前 Mori 会话中找不到这条图片消息。");
     return message.attachments.map((image) => {
       if (!isPromptImageAttachmentRecord(image) || !isPromptImageContentRef(image.contentRef))
-        throw new Error("这条微信消息的图片引用无效，请重新发送图片。");
+        throw new Error("这条消息的图片引用无效，请重新发送图片。");
       const { mediaType, contentRef, byteLength } = image;
       return { mediaType, contentRef, ...(byteLength === undefined ? {} : { byteLength }) };
     });
@@ -951,6 +967,23 @@ export class MoriAssistantService {
     }
     if (action?.type === "execute" && action.projectPath && name === "mori_start_task" && args.projectPath !== action.projectPath)
       throw new Error("本次定时操作必须使用用户保存的项目。");
+    if (this.deps.callBrowserTool && MORI_BROWSER_TOOLS.some(tool => tool.name === name)) {
+      const runSignal = this.runAbort?.signal;
+      if (!runSignal) throw new Error("Mori 本轮对话已结束。");
+      const settings = this.deps.browserSettings?.();
+      if (settings?.agentIntegrationEnabled === false) throw new Error("请先在浏览器设置中启用 Agent 浏览器操作。");
+      if (settings?.openApprovalMode === "always_ask" && requiresBrowserOpenApproval(name)) {
+        const decision = await this.requestInput({
+          id: callId,
+          kind: "approval",
+          title: "允许 Mori 打开网页吗？",
+          detail: JSON.stringify(args, null, 2),
+        }, signal);
+        if (decision !== "允许") throw new Error("用户拒绝打开网页。");
+      }
+      signal.throwIfAborted();
+      return this.deps.callBrowserTool(name, args, signal, runSignal);
+    }
     const definition = MORI_ASSISTANT_TOOLS.find((item) => item.name === name);
     if (!definition) throw new Error("未知的 Mori 桌面工具。");
     if (name === MORI_ACCOUNT_LIST_TOOL) {
@@ -1116,7 +1149,7 @@ export class MoriAssistantService {
     if (name === "mori_open_project") return this.deps.invoke("workspace:open-path", [str("projectPath")]);
     if (name === "mori_start_task") {
       const todo = str("todoId") ? await this.todos.task(str("todoId"), str("prompt"), signal) : undefined;
-      const attachments = this.wechatTaskAttachments(str("wechatImageMessageId"));
+      const attachments = this.taskImageAttachments(str("wechatImageMessageId"));
       if (!todo && (!str("projectPath") || !str("prompt")))
         throw new Error("普通任务必须提供 projectPath 和 prompt；执行待办请提供 todoId。");
       if (todo && str("projectPath") && this.taskProjectPath(str("projectPath")) !== todo.projectPath)
@@ -1182,7 +1215,7 @@ export class MoriAssistantService {
     if (name === "mori_send_to_task") {
       const target = thread();
       const todo = str("todoId") ? await this.todos.task(str("todoId"), str("text"), signal) : undefined;
-      const attachments = this.wechatTaskAttachments(str("wechatImageMessageId"));
+      const attachments = this.taskImageAttachments(str("wechatImageMessageId"));
       if (!todo && !str("text") && !attachments.length) throw new Error("请提供 text、wechatImageMessageId 或 todoId。");
       if (todo && this.taskProjectPath(target.workspacePath) !== todo.projectPath)
         throw new Error("待办与目标 Agent 会话不属于同一项目，请选择原项目中的会话。");
