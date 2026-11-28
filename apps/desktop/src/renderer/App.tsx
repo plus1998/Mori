@@ -12,6 +12,14 @@ import { formatAccelerator } from "../shared/keyboard-shortcuts";
 import { useKeyboardShortcuts, shortcutMatches } from "./keyboard-shortcuts";
 import { MoriAssistantAvatar } from "./MoriAvatar";
 import { MoriAssistantPanel, MoriAssistantSettingsPanel, MoriAssistantSurface } from "./MoriAssistant";
+import {
+  loadSidebarTools,
+  sidebarPinnedToolCount,
+  sidebarTools,
+  SidebarToolsSettingsPanel,
+  sidebarToolsStorageKey,
+  type SidebarToolId,
+} from "./SidebarToolsSettingsPanel";
 import { appendProjectTodoReference, type ProjectTodo, type ProjectTodoHandoff } from "../shared/project-todos";
 import type { TodoEditorDraft } from "./ProjectTodoPanel";
 import { ThreadNotificationControls, ReadAloudThreadContext } from "./ReadAloud";
@@ -59,19 +67,16 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
-  Clock3,
-  ClipboardList,
   Cloud,
   CornerDownRight,
   Cpu,
-  FolderOpen,
+  Ellipsis,
   Gauge,
   GitBranch,
   Globe,
   Globe2,
   HardDrive,
   ImagePlus,
-  Images,
   Keyboard,
   KeyRound,
   LoaderCircle,
@@ -738,6 +743,7 @@ type SettingsSectionId =
   | "preferences"
   | "general"
   | "keyboardShortcuts"
+  | "sidebarTools"
   | "personalization"
   | "storage"
   | "worktrees"
@@ -1351,6 +1357,9 @@ function App() {
   const [desktopUpdateState, setDesktopUpdateState] = useState<DesktopUpdateState>();
   const [sidebarSearchOpen, setSidebarSearchOpen] = useState(false);
   const [codexQuotaPoolOpen, setCodexQuotaPoolOpen] = useState(false);
+  const [sidebarToolPreferences, setSidebarToolPreferences] = useState(loadSidebarTools);
+  const pinnedSidebarTools = sidebarToolPreferences.items.slice(0, sidebarPinnedToolCount);
+  const moreSidebarTools = sidebarToolPreferences.items.slice(sidebarPinnedToolCount).filter((item) => item.visible);
   const [gitCommitDialogOpen, setGitCommitDialogOpen] = useState(false);
   const handleCommitDialogOpenChange = useCallback((open: boolean) => {
     setGitCommitDialogOpen(open);
@@ -1498,6 +1507,12 @@ function App() {
             label: t("settings.general"),
             icon: Monitor,
             keywords: [t("settings.theme"), t("settings.fonts"), "code"],
+          },
+          {
+            id: "sidebarTools",
+            label: t("settings.sidebarTools"),
+            icon: PanelLeft,
+            keywords: [t("nav.moreTools"), ...Object.values(sidebarTools).map((tool) => t(tool.label))],
           },
           {
             id: "personalization",
@@ -13932,6 +13947,38 @@ function App() {
     ) : null;
   };
 
+  const sidebarToolActions: Record<SidebarToolId, () => void> = {
+    "new-chat": startNewChat,
+    "open-folder": openWorkspace,
+    "open-scheduling": () => setSchedulingOpen(true),
+    "open-todos": openProjectTodos,
+    "open-image-library": () => setImageLibraryOpen(true),
+    "open-codex-quota-pool": () => setCodexQuotaPoolOpen(true),
+  };
+
+  const renderSidebarTool = ({ id }: { id: SidebarToolId }) => {
+    const { label, icon } = sidebarTools[id];
+    const opensProject = id === "open-folder";
+    const openingProject = opensProject && isOpening;
+    const Icon = openingProject ? LoaderCircle : icon;
+    return (
+      <button
+        key={id}
+        type="button"
+        className={id === "new-chat" ? "sidebar-action" : "sidebar-action muted"}
+        aria-haspopup={id === "new-chat" || opensProject ? undefined : "dialog"}
+        onClick={sidebarToolActions[id]}
+        disabled={openingProject}
+        onDragOver={opensProject ? handleOpenProjectRowDragOver : undefined}
+        onDrop={opensProject ? handleOpenProjectRowDrop : undefined}
+      >
+        <Icon size={ICON_SIZE.md} strokeWidth={ICON_STROKE} className={openingProject ? "spinning" : undefined} aria-hidden />
+        {t(openingProject ? "nav.opening" : label)}
+        {renderSidebarShortcut(id)}
+      </button>
+    );
+  };
+
   const renderCodexQuotaPool = () => {
     if (!codexQuotaPoolOpen) return null;
     const thread = moriOpen ? undefined : activeThread;
@@ -14055,61 +14102,26 @@ function App() {
               }
             }}
           />
-          {/* Only Mori and New Chat stay fixed; utility entries scroll with the projects. */}
+          {/* Primary actions stay above the scrollable tools and project tree. */}
           <div className="sidebar-nav-list">
             <button type="button" className={moriOpen ? "sidebar-action active" : "sidebar-action"} aria-label="Mori" aria-current={moriOpen ? "page" : undefined} onClick={() => setMoriOpen(true)}>
               <MoriAssistantAvatar size={ICON_SIZE.md} />
               Mori
               {renderSidebarShortcut("open-mori")}
             </button>
-            <button type="button" className="sidebar-action" onClick={startNewChat}>
-              <MessageCirclePlus size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />
-              {t("nav.newThread")}
-              {renderSidebarShortcut("new-chat")}
-            </button>
+            {pinnedSidebarTools.map(renderSidebarTool)}
             <div className="sidebar-section sidebar-section-grow">
-              <button type="button" className="sidebar-action muted" onClick={() => setSchedulingOpen(true)}>
-                <Clock3 size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />
-                {t("scheduling.title")}
-                {renderSidebarShortcut("open-scheduling")}
-              </button>
-              <button type="button" className="sidebar-action muted" onClick={() => setImageLibraryOpen(true)}>
-                <Images size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />
-                {t("imageLibrary.title")}
-                {renderSidebarShortcut("open-image-library")}
-              </button>
-              <button type="button" className="sidebar-action muted" onClick={openProjectTodos}>
-                <ClipboardList size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />
-                {t("todos.title")}
-                {renderSidebarShortcut("open-todos")}
-              </button>
-              <button type="button" className="sidebar-action muted" aria-haspopup="dialog"
-                onClick={() => setCodexQuotaPoolOpen(true)}>
-                <Gauge size={ICON_SIZE.md} strokeWidth={ICON_STROKE} aria-hidden />
-                {t("codexQuotaPool.title")}
-                {renderSidebarShortcut("open-codex-quota-pool")}
-              </button>
-              <button
-                type="button"
-                className="sidebar-action muted"
-                onClick={openWorkspace}
-                disabled={isOpening}
-                onDragOver={handleOpenProjectRowDragOver}
-                onDrop={handleOpenProjectRowDrop}
-              >
-                {isOpening ? (
-                  <LoaderCircle
-                    size={ICON_SIZE.md}
-                    strokeWidth={ICON_STROKE}
-                    className="spinning"
-                    aria-hidden
-                  />
-                ) : (
-                  <FolderOpen size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />
-                )}
-                {isOpening ? t("nav.opening") : t("nav.openProject")}
-                {renderSidebarShortcut("open-folder")}
-              </button>
+              {moreSidebarTools.length > 0 && (
+                <details className="sidebar-more-tools">
+                  <summary className="sidebar-action muted">
+                    <Ellipsis size={ICON_SIZE.md} strokeWidth={ICON_STROKE} aria-hidden />
+                    {t("nav.moreTools")}
+                  </summary>
+                  <div className="sidebar-more-tools-items">
+                    {moreSidebarTools.map(renderSidebarTool)}
+                  </div>
+                </details>
+              )}
               <ProjectSidebarTree
                 multiAgentsSnapshot={multiAgents.snapshot}
                 projectTree={projectTree}
@@ -15011,6 +15023,20 @@ function App() {
                 )}
 
                 {settingsSection === "keyboardShortcuts" && <LazyKeyboardShortcutsSettings />}
+                {settingsSection === "sidebarTools" && (
+                  <SidebarToolsSettingsPanel
+                    items={sidebarToolPreferences.items}
+                    error={sidebarToolPreferences.error}
+                    onChange={(items) => {
+                      try {
+                        window.localStorage.setItem(sidebarToolsStorageKey, JSON.stringify(items));
+                        setSidebarToolPreferences({ items });
+                      } catch (error) {
+                        setSidebarToolPreferences({ ...sidebarToolPreferences, error: errorMessage(error) });
+                      }
+                    }}
+                  />
+                )}
 
                 {settingsSection === "general" && (
                   <LazyGeneralSettingsPanel
