@@ -1207,6 +1207,9 @@ export const CODEX_APP_SERVER_IDLE_TIMEOUT_MS = 10 * 60_000;
 /** Release unused ACP processes (Antigravity / Cursor) after ten minutes. */
 export const ACP_PROCESS_IDLE_TIMEOUT_MS = 10 * 60_000;
 
+/** Release unused in-process PI sessions (and attached stdio MCP servers) after ten minutes. */
+export const PI_SESSION_IDLE_TIMEOUT_MS = 10 * 60_000;
+
 /** A live Codex app-server child process owned by the desktop main process. */
 export interface CodexAppServerProcessView {
   pid: number;

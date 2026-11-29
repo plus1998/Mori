@@ -6520,7 +6520,11 @@ async function registerIpcHandlers(): Promise<void> {
     if (!isRecord(payload) || typeof payload.id !== "string" || typeof payload.enabled !== "boolean") {
       throw new Error("Cursor API Key 状态参数无效。");
     }
-    return cursorApiKeyStore.setEnabled(payload.id, payload.enabled);
+    const updated = cursorApiKeyStore.setEnabled(payload.id, payload.enabled);
+    if (!payload.enabled) {
+      invalidateAcpAccountProcesses("cursor", payload.id);
+    }
+    return updated;
   });
   registerDesktopCommand(IPC_CHANNELS.cursorApiKeysImport, (payload: unknown) => {
     if (typeof payload !== "string") throw new Error("Cursor API Key 导入内容无效。");

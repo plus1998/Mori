@@ -351,12 +351,52 @@ export interface PiCodingAgentDriverOptions {
   }) => Promise<PiBridgeModelResolution>;
 }
 
+export interface PiSessionRegistryOptions {
+  /** When positive, idle in-process PI parent sessions are disposed after this many milliseconds. */
+  idleTimeoutMs?: number;
+  /** Interval between idle sweeps when `idleTimeoutMs` is enabled. Defaults to 30 seconds. */
+  idleSweepIntervalMs?: number;
+  /** External work check (e.g. live PI Bash tasks) that blocks idle disposal for a thread. */
+  hasBackgroundWork?: (threadId: string) => boolean;
+}
+
+const DEFAULT_PI_IDLE_SWEEP_INTERVAL_MS = 30_000;
+
+function threadIdFromPiSessionKey(key: string): string {
+  const marker = key.indexOf("::sub::");
+  return marker >= 0 ? key.slice(0, marker) : key;
+}
+
 /**
  * Process-scoped PI sessions. Parent key = threadId; child key = threadId::sub::agentId.
  */
 export class PiSessionRegistry {
   private readonly sessions = new Map<string, PiSessionHandle>();
   private readonly closing = new Map<string, Promise<void>>();
+  private readonly lastActivityByThread = new Map<string, number>();
+  private readonly activeRunsByThread = new Map<string, number>();
+  private idleTimeoutMs: number | undefined;
+  private idleSweepIntervalMs: number | undefined;
+  private hasBackgroundWork: ((threadId: string) => boolean) | undefined;
+  private idleTimer: ReturnType<typeof setTimeout> | undefined;
+  private idleSweep: Promise<number> | undefined;
+
+  constructor(options: PiSessionRegistryOptions = {}) {
+    this.idleTimeoutMs = options.idleTimeoutMs;
+    this.idleSweepIntervalMs = options.idleSweepIntervalMs;
+    this.hasBackgroundWork = options.hasBackgroundWork;
+  }
+
+  configureIdleReap(options: PiSessionRegistryOptions): void {
+    this.idleTimeoutMs = options.idleTimeoutMs;
+    this.idleSweepIntervalMs = options.idleSweepIntervalMs;
+    this.hasBackgroundWork = options.hasBackgroundWork;
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = undefined;
+    }
+    this.scheduleIdleSweep();
+  }
 
   get(key: string): PiSessionHandle | undefined {
     return this.sessions.get(key);
@@ -364,12 +404,61 @@ export class PiSessionRegistry {
 
   set(key: string, session: PiSessionHandle): void {
     this.sessions.set(key, session);
+    this.touch(threadIdFromPiSessionKey(key));
+    this.scheduleIdleSweep();
+  }
+
+  touch(threadId: string, now = Date.now()): void {
+    this.lastActivityByThread.set(piParentSessionKey(threadId), now);
+  }
+
+  /** Hold a thread's PI session across preparation, rebind, and prompt execution. */
+  retain(threadId: string): () => void {
+    const parent = piParentSessionKey(threadId);
+    this.touch(parent);
+    this.activeRunsByThread.set(parent, (this.activeRunsByThread.get(parent) ?? 0) + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const remaining = (this.activeRunsByThread.get(parent) ?? 1) - 1;
+      if (remaining > 0) this.activeRunsByThread.set(parent, remaining);
+      else this.activeRunsByThread.delete(parent);
+      this.touch(parent);
+      this.scheduleIdleSweep();
+    };
+  }
+
+  /** Dispose idle parent PI sessions (and any attached stdio MCP servers) past `idleTimeoutMs`. */
+  async reapIdle(now = Date.now(), idleTimeoutMs = this.idleTimeoutMs): Promise<number> {
+    if (idleTimeoutMs === undefined || idleTimeoutMs <= 0) return 0;
+    let disposed = 0;
+    for (const [key, session] of [...this.sessions.entries()]) {
+      if (key.includes("::sub::")) continue;
+      if (this.isThreadBusy(key, session)) continue;
+      const lastActivityAt = this.lastActivityByThread.get(key) ?? 0;
+      if (now - lastActivityAt < idleTimeoutMs) continue;
+      try {
+        await this.deleteThread(key);
+        disposed += 1;
+      } catch (error) {
+        console.error(
+          `[eco-pi] idle session cleanup failed for ${key}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
+    return disposed;
   }
 
   /** Delete one session key (parent or child). */
   delete(key: string): Promise<void> {
     const existing = this.sessions.get(key);
     this.sessions.delete(key);
+    const parent = threadIdFromPiSessionKey(key);
+    if (!this.hasRemainingSessionsForThread(parent)) {
+      this.lastActivityByThread.delete(parent);
+    }
+    this.clearIdleTimerIfEmpty();
     if (!existing) return this.closing.get(key) ?? Promise.resolve();
     let disposed: void | Promise<void>;
     try {
@@ -399,8 +488,13 @@ export class PiSessionRegistry {
 
   /** Close idle sessions as well as active ones before application exit. */
   async deleteAll(): Promise<void> {
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = undefined;
+    }
     const keys = [...new Set([...this.sessions.keys(), ...this.closing.keys()])];
     const results = await Promise.allSettled(keys.map((key) => this.delete(key)));
+    this.lastActivityByThread.clear();
     const errors = results.filter((result): result is PromiseRejectedResult => result.status === "rejected");
     if (errors.length > 0)
       throw new AggregateError(
@@ -419,6 +513,54 @@ export class PiSessionRegistry {
         await existing.abort();
       }),
     );
+  }
+
+  private isThreadBusy(parentKey: string, session: PiSessionHandle): boolean {
+    if ((this.activeRunsByThread.get(parentKey) ?? 0) > 0) return true;
+    if (session.isStreaming()) return true;
+    const childPrefix = `${parentKey}::sub::`;
+    for (const key of this.sessions.keys()) {
+      if (key.startsWith(childPrefix)) return true;
+    }
+    for (const key of this.closing.keys()) {
+      if (key === parentKey || key.startsWith(childPrefix)) return true;
+    }
+    if (this.hasBackgroundWork?.(parentKey)) return true;
+    return false;
+  }
+
+  private hasRemainingSessionsForThread(parentKey: string): boolean {
+    const childPrefix = `${parentKey}::sub::`;
+    for (const key of this.sessions.keys()) {
+      if (key === parentKey || key.startsWith(childPrefix)) return true;
+    }
+    return false;
+  }
+
+  private scheduleIdleSweep(): void {
+    const idleTimeoutMs = this.idleTimeoutMs;
+    if (idleTimeoutMs === undefined || idleTimeoutMs <= 0 || this.idleTimer || this.idleSweep || this.sessions.size === 0) {
+      return;
+    }
+    const intervalMs = Math.max(
+      10,
+      Math.min(this.idleSweepIntervalMs ?? DEFAULT_PI_IDLE_SWEEP_INTERVAL_MS, idleTimeoutMs),
+    );
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = undefined;
+      this.idleSweep = this.reapIdle().finally(() => {
+        this.idleSweep = undefined;
+        this.scheduleIdleSweep();
+      });
+    }, intervalMs);
+    this.idleTimer.unref();
+  }
+
+  private clearIdleTimerIfEmpty(): void {
+    if (this.sessions.size === 0 && this.idleTimer) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = undefined;
+    }
   }
 
   private keysForThread(threadId: string): string[] {
@@ -490,6 +632,15 @@ export class PiCodingAgentDriver implements AgentRuntimeDriver {
     if (isCompactCommand(input.prompt) && !this.registry.get(piParentSessionKey(input.threadId)) && !input.piSession?.sessionFile) {
       throw new Error("/compact 需要已有的 Pi 会话。");
     }
+    const releaseSession = this.registry.retain(input.threadId);
+    try {
+      yield* this.runRetained(input);
+    } finally {
+      releaseSession();
+    }
+  }
+
+  private async *runRetained(input: AgentRuntimeRunInput): AsyncIterable<AgentEvent> {
     const sessionMode: CoreSessionMode = input.piSession?.sessionMode ?? "agent";
     const cwd = input.worktreePath?.trim() || input.workspacePath;
     const planner = resolvePiPlannerRoute(input.routes);

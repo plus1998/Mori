@@ -75,5 +75,6 @@ test("ACP processes are exposed in IPC and invalidated when account proxy settin
   expect(indexSource).toContain("IPC_CHANNELS.acpProcessStop");
   expect(indexSource).toContain('invalidateAcpAccountProcesses("antigravity", id)');
   expect(indexSource).toContain('invalidateAcpAccountProcesses("cursor", account.id)');
+  expect(indexSource).toContain('invalidateAcpAccountProcesses("cursor", payload.id)');
   expect(runSource).toContain("idleTimeoutMs: ACP_PROCESS_IDLE_TIMEOUT_MS");
 });

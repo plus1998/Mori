@@ -6,6 +6,7 @@ import {
   type CoreKind,
   type EcoAgentRuntimeConfig,
   type EcoApiCompat,
+  globalPiBashTaskRegistry,
   globalPiSessionRegistry,
   listEnabledPiSubagents,
   materializeEcoToolPolicy,
@@ -20,13 +21,14 @@ import {
 } from "@eco/runtime";
 import type { WorktreePlan } from "@eco/workspace";
 import { resolveUpstreamApiCompat } from "../shared/api-compat";
-import type {
-  IntegratedWebSearchSettingsSnapshot,
-  PromptImageAttachment,
-  RouteManualSpec,
-  RuntimeRoleRouteConfig,
-  ThreadSummary,
-  WorkspaceInfo,
+import {
+  type IntegratedWebSearchSettingsSnapshot,
+  PI_SESSION_IDLE_TIMEOUT_MS,
+  type PromptImageAttachment,
+  type RouteManualSpec,
+  type RuntimeRoleRouteConfig,
+  type ThreadSummary,
+  type WorkspaceInfo,
 } from "../shared/ipc";
 import type { ActiveRunRuntimeStateInput } from "./active-run-runtime-state";
 import type { AgentLifecycleService } from "./agent-lifecycle-service.js";
@@ -231,8 +233,20 @@ const armedBindingByThread = new Map<
 >();
 
 let sharedDriver: PiCodingAgentDriver | undefined;
+let idleReapConfigured = false;
+
+function ensurePiIdleReapConfigured(): void {
+  if (idleReapConfigured) return;
+  idleReapConfigured = true;
+  globalPiSessionRegistry.configureIdleReap({
+    idleTimeoutMs: PI_SESSION_IDLE_TIMEOUT_MS,
+    hasBackgroundWork: (threadId) =>
+      globalPiBashTaskRegistry.list().some((task) => task.threadId === threadId),
+  });
+}
 
 export function getPiCodingAgentDriver(ecoDataDir: string): PiCodingAgentDriver {
+  ensurePiIdleReapConfigured();
   if (!sharedDriver) {
     sharedDriver = new PiCodingAgentDriver({
       resolveBridgeModel: async ({ threadId, routes, role }) => {
@@ -566,6 +580,11 @@ export async function disposePiThreadSession(threadId: string): Promise<void> {
 
 export async function disposeAllPiSessions(): Promise<void> {
   await globalPiSessionRegistry.deleteAll();
+}
+
+export async function reapIdlePiSessions(now = Date.now()): Promise<number> {
+  ensurePiIdleReapConfigured();
+  return globalPiSessionRegistry.reapIdle(now);
 }
 
 /** Remove Eco-owned `pi-agent/<threadId>` tree after disposing the in-process session. */
