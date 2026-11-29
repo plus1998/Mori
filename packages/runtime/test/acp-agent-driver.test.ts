@@ -1636,6 +1636,273 @@ describe("AcpAgentDriver", () => {
       error: "INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
     });
   });
+
+  test("listProcesses exposes sanitized proxy endpoint, refuses to stop busy process, and stops idle process", async () => {
+    const fake = createFakeAcpChild();
+    Object.defineProperty(fake.child, "pid", { value: 42420, configurable: true });
+    const { AcpAgentDriver } = await import("../src/acp-agent-driver.js");
+    const driver = new AcpAgentDriver({ spawnFn: () => fake.child });
+
+    const runPromise = Array.fromAsync(
+      driver.run({
+        threadId: "thr_agy_proc",
+        prompt: "hello",
+        workspacePath: "/tmp/ws-proc",
+        acpAgentId: "antigravity",
+        accountId: "agy_11111111-1111-1111-1111-111111111111",
+        env: { HTTPS_PROXY: "http://alice:super-secret@127.0.0.1:7890" },
+        prepareAntigravity: async () => ({
+          executable: "/usr/local/bin/agy",
+          args: ["acp", "--process-per-session"],
+          env: { HTTPS_PROXY: "http://alice:super-secret@127.0.0.1:7890" },
+          verifyStorage: async () => {},
+        }),
+      }),
+    );
+
+    await waitFor(() => fake.parseWritten().some((m) => m.method === "initialize"));
+    // Even during handshake initialization, the process must be reported as busy and protected from stop.
+    expect(driver.listProcesses()).toMatchObject([
+      {
+        pid: 42420,
+        threadId: "thr_agy_proc",
+        acpAgentId: "antigravity",
+        executable: "/usr/local/bin/agy",
+        workspacePath: "/tmp/ws-proc",
+        busy: true,
+        accountId: "agy_11111111-1111-1111-1111-111111111111",
+        proxyEndpoint: "http://127.0.0.1:7890",
+      },
+    ]);
+    expect(driver.stopProcess(42420)).toBe("busy");
+    expect(fake.child.killed).toBe(false);
+
+    fake.emitLine({
+      jsonrpc: "2.0",
+      id: fake.parseWritten().find((m) => m.method === "initialize")!.id,
+      result: INIT_RESULT,
+    });
+    await waitFor(() => fake.parseWritten().some((m) => m.method === "session/new"));
+    fake.emitLine({
+      jsonrpc: "2.0",
+      id: fake.parseWritten().find((m) => m.method === "session/new")!.id,
+      result: { sessionId: "sess-proc" },
+    });
+    await waitFor(() => fake.parseWritten().some((m) => m.method === "session/prompt"));
+    expect(driver.stopProcess(42420)).toBe("busy");
+
+    fake.emitLine({
+      jsonrpc: "2.0",
+      id: fake.parseWritten().find((m) => m.method === "session/prompt")!.id,
+      result: { stopReason: "end_turn" },
+    });
+    await runPromise;
+
+    expect(driver.listProcesses()).toMatchObject([{ pid: 42420, busy: false }]);
+    expect(driver.stopProcess(42420)).toBe("stopped");
+    expect(fake.child.killed).toBe(true);
+    expect(driver.listProcesses()).toEqual([]);
+    expect(driver.stopProcess(42420)).toBe("not_found");
+  });
+
+  test("reapIdle disposes expired idle connections automatically and keeps busy connections alive", async () => {
+    const idleFake = createFakeAcpChild();
+    Object.defineProperty(idleFake.child, "pid", { value: 42421, configurable: true });
+    const busyFake = createFakeAcpChild();
+    Object.defineProperty(busyFake.child, "pid", { value: 42422, configurable: true });
+    let spawns = 0;
+    const { AcpAgentDriver } = await import("../src/acp-agent-driver.js");
+    const driver = new AcpAgentDriver({
+      spawnFn: () => (spawns++ === 0 ? idleFake.child : busyFake.child),
+      idleTimeoutMs: 60,
+      idleSweepIntervalMs: 20,
+    });
+
+    const idleRun = Array.fromAsync(
+      driver.run({
+        threadId: "thr_idle",
+        prompt: "first",
+        workspacePath: "/tmp/ws-idle",
+        acpAgentId: "antigravity",
+        prepareAntigravity: async () => ({
+          executable: "agy",
+          args: ["acp"],
+          env: {},
+          verifyStorage: async () => {},
+        }),
+      }),
+    );
+    await waitFor(() => idleFake.parseWritten().some((m) => m.method === "initialize"));
+    idleFake.emitLine({
+      jsonrpc: "2.0",
+      id: idleFake.parseWritten().find((m) => m.method === "initialize")!.id,
+      result: INIT_RESULT,
+    });
+    await waitFor(() => idleFake.parseWritten().some((m) => m.method === "session/new"));
+    idleFake.emitLine({
+      jsonrpc: "2.0",
+      id: idleFake.parseWritten().find((m) => m.method === "session/new")!.id,
+      result: { sessionId: "sess-idle" },
+    });
+    await waitFor(() => idleFake.parseWritten().some((m) => m.method === "session/prompt"));
+    idleFake.emitLine({
+      jsonrpc: "2.0",
+      id: idleFake.parseWritten().find((m) => m.method === "session/prompt")!.id,
+      result: { stopReason: "end_turn" },
+    });
+    await idleRun;
+
+    const busyRun = Array.fromAsync(
+      driver.run({
+        threadId: "thr_busy",
+        prompt: "second",
+        workspacePath: "/tmp/ws-busy",
+        acpAgentId: "antigravity",
+        prepareAntigravity: async () => ({
+          executable: "agy",
+          args: ["acp"],
+          env: {},
+          verifyStorage: async () => {},
+        }),
+      }),
+    );
+    await waitFor(() => busyFake.parseWritten().some((m) => m.method === "initialize"));
+    busyFake.emitLine({
+      jsonrpc: "2.0",
+      id: busyFake.parseWritten().find((m) => m.method === "initialize")!.id,
+      result: INIT_RESULT,
+    });
+    await waitFor(() => busyFake.parseWritten().some((m) => m.method === "session/new"));
+    busyFake.emitLine({
+      jsonrpc: "2.0",
+      id: busyFake.parseWritten().find((m) => m.method === "session/new")!.id,
+      result: { sessionId: "sess-busy" },
+    });
+    await waitFor(() => busyFake.parseWritten().some((m) => m.method === "session/prompt"));
+
+    try {
+      // Wait for the automatic idle sweep to dispose the idle connection while keeping the busy one.
+      await waitFor(() => idleFake.child.killed, 2000);
+      expect(busyFake.child.killed).toBe(false);
+      expect(driver.listProcesses().map((item) => item.pid)).toEqual([42422]);
+
+      busyFake.emitLine({
+        jsonrpc: "2.0",
+        id: busyFake.parseWritten().find((m) => m.method === "session/prompt")!.id,
+        result: { stopReason: "end_turn" },
+      });
+      await busyRun;
+    } finally {
+      driver.disposeAll();
+    }
+  });
+
+  test("invalidateAccount disposes idle account processes immediately and retires busy ones once their turn ends", async () => {
+    const idleFake = createFakeAcpChild();
+    Object.defineProperty(idleFake.child, "pid", { value: 42431, configurable: true });
+    const busyFake = createFakeAcpChild();
+    Object.defineProperty(busyFake.child, "pid", { value: 42432, configurable: true });
+    const otherFake = createFakeAcpChild();
+    Object.defineProperty(otherFake.child, "pid", { value: 42433, configurable: true });
+    const fakes = [idleFake.child, otherFake.child, busyFake.child];
+    let index = 0;
+    const { AcpAgentDriver } = await import("../src/acp-agent-driver.js");
+    const driver = new AcpAgentDriver({ spawnFn: () => fakes[index++]! });
+
+    const completeSimpleTurn = async (
+      threadId: string,
+      accountId: string,
+      fake: ReturnType<typeof createFakeAcpChild>,
+      sessionId: string,
+    ) => {
+      const p = Array.fromAsync(
+        driver.run({
+          threadId,
+          prompt: "ping",
+          workspacePath: `/tmp/${threadId}`,
+          acpAgentId: "antigravity",
+          accountId,
+          prepareAntigravity: async () => ({
+            executable: "agy",
+            args: ["acp"],
+            env: {},
+            verifyStorage: async () => {},
+          }),
+        }),
+      );
+      await waitFor(() => fake.parseWritten().some((m) => m.method === "initialize"));
+      fake.emitLine({
+        jsonrpc: "2.0",
+        id: fake.parseWritten().find((m) => m.method === "initialize")!.id,
+        result: INIT_RESULT,
+      });
+      await waitFor(() => fake.parseWritten().some((m) => m.method === "session/new"));
+      fake.emitLine({
+        jsonrpc: "2.0",
+        id: fake.parseWritten().find((m) => m.method === "session/new")!.id,
+        result: { sessionId },
+      });
+      await waitFor(() => fake.parseWritten().some((m) => m.method === "session/prompt"));
+      fake.emitLine({
+        jsonrpc: "2.0",
+        id: fake.parseWritten().find((m) => m.method === "session/prompt")!.id,
+        result: { stopReason: "end_turn" },
+      });
+      await p;
+    };
+
+    try {
+      await completeSimpleTurn("thr_acct_a_idle", "acct-a", idleFake, "sess-a1");
+      await completeSimpleTurn("thr_acct_b_idle", "acct-b", otherFake, "sess-b1");
+
+      const busyRun = Array.fromAsync(
+        driver.run({
+          threadId: "thr_acct_a_busy",
+          prompt: "work",
+          workspacePath: "/tmp/thr_acct_a_busy",
+          acpAgentId: "antigravity",
+          accountId: "acct-a",
+          prepareAntigravity: async () => ({
+            executable: "agy",
+            args: ["acp"],
+            env: {},
+            verifyStorage: async () => {},
+          }),
+        }),
+      );
+      await waitFor(() => busyFake.parseWritten().some((m) => m.method === "initialize"));
+      busyFake.emitLine({
+        jsonrpc: "2.0",
+        id: busyFake.parseWritten().find((m) => m.method === "initialize")!.id,
+        result: INIT_RESULT,
+      });
+      await waitFor(() => busyFake.parseWritten().some((m) => m.method === "session/new"));
+      busyFake.emitLine({
+        jsonrpc: "2.0",
+        id: busyFake.parseWritten().find((m) => m.method === "session/new")!.id,
+        result: { sessionId: "sess-a2" },
+      });
+      await waitFor(() => busyFake.parseWritten().some((m) => m.method === "session/prompt"));
+
+      const disposedNow = driver.invalidateAccount("antigravity", "acct-a");
+      expect(disposedNow).toBe(1);
+      expect(idleFake.child.killed).toBe(true);
+      expect(otherFake.child.killed).toBe(false);
+      expect(busyFake.child.killed).toBe(false);
+
+      busyFake.emitLine({
+        jsonrpc: "2.0",
+        id: busyFake.parseWritten().find((m) => m.method === "session/prompt")!.id,
+        result: { stopReason: "end_turn" },
+      });
+      await busyRun;
+
+      expect(busyFake.child.killed).toBe(true);
+      expect(driver.listProcesses().map((item) => item.pid)).toEqual([42433]);
+    } finally {
+      driver.disposeAll();
+    }
+  });
 });
 
 async function waitFor(predicate: () => boolean, timeoutMs = 2000): Promise<void> {

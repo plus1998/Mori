@@ -42730,7 +42730,8 @@ body.is-resizing-browser-split::before {
   opacity: 0.5;
 }
 
-.running-resources-codex-section .running-resources-row {
+.running-resources-codex-section .running-resources-row,
+.running-resources-acp-section .running-resources-row {
   grid-template-columns: 32px minmax(0, 1fr) auto;
 }
 

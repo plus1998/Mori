@@ -69,3 +69,11 @@ test("runtime-config updates that only touch mid-run-safe fields keep the locked
   expect(slice).toContain("applyBusyMutableRuntimeConfigFields(existing, incoming)");
   expect(slice).toContain("isBusyMutableOnlyRuntimeConfigUpdate(existing, runtimeConfig)");
 });
+
+test("ACP processes are exposed in IPC and invalidated when account proxy settings change", () => {
+  expect(indexSource).toContain("IPC_CHANNELS.acpProcessList");
+  expect(indexSource).toContain("IPC_CHANNELS.acpProcessStop");
+  expect(indexSource).toContain('invalidateAcpAccountProcesses("antigravity", id)');
+  expect(indexSource).toContain('invalidateAcpAccountProcesses("cursor", account.id)');
+  expect(runSource).toContain("idleTimeoutMs: ACP_PROCESS_IDLE_TIMEOUT_MS");
+});

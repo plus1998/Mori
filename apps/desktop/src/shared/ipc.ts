@@ -109,6 +109,8 @@ export const IPC_CHANNELS = {
   codexBackgroundTerminalTerminate: "codex-background-terminal:terminate",
   codexAppServerProcessList: "codex-app-server:process-list",
   codexAppServerProcessStop: "codex-app-server:process-stop",
+  acpProcessList: "acp:process-list",
+  acpProcessStop: "acp:process-stop",
   claudeBackgroundTaskList: "claude-background-task:list",
   claudeBackgroundTaskStop: "claude-background-task:stop",
   piBashTaskList: "pi-bash-task:list",
@@ -1202,6 +1204,9 @@ export interface CodexBackgroundTerminalTerminateResult {
 /** Release unused Codex processes after ten minutes. */
 export const CODEX_APP_SERVER_IDLE_TIMEOUT_MS = 10 * 60_000;
 
+/** Release unused ACP processes (Antigravity / Cursor) after ten minutes. */
+export const ACP_PROCESS_IDLE_TIMEOUT_MS = 10 * 60_000;
+
 /** A live Codex app-server child process owned by the desktop main process. */
 export interface CodexAppServerProcessView {
   pid: number;
@@ -1218,6 +1223,25 @@ export interface CodexAppServerProcessView {
     endpoint?: string;
     bridgeEndpoint?: string;
   };
+}
+
+/** A live ACP child process (Antigravity `agy acp` / Cursor `agent acp`) owned by the desktop main process. */
+export interface AcpProcessView {
+  pid: number;
+  threadId: string;
+  acpAgentId: "cursor" | "antigravity";
+  executable: string;
+  workspacePath: string;
+  busy: boolean;
+  account: {
+    id: string;
+    name?: string;
+  } | null;
+  /** The route resolved at spawn time; endpoints never contain credentials. */
+  proxy: {
+    mode?: "system" | "direct" | "manual";
+    endpoint?: string;
+  } | null;
 }
 
 /** A live Bash execution owned by an agent runtime. */

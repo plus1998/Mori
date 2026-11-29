@@ -11,6 +11,7 @@ import type {
   PiBashTask,
   TerminalSessionView,
 } from "../shared/ipc";
+import { AcpProcessesSection } from "./AcpProcessesSection";
 import { AgentBrowserProcessesSection } from "./AgentBrowserProcessesSection";
 import { CodexAppServerProcessesSection } from "./CodexAppServerProcessesSection";
 import { DisplayControlsSection } from "./DisplayControlsSection";
@@ -84,6 +85,7 @@ export function RunningResourcesPopover({
   const [refreshEpoch, setRefreshEpoch] = useState(0);
   const [agentProcessCount, setAgentProcessCount] = useState(0);
   const [codexAppServerCount, setCodexAppServerCount] = useState(0);
+  const [acpProcessCount, setAcpProcessCount] = useState(0);
   const terminals = useMemo(
     () => collectRunningTerminals(ptySnapshot.sessions, ptySnapshot.tasks, codexTerminals, claudeTasks, piTasks),
     [ptySnapshot, codexTerminals, claudeTasks, piTasks],
@@ -269,7 +271,7 @@ export function RunningResourcesPopover({
         <span>{t("app.running.allSessions")}</span>
         <span>
           {t("app.running.resourceCount", {
-            count: pages.length + terminals.length + agentProcessCount + codexAppServerCount,
+            count: pages.length + terminals.length + agentProcessCount + codexAppServerCount + acpProcessCount,
           })}
         </span>
       </div>
@@ -459,6 +461,7 @@ export function RunningResourcesPopover({
           </ul>
         </section>
         <CodexAppServerProcessesSection onCountChange={setCodexAppServerCount} />
+        <AcpProcessesSection threads={threads} onCountChange={setAcpProcessCount} />
       </div>
       {actionError ? (
         <p className="running-resources-error is-action-error" role="alert">

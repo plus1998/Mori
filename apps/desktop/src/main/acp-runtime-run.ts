@@ -3,6 +3,7 @@ import {
   AcpAgentDriver,
   type AcpAskQuestionHandler,
   type AcpCreatePlanHandler,
+  type AcpDriverProcessSnapshot,
   type AcpMcpServer,
   type AcpPermissionHandler,
   type AgentEvent,
@@ -12,7 +13,12 @@ import {
 import type { AcpAgentId, CoreKind } from "@eco/runtime/core-runtime";
 import { definedProps } from "@eco/shared";
 import type { WorktreePlan } from "@eco/workspace";
-import type { PromptImageAttachment, ThreadSummary, WorkspaceInfo } from "../shared/ipc";
+import {
+  ACP_PROCESS_IDLE_TIMEOUT_MS,
+  type PromptImageAttachment,
+  type ThreadSummary,
+  type WorkspaceInfo,
+} from "../shared/ipc";
 import type { ActiveRunRuntimeStateInput } from "./active-run-runtime-state";
 import type { PreparedConversationCommandDispatch } from "./conversation-command-dispatch";
 import type { RequestAttemptResult } from "./request-retry";
@@ -129,11 +135,15 @@ export interface AcpRuntimeOrchestrationDeps {
   threadHasPriorAgentOutput: (threadId: string) => boolean;
 }
 
-let activeDriver = new AcpAgentDriver();
+function createDefaultAcpDriver(): AcpAgentDriver {
+  return new AcpAgentDriver({ idleTimeoutMs: ACP_PROCESS_IDLE_TIMEOUT_MS });
+}
+
+let activeDriver = createDefaultAcpDriver();
 
 /** Test seam — swap the module-level ACP driver (pass null to restore a fresh one). */
 export function setAcpAgentDriverForTests(next: AcpAgentDriver | null): void {
-  activeDriver = next ?? new AcpAgentDriver();
+  activeDriver = next ?? createDefaultAcpDriver();
 }
 
 /** Max automatic retries after an unstarted Cursor ACP retriable failure. */
@@ -345,7 +355,10 @@ export async function startAcpThreadRunWithDriver(
     });
     const { prepareAntigravity, resolveAntigravityProxyEnv } = deps;
     const runOnce = async () => {
-      const accountId = input.thread.runtimeConfig?.antigravityAccountId ?? "";
+      const accountId =
+        acpAgentId === "antigravity"
+          ? input.thread.runtimeConfig?.antigravityAccountId ?? ""
+          : input.thread.runtimeConfig?.cursorAccountId ?? "";
       const proxyEnv = acpAgentId === "antigravity" ? await resolveAntigravityProxyEnv?.(accountId) : undefined;
       const model = acpAgentId === "antigravity"
         ? input.thread.runtimeConfig?.antigravityModelId
@@ -358,6 +371,7 @@ export async function startAcpThreadRunWithDriver(
           workspacePath: cwd,
           signal: controller.signal,
           acpAgentId,
+          ...(accountId ? { accountId } : {}),
           sessionMode: mode,
           userPromptForPlan: input.prompt,
           resolvePlanContinuePrompt: () => deps.resolveAcpPlanContinuePrompt?.({ threadId: input.thread.id }),
@@ -515,6 +529,35 @@ export function acpThreadHasInFlightTurn(threadId: string): boolean {
 /** Tear down the long-lived ACP process for a thread (delete thread / fingerprint miss). */
 export function disposeAcpThread(threadId: string): void {
   activeDriver.dispose(threadId);
+}
+
+/** Snapshot all live ACP child processes currently owned by the desktop. */
+export function getAcpRuntimeProcesses(): AcpDriverProcessSnapshot[] {
+  return activeDriver.listProcesses();
+}
+
+/** Stop an idle tracked ACP process by OS PID. */
+export function stopAcpRuntimeProcess(pid: number): void {
+  if (!Number.isSafeInteger(pid) || pid <= 0) {
+    throw new Error("Invalid ACP process PID.");
+  }
+  const outcome = activeDriver.stopProcess(pid);
+  if (outcome === "not_found") {
+    throw new Error("ACP 进程已退出或不属于 Mori。");
+  }
+  if (outcome === "busy") {
+    throw new Error("该进程仍在使用中，请等待任务或请求结束后再退出。");
+  }
+}
+
+/** Dispose idle ACP processes bound to an account and mark busy ones to retire once idle. */
+export function invalidateAcpAccountProcesses(acpAgentId: AcpAgentId, accountId: string): number {
+  return activeDriver.invalidateAccount(acpAgentId, accountId);
+}
+
+/** Reap ACP connections that have been idle longer than the configured idle timeout. */
+export function reapIdleAcpRuntimes(now = Date.now()): number {
+  return activeDriver.reapIdle(now);
 }
 
 /**

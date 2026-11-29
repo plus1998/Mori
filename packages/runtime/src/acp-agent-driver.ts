@@ -66,6 +66,8 @@ export type AcpAgentRunInput = {
   workspacePath: string;
   signal?: AbortSignal;
   acpAgentId: AcpAgentId;
+  /** Bound account ID for Antigravity or Cursor, used for process display and invalidation. */
+  accountId?: string;
   resumeSessionId?: string;
   prepareAntigravity?: () => Promise<AcpProcessLaunch>;
   model?: string;
@@ -89,10 +91,29 @@ export type AcpAgentRunInput = {
   resolvePlanContinuePrompt?: () => string | undefined;
 };
 
+export interface AcpDriverProcessSnapshot {
+  pid: number;
+  threadId: string;
+  acpAgentId: AcpAgentId;
+  executable: string;
+  workspacePath: string;
+  busy: boolean;
+  lastActivityAt: number;
+  accountId?: string;
+  /** Sanitized proxy endpoint (scheme + host + port only; never credentials). */
+  proxyEndpoint?: string;
+}
+
+export type AcpStopProcessResult = "stopped" | "busy" | "not_found";
+
 export type AcpAgentDriverOptions = {
   executable?: string;
   env?: NodeJS.ProcessEnv;
   spawnFn?: (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess;
+  /** When positive, idle ACP connections are disposed automatically after this many milliseconds. */
+  idleTimeoutMs?: number;
+  /** Interval between idle sweeps when `idleTimeoutMs` is enabled. Defaults to 30 seconds. */
+  idleSweepIntervalMs?: number;
 };
 
 /** Per-turn hooks bound while `run()` is in flight; cleared when the turn ends. */
@@ -112,6 +133,11 @@ type AcpLiveTurn = {
 };
 
 type AcpConnection = {
+  threadId: string;
+  acpAgentId: AcpAgentId;
+  executable: string;
+  accountId?: string;
+  proxyEndpoint?: string;
   child: ChildProcess;
   peer: AcpJsonRpcPeer;
   client: AcpClient;
@@ -124,8 +150,11 @@ type AcpConnection = {
   availableModels: readonly AcpAvailableModel[];
   sessionConfig?: unknown;
   sessionId?: string;
+  initializing: boolean;
   busy: boolean;
   cancelRequested: boolean;
+  retireWhenIdle: boolean;
+  lastActivityAt: number;
   turn: AcpLiveTurn | null;
   disposing: boolean;
 };
@@ -192,12 +221,38 @@ function childIsAlive(child: ChildProcess): boolean {
   return !child.killed && child.exitCode == null && child.signalCode == null;
 }
 
+const DEFAULT_IDLE_SWEEP_INTERVAL_MS = 30_000;
+
+function extractProxyEndpoint(env: NodeJS.ProcessEnv | undefined): string | undefined {
+  if (!env) return undefined;
+  const raw =
+    env.HTTPS_PROXY?.trim() ||
+    env.https_proxy?.trim() ||
+    env.HTTP_PROXY?.trim() ||
+    env.http_proxy?.trim() ||
+    env.ALL_PROXY?.trim() ||
+    env.all_proxy?.trim();
+  if (!raw) return undefined;
+  try {
+    const parsed = new URL(raw);
+    if (!parsed.hostname) return undefined;
+    return `${parsed.protocol}//${parsed.hostname}${parsed.port ? `:${parsed.port}` : ""}`;
+  } catch {
+    return undefined;
+  }
+}
+
+function connectionIsBusy(connection: AcpConnection): boolean {
+  return connection.initializing || connection.busy;
+}
+
 /**
- * Spawns Cursor `agent acp`, drives AcpClient over stdio, maps to AgentEvent.
+ * Spawns Cursor `agent acp` or Antigravity `agy acp`, drives AcpClient over stdio, maps to AgentEvent.
  * Keeps one long-lived process per thread (Zed-style); cancel is soft (session/cancel only).
  */
 export class AcpAgentDriver {
   private readonly connections = new Map<string, AcpConnection>();
+  private idleTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(private readonly options: AcpAgentDriverOptions = {}) {}
 
@@ -285,7 +340,9 @@ export class AcpAgentDriver {
         throw new Error("ACP connection already has an in-flight prompt for this thread");
       }
       connection.busy = true;
+      connection.initializing = false;
       connection.cancelRequested = false;
+      connection.lastActivityAt = Date.now();
 
       mapCtx = {
         threadId: input.threadId,
@@ -559,7 +616,111 @@ export class AcpAgentDriver {
       if (connection && this.connections.get(input.threadId) === connection) {
         connection.turn = null;
         connection.busy = false;
+        connection.initializing = false;
+        connection.lastActivityAt = Date.now();
+        if (connection.retireWhenIdle) {
+          this.dispose(input.threadId);
+        } else {
+          this.scheduleIdleSweep();
+        }
       }
+    }
+  }
+
+  /** Snapshot every live ACP child process currently tracked by this driver. */
+  listProcesses(): AcpDriverProcessSnapshot[] {
+    const snapshots: AcpDriverProcessSnapshot[] = [];
+    for (const connection of this.connections.values()) {
+      if (connection.disposing || !childIsAlive(connection.child)) continue;
+      const pid = connection.child.pid;
+      if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0) continue;
+      snapshots.push({
+        pid,
+        threadId: connection.threadId,
+        acpAgentId: connection.acpAgentId,
+        executable: connection.executable,
+        workspacePath: connection.workspacePath,
+        busy: connectionIsBusy(connection),
+        lastActivityAt: connection.lastActivityAt,
+        ...(connection.accountId ? { accountId: connection.accountId } : {}),
+        ...(connection.proxyEndpoint ? { proxyEndpoint: connection.proxyEndpoint } : {}),
+      });
+    }
+    return snapshots.sort((left, right) => left.pid - right.pid);
+  }
+
+  /** Stop an idle tracked ACP process by OS PID; refuse to kill an active turn. */
+  stopProcess(pid: number): AcpStopProcessResult {
+    if (!Number.isSafeInteger(pid) || pid <= 0) return "not_found";
+    for (const connection of this.connections.values()) {
+      if (connection.disposing || !childIsAlive(connection.child)) continue;
+      if (connection.child.pid !== pid) continue;
+      if (connectionIsBusy(connection)) return "busy";
+      this.dispose(connection.threadId);
+      return "stopped";
+    }
+    return "not_found";
+  }
+
+  /**
+   * Dispose idle processes bound to an account (e.g. after proxy config changes).
+   * Busy processes finish their active turn and are disposed immediately afterward.
+   */
+  invalidateAccount(acpAgentId: AcpAgentId, accountId: string): number {
+    const trimmed = accountId.trim();
+    if (!trimmed) return 0;
+    let disposed = 0;
+    for (const [threadId, connection] of [...this.connections.entries()]) {
+      if (connection.disposing || connection.acpAgentId !== acpAgentId || connection.accountId !== trimmed) {
+        continue;
+      }
+      if (connectionIsBusy(connection)) {
+        connection.retireWhenIdle = true;
+      } else if (this.dispose(threadId)) {
+        disposed += 1;
+      }
+    }
+    return disposed;
+  }
+
+  /** Dispose tracked ACP connections that have been idle for at least `idleTimeoutMs`. */
+  reapIdle(now = Date.now(), idleTimeoutMs = this.options.idleTimeoutMs): number {
+    if (idleTimeoutMs === undefined || idleTimeoutMs <= 0) return 0;
+    let disposed = 0;
+    for (const [threadId, connection] of [...this.connections.entries()]) {
+      if (connection.disposing || connectionIsBusy(connection)) continue;
+      if (!childIsAlive(connection.child)) {
+        this.dispose(threadId);
+        continue;
+      }
+      if (now - connection.lastActivityAt >= idleTimeoutMs) {
+        if (this.dispose(threadId)) disposed += 1;
+      }
+    }
+    return disposed;
+  }
+
+  private scheduleIdleSweep(): void {
+    const idleTimeoutMs = this.options.idleTimeoutMs;
+    if (idleTimeoutMs === undefined || idleTimeoutMs <= 0 || this.idleTimer || this.connections.size === 0) {
+      return;
+    }
+    const intervalMs = Math.max(
+      10,
+      Math.min(this.options.idleSweepIntervalMs ?? DEFAULT_IDLE_SWEEP_INTERVAL_MS, idleTimeoutMs),
+    );
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = undefined;
+      this.reapIdle();
+      this.scheduleIdleSweep();
+    }, intervalMs);
+    this.idleTimer.unref();
+  }
+
+  private clearIdleTimerIfEmpty(): void {
+    if (this.connections.size === 0 && this.idleTimer) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = undefined;
     }
   }
 
@@ -628,6 +789,7 @@ export class AcpAgentDriver {
       // best-effort
     }
     this.connections.delete(threadId);
+    this.clearIdleTimerIfEmpty();
     return true;
   }
 
@@ -640,6 +802,7 @@ export class AcpAgentDriver {
         disposed += 1;
       }
     }
+    this.clearIdleTimerIfEmpty();
     return disposed;
   }
 
@@ -652,12 +815,16 @@ export class AcpAgentDriver {
     if (
       existing &&
       !existing.disposing &&
+      !existing.retireWhenIdle &&
       childIsAlive(existing.child) &&
       existing.workspacePath === input.workspacePath &&
       existing.processKey === processKey &&
       existing.envFingerprint === envFingerprint &&
       existing.mcpFingerprint === mcpFingerprint
     ) {
+      if (input.accountId?.trim()) {
+        existing.accountId = input.accountId.trim();
+      }
       return existing;
     }
     if (existing) {
@@ -836,6 +1003,9 @@ export class AcpAgentDriver {
 
     client.onSessionUpdate((params) => {
       const connection = connectionHolder.current;
+      if (connection) {
+        connection.lastActivityAt = Date.now();
+      }
       if (connection && input.acpAgentId === "antigravity" && params && typeof params === "object") {
         const { sessionId, update } = params as { sessionId?: unknown; update?: { sessionUpdate?: unknown } };
         if (sessionId === connection.sessionId && update?.sessionUpdate === "config_option_update") {
@@ -858,7 +1028,14 @@ export class AcpAgentDriver {
     });
 
     // Register before handshake so cancel/abort during initialize can soft-cancel.
+    const accountId = input.accountId?.trim() || undefined;
+    const proxyEndpoint = extractProxyEndpoint(launch ? launch.env : env);
     const connection: AcpConnection = {
+      threadId: input.threadId,
+      acpAgentId: input.acpAgentId,
+      executable: launch ? launch.executable : executable,
+      ...(accountId ? { accountId } : {}),
+      ...(proxyEndpoint ? { proxyEndpoint } : {}),
       child,
       peer,
       client,
@@ -868,8 +1045,11 @@ export class AcpAgentDriver {
       envFingerprint,
       mcpFingerprint,
       availableModels: parseAcpAvailableModels(undefined),
+      initializing: true,
       busy: false,
       cancelRequested: false,
+      retireWhenIdle: false,
+      lastActivityAt: Date.now(),
       turn: null,
       disposing: false,
     };
@@ -890,6 +1070,7 @@ export class AcpAgentDriver {
       }
       if (this.connections.get(input.threadId) === connection) {
         this.connections.delete(input.threadId);
+        this.clearIdleTimerIfEmpty();
       }
     });
 
@@ -914,6 +1095,9 @@ export class AcpAgentDriver {
       await Promise.race([handshake, spawnFailure]);
     } catch (error) {
       if (connection.cancelRequested || input.signal?.aborted) {
+        connection.initializing = false;
+        connection.lastActivityAt = Date.now();
+        this.scheduleIdleSweep();
         throw error;
       }
       this.dispose(input.threadId);
@@ -921,6 +1105,9 @@ export class AcpAgentDriver {
     }
     if (!initializeResult) {
       if (connection.cancelRequested || input.signal?.aborted) {
+        connection.initializing = false;
+        connection.lastActivityAt = Date.now();
+        this.scheduleIdleSweep();
         throw new Error("ACP turn cancelled");
       }
       this.dispose(input.threadId);
@@ -928,6 +1115,9 @@ export class AcpAgentDriver {
     }
     if (connection.cancelRequested || input.signal?.aborted) {
       // Soft-cancel during handshake: keep process for reuse, surface cancelled to run().
+      connection.initializing = false;
+      connection.lastActivityAt = Date.now();
+      this.scheduleIdleSweep();
       throw new Error("ACP turn cancelled");
     }
     connection.initializeResult = initializeResult;

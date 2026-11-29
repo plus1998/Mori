@@ -115,6 +115,7 @@ import {
   type CodexBackgroundTerminal,
   type CodexBackgroundTerminalTerminateRequest,
   type CodexBackgroundTerminalTerminateResult,
+  type AcpProcessView,
   type CodexAppServerProcessView,
   type PiBashTask,
   type PiBashTaskStopRequest,
@@ -719,6 +720,12 @@ const api = {
   },
   stopCodexAppServerProcess(pid: number): Promise<void> {
     return ipcRenderer.invoke(IPC_CHANNELS.codexAppServerProcessStop, { pid });
+  },
+  listAcpProcesses(): Promise<AcpProcessView[]> {
+    return ipcRenderer.invoke(IPC_CHANNELS.acpProcessList);
+  },
+  stopAcpProcess(pid: number): Promise<void> {
+    return ipcRenderer.invoke(IPC_CHANNELS.acpProcessStop, { pid });
   },
   terminateCodexBackgroundTerminal(
     request: CodexBackgroundTerminalTerminateRequest,

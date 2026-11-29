@@ -579,8 +579,11 @@ import {
   acpThreadHasInFlightTurn,
   cancelAcpThread,
   disposeAcpThread,
+  getAcpRuntimeProcesses,
+  invalidateAcpAccountProcesses,
   resolveAcpRunPrompt,
   startAcpThreadRun,
+  stopAcpRuntimeProcess,
   stopAllAcpRuntimes,
   toAcpThreadStartRunInput,
 } from "./acp-runtime-run";
@@ -6499,6 +6502,7 @@ async function registerIpcHandlers(): Promise<void> {
     return accountBrowser.run(browserId, async () => {
       const account = cursorApiKeyStore.save(input);
       await accountBrowser.refreshProxy(browserId);
+      invalidateAcpAccountProcesses("cursor", account.id);
       return account;
     });
   });
@@ -6508,6 +6512,7 @@ async function registerIpcHandlers(): Promise<void> {
     await accountBrowser.run(browserId, async () => {
       await accountBrowser.remove(browserId);
       cursorApiKeyStore.remove(payload);
+      invalidateAcpAccountProcesses("cursor", payload);
     });
     return { ok: true as const };
   });
@@ -7437,6 +7442,67 @@ async function registerIpcHandlers(): Promise<void> {
       throw new Error("Invalid Codex app-server process stop request.");
     }
     await stopCodexRuntimeProcess(payload.pid);
+  });
+
+  registerDesktopCommand(IPC_CHANNELS.acpProcessList, async () => {
+    const processes = getAcpRuntimeProcesses();
+    if (processes.length === 0) return [];
+    const needAntigravity = processes.some((item) => item.acpAgentId === "antigravity" && item.accountId);
+    const antigravityList = needAntigravity ? await antigravityAccounts.list() : [];
+    const cursorList = processes.some((item) => item.acpAgentId === "cursor" && item.accountId)
+      ? cursorApiKeyStore.list()
+      : [];
+    return processes.map((item): import("../shared/ipc").AcpProcessView => {
+      if (item.acpAgentId === "antigravity") {
+        const account = item.accountId ? antigravityList.find((entry) => entry.id === item.accountId) : undefined;
+        const proxyMode = account?.proxyMode;
+        return {
+          pid: item.pid,
+          threadId: item.threadId,
+          acpAgentId: item.acpAgentId,
+          executable: item.executable,
+          workspacePath: item.workspacePath,
+          busy: item.busy,
+          account: item.accountId
+            ? { id: item.accountId, ...(account?.name ? { name: account.name } : {}) }
+            : null,
+          proxy:
+            item.proxyEndpoint || proxyMode
+              ? {
+                  ...(proxyMode ? { mode: proxyMode } : {}),
+                  ...(item.proxyEndpoint ? { endpoint: item.proxyEndpoint } : {}),
+                }
+              : null,
+        };
+      }
+      const account = item.accountId ? cursorList.find((entry) => entry.id === item.accountId) : undefined;
+      const proxyMode = account?.proxyMode;
+      return {
+        pid: item.pid,
+        threadId: item.threadId,
+        acpAgentId: item.acpAgentId,
+        executable: item.executable,
+        workspacePath: item.workspacePath,
+        busy: item.busy,
+        account: item.accountId
+          ? { id: item.accountId, ...(account?.name ? { name: account.name } : {}) }
+          : null,
+        proxy:
+          item.proxyEndpoint || proxyMode
+            ? {
+                ...(proxyMode ? { mode: proxyMode } : {}),
+                ...(item.proxyEndpoint ? { endpoint: item.proxyEndpoint } : {}),
+              }
+            : null,
+      };
+    });
+  });
+
+  registerDesktopCommand(IPC_CHANNELS.acpProcessStop, async (payload: unknown) => {
+    if (!payload || typeof payload !== "object" || !("pid" in payload) || typeof payload.pid !== "number") {
+      throw new Error("Invalid ACP process stop request.");
+    }
+    stopAcpRuntimeProcess(payload.pid);
   });
 
   registerDesktopCommand(IPC_CHANNELS.codexBackgroundTerminalTerminate, async (payload: unknown) => {
@@ -9037,6 +9103,7 @@ async function registerIpcHandlers(): Promise<void> {
     return accountBrowser.run(id, async () => {
       const saved = await antigravityAccounts.save(input);
       await accountBrowser.refreshProxy(id);
+      invalidateAcpAccountProcesses("antigravity", id);
       return saved;
     });
   });

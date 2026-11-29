@@ -409,6 +409,7 @@ const handlers: Partial<Record<string, DemoHandler>> = {
   [IPC_CHANNELS.terminalList]: () => [],
   [IPC_CHANNELS.backgroundTerminalList]: () => [],
   [IPC_CHANNELS.codexAppServerProcessList]: () => [],
+  [IPC_CHANNELS.acpProcessList]: () => [],
   [IPC_CHANNELS.browserAgentProcessesList]: () => [],
   [IPC_CHANNELS.browserGetState]: () => demoBrowserState,
   [IPC_CHANNELS.browserSetUiScope]: () => demoBrowserState,
