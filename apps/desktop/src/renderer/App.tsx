@@ -15482,6 +15482,8 @@ function App() {
                       settings={settings}
                       defaultCoreKind={workflowSettings.defaultCoreKind}
                       mode="providerSettings"
+                      projects={projects}
+                      currentProjectPath={currentProjectPath}
                       onOpenConnection={() => setSettingsSection("centerServer")}
                       initialTab={modelsSettingsTab}
                       busy={isSavingSettings}

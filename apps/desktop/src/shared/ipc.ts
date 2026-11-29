@@ -143,6 +143,9 @@ export const IPC_CHANNELS = {
   antigravityLoginSubmit: "antigravity:login-submit",
   antigravityLoginCancel: "antigravity:login-cancel",
   antigravityLogout: "antigravity:logout",
+  antigravityTerminalsList: "antigravity:terminals-list",
+  antigravityOpenTerminal: "antigravity:open-terminal",
+  antigravityBuildTerminalCommand: "antigravity:build-terminal-command",
   cursorOAuthLogin: "cursor-oauth:login",
   cursorExternalLoginStart: "cursor-oauth:external-start",
   cursorExternalLoginStatus: "cursor-oauth:external-status",
@@ -584,6 +587,34 @@ export type AntigravityLoginStatus =
   | { state: "idle" | "connected" | "cancelled" }
   | { state: "pending"; authorizationUrl?: string }
   | { state: "failed"; message: string };
+
+export type AntigravityExternalTerminalId =
+  | "terminal"
+  | "iterm"
+  | "ghostty"
+  | "wezterm"
+  | "kitty"
+  | "alacritty";
+
+export interface AntigravityTerminalApp {
+  id: AntigravityExternalTerminalId;
+  name: string;
+}
+
+export interface AntigravityTerminalLaunchRequest {
+  accountId: string;
+  workspacePath: string;
+  terminalId: AntigravityExternalTerminalId;
+}
+
+export interface AntigravityTerminalLaunchResult {
+  usesMoriProxyBridge: boolean;
+}
+
+export interface AntigravityTerminalCommandResult {
+  command: string;
+  usesMoriProxyBridge: boolean;
+}
 
 export interface CoreAvailabilitySnapshot {
   antigravity?: { available: boolean; version?: string };

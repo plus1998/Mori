@@ -9,6 +9,7 @@ import { MainModelControl } from "./ComposerRoutePopover";
 import { ChatGPTSubscriptionAccountsPanel } from "./ChatGPTSubscriptionAccountsPanel";
 import { ClaudeLoginPanel } from "./ClaudeLoginPanel";
 import { AntigravityAccountsPanel } from "./AntigravityAccountsPanel";
+import type { SchedulingProjectOption } from "./SchedulingProjectField";
 import { CursorApiKeysPanel } from "./CursorApiKeysPanel";
 import {
   Check,
@@ -125,6 +126,8 @@ interface ModelsSettingsPanelProps {
     | ((selection: VisionModelSelection | undefined) => void | Promise<void>)
     | undefined;
   onSavingChange?: ((saving: boolean) => void) | undefined;
+  projects?: readonly SchedulingProjectOption[] | undefined;
+  currentProjectPath?: string | undefined;
   centerServerSyncVisible?: boolean;
   onOpenConnection?: (() => void) | undefined;
   onSyncDomain?: (
@@ -235,6 +238,8 @@ export function ModelsSettingsPanel({
   defaultVisionModel,
   onDefaultVisionModelChange,
   onSavingChange,
+  projects,
+  currentProjectPath,
   centerServerSyncVisible = false,
   onOpenConnection,
   onSyncDomain,
@@ -912,7 +917,13 @@ export function ModelsSettingsPanel({
           {...(onInitialChatGptAccountHandled && { onInitialAccountHandled: onInitialChatGptAccountHandled })}
         />
       )}
-      {activeTab === "antigravityAccounts" && <AntigravityAccountsPanel available={antigravityAvailable} />}
+      {activeTab === "antigravityAccounts" && (
+        <AntigravityAccountsPanel
+          available={antigravityAvailable}
+          projects={projects}
+          currentProjectPath={currentProjectPath}
+        />
+      )}
       {activeTab === "cursorApiKeys" && <CursorApiKeysPanel busy={busy} revision={cursorKeysRevision} />}
 
 

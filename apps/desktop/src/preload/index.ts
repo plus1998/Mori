@@ -525,6 +525,20 @@ const api = {
   logoutAntigravity(id: string): Promise<void> {
     return ipcRenderer.invoke(IPC_CHANNELS.antigravityLogout, id);
   },
+  listAntigravityTerminals(): Promise<import("../shared/ipc").AntigravityTerminalApp[]> {
+    return ipcRenderer.invoke(IPC_CHANNELS.antigravityTerminalsList);
+  },
+  openAntigravityTerminal(
+    request: import("../shared/ipc").AntigravityTerminalLaunchRequest,
+  ): Promise<import("../shared/ipc").AntigravityTerminalLaunchResult> {
+    return ipcRenderer.invoke(IPC_CHANNELS.antigravityOpenTerminal, request);
+  },
+  buildAntigravityTerminalCommand(
+    accountId: string,
+    workspacePath: string,
+  ): Promise<import("../shared/ipc").AntigravityTerminalCommandResult> {
+    return ipcRenderer.invoke(IPC_CHANNELS.antigravityBuildTerminalCommand, accountId, workspacePath);
+  },
   listCursorModels(accountId?: string, threadId?: string): Promise<CursorModelOption[]> {
     return ipcRenderer.invoke(IPC_CHANNELS.cursorModelsList, accountId, threadId);
   },

@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ChevronDown, Copy, Eraser, Globe2, KeyRound, Link2, Loader2, LogIn, LogOut, MoreHorizontal, Pencil, Plus, RefreshCw, Search, Trash2, X } from "lucide-react";
+import { ChevronDown, Copy, Eraser, Globe2, KeyRound, Link2, Loader2, LogIn, LogOut, MoreHorizontal, Pencil, Plus, RefreshCw, Search, Terminal, Trash2, X } from "lucide-react";
 import "./components/CodexExternalLoginDialog.css";
+import { AntigravityTerminalDialog } from "./components/AntigravityTerminalDialog";
 import { LoginAccountEditor } from "./components/LoginAccountEditor";
 import { ClearAccountBrowserCacheDialog } from "./components/ClearAccountBrowserCacheDialog";
 import { AccountQuotaSummary } from "./components/AccountQuotaSummary";
 import { AccountUsageHistoryButton } from "./components/AccountUsageHistoryDialog";
+import type { SchedulingProjectOption } from "./SchedulingProjectField";
 import type { AntigravityAccountInput, AntigravityAccountQuota, AntigravityAccountView, AntigravityLoginMode } from "../shared/ipc";
 
 type AccountFilter = "all" | "ready" | "missing";
@@ -16,7 +18,15 @@ function quotaKey(account: Pick<AntigravityAccountView, "id" | "loginGeneration"
   return JSON.stringify([account.id, account.loginGeneration]);
 }
 
-export function AntigravityAccountsPanel({ available }: { available: boolean }) {
+export function AntigravityAccountsPanel({
+  available,
+  projects = [],
+  currentProjectPath,
+}: {
+  available: boolean;
+  projects?: readonly SchedulingProjectOption[] | undefined;
+  currentProjectPath?: string | undefined;
+}) {
   const { i18n, t } = useTranslation();
   const zh = i18n.language === "zh-CN";
   const [accounts, setAccounts] = useState<AntigravityAccountView[]>([]);
@@ -26,6 +36,7 @@ export function AntigravityAccountsPanel({ available }: { available: boolean }) 
   const [query, setQuery] = useState("");
   const [menu, setMenu] = useState<AccountMenu>();
   const [clearBrowserAccount, setClearBrowserAccount] = useState<AntigravityAccountView>();
+  const [terminalAccount, setTerminalAccount] = useState<AntigravityAccountView>();
   const menuAnchor = useRef<HTMLDivElement>(null);
   const [signOut, setSignOut] = useState<{ account: AntigravityAccountView; kind: "web" | "cli" | "delete" }>();
   const [editor, setEditor] = useState<AntigravityAccountInput>();
@@ -353,6 +364,10 @@ export function AntigravityAccountsPanel({ available }: { available: boolean }) 
                             ) : account.connected ? (
                               <>
                                 <button type="button" role="menuitem" className="codex-account-status-item is-primary"
+                                  disabled={!available || locked} onClick={() => { setError(""); setTerminalAccount(account); }}>
+                                  <Terminal size={14} />{zh ? "使用终端" : "Open in terminal"}
+                                </button>
+                                <button type="button" role="menuitem" className="codex-account-status-item"
                                   disabled={!available || locked || quotaState?.loading} onClick={() => void refreshQuota(account, true)}>
                                   <RefreshCw size={14} />{t("settings.openaiAccounts.refreshQuota")}
                                 </button>
@@ -445,6 +460,14 @@ export function AntigravityAccountsPanel({ available }: { available: boolean }) 
       )}
       {clearBrowserAccount && <ClearAccountBrowserCacheDialog provider="antigravity" account={clearBrowserAccount}
         onClose={() => setClearBrowserAccount(undefined)} onCleared={() => void refresh().catch(report)} />}
+      {terminalAccount && (
+        <AntigravityTerminalDialog
+          account={terminalAccount}
+          projects={projects}
+          currentProjectPath={currentProjectPath}
+          onClose={() => setTerminalAccount(undefined)}
+        />
+      )}
       {signOut && (
         <div className="settings-modal-backdrop">
           <button type="button" className="settings-modal-backdrop-close" aria-label={t("common.close")} disabled={busy}

@@ -1184,6 +1184,14 @@ import {
 import { createThreadSdkTaskRuntime } from "./thread-sdk-task-runtime";
 import { createCursorApiKeyStore, type CursorApiKeyStore, type CursorCredential } from "./cursor-api-key-store";
 import { AntigravityAccounts, findAntigravityExecutable, isAntigravityAccountId } from "./antigravity-accounts";
+import {
+  isAntigravityExternalTerminalId,
+  isSocksProxyUrl,
+  launchAntigravityExternalTerminal,
+  listInstalledAntigravityTerminals,
+  prepareAntigravityTerminalCommand,
+} from "./antigravity-terminal";
+import { resolveCodexProxyUrl } from "./codex-proxy";
 import { loginCursorInBrowser, runCursorBrowserLogin } from "./cursor-browser-login";
 import { CursorOAuthCredentials, renewCursorOAuthToken } from "./cursor-oauth-credentials";
 import { CursorAccountProxy } from "./cursor-account-proxy";
@@ -6458,6 +6466,66 @@ async function registerIpcHandlers(): Promise<void> {
   };
   ipcMain.handle(IPC_CHANNELS.antigravityLogout, (_event, id: unknown) =>
     antigravityAccounts.logout(id, accountId => stopAntigravityAccountRuns(accountId, "Antigravity signed out")),
+  );
+  const resolveAntigravityTerminalLaunchContext = async (accountId: unknown) => {
+    if (!isAntigravityAccountId(accountId)) {
+      throw new Error("Antigravity account ID is invalid.");
+    }
+    await antigravityAccounts.assertReady(accountId);
+    const executable = findAntigravityExecutable();
+    if (!executable) {
+      throw new Error("Install the Antigravity CLI (agy) on macOS.");
+    }
+    const accountDir = antigravityAccounts.resolveAccountDir(accountId);
+    if (!accountDir) {
+      throw new Error("Antigravity account ID is invalid.");
+    }
+    const profile = await antigravityAccounts.profile(accountId);
+    const rawProxyUrl = await resolveCodexProxyUrl(
+      { mode: profile.proxyMode, ...(profile.proxyUrl ? { proxyUrl: profile.proxyUrl } : {}) },
+      () => session.defaultSession.resolveProxy("https://daily-cloudcode-pa.googleapis.com/"),
+    );
+    const proxyEnv = await antigravityProxyEnv(profile);
+    if (profile.proxyMode === "manual" && !proxyEnv.HTTPS_PROXY) {
+      throw new Error("Could not configure this Antigravity account’s manual proxy.");
+    }
+    return {
+      executable,
+      accountDir,
+      proxyEnv,
+      usesMoriProxyBridge: isSocksProxyUrl(rawProxyUrl),
+    };
+  };
+  ipcMain.handle(IPC_CHANNELS.antigravityTerminalsList, () => listInstalledAntigravityTerminals());
+  ipcMain.handle(IPC_CHANNELS.antigravityOpenTerminal, async (_event, payload: unknown) => {
+    if (!isRecord(payload)) {
+      throw new Error("Invalid Antigravity terminal launch request.");
+    }
+    if (!isAntigravityExternalTerminalId(payload.terminalId)) {
+      throw new Error("Select a supported terminal app.");
+    }
+    const ctx = await resolveAntigravityTerminalLaunchContext(payload.accountId);
+    return launchAntigravityExternalTerminal({
+      terminalId: payload.terminalId,
+      executable: ctx.executable,
+      accountDir: ctx.accountDir,
+      workspacePath: typeof payload.workspacePath === "string" ? payload.workspacePath : "",
+      proxyEnv: ctx.proxyEnv,
+      usesMoriProxyBridge: ctx.usesMoriProxyBridge,
+    });
+  });
+  ipcMain.handle(
+    IPC_CHANNELS.antigravityBuildTerminalCommand,
+    async (_event, accountId: unknown, workspacePath: unknown) => {
+      const ctx = await resolveAntigravityTerminalLaunchContext(accountId);
+      return prepareAntigravityTerminalCommand({
+        executable: ctx.executable,
+        accountDir: ctx.accountDir,
+        workspacePath: typeof workspacePath === "string" ? workspacePath : "",
+        proxyEnv: ctx.proxyEnv,
+        usesMoriProxyBridge: ctx.usesMoriProxyBridge,
+      });
+    },
   );
 
   registerDesktopCommand(IPC_CHANNELS.cursorModelsList, async (accountId?: unknown, threadId?: unknown) => {
