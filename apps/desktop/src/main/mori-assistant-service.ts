@@ -2,7 +2,10 @@ import { requiresBrowserOpenApproval, type BrowserSettingsSnapshot } from "../sh
 import { agentBrowserCoreToolsCatalog } from "./agent-browser-core-tools";
 import { isCoreKind, type CoreKind } from "@eco/runtime/core-runtime";
 import { randomUUID } from "node:crypto";
+import { realpath } from "node:fs/promises";
 import path from "node:path";
+import { codexAccountIdForThread, withCodexLoginAccount } from "../shared/codex-auth-thread";
+import { resolveMainAgentModelOverrideForProvider } from "../shared/thread-runtime-config";
 import type { ConversationEventType, ConversationMessage } from "@eco/shared";
 import type { PromptImageAttachment, ThreadRuntimeConfig, ThreadSummary } from "../shared/ipc";
 import type {
@@ -95,7 +98,13 @@ export const MORI_ASSISTANT_TOOLS: AssistantTool[] = [
     { path: text, prompt: text },
     ["path", "prompt"],
   ),
-  tool("mori_list_projects", "列出可用于工作任务的已知项目，不包含 Mori 助手自身的独立工作区。", {}),
+  tool("mori_list_projects", "列出桌面项目的名称和绝对路径，包括已导入但还没有工作会话的项目。", {}),
+  tool(
+    "mori_run_project_bash",
+    "在 mori_list_projects 返回的项目目录直接执行一条非交互 Bash 命令，返回退出码和输出。适用于用户要求直接读文件、检查 Git 或运行本地项目命令。命令可写入项目目录，网络不可用。",
+    { projectPath: text, command: { ...text, maxLength: 16_000 } },
+    ["projectPath", "command"],
+  ),
   tool("mori_list_models", "读取 Mori 的模型和 Agent 预设配置。创建工作会话前按需读取。", {}),
   tool(
     "mori_list_threads",
@@ -116,7 +125,7 @@ export const MORI_ASSISTANT_TOOLS: AssistantTool[] = [
   ),
   tool(
     "mori_start_task",
-    "新建 Agent 工作会话并立即开始任务，返回 threadId，后台继续执行。普通任务必须提供 projectPath 和 prompt；执行待办时提供 todoId，使用原待办所属项目及完整引用，prompt 可补充要求，不能另选项目。任务需要对话里的图片时，传入对应的 wechatImageMessageId。当前请求来自微信或用户明确要求微信通知时，可设置 notifyWechat。",
+    "新建 Agent 工作会话并提交任务，返回 threadId 和当前状态。普通任务须提供 projectPath 和 prompt；执行待办时提供 todoId，使用原项目。Codex ChatGPT Login 可传 mori_list_accounts 返回的 accountId。用户要求指定有额度的账号时先查询额度再明确传入 accountId。任务需要图片时传 wechatImageMessageId；可按用户请求设置 notifyWechat。",
     {
       todoId: text,
       projectPath: text,
@@ -125,6 +134,7 @@ export const MORI_ASSISTANT_TOOLS: AssistantTool[] = [
       coreKind: { type: "string", enum: ["claude", "codex", "pi", "acp"] },
       modelId: { type: "string" },
       providerId: { type: "string" },
+      accountId: text,
       notifyWechat: { type: "boolean" },
     },
     [],
@@ -145,6 +155,12 @@ export const MORI_ASSISTANT_TOOLS: AssistantTool[] = [
     ["threadId"],
   ),
   tool("mori_cancel_task", "停止用户指定的工作会话。不会删除历史。", { threadId: text }, ["threadId"]),
+  tool(
+    "mori_set_thread_account",
+    "为指定 Codex ChatGPT Login 工作会话保存 accountId，供下一轮使用。先查询账号列表，必要时查询额度。工具只保存选择，不会重跑任务。",
+    { threadId: text, accountId: text },
+    ["threadId", "accountId"],
+  ),
   tool(
     "mori_update_thread_model",
     "修改指定工作会话下一轮使用的模型。先读取现有配置与 providerId；不切换会话内核。",
@@ -181,6 +197,7 @@ export interface MoriAssistantDeps {
   prepareCustomProvider(providerId: string): Promise<AssistantCustomProviderRoute>;
   onUsage?(record: AccountUsageRecord, aggregate: boolean): void;
   currentProject(): string | undefined;
+  desktopProjects?(): readonly { path: string; name: string }[] | undefined;
   computerUse: MoriComputerUseAccess;
   browserSettings?: () => BrowserSettingsSnapshot;
   callBrowserTool?: (name: string, args: Record<string, unknown>, signal: AbortSignal, runSignal: AbortSignal) => Promise<string>;
@@ -391,18 +408,24 @@ export class MoriAssistantService {
   }
 
   projects(): string[] {
+    return this.projectDetails().map((project) => project.path);
+  }
+
+  private projectDetails(): { path: string; name: string }[] {
     const privatePath = path.join(this.deps.dataDir, "mori-assistant");
-    return [
-      ...new Set(
-        [
-          this.deps.currentProject(),
-          ...this.deps.conversations.listThreads().map((thread) => thread.workspacePath),
-        ].filter(
-          (item): item is string =>
-            typeof item === "string" && item.length > 0 && !item.startsWith(privatePath),
-        ),
-      ),
-    ];
+    const desktop = this.deps.desktopProjects?.();
+    const current = this.deps.currentProject();
+    const known = desktop ?? this.deps.conversations.listThreads().map((thread) => ({
+      path: thread.workspacePath, name: path.basename(thread.workspacePath),
+    }));
+    const projects = new Map<string, { path: string; name: string }>();
+    for (const project of [...(current ? [{ path: current, name: path.basename(current) }] : []), ...known]) {
+      if (!path.isAbsolute(project.path)) continue;
+      const projectPath = path.resolve(project.path);
+      if (projectPath === privatePath || projectPath.startsWith(`${privatePath}${path.sep}`)) continue;
+      projects.set(projectPath, { ...project, path: projectPath });
+    }
+    return [...projects.values()];
   }
 
   async saveSettings(value: unknown): Promise<void> {
@@ -968,10 +991,12 @@ export class MoriAssistantService {
         throw new Error("本次定时检查只允许读取指定任务，不能执行、重启或修改任务。");
     }
     if (action?.type === "execute" && action.agentThreadId) {
-      if (name === "mori_start_task" || (name === "mori_send_to_task" && args.threadId !== action.agentThreadId))
+      if (name === "mori_start_task" || name === "mori_run_project_bash" ||
+          (["mori_send_to_task", "mori_set_thread_account"].includes(name) && args.threadId !== action.agentThreadId))
         throw new Error("本次定时操作必须交给用户指定的 Agent。");
     }
-    if (action?.type === "execute" && action.projectPath && name === "mori_start_task" && args.projectPath !== action.projectPath)
+    if (action?.type === "execute" && action.projectPath &&
+        ["mori_start_task", "mori_run_project_bash"].includes(name) && args.projectPath !== action.projectPath)
       throw new Error("本次定时操作必须使用用户保存的项目。");
     if (this.deps.callBrowserTool && MORI_BROWSER_TOOLS.some(tool => tool.name === name)) {
       const runSignal = this.runAbort?.signal;
@@ -1121,7 +1146,19 @@ export class MoriAssistantService {
         signal,
       );
     }
-    if (name === "mori_list_projects") return { projects: this.projects() };
+    if (name === "mori_list_projects") {
+      const projectDetails = this.projectDetails();
+      return { projects: projectDetails.map(project => project.path), projectDetails };
+    }
+    if (name === "mori_run_project_bash") {
+      const projectPath = this.taskProjectPath(str("projectPath"));
+      if (!this.projects().includes(projectPath)) throw new Error("请使用项目列表返回的绝对路径。");
+      const cwd = this.taskProjectPath(await realpath(projectPath));
+      signal.throwIfAborted();
+      const runtime = this.runtime;
+      if (!runtime) throw new Error("Mori 本轮运行实例已断开。");
+      return runtime.runProjectBash(cwd, args.command as string, signal);
+    }
     if (name === "mori_list_models") return this.deps.modelSettings();
     if (name === "mori_list_threads")
       return this.deps.conversations
@@ -1167,11 +1204,15 @@ export class MoriAssistantService {
         throw new Error("请先连接微信，并从微信向 Mori 发一条消息后再设置微信通知。");
       const coreKind = str("coreKind") || "codex";
       if (!isCoreKind(coreKind)) throw new Error(`Unsupported Harness: ${coreKind}`);
-      const config = this.deps.defaultRuntimeConfig(coreKind, projectPath);
-      if (str("modelId")) {
+      const accountId = str("accountId");
+      let config = this.deps.defaultRuntimeConfig(coreKind, projectPath);
+      if (accountId) {
+        config = await this.bindWorkAccount(coreKind, config, accountId, str("providerId"), str("modelId"));
+      } else if (str("modelId")) {
         if (!str("providerId")) throw new Error("指定模型时必须同时指定 providerId，请先读取模型配置。");
         config.mainAgentModelOverride = { providerId: str("providerId"), modelId: str("modelId") };
       }
+      signal.throwIfAborted();
       const result = (await this.deps.invoke("thread:start", [
         {
           workspacePath: projectPath,
@@ -1182,6 +1223,8 @@ export class MoriAssistantService {
         },
       ])) as { thread: ThreadSummary };
       if (!result.thread?.id) throw new Error("桌面端未返回新会话。");
+      const savedAccountId = codexAccountIdForThread(result.thread);
+      if (accountId && savedAccountId !== accountId) throw new Error("工作会话未保存指定的 Codex 账号。");
       this.store.state.taskIds = [...new Set([...this.store.state.taskIds, result.thread.id])];
       this.store.state.taskOrigins ??= {};
       this.store.state.taskOrigins[result.thread.id] =
@@ -1191,10 +1234,14 @@ export class MoriAssistantService {
       await this.store.save();
       this.activeSchedule?.agent(result.thread.id);
       this.emit();
+      const current = this.deps.conversations.getThread(result.thread.id) ?? result.thread;
+      const currentError = currentThreadError(current);
       return {
         threadId: result.thread.id,
         title: result.thread.title,
-        status: result.thread.status,
+        status: current.status,
+        ...(savedAccountId ? { accountId: savedAccountId } : {}),
+        ...(currentError ? { currentError } : {}),
         ...(todo ? { todoId: todo.todoId } : {}),
       };
     }
@@ -1245,6 +1292,18 @@ export class MoriAssistantService {
       return receipt;
     }
     if (name === "mori_cancel_task") return this.deps.invoke("thread:cancel", [envelope(thread().id)]);
+    if (name === "mori_set_thread_account") {
+      const target = thread();
+      if (!target.runtimeConfig) throw new Error("工作会话没有运行配置。");
+      const accountId = str("accountId");
+      const runtimeConfig = await this.bindWorkAccount(target.coreKind, target.runtimeConfig, accountId);
+      signal.throwIfAborted();
+      await this.deps.invoke("thread:update-runtime-config", [{ ...envelope(target.id), runtimeConfig }]);
+      const saved = this.deps.conversations.getThread(target.id);
+      if (!saved || codexAccountIdForThread(saved) !== accountId)
+        throw new Error("工作会话未保存指定的 Codex 账号。");
+      return { threadId: target.id, accountId, appliesTo: "next_turn" };
+    }
     if (name === "mori_update_thread_model") {
       const target = thread();
       if (!target.runtimeConfig) throw new Error("工作会话没有运行配置。");
@@ -1282,6 +1341,31 @@ export class MoriAssistantService {
       assistantAccountIds: [...this.settings.accountIds],
       assistantAutoSwitchAccounts: this.settings.autoSwitchAccounts,
       accounts: choices.map((choice) => ({ ...choice, running: choice.accountId === runningAccountId })) };
+  }
+
+  private async bindWorkAccount(
+    coreKind: CoreKind | undefined, config: ThreadRuntimeConfig, accountId: string, providerId = "", modelId = "",
+  ): Promise<ThreadRuntimeConfig> {
+    if (coreKind !== "codex" || (providerId && providerId !== "openai"))
+      throw new Error("指定 ChatGPT Login 账号需要使用 Codex 和 openai 供应商。");
+    const selection = config.orchestrationSelection ?? config.resolvedOrchestrationSnapshot?.selection;
+    const currentModel = selection?.mainModel ?? config.resolvedOrchestrationSnapshot?.mainAgent.modelRef;
+    const model = modelId && (currentModel?.providerId !== "openai" || currentModel.modelId !== modelId)
+      ? { providerId: "openai", modelId }
+      : currentModel;
+    if (!selection || model?.providerId !== "openai")
+      throw new Error("请选择 Codex ChatGPT Login 模型。创建任务时可传 providerId=openai 和 modelId。");
+    const service = await this.deps.accounts();
+    if (!service.listAccountChoicesReadonly().some(account => account.accountId === accountId && account.selectable))
+      throw new Error("指定的 Codex 账号当前不可选，请查询账号列表。");
+    const override = modelId ? undefined : resolveMainAgentModelOverrideForProvider(model.providerId, config.mainAgentModelOverride);
+    const next = {
+      ...config,
+      orchestrationSelection: { ...selection, mainModel: withCodexLoginAccount(model, accountId) },
+    };
+    if (override) next.mainAgentModelOverride = override.serviceTier === "ultrafast" ? { ...override, serviceTier: "default" } : override;
+    else if (modelId) delete next.mainAgentModelOverride;
+    return next;
   }
 
   private async requestInput(input: MoriAssistantPendingInput, signal: AbortSignal): Promise<string> {

@@ -3963,6 +3963,10 @@ function App() {
     [homeProjectPath, mergedProjects, projectOrder],
   );
 
+  useEffect(() => {
+    window.eco?.syncWorkspaceProjectList?.(projects.map(({ path, name }) => ({ path, name })));
+  }, [projects]);
+
   // Chinese project names keep a pinyin spelling in storage ("会话存档" -> "huihua").
   // Renames and first-time backfills generate it off the startup path, because the
   // pinyin dictionary is a separate chunk.

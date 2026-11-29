@@ -223,6 +223,11 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
   accountId=m.params.chatgptAccountId;
  }
  if(m.method==='model/list')result={data:[{model:'gpt-6-luna'}]};
+ if(m.method==='command/exec'){
+  const {command,cwd,sandboxPolicy}=m.params;
+  const output=require('node:child_process').spawnSync(command[0],command.slice(1),{cwd,encoding:'utf8'});
+  result={exitCode:output.status,stdout:output.stdout,stderr:output.stderr,sandboxPolicy};
+ }
  if(m.method==='thread/start'||m.method==='thread/resume'){
   if(m.method==='thread/resume')thread=m.params.threadId;
   computer=m.params.config?.mcp_servers?.mori_computer;
@@ -383,9 +388,15 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
           message: "",
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
+          ...(input.runtimeConfig ? { runtimeConfig: input.runtimeConfig } : {}),
         };
         conversations.saveThread(thread);
         return { thread };
+      }
+      if (channel === IPC_CHANNELS.threadUpdateRuntimeConfig) {
+        const { threadId, runtimeConfig } = args[0] as { threadId: string; runtimeConfig: NonNullable<ThreadStartRequest["runtimeConfig"]> };
+        conversations.saveThreadRuntimeConfig(threadId, runtimeConfig);
+        return { thread: conversations.getThread(threadId) };
       }
       if (channel === "conversation:send-message") {
         if (options.realTaskMessages) return conversations.conversationV2().sendMessage(args[0] as Parameters<ReturnType<typeof conversations.conversationV2>["sendMessage"]>[0]);
@@ -563,8 +574,8 @@ test("resumed assistant queries all account quotas through its authenticated MCP
   }
 });
 
-async function accountSelectionFixture() {
-  const f = await fixture();
+async function accountSelectionFixture(options?: Parameters<typeof fixture>[0]) {
+  const f = await fixture(options);
   const accounts = await f.service["deps"].accounts();
   const choices = [
     { accountId: "a", label: "Account A", authState: "configured" as const, selectable: true },
@@ -578,6 +589,54 @@ async function accountSelectionFixture() {
   accounts.ensureAccountCredentials = async () => { throw new Error("Unexpected refresh"); };
   return { ...f, accounts, choices };
 }
+
+test("Mori binds a selected Codex account to a work session without changing the assistant login", async () => {
+  const f = await accountSelectionFixture({
+    defaultRuntimeConfig: () => ({
+      subagentEnabled: defaultSubagentAvailability(),
+      sessionMode: "agent",
+      bashReviewMode: "auto",
+      orchestrationSelection: {
+        mainModel: { providerId: "openai", modelId: "gpt-6-luna", accountId: "a" },
+        mainPrompt: { mode: "builtin" },
+        subagents: { mode: "none" },
+      },
+    }),
+  });
+  try {
+    const task = { projectPath: "/test/project", prompt: "检查 Git 状态" };
+    const rejected = await assistantTool(f, "mori_start_task", { ...task, accountId: "expired" });
+    expect(rejected.status).toBe("failed");
+    expect(f.commands).toHaveLength(0);
+    const started = await assistantTool(f, "mori_start_task", { ...task, accountId: "b" });
+    expect(started.output).toMatchObject({ threadId: "work-1", accountId: "b" });
+    expect(f.conversations.getThread("work-1")?.runtimeConfig?.orchestrationSelection?.mainModel)
+      .toEqual({ providerId: "openai", modelId: "gpt-6-luna", accountId: "b" });
+    const changed = await assistantTool(f, "mori_set_thread_account", { threadId: "work-1", accountId: "a" });
+    expect(changed.output).toEqual({ threadId: "work-1", accountId: "a", appliesTo: "next_turn" });
+    expect(f.conversations.getThread("work-1")?.runtimeConfig?.orchestrationSelection?.mainModel?.accountId).toBe("a");
+    expect(f.tokenAccountIds).toEqual(["a"]);
+  } finally { await f.service.close(); f.db.close(); }
+});
+
+test("Mori runs Bash directly in an imported project with no work session", async () => {
+  const f = await fixture();
+  try {
+    const projectPath = await fs.realpath(await temp());
+    f.service["deps"].desktopProjects = () => [{ path: projectPath, name: "已导入项目" }];
+    const projects = await assistantTool(f, "mori_list_projects", {});
+    expect(projects.output).toMatchObject({ projectDetails: [{ path: "/test/project" }, { path: projectPath, name: "已导入项目" }] });
+    const result = await assistantTool(f, "mori_run_project_bash", { projectPath, command: "pwd; echo check >&2; exit 3" });
+    expect(result.output).toMatchObject({
+      exitCode: 3, stdout: `${projectPath}\n`, stderr: "check\n",
+      sandboxPolicy: { type: "workspaceWrite", writableRoots: [projectPath], networkAccess: false },
+    });
+    expect((await assistantTool(f, "mori_run_project_bash", {
+      projectPath: path.dirname(projectPath), command: "pwd",
+    })).status).toBe("failed");
+    expect(f.commands).toHaveLength(0);
+  } finally { await f.service.close(); f.db.close(); }
+});
 
 test("assistant rotates through its selected accounts on quota exhaustion using its own account pool", async () => {
   const f = await accountSelectionFixture();

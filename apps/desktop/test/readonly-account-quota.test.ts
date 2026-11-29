@@ -21,7 +21,7 @@ const account = (id: string, overrides: Partial<ReadonlyQuotaAccount> = {}): Rea
   id, name: `Label ${id}`, authJson: auth(), proxyMode: "direct", proxyUrl: null,
   quotaJson: cache, quotaAccountId: "acct-a", ...overrides,
 });
-const limits = { accountId: "acct-a", rateLimits: { primary: { usedPercent: 1 } },
+const limits = { accountId: "acct-a", ordinaryUsageAllowed: false, rateLimits: { primary: { usedPercent: 1 } },
   rateLimitsByLimitId: {
     codex: { planType: "plus", primary: { usedPercent: 25, windowDurationMins: 300, resetsAt: 2_000_000_000 }, secondary: { usedPercent: 95, windowDurationMins: 10_080 } },
     premium: { primary: { usedPercent: 4 } },
@@ -66,8 +66,8 @@ test("all accounts survive partial failures, expired/missing credentials and cac
   });
   expect(result.accounts.map((item) => item.accountId)).toEqual(records.map((item) => item.id));
   expect(queried).toEqual(["bound", "inactive", "corrupt", "wrong-cache"]);
-  expect(result.accounts[0]).toMatchObject({ status: "ok", source: "live", freshness: "live", cachedAt: 1_700_000_000_000 });
-  expect(result.accounts[1]).toMatchObject({ status: "error", source: "cache", freshness: "stale", error: { code: "refresh_required" } });
+  expect(result.accounts[0]).toMatchObject({ status: "ok", source: "live", freshness: "live", cachedAt: 1_700_000_000_000, ordinaryUsageAllowed: false });
+  expect(result.accounts[1]).toMatchObject({ status: "error", source: "cache", freshness: "stale", error: { code: "refresh_required" }, ordinaryUsageAllowed: null });
   expect(result.accounts[2]?.error?.code).toBe("refresh_required");
   expect(result.accounts[3]).toMatchObject({ error: { code: "missing_credentials" }, buckets: [], cacheStatus: "identity_mismatch" });
   expect(result.accounts[4]).toMatchObject({ error: { code: "query_failed" }, buckets: [], cacheStatus: "invalid" });

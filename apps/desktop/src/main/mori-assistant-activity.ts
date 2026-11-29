@@ -1,6 +1,8 @@
 /** Display actual assistant work instead of treating every mori_ tool as desktop input. */
 export const MORI_TOOL_ACTIVITIES: Record<string, string> = {
   mori_list_projects: "正在查询项目",
+  mori_run_project_bash: "正在运行项目命令",
+  mori_set_thread_account: "正在保存工作会话账号",
   mori_list_models: "正在查询模型配置",
   mori_list_threads: "正在查询工作会话",
   mori_read_thread: "正在读取工作会话",

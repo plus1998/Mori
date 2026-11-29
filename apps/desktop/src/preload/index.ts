@@ -570,6 +570,9 @@ const api = {
   openWorkspacePath(workspacePath: string): Promise<WorkspaceInfo> {
     return ipcRenderer.invoke(IPC_CHANNELS.workspaceOpenPath, workspacePath);
   },
+  syncWorkspaceProjectList(projects: { path: string; name: string }[]): void {
+    ipcRenderer.send(IPC_CHANNELS.workspaceSyncProjectList, projects);
+  },
   getPathForFile(file: File): string {
     return webUtils.getPathForFile(file);
   },

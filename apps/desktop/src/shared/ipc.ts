@@ -75,6 +75,7 @@ export const IPC_CHANNELS = {
   cursorModelsList: "cursor:models-list",
   workspaceOpen: "workspace:open",
   workspaceOpenPath: "workspace:open-path",
+  workspaceSyncProjectList: "workspace:sync-project-list",
   workspaceGetCurrent: "workspace:get-current",
   workspaceGetHomePath: "workspace:get-home-path",
   workspaceGetUserHomePath: "workspace:get-user-home-path",

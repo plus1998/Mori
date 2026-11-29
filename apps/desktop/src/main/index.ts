@@ -8860,6 +8860,16 @@ async function registerIpcHandlers(): Promise<void> {
     return { accountId: selectedId, ...await service.getExternalChatGptTokens(selectedId, previousAccessToken) };
   });
 
+  let desktopProjects: { path: string; name: string }[] | undefined;
+  ipcMain.on(IPC_CHANNELS.workspaceSyncProjectList, (event, value: unknown) => {
+    if (event.sender !== getMainWindow()?.webContents || !Array.isArray(value)) return;
+    desktopProjects = value.flatMap((project: unknown) => {
+      if (!project || typeof project !== "object" ||
+          !("path" in project) || typeof project.path !== "string" || !path.isAbsolute(project.path) ||
+          !("name" in project) || typeof project.name !== "string") return [];
+      return [{ path: path.resolve(project.path), name: project.name }];
+    });
+  });
   moriAssistantHost = new MoriAssistantHost({
     schedules: schedulingService.store,
     notifyScheduled: notifyMoriSchedule,
@@ -8871,6 +8881,7 @@ async function registerIpcHandlers(): Promise<void> {
     preload: path.join(__dirname, "../preload/index.cjs"), renderer: path.join(__dirname, "../renderer/index.html"),
     ...(appIcon ? { icon: appIcon } : {}),
     currentProject: () => currentWorkspace?.path,
+    desktopProjects: () => desktopProjects,
     computerUse: new MoriComputerUse({ gateway: computerUseGateway, settings: () => computerUseSettingsStore.get(), imageView: imageViewGateway }),
     mcp: new MoriAssistantMcp(mcpStore, new McpHubGateway()),
     browserSettings: () => browserSettingsStore.get(),

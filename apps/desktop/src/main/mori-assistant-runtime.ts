@@ -1,4 +1,5 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import { parseCodexThreadTokenUsage } from "@eco/runtime";
 import { CodexAppServerClient } from "@eco/runtime/codex-app-server-client";
@@ -64,7 +65,8 @@ export interface AssistantCustomProviderRoute {
 function isTaskTool(tool: AssistantTool): boolean {
   return (
     MORI_TODO_TOOLS.some((todoTool) => todoTool.name === tool.name) ||
-    ["mori_start_task", "mori_send_to_task", "mori_read_thread_errors", "mori_send_wechat"].includes(tool.name)
+    ["mori_start_task", "mori_send_to_task", "mori_read_thread_errors", "mori_send_wechat",
+      "mori_list_projects", "mori_run_project_bash", "mori_set_thread_account"].includes(tool.name)
   );
 }
 
@@ -307,7 +309,7 @@ export class MoriAssistantRuntime {
       cwd: this.deps.cwd,
       approvalPolicy: "untrusted",
       sandbox: "read-only",
-      baseInstructions: `你是 ${settings.name}，Mori 桌面助手。通过 mori_ 开头的工具管理桌面端项目、待办、会话、任务、供应商、模型和定时任务。可以通过 mori_computer MCP 工具直接读取和操作用户的本机应用。\n${settings.instructions}\n不要直接运行 shell、读取系统文件或操作代码；需要具体工作时创建工作会话。只在工具成功后确认完成。没有配置长期记忆，不得声称记住了跨会话信息。`,
+      baseInstructions: `你是 ${settings.name}，Mori 桌面助手。通过 mori_ 开头的工具管理桌面端项目、待办、会话、任务、供应商、模型和定时任务。可以通过 mori_computer MCP 工具直接读取和操作用户的本机应用。\n${settings.instructions}\n用户要求直接检查项目、读取项目文件或运行本地命令时，从 mori_tasks MCP 的 mori_list_projects 获取项目绝对路径，再用 mori_run_project_bash 执行。用户要求交给 Agent 时使用 mori_start_task。根据工具退出码或任务状态如实回复。没有配置长期记忆，不得声称记住了跨会话信息。`,
       developerInstructions:
         MORI_MODEL_MANAGEMENT_INSTRUCTIONS + "\n" + MORI_ACCOUNT_SELECTION_INSTRUCTIONS + "\n" + MORI_SCHEDULING_INSTRUCTIONS + "\n" +
         (this.browserConfig ? "用户要求操作网页时优先使用 mori_browser。它与用户共用 Mori 浏览器和已有登录状态。先用 agent_browser_tab_list 查找目标标签页，或用 agent_browser_tab_new 打开网址。使用实际返回的 tabId 操作页面。需要用户登录或验证时明确说明在哪个页面等待，并等用户继续。\n" : "") +
@@ -342,6 +344,32 @@ export class MoriAssistantRuntime {
     if (!response.thread.id) throw new Error("Codex 未返回助手会话 ID。");
     this.threadId = response.thread.id;
     return this.threadId;
+  }
+
+  async runProjectBash(cwd: string, command: string, signal: AbortSignal) {
+    signal.throwIfAborted();
+    const client = this.requireClient();
+    const processId = randomUUID();
+    const terminate = () => {
+      void client.request("command/exec/terminate", { processId }, { timeoutMs: 5_000 }).catch(() => {
+        // The command may already have exited. The exec request still has its own timeout.
+      });
+    };
+    signal.addEventListener("abort", terminate, { once: true });
+    try {
+      const result = await client.request<{ exitCode: number; stdout: string; stderr: string }>("command/exec", {
+        command: ["bash", "-c", command],
+        cwd,
+        processId,
+        timeoutMs: 120_000,
+        outputBytesCap: 32_768,
+        sandboxPolicy: { type: "workspaceWrite", writableRoots: [cwd], networkAccess: false },
+      }, { timeoutMs: 130_000 });
+      signal.throwIfAborted();
+      return result;
+    } finally {
+      signal.removeEventListener("abort", terminate);
+    }
   }
 
   async send(
