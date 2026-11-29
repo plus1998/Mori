@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import path from "node:path";
+import { wrapForWindowsShellScript } from "@eco/runtime/acp-cursor-agent";
 
 const DEFAULT_CLI_PROBE_TIMEOUT_MS = 5_000;
 
@@ -24,10 +25,12 @@ export function readCliVersionOutput(
   timeoutMs = DEFAULT_CLI_PROBE_TIMEOUT_MS,
 ): string | undefined {
   try {
-    const output = execFileSync(executable, ["--version"], {
+    const { command, args, windowsVerbatimArguments } = wrapForWindowsShellScript(executable, ["--version"]);
+    const output = execFileSync(command, args, {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
       timeout: timeoutMs,
+      ...(windowsVerbatimArguments ? { windowsVerbatimArguments } : {}),
     });
     return (
       output

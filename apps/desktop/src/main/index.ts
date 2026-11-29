@@ -138,7 +138,6 @@ import {
   resolveCodexHomeDir,
   buildCodexGatewayModelAlias,
   buildCodexModelProviderSlug,
-  resolveCursorAgentExecutable,
   resolveEffectiveContextLimit,
   requireCodexAccountContextWindow,
   sanitizeCodexRoleId,
@@ -566,13 +565,8 @@ import {
 } from "../shared/worktree-merge";
 import { createAcpAskQuestionHandler } from "./acp-ask-question-bridge";
 import {
-  type AcpCursorProbeResult,
-  assertAcpCursorRunnable,
-  handshakeAcpCursor,
   intersectCursorAcpModelLists,
   listCursorAcpModels,
-  probeAcpCursorAvailability,
-  reconcileAcpCursorEnabled,
 } from "./acp-cursor-availability";
 import { createAcpPermissionHandler } from "./acp-permission-bridge";
 import {
@@ -822,6 +816,7 @@ import {
 } from "./conversation-store";
 import { ConversationStoreCodexThreadMap } from "./conversation-store-codex-thread-map";
 import { createThreadDeleteCommandCoordinator } from "./conversation-thread-delete-command";
+import { listDiscoveredAntigravityAgents } from "./antigravity-agents-discovery";
 import { listDiscoveredCursorAgents } from "./cursor-agents-discovery";
 import { DesktopNotificationRetainer } from "./desktop-notification-retainer";
 import { presentDesktopWindow } from "./desktop-single-instance";
@@ -4455,14 +4450,6 @@ app
       await createMainWindow();
     }
     logStartupStage("main-window.ready");
-    // The Cursor ACP probe spawns `agent acp` and runs a JSON-RPC handshake with it
-    // (~1.4s of subprocess + main-process work). It only repairs a stale "Cursor ACP
-    // enabled" setting, and the use-time path re-probes through
-    // assertAcpCursorRunnableForMain, so it runs after the window is up: measuring
-    // showed that overlapping it with startup only moved the cost downstream.
-    void reconcileAcpCursorAgainstProbe().catch((error: unknown) => {
-      logEcoDiag("acp-cursor.startup-reconcile-failed", { error: errorMessage(error) });
-    });
     desktopUpdateService.start();
     // Browser skills now load from the packaged plugin; remove only historical managed copies.
     void cleanupLegacyClaudeBrowserSkills().catch((error) => {
@@ -5550,65 +5537,6 @@ async function cursorCredentialEnv(credential: CursorCredential | undefined): Pr
   };
 }
 
-async function probeAcpCursorForMain(): Promise<AcpCursorProbeResult> {
-  return probeAcpCursorAvailability({
-    resolveExecutable: () => resolveCursorAgentExecutable(),
-    executableExists: (candidate) => existsSync(candidate),
-    handshake: () => handshakeAcpCursor(),
-  });
-}
-
-function acpCursorUnavailableMessage(probe: AcpCursorProbeResult): string {
-  if (probe.available) {
-    return mainText("native.cursorUnavailable");
-  }
-  if (probe.reasonKey === "handshakeFailed") {
-    const detail = probe.detail?.trim() ? `: ${probe.detail.trim()}` : "";
-    return mainText("native.cursorModelsUnavailable", { detail });
-  }
-  return mainText("native.cursorUnavailable");
-}
-
-async function assertAcpCursorRunnableForMain(): Promise<void> {
-  const probe = await probeAcpCursorForMain();
-  assertAcpCursorRunnable({
-    probe,
-    unavailableMessage: acpCursorUnavailableMessage(probe),
-  });
-}
-
-async function reconcileAcpCursorAgainstProbe(probe?: AcpCursorProbeResult): Promise<void> {
-  const current = workflowSettingsStore.get();
-  const resolved = probe ?? (await probeAcpCursorForMain());
-  if (resolved.available) {
-    return;
-  }
-  const cursorIsDefault = current.defaultCoreKind === "acp" && current.defaultAcpAgentId !== "antigravity";
-  const shouldClear = current.acpAgentsEnabled?.cursor === true || cursorIsDefault;
-  if (!shouldClear) {
-    return;
-  }
-  const patch = reconcileAcpCursorEnabled(
-    definedProps({
-      acpCursorEnabled: true,
-      defaultCoreKind: cursorIsDefault ? current.defaultCoreKind : undefined,
-      probe: resolved,
-    }),
-  );
-  if (!patch) {
-    return;
-  }
-  const next: typeof current = {
-    ...current,
-    ...(patch.defaultCoreKind !== undefined ? { defaultCoreKind: patch.defaultCoreKind } : {}),
-  };
-  delete next.acpAgentsEnabled;
-  if (patch.defaultCoreKind === "claude") {
-    delete next.defaultAcpAgentId;
-  }
-  workflowSettingsStore.save(next);
-}
-
 function localizeExpectedIpcError(error: unknown): unknown {
   if (!(error instanceof Error)) {
     return error;
@@ -6495,6 +6423,19 @@ async function registerIpcHandlers(): Promise<void> {
 
   ipcMain.handle(IPC_CHANNELS.antigravityModelsList, (_event, id: unknown, modelId: unknown, force: unknown) =>
     antigravityAccounts.listModels(id, modelId, force === true));
+  ipcMain.handle(IPC_CHANNELS.antigravityAgentsList, (_event, accountId: unknown, workspacePath: unknown) => {
+    const validAccountId = isAntigravityAccountId(accountId) ? accountId : undefined;
+    const accountDir = validAccountId ? antigravityAccounts.resolveAccountDir(validAccountId) : undefined;
+    const pathToScan =
+      typeof workspacePath === "string" && workspacePath.trim()
+        ? workspacePath.trim()
+        : currentWorkspace?.path;
+    return listDiscoveredAntigravityAgents({
+      ...(validAccountId ? { accountId: validAccountId } : {}),
+      ...(accountDir ? { accountDir } : {}),
+      ...(pathToScan ? { workspacePath: pathToScan } : {}),
+    });
+  });
   ipcMain.handle(IPC_CHANNELS.antigravityQuotaQuery, (_event, id: unknown, force: unknown, generation: unknown) =>
     antigravityAccounts.queryQuota(id, force !== false, typeof generation === "string" ? generation : undefined));
   ipcMain.handle(IPC_CHANNELS.antigravityLoginStart, (_event, id: unknown, mode: unknown, refreshToken: unknown) =>
@@ -6587,11 +6528,8 @@ async function registerIpcHandlers(): Promise<void> {
     const claude = app.isPackaged
       ? resolvePackagedClaudeExecutableCandidate({ resourcesPath: readElectronResourcesPath() })
       : resolveDevClaudeExecutable(app.getAppPath());
-    const [pi, cursorProbe] = await Promise.all([probePiCoreAvailability(), probeAcpCursorForMain()]);
-    if (!cursorProbe.available) {
-      await reconcileAcpCursorAgainstProbe(cursorProbe);
-    }
-    const [codexVersion, claudeVersion, cursorVersion] = await Promise.all([
+    const [pi, codexVersion, claudeVersion, cursorVersion] = await Promise.all([
+      probePiCoreAvailability(),
       getCodexVersion(),
       getClaudeVersion(claude),
       getCursorVersion(),
@@ -6623,10 +6561,8 @@ async function registerIpcHandlers(): Promise<void> {
         ...(antigravityVersion ? { version: antigravityVersion } : {}),
       },
       cursor: {
-        available: cursorProbe.available,
-        ...(!cursorProbe.available && {
-          reason: acpCursorUnavailableMessage(cursorProbe),
-        }),
+        available: Boolean(cursorVersion),
+        ...(!cursorVersion && { reason: mainText("native.cursorUnavailable") }),
         ...(cursorVersion && { version: cursorVersion }),
       },
     };
@@ -10250,7 +10186,8 @@ async function registerIpcHandlers(): Promise<void> {
         }
         gated.defaultAntigravityAccountId = accountId;
       } else {
-        await assertAcpCursorRunnableForMain();
+        const wasCursorDefault = previous.defaultCoreKind === "acp" && previous.defaultAcpAgentId !== "antigravity";
+        if (!wasCursorDefault && !getCursorVersion()) throw new Error(mainText("native.cursorUnavailable"));
         gated.defaultAcpAgentId = "cursor";
       }
     } else {
@@ -13517,8 +13454,6 @@ async function startAcpThreadContinuation(
   requireThreadCore(thread, "acp", "continue with ACP");
   if (thread.acpAgentId === "antigravity") {
     await antigravityAccounts.assertThreadReady(thread.runtimeConfig?.antigravityAccountId ?? "", thread.runtimeConfig?.antigravityLoginGeneration);
-  } else {
-    await assertAcpCursorRunnableForMain();
   }
   if (thread.status === "running" || thread.status === "queued") {
     throw new Error("Wait for the current run to finish.");
@@ -16306,8 +16241,6 @@ async function startNewThread(
     if (generation) parsedRuntimeConfig.antigravityLoginGeneration = generation;
     else delete parsedRuntimeConfig.antigravityLoginGeneration;
     parsedRuntimeConfig.sessionMode = "agent";
-  } else if (coreKind === "acp") {
-    await assertAcpCursorRunnableForMain();
   }
 
   if (payload.planExecutionId !== undefined &&

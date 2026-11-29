@@ -179,6 +179,7 @@ import {
   type ClaudeBackgroundTask,
   type CodexBackgroundTerminal,
   type CoreAvailabilitySnapshot,
+  type AntigravityAgentsListResult,
   type CursorAgentsListResult,
   type CursorApiKeyView,
   type CursorModelOption,
@@ -807,6 +808,7 @@ function sidebarCenterPresenceDotKind(state: CenterServerConnectionState): "onli
 
 const emptyMcpSettings: McpSettingsSnapshot = { servers: [] };
 const emptyCursorModels: CursorModelOption[] = [];
+const CORE_AVAILABILITY_MAX_AGE_MS = 5 * 60_000;
 
 const emptyImageGenerationSettings: ImageGenerationSettingsSnapshot = {
   enabled: false,
@@ -1753,6 +1755,7 @@ function App() {
   }, []);
   const [skillsSnapshot, setSkillsSnapshot] = useState<SkillsListResult>();
   const [cursorAgentsSnapshot, setCursorAgentsSnapshot] = useState<CursorAgentsListResult>();
+  const [antigravityAgentsSnapshot, setAntigravityAgentsSnapshot] = useState<AntigravityAgentsListResult>();
   const [projectMcpSettings, setProjectMcpSettings] = useState<ProjectMcpSettingsSnapshot>();
   const [projectIntegrationsSettings, setProjectIntegrationsSettings] =
     useState<ProjectIntegrationsSettingsSnapshot>();
@@ -2389,12 +2392,15 @@ function App() {
   const [newThreadDevelopmentMode, setNewThreadDevelopmentMode] = useState<ThreadDevelopmentMode>("direct");
   const [newThreadWorktree, setNewThreadWorktree] = useState<ThreadWorktreeRecord>();
   const [coreAvailability, setCoreAvailability] = useState<CoreAvailabilitySnapshot>();
+  const coreAvailabilityProbe = useRef<{
+    cached?: { snapshot: CoreAvailabilitySnapshot; checkedAt: number };
+    pending?: Promise<CoreAvailabilitySnapshot>;
+  }>({});
   const [cursorProbeLoading, setCursorProbeLoading] = useState(false);
   const [acpEnableInFlight, setAcpEnableInFlight] = useState(false);
   const cursorModelsRef = useRef(new Map<string, {
     models: CursorModelOption[];
     loading: boolean;
-    fetchedAt?: number;
     error?: string;
   }>());
   const [cursorModelCatalogs, setCursorModelCatalogs] = useState(cursorModelsRef.current);
@@ -2586,28 +2592,33 @@ function App() {
   const [terminalLifecycleEpoch, setTerminalLifecycleEpoch] = useState(0);
   const [routePricingHints, setRoutePricingHints] = useState<RoutePricingHint[]>([]);
 
-  const refreshCoreAvailability = useCallback(async (options?: { reportError?: boolean }) => {
-    if (!window.eco?.getCoreAvailability) {
+  const refreshCoreAvailability = useCallback(async (options?: { reportError?: boolean; useCache?: boolean }) => {
+    const api = window.eco;
+    if (!api?.getCoreAvailability) {
       return undefined;
     }
-    setCursorProbeLoading(true);
-    try {
-      const availability = await window.eco.getCoreAvailability();
+    const probe = coreAvailabilityProbe.current;
+    if (options?.useCache && probe.cached && Date.now() - probe.cached.checkedAt < CORE_AVAILABILITY_MAX_AGE_MS) {
+      return probe.cached.snapshot;
+    }
+    if (!options?.useCache || !probe.cached) setCursorProbeLoading(true);
+    probe.pending ??= (async () => {
+      const availability = await api.getCoreAvailability();
+      probe.cached = { snapshot: availability, checkedAt: Date.now() };
       setCoreAvailability(availability);
-      // Main demotes defaultCoreKind away from acp when Cursor CLI probe fails.
-      if (!availability.cursor.available && window.eco.getWorkflowSettings) {
-        const workflow = await window.eco.getWorkflowSettings();
-        setWorkflowSettings(workflow);
-      }
       return availability;
+    })().finally(() => {
+      delete probe.pending;
+      setCursorProbeLoading(false);
+    });
+    try {
+      return await probe.pending;
     } catch (error) {
       console.error("Failed to probe Core availability", error);
       if (options?.reportError) {
         setError(errorMessage(error));
       }
       return undefined;
-    } finally {
-      setCursorProbeLoading(false);
     }
   }, []);
 
@@ -2630,7 +2641,7 @@ function App() {
     if (!window.eco?.listCursorModels) return;
     const key = cursorCatalogKey(accountId, threadId);
     const cached = cursorModelsRef.current.get(key);
-    if (cached?.loading || (!force && cached?.fetchedAt && Date.now() - cached.fetchedAt < 5 * 60_000)) return;
+    if (cached && (cached.loading || !force)) return;
 
     const publish = (catalog: NonNullable<typeof cached>) => {
       const next = new Map(cursorModelsRef.current).set(key, catalog);
@@ -2640,7 +2651,7 @@ function App() {
     publish({ models: emptyCursorModels, loading: true });
     void window.eco
       .listCursorModels(accountId, threadId)
-      .then(models => publish({ models, loading: false, fetchedAt: Date.now() }))
+      .then(models => publish({ models, loading: false }))
       .catch(error => publish({ models: emptyCursorModels, loading: false, error: errorMessage(error) }));
   }, [cursorCatalogKey]);
 
@@ -5293,7 +5304,7 @@ function App() {
     if (!settingsOpen || settingsSection !== "defaultAgent") {
       return;
     }
-    void refreshCoreAvailability();
+    void refreshCoreAvailability({ useCache: true });
   }, [settingsOpen, settingsSection, refreshCoreAvailability]);
 
   useEffect(() => {
@@ -5427,6 +5438,21 @@ function App() {
       refreshAntigravityModels(composerAntigravityAccountId, antigravityLoginGeneration, antigravityEffortModelId);
     }
   }, [composerAntigravity, composerAntigravityAccountId, antigravityLoginGeneration, antigravityCatalogReady, antigravityEffortModelId, refreshAntigravityModels]);
+  useEffect(() => {
+    if (!composerAntigravity || !window.eco?.listAntigravityAgents) return;
+    let cancelled = false;
+    void window.eco
+      .listAntigravityAgents(composerAntigravityAccountId, currentProjectPath)
+      .then((snapshot) => {
+        if (!cancelled) setAntigravityAgentsSnapshot(snapshot);
+      })
+      .catch((caught) => {
+        console.warn("[eco] listAntigravityAgents failed", caught);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [composerAntigravity, composerAntigravityAccountId, currentProjectPath]);
   useEffect(() => window.eco?.onAntigravityQuotaChanged(event => {
     if (!("quota" in event)) return;
     setAntigravityAccounts(current => {
@@ -5446,14 +5472,8 @@ function App() {
   const cursorThreadId = activeThread?.id;
   const cursorCatalog = cursorModelCatalogs.get(cursorCatalogKey(cursorAccountId, cursorThreadId));
   const cursorModels = cursorCatalog?.models ?? emptyCursorModels;
-  const cursorModelsLoading = cursorCatalog?.loading ?? true;
+  const cursorModelsLoading = cursorCatalog?.loading ?? false;
   const cursorModelsError = cursorCatalog?.error;
-  const defaultCursorCatalog = cursorModelCatalogs.get(cursorCatalogKey());
-  const showDefaultAgentSettings = settingsOpen && settingsSection === "defaultAgent";
-  useEffect(() => {
-    if (composerUsesCursor) refreshCursorModels(cursorAccountId, cursorThreadId);
-    if (showAcpCursor && showDefaultAgentSettings) refreshCursorModels();
-  }, [showAcpCursor, composerUsesCursor, showDefaultAgentSettings, cursorAccountId, cursorThreadId, refreshCursorModels]);
   const configuredCursorModelId = resolveAcpCursorModelIdForSend({
     runtimeConfig: composerRuntimeConfig,
     ...(workflowSettings.acpCursorModelId !== undefined
@@ -5465,7 +5485,7 @@ function App() {
         modelId: model.id, name: model.displayName,
       })))
     : undefined, [configuredCursorModelId, cursorModels]);
-  const cursorModelSendIssue = composerUsesCursor && configuredCursorModelId && !composerAcpSelectedModelId
+  const cursorModelSendIssue = composerUsesCursor && cursorCatalog && configuredCursorModelId && !composerAcpSelectedModelId
     ? cursorModelsLoading
       ? t("settings.acpModel.loading")
       : cursorModelsError
@@ -11555,26 +11575,6 @@ function App() {
     }
   }
 
-  async function saveAcpCursorModelId(acpCursorModelId: string | undefined) {
-    if (!window.eco?.saveWorkflowSettings) return;
-    setIsSavingSettings(true);
-    setError(undefined);
-    try {
-      const saved = await window.eco.saveWorkflowSettings({
-        ...workflowSettings,
-        acpCursorModelId: acpCursorModelId ?? "",
-      });
-      setWorkflowSettings(saved);
-      if (!activeThread && composerCoreKind === "acp" && projectModelSettings?.cursorModelId === undefined) {
-        setComposerRuntimeConfig(null);
-      }
-    } catch (caught) {
-      setError(errorMessage(caught));
-    } finally {
-      setIsSavingSettings(false);
-    }
-  }
-
   async function saveMcpServer(input: McpServerConfigInput) {
     if (!window.eco) return;
     setIsSavingSettings(true);
@@ -14523,7 +14523,10 @@ function App() {
                         autoRetryEnabled={codexAutoRetryEnabled}
                         onAutoRetryChange={setThreadCodexAutoRetry}
                         {...(activeThread.coreKind === "acp" && activeThread.externalSessionId
-                          ? { acpSessionId: activeThread.externalSessionId }
+                          ? {
+                              acpSessionId: activeThread.externalSessionId,
+                              ...(activeThread.acpAgentId ? { acpAgentId: activeThread.acpAgentId } : {}),
+                            }
                           : {})}
                         onError={showAppMessageError}
                       />
@@ -14846,11 +14849,23 @@ function App() {
                   onRefreshSchedules={scheduling.refresh}
                   onScheduledMessageActionError={(message) => showAppMessageErrorRef.current(message)}
                   agentModelLabels={activeThread?.coreKind === "acp" ? [] : agentModelLabels}
-                  {...(activeThread?.coreKind === "acp" && cursorAgentsSnapshot
+                  {...(activeThread?.coreKind === "acp" &&
+                  activeThread.acpAgentId !== "antigravity" &&
+                  cursorAgentsSnapshot
                     ? {
                         cursorAgentsRoster: {
                           agents: cursorAgentsSnapshot.agents,
                           builtins: cursorAgentsSnapshot.builtins,
+                        },
+                      }
+                    : {})}
+                  {...(activeThread?.coreKind === "acp" &&
+                  activeThread.acpAgentId === "antigravity" &&
+                  antigravityAgentsSnapshot
+                    ? {
+                        antigravityAgentsRoster: {
+                          agents: antigravityAgentsSnapshot.agents,
+                          builtins: antigravityAgentsSnapshot.builtins,
                         },
                       }
                     : {})}
@@ -15374,15 +15389,9 @@ function App() {
                       }
                       void saveDefaultCoreKind(coreKind);
                     }}
-                    acpCursorModelId={workflowSettings.acpCursorModelId}
                     acpCursorApiKeyConfigured={cursorApiKeys.some((key) => key.enabled && (key.oauthExpiresAt === undefined || key.oauthExpiresAt > Date.now()))}
-                    cursorModels={defaultCursorCatalog?.models ?? emptyCursorModels}
-                    cursorModelsLoading={defaultCursorCatalog?.loading ?? true}
-                    {...(defaultCursorCatalog?.error && { cursorModelsError: defaultCursorCatalog.error })}
-                    onAcpCursorModelChange={(modelId) => void saveAcpCursorModelId(modelId)}
                     onManageCursorApiKeys={() => openProviderSettings("cursorApiKeys")}
                     onManageAntigravityAccounts={() => openProviderSettings("antigravityAccounts")}
-                    onRefreshCursorModels={() => refreshCursorModels(undefined, undefined, true)}
                   />
                 )}
 

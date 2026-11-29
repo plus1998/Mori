@@ -13258,19 +13258,6 @@ button.integrated-web-search-clear-key:disabled {
   width: min(480px, 100%);
 }
 
-.acp-model-settings-modal {
-  width: min(640px, 100%);
-  max-height: min(90vh, 720px);
-}
-
-.acp-model-settings-modal .settings-modal-body {
-  display: flex;
-  flex: 1 1 auto;
-  flex-direction: column;
-  min-height: 0;
-  overflow: hidden;
-}
-
 .default-agent-option {
   position: relative;
   display: grid;
@@ -43974,37 +43961,6 @@ body.is-resizing-browser-split::before {
   width: 16px;
   height: 16px;
   object-fit: contain;
-}
-
-.acp-model-settings-body {
-  display: flex;
-  flex: 1 1 auto;
-  flex-direction: column;
-  min-height: 0;
-  overflow: hidden;
-}
-
-.acp-model-settings-body .model-cascade.is-inline {
-  display: flex;
-  flex: 1 1 auto;
-  flex-direction: column;
-  min-height: 0;
-  width: 100%;
-}
-
-.acp-model-settings-body .model-cascade-panel.is-inline {
-  position: static;
-  display: flex;
-  flex: 1 1 auto;
-  flex-direction: column;
-  min-height: 0;
-  width: 100%;
-  height: min(52vh, 420px);
-  z-index: auto;
-  overflow: hidden;
-  border: 1px solid var(--border-subtle);
-  border-radius: 10px;
-  background: var(--bg-elevated);
 }
 
 /* Composer-embedded ACP trigger keeps the composer model trigger footprint. */

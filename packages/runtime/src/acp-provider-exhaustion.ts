@@ -60,8 +60,69 @@ export function splitAcpProviderExhaustion(message: string): { body: string; env
 }
 
 /**
+ * Antigravity CLI surfaces upstream/transport termination errors as an
+ * `agent_message_chunk` prefixed with `⚠ ` and still ends `session/prompt`
+ * with `stopReason: "end_turn"`. Keep this distinct from Cursor's retriable
+ * exhaustion predicate so non-retriable errors (e.g. 400 INVALID_ARGUMENT)
+ * are never blindly auto-retried or rewritten as generic overload copy.
+ */
+const ANTIGRAVITY_ERROR_ENVELOPE_RE =
+  /^⚠\uFE0F?\s+(?:[A-Z][A-Z0-9_]{2,}\s*\((?:code\s+)?\d{3}\)\s*:|HTTP\s+[45]\d\d\b|transport error\b|Agent execution terminated due to error\b|ERROR_[A-Z0-9_]+\b)/;
+
+export function isAntigravityErrorMessage(message: string): boolean {
+  const trimmed = message.trim();
+  if (!trimmed || trimmed.includes("\n")) {
+    return false;
+  }
+  return ANTIGRAVITY_ERROR_ENVELOPE_RE.test(trimmed);
+}
+
+function stripAntigravityWarningPrefix(message: string): string {
+  return message.replace(/^⚠\uFE0F?\s+/, "").trim();
+}
+
+/**
+ * Split an Antigravity ACP assistant payload into optional real body + trailing
+ * `⚠ ...` error envelope. Returns null when no error envelope is present.
+ */
+export function splitAntigravityErrorMessage(
+  message: string,
+): { body: string; envelope: string; error: string } | null {
+  const trimmed = message.trim();
+  if (!trimmed) {
+    return null;
+  }
+  if (isAntigravityErrorMessage(trimmed)) {
+    return { body: "", envelope: trimmed, error: stripAntigravityWarningPrefix(trimmed) };
+  }
+  const paragraphs = trimmed.split(/\n\s*\n/);
+  if (paragraphs.length >= 2) {
+    const last = paragraphs[paragraphs.length - 1]!.trim();
+    if (isAntigravityErrorMessage(last)) {
+      return {
+        body: paragraphs.slice(0, -1).join("\n\n").trim(),
+        envelope: last,
+        error: stripAntigravityWarningPrefix(last),
+      };
+    }
+  }
+  const lines = trimmed.split("\n");
+  if (lines.length >= 2) {
+    const last = lines[lines.length - 1]!.trim();
+    if (isAntigravityErrorMessage(last)) {
+      return {
+        body: lines.slice(0, -1).join("\n").trim(),
+        envelope: last,
+        error: stripAntigravityWarningPrefix(last),
+      };
+    }
+  }
+  return null;
+}
+
+/**
  * Zero-output ACP failure: no tools, no thinking, and either no agent text
- * or only a provider exhaustion envelope. Callers should discard the turn.
+ * or only a provider error/exhaustion envelope. Callers should discard the turn.
  */
 export function isAcpUnstartedProviderFailure(input: {
   agentText: string;
@@ -72,5 +133,5 @@ export function isAcpUnstartedProviderFailure(input: {
     return false;
   }
   const trimmed = input.agentText.trim();
-  return !trimmed || isAcpProviderExhaustionMessage(trimmed);
+  return !trimmed || isAcpProviderExhaustionMessage(trimmed) || isAntigravityErrorMessage(trimmed);
 }

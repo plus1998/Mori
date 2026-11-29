@@ -6,7 +6,12 @@ import {
   parseAcpTaskRequest,
   parseAcpUpdateTodosRequest,
 } from "./acp-cursor-extensions.js";
-import { isAcpUnstartedProviderFailure, splitAcpProviderExhaustion } from "./acp-provider-exhaustion.js";
+import {
+  isAcpUnstartedProviderFailure,
+  splitAcpProviderExhaustion,
+  splitAntigravityErrorMessage,
+} from "./acp-provider-exhaustion.js";
+import type { AcpAgentId } from "./core-runtime.js";
 import { resolveAntigravityMcpHubToolName } from "./mori-mcp-hub-tool.js";
 
 type JsonRecord = Record<string, unknown>;
@@ -42,6 +47,8 @@ export type AcpEventMapContext = {
   threadId: string;
   agentId: string;
   sessionRunId: string;
+  /** Identifies which ACP CLI produced the stream (e.g. cursor vs antigravity). */
+  acpAgentId?: AcpAgentId;
   /** Remember start payloads so tool_call_update completed can emit Eco tool_result. */
   tools?: Map<string, AcpMappedTool>;
   /**
@@ -551,6 +558,23 @@ function mapStopReason(
           type: "run.terminal",
           payload: { status: "failed", error: split.envelope, ...(unstarted ? { unstarted: true } : {}) },
         });
+      }
+      if (ctx.acpAgentId === "antigravity") {
+        const antigravityError = splitAntigravityErrorMessage(agentText);
+        if (antigravityError) {
+          const unstarted = isAcpUnstartedProviderFailure({
+            agentText: antigravityError.body || antigravityError.envelope,
+            sawTool: Boolean(ctx.turnProgress?.tools),
+            sawThought: Boolean(ctx.turnProgress?.thoughts),
+          });
+          resetAcpTurnAccumulators(ctx);
+          return createAgentEvent({
+            id,
+            ...base,
+            type: "run.terminal",
+            payload: { status: "failed", error: antigravityError.error, ...(unstarted ? { unstarted: true } : {}) },
+          });
+        }
       }
     }
     resetAcpTurnAccumulators(ctx);

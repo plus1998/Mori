@@ -367,7 +367,7 @@ export function ComposerAcpModelTrigger({
                     })}
                     {!accountEntries.length && !showAutoAccount ? (
                       <p className="composer-main-model-picker-hint">
-                        {t("settings.cursorApiKeys.empty")}
+                        {t(antigravity ? "settings.antigravityAccounts.empty" : "settings.cursorApiKeys.empty")}
                       </p>
                     ) : null}
                   </div>

@@ -1,4 +1,4 @@
-import type { CoreKind } from "@eco/runtime/core-runtime";
+import type { AcpAgentId, CoreKind } from "@eco/runtime/core-runtime";
 import { Check, ChevronDown, Search } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -132,16 +132,17 @@ export function visibleCoreOptions(_acpCoreVisible?: boolean): typeof coreOption
   return runtimeCoreOptions();
 }
 
-export function coreDisplayName(coreKind: CoreKind | undefined): string {
+export function coreDisplayName(coreKind: CoreKind | undefined, acpAgentId?: AcpAgentId): string {
   if (coreKind === "codex") return "Codex";
   if (coreKind === "claude") return "Claude Code";
   if (coreKind === "pi") return "π";
-  if (coreKind === "acp") return "Cursor";
+  if (coreKind === "acp") return acpAgentId === "antigravity" ? "Antigravity" : "Cursor";
   return i18n.t("sidebar.unknownCore");
 }
 
 /** Brand icon for a core, for surfaces that show the logo instead of the core name. */
-export function coreIconSrc(coreKind: CoreKind | undefined): string {
+export function coreIconSrc(coreKind: CoreKind | undefined, acpAgentId?: AcpAgentId): string {
+  if (coreKind === "acp" && acpAgentId === "antigravity") return "./agent-icons/gemini.png";
   return coreOptions.find((option) => option.kind === coreKind)?.iconSrc ?? "./agent-icons/other.svg";
 }
 
@@ -156,7 +157,7 @@ function AcpCoreTag() {
 function CoreHeadingLabel({ coreKind, antigravity }: { coreKind: CoreKind | undefined; antigravity: boolean }) {
   return (
     <span className="sidebar-core-heading-label">
-      <span>{antigravity ? "Antigravity" : coreDisplayName(coreKind)}</span>
+      <span>{coreDisplayName(coreKind, antigravity ? "antigravity" : undefined)}</span>
       {coreKind === "acp" ? <AcpCoreTag /> : null}
     </span>
   );

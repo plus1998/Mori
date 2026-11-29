@@ -1,3 +1,4 @@
+import type { AcpAgentId } from "@eco/runtime/core-runtime";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { FolderClosed } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -16,6 +17,7 @@ export interface ActivityHeaderProjectInfoPanelProps {
   threadCount: number;
   threadId: string;
   acpSessionId?: string;
+  acpAgentId?: AcpAgentId;
   onOpenProjectFolder: () => void;
   isCodexLogin?: boolean;
   autoRetryEnabled?: boolean;
@@ -28,6 +30,7 @@ export interface ActivityHeaderProjectInfoProps {
   threadCount: number;
   threadId: string;
   acpSessionId?: string;
+  acpAgentId?: AcpAgentId;
   onError: (message: string) => void;
   isCodexLogin?: boolean;
   autoRetryEnabled?: boolean;
@@ -51,13 +54,16 @@ export function ActivityHeaderProjectInfoPanel({
   threadCount,
   threadId,
   acpSessionId,
+  acpAgentId,
   onOpenProjectFolder,
   isCodexLogin,
   autoRetryEnabled,
   onAutoRetryChange,
 }: ActivityHeaderProjectInfoPanelProps) {
   const { t } = useTranslation();
-  const cursorSessionId = acpSessionId?.trim() || undefined;
+  const externalAcpSessionId = acpSessionId?.trim() || undefined;
+  const acpSessionLabelKey =
+    acpAgentId === "antigravity" ? "thread.antigravitySessionId" : "thread.acpSessionId";
   return (
     <div className="activity-header-project-info-panel">
       <header className="activity-header-project-info-hero">
@@ -86,11 +92,11 @@ export function ActivityHeaderProjectInfoPanel({
             <span className="activity-header-project-info-id">{threadId}</span>
           </dd>
         </div>
-        {cursorSessionId ? (
+        {externalAcpSessionId ? (
           <div className="activity-header-project-info-row">
-            <dt>{t("thread.acpSessionId")}</dt>
+            <dt>{t(acpSessionLabelKey)}</dt>
             <dd>
-              <span className="activity-header-project-info-id">{cursorSessionId}</span>
+              <span className="activity-header-project-info-id">{externalAcpSessionId}</span>
             </dd>
           </div>
         ) : null}
@@ -127,6 +133,7 @@ export function ActivityHeaderProjectInfo({
   threadCount,
   threadId,
   acpSessionId,
+  acpAgentId,
   onError,
   isCodexLogin,
   autoRetryEnabled,
@@ -243,6 +250,7 @@ export function ActivityHeaderProjectInfo({
                     threadCount={threadCount}
                     threadId={threadId}
                     {...(acpSessionId ? { acpSessionId } : {})}
+                    {...(acpAgentId ? { acpAgentId } : {})}
                     {...(isCodexLogin ? { isCodexLogin } : {})}
                     {...(autoRetryEnabled !== undefined ? { autoRetryEnabled } : {})}
                     {...(onAutoRetryChange ? { onAutoRetryChange } : {})}

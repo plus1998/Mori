@@ -1,9 +1,6 @@
 import type { AcpAgentId, CoreKind } from "@eco/runtime/core-runtime";
 import { Check } from "lucide-react";
-import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { CursorModelOption } from "../shared/ipc";
-import { AcpModelSettingsDialog } from "./AcpModelSettingsDialog";
 
 interface DefaultAgentSettingsPanelProps {
   defaultCoreKind: CoreKind;
@@ -17,19 +14,11 @@ interface DefaultAgentSettingsPanelProps {
   cursorAvailable?: boolean;
   cursorUnavailableReason?: string;
   cursorProbeLoading?: boolean;
-  acpCursorModelId?: string | undefined;
   acpCursorApiKeyConfigured?: boolean;
-  cursorModels?: CursorModelOption[];
-  cursorModelsLoading?: boolean;
-  cursorModelsError?: string;
-  onAcpCursorModelChange?: (modelId: string | undefined) => void;
   onManageCursorApiKeys?: () => void;
   onManageAntigravityAccounts?: () => void;
-  onRefreshCursorModels?: () => void;
   busy?: boolean;
   onChange: (coreKind: CoreKind, acpAgentId?: AcpAgentId) => void;
-  /** Test-only: start with the model settings dialog open. */
-  initialModelSettingsOpen?: boolean;
 }
 
 function AcpCoreTag({ label }: { label: string }) {
@@ -59,21 +48,13 @@ export function DefaultAgentSettingsPanel({
   cursorAvailable = true,
   cursorUnavailableReason,
   cursorProbeLoading = false,
-  acpCursorModelId,
   acpCursorApiKeyConfigured = false,
-  cursorModels = [],
-  cursorModelsLoading = false,
-  cursorModelsError,
-  onAcpCursorModelChange,
   onManageCursorApiKeys,
   onManageAntigravityAccounts,
-  onRefreshCursorModels,
   busy,
   onChange,
-  initialModelSettingsOpen = false,
 }: DefaultAgentSettingsPanelProps) {
   const { t } = useTranslation();
-  const [modelSettingsOpen, setModelSettingsOpen] = useState(initialModelSettingsOpen);
   const runtimeOptions = [
     {
       kind: "claude" as const,
@@ -222,35 +203,23 @@ export function DefaultAgentSettingsPanel({
         </div>
 
         {cursorSelected ? (
-          <>
-            <button
-              type="button"
-              className="default-agent-model-entry"
-              onClick={() => {
-                setModelSettingsOpen(true);
-                onRefreshCursorModels?.();
-              }}
+          <button
+            type="button"
+            className="default-agent-model-entry"
+            onClick={onManageCursorApiKeys}
+          >
+            {t("settings.defaultAgent.cursorApiKey")}
+            {" · "}
+            <span
+              className={
+                acpCursorApiKeyConfigured ? "default-agent-acp-key-state is-set" : "default-agent-acp-key-state"
+              }
             >
-              {t("settings.defaultAgent.modelSettings")}
-            </button>
-            <button
-              type="button"
-              className="default-agent-model-entry"
-              onClick={onManageCursorApiKeys}
-            >
-              {t("settings.defaultAgent.cursorApiKey")}
-              {" · "}
-              <span
-                className={
-                  acpCursorApiKeyConfigured ? "default-agent-acp-key-state is-set" : "default-agent-acp-key-state"
-                }
-              >
-                {acpCursorApiKeyConfigured
-                  ? t("settings.defaultAgent.cursorApiKeyConfigured")
-                  : t("settings.defaultAgent.cursorApiKeyNotSet")}
-              </span>
-            </button>
-          </>
+              {acpCursorApiKeyConfigured
+                ? t("settings.defaultAgent.cursorApiKeyConfigured")
+                : t("settings.defaultAgent.cursorApiKeyNotSet")}
+            </span>
+          </button>
         ) : null}
         {antigravitySelected && (
           <button type="button" className="default-agent-model-entry" onClick={onManageAntigravityAccounts}>
@@ -258,20 +227,6 @@ export function DefaultAgentSettingsPanel({
           </button>
         )}
       </section>
-
-      {cursorSelected && modelSettingsOpen ? (
-        <AcpModelSettingsDialog
-          models={cursorModels}
-          {...(acpCursorModelId ? { selectedModelId: acpCursorModelId } : {})}
-          loading={cursorModelsLoading}
-          {...(cursorModelsError ? { error: cursorModelsError } : {})}
-          {...(busy ? { busy } : {})}
-          onChange={(modelId) => onAcpCursorModelChange?.(modelId)}
-          {...(onRefreshCursorModels ? { onRefresh: onRefreshCursorModels } : {})}
-          onClose={() => setModelSettingsOpen(false)}
-        />
-      ) : null}
-
     </>
   );
 }

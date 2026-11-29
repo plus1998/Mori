@@ -1557,6 +1557,85 @@ describe("AcpAgentDriver", () => {
     expect(payload!.ttftMs!).toBeGreaterThanOrEqual(15);
     expect(payload?.generationMs).toBeUndefined();
   });
+
+  test("antigravity end_turn after ⚠ INVALID_ARGUMENT error emits run.terminal failed", async () => {
+    const fake = createFakeAcpChild();
+    const { AcpAgentDriver } = await import("../src/acp-agent-driver.js");
+    const driver = new AcpAgentDriver({ spawnFn: () => fake.child });
+
+    const runPromise = (async () => {
+      const out = [];
+      for await (const event of driver.run({
+        threadId: "thr_agy_400",
+        prompt: "query tenants",
+        workspacePath: "/tmp/ws",
+        acpAgentId: "antigravity",
+        prepareAntigravity: async () => ({
+          executable: "agy",
+          args: ["acp"],
+          env: {},
+          verifyStorage: async () => {},
+        }),
+      })) {
+        out.push(event);
+      }
+      return out;
+    })();
+
+    await waitFor(() => fake.parseWritten().some((m) => m.method === "initialize"));
+    fake.emitLine({
+      jsonrpc: "2.0",
+      id: fake.parseWritten().find((m) => m.method === "initialize")!.id,
+      result: INIT_RESULT,
+    });
+    await waitFor(() => fake.parseWritten().some((m) => m.method === "session/new"));
+    fake.emitLine({
+      jsonrpc: "2.0",
+      id: fake.parseWritten().find((m) => m.method === "session/new")!.id,
+      result: { sessionId: "sess-agy-400" },
+    });
+    await waitFor(() => fake.parseWritten().some((m) => m.method === "session/prompt"));
+    const promptReq = fake.parseWritten().find((m) => m.method === "session/prompt")!;
+
+    fake.emitLine({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "sess-agy-400",
+        update: {
+          sessionUpdate: "agent_thought_chunk",
+          content: { type: "text", text: "Checking query results..." },
+        },
+      },
+    });
+    fake.emitLine({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "sess-agy-400",
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: {
+            type: "text",
+            text: "⚠ INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
+          },
+        },
+      },
+    });
+    fake.emitLine({
+      jsonrpc: "2.0",
+      id: promptReq.id,
+      result: { stopReason: "end_turn" },
+    });
+
+    const events = await runPromise;
+    driver.dispose("thr_agy_400");
+    const terminal = events.find((e) => e.type === "run.terminal");
+    expect(terminal?.payload).toEqual({
+      status: "failed",
+      error: "INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
+    });
+  });
 });
 
 async function waitFor(predicate: () => boolean, timeoutMs = 2000): Promise<void> {

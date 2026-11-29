@@ -98,3 +98,36 @@ test("project info panel shows Cursor ACP session id next to the eco thread id",
   expect(markup).toContain("Cursor 会话 ID");
   expect(markup).toContain("cursor-acp-session-abc");
 });
+
+test("project info panel labels Antigravity ACP session id as Antigravity instead of Cursor", () => {
+  const zhMarkup = renderLocalized(
+    createElement(ActivityHeaderProjectInfoPanel, {
+      projectName: "eco-coding",
+      projectPath: "/Users/plus/Desktop/workspace/ai/eco-coding",
+      threadCount: 1,
+      threadId: "thr_1234567890",
+      acpSessionId: "agy-session-xyz",
+      acpAgentId: "antigravity",
+      onOpenProjectFolder: () => undefined,
+    }),
+    "zh-CN",
+  );
+  expect(zhMarkup).toContain("Antigravity 会话 ID");
+  expect(zhMarkup).not.toContain("Cursor 会话 ID");
+  expect(zhMarkup).toContain("agy-session-xyz");
+
+  const enMarkup = renderLocalized(
+    createElement(ActivityHeaderProjectInfoPanel, {
+      projectName: "eco-coding",
+      projectPath: "/Users/plus/Desktop/workspace/ai/eco-coding",
+      threadCount: 1,
+      threadId: "thr_1234567890",
+      acpSessionId: "agy-session-xyz",
+      acpAgentId: "antigravity",
+      onOpenProjectFolder: () => undefined,
+    }),
+    "en-US",
+  );
+  expect(enMarkup).toContain("Antigravity session ID");
+  expect(enMarkup).not.toContain("Cursor session ID");
+});

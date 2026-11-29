@@ -36,6 +36,8 @@ import type {
 } from "../shared/integrations";
 import type { HtmlHostArtifact } from "../shared/html-host";
 import type {
+  AntigravityAgentInfo,
+  AntigravityBuiltinSubagentType,
   CoderTodoItem,
   AgentBashTask,
   PiBashTask,
@@ -70,6 +72,7 @@ import { ComposerAgentModelsCardBody } from "./ComposerAgentModels";
 import { ComposerIntegrationsCardBody } from "./ComposerIntegrations";
 import { ComposerMcpCardBody } from "./ComposerMcpServers";
 import { ComposerSkillsCardBody } from "./ComposerSkillsControl";
+import { AntigravityAgentsRosterCardBody } from "./AntigravityAgentsRosterCardBody";
 import { CursorAgentsRosterCardBody } from "./CursorAgentsRosterCardBody";
 import type { ComposerAgentModelLabel } from "./composer-agent-model-labels";
 import { type RuntimeAgentDisplayNames, resolveRuntimeAgentName } from "./runtime-agent-display";
@@ -142,6 +145,11 @@ export interface WorkspaceFloatingCardsProps {
   cursorAgentsRoster?: {
     agents: readonly CursorAgentInfo[];
     builtins: readonly CursorBuiltinSubagentType[];
+  };
+  /** ACP Antigravity: read-only roster from `.agents/agents` and account `--gemini-dir`. */
+  antigravityAgentsRoster?: {
+    agents: readonly AntigravityAgentInfo[];
+    builtins: readonly AntigravityBuiltinSubagentType[];
   };
   composerRuntimeConfig?: ThreadRuntimeConfig;
   subagentEnabled?: SubagentEnabledSettings;
@@ -840,6 +848,7 @@ export function WorkspaceFloatingCards({
   onScheduledMessageActionError,
   agentModelLabels = [],
   cursorAgentsRoster,
+  antigravityAgentsRoster,
   composerRuntimeConfig,
   subagentEnabled,
   canEditComposerConfig,
@@ -922,6 +931,11 @@ export function WorkspaceFloatingCards({
   const cursorAgentsCount =
     (cursorAgentsRoster?.agents.length ?? 0) + (cursorAgentsRoster?.builtins.length ?? 0);
   const showCursorAgentsRoster = Boolean(hasActiveThread && cursorAgentsRoster && cursorAgentsCount > 0);
+  const antigravityAgentsCount =
+    (antigravityAgentsRoster?.agents.length ?? 0) + (antigravityAgentsRoster?.builtins.length ?? 0);
+  const showAntigravityAgentsRoster = Boolean(
+    hasActiveThread && antigravityAgentsRoster && antigravityAgentsCount > 0,
+  );
   const subagentSettings = composerRuntimeConfig?.subagentEnabled ?? subagentEnabled;
   const composerConfigEditableInWorkspace = Boolean(canEditComposerConfig);
   const enabledSubagents = subagentLabels.filter(
@@ -1378,6 +1392,26 @@ export function WorkspaceFloatingCards({
             <CursorAgentsRosterCardBody
               agents={cursorAgentsRoster.agents}
               builtins={cursorAgentsRoster.builtins}
+            />
+          </WorkspacePanelSection>
+        ) : null}
+
+        {showAntigravityAgentsRoster && antigravityAgentsRoster ? (
+          <WorkspacePanelSection
+            id="workspace-antigravity-agents"
+            title={t("workspaceCards.orchestration")}
+            defaultExpanded={defaultConfigSectionExpanded(antigravityAgentsCount)}
+            summary={
+              <>
+                <Users size={14} aria-hidden />
+                <span>{antigravityAgentsCount}</span>
+              </>
+            }
+            maxBodyHeight={320}
+          >
+            <AntigravityAgentsRosterCardBody
+              agents={antigravityAgentsRoster.agents}
+              builtins={antigravityAgentsRoster.builtins}
             />
           </WorkspacePanelSection>
         ) : null}

@@ -886,8 +886,8 @@ function ProjectSidebarTreeView({
               {threadTooltip.thread.coreKind ? (
                 <img
                   className="sidebar-thread-tooltip-core-icon"
-                  src={coreIconSrc(threadTooltip.thread.coreKind)}
-                  alt={coreDisplayName(threadTooltip.thread.coreKind)}
+                  src={coreIconSrc(threadTooltip.thread.coreKind, threadTooltip.thread.acpAgentId)}
+                  alt={coreDisplayName(threadTooltip.thread.coreKind, threadTooltip.thread.acpAgentId)}
                   draggable={false}
                 />
               ) : null}

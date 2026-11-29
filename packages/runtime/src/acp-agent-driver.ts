@@ -291,6 +291,7 @@ export class AcpAgentDriver {
         threadId: input.threadId,
         agentId: sessionRunId,
         sessionRunId,
+        acpAgentId: input.acpAgentId,
         tools: new Map<string, { tool_name: string; input: Record<string, unknown> }>(),
         agentMessageText: { value: "" },
         turnProgress: { tools: false, thoughts: false },

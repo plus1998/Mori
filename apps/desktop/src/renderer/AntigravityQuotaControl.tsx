@@ -69,16 +69,16 @@ export function AntigravityQuotaControl({ accountId, loginGeneration, accountNam
         <CodexQuotaMiniBars windows={miniWindows} />
         <span className="codex-quota-mini-value">{percent === undefined ? (error ? "!" : "—") : `${percent}%`}</span>
       </span>}
-      ariaLabel={`${t("codexQuota.accountQuota")} · Antigravity · ${status}`}
+      ariaLabel={`${t("antigravityQuota.accountQuota")} · ${status}`}
       hoverTooltip={`Antigravity · ${status}`}
       width={320}
-      minHeight={quota ? 280 : 140}
+      minHeight={quota ? 340 : 140}
       openOn="click"
       align="end"
     >
       {closePanel => (
         <div className="codex-quota-popover">
-          <AccountQuotaCard title={t("codexQuota.accountQuota")} accountName={accountName ?? "Antigravity"}
+          <AccountQuotaCard title={t("antigravityQuota.accountQuota")} accountName={accountName ?? "Antigravity"}
             fetchedAt={quota?.fetchedAt} onDismiss={closePanel} billing loading={loading}>
             {quota?.windows.map(bucket => (
               <AccountQuotaWindowBar key={bucket.id}
@@ -86,6 +86,7 @@ export function AntigravityQuotaControl({ accountId, loginGeneration, accountNam
                   ? t("settings.openaiAccounts.weeklyQuota")
                   : bucket.window === "5h" ? t("settings.openaiAccounts.windowHours", { count: 5 }) : bucket.name}`}
                 remaining={Math.round(bucket.remainingFraction * 10_000) / 100}
+                resetAt={bucket.resetAt}
               />
             ))}
             {error ? <p className="codex-quota-reminder-error" role="alert">{error}</p> : !quota ? <p>{status}</p> : null}

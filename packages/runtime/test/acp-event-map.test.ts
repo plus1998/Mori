@@ -533,6 +533,127 @@ test("end_turn RetriableError after a tool call is a started failure", () => {
   });
 });
 
+test("Antigravity end_turn with ⚠ upstream error after tools/thinking becomes started run.terminal failed", () => {
+  const ctx = {
+    ...CTX,
+    acpAgentId: "antigravity" as const,
+    tools: new Map(),
+    agentMessageText: { value: "" },
+    turnProgress: { tools: false, thoughts: false },
+  };
+  mapAcpSessionUpdate(
+    {
+      sessionId: "sess_agy",
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "call_1",
+        kind: "other",
+        title: "Run mcp_mori_mcp_call_tool",
+        rawInput: { name: "mongo:aggregate" },
+      },
+    },
+    ctx,
+  );
+  mapAcpSessionUpdate(
+    {
+      sessionId: "sess_agy",
+      update: {
+        sessionUpdate: "agent_thought_chunk",
+        content: { type: "text", text: "Discrepancy in query results..." },
+      },
+    },
+    ctx,
+  );
+  mapAcpSessionUpdate(
+    {
+      sessionId: "sess_agy",
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: {
+          type: "text",
+          text: "⚠ INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
+        },
+      },
+    },
+    ctx,
+  );
+  expect(mapAcpSessionUpdate({ stopReason: "end_turn" }, ctx)[0]?.payload).toEqual({
+    status: "failed",
+    error: "INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
+  });
+  expect(ctx.agentMessageText.value).toBe("");
+});
+
+test("Antigravity end_turn with zero-output ⚠ error is unstarted; ordinary ⚠ prose stays completed", () => {
+  const unstartedCtx = {
+    ...CTX,
+    acpAgentId: "antigravity" as const,
+    agentMessageText: { value: "" },
+    turnProgress: { tools: false, thoughts: false },
+  };
+  mapAcpSessionUpdate(
+    {
+      sessionId: "sess_agy",
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: {
+          type: "text",
+          text: "⚠ INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
+        },
+      },
+    },
+    unstartedCtx,
+  );
+  expect(mapAcpSessionUpdate({ stopReason: "end_turn" }, unstartedCtx)[0]?.payload).toEqual({
+    status: "failed",
+    error: "INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
+    unstarted: true,
+  });
+
+  const proseCtx = {
+    ...CTX,
+    acpAgentId: "antigravity" as const,
+    agentMessageText: { value: "" },
+    turnProgress: { tools: false, thoughts: false },
+  };
+  mapAcpSessionUpdate(
+    {
+      sessionId: "sess_agy",
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "⚠ 注意：不要直接修改生产库数据。" },
+      },
+    },
+    proseCtx,
+  );
+  expect(mapAcpSessionUpdate({ stopReason: "end_turn" }, proseCtx)[0]?.payload).toEqual({
+    status: "completed",
+  });
+
+  const cursorCtx = {
+    ...CTX,
+    acpAgentId: "cursor" as const,
+    agentMessageText: { value: "" },
+    turnProgress: { tools: false, thoughts: false },
+  };
+  mapAcpSessionUpdate(
+    {
+      sessionId: "sess_cur",
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: {
+          type: "text",
+          text: "⚠ INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
+        },
+      },
+    },
+    cursorCtx,
+  );
+  expect(mapAcpSessionUpdate({ stopReason: "end_turn" }, cursorCtx)[0]?.payload).toEqual({
+    status: "completed",
+  });
+});
+
 test("user_message_chunk is ignored because Eco already recorded the user prompt", () => {
   const events = mapAcpSessionUpdate(
     {

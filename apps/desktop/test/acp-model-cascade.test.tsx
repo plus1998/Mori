@@ -1,13 +1,10 @@
 import { expect, test } from "bun:test";
 import type { TFunction } from "i18next";
-import { createElement } from "react";
-import { AcpModelSettingsDialog } from "../src/renderer/AcpModelSettingsDialog";
 import { filterModelCascadeGroups, groupModelCascadeOptions } from "../src/renderer/ModelCascadeSelect";
 import {
   createAcpCurrentExtra,
   mapAcpModelOptions,
 } from "../src/renderer/model-cascade-options";
-import { renderLocalized } from "./i18n-test";
 
 const models = [
   { id: "claude-4-sonnet", displayName: "Sonnet 4", current: false, default: false },
@@ -18,51 +15,6 @@ const models = [
 ];
 
 const zh = ((key: string) => key) as unknown as TFunction;
-
-test("ACP model dialog uses the unified provider → model cascade, not a flat list", () => {
-  const markup = renderLocalized(
-    createElement(AcpModelSettingsDialog, {
-      models,
-      selectedModelId: "gpt-5.3-codex",
-      onChange: () => undefined,
-      onClose: () => undefined,
-    }),
-    "zh-CN",
-  );
-
-  expect(markup).toContain("acp-model-settings-body");
-  expect(markup).toContain("model-cascade-panel is-inline");
-  expect(markup).toContain("model-cascade-provider-list");
-  expect(markup).toContain("Anthropic");
-  expect(markup).toContain("GPT");
-  expect(markup).toContain("GPT-5.3 Codex");
-  expect(markup).not.toContain("model-cascade-trigger");
-  expect(markup).not.toContain("<select");
-});
-
-test("ACP model settings show localized tags for variants with the same name", () => {
-  const fastId = "grok-4.7[context=256k,reasoning_effort=high,fast=true]";
-  const slowId = "grok-4.7[context=128k,reasoning_effort=medium,fast=false]";
-  const variants = [
-    { id: fastId, displayName: "Grok 4.7" },
-    { id: slowId, displayName: "Grok 4.7" },
-  ];
-  const options = mapAcpModelOptions(variants, zh);
-  expect(options.map(({ key }) => key)).toEqual([fastId, slowId]);
-  const markup = renderLocalized(createElement(AcpModelSettingsDialog, {
-    models: variants,
-    selectedModelId: fastId,
-    onChange: () => undefined,
-    onClose: () => undefined,
-  }), "zh-CN");
-  expect(markup).toContain('class="acp-model-tag">256K 上下文</span>');
-  expect(markup).toContain('class="acp-model-tag">高推理</span>');
-  expect(markup).toContain('class="acp-model-tag is-fast">快速</span>');
-  expect(markup).toContain('class="acp-model-tag">128K 上下文</span>');
-  expect(markup).toContain('class="acp-model-tag">中等推理</span>');
-  expect(markup).toContain('class="acp-model-tag">标准速度</span>');
-  expect(markup).not.toContain("reasoning_effort=");
-});
 
 test("ACP model options are grouped by vendor, never flat", () => {
   const options = mapAcpModelOptions(models, zh);

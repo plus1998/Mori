@@ -128,6 +128,7 @@ export const IPC_CHANNELS = {
   accountBrowserClearCache: "account-browser:clear-cache",
   antigravityAccountsList: "antigravity:accounts-list",
   antigravityModelsList: "antigravity:models-list",
+  antigravityAgentsList: "antigravity:agents-list",
   antigravityQuotaQuery: "antigravity:quota-query",
   antigravityQuotaChanged: "antigravity:quota-changed",
   antigravityAccountSave: "antigravity:account-save",
@@ -643,6 +644,15 @@ export type {
   ThreadRunProjectionWritingTool,
   ToolWritingActivity,
 } from "./conversation-v2-projection";
+export type {
+  AntigravityAgentInfo,
+  AntigravityAgentSource,
+  AntigravityAgentsListResult,
+  AntigravityBuiltinSubagentType,
+} from "./antigravity-agents";
+export {
+  ANTIGRAVITY_BUILTIN_SUBAGENT_TYPES,
+} from "./antigravity-agents";
 export type {
   CursorAgentInfo,
   CursorAgentLayout,

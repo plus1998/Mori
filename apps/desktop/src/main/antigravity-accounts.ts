@@ -66,6 +66,10 @@ export class AntigravityAccounts {
     return path.join(this.root, id);
   }
 
+  resolveAccountDir(id: unknown): string | undefined {
+    return isAntigravityAccountId(id) ? path.join(this.root, id) : undefined;
+  }
+
   private async tokenExists(dir: string): Promise<boolean> {
     try {
       const file = await fs.lstat(path.join(dir, TOKEN_PATH));

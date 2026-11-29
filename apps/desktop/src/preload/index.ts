@@ -486,6 +486,9 @@ const api = {
   listAntigravityModels(id: string, modelId?: string, force?: boolean): Promise<import("../shared/ipc").AntigravityModelCatalog> {
     return ipcRenderer.invoke(IPC_CHANNELS.antigravityModelsList, id, modelId, force);
   },
+  listAntigravityAgents(accountId?: string, workspacePath?: string): Promise<import("../shared/ipc").AntigravityAgentsListResult> {
+    return ipcRenderer.invoke(IPC_CHANNELS.antigravityAgentsList, accountId, workspacePath);
+  },
   queryAntigravityAccountQuota(id: string, force = true, loginGeneration?: string): Promise<import("../shared/ipc").AntigravityAccountQuota> {
     return ipcRenderer.invoke(IPC_CHANNELS.antigravityQuotaQuery, id, force, loginGeneration);
   },

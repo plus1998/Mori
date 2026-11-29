@@ -16,5 +16,9 @@ test("classifySdkStreamMessageOrigin tags SDK stream errors at emit boundary", (
   expect(classifySdkStreamMessageOrigin("ConnectError: [resource_exhausted] Error")).toBe(
     "sdk.upstream_error",
   );
+  expect(
+    classifySdkStreamMessageOrigin("⚠ INVALID_ARGUMENT (code 400): Request contains an invalid argument."),
+  ).toBe("sdk.upstream_error");
+  expect(classifySdkStreamMessageOrigin("⚠ 注意：不要修改数据库")).toBeUndefined();
   expect(classifySdkStreamMessageOrigin("Working on your request.")).toBeUndefined();
 });
