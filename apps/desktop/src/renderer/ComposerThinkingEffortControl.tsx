@@ -1,7 +1,6 @@
 import { animate, motion, useMotionValue, useReducedMotion, useTransform } from "framer-motion";
 import { type CSSProperties, type PointerEvent, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { ThinkingEffort } from "../shared/ipc";
 import { ComposerHoverTooltip } from "./ComposerHoverTooltip";
 import { formatComposerThinkingEffortLabel } from "./ComposerModelLabel";
 import { FastModeIcon } from "./FastModeIcon";
@@ -31,25 +30,29 @@ const PARTICLES = Array.from({ length: 14 }, (_, index) => ({
   "--particle-duration": `${0.5 + (index % 5) * 0.09}s`,
 })) satisfies CSSProperties[];
 
-export function ComposerThinkingEffortControl({
+export function ComposerThinkingEffortControl<Effort extends string>({
   efforts,
   value,
   disabled = false,
   statusLabel,
+  formatEffort = formatComposerThinkingEffortLabel,
   onCommit,
   fast,
 }: {
-  efforts: readonly ThinkingEffort[];
-  value: ThinkingEffort | undefined;
+  efforts: readonly Effort[];
+  value: Effort | undefined;
   disabled?: boolean;
   statusLabel?: string;
-  onCommit(value: ThinkingEffort): void;
+  formatEffort?: (value: Effort) => string;
+  onCommit(value: Effort): void;
   fast?: { enabled: boolean; disabled: boolean; hint: string; label: string; ultrafast: boolean; onChange(): void } | undefined;
 }) {
   const { t } = useTranslation();
   const reducedMotion = Boolean(useReducedMotion());
   const lastIndex = Math.max(0, efforts.length - 1);
-  const committedIndex = Math.max(0, efforts.indexOf(value ?? "low"));
+  const committedIndex = Math.max(0, value === undefined
+    ? efforts.findIndex(effort => effort === "low")
+    : efforts.indexOf(value));
   const [previewIndex, setPreviewIndex] = useState<number>();
   const preview = useRef<number | undefined>(undefined);
   const pointer = useRef<PointerSession | undefined>(undefined);
@@ -79,7 +82,7 @@ export function ComposerThinkingEffortControl({
     (unsupported && previewIndex === undefined
       ? t("composer.mainPicker.unsupportedThinkingEffort")
       : selectedEffort
-        ? formatComposerThinkingEffortLabel(selectedEffort)
+        ? formatEffort(selectedEffort)
         : t("composer.mainPicker.noThinkingEfforts"));
 
   const moveTo = (ratio: number, immediate = false) => {

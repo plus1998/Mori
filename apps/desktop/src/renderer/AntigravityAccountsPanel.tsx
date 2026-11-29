@@ -1,18 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ChevronDown, Copy, Eraser, Globe2, KeyRound, Link2, Loader2, LogIn, LogOut, MoreHorizontal, Pencil, Plus, Search, Trash2, X } from "lucide-react";
+import { ChevronDown, Copy, Eraser, Globe2, KeyRound, Link2, Loader2, LogIn, LogOut, MoreHorizontal, Pencil, Plus, RefreshCw, Search, Trash2, X } from "lucide-react";
 import "./components/CodexExternalLoginDialog.css";
 import { LoginAccountEditor } from "./components/LoginAccountEditor";
 import { ClearAccountBrowserCacheDialog } from "./components/ClearAccountBrowserCacheDialog";
-import type { AntigravityAccountInput, AntigravityAccountView, AntigravityLoginMode } from "../shared/ipc";
+import { AccountQuotaSummary } from "./components/AccountQuotaSummary";
+import type { AntigravityAccountInput, AntigravityAccountQuota, AntigravityAccountView, AntigravityLoginMode } from "../shared/ipc";
 
 type AccountFilter = "all" | "ready" | "missing";
 type AccountMenu = { id: string; kind: "web" | "cli" | "more" };
+type QuotaState = { loading: true } | { loading: false; quota?: AntigravityAccountQuota; error?: string };
 
 export function AntigravityAccountsPanel({ available }: { available: boolean }) {
   const { i18n, t } = useTranslation();
   const zh = i18n.language === "zh-CN";
   const [accounts, setAccounts] = useState<AntigravityAccountView[]>([]);
+  const [quotas, setQuotas] = useState<Record<string, QuotaState>>({});
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState<AccountFilter>("all");
   const [query, setQuery] = useState("");
@@ -35,6 +38,19 @@ export function AntigravityAccountsPanel({ available }: { available: boolean }) 
     if (window.eco?.listAntigravityAccounts) setAccounts(await window.eco.listAntigravityAccounts());
   }, []);
   const report = useCallback((failure: unknown) => setError(failure instanceof Error ? failure.message : String(failure)), []);
+
+  async function refreshQuota(id: string) {
+    const pending: QuotaState = { loading: true };
+    setQuotas(current => ({ ...current, [id]: pending }));
+    let result: QuotaState;
+    try {
+      const quota = await window.eco!.queryAntigravityAccountQuota(id);
+      result = { loading: false, quota };
+    } catch (failure) {
+      result = { loading: false, error: failure instanceof Error ? failure.message : String(failure) };
+    }
+    setQuotas(current => current[id] === pending ? { ...current, [id]: result } : current);
+  }
 
   useEffect(() => {
     void refresh().catch(report).finally(() => setLoading(false));
@@ -198,6 +214,8 @@ export function AntigravityAccountsPanel({ available }: { available: boolean }) 
       ) : (
         <div className="codex-account-list">
           {visibleAccounts.map(account => {
+            const quotaState = account.connected ? quotas[account.id] : undefined;
+            const quota = quotaState?.loading === false ? quotaState.quota : undefined;
             const openMenu = menu?.id === account.id ? menu.kind : undefined;
             const signingIn = login?.id === account.id && login.mode === "browser";
             const status = signingIn
@@ -284,10 +302,16 @@ export function AntigravityAccountsPanel({ available }: { available: boolean }) 
                                 <X size={14} />{t("common.cancel")}
                               </button>
                             ) : account.connected ? (
-                              <button type="button" role="menuitem" className="codex-account-status-item" disabled={!available || locked}
-                                onClick={() => { setError(""); setSignOut({ account, kind: "cli" }); }}>
-                                <LogOut size={14} />{signOutLabel}
-                              </button>
+                              <>
+                                <button type="button" role="menuitem" className="codex-account-status-item is-primary"
+                                  disabled={!available || locked || quotaState?.loading} onClick={() => void refreshQuota(account.id)}>
+                                  <RefreshCw size={14} />{t("settings.openaiAccounts.refreshQuota")}
+                                </button>
+                                <button type="button" role="menuitem" className="codex-account-status-item" disabled={!available || locked}
+                                  onClick={() => { setError(""); setSignOut({ account, kind: "cli" }); }}>
+                                  <LogOut size={14} />{signOutLabel}
+                                </button>
+                              </>
                             ) : (
                               <>
                                 <button type="button" role="menuitem" className="codex-account-status-item is-primary" disabled={!available || locked}
@@ -334,6 +358,26 @@ export function AntigravityAccountsPanel({ available }: { available: boolean }) 
                     </div>
                   </div>
                 </div>
+                {quotaState && (
+                  <div className="codex-account-quotas">
+                    <AccountQuotaSummary
+                      windows={quota?.windows.map(bucket => ({
+                        id: bucket.id,
+                        label: `${bucket.group} · ${bucket.window === "weekly"
+                          ? t("settings.openaiAccounts.weeklyQuota")
+                          : bucket.window === "5h" ? t("settings.openaiAccounts.windowHours", { count: 5 }) : bucket.name}`,
+                        usedPercent: (1 - bucket.remainingFraction) * 100,
+                        resetAt: bucket.resetAt,
+                      }))}
+                      fetchedAt={quota?.fetchedAt}
+                      loading={quotaState.loading}
+                      error={quotaState.loading === false ? quotaState.error : undefined}
+                      maximumFractionDigits={2}
+                      showUnknownReset
+                      showIdle={false}
+                    />
+                  </div>
+                )}
                 <details className="codex-account-details">
                   <summary>{t("settings.openaiAccounts.accountDetails")}<ChevronDown size={13} /></summary>
                   <div className="codex-account-details-content">
@@ -377,6 +421,13 @@ export function AntigravityAccountsPanel({ available }: { available: boolean }) 
                 if (signOut.kind === "delete") await window.eco!.deleteAntigravityAccount(signOut.account.id);
                 else if (signOut.kind === "web") await window.eco!.clearAntigravityWeb(signOut.account.id);
                 else await window.eco!.logoutAntigravity(signOut.account.id);
+                if (signOut.kind !== "web") {
+                  setQuotas(current => {
+                    const next = { ...current };
+                    delete next[signOut.account.id];
+                    return next;
+                  });
+                }
                 await refresh();
                 setSignOut(undefined);
               })}>

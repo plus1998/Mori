@@ -6483,7 +6483,9 @@ async function registerIpcHandlers(): Promise<void> {
     return true;
   });
 
-  ipcMain.handle(IPC_CHANNELS.antigravityModelsList, (_event, id: unknown, modelId: unknown) => antigravityAccounts.listModels(id, modelId));
+  ipcMain.handle(IPC_CHANNELS.antigravityModelsList, (_event, id: unknown, modelId: unknown, force: unknown) =>
+    antigravityAccounts.listModels(id, modelId, force === true));
+  ipcMain.handle(IPC_CHANNELS.antigravityQuotaQuery, (_event, id: unknown) => antigravityAccounts.queryQuota(id));
   ipcMain.handle(IPC_CHANNELS.antigravityLoginStart, (_event, id: unknown, mode: unknown, refreshToken: unknown) =>
     antigravityAccounts.start(id, mode, refreshToken));
   ipcMain.handle(IPC_CHANNELS.antigravityLoginStatus, (_event, id: unknown) => antigravityAccounts.status(id));

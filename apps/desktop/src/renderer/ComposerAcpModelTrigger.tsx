@@ -15,6 +15,7 @@ import { AcpModelTags, describeAcpModel } from "./acp-model-display";
 import { ComposerAbovePanel } from "./ComposerAbovePanel";
 import { ComposerHoverTooltip } from "./ComposerHoverTooltip";
 import { ComposerModelPickerHeading } from "./ComposerModelPickerHeading";
+import { ComposerThinkingEffortControl } from "./ComposerThinkingEffortControl";
 
 export interface ComposerAcpModelTriggerProps {
   anchorRef: RefObject<HTMLElement | null>;
@@ -418,23 +419,16 @@ export function ComposerAcpModelTrigger({
             </div>
           </div>
           {thinking && (
-            <div className="composer-main-model-picker-effort composer-acp-model-thinking">
-              <label>
-                <span>{t("composer.mainPicker.thinkingEffort")}</span>
-                <select
-                  value={selectedThinking?.value ?? ""}
-                  disabled={readOnly || disabled || thinking.loading || !thinking.options.length}
-                  onChange={event => thinking.onChange(event.currentTarget.value)}
-                >
-                  <option value="" disabled>
-                    {thinking.loading ? t("composer.mainPicker.loading") :
-                      thinking.value ? t("composer.mainPicker.unsupportedThinkingEffort") :
-                        thinking.options.length ? t("settings.acpModel.default") :
-                          t("composer.mainPicker.noThinkingEfforts")}
-                  </option>
-                  {thinking.options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
-                </select>
-              </label>
+            <div className="composer-main-model-picker-effort">
+              <ComposerThinkingEffortControl
+                key={`${selectedAccountId}:${selectedModelId}`}
+                efforts={thinking.options.map(option => option.value)}
+                value={thinking.value}
+                disabled={readOnly || disabled || thinking.loading}
+                {...(thinking.loading ? { statusLabel: t("composer.mainPicker.loading") } : {})}
+                formatEffort={value => thinking.options.find(option => option.value === value)?.label ?? value}
+                onCommit={thinking.onChange}
+              />
             </div>
           )}
           {error ? (

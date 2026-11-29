@@ -128,6 +128,7 @@ export const IPC_CHANNELS = {
   accountBrowserClearCache: "account-browser:clear-cache",
   antigravityAccountsList: "antigravity:accounts-list",
   antigravityModelsList: "antigravity:models-list",
+  antigravityQuotaQuery: "antigravity:quota-query",
   antigravityAccountSave: "antigravity:account-save",
   antigravityAccountDelete: "antigravity:account-delete",
   antigravityOpenWeb: "antigravity:open-web",
@@ -564,6 +565,7 @@ export interface AntigravityAccountInput {
 export interface AntigravityAccount extends AntigravityAccountInput {
   id: string;
   connected: boolean;
+  loginGeneration?: string;
 }
 
 export interface AntigravityAccountView extends AntigravityAccount {
@@ -603,6 +605,18 @@ export interface AntigravityModelCatalog {
   modelId?: string;
   thinkingLevels: { value: string; label: string }[];
   currentThinkingLevel?: string;
+}
+
+export interface AntigravityAccountQuota {
+  fetchedAt: number;
+  windows: {
+    id: string;
+    group: string;
+    name: string;
+    window: string;
+    remainingFraction: number;
+    resetAt?: number;
+  }[];
 }
 export type {
   ThreadRunProjectionAgent,

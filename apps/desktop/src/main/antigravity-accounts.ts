@@ -1,15 +1,18 @@
-import { randomUUID } from "node:crypto";
+import { execFile } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
 import { accessSync, constants } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
+import { promisify } from "node:util";
 import { AcpClient, AcpJsonRpcPeer, killChildProcessTree, parseAcpModelConfig, parseAcpThoughtLevelConfig, spawnManagedProcess } from "@eco/runtime";
 import type { AccountBrowserPage } from "./account-browser-page";
 import { prepareAccountLoginBrowser } from "./account-login-locale";
 import { webChatProxyConfig } from "../shared/web-chat-list";
-import type { AntigravityAccountInput, AntigravityAccount, AntigravityLoginMode, AntigravityLoginStatus, AntigravityModelCatalog } from "../shared/ipc";
+import type { AntigravityAccountInput, AntigravityAccount, AntigravityAccountQuota, AntigravityLoginMode, AntigravityLoginStatus, AntigravityModelCatalog } from "../shared/ipc";
+import { parseAntigravityQuota } from "./antigravity-quota";
 
 const ACCOUNT_ID = /^agy_[0-9a-f-]{36}$/u;
 
@@ -20,6 +23,7 @@ const PROFILE_READY = "verified";
 const TOKEN_PATH = path.join("antigravity-cli", "antigravity-oauth-token");
 const PROCESS_TIMEOUT = 10 * 60_000;
 const STORAGE_MARKER = "Using file-based token storage because AGY_CLI_FORCE_FILE_TOKEN_STORAGE is set";
+const execFileAsync = promisify(execFile);
 
 export function findAntigravityExecutable(): string | undefined {
   if (process.platform !== "darwin") return undefined;
@@ -46,6 +50,8 @@ export class AntigravityAccounts {
   private login: Login | undefined;
   private readonly removingCredentials = new Set<string>();
   private readonly saving = new Set<string>();
+  private readonly quotaRequests = new Map<string, Promise<AntigravityAccountQuota>>();
+  private readonly catalogRequests = new Map<string, Promise<AntigravityModelCatalog>>();
 
   constructor(
     private readonly root: string,
@@ -99,11 +105,17 @@ export class AntigravityAccounts {
       throw error;
     });
     return Promise.all(entries.filter(entry => entry.isDirectory() && ACCOUNT_ID.test(entry.name)).sort((a, b) =>
-      a.name.localeCompare(b.name)).map(async entry => ({
-      ...await this.profile(entry.name),
-      id: entry.name,
-      connected: !this.removingCredentials.has(entry.name) && await this.connected(this.accountDir(entry.name)),
-    })));
+      a.name.localeCompare(b.name)).map(async ({ name: id }) => {
+      const profile = await this.profile(id);
+      const dir = this.accountDir(id);
+      const loginGeneration = !this.removingCredentials.has(id) && await this.connected(dir)
+        ? await fs.readFile(path.join(dir, PROFILE_READY), "utf8").catch((error: NodeJS.ErrnoException) => {
+          if (error.code === "ENOENT") return undefined;
+          throw error;
+        })
+        : undefined;
+      return { ...profile, id, connected: loginGeneration !== undefined, ...(loginGeneration ? { loginGeneration } : {}) };
+    }));
   }
 
   private parseProfile(input: unknown): AntigravityAccountInput {
@@ -170,16 +182,7 @@ export class AntigravityAccounts {
     await fs.writeFile(logFile, "", { flag: "wx", mode: 0o600 });
     const args = ["acp", "--gemini-dir", dir, "--app-data-dir", "antigravity-cli",
       "--sandbox", "--disable-telemetry", "--log-file", logFile];
-    const env: NodeJS.ProcessEnv = {
-      PATH: process.env.PATH ?? "/usr/bin:/bin",
-      HOME: dir,
-      USER: process.env.USER,
-      LOGNAME: process.env.LOGNAME,
-      LANG: process.env.LANG,
-      TMPDIR: os.tmpdir(),
-      AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1",
-      ...proxyEnv,
-    };
+    const env = this.processEnv(dir, proxyEnv);
     const verifyStorage = async (peer?: AcpJsonRpcPeer) => {
       // agy initializes credential storage on its first authenticated RPC.
       // A read-only list request emits the marker even for an unsigned-in account.
@@ -189,6 +192,19 @@ export class AntigravityAccounts {
       if (!log.includes(STORAGE_MARKER)) throw new Error("Antigravity could not verify isolated token storage. Use a supported agy version.");
     };
     return { executable, args, env, dir, workspace, verifyStorage };
+  }
+
+  private processEnv(home: string, proxyEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+    return {
+      PATH: process.env.PATH ?? "/usr/bin:/bin",
+      HOME: home,
+      USER: process.env.USER,
+      LOGNAME: process.env.LOGNAME,
+      LANG: process.env.LANG,
+      TMPDIR: os.tmpdir(),
+      AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1",
+      ...proxyEnv,
+    };
   }
 
   private busy(id: string): boolean {
@@ -216,12 +232,99 @@ export class AntigravityAccounts {
     return launch;
   }
 
-  async listModels(id: unknown, modelId?: unknown): Promise<AntigravityModelCatalog> {
+  queryQuota(id: unknown): Promise<AntigravityAccountQuota> {
+    if (!isAntigravityAccountId(id)) throw new Error("Antigravity account ID is invalid.");
+    const existing = this.quotaRequests.get(id);
+    if (existing) return existing;
+    const request = this.readQuota(id).finally(() => this.quotaRequests.delete(id));
+    this.quotaRequests.set(id, request);
+    return request;
+  }
+
+  private async readQuota(id: string): Promise<AntigravityAccountQuota> {
+    const generation = await this.assertReady(id);
+    const executable = findAntigravityExecutable();
+    if (!executable) throw new Error("Install the Antigravity CLI (agy) on macOS.");
+    const profile = await this.profile(id);
+    const proxyEnv = await this.resolveProxyEnv(profile);
+    if (profile.proxyMode === "manual" && !proxyEnv.HTTPS_PROXY) {
+      throw new Error("Could not configure this Antigravity account’s manual proxy.");
+    }
+    // Print mode uses ~/.gemini and does not accept ACP's --gemini-dir.
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), "mori-agy-quota-"));
+    try {
+      const tokenPath = path.join(home, ".gemini", TOKEN_PATH);
+      await fs.mkdir(path.dirname(tokenPath), { recursive: true, mode: 0o700 });
+      await fs.copyFile(path.join(this.accountDir(id), TOKEN_PATH), tokenPath, constants.COPYFILE_EXCL);
+      await fs.chmod(tokenPath, 0o600);
+      await this.assertThreadReady(id, generation);
+      const logPath = path.join(home, "usage.log");
+      let stdout: string;
+      try {
+        ({ stdout } = await execFileAsync(executable, [
+          "-p", "/usage", "--output-format", "json", "--print-timeout", "30s", "--sandbox", "--log-file", logPath,
+        ], {
+          cwd: home,
+          env: { ...this.processEnv(home, proxyEnv), AGY_CLI_DISABLE_AUTO_UPDATE: "true" },
+          timeout: 45_000,
+          killSignal: "SIGKILL",
+          maxBuffer: 1024 * 1024,
+        }));
+      } catch (error) {
+        const failure = error as { killed?: boolean; code?: unknown };
+        if (failure.killed) throw new Error("Antigravity quota query timed out.");
+        const exitCode = typeof failure.code === "number" ? ` (exit code ${failure.code})` : "";
+        throw new Error(`Antigravity CLI could not query quota${exitCode}.`);
+      }
+      const log = await fs.readFile(logPath, "utf8");
+      if (!log.includes(STORAGE_MARKER)) throw new Error("Antigravity could not verify isolated token storage for the quota query.");
+      await this.assertThreadReady(id, generation);
+      return parseAntigravityQuota(stdout, Date.now());
+    } finally {
+      await fs.rm(home, { recursive: true, force: true });
+    }
+  }
+
+  async listModels(id: unknown, modelId?: unknown, force = false): Promise<AntigravityModelCatalog> {
     if (!isAntigravityAccountId(id)) throw new Error("Antigravity account ID is invalid.");
     if (modelId !== undefined && (typeof modelId !== "string" || !modelId.trim() || modelId.length > 256)) {
       throw new Error("Antigravity model ID is invalid.");
     }
     const generation = await this.assertReady(id);
+    const key = createHash("sha256").update(JSON.stringify([generation, modelId])).digest("hex");
+    const cacheFile = path.join(this.accountDir(id), "antigravity-cli", `mori-models-v1-${key}.json`);
+    if (!force) {
+      const refreshing = this.catalogRequests.get(cacheFile);
+      if (refreshing) return refreshing;
+      const cached = await fs.readFile(cacheFile, "utf8").catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return undefined;
+        throw error;
+      });
+      if (cached !== undefined) {
+        let catalog: AntigravityModelCatalog;
+        try {
+          catalog = JSON.parse(cached);
+        } catch {
+          throw new Error("Antigravity model cache is invalid. Refresh models.");
+        }
+        if (!Array.isArray(catalog?.models) || !catalog.models.length || !Array.isArray(catalog.thinkingLevels)) {
+          throw new Error("Antigravity model cache is invalid. Refresh models.");
+        }
+        await this.assertThreadReady(id, generation);
+        return catalog;
+      }
+    }
+    const existing = this.catalogRequests.get(cacheFile);
+    if (existing) return existing;
+    const request = this.fetchModelCatalog(id, generation, cacheFile, modelId)
+      .finally(() => this.catalogRequests.delete(cacheFile));
+    this.catalogRequests.set(cacheFile, request);
+    return request;
+  }
+
+  private async fetchModelCatalog(
+    id: string, generation: string, cacheFile: string, modelId: string | undefined,
+  ): Promise<AntigravityModelCatalog> {
     const launch = await this.runtime(id, await this.proxyEnv(id), generation);
     const catalog = await this.withConnection(launch, async (peer, client, init) => {
       const session = await client.newSession({ cwd: launch.workspace });
@@ -252,6 +355,14 @@ export class AntigravityAccounts {
       }
     }, AbortSignal.timeout(30_000));
     await this.assertThreadReady(id, generation);
+    const pending = `${cacheFile}.${randomUUID()}.tmp`;
+    try {
+      await fs.writeFile(pending, JSON.stringify(catalog), { flag: "wx", mode: 0o600 });
+      await this.assertThreadReady(id, generation);
+      await fs.rename(pending, cacheFile);
+    } finally {
+      await fs.rm(pending, { force: true });
+    }
     return catalog;
   }
 
