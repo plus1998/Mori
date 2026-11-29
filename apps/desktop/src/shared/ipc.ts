@@ -127,6 +127,7 @@ export const IPC_CHANNELS = {
   cursorAccountOpenWeb: "cursor-account:open-web",
   accountBrowserClearCache: "account-browser:clear-cache",
   antigravityAccountsList: "antigravity:accounts-list",
+  antigravityModelsList: "antigravity:models-list",
   antigravityAccountSave: "antigravity:account-save",
   antigravityAccountDelete: "antigravity:account-delete",
   antigravityOpenWeb: "antigravity:open-web",

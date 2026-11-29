@@ -1,7 +1,6 @@
 import { Check, ChevronDown, Search } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
-import type { CursorApiKeyView } from "../shared/ipc";
 import {
   ACP_MODEL_VENDOR_ICONS,
   ACP_MODEL_VENDORS,
@@ -28,7 +27,8 @@ export interface ComposerAcpModelTriggerProps {
   onOpen?: () => void;
   onRefreshModels?: () => void;
   openRequest?: number;
-  accounts?: readonly CursorApiKeyView[];
+  accounts?: readonly { id: string; name: string; enabled: boolean; oauthExpiresAt?: number }[];
+  antigravity?: boolean;
   selectedAccountId?: string | undefined;
   accountReadOnly?: boolean;
   onAccountChange?: (accountId: string | undefined) => void;
@@ -65,6 +65,7 @@ export function ComposerAcpModelTrigger({
   onRefreshModels,
   openRequest = 0,
   accounts,
+  antigravity = false,
   selectedAccountId,
   accountReadOnly,
   onAccountChange,
@@ -122,6 +123,7 @@ export function ComposerAcpModelTrigger({
 
   const grouped = useMemo(() => groupAcpModelsByVendor(models), [models]);
   const normalizedQuery = query.trim().toLocaleLowerCase();
+  const accountTitle = antigravity ? "Antigravity" : t("settings.cursorApiKeys.title");
   const showAccounts = Boolean(onAccountChange && (accounts?.length || selectedAccountId));
   const accountEntries = useMemo(() => {
     const list = [...(accounts ?? [])];
@@ -130,10 +132,6 @@ export function ComposerAcpModelTrigger({
         id: selectedAccountId,
         name: t("settings.cursorApiKeys.unavailableAccount"),
         enabled: false,
-        apiKeyPreview: "",
-        oauthExpiresAt: 0,
-        createdAt: "",
-        updatedAt: "",
       });
     }
     return list;
@@ -141,7 +139,7 @@ export function ComposerAcpModelTrigger({
 
   const accountQueryMatches = Boolean(
     normalizedQuery &&
-      (t("settings.cursorApiKeys.autoAccount").toLocaleLowerCase().includes(normalizedQuery) ||
+      ((!antigravity && t("settings.cursorApiKeys.autoAccount").toLocaleLowerCase().includes(normalizedQuery)) ||
         accountEntries.some((account) => account.name.toLocaleLowerCase().includes(normalizedQuery))),
   );
 
@@ -171,7 +169,7 @@ export function ComposerAcpModelTrigger({
     !accountQueryMatches || account.name.toLocaleLowerCase().includes(normalizedQuery),
   );
   const showAutoAccount =
-    showAccounts &&
+    showAccounts && !antigravity &&
     (!accountQueryMatches ||
       t("settings.cursorApiKeys.autoAccount").toLocaleLowerCase().includes(normalizedQuery));
 
@@ -188,7 +186,7 @@ export function ComposerAcpModelTrigger({
     : t("settings.cursorApiKeys.autoAccount");
   const hoverDetails = [
     ...selectedTags,
-    t("settings.cursorApiKeys.title"),
+    accountTitle,
     selectedAccountName,
   ].join(" · ");
 
@@ -203,9 +201,6 @@ export function ComposerAcpModelTrigger({
     if (accountId === selectedAccountId || (!accountId && !selectedAccountId)) return;
     onAccountChange(accountId);
   };
-
-  const accountUnavailable = (account: CursorApiKeyView) =>
-    !account.enabled || account.oauthExpiresAt === 0;
 
   const trigger = (
     <button
@@ -260,7 +255,7 @@ export function ComposerAcpModelTrigger({
               aria-label={t("settings.acpModel.searchPlaceholder")}
             />
           </div>
-          <button
+          {!antigravity && <button
             type="button"
             className={`model-cascade-clear${!selectedModelId ? " is-active" : ""}`}
             disabled={readOnly}
@@ -268,7 +263,7 @@ export function ComposerAcpModelTrigger({
           >
             <span className="model-cascade-clear-label">{t("settings.acpModel.default")}</span>
             {!selectedModelId ? <Check size={14} aria-hidden /> : null}
-          </button>
+          </button>}
           <div className="composer-main-model-picker-body">
             <div className="composer-main-model-picker-provider-column">
               <div className="composer-main-model-picker-section-label">
@@ -307,7 +302,7 @@ export function ComposerAcpModelTrigger({
                 <div className="composer-main-model-picker-accounts">
                   <div className="composer-main-model-picker-account-heading">
                     <div className="composer-main-model-picker-section-label">
-                      {t("settings.cursorApiKeys.title")}
+                      {accountTitle}
                     </div>
                   </div>
                   <div
@@ -331,7 +326,7 @@ export function ComposerAcpModelTrigger({
                       </button>
                     ) : null}
                     {visibleAccounts.map((account) => {
-                      const unavailable = accountUnavailable(account);
+                      const unavailable = !account.enabled || account.oauthExpiresAt === 0;
                       const selected = account.id === selectedAccountId;
                       return (
                         <button

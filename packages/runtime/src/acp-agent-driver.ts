@@ -30,6 +30,7 @@ import { isAcpUnstartedProviderFailure } from "./acp-provider-exhaustion.js";
 import {
   isAcpSessionModeId,
   parseAcpAvailableModels,
+  parseAcpModelConfig,
   resolveAcpWireModelId,
   type AcpAvailableModel,
 } from "./acp-session-config.js";
@@ -113,6 +114,7 @@ type AcpConnection = {
   mcpFingerprint: string;
   initializeResult?: AcpInitializeResult;
   availableModels: readonly AcpAvailableModel[];
+  modelConfig?: NonNullable<ReturnType<typeof parseAcpModelConfig>>;
   sessionId?: string;
   busy: boolean;
   cancelRequested: boolean;
@@ -138,6 +140,7 @@ function acpStageError(
     | "session/new"
     | "session/load"
     | "session/set_model"
+    | "session/set_config_option"
     | "session/set_mode"
     | "session/prompt",
   error: unknown,
@@ -317,6 +320,26 @@ export class AcpAgentDriver {
           await connection.client.setModel({ sessionId, modelId: wireModelId });
         } catch (error) {
           throw acpStageError("session/set_model", error);
+        }
+      }
+      if (requestedModel && input.acpAgentId === "antigravity") {
+        try {
+          const config = connection.modelConfig;
+          if (!config) throw new Error("The Antigravity session did not expose a model selector.");
+          if (config.currentModelId !== requestedModel) {
+            const result = await connection.client.setConfigOption({
+              sessionId,
+              configId: config.configId,
+              value: requestedModel,
+            });
+            const updated = parseAcpModelConfig(result);
+            if (updated?.currentModelId !== requestedModel) {
+              throw new Error(`Antigravity did not apply model "${requestedModel}".`);
+            }
+            connection.modelConfig = updated;
+          }
+        } catch (error) {
+          throw acpStageError("session/set_config_option", error, input.acpAgentId);
         }
       }
       if (input.acpAgentId === "cursor") {
@@ -756,7 +779,15 @@ export class AcpAgentDriver {
     peer.setToolActiveSignal(() => (connectionHolder.current?.turn?.openToolCalls ?? 0) > 0);
 
     client.onSessionUpdate((params) => {
-      const turn = connectionHolder.current?.turn;
+      const connection = connectionHolder.current;
+      if (connection && input.acpAgentId === "antigravity" && params && typeof params === "object") {
+        const { sessionId, update } = params as { sessionId?: unknown; update?: unknown };
+        if (sessionId === connection.sessionId) {
+          const config = parseAcpModelConfig(update);
+          if (config) connection.modelConfig = config;
+        }
+      }
+      const turn = connection?.turn;
       if (!turn || turn.suppressSessionUpdates) return;
       turn.enqueue(mapAcpSessionUpdate(params, turn.mapCtx));
     });
@@ -850,6 +881,9 @@ export class AcpAgentDriver {
           mcpServers,
         });
         connection.availableModels = parseAcpAvailableModels(loaded);
+        const modelConfig = parseAcpModelConfig(loaded);
+        if (modelConfig) connection.modelConfig = modelConfig;
+        else delete connection.modelConfig;
         connection.sessionId = resumeId;
         return resumeId;
       } catch (error) {
@@ -865,6 +899,9 @@ export class AcpAgentDriver {
         mcpServers,
       });
       connection.availableModels = parseAcpAvailableModels(created);
+      const modelConfig = parseAcpModelConfig(created);
+      if (modelConfig) connection.modelConfig = modelConfig;
+      else delete connection.modelConfig;
       connection.sessionId = created.sessionId;
       return created.sessionId;
     } catch (error) {

@@ -68,6 +68,53 @@ async function answerSetMode(
 }
 
 describe("AcpAgentDriver", () => {
+  test("Antigravity applies the session model configuration before prompting", async () => {
+    const fake = createFakeAcpChild();
+    const { AcpAgentDriver } = await import("../src/acp-agent-driver.js");
+    const driver = new AcpAgentDriver({ spawnFn: () => fake.child });
+    const config = (currentValue: string) => ({
+      configOptions: [{
+        id: "model",
+        category: "model",
+        type: "select",
+        currentValue,
+        options: [{ value: "neon", name: "Gemini Neon" }, { value: "carbon", name: "Gemini Carbon" }],
+      }],
+    });
+    const respond = async (method: string, result: object) => {
+      await waitFor(() => fake.parseWritten().some(request => request.method === method));
+      const request = fake.parseWritten().find(item => item.method === method)!;
+      fake.emitLine({ jsonrpc: "2.0", id: request.id, result });
+      return request;
+    };
+    try {
+      const eventsPromise = Array.fromAsync(driver.run({
+        threadId: "thr_agy_model",
+        prompt: "hello",
+        workspacePath: "/tmp/ws",
+        acpAgentId: "antigravity",
+        model: "carbon",
+        prepareAntigravity: async () => ({
+          executable: "agy",
+          args: ["acp"],
+          env: {},
+          verifyStorage: async () => {},
+        }),
+      }));
+      await respond("initialize", INIT_RESULT);
+      await respond("session/new", { sessionId: "agy-session", ...config("neon") });
+      await waitFor(() => fake.parseWritten().some(request => request.method === "session/set_config_option"));
+      expect(fake.parseWritten().some(request => request.method === "session/prompt")).toBe(false);
+      const selection = await respond("session/set_config_option", config("carbon"));
+      expect(selection.params).toEqual({ sessionId: "agy-session", configId: "model", value: "carbon" });
+      await respond("session/prompt", { stopReason: "end_turn" });
+      await eventsPromise;
+      expect(fake.parseWritten().some(request => request.method === "session/set_model")).toBe(false);
+    } finally {
+      driver.dispose("thr_agy_model");
+    }
+  });
+
   test("run: handshake → session/new → prompt; maps updates and stopReason", async () => {
     const fake = createFakeAcpChild();
     const spawnFn = mock(() => fake.child);

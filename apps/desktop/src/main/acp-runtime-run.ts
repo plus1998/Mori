@@ -344,6 +344,9 @@ export async function startAcpThreadRunWithDriver(
     const runOnce = async () => {
       const accountId = input.thread.runtimeConfig?.antigravityAccountId ?? "";
       const proxyEnv = acpAgentId === "antigravity" ? await resolveAntigravityProxyEnv?.(accountId) : undefined;
+      const model = acpAgentId === "antigravity"
+        ? input.thread.runtimeConfig?.antigravityModelId
+        : input.thread.runtimeConfig?.cursorModelId;
       return deps.consumeEvents({
         events: acpDriver.run({
           threadId: input.thread.id,
@@ -354,9 +357,7 @@ export async function startAcpThreadRunWithDriver(
           sessionMode: mode,
           userPromptForPlan: input.prompt,
           resolvePlanContinuePrompt: () => deps.resolveAcpPlanContinuePrompt?.({ threadId: input.thread.id }),
-          ...(acpAgentId === "cursor" && input.thread.runtimeConfig?.cursorModelId
-            ? { model: input.thread.runtimeConfig.cursorModelId }
-            : {}),
+          ...(model ? { model } : {}),
           ...(acpAgentId === "antigravity" && prepareAntigravity && proxyEnv
             ? {
                 env: proxyEnv,

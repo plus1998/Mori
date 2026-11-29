@@ -173,6 +173,10 @@ export class AcpClient {
     }
   }
 
+  async setConfigOption(input: { sessionId: string; configId: string; value: string }): Promise<unknown> {
+    return this.peer.request(ACP_PROTOCOL.methods.sessionSetConfigOption, input);
+  }
+
   async prompt(input: { sessionId: string; prompt: unknown }): Promise<unknown> {
     return this.peer.request(
       ACP_PROTOCOL.methods.sessionPrompt,

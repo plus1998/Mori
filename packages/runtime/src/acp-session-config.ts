@@ -5,6 +5,30 @@ export type AcpAvailableModel = {
   name?: string;
 };
 
+/** Read the model selector exposed by an ACP agent's session configuration. */
+export function parseAcpModelConfig(sessionResult: unknown) {
+  const configOptions = (sessionResult as { configOptions?: unknown } | null)?.configOptions;
+  if (!Array.isArray(configOptions)) return undefined;
+  const selector = configOptions.find(option => option?.type === "select" &&
+    (option.category === "model" || option.id === "model") && typeof option.id === "string");
+  if (!selector || !Array.isArray(selector.options)) return undefined;
+  const models: AcpAvailableModel[] = [];
+  for (const entry of selector.options) {
+    for (const option of Array.isArray(entry?.options) ? entry.options : [entry]) {
+      if (typeof option?.value !== "string" || !option.value.trim()) continue;
+      models.push({
+        modelId: option.value,
+        ...(typeof option.name === "string" && option.name ? { name: option.name } : {}),
+      });
+    }
+  }
+  return {
+    configId: selector.id as string,
+    currentModelId: typeof selector.currentValue === "string" ? selector.currentValue : undefined,
+    models,
+  };
+}
+
 /** Legacy selections can match a bare ID or name. An explicit wire ID must match exactly. */
 export function findAcpWireModelId(requested: string, available: readonly AcpAvailableModel[]): string | undefined {
   const id = requested.trim();

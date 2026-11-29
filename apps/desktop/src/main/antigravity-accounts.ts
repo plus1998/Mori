@@ -5,7 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
-import { AcpClient, AcpJsonRpcPeer, killChildProcessTree, spawnManagedProcess } from "@eco/runtime";
+import { AcpClient, AcpJsonRpcPeer, killChildProcessTree, parseAcpModelConfig, spawnManagedProcess } from "@eco/runtime";
+import type { AcpModelOption } from "../shared/acp-model-vendor";
 import type { AccountBrowserPage } from "./account-browser-page";
 import { prepareAccountLoginBrowser } from "./account-login-locale";
 import { webChatProxyConfig } from "../shared/web-chat-list";
@@ -214,6 +215,25 @@ export class AntigravityAccounts {
     const launch = await this.launch(id, proxyEnv);
     await this.assertThreadReady(id, generation);
     return launch;
+  }
+
+  async listModels(id: unknown): Promise<AcpModelOption[]> {
+    if (!isAntigravityAccountId(id)) throw new Error("Antigravity account ID is invalid.");
+    const generation = await this.assertReady(id);
+    const launch = await this.runtime(id, await this.proxyEnv(id), generation);
+    const models = await this.withConnection(launch, async (peer, client, init) => {
+      const session = await client.newSession({ cwd: launch.workspace });
+      if (init.agentCapabilities?.sessionCapabilities?.close) await peer.request("session/close", { sessionId: session.sessionId });
+      const config = parseAcpModelConfig(session);
+      if (!config?.models.length) throw new Error("Antigravity did not report any available models.");
+      return config.models.map(model => ({
+        id: model.modelId,
+        displayName: model.name ?? model.modelId,
+        default: model.modelId === config.currentModelId,
+      }));
+    }, AbortSignal.timeout(30_000));
+    await this.assertThreadReady(id, generation);
+    return models;
   }
 
   private async withConnection<T>(

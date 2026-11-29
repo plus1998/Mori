@@ -483,6 +483,9 @@ const api = {
   listAntigravityAccounts(): Promise<import("../shared/ipc").AntigravityAccountView[]> {
     return ipcRenderer.invoke(IPC_CHANNELS.antigravityAccountsList);
   },
+  listAntigravityModels(id: string): Promise<import("../shared/acp-model-vendor").AcpModelOption[]> {
+    return ipcRenderer.invoke(IPC_CHANNELS.antigravityModelsList, id);
+  },
   saveAntigravityAccount(input: import("../shared/ipc").AntigravityAccountInput): Promise<import("../shared/ipc").AntigravityAccount> {
     return ipcRenderer.invoke(IPC_CHANNELS.antigravityAccountSave, input);
   },
