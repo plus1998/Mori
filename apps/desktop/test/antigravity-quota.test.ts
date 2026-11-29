@@ -3,8 +3,11 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { createElement } from "react";
 import { AntigravityAccounts } from "../src/main/antigravity-accounts";
 import { parseAntigravityQuota, parseCachedAntigravityQuota } from "../src/main/antigravity-quota";
+import { AntigravityQuotaControl } from "../src/renderer/AntigravityQuotaControl";
+import { renderLocalized } from "./i18n-test";
 
 const quotaOutput = (remaining: unknown = 0.9988) => JSON.stringify({
   status: "SUCCESS",
@@ -52,6 +55,38 @@ test("rejects malformed quotas and ordinary agy print output", () => {
   for (const output of [quotaOutput(1.5), quotaOutput(null), '{"status":"SUCCESS","response":"unknown command"}']) {
     expect(() => parseAntigravityQuota(output, 0)).toThrow("invalid quota response");
   }
+});
+
+test("composer quota shows only the selected model group's percentage and mini bars", () => {
+  const initialQuota = parseAntigravityQuota(quotaOutput(0), Date.now());
+  const [gemini, claudeGpt] = initialQuota.windows;
+  if (!gemini || !claudeGpt) throw new Error("Expected both Antigravity quota groups");
+  initialQuota.windows.push(
+    { ...gemini, id: "gemini-weekly", window: "weekly", remainingFraction: 0.7494 },
+    { ...claudeGpt, id: "3p-5h", window: "5h" },
+  );
+  const render = (model: { id: string; displayName?: string } | undefined, quota = initialQuota) => renderLocalized(
+    createElement(AntigravityQuotaControl, { accountId: "A", initialQuota: quota, model }), "zh-CN",
+  );
+
+  for (const model of [{ id: "claude-sonnet-5-5" }, { id: "model-123", displayName: "GPT 5" }]) {
+    const html = render(model);
+    expect(html).toContain('class="codex-quota-mini-value">100%');
+    expect(html.match(/style="width:100%"/g)).toHaveLength(2);
+  }
+  const geminiHtml = render({ id: "gemini-4-neon" });
+  expect(geminiHtml).toContain('class="codex-quota-mini-value">0%');
+  expect(geminiHtml).toContain('style="width:74.9%"');
+  expect(geminiHtml).not.toContain('style="width:100%"');
+
+  for (const model of [undefined, { id: "unknown-model" }]) {
+    const html = render(model);
+    expect(html).toContain("当前模型暂无额度信息");
+    expect(html).toContain('class="codex-quota-mini-value">—');
+  }
+  const missingGroup = render({ id: "claude-sonnet-5-5" }, { ...initialQuota, windows: [gemini] });
+  expect(missingGroup).toContain("当前模型暂无额度信息");
+  expect(missingGroup).toContain('class="codex-quota-mini-value">—');
 });
 
 test("validates persisted cached quotas and rejects malformed payloads", () => {

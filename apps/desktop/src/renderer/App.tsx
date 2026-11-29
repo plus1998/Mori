@@ -5425,6 +5425,8 @@ function App() {
     ? activeThread.runtimeConfig?.antigravityThinkingLevel
     : draftAntigravityModel?.thinkingLevel;
   const antigravityDefaultModelId = antigravityCatalog?.catalog?.modelId;
+  const composerAntigravitySelectedModelId = composerAntigravityModelId ??
+    (!activeThread ? antigravityDefaultModelId : undefined);
   const antigravityEffortModelId = composerAntigravityModelId && composerAntigravityModelId !== antigravityDefaultModelId
     ? composerAntigravityModelId : undefined;
   const antigravityThinkingCatalog = antigravityEffortModelId
@@ -13531,8 +13533,7 @@ function App() {
         panelZIndex={floatingMenu ? 10001 : undefined}
         showTooltip={!floatingMenu}
         models={antigravityCatalog?.catalog?.models ?? emptyCursorModels}
-        selectedModelId={composerAntigravityModelId ??
-          (!activeThread ? antigravityDefaultModelId : undefined)}
+        selectedModelId={composerAntigravitySelectedModelId}
         thinking={{
           options: antigravityThinkingCatalog?.catalog?.thinkingLevels ?? [],
           value: composerAntigravityThinkingLevel ??
@@ -13929,6 +13930,10 @@ function App() {
                               accountId={composerAntigravityAccountId}
                               loginGeneration={activeThread?.runtimeConfig?.antigravityLoginGeneration ?? antigravityLoginGeneration}
                               accountName={antigravityAccounts.find(account => account.id === composerAntigravityAccountId)?.name}
+                              model={composerAntigravitySelectedModelId ? (
+                                antigravityCatalog?.catalog?.models.find(model => model.id === composerAntigravitySelectedModelId) ??
+                                  { id: composerAntigravitySelectedModelId }
+                              ) : undefined}
                               initialQuota={(() => {
                                 const account = antigravityAccounts.find(item => item.id === composerAntigravityAccountId);
                                 const targetGeneration = activeThread?.runtimeConfig?.antigravityLoginGeneration ?? antigravityLoginGeneration;
