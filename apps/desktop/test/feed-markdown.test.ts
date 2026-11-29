@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { composerReferenceToken } from "../src/shared/composer-references";
+import { parseWorkspaceFileReferenceHref } from "../src/renderer/workspace-file-reference";
 import {
   createFeedMarkdownDoc,
   isMermaidLang,
@@ -51,6 +52,24 @@ test("createFeedMarkdownDoc recognizes @file attachment tokens", () => {
     }
   });
   expect(fileRefPath).toBe("/tmp/report.md");
+});
+
+test("Feed renders a local file URL with a line range as a workspace file reference", () => {
+  const text = "[speakerRoster.ts](file:///repo/src/server/service/speakerRoster.ts#L239-L426)";
+  for (const userPrompt of [false, true]) {
+    const doc = createFeedMarkdownDoc(text, userPrompt);
+    const ref = doc.firstChild?.firstChild;
+    expect(ref?.type.name).toBe("file_ref");
+    expect(ref?.attrs.href).toStartWith("eco-file:");
+    expect(parseWorkspaceFileReferenceHref(ref?.attrs.href)).toEqual({
+      path: "/repo/src/server/service/speakerRoster.ts",
+      line: 239,
+      endLine: 426,
+    });
+    const html = renderFeedMarkdownHtml(text, userPrompt);
+    expect(html).toContain("speakerRoster.ts (lines 239–426)");
+    expect(html).not.toContain('href="file:');
+  }
 });
 
 test("createFeedMarkdownDoc models GFM tables and blockquotes", () => {

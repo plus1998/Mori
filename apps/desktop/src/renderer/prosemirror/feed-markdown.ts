@@ -25,9 +25,11 @@ import {
 import { getMaterialIconUrl, resolveMaterialIconName } from "../material-file-icon";
 import {
   dispatchWorkspaceFileReference,
+  encodeWorkspaceFileReference,
   formatWorkspaceFileReferenceLabel,
   linkifyWorkspaceFileReferences,
   parseWorkspaceFileReferenceHref,
+  parseWorkspaceFileUrl,
   FILE_ATTACHMENT_TOKEN_PATTERN,
   parseFileAttachmentPath,
   type WorkspaceFileReference,
@@ -55,6 +57,7 @@ export { isMermaidLang } from "./mermaid-block";
 
 function fileRefTitle(reference: WorkspaceFileReference): string {
   if (reference.line !== undefined) {
+    if (reference.endLine !== undefined) return `${reference.path}:${reference.line}–${reference.endLine}`;
     return `${reference.path}:${reference.line}${
       reference.column !== undefined ? `:${reference.column}` : ""
     }`;
@@ -64,6 +67,9 @@ function fileRefTitle(reference: WorkspaceFileReference): string {
 
 export function fileRefHref(reference: WorkspaceFileReference, href?: string): string {
   if (href?.startsWith("eco-file:")) return href;
+  if (reference.endLine !== undefined || (href && /^file:/i.test(href))) {
+    return `eco-file:${encodeWorkspaceFileReference(reference)}`;
+  }
   if (href && parseWorkspaceFileReferenceHref(href)) return href;
   const base = reference.path;
   if (reference.line !== undefined) {
@@ -77,6 +83,7 @@ function fileRefToDOM(node: PMNode) {
     path: String(node.attrs.path),
     ...(node.attrs.line != null ? { line: Number(node.attrs.line) } : {}),
     ...(node.attrs.column != null ? { column: Number(node.attrs.column) } : {}),
+    ...(node.attrs.endLine != null ? { endLine: Number(node.attrs.endLine) } : {}),
   };
   const href = String(node.attrs.href || fileRefHref(reference));
   const iconName = resolveMaterialIconName(reference.path);
@@ -263,6 +270,7 @@ export const feedMarkdownSchema: Schema = new Schema({
         path: {},
         line: { default: null },
         column: { default: null },
+        endLine: { default: null },
         href: { default: "" },
       },
       toDOM: fileRefToDOM,
@@ -278,7 +286,8 @@ export const feedMarkdownSchema: Schema = new Schema({
               path: reference.path,
               line: reference.line ?? null,
               column: reference.column ?? null,
-              href,
+              endLine: reference.endLine ?? null,
+              href: fileRefHref(reference, href),
             };
           },
         },
@@ -373,6 +382,14 @@ export const feedMarkdownSchema: Schema = new Schema({
     }),
 });
 
+function installLocalFileLinks(md: ReturnType<typeof MarkdownIt>): void {
+  const normalizeLink = md.normalizeLink;
+  md.normalizeLink = (href) => {
+    const reference = parseWorkspaceFileUrl(href);
+    return reference ? fileRefHref(reference, href) : normalizeLink(href);
+  };
+}
+
 // Default markdown-it (not commonmark-only) so GFM tables / strikethrough work.
 const tokenizer = MarkdownIt({
   html: true,
@@ -381,6 +398,7 @@ const tokenizer = MarkdownIt({
 });
 // CommonMark flanking rules miss emphasis like **中文。**后续 (commonmark-spec#650).
 tokenizer.use(markdownItCjkFriendly);
+installLocalFileLinks(tokenizer);
 installHtmlContainerStitch(tokenizer);
 
 const markdownTokens = {
@@ -413,6 +431,7 @@ export const feedMarkdownParser = new MarkdownParser(
 
 const userTokenizer = MarkdownIt({ html: true, breaks: true, linkify: false });
 userTokenizer.use(markdownItCjkFriendly);
+installLocalFileLinks(userTokenizer);
 installHtmlContainerStitch(userTokenizer);
 const promptFilePattern = new RegExp(`^(?:${FILE_ATTACHMENT_TOKEN_PATTERN.source})`);
 const promptReferencePattern = new RegExp(`^(?:${COMPOSER_REFERENCE_PATTERN.source})`);
@@ -446,6 +465,7 @@ function createFileRefNode(reference: WorkspaceFileReference, href?: string): PM
     path: reference.path,
     line: reference.line ?? null,
     column: reference.column ?? null,
+    endLine: reference.endLine ?? null,
     href: fileRefHref(reference, href),
   });
 }
@@ -603,6 +623,7 @@ function serializeInline(node: PMNode): string {
       path: String(node.attrs.path),
       ...(node.attrs.line != null ? { line: Number(node.attrs.line) } : {}),
       ...(node.attrs.column != null ? { column: Number(node.attrs.column) } : {}),
+      ...(node.attrs.endLine != null ? { endLine: Number(node.attrs.endLine) } : {}),
     };
     const href = escapeHtml(String(node.attrs.href || fileRefHref(reference)));
     const title = escapeHtml(fileRefTitle(reference));
