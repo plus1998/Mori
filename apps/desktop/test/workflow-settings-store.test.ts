@@ -54,6 +54,31 @@ test.skipIf(!sqliteAvailable)("initializing settings preserves an existing Harne
   }
 });
 
+test.skipIf(!sqliteAvailable)("the Antigravity default and its account survive reopening settings", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(":memory:");
+  try {
+    const store = new WorkflowSettingsStore(db);
+    store.initialize();
+    const selection = {
+      defaultCoreKind: "acp",
+      defaultAcpAgentId: "antigravity",
+      defaultAntigravityAccountId: "agy_00000000-0000-0000-0000-000000000001",
+    } as const;
+    expect(isWorkflowSettingsSnapshot({ ...store.get(), ...selection })).toBe(true);
+    store.save({ ...store.get(), ...selection });
+
+    const reopened = new WorkflowSettingsStore(db);
+    reopened.initialize();
+    expect(reopened.get()).toMatchObject(selection);
+    reopened.save({ ...reopened.get(), defaultAcpAgentId: "cursor" });
+    expect(reopened.get().defaultAcpAgentId).toBe("cursor");
+    expect(reopened.get().defaultAntigravityAccountId).toBeUndefined();
+  } finally {
+    db.close();
+  }
+});
+
 test("workflow settings remember Codex Auth model and reasoning without accepting other providers", () => {
   const codexAuthModel = {
     providerId: " openai ",

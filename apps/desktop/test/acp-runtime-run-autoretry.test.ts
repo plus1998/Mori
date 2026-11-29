@@ -94,14 +94,15 @@ function terminalEvent(
 
 /** Fake ACP driver: replays the given terminals per run; records dispose calls. */
 function makeFakeDriver(terminals: FakeTerminalPayload[]): AcpAgentDriver {
-  const state = { runs: 0, disposed: 0, prompts: [] as string[], userPromptsForPlan: [] as string[], envs: [] as Array<NodeJS.ProcessEnv | undefined> };
+  const state = { runs: 0, disposed: 0, prompts: [] as string[], userPromptsForPlan: [] as string[], envs: [] as Array<NodeJS.ProcessEnv | undefined>, mcpServers: [] as Array<Parameters<AcpAgentDriver["run"]>[0]["mcpServers"]> };
   const fake = {
-    run(input: { threadId: string; signal?: AbortSignal; prompt: string; userPromptForPlan: string; env?: NodeJS.ProcessEnv }): AsyncGenerator<SdkRunEventLike, void, unknown> {
+    run(input: Parameters<AcpAgentDriver["run"]>[0]): AsyncGenerator<SdkRunEventLike, void, unknown> {
       const index = state.runs;
       state.runs += 1;
       state.prompts.push(input.prompt);
-      state.userPromptsForPlan.push(input.userPromptForPlan);
+      state.userPromptsForPlan.push(input.userPromptForPlan ?? "");
       state.envs.push(input.env);
+      state.mcpServers.push(input.mcpServers);
       const payload: SdkRunEventLike["payload"] = input.signal?.aborted
         ? { status: "cancelled", reason: "cancelled by user" }
         : (terminals[Math.min(index, terminals.length - 1)] ?? { status: "completed" });
@@ -233,22 +234,33 @@ test("ACP injects the selected account's access token for each conversation", as
   ]);
 });
 
-test("ACP receives the prepared MCP directory before the resolved user prompt", async () => {
+test.each(["cursor", "antigravity"] as const)("%s ACP receives MCP servers and the directory before the resolved user prompt", async (acpAgentId) => {
   const driver = makeFakeDriver([{ status: "completed" }]);
   const calls: Calls = { runOnce: 0, retryIndices: [], notify: [], markInterrupted: [], discard: undefined, decision: undefined };
   const deps = makeDeps(calls, driver);
-  let prepared = false;
-  deps.resolveAcpMcpServers = async () => { prepared = true; return []; };
-  deps.resolveAcpSystemPromptAppend = ({ threadId }) => {
-    expect(prepared).toBe(true);
-    expect(threadId).toBe("t1");
-    return "External MCP: database — query records";
+  const hub = { name: "mori_mcp", type: "http", url: "http://127.0.0.1/mcp", headers: [] } as const;
+  deps.resolveAcpMcpResources = async input => {
+    expect(input).toEqual({ acpAgentId, threadId: "t1", workspacePath: "/tmp/ws", prompt: "hello" });
+    return { mcpServers: [{ ...hub, headers: [] }], promptAppend: "External MCP: database — query records" };
   };
   deps.resolvePromptImagesForMainContext = async () => "resolved user prompt";
-  await startAcpThreadRunWithDriver(makeInput(), deps, driver);
-  const state = (driver as unknown as { state: { prompts: string[]; userPromptsForPlan: string[] } }).state;
+  const input = makeInput();
+  await startAcpThreadRunWithDriver({ ...input, thread: { ...input.thread, acpAgentId } }, deps, driver);
+  const state = (driver as unknown as { state: { prompts: string[]; userPromptsForPlan: string[]; mcpServers: unknown[] } }).state;
+  expect(state.mcpServers).toEqual([[hub]]);
   expect(state.prompts).toEqual(["External MCP: database — query records\n\nresolved user prompt"]);
   expect(state.userPromptsForPlan).toEqual(["hello"]);
+});
+
+test("AGY keeps a native slash command at the start of the prompt", async () => {
+  const driver = makeFakeDriver([{ status: "completed" }]);
+  const calls: Calls = { runOnce: 0, retryIndices: [], notify: [], markInterrupted: [], discard: undefined, decision: undefined };
+  const deps = makeDeps(calls, driver);
+  deps.resolveAcpMcpResources = async () => ({ mcpServers: [], promptAppend: "Hub tools" });
+  const input = makeInput({ prompt: "/usage" });
+  await startAcpThreadRunWithDriver({ ...input, thread: { ...input.thread, acpAgentId: "antigravity" } }, deps, driver);
+  const state = (driver as unknown as { state: { prompts: string[] } }).state;
+  expect(state.prompts).toEqual(["/usage"]);
 });
 
 test("auto-retries once on unstarted keepalive failure, then completes", async () => {

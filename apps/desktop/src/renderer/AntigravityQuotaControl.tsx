@@ -1,19 +1,21 @@
 import { LoaderCircle } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { AntigravityAccountQuota, AntigravityQuotaChange } from "../shared/ipc";
 import { AccountQuotaCard, AccountQuotaWindowBar, CodexQuotaMiniBars } from "./CodexQuotaReminder";
 import { ThreadInfoFloatControl } from "./ThreadInfoPanel";
 
-export function AntigravityQuotaControl({ accountId, loginGeneration, accountName }: {
+export function AntigravityQuotaControl({ accountId, loginGeneration, accountName, initialQuota }: {
   accountId: string;
   loginGeneration?: string | undefined;
   accountName?: string | undefined;
+  initialQuota?: AntigravityAccountQuota | undefined;
 }) {
   const { t } = useTranslation();
-  const [quota, setQuota] = useState<AntigravityAccountQuota>();
+  const [quota, setQuota] = useState<AntigravityAccountQuota | undefined>(initialQuota);
   const [error, setError] = useState<string>();
   const [loading, setLoading] = useState(false);
+  const hasInitialQuotaRef = useRef(Boolean(initialQuota));
   const apply = useCallback((event: AntigravityQuotaChange) => {
     if (event.accountId !== accountId || (loginGeneration && event.loginGeneration !== loginGeneration)) return;
     if ("quota" in event) {
@@ -23,6 +25,13 @@ export function AntigravityQuotaControl({ accountId, loginGeneration, accountNam
       setError(event.error);
     }
   }, [accountId, loginGeneration]);
+
+  useEffect(() => {
+    if (!initialQuota) return;
+    hasInitialQuotaRef.current = true;
+    setQuota(current => current && current.fetchedAt > initialQuota.fetchedAt ? current : initialQuota);
+    setError(undefined);
+  }, [initialQuota]);
 
   useEffect(() => window.eco?.onAntigravityQuotaChanged(apply), [apply]);
   const refresh = useCallback(async (force: boolean) => {
@@ -39,7 +48,9 @@ export function AntigravityQuotaControl({ accountId, loginGeneration, accountNam
     }
   }, [accountId, loginGeneration]);
 
-  useEffect(() => { void refresh(false); }, [refresh]);
+  useEffect(() => {
+    if (!hasInitialQuotaRef.current) void refresh(false);
+  }, [refresh]);
 
   const remaining = quota ? Math.min(...quota.windows.map(window => window.remainingFraction * 100)) : undefined;
   const miniWindows = ["5h", "weekly"].flatMap(period => {

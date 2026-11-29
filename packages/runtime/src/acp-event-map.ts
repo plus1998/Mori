@@ -7,6 +7,7 @@ import {
   parseAcpUpdateTodosRequest,
 } from "./acp-cursor-extensions.js";
 import { isAcpUnstartedProviderFailure, splitAcpProviderExhaustion } from "./acp-provider-exhaustion.js";
+import { resolveAntigravityMcpHubToolName } from "./mori-mcp-hub-tool.js";
 
 type JsonRecord = Record<string, unknown>;
 
@@ -648,7 +649,7 @@ function mapAcpToolName(update: JsonRecord | undefined): string {
     return "Agent";
   }
   if (kind === "other" || kind === "fetch") {
-    return title || (kind === "fetch" ? "Fetch" : "MCP");
+    return (resolveAntigravityMcpHubToolName(title) ?? title) || (kind === "fetch" ? "Fetch" : "MCP");
   }
   if (title && !title.startsWith("`") && title.length <= 80) {
     return title;

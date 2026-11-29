@@ -13362,7 +13362,14 @@ button.default-agent-option:focus-visible {
   display: inline-flex;
   min-width: 0;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
+}
+
+.default-agent-version {
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 400;
 }
 
 .default-agent-option-body strong {

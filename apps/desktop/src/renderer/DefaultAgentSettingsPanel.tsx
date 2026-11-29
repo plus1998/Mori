@@ -1,4 +1,4 @@
-import type { CoreKind } from "@eco/runtime/core-runtime";
+import type { AcpAgentId, CoreKind } from "@eco/runtime/core-runtime";
 import { Check } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -7,6 +7,9 @@ import { AcpModelSettingsDialog } from "./AcpModelSettingsDialog";
 
 interface DefaultAgentSettingsPanelProps {
   defaultCoreKind: CoreKind;
+  defaultAcpAgentId?: AcpAgentId | undefined;
+  versions?: Partial<Record<Exclude<CoreKind, "acp"> | AcpAgentId, string | undefined>>;
+  antigravityAvailable?: boolean | undefined;
   codexAvailable: boolean;
   codexUnavailableReason?: string;
   piAvailable?: boolean;
@@ -21,9 +24,10 @@ interface DefaultAgentSettingsPanelProps {
   cursorModelsError?: string;
   onAcpCursorModelChange?: (modelId: string | undefined) => void;
   onManageCursorApiKeys?: () => void;
+  onManageAntigravityAccounts?: () => void;
   onRefreshCursorModels?: () => void;
   busy?: boolean;
-  onChange: (coreKind: CoreKind) => void;
+  onChange: (coreKind: CoreKind, acpAgentId?: AcpAgentId) => void;
   /** Test-only: start with the model settings dialog open. */
   initialModelSettingsOpen?: boolean;
 }
@@ -36,8 +40,18 @@ function AcpCoreTag({ label }: { label: string }) {
   );
 }
 
+function HarnessVersion({ version }: { version?: string | undefined }) {
+  const { t } = useTranslation();
+  // CLI output may include the product name around the version.
+  const number = version?.match(/\b\d+\.\d+\.\d+(?:[-+][\w.+-]+)?/u)?.[0];
+  return <span className="default-agent-version">{number ?? version ?? t("settings.defaultAgent.versionUnknown")}</span>;
+}
+
 export function DefaultAgentSettingsPanel({
   defaultCoreKind,
+  defaultAcpAgentId,
+  versions,
+  antigravityAvailable,
   codexAvailable,
   codexUnavailableReason,
   piAvailable = true,
@@ -52,6 +66,7 @@ export function DefaultAgentSettingsPanel({
   cursorModelsError,
   onAcpCursorModelChange,
   onManageCursorApiKeys,
+  onManageAntigravityAccounts,
   onRefreshCursorModels,
   busy,
   onChange,
@@ -79,12 +94,25 @@ export function DefaultAgentSettingsPanel({
       iconSrc: "./agent-icons/pi.svg",
     },
   ];
-  const acpSelected = defaultCoreKind === "acp";
+  const antigravitySelected = defaultCoreKind === "acp" && defaultAcpAgentId === "antigravity";
+  const cursorSelected = defaultCoreKind === "acp" && !antigravitySelected;
   const cursorDescription = cursorProbeLoading
     ? t("settings.defaultAgent.cursorProbing")
     : !cursorAvailable && cursorUnavailableReason
       ? cursorUnavailableReason
       : t("settings.defaultAgent.cursorDescription");
+  const acpOptions = [
+    { id: "cursor" as const, label: "Cursor", description: cursorDescription, selected: cursorSelected, iconSrc: "./agent-icons/cursor.ico" },
+    {
+      id: "antigravity" as const,
+      label: "Antigravity",
+      description: t(antigravityAvailable === false
+        ? "settings.defaultAgent.antigravityUnavailable"
+        : "settings.defaultAgent.antigravityDescription"),
+      selected: antigravitySelected,
+      iconSrc: "./agent-icons/gemini.png",
+    },
+  ];
 
   return (
     <>
@@ -133,7 +161,10 @@ export function DefaultAgentSettingsPanel({
                   <img src={option.iconSrc} alt="" />
                 </span>
                 <span className="default-agent-option-body">
-                  <strong>{option.label}</strong>
+                  <strong className="default-agent-option-title">
+                    {option.label}
+                    <HarnessVersion version={versions?.[option.kind]} />
+                  </strong>
                   <small>
                     {unavailable
                       ? unavailableReason || t("settings.defaultAgent.unavailable")
@@ -162,41 +193,35 @@ export function DefaultAgentSettingsPanel({
           role="radiogroup"
           aria-label={t("settings.defaultAgent.acpSection")}
         >
-          <label
-            className={acpSelected ? "default-agent-option is-selected" : "default-agent-option"}
-            title={
-              cursorProbeLoading
-                ? t("settings.defaultAgent.cursorProbing")
-                : !cursorAvailable
-                  ? cursorUnavailableReason
-                  : undefined
-            }
-          >
-            <input
-              type="radio"
-              name="default-agent"
-              value="acp"
-              checked={acpSelected}
-              disabled={busy}
-              onChange={() => onChange("acp")}
-            />
-            <span className="default-agent-option-icon" aria-hidden>
-              <img src="./agent-icons/cursor.ico" alt="" />
-            </span>
-            <span className="default-agent-option-body">
-              <strong className="default-agent-option-title">
-                <span>Cursor</span>
-                <AcpCoreTag label={t("settings.defaultAgent.acpLabel")} />
-              </strong>
-              <small>{cursorDescription}</small>
-            </span>
-            <span className="default-agent-option-state" aria-hidden>
-              {acpSelected ? <Check size={15} /> : null}
-            </span>
-          </label>
+          {acpOptions.map(option => (
+            <label key={option.id} className={option.selected ? "default-agent-option is-selected" : "default-agent-option"}>
+              <input
+                type="radio"
+                name="default-agent"
+                value={option.id === "cursor" ? "acp" : "antigravity"}
+                checked={option.selected}
+                disabled={busy}
+                onChange={() => onChange("acp", option.id)}
+              />
+              <span className="default-agent-option-icon" aria-hidden>
+                <img src={option.iconSrc} alt="" />
+              </span>
+              <span className="default-agent-option-body">
+                <strong className="default-agent-option-title">
+                  <span>{option.label}</span>
+                  <AcpCoreTag label={t("settings.defaultAgent.acpLabel")} />
+                  <HarnessVersion version={versions?.[option.id]} />
+                </strong>
+                <small>{option.description}</small>
+              </span>
+              <span className="default-agent-option-state" aria-hidden>
+                {option.selected ? <Check size={15} /> : null}
+              </span>
+            </label>
+          ))}
         </div>
 
-        {acpSelected ? (
+        {cursorSelected ? (
           <>
             <button
               type="button"
@@ -227,9 +252,14 @@ export function DefaultAgentSettingsPanel({
             </button>
           </>
         ) : null}
+        {antigravitySelected && (
+          <button type="button" className="default-agent-model-entry" onClick={onManageAntigravityAccounts}>
+            {t("settings.defaultAgent.antigravityAccount")}
+          </button>
+        )}
       </section>
 
-      {modelSettingsOpen ? (
+      {cursorSelected && modelSettingsOpen ? (
         <AcpModelSettingsDialog
           models={cursorModels}
           {...(acpCursorModelId ? { selectedModelId: acpCursorModelId } : {})}

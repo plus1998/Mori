@@ -2,13 +2,18 @@ import {
   type AcpPermissionHandler,
   type AcpPermissionOutcome,
   type AcpPermissionRequest,
+  type SdkToolPermissionDecision,
+  type SdkToolPermissionRequest,
   acpPermissionCancelled,
   acpPermissionCommandPreview,
   acpPermissionFilesystemPath,
   acpPermissionIsExecute,
   acpPermissionToolName,
+  ECO_MCP_HUB_SEARCH_FULL_TOOL,
   resolveAcpPermissionAutoAllow,
   resolveAcpPermissionSelection,
+  resolveAntigravityMcpHubToolName,
+  resolveEcoMcpHubToolCall,
   shouldHostAutoAllowAcpPermission,
 } from "@eco/runtime";
 import {
@@ -23,6 +28,7 @@ import {
   requiresComputerUseActionApproval,
 } from "../shared/computer-use";
 import { isEcoWebSearchToolName, type WebSearchApprovalMode } from "../shared/integrated-web-search";
+import { isEcoImageGenerationToolName } from "../shared/image-generation";
 import type { BashApprovalDecision, BashApprovalRequest } from "../shared/ipc";
 import { modelApprovalOutcome } from "./approval-model-outcome";
 import type { BashApprovalResolution } from "./bash-approval-bridge";
@@ -62,6 +68,7 @@ export interface AcpPermissionBridgeDeps {
     request: BashApprovalRequest,
     tool: { toolName: string; toolInput: Record<string, unknown> },
   ) => Promise<EcoApprovalReviewResult>;
+  reviewMcpIntegration?: (request: Omit<SdkToolPermissionRequest, "signal">) => Promise<SdkToolPermissionDecision>;
   registerPending: (threadId: string, request: BashApprovalRequest) => Promise<BashApprovalResolution>;
   rememberPrefix: (threadId: string, command: string) => void;
   emit: (type: AcpPermissionBridgeEmitType, message: string, request: BashApprovalRequest) => void;
@@ -208,6 +215,31 @@ export function createAcpPermissionHandler(
       toolName,
       toolCallId: request.toolCall.toolCallId,
     });
+    const hubTool = request.toolCall.kind === "other"
+      ? resolveAntigravityMcpHubToolName(request.toolCall.title)
+      : undefined;
+    if (hubTool && deps.reviewMcpIntegration) {
+      if (hubTool === ECO_MCP_HUB_SEARCH_FULL_TOOL) {
+        return resolveAcpPermissionSelection(request.options, "allow") ?? acpPermissionCancelled();
+      }
+      const target = resolveEcoMcpHubToolCall(hubTool, request.toolCall.rawInput);
+      if (!target) return resolveAcpPermissionSelection(request.options, "reject") ?? acpPermissionCancelled();
+      if (
+        isEcoImageGenerationToolName(target.name) ||
+        isEcoAgentBrowserToolName(target.name) ||
+        isEcoComputerUseToolName(target.name) ||
+        isEcoWebSearchToolName(target.name)
+      ) {
+        const decision = await deps.reviewMcpIntegration({
+          toolName: target.name,
+          input: target.args ?? {},
+          toolUseId: request.toolCall.toolCallId,
+          cwd: deps.getCwd(),
+        });
+        return resolveAcpPermissionSelection(request.options, decision.behavior === "allow" ? "allow" : "reject")
+          ?? acpPermissionCancelled();
+      }
+    }
     if (shouldHostAutoAllowAcpPermission({ bashReviewMode, request })) {
       return resolveAcpPermissionSelection(request.options, "allow") ?? acpPermissionCancelled();
     }

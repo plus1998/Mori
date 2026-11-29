@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
+import type { AcpAgentId } from "@eco/runtime/core-runtime";
 import {
   type CoreKind,
   DEFAULT_GLOBAL_CONTEXT_WINDOW_LIMIT,
@@ -63,8 +64,6 @@ export type AcpAgentsEnabledSettings = {
   cursor?: boolean;
 };
 
-export type DefaultAcpAgentId = "cursor";
-
 export interface WorkflowSettingsSnapshot {
   sessionMode: SessionMode;
   defaultCoreKind?: CoreKind;
@@ -74,8 +73,9 @@ export interface WorkflowSettingsSnapshot {
   acpCursorModelId?: string;
   /** Cursor ACP API key (spawned as `CURSOR_API_KEY`); absent = use local Cursor login. */
   acpCursorApiKey?: string;
-  /** When defaultCoreKind is `"acp"`, which agent (MVP: `"cursor"`). */
-  defaultAcpAgentId?: DefaultAcpAgentId;
+  /** Agent for new conversations when defaultCoreKind is `"acp"`. */
+  defaultAcpAgentId?: AcpAgentId;
+  defaultAntigravityAccountId?: string;
   /** Whether Composer shows billing usage. Defaults to true for older settings. */
   showBilling?: boolean;
   /**
@@ -137,6 +137,7 @@ export class WorkflowSettingsStore {
     const acpCursorModelId = this.readAcpCursorModelId();
     const acpCursorApiKey = this.readAcpCursorApiKey();
     const defaultAcpAgentId = this.readDefaultAcpAgentId();
+    const defaultAntigravityAccountId = this.readDefaultAntigravityAccountId();
     const showBilling = this.readShowBilling();
     const defaultBashReviewMode = this.readDefaultBashReviewMode();
     const contextWindowLimitTokens = this.readContextWindowLimitTokens();
@@ -169,6 +170,7 @@ export class WorkflowSettingsStore {
       ...(acpCursorModelId ? { acpCursorModelId } : {}),
       ...(acpCursorApiKey ? { acpCursorApiKey } : {}),
       ...(defaultAcpAgentId ? { defaultAcpAgentId } : {}),
+      ...(defaultAntigravityAccountId ? { defaultAntigravityAccountId } : {}),
       showBilling,
       defaultBashReviewMode,
       ...(legacyCursorEnabled ? { cursorCoreEnabled: true } : {}),
@@ -263,6 +265,15 @@ export class WorkflowSettingsStore {
         .run("default_acp_agent_id", JSON.stringify(normalized.defaultAcpAgentId), now);
     } else {
       this.db.prepare(`DELETE FROM workflow_settings WHERE key = ?`).run("default_acp_agent_id");
+    }
+    if (normalized.defaultAntigravityAccountId) {
+      this.db.prepare(
+        `INSERT INTO workflow_settings (key, value_json, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+      ).run("default_antigravity_account_id", JSON.stringify(normalized.defaultAntigravityAccountId), now);
+    } else {
+      this.db.prepare(`DELETE FROM workflow_settings WHERE key = ?`).run("default_antigravity_account_id");
     }
     // Drop legacy Cursor opt-in keys after ACP migration write.
     this.db.prepare(`DELETE FROM workflow_settings WHERE key = ?`).run("cursor_model_id");
@@ -517,14 +528,27 @@ export class WorkflowSettingsStore {
     }
   }
 
-  private readDefaultAcpAgentId(): DefaultAcpAgentId | undefined {
+  private readDefaultAcpAgentId(): AcpAgentId | undefined {
     const row = this.db
       .prepare(`SELECT value_json FROM workflow_settings WHERE key = ?`)
       .get("default_acp_agent_id") as { value_json: string } | undefined;
     if (!row?.value_json?.trim()) return undefined;
     try {
       const parsed = JSON.parse(row.value_json) as unknown;
-      return parsed === "cursor" ? "cursor" : undefined;
+      return parsed === "cursor" || parsed === "antigravity" ? parsed : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private readDefaultAntigravityAccountId(): string | undefined {
+    const row = this.db
+      .prepare(`SELECT value_json FROM workflow_settings WHERE key = ?`)
+      .get("default_antigravity_account_id") as { value_json: string } | undefined;
+    if (!row) return undefined;
+    try {
+      const value: unknown = JSON.parse(row.value_json);
+      return typeof value === "string" && value ? value : undefined;
     } catch {
       return undefined;
     }
@@ -758,6 +782,8 @@ export function normalizeWorkflowSettingsSnapshot(value: unknown): WorkflowSetti
     normalizeAcpCursorModelId(record.acpCursorModelId) ?? normalizeAcpCursorModelId(record.cursorModelId);
   const acpCursorApiKey = normalizeAcpCursorApiKey(record.acpCursorApiKey);
   const defaultAcpAgentId = resolveDefaultAcpAgentId(record, defaultCoreKind);
+  const defaultAntigravityAccountId = defaultAcpAgentId === "antigravity" &&
+    typeof record.defaultAntigravityAccountId === "string" && record.defaultAntigravityAccountId.trim();
   const showBilling = record.showBilling !== false;
   const defaultBashReviewMode = normalizeBashReviewMode(record.defaultBashReviewMode);
   const contextWindowLimitTokens = normalizeGlobalContextWindowLimit(record.contextWindowLimitTokens);
@@ -788,6 +814,7 @@ export function normalizeWorkflowSettingsSnapshot(value: unknown): WorkflowSetti
       ...(acpCursorModelId ? { acpCursorModelId } : {}),
       ...acpCursorApiKeyPart,
       ...(defaultAcpAgentId ? { defaultAcpAgentId } : {}),
+      ...(defaultAntigravityAccountId ? { defaultAntigravityAccountId } : {}),
       showBilling,
       defaultBashReviewMode,
       contextWindowLimitTokens,
@@ -841,7 +868,10 @@ function resolveAcpAgentsEnabled(record: Record<string, unknown>): AcpAgentsEnab
 function resolveDefaultAcpAgentId(
   record: Record<string, unknown>,
   defaultCoreKind: CoreKind,
-): DefaultAcpAgentId | undefined {
+): AcpAgentId | undefined {
+  if (defaultCoreKind === "acp" && record.defaultAcpAgentId === "antigravity") {
+    return "antigravity";
+  }
   if (record.defaultAcpAgentId === "cursor") {
     return "cursor";
   }
@@ -906,7 +936,9 @@ export function isWorkflowSettingsSnapshot(value: unknown): value is WorkflowSet
       normalizeAcpCursorModelId(record.acpCursorModelId) !== undefined) &&
     (record.acpCursorApiKey === undefined ||
       normalizeAcpCursorApiKey(record.acpCursorApiKey) !== undefined) &&
-    (record.defaultAcpAgentId === undefined || record.defaultAcpAgentId === "cursor") &&
+    (record.defaultAcpAgentId === undefined || record.defaultAcpAgentId === "cursor" || record.defaultAcpAgentId === "antigravity") &&
+    (record.defaultAntigravityAccountId === undefined ||
+      (typeof record.defaultAntigravityAccountId === "string" && record.defaultAntigravityAccountId.trim().length > 0)) &&
     (record.showBilling === undefined || typeof record.showBilling === "boolean") &&
     (record.defaultBashReviewMode === undefined || isBashReviewMode(record.defaultBashReviewMode)) &&
     // Legacy fields accepted so older renderer payloads migrate via normalize.

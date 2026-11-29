@@ -1345,6 +1345,218 @@ describe("AcpAgentDriver", () => {
     await second;
     expect(spawnFn).toHaveBeenCalledTimes(2);
   });
+
+  test("antigravity usage.recorded includes ttftMs and generationMs on tool-free turns", async () => {
+    const fake = createFakeAcpChild();
+    const { AcpAgentDriver } = await import("../src/acp-agent-driver.js");
+    const driver = new AcpAgentDriver({ spawnFn: () => fake.child });
+
+    const runPromise = (async () => {
+      const out = [];
+      for await (const event of driver.run({
+        threadId: "thr_agy_speed",
+        prompt: "hello",
+        workspacePath: "/tmp/ws",
+        acpAgentId: "antigravity",
+        prepareAntigravity: async () => ({
+          executable: "agy",
+          args: ["acp"],
+          env: {},
+          verifyStorage: async () => {},
+        }),
+      })) {
+        out.push(event);
+      }
+      return out;
+    })();
+
+    await waitFor(() => fake.parseWritten().some((m) => m.method === "initialize"));
+    fake.emitLine({
+      jsonrpc: "2.0",
+      id: fake.parseWritten().find((m) => m.method === "initialize")!.id,
+      result: INIT_RESULT,
+    });
+    await waitFor(() => fake.parseWritten().some((m) => m.method === "session/new"));
+    fake.emitLine({
+      jsonrpc: "2.0",
+      id: fake.parseWritten().find((m) => m.method === "session/new")!.id,
+      result: {
+        sessionId: "sess-agy-1",
+        configOptions: [
+          {
+            id: "model",
+            category: "model",
+            type: "select",
+            currentValue: "gemini-3.1-pro",
+            options: [{ value: "gemini-3.1-pro", name: "Gemini 3.1 Pro" }],
+          },
+        ],
+      },
+    });
+    await waitFor(() => fake.parseWritten().some((m) => m.method === "session/prompt"));
+    const promptReq = fake.parseWritten().find((m) => m.method === "session/prompt")!;
+
+    await new Promise((r) => setTimeout(r, 25));
+    fake.emitLine({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "sess-agy-1",
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Hello!" },
+        },
+      },
+    });
+    await new Promise((r) => setTimeout(r, 35));
+    fake.emitLine({
+      jsonrpc: "2.0",
+      id: promptReq.id,
+      result: {
+        stopReason: "end_turn",
+        usage: {
+          inputTokens: 120,
+          outputTokens: 60,
+          cachedReadTokens: 0,
+          cachedWriteTokens: 0,
+          thoughtTokens: 10,
+          totalTokens: 180,
+        },
+      },
+    });
+
+    const events = await runPromise;
+    const usageEvent = events.find((e) => e.type === "usage.recorded");
+    const payload = usageEvent?.payload as {
+      source?: string;
+      modelId?: string;
+      ttftMs?: number;
+      generationMs?: number;
+    };
+    expect(payload?.source).toBe("antigravity");
+    expect(payload?.modelId).toBe("gemini-3.1-pro");
+    expect(typeof payload?.ttftMs).toBe("number");
+    expect(payload!.ttftMs!).toBeGreaterThanOrEqual(15);
+    expect(typeof payload?.generationMs).toBe("number");
+    expect(payload!.generationMs!).toBeGreaterThanOrEqual(20);
+  });
+
+  test("antigravity usage.recorded omits generationMs when the turn invokes tools", async () => {
+    const fake = createFakeAcpChild();
+    const { AcpAgentDriver } = await import("../src/acp-agent-driver.js");
+    const driver = new AcpAgentDriver({ spawnFn: () => fake.child });
+
+    const runPromise = (async () => {
+      const out = [];
+      for await (const event of driver.run({
+        threadId: "thr_agy_tool_speed",
+        prompt: "inspect files",
+        workspacePath: "/tmp/ws",
+        acpAgentId: "antigravity",
+        prepareAntigravity: async () => ({
+          executable: "agy",
+          args: ["acp"],
+          env: {},
+          verifyStorage: async () => {},
+        }),
+      })) {
+        out.push(event);
+      }
+      return out;
+    })();
+
+    await waitFor(() => fake.parseWritten().some((m) => m.method === "initialize"));
+    fake.emitLine({
+      jsonrpc: "2.0",
+      id: fake.parseWritten().find((m) => m.method === "initialize")!.id,
+      result: INIT_RESULT,
+    });
+    await waitFor(() => fake.parseWritten().some((m) => m.method === "session/new"));
+    fake.emitLine({
+      jsonrpc: "2.0",
+      id: fake.parseWritten().find((m) => m.method === "session/new")!.id,
+      result: {
+        sessionId: "sess-agy-2",
+        configOptions: [
+          {
+            id: "model",
+            category: "model",
+            type: "select",
+            currentValue: "gemini-3.1-pro",
+            options: [{ value: "gemini-3.1-pro", name: "Gemini 3.1 Pro" }],
+          },
+        ],
+      },
+    });
+    await waitFor(() => fake.parseWritten().some((m) => m.method === "session/prompt"));
+    const promptReq = fake.parseWritten().find((m) => m.method === "session/prompt")!;
+
+    await new Promise((r) => setTimeout(r, 25));
+    fake.emitLine({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "sess-agy-2",
+        update: {
+          sessionUpdate: "agent_thought_chunk",
+          content: { type: "text", text: "Let me check..." },
+        },
+      },
+    });
+    fake.emitLine({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "sess-agy-2",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "tc-1",
+          title: "Read file",
+          kind: "read",
+          rawInput: { path: "README.md" },
+        },
+      },
+    });
+    await new Promise((r) => setTimeout(r, 35));
+    fake.emitLine({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "sess-agy-2",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "tc-1",
+          status: "completed",
+          content: [{ type: "content", content: { type: "text", text: "done" } }],
+        },
+      },
+    });
+    fake.emitLine({
+      jsonrpc: "2.0",
+      id: promptReq.id,
+      result: {
+        stopReason: "end_turn",
+        usage: {
+          inputTokens: 200,
+          outputTokens: 80,
+          cachedReadTokens: 0,
+          cachedWriteTokens: 0,
+          thoughtTokens: 20,
+          totalTokens: 280,
+        },
+      },
+    });
+
+    const events = await runPromise;
+    const usageEvent = events.find((e) => e.type === "usage.recorded");
+    const payload = usageEvent?.payload as {
+      ttftMs?: number;
+      generationMs?: number;
+    };
+    expect(typeof payload?.ttftMs).toBe("number");
+    expect(payload!.ttftMs!).toBeGreaterThanOrEqual(15);
+    expect(payload?.generationMs).toBeUndefined();
+  });
 });
 
 async function waitFor(predicate: () => boolean, timeoutMs = 2000): Promise<void> {

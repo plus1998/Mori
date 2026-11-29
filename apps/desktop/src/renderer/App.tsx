@@ -50,7 +50,7 @@ import {
 } from "../shared/project-orchestration-settings";
 import { assertCodexLoginSubagentPolicy, isCodexLoginProvider, supportsMainModelProvider } from "../shared/codex-login-subagent-policy";
 import { findAcpWireModelId } from "@eco/runtime/acp-session-config";
-import type { CoreKind } from "@eco/runtime/core-runtime";
+import type { AcpAgentId, CoreKind } from "@eco/runtime/core-runtime";
 import {
   listPlanDelegationAgents,
   type PlanDelegationAgentOption,
@@ -2380,6 +2380,12 @@ function App() {
   }>());
   const [antigravityCatalogs, setAntigravityCatalogs] = useState(antigravityCatalogsRef.current);
   const [newThreadCoreKind, setNewThreadCoreKind] = useState<CoreKind>(DEFAULT_CORE_KIND);
+  const applyDefaultHarnessToDraft = useCallback((workflow: WorkflowSettingsSnapshot) => {
+    setDraftAntigravityAccountId(workflow.defaultCoreKind === "acp" && workflow.defaultAcpAgentId === "antigravity"
+      ? workflow.defaultAntigravityAccountId
+      : undefined);
+    setNewThreadCoreKind(workflow.defaultCoreKind ?? DEFAULT_CORE_KIND);
+  }, []);
   const [newThreadDevelopmentMode, setNewThreadDevelopmentMode] = useState<ThreadDevelopmentMode>("direct");
   const [newThreadWorktree, setNewThreadWorktree] = useState<ThreadWorktreeRecord>();
   const [coreAvailability, setCoreAvailability] = useState<CoreAvailabilitySnapshot>();
@@ -2746,7 +2752,7 @@ function App() {
         setSettings(modelSettings);
         setMcpSettings(mcp);
         setWorkflowSettings(workflow);
-        setNewThreadCoreKind(workflow.defaultCoreKind ?? DEFAULT_CORE_KIND);
+        applyDefaultHarnessToDraft(workflow);
         setCenterServerSettings(centerServer);
         setProxyBridgeSettings(proxyBridge);
         setIntegratedWebSearchSettings(integratedWebSearch);
@@ -5383,6 +5389,16 @@ function App() {
   const composerAntigravity = composerCoreKind === "acp" &&
     (activeThread ? activeThread.acpAgentId === "antigravity" : Boolean(draftAntigravityAccountId));
   const composerAntigravityAccountId = activeThread ? activeThread.runtimeConfig?.antigravityAccountId : draftAntigravityAccountId;
+  useEffect(() => {
+    if (!workflowSettings.defaultAntigravityAccountId || !window.eco) return;
+    let cancelled = false;
+    void window.eco.listAntigravityAccounts().then(accounts => {
+      if (!cancelled) setAntigravityAccounts(accounts);
+    }).catch(caught => {
+      if (!cancelled) setError(errorMessage(caught));
+    });
+    return () => { cancelled = true; };
+  }, [workflowSettings.defaultAntigravityAccountId]);
   const antigravityLoginGeneration = antigravityAccounts.find(account => account.id === composerAntigravityAccountId)?.loginGeneration ??
     activeThread?.runtimeConfig?.antigravityLoginGeneration;
   const antigravityCatalog = antigravityCatalogs.get(JSON.stringify([composerAntigravityAccountId, antigravityLoginGeneration, undefined]));
@@ -5411,6 +5427,20 @@ function App() {
       refreshAntigravityModels(composerAntigravityAccountId, antigravityLoginGeneration, antigravityEffortModelId);
     }
   }, [composerAntigravity, composerAntigravityAccountId, antigravityLoginGeneration, antigravityCatalogReady, antigravityEffortModelId, refreshAntigravityModels]);
+  useEffect(() => window.eco?.onAntigravityQuotaChanged(event => {
+    if (!("quota" in event)) return;
+    setAntigravityAccounts(current => {
+      let changed = false;
+      const next = current.map(account => {
+        if (account.id !== event.accountId) return account;
+        if (account.loginGeneration && account.loginGeneration !== event.loginGeneration) return account;
+        if (account.quota && account.quota.fetchedAt >= event.quota.fetchedAt) return account;
+        changed = true;
+        return { ...account, quota: event.quota };
+      });
+      return changed ? next : current;
+    });
+  }), []);
   const composerUsesCursor = composerCoreKind === "acp" && !composerAntigravity;
   const cursorAccountId = composerRuntimeConfig?.cursorAccountId;
   const cursorThreadId = activeThread?.id;
@@ -5759,12 +5789,13 @@ function App() {
     if (composerCoreKind === "acp") {
       if (cursorModelSendIssue) return null;
       if (composerAntigravity && !composerAntigravityAccountId) return null;
+      const sendAntigravityModelId = composerAntigravityModelId ?? (!activeThread ? antigravityDefaultModelId : undefined);
       return buildAcpThreadRuntimeConfig({
         ...(composerAntigravity
           ? {
               antigravityAccountId: composerAntigravityAccountId!,
-              ...(composerAntigravityModelId ? { antigravityModelId: composerAntigravityModelId } : {}),
-              ...(composerAntigravityThinkingLevel ? { antigravityThinkingLevel: composerAntigravityThinkingLevel } : {}),
+              ...(sendAntigravityModelId ? { antigravityModelId: sendAntigravityModelId } : {}),
+              ...(sendAntigravityModelId && composerAntigravityThinkingLevel ? { antigravityThinkingLevel: composerAntigravityThinkingLevel } : {}),
             }
           : {
               ...(composerAcpSelectedModelId ? { cursorModelId: composerAcpSelectedModelId } : {}),
@@ -5845,7 +5876,7 @@ function App() {
     } catch {
       return null;
     }
-  }, [composerAntigravity, composerAntigravityAccountId, composerAntigravityModelId, composerAntigravityThinkingLevel, composerAcpSelectedModelId, cursorModelSendIssue,
+  }, [composerAntigravity, composerAntigravityAccountId, composerAntigravityModelId, antigravityDefaultModelId, composerAntigravityThinkingLevel, composerAcpSelectedModelId, cursorModelSendIssue,
     composerRuntimeConfig,
     composerCoreKind,
     composerGlobalOrchestrationSelection,
@@ -11471,7 +11502,7 @@ function App() {
     }
   }
 
-  async function saveDefaultCoreKind(coreKind: CoreKind) {
+  async function saveDefaultCoreKind(coreKind: CoreKind, acpAgentId?: AcpAgentId, antigravityAccountId?: string) {
     if (!window.eco?.saveWorkflowSettings) {
       return;
     }
@@ -11481,15 +11512,46 @@ function App() {
       const saved = await window.eco.saveWorkflowSettings({
         ...workflowSettings,
         defaultCoreKind: coreKind,
+        ...(acpAgentId ? { defaultAcpAgentId: acpAgentId } : {}),
+        ...(antigravityAccountId ? { defaultAntigravityAccountId: antigravityAccountId } : {}),
       });
       setWorkflowSettings(saved);
       if (!activeThread) {
-        setNewThreadCoreKind(saved.defaultCoreKind ?? DEFAULT_CORE_KIND);
+        applyDefaultHarnessToDraft(saved);
       }
     } catch (caught) {
       setError(errorMessage(caught));
     } finally {
       setIsSavingSettings(false);
+    }
+  }
+
+  async function selectAntigravityHarness(asDefault = false) {
+    if (!window.eco) return;
+    if (asDefault) setAcpEnableInFlight(true);
+    try {
+      const [accounts, availability] = await Promise.all([
+        window.eco.listAntigravityAccounts(),
+        refreshCoreAvailability({ reportError: asDefault }),
+      ]);
+      setAntigravityAccounts(accounts);
+      const preferredId = draftAntigravityAccountId ?? workflowSettings.defaultAntigravityAccountId;
+      const account = accounts.find(item => item.connected && item.id === preferredId)
+        ?? accounts.find(item => item.connected);
+      if (!account || availability?.antigravity?.available !== true) {
+        openProviderSettings("antigravityAccounts");
+        return;
+      }
+      if (asDefault) {
+        await saveDefaultCoreKind("acp", "antigravity", account.id);
+      } else {
+        setDraftAntigravityAccountId(account.id);
+        setNewThreadCoreKind("acp");
+      }
+    } catch (caught) {
+      setError(errorMessage(caught));
+    } finally {
+      if (asDefault) setAcpEnableInFlight(false);
     }
   }
 
@@ -12142,7 +12204,7 @@ function App() {
     removeComposerDraft(landingKey);
     commitSidebarThreadSelection(undefined);
     applyFeedThreadSelection(undefined, { immediate: true });
-    setNewThreadCoreKind(workflowSettings.defaultCoreKind ?? DEFAULT_CORE_KIND);
+    applyDefaultHarnessToDraft(workflowSettings);
     // Already on an unstarted landing composer: keep orchestration / model edits.
     // Only reset when leaving an existing thread into a new landing surface.
     if (leavingThread) {
@@ -12209,7 +12271,7 @@ function App() {
       selectSearchThread(targetThread);
     } else {
       switchProject(todo.projectPath);
-      setNewThreadCoreKind(workflowSettings.defaultCoreKind ?? DEFAULT_CORE_KIND);
+      applyDefaultHarnessToDraft(workflowSettings);
     }
     if (sameContext) {
       revokeComposerAttachmentPreviews(composerAttachmentsRef.current);
@@ -12289,7 +12351,7 @@ function App() {
     ++composerDraftLoadRequestRef.current;
     setHomeProjectPath(homePath);
     switchProject(homePath);
-    setNewThreadCoreKind(workflowSettings.defaultCoreKind ?? DEFAULT_CORE_KIND);
+    applyDefaultHarnessToDraft(workflowSettings);
     // Keep the current Home model when possible, and always prepare an Agent draft.
     setComposerRuntimeConfig(sameContext && composerRuntimeConfig ? withSessionMode(composerRuntimeConfig, "agent") : null);
     if (sameContext) {
@@ -12334,7 +12396,7 @@ function App() {
       window.localStorage.setItem(`plan-handoff:${contextKey}`, current.referenceId);
       ++composerDraftLoadRequestRef.current;
       switchProject(current.workspacePath);
-      setNewThreadCoreKind(workflowSettings.defaultCoreKind ?? DEFAULT_CORE_KIND);
+      applyDefaultHarnessToDraft(workflowSettings);
       projectTodoComposerFocusRef.current = true;
     } catch (caught) {
       setError(errorMessage(caught));
@@ -13863,6 +13925,13 @@ function App() {
                               accountId={composerAntigravityAccountId}
                               loginGeneration={activeThread?.runtimeConfig?.antigravityLoginGeneration ?? antigravityLoginGeneration}
                               accountName={antigravityAccounts.find(account => account.id === composerAntigravityAccountId)?.name}
+                              initialQuota={(() => {
+                                const account = antigravityAccounts.find(item => item.id === composerAntigravityAccountId);
+                                const targetGeneration = activeThread?.runtimeConfig?.antigravityLoginGeneration ?? antigravityLoginGeneration;
+                                if (!account?.quota) return undefined;
+                                if (targetGeneration && account.loginGeneration && account.loginGeneration !== targetGeneration) return undefined;
+                                return account.quota;
+                              })()}
                             />
                           ) : null
                         }
@@ -14184,19 +14253,7 @@ function App() {
             {...(coreAvailability?.pi.version ? { piVersion: coreAvailability.pi.version } : {})}
             cursorAvailable={coreAvailability?.cursor.available === true}
             antigravitySelected={composerAntigravity}
-            onSelectAntigravity={() => {
-              void window.eco?.listAntigravityAccounts().then(async accounts => {
-                setAntigravityAccounts(accounts);
-                const account = accounts.find(item => item.connected && item.id === draftAntigravityAccountId)
-                  ?? accounts.find(item => item.connected);
-                if (!account || (await refreshCoreAvailability())?.antigravity?.available !== true) {
-                  openProviderSettings("antigravityAccounts");
-                  return;
-                }
-                setDraftAntigravityAccountId(account.id);
-                setNewThreadCoreKind("acp");
-              }).catch(caught => setError(errorMessage(caught)));
-            }}
+            onSelectAntigravity={() => void selectAntigravityHarness()}
             cursorProbeLoading={cursorProbeLoading || acpEnableInFlight}
             {...(coreAvailability?.cursor.reason && {
               cursorUnavailableReason: coreAvailability.cursor.reason,
@@ -15272,6 +15329,15 @@ function App() {
                 {settingsSection === "defaultAgent" && (
                   <LazyDefaultAgentSettingsPanel
                     defaultCoreKind={workflowSettings.defaultCoreKind ?? DEFAULT_CORE_KIND}
+                    defaultAcpAgentId={workflowSettings.defaultAcpAgentId}
+                    antigravityAvailable={coreAvailability?.antigravity?.available}
+                    versions={{
+                      claude: coreAvailability?.claude.version,
+                      codex: coreAvailability?.codex.version,
+                      pi: coreAvailability?.pi.version,
+                      cursor: coreAvailability?.cursor.version,
+                      antigravity: coreAvailability?.antigravity?.version,
+                    }}
                     codexAvailable={coreAvailability?.codex.available !== false}
                     {...(coreAvailability?.codex.reason && {
                       codexUnavailableReason: coreAvailability.codex.reason,
@@ -15285,8 +15351,12 @@ function App() {
                       cursorUnavailableReason: coreAvailability.cursor.reason,
                     })}
                     cursorProbeLoading={cursorProbeLoading || acpEnableInFlight}
-                    busy={isSavingSettings}
-                    onChange={(coreKind) => {
+                    busy={isSavingSettings || acpEnableInFlight}
+                    onChange={(coreKind, agentId) => {
+                      if (agentId === "antigravity") {
+                        void selectAntigravityHarness(true);
+                        return;
+                      }
                       if (coreKind === "acp") {
                         void (async () => {
                           setAcpEnableInFlight(true);
@@ -15295,7 +15365,7 @@ function App() {
                             if (availability?.cursor.available !== true) {
                               return;
                             }
-                            await saveDefaultCoreKind("acp");
+                            await saveDefaultCoreKind("acp", "cursor");
                           } finally {
                             setAcpEnableInFlight(false);
                           }
@@ -15311,6 +15381,7 @@ function App() {
                     {...(defaultCursorCatalog?.error && { cursorModelsError: defaultCursorCatalog.error })}
                     onAcpCursorModelChange={(modelId) => void saveAcpCursorModelId(modelId)}
                     onManageCursorApiKeys={() => openProviderSettings("cursorApiKeys")}
+                    onManageAntigravityAccounts={() => openProviderSettings("antigravityAccounts")}
                     onRefreshCursorModels={() => refreshCursorModels(undefined, undefined, true)}
                   />
                 )}

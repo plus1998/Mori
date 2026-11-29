@@ -16,6 +16,17 @@ export const ECO_MCP_HUB_SEARCH_FULL_TOOL =
   `mcp__${ECO_MCP_HUB_MCP_SERVER}__${ECO_MCP_HUB_SEARCH_TOOL}`;
 export const ECO_MCP_HUB_CALL_FULL_TOOL =
   `mcp__${ECO_MCP_HUB_MCP_SERVER}__${ECO_MCP_HUB_CALL_TOOL}`;
+export const ANTIGRAVITY_MCP_HUB_SEARCH_TOOL =
+  `mcp_${ECO_MCP_HUB_MCP_SERVER}_${ECO_MCP_HUB_SEARCH_TOOL}`;
+export const ANTIGRAVITY_MCP_HUB_CALL_TOOL =
+  `mcp_${ECO_MCP_HUB_MCP_SERVER}_${ECO_MCP_HUB_CALL_TOOL}`;
+
+/** agy's ACP tool_call and request_permission use "Run <model tool name>". */
+export function resolveAntigravityMcpHubToolName(title: string | undefined): string | undefined {
+  if (title === `Run ${ANTIGRAVITY_MCP_HUB_SEARCH_TOOL}`) return ECO_MCP_HUB_SEARCH_FULL_TOOL;
+  if (title === `Run ${ANTIGRAVITY_MCP_HUB_CALL_TOOL}`) return ECO_MCP_HUB_CALL_FULL_TOOL;
+  return undefined;
+}
 
 export interface EcoMcpHubToolCall {
   /** Canonical runtime name, e.g. `mcp__mori_image_view__view_image`. */

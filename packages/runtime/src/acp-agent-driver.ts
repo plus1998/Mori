@@ -104,6 +104,11 @@ type AcpLiveTurn = {
   openToolCalls: number;
   suppressSessionUpdates: boolean;
   planAcceptedThisRun: boolean;
+  promptTiming?: {
+    startedAt: number;
+    firstTokenAt?: number;
+    sawTool: boolean;
+  };
 };
 
 type AcpConnection = {
@@ -377,14 +382,26 @@ export class AcpAgentDriver {
           });
           const modelBeforePrompt = input.acpAgentId === "antigravity"
             ? parseAcpModelConfig(active.sessionConfig)?.currentModelId : undefined;
+          const promptTiming = { startedAt: Date.now(), sawTool: false } as NonNullable<AcpLiveTurn["promptTiming"]>;
+          turn.promptTiming = promptTiming;
           const result = await active.client.prompt({
             sessionId,
             prompt,
           });
+          const promptFinishedAt = Date.now();
           if (input.acpAgentId === "antigravity" && result && typeof result === "object") {
             const usage = parseAntigravityPromptUsage((result as { usage?: unknown }).usage);
             if (usage) {
               const modelAfterPrompt = parseAcpModelConfig(active.sessionConfig)?.currentModelId;
+              const ttftMs =
+                promptTiming.firstTokenAt !== undefined && promptTiming.firstTokenAt >= promptTiming.startedAt
+                  ? Math.round(promptTiming.firstTokenAt - promptTiming.startedAt)
+                  : undefined;
+              const sawTool = promptTiming.sawTool || Boolean(turn.mapCtx.turnProgress?.tools);
+              const generationMs =
+                !sawTool && promptTiming.firstTokenAt !== undefined && promptFinishedAt >= promptTiming.firstTokenAt
+                  ? Math.round(promptFinishedAt - promptTiming.firstTokenAt)
+                  : undefined;
               enqueue([createAgentEvent({
                 id: `${input.threadId}:acp:${sessionRunId}:usage`,
                 threadId: input.threadId,
@@ -395,6 +412,8 @@ export class AcpAgentDriver {
                   source: "antigravity",
                   usage,
                   ...(modelBeforePrompt && modelBeforePrompt === modelAfterPrompt ? { modelId: modelBeforePrompt } : {}),
+                  ...(ttftMs !== undefined && ttftMs > 0 ? { ttftMs } : {}),
+                  ...(generationMs !== undefined && generationMs > 0 ? { generationMs } : {}),
                 },
               })]);
             }
@@ -824,7 +843,17 @@ export class AcpAgentDriver {
       }
       const turn = connection?.turn;
       if (!turn || turn.suppressSessionUpdates) return;
-      turn.enqueue(mapAcpSessionUpdate(params, turn.mapCtx));
+      const mapped = mapAcpSessionUpdate(params, turn.mapCtx);
+      if (turn.promptTiming) {
+        for (const event of mapped) {
+          if (event.type === "message.delta" && turn.promptTiming.firstTokenAt === undefined) {
+            turn.promptTiming.firstTokenAt = Date.now();
+          } else if (event.type === "tool.started") {
+            turn.promptTiming.sawTool = true;
+          }
+        }
+      }
+      turn.enqueue(mapped);
     });
 
     // Register before handshake so cancel/abort during initialize can soft-cancel.
@@ -867,6 +896,13 @@ export class AcpAgentDriver {
     const handshake = (async () => {
       try {
         initializeResult = await client.initialize();
+        if (
+          input.acpAgentId === "antigravity" &&
+          input.mcpServers?.some(server => server.type === "http") &&
+          initializeResult.agentCapabilities?.mcpCapabilities?.http !== true
+        ) {
+          throw new Error("Antigravity CLI did not advertise HTTP MCP support. Update agy to use the Mori MCP Hub.");
+        }
         if (launch) await launch.verifyStorage(peer);
         else client.confInitialized();
       } catch (error) {

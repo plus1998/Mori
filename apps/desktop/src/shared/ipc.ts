@@ -567,6 +567,7 @@ export interface AntigravityAccount extends AntigravityAccountInput {
   id: string;
   connected: boolean;
   loginGeneration?: string;
+  quota?: AntigravityAccountQuota;
 }
 
 export interface AntigravityAccountView extends AntigravityAccount {
@@ -581,7 +582,7 @@ export type AntigravityLoginStatus =
   | { state: "failed"; message: string };
 
 export interface CoreAvailabilitySnapshot {
-  antigravity?: { available: boolean };
+  antigravity?: { available: boolean; version?: string };
   claude: { available: true; version?: string };
   codex: { available: boolean; reason?: string; version?: string };
   pi: { available: boolean; reason?: string; version?: string };
@@ -1343,8 +1344,9 @@ export interface WorkflowSettingsSnapshot {
   acpCursorModelId?: string;
   /** Cursor ACP API key (spawned as `CURSOR_API_KEY`); absent = use local Cursor login. */
   acpCursorApiKey?: string;
-  /** When defaultCoreKind is `"acp"`, which agent (MVP: `"cursor"`). */
-  defaultAcpAgentId?: "cursor";
+  /** Agent for new conversations when defaultCoreKind is `"acp"`. */
+  defaultAcpAgentId?: import("@eco/runtime/core-runtime").AcpAgentId;
+  defaultAntigravityAccountId?: string;
   /** Whether Composer shows billing usage. Defaults to true for older settings. */
   showBilling?: boolean;
   /** Default execution approval mode for new sessions. Absent → `"always"`. */

@@ -73,6 +73,31 @@ test("ACP section is a core list without an enable checkbox", () => {
   expect(markup).not.toContain("模型设置");
 });
 
+test("Antigravity has its own ACP selection and all five Harness versions are visible", () => {
+  const versions = {
+    claude: "2.1.101",
+    codex: "0.128.1",
+    pi: "0.73.1",
+    cursor: "2026.08.11-e8db854",
+    antigravity: "1.5.20",
+  };
+  const markup = renderLocalized(createElement(DefaultAgentSettingsPanel, {
+    defaultCoreKind: "acp",
+    defaultAcpAgentId: "antigravity",
+    antigravityAvailable: true,
+    codexAvailable: true,
+    versions: { ...versions, claude: `${versions.claude} (Claude Code)`, codex: `codex-cli ${versions.codex}` },
+    onChange: () => undefined,
+  }), "zh-CN");
+  for (const version of Object.values(versions)) {
+    expect(markup).toContain(`class="default-agent-version">${version}</span>`);
+  }
+  expect(markup).toContain('checked="" value="antigravity"');
+  expect(markup).not.toContain('checked="" value="acp"');
+  expect(markup).toContain("管理 Antigravity 账号");
+  expect(markup).not.toContain("模型设置");
+});
+
 test("selecting ACP as default shows a model settings entry, not a native select", () => {
   const markup = renderLocalized(
     createElement(DefaultAgentSettingsPanel, {

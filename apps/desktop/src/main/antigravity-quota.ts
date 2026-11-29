@@ -46,3 +46,33 @@ export function parseAntigravityQuota(output: string, fetchedAt: number): Antigr
   if (!windows.length) throw new Error("Antigravity CLI did not report any quota windows.");
   return { fetchedAt, windows };
 }
+
+export function parseCachedAntigravityQuota(raw: unknown): AntigravityAccountQuota | undefined {
+  if (!isRecord(raw) || typeof raw.fetchedAt !== "number" || !Number.isFinite(raw.fetchedAt) || raw.fetchedAt <= 0 ||
+    !Array.isArray(raw.windows) || !raw.windows.length) {
+    return undefined;
+  }
+  const windows: AntigravityAccountQuota["windows"] = [];
+  const ids = new Set<string>();
+  for (const bucket of raw.windows) {
+    if (!isRecord(bucket) || typeof bucket.id !== "string" || !bucket.id.trim() || ids.has(bucket.id) ||
+      typeof bucket.group !== "string" || !bucket.group.trim() ||
+      typeof bucket.name !== "string" || !bucket.name.trim() ||
+      typeof bucket.window !== "string" || !bucket.window.trim() ||
+      typeof bucket.remainingFraction !== "number" || !Number.isFinite(bucket.remainingFraction) ||
+      bucket.remainingFraction < 0 || bucket.remainingFraction > 1 ||
+      (bucket.resetAt !== undefined && (typeof bucket.resetAt !== "number" || !Number.isFinite(bucket.resetAt) || bucket.resetAt <= 0))) {
+      return undefined;
+    }
+    ids.add(bucket.id);
+    windows.push({
+      id: bucket.id,
+      group: bucket.group,
+      name: bucket.name,
+      window: bucket.window,
+      remainingFraction: bucket.remainingFraction,
+      ...(bucket.resetAt !== undefined ? { resetAt: bucket.resetAt } : {}),
+    });
+  }
+  return { fetchedAt: raw.fetchedAt, windows };
+}

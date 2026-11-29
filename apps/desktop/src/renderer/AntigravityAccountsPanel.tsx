@@ -40,7 +40,22 @@ export function AntigravityAccountsPanel({ available }: { available: boolean }) 
   const [linkCopied, setLinkCopied] = useState(false);
 
   const refresh = useCallback(async () => {
-    if (window.eco?.listAntigravityAccounts) setAccounts(await window.eco.listAntigravityAccounts());
+    if (!window.eco?.listAntigravityAccounts) return;
+    const list = await window.eco.listAntigravityAccounts();
+    setAccounts(list);
+    setQuotas(current => {
+      let changed = false;
+      const next = { ...current };
+      for (const account of list) {
+        if (!account.connected || !account.quota) continue;
+        const key = quotaKey(account);
+        const existing = next[key];
+        if (existing?.quota && existing.quota.fetchedAt >= account.quota.fetchedAt) continue;
+        next[key] = { loading: existing?.loading ?? false, quota: account.quota };
+        changed = true;
+      }
+      return changed ? next : current;
+    });
   }, []);
   const report = useCallback((failure: unknown) => setError(failure instanceof Error ? failure.message : String(failure)), []);
 
@@ -50,7 +65,11 @@ export function AntigravityAccountsPanel({ available }: { available: boolean }) 
     setQuotas(current => ({ ...current, [key]: { ...current[key], loading: true } }));
     try {
       const quota = await window.eco.queryAntigravityAccountQuota(account.id, force, account.loginGeneration);
-      setQuotas(current => ({ ...current, [key]: { loading: false, quota } }));
+      setQuotas(current => {
+        const existing = current[key]?.quota;
+        const resolved = existing && existing.fetchedAt > quota.fetchedAt ? existing : quota;
+        return { ...current, [key]: { loading: false, quota: resolved } };
+      });
     } catch (failure) {
       setQuotas(current => ({ ...current, [key]: {
         ...current[key], loading: false, error: failure instanceof Error ? failure.message : String(failure),
@@ -60,9 +79,14 @@ export function AntigravityAccountsPanel({ available }: { available: boolean }) 
 
   useEffect(() => window.eco?.onAntigravityQuotaChanged(event => {
     const key = quotaKey({ id: event.accountId, loginGeneration: event.loginGeneration });
-    setQuotas(current => ({ ...current, [key]: "quota" in event
-      ? { loading: false, quota: event.quota }
-      : { ...current[key], loading: false, error: event.error } }));
+    setQuotas(current => {
+      if ("quota" in event) {
+        const existing = current[key]?.quota;
+        const resolved = existing && existing.fetchedAt > event.quota.fetchedAt ? existing : event.quota;
+        return { ...current, [key]: { loading: false, quota: resolved } };
+      }
+      return { ...current, [key]: { ...current[key], loading: false, error: event.error } };
+    });
   }), []);
 
   const loadedQuotaAccounts = useRef(new Set<string>());
@@ -72,6 +96,7 @@ export function AntigravityAccountsPanel({ available }: { available: boolean }) 
       const key = quotaKey(account);
       if (!account.connected || loadedQuotaAccounts.current.has(key)) continue;
       loadedQuotaAccounts.current.add(key);
+      if (account.quota) continue;
       void refreshQuota(account, false);
     }
   }, [accounts, available, refreshQuota]);

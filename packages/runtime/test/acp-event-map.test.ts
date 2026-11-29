@@ -58,6 +58,27 @@ test("maps tool_call pending fixture to Eco tool_use Read", () => {
   });
 });
 
+test("maps AGY MCP Hub tool calls to the runtime names used by Feed", () => {
+  const tools = new Map();
+  const ctx = { ...CTX, tools };
+  for (const [leaf, input] of [
+    ["search_tools", { query: "mori_agent_browser" }],
+    ["call_tool", { name: "mori_agent_browser:snapshot", arguments: { tabId: "tab1" } }],
+  ] as const) {
+    const base = { sessionId: "session", update: { toolCallId: leaf } };
+    const [start] = mapAcpSessionUpdate({
+      ...base,
+      update: { ...base.update, sessionUpdate: "tool_call", kind: "other", title: `Run mcp_mori_mcp_${leaf}`, rawInput: input },
+    }, ctx);
+    const [finish] = mapAcpSessionUpdate({
+      ...base,
+      update: { ...base.update, sessionUpdate: "tool_call_update", status: "completed" },
+    }, ctx);
+    expect(start?.payload).toMatchObject({ tool_name: `mcp__mori_mcp__${leaf}`, input });
+    expect(finish?.payload).toMatchObject({ tool_name: `mcp__mori_mcp__${leaf}`, input });
+  }
+});
+
 test("maps execute tool_call title (shell preview) to Bash, not the command text", () => {
   const params = {
     sessionId: "sess_1",

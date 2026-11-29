@@ -50,6 +50,41 @@ const BROWSER_OPEN_REQUEST: AcpPermissionRequest = {
   ],
 };
 
+test("AGY Hub discovery and nested browser approval use separate policies", async () => {
+  const reviewed: Array<{ toolName: string; input: unknown; toolUseId: string }> = [];
+  const handler = createAcpPermissionHandler("thr_1", {
+    getBashReviewMode: () => "allow_all",
+    getCwd: () => "/tmp/ws",
+    getWorkspacePath: () => "/tmp/ws",
+    getPlannerAgentId: () => "planner_1",
+    getRememberPrefixes: () => [],
+    evaluateConfirmation: () => { throw new Error("Expected the integration policy"); },
+    registerPending: async () => { throw new Error("Expected the integration policy"); },
+    rememberPrefix: () => {},
+    emit: () => {},
+    reviewMcpIntegration: async ({ toolName, input, toolUseId }) => {
+      reviewed.push({ toolName, input, toolUseId });
+      return { behavior: "deny", message: "Rejected by browser policy" };
+    },
+  });
+  const run = (leaf: string, rawInput: Record<string, unknown>) => handler({
+    ...BROWSER_OPEN_REQUEST,
+    toolCall: { toolCallId: "agy-call", kind: "other", title: `Run mcp_mori_mcp_${leaf}`, rawInput },
+  });
+  expect(await run("search_tools", { query: "mori_agent_browser" })).toEqual({
+    outcome: { outcome: "selected", optionId: "allow-once" },
+  });
+  expect(await run("call_tool", {
+    name: "mori_agent_browser:agent_browser_open",
+    arguments: { url: "https://example.com" },
+  })).toEqual({ outcome: { outcome: "selected", optionId: "reject-once" } });
+  expect(reviewed).toEqual([{
+    toolName: "mcp__mori_agent_browser__agent_browser_open",
+    input: { url: "https://example.com" },
+    toolUseId: "agy-call",
+  }]);
+});
+
 test("maps execute toolCall command into Eco bash approval request", () => {
   const mapped = mapAcpPermissionToBashApprovalRequest({
     threadId: "thr_1",

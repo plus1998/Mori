@@ -101,6 +101,8 @@ import type { ResolvedModelRoute } from "@eco/model-router";
 import {
   type AgentEvent,
   acpSessionIdToDelete,
+  ANTIGRAVITY_MCP_HUB_CALL_TOOL,
+  ANTIGRAVITY_MCP_HUB_SEARCH_TOOL,
   type CodexAsyncQuestionsInput,
   type CodexGatewayCatalogRoute,
   type CodexMcpServerForConfigSync,
@@ -236,6 +238,7 @@ import { ImageViewReadError, readImageViewFile } from "./image-view-reader";
 import { buildApplicationMenuTemplate } from "./native-menu";
 import { isReloadShortcutInput } from "./packaged-window-shortcuts";
 import {
+  readCliVersionOutput,
   readElectronResourcesPath,
   resolvePackagedClaudeExecutableCandidate,
   resolveDevClaudeExecutable,
@@ -5580,14 +5583,15 @@ async function reconcileAcpCursorAgainstProbe(probe?: AcpCursorProbeResult): Pro
   if (resolved.available) {
     return;
   }
-  const shouldClear = current.acpAgentsEnabled?.cursor === true || current.defaultCoreKind === "acp";
+  const cursorIsDefault = current.defaultCoreKind === "acp" && current.defaultAcpAgentId !== "antigravity";
+  const shouldClear = current.acpAgentsEnabled?.cursor === true || cursorIsDefault;
   if (!shouldClear) {
     return;
   }
   const patch = reconcileAcpCursorEnabled(
     definedProps({
       acpCursorEnabled: true,
-      defaultCoreKind: current.defaultCoreKind,
+      defaultCoreKind: cursorIsDefault ? current.defaultCoreKind : undefined,
       probe: resolved,
     }),
   );
@@ -6579,16 +6583,20 @@ async function registerIpcHandlers(): Promise<void> {
 
   registerDesktopCommand(IPC_CHANNELS.coreAvailabilityGet, async () => {
     const codexAvailable = isCodexCliAvailable();
-    const pi = await probePiCoreAvailability();
-    const cursorProbe = await probeAcpCursorForMain();
+    const agy = findAntigravityExecutable();
+    const claude = app.isPackaged
+      ? resolvePackagedClaudeExecutableCandidate({ resourcesPath: readElectronResourcesPath() })
+      : resolveDevClaudeExecutable(app.getAppPath());
+    const [pi, cursorProbe] = await Promise.all([probePiCoreAvailability(), probeAcpCursorForMain()]);
     if (!cursorProbe.available) {
       await reconcileAcpCursorAgainstProbe(cursorProbe);
     }
     const [codexVersion, claudeVersion, cursorVersion] = await Promise.all([
       getCodexVersion(),
-      getClaudeVersion(),
+      getClaudeVersion(claude),
       getCursorVersion(),
     ]);
+    const antigravityVersion = agy ? readCliVersionOutput(agy) : undefined;
     return {
       claude: {
         available: true as const,
@@ -6610,7 +6618,10 @@ async function registerIpcHandlers(): Promise<void> {
             : {}),
         ...(pi.version && { version: pi.version }),
       },
-      antigravity: { available: Boolean(findAntigravityExecutable()) },
+      antigravity: {
+        available: Boolean(agy),
+        ...(antigravityVersion ? { version: antigravityVersion } : {}),
+      },
       cursor: {
         available: cursorProbe.available,
         ...(!cursorProbe.available && {
@@ -8851,7 +8862,11 @@ async function registerIpcHandlers(): Promise<void> {
     defaultRuntimeConfig: (coreKind = "codex", workspacePath) => buildTaskRuntimeDefaults(coreKind, workspacePath),
     manageModels: (name, args) => modelManagementService.invoke(name, args),
     defaultScheduleProfile: (requestedCoreKind, workspacePath) => {
-      const coreKind = requestedCoreKind ?? workflowSettingsStore.get().defaultCoreKind ?? DEFAULT_CORE_KIND;
+      const workflow = workflowSettingsStore.get();
+      const coreKind = requestedCoreKind ?? workflow.defaultCoreKind ?? DEFAULT_CORE_KIND;
+      if (!requestedCoreKind && coreKind === "acp" && workflow.defaultAcpAgentId === "antigravity") {
+        throw new Error("Antigravity Google sign-in requires an interactive conversation. Choose a Harness for this schedule.");
+      }
       return { coreKind, runtimeConfig: buildTaskRuntimeDefaults(coreKind, workspacePath) };
     },
     modelSettings: () => {
@@ -10224,11 +10239,20 @@ async function registerIpcHandlers(): Promise<void> {
     }
 
     if (gated.defaultCoreKind === "acp") {
-      const probe = await probeAcpCursorForMain();
-      if (!probe.available) {
-        throw new Error(acpCursorUnavailableMessage(probe));
+      if (!("defaultAcpAgentId" in payload) && previous.defaultCoreKind === "acp") {
+        gated.defaultAcpAgentId = previous.defaultAcpAgentId ?? "cursor";
       }
-      gated.defaultAcpAgentId = gated.defaultAcpAgentId ?? "cursor";
+      if (gated.defaultAcpAgentId === "antigravity") {
+        const accountId = gated.defaultAntigravityAccountId ?? previous.defaultAntigravityAccountId;
+        if (!isAntigravityAccountId(accountId)) throw new Error("Select a signed-in Antigravity account.");
+        if (previous.defaultAcpAgentId !== "antigravity" || accountId !== previous.defaultAntigravityAccountId) {
+          await antigravityAccounts.assertReady(accountId);
+        }
+        gated.defaultAntigravityAccountId = accountId;
+      } else {
+        await assertAcpCursorRunnableForMain();
+        gated.defaultAcpAgentId = "cursor";
+      }
     } else {
       delete gated.defaultAcpAgentId;
     }
@@ -13662,15 +13686,35 @@ function acpRuntimeOrchestrationDeps(): import("./acp-runtime-run").AcpRuntimeOr
     captureSession,
     getThreadCoreSession: (threadId) => conversationStore.getThreadCoreSession(threadId),
     resolveAntigravityProxyEnv: id => antigravityAccounts.proxyEnv(id),
-    prepareAntigravity: (id, proxyEnv, generation) => antigravityAccounts.runtime(id, proxyEnv, generation),
+    prepareAntigravity: (id, proxyEnv, generation) =>
+      antigravityAccounts.runtime(id, proxyEnv, generation, { processPerSession: true }),
     resolveAcpCursorEnv: (threadId, accountId) =>
       cursorCredentialEnv(accountId ? cursorApiKeyStore.credentialForAccount(accountId) : cursorApiKeyStore.credentialForThread(threadId)),
-    resolveAcpMcpServers: async ({ threadId, workspacePath }) => {
-      const prepared = await resolvePiSessionResourcesForThread(threadId, workspacePath);
-      return toAcpMcpServers(prepared.mcpServers);
+    resolveAcpMcpResources: async ({ acpAgentId, threadId, workspacePath, prompt }) => {
+      const isAntigravity = acpAgentId === "antigravity";
+      const prepared = await resolvePiSessionResourcesForThread(
+        threadId, workspacePath, isAntigravity ? prompt : undefined,
+        { includeIntegratedWebSearch: isAntigravity },
+      );
+      if (isAntigravity) {
+        const hub = prepared.mcpServers[MORI_MCP_HUB_SERVER];
+        if (!hub) throw new Error("Antigravity 会话缺少 Mori MCP Hub 配置。");
+        const promptAppend = prepared.appendSystemPrompt.join("\n\n")
+          .replaceAll(ECO_MCP_HUB_SEARCH_FULL_TOOL, ANTIGRAVITY_MCP_HUB_SEARCH_TOOL)
+          .replaceAll(ECO_MCP_HUB_CALL_FULL_TOOL, ANTIGRAVITY_MCP_HUB_CALL_TOOL);
+        return definedProps({
+          mcpServers: toAcpMcpServers({ [MORI_MCP_HUB_SERVER]: hub }),
+          promptAppend: appendBrowserPrompt(
+            promptAppend,
+            prepared.browserSkillPath ? `Mori's bundled browser skill is at ${JSON.stringify(prepared.browserSkillPath)}.` : undefined,
+          ),
+        });
+      }
+      return definedProps({
+        mcpServers: toAcpMcpServers(prepared.mcpServers),
+        promptAppend: appendBrowserPrompt(appendBrowserPrompt(mcpHubGateway.getThreadPromptAppend(threadId), CONTEXT_REFERENCE_PROMPT + multiAgentsService.prompt(threadId)), MODEL_MANAGEMENT_PROMPT),
+      });
     },
-    resolveAcpSystemPromptAppend: ({ threadId }) =>
-      appendBrowserPrompt(appendBrowserPrompt(mcpHubGateway.getThreadPromptAppend(threadId), CONTEXT_REFERENCE_PROMPT + multiAgentsService.prompt(threadId)), MODEL_MANAGEMENT_PROMPT),
     resolveAcpPlanContinuePrompt: ({ threadId }) => multiAgentsService.prompt(threadId),
     resolvePromptImagesForMainContext,
     resolveAcpCreatePlanHandler: ({ threadId, workspacePath, userPrompt }) => {
@@ -13736,9 +13780,13 @@ function acpRuntimeOrchestrationDeps(): import("./acp-runtime-run").AcpRuntimeOr
         },
       });
     },
-    resolveAcpPermissionHandler: ({ threadId, workspacePath }) => {
+    resolveAcpPermissionHandler: ({ threadId, workspacePath, signal }) => {
+      const isAntigravity = conversationStore.getThread(threadId)?.acpAgentId === "antigravity";
+      const reviewIntegration = isAntigravity
+        ? createThreadToolPermissionHandler(threadId, "execution", true)
+        : undefined;
       return createAcpPermissionHandler(threadId, {
-        agentName: conversationStore.getThread(threadId)?.acpAgentId === "antigravity" ? "Antigravity" : "Cursor",
+        agentName: isAntigravity ? "Antigravity" : "Cursor",
         getBashReviewMode: () => {
           const thread = conversationStore.getThread(threadId);
           return thread ? ensureThreadRuntimeConfig(thread).runtimeConfig?.bashReviewMode ?? "always" : "always";
@@ -13756,6 +13804,7 @@ function acpRuntimeOrchestrationDeps(): import("./acp-runtime-run").AcpRuntimeOr
         getRememberPrefixes: () => activeRunRuntimeState.bashRememberPrefixes(threadId),
         evaluateConfirmation: evaluateThreadToolConfirmation,
         reviewApproval: (request, tool) => reviewThreadToolApproval(threadId, request, tool, "acp"),
+        ...(reviewIntegration ? { reviewMcpIntegration: request => reviewIntegration({ ...request, signal }) } : {}),
         log: (phase, payload) => logUpstream(phase, payload),
         registerPending: registerPendingBashApproval,
         rememberPrefix: (tid, command) =>
@@ -14007,11 +14056,18 @@ function onAntigravityUsageRecordedEvent(threadId: string, event: AgentEventLike
   if (!isRecord(payload) || payload.source !== "antigravity" || !isRecord(payload.usage)) return;
   const usage = payload.usage as unknown as ParsedUsage; // Normalized by the ACP driver.
   const modelId = typeof payload.modelId === "string" ? payload.modelId : undefined;
+  const ttftMs =
+    typeof payload.ttftMs === "number" && Number.isFinite(payload.ttftMs) && payload.ttftMs > 0
+      ? payload.ttftMs
+      : undefined;
+  const generationMs =
+    typeof payload.generationMs === "number" && Number.isFinite(payload.generationMs) && payload.generationMs > 0
+      ? payload.generationMs
+      : undefined;
   const observedAt = Date.parse(event.timestamp);
   const config = conversationStore.getThread(threadId)?.runtimeConfig;
   const accountId = config?.antigravityAccountId;
   if (accountId) {
-    if (config.antigravityLoginGeneration) antigravityAccounts.scheduleQuotaRefresh(accountId, config.antigravityLoginGeneration);
     recordAccountUsage({
       ...usage,
       kind: "antigravity_login",
@@ -14033,6 +14089,8 @@ function onAntigravityUsageRecordedEvent(threadId: string, event: AgentEventLike
     sourceEventId: event.id,
     requestKey: event.id,
     ...(modelId && { modelId }),
+    ...(ttftMs !== undefined && { ttftMs }),
+    ...(generationMs !== undefined && { generationMs }),
     ...(runAttemptId && { runAttemptId }),
     ...(plannerAgentId && { plannerAgentId }),
   }).then(() => undefined, error => {
@@ -14899,8 +14957,10 @@ async function resolvePiSessionResourcesForThread(
   threadId: string,
   workspacePath: string,
   prompt?: string,
+  { includeIntegratedWebSearch = false } = {},
 ): Promise<{
   skillPaths: string[];
+  browserSkillPath?: string;
   mcpServers: Record<string, unknown>;
   appendSystemPrompt: string[];
 }> {
@@ -14966,13 +15026,9 @@ async function resolvePiSessionResourcesForThread(
     : undefined;
   const wechatInject = await resolveThreadWechatInjection(threadId, prompt ?? "");
 
-  let browserSkillDirectory: string | undefined;
-  if (browserInject.enabled) {
-    const skillFile = resolveMoriAgentBrowserSkillFile();
-    if (!skillFile) {
-      throw new Error("本会话已开启内置浏览器，但未找到打包的 mori-agent-browser skill 文件。");
-    }
-    browserSkillDirectory = path.dirname(skillFile);
+  const browserSkillPath = browserInject.enabled ? resolveMoriAgentBrowserSkillFile() : undefined;
+  if (browserInject.enabled && !browserSkillPath) {
+    throw new Error("本会话已开启内置浏览器，但未找到打包的 mori-agent-browser skill 文件。");
   }
 
   const schedulingInject = await schedulingGateway.resolveInjection(threadId);
@@ -15019,11 +15075,19 @@ async function resolvePiSessionResourcesForThread(
           },
         }
       : {}),
-    ...(browserSkillDirectory ? { browserSkillDirectory } : {}),
+    ...(browserSkillPath ? { browserSkillDirectory: path.dirname(browserSkillPath) } : {}),
   });
   if (wechatInject.enabled && wechatInject.sdkEntry) {
     mcpSession.mcpServers[ECO_WECHAT_MCP_SERVER] = wechatInject.sdkEntry;
     if (wechatInject.promptAppend) mcpSession.appendSystemPrompt.push(wechatInject.promptAppend);
+  }
+  if (includeIntegratedWebSearch && integratedWebSearchSettingsStore.get().enabled) {
+    const webSearchInject = await integratedWebSearchGateway.resolveInjection({ threadId, sessionEnabled: true });
+    if (!webSearchInject.enabled || !webSearchInject.sdkEntry) {
+      throw new Error(`本会话已开启集成网络搜索，但不可用：${webSearchInject.unavailableReason ?? "未知原因"}`);
+    }
+    mcpSession.mcpServers[ECO_WEB_SEARCH_MCP_SERVER] = webSearchInject.sdkEntry;
+    if (webSearchInject.promptAppend) mcpSession.appendSystemPrompt.push(webSearchInject.promptAppend);
   }
 
   mcpSession.mcpServers[CONTEXT_MCP_SERVER] = (
@@ -15063,6 +15127,7 @@ async function resolvePiSessionResourcesForThread(
       ...new Set([...skillPaths, ...mcpSession.extraSkillDirectories].map((entry) => path.resolve(entry))),
     ].sort((a, b) => a.localeCompare(b)),
     mcpServers: resolvedMcpServers,
+    ...(browserSkillPath ? { browserSkillPath } : {}),
     appendSystemPrompt: mergePiAppendSystemPrompt(
       definedProps({
         globalUserRules: personalizationSettingsStore.get().globalRules,

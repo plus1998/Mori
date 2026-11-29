@@ -4,16 +4,6 @@ import fs from "node:fs";
 const indexSource = fs.readFileSync(new URL("../src/main/index.ts", import.meta.url), "utf8");
 const runSource = fs.readFileSync(new URL("../src/main/acp-runtime-run.ts", import.meta.url), "utf8");
 
-test("ACP runtime deps map Eco session MCP onto Cursor session/new and session/load", () => {
-  expect(indexSource).toContain("toAcpMcpServers");
-  expect(indexSource).toContain("resolveAcpMcpServers:");
-  const start = indexSource.indexOf("resolveAcpMcpServers:");
-  expect(start).toBeGreaterThanOrEqual(0);
-  const slice = indexSource.slice(start, start + 400);
-  expect(slice).toContain("resolvePiSessionResourcesForThread");
-  expect(slice).toContain("toAcpMcpServers(prepared.mcpServers)");
-});
-
 /**
  * The body of a top-level declaration.
  *
@@ -29,17 +19,21 @@ function declarationBody(source: string, declaration: string): string {
   return next === -1 ? rest : rest.slice(0, next);
 }
 
+test("ACP runtime injects only the thread's Mori MCP Hub into Antigravity", () => {
+  const body = declarationBody(indexSource, "function acpRuntimeOrchestrationDeps");
+  const resources = body.split("resolveAcpMcpResources:")[1]?.split("resolveAcpPlanContinuePrompt:")[0];
+  expect(resources).toContain("resolvePiSessionResourcesForThread");
+  expect(resources).toContain("prepared.mcpServers[MORI_MCP_HUB_SERVER]");
+  expect(resources).toContain("toAcpMcpServers({ [MORI_MCP_HUB_SERVER]: hub })");
+  expect(resources).toContain("toAcpMcpServers(prepared.mcpServers)");
+  expect(body).toContain("antigravityAccounts.runtime(id, proxyEnv, generation, { processPerSession: true })");
+});
+
 test("ACP continuation persists Composer runtime config before the next Cursor session/load", () => {
   const body = declarationBody(indexSource, "async function startAcpThreadContinuation");
   expect(body).toContain("runtimeConfigInput");
   expect(body).toContain("saveThreadRuntimeConfig");
   expect(body).toContain("normalizeThreadRuntimeConfig");
-});
-
-test("ACP run always forwards resolved mcpServers to the driver", () => {
-  expect(runSource).toContain('const mcpServers = acpAgentId === "cursor" && deps.resolveAcpMcpServers');
-  expect(runSource).toContain("await deps.resolveAcpMcpServers(");
-  expect(runSource).toContain("mcpServers,");
 });
 
 test("ACP run wires Eco permission handler onto the driver", () => {

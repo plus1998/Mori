@@ -9,7 +9,7 @@ import {
   isAcpProviderExhaustionMessage,
   killTrackedCursorAcpProcesses,
 } from "@eco/runtime";
-import type { CoreKind } from "@eco/runtime/core-runtime";
+import type { AcpAgentId, CoreKind } from "@eco/runtime/core-runtime";
 import { definedProps } from "@eco/shared";
 import type { WorktreePlan } from "@eco/workspace";
 import type { PromptImageAttachment, ThreadSummary, WorkspaceInfo } from "../shared/ipc";
@@ -67,10 +67,12 @@ export interface AcpRuntimeOrchestrationDeps {
   prepareAntigravity?: (id: string, proxyEnv: NodeJS.ProcessEnv, generation: string | undefined) => Promise<import("@eco/runtime").AcpProcessLaunch>;
   /** Extra env for the Cursor ACP child (e.g. `{ CURSOR_API_KEY }`); empty when unset. */
   resolveAcpCursorEnv?: (threadId: string, accountId?: string) => NodeJS.ProcessEnv | Promise<NodeJS.ProcessEnv>;
-  /** Composer-selected Eco MCP servers mapped to ACP `mcpServers`. */
-  resolveAcpMcpServers?: (input: { threadId: string; workspacePath: string }) => Promise<AcpMcpServer[]>;
-  /** ACP has no system-prompt field, so pass Eco integration guidance as turn context. */
-  resolveAcpSystemPromptAppend?: (input: { threadId: string }) => string | undefined;
+  resolveAcpMcpResources?: (input: {
+    acpAgentId: AcpAgentId;
+    threadId: string;
+    workspacePath: string;
+    prompt: string;
+  }) => Promise<{ mcpServers: AcpMcpServer[]; promptAppend?: string }>;
   resolveAcpPlanContinuePrompt?: (input: { threadId: string }) => string | undefined;
   resolvePromptImagesForMainContext?: (input: {
     threadId: string;
@@ -90,7 +92,7 @@ export interface AcpRuntimeOrchestrationDeps {
     workspacePath: string;
   }) => AcpAskQuestionHandler;
   /** Eco takes over session/request_permission (always/auto ask; allow_all auto-allow). */
-  resolveAcpPermissionHandler?: (input: { threadId: string; workspacePath: string }) => AcpPermissionHandler;
+  resolveAcpPermissionHandler?: (input: { threadId: string; workspacePath: string; signal: AbortSignal }) => AcpPermissionHandler;
   /** True when Eco still has a stored pending plan for this thread. */
   hasStoredPendingPlan: (threadId: string) => boolean;
   /**
@@ -307,12 +309,12 @@ export async function startAcpThreadRunWithDriver(
         `[eco-acp] continue cold-start thread=${input.thread.id} reason=no_session_binding_before_first_agent_output\n`,
       );
     }
-    const mcpServers = acpAgentId === "cursor" && deps.resolveAcpMcpServers
-      ? await deps.resolveAcpMcpServers({
-          threadId: input.thread.id,
-          workspacePath: cwd,
-        })
-      : [];
+    const mcpResources = await deps.resolveAcpMcpResources?.({
+      acpAgentId,
+      threadId: input.thread.id,
+      workspacePath: cwd,
+      prompt: input.prompt,
+    });
     const resolvedPrompt = deps.resolvePromptImagesForMainContext
       ? await deps.resolvePromptImagesForMainContext({
           threadId: input.thread.id,
@@ -321,11 +323,11 @@ export async function startAcpThreadRunWithDriver(
           signal: controller.signal,
         })
       : input.prompt;
-    const systemPromptAppend = acpAgentId === "cursor"
-      ? deps.resolveAcpSystemPromptAppend?.({ threadId: input.thread.id })?.trim()
-      : undefined;
-    const promptForAgent = systemPromptAppend
-      ? `${systemPromptAppend}\n\n${resolvedPrompt}`
+    const promptAppend = mcpResources?.promptAppend?.trim();
+    // agy dispatches native slash commands from the start of the user prompt.
+    const antigravitySlashCommand = acpAgentId === "antigravity" && /^\/[\w-]+(?:\s|$)/u.test(resolvedPrompt.trimStart());
+    const promptForAgent = promptAppend && !antigravitySlashCommand
+      ? `${promptAppend}\n\n${resolvedPrompt}`
       : resolvedPrompt;
     const onCreatePlan = deps.resolveAcpCreatePlanHandler?.({
       threadId: input.thread.id,
@@ -339,6 +341,7 @@ export async function startAcpThreadRunWithDriver(
     const onRequestPermission = deps.resolveAcpPermissionHandler?.({
       threadId: input.thread.id,
       workspacePath: cwd,
+      signal: controller.signal,
     });
     const { prepareAntigravity, resolveAntigravityProxyEnv } = deps;
     const runOnce = async () => {
@@ -371,7 +374,7 @@ export async function startAcpThreadRunWithDriver(
           ...(!deps.resolvePromptImagesForMainContext && input.attachments?.length
             ? { attachments: input.attachments }
             : {}),
-          mcpServers,
+          mcpServers: mcpResources?.mcpServers ?? [],
           ...(onCreatePlan ? { onCreatePlan } : {}),
           ...(onAskQuestion ? { onAskQuestion } : {}),
           ...(onRequestPermission ? { onRequestPermission } : {}),

@@ -12,7 +12,7 @@ import type { AccountBrowserPage } from "./account-browser-page";
 import { prepareAccountLoginBrowser } from "./account-login-locale";
 import { webChatProxyConfig } from "../shared/web-chat-list";
 import type { AntigravityAccountInput, AntigravityAccount, AntigravityAccountQuota, AntigravityLoginMode, AntigravityLoginStatus, AntigravityModelCatalog, AntigravityQuotaChange } from "../shared/ipc";
-import { parseAntigravityQuota } from "./antigravity-quota";
+import { parseAntigravityQuota, parseCachedAntigravityQuota } from "./antigravity-quota";
 
 const ACCOUNT_ID = /^agy_[0-9a-f-]{36}$/u;
 
@@ -52,7 +52,6 @@ export class AntigravityAccounts {
   private readonly saving = new Set<string>();
   private readonly quotaRequests = new Map<string, Promise<AntigravityAccountQuota>>();
   private readonly quotaCache = new Map<string, AntigravityAccountQuota>();
-  private readonly quotaTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly catalogRequests = new Map<string, Promise<AntigravityModelCatalog>>();
 
   constructor(
@@ -117,7 +116,14 @@ export class AntigravityAccounts {
           throw error;
         })
         : undefined;
-      return { ...profile, id, connected: loginGeneration !== undefined, ...(loginGeneration ? { loginGeneration } : {}) };
+      const quota = loginGeneration ? await this.readCachedQuota(id, loginGeneration) : undefined;
+      return {
+        ...profile,
+        id,
+        connected: loginGeneration !== undefined,
+        ...(loginGeneration ? { loginGeneration } : {}),
+        ...(quota ? { quota } : {}),
+      };
     }));
   }
 
@@ -163,7 +169,7 @@ export class AntigravityAccounts {
     return account;
   }
 
-  private async launch(id: string, proxyEnv: NodeJS.ProcessEnv) {
+  private async launch(id: string, proxyEnv: NodeJS.ProcessEnv, { processPerSession = false } = {}) {
     const executable = findAntigravityExecutable();
     if (!executable) throw new Error("Install the Antigravity CLI (agy) on macOS.");
     const dir = this.accountDir(id);
@@ -181,18 +187,27 @@ export class AntigravityAccounts {
     const logs = path.join(dir, "mori-logs");
     await Promise.all([workspace, logs].map(folder => fs.mkdir(folder, { mode: 0o700 })
       .catch((error: NodeJS.ErrnoException) => { if (error.code !== "EEXIST") throw error; })));
-    const logFile = path.join(logs, `${randomUUID()}.log`);
+    const logName = `${randomUUID()}.log`;
+    const logFile = path.join(logs, logName);
     await fs.writeFile(logFile, "", { flag: "wx", mode: 0o600 });
     const args = ["acp", "--gemini-dir", dir, "--app-data-dir", "antigravity-cli",
       "--sandbox", "--disable-telemetry", "--log-file", logFile];
+    if (processPerSession) args.push("--process-per-session");
     const env = this.processEnv(dir, proxyEnv);
     const verifyStorage = async (peer?: AcpJsonRpcPeer) => {
       // agy initializes credential storage on its first authenticated RPC.
       // A read-only list request emits the marker even for an unsigned-in account.
       if (peer) await peer.request("session/list", { cwd: workspace }).catch(() => {});
 
-      const log = await fs.readFile(logFile, "utf8");
-      if (!log.includes(STORAGE_MARKER)) throw new Error("Antigravity could not verify isolated token storage. Use a supported agy version.");
+      // The ACP router writes only routing events. Its session/list worker
+      // initializes credential storage and writes to <log-file>.<worker pid>.
+      const storageLogs = processPerSession
+        ? (await fs.readdir(logs)).filter(name => name.startsWith(`${logName}.`)).map(name => path.join(logs, name))
+        : [logFile];
+      for (const storageLog of storageLogs) {
+        if ((await fs.readFile(storageLog, "utf8")).includes(STORAGE_MARKER)) return;
+      }
+      throw new Error("Antigravity could not verify isolated token storage. Use a supported agy version.");
     };
     return { executable, args, env, dir, workspace, verifyStorage };
   }
@@ -228,11 +243,51 @@ export class AntigravityAccounts {
     }
   }
 
-  async runtime(id: string, proxyEnv: NodeJS.ProcessEnv, generation: string | undefined) {
+  async runtime(id: string, proxyEnv: NodeJS.ProcessEnv, generation: string | undefined, options?: { processPerSession?: boolean }) {
     await this.assertThreadReady(id, generation);
-    const launch = await this.launch(id, proxyEnv);
+    const launch = await this.launch(id, proxyEnv, options);
     await this.assertThreadReady(id, generation);
     return launch;
+  }
+
+  private quotaCacheFile(id: string, generation: string): string {
+    const key = createHash("sha256").update(generation).digest("hex");
+    return path.join(this.accountDir(id), "antigravity-cli", `mori-quota-v1-${key}.json`);
+  }
+
+  private async readCachedQuota(id: string, generation: string): Promise<AntigravityAccountQuota | undefined> {
+    const key = JSON.stringify([id, generation]);
+    const inMemory = this.quotaCache.get(key);
+    if (inMemory) return inMemory;
+    const raw = await fs.readFile(this.quotaCacheFile(id, generation), "utf8").catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return undefined;
+      throw error;
+    });
+    if (raw === undefined) return undefined;
+    let parsed: AntigravityAccountQuota | undefined;
+    try {
+      parsed = parseCachedAntigravityQuota(JSON.parse(raw));
+    } catch {
+      return undefined;
+    }
+    if (!parsed) return undefined;
+    this.quotaCache.set(key, parsed);
+    return parsed;
+  }
+
+  private async writeCachedQuota(id: string, generation: string, quota: AntigravityAccountQuota): Promise<void> {
+    const cacheFile = this.quotaCacheFile(id, generation);
+    const pending = `${cacheFile}.${randomUUID()}.tmp`;
+    try {
+      await fs.mkdir(path.dirname(cacheFile), { recursive: true, mode: 0o700 });
+      await fs.writeFile(pending, JSON.stringify(quota), { flag: "wx", mode: 0o600 });
+      await this.assertThreadReady(id, generation);
+      await fs.rename(pending, cacheFile);
+    } catch {
+      // Cache persistence is best-effort; in-memory state already holds the fetched quota.
+    } finally {
+      await fs.rm(pending, { force: true }).catch(() => {});
+    }
   }
 
   async queryQuota(id: unknown, force = true, expectedGeneration?: string): Promise<AntigravityAccountQuota> {
@@ -244,10 +299,13 @@ export class AntigravityAccounts {
     const key = JSON.stringify([id, generation]);
     const existing = this.quotaRequests.get(key);
     if (existing) return existing;
-    const cached = this.quotaCache.get(key);
-    if (!force && cached && Date.now() - cached.fetchedAt < 60_000) return cached;
-    const request = this.readQuota(id, generation).then(quota => {
+    if (!force) {
+      const cached = await this.readCachedQuota(id, generation);
+      if (cached) return cached;
+    }
+    const request = this.readQuota(id, generation).then(async quota => {
       this.quotaCache.set(key, quota);
+      await this.writeCachedQuota(id, generation, quota);
       this.onQuotaChange?.({ accountId: id, loginGeneration: generation, quota });
       return quota;
     }, error => {
@@ -258,33 +316,10 @@ export class AntigravityAccounts {
     return request;
   }
 
-  scheduleQuotaRefresh(id: string, generation: string): void {
-    const key = JSON.stringify([id, generation]);
-    if (this.quotaTimers.has(key)) return;
-    const lastFetched = this.quotaCache.get(key)?.fetchedAt ?? 0;
-    const timer = setTimeout(() => {
-      this.quotaTimers.delete(key);
-      if (this.quotaRequests.has(key)) {
-        this.scheduleQuotaRefresh(id, generation);
-        return;
-      }
-      void this.queryQuota(id, true, generation).catch(() => {
-        // Query errors are published to the quota views.
-      });
-    }, Math.max(3_000, lastFetched + 60_000 - Date.now()));
-    timer.unref();
-    this.quotaTimers.set(key, timer);
-  }
-
   private clearQuotaState(id: string): void {
     const prefix = `${JSON.stringify([id]).slice(0, -1)},`;
     for (const key of this.quotaCache.keys()) {
       if (key.startsWith(prefix)) this.quotaCache.delete(key);
-    }
-    for (const [key, timer] of this.quotaTimers) {
-      if (!key.startsWith(prefix)) continue;
-      clearTimeout(timer);
-      this.quotaTimers.delete(key);
     }
   }
 
