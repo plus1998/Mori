@@ -2395,7 +2395,7 @@ class DesktopRpc implements ReadAloudRemote {
     final result = await _client.invoke<Map<String, dynamic>>(
       desktopDeviceId,
       'antigravity:thread-thinking-levels',
-      [threadId, if (modelId != null) modelId],
+      [threadId, ?modelId],
       deadlineMs: 45000,
     );
     return AntigravityThinkingOptions.fromJson(result);
