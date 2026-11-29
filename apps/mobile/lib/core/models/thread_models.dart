@@ -213,6 +213,10 @@ class VisionModelSelection {
 class ThreadRuntimeConfig {
   const ThreadRuntimeConfig({
     this.cursorModelId,
+    this.antigravityAccountId,
+    this.antigravityLoginGeneration,
+    this.antigravityModelId,
+    this.antigravityThinkingLevel,
     this.orchestrationSelection,
     this.resolvedOrchestrationSnapshot,
     required this.subagentEnabled,
@@ -248,6 +252,17 @@ class ThreadRuntimeConfig {
       throw FormatException('Invalid cursorModelId');
     }
     final cursorModelId = (rawCursorModelId as String?)?.trim();
+    String? readAntigravityField(String key) {
+      final value = json[key];
+      if (value == null) return null;
+      if (value is! String ||
+          value.trim().isEmpty ||
+          value.trim().length > 256) {
+        throw FormatException('Invalid $key');
+      }
+      return value.trim();
+    }
+
     final rawSubagents = json['subagentEnabled'];
     Map<String, bool>? parsedSubagents;
     if (rawSubagents is Map) {
@@ -324,6 +339,14 @@ class ThreadRuntimeConfig {
     final sessionMode = normalizeSessionMode(json['sessionMode'] as String?);
     return ThreadRuntimeConfig(
       cursorModelId: cursorModelId,
+      antigravityAccountId: readAntigravityField('antigravityAccountId'),
+      antigravityLoginGeneration: readAntigravityField(
+        'antigravityLoginGeneration',
+      ),
+      antigravityModelId: readAntigravityField('antigravityModelId'),
+      antigravityThinkingLevel: readAntigravityField(
+        'antigravityThinkingLevel',
+      ),
       orchestrationSelection: orchestrationSelection,
       resolvedOrchestrationSnapshot: resolvedOrchestrationSnapshot,
       subagentEnabled: normalizeSubagentAvailability(parsedSubagents),
@@ -342,6 +365,13 @@ class ThreadRuntimeConfig {
   Map<String, dynamic> toJson() => {
     if (cursorModelId != null && cursorModelId!.trim().isNotEmpty)
       'cursorModelId': cursorModelId!.trim(),
+    if (antigravityAccountId != null)
+      'antigravityAccountId': antigravityAccountId,
+    if (antigravityLoginGeneration != null)
+      'antigravityLoginGeneration': antigravityLoginGeneration,
+    if (antigravityModelId != null) 'antigravityModelId': antigravityModelId,
+    if (antigravityModelId != null && antigravityThinkingLevel != null)
+      'antigravityThinkingLevel': antigravityThinkingLevel,
     if (orchestrationSelection != null)
       'orchestrationSelection': orchestrationSelection!.toJson(),
     if (resolvedOrchestrationSnapshot != null)
@@ -362,6 +392,8 @@ class ThreadRuntimeConfig {
   ThreadRuntimeConfig copyWith({
     String? cursorModelId,
     bool clearCursorModelId = false,
+    String? antigravityModelId,
+    bool clearAntigravityModelId = false,
     OrchestrationSelection? orchestrationSelection,
     ResolvedOrchestrationSnapshot? resolvedOrchestrationSnapshot,
     bool clearOrchestrationSnapshot = false,
@@ -384,6 +416,17 @@ class ThreadRuntimeConfig {
       cursorModelId: clearCursorModelId
           ? null
           : (cursorModelId ?? this.cursorModelId),
+      antigravityAccountId: antigravityAccountId,
+      antigravityLoginGeneration: antigravityLoginGeneration,
+      antigravityModelId: clearAntigravityModelId
+          ? null
+          : (antigravityModelId ?? this.antigravityModelId),
+      antigravityThinkingLevel:
+          clearAntigravityModelId ||
+              (antigravityModelId != null &&
+                  antigravityModelId != this.antigravityModelId)
+          ? null
+          : antigravityThinkingLevel,
       orchestrationSelection:
           orchestrationSelection ?? this.orchestrationSelection,
       resolvedOrchestrationSnapshot: clearOrchestrationSnapshot
@@ -410,6 +453,10 @@ class ThreadRuntimeConfig {
   }
 
   final String? cursorModelId;
+  final String? antigravityAccountId;
+  final String? antigravityLoginGeneration;
+  final String? antigravityModelId;
+  final String? antigravityThinkingLevel;
   final OrchestrationSelection? orchestrationSelection;
   final ResolvedOrchestrationSnapshot? resolvedOrchestrationSnapshot;
   final Map<String, bool> subagentEnabled;
@@ -863,6 +910,7 @@ class ThreadSummary {
     required this.updatedAt,
     required this.message,
     this.coreKind,
+    this.acpAgentId,
     this.runtimeConfig,
     this.workLocation,
     this.hostUiFeatures = AcpHostUiFeatures.showAll,
@@ -882,6 +930,7 @@ class ThreadSummary {
     updatedAt: json['updatedAt'] as String? ?? '',
     message: json['message'] as String? ?? '',
     coreKind: json['coreKind'] as String?,
+    acpAgentId: json['acpAgentId'] as String?,
     runtimeConfig: json['runtimeConfig'] != null
         ? ThreadRuntimeConfig.fromJson(
             json['runtimeConfig'] as Map<String, dynamic>,
@@ -926,6 +975,7 @@ class ThreadSummary {
       updatedAt: updatedAt ?? this.updatedAt,
       message: message ?? this.message,
       coreKind: coreKind ?? this.coreKind,
+      acpAgentId: acpAgentId,
       runtimeConfig: runtimeConfig ?? this.runtimeConfig,
       workLocation: workLocation ?? this.workLocation,
       hostUiFeatures: hostUiFeatures ?? this.hostUiFeatures,
@@ -945,6 +995,7 @@ class ThreadSummary {
   final String updatedAt;
   final String message;
   final String? coreKind;
+  final String? acpAgentId;
   final ThreadRuntimeConfig? runtimeConfig;
   final ThreadWorkLocation? workLocation;
   final AcpHostUiFeatures hostUiFeatures;
@@ -1085,6 +1136,7 @@ ThreadSummary mergeThreadSummaryFromRemoteList({
     updatedAt: listed.updatedAt,
     message: listed.message,
     coreKind: listed.coreKind ?? current.coreKind,
+    acpAgentId: listed.acpAgentId ?? current.acpAgentId,
     runtimeConfig: listed.runtimeConfig ?? current.runtimeConfig,
     workLocation: listed.workLocation ?? current.workLocation,
     hostUiFeatures: listed.hostUiFeatures,

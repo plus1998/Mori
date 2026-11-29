@@ -6434,6 +6434,21 @@ async function registerIpcHandlers(): Promise<void> {
 
   ipcMain.handle(IPC_CHANNELS.antigravityModelsList, (_event, id: unknown, modelId: unknown, force: unknown) =>
     antigravityAccounts.listModels(id, modelId, force === true));
+  registerDesktopCommand(IPC_CHANNELS.antigravityThreadModelsList, async (threadId: unknown) => {
+    const thread = typeof threadId === "string" ? conversationStore.getThread(threadId.trim()) : undefined;
+    const accountId = thread?.runtimeConfig?.antigravityAccountId;
+    if (thread?.acpAgentId !== "antigravity" || !accountId) {
+      throw new Error("Antigravity conversation was not found.");
+    }
+    const generation = thread.runtimeConfig?.antigravityLoginGeneration;
+    await antigravityAccounts.assertThreadReady(accountId, generation);
+    const catalog = await antigravityAccounts.listModels(accountId);
+    await antigravityAccounts.assertThreadReady(accountId, generation);
+    return catalog.models.map(model => ({
+      ...model,
+      current: model.id === catalog.modelId,
+    }));
+  });
   ipcMain.handle(IPC_CHANNELS.antigravityAgentsList, (_event, accountId: unknown, workspacePath: unknown) => {
     const validAccountId = isAntigravityAccountId(accountId) ? accountId : undefined;
     const accountDir = validAccountId ? antigravityAccounts.resolveAccountDir(validAccountId) : undefined;

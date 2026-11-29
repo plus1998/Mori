@@ -1151,6 +1151,13 @@ final cursorModelsProvider = FutureProvider<List<CursorModelOption>>((
   return rpc.listCursorModels();
 });
 
+final antigravityModelsProvider = FutureProvider.autoDispose
+    .family<List<AcpModelOption>, String>((ref, threadId) async {
+      final rpc = ref.watch(desktopRpcProvider);
+      if (rpc == null || threadId.isEmpty) return const [];
+      return rpc.listAntigravityModels(threadId);
+    });
+
 final auxiliaryModelOptionsProvider =
     FutureProvider.family<List<CommitModelOptionView>, String>((
       ref,

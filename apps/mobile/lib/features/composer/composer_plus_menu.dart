@@ -182,6 +182,7 @@ class ComposerPlusMenuPanel extends ConsumerStatefulWidget {
     required this.canReference,
     this.onPickFile,
     this.coreKind,
+    this.acpAgentId,
     this.onCoreKindChanged,
   });
 
@@ -195,6 +196,7 @@ class ComposerPlusMenuPanel extends ConsumerStatefulWidget {
   final bool canReference;
   final Future<void> Function()? onPickFile;
   final String? coreKind;
+  final String? acpAgentId;
   final ValueChanged<String>? onCoreKindChanged;
 
   @override
@@ -310,7 +312,9 @@ class _ComposerPlusMenuPanelState extends ConsumerState<ComposerPlusMenuPanel> {
     final harness = composerCoreKindOptions
         .where((option) => option.value == widget.coreKind)
         .firstOrNull;
-    final harnessLabel = harness == null
+    final harnessLabel = widget.acpAgentId == 'antigravity'
+        ? 'Antigravity · ACP'
+        : harness == null
         ? l10n.commonUnavailable
         : harness.badge == null
         ? harness.label

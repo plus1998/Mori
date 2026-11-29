@@ -67,6 +67,7 @@ class SessionComposer extends ConsumerStatefulWidget {
     this.threadStatus,
     this.workspacePath = '',
     this.coreKind,
+    this.acpAgentId,
     this.onCoreKindChanged,
     this.hostUiFeatures = AcpHostUiFeatures.showAll,
     this.onScheduledThreadCreated,
@@ -97,6 +98,7 @@ class SessionComposer extends ConsumerStatefulWidget {
   final String? threadStatus;
   final String workspacePath;
   final String? coreKind;
+  final String? acpAgentId;
   final ValueChanged<String>? onCoreKindChanged;
   final AcpHostUiFeatures hostUiFeatures;
   final ValueChanged<String>? onScheduledThreadCreated;
@@ -208,6 +210,7 @@ class _SessionComposerState extends ConsumerState<SessionComposer> {
         onChanged: widget.onRuntimeConfigChanged,
         workspacePath: widget.workspacePath,
         coreKind: widget.coreKind,
+        acpAgentId: widget.acpAgentId,
         onCoreKindChanged: widget.onCoreKindChanged,
         canSchedule: _canSchedule,
         canReference: widget.controller is ComposerPromptEditingController,
@@ -651,6 +654,7 @@ class _SessionComposerState extends ConsumerState<SessionComposer> {
                               threadStatus: widget.threadStatus,
                               workspacePath: widget.workspacePath,
                               coreKind: widget.coreKind,
+                              acpAgentId: widget.acpAgentId,
                               hostUiFeatures: widget.hostUiFeatures,
                             ),
                           ),

@@ -4310,6 +4310,12 @@ abstract class AppLocalizations {
   /// **'Cursor default'**
   String get composerAcpModelDefault;
 
+  /// No description provided for @composerAntigravityModelDefault.
+  ///
+  /// In en, this message translates to:
+  /// **'Antigravity default'**
+  String get composerAntigravityModelDefault;
+
   /// No description provided for @composerAcpModelDefaultHint.
   ///
   /// In en, this message translates to:

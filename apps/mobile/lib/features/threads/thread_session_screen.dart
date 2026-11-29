@@ -768,6 +768,7 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
                                     threadId: widget.threadId,
                                     canEdit: !_planActionBusy,
                                     coreKind: thread?.coreKind,
+                                    acpAgentId: thread?.acpAgentId,
                                     onChanged: (config) =>
                                         ref
                                                 .read(
@@ -883,6 +884,7 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
                             threadStatus: thread?.status,
                             workspacePath: workspacePath,
                             coreKind: thread?.coreKind,
+                            acpAgentId: thread?.acpAgentId,
                             hostUiFeatures:
                                 thread?.hostUiFeatures ??
                                 AcpHostUiFeatures.showAll,

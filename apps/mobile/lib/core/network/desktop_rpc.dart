@@ -2380,17 +2380,29 @@ class DesktopRpc implements ReadAloudRemote {
     return GlobalSettingsDigest.fromJson(result);
   }
 
-  Future<List<CursorModelOption>> listCursorModels() async {
+  Future<List<CursorModelOption>> listCursorModels() =>
+      _listAcpModels('cursor:models-list', const []);
+
+  Future<List<AcpModelOption>> listAntigravityModels(String threadId) =>
+      _listAcpModels('antigravity:thread-models-list', [
+        threadId,
+      ], deadlineMs: 45000);
+
+  Future<List<AcpModelOption>> _listAcpModels(
+    String channel,
+    List<dynamic> args, {
+    int? deadlineMs,
+  }) async {
     final result = await _client.invoke<List<dynamic>>(
       desktopDeviceId,
-      'cursor:models-list',
-      [],
+      channel,
+      args,
+      deadlineMs: deadlineMs,
     );
     return result
         .map(
-          (entry) => CursorModelOption.fromJson(
-            Map<String, dynamic>.from(entry as Map),
-          ),
+          (entry) =>
+              AcpModelOption.fromJson(Map<String, dynamic>.from(entry as Map)),
         )
         .toList(growable: false);
   }

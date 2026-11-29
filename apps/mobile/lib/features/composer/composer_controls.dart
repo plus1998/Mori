@@ -1163,7 +1163,9 @@ class _ComposerRouteSheetState extends ConsumerState<ComposerRouteSheet> {
                             ref.invalidate(workflowSettingsProvider);
                           } else {
                             ref.invalidate(
-                              projectIntegrationsSettingsProvider(workspacePath),
+                              projectIntegrationsSettingsProvider(
+                                workspacePath,
+                              ),
                             );
                           }
                           ref.invalidate(draftConfigProvider);
@@ -2397,6 +2399,7 @@ class ComposerRouteSummary extends ConsumerWidget {
     this.threadStatus,
     this.workspacePath = '',
     this.coreKind,
+    this.acpAgentId,
     this.hostUiFeatures = AcpHostUiFeatures.showAll,
   });
 
@@ -2409,6 +2412,7 @@ class ComposerRouteSummary extends ConsumerWidget {
   final String? threadStatus;
   final String workspacePath;
   final String? coreKind;
+  final String? acpAgentId;
   final AcpHostUiFeatures hostUiFeatures;
 
   @override
@@ -2423,7 +2427,9 @@ class ComposerRouteSummary extends ConsumerWidget {
     );
     final themeSource = SubagentThemeSource.fromSnapshot(snapshot);
     final currentMainModelId = isAcp
-        ? runtimeConfig.cursorModelId
+        ? (acpAgentId == 'antigravity'
+              ? runtimeConfig.antigravityModelId
+              : runtimeConfig.cursorModelId)
         : runtimeConfig.mainAgentModelOverride?.modelId ??
               runtimeConfig.orchestrationSelection?.mainModel?.modelId ??
               snapshot?.mainAgent.modelRef.modelId;
@@ -2457,6 +2463,7 @@ class ComposerRouteSummary extends ConsumerWidget {
               canEdit: canEdit,
               onChanged: onChanged,
               coreKind: coreKind,
+              acpAgentId: acpAgentId,
             ),
           )
         else
@@ -2520,6 +2527,7 @@ class ComposerAcpModelControl extends ConsumerStatefulWidget {
     required this.canEdit,
     required this.onChanged,
     this.coreKind,
+    this.acpAgentId,
   });
 
   final ThreadRuntimeConfigInput runtimeConfig;
@@ -2527,6 +2535,7 @@ class ComposerAcpModelControl extends ConsumerStatefulWidget {
   final bool canEdit;
   final ValueChanged<ThreadRuntimeConfigInput> onChanged;
   final String? coreKind;
+  final String? acpAgentId;
 
   @override
   ConsumerState<ComposerAcpModelControl> createState() =>
@@ -2539,9 +2548,21 @@ class _ComposerAcpModelControlState
 
   @override
   Widget build(BuildContext context) {
-    final models = ref.watch(cursorModelsProvider).valueOrNull ?? const [];
-    final selectedModelId = widget.runtimeConfig.cursorModelId;
-    final modelName = resolveCursorModelDisplayName(models, selectedModelId);
+    final isAntigravity = widget.acpAgentId == 'antigravity';
+    final models =
+        (isAntigravity
+                ? ref.watch(antigravityModelsProvider(widget.threadId))
+                : ref.watch(cursorModelsProvider))
+            .valueOrNull ??
+        const [];
+    final selectedModelId = isAntigravity
+        ? widget.runtimeConfig.antigravityModelId
+        : widget.runtimeConfig.cursorModelId;
+    final modelName = resolveAcpModelDisplayName(
+      models,
+      selectedModelId,
+      defaultName: isAntigravity ? 'Antigravity' : 'Cursor',
+    );
     final fullModelName = selectedModelId?.trim().isNotEmpty == true
         ? selectedModelId!.trim()
         : modelName;
@@ -2580,7 +2601,11 @@ class _ComposerAcpModelControlState
             scale: 0.96,
             onTap: () {
               HapticFeedback.selectionClick();
-              ref.invalidate(cursorModelsProvider);
+              if (isAntigravity) {
+                ref.invalidate(antigravityModelsProvider(widget.threadId));
+              } else {
+                ref.invalidate(cursorModelsProvider);
+              }
               unawaited(
                 showComposerAcpModelPickerSheet(
                   context,
@@ -2590,6 +2615,7 @@ class _ComposerAcpModelControlState
                   threadId: widget.threadId,
                   onChanged: widget.onChanged,
                   coreKind: widget.coreKind,
+                  isAntigravity: isAntigravity,
                   canEdit: widget.canEdit,
                 ),
               );
@@ -2620,14 +2646,20 @@ Future<void> showComposerAcpModelPickerSheet(
   required String threadId,
   required ValueChanged<ThreadRuntimeConfigInput> onChanged,
   String? coreKind,
+  bool isAntigravity = false,
   bool canEdit = true,
 }) {
+  final selectedModelId = isAntigravity
+      ? runtimeConfig.antigravityModelId
+      : runtimeConfig.cursorModelId;
   return showEcoActionSheet<void>(
     context: context,
     isScrollControlled: true,
     builder: (sheetContext) => Consumer(
       builder: (context, sheetRef, _) {
-        final models = sheetRef.watch(cursorModelsProvider);
+        final models = isAntigravity
+            ? sheetRef.watch(antigravityModelsProvider(threadId))
+            : sheetRef.watch(cursorModelsProvider);
         final l10n = context.l10n;
         return EcoSheetScaffold(
           title: l10n.composerSelectModel,
@@ -2646,7 +2678,7 @@ Future<void> showComposerAcpModelPickerSheet(
                   child: EcoModelCascadeList(
                     options: [
                       for (final model
-                          in models.valueOrNull ?? const <CursorModelOption>[])
+                          in models.valueOrNull ?? const <AcpModelOption>[])
                         ModelCascadeEntry(
                           key: model.id,
                           providerKey: classifyAcpModelVendor(model).toString(),
@@ -2661,23 +2693,30 @@ Future<void> showComposerAcpModelPickerSheet(
                               : null,
                         ),
                     ],
-                    selectedKey: runtimeConfig.cursorModelId,
+                    selectedKey: selectedModelId,
                     enabled: canEdit,
                     layout: EcoModelCascadeLayout.split,
                     height: 400,
                     flexibleBody: true,
                     leading: [
                       EcoSheetOptionTile(
-                        title: l10n.composerAcpModelDefault,
-                        selected: runtimeConfig.cursorModelId == null,
+                        title: isAntigravity
+                            ? l10n.composerAntigravityModelDefault
+                            : l10n.composerAcpModelDefault,
+                        selected: selectedModelId == null,
                         enabled: canEdit,
                         onTap: () async {
                           final saved = await persistRuntimeConfig(
                             ref,
                             threadId: threadId,
-                            config: runtimeConfig.copyWith(
-                              clearCursorModelId: true,
-                            ),
+                            config: isAntigravity
+                                ? runtimeConfig.copyWith(
+                                    clearAntigravityModelId: true,
+                                  )
+                                : runtimeConfig.copyWith(
+                                    clearCursorModelId: true,
+                                  ),
+                            previousConfig: runtimeConfig,
                             onChanged: onChanged,
                             reportFailure: true,
                           );
@@ -2691,7 +2730,10 @@ Future<void> showComposerAcpModelPickerSheet(
                       final saved = await persistRuntimeConfig(
                         ref,
                         threadId: threadId,
-                        config: runtimeConfig.copyWith(cursorModelId: id),
+                        config: isAntigravity
+                            ? runtimeConfig.copyWith(antigravityModelId: id)
+                            : runtimeConfig.copyWith(cursorModelId: id),
+                        previousConfig: runtimeConfig,
                         onChanged: onChanged,
                         reportFailure: true,
                       );

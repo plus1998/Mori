@@ -74,6 +74,10 @@ test("registers explicit remote command definitions", () => {
   expect(isRemoteCommandChannel("mcp-settings:get")).toBe(true);
   expect(isRemoteCommandChannel("settings:digest")).toBe(true);
   expect(isRemoteCommandChannel("cursor:models-list")).toBe(true);
+  expect(getRemoteCommandDefinition("antigravity:thread-models-list")).toMatchObject({
+    risk: "read",
+    args: [{ kind: "string" }],
+  });
   expect(isRemoteCommandChannel("candidate-model:list")).toBe(true);
   expect(listRemoteCommandDefinitions().map((definition) => definition.channel)).toEqual(
     expect.arrayContaining([

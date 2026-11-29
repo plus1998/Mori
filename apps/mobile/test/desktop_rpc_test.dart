@@ -544,6 +544,17 @@ void main() {
     expect(models.last.displayName, 'Codex 5.3');
   });
 
+  test('listAntigravityModels requests a catalog by conversation id', () async {
+    final client = _RecordingEcoCenterClient();
+    final rpc = DesktopRpc(client, 'desktop_1');
+
+    final models = await rpc.listAntigravityModels('thr_1');
+
+    expect(client.channel, 'antigravity:thread-models-list');
+    expect(client.args, ['thr_1']);
+    expect(models.single.displayName, 'Gemini Pro');
+  });
+
   test(
     'loads a user message edit capability with the stable activity id',
     () async {
@@ -1290,6 +1301,12 @@ class _RecordingEcoCenterClient extends EcoCenterClient {
               'current': false,
               'default': false,
             },
+          ]
+          as T;
+    }
+    if (channel == 'antigravity:thread-models-list') {
+      return [
+            {'id': 'gemini-pro', 'displayName': 'Gemini Pro', 'current': true},
           ]
           as T;
     }

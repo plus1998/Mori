@@ -1857,6 +1857,69 @@ void main() {
         expect(find.byType(EcoModelCascadeList), findsNothing);
       }
     });
+
+    testWidgets('Antigravity picks and saves models for the active thread', (
+      tester,
+    ) async {
+      final thread = ThreadSummary.fromJson({
+        'id': 'thread-1',
+        'coreKind': 'acp',
+        'acpAgentId': 'antigravity',
+        'runtimeConfig': {
+          'antigravityAccountId': 'agy_test',
+          'antigravityLoginGeneration': 'login_1',
+          'antigravityModelId': 'gemini-pro',
+          'antigravityThinkingLevel': 'high',
+        },
+      });
+      var config = thread.runtimeConfig!;
+      var cursorCatalogRequests = 0;
+      final rpc = _AntigravityModelRpc(thread);
+      await tester.pumpWidget(
+        _TestApp(
+          overrides: [
+            desktopRpcProvider.overrideWithValue(rpc),
+            workflowSettingsProvider.overrideWith((ref) async => null),
+            cursorModelsProvider.overrideWith((ref) async {
+              cursorCatalogRequests++;
+              return cursorModels;
+            }),
+          ],
+          child: StatefulBuilder(
+            builder: (context, setState) => ComposerRouteSummary(
+              runtimeConfig: config,
+              threadId: thread.id,
+              coreKind: thread.coreKind,
+              acpAgentId: thread.acpAgentId,
+              canEdit: true,
+              onChanged: (value) => setState(() => config = value),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Gemini Pro'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Antigravity default'), findsOneWidget);
+      expect(find.text('Cursor default'), findsNothing);
+      expect(cursorCatalogRequests, 0);
+      expect(rpc.catalogThreadId, thread.id);
+      await tester.tap(find.text('Gemini Flash'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Gemini Flash'), findsOneWidget);
+      expect(
+        rpc.savedConfig,
+        containsPair('antigravityModelId', 'gemini-flash'),
+      );
+      expect(rpc.savedConfig, containsPair('antigravityAccountId', 'agy_test'));
+      expect(
+        rpc.savedConfig,
+        containsPair('antigravityLoginGeneration', 'login_1'),
+      );
+      expect(rpc.savedConfig, isNot(contains('antigravityThinkingLevel')));
+    });
   });
 }
 
@@ -1949,4 +2012,41 @@ class _FailingConfigRpc extends DesktopRpc {
     required String threadId,
     required ThreadRuntimeConfigInput runtimeConfig,
   }) async => throw StateError('Save rejected');
+}
+
+class _AntigravityModelRpc extends DesktopRpc {
+  _AntigravityModelRpc(this.thread)
+    : super(EcoCenterClient(store: CredentialStore()), 'desktop');
+
+  final ThreadSummary thread;
+  String? catalogThreadId;
+  Map<String, dynamic>? savedConfig;
+
+  @override
+  Future<List<AcpModelOption>> listAntigravityModels(String threadId) async {
+    catalogThreadId = threadId;
+    return const [
+      AcpModelOption(
+        id: 'gemini-pro',
+        displayName: 'Gemini Pro',
+        current: true,
+        isDefault: true,
+      ),
+      AcpModelOption(
+        id: 'gemini-flash',
+        displayName: 'Gemini Flash',
+        current: false,
+        isDefault: false,
+      ),
+    ];
+  }
+
+  @override
+  Future<ThreadSummary> updateRuntimeConfig({
+    required String threadId,
+    required ThreadRuntimeConfigInput runtimeConfig,
+  }) async {
+    savedConfig = runtimeConfig.toJson();
+    return thread.copyWith(runtimeConfig: runtimeConfig);
+  }
 }

@@ -825,6 +825,7 @@
   "composerModel": "Model",
   "composerAcpModelHint": "Models come from Cursor Agent CLI",
   "composerAcpModelDefault": "Cursor default",
+  "composerAntigravityModelDefault": "Antigravity default",
   "composerAcpModelDefaultHint": "Same as Cursor CLI's current configuration",
   "composerAcpModelCurrent": "Current",
   "composerAcpModelLoadFailed": "Could not load models from Cursor Agent CLI",

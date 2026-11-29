@@ -2468,6 +2468,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get composerAcpModelDefault => 'Cursor default';
 
   @override
+  String get composerAntigravityModelDefault => 'Antigravity default';
+
+  @override
   String get composerAcpModelDefaultHint =>
       'Same as Cursor CLI\'s current configuration';
 

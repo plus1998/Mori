@@ -2355,6 +2355,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get composerAcpModelDefault => 'Cursor 默认';
 
   @override
+  String get composerAntigravityModelDefault => 'Antigravity 默认';
+
+  @override
   String get composerAcpModelDefaultHint => '与 Cursor CLI 当前配置保持一致';
 
   @override

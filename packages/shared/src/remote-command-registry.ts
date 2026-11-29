@@ -278,6 +278,7 @@ export const REMOTE_COMMAND_DEFINITIONS = [
   command("openai-accounts:reset-quota", "Use a Codex quota reset credit", "execute", RPC_INVOKE, [objectArg(["accountId", "idempotencyKey"])]),
   command("settings:digest", "Get global settings content digest", "read", RPC_INVOKE, []),
   command("cursor:models-list", "List Cursor Agent CLI models", "read", RPC_INVOKE, []),
+  command("antigravity:thread-models-list", "List models for an Antigravity conversation", "read", RPC_INVOKE, [stringArg()]),
   command("candidate-model:list", "List candidate models", "read", RPC_INVOKE, [stringArg()]),
   command("mcp-settings:get", "Get MCP settings", "read", RPC_INVOKE, []),
   command("tts-read-aloud:status", "Get reading status", "read", RPC_INVOKE, []),

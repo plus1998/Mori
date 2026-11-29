@@ -772,6 +772,7 @@
   "composerModel": "模型",
   "composerAcpModelHint": "模型来自 Cursor Agent CLI",
   "composerAcpModelDefault": "Cursor 默认",
+  "composerAntigravityModelDefault": "Antigravity 默认",
   "composerAcpModelDefaultHint": "与 Cursor CLI 当前配置保持一致",
   "composerAcpModelCurrent": "当前",
   "composerAcpModelLoadFailed": "无法从 Cursor Agent CLI 加载模型",
