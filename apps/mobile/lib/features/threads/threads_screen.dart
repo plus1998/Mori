@@ -54,13 +54,28 @@ class _ThreadsScreenState extends ConsumerState<ThreadsScreen> {
     final frostCanvas = ecoColors(context).bgMain;
     final projectsBooting = projectsAsync.isLoading && !projectsAsync.hasValue;
 
-    // Entering / switching PC should land on this route's boot surface, not
-    // linger on the connect PC list. Hide shell chrome until projects resolve.
+    // Keep an exit available while the selected PC is still connecting.
     if (projectsBooting) {
       return Scaffold(
-        body: SessionContentBootLoading(
-          semanticLabel: context.l10n.commonLoading,
-          continueFromLaunchSplash: false,
+        body: Stack(
+          fit: StackFit.expand,
+          children: [
+            SessionContentBootLoading(
+              semanticLabel: context.l10n.commonLoading,
+              continueFromLaunchSplash: false,
+            ),
+            Align(
+              alignment: Alignment.bottomCenter,
+              child: SafeArea(
+                minimum: const EdgeInsets.all(16),
+                child: TextButton.icon(
+                  onPressed: () => context.go('/connect'),
+                  icon: const Icon(EcoIcons.desktop),
+                  label: Text(context.l10n.toolbarSwitchPc),
+                ),
+              ),
+            ),
+          ],
         ),
       );
     }

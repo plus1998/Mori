@@ -2,10 +2,15 @@ import 'dart:async';
 
 import 'package:eco_mobile/app.dart';
 import 'package:eco_mobile/core/providers/app_providers.dart';
+import 'package:eco_mobile/core/providers/app_session.dart';
 import 'package:eco_mobile/core/providers/desktop_auto_connect_provider.dart';
 import 'package:eco_mobile/core/storage/credential_store.dart';
 import 'package:eco_mobile/core/utils/center_server_auth.dart';
+import 'package:eco_mobile/features/home/home_screen.dart';
 import 'package:eco_mobile/features/home/setup_status.dart';
+import 'package:eco_mobile/features/projects/project_providers.dart';
+import 'package:eco_mobile/features/threads/thread_providers.dart';
+import 'package:eco_mobile/l10n/generated/app_localizations.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -216,6 +221,55 @@ void main() {
         router.configuration.buildTopLevelGoRouterState(matches),
       ),
       '/connect',
+    );
+  });
+
+  testWidgets('can switch PCs while the auto-connected list is loading', (
+    tester,
+  ) async {
+    final container = ProviderContainer(
+      overrides: [
+        appSessionProvider.overrideWith((ref) async {}),
+        credentialsProvider.overrideWith((ref) async => _credentials),
+        setupOverviewProvider.overrideWithValue(
+          SetupOverview(
+            steps: _overview.steps,
+            readyForThreads: false,
+            selectedDesktopId: _overview.selectedDesktopId,
+            isBootstrapping: true,
+          ),
+        ),
+        desktopAutoConnectBootstrapProvider.overrideWithValue(_enabled),
+        desktopRpcProvider.overrideWithValue(null),
+        displayProjectsProvider.overrideWithValue(const AsyncLoading()),
+      ],
+    );
+    addTearDown(container.dispose);
+    final router = container.read(appRouterProvider);
+    await container.read(credentialsProvider.future);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp.router(
+          routerConfig: router,
+          locale: const Locale('en'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(router.routeInformationProvider.value.uri.path, '/threads');
+    await tester.tap(find.text('Switch PC'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+
+    expect(router.routeInformationProvider.value.uri.path, '/connect');
+    expect(find.byType(HomeScreen), findsOneWidget);
+    expect(
+      container.read(desktopAutoConnectPreferenceProvider).enabled,
+      isTrue,
     );
   });
 }
