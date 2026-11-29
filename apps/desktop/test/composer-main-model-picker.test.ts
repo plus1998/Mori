@@ -1,7 +1,7 @@
 import { codexQuotaPeriod, codexQuotaResetAt } from "../src/renderer/codex-quota-reminder";
 import { expect, test } from "bun:test";
 import { associateOAuthModelEfforts, buildMainModelProviderOptions, modelPickerAccountMode, resolvePickerThinkingEffort,
-  thinkingEffortsForModel } from "../src/renderer/ComposerMainModelPicker";
+  shouldAutoFetchCodexCatalog, thinkingEffortsForModel } from "../src/renderer/ComposerMainModelPicker";
 import type { CandidateModelView, CommitModelOptionView } from "../src/shared/ipc";
 
 test("Login subagents inherit the process account while OAuth roles select their own account", () => {
@@ -109,4 +109,19 @@ test("the Login picker preserves explicit Fast availability from the catalog", (
     { modelId: "unknown", displayName: "Unknown model" },
   ], true).find(provider => provider.id === "login")!;
   expect(login.models.map(model => model.supportsFast)).toEqual([true, false, undefined]);
+});
+
+test("auto-fetches Codex catalog only when no models and no fetchedAt are cached", () => {
+  expect(shouldAutoFetchCodexCatalog({
+    models: [],
+    status: { sourceUrl: "https://example.test", remoteCount: 0, manualCount: 0 },
+  })).toBe(true);
+  expect(shouldAutoFetchCodexCatalog({
+    models: [],
+    status: { sourceUrl: "https://example.test", remoteCount: 0, manualCount: 0, fetchedAt: 1000 },
+  })).toBe(false);
+  expect(shouldAutoFetchCodexCatalog({
+    models: [{ modelId: "gpt-6.1-sol", displayName: "Sol", reasoningEfforts: [], hidden: false, origin: "remote" }],
+    status: { sourceUrl: "https://example.test", remoteCount: 1, manualCount: 0 },
+  })).toBe(false);
 });

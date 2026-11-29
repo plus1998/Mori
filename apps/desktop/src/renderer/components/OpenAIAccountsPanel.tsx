@@ -44,7 +44,6 @@ import type {
 } from "../../shared/openai-account";
 import { type AppLocale, formatAppDateTime } from "../../shared/locale";
 import { AccountUsageHistoryButton } from "./AccountUsageHistoryDialog";
-import { AccountModelCatalogSection } from "./AccountModelCatalogSection";
 import { CodexExternalLoginDialog } from "./CodexExternalLoginDialog";
 import { CodexAccountSharingDialog } from "./CodexAccountSharingDialog";
 import { SharedCodexAccountCard } from "./SharedCodexAccountCard";
@@ -151,7 +150,8 @@ function OpenAIAccountsContent({ onError, data, onOpenConnection }: {
   const [wakeDialogAccountId, setWakeDialogAccountId] = useState<string | null>(null);
   const wakeDialogRef = useRef<HTMLDialogElement>(null);
   const [wakeModels, setWakeModels] = useState<CodexModelCatalogSnapshot["models"]>([]);
-  const onCatalogSnapshot = useCallback((snapshot: CodexModelCatalogSnapshot) => setWakeModels(snapshot.models), []);
+  const wakeModelsAutoFetchedRef = useRef(false);
+  const [wakeModelsNeedsInitialFetch, setWakeModelsNeedsInitialFetch] = useState(false);
   const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
   const [clearBrowserAccount, setClearBrowserAccount] = useState<OpenAIAccount>();
   const [statusMenu, setStatusMenu] = useState<{ accountId: string; kind: "web" | "codex" } | null>(null);
@@ -209,6 +209,32 @@ function OpenAIAccountsContent({ onError, data, onOpenConnection }: {
     });
     return () => { cancelled = true; };
   }, [eco]);
+
+  useEffect(() => {
+    if (!eco?.getCodexModelCatalog) return;
+    let cancelled = false;
+    void eco.getCodexModelCatalog().then((snapshot) => {
+      if (cancelled) return;
+      setWakeModels(snapshot.models);
+      setWakeModelsNeedsInitialFetch(snapshot.status.fetchedAt === undefined && snapshot.models.length === 0);
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [eco]);
+
+  useEffect(() => {
+    if (!eco?.refreshCodexModelCatalog || (!wakePanelOpen && !wakeDialogAccountId)) return;
+    if (!wakeModelsNeedsInitialFetch || wakeModelsAutoFetchedRef.current) return;
+    wakeModelsAutoFetchedRef.current = true;
+    let cancelled = false;
+    void eco.refreshCodexModelCatalog().then((snapshot) => {
+      if (cancelled) return;
+      setWakeModels(snapshot.models);
+      setWakeModelsNeedsInitialFetch(false);
+    }).catch((error) => {
+      if (!cancelled) setWakeModelError(error instanceof Error ? error.message : String(error));
+    });
+    return () => { cancelled = true; };
+  }, [eco, wakePanelOpen, wakeDialogAccountId, wakeModelsNeedsInitialFetch]);
 
   async function refreshAccountMetadata(accountId: string, kind: "subscription" | "resetCredits") {
     if (!eco) return;
@@ -691,7 +717,6 @@ function OpenAIAccountsContent({ onError, data, onOpenConnection }: {
           <h2>{t("settings.models.tab.openaiAccounts")}</h2>
         </div>
         <div className="codex-account-header-actions">
-          <AccountModelCatalogSection onSnapshot={onCatalogSnapshot} />
           <button
             type="button"
             className="settings-primary-button"

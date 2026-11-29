@@ -827,8 +827,8 @@ const api = {
   }>> {
     return ipcRenderer.invoke(IPC_CHANNELS.chatGptSubscriptionAccountsList);
   },
-  chatGptSubscriptionAccountModelsList(accountId: string): Promise<Array<{ id: string; displayName?: string }>> {
-    return ipcRenderer.invoke(IPC_CHANNELS.chatGptSubscriptionAccountModelsList, accountId);
+  chatGptSubscriptionAccountModelsList(accountId: string, force?: boolean): Promise<Array<{ id: string; displayName?: string }>> {
+    return ipcRenderer.invoke(IPC_CHANNELS.chatGptSubscriptionAccountModelsList, accountId, force);
   },
   accountUsageHistory(query: AccountUsageQuery): Promise<AccountUsageHistory> {
     return ipcRenderer.invoke(IPC_CHANNELS.accountUsageHistory, query);

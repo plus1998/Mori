@@ -8565,11 +8565,18 @@ async function registerIpcHandlers(): Promise<void> {
     const service = await getChatGptSubscriptionService();
     return service.listAccounts();
   });
-  registerDesktopCommand(IPC_CHANNELS.chatGptSubscriptionAccountModelsList, async (accountId: unknown) => {
-    if (typeof accountId !== "string" || !accountId.trim()) throw new Error("请先选择 ChatGPT OAuth 账号。");
-    const service = await getChatGptSubscriptionService();
-    return service.listModels(accountId.trim());
-  });
+  registerDesktopCommand(
+    IPC_CHANNELS.chatGptSubscriptionAccountModelsList,
+    async (accountId: unknown, force?: unknown) => {
+      if (typeof accountId !== "string" || !accountId.trim()) throw new Error("请先选择 ChatGPT OAuth 账号。");
+      const { models, refreshed } = await getChatGptModelCatalogService().listAccountModels(
+        accountId.trim(),
+        { force: force === true },
+      );
+      if (refreshed) emitSettingsUpdated();
+      return models.map((model) => ({ id: model.modelId, displayName: model.displayName }));
+    },
+  );
 
   registerDesktopCommand(IPC_CHANNELS.accountUsageHistory, (query: AccountUsageQuery) => accountUsageStore.history(query));
   registerDesktopCommand(IPC_CHANNELS.projectSearchTerms, async (payload: unknown) => {
@@ -8620,6 +8627,7 @@ async function registerIpcHandlers(): Promise<void> {
     async (payload: { accountId: string }) => {
       const service = await getChatGptSubscriptionService();
       await service.deleteAccount(payload.accountId);
+      await getChatGptModelCatalogService().clearAccountModels(payload.accountId).catch(() => {});
       emitSettingsUpdated();
       return { success: true };
     },
@@ -8646,6 +8654,7 @@ async function registerIpcHandlers(): Promise<void> {
   ): void => {
     void login.result
       .then((account) => {
+        void getChatGptModelCatalogService().clearAccountModels(account.accountId).catch(() => {});
         BrowserWindow.getAllWindows().forEach((win) => {
           if (!win.isDestroyed()) {
             win.webContents.send("chatgpt-subscription:login-result", { success: true, account });
@@ -8745,6 +8754,7 @@ async function registerIpcHandlers(): Promise<void> {
           loginSettled = true;
           closeProxy();
           if (authWindow && !authWindow.isDestroyed()) authWindow.close();
+          void getChatGptModelCatalogService().clearAccountModels(account.accountId).catch(() => {});
           BrowserWindow.getAllWindows().forEach((win) => {
             if (!win.isDestroyed())
               win.webContents.send("chatgpt-subscription:login-result", { success: true, account });

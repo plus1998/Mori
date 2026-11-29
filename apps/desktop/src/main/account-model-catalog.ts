@@ -17,6 +17,11 @@ import {
 const ACCOUNT_MODEL_CATALOG_FETCH_TIMEOUT_MS = 15_000;
 const ACCOUNT_MODEL_CATALOG_DOCUMENT_VERSION = 2;
 
+interface CachedAccountModelList {
+  models: CodexCatalogModelView[];
+  fetchedAt: number;
+}
+
 interface AccountModelCatalogDocument {
   version: number;
   sourceUrl: string;
@@ -26,6 +31,7 @@ interface AccountModelCatalogDocument {
   manual: CodexCatalogModelView[];
   pricing: Record<string, CodexApiPricing>;
   pricingFetchedAt?: number;
+  accountModels?: Record<string, CachedAccountModelList>;
 }
 
 export interface AccountModelCatalogServiceOptions {
@@ -47,7 +53,8 @@ export class AccountModelCatalogService {
   private readonly now: () => number;
   private document: AccountModelCatalogDocument | undefined;
   private loading: Promise<AccountModelCatalogDocument> | undefined;
-  private fetching: Promise<void> | undefined;
+  private readonly fetchingByKey = new Map<string, Promise<void>>();
+  private persistChain: Promise<void> = Promise.resolve();
 
   constructor(private readonly options: AccountModelCatalogServiceOptions) {
     this.sourceUrl = options.sourceUrl;
@@ -98,6 +105,49 @@ export class AccountModelCatalogService {
     return selectVisibleModels(document);
   }
 
+  /**
+   * Read per-account models from disk cache; fetches models and official pricing
+   * automatically on the first uncached read or when `force` is true.
+   */
+  async listAccountModels(
+    accountId: string,
+    options?: { force?: boolean },
+  ): Promise<{ models: CodexCatalogModelView[]; refreshed: boolean }> {
+    const trimmed = accountId.trim();
+    if (!trimmed) {
+      throw new Error("Account ID is required.");
+    }
+    const document = await this.ensureDocument();
+    const cached = document.accountModels?.[trimmed];
+    if (!options?.force && cached && cached.models.length > 0) {
+      return { models: selectAccountModels(document, cached.models), refreshed: false };
+    }
+    await this.fetchInto(document, trimmed);
+    const updated = document.accountModels?.[trimmed];
+    return {
+      models: selectAccountModels(document, updated?.models ?? document.remote),
+      refreshed: true,
+    };
+  }
+
+  /** Clear one account's cached model list without discarding shared pricing or other accounts. */
+  async clearAccountModels(accountId: string): Promise<boolean> {
+    const trimmed = accountId.trim();
+    if (!trimmed) return false;
+    const document = await this.ensureDocument();
+    let removed = false;
+    await this.serializePersist(async () => {
+      if (!document.accountModels?.[trimmed]) return;
+      delete document.accountModels[trimmed];
+      if (Object.keys(document.accountModels).length === 0) {
+        delete document.accountModels;
+      }
+      await this.persist(document);
+      removed = true;
+    });
+    return removed;
+  }
+
   async getStatus(): Promise<CodexModelCatalogStatusView> {
     const document = await this.ensureDocument();
     const status: CodexModelCatalogStatusView = {
@@ -136,8 +186,10 @@ export class AccountModelCatalogService {
       hidden: false,
       origin: "manual",
     };
-    document.manual.push(entry);
-    await this.persist(document);
+    await this.serializePersist(async () => {
+      document.manual.push(entry);
+      await this.persist(document);
+    });
     return { ...entry };
   }
 
@@ -145,13 +197,15 @@ export class AccountModelCatalogService {
   async removeManualModel(modelId: string): Promise<boolean> {
     const trimmed = modelId.trim();
     const document = await this.ensureDocument();
-    const index = document.manual.findIndex((entry) => entry.modelId === trimmed);
-    if (index < 0) {
-      return false;
-    }
-    document.manual.splice(index, 1);
-    await this.persist(document);
-    return true;
+    let removed = false;
+    await this.serializePersist(async () => {
+      const index = document.manual.findIndex((entry) => entry.modelId === trimmed);
+      if (index < 0) return;
+      document.manual.splice(index, 1);
+      await this.persist(document);
+      removed = true;
+    });
+    return removed;
   }
 
   private async ensureDocument(): Promise<AccountModelCatalogDocument> {
@@ -203,13 +257,15 @@ export class AccountModelCatalogService {
   }
 
   private async fetchInto(document: AccountModelCatalogDocument, accountId?: string): Promise<void> {
-    if (this.fetching) return this.fetching;
-    const request = this.fetchAndPersist(document, accountId);
-    this.fetching = request;
+    const key = accountId?.trim() ?? "";
+    const existing = this.fetchingByKey.get(key);
+    if (existing) return existing;
+    const request = this.fetchAndPersist(document, key || undefined);
+    this.fetchingByKey.set(key, request);
     try {
       await request;
     } finally {
-      if (this.fetching === request) this.fetching = undefined;
+      if (this.fetchingByKey.get(key) === request) this.fetchingByKey.delete(key);
     }
   }
 
@@ -228,29 +284,49 @@ export class AccountModelCatalogService {
         read(this.pricingSourceUrl, "text/markdown", "官方 API 价格"),
       ]);
       const pricing = parseOpenAiApiPricing(pricingMarkdown);
-      const windows = (models: readonly CodexCatalogModelView[]) =>
-        JSON.stringify(models.map((model) => [model.modelId, model.contextWindow]).sort());
-      const contextChanged = windows(document.remote) !== windows(remote);
-      const refreshed: AccountModelCatalogDocument = {
-        ...document,
-        remote,
-        pricing,
-        fetchedAt: this.now(),
-        pricingFetchedAt: this.now(),
-      };
-      delete refreshed.lastError;
-      await this.persist(refreshed);
-      Object.assign(document, refreshed);
-      delete document.lastError;
+      const fetchedAt = this.now();
+      let contextChanged = false;
+      await this.serializePersist(async () => {
+        const windows = (models: readonly CodexCatalogModelView[]) =>
+          JSON.stringify(models.map((model) => [model.modelId, model.contextWindow]).sort());
+        contextChanged = windows(document.remote) !== windows(remote);
+        const accountModels = accountId
+          ? {
+              ...(document.accountModels ?? {}),
+              [accountId]: { models: remote, fetchedAt },
+            }
+          : document.accountModels;
+        const refreshed: AccountModelCatalogDocument = {
+          ...document,
+          remote,
+          pricing,
+          fetchedAt,
+          pricingFetchedAt: fetchedAt,
+          ...(accountModels ? { accountModels } : {}),
+        };
+        delete refreshed.lastError;
+        await this.persist(refreshed);
+        Object.assign(document, refreshed);
+        delete document.lastError;
+      });
       if (contextChanged) this.options.onContextWindowsChanged?.();
     } catch (error) {
       controller.abort();
-      document.lastError = error instanceof Error ? error.message : String(error);
-      await this.persist(document);
+      const message = error instanceof Error ? error.message : String(error);
+      await this.serializePersist(async () => {
+        document.lastError = message;
+        await this.persist(document);
+      });
       throw error;
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  private async serializePersist(operation: () => Promise<void>): Promise<void> {
+    const run = this.persistChain.catch(() => {}).then(operation);
+    this.persistChain = run;
+    await run;
   }
 
   private async persist(document: AccountModelCatalogDocument): Promise<void> {
@@ -274,6 +350,24 @@ function selectVisibleModels(document: AccountModelCatalogDocument): CodexCatalo
     }
     return left.modelId.localeCompare(right.modelId);
   });
+}
+
+function selectAccountModels(
+  document: AccountModelCatalogDocument,
+  remoteModels: readonly CodexCatalogModelView[],
+): CodexCatalogModelView[] {
+  const seen = new Set<string>();
+  const combined: CodexCatalogModelView[] = [];
+  for (const entry of [...remoteModels.filter((item) => !item.hidden), ...document.manual]) {
+    if (seen.has(entry.modelId)) continue;
+    seen.add(entry.modelId);
+    combined.push({
+      ...entry,
+      reasoningEfforts: [...entry.reasoningEfforts],
+      ...(document.pricing[entry.modelId] && { apiPricing: structuredClone(document.pricing[entry.modelId]) }),
+    });
+  }
+  return combined;
 }
 
 function normalizeCachedDocument(value: unknown, sourceUrl: string): AccountModelCatalogDocument {
@@ -310,6 +404,25 @@ function normalizeCachedDocument(value: unknown, sourceUrl: string): AccountMode
       .filter(isRecord)
       .map((entry) => normalizeCachedEntry(entry, "manual"))
       .filter((entry) => entry.modelId);
+  }
+  if (isRecord(value.accountModels)) {
+    const accountModels: Record<string, CachedAccountModelList> = {};
+    for (const [accountId, cached] of Object.entries(value.accountModels)) {
+      const trimmedId = accountId.trim();
+      if (!trimmedId || !isRecord(cached) || !Array.isArray(cached.models)) continue;
+      const entryFetchedAt = readFiniteNumber(cached.fetchedAt);
+      if (entryFetchedAt === undefined) continue;
+      const models = cached.models
+        .filter(isRecord)
+        .map((entry) => normalizeCachedEntry(entry, "remote"))
+        .filter((entry) => entry.modelId);
+      if (models.length > 0) {
+        accountModels[trimmedId] = { models, fetchedAt: entryFetchedAt };
+      }
+    }
+    if (Object.keys(accountModels).length > 0) {
+      document.accountModels = accountModels;
+    }
   }
   return document;
 }

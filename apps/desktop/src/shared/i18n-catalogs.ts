@@ -2053,7 +2053,7 @@ export const i18nCatalogs = {
       "settings.chatgptAccounts.testModel": "测试模型",
       "settings.chatgptAccounts.fetchingModels": "获取模型中…",
       "settings.chatgptAccounts.chooseModel": "请选择模型",
-      "settings.chatgptAccounts.refetchModels": "刷新模型与价格",
+      "settings.chatgptAccounts.refetchModels": "刷新模型",
       "settings.chatgptAccounts.notEligibleTestNotice":
         "此账号上次被官方判定为订阅共享资格不可用。本次测试会直接向官方接口验证。",
       "settings.chatgptAccounts.testing": "测试中…",

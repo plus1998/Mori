@@ -103,6 +103,10 @@ export function buildMainModelProviderOptions(
   ];
 }
 
+export function shouldAutoFetchCodexCatalog(catalog: CodexModelCatalogSnapshot): boolean {
+  return catalog.status.fetchedAt === undefined && catalog.models.length === 0;
+}
+
 export function ComposerMainModelPicker({
   anchorRef,
   model,
@@ -121,7 +125,7 @@ export function ComposerMainModelPicker({
   mainAccountId,
   onClear,
   onManageAccounts,
-  allowModelRefresh = false,
+  allowModelRefresh = true,
   providerOptions,
 }: {
   anchorRef: RefObject<HTMLElement | null>;
@@ -172,10 +176,12 @@ export function ComposerMainModelPicker({
   const [oauthAccounts, setOauthAccounts] = useState<Account[]>([]);
   const [oauthAccountsLoaded, setOauthAccountsLoaded] = useState(false);
   const [loginModels, setLoginModels] = useState<CodexModelCatalogSnapshot["models"]>([]);
+  const [loginCatalogNeedsInitialFetch, setLoginCatalogNeedsInitialFetch] = useState(false);
+  const loginAutoFetchAttemptedRef = useRef(false);
   const loginModelsRefreshInFlight = useRef(false);
   const [loginModelsRefreshing, setLoginModelsRefreshing] = useState(false);
   const [accountModels, setAccountModels] = useState<{ accountId: string; models: PickerModel[] }>();
-  const [oauthModelsRefreshRequest, setOauthModelsRefreshRequest] = useState(0);
+  const oauthModelsRequestIdRef = useRef(0);
   const [ultrafast, setUltrafast] = useState<{ accountId: string; modelIds: string[]; error?: string }>();
   const [accountModelsLoading, setAccountModelsLoading] = useState(false);
   const switchAccountIntent = useRef(false);
@@ -279,6 +285,7 @@ export function ComposerMainModelPicker({
     });
     if (readLoginModels) load("loginModels", eco.getCodexModelCatalog(), (catalog) => {
       setLoginModels(catalog.models.filter((entry) => !entry.hidden));
+      setLoginCatalogNeedsInitialFetch(shouldAutoFetchCodexCatalog(catalog));
     });
 
     return () => { cancelled = true; };
@@ -293,6 +300,7 @@ export function ComposerMainModelPicker({
     try {
       const catalog = await eco.refreshCodexModelCatalog();
       setLoginModels(catalog.models.filter((entry) => !entry.hidden));
+      setLoginCatalogNeedsInitialFetch(false);
     } catch (cause) {
       setLoadErrors((current) => ({
         ...current,
@@ -303,6 +311,18 @@ export function ComposerMainModelPicker({
       setLoginModelsRefreshing(false);
     }
   };
+
+  useEffect(() => {
+    if (!open) {
+      loginAutoFetchAttemptedRef.current = false;
+      return;
+    }
+    if (managedCatalog || (source !== "login" && source !== "oauth")) return;
+    if (!loginCatalogNeedsInitialFetch || loadingData.has("loginModels")) return;
+    if (loginAutoFetchAttemptedRef.current || loginModelsRefreshInFlight.current) return;
+    loginAutoFetchAttemptedRef.current = true;
+    void refreshLoginModels();
+  }, [open, managedCatalog, source, loginCatalogNeedsInitialFetch, loadingData]);
 
   useEffect(() => {
     if (!open || !includeLogin || source !== "login" || purpose !== "main" || !accountId || !window.eco) return;
@@ -398,7 +418,7 @@ export function ComposerMainModelPicker({
   const unavailableSpeed = speedTier === "ultrafast" && ultrafastForAccount && !supportsUltrafast;
 
   const supportedEfforts = thinkingEffortsForModel(activeModel, candidateCapabilities);
-  const capabilitiesLoading = Boolean((source === "oauth" && loadingData.has("loginModels")) ||
+  const capabilitiesLoading = Boolean((source === "oauth" && (loadingData.has("loginModels") || loginModelsRefreshing)) ||
     (source !== "oauth" && activeModel?.candidateModelId &&
       !candidateCapabilities[activeModel.candidateModelId] && !capabilitySettled.has(source)));
   const sliderDisabled = capabilitiesLoading || Boolean(activeModel && supportedEfforts.length === 0);
@@ -489,23 +509,24 @@ export function ComposerMainModelPicker({
   const currentSelection = useRef({ activeChoice, readOnly, saveChoice });
   currentSelection.current = { activeChoice, readOnly, saveChoice };
 
-  useEffect(() => {
-    if (!open || source !== "oauth" || !accountId || !window.eco) return;
-    let cancelled = false;
+  const loadOAuthModels = (targetAccountId: string, force: boolean) => {
+    const eco = window.eco;
+    if (!eco || !targetAccountId) return;
+    const requestId = ++oauthModelsRequestIdRef.current;
     setAccountModelsLoading(true);
     setError(undefined);
-    void window.eco.chatGptSubscriptionAccountModelsList(accountId).then((models) => {
-      if (cancelled) return;
+    void eco.chatGptSubscriptionAccountModelsList(targetAccountId, force).then((models) => {
+      if (oauthModelsRequestIdRef.current !== requestId) return;
       const entries = models.map((entry) => ({ id: entry.id,
         name: entry.displayName ?? entry.id,
         ...(purpose !== "main" ? { candidateModelId: `account:eco-coding-chatgpt:${encodeURIComponent(entry.id)}` } : {}),
       }));
-      setAccountModels({ accountId, models: entries });
+      setAccountModels({ accountId: targetAccountId, models: entries });
       const { activeChoice: currentChoice, readOnly: browseOnly, saveChoice: saveCurrentChoice } = currentSelection.current;
       if (switchAccountIntent.current && !browseOnly && currentChoice?.providerId === "eco-coding-chatgpt") {
         const supported = entries.find((entry) => entry.id === currentChoice.modelId);
         if (supported) {
-          const choice = { ...currentChoice, accountId,
+          const choice = { ...currentChoice, accountId: targetAccountId,
             ...(supported.candidateModelId ? { candidateModelId: supported.candidateModelId } : {}) };
           setActiveChoice(choice);
           void saveCurrentChoice(choice);
@@ -516,12 +537,24 @@ export function ComposerMainModelPicker({
       }
       switchAccountIntent.current = false;
     }).catch((cause: unknown) => {
-      if (!cancelled) {
+      if (oauthModelsRequestIdRef.current === requestId) {
         setError(cause instanceof Error ? cause.message : String(cause));
       }
-    }).finally(() => { if (!cancelled) setAccountModelsLoading(false); });
-    return () => { cancelled = true; };
-  }, [open, source, accountId, purpose, oauthModelsRefreshRequest]);
+    }).finally(() => {
+      if (oauthModelsRequestIdRef.current === requestId) {
+        setAccountModelsLoading(false);
+      }
+    });
+  };
+
+  useEffect(() => {
+    if (!open || source !== "oauth" || !accountId || !window.eco) return;
+    loadOAuthModels(accountId, false);
+    return () => {
+      oauthModelsRequestIdRef.current += 1;
+      setAccountModelsLoading(false);
+    };
+  }, [open, source, accountId, purpose]);
 
   const chooseEffort = (effort: ThinkingEffort) => {
     if (readOnly) return;
@@ -678,8 +711,8 @@ export function ComposerMainModelPicker({
               onClick={() => { setOpen(false); onManageAccounts(); }}>{t("composer.mainPicker.manageAccounts")}</button> : null}
           </div> : null}
           <ComposerModelPickerHeading
-            onRefresh={!allowModelRefresh ? undefined : source === "login" ? () => void refreshLoginModels()
-              : source === "oauth" ? () => setOauthModelsRefreshRequest((request) => request + 1) : undefined}
+            onRefresh={!allowModelRefresh || managedCatalog ? undefined : source === "login" ? () => void refreshLoginModels()
+              : source === "oauth" ? () => loadOAuthModels(accountId, true) : undefined}
             loading={modelsLoading}
             refreshDisabled={disabled || (source === "oauth" && !accounts.some((account) => account.id === accountId && account.available))}
           />

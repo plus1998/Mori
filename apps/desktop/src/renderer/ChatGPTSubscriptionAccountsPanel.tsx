@@ -1,6 +1,4 @@
-import type { CodexModelCatalogSnapshot } from "../shared/models";
 import { AccountUsageHistoryButton } from "./components/AccountUsageHistoryDialog";
-import { AccountModelCatalogSection } from "./components/AccountModelCatalogSection";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Copy, ExternalLink, Globe2, KeyRound, MoreHorizontal, Plus, RefreshCw, ShieldCheck, Trash2, UserRound, X } from "lucide-react";
@@ -79,7 +77,7 @@ export function ChatGPTSubscriptionAccountsPanel({
   const menuTriggerRef = useRef<HTMLButtonElement | null>(null);
   const dialogRef = useRef<HTMLFormElement>(null);
   const handledInitialAccountIdRef = useRef<string | undefined>(undefined);
-  const catalogVersionRef = useRef(0);
+  const modelsRequestIdRef = useRef(0);
 
   const refresh = useCallback(async () => {
     if (!window.eco?.chatGptSubscriptionAccountsList) return;
@@ -93,46 +91,42 @@ export function ChatGPTSubscriptionAccountsPanel({
     }
   }, []);
 
-  const applyCatalogSnapshot = useCallback((snapshot: CodexModelCatalogSnapshot) => {
-    catalogVersionRef.current += 1;
-    const next = snapshot.models.map((model) => ({ id: model.modelId, displayName: model.displayName }));
-    setModels(next);
-    setModelsError(snapshot.status.lastError);
-    setSelectedModel((current) => next.some((model) => model.id === current) ? current : next[0]?.id ?? "");
-  }, []);
-
-  const loadModels = useCallback(async () => {
-    if (!window.eco?.getChatGptModelCatalog) return;
-    const version = catalogVersionRef.current;
-    try {
-      const snapshot = await window.eco.getChatGptModelCatalog();
-      if (version === catalogVersionRef.current) applyCatalogSnapshot(snapshot);
-    } catch (error) {
-      if (version === catalogVersionRef.current) setModelsError(error instanceof Error ? error.message : String(error));
-    }
-  }, [applyCatalogSnapshot]);
-
-  const refreshModels = useCallback(async (accountId?: string) => {
-    if (!window.eco?.refreshChatGptModelCatalog) return;
+  const loadAccountModels = useCallback(async (accountId: string, force = false) => {
+    if (!window.eco?.chatGptSubscriptionAccountModelsList) return;
+    const requestId = ++modelsRequestIdRef.current;
     setModelsLoading(true);
     setModelsError(undefined);
     try {
-      applyCatalogSnapshot(await window.eco.refreshChatGptModelCatalog(accountId));
+      const next = await window.eco.chatGptSubscriptionAccountModelsList(accountId, force);
+      if (modelsRequestIdRef.current !== requestId) return;
+      setModels(next);
+      setSelectedModel((current) => next.some((model) => model.id === current) ? current : next[0]?.id ?? "");
     } catch (error) {
-      setModelsError(error instanceof Error ? error.message : String(error));
+      if (modelsRequestIdRef.current === requestId) {
+        setModelsError(error instanceof Error ? error.message : String(error));
+      }
     } finally {
-      setModelsLoading(false);
+      if (modelsRequestIdRef.current === requestId) setModelsLoading(false);
     }
-  }, [applyCatalogSnapshot]);
+  }, []);
 
   useEffect(() => {
     void refresh();
-    void loadModels();
     return window.eco?.onChatGptSubscriptionLoginResult((result) => {
       setMessage(result.success ? undefined : result.message || t("settings.chatgptAccounts.authFailed"));
       void refresh();
     });
-  }, [refresh, loadModels, t]);
+  }, [refresh, t]);
+
+  useEffect(() => {
+    if (!testDialog) {
+      modelsRequestIdRef.current += 1;
+      setModelsLoading(false);
+      setModelsError(undefined);
+      return;
+    }
+    void loadAccountModels(testDialog.accountId, false);
+  }, [testDialog?.accountId, loadAccountModels]);
 
   useEffect(() => {
     const targetAccountId = initialAccountId?.trim();
@@ -153,9 +147,8 @@ export function ChatGPTSubscriptionAccountsPanel({
     handledInitialAccountIdRef.current = targetAccountId;
     setTestResult(undefined);
     setTestDialog(account);
-    void loadModels();
     onInitialAccountHandled?.();
-  }, [accounts, initialAccountId, onInitialAccountHandled, loadModels, t]);
+  }, [accounts, initialAccountId, onInitialAccountHandled, t]);
 
   useEffect(() => {
     if (!dialog && !proxyAccount && !testDialog) return;
@@ -223,7 +216,6 @@ export function ChatGPTSubscriptionAccountsPanel({
       } else {
         const result = await window.eco.chatGptSubscriptionAccountLogin(account.accountId);
         if (!result.success) throw new Error(result.message);
-        await loadModels();
       }
     } catch (error) { setMessage(error instanceof Error ? error.message : String(error)); }
     finally { setBusy(false); }
@@ -307,7 +299,6 @@ export function ChatGPTSubscriptionAccountsPanel({
           <h2>{t("settings.models.tab.chatgptAccounts")}</h2>
         </div>
         <div className="chatgpt-header-actions">
-          <AccountModelCatalogSection kind="chatgpt" onSnapshot={applyCatalogSnapshot} />
           <button type="button" className="settings-primary-button" disabled={busy} onClick={openAddDialog}><Plus size={15} /> {t("settings.chatgptAccounts.addAccount")}</button>
         </div>
         <p className="chatgpt-subscription-description"><ShieldCheck size={14} />{t("settings.chatgptAccounts.description")}</p>
@@ -326,7 +317,6 @@ export function ChatGPTSubscriptionAccountsPanel({
 
       {message ? <p className="chatgpt-notice" role="status">{message}</p> : null}
       {accountsError ? <p className="chatgpt-notice is-error" role="alert">{accountsError}</p> : null}
-      {modelsError ? <p className="chatgpt-notice is-error" role="alert">{t("settings.chatgptAccounts.modelsSyncFailed", { message: modelsError })}</p> : null}
       {accounts.length === 0 ? (
         <div className="chatgpt-empty-state">
           <UserRound size={24} />
@@ -384,7 +374,7 @@ export function ChatGPTSubscriptionAccountsPanel({
               <p className="chatgpt-test-description">{t("settings.chatgptAccounts.testDescription", { name: testDialog.displayName })}</p>
               <div className="chatgpt-test-model-section">
                 <label className="mcp-field"><span className="mcp-field-label">{t("settings.chatgptAccounts.testModel")}</span><select className="mcp-field-input" value={selectedModel} onChange={(event) => { setSelectedModel(event.target.value); setTestResult(undefined); }} disabled={busy || modelsLoading || !models.length} autoFocus><option value="">{modelsLoading ? t("settings.chatgptAccounts.fetchingModels") : t("settings.chatgptAccounts.chooseModel")}</option>{models.map((model) => <option key={model.id} value={model.id}>{model.displayName || model.id}</option>)}</select></label>
-                <button type="button" className="chatgpt-inline-link chatgpt-test-refresh-link" disabled={busy || modelsLoading} onClick={() => void refreshModels(testDialog.accountId)}><RefreshCw size={13} />{t("settings.chatgptAccounts.refetchModels")}</button>
+                <button type="button" className="chatgpt-inline-link chatgpt-test-refresh-link" disabled={busy || modelsLoading} onClick={() => void loadAccountModels(testDialog.accountId, true)}><RefreshCw size={13} />{t("settings.chatgptAccounts.refetchModels")}</button>
               </div>
               {modelsError ? <p className="chatgpt-notice is-error" role="alert">{modelsError}</p> : null}
               {testDialog.status === "not_eligible" ? <p className="chatgpt-notice">{t("settings.chatgptAccounts.notEligibleTestNotice")}</p> : null}

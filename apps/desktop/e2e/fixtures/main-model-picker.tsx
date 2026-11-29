@@ -70,9 +70,9 @@ Object.assign(window, {
     async getChatGptModelCatalog() {
       return holdCatalogs ? never() : catalog("OAuth local model");
     },
-    async chatGptSubscriptionAccountModelsList(accountId: string) {
+    async chatGptSubscriptionAccountModelsList(accountId: string, force?: boolean) {
       if (accountId !== "oauth-account") throw new Error("Unexpected OAuth account");
-      remoteModelReads += 1;
+      if (force || remoteModelReads === 0) remoteModelReads += 1;
       if (pending === "oauth-models") return new Promise((_resolve, reject) => { rejectOauthCatalog = reject; });
       const id = remoteModelReads === 1 ? "OAuth local model" : "OAuth refreshed model";
       return holdCatalogs ? never() : [{ id, displayName: id }];
