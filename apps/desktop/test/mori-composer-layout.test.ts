@@ -17,7 +17,6 @@ test("Mori and project conversations use the same Composer and Feed components",
   expect(mori).toContain("<ConversationChatShell");
   expect(source("FloatingConversation.tsx")).toContain("<ConversationChatShell");
   expect(mori).not.toContain("<textarea");
-  expect(mori).toContain('t("moriUi.moriAssistant.queueHint")');
 });
 
 test("Mori session controls and its browser entry share the workspace cards", () => {

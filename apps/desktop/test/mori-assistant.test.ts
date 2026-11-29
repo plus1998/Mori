@@ -2251,7 +2251,13 @@ test("ordinary conversation shows thinking then replying, clears on completion a
   const f = await fixture();
   try {
     const running = f.service.send("activity-chat", "desktop", "activity-chat");
-    await waitForActivity(f.service, "正在思考");
+    const thinking = await waitForActivity(f.service, "正在思考");
+    const v2 = f.conversations.conversationV2();
+    const prompt = v2.getMessage(thinking.currentThreadId!, "mori-user-activity-chat")!;
+    const run = v2.getRun(thinking.currentThreadId!, "mori-run-activity-chat")!;
+    expect(prompt.status).toBe("final");
+    expect(prompt.occurredAt).toBe(run.startedAt);
+    expect(prompt.versionSeq).toBeLessThan(run.versionSeq);
     await fs.writeFile(path.join(f.root, "activity-reply"), "");
     const replying = await waitForActivity(f.service, "正在回复");
     expect(f.conversations.conversationV2().toolsPage(replying.currentThreadId!, "mori-run-activity-chat").tools).toEqual([]);

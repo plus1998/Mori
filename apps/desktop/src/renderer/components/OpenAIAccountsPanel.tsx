@@ -1,5 +1,6 @@
 import { AccountQuotaSummary } from "./AccountQuotaSummary";
 import { LoginAccountEditor, LoginAccountProfileFields } from "./LoginAccountEditor";
+import { ClearAccountBrowserCacheDialog } from "./ClearAccountBrowserCacheDialog";
 import { codexQuotaPeriod } from "../codex-quota-reminder";
 import { AccountWakeBatchesPanel } from "./AccountWakeBatchesPanel";
 import { canUseOpenAIAccountCredentials, canUseOpenAIAccountWebCredentials } from "../../shared/openai-account";
@@ -11,6 +12,7 @@ import { createPortal } from "react-dom";
 import {
   Plus,
   Trash2,
+  Eraser,
   Check,
   Loader2,
   LogIn,
@@ -151,6 +153,7 @@ function OpenAIAccountsContent({ onError, data, onOpenConnection }: {
   const [wakeModels, setWakeModels] = useState<CodexModelCatalogSnapshot["models"]>([]);
   const onCatalogSnapshot = useCallback((snapshot: CodexModelCatalogSnapshot) => setWakeModels(snapshot.models), []);
   const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
+  const [clearBrowserAccount, setClearBrowserAccount] = useState<OpenAIAccount>();
   const [statusMenu, setStatusMenu] = useState<{ accountId: string; kind: "web" | "codex" } | null>(null);
   const [accountActionsOpen, setAccountActionsOpen] = useState(false);
   const [menuPos, setMenuPos] = useState<{ top: number; left: number }>({
@@ -1215,6 +1218,15 @@ function OpenAIAccountsContent({ onError, data, onOpenConnection }: {
                           <Pencil size={14} />
                           {t("common.edit")}
                         </button>
+                        <button type="button" role="menuitem" className="account-action-item"
+                          disabled={busy || loggingInId === account.id}
+                          onClick={() => {
+                            setMenuOpenId(null);
+                            setClearBrowserAccount(account);
+                          }}>
+                          <Eraser size={14} />
+                          {t("settings.openaiAccounts.clearBrowserCache")}
+                        </button>
                         <button
                           type="button"
                           role="menuitem"
@@ -1295,6 +1307,8 @@ function OpenAIAccountsContent({ onError, data, onOpenConnection }: {
 
       {sharingAccountId !== undefined ? <CodexAccountSharingDialog accounts={accounts} initialAccountId={sharingAccountId}
         onClose={() => setSharingAccountId(undefined)} onOpenConnection={onOpenConnection} /> : null}
+      {clearBrowserAccount && <ClearAccountBrowserCacheDialog provider="codex" account={clearBrowserAccount}
+        onClose={() => setClearBrowserAccount(undefined)} />}
       {externalLoginId ? <CodexExternalLoginDialog accountId={externalLoginId} onClose={() => setExternalLoginId(null)} /> : null}
 
       {/* Manual auth inline editor */}

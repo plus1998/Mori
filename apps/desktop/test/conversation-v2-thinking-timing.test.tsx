@@ -44,6 +44,59 @@ function renderFeed(store: ConversationV2Store) {
   );
 }
 
+test("Mori shows its opening prompt before the run heading and uses one live status row", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    const store = new ConversationV2Store(db);
+    store.initialize();
+    const conversationId = "mori-feed";
+    const turnId = "mori-run-example";
+    const messageId = "mori-user-example";
+    const prompt = "检查余额";
+    store.appendRuntime({
+      conversationId, eventId: "previous-prompt", type: "message.created", messageId: "previous",
+      occurredAt: "2026-10-15T00:00:00.000Z", payload: { role: "user", status: "final", body: "你好" },
+    });
+    store.sendMessage({
+      principalId: "mori-assistant", conversationId, clientCommandId: "example", messageId, turnId, text: prompt,
+    });
+    // Reproduce the event order already written by earlier Mori versions.
+    store.appendBatch([
+      { conversationId, eventId: "started", type: "run.started", turnId, runId: turnId, occurredAt: start, payload: {} },
+      { conversationId, eventId: "delivered", type: "message.finalized", turnId, messageId, occurredAt: firstContent, payload: {} },
+    ]);
+    const render = (liveActivityLabel: string) =>
+      renderLocalized(createElement(ActivityLogView, {
+        conversationV2: installConversationV2Bootstrap(store.bootstrap(conversationId)),
+        liveActivityLabel,
+      }), "zh-CN");
+    for (const label of ["正在连接", "正在思考", "正在回复"]) {
+      const html = render(label);
+      expect(html.match(/role="status"/g)).toHaveLength(1);
+      expect(html.match(/class="run-log-turn-status"/g)).toHaveLength(1);
+      expect(html).toContain(label);
+      expect(html.indexOf(prompt)).toBeLessThan(html.indexOf('class="run-log-turn-status"'));
+      expect(html.indexOf('class="run-log-turn-status"')).toBeLessThan(html.indexOf(label));
+    }
+    store.appendRuntime({
+      conversationId, eventId: "answer", type: "message.created", turnId, runId: turnId, messageId: "answer",
+      occurredAt: end, payload: { role: "assistant", channel: "answer", status: "final", body: "余额已查到" },
+    });
+    const replying = render("正在回复");
+    expect(replying.match(/class="run-log-turn-status"/g)).toHaveLength(1);
+    expect(replying.indexOf(prompt)).toBeLessThan(replying.indexOf('class="run-log-turn-status"'));
+    store.appendRuntime({
+      conversationId, eventId: "completed", type: "run.completed", turnId, runId: turnId, occurredAt: end, payload: {},
+    });
+    const completed = render("正在回复");
+    expect(completed).not.toContain("正在回复");
+    expect(completed).toContain("余额已查到");
+    expect(completed.indexOf(prompt)).toBeLessThan(completed.indexOf('class="run-log-turn-status"'));
+  } finally {
+    db.close();
+  }
+});
+
 test("thinking duration survives provider conversion, live sync, reload and read-model replay", () => {
   const db = new DatabaseSync(":memory:");
   try {

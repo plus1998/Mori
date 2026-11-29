@@ -693,6 +693,8 @@ export interface ActivityLogViewProps {
   conversationV2?: ConversationV2RendererState;
   userMessageLabels?: Readonly<Record<string, string>> | undefined;
   showQueuedUserMessages?: boolean | undefined;
+  /** Host-provided status for the current conversation's live Feed row. */
+  liveActivityLabel?: string;
   /** The host's projection of the same V2 state, shared with its navigator/panels. */
   conversationV2Projection?: ThreadRunProjectionSnapshot;
   agentDisplayNames?: RuntimeAgentDisplayNames;
@@ -972,14 +974,25 @@ export function buildConversationV2OnlyProjection(
 ): ThreadRunProjectionSnapshot {
   const at = thread?.createdAt ?? "1970-01-01T00:00:00.000Z";
   const runs = [...conversationV2.runs.values()].sort((left, right) => left.versionSeq - right.versionSeq);
-  const attempts: ThreadRunProjectionAttempt[] = runs.map((run) => ({
-    attemptId: run.runId,
-    phase: "execution",
-    retryIndex: run.retryOfRunId ? 1 : 0,
-    status: conversationV2RunStatusToAttemptStatus(run.status),
-    startedAt: run.startedAt ?? at,
-    ...(run.endedAt ? { endedAt: run.endedAt } : {}),
-  }));
+  const attempts: ThreadRunProjectionAttempt[] = runs.map((run) => {
+    // Mori uses the command id for both the opening prompt and its run. Older
+    // Mori turns acknowledged the prompt after run.started, so the Feed also
+    // needs the prompt identity to place the heading.
+    const openingPrompt = run.runId.startsWith("mori-run-")
+      ? conversationV2.messages.get(`mori-user-${run.runId.slice("mori-run-".length)}`)
+      : undefined;
+    return {
+      attemptId: run.runId,
+      phase: "execution",
+      retryIndex: run.retryOfRunId ? 1 : 0,
+      status: conversationV2RunStatusToAttemptStatus(run.status),
+      startedAt: run.startedAt ?? at,
+      ...(run.endedAt ? { endedAt: run.endedAt } : {}),
+      ...(openingPrompt?.role === "user" && openingPrompt.status === "final" && openingPrompt.turnId === run.turnId
+        ? { openingPromptMessageId: openingPrompt.messageId }
+        : {}),
+    };
+  });
   const attemptById = new Map(attempts.map((attempt) => [attempt.attemptId, attempt]));
 
   const sortedTools = [...conversationV2.tools.values()].sort(
@@ -2043,6 +2056,7 @@ export const ActivityLogView = memo(function ActivityLogView(props: ActivityLogV
         onFeedEndAnchorChange: props.onFeedEndAnchorChange,
       })}
       feedUserDetached={props.feedUserDetached ?? false}
+      {...(props.liveActivityLabel && { liveActivityLabel: props.liveActivityLabel })}
       {...(props.onLoadProjectionDetail && {
         onLoadProjectionDetail: props.onLoadProjectionDetail,
       })}
@@ -2074,6 +2088,7 @@ function ConversationV2ProjectionActivityLogViewImpl({
   onComposerAgentSilenceChange,
   onFeedEndAnchorChange,
   feedUserDetached = false,
+  liveActivityLabel,
   agentDisplayNames,
   agentThemes,
   onLoadProjectionDetail,
@@ -2105,6 +2120,7 @@ function ConversationV2ProjectionActivityLogViewImpl({
   onComposerAgentSilenceChange?: (silent: boolean) => void;
   onFeedEndAnchorChange?: (endAnchored: boolean) => void;
   feedUserDetached?: boolean;
+  liveActivityLabel?: string;
   thinkingDisplayMode?: ThinkingDisplayMode;
 }) {
   useTranslation();
@@ -2416,9 +2432,11 @@ function ConversationV2ProjectionActivityLogViewImpl({
   */
   const activeTailVisible =
     conversationActive &&
-    (waitingThinkingVisible || Boolean(toolWritingIndicator) || Boolean(thread?.cancelling)) &&
     !runningContextCompactionVisible &&
-    (writingTakesLiveSlot || thinkingTakesLiveSlot || (!runningToolVisible && !latestContentIsToolGroup));
+    (liveActivityLabel
+      ? !runningToolVisible
+      : (waitingThinkingVisible || Boolean(toolWritingIndicator) || Boolean(thread?.cancelling)) &&
+        (writingTakesLiveSlot || thinkingTakesLiveSlot || (!runningToolVisible && !latestContentIsToolGroup)));
   // The live tail is a row of the Feed, not decoration appended after it. The
   // virtualizer keeps the bottom pinned only for geometry it measures, so a tail
   // rendered outside the window pushes the newest output out of view.
@@ -2517,15 +2535,12 @@ function ConversationV2ProjectionActivityLogViewImpl({
       );
     }
     if (section.kind === "active-tail") {
+      const label = liveActivityLabel ?? toolWritingLabel ?? liveReasoningStageLabel;
       return (
         <RunLogActiveTail
           stopping={Boolean(thread?.cancelling)}
-          writing={Boolean(toolWritingLabel)}
-          {...(toolWritingLabel
-            ? { label: toolWritingLabel }
-            : liveReasoningStageLabel
-              ? { label: liveReasoningStageLabel }
-              : {})}
+          spinner={Boolean(liveActivityLabel || toolWritingLabel)}
+          {...(label && { label })}
         />
       );
     }
@@ -6002,13 +6017,12 @@ function isRunningContextCompactionFeedEntry(entry: ThreadRunProjectionMainFeedE
 function RunLogActiveTail({
   stopping = false,
   label,
-  writing = false,
+  spinner = false,
 }: {
   stopping?: boolean;
   /** Live Summary tip label; when waiting without tip, defaults to「正在思考」. */
   label?: string;
-  /** The wait is the model writing a tool call — the tail is about to become a tool row. */
-  writing?: boolean;
+  spinner?: boolean;
 }) {
   // Single WaitingThinkingBlock instance: stopping > tip label > default「正在思考」.
   const statusLabel = stopping ? i18n.t("activity.stopping") : label?.trim() ? label.trim() : undefined;
@@ -6017,7 +6031,7 @@ function RunLogActiveTail({
       <WaitingThinkingBlock
         active
         {...(statusLabel ? { label: statusLabel } : {})}
-        {...(writing && !stopping ? { spinner: true } : {})}
+        spinner={spinner && !stopping}
       />
     </div>
   );

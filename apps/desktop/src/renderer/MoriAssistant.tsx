@@ -1132,6 +1132,7 @@ export function MoriAssistantPanel({
     return labels;
   }, [conversationFeed, snapshot?.sourceByMessage, t]);
   const hasMessages = Boolean(conversationFeed?.messages.size);
+  const liveActivityLabel = snapshot?.activeThreadId === sessionId ? snapshot?.activity : undefined;
   const settings = snapshot?.settings;
   const model = settings ? {
     providerId: settings.modelSource === "chatgpt" ? "openai" : settings.providerId,
@@ -1278,22 +1279,18 @@ export function MoriAssistantPanel({
           </SettingsButton>
         </p>
       )}
-      {conversationFeed && hasMessages ? (
+      {conversationFeed && (hasMessages || liveActivityLabel) ? (
         <Suspense fallback={null}>
-          <LazyActivityLogView key={sessionId} conversationV2={conversationFeed} userMessageLabels={messageLabels} showQueuedUserMessages feedUserDetached={awayFromEnd}
-            onFeedEndAnchorChange={endAnchored => { feedEndAnchored.current = endAnchored; }} />
-        </Suspense>
-      ) : null}
-      {snapshot?.activity ? (
-        <div className="mori-activity" role="status">
-          <LoaderCircle
-            strokeWidth={ICON_STROKE}
-            aria-hidden
-            size={ICON_SIZE.sm}
-            className="spinning"
+          <LazyActivityLogView
+            key={sessionId}
+            conversationV2={conversationFeed}
+            userMessageLabels={messageLabels}
+            showQueuedUserMessages
+            feedUserDetached={awayFromEnd}
+            {...(liveActivityLabel && { liveActivityLabel })}
+            onFeedEndAnchorChange={endAnchored => { feedEndAnchored.current = endAnchored; }}
           />
-          {snapshot.activity}
-        </div>
+        </Suspense>
       ) : null}
       {snapshot?.tasks.length ? (
         <details className="mori-tasks" aria-label={t("moriUi.moriAssistant.tasksLabel")}>
@@ -1494,7 +1491,6 @@ export function MoriAssistantPanel({
                 </button>
               </div>
             </div>
-            {busy ? <p className="composer-hint" role="status">{t("moriUi.moriAssistant.queueHint")}</p> : null}
           </div>
         </ComposerSurface>
       </div>

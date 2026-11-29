@@ -1116,9 +1116,6 @@
   font-size: 13px;
   font-weight: 500;
 }
-.mori-activity > svg {
-  flex: none;
-}
 .mori-panel .mori-tasks .mori-task {
   border-radius: 8px;
 }

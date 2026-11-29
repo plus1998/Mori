@@ -1,10 +1,11 @@
-import { ChevronDown, Globe2, KeyRound, Link2, Loader2, LogIn, MoreHorizontal, Pencil, Plus, Power, RefreshCw, Search, Trash2, Upload, X } from "lucide-react";
+import { ChevronDown, Eraser, Globe2, KeyRound, Link2, Loader2, LogIn, MoreHorizontal, Pencil, Plus, Power, RefreshCw, Search, Trash2, Upload, X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import type { CursorAccountQuotaResult, CursorApiKeyInput, CursorApiKeyView } from "../shared/ipc";
 import type { OpenAIAccountProxyMode } from "../shared/openai-account";
 import { AccountQuotaSummary } from "./components/AccountQuotaSummary";
+import { ClearAccountBrowserCacheDialog } from "./components/ClearAccountBrowserCacheDialog";
 import { CursorExternalLoginDialog } from "./components/CursorExternalLoginDialog";
 import { LoginAccountProxyFields } from "./components/LoginAccountEditor";
 import "./components/openai-account-cards.css";
@@ -48,6 +49,7 @@ export function CursorApiKeysPanel({ busy = false, revision = 0 }: CursorApiKeys
   const [statusFilter, setStatusFilter] = useState<"all" | "enabled" | "disabled">("all");
   const [quotas, setQuotas] = useState<Record<string, QuotaState>>({});
   const [accountMenu, setAccountMenu] = useState<AccountMenu>();
+  const [clearBrowserAccount, setClearBrowserAccount] = useState<CursorApiKeyView>();
   const disabled = busy || loading || mutating;
   const refreshingQuota = Object.values(quotas).some((quota) => quota.loading);
   const enabledCount = accounts.filter((account) => account.enabled).length;
@@ -457,6 +459,10 @@ export function CursorApiKeysPanel({ busy = false, revision = 0 }: CursorApiKeys
                               <Pencil size={14} />
                               {t("settings.cursorApiKeys.edit")}
                             </button>
+                            <button type="button" role="menuitem" className="codex-account-actions-menu-item"
+                              disabled={disabled || quotaState?.loading} onClick={() => setClearBrowserAccount(account)}>
+                              <Eraser size={14} />{t("settings.openaiAccounts.clearBrowserCache")}
+                            </button>
                             <button
                               type="button"
                               role="menuitem"
@@ -590,6 +596,12 @@ export function CursorApiKeysPanel({ busy = false, revision = 0 }: CursorApiKeys
           </div>
         </div>, document.body,
       ) : null}
+      {clearBrowserAccount && <ClearAccountBrowserCacheDialog provider="cursor" account={clearBrowserAccount}
+        onClose={() => setClearBrowserAccount(undefined)} onCleared={id => setQuotas(current => {
+          const next = { ...current };
+          delete next[id];
+          return next;
+        })} />}
     </section>
   );
 }

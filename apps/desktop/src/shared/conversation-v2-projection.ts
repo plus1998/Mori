@@ -66,6 +66,8 @@ export interface ThreadRunProjectionAttempt {
   status: ThreadRunProjectionAttemptStatus;
   startedAt: string;
   endedAt?: string;
+  /** The user message that opened this attempt, when explicitly known. */
+  openingPromptMessageId?: string;
 }
 
 export interface ThreadRunProjectionAgent {

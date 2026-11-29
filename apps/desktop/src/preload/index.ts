@@ -522,6 +522,9 @@ const api = {
   openCursorAccountWeb(id: string): Promise<void> {
     return ipcRenderer.invoke(IPC_CHANNELS.cursorAccountOpenWeb, id);
   },
+  clearAccountBrowserCache(provider: import("../shared/ipc").AccountBrowserProvider, id: string): Promise<void> {
+    return ipcRenderer.invoke(IPC_CHANNELS.accountBrowserClearCache, provider, id);
+  },
   startCursorExternalLogin(id: string): Promise<string> {
     return ipcRenderer.invoke(IPC_CHANNELS.cursorExternalLoginStart, id);
   },

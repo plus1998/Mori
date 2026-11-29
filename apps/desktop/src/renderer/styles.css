@@ -10383,7 +10383,7 @@ button.integrated-web-search-clear-key:disabled {
   border-radius: 50%;
   background: var(--codex-blue);
 }
-.codex-catalog-dialog.codex-wake-dialog {
+.codex-catalog-dialog:is(.codex-wake-dialog, .account-browser-cache-dialog) {
   width: min(440px, calc(100vw - 48px));
 }
 

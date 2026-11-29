@@ -931,6 +931,7 @@ import {
 } from "./notification-settings-store";
 import { OpenAIAccountAssistant } from "./openai-account-assistant";
 import { OpenAIAccountBrowser, isOpenAIAccountBackgroundWindow } from "./openai-account-browser";
+import { AccountBrowserStorage } from "./account-browser-storage";
 import { installCodexAuthCompletionGuard } from "./codex-auth-completion-guard";
 import type { OpenAIAccount, OpenAIAccountService } from "./openai-account-service";
 import { resolveOrchestrationGuardrails } from "./orchestration-run-budget";
@@ -4420,7 +4421,7 @@ app
       },
     });
     modelManagementGateway = new ModelManagementMcpGateway(modelManagementService);
-    registerIpcHandlers();
+    await registerIpcHandlers();
     schedulingService.start();
     if (centerServerClient.getSnapshot().settings.enabled) {
       void centerServerClient.start();
@@ -6372,7 +6373,7 @@ async function deleteManagedCandidateModel(id: unknown) {
   return { ok: true as const };
 }
 
-function registerIpcHandlers(): void {
+async function registerIpcHandlers(): Promise<void> {
   registerDesktopCommand(IPC_CHANNELS.displayControlGet, () => displayControl.getState());
   registerDesktopCommand(IPC_CHANNELS.displayControlSet, (input: import("../shared/display-control").DisplayControlChange) => displayControl.set(input));
   registerDesktopCommand(IPC_CHANNELS.projectTodoList, () => projectTodoStore.list());
@@ -6549,7 +6550,7 @@ function registerIpcHandlers(): void {
     if (typeof payload !== "string" || !payload.trim()) throw new Error("Cursor API Key ID 无效。");
     const browserId = cursorBrowserAccountId(payload);
     await accountBrowser.run(browserId, async () => {
-      await accountBrowser.clear(browserId);
+      await accountBrowser.remove(browserId);
       cursorApiKeyStore.remove(payload);
     });
     return { ok: true as const };
@@ -8913,6 +8914,9 @@ function registerIpcHandlers(): void {
   const geminiWebUrl = "https://gemini.google.com/app";
   const antigravityWebPartition = (id: string) => `persist:mori-gemini-web-${id}`;
   const claudeBrowserPartition = (id: string) => `persist:mori-${id}`;
+  const accountBrowserStorage = new AccountBrowserStorage(app.getPath("userData"), app.getPath("sessionData"));
+  const reportBrowserStorageError = (error: unknown) => logEcoDiag("account-browser-storage.cleanup.failed", { error: errorMessage(error) });
+  await accountBrowserStorage.cleanRetiredProfiles(reportBrowserStorageError).catch(reportBrowserStorageError);
   const claudeLogin: ClaudeLoginService = new ClaudeLoginService(
     path.join(app.getPath("userData"), "claude-login"),
     () => {
@@ -8931,7 +8935,7 @@ function registerIpcHandlers(): void {
         await assistant.open(id, "claude");
       },
       clear: id => accountBrowser.run(id, async () => {
-        await accountBrowser.clear(id);
+        await accountBrowser.remove(id);
         requireAccountAssistant().closeAccount(id);
       }),
     },
@@ -8939,16 +8943,22 @@ function registerIpcHandlers(): void {
     {
       open: id => accountBrowser.open(id, "https://claude.ai/", prepareAccountLoginBrowser),
       hasSession: async id => {
-        const cookies = await session.fromPartition(claudeBrowserPartition(id)).cookies.get({ name: "sessionKey" });
+        const cookies = await accountBrowser.readCookies(id, { name: "sessionKey" });
         return cookies.some(cookie => cookie.value && /^\.?claude\.(?:ai|com)$/u.test(cookie.domain ?? ""));
       },
-      clear: id => accountBrowser.run(id, () => accountBrowser.clear(id)),
+      clear: (id, replace) => accountBrowser.run(id, async () => {
+        if (replace) {
+          await accountBrowser.replace(id, () => requireAccountAssistant().closeAccount(id));
+        } else {
+          await accountBrowser.clear(id);
+        }
+      }),
     },
   );
   openaiAccountAssistant = new OpenAIAccountAssistant({
     getClaudeBrowserSession: async (accountId) => {
       if (!isClaudeLoginAccountId(accountId)) throw new Error("Claude 账号 ID 无效。");
-      return accountBrowser.run(accountId, () => accountBrowser.getSession(accountId));
+      return accountBrowser.getSession(accountId);
     },
     getDetails: async (accountId, target) => {
       if (!isOpenAIAccountAssistantTarget(target) || (target === "claude") !== isClaudeLoginAccountId(accountId)) {
@@ -8982,6 +8992,7 @@ function registerIpcHandlers(): void {
     return openaiAccountAssistant;
   };
   const accountBrowser = new OpenAIAccountBrowser({
+    storage: accountBrowserStorage,
     getProfile: async accountId => {
       if (isAntigravityAccountId(accountId)) {
         const { name, proxyMode, proxyUrl } = await antigravityAccounts.profile(accountId);
@@ -9042,7 +9053,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.antigravityAccountsList, async () => {
     const accounts = await antigravityAccounts.list();
     return Promise.all(accounts.map(async account => {
-      const cookies = await session.fromPartition(antigravityWebPartition(account.id)).cookies.get({ url: geminiWebUrl });
+      const cookies = await accountBrowser.readCookies(account.id, { url: geminiWebUrl });
       const webHasSession = cookies.some(cookie => Boolean(cookie.value) && /^\.?google\.com$/u.test(cookie.domain ?? "") &&
         ["SID", "__Secure-1PSID", "__Secure-3PSID"].includes(cookie.name));
       return { ...account, webHasSession };
@@ -9061,7 +9072,7 @@ function registerIpcHandlers(): void {
     if (!isAntigravityAccountId(id)) throw new Error("Antigravity account ID is invalid.");
     await accountBrowser.run(id, () => antigravityAccounts.deleteAccount(id, async () => {
       stopAntigravityAccountRuns(id, "Antigravity account deleted");
-      await accountBrowser.clear(id);
+      await accountBrowser.remove(id);
     }));
   });
   ipcMain.handle(IPC_CHANNELS.antigravityOpenWeb, async (_event, id: unknown) => {
@@ -9071,6 +9082,32 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.antigravityClearWeb, async (_event, id: unknown) => {
     if (!isAntigravityAccountId(id)) throw new Error("Antigravity account ID is invalid.");
     await accountBrowser.run(id, () => accountBrowser.clear(id));
+  });
+  registerDesktopCommand(IPC_CHANNELS.accountBrowserClearCache, async (provider: unknown, id: unknown) => {
+    if (typeof id !== "string" || !id.trim()) throw new Error("账号 ID 无效。");
+    switch (provider) {
+      case "claude":
+        return claudeLogin.logoutWeb(id, true);
+      case "cursor": {
+        const browserId = cursorBrowserAccountId(id);
+        return accountBrowser.run(browserId, () => accountBrowser.replace(browserId));
+      }
+      case "antigravity":
+        if (!isAntigravityAccountId(id)) throw new Error("Antigravity account ID is invalid.");
+        return accountBrowser.run(id, () => accountBrowser.replace(id));
+      case "codex": {
+        const svc = await getOpenAIAccountService();
+        return accountBrowser.run(id, async () => {
+          await svc.getBrowserDataPath(id);
+          await accountBrowser.replace(id, () => {
+            requireAccountAssistant().closeAccount(id);
+            svc.saveWebAuth(id, undefined);
+          });
+        });
+      }
+      default:
+        throw new Error("无效的账号浏览器类型。");
+    }
   });
   registerDesktopCommand(IPC_CHANNELS.cursorAccountQueryQuota, async (id: unknown) => {
     if (typeof id !== "string" || !id.trim()) throw new Error("Cursor 账号 ID 无效。");
@@ -9316,7 +9353,7 @@ function registerIpcHandlers(): void {
     const svc = await getOpenAIAccountService();
     await codexAccountSharing?.revokeAccount(payload.accountId);
     await accountBrowser.run(payload.accountId, async () => {
-      await accountBrowser.clear(payload.accountId);
+      await accountBrowser.remove(payload.accountId);
       requireAccountAssistant().closeAccount(payload.accountId);
       await svc.deleteAccount(payload.accountId);
     });
@@ -9578,7 +9615,8 @@ function registerIpcHandlers(): void {
         (await getOpenAIAccountService()).saveImageQuota(id, authJson, quota),
     },
     async account => connectCodexImageAccount(account,
-      account.webAuth && account.authJson === webAuthJson(account.webAuth) ? await accountBrowser.getSession(account.id) : undefined),
+      account.webAuth && account.authJson === webAuthJson(account.webAuth)
+        ? await accountBrowser.run(account.id, () => accountBrowser.getSession(account.id)) : undefined),
   );
   app.once("before-quit", () => {
     void disposeCodexImageConnections();

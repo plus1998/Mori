@@ -3,6 +3,7 @@ import { ACCOUNT_BROWSER_USER_AGENT } from "./account-login-locale";
 import type { AccountBrowserPage } from "./account-browser-page";
 import fs from "node:fs/promises";
 import { ChatGptWebSessionError, parseChatGptWebSession } from "./chatgpt-web-session";
+import type { AccountBrowserStorage } from "./account-browser-storage";
 
 type AccountBrowserProfile = ({ path: string } | { partition: string }) & {
   name: string;
@@ -25,12 +26,25 @@ export class OpenAIAccountBrowser {
   private readonly pages = new Map<string, AccountBrowserPage>();
 
   constructor(private readonly deps: {
+    storage: AccountBrowserStorage;
     getProfile: (accountId: string) => Promise<AccountBrowserProfile>;
     configureProxy: (session: Session, proxyMode: string, proxyUrl?: string) => Promise<() => void>;
     openPage: (input: { accountId: string; name: string; session: Session; windowed: boolean; presentationLocked: boolean; siteTitle?: string; allowNavigation?: (url: string) => boolean }) => Promise<AccountBrowserPage>;
     closePages: (accountId: string) => Promise<void>;
     reportError: (error: unknown) => void;
   }) {}
+
+  private async getProfile(accountId: string): Promise<AccountBrowserProfile> {
+    const profile = await this.deps.getProfile(accountId);
+    const path = await this.deps.storage.activePath(accountId);
+    if (!path) return profile;
+    const { name, proxyMode, proxyUrl, siteTitle } = profile;
+    return { path, name, proxyMode, ...(proxyUrl ? { proxyUrl } : {}), ...(siteTitle ? { siteTitle } : {}) };
+  }
+
+  async readCookies(accountId: string, filter: Electron.CookiesGetFilter): Promise<Electron.Cookie[]> {
+    return this.run(accountId, async () => browserSession(await this.getProfile(accountId)).cookies.get(filter));
+  }
 
   /** Serialize profile setup, tab creation and deletion for each account. */
   run<T>(accountId: string, action: () => Promise<T>): Promise<T> {
@@ -44,7 +58,7 @@ export class OpenAIAccountBrowser {
   }
 
   async getSession(accountId: string): Promise<Session> {
-    const profile = await this.deps.getProfile(accountId);
+    const profile = await this.getProfile(accountId);
     const proxyKey = JSON.stringify([profile.proxyMode, profile.proxyUrl]);
     const existing = this.profiles.get(accountId);
     if (existing?.proxyKey === proxyKey) return existing.session;
@@ -104,7 +118,7 @@ export class OpenAIAccountBrowser {
 
   /** Fetch in an account page so Chromium can renew cookies and handle proxy auth. */
   async readWebSession(accountId: string, expectedEmail?: string, contents?: WebContents) {
-    const ses = await this.getSession(accountId);
+    const ses = contents?.session ?? await this.getSession(accountId);
     const hidden = contents ? undefined : new BrowserWindow({
       show: false, webPreferences: { session: ses, nodeIntegration: false, contextIsolation: true, sandbox: true },
     });
@@ -148,14 +162,14 @@ export class OpenAIAccountBrowser {
     if (this.profiles.has(accountId)) await this.getSession(accountId);
   }
 
-  /** Must run inside run(), before the service removes the account directory. */
-  async clear(accountId: string): Promise<void> {
-    const profile = await this.deps.getProfile(accountId);
+  /** Must run inside run(). */
+  async clear(accountId: string): Promise<string | null> {
+    const profile = await this.getProfile(accountId);
     const entry = this.profiles.get(accountId);
     if (!entry && "path" in profile) {
       try { await fs.stat(profile.path); }
       catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
         throw error;
       }
     }
@@ -170,6 +184,21 @@ export class OpenAIAccountBrowser {
     await ses.cookies.flushStore();
     entry?.releaseProxy();
     this.profiles.delete(accountId);
+    return ses.storagePath;
+  }
+
+  /** Must run inside run(). */
+  async replace(accountId: string, onCleared?: () => void): Promise<void> {
+    const previousPath = await this.clear(accountId);
+    onCleared?.();
+    const path = await this.deps.storage.replace(accountId, previousPath);
+    session.fromPath(path);
+  }
+
+  /** Must run inside run(), before removing the account. */
+  async remove(accountId: string): Promise<void> {
+    const previousPath = await this.clear(accountId);
+    await this.deps.storage.remove(accountId, previousPath);
   }
 
   async dispose(): Promise<void> {

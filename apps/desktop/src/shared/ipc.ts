@@ -28,6 +28,8 @@ import type {
   TtsSettingsSnapshot,
 } from "./tts";
 
+export type AccountBrowserProvider = "codex" | "claude" | "cursor" | "antigravity";
+
 export const IPC_CHANNELS = {
   imageLibraryList: "image-library:list",
   imageLibraryGet: "image-library:get",
@@ -123,6 +125,7 @@ export const IPC_CHANNELS = {
   cursorApiKeysList: "cursor-api-keys:list",
   cursorAccountQueryQuota: "cursor-account:query-quota",
   cursorAccountOpenWeb: "cursor-account:open-web",
+  accountBrowserClearCache: "account-browser:clear-cache",
   antigravityAccountsList: "antigravity:accounts-list",
   antigravityAccountSave: "antigravity:account-save",
   antigravityAccountDelete: "antigravity:account-delete",

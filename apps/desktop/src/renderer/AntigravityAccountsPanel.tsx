@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ChevronDown, Copy, Globe2, KeyRound, Link2, Loader2, LogIn, LogOut, MoreHorizontal, Pencil, Plus, Search, Trash2, X } from "lucide-react";
+import { ChevronDown, Copy, Eraser, Globe2, KeyRound, Link2, Loader2, LogIn, LogOut, MoreHorizontal, Pencil, Plus, Search, Trash2, X } from "lucide-react";
 import "./components/CodexExternalLoginDialog.css";
 import { LoginAccountEditor } from "./components/LoginAccountEditor";
+import { ClearAccountBrowserCacheDialog } from "./components/ClearAccountBrowserCacheDialog";
 import type { AntigravityAccountInput, AntigravityAccountView, AntigravityLoginMode } from "../shared/ipc";
 
 type AccountFilter = "all" | "ready" | "missing";
@@ -16,6 +17,7 @@ export function AntigravityAccountsPanel({ available }: { available: boolean }) 
   const [filter, setFilter] = useState<AccountFilter>("all");
   const [query, setQuery] = useState("");
   const [menu, setMenu] = useState<AccountMenu>();
+  const [clearBrowserAccount, setClearBrowserAccount] = useState<AntigravityAccountView>();
   const menuAnchor = useRef<HTMLDivElement>(null);
   const [signOut, setSignOut] = useState<{ account: AntigravityAccountView; kind: "web" | "cli" | "delete" }>();
   const [editor, setEditor] = useState<AntigravityAccountInput>();
@@ -309,6 +311,10 @@ export function AntigravityAccountsPanel({ available }: { available: boolean }) 
                               <Pencil size={14} />{t("settings.openaiAccounts.editAccount")}
                             </button>
                             <button type="button" role="menuitem" className="codex-account-actions-menu-item"
+                              onClick={() => setClearBrowserAccount(account)}>
+                              <Eraser size={14} />{t("settings.openaiAccounts.clearBrowserCache")}
+                            </button>
+                            <button type="button" role="menuitem" className="codex-account-actions-menu-item"
                               onClick={() => { setError(""); setSignOut({ account, kind: "delete" }); }}>
                               <Trash2 size={14} />{t("common.delete")}
                             </button>
@@ -333,6 +339,8 @@ export function AntigravityAccountsPanel({ available }: { available: boolean }) 
           })}
         </div>
       )}
+      {clearBrowserAccount && <ClearAccountBrowserCacheDialog provider="antigravity" account={clearBrowserAccount}
+        onClose={() => setClearBrowserAccount(undefined)} onCleared={() => void refresh().catch(report)} />}
       {signOut && (
         <div className="settings-modal-backdrop">
           <button type="button" className="settings-modal-backdrop-close" aria-label={t("common.close")} disabled={busy}

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { ChevronDown, Globe2, KeyRound, LifeBuoy, Loader2, LogIn, LogOut, MoreHorizontal, Pencil, Plus, Trash2, UserRound } from "lucide-react";
+import { ChevronDown, Eraser, Globe2, KeyRound, LifeBuoy, Loader2, LogIn, LogOut, MoreHorizontal, Pencil, Plus, Trash2, UserRound } from "lucide-react";
+import { ClearAccountBrowserCacheDialog } from "./components/ClearAccountBrowserCacheDialog";
 import { LoginAccountEditor, LoginAccountProfileFields } from "./components/LoginAccountEditor";
 import { useTranslation } from "react-i18next";
 import type { ClaudeLoginAccount, ClaudeLoginAction, ClaudeLoginProfileInput } from "../shared/claude-login";
@@ -33,6 +34,7 @@ export function ClaudeLoginPanel() {
   const [sessionKeyAccount, setSessionKeyAccount] = useState<string>();
   const [sessionKey, setSessionKey] = useState("");
   const [accountMenu, setAccountMenu] = useState<AccountMenu>();
+  const [clearBrowserAccount, setClearBrowserAccount] = useState<ClaudeLoginAccount>();
 
   async function refresh() {
     setAccounts(await window.eco!.claudeLoginList());
@@ -319,6 +321,10 @@ export function ClaudeLoginPanel() {
                           <button type="button" role="menuitem" className="codex-account-actions-menu-item" disabled={disabled} onClick={() => void openEdit(account)}>
                             <Pencil size={14} />{t("common.edit")}
                           </button>
+                          <button type="button" role="menuitem" className="codex-account-actions-menu-item"
+                            disabled={disabled} onClick={() => setClearBrowserAccount(account)}>
+                            <Eraser size={14} />{t("settings.openaiAccounts.clearBrowserCache")}
+                          </button>
                           <button type="button" role="menuitem" className="codex-account-actions-menu-item" disabled={disabled} onClick={() => setConfirmRemove(account.id)}>
                             <Trash2 size={14} />{t("common.delete")}
                           </button>
@@ -353,6 +359,8 @@ export function ClaudeLoginPanel() {
           );
         })}
       </div>
+      {clearBrowserAccount && <ClearAccountBrowserCacheDialog provider="claude" account={clearBrowserAccount}
+        onClose={() => setClearBrowserAccount(undefined)} onCleared={() => void refresh().catch(showError)} />}
     </section>
   );
 }

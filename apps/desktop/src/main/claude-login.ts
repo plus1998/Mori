@@ -98,7 +98,7 @@ export class ClaudeLoginService {
     private readonly web: {
       open: (id: string) => Promise<void>;
       hasSession: (id: string) => Promise<boolean>;
-      clear: (id: string) => Promise<void>;
+      clear: (id: string, replace: boolean) => Promise<void>;
     },
   ) {}
 
@@ -273,10 +273,10 @@ export class ClaudeLoginService {
     });
   }
 
-  async logoutWeb(id: string): Promise<void> {
+  async logoutWeb(id: string, replace = false): Promise<void> {
     await this.withOperation(id, async () => {
       await this.read(id);
-      await this.web.clear(id);
+      await this.web.clear(id, replace);
     });
   }
 

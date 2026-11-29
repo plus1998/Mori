@@ -611,8 +611,14 @@ export class MoriAssistantService {
     this.activity = "正在连接";
     this.runId = runId;
     this.runAbort = new AbortController();
-    this.append("run.started", threadId, runId, { status: "running" });
-    this.append("message.finalized", threadId, runId, { status: "final" }, userId);
+    const start = { conversationId: threadId, turnId: runId, runId, occurredAt: new Date().toISOString() };
+    this.deps.conversations.conversationV2().appendBatch([
+      {
+        ...start, eventId: `evt_${randomUUID()}`, type: "message.finalized",
+        messageId: userId, payload: { status: "final" },
+      },
+      { ...start, eventId: `evt_${randomUUID()}`, type: "run.started", payload: { status: "running" } },
+    ]);
     this.emit();
     this.deps.conversations.updateThread(threadId, { status: "running", message: "" });
     const excluded = new Set<string>();
