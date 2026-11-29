@@ -17,6 +17,7 @@ import 'package:eco_mobile/core/widgets/eco_action_sheet.dart';
 import 'package:eco_mobile/core/widgets/eco_model_cascade.dart';
 import 'package:eco_mobile/features/composer/composer_context_ring.dart';
 import 'package:eco_mobile/features/composer/composer_controls.dart';
+import 'package:eco_mobile/features/composer/composer_thinking_slider.dart';
 import 'package:eco_mobile/features/composer/composer_toolbar_icon.dart';
 import 'package:eco_mobile/features/composer/session_composer.dart';
 import 'package:eco_mobile/features/scheduling/schedule_editor.dart';
@@ -299,6 +300,36 @@ void main() {
       expect(find.byType(ComposerContextRing), findsNothing);
     },
   );
+
+  testWidgets('Antigravity shows its window with no category breakdown', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      _TestApp(
+        child: ComposerRouteSummary(
+          runtimeConfig: runtimeConfig,
+          threadId: 'agy',
+          coreKind: 'acp',
+          acpAgentId: 'antigravity',
+          canEdit: true,
+          onChanged: (_) {},
+          contextSnapshot: ThreadContextSnapshot.fromJson({
+            'source': 'antigravity',
+            'occupied': 10862,
+            'limit': 1048576,
+            'occupancyPct': 1,
+            'limitsResolved': true,
+            'segments': [],
+          }),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(ComposerContextRing));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('10.9K / 1.0M'), findsOneWidget);
+    expect(find.text('Composition'), findsNothing);
+  });
 
   testWidgets('composer toolbar no longer shows orchestration control', (
     tester,
@@ -1731,6 +1762,7 @@ void main() {
       await openSheet(tester, surface: surface);
       expect(find.text('Model'), findsOneWidget);
       expect(find.text('Reasoning'), findsOneWidget);
+      expect(find.byType(ComposerThinkingSlider), findsOneWidget);
       expect(find.byType(Slider), findsOneWidget);
       expect(tester.takeException(), isNull);
       final option = find.text('Fast');
@@ -1861,6 +1893,9 @@ void main() {
     testWidgets('Antigravity picks and saves models for the active thread', (
       tester,
     ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 720);
+      addTearDown(tester.view.reset);
       final thread = ThreadSummary.fromJson({
         'id': 'thread-1',
         'coreKind': 'acp',
@@ -1919,6 +1954,57 @@ void main() {
         containsPair('antigravityLoginGeneration', 'login_1'),
       );
       expect(rpc.savedConfig, isNot(contains('antigravityThinkingLevel')));
+
+      await tester.tap(find.text('Gemini Flash'));
+      await tester.pumpAndSettle();
+      expect(rpc.thinkingModelId, 'gemini-flash');
+      expect(find.text('Reasoning'), findsOneWidget);
+      expect(find.byType(ComposerThinkingSlider), findsOneWidget);
+      expect(find.text('Balanced'), findsOneWidget);
+      final slider = find.byType(Slider);
+      final sliderRect = tester.getRect(slider);
+      final drag = await tester.startGesture(
+        Offset(sliderRect.right - 24, sliderRect.center.dy),
+      );
+      await drag.moveTo(Offset(sliderRect.left + 24, sliderRect.center.dy));
+      await tester.pump();
+      expect(find.text('Minimal'), findsOneWidget);
+      expect(rpc.savedConfig, isNot(contains('antigravityThinkingLevel')));
+      await drag.up();
+      await tester.pumpAndSettle();
+      expect(
+        rpc.savedConfig,
+        containsPair('antigravityModelId', 'gemini-flash'),
+      );
+      expect(
+        rpc.savedConfig,
+        containsPair('antigravityThinkingLevel', 'minimal'),
+      );
+
+      await tester.tap(find.text('Gemini Flash'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Antigravity default'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Gemini Pro'));
+      await tester.pumpAndSettle();
+      expect(rpc.thinkingModelId, isNull);
+      final defaultSliderRect = tester.getRect(slider);
+      await tester.tapAt(
+        Offset(defaultSliderRect.left + 24, defaultSliderRect.center.dy),
+      );
+      await tester.pumpAndSettle();
+      expect(rpc.savedConfig, containsPair('antigravityModelId', 'gemini-pro'));
+      expect(rpc.savedConfig, containsPair('antigravityThinkingLevel', 'high'));
+      expect(rpc.catalogRequests, 1);
+
+      await tester.tap(find.text('Gemini Pro'));
+      await tester.pumpAndSettle();
+      final priorThinkingRequests = rpc.thinkingRequests;
+      await tester.tap(find.byTooltip('Refresh models'));
+      await tester.pumpAndSettle();
+      expect(rpc.refreshedThreadId, thread.id);
+      expect(rpc.catalogRequests, 2);
+      expect(rpc.thinkingRequests, priorThinkingRequests + 1);
     });
   });
 }
@@ -2020,10 +2106,15 @@ class _AntigravityModelRpc extends DesktopRpc {
 
   final ThreadSummary thread;
   String? catalogThreadId;
+  int catalogRequests = 0;
+  int thinkingRequests = 0;
+  String? refreshedThreadId;
+  String? thinkingModelId;
   Map<String, dynamic>? savedConfig;
 
   @override
   Future<List<AcpModelOption>> listAntigravityModels(String threadId) async {
+    catalogRequests++;
     catalogThreadId = threadId;
     return const [
       AcpModelOption(
@@ -2048,5 +2139,30 @@ class _AntigravityModelRpc extends DesktopRpc {
   }) async {
     savedConfig = runtimeConfig.toJson();
     return thread.copyWith(runtimeConfig: runtimeConfig);
+  }
+
+  @override
+  Future<AntigravityThinkingOptions> getAntigravityThinkingOptions(
+    String threadId, {
+    String? modelId,
+  }) async {
+    thinkingRequests++;
+    thinkingModelId = modelId;
+    return modelId == 'gemini-flash'
+        ? const AntigravityThinkingOptions(
+            modelId: 'gemini-flash',
+            levels: {'minimal': 'Minimal', 'balanced': 'Balanced'},
+            currentLevel: 'balanced',
+          )
+        : const AntigravityThinkingOptions(
+            modelId: 'gemini-pro',
+            levels: {'high': 'High', 'low': 'Low'},
+            currentLevel: 'low',
+          );
+  }
+
+  @override
+  Future<void> refreshAntigravityModels(String threadId) async {
+    refreshedThreadId = threadId;
   }
 }

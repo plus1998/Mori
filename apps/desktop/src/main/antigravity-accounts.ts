@@ -53,6 +53,7 @@ export class AntigravityAccounts {
   private readonly quotaRequests = new Map<string, Promise<AntigravityAccountQuota>>();
   private readonly quotaCache = new Map<string, AntigravityAccountQuota>();
   private readonly catalogRequests = new Map<string, Promise<AntigravityModelCatalog>>();
+  private readonly catalogRefreshes = new Map<string, Promise<AntigravityModelCatalog>>();
 
   constructor(
     private readonly root: string,
@@ -376,35 +377,79 @@ export class AntigravityAccounts {
       throw new Error("Antigravity model ID is invalid.");
     }
     const generation = await this.assertReady(id);
-    const key = createHash("sha256").update(JSON.stringify([generation, modelId])).digest("hex");
-    const cacheFile = path.join(this.accountDir(id), "antigravity-cli", `mori-models-v1-${key}.json`);
-    if (!force) {
-      const refreshing = this.catalogRequests.get(cacheFile);
-      if (refreshing) return refreshing;
-      const cached = await fs.readFile(cacheFile, "utf8").catch((error: NodeJS.ErrnoException) => {
-        if (error.code === "ENOENT") return undefined;
-        throw error;
-      });
-      if (cached !== undefined) {
-        let catalog: AntigravityModelCatalog;
-        try {
-          catalog = JSON.parse(cached);
-        } catch {
-          throw new Error("Antigravity model cache is invalid. Refresh models.");
-        }
-        if (!Array.isArray(catalog?.models) || !catalog.models.length || !Array.isArray(catalog.thinkingLevels)) {
-          throw new Error("Antigravity model cache is invalid. Refresh models.");
-        }
-        await this.assertThreadReady(id, generation);
-        return catalog;
-      }
+    const cacheFile = this.modelCatalogCacheFile(id, generation, modelId);
+    for (let refresh = this.catalogRefreshes.get(id); refresh; refresh = this.catalogRefreshes.get(id)) {
+      const catalog = await refresh;
+      await this.assertThreadReady(id, generation);
+      if (modelId === undefined || modelId === catalog.modelId) return catalog;
+    }
+    if (force && modelId === undefined) {
+      const refresh = this.refreshModelCatalog(id, generation, cacheFile)
+        .finally(() => this.catalogRefreshes.delete(id));
+      this.catalogRefreshes.set(id, refresh);
+      return refresh;
     }
     const existing = this.catalogRequests.get(cacheFile);
     if (existing) return existing;
-    const request = this.fetchModelCatalog(id, generation, cacheFile, modelId)
+    const request = this.loadModelCatalog(id, generation, cacheFile, modelId)
       .finally(() => this.catalogRequests.delete(cacheFile));
     this.catalogRequests.set(cacheFile, request);
     return request;
+  }
+
+  private async loadModelCatalog(
+    id: string, generation: string, cacheFile: string, modelId: string | undefined,
+  ): Promise<AntigravityModelCatalog> {
+    let cached = await this.readModelCatalogCache(cacheFile);
+    if (cached === undefined && modelId !== undefined) {
+      const defaultCatalog = await this.readModelCatalogCache(this.modelCatalogCacheFile(id, generation));
+      if (defaultCatalog?.modelId === modelId) cached = defaultCatalog;
+    }
+    if (!cached) return this.fetchModelCatalog(id, generation, cacheFile, modelId);
+    await this.assertThreadReady(id, generation);
+    return cached;
+  }
+
+  private async refreshModelCatalog(
+    id: string, generation: string, cacheFile: string,
+  ): Promise<AntigravityModelCatalog> {
+    const dir = path.dirname(cacheFile);
+    // Finish earlier writes before clearing the files so an older query cannot restore them.
+    await Promise.allSettled([...this.catalogRequests]
+      .filter(([file]) => path.dirname(file) === dir)
+      .map(([, pending]) => pending));
+    const catalog = await this.fetchModelCatalog(id, generation, cacheFile, undefined);
+    const entries = await fs.readdir(dir, { withFileTypes: true });
+    await this.assertThreadReady(id, generation);
+    await Promise.all(entries
+      .filter(entry => entry.isFile() && /^mori-models-v1-[a-f0-9]{64}\.json$/u.test(entry.name))
+      .map(entry => path.join(dir, entry.name))
+      .filter(file => file !== cacheFile)
+      .map(file => fs.rm(file, { force: true })));
+    return catalog;
+  }
+
+  private modelCatalogCacheFile(id: string, generation: string, modelId?: string): string {
+    const key = createHash("sha256").update(JSON.stringify([generation, modelId])).digest("hex");
+    return path.join(this.accountDir(id), "antigravity-cli", `mori-models-v1-${key}.json`);
+  }
+
+  private async readModelCatalogCache(cacheFile: string): Promise<AntigravityModelCatalog | undefined> {
+    const cached = await fs.readFile(cacheFile, "utf8").catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return undefined;
+      throw error;
+    });
+    if (cached === undefined) return undefined;
+    let catalog: AntigravityModelCatalog;
+    try {
+      catalog = JSON.parse(cached);
+    } catch {
+      throw new Error("Antigravity model cache is invalid. Refresh models.");
+    }
+    if (!Array.isArray(catalog?.models) || !catalog.models.length || !Array.isArray(catalog.thinkingLevels)) {
+      throw new Error("Antigravity model cache is invalid. Refresh models.");
+    }
+    return catalog;
   }
 
   private async fetchModelCatalog(

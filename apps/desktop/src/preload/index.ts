@@ -487,6 +487,11 @@ const api = {
   listAntigravityModels(id: string, modelId?: string, force?: boolean): Promise<import("../shared/ipc").AntigravityModelCatalog> {
     return ipcRenderer.invoke(IPC_CHANNELS.antigravityModelsList, id, modelId, force);
   },
+  onAntigravityModelsRefreshed(callback: (event: { accountId: string }) => void): () => void {
+    const listener = (_event: Electron.IpcRendererEvent, payload: { accountId: string }) => callback(payload);
+    ipcRenderer.on(IPC_CHANNELS.antigravityModelsRefreshed, listener);
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.antigravityModelsRefreshed, listener);
+  },
   listAntigravityAgents(accountId?: string, workspacePath?: string): Promise<import("../shared/ipc").AntigravityAgentsListResult> {
     return ipcRenderer.invoke(IPC_CHANNELS.antigravityAgentsList, accountId, workspacePath);
   },

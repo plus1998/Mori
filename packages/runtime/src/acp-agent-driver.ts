@@ -124,6 +124,7 @@ type AcpLiveTurn = {
   enqueue: (events: AgentEvent[]) => void;
   openToolCalls: number;
   suppressSessionUpdates: boolean;
+  pendingContextUpdate?: { sessionId: string; events: AgentEvent[] };
   planAcceptedThisRun: boolean;
   promptTiming?: {
     startedAt: number;
@@ -365,6 +366,9 @@ export class AcpAgentDriver {
       };
 
       const sessionId = await this.ensureSession(connection, input);
+      const pendingContext = connection.turn.pendingContextUpdate;
+      delete connection.turn.pendingContextUpdate;
+      if (pendingContext?.sessionId === sessionId) enqueue(pendingContext.events);
       const availableModels = connection.availableModels;
 
       yield createAgentEvent({
@@ -1010,6 +1014,19 @@ export class AcpAgentDriver {
         const { sessionId, update } = params as { sessionId?: unknown; update?: { sessionUpdate?: unknown } };
         if (sessionId === connection.sessionId && update?.sessionUpdate === "config_option_update") {
           connection.sessionConfig = update;
+        }
+        if (update?.sessionUpdate === "usage_update") {
+          const turn = connection.turn;
+          if (!turn || typeof sessionId !== "string") return;
+          const events = mapAcpSessionUpdate(params, turn.mapCtx);
+          if (events.length === 0) return;
+          if (!turn.suppressSessionUpdates && connection.sessionId === sessionId) {
+            turn.enqueue(events);
+          } else if (turn.input.resumeSessionId?.trim() === sessionId ||
+            (!turn.input.resumeSessionId && !connection.sessionId)) {
+            turn.pendingContextUpdate = { sessionId, events };
+          }
+          return;
         }
       }
       const turn = connection?.turn;

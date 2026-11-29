@@ -31,6 +31,36 @@ class AcpModelOption {
 
 typedef CursorModelOption = AcpModelOption;
 
+class AntigravityThinkingOptions {
+  const AntigravityThinkingOptions({
+    required this.modelId,
+    required this.levels,
+    this.currentLevel,
+  });
+
+  factory AntigravityThinkingOptions.fromJson(Map<String, dynamic> json) {
+    final modelId = json['modelId'] as String?;
+    final levels = <String, String>{
+      for (final option in json['thinkingLevels'] as List)
+        option['value'] as String: option['label'] as String,
+    };
+    if (levels.isNotEmpty && (modelId == null || modelId.isEmpty)) {
+      throw const FormatException(
+        'Missing model ID for Antigravity thinking levels',
+      );
+    }
+    return AntigravityThinkingOptions(
+      modelId: modelId,
+      levels: levels,
+      currentLevel: json['currentThinkingLevel'] as String?,
+    );
+  }
+
+  final String? modelId;
+  final Map<String, String> levels;
+  final String? currentLevel;
+}
+
 String resolveAcpModelDisplayName(
   List<AcpModelOption> models,
   String? selectedModelId, {

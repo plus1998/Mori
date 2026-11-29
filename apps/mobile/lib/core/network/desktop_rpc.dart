@@ -2388,6 +2388,28 @@ class DesktopRpc implements ReadAloudRemote {
         threadId,
       ], deadlineMs: 45000);
 
+  Future<AntigravityThinkingOptions> getAntigravityThinkingOptions(
+    String threadId, {
+    String? modelId,
+  }) async {
+    final result = await _client.invoke<Map<String, dynamic>>(
+      desktopDeviceId,
+      'antigravity:thread-thinking-levels',
+      [threadId, if (modelId != null) modelId],
+      deadlineMs: 45000,
+    );
+    return AntigravityThinkingOptions.fromJson(result);
+  }
+
+  Future<void> refreshAntigravityModels(String threadId) async {
+    await _client.invoke<bool>(
+      desktopDeviceId,
+      'antigravity:thread-models-refresh',
+      [threadId],
+      deadlineMs: 90000,
+    );
+  }
+
   Future<List<AcpModelOption>> _listAcpModels(
     String channel,
     List<dynamic> args, {

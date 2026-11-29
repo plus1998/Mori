@@ -2471,6 +2471,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get composerAntigravityModelDefault => 'Antigravity default';
 
   @override
+  String get composerRefreshModels => 'Refresh models';
+
+  @override
   String get composerAcpModelDefaultHint =>
       'Same as Cursor CLI\'s current configuration';
 
@@ -2992,6 +2995,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get composerThinkingEffort => 'Reasoning';
+
+  @override
+  String get composerSelectThinkingEffort => 'Select reasoning level';
 
   @override
   String get modelCascadeNoMatch => 'No matching models';

@@ -101,6 +101,7 @@ class ThreadContextInstanceSnapshot {
 
 class ThreadContextSnapshot {
   const ThreadContextSnapshot({
+    this.source,
     this.error,
     required this.occupied,
     required this.limit,
@@ -116,6 +117,7 @@ class ThreadContextSnapshot {
   factory ThreadContextSnapshot.fromJson(
     Map<String, dynamic> json,
   ) => ThreadContextSnapshot(
+    source: json['source'] as String?,
     error: json['error'] as String?,
     occupied: (json['occupied'] as num?)?.toInt() ?? 0,
     limit: (json['limit'] as num?)?.toInt() ?? 0,
@@ -146,6 +148,7 @@ class ThreadContextSnapshot {
         .toList(),
   );
 
+  final String? source;
   final String? error;
   final int occupied;
   final int limit;

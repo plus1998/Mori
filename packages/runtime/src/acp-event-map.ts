@@ -112,6 +112,13 @@ export function mapAcpSessionUpdate(params: unknown, ctx: AcpEventMapContext): A
   const update = isRecord(params.update) ? params.update : undefined;
   const kind = update && typeof update.sessionUpdate === "string" ? update.sessionUpdate : undefined;
 
+  if (kind === "usage_update" && ctx.acpAgentId === "antigravity") {
+    const { used, size } = update ?? {};
+    if (typeof used !== "number" || !Number.isSafeInteger(used) || used < 0 ||
+      typeof size !== "number" || !Number.isSafeInteger(size) || size <= 0) return [];
+    return [createAgentEvent({ id, ...base, type: "context.usage.updated", payload: { used, size } })];
+  }
+
   // Eco already persisted the user prompt; load replay also emits these.
   if (kind === "user_message_chunk" || kind === "available_commands_update") {
     return [];

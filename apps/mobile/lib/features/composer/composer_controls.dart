@@ -3,11 +3,13 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../core/locale/app_error_localizations.dart';
 import '../../core/locale/app_localizations_ext.dart';
 import '../../core/models/codex_account_models.dart';
 import '../../core/constants/bash_review_ui.dart';
 import 'composer_toolbar_icon.dart';
 import '../../core/models/acp_models.dart';
+import '../../core/models/app_error.dart';
 import '../../core/models/composer_mcp.dart';
 import '../../core/models/integration_models.dart';
 import '../../core/models/mcp_models.dart';
@@ -35,6 +37,7 @@ import 'composer_context_ring.dart';
 import 'composer_quota_bars.dart';
 import 'composer_main_model_picker.dart';
 import 'composer_runtime_config_provider.dart';
+import 'composer_thinking_slider.dart';
 
 const _subagentRoleLabels = {
   'explore': 'Explore',
@@ -2437,7 +2440,10 @@ class ComposerRouteSummary extends ConsumerWidget {
     final showBilling =
         features.showBilling &&
         (ref.watch(workflowSettingsProvider).valueOrNull?.showBilling ?? true);
-    final occupancyPct = features.showContextUsage
+    final showContextUsage =
+        features.showContextUsage &&
+        (acpAgentId != 'antigravity' || contextSnapshot != null);
+    final occupancyPct = showContextUsage
         ? resolvePlannerOccupancyPct(contextSnapshot)
         : null;
     final showCodexQuota = usesCodexAccount(
@@ -2447,10 +2453,8 @@ class ComposerRouteSummary extends ConsumerWidget {
     );
     final showRing =
         showCodexQuota ||
-        ((features.showContextUsage || showBilling) &&
-            (features.showContextUsage
-                ? contextSnapshot != null
-                : billing != null));
+        ((showContextUsage || showBilling) &&
+            (showContextUsage ? contextSnapshot != null : billing != null));
 
     return Row(
       mainAxisSize: MainAxisSize.min,
@@ -2481,11 +2485,9 @@ class ComposerRouteSummary extends ConsumerWidget {
           ComposerToolbarIconButton(
             onPressed: () => showThreadContextSheet(
               context: context,
-              contextSnapshot: features.showContextUsage
-                  ? contextSnapshot
-                  : null,
+              contextSnapshot: showContextUsage ? contextSnapshot : null,
               billing: showBilling ? billing : null,
-              showContextUsage: features.showContextUsage,
+              showContextUsage: showContextUsage,
               showBilling: showBilling,
               showCodexQuota: showCodexQuota,
               currentMainModelId: currentMainModelId,
@@ -2602,7 +2604,8 @@ class _ComposerAcpModelControlState
             onTap: () {
               HapticFeedback.selectionClick();
               if (isAntigravity) {
-                ref.invalidate(antigravityModelsProvider(widget.threadId));
+                final catalog = antigravityModelsProvider(widget.threadId);
+                if (ref.read(catalog).hasError) ref.invalidate(catalog);
               } else {
                 ref.invalidate(cursorModelsProvider);
               }
@@ -2652,104 +2655,241 @@ Future<void> showComposerAcpModelPickerSheet(
   final selectedModelId = isAntigravity
       ? runtimeConfig.antigravityModelId
       : runtimeConfig.cursorModelId;
+  var saving = false;
+  var refreshing = false;
+  Object? refreshError;
   return showEcoActionSheet<void>(
     context: context,
     isScrollControlled: true,
-    builder: (sheetContext) => Consumer(
-      builder: (context, sheetRef, _) {
-        final models = isAntigravity
-            ? sheetRef.watch(antigravityModelsProvider(threadId))
-            : sheetRef.watch(cursorModelsProvider);
-        final l10n = context.l10n;
-        return EcoSheetScaffold(
-          title: l10n.composerSelectModel,
-          maxHeightFactor: 0.78,
-          child: SizedBox(
-            height: MediaQuery.sizeOf(context).height * 0.6,
-            child: Column(
-              children: [
-                if (models.hasError)
-                  Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Text(models.error.toString()),
-                  ),
-                if (models.isLoading) const LinearProgressIndicator(),
-                Expanded(
-                  child: EcoModelCascadeList(
-                    options: [
-                      for (final model
-                          in models.valueOrNull ?? const <AcpModelOption>[])
-                        ModelCascadeEntry(
-                          key: model.id,
-                          providerKey: classifyAcpModelVendor(model).toString(),
-                          providerName: acpModelVendorLabel(
-                            l10n,
-                            classifyAcpModelVendor(model),
-                          ),
-                          modelId: model.id,
-                          title: model.displayName,
-                          badge: model.current
-                              ? l10n.composerAcpModelCurrent
-                              : null,
+    builder: (sheetContext) => StatefulBuilder(
+      builder: (context, setSheetState) => Consumer(
+        builder: (context, sheetRef, _) {
+          final models = isAntigravity
+              ? sheetRef.watch(antigravityModelsProvider(threadId))
+              : sheetRef.watch(cursorModelsProvider);
+          final l10n = context.l10n;
+          final enabled = canEdit && !saving && !refreshing;
+
+          Future<void> refreshModels() async {
+            if (saving || refreshing) return;
+            setSheetState(() {
+              refreshing = true;
+              refreshError = null;
+            });
+            try {
+              final rpc = sheetRef.read(desktopRpcProvider);
+              if (rpc == null) {
+                throw const AppErrorCodeException(
+                  AppErrorCode.threadNoPcSelected,
+                );
+              }
+              await rpc.refreshAntigravityModels(threadId);
+              if (sheetContext.mounted) {
+                sheetRef.invalidate(antigravityModelsProvider(threadId));
+                sheetRef.invalidate(
+                  antigravityThinkingOptionsProvider((
+                    threadId: threadId,
+                    modelId: selectedModelId,
+                  )),
+                );
+              }
+            } catch (error) {
+              refreshError = error;
+            } finally {
+              if (sheetContext.mounted) setSheetState(() => refreshing = false);
+            }
+          }
+
+          Future<void> save(ThreadRuntimeConfigInput config) async {
+            if (saving) return;
+            setSheetState(() => saving = true);
+            final saved = await persistRuntimeConfig(
+              ref,
+              threadId: threadId,
+              config: config,
+              previousConfig: runtimeConfig,
+              onChanged: onChanged,
+              reportFailure: true,
+            );
+            if (!sheetContext.mounted) return;
+            if (saved && ModalRoute.of(sheetContext)?.isCurrent == true) {
+              Navigator.of(sheetContext).pop();
+            } else {
+              setSheetState(() => saving = false);
+            }
+          }
+
+          return EcoSheetScaffold(
+            title: l10n.composerSelectModel,
+            maxHeightFactor: 0.78,
+            child: SizedBox(
+              height: MediaQuery.sizeOf(context).height * 0.6,
+              child: Column(
+                children: [
+                  if (isAntigravity)
+                    Align(
+                      alignment: AlignmentDirectional.centerEnd,
+                      child: IconButton(
+                        tooltip: l10n.composerRefreshModels,
+                        onPressed: enabled && !models.isLoading
+                            ? refreshModels
+                            : null,
+                        icon: const Icon(EcoIcons.refresh),
+                      ),
+                    ),
+                  if (refreshError != null)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      child: Text(localizedAppError(refreshError!, l10n)),
+                    ),
+                  if (models.hasError)
+                    Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Text(models.error.toString()),
+                    ),
+                  if (models.isLoading || refreshing)
+                    const LinearProgressIndicator(),
+                  if (isAntigravity)
+                    _AntigravityThinkingPicker(
+                      threadId: threadId,
+                      runtimeConfig: runtimeConfig,
+                      enabled: enabled,
+                      onChanged: (modelId, level) => save(
+                        runtimeConfig.copyWith(
+                          antigravityModelId: modelId,
+                          antigravityThinkingLevel: level,
                         ),
-                    ],
-                    selectedKey: selectedModelId,
-                    enabled: canEdit,
-                    layout: EcoModelCascadeLayout.split,
-                    height: 400,
-                    flexibleBody: true,
-                    leading: [
-                      EcoSheetOptionTile(
-                        title: isAntigravity
-                            ? l10n.composerAntigravityModelDefault
-                            : l10n.composerAcpModelDefault,
-                        selected: selectedModelId == null,
-                        enabled: canEdit,
-                        onTap: () async {
-                          final saved = await persistRuntimeConfig(
-                            ref,
-                            threadId: threadId,
-                            config: isAntigravity
+                      ),
+                    ),
+                  Expanded(
+                    child: EcoModelCascadeList(
+                      options: [
+                        for (final model
+                            in models.valueOrNull ?? const <AcpModelOption>[])
+                          ModelCascadeEntry(
+                            key: model.id,
+                            providerKey: classifyAcpModelVendor(
+                              model,
+                            ).toString(),
+                            providerName: acpModelVendorLabel(
+                              l10n,
+                              classifyAcpModelVendor(model),
+                            ),
+                            modelId: model.id,
+                            title: model.displayName,
+                            badge: model.current
+                                ? l10n.composerAcpModelCurrent
+                                : null,
+                          ),
+                      ],
+                      selectedKey: selectedModelId,
+                      enabled: enabled,
+                      layout: EcoModelCascadeLayout.split,
+                      height: 400,
+                      flexibleBody: true,
+                      leading: [
+                        EcoSheetOptionTile(
+                          title: isAntigravity
+                              ? l10n.composerAntigravityModelDefault
+                              : l10n.composerAcpModelDefault,
+                          selected: selectedModelId == null,
+                          enabled: enabled,
+                          onTap: () => save(
+                            isAntigravity
                                 ? runtimeConfig.copyWith(
                                     clearAntigravityModelId: true,
                                   )
                                 : runtimeConfig.copyWith(
                                     clearCursorModelId: true,
                                   ),
-                            previousConfig: runtimeConfig,
-                            onChanged: onChanged,
-                            reportFailure: true,
-                          );
-                          if (saved && sheetContext.mounted) {
-                            Navigator.of(sheetContext).pop();
-                          }
-                        },
-                      ),
-                    ],
-                    onSelected: (id) async {
-                      final saved = await persistRuntimeConfig(
-                        ref,
-                        threadId: threadId,
-                        config: isAntigravity
+                          ),
+                        ),
+                      ],
+                      onSelected: (id) => save(
+                        isAntigravity
                             ? runtimeConfig.copyWith(antigravityModelId: id)
                             : runtimeConfig.copyWith(cursorModelId: id),
-                        previousConfig: runtimeConfig,
-                        onChanged: onChanged,
-                        reportFailure: true,
-                      );
-                      if (saved && sheetContext.mounted) {
-                        Navigator.of(sheetContext).pop();
-                      }
-                    },
+                      ),
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
-        );
-      },
+          );
+        },
+      ),
     ),
   );
+}
+
+class _AntigravityThinkingPicker extends ConsumerStatefulWidget {
+  const _AntigravityThinkingPicker({
+    required this.threadId,
+    required this.runtimeConfig,
+    required this.enabled,
+    required this.onChanged,
+  });
+
+  final String threadId;
+  final ThreadRuntimeConfigInput runtimeConfig;
+  final bool enabled;
+  final void Function(String modelId, String level) onChanged;
+
+  @override
+  ConsumerState<_AntigravityThinkingPicker> createState() =>
+      _AntigravityThinkingPickerState();
+}
+
+class _AntigravityThinkingPickerState
+    extends ConsumerState<_AntigravityThinkingPicker> {
+  String? _previewLevel;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final options = ref.watch(
+      antigravityThinkingOptionsProvider((
+        threadId: widget.threadId,
+        modelId: widget.runtimeConfig.antigravityModelId,
+      )),
+    );
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+      child: options.when(
+        loading: () => const LinearProgressIndicator(),
+        error: (error, _) => Text(
+          '${l10n.composerThinkingEffort} · ${localizedAppError(error, l10n)}',
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+        ),
+        data: (options) {
+          final modelId = options.modelId;
+          if (modelId == null || options.levels.isEmpty) {
+            return Text(l10n.composerReasoningUnsupported);
+          }
+          final level =
+              widget.runtimeConfig.antigravityThinkingLevel ??
+              options.currentLevel;
+          final value = _previewLevel ?? level;
+          return ComposerThinkingSlider(
+            options: options.levels.keys.toList(growable: false),
+            value: value,
+            optionLabel: (level) => options.levels[level]!,
+            statusLabel: options.levels.containsKey(value)
+                ? null
+                : l10n.composerSelectThinkingEffort,
+            onChanged: widget.enabled
+                ? (level) => setState(() => _previewLevel = level)
+                : null,
+            onChangeEnd: (next) {
+              setState(() => _previewLevel = null);
+              if (next != level) widget.onChanged(modelId, next);
+            },
+          );
+        },
+      ),
+    );
+  }
 }
 
 class ComposerDirectMainModelControl extends ConsumerWidget {

@@ -382,6 +382,18 @@ test("schedule changes reach desktop and paired mobile through one event", () =>
   expect(remote).toMatchObject([{ params: { kind: "scheduling.changed", payload: {}, aggregateKey: "scheduling:global" } }]);
 });
 
+test("Antigravity model refresh invalidates the desktop and paired phone caches", () => {
+  const center = new DesktopEventCenter({ now: fixedNow });
+  const sent: { channel: string; payload: unknown }[] = [];
+  const remote: unknown[] = [];
+  center.subscribe(createElectronEventSink((channel, payload) => sent.push({ channel, payload })));
+  center.subscribe({ publish(_envelope, notification) { remote.push(notification); } });
+  const payload = { accountId: "agy_account" };
+  center.publish({ kind: "antigravity-models.refreshed", payload, aggregateKey: "antigravity-models:agy_account" });
+  expect(sent).toEqual([{ channel: IPC_CHANNELS.antigravityModelsRefreshed, payload }]);
+  expect(remote).toMatchObject([{ params: { kind: "antigravity-models.refreshed", payload } }]);
+});
+
 test("todo updates notify desktop panels and paired phones without entering thread streams", () => {
   const center = new DesktopEventCenter({ now: fixedNow });
   const sent: { channel: string; payload: unknown }[] = [];

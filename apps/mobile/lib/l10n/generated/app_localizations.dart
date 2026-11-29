@@ -4316,6 +4316,12 @@ abstract class AppLocalizations {
   /// **'Antigravity default'**
   String get composerAntigravityModelDefault;
 
+  /// No description provided for @composerRefreshModels.
+  ///
+  /// In en, this message translates to:
+  /// **'Refresh models'**
+  String get composerRefreshModels;
+
   /// No description provided for @composerAcpModelDefaultHint.
   ///
   /// In en, this message translates to:
@@ -5215,6 +5221,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Reasoning'**
   String get composerThinkingEffort;
+
+  /// No description provided for @composerSelectThinkingEffort.
+  ///
+  /// In en, this message translates to:
+  /// **'Select reasoning level'**
+  String get composerSelectThinkingEffort;
 
   /// No description provided for @modelCascadeNoMatch.
   ///

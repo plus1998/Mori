@@ -2358,6 +2358,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get composerAntigravityModelDefault => 'Antigravity 默认';
 
   @override
+  String get composerRefreshModels => '刷新模型';
+
+  @override
   String get composerAcpModelDefaultHint => '与 Cursor CLI 当前配置保持一致';
 
   @override
@@ -2830,6 +2833,9 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get composerThinkingEffort => '思考强度';
+
+  @override
+  String get composerSelectThinkingEffort => '选择思考强度';
 
   @override
   String get modelCascadeNoMatch => '没有匹配的模型';

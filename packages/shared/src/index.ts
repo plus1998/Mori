@@ -229,6 +229,7 @@ export type AgentEventType =
   | "changeset.created"
   | "changeset.applied"
   | "usage.recorded"
+  | "context.usage.updated"
   /** Context compaction lifecycle (PI native compaction) — mirrors thread-run context.compaction.* events. */
   | "context.compaction.started"
   | "context.compaction.completed"

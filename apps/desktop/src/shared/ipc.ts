@@ -132,6 +132,9 @@ export const IPC_CHANNELS = {
   antigravityAccountsList: "antigravity:accounts-list",
   antigravityModelsList: "antigravity:models-list",
   antigravityThreadModelsList: "antigravity:thread-models-list",
+  antigravityThreadModelsRefresh: "antigravity:thread-models-refresh",
+  antigravityModelsRefreshed: "antigravity:models-refreshed",
+  antigravityThreadThinkingLevels: "antigravity:thread-thinking-levels",
   antigravityAgentsList: "antigravity:agents-list",
   antigravityQuotaQuery: "antigravity:quota-query",
   antigravityQuotaChanged: "antigravity:quota-changed",
@@ -2945,6 +2948,7 @@ export interface ThreadContextInstanceSnapshot {
 }
 
 export interface ThreadContextSnapshot {
+  source?: "antigravity";
   /** Context is unavailable; render this error instead of a window or percentage. */
   error?: string;
   occupied: number;

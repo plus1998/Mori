@@ -394,6 +394,7 @@ class ThreadRuntimeConfig {
     bool clearCursorModelId = false,
     String? antigravityModelId,
     bool clearAntigravityModelId = false,
+    String? antigravityThinkingLevel,
     OrchestrationSelection? orchestrationSelection,
     ResolvedOrchestrationSnapshot? resolvedOrchestrationSnapshot,
     bool clearOrchestrationSnapshot = false,
@@ -421,12 +422,13 @@ class ThreadRuntimeConfig {
       antigravityModelId: clearAntigravityModelId
           ? null
           : (antigravityModelId ?? this.antigravityModelId),
-      antigravityThinkingLevel:
-          clearAntigravityModelId ||
-              (antigravityModelId != null &&
-                  antigravityModelId != this.antigravityModelId)
+      antigravityThinkingLevel: clearAntigravityModelId
           ? null
-          : antigravityThinkingLevel,
+          : antigravityThinkingLevel ??
+                (antigravityModelId == null ||
+                        antigravityModelId == this.antigravityModelId
+                    ? this.antigravityThinkingLevel
+                    : null),
       orchestrationSelection:
           orchestrationSelection ?? this.orchestrationSelection,
       resolvedOrchestrationSnapshot: clearOrchestrationSnapshot

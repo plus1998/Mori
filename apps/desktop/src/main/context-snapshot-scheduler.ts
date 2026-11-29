@@ -20,6 +20,25 @@ export class ContextSnapshotScheduler {
 
   constructor(private readonly options: ContextSnapshotSchedulerOptions) {}
 
+  applyAntigravityContextUsage(threadId: string, used: number, size: number): void {
+    const previous = this.lastEmitted.get(threadId);
+    if (previous?.source === "antigravity" && previous.occupied === used && previous.limit === size) return;
+    const snapshot: ThreadContextSnapshot = {
+      source: "antigravity",
+      occupied: used,
+      limit: size,
+      occupancyPct: Math.min(100, Math.round(used / size * 100)),
+      limitsResolved: true,
+      displayRole: "main",
+      segments: [],
+      updatedAt: Date.now(),
+    };
+    // AGY owns this window and compaction. Preserve its reported size directly.
+    this.errors.delete(threadId);
+    this.lastEmitted.set(threadId, snapshot);
+    this.options.emitContext(threadId, snapshot);
+  }
+
   applySdkContextUsageBreakdown(threadId: string, payload: unknown): boolean {
     const parsed = parseSdkGetContextUsageBreakdown(payload);
     if (!parsed) {
@@ -54,6 +73,7 @@ export class ContextSnapshotScheduler {
 
   /** Real-time meter from usage / monitor — never marked stale. */
   emitLiveFromMonitor(threadId: string): void {
+    if (this.lastEmitted.get(threadId)?.source === "antigravity") return;
     const snapshot = this.buildSnapshot(threadId);
     if (!snapshot) {
       return;
@@ -81,6 +101,10 @@ export class ContextSnapshotScheduler {
   }
 
   restoreSnapshot(threadId: string, snapshot: ThreadContextSnapshot): void {
+    if (snapshot.source === "antigravity") {
+      this.lastEmitted.set(threadId, snapshot);
+      return;
+    }
     if (snapshot.error) {
       this.errors.set(threadId, snapshot.error);
       this.lastEmitted.set(threadId, snapshot);
@@ -109,6 +133,7 @@ export class ContextSnapshotScheduler {
 
   clearSubagentState(threadId: string): void {
     const emitted = this.lastEmitted.get(threadId);
+    if (emitted?.source === "antigravity") return;
     const plannerRole = emitted?.roles?.find((role) => role.role === "main");
     if (!emitted || !plannerRole) {
       this.lastEmitted.delete(threadId);

@@ -1153,10 +1153,35 @@ final cursorModelsProvider = FutureProvider<List<CursorModelOption>>((
 
 final antigravityModelsProvider = FutureProvider.autoDispose
     .family<List<AcpModelOption>, String>((ref, threadId) async {
+      _listenForAntigravityModelRefresh(ref);
       final rpc = ref.watch(desktopRpcProvider);
       if (rpc == null || threadId.isEmpty) return const [];
       return rpc.listAntigravityModels(threadId);
     });
+
+final antigravityThinkingOptionsProvider = FutureProvider.autoDispose
+    .family<AntigravityThinkingOptions, ({String threadId, String? modelId})>((
+      ref,
+      request,
+    ) async {
+      _listenForAntigravityModelRefresh(ref);
+      final rpc = ref.watch(desktopRpcProvider);
+      if (rpc == null) {
+        throw const AppErrorCodeException(AppErrorCode.threadNoPcSelected);
+      }
+      return rpc.getAntigravityThinkingOptions(
+        request.threadId,
+        modelId: request.modelId,
+      );
+    });
+
+void _listenForAntigravityModelRefresh(Ref ref) {
+  ref.listen(ecoEventsProvider, (_, next) {
+    if (next.valueOrNull?.kind == 'antigravity-models.refreshed') {
+      ref.invalidateSelf();
+    }
+  });
+}
 
 final auxiliaryModelOptionsProvider =
     FutureProvider.family<List<CommitModelOptionView>, String>((

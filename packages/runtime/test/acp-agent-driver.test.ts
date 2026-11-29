@@ -110,6 +110,13 @@ describe("AcpAgentDriver", () => {
         }),
       }));
       await respond("initialize", INIT_RESULT);
+      await waitFor(() => fake.parseWritten().some(request => request.method === "session/new"));
+      const sendContext = (sessionId: string, used: number, size: number) => fake.emitLine({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: { sessionId, update: { sessionUpdate: "usage_update", used, size } },
+      });
+      sendContext("agy-session", 0, 1_048_576);
       await respond("session/new", { sessionId: "agy-session", ...config("neon") });
       await waitFor(() => fake.parseWritten().some(request => request.method === "session/set_config_option"));
       expect(fake.parseWritten().some(request => request.method === "session/prompt")).toBe(false);
@@ -117,11 +124,19 @@ describe("AcpAgentDriver", () => {
       expect(selection.params).toEqual({ sessionId: "agy-session", configId: "model", value: "carbon" });
       const effort = await respond("session/set_config_option", config("carbon", "low"), 1);
       expect(effort.params).toEqual({ sessionId: "agy-session", configId: "thought_level", value: "low" });
+      await waitFor(() => fake.parseWritten().some(request => request.method === "session/prompt"));
+      sendContext("different-session", 1, 128_000);
+      sendContext("agy-session", 10_862, 0);
+      sendContext("agy-session", 10_862, 262_144);
       await respond("session/prompt", {
         stopReason: "end_turn",
         usage: { inputTokens: 2163, outputTokens: 24, cachedReadTokens: 8675, cachedWriteTokens: 0, thoughtTokens: 22, totalTokens: 10862 },
       });
       const events = await eventsPromise;
+      expect(events.filter(event => event.type === "context.usage.updated").map(event => event.payload)).toEqual([
+        { used: 0, size: 1_048_576 },
+        { used: 10_862, size: 262_144 },
+      ]);
       expect(events.filter(event => event.type === "usage.recorded").map(event => event.payload)).toEqual([{
         source: "antigravity",
         modelId: "carbon",

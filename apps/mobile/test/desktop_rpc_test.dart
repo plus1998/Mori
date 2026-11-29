@@ -555,6 +555,22 @@ void main() {
     expect(models.single.displayName, 'Gemini Pro');
   });
 
+  test('requests Antigravity thinking levels for the selected model', () async {
+    final client = _RecordingEcoCenterClient();
+    final rpc = DesktopRpc(client, 'desktop_1');
+
+    final result = await rpc.getAntigravityThinkingOptions(
+      'thr_1',
+      modelId: 'gemini-pro',
+    );
+
+    expect(client.channel, 'antigravity:thread-thinking-levels');
+    expect(client.args, ['thr_1', 'gemini-pro']);
+    expect(result.modelId, 'gemini-pro');
+    expect(result.levels, {'high': 'High'});
+    expect(result.currentLevel, 'high');
+  });
+
   test(
     'loads a user message edit capability with the stable activity id',
     () async {
@@ -1308,6 +1324,16 @@ class _RecordingEcoCenterClient extends EcoCenterClient {
       return [
             {'id': 'gemini-pro', 'displayName': 'Gemini Pro', 'current': true},
           ]
+          as T;
+    }
+    if (channel == 'antigravity:thread-thinking-levels') {
+      return {
+            'modelId': 'gemini-pro',
+            'thinkingLevels': [
+              {'value': 'high', 'label': 'High'},
+            ],
+            'currentThinkingLevel': 'high',
+          }
           as T;
     }
     if (channel == 'thread:user-message-edit-get') {

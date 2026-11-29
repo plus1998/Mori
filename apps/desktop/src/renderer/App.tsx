@@ -2666,15 +2666,30 @@ function App() {
       antigravityCatalogsRef.current = next;
       setAntigravityCatalogs(next);
     };
-    publish({ ...(cached?.catalog ? { catalog: cached.catalog } : {}), loading: true });
+    const pending = { ...(cached?.catalog ? { catalog: cached.catalog } : {}), loading: true };
+    publish(pending);
     void window.eco.listAntigravityModels(accountId, modelId, force)
-      .then(catalog => publish({ catalog, loading: false }))
-      .catch(error => publish({
-        ...(cached?.catalog ? { catalog: cached.catalog } : {}),
-        loading: false,
-        error: errorMessage(error),
-      }));
+      .then(catalog => {
+        if (antigravityCatalogsRef.current.get(key) !== pending) return;
+        publish({ catalog, loading: false });
+      })
+      .catch(error => {
+        if (antigravityCatalogsRef.current.get(key) !== pending) return;
+        publish({
+          ...(cached?.catalog ? { catalog: cached.catalog } : {}),
+          loading: false,
+          error: errorMessage(error),
+        });
+      });
   }, []);
+
+  useEffect(() => window.eco?.onAntigravityModelsRefreshed?.(({ accountId }) => {
+    const current = antigravityCatalogsRef.current;
+    const next = new Map([...current].filter(([key]) => JSON.parse(key)[0] !== accountId));
+    if (next.size === current.size) return;
+    antigravityCatalogsRef.current = next;
+    setAntigravityCatalogs(next);
+  }), []);
 
   useLayoutEffect(() => {
     selectedThreadIdRef.current = selectedThreadId;
@@ -5432,18 +5447,18 @@ function App() {
   const antigravityThinkingCatalog = antigravityEffortModelId
     ? antigravityCatalogs.get(JSON.stringify([composerAntigravityAccountId, antigravityLoginGeneration, antigravityEffortModelId]))
     : antigravityCatalog;
-  const antigravityCatalogReady = Boolean(antigravityCatalog?.catalog);
+  const antigravityReadyCatalog = antigravityCatalog?.loading ? undefined : antigravityCatalog?.catalog;
   const antigravityCatalogError = antigravityCatalog?.error ?? antigravityThinkingCatalog?.error;
   useEffect(() => {
     if (composerAntigravity && composerAntigravityAccountId) {
       refreshAntigravityModels(composerAntigravityAccountId, antigravityLoginGeneration);
     }
-  }, [composerAntigravity, composerAntigravityAccountId, antigravityLoginGeneration, refreshAntigravityModels]);
+  }, [composerAntigravity, composerAntigravityAccountId, antigravityLoginGeneration, antigravityCatalog, refreshAntigravityModels]);
   useEffect(() => {
-    if (composerAntigravity && composerAntigravityAccountId && antigravityCatalogReady && antigravityEffortModelId) {
+    if (composerAntigravity && composerAntigravityAccountId && antigravityReadyCatalog && antigravityEffortModelId) {
       refreshAntigravityModels(composerAntigravityAccountId, antigravityLoginGeneration, antigravityEffortModelId);
     }
-  }, [composerAntigravity, composerAntigravityAccountId, antigravityLoginGeneration, antigravityCatalogReady, antigravityEffortModelId, refreshAntigravityModels]);
+  }, [composerAntigravity, composerAntigravityAccountId, antigravityLoginGeneration, antigravityReadyCatalog, antigravityEffortModelId, refreshAntigravityModels]);
   useEffect(() => {
     if (!composerAntigravity || !window.eco?.listAntigravityAgents) return;
     let cancelled = false;
@@ -13557,9 +13572,6 @@ function App() {
         onRefreshModels={() => {
           if (composerAntigravityAccountId) {
             refreshAntigravityModels(composerAntigravityAccountId, antigravityLoginGeneration, undefined, true);
-            if (antigravityEffortModelId) {
-              refreshAntigravityModels(composerAntigravityAccountId, antigravityLoginGeneration, antigravityEffortModelId, true);
-            }
           }
         }}
         onChange={modelId => {

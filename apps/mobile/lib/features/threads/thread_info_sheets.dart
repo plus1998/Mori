@@ -284,11 +284,13 @@ class _ContextPage extends StatelessWidget {
             mainAgentConfigName: mainAgentConfigName,
             currentMainModelId: currentMainModelId,
           ),
-          EcoGroupedSection(
-            label: context.l10n.billingComposition,
-            topSpacing: 20,
-            child: _ContextSegmentList(role: planner),
-          ),
+          if (snapshot?.source != 'antigravity' ||
+              planner.segments.any((segment) => segment.tokens > 0))
+            EcoGroupedSection(
+              label: context.l10n.billingComposition,
+              topSpacing: 20,
+              child: _ContextSegmentList(role: planner),
+            ),
           ..._buildSubagentSections(
             snapshot!,
             themeSource: themeSource,

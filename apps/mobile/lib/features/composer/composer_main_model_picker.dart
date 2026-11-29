@@ -12,6 +12,7 @@ import '../../core/theme/eco_icons.dart';
 import '../../core/theme/eco_theme.dart';
 import '../../core/widgets/eco_action_sheet.dart';
 import '../threads/thread_providers.dart';
+import 'composer_thinking_slider.dart';
 
 class _PickerAccount {
   const _PickerAccount({required this.id, required this.name, this.quota});
@@ -600,9 +601,6 @@ class _MainModelPickerState extends ConsumerState<_MainModelPicker> {
     );
     final effortOptions = supported.isEmpty ? _allEfforts : supported;
     final effortValue = _normalizedEffort(effortOptions) ?? 'low';
-    final sliderIndex = effortOptions
-        .indexOf(effortValue)
-        .clamp(0, effortOptions.length - 1);
     final modelLoading =
         optionsAsync.isLoading ||
         candidateAsync.isLoading ||
@@ -942,108 +940,43 @@ class _MainModelPickerState extends ConsumerState<_MainModelPicker> {
                   ),
                 ),
               if (!widget.stateless)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
-                  child: Column(
-                    children: [
-                      Text(
-                        context.l10n.composerThinkingEffort,
-                        style: TextStyle(fontSize: 11, color: eco.textMuted),
-                      ),
-                      const SizedBox(height: 1),
-                      Text(
-                        selectedEntry == null
-                            ? '—'
-                            : supported.isEmpty
-                            ? context.l10n.composerReasoningUnsupported
-                            : _effortLabel(effortValue),
-                        style: TextStyle(
-                          color: eco.accentText,
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
+                ComposerThinkingSlider(
+                  options: effortOptions,
+                  value: effortValue,
+                  optionLabel: _effortLabel,
+                  statusLabel: selectedEntry == null
+                      ? '—'
+                      : supported.isEmpty
+                      ? context.l10n.composerReasoningUnsupported
+                      : null,
+                  onChanged:
+                      _saving ||
+                          candidateAsync.hasError ||
+                          selectedEntry == null ||
+                          supported.isEmpty ||
+                          selectedEntry.candidateId != null &&
+                              candidateAsync.isLoading
+                      ? null
+                      : (effort) => setState(() => _effort = effort),
+                  onChangeEnd: (effort) {
+                    final current = _selectedModel;
+                    if (selectedEntry != null &&
+                        current != null &&
+                        current.thinkingEffort != effort) {
+                      unawaited(
+                        _save(
+                          OrchestrationModelRef(
+                            providerId: current.providerId,
+                            modelId: current.modelId,
+                            candidateModelId: current.candidateModelId,
+                            serviceTier: current.serviceTier,
+                            accountId: current.accountId,
+                            thinkingEffort: effort,
+                          ),
                         ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        textAlign: TextAlign.center,
-                      ),
-                    ],
-                  ),
-                ),
-              if (!widget.stateless)
-                SliderTheme(
-                  data: SliderTheme.of(context).copyWith(
-                    trackHeight: 22,
-                    trackShape: _EffortSliderTrackShape(
-                      tickCount: effortOptions.length,
-                      inactiveDotColor: eco.textMuted.withValues(alpha: 0.72),
-                      activeDotColor: Colors.white.withValues(alpha: 0.78),
-                    ),
-                    thumbShape: const RoundSliderThumbShape(
-                      enabledThumbRadius: 14,
-                      disabledThumbRadius: 14,
-                      elevation: 1,
-                      pressedElevation: 2,
-                    ),
-                    overlayShape: const RoundSliderOverlayShape(
-                      overlayRadius: 22,
-                    ),
-                    activeTrackColor: eco.accent,
-                    inactiveTrackColor: eco.composerPillBg,
-                    disabledActiveTrackColor: eco.accent.withValues(
-                      alpha: 0.42,
-                    ),
-                    disabledInactiveTrackColor: eco.composerPillBg,
-                    thumbColor: Colors.white,
-                    disabledThumbColor: Colors.white.withValues(alpha: 0.8),
-                    overlayColor: eco.accent.withValues(alpha: 0.14),
-                    activeTickMarkColor: Colors.transparent,
-                    inactiveTickMarkColor: Colors.transparent,
-                  ),
-                  child: Slider(
-                    value: sliderIndex.toDouble(),
-                    min: 0,
-                    max: (effortOptions.length - 1).toDouble(),
-                    divisions: effortOptions.length > 1
-                        ? effortOptions.length - 1
-                        : null,
-                    semanticFormatterCallback: (value) => _effortLabel(
-                      effortOptions[value.round().clamp(
-                        0,
-                        effortOptions.length - 1,
-                      )],
-                    ),
-                    onChanged:
-                        _saving ||
-                            candidateAsync.hasError ||
-                            selectedEntry == null ||
-                            supported.isEmpty ||
-                            selectedEntry.candidateId != null &&
-                                candidateAsync.isLoading
-                        ? null
-                        : (value) => setState(
-                            () => _effort = effortOptions[value.round()],
-                          ),
-                    onChangeEnd: (value) {
-                      final effort = effortOptions[value.round()];
-                      final current = _selectedModel;
-                      if (selectedEntry != null &&
-                          current != null &&
-                          current.thinkingEffort != effort) {
-                        unawaited(
-                          _save(
-                            OrchestrationModelRef(
-                              providerId: current.providerId,
-                              modelId: current.modelId,
-                              candidateModelId: current.candidateModelId,
-                              serviceTier: current.serviceTier,
-                              accountId: current.accountId,
-                              thinkingEffort: effort,
-                            ),
-                          ),
-                        );
-                      }
-                    },
-                  ),
+                      );
+                    }
+                  },
                 ),
               if (error != null)
                 Padding(
@@ -1496,68 +1429,6 @@ class _PickerChoice extends StatelessWidget {
         ),
       ),
     );
-  }
-}
-
-class _EffortSliderTrackShape extends RoundedRectSliderTrackShape {
-  const _EffortSliderTrackShape({
-    required this.tickCount,
-    required this.inactiveDotColor,
-    required this.activeDotColor,
-  });
-
-  final int tickCount;
-  final Color inactiveDotColor;
-  final Color activeDotColor;
-
-  @override
-  void paint(
-    PaintingContext context,
-    Offset offset, {
-    required RenderBox parentBox,
-    required SliderThemeData sliderTheme,
-    required Animation<double> enableAnimation,
-    required TextDirection textDirection,
-    required Offset thumbCenter,
-    Offset? secondaryOffset,
-    bool isDiscrete = false,
-    bool isEnabled = false,
-    double additionalActiveTrackHeight = 0,
-  }) {
-    super.paint(
-      context,
-      offset,
-      parentBox: parentBox,
-      sliderTheme: sliderTheme,
-      enableAnimation: enableAnimation,
-      textDirection: textDirection,
-      thumbCenter: thumbCenter,
-      secondaryOffset: secondaryOffset,
-      isDiscrete: isDiscrete,
-      isEnabled: isEnabled,
-      additionalActiveTrackHeight: additionalActiveTrackHeight,
-    );
-    if (tickCount < 2) return;
-
-    final trackRect = getPreferredRect(
-      parentBox: parentBox,
-      offset: offset,
-      sliderTheme: sliderTheme,
-      isEnabled: isEnabled,
-      isDiscrete: isDiscrete,
-    );
-    final paint = Paint()..style = PaintingStyle.fill;
-    final inset = trackRect.width < 26 ? trackRect.width / 2 : 13.0;
-    final dotTrackWidth = trackRect.width - inset * 2;
-    for (var index = 0; index < tickCount; index++) {
-      final progress = index / (tickCount - 1);
-      final x = trackRect.left + inset + dotTrackWidth * progress;
-      final active = textDirection == TextDirection.ltr
-          ? x <= thumbCenter.dx
-          : x >= thumbCenter.dx;
-      paint.color = active ? activeDotColor : inactiveDotColor;
-      context.canvas.drawCircle(Offset(x, trackRect.center.dy), 2.5, paint);
-    }
   }
 }
 

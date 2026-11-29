@@ -78,6 +78,9 @@ test("registers explicit remote command definitions", () => {
     risk: "read",
     args: [{ kind: "string" }],
   });
+  expect(validateRemoteCommandArgs("antigravity:thread-thinking-levels", ["thr_1"])).toEqual({ ok: true });
+  expect(validateRemoteCommandArgs("antigravity:thread-thinking-levels", ["thr_1", "gemini-pro"])).toEqual({ ok: true });
+  expect(validateRemoteCommandArgs("antigravity:thread-thinking-levels", ["thr_1", 1])).toMatchObject({ ok: false });
   expect(isRemoteCommandChannel("candidate-model:list")).toBe(true);
   expect(listRemoteCommandDefinitions().map((definition) => definition.channel)).toEqual(
     expect.arrayContaining([

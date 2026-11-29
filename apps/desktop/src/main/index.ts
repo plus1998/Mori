@@ -6432,9 +6432,20 @@ async function registerIpcHandlers(): Promise<void> {
     return true;
   });
 
+  const listAntigravityCatalog = async (accountId: unknown, modelId?: unknown, refresh = false) => {
+    const catalog = await antigravityAccounts.listModels(accountId, modelId, refresh);
+    if (refresh && modelId === undefined && isAntigravityAccountId(accountId)) {
+      desktopEventCenter.publish({
+        kind: "antigravity-models.refreshed",
+        payload: { accountId },
+        aggregateKey: `antigravity-models:${accountId}`,
+      });
+    }
+    return catalog;
+  };
   ipcMain.handle(IPC_CHANNELS.antigravityModelsList, (_event, id: unknown, modelId: unknown, force: unknown) =>
-    antigravityAccounts.listModels(id, modelId, force === true));
-  registerDesktopCommand(IPC_CHANNELS.antigravityThreadModelsList, async (threadId: unknown) => {
+    listAntigravityCatalog(id, modelId, force === true));
+  const getAntigravityThreadModelCatalog = async (threadId: unknown, modelId?: unknown, refresh = false) => {
     const thread = typeof threadId === "string" ? conversationStore.getThread(threadId.trim()) : undefined;
     const accountId = thread?.runtimeConfig?.antigravityAccountId;
     if (thread?.acpAgentId !== "antigravity" || !accountId) {
@@ -6442,12 +6453,28 @@ async function registerIpcHandlers(): Promise<void> {
     }
     const generation = thread.runtimeConfig?.antigravityLoginGeneration;
     await antigravityAccounts.assertThreadReady(accountId, generation);
-    const catalog = await antigravityAccounts.listModels(accountId);
+    const catalog = await listAntigravityCatalog(accountId, modelId, refresh);
     await antigravityAccounts.assertThreadReady(accountId, generation);
+    return catalog;
+  };
+  registerDesktopCommand(IPC_CHANNELS.antigravityThreadModelsList, async (threadId: unknown) => {
+    const catalog = await getAntigravityThreadModelCatalog(threadId);
     return catalog.models.map(model => ({
       ...model,
       current: model.id === catalog.modelId,
     }));
+  });
+  registerDesktopCommand(IPC_CHANNELS.antigravityThreadModelsRefresh, async (threadId: unknown) => {
+    await getAntigravityThreadModelCatalog(threadId, undefined, true);
+    return true;
+  });
+  registerDesktopCommand(IPC_CHANNELS.antigravityThreadThinkingLevels, async (threadId: unknown, modelId?: unknown) => {
+    const catalog = await getAntigravityThreadModelCatalog(threadId, modelId);
+    return {
+      modelId: catalog.modelId,
+      thinkingLevels: catalog.thinkingLevels,
+      currentThinkingLevel: catalog.currentThinkingLevel,
+    };
   });
   ipcMain.handle(IPC_CHANNELS.antigravityAgentsList, (_event, accountId: unknown, workspacePath: unknown) => {
     const validAccountId = isAntigravityAccountId(accountId) ? accountId : undefined;
@@ -13753,6 +13780,11 @@ function acpRuntimeOrchestrationDeps(): import("./acp-runtime-run").AcpRuntimeOr
           }
         },
         onEvent: async (event) => {
+          if (event.type === "context.usage.updated") {
+            const { used, size } = event.payload as { used: number; size: number };
+            contextScheduler.applyAntigravityContextUsage(threadId, used, size);
+            return;
+          }
           if (event.type === "todo.updated" && isAcpPlanTodoPayload(event.payload)) {
             applyAcpPlanProgress({
               threadId,

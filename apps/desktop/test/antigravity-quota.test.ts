@@ -157,3 +157,90 @@ test("loads persisted quota in list() and serves aged cache on non-forced queryQ
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+test("uses the catalog cache for an explicitly selected default model", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "mori-agy-model-cache-test-"));
+  const accountId = "agy_00000000-0000-4000-8000-000000000001";
+  const generation = "gen-1";
+  const modelId = "gemini-pro";
+  const catalog = {
+    modelId,
+    models: [{ id: modelId, displayName: "Gemini Pro" }],
+    thinkingLevels: [{ value: "high", label: "High" }],
+    currentThinkingLevel: "high",
+  };
+  try {
+    const dir = path.join(root, accountId, "antigravity-cli");
+    await fs.mkdir(dir, { recursive: true });
+    const key = createHash("sha256").update(JSON.stringify([generation, undefined])).digest("hex");
+    await fs.writeFile(path.join(dir, `mori-models-v1-${key}.json`), JSON.stringify(catalog));
+    const accounts = new AntigravityAccounts(
+      root,
+      async () => { throw new Error("unexpected ACP launch"); },
+      async () => { throw new Error("unexpected login page"); },
+    );
+    accounts.assertReady = async () => generation;
+
+    await expect(accounts.listModels(accountId, modelId)).resolves.toEqual(catalog);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("refresh drops old model catalogs after earlier thinking queries finish", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "mori-agy-refresh-test-"));
+  const accountId = "agy_00000000-0000-4000-8000-000000000001";
+  const dir = path.join(root, accountId, "antigravity-cli");
+  const earlierQueryStarted = Promise.withResolvers<void>();
+  const releaseEarlierQuery = Promise.withResolvers<void>();
+  const model = "gemini-flash";
+  const defaultModel = "gemini-pro";
+  const catalog = (modelId: string, level: string) => ({
+    modelId,
+    models: [defaultModel, model].map(id => ({ id, displayName: id })),
+    thinkingLevels: [{ value: level, label: level }],
+    currentThinkingLevel: level,
+  });
+  let alternateQueries = 0;
+  let refreshFails = false;
+  try {
+    await fs.mkdir(dir, { recursive: true });
+    const accounts = new AntigravityAccounts(root, async () => ({}), async () => {
+      throw new Error("unexpected login page");
+    });
+    accounts.assertReady = async () => "gen-1";
+    const catalogFetcher = accounts as unknown as {
+      fetchModelCatalog: (
+        id: string, generation: string, file: string, selected: string | undefined,
+      ) => Promise<ReturnType<typeof catalog>>;
+    };
+    catalogFetcher.fetchModelCatalog = async (_id, _generation, file, selected) => {
+      if (selected === undefined && refreshFails) throw new Error("refresh failed");
+      const earlier = selected === model && ++alternateQueries === 1;
+      if (earlier) {
+        earlierQueryStarted.resolve();
+        await releaseEarlierQuery.promise;
+      }
+      const data = catalog(selected ?? defaultModel, earlier ? "old" : "fresh");
+      await fs.writeFile(file, JSON.stringify(data));
+      return data;
+    };
+
+    const earlier = accounts.listModels(accountId, model);
+    await earlierQueryStarted.promise;
+    const refresh = accounts.listModels(accountId, undefined, true);
+    const next = accounts.listModels(accountId, model);
+    releaseEarlierQuery.resolve();
+
+    expect((await earlier).currentThinkingLevel).toBe("old");
+    expect((await refresh).modelId).toBe(defaultModel);
+    expect((await next).currentThinkingLevel).toBe("fresh");
+    refreshFails = true;
+    await expect(accounts.listModels(accountId, undefined, true)).rejects.toThrow("refresh failed");
+    expect((await accounts.listModels(accountId, model)).currentThinkingLevel).toBe("fresh");
+    expect(alternateQueries).toBe(2);
+  } finally {
+    releaseEarlierQuery.resolve();
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
