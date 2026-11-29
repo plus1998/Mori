@@ -143,10 +143,11 @@ test("panel chrome stays pinned; main topbar only hosts workspace controls", () 
   expect(styles).not.toContain("max(360px, calc(100% - 320px))");
 
   const mainTopbar = appSource.slice(
-    appSource.indexOf("const renderWorkspaceTopbarActions"),
+    appSource.indexOf("const renderWorkspaceCardsToggle"),
     appSource.indexOf("const renderTaskPanel"),
   );
   expect(mainTopbar).toContain("webChatListAnchorRef");
+  expect(mainTopbar).toContain("{renderWorkspaceCardsToggle()}");
   expect(mainTopbar).toContain("toggleWorkspacePanelForCurrentProject");
   expect(mainTopbar).not.toContain("toggleTerminalForCurrentProject");
   expect(mainTopbar).not.toContain("toggleTaskPanelForCurrentProject");

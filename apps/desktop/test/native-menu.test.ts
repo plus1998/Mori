@@ -47,7 +47,7 @@ test("builds File and View commands and dispatches their typed command ids", () 
     "Scheduled Tasks",
     "Image Library",
     "Todos",
-    "Codex Quota Pool",
+    "Quota Pool",
     "Search",
     "Settings",
   ]);

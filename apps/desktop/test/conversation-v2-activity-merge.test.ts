@@ -1060,6 +1060,7 @@ test("keeps complete V2 message and tool ownership facts in the agent Feed proje
     streamKey: "message_agent_facts",
     metadata: {
       conversationV2MessageId: "message_agent_facts",
+      conversationV2ConversationId: "thread_merge",
       conversationV2TurnId: "turn_1",
       conversationV2VersionSeq: 9,
       conversationV2ContentVersion: 2,

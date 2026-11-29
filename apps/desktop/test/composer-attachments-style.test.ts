@@ -3,6 +3,10 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const appSource = readFileSync(fileURLToPath(new URL("../src/renderer/App.tsx", import.meta.url)), "utf8");
+const attachmentStripSource = readFileSync(
+  fileURLToPath(new URL("../src/renderer/ComposerAttachmentStrip.tsx", import.meta.url)),
+  "utf8",
+);
 const styles = readFileSync(fileURLToPath(new URL("../src/renderer/styles.css", import.meta.url)), "utf8");
 
 function cssRule(selector: string): string {
@@ -15,12 +19,14 @@ test("pasted composer images sit inside the composer card like mobile", () => {
   const primaryEnd = appSource.indexOf('<div className="composer-footer">', primaryStart);
   const primary = appSource.slice(primaryStart, primaryEnd);
   expect(primaryStart).toBeGreaterThan(-1);
-  expect(primary).toContain('className="composer-attachments"');
-  expect(primary).toContain('className="composer-attachment-preview"');
+  expect(primary).toContain("<ComposerAttachmentStrip");
+  expect(attachmentStripSource).toContain('className="composer-attachments"');
+  expect(attachmentStripSource).toContain('className="composer-attachment-preview"');
 
   const overlaysStart = appSource.indexOf('className="composer-input-overlays"');
   const overlays = appSource.slice(overlaysStart, primaryStart);
   expect(overlays).not.toContain("composer-attachments");
+  expect(overlays).not.toContain("ComposerAttachmentStrip");
 });
 
 test("composer attachment chips match the mobile pending preview", () => {
