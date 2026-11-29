@@ -5,28 +5,43 @@ export type AcpAvailableModel = {
   name?: string;
 };
 
-/** Read the model selector exposed by an ACP agent's session configuration. */
-export function parseAcpModelConfig(sessionResult: unknown) {
+function parseAcpSelectConfig(sessionResult: unknown, matches: (id: string, category: unknown) => boolean) {
   const configOptions = (sessionResult as { configOptions?: unknown } | null)?.configOptions;
   if (!Array.isArray(configOptions)) return undefined;
   const selector = configOptions.find(option => option?.type === "select" &&
-    (option.category === "model" || option.id === "model") && typeof option.id === "string");
+    typeof option.id === "string" && matches(option.id, option.category));
   if (!selector || !Array.isArray(selector.options)) return undefined;
-  const models: AcpAvailableModel[] = [];
+  const options: { value: string; name?: string }[] = [];
   for (const entry of selector.options) {
     for (const option of Array.isArray(entry?.options) ? entry.options : [entry]) {
       if (typeof option?.value !== "string" || !option.value.trim()) continue;
-      models.push({
-        modelId: option.value,
+      options.push({
+        value: option.value,
         ...(typeof option.name === "string" && option.name ? { name: option.name } : {}),
       });
     }
   }
   return {
     configId: selector.id as string,
-    currentModelId: typeof selector.currentValue === "string" ? selector.currentValue : undefined,
-    models,
+    currentValue: typeof selector.currentValue === "string" ? selector.currentValue : undefined,
+    options,
   };
+}
+
+/** Read the model selector exposed by an ACP agent's session configuration. */
+export function parseAcpModelConfig(sessionResult: unknown) {
+  const config = parseAcpSelectConfig(sessionResult, (id, category) => id === "model" || category === "model");
+  if (!config) return undefined;
+  return {
+    configId: config.configId,
+    currentModelId: config.currentValue,
+    models: config.options.map(({ value, ...option }) => ({ modelId: value, ...option })),
+  };
+}
+
+export function parseAcpThoughtLevelConfig(sessionResult: unknown) {
+  return parseAcpSelectConfig(sessionResult, (id, category) =>
+    id === "thought_level" || category === "thought_level");
 }
 
 /** Legacy selections can match a bare ID or name. An explicit wire ID must match exactly. */

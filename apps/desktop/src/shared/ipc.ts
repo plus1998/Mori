@@ -597,6 +597,13 @@ export interface CursorModelOption {
   current: boolean;
   default: boolean;
 }
+
+export interface AntigravityModelCatalog {
+  models: import("./acp-model-vendor").AcpModelOption[];
+  modelId?: string;
+  thinkingLevels: { value: string; label: string }[];
+  currentThinkingLevel?: string;
+}
 export type {
   ThreadRunProjectionAgent,
   ThreadRunProjectionAgentKind,

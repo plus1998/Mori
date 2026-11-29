@@ -68,22 +68,29 @@ async function answerSetMode(
 }
 
 describe("AcpAgentDriver", () => {
-  test("Antigravity applies the session model configuration before prompting", async () => {
+  test("Antigravity applies the model, then its thinking level, before prompting", async () => {
     const fake = createFakeAcpChild();
     const { AcpAgentDriver } = await import("../src/acp-agent-driver.js");
     const driver = new AcpAgentDriver({ spawnFn: () => fake.child });
-    const config = (currentValue: string) => ({
+    const config = (model: string, effort = "high") => ({
       configOptions: [{
         id: "model",
         category: "model",
         type: "select",
-        currentValue,
+        currentValue: model,
         options: [{ value: "neon", name: "Gemini Neon" }, { value: "carbon", name: "Gemini Carbon" }],
+      }, {
+        id: "thought_level",
+        category: "thought_level",
+        type: "select",
+        currentValue: effort,
+        options: model === "carbon" ? [{ value: "low", name: "Low" }, { value: "high", name: "High" }]
+          : [{ value: "high", name: "High" }],
       }],
     });
-    const respond = async (method: string, result: object) => {
-      await waitFor(() => fake.parseWritten().some(request => request.method === method));
-      const request = fake.parseWritten().find(item => item.method === method)!;
+    const respond = async (method: string, result: object, index = 0) => {
+      await waitFor(() => fake.parseWritten().filter(request => request.method === method).length > index);
+      const request = fake.parseWritten().filter(item => item.method === method)[index]!;
       fake.emitLine({ jsonrpc: "2.0", id: request.id, result });
       return request;
     };
@@ -94,6 +101,7 @@ describe("AcpAgentDriver", () => {
         workspacePath: "/tmp/ws",
         acpAgentId: "antigravity",
         model: "carbon",
+        thinkingLevel: "low",
         prepareAntigravity: async () => ({
           executable: "agy",
           args: ["acp"],
@@ -107,6 +115,8 @@ describe("AcpAgentDriver", () => {
       expect(fake.parseWritten().some(request => request.method === "session/prompt")).toBe(false);
       const selection = await respond("session/set_config_option", config("carbon"));
       expect(selection.params).toEqual({ sessionId: "agy-session", configId: "model", value: "carbon" });
+      const effort = await respond("session/set_config_option", config("carbon", "low"), 1);
+      expect(effort.params).toEqual({ sessionId: "agy-session", configId: "thought_level", value: "low" });
       await respond("session/prompt", { stopReason: "end_turn" });
       await eventsPromise;
       expect(fake.parseWritten().some(request => request.method === "session/set_model")).toBe(false);

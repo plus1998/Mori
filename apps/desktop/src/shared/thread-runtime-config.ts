@@ -88,6 +88,7 @@ export interface ThreadRuntimeConfig {
   cursorAccountId?: string;
   antigravityAccountId?: string;
   antigravityModelId?: string;
+  antigravityThinkingLevel?: string;
   antigravityLoginGeneration?: string;
   orchestrationSelection?: OrchestrationSelection;
   resolvedOrchestrationSnapshot?: ResolvedOrchestrationSnapshot;
@@ -279,7 +280,7 @@ export function isThreadRuntimeConfig(value: unknown): value is ThreadRuntimeCon
   if (!record.subagentEnabled || typeof record.subagentEnabled !== "object") {
     return false;
   }
-  for (const id of [record.cursorModelId, record.cursorAccountId, record.antigravityAccountId, record.antigravityModelId, record.antigravityLoginGeneration]) {
+  for (const id of [record.cursorModelId, record.cursorAccountId, record.antigravityAccountId, record.antigravityModelId, record.antigravityThinkingLevel, record.antigravityLoginGeneration]) {
     if (id !== undefined && (typeof id !== "string" || !id.trim() || id.trim().length > 256)) return false;
   }
   if (
@@ -531,6 +532,9 @@ export function normalizeThreadRuntimeConfig(config: ThreadRuntimeConfig): Threa
     ...(typeof config.antigravityModelId === "string" && config.antigravityModelId.trim()
       ? { antigravityModelId: config.antigravityModelId.trim().slice(0, 256) }
       : {}),
+    ...(config.antigravityModelId && typeof config.antigravityThinkingLevel === "string" && config.antigravityThinkingLevel.trim()
+      ? { antigravityThinkingLevel: config.antigravityThinkingLevel.trim().slice(0, 256) }
+      : {}),
     ...(config.antigravityLoginGeneration ? { antigravityLoginGeneration: config.antigravityLoginGeneration } : {}),
     ...(typeof config.cursorAccountId === "string" && config.cursorAccountId.trim()
       ? { cursorAccountId: config.cursorAccountId.trim().slice(0, 256) }
@@ -604,6 +608,7 @@ export function buildAcpThreadRuntimeConfig(input?: {
   cursorAccountId?: string;
   antigravityAccountId?: string;
   antigravityModelId?: string;
+  antigravityThinkingLevel?: string;
   sessionMode?: SessionMode;
   bashReviewMode?: BashReviewMode;
   subagentEnabled?: SubagentEnabledSettings;
@@ -628,6 +633,7 @@ export function buildAcpThreadRuntimeConfig(input?: {
     ...(cursorAccountId ? { cursorAccountId } : {}),
     ...(input?.antigravityAccountId ? { antigravityAccountId: input.antigravityAccountId } : {}),
     ...(input?.antigravityModelId ? { antigravityModelId: input.antigravityModelId } : {}),
+    ...(input?.antigravityModelId && input.antigravityThinkingLevel ? { antigravityThinkingLevel: input.antigravityThinkingLevel } : {}),
     subagentEnabled: input?.subagentEnabled ?? defaultSubagentAvailability(),
     sessionMode: normalizeSessionMode(input?.sessionMode),
     bashReviewMode: input?.bashReviewMode ?? "always",

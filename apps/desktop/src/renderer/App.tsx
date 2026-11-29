@@ -338,7 +338,7 @@ import { ClarificationPanel } from "./ClarificationPanel";
 import { ComposerClarification } from "./ComposerClarification";
 import { useClarificationComposer } from "./use-clarification-composer";
 import { ComposerAcpModelTrigger } from "./ComposerAcpModelTrigger";
-import type { AcpModelOption } from "../shared/acp-model-vendor";
+import type { AntigravityModelCatalog } from "../shared/ipc";
 import { ComposerAgentModels } from "./ComposerAgentModels";
 import { ComposerBashReviewToggle } from "./ComposerBashReviewToggle";
 import { ComposerFloatingSettings } from "./ComposerFloatingSettings";
@@ -2368,9 +2368,12 @@ function App() {
   const [composerRuntimeConfig, setComposerRuntimeConfig] = useState<ThreadRuntimeConfig | null>(null);
   const [antigravityAccounts, setAntigravityAccounts] = useState<import("../shared/ipc").AntigravityAccount[]>([]);
   const [draftAntigravityAccountId, setDraftAntigravityAccountId] = useState<string>();
-  const [draftAntigravityModels, setDraftAntigravityModels] = useState<Record<string, string>>({});
+  const [draftAntigravityModels, setDraftAntigravityModels] = useState<Record<string, {
+    modelId: string;
+    thinkingLevel?: string;
+  }>>({});
   const antigravityCatalogsRef = useRef(new Map<string, {
-    models: AcpModelOption[];
+    catalog?: AntigravityModelCatalog;
     loading: boolean;
     fetchedAt?: number;
     error?: string;
@@ -2635,20 +2638,21 @@ function App() {
       .catch(error => publish({ models: emptyCursorModels, loading: false, error: errorMessage(error) }));
   }, [cursorCatalogKey]);
 
-  const refreshAntigravityModels = useCallback((accountId: string, force = false) => {
+  const refreshAntigravityModels = useCallback((accountId: string, modelId?: string, force = false) => {
     if (!window.eco?.listAntigravityModels) return;
-    const cached = antigravityCatalogsRef.current.get(accountId);
+    const key = JSON.stringify([accountId, modelId]);
+    const cached = antigravityCatalogsRef.current.get(key);
     if (cached?.loading || (!force && cached?.fetchedAt && Date.now() - cached.fetchedAt < 5 * 60_000)) return;
 
     const publish = (catalog: NonNullable<typeof cached>) => {
-      const next = new Map(antigravityCatalogsRef.current).set(accountId, catalog);
+      const next = new Map(antigravityCatalogsRef.current).set(key, catalog);
       antigravityCatalogsRef.current = next;
       setAntigravityCatalogs(next);
     };
-    publish({ models: cached?.models ?? [], loading: true });
-    void window.eco.listAntigravityModels(accountId)
-      .then(models => publish({ models, loading: false, fetchedAt: Date.now() }))
-      .catch(error => publish({ models: [], loading: false, error: errorMessage(error) }));
+    publish({ ...(cached?.catalog ? { catalog: cached.catalog } : {}), loading: true });
+    void window.eco.listAntigravityModels(accountId, modelId)
+      .then(catalog => publish({ catalog, loading: false, fetchedAt: Date.now() }))
+      .catch(error => publish({ loading: false, error: errorMessage(error) }));
   }, []);
 
   useLayoutEffect(() => {
@@ -5375,13 +5379,30 @@ function App() {
   const composerAntigravity = composerCoreKind === "acp" &&
     (activeThread ? activeThread.acpAgentId === "antigravity" : Boolean(draftAntigravityAccountId));
   const composerAntigravityAccountId = activeThread ? activeThread.runtimeConfig?.antigravityAccountId : draftAntigravityAccountId;
-  const antigravityCatalog = composerAntigravityAccountId ? antigravityCatalogs.get(composerAntigravityAccountId) : undefined;
+  const antigravityCatalog = antigravityCatalogs.get(JSON.stringify([composerAntigravityAccountId, undefined]));
+  const draftAntigravityModel = composerAntigravityAccountId ? draftAntigravityModels[composerAntigravityAccountId] : undefined;
   const composerAntigravityModelId = activeThread
     ? activeThread.runtimeConfig?.antigravityModelId
-    : composerAntigravityAccountId ? draftAntigravityModels[composerAntigravityAccountId] : undefined;
+    : draftAntigravityModel?.modelId;
+  const composerAntigravityThinkingLevel = activeThread
+    ? activeThread.runtimeConfig?.antigravityThinkingLevel
+    : draftAntigravityModel?.thinkingLevel;
+  const antigravityDefaultModelId = antigravityCatalog?.catalog?.modelId;
+  const antigravityEffortModelId = composerAntigravityModelId && composerAntigravityModelId !== antigravityDefaultModelId
+    ? composerAntigravityModelId : undefined;
+  const antigravityThinkingCatalog = antigravityEffortModelId
+    ? antigravityCatalogs.get(JSON.stringify([composerAntigravityAccountId, antigravityEffortModelId]))
+    : antigravityCatalog;
+  const antigravityCatalogReady = Boolean(antigravityCatalog?.catalog);
+  const antigravityCatalogError = antigravityCatalog?.error ?? antigravityThinkingCatalog?.error;
   useEffect(() => {
     if (composerAntigravity && composerAntigravityAccountId) refreshAntigravityModels(composerAntigravityAccountId);
   }, [composerAntigravity, composerAntigravityAccountId, refreshAntigravityModels]);
+  useEffect(() => {
+    if (composerAntigravity && composerAntigravityAccountId && antigravityCatalogReady && antigravityEffortModelId) {
+      refreshAntigravityModels(composerAntigravityAccountId, antigravityEffortModelId);
+    }
+  }, [composerAntigravity, composerAntigravityAccountId, antigravityCatalogReady, antigravityEffortModelId, refreshAntigravityModels]);
   const composerUsesCursor = composerCoreKind === "acp" && !composerAntigravity;
   const cursorAccountId = composerRuntimeConfig?.cursorAccountId;
   const cursorThreadId = activeThread?.id;
@@ -5735,6 +5756,7 @@ function App() {
           ? {
               antigravityAccountId: composerAntigravityAccountId!,
               ...(composerAntigravityModelId ? { antigravityModelId: composerAntigravityModelId } : {}),
+              ...(composerAntigravityThinkingLevel ? { antigravityThinkingLevel: composerAntigravityThinkingLevel } : {}),
             }
           : {
               ...(composerAcpSelectedModelId ? { cursorModelId: composerAcpSelectedModelId } : {}),
@@ -5815,7 +5837,7 @@ function App() {
     } catch {
       return null;
     }
-  }, [composerAntigravity, composerAntigravityAccountId, composerAntigravityModelId, composerAcpSelectedModelId, cursorModelSendIssue,
+  }, [composerAntigravity, composerAntigravityAccountId, composerAntigravityModelId, composerAntigravityThinkingLevel, composerAcpSelectedModelId, cursorModelSendIssue,
     composerRuntimeConfig,
     composerCoreKind,
     composerGlobalOrchestrationSelection,
@@ -11146,15 +11168,26 @@ function App() {
     }
   }
 
-  async function selectComposerAntigravityModel(modelId: string | undefined) {
+  async function selectComposerAntigravityModel(modelId: string | undefined, thinkingLevel?: string) {
     const accountId = composerAntigravityAccountId;
-    if (!canEditComposerConfig || !accountId || !modelId || !antigravityCatalog?.models.some(model => model.id === modelId)) return;
+    if (!canEditComposerConfig || !accountId || !modelId || !antigravityCatalog?.catalog?.models.some(model => model.id === modelId)) return;
+    if (modelId === composerAntigravityModelId && thinkingLevel === composerAntigravityThinkingLevel) return;
     if (!activeThread) {
-      setDraftAntigravityModels(current => ({ ...current, [accountId]: modelId }));
+      setDraftAntigravityModels(current => ({
+        ...current,
+        [accountId]: { modelId, ...(thinkingLevel ? { thinkingLevel } : {}) },
+      }));
       return;
     }
     const base = activeThread.runtimeConfig;
-    if (base) await persistComposerRuntimeConfig({ ...base, antigravityModelId: modelId });
+    if (base) {
+      const { antigravityThinkingLevel: _previous, ...rest } = base;
+      await persistComposerRuntimeConfig({
+        ...rest,
+        antigravityModelId: modelId,
+        ...(thinkingLevel ? { antigravityThinkingLevel: thinkingLevel } : {}),
+      });
+    }
   }
 
   async function toggleComposerSubagent(role: SubagentRole, enabled: boolean) {
@@ -13423,26 +13456,44 @@ function App() {
         anchorRef={anchorRef}
         panelZIndex={floatingMenu ? 10001 : undefined}
         showTooltip={!floatingMenu}
-        models={antigravityCatalog?.models ?? emptyCursorModels}
+        models={antigravityCatalog?.catalog?.models ?? emptyCursorModels}
         selectedModelId={composerAntigravityModelId ??
-          (!activeThread ? antigravityCatalog?.models.find(model => model.default)?.id : undefined)}
+          (!activeThread ? antigravityDefaultModelId : undefined)}
+        thinking={{
+          options: antigravityThinkingCatalog?.catalog?.thinkingLevels ?? [],
+          value: composerAntigravityThinkingLevel ??
+            (!activeThread ? antigravityThinkingCatalog?.catalog?.currentThinkingLevel : undefined),
+          loading: !antigravityCatalogError && Boolean(composerAntigravityAccountId) &&
+            (!antigravityThinkingCatalog || antigravityThinkingCatalog.loading),
+          onChange: value => void selectComposerAntigravityModel(composerAntigravityModelId ?? antigravityDefaultModelId, value),
+        }}
         disabled={disabled || isStarting || isSavingSettings || (!canEditComposerModel && !composerModelReadOnly)}
         readOnly={!canEditComposerModel}
         loading={Boolean(composerAntigravityAccountId) && (antigravityCatalog?.loading ?? true)}
-        {...(antigravityCatalog?.error ? { error: antigravityCatalog.error } : {})}
+        {...(antigravityCatalogError ? { error: antigravityCatalogError } : {})}
         openRequest={modelPickerOpenRequest}
         accounts={antigravityAccounts.map(account => ({ id: account.id, name: account.name, enabled: account.connected }))}
         selectedAccountId={composerAntigravityAccountId}
         accountReadOnly={Boolean(activeThread) || isStarting}
         onAccountChange={setDraftAntigravityAccountId}
         onOpen={() => {
-          if (composerAntigravityAccountId) refreshAntigravityModels(composerAntigravityAccountId);
+          if (composerAntigravityAccountId) {
+            refreshAntigravityModels(composerAntigravityAccountId);
+            if (antigravityEffortModelId && antigravityCatalogReady) {
+              refreshAntigravityModels(composerAntigravityAccountId, antigravityEffortModelId);
+            }
+          }
           void window.eco?.listAntigravityAccounts().then(setAntigravityAccounts).catch(caught => setError(errorMessage(caught)));
         }}
         onRefreshModels={() => {
-          if (composerAntigravityAccountId) refreshAntigravityModels(composerAntigravityAccountId, true);
+          if (composerAntigravityAccountId) {
+            refreshAntigravityModels(composerAntigravityAccountId, undefined, true);
+            if (antigravityEffortModelId) refreshAntigravityModels(composerAntigravityAccountId, antigravityEffortModelId, true);
+          }
         }}
-        onChange={modelId => void selectComposerAntigravityModel(modelId)}
+        onChange={modelId => {
+          if (modelId !== composerAntigravityModelId) void selectComposerAntigravityModel(modelId);
+        }}
       />
     ) : composerModelAvailability === "acp" ? (
       <ComposerAcpModelTrigger

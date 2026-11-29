@@ -29,6 +29,12 @@ export interface ComposerAcpModelTriggerProps {
   openRequest?: number;
   accounts?: readonly { id: string; name: string; enabled: boolean; oauthExpiresAt?: number }[];
   antigravity?: boolean;
+  thinking?: {
+    options: readonly { value: string; label: string }[];
+    value: string | undefined;
+    loading: boolean;
+    onChange: (value: string) => void;
+  };
   selectedAccountId?: string | undefined;
   accountReadOnly?: boolean;
   onAccountChange?: (accountId: string | undefined) => void;
@@ -66,6 +72,7 @@ export function ComposerAcpModelTrigger({
   openRequest = 0,
   accounts,
   antigravity = false,
+  thinking,
   selectedAccountId,
   accountReadOnly,
   onAccountChange,
@@ -175,8 +182,10 @@ export function ComposerAcpModelTrigger({
 
   const selectedModel = models.find((model) => model.id === selectedModelId);
   const selectedDisplay = selectedModel && describeAcpModel(selectedModel, t);
+  const selectedThinking = thinking?.options.find(option => option.value === thinking.value);
   const triggerLabel = selectedDisplay?.label ?? selectedModelId ?? t("settings.acpModel.default");
   const selectedTags = selectedDisplay?.tags.map(tag => tag.label) ?? [];
+  if (selectedThinking) selectedTags.push(selectedThinking.label);
   const triggerDetails = [triggerLabel, ...selectedTags].join(" · ");
   const selectedAccount = selectedAccountId
     ? accountEntries.find((account) => account.id === selectedAccountId)
@@ -193,7 +202,7 @@ export function ComposerAcpModelTrigger({
   const chooseModel = (modelId: string | undefined) => {
     if (readOnly) return;
     onChange(modelId);
-    setOpen(false);
+    if (!antigravity) setOpen(false);
   };
 
   const chooseAccount = (accountId: string | undefined) => {
@@ -221,6 +230,7 @@ export function ComposerAcpModelTrigger({
       <span className="composer-model-picker-selection">
         <span className="composer-model-label is-medium">
           <span className="composer-model-label-name">{triggerLabel}</span>
+          {selectedThinking && <span className="composer-model-label-effort">{selectedThinking.label}</span>}
         </span>
       </span>
       <ChevronDown size={13} className="composer-model-picker-chevron" aria-hidden />
@@ -385,7 +395,7 @@ export function ComposerAcpModelTrigger({
                           className={selected ? "composer-acp-model-option is-selected" : "composer-acp-model-option"}
                           aria-pressed={selected}
                           title={[label, ...tags.map(tag => tag.label), currentLabel].filter(Boolean).join(" · ")}
-                          disabled={readOnly || loading}
+                          disabled={disabled || readOnly || loading}
                           onClick={() => chooseModel(model.id)}
                         >
                           <span className="composer-acp-model-label">
@@ -407,6 +417,26 @@ export function ComposerAcpModelTrigger({
               </div>
             </div>
           </div>
+          {thinking && (
+            <div className="composer-main-model-picker-effort composer-acp-model-thinking">
+              <label>
+                <span>{t("composer.mainPicker.thinkingEffort")}</span>
+                <select
+                  value={selectedThinking?.value ?? ""}
+                  disabled={readOnly || disabled || thinking.loading || !thinking.options.length}
+                  onChange={event => thinking.onChange(event.currentTarget.value)}
+                >
+                  <option value="" disabled>
+                    {thinking.loading ? t("composer.mainPicker.loading") :
+                      thinking.value ? t("composer.mainPicker.unsupportedThinkingEffort") :
+                        thinking.options.length ? t("settings.acpModel.default") :
+                          t("composer.mainPicker.noThinkingEfforts")}
+                  </option>
+                  {thinking.options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+                </select>
+              </label>
+            </div>
+          )}
           {error ? (
             <div className="composer-main-model-picker-error" role="alert">
               {t("settings.acpModel.loadError", { error })}

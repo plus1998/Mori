@@ -39303,6 +39303,24 @@ body,
   border-top: 1px solid var(--popover-border);
 }
 
+.composer-acp-model-thinking label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--text-primary);
+  font-size: 12px;
+}
+
+.composer-acp-model-thinking select {
+  padding: 4px 8px;
+  border: 1px solid var(--popover-border);
+  border-radius: 6px;
+  background: var(--bg-input, var(--bg-elevated));
+  color: inherit;
+  font: inherit;
+}
+
 @container (max-width: 570px) {
   .composer-main-model-picker-body {
     grid-template-columns: minmax(120px, 34%) minmax(0, 1fr);

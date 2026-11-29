@@ -5,12 +5,11 @@ import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
-import { AcpClient, AcpJsonRpcPeer, killChildProcessTree, parseAcpModelConfig, spawnManagedProcess } from "@eco/runtime";
-import type { AcpModelOption } from "../shared/acp-model-vendor";
+import { AcpClient, AcpJsonRpcPeer, killChildProcessTree, parseAcpModelConfig, parseAcpThoughtLevelConfig, spawnManagedProcess } from "@eco/runtime";
 import type { AccountBrowserPage } from "./account-browser-page";
 import { prepareAccountLoginBrowser } from "./account-login-locale";
 import { webChatProxyConfig } from "../shared/web-chat-list";
-import type { AntigravityAccountInput, AntigravityAccount, AntigravityLoginMode, AntigravityLoginStatus } from "../shared/ipc";
+import type { AntigravityAccountInput, AntigravityAccount, AntigravityLoginMode, AntigravityLoginStatus, AntigravityModelCatalog } from "../shared/ipc";
 
 const ACCOUNT_ID = /^agy_[0-9a-f-]{36}$/u;
 
@@ -217,23 +216,43 @@ export class AntigravityAccounts {
     return launch;
   }
 
-  async listModels(id: unknown): Promise<AcpModelOption[]> {
+  async listModels(id: unknown, modelId?: unknown): Promise<AntigravityModelCatalog> {
     if (!isAntigravityAccountId(id)) throw new Error("Antigravity account ID is invalid.");
+    if (modelId !== undefined && (typeof modelId !== "string" || !modelId.trim() || modelId.length > 256)) {
+      throw new Error("Antigravity model ID is invalid.");
+    }
     const generation = await this.assertReady(id);
     const launch = await this.runtime(id, await this.proxyEnv(id), generation);
-    const models = await this.withConnection(launch, async (peer, client, init) => {
+    const catalog = await this.withConnection(launch, async (peer, client, init) => {
       const session = await client.newSession({ cwd: launch.workspace });
-      if (init.agentCapabilities?.sessionCapabilities?.close) await peer.request("session/close", { sessionId: session.sessionId });
-      const config = parseAcpModelConfig(session);
-      if (!config?.models.length) throw new Error("Antigravity did not report any available models.");
-      return config.models.map(model => ({
-        id: model.modelId,
-        displayName: model.name ?? model.modelId,
-        default: model.modelId === config.currentModelId,
-      }));
+      try {
+        const config = parseAcpModelConfig(session);
+        if (!config?.models.length) throw new Error("Antigravity did not report any available models.");
+        let result: unknown = session;
+        if (modelId && modelId !== config.currentModelId) {
+          result = await client.setConfigOption({ sessionId: session.sessionId, configId: config.configId, value: modelId });
+          if (parseAcpModelConfig(result)?.currentModelId !== modelId) {
+            throw new Error(`Antigravity did not apply model "${modelId}".`);
+          }
+        }
+        const thinking = parseAcpThoughtLevelConfig(result);
+        const selectedModelId = parseAcpModelConfig(result)?.currentModelId;
+        return {
+          models: config.models.map(model => ({
+            id: model.modelId,
+            displayName: model.name ?? model.modelId,
+            default: model.modelId === config.currentModelId,
+          })),
+          ...(selectedModelId ? { modelId: selectedModelId } : {}),
+          thinkingLevels: thinking?.options.map(({ value, name }) => ({ value, label: name ?? value })) ?? [],
+          ...(thinking?.currentValue ? { currentThinkingLevel: thinking.currentValue } : {}),
+        };
+      } finally {
+        if (init.agentCapabilities?.sessionCapabilities?.close) await peer.request("session/close", { sessionId: session.sessionId });
+      }
     }, AbortSignal.timeout(30_000));
     await this.assertThreadReady(id, generation);
-    return models;
+    return catalog;
   }
 
   private async withConnection<T>(
