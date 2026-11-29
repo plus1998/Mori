@@ -75,9 +75,10 @@ test("approved_remember_prefix selects allow_always when Cursor offers it", () =
   });
 });
 
-test("allow_all auto-allows without parking Eco bash approval", async () => {
+test("Antigravity full access allows a tool once and does not choose unrelated options", async () => {
   const parked: BashApprovalRequest[] = [];
   const handler = createAcpPermissionHandler("thr_1", {
+    agentName: "Antigravity",
     getBashReviewMode: () => "allow_all",
     getCwd: () => "/tmp/ws",
     getWorkspacePath: () => "/tmp/ws",
@@ -96,6 +97,8 @@ test("allow_all auto-allows without parking Eco bash approval", async () => {
   await expect(handler(EXECUTE_REQUEST)).resolves.toEqual({
     outcome: { outcome: "selected", optionId: "allow-once" },
   });
+  await expect(handler({ ...EXECUTE_REQUEST, options: [{ optionId: "custom-choice", name: "Custom choice" }] }))
+    .resolves.toEqual({ outcome: { outcome: "cancelled" } });
   expect(parked).toEqual([]);
 });
 

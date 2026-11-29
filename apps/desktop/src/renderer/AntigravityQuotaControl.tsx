@@ -1,0 +1,92 @@
+import { LoaderCircle } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
+import type { AntigravityAccountQuota, AntigravityQuotaChange } from "../shared/ipc";
+import { AccountQuotaCard, AccountQuotaWindowBar, CodexQuotaMiniBars } from "./CodexQuotaReminder";
+import { ThreadInfoFloatControl } from "./ThreadInfoPanel";
+
+export function AntigravityQuotaControl({ accountId, loginGeneration, accountName }: {
+  accountId: string;
+  loginGeneration?: string | undefined;
+  accountName?: string | undefined;
+}) {
+  const { t } = useTranslation();
+  const [quota, setQuota] = useState<AntigravityAccountQuota>();
+  const [error, setError] = useState<string>();
+  const [loading, setLoading] = useState(false);
+  const apply = useCallback((event: AntigravityQuotaChange) => {
+    if (event.accountId !== accountId || (loginGeneration && event.loginGeneration !== loginGeneration)) return;
+    if ("quota" in event) {
+      setQuota(current => current && current.fetchedAt > event.quota.fetchedAt ? current : event.quota);
+      setError(undefined);
+    } else {
+      setError(event.error);
+    }
+  }, [accountId, loginGeneration]);
+
+  useEffect(() => window.eco?.onAntigravityQuotaChanged(apply), [apply]);
+  const refresh = useCallback(async (force: boolean) => {
+    if (!window.eco?.queryAntigravityAccountQuota) return;
+    setLoading(true);
+    setError(undefined);
+    try {
+      const next = await window.eco.queryAntigravityAccountQuota(accountId, force, loginGeneration);
+      setQuota(current => current && current.fetchedAt > next.fetchedAt ? current : next);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : String(failure));
+    } finally {
+      setLoading(false);
+    }
+  }, [accountId, loginGeneration]);
+
+  useEffect(() => { void refresh(false); }, [refresh]);
+
+  const remaining = quota ? Math.min(...quota.windows.map(window => window.remainingFraction * 100)) : undefined;
+  const miniWindows = ["5h", "weekly"].flatMap(period => {
+    const windows = quota?.windows.filter(window => window.window === period) ?? [];
+    return windows.length ? [{ usedPercent: (1 - Math.min(...windows.map(window => window.remainingFraction))) * 100 }] : [];
+  });
+  const percent = remaining === undefined ? undefined : Math.round(remaining * 100) / 100;
+  const status = error ? t("codexQuota.refreshFailed") : percent === undefined
+    ? t(loading ? "settings.openaiAccounts.quotaLoading" : "settings.openaiAccounts.quotaIdle")
+    : t("codexSwitch.remaining", { percent });
+  return (
+    <ThreadInfoFloatControl
+      label={<span className="codex-quota-mini"
+        data-level={error ? "error" : remaining === undefined ? "unknown" : remaining <= 10 ? "low" : remaining <= 25 ? "warning" : "normal"}
+        aria-hidden="true">
+        <CodexQuotaMiniBars windows={miniWindows} />
+        <span className="codex-quota-mini-value">{percent === undefined ? (error ? "!" : "—") : `${percent}%`}</span>
+      </span>}
+      ariaLabel={`${t("codexQuota.accountQuota")} · Antigravity · ${status}`}
+      hoverTooltip={`Antigravity · ${status}`}
+      width={320}
+      minHeight={quota ? 280 : 140}
+      openOn="click"
+      align="end"
+    >
+      {closePanel => (
+        <div className="codex-quota-popover">
+          <AccountQuotaCard title={t("codexQuota.accountQuota")} accountName={accountName ?? "Antigravity"}
+            fetchedAt={quota?.fetchedAt} onDismiss={closePanel} billing loading={loading}>
+            {quota?.windows.map(bucket => (
+              <AccountQuotaWindowBar key={bucket.id}
+                label={`${bucket.group} · ${bucket.window === "weekly"
+                  ? t("settings.openaiAccounts.weeklyQuota")
+                  : bucket.window === "5h" ? t("settings.openaiAccounts.windowHours", { count: 5 }) : bucket.name}`}
+                remaining={Math.round(bucket.remainingFraction * 10_000) / 100}
+              />
+            ))}
+            {error ? <p className="codex-quota-reminder-error" role="alert">{error}</p> : !quota ? <p>{status}</p> : null}
+            <div className="codex-quota-reminder-actions">
+              <button type="button" disabled={loading} onClick={() => void refresh(true)}>
+                {loading && <LoaderCircle size={12} className="mcp-spin" aria-hidden="true" />}
+                {t(loading ? "settings.openaiAccounts.refreshing" : "settings.openaiAccounts.refreshQuota")}
+              </button>
+            </div>
+          </AccountQuotaCard>
+        </div>
+      )}
+    </ThreadInfoFloatControl>
+  );
+}

@@ -3,7 +3,7 @@ import { isSharedCodexAccountId } from "../shared/codex-account-sharing";
 import { CodexResetCreditExpiry } from "./CodexResetCreditExpiry";
 import { hasUnrefreshedCodexQuotaReset } from "../shared/codex-quota-refresh";
 import { LoaderCircle, X } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { ThreadSummary } from "../shared/ipc";
 import type { OpenAIAccountQuotaWindow } from "../shared/openai-account";
@@ -42,7 +42,7 @@ function quotaLevel(remaining: number): "normal" | "warning" | "low" {
   return remaining <= 10 ? "low" : remaining <= 25 ? "warning" : "normal";
 }
 
-export function CodexQuotaMiniBars({ windows }: { windows: readonly OpenAIAccountQuotaWindow[] }) {
+export function CodexQuotaMiniBars({ windows }: { windows: readonly Pick<OpenAIAccountQuotaWindow, "usedPercent">[] }) {
   return (
     <span className="codex-quota-mini-bars">
       {(windows.length ? windows : [null]).map((window, index) => {
@@ -59,6 +59,57 @@ export function CodexQuotaMiniBars({ windows }: { windows: readonly OpenAIAccoun
         );
       })}
     </span>
+  );
+}
+
+export function AccountQuotaWindowBar({ label, remaining, resetAt }: {
+  label: string;
+  remaining: number;
+  resetAt?: number | undefined;
+}) {
+  const { t, i18n } = useTranslation();
+  return (
+    <div className="codex-quota-reminder-window" data-level={quotaLevel(remaining)}>
+      <div className="codex-quota-reminder-window-label">
+        <span>{label}</span>
+        <span>{t("codexSwitch.remaining", { percent: remaining })}</span>
+      </div>
+      <div className="codex-quota-reminder-track" role="progressbar" aria-label={label}
+        aria-valuenow={remaining} aria-valuemin={0} aria-valuemax={100} data-empty={remaining === 0 || undefined}>
+        <span style={{ width: `${remaining}%` }} />
+      </div>
+      {resetAt ? <p>{t("codexQuota.resetsAt", {
+        time: new Date(resetAt).toLocaleString(i18n.language, {
+          month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit",
+        }),
+      })}</p> : null}
+    </div>
+  );
+}
+
+export function AccountQuotaCard({ title, ariaLabel = title, accountName, fetchedAt, onDismiss, billing, loading, children }: {
+  title: string;
+  ariaLabel?: string;
+  accountName?: string;
+  fetchedAt?: number | undefined;
+  onDismiss?: (() => void) | undefined;
+  billing?: boolean;
+  loading?: boolean;
+  children: ReactNode;
+}) {
+  const { t } = useTranslation();
+  return (
+    <section className={`codex-quota-reminder${billing ? " codex-quota-billing" : ""}`} aria-label={ariaLabel} aria-busy={loading}>
+      <div className="codex-quota-reminder-heading">
+        <strong>{title}</strong>
+        {onDismiss && <button type="button" aria-label={t("common.close")} onClick={onDismiss}><X size={14} /></button>}
+      </div>
+      {accountName && <div className="codex-quota-reminder-account" title={accountName}>
+        {t("codexQuota.currentAccount", { name: accountName })}
+      </div>}
+      {children}
+      {fetchedAt !== undefined && <footer className="codex-quota-reminder-footer"><QuotaRefreshedAt fetchedAt={fetchedAt} /></footer>}
+    </section>
   );
 }
 
@@ -90,36 +141,21 @@ export function CodexQuotaReminderCard({
   | { variant?: "reminder"; onChangeModel: () => void }
   | { variant: "billing"; onChangeModel?: never }
 )) {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const windows = variant === "reminder" ? lowCodexQuotaWindows(snapshot.quota) : quotaWindows(snapshot);
   // The reminder variant is driven by `lowCodexQuotaWindows`; when nothing is low it renders
   // nothing at all, which is what keeps the sidebar card hidden above 10% headroom.
   if (windows.length === 0 && variant === "reminder") return null;
   const percent = windows[0] ? Math.round((100 - windows[0].usedPercent) * 10) / 10 : 0;
   const showsAccountQuota = variant === "billing";
-  const variantClass = variant === "billing" ? " codex-quota-billing" : "";
   const shared = isSharedCodexAccountId(snapshot.accountId);
   const resetCredits = snapshot.resetCredits;
   const availableCount = resetCredits?.availableCount;
   return (
-    <section
-      className={`codex-quota-reminder${variantClass}`}
-      aria-label={t(showsAccountQuota ? "codexQuota.accountQuota" : "codexQuota.label")}
-    >
-      <div className="codex-quota-reminder-heading">
-        <strong>
-          {t(showsAccountQuota ? "codexQuota.accountQuota" : "codexQuota.remaining", { percent })}
-        </strong>
-        {onDismiss ? (
-          <button type="button" aria-label={t("common.close")} onClick={onDismiss}>
-            <X size={14} />
-          </button>
-        ) : null}
-      </div>
+    <AccountQuotaCard title={t(showsAccountQuota ? "codexQuota.accountQuota" : "codexQuota.remaining", { percent })}
+      ariaLabel={t(showsAccountQuota ? "codexQuota.accountQuota" : "codexQuota.label")}
+      accountName={snapshot.accountName} fetchedAt={snapshot.quota.fetchedAt} onDismiss={onDismiss} billing={showsAccountQuota}>
       {windows.length === 0 ? <p>{t("settings.openaiAccounts.quotaIdle")}</p> : null}
-      <div className="codex-quota-reminder-account" title={snapshot.accountName}>
-        {t("codexQuota.currentAccount", { name: snapshot.accountName })}
-      </div>
       {windows.map((window, index) => {
         const remaining = Math.round((100 - window.usedPercent) * 10) / 10;
         const hours = window.limitWindowSeconds / 3600;
@@ -133,37 +169,7 @@ export function CodexQuotaReminderCard({
             : window.resetAfterSeconds > 0
               ? snapshot.quota.fetchedAt + window.resetAfterSeconds * 1000
               : undefined;
-        return (
-          <div className="codex-quota-reminder-window" key={index} data-level={quotaLevel(remaining)}>
-            <div className="codex-quota-reminder-window-label">
-              <span>{label}</span>
-              <span>{t("codexSwitch.remaining", { percent: remaining })}</span>
-            </div>
-            <div
-              className="codex-quota-reminder-track"
-              role="progressbar"
-              aria-label={label}
-              aria-valuenow={remaining}
-              aria-valuemin={0}
-              aria-valuemax={100}
-              data-empty={remaining === 0 || undefined}
-            >
-              <span style={{ width: `${remaining}%` }} />
-            </div>
-            {resetAt ? (
-              <p>
-                {t("codexQuota.resetsAt", {
-                  time: new Date(resetAt).toLocaleString(i18n.language, {
-                    month: "numeric",
-                    day: "numeric",
-                    hour: "2-digit",
-                    minute: "2-digit",
-                  }),
-                })}
-              </p>
-            ) : null}
-          </div>
-        );
+        return <AccountQuotaWindowBar key={index} label={label} remaining={remaining} resetAt={resetAt} />;
       })}
       {hasUnrefreshedCodexQuotaReset(snapshot.quota) ? <p>{t("settings.openaiAccounts.quotaResetDue")}</p> : null}
       {error ? (
@@ -209,10 +215,7 @@ export function CodexQuotaReminderCard({
           {t("codexQuota.useReset")}
         </button>}
       </div>
-      <footer className="codex-quota-reminder-footer">
-        <QuotaRefreshedAt fetchedAt={snapshot.quota.fetchedAt} />
-      </footer>
-    </section>
+    </AccountQuotaCard>
   );
 }
 

@@ -23,6 +23,7 @@ import { codexAccountIdForThread } from "../shared/codex-auth-thread";
 import { isOrchestrationHarness, resolveHarnessOrchestrationSelection } from "../shared/project-orchestration-settings";
 import { assertCodexLoginSubagentPolicy, isCodexLoginProvider } from "../shared/codex-login-subagent-policy";
 import { createAccountUsagePricingLookup } from "./account-usage-pricing";
+import { resolveAntigravityApiRates } from "./antigravity-api-pricing";
 import { ChatGptModelCatalogService, resolveChatGptModelCatalogCachePath } from "./chatgpt-model-catalog";
 import { ProjectTodoStore } from "./project-todo-store";
 import { moveQueuedFollowUpToTodo } from "./thread-follow-up-todo";
@@ -1782,6 +1783,11 @@ const antigravityAccounts = new AntigravityAccounts(
     const browser = openaiAccountBrowser;
     if (!browser) throw new Error("账号浏览器尚未就绪。");
     return browser.run(id, () => browser.createPage(id, true, allowNavigation));
+  },
+  event => {
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (!window.isDestroyed()) window.webContents.send(IPC_CHANNELS.antigravityQuotaChanged, event);
+    }
   },
 );
 app.on("will-quit", () => antigravityAccounts.cancel());
@@ -6485,7 +6491,8 @@ async function registerIpcHandlers(): Promise<void> {
 
   ipcMain.handle(IPC_CHANNELS.antigravityModelsList, (_event, id: unknown, modelId: unknown, force: unknown) =>
     antigravityAccounts.listModels(id, modelId, force === true));
-  ipcMain.handle(IPC_CHANNELS.antigravityQuotaQuery, (_event, id: unknown) => antigravityAccounts.queryQuota(id));
+  ipcMain.handle(IPC_CHANNELS.antigravityQuotaQuery, (_event, id: unknown, force: unknown, generation: unknown) =>
+    antigravityAccounts.queryQuota(id, force !== false, typeof generation === "string" ? generation : undefined));
   ipcMain.handle(IPC_CHANNELS.antigravityLoginStart, (_event, id: unknown, mode: unknown, refreshToken: unknown) =>
     antigravityAccounts.start(id, mode, refreshToken));
   ipcMain.handle(IPC_CHANNELS.antigravityLoginStatus, (_event, id: unknown) => antigravityAccounts.status(id));
@@ -13603,7 +13610,7 @@ function acpRuntimeOrchestrationDeps(): import("./acp-runtime-run").AcpRuntimeOr
         threadId,
         worktreePath,
         signal,
-        onUsageRecorded: () => {},
+        onUsageRecorded: onAntigravityUsageRecordedEvent,
         captureSession: async (id, event, cwd) => {
           if (event.type !== "session.captured" || !isRecord(event.payload)) return;
           const sessionId = typeof event.payload.sessionId === "string" ? event.payload.sessionId.trim() : "";
@@ -13734,8 +13741,7 @@ function acpRuntimeOrchestrationDeps(): import("./acp-runtime-run").AcpRuntimeOr
         agentName: conversationStore.getThread(threadId)?.acpAgentId === "antigravity" ? "Antigravity" : "Cursor",
         getBashReviewMode: () => {
           const thread = conversationStore.getThread(threadId);
-          if (!thread || thread.acpAgentId === "antigravity") return "always";
-          return ensureThreadRuntimeConfig(thread).runtimeConfig?.bashReviewMode ?? "always";
+          return thread ? ensureThreadRuntimeConfig(thread).runtimeConfig?.bashReviewMode ?? "always" : "always";
         },
         getBrowserOpenApprovalMode: () => browserSettingsStore.get().openApprovalMode,
         getComputerUseActionApprovalMode: () => computerUseSettingsStore.get().actionApprovalMode,
@@ -13994,6 +14000,44 @@ function piRuntimeOrchestrationDeps(): import("./pi-runtime-run").PiRuntimeOrche
       return apiKey ? { settings, apiKey } : { settings };
     },
   };
+}
+
+function onAntigravityUsageRecordedEvent(threadId: string, event: AgentEventLike): void {
+  const payload = event.payload;
+  if (!isRecord(payload) || payload.source !== "antigravity" || !isRecord(payload.usage)) return;
+  const usage = payload.usage as unknown as ParsedUsage; // Normalized by the ACP driver.
+  const modelId = typeof payload.modelId === "string" ? payload.modelId : undefined;
+  const observedAt = Date.parse(event.timestamp);
+  const config = conversationStore.getThread(threadId)?.runtimeConfig;
+  const accountId = config?.antigravityAccountId;
+  if (accountId) {
+    if (config.antigravityLoginGeneration) antigravityAccounts.scheduleQuotaRefresh(accountId, config.antigravityLoginGeneration);
+    recordAccountUsage({
+      ...usage,
+      kind: "antigravity_login",
+      accountId,
+      eventId: event.id,
+      modelId: modelId ?? "unknown",
+      observedAt,
+    });
+  }
+  const runAttemptId = agentLifecycle.usageRunAttemptId(threadId);
+  const plannerAgentId = agentLifecycle.usagePlannerAgentId(threadId);
+  usageLedgerCoordinator.trackUsageUpdate(threadId, processUsageBilling({
+    threadId,
+    role: "main",
+    source: "antigravity",
+    usage,
+    observedAt,
+    updateContext: false,
+    sourceEventId: event.id,
+    requestKey: event.id,
+    ...(modelId && { modelId }),
+    ...(runAttemptId && { runAttemptId }),
+    ...(plannerAgentId && { plannerAgentId }),
+  }).then(() => undefined, error => {
+    process.stderr.write(`[eco] Antigravity usage billing failed: ${errorMessage(error)}\n`);
+  }));
 }
 
 function onPiUsageRecordedEvent(threadId: string, event: AgentEventLike & { id: string }): void {
@@ -20330,8 +20374,10 @@ function recordAccountUsage(record: AccountUsageRecord, aggregate = false): void
   // stays explicitly unpriced instead of losing tokens or reporting a free request.
   const usage: ParsedUsage = { ...record, modelId: record.modelId };
   void Promise.resolve().then(async () => {
-    const catalog = record.kind === "chatgpt_login" ? getCodexModelCatalogService() : getChatGptModelCatalogService();
-    const rates = await catalog.resolveApiRates(record.modelId, usage, aggregate);
+    const rates = record.kind === "antigravity_login"
+      ? resolveAntigravityApiRates(record.modelId, usage, record.observedAt)
+      : await (record.kind === "chatgpt_login" ? getCodexModelCatalogService() : getChatGptModelCatalogService())
+        .resolveApiRates(record.modelId, usage, aggregate);
     if (rates) accountUsageStore.setEstimatedCost(record, estimateCostFromTokens(usage, rates));
   }).catch(error => {
     process.stderr.write(`[account-usage] price unresolved kind=${record.kind} model=${record.modelId}: ${errorMessage(error)}\n`);
@@ -20468,8 +20514,11 @@ async function processUsageBilling(
   input: SingleUsageBillingRequest,
   ledgerMetadata?: Record<string, unknown>,
 ): Promise<UpstreamProxyCallBilling | null> {
-  const billingRuntime = await resolveBillingRuntimeContext(billingRuntimeEnvironment, input.threadId);
-  const accountPlanner = resolveRoleRoutesForThread(input.threadId).find(
+  const isAntigravity = input.source === "antigravity";
+  const billingRuntime = isAntigravity
+    ? { runtimeRoutes: [], lookupPricing: lookupUsageBillingPricing }
+    : await resolveBillingRuntimeContext(billingRuntimeEnvironment, input.threadId);
+  const accountPlanner = isAntigravity ? undefined : resolveRoleRoutesForThread(input.threadId).find(
     (route) => route.role === "main" && isBuiltInCodexCatalogProvider(route.providerId),
   );
 

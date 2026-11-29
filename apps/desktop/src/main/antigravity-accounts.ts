@@ -11,7 +11,7 @@ import { AcpClient, AcpJsonRpcPeer, killChildProcessTree, parseAcpModelConfig, p
 import type { AccountBrowserPage } from "./account-browser-page";
 import { prepareAccountLoginBrowser } from "./account-login-locale";
 import { webChatProxyConfig } from "../shared/web-chat-list";
-import type { AntigravityAccountInput, AntigravityAccount, AntigravityAccountQuota, AntigravityLoginMode, AntigravityLoginStatus, AntigravityModelCatalog } from "../shared/ipc";
+import type { AntigravityAccountInput, AntigravityAccount, AntigravityAccountQuota, AntigravityLoginMode, AntigravityLoginStatus, AntigravityModelCatalog, AntigravityQuotaChange } from "../shared/ipc";
 import { parseAntigravityQuota } from "./antigravity-quota";
 
 const ACCOUNT_ID = /^agy_[0-9a-f-]{36}$/u;
@@ -51,12 +51,15 @@ export class AntigravityAccounts {
   private readonly removingCredentials = new Set<string>();
   private readonly saving = new Set<string>();
   private readonly quotaRequests = new Map<string, Promise<AntigravityAccountQuota>>();
+  private readonly quotaCache = new Map<string, AntigravityAccountQuota>();
+  private readonly quotaTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly catalogRequests = new Map<string, Promise<AntigravityModelCatalog>>();
 
   constructor(
     private readonly root: string,
     private readonly resolveProxyEnv: (profile: AntigravityAccountInput) => Promise<NodeJS.ProcessEnv>,
     private readonly createLoginPage: (id: string, allowNavigation: (url: string) => boolean) => Promise<AccountBrowserPage>,
+    private readonly onQuotaChange?: (event: AntigravityQuotaChange) => void,
   ) {}
 
   private accountDir(id: unknown): string {
@@ -232,17 +235,60 @@ export class AntigravityAccounts {
     return launch;
   }
 
-  queryQuota(id: unknown): Promise<AntigravityAccountQuota> {
+  async queryQuota(id: unknown, force = true, expectedGeneration?: string): Promise<AntigravityAccountQuota> {
     if (!isAntigravityAccountId(id)) throw new Error("Antigravity account ID is invalid.");
-    const existing = this.quotaRequests.get(id);
+    const generation = await this.assertReady(id);
+    if (expectedGeneration !== undefined && generation !== expectedGeneration) {
+      throw new Error("Antigravity sign-in changed.");
+    }
+    const key = JSON.stringify([id, generation]);
+    const existing = this.quotaRequests.get(key);
     if (existing) return existing;
-    const request = this.readQuota(id).finally(() => this.quotaRequests.delete(id));
-    this.quotaRequests.set(id, request);
+    const cached = this.quotaCache.get(key);
+    if (!force && cached && Date.now() - cached.fetchedAt < 60_000) return cached;
+    const request = this.readQuota(id, generation).then(quota => {
+      this.quotaCache.set(key, quota);
+      this.onQuotaChange?.({ accountId: id, loginGeneration: generation, quota });
+      return quota;
+    }, error => {
+      this.onQuotaChange?.({ accountId: id, loginGeneration: generation, error: error instanceof Error ? error.message : String(error) });
+      throw error;
+    }).finally(() => this.quotaRequests.delete(key));
+    this.quotaRequests.set(key, request);
     return request;
   }
 
-  private async readQuota(id: string): Promise<AntigravityAccountQuota> {
-    const generation = await this.assertReady(id);
+  scheduleQuotaRefresh(id: string, generation: string): void {
+    const key = JSON.stringify([id, generation]);
+    if (this.quotaTimers.has(key)) return;
+    const lastFetched = this.quotaCache.get(key)?.fetchedAt ?? 0;
+    const timer = setTimeout(() => {
+      this.quotaTimers.delete(key);
+      if (this.quotaRequests.has(key)) {
+        this.scheduleQuotaRefresh(id, generation);
+        return;
+      }
+      void this.queryQuota(id, true, generation).catch(() => {
+        // Query errors are published to the quota views.
+      });
+    }, Math.max(3_000, lastFetched + 60_000 - Date.now()));
+    timer.unref();
+    this.quotaTimers.set(key, timer);
+  }
+
+  private clearQuotaState(id: string): void {
+    const prefix = `${JSON.stringify([id]).slice(0, -1)},`;
+    for (const key of this.quotaCache.keys()) {
+      if (key.startsWith(prefix)) this.quotaCache.delete(key);
+    }
+    for (const [key, timer] of this.quotaTimers) {
+      if (!key.startsWith(prefix)) continue;
+      clearTimeout(timer);
+      this.quotaTimers.delete(key);
+    }
+  }
+
+  private async readQuota(id: string, generation: string): Promise<AntigravityAccountQuota> {
     const executable = findAntigravityExecutable();
     if (!executable) throw new Error("Install the Antigravity CLI (agy) on macOS.");
     const profile = await this.profile(id);
@@ -680,6 +726,7 @@ export class AntigravityAccounts {
       // Remove the account from the list atomically before cleaning up its files.
       const removed = path.join(this.root, `.deleted-${randomUUID()}`);
       await fs.rename(dir, removed);
+      this.clearQuotaState(id);
       await fs.rm(removed, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
       if (this.login?.id === id) this.login = undefined;
     } finally {
@@ -701,6 +748,7 @@ export class AntigravityAccounts {
         if (await this.tokenExists(launch.dir)) throw new Error("Antigravity still has a saved credential after logout.");
       });
       await fs.rm(path.join(launch.dir, PROFILE_READY), { force: true });
+      this.clearQuotaState(id);
       // Retire native CLI history while keeping the account settings and its Web profile.
       await fs.rename(path.join(launch.dir, "antigravity-cli"), path.join(launch.dir, `.signed-out-${randomUUID()}`));
     } finally {

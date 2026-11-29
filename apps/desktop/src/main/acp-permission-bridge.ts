@@ -209,10 +209,7 @@ export function createAcpPermissionHandler(
       toolCallId: request.toolCall.toolCallId,
     });
     if (shouldHostAutoAllowAcpPermission({ bashReviewMode, request })) {
-      return resolveAcpPermissionAutoAllow({
-        options: request.options,
-        toolCall: request.toolCall,
-      });
+      return resolveAcpPermissionSelection(request.options, "allow") ?? acpPermissionCancelled();
     }
 
     // Integration settings (browser / computer-use) outrank session bashReviewMode

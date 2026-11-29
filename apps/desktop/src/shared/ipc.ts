@@ -129,6 +129,7 @@ export const IPC_CHANNELS = {
   antigravityAccountsList: "antigravity:accounts-list",
   antigravityModelsList: "antigravity:models-list",
   antigravityQuotaQuery: "antigravity:quota-query",
+  antigravityQuotaChanged: "antigravity:quota-changed",
   antigravityAccountSave: "antigravity:account-save",
   antigravityAccountDelete: "antigravity:account-delete",
   antigravityOpenWeb: "antigravity:open-web",
@@ -618,6 +619,9 @@ export interface AntigravityAccountQuota {
     resetAt?: number;
   }[];
 }
+
+export type AntigravityQuotaChange = { accountId: string; loginGeneration: string } &
+  ({ quota: AntigravityAccountQuota } | { error: string });
 export type {
   ThreadRunProjectionAgent,
   ThreadRunProjectionAgentKind,
@@ -2906,7 +2910,7 @@ export interface ThreadModelUsageEntry {
   costBasis?: "list" | "managed" | "unknown";
 }
 
-export type BillingUsageSource = "proxy" | "sdk" | "codex" | "pi";
+export type BillingUsageSource = "proxy" | "sdk" | "codex" | "pi" | "antigravity";
 
 export interface TokenCostBreakdown {
   inputUsd: number;

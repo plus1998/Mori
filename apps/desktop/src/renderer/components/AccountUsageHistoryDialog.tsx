@@ -141,7 +141,7 @@ function AccountUsageHistoryDialog({
           <div>
             <h2 id="account-usage-title">{t("accountUsage.title")}</h2>
             <p>
-              {name} · {kind === "chatgpt_login" ? "ChatGPT Login" : "ChatGPT OAuth"}
+              {name} · {kind === "antigravity_login" ? "Antigravity" : kind === "chatgpt_login" ? "ChatGPT Login" : "ChatGPT OAuth"}
             </p>
           </div>
           <button

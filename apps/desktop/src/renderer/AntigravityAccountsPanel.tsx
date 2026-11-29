@@ -5,11 +5,16 @@ import "./components/CodexExternalLoginDialog.css";
 import { LoginAccountEditor } from "./components/LoginAccountEditor";
 import { ClearAccountBrowserCacheDialog } from "./components/ClearAccountBrowserCacheDialog";
 import { AccountQuotaSummary } from "./components/AccountQuotaSummary";
+import { AccountUsageHistoryButton } from "./components/AccountUsageHistoryDialog";
 import type { AntigravityAccountInput, AntigravityAccountQuota, AntigravityAccountView, AntigravityLoginMode } from "../shared/ipc";
 
 type AccountFilter = "all" | "ready" | "missing";
 type AccountMenu = { id: string; kind: "web" | "cli" | "more" };
-type QuotaState = { loading: true } | { loading: false; quota?: AntigravityAccountQuota; error?: string };
+type QuotaState = { loading: boolean; quota?: AntigravityAccountQuota; error?: string };
+
+function quotaKey(account: Pick<AntigravityAccountView, "id" | "loginGeneration">) {
+  return JSON.stringify([account.id, account.loginGeneration]);
+}
 
 export function AntigravityAccountsPanel({ available }: { available: boolean }) {
   const { i18n, t } = useTranslation();
@@ -39,18 +44,37 @@ export function AntigravityAccountsPanel({ available }: { available: boolean }) 
   }, []);
   const report = useCallback((failure: unknown) => setError(failure instanceof Error ? failure.message : String(failure)), []);
 
-  async function refreshQuota(id: string) {
-    const pending: QuotaState = { loading: true };
-    setQuotas(current => ({ ...current, [id]: pending }));
-    let result: QuotaState;
+  const refreshQuota = useCallback(async (account: AntigravityAccountView, force: boolean) => {
+    if (!window.eco?.queryAntigravityAccountQuota) return;
+    const key = quotaKey(account);
+    setQuotas(current => ({ ...current, [key]: { ...current[key], loading: true } }));
     try {
-      const quota = await window.eco!.queryAntigravityAccountQuota(id);
-      result = { loading: false, quota };
+      const quota = await window.eco.queryAntigravityAccountQuota(account.id, force, account.loginGeneration);
+      setQuotas(current => ({ ...current, [key]: { loading: false, quota } }));
     } catch (failure) {
-      result = { loading: false, error: failure instanceof Error ? failure.message : String(failure) };
+      setQuotas(current => ({ ...current, [key]: {
+        ...current[key], loading: false, error: failure instanceof Error ? failure.message : String(failure),
+      } }));
     }
-    setQuotas(current => current[id] === pending ? { ...current, [id]: result } : current);
-  }
+  }, []);
+
+  useEffect(() => window.eco?.onAntigravityQuotaChanged(event => {
+    const key = quotaKey({ id: event.accountId, loginGeneration: event.loginGeneration });
+    setQuotas(current => ({ ...current, [key]: "quota" in event
+      ? { loading: false, quota: event.quota }
+      : { ...current[key], loading: false, error: event.error } }));
+  }), []);
+
+  const loadedQuotaAccounts = useRef(new Set<string>());
+  useEffect(() => {
+    if (!available) return;
+    for (const account of accounts) {
+      const key = quotaKey(account);
+      if (!account.connected || loadedQuotaAccounts.current.has(key)) continue;
+      loadedQuotaAccounts.current.add(key);
+      void refreshQuota(account, false);
+    }
+  }, [accounts, available, refreshQuota]);
 
   useEffect(() => {
     void refresh().catch(report).finally(() => setLoading(false));
@@ -214,8 +238,8 @@ export function AntigravityAccountsPanel({ available }: { available: boolean }) 
       ) : (
         <div className="codex-account-list">
           {visibleAccounts.map(account => {
-            const quotaState = account.connected ? quotas[account.id] : undefined;
-            const quota = quotaState?.loading === false ? quotaState.quota : undefined;
+            const quotaState = account.connected ? quotas[quotaKey(account)] : undefined;
+            const quota = quotaState?.quota;
             const openMenu = menu?.id === account.id ? menu.kind : undefined;
             const signingIn = login?.id === account.id && login.mode === "browser";
             const status = signingIn
@@ -304,7 +328,7 @@ export function AntigravityAccountsPanel({ available }: { available: boolean }) 
                             ) : account.connected ? (
                               <>
                                 <button type="button" role="menuitem" className="codex-account-status-item is-primary"
-                                  disabled={!available || locked || quotaState?.loading} onClick={() => void refreshQuota(account.id)}>
+                                  disabled={!available || locked || quotaState?.loading} onClick={() => void refreshQuota(account, true)}>
                                   <RefreshCw size={14} />{t("settings.openaiAccounts.refreshQuota")}
                                 </button>
                                 <button type="button" role="menuitem" className="codex-account-status-item" disabled={!available || locked}
@@ -333,6 +357,7 @@ export function AntigravityAccountsPanel({ available }: { available: boolean }) 
                       </div>
                     </div>
                     <div className="codex-account-actions">
+                      <AccountUsageHistoryButton kind="antigravity_login" accountId={account.id} name={account.name} />
                       <div className="codex-account-actions-menu-wrap">
                         <button type="button" className="mcp-icon-button" aria-label={moreLabel} title={moreLabel}
                           aria-haspopup="menu" aria-expanded={openMenu === "more"} disabled={locked}
@@ -424,7 +449,7 @@ export function AntigravityAccountsPanel({ available }: { available: boolean }) 
                 if (signOut.kind !== "web") {
                   setQuotas(current => {
                     const next = { ...current };
-                    delete next[signOut.account.id];
+                    delete next[quotaKey(signOut.account)];
                     return next;
                   });
                 }

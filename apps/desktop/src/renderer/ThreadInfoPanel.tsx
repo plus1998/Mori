@@ -136,6 +136,9 @@ function hasBillingData(billing?: ThreadBillingSnapshot): billing is ThreadBilli
 
 function formatBillingPillCost(billing?: ThreadBillingSnapshot): string {
   const cost = billing?.ecoCostUsd ?? 0;
+  if (billing?.primarySource === "antigravity" && !billing.pricingResolved) {
+    return cost > 0 ? `${formatCostUsd(cost)} · ${i18n.t("accountUsage.partial")}` : "—";
+  }
   if (cost <= 0) {
     return "$0";
   }
@@ -336,6 +339,7 @@ function BillingFloatingCard({
   onDismiss: () => void;
 }) {
   const showComparison = Boolean(billing && shouldShowBillingSavings(billing.savedUsd));
+  const antigravityEstimate = billing?.primarySource === "antigravity";
 
   return (
     <div
@@ -377,7 +381,7 @@ function BillingFloatingCard({
             </span>
             <span className="thread-info-billing-focus-metric thread-info-billing-focus-cost">
               <span className="thread-info-billing-focus-label">
-                <span>{i18n.t("billing.cost")}</span>
+                <span>{i18n.t(antigravityEstimate ? "accountUsage.estimate" : "billing.cost")}</span>
                 {showComparison ? (
                   <ThreadInfoHelpButton label={i18n.t("billing.ecoHelp")}>
                     {i18n.t("billing.ecoDescription")}
@@ -385,11 +389,14 @@ function BillingFloatingCard({
                 ) : null}
               </span>
               <strong>
-                <RollingBillingAmount
-                  value={billing.ecoCostUsd}
-                  formatted={formatCostUsd(billing.ecoCostUsd)}
-                  {...(resetKey !== undefined && { resetKey })}
-                />
+                {antigravityEstimate && !billing.pricingResolved && billing.ecoCostUsd === 0 ? "—" :
+                  <RollingBillingAmount
+                    value={billing.ecoCostUsd}
+                    formatted={formatCostUsd(billing.ecoCostUsd)}
+                    {...(resetKey !== undefined && { resetKey })}
+                  />}
+                {antigravityEstimate && !billing.pricingResolved && billing.ecoCostUsd > 0
+                  ? ` · ${i18n.t("accountUsage.partial")}` : null}
               </strong>
             </span>
           </div>

@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { createInterface, type Interface as ReadlineInterface } from "node:readline";
 import { type AgentEvent, createAgentEvent } from "../../shared/src";
 import { AcpClient } from "./acp-client.js";
+import { parseAntigravityPromptUsage } from "./antigravity-usage.js";
 import {
   cursorAcpSpawnError,
   getCursorAcpDiagnostics,
@@ -374,10 +375,30 @@ export class AcpAgentDriver {
             imageSupported: agentSupportsImagePrompt(active.initializeResult ?? {}),
             ...(input.attachments?.length ? { attachments: input.attachments } : {}),
           });
+          const modelBeforePrompt = input.acpAgentId === "antigravity"
+            ? parseAcpModelConfig(active.sessionConfig)?.currentModelId : undefined;
           const result = await active.client.prompt({
             sessionId,
             prompt,
           });
+          if (input.acpAgentId === "antigravity" && result && typeof result === "object") {
+            const usage = parseAntigravityPromptUsage((result as { usage?: unknown }).usage);
+            if (usage) {
+              const modelAfterPrompt = parseAcpModelConfig(active.sessionConfig)?.currentModelId;
+              enqueue([createAgentEvent({
+                id: `${input.threadId}:acp:${sessionRunId}:usage`,
+                threadId: input.threadId,
+                agentId: sessionRunId,
+                role: "main",
+                type: "usage.recorded",
+                payload: {
+                  source: "antigravity",
+                  usage,
+                  ...(modelBeforePrompt && modelBeforePrompt === modelAfterPrompt ? { modelId: modelBeforePrompt } : {}),
+                },
+              })]);
+            }
+          }
           enqueue(mapAcpSessionUpdate(result, turn.mapCtx));
 
           // Cursor ACP: accept alone often ends the planning turn with no execution (HAPI #1097).

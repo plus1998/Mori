@@ -7,6 +7,7 @@ import {
   type RequestBillingDelta,
 } from "@eco/runtime";
 import type { BillingUsageSource, ModelsDevMapping, RouteManualSpec, RuntimeAgentRole } from "../shared/ipc";
+import { resolveAntigravityApiRates } from "./antigravity-api-pricing";
 import {
   buildPlannerModelLabel,
   type ResolvedUsageRoute,
@@ -92,6 +93,7 @@ export interface ResolveSingleUsageBillingArtifactsInput {
   lookupCodexApiRates?: CodexApiRatesLookup;
   codexPlannerModelId?: string;
   source?: BillingUsageSource;
+  observedAt?: number;
   sourceReportedCostUsd?: number;
   modelId?: string;
   messageId?: string;
@@ -144,7 +146,7 @@ export async function resolveSingleUsageBillingArtifacts(
     billingRole = input.routeRole ? input.role : (usageRoute?.role ?? input.role);
   }
 
-  const actualLookup = usageRoute
+  const actualLookup = source !== "antigravity" && usageRoute
     ? await input.lookupPricing(
         usageRoute.provider.authMethod === "chatgpt_subscription"
           ? { ...usageRoute, modelId: resolvedModelId ?? usageRoute.modelId }
@@ -153,7 +155,7 @@ export async function resolveSingleUsageBillingArtifacts(
         source !== "proxy",
       )
     : null;
-  const plannerLookup = plannerRoute
+  const plannerLookup = source !== "antigravity" && plannerRoute
     ? await input.lookupPricing(plannerRoute, input.usage, source !== "proxy")
     : null;
   let actualRates = resolveUsageRates(actualLookup, usageRoute);
@@ -171,6 +173,11 @@ export async function resolveSingleUsageBillingArtifacts(
     plannerRates = input.lookupCodexApiRates
       ? await input.lookupCodexApiRates(input.codexPlannerModelId, input.usage)
       : null;
+  }
+  if (source === "antigravity") {
+    resolvedModelId = input.modelId;
+    actualRates = resolveAntigravityApiRates(resolvedModelId, input.usage, input.observedAt ?? Date.now());
+    plannerRates = actualRates;
   }
   const requestKey =
     input.requestKey ??
@@ -234,6 +241,7 @@ export async function resolveSingleUsageBillingArtifacts(
       usage: input.usage,
       computedBilling: requestBilling,
       requestKey,
+      ...(input.observedAt !== undefined && { observedAt: new Date(input.observedAt).toISOString() }),
       ...(input.runAttemptId && { runAttemptId: input.runAttemptId }),
       ...(ledgerAgentId && { agentId: ledgerAgentId }),
       ...(ledgerAttribution && { attribution: ledgerAttribution }),

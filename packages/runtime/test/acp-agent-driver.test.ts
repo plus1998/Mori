@@ -117,8 +117,16 @@ describe("AcpAgentDriver", () => {
       expect(selection.params).toEqual({ sessionId: "agy-session", configId: "model", value: "carbon" });
       const effort = await respond("session/set_config_option", config("carbon", "low"), 1);
       expect(effort.params).toEqual({ sessionId: "agy-session", configId: "thought_level", value: "low" });
-      await respond("session/prompt", { stopReason: "end_turn" });
-      await eventsPromise;
+      await respond("session/prompt", {
+        stopReason: "end_turn",
+        usage: { inputTokens: 2163, outputTokens: 24, cachedReadTokens: 8675, cachedWriteTokens: 0, thoughtTokens: 22, totalTokens: 10862 },
+      });
+      const events = await eventsPromise;
+      expect(events.filter(event => event.type === "usage.recorded").map(event => event.payload)).toEqual([{
+        source: "antigravity",
+        modelId: "carbon",
+        usage: { inputTokens: 2163, outputTokens: 24, cacheReadTokens: 8675, cacheCreationTokens: 0, reasoningTokens: 22 },
+      }]);
       expect(fake.parseWritten().some(request => request.method === "session/set_model")).toBe(false);
     } finally {
       driver.dispose("thr_agy_model");

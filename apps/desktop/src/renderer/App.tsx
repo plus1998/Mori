@@ -36,6 +36,7 @@ import { ComposerPromptCacheBaseline } from "./composer-prompt-cache-baseline";
 import { startTaskPanelResizeSession } from "./task-panel-resize-session";
 import { BROWSER_SELECTION_INSERT_EVENT, BROWSER_SELECTION_REVEAL_EVENT, MORI_BROWSER_ATTACH_EVENT } from "./browser-selection-events";
 import { CodexQuotaReminder } from "./CodexQuotaReminder";
+import { AntigravityQuotaControl } from "./AntigravityQuotaControl";
 import { isCodexAuthThread, codexAccountIdForThread, withCodexLoginAccount } from "../shared/codex-auth-thread";
 import {
   latestCodexCapacityRetryNotice as readLatestCodexCapacityRetryNotice,
@@ -13855,6 +13856,13 @@ function App() {
                               variant="composer"
                               accountId={composerPickerModel?.providerId === "openai" ? composerPickerModel.accountId : undefined}
                               threads={activeThread ? [activeThread] : []}
+                            />
+                          ) : composerAntigravity && composerAntigravityAccountId ? (
+                            <AntigravityQuotaControl
+                              key={JSON.stringify([composerAntigravityAccountId, activeThread?.runtimeConfig?.antigravityLoginGeneration ?? antigravityLoginGeneration])}
+                              accountId={composerAntigravityAccountId}
+                              loginGeneration={activeThread?.runtimeConfig?.antigravityLoginGeneration ?? antigravityLoginGeneration}
+                              accountName={antigravityAccounts.find(account => account.id === composerAntigravityAccountId)?.name}
                             />
                           ) : null
                         }

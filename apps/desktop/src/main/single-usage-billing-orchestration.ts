@@ -32,6 +32,7 @@ export interface SingleUsageBillingRequest {
   sourceDedupId?: string;
   updateContext?: boolean;
   reconciliationOnly?: boolean;
+  observedAt?: number;
   fillSdkPrimaryForSubagent?: boolean;
   routeRole?: RuntimeAgentRole;
   attributionPending?: boolean;
@@ -98,6 +99,7 @@ export async function resolveSingleUsageBillingOrchestration(
     ...(input.lookupCodexApiRates && { lookupCodexApiRates: input.lookupCodexApiRates }),
     ...(input.codexPlannerModelId && { codexPlannerModelId: input.codexPlannerModelId }),
     ...(request.source && { source: request.source }),
+    ...(request.observedAt !== undefined && { observedAt: request.observedAt }),
     ...(sourceReportedCostUsd !== undefined && { sourceReportedCostUsd }),
     ...(request.modelId && { modelId: request.modelId }),
     ...(request.messageId && { messageId: request.messageId }),

@@ -13,6 +13,7 @@ export function resolveBillingPrimarySource(
  * billing projector so the per-billing list sums to the snapshot total.
  */
 export function ledgerEventDuplicateKey(event: {
+  requestKey?: string | undefined;
   source: string;
   usageKind: string;
   role: string;
@@ -23,6 +24,9 @@ export function ledgerEventDuplicateKey(event: {
   cacheReadTokens: number;
   cacheCreationTokens: number;
 }): string {
+  if (event.source === "antigravity" && event.requestKey) {
+    return JSON.stringify([event.source, event.requestKey]);
+  }
   return [
     event.source,
     event.usageKind,
