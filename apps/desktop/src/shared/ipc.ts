@@ -569,7 +569,7 @@ export interface AntigravityAccountView extends AntigravityAccount {
   webHasSession: boolean;
 }
 
-export type AntigravityLoginMode = "browser" | "code";
+export type AntigravityLoginMode = "browser" | "code" | "refresh-token";
 
 export type AntigravityLoginStatus =
   | { state: "idle" | "connected" | "cancelled" }

@@ -251,13 +251,19 @@ export class AntigravityAccounts {
     }
   }
 
-  start(id: unknown, mode: unknown): void {
+  start(id: unknown, mode: unknown, input?: unknown): void {
     this.accountDir(id);
-    if (typeof id !== "string" || (mode !== "browser" && mode !== "code")) throw new Error("Invalid Antigravity sign-in request.");
+    if (typeof id !== "string" || (mode !== "browser" && mode !== "code" && mode !== "refresh-token")) {
+      throw new Error("Invalid Antigravity sign-in request.");
+    }
     if (this.login?.status.state === "pending" || this.busy(id)) throw new Error("An Antigravity account operation is in progress.");
+    const refreshToken = mode === "refresh-token" && typeof input === "string" ? input.trim() : "";
+    if (mode === "refresh-token" && !/^[A-Za-z0-9._~+/=-]{1,4096}$/u.test(refreshToken)) {
+      throw new Error("Enter a valid Antigravity refresh token.");
+    }
     const login: Login = { id, status: { state: "pending" }, controller: new AbortController() };
     this.login = login;
-    void this.signIn(login, mode);
+    void this.signIn(login, mode, refreshToken);
   }
 
   status(id: unknown): AntigravityLoginStatus {
@@ -296,7 +302,7 @@ export class AntigravityAccounts {
     if (id === undefined || this.login?.id === id) this.login?.controller.abort();
   }
 
-  private async signIn(login: Login, mode: AntigravityLoginMode): Promise<void> {
+  private async signIn(login: Login, mode: AntigravityLoginMode, refreshToken: string): Promise<void> {
     const signal = login.controller.signal;
     let timedOut = false;
     const timer = setTimeout(() => {
@@ -310,13 +316,26 @@ export class AntigravityAccounts {
       if (profile.proxyMode === "manual" && !proxyEnv.HTTPS_PROXY) throw new Error("Could not configure this Antigravity account’s manual proxy.");
       const launch = await this.launch(login.id, proxyEnv);
       if (await this.tokenExists(launch.dir)) throw new Error("Sign out before switching this Antigravity account.");
-      attempted = true;
       if (mode === "browser") {
+        attempted = true;
         await this.browserLogin(login, launch);
-      } else {
+      } else if (mode === "code") {
+        attempted = true;
         // Check isolated storage before starting the code login process.
         await this.withConnection(launch, async () => {}, signal);
         await this.codeLogin(login, await this.launch(login.id, proxyEnv));
+      } else {
+        await this.withConnection(launch, async () => {}, signal);
+        signal.throwIfAborted();
+        const credential = { auth_method: "consumer", token: { refresh_token: refreshToken } };
+        // agy treats this token as expired and obtains an access token on startup.
+        const file = await fs.open(path.join(launch.dir, TOKEN_PATH), "wx", 0o600);
+        attempted = true;
+        try {
+          await file.writeFile(JSON.stringify(credential));
+        } finally {
+          await file.close();
+        }
       }
       await this.withConnection(await this.launch(login.id, proxyEnv), async (peer, client, init) => {
         if (!await this.tokenExists(launch.dir)) throw new Error("Antigravity did not save an isolated credential.");
@@ -324,6 +343,9 @@ export class AntigravityAccounts {
         try {
           ({ sessionId } = await client.newSession({ cwd: launch.workspace }));
         } catch {
+          if (mode === "refresh-token") {
+            throw new Error("Antigravity could not authenticate using this refresh token.");
+          }
           throw new Error("Antigravity saved a credential but could not open an authenticated ACP session.");
         }
         if (init.agentCapabilities?.sessionCapabilities?.close) await peer.request("session/close", { sessionId });
@@ -340,8 +362,11 @@ export class AntigravityAccounts {
           return;
         }
       }
+      const timeoutMessage = mode === "refresh-token"
+        ? "Antigravity refresh token sign-in timed out."
+        : "Antigravity authorization expired. Generate a new authorization link.";
       login.status = timedOut
-        ? { state: "failed", message: "Antigravity authorization expired. Generate a new authorization link." }
+        ? { state: "failed", message: timeoutMessage }
         : signal.aborted
         ? { state: "cancelled" }
         : { state: "failed", message: error instanceof Error ? error.message : "Antigravity sign-in failed." };

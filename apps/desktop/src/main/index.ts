@@ -6483,7 +6483,8 @@ async function registerIpcHandlers(): Promise<void> {
     return true;
   });
 
-  ipcMain.handle(IPC_CHANNELS.antigravityLoginStart, (_event, id: unknown, mode: unknown) => antigravityAccounts.start(id, mode));
+  ipcMain.handle(IPC_CHANNELS.antigravityLoginStart, (_event, id: unknown, mode: unknown, refreshToken: unknown) =>
+    antigravityAccounts.start(id, mode, refreshToken));
   ipcMain.handle(IPC_CHANNELS.antigravityLoginStatus, (_event, id: unknown) => antigravityAccounts.status(id));
   ipcMain.handle(IPC_CHANNELS.antigravityLoginSubmit, (_event, id: unknown, code: unknown) => antigravityAccounts.submit(id, code));
   ipcMain.handle(IPC_CHANNELS.antigravityLoginCancel, (_event, id: unknown) => {

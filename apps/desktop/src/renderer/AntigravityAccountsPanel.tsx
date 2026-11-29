@@ -25,7 +25,7 @@ export function AntigravityAccountsPanel({ available }: { available: boolean }) 
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [login, setLogin] = useState<{ id: string; mode: AntigravityLoginMode }>();
-  const [externalAccount, setExternalAccount] = useState<AntigravityAccountView>();
+  const [externalLogin, setExternalLogin] = useState<{ account: AntigravityAccountView; mode: "code" | "refresh-token" }>();
   const [submitted, setSubmitted] = useState(false);
   const [succeeded, setSucceeded] = useState(false);
   const [authorizationUrl, setAuthorizationUrl] = useState<string>();
@@ -91,9 +91,10 @@ export function AntigravityAccountsPanel({ available }: { available: boolean }) 
     }
   }
 
-  function signIn(id: string, mode: AntigravityLoginMode) {
+  function signIn(id: string, mode: AntigravityLoginMode, refreshToken?: string) {
     void mutate(async () => {
-      await window.eco!.startAntigravityLogin(id, mode);
+      await window.eco!.startAntigravityLogin(id, mode, refreshToken);
+      if (mode === "refresh-token") setCode("");
       setAuthorizationUrl(undefined);
       setLinkCopied(false);
       setSubmitted(false);
@@ -105,7 +106,7 @@ export function AntigravityAccountsPanel({ available }: { available: boolean }) 
   function closeExternal() {
     if (busy) return;
     setLogin(undefined);
-    setExternalAccount(undefined);
+    setExternalLogin(undefined);
     setAuthorizationUrl(undefined);
     setCode("");
     setError("");
@@ -125,6 +126,9 @@ export function AntigravityAccountsPanel({ available }: { available: boolean }) 
   ] as const;
   const cliLabel = "CLI";
   const externalLabel = zh ? "外部授权" : "External authorization";
+  const refreshTokenLabel = zh ? "用刷新令牌登录" : "Sign in with refresh token";
+  const externalAccount = externalLogin?.account;
+  const importingToken = externalLogin?.mode === "refresh-token";
   const signOutLabel = zh ? "退出登录" : "Sign out";
   const confirmLabel = signOut?.kind === "delete" ? t("common.delete") : signOutLabel;
 
@@ -133,11 +137,13 @@ export function AntigravityAccountsPanel({ available }: { available: boolean }) 
     setEditor(account ?? { name: "", proxyMode: "system" });
   }
 
-  function openExternal(account: AntigravityAccountView) {
+  function openExternal(account: AntigravityAccountView, mode: "code" | "refresh-token") {
     setError("");
+    setCode("");
+    setMenu(undefined);
     setSucceeded(false);
     setSubmitted(false);
-    setExternalAccount(account);
+    setExternalLogin({ account, mode });
   }
 
   function toggleMenu(id: string, kind: AccountMenu["kind"]) {
@@ -289,8 +295,12 @@ export function AntigravityAccountsPanel({ available }: { available: boolean }) 
                                   <LogIn size={14} />{zh ? "用账号浏览器授权" : "Authorize in account browser"}
                                 </button>
                                 <button type="button" role="menuitem" className="codex-account-status-item" disabled={!available || locked}
-                                  onClick={() => openExternal(account)}>
+                                  onClick={() => openExternal(account, "code")}>
                                   <Link2 size={14} />{externalLabel}
+                                </button>
+                                <button type="button" role="menuitem" className="codex-account-status-item" disabled={!available || locked}
+                                  onClick={() => openExternal(account, "refresh-token")}>
+                                  <KeyRound size={14} />{refreshTokenLabel}
                                 </button>
                               </>
                             )}
@@ -389,64 +399,92 @@ export function AntigravityAccountsPanel({ available }: { available: boolean }) 
               if (next) { event.preventDefault(); next.focus(); }
             }}>
             <header className="codex-external-header">
-              <div className="codex-external-mark" aria-hidden="true"><Globe2 size={20} /></div>
+              <div className="codex-external-mark" aria-hidden="true">{importingToken ? <KeyRound size={20} /> : <Globe2 size={20} />}</div>
               <div className="codex-external-heading">
-                <h2 id="agy-external-title">{zh ? "外部授权" : "External authorization"} · {externalAccount.name}</h2>
-                <p>{zh ? "可以在另一台电脑完成 Google 授权。" : "You can authorize with Google on another computer."}</p>
+                <h2 id="agy-external-title">{importingToken ? refreshTokenLabel : externalLabel} · {externalAccount.name}</h2>
+                <p>{importingToken
+                  ? (zh ? "粘贴 Antigravity CLI 个人账号的 refresh_token。" : "Paste the refresh_token from a personal Antigravity CLI sign-in.")
+                  : (zh ? "可以在另一台电脑完成 Google 授权。" : "You can authorize with Google on another computer.")}</p>
               </div>
               <button type="button" className="codex-external-icon-button codex-external-close" aria-label={t("common.close")} onClick={closeExternal}><X size={17} /></button>
             </header>
             <div className="codex-external-body">
-              <section className="codex-external-step">
-                <div className="codex-external-step-heading">
-                  <span className="codex-external-step-number" aria-hidden="true">1</span>
-                  <h3>{t("settings.openaiAccounts.externalBrowserStep")}</h3>
-                </div>
-                <div className="codex-external-link-row">
-                  <Link2 size={16} className="codex-external-link-icon" aria-hidden="true" />
-                  <input aria-label={t("settings.openaiAccounts.externalAuthUrl")} readOnly value={authorizationUrl ?? ""}
-                    placeholder={t("settings.openaiAccounts.externalLinkPlaceholder")} onFocus={event => event.currentTarget.select()} />
-                  <button type="button" className="codex-external-button is-primary" disabled={busy || succeeded || Boolean(login && !authorizationUrl)}
-                    onClick={() => {
-                      if (!authorizationUrl) { signIn(externalAccount.id, "code"); return; }
-                      void navigator.clipboard.writeText(authorizationUrl).then(() => setLinkCopied(true)).catch(report);
-                    }}>
-                    {authorizationUrl ? <Copy size={14} /> : <Link2 size={14} />}
-                    {t(authorizationUrl ? (linkCopied ? "settings.openaiAccounts.externalCopyDone" : "settings.openaiAccounts.externalCopy")
-                      : "settings.openaiAccounts.externalGenerate")}
-                  </button>
-                </div>
-              </section>
-              <section className="codex-external-step codex-external-callback-step">
-                <div className="codex-external-step-heading">
-                  <span className="codex-external-step-number" aria-hidden="true">2</span>
-                  <h3>{zh ? "填写授权结果" : "Enter the authorization result"}</h3>
-                </div>
-                <p className="codex-external-step-hint">{zh ? "在浏览器完成授权后，将 Antigravity 页面显示的授权码粘贴到这里。也可以粘贴包含授权码的完整返回地址。" : "After authorizing in your browser, paste the code shown by Antigravity or the full returned URL containing the code."}</p>
-                <textarea className="codex-external-callback" aria-label={zh ? "授权码或完整返回地址" : "Authorization code or returned URL"}
-                  value={code} onChange={event => setCode(event.target.value)} disabled={!authorizationUrl || busy || submitted}
-                  rows={3} autoComplete="off" spellCheck={false} />
-              </section>
-              {login && !authorizationUrl && !submitted && <p role="status" className="codex-external-feedback"><Loader2 size={14} className="mcp-spin" />{zh ? "正在生成授权链接…" : "Generating authorization link…"}</p>}
-              {submitted && login && <p role="status" className="codex-external-feedback"><Loader2 size={14} className="mcp-spin" />{t("settings.openaiAccounts.externalWaiting")}</p>}
+              {importingToken ? (
+                <form id="agy-refresh-token-form" onSubmit={event => {
+                  event.preventDefault();
+                  if (!locked && !succeeded && code.trim()) signIn(externalAccount.id, "refresh-token", code);
+                }}>
+                  <div className="codex-external-link-row">
+                    <input type="password" aria-label={zh ? "刷新令牌" : "Refresh token"} placeholder="refresh_token"
+                      autoFocus autoComplete="off" spellCheck={false} maxLength={4096} value={code}
+                      onChange={event => setCode(event.target.value)} disabled={locked || succeeded} />
+                  </div>
+                </form>
+              ) : (
+                <>
+                  <section className="codex-external-step">
+                    <div className="codex-external-step-heading">
+                      <span className="codex-external-step-number" aria-hidden="true">1</span>
+                      <h3>{t("settings.openaiAccounts.externalBrowserStep")}</h3>
+                    </div>
+                    <div className="codex-external-link-row">
+                      <Link2 size={16} className="codex-external-link-icon" aria-hidden="true" />
+                      <input aria-label={t("settings.openaiAccounts.externalAuthUrl")} readOnly value={authorizationUrl ?? ""}
+                        placeholder={t("settings.openaiAccounts.externalLinkPlaceholder")} onFocus={event => event.currentTarget.select()} />
+                      <button type="button" className="codex-external-button is-primary" disabled={busy || succeeded || Boolean(login && !authorizationUrl)}
+                        onClick={() => {
+                          if (!authorizationUrl) { signIn(externalAccount.id, "code"); return; }
+                          void navigator.clipboard.writeText(authorizationUrl).then(() => setLinkCopied(true)).catch(report);
+                        }}>
+                        {authorizationUrl ? <Copy size={14} /> : <Link2 size={14} />}
+                        {t(authorizationUrl ? (linkCopied ? "settings.openaiAccounts.externalCopyDone" : "settings.openaiAccounts.externalCopy")
+                          : "settings.openaiAccounts.externalGenerate")}
+                      </button>
+                    </div>
+                  </section>
+                  <section className="codex-external-step codex-external-callback-step">
+                    <div className="codex-external-step-heading">
+                      <span className="codex-external-step-number" aria-hidden="true">2</span>
+                      <h3>{zh ? "填写授权结果" : "Enter the authorization result"}</h3>
+                    </div>
+                    <p className="codex-external-step-hint">{zh ? "在浏览器完成授权后，将 Antigravity 页面显示的授权码粘贴到这里。也可以粘贴包含授权码的完整返回地址。" : "After authorizing in your browser, paste the code shown by Antigravity or the full returned URL containing the code."}</p>
+                    <textarea className="codex-external-callback" aria-label={zh ? "授权码或完整返回地址" : "Authorization code or returned URL"}
+                      value={code} onChange={event => setCode(event.target.value)} disabled={!authorizationUrl || busy || submitted}
+                      rows={3} autoComplete="off" spellCheck={false} />
+                  </section>
+                  {login && !authorizationUrl && !submitted && <p role="status" className="codex-external-feedback"><Loader2 size={14} className="mcp-spin" />{zh ? "正在生成授权链接…" : "Generating authorization link…"}</p>}
+                  {submitted && login && <p role="status" className="codex-external-feedback"><Loader2 size={14} className="mcp-spin" />{t("settings.openaiAccounts.externalWaiting")}</p>}
+                </>
+              )}
+              {importingToken && login && <p role="status" className="codex-external-feedback"><Loader2 size={14} className="mcp-spin" />{zh ? "正在验证刷新令牌…" : "Verifying refresh token…"}</p>}
               {succeeded && <p role="status" className="codex-external-feedback is-success">{t("settings.openaiAccounts.externalSignedIn")}</p>}
               {error && <p role="alert" className="codex-external-feedback is-error">{error}</p>}
             </div>
             <footer className="codex-external-footer">
               <button type="button" className="codex-external-text-button" onClick={closeExternal}>{t("common.close")}</button>
-              <button type="button" className="codex-external-button is-primary"
-                disabled={!succeeded && (!authorizationUrl || !code.trim() || busy || submitted)}
-                onClick={() => {
-                  if (succeeded) { closeExternal(); return; }
-                  void mutate(async () => {
-                    await window.eco!.submitAntigravityLoginCode(externalAccount.id, code);
-                    setCode("");
-                    setAuthorizationUrl(undefined);
-                    setSubmitted(true);
-                  });
-                }}>
-                {t(succeeded ? "common.done" : "settings.openaiAccounts.externalComplete")}
-              </button>
+              {importingToken ? (
+                succeeded ? (
+                  <button type="button" className="codex-external-button is-primary" onClick={closeExternal}>{t("common.done")}</button>
+                ) : (
+                  <button type="submit" form="agy-refresh-token-form" className="codex-external-button is-primary" disabled={locked || !code.trim()}>
+                    {zh ? "登录" : "Sign in"}
+                  </button>
+                )
+              ) : (
+                <button type="button" className="codex-external-button is-primary"
+                  disabled={!succeeded && (!authorizationUrl || !code.trim() || busy || submitted)}
+                  onClick={() => {
+                    if (succeeded) { closeExternal(); return; }
+                    void mutate(async () => {
+                      await window.eco!.submitAntigravityLoginCode(externalAccount.id, code);
+                      setCode("");
+                      setAuthorizationUrl(undefined);
+                      setSubmitted(true);
+                    });
+                  }}>
+                  {t(succeeded ? "common.done" : "settings.openaiAccounts.externalComplete")}
+                </button>
+              )}
             </footer>
           </div>
         </div>

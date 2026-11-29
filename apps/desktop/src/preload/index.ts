@@ -495,8 +495,8 @@ const api = {
   clearAntigravityWeb(id: string): Promise<void> {
     return ipcRenderer.invoke(IPC_CHANNELS.antigravityClearWeb, id);
   },
-  startAntigravityLogin(id: string, mode: import("../shared/ipc").AntigravityLoginMode): Promise<void> {
-    return ipcRenderer.invoke(IPC_CHANNELS.antigravityLoginStart, id, mode);
+  startAntigravityLogin(id: string, mode: import("../shared/ipc").AntigravityLoginMode, refreshToken?: string): Promise<void> {
+    return ipcRenderer.invoke(IPC_CHANNELS.antigravityLoginStart, id, mode, refreshToken);
   },
   getAntigravityLoginStatus(id: string): Promise<import("../shared/ipc").AntigravityLoginStatus> {
     return ipcRenderer.invoke(IPC_CHANNELS.antigravityLoginStatus, id);
