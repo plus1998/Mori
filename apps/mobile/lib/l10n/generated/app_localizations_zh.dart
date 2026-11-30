@@ -3672,4 +3672,213 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get conversationDraftMissing => '原草稿已发送、清空或删除';
+
+  @override
+  String get multiAgentsTitle => 'Multi-Agents 协作';
+
+  @override
+  String get multiAgentsFlowTitle => 'Multi-Agents 协作流程';
+
+  @override
+  String get multiAgentsNeedsAttention => '需处理';
+
+  @override
+  String multiAgentsExecutionSessionsCount(int count) {
+    return '$count 个执行会话';
+  }
+
+  @override
+  String get multiAgentsStatusPlanning => '待拆分';
+
+  @override
+  String get multiAgentsStatusRunning => '执行中';
+
+  @override
+  String get multiAgentsStatusAwaitingReview => '待主代理验收';
+
+  @override
+  String get multiAgentsStatusCompleted => '已验收';
+
+  @override
+  String get multiAgentsStatusPaused => '已暂停';
+
+  @override
+  String get multiAgentsStatusStopping => '停止中';
+
+  @override
+  String get multiAgentsStatusCancelled => '已停止';
+
+  @override
+  String get multiAgentsStatusInterrupted => '已中断';
+
+  @override
+  String get multiAgentsStatusQueued => '等待依赖';
+
+  @override
+  String get multiAgentsStatusSucceeded => '已完成';
+
+  @override
+  String get multiAgentsStatusFailed => '失败';
+
+  @override
+  String get multiAgentsStatusBlocked => '阻塞';
+
+  @override
+  String multiAgentsPlanVersion(int version) {
+    return '计划 v$version';
+  }
+
+  @override
+  String get multiAgentsAgentRequest => 'Agent 请求';
+
+  @override
+  String multiAgentsCompletedProgress(int completed, int total) {
+    return '已完成 $completed / $total';
+  }
+
+  @override
+  String multiAgentsFilterAll(int count) {
+    return '全部 ($count)';
+  }
+
+  @override
+  String multiAgentsFilterActive(int count) {
+    return '进行/排队 ($count)';
+  }
+
+  @override
+  String multiAgentsFilterIssues(int count) {
+    return '需处理 ($count)';
+  }
+
+  @override
+  String multiAgentsFilterDone(int count) {
+    return '已完成 ($count)';
+  }
+
+  @override
+  String get multiAgentsOpenSession => '会话';
+
+  @override
+  String get multiAgentsCurrentSession => '当前会话';
+
+  @override
+  String get multiAgentsBackToParent => '主会话';
+
+  @override
+  String multiAgentsMembersBadge(int current, int total) {
+    return '成员 $current/$total';
+  }
+
+  @override
+  String multiAgentsAttemptCount(int attempt) {
+    return '第 $attempt 次';
+  }
+
+  @override
+  String get multiAgentsIntegrated => '已集成';
+
+  @override
+  String get multiAgentsManuallyIntegrated => '已手动集成';
+
+  @override
+  String get multiAgentsDependencies => '依赖';
+
+  @override
+  String get multiAgentsTaskCriteria => '任务与验收标准';
+
+  @override
+  String get multiAgentsExecutionResult => '执行结果';
+
+  @override
+  String multiAgentsPreviousAttempts(int count) {
+    return '历史尝试 ($count)';
+  }
+
+  @override
+  String get multiAgentsScopeLabel => '范围：';
+
+  @override
+  String get multiAgentsAcceptanceLabel => '验收：';
+
+  @override
+  String get multiAgentsReviewLabel => '验收结论：';
+
+  @override
+  String get multiAgentsIntegrationConflict => '集成冲突：';
+
+  @override
+  String get multiAgentsManualIntegration => '手动集成：';
+
+  @override
+  String get multiAgentsWaitingForTasks => '等待主代理拆分并派发任务…';
+
+  @override
+  String multiAgentsNativeProgress(String members) {
+    return '原生子代理：$members';
+  }
+
+  @override
+  String get multiAgentsPauseDispatch => '暂停派发';
+
+  @override
+  String get multiAgentsResumeScheduling => '继续调度';
+
+  @override
+  String get multiAgentsStopAll => '停止全部';
+
+  @override
+  String get multiAgentsRetryStop => '重试停止';
+
+  @override
+  String get multiAgentsStopConfirmTitle => '停止全部 Multi-Agents 协作？';
+
+  @override
+  String get multiAgentsStopConfirmBody => '将停止所有运行中的成员会话并取消排队任务。';
+
+  @override
+  String get multiAgentsTaskPromptTitle => 'Multi-Agents 派发任务';
+
+  @override
+  String get multiAgentsTaskPromptShow => '展开完整派发指令';
+
+  @override
+  String get multiAgentsTaskPromptHide => '收起完整派发指令';
+
+  @override
+  String get multiAgentsPlanExecuteAction => '使用 Multi-Agents 协作执行';
+
+  @override
+  String get multiAgentsPlanPickerTitle => '选择 Multi-Agents 协作方案';
+
+  @override
+  String get multiAgentsPlanPickerEmpty => '暂无 Multi-Agents 配置，请先在桌面端创建。';
+
+  @override
+  String multiAgentsSessionSummary(int members, int limit) {
+    return '独立会话模式 · $members 名成员 · 最大并发 $limit';
+  }
+
+  @override
+  String multiAgentsNativeSummary(int members) {
+    return '原生子代理模式 · $members 个角色';
+  }
+
+  @override
+  String get multiAgentsMembersUnavailable => '部分原生子代理在当前会话不可用';
+
+  @override
+  String get multiAgentsLoadFailed => '无法加载 Multi-Agents 状态';
+
+  @override
+  String get antigravityQuotaTitle => 'Antigravity 账号额度';
+
+  @override
+  String get antigravityQuotaWeekly => '每周额度';
+
+  @override
+  String get antigravityQuotaModelUnavailable => '当前模型暂无对应额度桶';
+
+  @override
+  String get antigravityQuotaOtherModels => '其他模型分组';
 }

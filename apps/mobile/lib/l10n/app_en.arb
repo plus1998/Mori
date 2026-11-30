@@ -1338,5 +1338,134 @@
   "usageUnknownAccount": "No accounts available",
   "conversationSearchLoadingError": "Could not load search data",
   "schedulingInterrupted": "Interrupted",
-  "conversationDraftMissing": "The original draft was sent, cleared, or deleted"
+  "conversationDraftMissing": "The original draft was sent, cleared, or deleted",
+  "multiAgentsTitle": "Multi-Agents",
+  "multiAgentsFlowTitle": "Multi-Agents workflow",
+  "multiAgentsNeedsAttention": "Needs attention",
+  "multiAgentsExecutionSessionsCount": "{count} execution sessions",
+  "@multiAgentsExecutionSessionsCount": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "multiAgentsStatusPlanning": "Planning",
+  "multiAgentsStatusRunning": "Running",
+  "multiAgentsStatusAwaitingReview": "Awaiting review",
+  "multiAgentsStatusCompleted": "Accepted",
+  "multiAgentsStatusPaused": "Paused",
+  "multiAgentsStatusStopping": "Stopping",
+  "multiAgentsStatusCancelled": "Stopped",
+  "multiAgentsStatusInterrupted": "Interrupted",
+  "multiAgentsStatusQueued": "Queued",
+  "multiAgentsStatusSucceeded": "Done",
+  "multiAgentsStatusFailed": "Failed",
+  "multiAgentsStatusBlocked": "Blocked",
+  "multiAgentsPlanVersion": "Plan v{version}",
+  "@multiAgentsPlanVersion": {
+    "placeholders": {
+      "version": { "type": "int" }
+    }
+  },
+  "multiAgentsAgentRequest": "Agent request",
+  "multiAgentsCompletedProgress": "Completed {completed} / {total}",
+  "@multiAgentsCompletedProgress": {
+    "placeholders": {
+      "completed": { "type": "int" },
+      "total": { "type": "int" }
+    }
+  },
+  "multiAgentsFilterAll": "All ({count})",
+  "@multiAgentsFilterAll": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "multiAgentsFilterActive": "Active ({count})",
+  "@multiAgentsFilterActive": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "multiAgentsFilterIssues": "Issues ({count})",
+  "@multiAgentsFilterIssues": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "multiAgentsFilterDone": "Done ({count})",
+  "@multiAgentsFilterDone": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "multiAgentsOpenSession": "Session",
+  "multiAgentsCurrentSession": "Current",
+  "multiAgentsBackToParent": "Main session",
+  "multiAgentsMembersBadge": "Members {current}/{total}",
+  "@multiAgentsMembersBadge": {
+    "placeholders": {
+      "current": { "type": "int" },
+      "total": { "type": "int" }
+    }
+  },
+  "multiAgentsAttemptCount": "Attempt {attempt}",
+  "@multiAgentsAttemptCount": {
+    "placeholders": {
+      "attempt": { "type": "int" }
+    }
+  },
+  "multiAgentsIntegrated": "Integrated",
+  "multiAgentsManuallyIntegrated": "Manually integrated",
+  "multiAgentsDependencies": "Depends on",
+  "multiAgentsTaskCriteria": "Task & acceptance criteria",
+  "multiAgentsExecutionResult": "Execution result",
+  "multiAgentsPreviousAttempts": "Previous attempts ({count})",
+  "@multiAgentsPreviousAttempts": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "multiAgentsScopeLabel": "Scope: ",
+  "multiAgentsAcceptanceLabel": "Acceptance: ",
+  "multiAgentsReviewLabel": "Review: ",
+  "multiAgentsIntegrationConflict": "Integration conflict: ",
+  "multiAgentsManualIntegration": "Manual integration: ",
+  "multiAgentsWaitingForTasks": "Waiting for main agent to split and dispatch tasks…",
+  "multiAgentsNativeProgress": "Native subagents: {members}",
+  "@multiAgentsNativeProgress": {
+    "placeholders": {
+      "members": { "type": "String" }
+    }
+  },
+  "multiAgentsPauseDispatch": "Pause dispatch",
+  "multiAgentsResumeScheduling": "Resume",
+  "multiAgentsStopAll": "Stop all",
+  "multiAgentsRetryStop": "Retry stop",
+  "multiAgentsStopConfirmTitle": "Stop Multi-Agents workflow?",
+  "multiAgentsStopConfirmBody": "This stops all active member sessions and cancels queued tasks.",
+  "multiAgentsTaskPromptTitle": "Multi-Agents task",
+  "multiAgentsTaskPromptShow": "Show full dispatch instructions",
+  "multiAgentsTaskPromptHide": "Hide full dispatch instructions",
+  "multiAgentsPlanExecuteAction": "Run with Multi-Agents",
+  "multiAgentsPlanPickerTitle": "Choose Multi-Agents team",
+  "multiAgentsPlanPickerEmpty": "No Multi-Agents configurations yet. Create one on Desktop first.",
+  "multiAgentsSessionSummary": "Independent sessions · {members} members · max {limit} concurrent",
+  "@multiAgentsSessionSummary": {
+    "placeholders": {
+      "members": { "type": "int" },
+      "limit": { "type": "int" }
+    }
+  },
+  "multiAgentsNativeSummary": "Native subagents · {members} roles",
+  "@multiAgentsNativeSummary": {
+    "placeholders": {
+      "members": { "type": "int" }
+    }
+  },
+  "multiAgentsMembersUnavailable": "Some native subagents are unavailable in this session",
+  "multiAgentsLoadFailed": "Unable to load Multi-Agents status",
+  "antigravityQuotaTitle": "Antigravity account quota",
+  "antigravityQuotaWeekly": "Weekly quota",
+  "antigravityQuotaModelUnavailable": "No quota bucket for the current model",
+  "antigravityQuotaOtherModels": "Other model groups"
 }

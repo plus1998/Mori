@@ -1802,6 +1802,11 @@ const antigravityAccounts = new AntigravityAccounts(
     for (const window of BrowserWindow.getAllWindows()) {
       if (!window.isDestroyed()) window.webContents.send(IPC_CHANNELS.antigravityQuotaChanged, event);
     }
+    desktopEventCenter.publish({
+      kind: "antigravity-quota.changed",
+      payload: { accountId: event.accountId },
+      aggregateKey: "antigravity-accounts",
+    });
   },
 );
 app.on("will-quit", () => antigravityAccounts.cancel());
@@ -6519,8 +6524,11 @@ async function registerIpcHandlers(): Promise<void> {
       ...(pathToScan ? { workspacePath: pathToScan } : {}),
     });
   });
-  ipcMain.handle(IPC_CHANNELS.antigravityQuotaQuery, (_event, id: unknown, force: unknown, generation: unknown) =>
-    antigravityAccounts.queryQuota(id, force !== false, typeof generation === "string" ? generation : undefined));
+  registerDesktopCommand(
+    IPC_CHANNELS.antigravityQuotaQuery,
+    (id: unknown, force?: unknown, generation?: unknown) =>
+      antigravityAccounts.queryQuota(id, force !== false, typeof generation === "string" ? generation : undefined),
+  );
   ipcMain.handle(IPC_CHANNELS.antigravityLoginStart, (_event, id: unknown, mode: unknown, refreshToken: unknown) =>
     antigravityAccounts.start(id, mode, refreshToken));
   ipcMain.handle(IPC_CHANNELS.antigravityLoginStatus, (_event, id: unknown) => antigravityAccounts.status(id));

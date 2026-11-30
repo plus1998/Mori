@@ -279,6 +279,11 @@ export const REMOTE_COMMAND_DEFINITIONS = [
   command("settings:digest", "Get global settings content digest", "read", RPC_INVOKE, []),
   command("cursor:models-list", "List Cursor Agent CLI models", "read", RPC_INVOKE, []),
   command("antigravity:accounts-list", "List Antigravity accounts and saved quotas", "read", RPC_INVOKE, []),
+  command("antigravity:quota-query", "Refresh Antigravity account quota", "read", RPC_INVOKE, [
+    stringArg(),
+    { kind: "boolean", optional: true },
+    optionalStringArg(),
+  ]),
   command("antigravity:models-list", "List models and thinking levels for an Antigravity account", "read", RPC_INVOKE, [stringArg(), optionalStringArg()]),
   command("antigravity:models-refresh", "Refresh models for an Antigravity account", "write_safe", RPC_INVOKE, [stringArg()]),
   command("antigravity:thread-models-list", "List models for an Antigravity conversation", "read", RPC_INVOKE, [stringArg()]),

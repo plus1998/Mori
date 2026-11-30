@@ -2,14 +2,25 @@ import 'agent_orchestration.dart';
 
 /// Matches the desktop's explicit plan execution target contract.
 class PlanExecutionTarget {
-  const PlanExecutionTarget.subagent(this.agentKey, {this.additionalMessage});
+  const PlanExecutionTarget.subagent(this.agentKey, {this.additionalMessage})
+    : kind = 'subagent',
+      configId = null;
 
-  final String agentKey;
+  const PlanExecutionTarget.multiAgents(
+    this.configId, {
+    this.additionalMessage,
+  }) : kind = 'multi_agents',
+       agentKey = null;
+
+  final String kind;
+  final String? agentKey;
+  final String? configId;
   final String? additionalMessage;
 
   Map<String, dynamic> toJson() => {
-    'kind': 'subagent',
-    'agentKey': agentKey,
+    'kind': kind,
+    if (kind == 'subagent') 'agentKey': agentKey,
+    if (kind == 'multi_agents') 'configId': configId,
     if (additionalMessage?.trim().isNotEmpty == true)
       'additionalMessage': additionalMessage!.trim(),
   };

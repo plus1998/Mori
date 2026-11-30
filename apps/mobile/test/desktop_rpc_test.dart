@@ -601,6 +601,61 @@ void main() {
       await rpc.refreshAntigravityAccountModels('agy_1');
       expect(client.channel, 'antigravity:models-refresh');
       expect(client.args, ['agy_1']);
+
+      final quota = await rpc.queryAntigravityAccountQuota(
+        'agy_1',
+        force: true,
+        loginGeneration: 'gen_1',
+      );
+      expect(client.channel, 'antigravity:quota-query');
+      expect(client.args, ['agy_1', true, 'gen_1']);
+      expect(quota.fetchedAt, 1770000000000);
+      expect(quota.windows.single.remainingPercent, 85);
+    },
+  );
+
+  test(
+    'gets Multi-Agents snapshot and forwards control/plan approval targets',
+    () async {
+      final client = _RecordingEcoCenterClient();
+      final rpc = DesktopRpc(client, 'desktop_1');
+
+      final snapshot = await rpc.getMultiAgentsSnapshot();
+      expect(client.channel, 'multi-agents:snapshot');
+      expect(client.args, isEmpty);
+      expect(snapshot.configs.single.id, 'cfg_1');
+      expect(snapshot.runs.single.id, 'run_1');
+      expect(snapshot.groups.single.source.id, 'thr_parent');
+
+      final run = await rpc.controlMultiAgentsRun(id: 'run_1', action: 'pause');
+      expect(client.channel, 'multi-agents:control');
+      expect(client.args, [
+        {'id': 'run_1', 'action': 'pause'},
+      ]);
+      expect(run.status, 'paused');
+
+      await rpc.approvePlan(
+        principalId: 'user_1',
+        clientCommandId: 'plan_ma_1',
+        threadId: 'thr_parent',
+        expectedHistoryRevision: 3,
+        executionTarget: const PlanExecutionTarget.multiAgents(
+          'cfg_1',
+          additionalMessage: '  Run in parallel  ',
+        ),
+      );
+      expect(client.channel, 'thread:approve-plan');
+      expect(client.args!.single, {
+        'principalId': 'user_1',
+        'clientCommandId': 'plan_ma_1',
+        'threadId': 'thr_parent',
+        'expectedHistoryRevision': 3,
+        'executionTarget': {
+          'kind': 'multi_agents',
+          'configId': 'cfg_1',
+          'additionalMessage': 'Run in parallel',
+        },
+      });
     },
   );
 
@@ -1376,9 +1431,38 @@ class _RecordingEcoCenterClient extends EcoCenterClient {
               'name': 'Work AGY',
               'connected': true,
               'loginGeneration': 'gen_1',
+              'quota': {
+                'fetchedAt': 1770000000000,
+                'windows': [
+                  {
+                    'id': 'gemini_5h',
+                    'group': 'gemini models',
+                    'name': 'Gemini 5h',
+                    'window': '5h',
+                    'remainingFraction': 0.85,
+                    'resetAt': 1770018000000,
+                  },
+                ],
+              },
             },
             {'id': 'agy_2', 'name': 'Personal AGY', 'connected': false},
           ]
+          as T;
+    }
+    if (channel == 'antigravity:quota-query') {
+      return {
+            'fetchedAt': 1770000000000,
+            'windows': [
+              {
+                'id': 'gemini_5h',
+                'group': 'gemini models',
+                'name': 'Gemini 5h',
+                'window': '5h',
+                'remainingFraction': 0.85,
+                'resetAt': 1770018000000,
+              },
+            ],
+          }
           as T;
     }
     if (channel == 'antigravity:models-list' ||
@@ -1392,6 +1476,74 @@ class _RecordingEcoCenterClient extends EcoCenterClient {
               {'value': 'high', 'label': 'High'},
             ],
             'currentThinkingLevel': 'high',
+          }
+          as T;
+    }
+    if (channel == 'multi-agents:snapshot') {
+      return {
+            'configs': [
+              {
+                'id': 'cfg_1',
+                'name': 'Team A',
+                'mode': 'sessions',
+                'members': [],
+                'agentKeys': [],
+                'maxConcurrency': 2,
+              },
+            ],
+            'runs': [
+              {
+                'id': 'run_1',
+                'sourceThreadId': 'thr_parent',
+                'workspacePath': '/repo',
+                'status': 'running',
+                'revision': 1,
+                'createdAt': '2026-12-01T00:00:00.000Z',
+                'config': {
+                  'id': 'cfg_1',
+                  'name': 'Team A',
+                  'mode': 'sessions',
+                  'members': [],
+                  'agentKeys': [],
+                  'maxConcurrency': 2,
+                },
+                'tasks': [],
+              },
+            ],
+            'groups': [
+              {
+                'source': {
+                  'id': 'thr_parent',
+                  'title': 'Parent',
+                  'prompt': '',
+                  'workspacePath': '/repo',
+                  'status': 'running',
+                  'createdAt': '2026-12-01T00:00:00.000Z',
+                  'updatedAt': '2026-12-01T00:00:00.000Z',
+                },
+                'children': [],
+              },
+            ],
+          }
+          as T;
+    }
+    if (channel == 'multi-agents:control') {
+      return {
+            'id': 'run_1',
+            'sourceThreadId': 'thr_parent',
+            'workspacePath': '/repo',
+            'status': 'paused',
+            'revision': 2,
+            'createdAt': '2026-12-01T00:00:00.000Z',
+            'config': {
+              'id': 'cfg_1',
+              'name': 'Team A',
+              'mode': 'sessions',
+              'members': [],
+              'agentKeys': [],
+              'maxConcurrency': 2,
+            },
+            'tasks': [],
           }
           as T;
     }

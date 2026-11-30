@@ -22,6 +22,7 @@ import '../models/image_generation_models.dart';
 import '../models/image_view_models.dart';
 import '../models/integration_models.dart';
 import '../models/mcp_models.dart';
+import '../models/multi_agents_models.dart';
 import '../models/project_orchestration_settings.dart';
 import '../models/skill_models.dart';
 import '../models/thread_models.dart';
@@ -2420,6 +2421,20 @@ class DesktopRpc implements ReadAloudRemote {
     );
   }
 
+  Future<AntigravityAccountQuota> queryAntigravityAccountQuota(
+    String accountId, {
+    bool force = true,
+    String? loginGeneration,
+  }) async {
+    final result = await _client.invoke<Map<String, dynamic>>(
+      desktopDeviceId,
+      'antigravity:quota-query',
+      [accountId, force, ?loginGeneration],
+      deadlineMs: 60000,
+    );
+    return AntigravityAccountQuota.fromJson(result);
+  }
+
   Future<List<AcpModelOption>> listAntigravityModels(String threadId) =>
       _listAcpModels('antigravity:thread-models-list', [
         threadId,
@@ -2445,6 +2460,30 @@ class DesktopRpc implements ReadAloudRemote {
       [threadId],
       deadlineMs: 90000,
     );
+  }
+
+  Future<MultiAgentsSnapshot> getMultiAgentsSnapshot() async {
+    final result = await _client.invoke<Map<String, dynamic>>(
+      desktopDeviceId,
+      'multi-agents:snapshot',
+      const [],
+    );
+    return MultiAgentsSnapshot.fromJson(result);
+  }
+
+  Future<MultiAgentsRun> controlMultiAgentsRun({
+    required String id,
+    required String action,
+  }) async {
+    final result = await _client.invoke<Map<String, dynamic>>(
+      desktopDeviceId,
+      'multi-agents:control',
+      [
+        {'id': id, 'action': action},
+      ],
+      deadlineMs: 45000,
+    );
+    return MultiAgentsRun.fromJson(result);
   }
 
   Future<List<AcpModelOption>> _listAcpModels(

@@ -12,6 +12,7 @@ import '../../core/models/app_error.dart';
 import '../../core/models/conversation_v2_models.dart';
 import '../../core/models/git_models.dart';
 import '../../core/models/image_view_models.dart';
+import '../../core/models/multi_agents_models.dart';
 import '../../core/models/project_models.dart';
 import '../../core/models/plan_execution.dart';
 import '../../core/models/scheduling_models.dart';
@@ -54,6 +55,8 @@ import 'activity_feed_scroll_coordinator.dart';
 import 'conversation_v2_activity_feed.dart';
 import '../../core/sync/conversation_v2_session.dart';
 import 'conversation_v2_projection.dart';
+import 'conversation_action_sheets.dart';
+import 'multi_agents_ui.dart';
 import 'projection_activity_feed.dart';
 import 'image_display_provider.dart';
 import 'image_display_floating_gallery.dart';
@@ -109,6 +112,7 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
   String? _followUpEscalateBusyId;
   bool _followUpQueuePauseBusy = false;
   double _lastKeyboardInset = 0;
+  double _topBannerHeight = 0;
   String? _deferredComposerRestoreRevision;
 
   bool get _isLanding => widget.threadId == threadSessionNewPathSegment;
@@ -543,6 +547,13 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
           )
         : null;
 
+    final multiAgentsAsync = ref.watch(multiAgentsSnapshotProvider);
+    final multiAgentsSnapshot =
+        multiAgentsAsync.valueOrNull ?? MultiAgentsSnapshot.empty;
+    final hasMultiAgentsBanner =
+        multiAgentsSnapshot.runsForSourceThread(widget.threadId).isNotEmpty ||
+        multiAgentsSnapshot.memberContextForThread(widget.threadId) != null;
+
     return PopScope(
       onPopInvokedWithResult: (didPop, result) {
         if (didPop) {
@@ -572,6 +583,28 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
                 ),
         ),
         body: ThreadSessionConversationLayout(
+          topBanner: hasMultiAgentsBanner
+              ? MultiAgentsSessionBanner(
+                  threadId: widget.threadId,
+                  snapshot: multiAgentsSnapshot,
+                  onOpenFlowSheet: (sourceThreadId, {initialRunId}) =>
+                      unawaited(
+                        showMultiAgentsFlowSheet(
+                          context,
+                          sourceThreadId: sourceThreadId,
+                          currentThreadId: widget.threadId,
+                          initialRunId: initialRunId,
+                          onNavigateThread: _navigateToMultiAgentsThread,
+                        ),
+                      ),
+                  onNavigateThread: _navigateToMultiAgentsThread,
+                )
+              : null,
+          onTopBannerHeightChanged: (height) {
+            if (mounted && (_topBannerHeight - height).abs() >= 0.5) {
+              setState(() => _topBannerHeight = height);
+            }
+          },
           floatingComposer: floatingComposer,
           floatingOverlayBuilder: imageDisplayArtifacts.isEmpty
               ? null
@@ -632,6 +665,7 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
                   scrollCoordinator: _scrollCoordinator,
                   isRunning: isRunning,
                   stopping: stopping,
+                  extraTopPadding: hasMultiAgentsBanner ? _topBannerHeight : 0,
                   feedBottomInset: feedBottomInset,
                   controlsBottomInset: controlsBottomInset,
                   onOpenImageDisplayArtifact: _revealImageDisplayGallery,
@@ -813,6 +847,26 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
                                 executionTarget: target,
                               ),
                             ),
+                            multiAgentsConfigs: multiAgentsSnapshot.configs,
+                            multiAgentsLoadError: multiAgentsAsync.hasError
+                                ? localizedAppError(
+                                    multiAgentsAsync.error!,
+                                    context.l10n,
+                                  )
+                                : null,
+                            onApproveWithMultiAgents:
+                                const [
+                                  'claude',
+                                  'codex',
+                                  'pi',
+                                ].contains(thread?.coreKind)
+                                ? (target) => _runPlanAction(
+                                    () => _handlePlanApproval(
+                                      approve: true,
+                                      executionTarget: target,
+                                    ),
+                                  )
+                                : null,
                             onScheduleExecution: () => _runPlanAction(
                               () => _schedulePlanExecution(pendingPlan),
                             ),
@@ -2067,6 +2121,18 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
       }
     }
   }
+  Future<void> _navigateToMultiAgentsThread(String targetThreadId) async {
+    if (targetThreadId == widget.threadId) return;
+    try {
+      await openExistingConversation(context, ref, targetThreadId);
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(localizedAppError(error, context.l10n))),
+        );
+      }
+    }
+  }
 }
 
 class _ThreadSessionFeedPane extends ConsumerWidget {
@@ -2077,6 +2143,7 @@ class _ThreadSessionFeedPane extends ConsumerWidget {
     required this.scrollCoordinator,
     required this.isRunning,
     required this.stopping,
+    this.extraTopPadding = 0,
     required this.feedBottomInset,
     required this.controlsBottomInset,
     this.onOpenImageDisplayArtifact,
@@ -2088,6 +2155,7 @@ class _ThreadSessionFeedPane extends ConsumerWidget {
   final ActivityFeedScrollCoordinator scrollCoordinator;
   final bool isRunning;
   final bool stopping;
+  final double extraTopPadding;
   final double feedBottomInset;
   final double controlsBottomInset;
   final ValueChanged<String>? onOpenImageDisplayArtifact;
@@ -2104,6 +2172,7 @@ class _ThreadSessionFeedPane extends ConsumerWidget {
           scrollCoordinator: scrollCoordinator,
           isRunning: isRunning,
           stopping: stopping,
+          extraTopPadding: extraTopPadding,
           feedBottomInset: feedBottomInset,
           controlsBottomInset: controlsBottomInset,
           onOpenImageDisplayArtifact: onOpenImageDisplayArtifact,
@@ -2129,6 +2198,7 @@ class _ActivityFeedView extends ConsumerWidget {
     required this.scrollCoordinator,
     required this.isRunning,
     required this.stopping,
+    this.extraTopPadding = 0,
     required this.feedBottomInset,
     required this.controlsBottomInset,
     this.onOpenImageDisplayArtifact,
@@ -2140,6 +2210,7 @@ class _ActivityFeedView extends ConsumerWidget {
   final ActivityFeedScrollCoordinator scrollCoordinator;
   final bool isRunning;
   final bool stopping;
+  final double extraTopPadding;
   final double feedBottomInset;
   final double controlsBottomInset;
   final ValueChanged<String>? onOpenImageDisplayArtifact;
@@ -2252,7 +2323,7 @@ class _ActivityFeedView extends ConsumerWidget {
         scrollJumpBottomInset: controlsBottomInset,
         padding: EdgeInsets.fromLTRB(
           threadSessionFeedHorizontalPadding,
-          sessionContentTopPadding(context),
+          sessionContentTopPadding(context) + extraTopPadding,
           threadSessionFeedHorizontalPadding,
           feedBottomInset,
         ),

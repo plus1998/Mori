@@ -31,6 +31,7 @@ import '../../core/widgets/eco_grouped_list.dart';
 import '../../core/widgets/eco_model_cascade.dart';
 import '../../core/widgets/eco_pressable.dart';
 import '../../l10n/generated/app_localizations.dart';
+import '../threads/antigravity_quota_page.dart';
 import '../threads/thread_info_sheets.dart';
 import '../threads/thread_providers.dart';
 import 'composer_context_ring.dart';
@@ -2459,8 +2460,14 @@ class ComposerRouteSummary extends ConsumerWidget {
       coreKind,
       resolvedSnapshot: snapshot,
     );
+    final antigravityAccountId = isAcp && acpAgentId == 'antigravity'
+        ? runtimeConfig.antigravityAccountId?.trim()
+        : null;
+    final showAntigravityQuota =
+        antigravityAccountId != null && antigravityAccountId.isNotEmpty;
     final showRing =
         showCodexQuota ||
+        showAntigravityQuota ||
         ((showContextUsage || showBilling) &&
             (showContextUsage ? contextSnapshot != null : billing != null));
 
@@ -2498,6 +2505,10 @@ class ComposerRouteSummary extends ConsumerWidget {
               showContextUsage: showContextUsage,
               showBilling: showBilling,
               showCodexQuota: showCodexQuota,
+              showAntigravityQuota: showAntigravityQuota,
+              antigravityAccountId: antigravityAccountId,
+              antigravityLoginGeneration:
+                  runtimeConfig.antigravityLoginGeneration,
               currentMainModelId: currentMainModelId,
               mainAgentConfigName: snapshot?.mainAgentConfigName,
               threadStatus: threadStatus,
@@ -2507,6 +2518,8 @@ class ComposerRouteSummary extends ConsumerWidget {
                 contextSnapshot?.error ??
                 (showCodexQuota
                     ? context.l10n.codexQuotaTitle
+                    : showAntigravityQuota
+                    ? context.l10n.antigravityQuotaTitle
                     : [
                         if (occupancyPct != null) '$occupancyPct%',
                         if (showBilling) formatBillingPillCost(billing),
@@ -2519,6 +2532,12 @@ class ComposerRouteSummary extends ConsumerWidget {
                   )
                 : showCodexQuota
                 ? const ComposerQuotaBars()
+                : showAntigravityQuota
+                ? ComposerAntigravityQuotaBars(
+                    accountId: antigravityAccountId,
+                    loginGeneration: runtimeConfig.antigravityLoginGeneration,
+                    modelId: currentMainModelId,
+                  )
                 : ComposerContextRing(
                     pct: occupancyPct ?? 0,
                     size: kComposerToolbarIconSize,
@@ -2746,6 +2765,7 @@ Future<void> showComposerAcpModelPickerSheet(
               builder: (_) => _AntigravityAccountPickerSheet(
                 accounts: accounts,
                 selectedAccountId: selectedAccountId,
+                selectedModelId: selectedModelId,
               ),
             );
             if (!sheetContext.mounted ||
@@ -2855,6 +2875,7 @@ Future<void> showComposerAcpModelPickerSheet(
                             child: _AntigravityAccountSummaryCard(
                               account: selectedAccount,
                               selectedAccountId: selectedAccountId,
+                              selectedModelId: selectedModelId,
                               accountsLoading: accountsAsync.isLoading,
                               accountsError: accountsAsync.error,
                               hasConnectedAccounts: connectedAccounts.isNotEmpty,
@@ -3009,6 +3030,7 @@ class _AntigravityAccountSummaryCard extends StatelessWidget {
   const _AntigravityAccountSummaryCard({
     required this.account,
     required this.selectedAccountId,
+    this.selectedModelId,
     required this.accountsLoading,
     required this.accountsError,
     required this.hasConnectedAccounts,
@@ -3019,6 +3041,7 @@ class _AntigravityAccountSummaryCard extends StatelessWidget {
 
   final AntigravityAccountSummary? account;
   final String selectedAccountId;
+  final String? selectedModelId;
   final bool accountsLoading;
   final Object? accountsError;
   final bool hasConnectedAccounts;
@@ -3045,6 +3068,8 @@ class _AntigravityAccountSummaryCard extends StatelessWidget {
         : (account != null && !account!.connected)
         ? l10n.composerAntigravityAccountDisconnected
         : null;
+    final showQuotaSummary =
+        account != null && account!.connected && accountsError == null;
     final interactive = enabled && onTap != null;
     return Semantics(
       button: interactive,
@@ -3094,6 +3119,13 @@ class _AntigravityAccountSummaryCard extends StatelessWidget {
                           fontWeight: FontWeight.w600,
                         ),
                       ),
+                      if (showQuotaSummary) ...[
+                        const SizedBox(height: 2),
+                        AntigravityQuotaSummaryText(
+                          quota: account!.quota,
+                          modelId: selectedModelId,
+                        ),
+                      ],
                       if (subtitle != null) ...[
                         const SizedBox(height: 2),
                         Text(
@@ -3130,10 +3162,12 @@ class _AntigravityAccountPickerSheet extends StatelessWidget {
   const _AntigravityAccountPickerSheet({
     required this.accounts,
     required this.selectedAccountId,
+    this.selectedModelId,
   });
 
   final List<AntigravityAccountSummary> accounts;
   final String selectedAccountId;
+  final String? selectedModelId;
 
   @override
   Widget build(BuildContext context) {
@@ -3207,6 +3241,12 @@ class _AntigravityAccountPickerSheet extends StatelessWidget {
                                   color: eco.textMuted,
                                   fontSize: 11.5,
                                 ),
+                              ),
+                            ] else ...[
+                              const SizedBox(height: 7),
+                              AntigravityQuotaBarsList(
+                                quota: account.quota,
+                                modelId: selectedModelId,
                               ),
                             ],
                           ],

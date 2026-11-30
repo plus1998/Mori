@@ -12,15 +12,18 @@ import 'package:eco_mobile/core/models/thread_models.dart';
 import 'package:eco_mobile/core/models/thread_usage_models.dart';
 import 'package:eco_mobile/core/models/integration_models.dart';
 import 'package:eco_mobile/core/providers/app_providers.dart';
+import 'package:eco_mobile/core/providers/desktop_bind_ready.dart';
 import 'package:eco_mobile/core/theme/eco_icons.dart';
 import 'package:eco_mobile/core/widgets/eco_action_sheet.dart';
 import 'package:eco_mobile/core/widgets/eco_model_cascade.dart';
 import 'package:eco_mobile/features/composer/composer_context_ring.dart';
 import 'package:eco_mobile/features/composer/composer_controls.dart';
+import 'package:eco_mobile/features/composer/composer_quota_bars.dart';
 import 'package:eco_mobile/features/composer/composer_thinking_slider.dart';
 import 'package:eco_mobile/features/composer/composer_toolbar_icon.dart';
 import 'package:eco_mobile/features/composer/session_composer.dart';
 import 'package:eco_mobile/features/scheduling/schedule_editor.dart';
+import 'package:eco_mobile/features/threads/antigravity_quota_page.dart';
 import 'package:eco_mobile/features/threads/thread_providers.dart';
 import 'package:eco_mobile/l10n/generated/app_localizations.dart';
 import 'package:flutter/material.dart';
@@ -1914,6 +1917,7 @@ void main() {
         _TestApp(
           overrides: [
             desktopRpcProvider.overrideWithValue(rpc),
+            desktopBindReadyOverrideProvider.overrideWithValue(true),
             workflowSettingsProvider.overrideWith((ref) async => null),
             cursorModelsProvider.overrideWith((ref) async {
               cursorCatalogRequests++;
@@ -2038,6 +2042,7 @@ void main() {
           _TestApp(
             overrides: [
               desktopRpcProvider.overrideWithValue(rpc),
+              desktopBindReadyOverrideProvider.overrideWithValue(true),
               workflowSettingsProvider.overrideWith((ref) async => null),
             ],
             child: StatefulBuilder(
@@ -2090,6 +2095,90 @@ void main() {
         expect(config.antigravityAccountId, 'agy_alt');
         expect(config.antigravityModelId, 'claude-sonnet-agy');
         expect(find.text('Claude Sonnet AGY'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'Antigravity displays quota bars in composer, detail sheet, and account picker',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(390, 760);
+        addTearDown(tester.view.reset);
+        final thread = ThreadSummary.fromJson({
+          'id': 'thread-agy-quota',
+          'coreKind': 'acp',
+          'acpAgentId': 'antigravity',
+          'runtimeConfig': {
+            'antigravityAccountId': 'agy_test',
+            'antigravityLoginGeneration': 'login_1',
+            'antigravityModelId': 'gemini-pro',
+          },
+        });
+        var config = thread.runtimeConfig!;
+        final rpc = _AntigravityModelRpc(thread);
+        await tester.pumpWidget(
+          _TestApp(
+            overrides: [
+              desktopRpcProvider.overrideWithValue(rpc),
+              desktopBindReadyOverrideProvider.overrideWithValue(true),
+              workflowSettingsProvider.overrideWith((ref) async => null),
+            ],
+            child: StatefulBuilder(
+              builder: (context, setState) => ComposerRouteSummary(
+                runtimeConfig: config,
+                threadId: '',
+                coreKind: 'acp',
+                acpAgentId: 'antigravity',
+                canEdit: true,
+                onChanged: (value) => setState(() => config = value),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Composer toolbar renders Antigravity quota bars beside the model label.
+        expect(find.byType(ComposerAntigravityQuotaBars), findsOneWidget);
+        expect(find.byType(ComposerContextRing), findsNothing);
+
+        // Tapping quota bars opens the Antigravity quota detail tab.
+        await tester.tap(find.byTooltip('Antigravity account quota'));
+        await tester.pumpAndSettle();
+        expect(find.byType(AntigravityQuotaPage), findsOneWidget);
+        expect(find.text('Antigravity account quota'), findsOneWidget);
+        expect(find.text('Session account: Work AGY'), findsOneWidget);
+        expect(find.text('82% remaining'), findsOneWidget);
+        expect(find.text('65% remaining'), findsOneWidget);
+        expect(find.text('Other model groups'), findsOneWidget);
+        expect(find.text('40% remaining'), findsOneWidget);
+
+        // Manual refresh calls queryAntigravityAccountQuota(force: true) and updates UI.
+        await tester.tap(find.byKey(const ValueKey('antigravity-quota-refresh')));
+        await tester.pumpAndSettle();
+        expect(
+          rpc.quotaQueries.any(
+            (q) =>
+                q.accountId == 'agy_test' &&
+                q.force == true &&
+                q.loginGeneration == 'login_1',
+          ),
+          isTrue,
+        );
+        expect(find.text('75% remaining'), findsOneWidget);
+
+        // Close detail sheet and open model picker to verify account quota summary & bars.
+        Navigator.of(tester.element(find.byType(AntigravityQuotaPage))).pop();
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Gemini Pro'));
+        await tester.pumpAndSettle();
+        expect(find.byType(AntigravityQuotaSummaryText), findsOneWidget);
+        expect(find.textContaining('5h 75%'), findsOneWidget);
+
+        await tester.tap(find.text('Work AGY'));
+        await tester.pumpAndSettle();
+        expect(find.byType(AntigravityQuotaBarsList), findsNWidgets(2));
+        expect(find.textContaining('90%'), findsOneWidget);
       },
     );
 
@@ -2247,28 +2336,94 @@ class _AntigravityModelRpc extends DesktopRpc {
   String? refreshedAccountId;
   String? thinkingModelId;
   Map<String, dynamic>? savedConfig;
+  final List<({String accountId, bool force, String? loginGeneration})>
+  quotaQueries = [];
+  bool _refreshedQuota = false;
+
+  AntigravityAccountQuota _workQuota() => AntigravityAccountQuota(
+    fetchedAt: _refreshedQuota ? 1760000100000 : 1760000000000,
+    windows: [
+      AntigravityQuotaWindow(
+        id: 'gemini_5h',
+        group: 'gemini models',
+        name: 'Gemini 5h',
+        window: '5h',
+        remainingFraction: _refreshedQuota ? 0.75 : 0.82,
+        resetAt: 1760018000000,
+      ),
+      const AntigravityQuotaWindow(
+        id: 'gemini_weekly',
+        group: 'gemini models',
+        name: 'Gemini Weekly',
+        window: 'weekly',
+        remainingFraction: 0.65,
+        resetAt: 1760600000000,
+      ),
+      const AntigravityQuotaWindow(
+        id: 'claude_5h',
+        group: 'claude and gpt models',
+        name: 'Claude & GPT 5h',
+        window: '5h',
+        remainingFraction: 0.4,
+        resetAt: 1760018000000,
+      ),
+    ],
+  );
+
+  static const _personalQuota = AntigravityAccountQuota(
+    fetchedAt: 1760000000000,
+    windows: [
+      AntigravityQuotaWindow(
+        id: 'claude_5h',
+        group: 'claude and gpt models',
+        name: 'Claude & GPT 5h',
+        window: '5h',
+        remainingFraction: 0.9,
+        resetAt: 1760018000000,
+      ),
+    ],
+  );
 
   @override
-  Future<List<AntigravityAccountSummary>> listAntigravityAccounts() async =>
-      const [
-        AntigravityAccountSummary(
-          id: 'agy_test',
-          name: 'Work AGY',
-          connected: true,
-          loginGeneration: 'login_1',
-        ),
-        AntigravityAccountSummary(
-          id: 'agy_alt',
-          name: 'Personal AGY',
-          connected: true,
-          loginGeneration: 'login_2',
-        ),
-        AntigravityAccountSummary(
-          id: 'agy_offline',
-          name: 'Offline AGY',
-          connected: false,
-        ),
-      ];
+  Future<List<AntigravityAccountSummary>> listAntigravityAccounts() async => [
+    AntigravityAccountSummary(
+      id: 'agy_test',
+      name: 'Work AGY',
+      connected: true,
+      loginGeneration: 'login_1',
+      quota: _workQuota(),
+    ),
+    const AntigravityAccountSummary(
+      id: 'agy_alt',
+      name: 'Personal AGY',
+      connected: true,
+      loginGeneration: 'login_2',
+      quota: _personalQuota,
+    ),
+    const AntigravityAccountSummary(
+      id: 'agy_offline',
+      name: 'Offline AGY',
+      connected: false,
+    ),
+  ];
+
+  @override
+  Future<AntigravityAccountQuota> queryAntigravityAccountQuota(
+    String accountId, {
+    bool force = true,
+    String? loginGeneration,
+  }) async {
+    quotaQueries.add((
+      accountId: accountId,
+      force: force,
+      loginGeneration: loginGeneration,
+    ));
+    if (accountId == 'agy_test') {
+      if (force) _refreshedQuota = true;
+      return _workQuota();
+    }
+    return _personalQuota;
+  }
 
   @override
   Future<AntigravityModelCatalog> listAntigravityAccountCatalog(

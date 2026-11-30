@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../../core/locale/app_localizations_ext.dart';
+import '../../core/models/multi_agents_models.dart';
 import '../../core/models/thread_models.dart';
 import '../../core/models/plan_execution.dart';
 import '../../core/theme/eco_icons.dart';
@@ -52,8 +53,11 @@ class PlanApprovalPanel extends StatefulWidget {
     this.modelControl,
     this.onScheduleExecution,
     this.onApproveWithSubagent,
+    this.onApproveWithMultiAgents,
     this.onStartNewSession,
     this.delegationAgents = const [],
+    this.multiAgentsConfigs = const [],
+    this.multiAgentsLoadError,
   });
 
   final ThreadPendingPlan plan;
@@ -65,8 +69,12 @@ class PlanApprovalPanel extends StatefulWidget {
   final Future<void> Function()? onScheduleExecution;
   final Future<void> Function(PlanExecutionTarget target)?
   onApproveWithSubagent;
+  final Future<void> Function(PlanExecutionTarget target)?
+  onApproveWithMultiAgents;
   final Future<void> Function()? onStartNewSession;
   final List<PlanDelegationAgentOption> delegationAgents;
+  final List<MultiAgentsConfig> multiAgentsConfigs;
+  final String? multiAgentsLoadError;
 
   @override
   State<PlanApprovalPanel> createState() => _PlanApprovalPanelState();
@@ -76,7 +84,12 @@ class _PlanApprovalPanelState extends State<PlanApprovalPanel> {
   var _expanded = false;
   var _executeMenuOpen = false;
 
-  Future<void> _showExecutionOptions() async {
+  bool get _hasMultiAgentsOption =>
+      widget.onApproveWithMultiAgents != null &&
+      (widget.multiAgentsConfigs.isNotEmpty ||
+          widget.multiAgentsLoadError != null);
+
+  Future<void> _showExecutionOptions({bool initialMultiAgents = false}) async {
     if (_executeMenuOpen || widget.busy) return;
     final plan = widget.plan;
     _executeMenuOpen = true;
@@ -88,6 +101,13 @@ class _PlanApprovalPanelState extends State<PlanApprovalPanel> {
             : widget.delegationAgents,
         canSchedule: widget.onScheduleExecution != null,
         canStartNewSession: widget.onStartNewSession != null,
+        multiAgentsConfigs: widget.onApproveWithMultiAgents == null
+            ? const []
+            : widget.multiAgentsConfigs,
+        multiAgentsLoadError: widget.onApproveWithMultiAgents == null
+            ? null
+            : widget.multiAgentsLoadError,
+        initialMultiAgents: initialMultiAgents,
       );
       if (!mounted ||
           widget.busy ||
@@ -101,6 +121,8 @@ class _PlanApprovalPanelState extends State<PlanApprovalPanel> {
           await widget.onScheduleExecution?.call();
         case PlanExecutionAction.subagent:
           await widget.onApproveWithSubagent?.call(selection!.target!);
+        case PlanExecutionAction.multiAgents:
+          await widget.onApproveWithMultiAgents?.call(selection!.target!);
         case PlanExecutionAction.newSession:
           await widget.onStartNewSession?.call();
         case null:
@@ -299,6 +321,7 @@ class _PlanApprovalPanelState extends State<PlanApprovalPanel> {
                                           (widget.onScheduleExecution == null &&
                                               widget.onStartNewSession ==
                                                   null &&
+                                              !_hasMultiAgentsOption &&
                                               !(widget.onApproveWithSubagent !=
                                                       null &&
                                                   widget.delegationAgents.any(
@@ -341,6 +364,41 @@ class _PlanApprovalPanelState extends State<PlanApprovalPanel> {
                             ),
                         ],
                       ),
+                      if (canApprove && _hasMultiAgentsOption) ...[
+                        const SizedBox(height: 8),
+                        SizedBox(
+                          width: double.infinity,
+                          child: OutlinedButton.icon(
+                            key: const Key('plan-approval-multi-agents'),
+                            onPressed: widget.busy
+                                ? null
+                                : () => _showExecutionOptions(
+                                    initialMultiAgents: true,
+                                  ),
+                            icon: Icon(
+                              EcoIcons.subagents,
+                              size: 15,
+                              color: colors.accentText,
+                            ),
+                            label: Text(
+                              context.l10n.multiAgentsPlanExecuteAction,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            style: OutlinedButton.styleFrom(
+                              backgroundColor: colors.accentSoft,
+                              foregroundColor: colors.accentText,
+                              side: BorderSide(
+                                color: colors.accent.withValues(alpha: 0.42),
+                              ),
+                              minimumSize: const Size(0, 36),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                 ),

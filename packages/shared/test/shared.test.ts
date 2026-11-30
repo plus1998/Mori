@@ -78,6 +78,18 @@ test("registers explicit remote command definitions", () => {
     risk: "read",
     args: [],
   });
+  expect(getRemoteCommandDefinition("antigravity:quota-query")).toMatchObject({
+    risk: "read",
+    args: [
+      { kind: "string" },
+      { kind: "boolean", optional: true },
+      { kind: "string", optional: true },
+    ],
+  });
+  expect(validateRemoteCommandArgs("antigravity:quota-query", ["agy_1"])).toEqual({ ok: true });
+  expect(validateRemoteCommandArgs("antigravity:quota-query", ["agy_1", true])).toEqual({ ok: true });
+  expect(validateRemoteCommandArgs("antigravity:quota-query", ["agy_1", false, "gen_1"])).toEqual({ ok: true });
+  expect(validateRemoteCommandArgs("antigravity:quota-query", ["agy_1", "yes"])).toMatchObject({ ok: false });
   expect(getRemoteCommandDefinition("antigravity:models-list")).toMatchObject({
     risk: "read",
     args: [{ kind: "string" }, { kind: "string", optional: true }],

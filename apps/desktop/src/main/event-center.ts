@@ -374,6 +374,7 @@ export function createElectronEventSink(
           send(IPC_CHANNELS.threadEventsSubscribe, envelope.payload);
           return;
         case "openai-accounts.changed":
+        case "antigravity-quota.changed":
           // Local windows receive the service's richer IPC notification directly.
           return;
         case "antigravity-models.refreshed":

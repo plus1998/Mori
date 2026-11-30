@@ -9,6 +9,7 @@ import '../../core/models/asr_models.dart';
 import '../../core/models/git_models.dart';
 import '../../core/models/integration_models.dart';
 import '../../core/models/mcp_models.dart';
+import '../../core/models/multi_agents_models.dart';
 import '../../core/models/project_orchestration_settings.dart';
 import '../../core/models/project_models.dart';
 import '../../core/models/plan_execution.dart';
@@ -1153,6 +1154,11 @@ final cursorModelsProvider = FutureProvider<List<CursorModelOption>>((
 
 final antigravityAccountsProvider =
     FutureProvider.autoDispose<List<AntigravityAccountSummary>>((ref) async {
+      ref.listen(ecoEventsProvider, (_, next) {
+        if (next.valueOrNull?.kind == 'antigravity-quota.changed') {
+          ref.invalidateSelf();
+        }
+      });
       final rpc = ref.watch(desktopRpcProvider);
       if (rpc == null) return const [];
       return rpc.listAntigravityAccounts();
@@ -1205,6 +1211,40 @@ void _listenForAntigravityModelRefresh(Ref ref) {
     }
   });
 }
+
+final multiAgentsSnapshotProvider = FutureProvider<MultiAgentsSnapshot>((
+  ref,
+) async {
+  final rpc = ref.watch(desktopRpcProvider);
+  ref.watch(appForegroundProvider);
+  ref.listen(connectionStatusProvider, (previous, next) {
+    final before = previous?.valueOrNull?.state;
+    final after = next.valueOrNull?.state;
+    if (before != null &&
+        before != EcoConnectionState.connected &&
+        after == EcoConnectionState.connected) {
+      ref.invalidateSelf();
+    }
+  });
+  ref.listen(ecoEventsProvider, (_, next) {
+    final event = next.valueOrNull;
+    if (event == null) return;
+    if (event.kind == 'settings.updated') {
+      ref.invalidateSelf();
+      return;
+    }
+    final payload = event.payload;
+    if (payload is Map) {
+      final type = payload['type'];
+      if (type == 'thread.multi_agents_updated' ||
+          type == 'thread.plan_execution_updated') {
+        ref.invalidateSelf();
+      }
+    }
+  });
+  if (rpc == null) return MultiAgentsSnapshot.empty;
+  return rpc.getMultiAgentsSnapshot();
+});
 
 final auxiliaryModelOptionsProvider =
     FutureProvider.family<List<CommitModelOptionView>, String>((

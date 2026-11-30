@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../core/locale/app_localizations_ext.dart';
 import '../../core/locale/app_error_localizations.dart';
+import '../../core/models/multi_agents_models.dart';
 import '../../core/models/project_models.dart';
 import '../../core/theme/eco_icons.dart';
 import '../../core/theme/eco_theme.dart';
@@ -39,6 +40,9 @@ class _ThreadsScreenState extends ConsumerState<ThreadsScreen> {
     final pinnedPaths = ref.watch(pinnedProjectPathsProvider);
     final pinnedThreadIds = ref.watch(pinnedThreadIdsProvider).toSet();
     final threadsByProject = ref.watch(threadsByProjectProvider);
+    final multiAgentsSnapshot =
+        ref.watch(multiAgentsSnapshotProvider).valueOrNull ??
+        MultiAgentsSnapshot.empty;
     final threadPageMetadata = ref.watch(threadListPageMetadataProvider);
     final attention = ref.watch(threadAttentionProvider);
     final attentionItems =
@@ -189,6 +193,7 @@ class _ThreadsScreenState extends ConsumerState<ThreadsScreen> {
                         return ProjectSectionCard(
                           project: project,
                           threads: threads,
+                          multiAgentsSnapshot: multiAgentsSnapshot,
                           hasMoreThreads: pageMetadata?.hasMore ?? false,
                           totalThreadCount:
                               pageMetadata?.totalCount ?? threads.length,

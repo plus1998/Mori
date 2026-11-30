@@ -3901,4 +3901,218 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get conversationDraftMissing =>
       'The original draft was sent, cleared, or deleted';
+
+  @override
+  String get multiAgentsTitle => 'Multi-Agents';
+
+  @override
+  String get multiAgentsFlowTitle => 'Multi-Agents workflow';
+
+  @override
+  String get multiAgentsNeedsAttention => 'Needs attention';
+
+  @override
+  String multiAgentsExecutionSessionsCount(int count) {
+    return '$count execution sessions';
+  }
+
+  @override
+  String get multiAgentsStatusPlanning => 'Planning';
+
+  @override
+  String get multiAgentsStatusRunning => 'Running';
+
+  @override
+  String get multiAgentsStatusAwaitingReview => 'Awaiting review';
+
+  @override
+  String get multiAgentsStatusCompleted => 'Accepted';
+
+  @override
+  String get multiAgentsStatusPaused => 'Paused';
+
+  @override
+  String get multiAgentsStatusStopping => 'Stopping';
+
+  @override
+  String get multiAgentsStatusCancelled => 'Stopped';
+
+  @override
+  String get multiAgentsStatusInterrupted => 'Interrupted';
+
+  @override
+  String get multiAgentsStatusQueued => 'Queued';
+
+  @override
+  String get multiAgentsStatusSucceeded => 'Done';
+
+  @override
+  String get multiAgentsStatusFailed => 'Failed';
+
+  @override
+  String get multiAgentsStatusBlocked => 'Blocked';
+
+  @override
+  String multiAgentsPlanVersion(int version) {
+    return 'Plan v$version';
+  }
+
+  @override
+  String get multiAgentsAgentRequest => 'Agent request';
+
+  @override
+  String multiAgentsCompletedProgress(int completed, int total) {
+    return 'Completed $completed / $total';
+  }
+
+  @override
+  String multiAgentsFilterAll(int count) {
+    return 'All ($count)';
+  }
+
+  @override
+  String multiAgentsFilterActive(int count) {
+    return 'Active ($count)';
+  }
+
+  @override
+  String multiAgentsFilterIssues(int count) {
+    return 'Issues ($count)';
+  }
+
+  @override
+  String multiAgentsFilterDone(int count) {
+    return 'Done ($count)';
+  }
+
+  @override
+  String get multiAgentsOpenSession => 'Session';
+
+  @override
+  String get multiAgentsCurrentSession => 'Current';
+
+  @override
+  String get multiAgentsBackToParent => 'Main session';
+
+  @override
+  String multiAgentsMembersBadge(int current, int total) {
+    return 'Members $current/$total';
+  }
+
+  @override
+  String multiAgentsAttemptCount(int attempt) {
+    return 'Attempt $attempt';
+  }
+
+  @override
+  String get multiAgentsIntegrated => 'Integrated';
+
+  @override
+  String get multiAgentsManuallyIntegrated => 'Manually integrated';
+
+  @override
+  String get multiAgentsDependencies => 'Depends on';
+
+  @override
+  String get multiAgentsTaskCriteria => 'Task & acceptance criteria';
+
+  @override
+  String get multiAgentsExecutionResult => 'Execution result';
+
+  @override
+  String multiAgentsPreviousAttempts(int count) {
+    return 'Previous attempts ($count)';
+  }
+
+  @override
+  String get multiAgentsScopeLabel => 'Scope: ';
+
+  @override
+  String get multiAgentsAcceptanceLabel => 'Acceptance: ';
+
+  @override
+  String get multiAgentsReviewLabel => 'Review: ';
+
+  @override
+  String get multiAgentsIntegrationConflict => 'Integration conflict: ';
+
+  @override
+  String get multiAgentsManualIntegration => 'Manual integration: ';
+
+  @override
+  String get multiAgentsWaitingForTasks =>
+      'Waiting for main agent to split and dispatch tasks…';
+
+  @override
+  String multiAgentsNativeProgress(String members) {
+    return 'Native subagents: $members';
+  }
+
+  @override
+  String get multiAgentsPauseDispatch => 'Pause dispatch';
+
+  @override
+  String get multiAgentsResumeScheduling => 'Resume';
+
+  @override
+  String get multiAgentsStopAll => 'Stop all';
+
+  @override
+  String get multiAgentsRetryStop => 'Retry stop';
+
+  @override
+  String get multiAgentsStopConfirmTitle => 'Stop Multi-Agents workflow?';
+
+  @override
+  String get multiAgentsStopConfirmBody =>
+      'This stops all active member sessions and cancels queued tasks.';
+
+  @override
+  String get multiAgentsTaskPromptTitle => 'Multi-Agents task';
+
+  @override
+  String get multiAgentsTaskPromptShow => 'Show full dispatch instructions';
+
+  @override
+  String get multiAgentsTaskPromptHide => 'Hide full dispatch instructions';
+
+  @override
+  String get multiAgentsPlanExecuteAction => 'Run with Multi-Agents';
+
+  @override
+  String get multiAgentsPlanPickerTitle => 'Choose Multi-Agents team';
+
+  @override
+  String get multiAgentsPlanPickerEmpty =>
+      'No Multi-Agents configurations yet. Create one on Desktop first.';
+
+  @override
+  String multiAgentsSessionSummary(int members, int limit) {
+    return 'Independent sessions · $members members · max $limit concurrent';
+  }
+
+  @override
+  String multiAgentsNativeSummary(int members) {
+    return 'Native subagents · $members roles';
+  }
+
+  @override
+  String get multiAgentsMembersUnavailable =>
+      'Some native subagents are unavailable in this session';
+
+  @override
+  String get multiAgentsLoadFailed => 'Unable to load Multi-Agents status';
+
+  @override
+  String get antigravityQuotaTitle => 'Antigravity account quota';
+
+  @override
+  String get antigravityQuotaWeekly => 'Weekly quota';
+
+  @override
+  String get antigravityQuotaModelUnavailable =>
+      'No quota bucket for the current model';
+
+  @override
+  String get antigravityQuotaOtherModels => 'Other model groups';
 }

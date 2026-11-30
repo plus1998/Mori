@@ -10,6 +10,7 @@ import 'package:intl/intl.dart' show DateFormat;
 import '../../core/locale/app_error_localizations.dart';
 import '../../core/locale/app_localizations_ext.dart';
 import '../../core/models/image_view_models.dart';
+import '../../core/models/multi_agents_models.dart';
 import '../../core/models/conversation_v2_projection_models.dart';
 import '../../core/preferences/thinking_display_preferences.dart';
 import '../../core/theme/eco_icons.dart';
@@ -39,6 +40,7 @@ import '../../core/widgets/streaming_eco_markdown.dart';
 import '../../core/widgets/eco_surface_card.dart';
 import '../../core/widgets/image_memory_lightbox.dart';
 import 'media_artifact_player.dart';
+import 'multi_agents_ui.dart';
 import '../../core/widgets/prompt_image_lightbox.dart';
 import '../../core/widgets/paced_stream_text.dart';
 import '../../core/widgets/run_activity_indicator.dart';
@@ -2002,6 +2004,13 @@ class _ActivityFeedEntryTile extends StatelessWidget {
           virtualizeRunningTurn: virtualizeRunningTurn,
         );
       case ActivityFeedKind.user:
+        final multiAgentsTask = parseMultiAgentsTaskPrompt(entry.text);
+        if (multiAgentsTask != null && entry.attachments.isEmpty) {
+          return MultiAgentsTaskPromptCard(
+            task: multiAgentsTask,
+            prompt: entry.text,
+          );
+        }
         return _UserPromptTile(
           text: entry.text,
           attachments: entry.attachments,

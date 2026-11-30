@@ -6835,6 +6835,372 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'The original draft was sent, cleared, or deleted'**
   String get conversationDraftMissing;
+
+  /// No description provided for @multiAgentsTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Multi-Agents'**
+  String get multiAgentsTitle;
+
+  /// No description provided for @multiAgentsFlowTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Multi-Agents workflow'**
+  String get multiAgentsFlowTitle;
+
+  /// No description provided for @multiAgentsNeedsAttention.
+  ///
+  /// In en, this message translates to:
+  /// **'Needs attention'**
+  String get multiAgentsNeedsAttention;
+
+  /// No description provided for @multiAgentsExecutionSessionsCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} execution sessions'**
+  String multiAgentsExecutionSessionsCount(int count);
+
+  /// No description provided for @multiAgentsStatusPlanning.
+  ///
+  /// In en, this message translates to:
+  /// **'Planning'**
+  String get multiAgentsStatusPlanning;
+
+  /// No description provided for @multiAgentsStatusRunning.
+  ///
+  /// In en, this message translates to:
+  /// **'Running'**
+  String get multiAgentsStatusRunning;
+
+  /// No description provided for @multiAgentsStatusAwaitingReview.
+  ///
+  /// In en, this message translates to:
+  /// **'Awaiting review'**
+  String get multiAgentsStatusAwaitingReview;
+
+  /// No description provided for @multiAgentsStatusCompleted.
+  ///
+  /// In en, this message translates to:
+  /// **'Accepted'**
+  String get multiAgentsStatusCompleted;
+
+  /// No description provided for @multiAgentsStatusPaused.
+  ///
+  /// In en, this message translates to:
+  /// **'Paused'**
+  String get multiAgentsStatusPaused;
+
+  /// No description provided for @multiAgentsStatusStopping.
+  ///
+  /// In en, this message translates to:
+  /// **'Stopping'**
+  String get multiAgentsStatusStopping;
+
+  /// No description provided for @multiAgentsStatusCancelled.
+  ///
+  /// In en, this message translates to:
+  /// **'Stopped'**
+  String get multiAgentsStatusCancelled;
+
+  /// No description provided for @multiAgentsStatusInterrupted.
+  ///
+  /// In en, this message translates to:
+  /// **'Interrupted'**
+  String get multiAgentsStatusInterrupted;
+
+  /// No description provided for @multiAgentsStatusQueued.
+  ///
+  /// In en, this message translates to:
+  /// **'Queued'**
+  String get multiAgentsStatusQueued;
+
+  /// No description provided for @multiAgentsStatusSucceeded.
+  ///
+  /// In en, this message translates to:
+  /// **'Done'**
+  String get multiAgentsStatusSucceeded;
+
+  /// No description provided for @multiAgentsStatusFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Failed'**
+  String get multiAgentsStatusFailed;
+
+  /// No description provided for @multiAgentsStatusBlocked.
+  ///
+  /// In en, this message translates to:
+  /// **'Blocked'**
+  String get multiAgentsStatusBlocked;
+
+  /// No description provided for @multiAgentsPlanVersion.
+  ///
+  /// In en, this message translates to:
+  /// **'Plan v{version}'**
+  String multiAgentsPlanVersion(int version);
+
+  /// No description provided for @multiAgentsAgentRequest.
+  ///
+  /// In en, this message translates to:
+  /// **'Agent request'**
+  String get multiAgentsAgentRequest;
+
+  /// No description provided for @multiAgentsCompletedProgress.
+  ///
+  /// In en, this message translates to:
+  /// **'Completed {completed} / {total}'**
+  String multiAgentsCompletedProgress(int completed, int total);
+
+  /// No description provided for @multiAgentsFilterAll.
+  ///
+  /// In en, this message translates to:
+  /// **'All ({count})'**
+  String multiAgentsFilterAll(int count);
+
+  /// No description provided for @multiAgentsFilterActive.
+  ///
+  /// In en, this message translates to:
+  /// **'Active ({count})'**
+  String multiAgentsFilterActive(int count);
+
+  /// No description provided for @multiAgentsFilterIssues.
+  ///
+  /// In en, this message translates to:
+  /// **'Issues ({count})'**
+  String multiAgentsFilterIssues(int count);
+
+  /// No description provided for @multiAgentsFilterDone.
+  ///
+  /// In en, this message translates to:
+  /// **'Done ({count})'**
+  String multiAgentsFilterDone(int count);
+
+  /// No description provided for @multiAgentsOpenSession.
+  ///
+  /// In en, this message translates to:
+  /// **'Session'**
+  String get multiAgentsOpenSession;
+
+  /// No description provided for @multiAgentsCurrentSession.
+  ///
+  /// In en, this message translates to:
+  /// **'Current'**
+  String get multiAgentsCurrentSession;
+
+  /// No description provided for @multiAgentsBackToParent.
+  ///
+  /// In en, this message translates to:
+  /// **'Main session'**
+  String get multiAgentsBackToParent;
+
+  /// No description provided for @multiAgentsMembersBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'Members {current}/{total}'**
+  String multiAgentsMembersBadge(int current, int total);
+
+  /// No description provided for @multiAgentsAttemptCount.
+  ///
+  /// In en, this message translates to:
+  /// **'Attempt {attempt}'**
+  String multiAgentsAttemptCount(int attempt);
+
+  /// No description provided for @multiAgentsIntegrated.
+  ///
+  /// In en, this message translates to:
+  /// **'Integrated'**
+  String get multiAgentsIntegrated;
+
+  /// No description provided for @multiAgentsManuallyIntegrated.
+  ///
+  /// In en, this message translates to:
+  /// **'Manually integrated'**
+  String get multiAgentsManuallyIntegrated;
+
+  /// No description provided for @multiAgentsDependencies.
+  ///
+  /// In en, this message translates to:
+  /// **'Depends on'**
+  String get multiAgentsDependencies;
+
+  /// No description provided for @multiAgentsTaskCriteria.
+  ///
+  /// In en, this message translates to:
+  /// **'Task & acceptance criteria'**
+  String get multiAgentsTaskCriteria;
+
+  /// No description provided for @multiAgentsExecutionResult.
+  ///
+  /// In en, this message translates to:
+  /// **'Execution result'**
+  String get multiAgentsExecutionResult;
+
+  /// No description provided for @multiAgentsPreviousAttempts.
+  ///
+  /// In en, this message translates to:
+  /// **'Previous attempts ({count})'**
+  String multiAgentsPreviousAttempts(int count);
+
+  /// No description provided for @multiAgentsScopeLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Scope: '**
+  String get multiAgentsScopeLabel;
+
+  /// No description provided for @multiAgentsAcceptanceLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Acceptance: '**
+  String get multiAgentsAcceptanceLabel;
+
+  /// No description provided for @multiAgentsReviewLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Review: '**
+  String get multiAgentsReviewLabel;
+
+  /// No description provided for @multiAgentsIntegrationConflict.
+  ///
+  /// In en, this message translates to:
+  /// **'Integration conflict: '**
+  String get multiAgentsIntegrationConflict;
+
+  /// No description provided for @multiAgentsManualIntegration.
+  ///
+  /// In en, this message translates to:
+  /// **'Manual integration: '**
+  String get multiAgentsManualIntegration;
+
+  /// No description provided for @multiAgentsWaitingForTasks.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting for main agent to split and dispatch tasks…'**
+  String get multiAgentsWaitingForTasks;
+
+  /// No description provided for @multiAgentsNativeProgress.
+  ///
+  /// In en, this message translates to:
+  /// **'Native subagents: {members}'**
+  String multiAgentsNativeProgress(String members);
+
+  /// No description provided for @multiAgentsPauseDispatch.
+  ///
+  /// In en, this message translates to:
+  /// **'Pause dispatch'**
+  String get multiAgentsPauseDispatch;
+
+  /// No description provided for @multiAgentsResumeScheduling.
+  ///
+  /// In en, this message translates to:
+  /// **'Resume'**
+  String get multiAgentsResumeScheduling;
+
+  /// No description provided for @multiAgentsStopAll.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop all'**
+  String get multiAgentsStopAll;
+
+  /// No description provided for @multiAgentsRetryStop.
+  ///
+  /// In en, this message translates to:
+  /// **'Retry stop'**
+  String get multiAgentsRetryStop;
+
+  /// No description provided for @multiAgentsStopConfirmTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop Multi-Agents workflow?'**
+  String get multiAgentsStopConfirmTitle;
+
+  /// No description provided for @multiAgentsStopConfirmBody.
+  ///
+  /// In en, this message translates to:
+  /// **'This stops all active member sessions and cancels queued tasks.'**
+  String get multiAgentsStopConfirmBody;
+
+  /// No description provided for @multiAgentsTaskPromptTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Multi-Agents task'**
+  String get multiAgentsTaskPromptTitle;
+
+  /// No description provided for @multiAgentsTaskPromptShow.
+  ///
+  /// In en, this message translates to:
+  /// **'Show full dispatch instructions'**
+  String get multiAgentsTaskPromptShow;
+
+  /// No description provided for @multiAgentsTaskPromptHide.
+  ///
+  /// In en, this message translates to:
+  /// **'Hide full dispatch instructions'**
+  String get multiAgentsTaskPromptHide;
+
+  /// No description provided for @multiAgentsPlanExecuteAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Run with Multi-Agents'**
+  String get multiAgentsPlanExecuteAction;
+
+  /// No description provided for @multiAgentsPlanPickerTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose Multi-Agents team'**
+  String get multiAgentsPlanPickerTitle;
+
+  /// No description provided for @multiAgentsPlanPickerEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'No Multi-Agents configurations yet. Create one on Desktop first.'**
+  String get multiAgentsPlanPickerEmpty;
+
+  /// No description provided for @multiAgentsSessionSummary.
+  ///
+  /// In en, this message translates to:
+  /// **'Independent sessions · {members} members · max {limit} concurrent'**
+  String multiAgentsSessionSummary(int members, int limit);
+
+  /// No description provided for @multiAgentsNativeSummary.
+  ///
+  /// In en, this message translates to:
+  /// **'Native subagents · {members} roles'**
+  String multiAgentsNativeSummary(int members);
+
+  /// No description provided for @multiAgentsMembersUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Some native subagents are unavailable in this session'**
+  String get multiAgentsMembersUnavailable;
+
+  /// No description provided for @multiAgentsLoadFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Unable to load Multi-Agents status'**
+  String get multiAgentsLoadFailed;
+
+  /// No description provided for @antigravityQuotaTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Antigravity account quota'**
+  String get antigravityQuotaTitle;
+
+  /// No description provided for @antigravityQuotaWeekly.
+  ///
+  /// In en, this message translates to:
+  /// **'Weekly quota'**
+  String get antigravityQuotaWeekly;
+
+  /// No description provided for @antigravityQuotaModelUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'No quota bucket for the current model'**
+  String get antigravityQuotaModelUnavailable;
+
+  /// No description provided for @antigravityQuotaOtherModels.
+  ///
+  /// In en, this message translates to:
+  /// **'Other model groups'**
+  String get antigravityQuotaOtherModels;
 }
 
 class _AppLocalizationsDelegate

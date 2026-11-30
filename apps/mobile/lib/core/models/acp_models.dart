@@ -31,12 +31,171 @@ class AcpModelOption {
 
 typedef CursorModelOption = AcpModelOption;
 
+class AntigravityQuotaWindow {
+  const AntigravityQuotaWindow({
+    required this.id,
+    required this.group,
+    required this.name,
+    required this.window,
+    required this.remainingFraction,
+    this.resetAt,
+  });
+
+  factory AntigravityQuotaWindow.fromJson(Map<String, dynamic> json) {
+    final rawResetAt = json['resetAt'];
+    final rawFraction = json['remainingFraction'];
+    return AntigravityQuotaWindow(
+      id: (json['id'] as String? ?? '').trim(),
+      group: (json['group'] as String? ?? '').trim(),
+      name: (json['name'] as String? ?? '').trim(),
+      window: (json['window'] as String? ?? '').trim(),
+      remainingFraction: rawFraction is num
+          ? rawFraction.toDouble().clamp(0.0, 1.0)
+          : double.nan,
+      resetAt: rawResetAt is num && rawResetAt.isFinite
+          ? rawResetAt.toInt()
+          : null,
+    );
+  }
+
+  final String id;
+  final String group;
+  final String name;
+  final String window;
+  final double remainingFraction;
+  final int? resetAt;
+
+  bool get valid => remainingFraction.isFinite;
+
+  double get remainingPercent =>
+      valid ? (remainingFraction * 10000).round() / 100.0 : 0.0;
+
+  DateTime? get resetDateTime => resetAt == null || resetAt! <= 0
+      ? null
+      : DateTime.fromMillisecondsSinceEpoch(resetAt!);
+}
+
+class AntigravityAccountQuota {
+  const AntigravityAccountQuota({
+    required this.fetchedAt,
+    required this.windows,
+  });
+
+  factory AntigravityAccountQuota.fromJson(Map<String, dynamic> json) {
+    final rawFetched = json['fetchedAt'];
+    final rawWindows = json['windows'] as List? ?? const [];
+    return AntigravityAccountQuota(
+      fetchedAt: rawFetched is num ? rawFetched.toInt() : 0,
+      windows: rawWindows
+          .whereType<Map>()
+          .map(
+            (entry) => AntigravityQuotaWindow.fromJson(
+              Map<String, dynamic>.from(entry),
+            ),
+          )
+          .where((window) => window.valid)
+          .toList(growable: false),
+    );
+  }
+
+  final int fetchedAt;
+  final List<AntigravityQuotaWindow> windows;
+
+  static String? vendorQuotaGroup(String? modelId, {String? displayName}) {
+    final text = '${modelId ?? ''} ${displayName ?? ''}'.trim().toLowerCase();
+    if (text.isEmpty) return null;
+    if (text.contains('gemini') ||
+        text.contains('gemma') ||
+        text.contains('google')) {
+      return 'gemini models';
+    }
+    if (text.contains('claude') ||
+        text.contains('anthropic') ||
+        text.contains('sonnet') ||
+        text.contains('opus') ||
+        text.contains('haiku') ||
+        text.contains('gpt') ||
+        text.contains('openai') ||
+        text.contains('chatgpt') ||
+        RegExp(r'(^|[^a-z])o[1-9]([.-]|$)').hasMatch(text)) {
+      return 'claude and gpt models';
+    }
+    return null;
+  }
+
+  /// Windows matching [modelId] (same vendor grouping as Desktop `AntigravityQuotaControl`),
+  /// or all valid windows when [modelId] is null/empty.
+  List<AntigravityQuotaWindow> windowsForModel({
+    String? modelId,
+    String? displayName,
+    bool fallbackToAllIfNoModel = true,
+  }) {
+    final group = vendorQuotaGroup(modelId, displayName: displayName);
+    if (group == null) {
+      return fallbackToAllIfNoModel ? windows : const [];
+    }
+    return windows
+        .where((w) => w.group.trim().toLowerCase() == group)
+        .toList(growable: false);
+  }
+
+  /// Compact `5h` and `weekly` track remaining percentages (0..100),
+  /// matching Desktop `AntigravityQuotaControl` mini bars.
+  List<double> miniTrackRemainings({String? modelId, String? displayName}) {
+    final scoped = windowsForModel(
+      modelId: modelId,
+      displayName: displayName,
+      fallbackToAllIfNoModel: true,
+    );
+    final result = <double>[];
+    for (final period in const ['5h', 'weekly']) {
+      final matches = scoped.where((w) => w.window == period).toList();
+      if (matches.isNotEmpty) {
+        var minFraction = matches.first.remainingFraction;
+        for (final w in matches.skip(1)) {
+          if (w.remainingFraction < minFraction) {
+            minFraction = w.remainingFraction;
+          }
+        }
+        result.add((minFraction * 10000).round() / 100.0);
+      }
+    }
+    if (result.isEmpty && scoped.isNotEmpty) {
+      var minFraction = scoped.first.remainingFraction;
+      for (final w in scoped.skip(1)) {
+        if (w.remainingFraction < minFraction) {
+          minFraction = w.remainingFraction;
+        }
+      }
+      result.add((minFraction * 10000).round() / 100.0);
+    }
+    return result;
+  }
+
+  double? minRemainingPercent({String? modelId, String? displayName}) {
+    final scoped = windowsForModel(
+      modelId: modelId,
+      displayName: displayName,
+      fallbackToAllIfNoModel: true,
+    );
+    if (scoped.isEmpty) return null;
+    var minFraction = scoped.first.remainingFraction;
+    for (final w in scoped.skip(1)) {
+      if (w.remainingFraction < minFraction) {
+        minFraction = w.remainingFraction;
+      }
+    }
+    return (minFraction * 10000).round() / 100.0;
+  }
+}
+
 class AntigravityAccountSummary {
   const AntigravityAccountSummary({
     required this.id,
     required this.name,
     required this.connected,
     this.loginGeneration,
+    this.quota,
   });
 
   factory AntigravityAccountSummary.fromJson(Map<String, dynamic> json) {
@@ -49,12 +208,18 @@ class AntigravityAccountSummary {
       throw const FormatException('Invalid Antigravity account name');
     }
     final generation = json['loginGeneration'];
+    final rawQuota = json['quota'];
     return AntigravityAccountSummary(
       id: id.trim(),
       name: name.trim(),
       connected: json['connected'] == true,
       loginGeneration: generation is String && generation.trim().isNotEmpty
           ? generation.trim()
+          : null,
+      quota: rawQuota is Map
+          ? AntigravityAccountQuota.fromJson(
+              Map<String, dynamic>.from(rawQuota),
+            )
           : null,
     );
   }
@@ -63,6 +228,16 @@ class AntigravityAccountSummary {
   final String name;
   final bool connected;
   final String? loginGeneration;
+  final AntigravityAccountQuota? quota;
+
+  AntigravityAccountSummary withQuota(AntigravityAccountQuota nextQuota) =>
+      AntigravityAccountSummary(
+        id: id,
+        name: name,
+        connected: connected,
+        loginGeneration: loginGeneration,
+        quota: nextQuota,
+      );
 }
 
 class AntigravityModelCatalog {

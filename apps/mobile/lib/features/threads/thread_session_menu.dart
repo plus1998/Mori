@@ -7,6 +7,7 @@ import '../../core/providers/activity_feed_auto_read_provider.dart';
 import '../../core/models/git_models.dart';
 import '../../core/models/html_host_models.dart';
 import '../../core/models/image_generation_models.dart';
+import '../../core/models/multi_agents_models.dart';
 import '../../core/models/thread_models.dart';
 import '../../core/models/thread_runtime_config.dart';
 import '../../core/theme/eco_adaptive_icons.dart';
@@ -17,6 +18,7 @@ import '../../l10n/generated/app_localizations.dart';
 import '../composer/commit_push_sheet.dart';
 import 'thread_menu_sheets.dart';
 import 'conversation_action_sheets.dart';
+import 'multi_agents_ui.dart';
 import 'thread_providers.dart';
 import 'thread_session_menu_cards.dart';
 import 'image_display_provider.dart';
@@ -45,6 +47,7 @@ class ThreadSessionMenuVisibility {
     this.showImageDisplay = false,
     this.showImageGeneration = false,
     this.showHtmlHost = false,
+    this.showMultiAgents = false,
   });
 
   final bool showProgress;
@@ -52,6 +55,7 @@ class ThreadSessionMenuVisibility {
   final bool showImageDisplay;
   final bool showImageGeneration;
   final bool showHtmlHost;
+  final bool showMultiAgents;
 
   static const none = ThreadSessionMenuVisibility();
 }
@@ -84,6 +88,13 @@ List<ThreadSessionMenuEntry> buildThreadSessionMenuEntries(
       label: l10n.conversationPlanLinks,
       enabled: hasThread,
     ),
+    if (visibility.showMultiAgents)
+      ThreadSessionMenuEntry(
+        value: 'multi_agents',
+        icon: EcoIcons.subagents,
+        label: l10n.multiAgentsTitle,
+        enabled: hasThread,
+      ),
     ThreadSessionMenuEntry(
       value: 'wechat',
       icon: Icons.notifications_outlined,
@@ -198,6 +209,14 @@ class ThreadSessionMenuButton extends ConsumerWidget {
     final historyFailed =
         (cardsState?.hasError ?? false) || (imageState?.hasError ?? false);
     final imageDisplay = imageState?.valueOrNull;
+    final multiAgentsSnapshot = _hasThread
+        ? ref.watch(multiAgentsSnapshotProvider).valueOrNull
+        : null;
+    final hasMultiAgents =
+        _hasThread &&
+        multiAgentsSnapshot != null &&
+        (multiAgentsSnapshot.runsForSourceThread(threadId!).isNotEmpty ||
+            multiAgentsSnapshot.memberContextForThread(threadId!) != null);
     final visibility = ThreadSessionMenuVisibility(
       showProgress: cards?.showProgress ?? false,
       showPlan: historyFailed || (cards?.showPlan ?? false),
@@ -207,6 +226,7 @@ class ThreadSessionMenuButton extends ConsumerWidget {
       showImageGeneration:
           historyFailed || (cards?.showImageGeneration ?? false),
       showHtmlHost: historyFailed || (cards?.showHtmlHost ?? false),
+      showMultiAgents: hasMultiAgents,
     );
     final entries = buildThreadSessionMenuEntries(
       context.l10n,
@@ -322,6 +342,22 @@ Future<void> handleThreadSessionMenuAction({
         return;
       case 'plan_links':
         if (threadId != null) await showPlanExecutionLinks(context, threadId);
+        return;
+      case 'multi_agents':
+        if (threadId == null || threadId.isEmpty) return;
+        final snapshot =
+            ref.read(multiAgentsSnapshotProvider).valueOrNull ??
+            MultiAgentsSnapshot.empty;
+        final memberCtx = snapshot.memberContextForThread(threadId);
+        final sourceId = memberCtx?.run.sourceThreadId ?? threadId;
+        await showMultiAgentsFlowSheet(
+          context,
+          sourceThreadId: sourceId,
+          currentThreadId: threadId,
+          initialRunId: memberCtx?.run.id,
+          onNavigateThread: (targetId) =>
+              openExistingConversation(context, ref, targetId),
+        );
         return;
       case 'wechat':
         if (threadId != null) {

@@ -1265,5 +1265,134 @@
   "usageUnknownAccount": "当前没有可用账号",
   "conversationSearchLoadingError": "搜索数据加载失败",
   "schedulingInterrupted": "已中断",
-  "conversationDraftMissing": "原草稿已发送、清空或删除"
+  "conversationDraftMissing": "原草稿已发送、清空或删除",
+  "multiAgentsTitle": "Multi-Agents 协作",
+  "multiAgentsFlowTitle": "Multi-Agents 协作流程",
+  "multiAgentsNeedsAttention": "需处理",
+  "multiAgentsExecutionSessionsCount": "{count} 个执行会话",
+  "@multiAgentsExecutionSessionsCount": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "multiAgentsStatusPlanning": "待拆分",
+  "multiAgentsStatusRunning": "执行中",
+  "multiAgentsStatusAwaitingReview": "待主代理验收",
+  "multiAgentsStatusCompleted": "已验收",
+  "multiAgentsStatusPaused": "已暂停",
+  "multiAgentsStatusStopping": "停止中",
+  "multiAgentsStatusCancelled": "已停止",
+  "multiAgentsStatusInterrupted": "已中断",
+  "multiAgentsStatusQueued": "等待依赖",
+  "multiAgentsStatusSucceeded": "已完成",
+  "multiAgentsStatusFailed": "失败",
+  "multiAgentsStatusBlocked": "阻塞",
+  "multiAgentsPlanVersion": "计划 v{version}",
+  "@multiAgentsPlanVersion": {
+    "placeholders": {
+      "version": { "type": "int" }
+    }
+  },
+  "multiAgentsAgentRequest": "Agent 请求",
+  "multiAgentsCompletedProgress": "已完成 {completed} / {total}",
+  "@multiAgentsCompletedProgress": {
+    "placeholders": {
+      "completed": { "type": "int" },
+      "total": { "type": "int" }
+    }
+  },
+  "multiAgentsFilterAll": "全部 ({count})",
+  "@multiAgentsFilterAll": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "multiAgentsFilterActive": "进行/排队 ({count})",
+  "@multiAgentsFilterActive": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "multiAgentsFilterIssues": "需处理 ({count})",
+  "@multiAgentsFilterIssues": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "multiAgentsFilterDone": "已完成 ({count})",
+  "@multiAgentsFilterDone": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "multiAgentsOpenSession": "会话",
+  "multiAgentsCurrentSession": "当前会话",
+  "multiAgentsBackToParent": "主会话",
+  "multiAgentsMembersBadge": "成员 {current}/{total}",
+  "@multiAgentsMembersBadge": {
+    "placeholders": {
+      "current": { "type": "int" },
+      "total": { "type": "int" }
+    }
+  },
+  "multiAgentsAttemptCount": "第 {attempt} 次",
+  "@multiAgentsAttemptCount": {
+    "placeholders": {
+      "attempt": { "type": "int" }
+    }
+  },
+  "multiAgentsIntegrated": "已集成",
+  "multiAgentsManuallyIntegrated": "已手动集成",
+  "multiAgentsDependencies": "依赖",
+  "multiAgentsTaskCriteria": "任务与验收标准",
+  "multiAgentsExecutionResult": "执行结果",
+  "multiAgentsPreviousAttempts": "历史尝试 ({count})",
+  "@multiAgentsPreviousAttempts": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "multiAgentsScopeLabel": "范围：",
+  "multiAgentsAcceptanceLabel": "验收：",
+  "multiAgentsReviewLabel": "验收结论：",
+  "multiAgentsIntegrationConflict": "集成冲突：",
+  "multiAgentsManualIntegration": "手动集成：",
+  "multiAgentsWaitingForTasks": "等待主代理拆分并派发任务…",
+  "multiAgentsNativeProgress": "原生子代理：{members}",
+  "@multiAgentsNativeProgress": {
+    "placeholders": {
+      "members": { "type": "String" }
+    }
+  },
+  "multiAgentsPauseDispatch": "暂停派发",
+  "multiAgentsResumeScheduling": "继续调度",
+  "multiAgentsStopAll": "停止全部",
+  "multiAgentsRetryStop": "重试停止",
+  "multiAgentsStopConfirmTitle": "停止全部 Multi-Agents 协作？",
+  "multiAgentsStopConfirmBody": "将停止所有运行中的成员会话并取消排队任务。",
+  "multiAgentsTaskPromptTitle": "Multi-Agents 派发任务",
+  "multiAgentsTaskPromptShow": "展开完整派发指令",
+  "multiAgentsTaskPromptHide": "收起完整派发指令",
+  "multiAgentsPlanExecuteAction": "使用 Multi-Agents 协作执行",
+  "multiAgentsPlanPickerTitle": "选择 Multi-Agents 协作方案",
+  "multiAgentsPlanPickerEmpty": "暂无 Multi-Agents 配置，请先在桌面端创建。",
+  "multiAgentsSessionSummary": "独立会话模式 · {members} 名成员 · 最大并发 {limit}",
+  "@multiAgentsSessionSummary": {
+    "placeholders": {
+      "members": { "type": "int" },
+      "limit": { "type": "int" }
+    }
+  },
+  "multiAgentsNativeSummary": "原生子代理模式 · {members} 个角色",
+  "@multiAgentsNativeSummary": {
+    "placeholders": {
+      "members": { "type": "int" }
+    }
+  },
+  "multiAgentsMembersUnavailable": "部分原生子代理在当前会话不可用",
+  "multiAgentsLoadFailed": "无法加载 Multi-Agents 状态",
+  "antigravityQuotaTitle": "Antigravity 账号额度",
+  "antigravityQuotaWeekly": "每周额度",
+  "antigravityQuotaModelUnavailable": "当前模型暂无对应额度桶",
+  "antigravityQuotaOtherModels": "其他模型分组"
 }
