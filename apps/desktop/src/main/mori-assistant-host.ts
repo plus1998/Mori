@@ -170,8 +170,16 @@ export class MoriAssistantHost {
     handle(C.respond, (request: { id: string; answer: string }) =>
       this.service.respond(request.id, request.answer),
     );
-    handle(C.show, () => deps.showMain());
-    handle(C.openTask, (id: string) => deps.openThread(id));
+    handle(C.floating, (visible: boolean) => (visible ? this.windows.showPanel() : this.windows.hidePanel()));
+    handle(C.toggleFloating, () => this.windows.togglePanel());
+    handle(C.show, async () => {
+      this.windows.hidePanel();
+      await deps.showMain();
+    });
+    handle(C.openTask, async (id: string) => {
+      this.windows.hidePanel();
+      await deps.openThread(id);
+    });
     handle(C.wechatBind, () => this.wechat.bind());
     handle(C.wechatDisconnect, () => this.wechat.disconnect());
     handle(C.ballMove, (delta: { x: number; y: number }) => this.windows.moveBall(delta.x, delta.y));

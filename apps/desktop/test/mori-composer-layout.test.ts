@@ -32,6 +32,19 @@ test("Mori session controls and its browser entry share the workspace cards", ()
   expect(cards).toContain('ref={moriBrowser.sessionControlsRef}');
   expect(mori).not.toContain('t("moriUi.moriAssistant.browser")');
   expect(mori).not.toContain('mori-workspace-card');
-  expect(mori).not.toContain('<FloatingConversation');
-  expect(app).not.toContain('MoriAssistantSurface mode="panel"');
+});
+
+test("the desktop pet window reuses the floating conversation shell", () => {
+  const mori = source("MoriAssistant.tsx");
+  const app = source("App.tsx");
+  // One shell owns the header, Feed slot and Composer slot for both hosts.
+  expect(source("FloatingConversation.tsx")).toContain("export function FloatingConversationShell");
+  expect(source("FloatingConversation.tsx")).toContain("<FloatingConversationShell");
+  expect(mori).toContain('import { FloatingConversationShell } from "./FloatingConversation"');
+  expect(mori).toMatch(/<FloatingConversationShell[\s\S]{0,120}variant="window"/);
+  // The narrow window keeps the model picker in the same popover as the fullscreen card.
+  expect(mori).toContain("<ComposerFloatingSettings>");
+  // The pet window mounts the panel instead of the main-workspace Mori view.
+  expect(app).toContain('<MoriAssistantSurface mode="panel" />');
+  expect(mori).toContain("moriAssistantToggleFloating()");
 });

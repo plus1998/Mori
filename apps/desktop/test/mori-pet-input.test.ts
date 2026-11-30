@@ -3,6 +3,7 @@ import { EventEmitter } from "node:events";
 import { DEFAULT_MORI_ASSISTANT_SETTINGS, MORI_ASSISTANT_CHANNELS } from "../src/shared/mori-assistant";
 
 let registeredShortcut: (() => void) | undefined;
+let workArea = { x: 0, y: 0, width: 1920, height: 1080 };
 let cursor = { x: 0, y: 0 };
 let idleSeconds = 0;
 let cursorReads = 0;
@@ -14,9 +15,23 @@ class PetWindow extends EventEmitter {
     setWindowOpenHandler() {},
     send: (channel: string, value: unknown) => this.messages.push({ channel, value }),
   });
-  bounds = { x: 0, y: 0, width: 64, height: 64 };
+  options: Record<string, unknown>;
+  bounds: { x: number; y: number; width: number; height: number };
   ignored: boolean[] = [];
   destroyed = false;
+  visible = false;
+  focusCalls = 0;
+  hideCalls = 0;
+  constructor(options: Record<string, unknown>) {
+    super();
+    this.options = options;
+    this.bounds = {
+      x: 0,
+      y: 0,
+      width: Number(options.width),
+      height: Number(options.height),
+    };
+  }
   setIgnoreMouseEvents(value: boolean) {
     this.ignored.push(value);
   }
@@ -24,7 +39,7 @@ class PetWindow extends EventEmitter {
     return this.destroyed;
   }
   isVisible() {
-    return true;
+    return this.visible;
   }
   getBounds() {
     return this.bounds;
@@ -37,11 +52,27 @@ class PetWindow extends EventEmitter {
     this.bounds = { ...this.bounds, x, y };
     this.emit("move");
   }
-  showInactive() { this.emit("show"); }
+  showInactive() {
+    this.visible = true;
+    this.emit("show");
+  }
+  show() {
+    this.visible = true;
+    this.emit("show");
+  }
+  hide() {
+    this.visible = false;
+    this.hideCalls++;
+    this.emit("hide");
+  }
+  focus() {
+    this.focusCalls++;
+  }
   async loadFile() {}
   async loadURL() {}
   destroy() {
     this.destroyed = true;
+    this.visible = false;
     this.emit("closed");
   }
 }
@@ -56,12 +87,15 @@ mock.module("electron", () => ({
     },
     unregister() { registeredShortcut = undefined; },
   },
-  Menu: {},
-  Tray: class {},
+  Menu: { buildFromTemplate: (items: unknown[]) => ({ items }) },
+  Tray: class extends EventEmitter {
+    setToolTip() {}
+    setContextMenu() {}
+  },
   screen: {
     getCursorScreenPoint: () => { cursorReads++; return cursor; },
-    getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1080 } }),
-    getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1080 } }),
+    getPrimaryDisplay: () => ({ workArea }),
+    getDisplayNearestPoint: () => ({ workArea }),
   },
 }));
 const { MoriAssistantWindows } = await import("../src/main/mori-assistant-windows");
@@ -88,13 +122,82 @@ async function setup(idle = 0, showMain = async () => {}) {
   return { windows, ball };
 }
 
-test("the Mori global shortcut activates the main conversation", async () => {
+function getPanel(windows: InstanceType<typeof MoriAssistantWindows>): PetWindow {
+  return (windows as unknown as { panel: PetWindow }).panel;
+}
+
+test("the Mori global shortcut opens the floating conversation panel", async () => {
   const showMain = mock(async () => {});
-  const { windows } = await setup(0, showMain);
-  await windows.apply({ ...DEFAULT_MORI_ASSISTANT_SETTINGS, enabled: true });
+  const { windows, ball } = await setup(0, showMain);
+  await windows.apply({ ...DEFAULT_MORI_ASSISTANT_SETTINGS, enabled: true, floatingEnabled: true });
+  ball.bounds = { x: 800, y: 700, width: 64, height: 64 };
   expect(registeredShortcut).toBeDefined();
   registeredShortcut?.();
-  expect(showMain).toHaveBeenCalledTimes(1);
+  await Bun.sleep(10);
+  const panel = getPanel(windows);
+  expect(panel).toBeInstanceOf(PetWindow);
+  expect(panel.visible).toBe(true);
+  expect(panel.focusCalls).toBe(1);
+  expect(showMain).not.toHaveBeenCalled();
+  // The panel is an ordinary opaque window, unlike the transparent pet and notice windows.
+  expect(panel.options.transparent).toBe(false);
+  expect(panel.options.hasShadow).toBe(true);
+  expect(panel.options.resizable).toBe(true);
+  expect(panel.options.backgroundColor).toBeUndefined();
+  expect(panel.options.width).toBe(430);
+  expect(panel.options.height).toBe(640);
+  // The pet ball anchors the panel above it, right-aligned with the ball.
+  expect(panel.bounds.x + panel.bounds.width).toBe(ball.bounds.x + ball.bounds.width);
+  expect(panel.bounds.y).toBe(ball.bounds.y - 640 - 12);
+  // The X button only hides the panel, keeping its conversation alive.
+  const close = { prevented: false, preventDefault() { this.prevented = true; } };
+  panel.emit("close", close);
+  expect(close.prevented).toBe(true);
+  expect(panel.visible).toBe(false);
+  expect(panel.destroyed).toBe(false);
+  // A second shortcut press shows the panel again; the same creation is reused.
+  registeredShortcut?.();
+  await Bun.sleep(10);
+  expect(getPanel(windows)).toBe(panel);
+  expect(panel.destroyed).toBe(false);
+  expect(panel.visible).toBe(true);
+  expect(panel.focusCalls).toBe(2);
+  // togglePanel collapses an open panel and reopens a hidden one.
+  await windows.togglePanel();
+  expect(panel.visible).toBe(false);
+  await windows.togglePanel();
+  expect(panel.visible).toBe(true);
+  windows.hidePanel();
+  expect(panel.visible).toBe(false);
+  // Disabling the assistant destroys the panel instead of keeping it around.
+  await windows.apply({ ...DEFAULT_MORI_ASSISTANT_SETTINGS, enabled: false });
+  expect(panel.destroyed).toBe(true);
+  expect((windows as unknown as { panel: PetWindow | undefined }).panel).toBeUndefined();
+});
+
+test("the floating panel stays inside the display work area", async () => {
+  workArea = { x: 0, y: 0, width: 300, height: 200 };
+  try {
+    const { windows, ball } = await setup();
+    ball.bounds = { x: 290, y: 190, width: 64, height: 64 };
+    await windows.showPanel();
+    const panel = getPanel(windows);
+    expect(panel.bounds.width).toBe(300);
+    expect(panel.bounds.height).toBe(200);
+    expect(panel.bounds.x).toBeGreaterThanOrEqual(workArea.x);
+    expect(panel.bounds.y).toBeGreaterThanOrEqual(workArea.y);
+    expect(panel.bounds.x + panel.bounds.width).toBeLessThanOrEqual(workArea.x + workArea.width);
+    expect(panel.bounds.y + panel.bounds.height).toBeLessThanOrEqual(workArea.y + workArea.height);
+    // Without a pet the panel anchors to the display under the cursor.
+    ball.destroy();
+    await windows.showPanel();
+    expect(panel.bounds.x).toBeGreaterThanOrEqual(workArea.x);
+    expect(panel.bounds.y).toBeGreaterThanOrEqual(workArea.y);
+    expect(panel.bounds.x + panel.bounds.width).toBeLessThanOrEqual(workArea.x + workArea.width);
+    expect(panel.bounds.y + panel.bounds.height).toBeLessThanOrEqual(workArea.y + workArea.height);
+  } finally {
+    workArea = { x: 0, y: 0, width: 1920, height: 1080 };
+  }
 });
 
 test("transparent pixels pass through, frame changes restore input, and dragging retains capture outside the pet", async () => {

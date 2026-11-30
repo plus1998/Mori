@@ -1,11 +1,15 @@
 /* Keep the existing composer mounted so drafts, selection and menus survive
- * fullscreen toggles. Only its surface takes input over the task panel. */
-.codex-main .codex-main-pane.is-task-panel-fullscreen .codex-composer-wrap {
+ * fullscreen toggles. Only its surface takes input over the task panel.
+ * The same chrome is reused by the standalone pet window (.mori-floating-window),
+ * so the shared rules below accept either host. `:is()` takes the highest
+ * specificity of its arguments, which is the original fullscreen selector, so
+ * the maximized task panel keeps exactly the same cascade as before. */
+:is(.codex-main .codex-main-pane.is-task-panel-fullscreen, .mori-floating-window) .codex-composer-wrap {
   visibility: visible;
   pointer-events: auto;
 }
 
-.codex-main .codex-main-pane.is-task-panel-fullscreen .codex-main-scroll .codex-main-scroll-body {
+:is(.codex-main .codex-main-pane.is-task-panel-fullscreen, .mori-floating-window) .codex-main-scroll .codex-main-scroll-body {
   padding-inline: var(--content-inline-start);
 }
 
@@ -13,48 +17,59 @@
   margin-inline: auto;
 }
 
-.codex-main-pane.is-task-panel-fullscreen .codex-terminal-project-slot,
-.codex-main-pane.is-task-panel-fullscreen > .activity-workspace-shell > .workspace-panel {
+:is(.codex-main-pane.is-task-panel-fullscreen, .mori-floating-window) .codex-terminal-project-slot,
+:is(.codex-main-pane.is-task-panel-fullscreen, .mori-floating-window) > .activity-workspace-shell > .workspace-panel {
   display: none;
 }
 
-.codex-main-pane.is-task-panel-fullscreen .codex-chat-shell.is-landing {
+:is(.codex-main-pane.is-task-panel-fullscreen, .mori-floating-window) .codex-chat-shell.is-landing {
   width: 100%;
   max-width: var(--feed-max-width, 750px);
   padding: 0 0 12px;
   justify-content: flex-end;
 }
 
-.codex-main-pane.is-task-panel-fullscreen .codex-landing {
+:is(.codex-main-pane.is-task-panel-fullscreen, .mori-floating-window) .codex-landing {
   display: none;
 }
 
 /* One conversation surface, three presentations: button, input, and full feed.
  * The feed and composer stay mounted across presentation changes. */
-.codex-main .codex-main-pane.is-task-panel-fullscreen .codex-chat-shell.is-floating-conversation {
+:is(.codex-main .codex-main-pane.is-task-panel-fullscreen, .mori-floating-window) .codex-chat-shell.is-floating-conversation {
+  z-index: 4;
+  display: flex;
+  margin: 0;
+  padding: 0;
+  gap: 0;
+  background: var(--bg-elevated);
+  visibility: visible;
+  pointer-events: auto;
+  overflow: visible;
+}
+
+/* Card radii live in their own low-specificity rules: the shared card rule above
+ * matches both hosts, so the standalone window variant has to win by coming later
+ * with its own class instead of losing a specificity race. */
+.is-floating-conversation {
   --floating-conversation-radius: 24px;
   --floating-conversation-inner-radius: calc(var(--floating-conversation-radius) - 1px);
+}
+
+/* A floating card is positioned inside the task panel; the standalone window
+ * fills its own BrowserWindow instead (see .is-floating-window below). */
+.codex-main .codex-main-pane.is-task-panel-fullscreen .codex-chat-shell.is-floating-conversation {
   position: absolute;
   left: var(--floating-conversation-x, 50%);
   right: auto;
   bottom: var(--floating-conversation-bottom, 16px);
   transform: translateX(-50%);
-  z-index: 4;
-  display: flex;
   width: min(600px, calc(100% - 40px));
   max-width: none;
   height: auto;
   max-height: calc(100% - 72px);
-  margin: 0;
-  padding: 0;
-  gap: 0;
   border: 1px solid var(--border-subtle);
   border-radius: var(--floating-conversation-radius);
-  background: var(--bg-elevated);
   box-shadow: 0 12px 44px rgb(0 0 0 / 14%), 0 2px 8px rgb(0 0 0 / 6%);
-  visibility: visible;
-  pointer-events: auto;
-  overflow: visible;
 }
 
 .codex-main .codex-main-pane.is-task-panel-fullscreen .codex-chat-shell.is-floating-feed-open {
@@ -127,12 +142,12 @@
 .floating-conversation-minimize:hover { background: var(--nav-hover); color: var(--text-primary); }
 .floating-conversation-status { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 14px; color: var(--accent); }
 
-.codex-main-pane.is-task-panel-fullscreen .is-floating-conversation:not(.is-floating-feed-open) > .codex-feed-stack {
+:is(.codex-main-pane.is-task-panel-fullscreen, .mori-floating-window) .is-floating-conversation:not(.is-floating-feed-open) > .codex-feed-stack {
   display: none;
 }
 
-.codex-main .codex-main-pane.is-task-panel-fullscreen .is-floating-feed-open > .codex-feed-stack,
-.codex-main .codex-main-pane.is-task-panel-fullscreen .is-floating-feed-open > .codex-landing {
+:is(.codex-main .codex-main-pane.is-task-panel-fullscreen, .mori-floating-window) .is-floating-feed-open > .codex-feed-stack,
+:is(.codex-main .codex-main-pane.is-task-panel-fullscreen, .mori-floating-window) .is-floating-feed-open > .codex-landing {
   display: flex;
   flex: 1 1 0%;
   min-height: 0;
@@ -142,7 +157,7 @@
   border-bottom: 1px solid var(--border-subtle);
 }
 
-.codex-main .codex-main-pane.is-task-panel-fullscreen .is-floating-conversation .activity-messages {
+:is(.codex-main .codex-main-pane.is-task-panel-fullscreen, .mori-floating-window) .is-floating-conversation .activity-messages {
   padding: 12px 20px 20px;
   scroll-padding: 12px 20px 20px;
 }
@@ -155,7 +170,7 @@
 .is-floating-conversation .codex-hero { display: none; }
 .floating-conversation-empty { margin: 0; font-size: 13px; color: var(--text-secondary); }
 .is-floating-conversation .composer-feed-notices { display: none; }
-.codex-main .codex-main-pane.is-task-panel-fullscreen .is-floating-conversation .codex-composer {
+:is(.codex-main .codex-main-pane.is-task-panel-fullscreen, .mori-floating-window) .is-floating-conversation .codex-composer {
   margin: 0;
   padding: 0;
   border: 0;
@@ -164,22 +179,22 @@
   box-shadow: none;
 }
 
-.codex-main .codex-main-pane.is-task-panel-fullscreen .is-floating-conversation .codex-composer .composer-primary {
+:is(.codex-main .codex-main-pane.is-task-panel-fullscreen, .mori-floating-window) .is-floating-conversation .codex-composer .composer-primary {
   margin: 0;
   border-radius: inherit;
   background: transparent;
   box-shadow: none;
 }
 
-.codex-main .codex-main-pane.is-task-panel-fullscreen .is-floating-conversation .composer-primary::before {
+:is(.codex-main .codex-main-pane.is-task-panel-fullscreen, .mori-floating-window) .is-floating-conversation .composer-primary::before {
   content: none;
 }
 
-.codex-main .codex-main-pane.is-task-panel-fullscreen .is-floating-feed-open .codex-composer {
+:is(.codex-main .codex-main-pane.is-task-panel-fullscreen, .mori-floating-window) .is-floating-feed-open .codex-composer {
   border-radius: 0 0 var(--floating-conversation-inner-radius) var(--floating-conversation-inner-radius);
 }
 
-.codex-main .codex-main-pane.is-task-panel-fullscreen .is-floating-conversation .codex-composer-wrap {
+:is(.codex-main .codex-main-pane.is-task-panel-fullscreen, .mori-floating-window) .is-floating-conversation .codex-composer-wrap {
   margin-top: 0;
   padding: 0;
 }
@@ -239,7 +254,7 @@
 .floating-conversation-header button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* The queue belongs to the card, between the Feed/header and the input. */
-.codex-main-pane.is-task-panel-fullscreen .is-floating-conversation .composer-input-stack {
+:is(.codex-main-pane.is-task-panel-fullscreen, .mori-floating-window) .is-floating-conversation .composer-input-stack {
   margin-top: 0;
 }
 .is-floating-conversation .composer-input-overlays { position: static; gap: 0; }
@@ -305,7 +320,7 @@
 .floating-conversation-notification button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* Fullscreen input stays on one row until the draft needs more lines. */
-.codex-main .codex-main-pane.is-task-panel-fullscreen .codex-composer .composer-primary {
+:is(.codex-main .codex-main-pane.is-task-panel-fullscreen, .mori-floating-window) .codex-composer .composer-primary {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: end;
@@ -314,45 +329,176 @@
   padding: 8px 12px;
 }
 
-.codex-main-pane.is-task-panel-fullscreen .composer-primary > .composer-skill-input {
+:is(.codex-main-pane.is-task-panel-fullscreen, .mori-floating-window) .composer-primary > .composer-skill-input {
   grid-column: 2;
   grid-row: 2;
   align-self: center;
 }
 
-.codex-main-pane.is-task-panel-fullscreen .composer-primary .composer-skill-input-control {
+:is(.codex-main-pane.is-task-panel-fullscreen, .mori-floating-window) .composer-primary .composer-skill-input-control {
   min-height: 32px;
   padding: 6px 0;
   font-size: 14px;
   line-height: 20px;
 }
 
-.codex-main-pane.is-task-panel-fullscreen .composer-primary > .composer-footer {
+:is(.codex-main-pane.is-task-panel-fullscreen, .mori-floating-window) .composer-primary > .composer-footer {
   display: contents;
 }
 
-.codex-main-pane.is-task-panel-fullscreen .composer-footer > .composer-footer-config-row {
+:is(.codex-main-pane.is-task-panel-fullscreen, .mori-floating-window) .composer-footer > .composer-footer-config-row {
   grid-column: 1;
   grid-row: 2;
 }
 
-.codex-main-pane.is-task-panel-fullscreen .composer-footer > .composer-footer-actions {
+:is(.codex-main-pane.is-task-panel-fullscreen, .mori-floating-window) .composer-footer > .composer-footer-actions {
   grid-column: 3;
   grid-row: 2;
 }
 
-.codex-main-pane.is-task-panel-fullscreen .composer-footer > .composer-footer-spacer {
+:is(.codex-main-pane.is-task-panel-fullscreen, .mori-floating-window) .composer-footer > .composer-footer-spacer {
   position: absolute;
 }
 
-.codex-main-pane.is-task-panel-fullscreen .composer-primary > .composer-attachments {
+:is(.codex-main-pane.is-task-panel-fullscreen, .mori-floating-window) .composer-primary > .composer-attachments {
   grid-column: 1 / -1;
   grid-row: 1;
 }
 
-.codex-main-pane.is-task-panel-fullscreen .composer-primary > .composer-hint {
+:is(.codex-main-pane.is-task-panel-fullscreen, .mori-floating-window) .composer-primary > .composer-hint {
   grid-column: 1 / -1;
   grid-row: 3;
+}
+
+/* Standalone window presentation: the card fills the whole BrowserWindow, and the
+ * header becomes the window drag region. Declared after the shared card rules so
+ * the window mode wins without touching the fullscreen cascade. */
+.mori-floating-window {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  position: relative;
+  overflow: hidden;
+  background: var(--bg-elevated);
+}
+
+.mori-floating-window .codex-chat-shell.is-floating-conversation.is-floating-window {
+  position: relative;
+  left: auto;
+  right: auto;
+  bottom: auto;
+  transform: none;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.is-floating-window {
+  --floating-conversation-radius: 0;
+  --floating-conversation-inner-radius: 0;
+}
+
+/* With the Feed collapsed a card anchored to the pane bottom keeps its input next
+ * to the header; the standalone window has to keep that input at the bottom.
+ * Both classes are required to match the shared compact-input rule above, which
+ * this rule follows in source order. */
+.mori-floating-window .is-floating-conversation.is-floating-window:not(.is-floating-feed-open) > .codex-composer-wrap {
+  margin-top: auto;
+}
+
+/* A real window always shows its chrome: the fullscreen card only reveals the
+ * header and the input overlays once the card is focused, a maximized task panel
+ * gate that must not apply to the standalone window. `.codex-chat-shell` is part of
+ * these selectors so they outrank that hide gate (.is-floating-conversation plus two
+ * pseudo-classes) instead of relying on source order. */
+.codex-chat-shell.is-floating-window > .floating-conversation-header {
+  display: flex;
+  min-height: 44px;
+  padding: 6px 10px;
+  border-radius: 0;
+  -webkit-app-region: drag;
+}
+
+.codex-chat-shell.is-floating-window .composer-input-overlays {
+  display: flex;
+}
+
+.is-floating-window > .floating-conversation-header :is(button, input, select, textarea, a) {
+  -webkit-app-region: no-drag;
+}
+
+.floating-conversation-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+}
+
+.floating-conversation-title-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+
+.floating-conversation-title-text strong {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.floating-conversation-title-text small {
+  font-size: 11px;
+  line-height: 14px;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.floating-conversation-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+}
+
+.floating-conversation-action {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 28px;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.floating-conversation-action:hover,
+.floating-conversation-action.is-selected {
+  background: var(--nav-hover);
+  color: var(--text-primary);
+}
+
+.floating-conversation-action:disabled {
+  opacity: 0.45;
+  pointer-events: none;
 }
 
 .composer-floating-settings-trigger {

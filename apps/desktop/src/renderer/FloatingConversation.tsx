@@ -1,6 +1,9 @@
 import { ConversationChatShell } from "./ConversationWorkspaceLayout";
 import { Check, ChevronUp, GripVertical, LoaderCircle, MessageSquare, Minus, X } from "lucide-react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
+import {
+  useEffect, useLayoutEffect, useMemo, useRef, useState,
+  type ComponentPropsWithRef, type CSSProperties, type ReactNode, type RefObject,
+} from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import type { ThreadRunProjectionTimelineItem } from "../shared/ipc";
@@ -9,7 +12,98 @@ import { useFloatingConversationFocus } from "./use-floating-conversation-focus"
 import { useFloatingConversationPosition } from "./use-floating-conversation-position";
 import "./floating-conversation.css";
 
-type FloatingStatus = "ready" | "running" | "attention";
+export type FloatingConversationStatus = "ready" | "running" | "attention";
+
+type FloatingStatus = FloatingConversationStatus;
+
+/**
+ * Shared floating conversation chrome: the card header (collapse button, run
+ * status, title / feed toggle) plus the mounted Feed slot and Composer slot.
+ * `variant: "inline"` is the overlay drawn inside a maximized task panel;
+ * `variant: "window"` is the standalone pet window that fills its own
+ * BrowserWindow. Presentation only: Feed and Composer stay mounted either way.
+ */
+export interface FloatingConversationShellProps {
+  shellRef?: RefObject<HTMLDivElement | null>;
+  variant: "inline" | "window";
+  enabled?: boolean;
+  landing?: boolean;
+  active?: boolean;
+  feedOpen?: boolean;
+  minimized?: boolean;
+  title: string;
+  leading?: ReactNode;
+  status: FloatingConversationStatus;
+  statusLabel?: string;
+  statusText?: string;
+  onMinimize: () => void;
+  minimizeLabel: string;
+  onToggleFeed?: () => void;
+  toggleFeedLabel?: string;
+  headerActions?: ReactNode;
+  shellProps?: Omit<ComponentPropsWithRef<"div">, "className" | "children">;
+  composer: ReactNode;
+  children: ReactNode;
+}
+
+export function FloatingConversationShell({
+  shellRef, variant, enabled, landing = false, active = false, feedOpen = false, minimized = false,
+  title, leading, status, statusLabel, statusText, onMinimize, minimizeLabel, onToggleFeed,
+  toggleFeedLabel, headerActions, shellProps, composer, children,
+}: FloatingConversationShellProps) {
+  const isFloating = variant === "window" || Boolean(enabled);
+  /* The window title block already carries the run state, so a leading element
+   * or status text replaces the spinner instead of duplicating it. */
+  const showSpinner = status === "running" && (variant === "inline" || (!leading && !statusText));
+  return (
+    <ConversationChatShell
+      ref={shellRef}
+      landing={landing}
+      className={[
+        isFloating ? "is-floating-conversation" : "",
+        variant === "window" ? "is-floating-window" : "",
+        isFloating && active ? "is-floating-active" : "",
+        isFloating && feedOpen ? "is-floating-feed-open" : "",
+        isFloating && minimized ? "is-floating-minimized" : "",
+      ].filter(Boolean).join(" ")}
+      {...shellProps}
+    >
+      {isFloating ? (
+        <div className="floating-conversation-header">
+          <button type="button" className="floating-conversation-minimize"
+            onClick={onMinimize} aria-label={minimizeLabel} title={minimizeLabel}>
+            <Minus size={16} aria-hidden />
+          </button>
+          {showSpinner ? (
+            <span className="floating-conversation-status" role="status" aria-label={statusLabel}>
+              <LoaderCircle size={14} className="spinning" aria-hidden />
+            </span>
+          ) : null}
+          {onToggleFeed ? (
+            <button type="button" className="floating-conversation-toggle"
+              onClick={onToggleFeed} aria-expanded={feedOpen}
+              aria-label={toggleFeedLabel} title={toggleFeedLabel}>
+              <MessageSquare size={14} aria-hidden />
+              <span>{title}</span>
+              <ChevronUp size={14} className={feedOpen ? "is-expanded" : ""} aria-hidden />
+            </button>
+          ) : (
+            <div className="floating-conversation-title">
+              {leading}
+              <div className="floating-conversation-title-text">
+                <strong title={title}>{title}</strong>
+                {statusText ? <small role="status">{statusText}</small> : null}
+              </div>
+            </div>
+          )}
+          {headerActions}
+        </div>
+      ) : null}
+      {children}
+      {composer}
+    </ConversationChatShell>
+  );
+}
 
 /** Owns presentation only; the original Feed and Composer remain mounted. */
 export function FloatingConversation({
@@ -83,60 +177,48 @@ export function FloatingConversation({
 
   return (
     <>
-      <ConversationChatShell
-        ref={conversationRef}
+      <FloatingConversationShell
+        shellRef={conversationRef}
+        variant="inline"
+        enabled={enabled}
         landing={landing}
-        className={[
-          enabled ? "is-floating-conversation" : "",
-          enabled && focus.focused ? "is-floating-active" : "",
-          enabled && feedOpen ? "is-floating-feed-open" : "",
-          enabled && minimized ? "is-floating-minimized" : "",
-        ].filter(Boolean).join(" ")}
-        inert={enabled && minimized ? true : undefined}
-        {...focus.focusProps}
-        onPointerDown={(event) => {
-          if (!event.currentTarget.contains(event.target as Node)) return;
-          if (event.target instanceof Element && event.target.closest("button, input, textarea, [contenteditable=true], a, [role], [draggable=true]")) return;
-          drag.onPointerDown(event);
+        active={focus.focused}
+        feedOpen={feedOpen}
+        minimized={minimized}
+        title={title ?? t("composer.floating.newConversation")}
+        status={status}
+        statusLabel={statusLabel}
+        onMinimize={() => {
+          setMinimized(true);
+          requestAnimationFrame(() => ballRef.current?.focus({ preventScroll: true }));
         }}
-        onClickCapture={drag.onClickCapture}
-        style={{ "--composer-input-overlays-height": `${enabled ? 0 : overlayHeight}px` } as CSSProperties}
+        minimizeLabel={t("composer.floating.minimize")}
+        onToggleFeed={() => {
+          setFeedOpen(open => !open);
+          setCompletionThreadId(undefined);
+        }}
+        toggleFeedLabel={t(feedOpen ? "composer.floating.hideFeed" : "composer.floating.showFeed")}
+        headerActions={
+          <button type="button" className="floating-conversation-drag-handle" {...drag}
+            aria-label={t("composer.floating.drag")} title={t("composer.floating.drag")}>
+            <GripVertical size={14} aria-hidden />
+          </button>
+        }
+        shellProps={{
+          inert: enabled && minimized ? true : undefined,
+          ...focus.focusProps,
+          onPointerDown: (event) => {
+            if (!event.currentTarget.contains(event.target as Node)) return;
+            if (event.target instanceof Element && event.target.closest("button, input, textarea, [contenteditable=true], a, [role], [draggable=true]")) return;
+            drag.onPointerDown(event);
+          },
+          onClickCapture: drag.onClickCapture,
+          style: { "--composer-input-overlays-height": `${enabled ? 0 : overlayHeight}px` } as CSSProperties,
+        }}
+        composer={composer}
       >
-        {enabled ? (
-          <div className="floating-conversation-header">
-            <button type="button" className="floating-conversation-minimize"
-              onClick={() => {
-                setMinimized(true);
-                requestAnimationFrame(() => ballRef.current?.focus({ preventScroll: true }));
-              }}
-              aria-label={t("composer.floating.minimize")} title={t("composer.floating.minimize")}>
-              <Minus size={16} aria-hidden />
-            </button>
-            {status === "running" ? (
-              <span className="floating-conversation-status" role="status" aria-label={statusLabel}>
-                <LoaderCircle size={14} className="spinning" aria-hidden />
-              </span>
-            ) : null}
-            <button type="button" className="floating-conversation-toggle"
-              onClick={() => {
-                setFeedOpen(open => !open);
-                setCompletionThreadId(undefined);
-              }} aria-expanded={feedOpen}
-              aria-label={t(feedOpen ? "composer.floating.hideFeed" : "composer.floating.showFeed")}
-              title={t(feedOpen ? "composer.floating.hideFeed" : "composer.floating.showFeed")}>
-              <MessageSquare size={14} aria-hidden />
-              <span>{title ?? t("composer.floating.newConversation")}</span>
-              <ChevronUp size={14} className={feedOpen ? "is-expanded" : ""} aria-hidden />
-            </button>
-            <button type="button" className="floating-conversation-drag-handle" {...drag}
-              aria-label={t("composer.floating.drag")} title={t("composer.floating.drag")}>
-              <GripVertical size={14} aria-hidden />
-            </button>
-          </div>
-        ) : null}
         {children}
-        {composer}
-      </ConversationChatShell>
+      </FloatingConversationShell>
       {!minimized && notification && conversationRef.current ? createPortal(notification, conversationRef.current) : null}
       {enabled && minimized && portalTarget ? createPortal(
         <div className="floating-conversation-launcher">

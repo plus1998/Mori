@@ -670,6 +670,20 @@
   border-radius: 10px;
   line-height: 0;
 }
+/* The standalone pet window is frameless: its floating header is the drag region and
+ * the Feed owns the scroll, so the document itself must never scroll. Outrank
+ * platform/theme root backgrounds on Windows/Linux regardless of stylesheet order. */
+:root[data-mori-surface="panel"][data-theme],
+:root[data-mori-surface="panel"][data-theme] body,
+:root[data-mori-surface="panel"] #root {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  margin: 0;
+  overflow: hidden;
+  background: var(--bg-elevated);
+}
+
 /* Outrank platform/theme root backgrounds, regardless of stylesheet order. */
 :root[data-mori-surface="ball"][data-theme],
 :root[data-mori-surface="ball"][data-theme] body,
@@ -1178,4 +1192,149 @@
 }
 .mori-card-sessions .workspace-panel-section-body {
   padding-inline: 0;
+}
+
+/* ── Standalone pet conversation window (?mori=panel) ──────────────────── */
+/* The main window header is 28px and the Feed clears the traffic-light toolbar.
+ * This window has its own 44px header, so the mark shrinks and the clearance goes. */
+.mori-floating-window .mori-mark.is-compact {
+  width: 22px;
+  height: 22px;
+}
+.mori-floating-window .mori-messages {
+  padding-block: 12px;
+}
+.mori-floating-window .mori-empty {
+  min-height: auto;
+  padding: 20px 8px;
+}
+.mori-floating-window .mori-empty h2 {
+  font-size: 20px;
+}
+.mori-floating-window .mori-question {
+  width: calc(100% - 24px);
+  margin: 0 12px 10px;
+}
+.mori-floating-window .mori-disabled-footer {
+  width: calc(100% - 24px);
+  margin: 0 12px 12px;
+  flex-direction: column;
+  align-items: stretch;
+  text-align: center;
+}
+/* Session picker for the window: the main view keeps the list in the workspace
+ * cards, which this window does not have. */
+.mori-floating-window .mori-history {
+  position: absolute;
+  top: 44px;
+  right: 10px;
+  left: 10px;
+  max-height: min(360px, calc(100% - 64px));
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  box-sizing: border-box;
+  border: 1px solid var(--border-subtle);
+  border-radius: 14px;
+  background: var(--bg-elevated);
+  /* --shadow-popover is the Mori popover convention; --shadow-menu keeps the layer
+   * elevated while that token is not defined in themes.css. */
+  box-shadow: var(--shadow-popover, var(--shadow-menu));
+}
+.mori-floating-window .mori-history-heading {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 3px 2px;
+}
+.mori-floating-window .mori-history-heading strong {
+  font-size: 13px;
+  font-weight: 500;
+}
+.mori-floating-window .mori-history-heading button {
+  border: 0;
+  padding: 5px;
+  color: var(--text-muted);
+}
+.mori-floating-window .mori-history .mori-history-search {
+  flex: none;
+}
+.mori-floating-window .mori-history-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.mori-floating-window .mori-history-list > p {
+  color: var(--text-muted);
+  font-size: 12px;
+  padding: 6px;
+}
+.mori-panel.mori-floating-window .mori-history-list .settings-ui-button {
+  text-align: left;
+  justify-content: space-between;
+  width: 100%;
+  border: 0;
+  border-radius: 8px;
+  gap: 12px;
+  padding: 8px 10px;
+}
+.mori-floating-window .mori-history-list button > span {
+  min-width: 0;
+  display: block;
+  overflow: hidden;
+  font-size: 12px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.mori-floating-window .mori-history-list button small {
+  display: block;
+  color: var(--text-muted);
+  font-size: 10px;
+  margin-top: 3px;
+}
+.mori-floating-window .mori-history-list button > svg {
+  flex: none;
+  color: var(--text-primary);
+}
+.mori-floating-window .mori-history-list button.is-selected {
+  background: var(--mori-soft);
+}
+/* Assistant settings opened inside the window: the bar keeps the window draggable
+ * while its buttons stay clickable, and only the settings body scrolls. */
+.mori-embedded-settings {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+}
+.mori-embedded-settings-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 44px;
+  padding: 6px 10px;
+  box-sizing: border-box;
+  border-bottom: 1px solid var(--border-subtle);
+  -webkit-app-region: drag;
+}
+.mori-embedded-settings-bar :is(button, input, select, textarea, a) {
+  -webkit-app-region: no-drag;
+}
+.mori-embedded-settings-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px;
+}
+.mori-embedded-settings .mori-settings-savebar {
+  background: var(--bg-elevated);
 }
