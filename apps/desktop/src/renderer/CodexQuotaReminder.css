@@ -185,7 +185,11 @@
 .codex-quota-reminder .codex-quota-reset-count {
   margin-top: 9px;
 }
+/* Keep each pill's label on one line: equal-width pills left the 5-character CJK label only a
+   third of a pixel short, so the loading spinner pushed "查询重置卡" onto a second line. Pills are
+   sized from their content instead, and the row reflows when localized labels do not fit. */
 .codex-quota-reminder-actions {
+  flex-wrap: wrap;
   margin-top: 13px;
 }
 .codex-quota-reminder-footer {
@@ -203,8 +207,8 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  flex: 1;
-  min-width: 0;
+  flex: 1 1 auto;
+  white-space: nowrap;
   gap: 5px;
   min-height: 29px;
   padding: 4px 7px;
