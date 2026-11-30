@@ -39,6 +39,12 @@ import { CodexQuotaReminder } from "./CodexQuotaReminder";
 import { AntigravityQuotaControl } from "./AntigravityQuotaControl";
 import { isCodexAuthThread, codexAccountIdForThread, withCodexLoginAccount } from "../shared/codex-auth-thread";
 import {
+  type QuotaPoolBlockReason,
+  type QuotaPoolProvider,
+  quotaPoolProviderLabel,
+  resolveQuotaPoolSwitchPolicy,
+} from "./quota-pool";
+import {
   latestCodexCapacityRetryNotice as readLatestCodexCapacityRetryNotice,
 } from "../shared/codex-capacity-retry";
 import { CodexCapacityAutoRetry } from "./codex-capacity-auto-retry";
@@ -5737,10 +5743,12 @@ function App() {
 
   const composerRuntimeScope = activeThread?.id ?? JSON.stringify([currentProjectPath, composerCoreKind]);
   const lastComposerRuntimeScope = useRef<string | undefined>(undefined);
+  const pendingDraftRuntimeConfigRef = useRef<{ scope: string; config: ThreadRuntimeConfig } | undefined>(undefined);
   useLayoutEffect(() => {
     const scopeChanged = lastComposerRuntimeScope.current !== composerRuntimeScope;
     lastComposerRuntimeScope.current = composerRuntimeScope;
     if (activeThread?.runtimeConfig) {
+      pendingDraftRuntimeConfigRef.current = undefined;
       setComposerRuntimeConfig((current) => {
         const next = activeThread.runtimeConfig!;
         return current && threadRuntimeConfigsEquivalent(current, next) ? current : next;
@@ -5748,6 +5756,13 @@ function App() {
       return;
     }
     if (scopeChanged) {
+      const pending = pendingDraftRuntimeConfigRef.current;
+      if (pending && pending.scope === composerRuntimeScope) {
+        pendingDraftRuntimeConfigRef.current = undefined;
+        setComposerRuntimeConfig(pending.config);
+        return;
+      }
+      pendingDraftRuntimeConfigRef.current = undefined;
       setComposerRuntimeConfig(buildComposerDefaultConfig() ?? null);
       return;
     }
@@ -14233,38 +14248,312 @@ function App() {
   const renderCodexQuotaPool = () => {
     if (!codexQuotaPoolOpen) return null;
     const thread = moriOpen ? undefined : activeThread;
-    const config = thread?.runtimeConfig;
-    const snapshot = config?.resolvedOrchestrationSnapshot;
-    const selection = config?.orchestrationSelection ?? snapshot?.selection;
-    const model = selection?.mainModel ?? snapshot?.mainAgent.modelRef ??
-      settings.mainAgentConfigs.find((agent) => agent.id === selection?.mainAgentConfigId)?.modelRef;
-    const switchBlocked = !thread || !isCodexAuthThread(thread) || model?.providerId !== "openai" || !selection
-      ? t("codexQuotaPool.requiresConversation")
-      : !canEditComposerModel || isStarting || isSavingSettings
-        ? t("codexQuotaPool.conversationBusy")
+    const policy = resolveQuotaPoolSwitchPolicy({
+      moriOpen,
+      activeThread: thread,
+      composerCoreKind,
+      composerAntigravity,
+      composerAntigravityAccountId,
+      composerCursorAccountId: cursorAccountId,
+      composerCodexModel: composerPickerModel,
+      canEditComposerConfig,
+      canEditComposerModel,
+      isStarting,
+      isSavingSettings,
+      coreAvailability,
+    });
+
+    const formatBlockReason = (reason: QuotaPoolBlockReason | undefined): string | undefined => {
+      if (!reason) return undefined;
+      switch (reason.kind) {
+        case "moriOpen":
+          return t("codexQuotaPool.moriOpen");
+        case "conversationBusy":
+          return t("codexQuotaPool.conversationBusy");
+        case "codexNonLoginThread":
+          return t("codexQuotaPool.codexNonLoginThread");
+        case "antigravityExistingThread":
+          return t("codexQuotaPool.antigravityExistingThread");
+        case "differentHarness":
+          return t("codexQuotaPool.differentHarness", { harness: reason.currentHarnessLabel });
+        case "unsupportedThreadHarness":
+          return t("codexQuotaPool.unsupportedThreadHarness", { harness: reason.currentHarnessLabel });
+        case "harnessUnavailable":
+          return reason.detail
+            ? t("codexQuotaPool.harnessUnavailableDetail", {
+                provider: quotaPoolProviderLabel(reason.provider),
+                detail: reason.detail,
+              })
+            : t("codexQuotaPool.harnessUnavailable", {
+                provider: quotaPoolProviderLabel(reason.provider),
+              });
+      }
+    };
+
+    const switchBlockedByTab: Record<QuotaPoolProvider, string | undefined> = {
+      codex: formatBlockReason(policy.blockedByTab.codex),
+      antigravity: formatBlockReason(policy.blockedByTab.antigravity),
+      cursor: formatBlockReason(policy.blockedByTab.cursor),
+    };
+
+    const resolveDraftCodexBaseModel = async (): Promise<ModelRef> => {
+      const codexProjectSelection = projectModelSettings
+        ? resolveHarnessOrchestrationSelection("codex", settings, projectModelSettings)
         : undefined;
+      const codexGlobalSelection = globalSelectionForHarness(workflowSettings, "codex");
+      const candidates = [
+        composerCoreKind === "codex" ? composerPickerModel : undefined,
+        composerCoreKind === "codex" ? composerRuntimeConfig?.orchestrationSelection?.mainModel : undefined,
+        composerCoreKind === "codex"
+          ? composerRuntimeConfig?.resolvedOrchestrationSnapshot?.mainAgent.modelRef
+          : undefined,
+        codexProjectSelection?.mainModel,
+        codexGlobalSelection?.mainModel,
+      ];
+      const existingOpenAI = candidates.find(
+        (candidate): candidate is ModelRef => candidate?.providerId === "openai",
+      );
+      if (existingOpenAI) return existingOpenAI;
+
+      const eco = window.eco;
+      if (!eco?.getCodexModelCatalog) throw new Error(t("codexQuotaPool.noCodexModels"));
+      let catalog = await eco.getCodexModelCatalog();
+      let visible = catalog.models.filter((entry) => !entry.hidden);
+      if (!visible.length && catalog.status.fetchedAt === undefined && eco.refreshCodexModelCatalog) {
+        catalog = await eco.refreshCodexModelCatalog();
+        visible = catalog.models.filter((entry) => !entry.hidden);
+      }
+      const chosen = visible[0];
+      if (!chosen) throw new Error(t("codexQuotaPool.noCodexModels"));
+      const validEfforts = new Set<NonNullable<ModelRef["thinkingEffort"]>>([
+        "off",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+      ]);
+      const candidateEffort =
+        chosen.defaultReasoningEffort && chosen.reasoningEfforts.includes(chosen.defaultReasoningEffort)
+          ? chosen.defaultReasoningEffort
+          : chosen.reasoningEfforts[0];
+      const thinkingEffort =
+        candidateEffort && validEfforts.has(candidateEffort as NonNullable<ModelRef["thinkingEffort"]>)
+          ? (candidateEffort as NonNullable<ModelRef["thinkingEffort"]>)
+          : undefined;
+      return {
+        providerId: "openai",
+        modelId: chosen.modelId,
+        serviceTier: "default",
+        ...(thinkingEffort ? { thinkingEffort } : {}),
+      };
+    };
+
+    const switchQuotaPoolAccount = async (provider: QuotaPoolProvider, accountId: string) => {
+      const blocked = switchBlockedByTab[provider];
+      if (blocked) {
+        throw new Error(blocked);
+      }
+
+      if (provider === "codex") {
+        if (thread) {
+          const config = thread.runtimeConfig;
+          const snapshot = config?.resolvedOrchestrationSnapshot;
+          const selection = config?.orchestrationSelection ?? snapshot?.selection;
+          const model =
+            selection?.mainModel ??
+            snapshot?.mainAgent.modelRef ??
+            settings.mainAgentConfigs.find((agent) => agent.id === selection?.mainAgentConfigId)?.modelRef;
+          if (!config || !selection || !model || model.providerId !== "openai") {
+            throw new Error(t("codexSwitch.failed"));
+          }
+          const override = resolveMainAgentModelOverrideForProvider(model.providerId, config.mainAgentModelOverride);
+          const saved = await persistComposerRuntimeConfig(
+            {
+              ...config,
+              orchestrationSelection: { ...selection, mainModel: withCodexLoginAccount(model, accountId) },
+              ...(override?.serviceTier === "ultrafast"
+                ? { mainAgentModelOverride: { ...override, serviceTier: "default" } }
+                : {}),
+            },
+            { pendingPlanModel: true, throwOnError: true },
+          );
+          if (typeof saved === "boolean" || codexAccountIdForThread(saved) !== accountId) {
+            throw new Error(t("codexSwitch.failed"));
+          }
+          return;
+        }
+
+        // Unstarted conversation: switch harness to Codex (if needed) and set Codex Login account.
+        const baseModel = await resolveDraftCodexBaseModel();
+        const nextMainModel = withCodexLoginAccount(baseModel, accountId);
+        const codexProjectSelection = projectModelSettings
+          ? resolveHarnessOrchestrationSelection("codex", settings, projectModelSettings)
+          : undefined;
+        const codexGlobalSelection = globalSelectionForHarness(workflowSettings, "codex");
+        const baseSelection: OrchestrationSelection =
+          (composerCoreKind === "codex" ? composerRuntimeConfig?.orchestrationSelection : undefined) ??
+          codexProjectSelection ??
+          codexGlobalSelection ??
+          emptyOrchestrationSelection();
+        const requestedSelection: OrchestrationSelection = {
+          mainModel: nextMainModel,
+          mainPrompt: baseSelection.mainPrompt,
+          subagents: baseSelection.subagents,
+        };
+        const nextSelection = pruneThreadRuntimeConfigReferences(settings, {
+          ...(composerCoreKind === "codex" && composerRuntimeConfig
+            ? composerRuntimeConfig
+            : buildAcpThreadRuntimeConfig()),
+          orchestrationSelection: requestedSelection,
+        }).orchestrationSelection!;
+        const materialized = materializeThreadOrchestrationSnapshot(settings, nextSelection);
+        const snapshot = materialized.resolvedOrchestrationSnapshot!;
+        const availableMcpServerKeys = listEnabledGlobalMcpServerKeys(mcpSettings.servers);
+        const projectMcpServersEnabled =
+          projectMcpSettings?.workspacePath === currentProjectPath
+            ? projectMcpSettings?.enabledByServer
+            : undefined;
+        const projectIntegrationsEnabled =
+          projectIntegrationsSettings && projectIntegrationsSettings.workspacePath === currentProjectPath
+            ? projectIntegrationsSettings.enabled
+            : workflowSettings.integrationsEnabled;
+        const baseDraftConfig =
+          (composerCoreKind === "codex" ? composerRuntimeConfig : undefined) ??
+          buildThreadRuntimeConfigFromDefaults({
+            settings,
+            workflowDefaults: {
+              ...workflowSettings,
+              sessionMode: "agent",
+              ...(projectMcpServersEnabled && Object.keys(projectMcpServersEnabled).length > 0
+                ? { mcpServersEnabled: projectMcpServersEnabled }
+                : workflowSettings.mcpServersEnabled
+                  ? { mcpServersEnabled: workflowSettings.mcpServersEnabled }
+                  : {}),
+              ...(projectIntegrationsEnabled ? { integrationsEnabled: projectIntegrationsEnabled } : {}),
+            },
+            orchestrationSelection: nextSelection,
+            mcpServers: mcpSettings.servers,
+          });
+        const existingOverride =
+          composerCoreKind === "codex" &&
+          baseDraftConfig.orchestrationSelection?.mainModel?.providerId === "openai"
+            ? resolveMainAgentModelOverrideForProvider("openai", baseDraftConfig.mainAgentModelOverride)
+            : undefined;
+        const { mainAgentModelOverride: _removedOverride, ...restDraftConfig } = baseDraftConfig;
+        const nextConfig: ThreadRuntimeConfig = {
+          ...restDraftConfig,
+          ...(existingOverride
+            ? {
+                mainAgentModelOverride:
+                  existingOverride.serviceTier === "ultrafast"
+                    ? { ...existingOverride, serviceTier: "default" }
+                    : existingOverride,
+              }
+            : {}),
+          ...materialized,
+          subagentEnabled: deriveSubagentEnabledFromSnapshot(snapshot, baseDraftConfig.subagentEnabled),
+          ...(availableMcpServerKeys.length > 0
+            ? {
+                mcpServersEnabled: deriveMcpServersEnabled(availableMcpServerKeys, {
+                  ...(baseDraftConfig.mcpServersEnabled ? { existing: baseDraftConfig.mcpServersEnabled } : {}),
+                  ...(projectMcpServersEnabled && Object.keys(projectMcpServersEnabled).length > 0
+                    ? { remembered: projectMcpServersEnabled }
+                    : workflowSettings.mcpServersEnabled
+                      ? { remembered: workflowSettings.mcpServersEnabled }
+                      : {}),
+                }),
+              }
+            : {}),
+        };
+        assertCodexLoginSubagentPolicy({
+          coreKind: "codex",
+          snapshot,
+          routes: runtimeRoleRoutesFromOrchestrationSnapshot(snapshot, nextConfig.mainAgentModelOverride),
+          isCodexLoginProvider: (providerId) => isCodexLoginProvider(providerId, settings.providers),
+        });
+        if (composerCoreKind !== "codex") {
+          pendingDraftRuntimeConfigRef.current = {
+            scope: JSON.stringify([currentProjectPath, "codex"]),
+            config: nextConfig,
+          };
+        } else {
+          setComposerRuntimeConfig(nextConfig);
+        }
+        setDraftAntigravityAccountId(undefined);
+        setNewThreadCoreKind("codex");
+        await saveProjectOrchestrationSettings({ coreKind: "codex", orchestrationSelection: nextSelection });
+        return;
+      }
+
+      if (provider === "antigravity") {
+        if (window.eco?.listAntigravityAccounts) {
+          const accounts = await window.eco.listAntigravityAccounts();
+          setAntigravityAccounts(accounts);
+        }
+        setDraftAntigravityAccountId(accountId);
+        setNewThreadCoreKind("acp");
+        return;
+      }
+
+      // provider === "cursor"
+      if (window.eco?.listCursorApiKeys && !cursorApiKeys.some((item) => item.id === accountId)) {
+        const keys = await window.eco.listCursorApiKeys();
+        setCursorApiKeys(keys);
+      }
+      if (thread) {
+        const { cursorAccountId: _previous, ...base } = thread.runtimeConfig ?? buildAcpThreadRuntimeConfig();
+        const saved = await persistComposerRuntimeConfig(
+          { ...base, cursorAccountId: accountId },
+          { throwOnError: true },
+        );
+        if (typeof saved === "boolean" || saved.runtimeConfig?.cursorAccountId !== accountId) {
+          throw new Error(t("codexSwitch.failed"));
+        }
+        refreshCursorModels(accountId, thread.id);
+        return;
+      }
+
+      const baseAcpConfig =
+        composerCoreKind === "acp" && composerRuntimeConfig
+          ? composerRuntimeConfig
+          : buildAcpThreadRuntimeConfig({
+              ...(draftCursorModelId ? { cursorModelId: draftCursorModelId } : {}),
+              sessionMode: "agent",
+              bashReviewMode: normalizeBashReviewMode(workflowSettings.defaultBashReviewMode),
+              ...(workflowSettings.defaultAuxiliaryModel
+                ? { auxiliaryModel: workflowSettings.defaultAuxiliaryModel }
+                : {}),
+              ...(workflowSettings.defaultApprovalModel
+                ? { approvalModel: workflowSettings.defaultApprovalModel }
+                : {}),
+              ...(workflowSettings.defaultVisionModel ? { visionModel: workflowSettings.defaultVisionModel } : {}),
+            });
+      const { cursorAccountId: _previous, ...restAcpConfig } = baseAcpConfig;
+      const nextAcpConfig: ThreadRuntimeConfig = { ...restAcpConfig, cursorAccountId: accountId };
+      if (composerCoreKind !== "acp") {
+        pendingDraftRuntimeConfigRef.current = {
+          scope: JSON.stringify([currentProjectPath, "acp"]),
+          config: nextAcpConfig,
+        };
+      } else {
+        setComposerRuntimeConfig(nextAcpConfig);
+      }
+      setDraftAntigravityAccountId(undefined);
+      setNewThreadCoreKind("acp");
+      refreshCursorModels(accountId, undefined);
+    };
 
     return (
       <SuspensePanel>
         <LazyCodexQuotaPoolDialog
-          currentAccountId={thread ? codexAccountIdForThread(thread) : undefined}
-          switchBlocked={switchBlocked}
+          initialTab={policy.initialTab}
+          currentHarness={policy.currentHarness}
+          canSwitchHarness={policy.canSwitchHarness}
+          currentAccountByTab={policy.currentAccountByTab}
+          switchBlockedByTab={switchBlockedByTab}
           onClose={() => setCodexQuotaPoolOpen(false)}
-          onSwitch={async (accountId) => {
-            if (switchBlocked || !config || !selection || !model) {
-              throw new Error(switchBlocked ?? t("codexSwitch.failed"));
-            }
-            const override = resolveMainAgentModelOverrideForProvider(model.providerId, config.mainAgentModelOverride);
-            const saved = await persistComposerRuntimeConfig({
-              ...config,
-              orchestrationSelection: { ...selection, mainModel: withCodexLoginAccount(model, accountId) },
-              ...(override?.serviceTier === "ultrafast"
-                ? { mainAgentModelOverride: { ...override, serviceTier: "default" } } : {}),
-            }, { pendingPlanModel: true, throwOnError: true });
-            if (typeof saved === "boolean" || codexAccountIdForThread(saved) !== accountId) {
-              throw new Error(t("codexSwitch.failed"));
-            }
-          }}
+          onSwitch={switchQuotaPoolAccount}
         />
       </SuspensePanel>
     );

@@ -2,6 +2,13 @@ import { ArrowRight, Check, LoaderCircle, Plus, RefreshCw, X } from "lucide-reac
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
+import type {
+  AntigravityAccountQuota,
+  AntigravityAccountView,
+  AntigravityQuotaChange,
+  CursorAccountQuotaResult,
+  CursorApiKeyView,
+} from "../shared/ipc";
 import { type AppLocale, formatAppDateTime } from "../shared/locale";
 import {
   canUseOpenAIAccountCredentials,
@@ -9,74 +16,82 @@ import {
   type OpenAIAccountQuota,
 } from "../shared/openai-account";
 import { codexQuotaPeriod, codexQuotaResetAt } from "./codex-quota-reminder";
+import {
+  QUOTA_POOL_PROVIDERS,
+  type QuotaPoolProvider,
+  antigravityQuotaResetIsDue,
+  canSwitchAntigravityAccount,
+  canSwitchCodexAccount,
+  canSwitchCursorAccount,
+  cursorQuotaResetIsDue,
+  getCachedCursorQuota,
+  quotaPoolProviderLabel,
+  readAllQuotaPools,
+  setCachedCursorQuota,
+  writeQuotaPoolForProvider,
+} from "./quota-pool";
 import { useOpenAIAccountsData } from "./useOpenAIAccountsData";
 import "./codex-quota-pool.css";
-
-const STORAGE_KEY = "eco.codex-quota-pool.v1";
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function readPool(): { ids: string[]; error?: string } {
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (raw === null) return { ids: [] };
-    const value: unknown = JSON.parse(raw);
-    if (!Array.isArray(value) || !value.every((id) => typeof id === "string" && id.trim())) {
-      throw new Error("Invalid Codex quota pool data.");
-    }
-    return { ids: [...new Set(value)] };
-  } catch (error) {
-    return { ids: [], error: errorMessage(error) };
-  }
-}
-
-function canRefreshQuota(account: OpenAIAccount): boolean {
+function canRefreshCodexQuota(account: OpenAIAccount): boolean {
   return canUseOpenAIAccountCredentials(account) && account.sharedSource?.online !== false;
 }
 
-function QuotaWindows({ quota, now }: { quota: OpenAIAccountQuota; now: number }) {
+function antigravityQuotaKey(account: Pick<AntigravityAccountView, "id" | "loginGeneration">): string {
+  return JSON.stringify([account.id, account.loginGeneration]);
+}
+
+interface MeterWindow {
+  id: string;
+  label: string;
+  remaining: number;
+  resetAt?: number | undefined;
+  fetchedAt: number;
+  maximumFractionDigits?: number | undefined;
+  showUnknownReset?: boolean | undefined;
+}
+
+function QuotaMeterWindows({ windows, now }: { windows: readonly MeterWindow[]; now: number }) {
   const { t, i18n } = useTranslation();
   const locale = (i18n.resolvedLanguage ?? i18n.language) as AppLocale;
   return (
     <span className="codex-pool-windows">
-      {[quota.rateLimit.primaryWindow, quota.rateLimit.secondaryWindow].map((window, index) => {
-        if (!window) return null;
-        const period = codexQuotaPeriod(window.limitWindowSeconds);
-        const label =
-          period === "month"
-            ? t("settings.openaiAccounts.monthlyQuota")
-            : period === "week"
-              ? t("settings.openaiAccounts.weeklyQuota")
-              : period === "hours"
-                ? t("settings.openaiAccounts.windowHours", { count: window.limitWindowSeconds / 3_600 })
-                : t("settings.openaiAccounts.quotaWindow");
-        const remaining = Math.round(Math.max(0, Math.min(100, 100 - window.usedPercent)));
-        const resetAt = codexQuotaResetAt(window, quota.fetchedAt);
-        const resetDate = resetAt === undefined ? undefined : new Date(resetAt);
-        const due = resetAt !== undefined && quota.fetchedAt < resetAt && resetAt <= now;
+      {windows.map((window) => {
+        const clamped = Math.max(0, Math.min(100, window.remaining));
+        const formattedPercent =
+          window.maximumFractionDigits !== undefined
+            ? new Intl.NumberFormat(locale, { maximumFractionDigits: window.maximumFractionDigits }).format(clamped)
+            : String(Math.round(clamped));
+        const numericPercent =
+          window.maximumFractionDigits !== undefined
+            ? Math.round(clamped * 100) / 100
+            : Math.round(clamped);
+        const resetDate = window.resetAt === undefined ? undefined : new Date(window.resetAt);
+        const hasValidReset = Boolean(resetDate && Number.isFinite(resetDate.getTime()));
+        const due = window.resetAt !== undefined && window.fetchedAt < window.resetAt && window.resetAt <= now;
         return (
-          <span className="codex-pool-window" key={index}>
+          <span className="codex-pool-window" key={window.id}>
             <span className="codex-pool-window-heading">
-              {label}
-              <strong>{remaining}%</strong>
+              <span>{window.label}</span>
+              <strong>{formattedPercent}%</strong>
             </span>
             <span
               className="codex-pool-meter"
-              data-level={remaining <= 10 ? "limited" : remaining <= 20 ? "low" : "ok"}
+              data-level={clamped <= 10 ? "limited" : clamped <= 20 ? "low" : "ok"}
               role="meter"
-              aria-label={label}
+              aria-label={window.label}
               aria-valuemin={0}
               aria-valuemax={100}
-              aria-valuenow={remaining}
-              aria-valuetext={t("codexSwitch.remaining", { percent: remaining })}
+              aria-valuenow={numericPercent}
+              aria-valuetext={t("codexSwitch.remaining", { percent: formattedPercent })}
             >
-              <span style={{ width: `${remaining}%` }} />
+              <span style={{ width: `${clamped}%` }} />
             </span>
-            {!resetDate || !Number.isFinite(resetDate.getTime()) ? (
-              <span>{t("settings.openaiAccounts.quotaResetUnknown")}</span>
-            ) : (
+            {hasValidReset && resetDate ? (
               <time dateTime={resetDate.toISOString()}>
                 {t("settings.openaiAccounts.quotaResetAtShort", {
                   time: formatAppDateTime(locale, resetDate, {
@@ -88,7 +103,9 @@ function QuotaWindows({ quota, now }: { quota: OpenAIAccountQuota; now: number }
                 })}
                 {due ? ` · ${t("settings.openaiAccounts.quotaResetDueShort")}` : null}
               </time>
-            )}
+            ) : window.showUnknownReset ? (
+              <span>{t("settings.openaiAccounts.quotaResetUnknown")}</span>
+            ) : null}
           </span>
         );
       })}
@@ -96,9 +113,11 @@ function QuotaWindows({ quota, now }: { quota: OpenAIAccountQuota; now: number }
   );
 }
 
-type QuotaRequest = { status: "loading" } | { status: "error"; message: string; failedAt: number };
+type CodexQuotaRequest = { status: "loading" } | { status: "error"; message: string; failedAt: number };
+type AntigravityQuotaState = { loading: boolean; quota?: AntigravityAccountQuota; error?: string };
+type CursorQuotaState = { loading: boolean; result?: CursorAccountQuotaResult };
 
-function nextQuotaResetAt(account: OpenAIAccount, now: number): number | undefined {
+function nextCodexQuotaResetAt(account: OpenAIAccount, now: number): number | undefined {
   const quota = account.quota;
   if (!quota) return undefined;
   const resetTimes = [quota.rateLimit.primaryWindow, quota.rateLimit.secondaryWindow]
@@ -108,7 +127,7 @@ function nextQuotaResetAt(account: OpenAIAccount, now: number): number | undefin
   return resetTimes.length ? Math.min(...resetTimes) : undefined;
 }
 
-function quotaResetIsDue(account: OpenAIAccount, now: number): boolean {
+function codexQuotaResetIsDue(account: OpenAIAccount, now: number): boolean {
   const quota = account.quota;
   if (!quota) return false;
   return [quota.rateLimit.primaryWindow, quota.rateLimit.secondaryWindow].some((window) => {
@@ -118,31 +137,106 @@ function quotaResetIsDue(account: OpenAIAccount, now: number): boolean {
   });
 }
 
+function buildCodexMeterWindows(quota: OpenAIAccountQuota, t: ReturnType<typeof useTranslation>["t"]): MeterWindow[] {
+  return [quota.rateLimit.primaryWindow, quota.rateLimit.secondaryWindow].flatMap((window, index) => {
+    if (!window) return [];
+    const period = codexQuotaPeriod(window.limitWindowSeconds);
+    const label =
+      period === "month"
+        ? t("settings.openaiAccounts.monthlyQuota")
+        : period === "week"
+          ? t("settings.openaiAccounts.weeklyQuota")
+          : period === "hours"
+            ? t("settings.openaiAccounts.windowHours", { count: window.limitWindowSeconds / 3_600 })
+            : t("settings.openaiAccounts.quotaWindow");
+    return [
+      {
+        id: String(index),
+        label,
+        remaining: 100 - window.usedPercent,
+        resetAt: codexQuotaResetAt(window, quota.fetchedAt),
+        fetchedAt: quota.fetchedAt,
+        showUnknownReset: true,
+      },
+    ];
+  });
+}
+
+function buildAntigravityMeterWindows(
+  quota: AntigravityAccountQuota,
+  t: ReturnType<typeof useTranslation>["t"],
+): MeterWindow[] {
+  return quota.windows.map((bucket) => ({
+    id: bucket.id,
+    label: `${bucket.group} · ${
+      bucket.window === "weekly"
+        ? t("settings.openaiAccounts.weeklyQuota")
+        : bucket.window === "5h"
+          ? t("settings.openaiAccounts.windowHours", { count: 5 })
+          : bucket.name
+    }`,
+    remaining: bucket.remainingFraction * 100,
+    resetAt: bucket.resetAt,
+    fetchedAt: quota.fetchedAt,
+    maximumFractionDigits: 2,
+    showUnknownReset: true,
+  }));
+}
+
+export interface CodexQuotaPoolDialogProps {
+  initialTab: QuotaPoolProvider;
+  currentHarness: QuotaPoolProvider | undefined;
+  canSwitchHarness: boolean;
+  currentAccountByTab: Record<QuotaPoolProvider, string | undefined>;
+  switchBlockedByTab: Record<QuotaPoolProvider, string | undefined>;
+  onSwitch: (provider: QuotaPoolProvider, accountId: string) => Promise<void>;
+  onClose: () => void;
+}
+
 export function CodexQuotaPoolDialog({
-  currentAccountId,
-  switchBlocked,
+  initialTab,
+  currentHarness,
+  canSwitchHarness,
+  currentAccountByTab,
+  switchBlockedByTab,
   onSwitch,
   onClose,
-}: {
-  currentAccountId: string | undefined;
-  switchBlocked: string | undefined;
-  onSwitch: (accountId: string) => Promise<void>;
-  onClose: () => void;
-}) {
+}: CodexQuotaPoolDialogProps) {
   const { t } = useTranslation();
   const titleId = useId();
   const radioName = useId();
+  const tabIdPrefix = useId();
   const dialogRef = useRef<HTMLDialogElement>(null);
-  const { accounts, error: accountsError, refresh: reloadAccounts } = useOpenAIAccountsData();
-  const [pool, setPool] = useState(readPool);
+
+  const [activeTab, setActiveTab] = useState<QuotaPoolProvider>(initialTab);
+  const [pools, setPools] = useState(readAllQuotaPools);
+  const [storageErrors, setStorageErrors] = useState<Partial<Record<QuotaPoolProvider, string>>>({});
   const [editing, setEditing] = useState(false);
-  const [storageError, setStorageError] = useState<string>();
-  const [selectedId, setSelectedId] = useState(currentAccountId);
+  const [selectedByTab, setSelectedByTab] = useState<Record<QuotaPoolProvider, string | undefined>>(
+    () => ({ ...currentAccountByTab }),
+  );
   const [switchError, setSwitchError] = useState<string>();
   const [switching, setSwitching] = useState(false);
-  const [requests, setRequests] = useState<Record<string, QuotaRequest>>({});
   const [now, setNow] = useState(Date.now);
-  const inFlight = useRef(new Set<string>());
+
+  // Codex accounts + quota requests
+  const { accounts: codexAccounts, error: codexError, refresh: reloadCodexAccounts } = useOpenAIAccountsData();
+  const [codexRequests, setCodexRequests] = useState<Record<string, CodexQuotaRequest>>({});
+  const codexInFlight = useRef(new Set<string>());
+
+  // Antigravity accounts + quotas
+  const [antigravityAccounts, setAntigravityAccounts] = useState<AntigravityAccountView[]>();
+  const [antigravityError, setAntigravityError] = useState<string>();
+  const [antigravityQuotas, setAntigravityQuotas] = useState<Record<string, AntigravityQuotaState>>({});
+  const antigravityInFlight = useRef(new Set<string>());
+  const antigravityAutoFetched = useRef(new Set<string>());
+
+  // Cursor accounts + quotas
+  const [cursorAccounts, setCursorAccounts] = useState<CursorApiKeyView[]>();
+  const [cursorError, setCursorError] = useState<string>();
+  const [cursorQuotas, setCursorQuotas] = useState<Record<string, CursorQuotaState>>({});
+  const cursorInFlight = useRef(new Set<string>());
+  const cursorAutoFetched = useRef(new Set<string>());
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -156,62 +250,175 @@ export function CodexQuotaPoolDialog({
     };
   }, []);
 
-  const refreshQuota = useCallback(
+  // Load Antigravity accounts
+  const reloadAntigravityAccounts = useCallback(async () => {
+    const eco = window.eco;
+    if (!eco?.listAntigravityAccounts) return;
+    setAntigravityError(undefined);
+    try {
+      const list = await eco.listAntigravityAccounts();
+      setAntigravityAccounts(list);
+      setAntigravityQuotas((current) => {
+        let changed = false;
+        const next = { ...current };
+        for (const account of list) {
+          if (!account.connected || !account.quota) continue;
+          const key = antigravityQuotaKey(account);
+          const existing = next[key];
+          if (existing?.quota && existing.quota.fetchedAt >= account.quota.fetchedAt) continue;
+          next[key] = { loading: existing?.loading ?? false, quota: account.quota };
+          changed = true;
+        }
+        return changed ? next : current;
+      });
+    } catch (error) {
+      setAntigravityError(errorMessage(error));
+    }
+  }, []);
+
+  // Load Cursor accounts
+  const reloadCursorAccounts = useCallback(async () => {
+    const eco = window.eco;
+    if (!eco?.listCursorApiKeys) return;
+    setCursorError(undefined);
+    try {
+      const list = await eco.listCursorApiKeys();
+      setCursorAccounts(list);
+      setCursorQuotas((current) => {
+        let changed = false;
+        const next = { ...current };
+        for (const account of list) {
+          if (next[account.id]) continue;
+          const cached = getCachedCursorQuota(account.id);
+          if (cached) {
+            next[account.id] = { loading: false, result: cached };
+            changed = true;
+          }
+        }
+        return changed ? next : current;
+      });
+    } catch (error) {
+      setCursorError(errorMessage(error));
+    }
+  }, []);
+
+  useEffect(() => {
+    void reloadAntigravityAccounts();
+    void reloadCursorAccounts();
+  }, [reloadAntigravityAccounts, reloadCursorAccounts]);
+
+  // Live Antigravity quota updates from main process
+  useEffect(() => {
+    return window.eco?.onAntigravityQuotaChanged((event: AntigravityQuotaChange) => {
+      const key = antigravityQuotaKey({ id: event.accountId, loginGeneration: event.loginGeneration });
+      setAntigravityQuotas((current) => {
+        if ("quota" in event) {
+          const existing = current[key]?.quota;
+          const resolved = existing && existing.fetchedAt > event.quota.fetchedAt ? existing : event.quota;
+          return { ...current, [key]: { loading: false, quota: resolved } };
+        }
+        return { ...current, [key]: { ...current[key], loading: false, error: event.error } };
+      });
+    });
+  }, []);
+
+  // Refresh quota handlers per provider
+  const refreshCodexQuota = useCallback(
     async (id: string, reason: "manual" | "reset") => {
       const eco = window.eco;
-      if (!eco || inFlight.current.has(id)) return;
-      inFlight.current.add(id);
-      setRequests((previous) => ({ ...previous, [id]: { status: "loading" } }));
+      if (!eco || codexInFlight.current.has(id)) return;
+      codexInFlight.current.add(id);
+      setCodexRequests((previous) => ({ ...previous, [id]: { status: "loading" } }));
       try {
         await eco.openAIAccountsQueryQuota(id, reason);
-        // The main process normally broadcasts this change. Reloading here also
-        // keeps the timer moving when a bridge implementation only resolves the query.
-        await reloadAccounts();
-        setRequests((previous) => {
+        await reloadCodexAccounts();
+        setCodexRequests((previous) => {
           const next = { ...previous };
           delete next[id];
           return next;
         });
       } catch (error) {
-        setRequests((previous) => ({
+        setCodexRequests((previous) => ({
           ...previous,
           [id]: { status: "error", message: errorMessage(error), failedAt: Date.now() },
         }));
       } finally {
-        inFlight.current.delete(id);
+        codexInFlight.current.delete(id);
       }
     },
-    [reloadAccounts],
+    [reloadCodexAccounts],
   );
 
+  const refreshAntigravityQuota = useCallback(async (account: AntigravityAccountView, force: boolean) => {
+    const eco = window.eco;
+    if (!eco?.queryAntigravityAccountQuota) return;
+    const key = antigravityQuotaKey(account);
+    if (antigravityInFlight.current.has(key)) return;
+    antigravityInFlight.current.add(key);
+    setAntigravityQuotas((current) => ({ ...current, [key]: { ...current[key], loading: true } }));
+    try {
+      const quota = await eco.queryAntigravityAccountQuota(account.id, force, account.loginGeneration);
+      setAntigravityQuotas((current) => {
+        const existing = current[key]?.quota;
+        const resolved = existing && existing.fetchedAt > quota.fetchedAt ? existing : quota;
+        return { ...current, [key]: { loading: false, quota: resolved } };
+      });
+    } catch (error) {
+      setAntigravityQuotas((current) => ({
+        ...current,
+        [key]: { ...current[key], loading: false, error: errorMessage(error) },
+      }));
+    } finally {
+      antigravityInFlight.current.delete(key);
+    }
+  }, []);
+
+  const refreshCursorQuota = useCallback(async (id: string) => {
+    const eco = window.eco;
+    if (!eco?.queryCursorAccountQuota || cursorInFlight.current.has(id)) return;
+    cursorInFlight.current.add(id);
+    setCursorQuotas((current) => ({ ...current, [id]: { ...current[id], loading: true } }));
+    let result: CursorAccountQuotaResult;
+    try {
+      result = await eco.queryCursorAccountQuota(id);
+    } catch {
+      result = { ok: false, code: "quotaRequestFailed" };
+    }
+    setCachedCursorQuota(id, result);
+    setCursorQuotas((current) => ({ ...current, [id]: { loading: false, result } }));
+    cursorInFlight.current.delete(id);
+  }, []);
+
+  // Codex reset-due auto-refresh scheduler
   useEffect(() => {
-    if (!accounts || !pool.ids.length) return;
+    const codexIds = pools.codex.ids;
+    if (!codexAccounts || !codexIds.length) return;
     let disposed = false;
     let timer: number | undefined;
 
     const schedule = () => {
       if (disposed) return;
-      const now = Date.now();
-      const watchedAccounts = accounts.filter(
-        (account) => pool.ids.includes(account.id) && canRefreshQuota(account),
+      const currentTime = Date.now();
+      const watchedAccounts = codexAccounts.filter(
+        (account) => codexIds.includes(account.id) && canRefreshCodexQuota(account),
       );
-      const dueAccounts = watchedAccounts.filter((account) => quotaResetIsDue(account, now));
+      const dueAccounts = watchedAccounts.filter((account) => codexQuotaResetIsDue(account, currentTime));
       const retryAt = dueAccounts
         .map((account) => account.quotaRefresh?.retryAt)
-        .filter((at): at is number => at !== undefined && at > now);
+        .filter((at): at is number => at !== undefined && at > currentTime);
       const due = dueAccounts.filter((account) => {
         const accountRetryAt = account.quotaRefresh?.retryAt;
-        return accountRetryAt === undefined || accountRetryAt <= now;
+        return accountRetryAt === undefined || accountRetryAt <= currentTime;
       });
       if (due.length) {
-        for (const account of due) void refreshQuota(account.id, "reset");
+        for (const account of due) void refreshCodexQuota(account.id, "reset");
         return;
       }
-      const nextAt = [...watchedAccounts.map((account) => nextQuotaResetAt(account, now)), ...retryAt].filter(
+      const nextAt = [...watchedAccounts.map((account) => nextCodexQuotaResetAt(account, currentTime)), ...retryAt].filter(
         (at): at is number => at !== undefined,
       );
       if (!nextAt.length) return;
-      timer = window.setTimeout(schedule, Math.min(2_147_483_647, Math.max(1, Math.min(...nextAt) - now)));
+      timer = window.setTimeout(schedule, Math.min(2_147_483_647, Math.max(1, Math.min(...nextAt) - currentTime)));
     };
 
     schedule();
@@ -219,41 +426,173 @@ export function CodexQuotaPoolDialog({
       disposed = true;
       if (timer !== undefined) window.clearTimeout(timer);
     };
-  }, [accounts, pool.ids, refreshQuota]);
+  }, [codexAccounts, pools.codex.ids, refreshCodexQuota]);
 
-  const byId = new Map(accounts?.map((account) => [account.id, account]));
-  const watched = pool.ids.flatMap((id) => {
-    const account = byId.get(id);
+  // Auto-fetch uncached or reset-due watched Antigravity accounts when viewing Antigravity tab
+  useEffect(() => {
+    if (activeTab !== "antigravity" || editing || !antigravityAccounts) return;
+    const watchedIds = new Set(pools.antigravity.ids);
+    const currentTime = Date.now();
+    for (const account of antigravityAccounts) {
+      if (!watchedIds.has(account.id) || !account.connected) continue;
+      const key = antigravityQuotaKey(account);
+      if (antigravityAutoFetched.current.has(key)) continue;
+      const quota = antigravityQuotas[key]?.quota ?? account.quota;
+      if (quota && !antigravityQuotaResetIsDue(quota, currentTime)) continue;
+      antigravityAutoFetched.current.add(key);
+      void refreshAntigravityQuota(account, Boolean(quota));
+    }
+  }, [activeTab, editing, antigravityAccounts, pools.antigravity.ids, antigravityQuotas, refreshAntigravityQuota]);
+
+  // Auto-fetch uncached or reset-due watched Cursor accounts when viewing Cursor tab
+  useEffect(() => {
+    if (activeTab !== "cursor" || editing || !cursorAccounts) return;
+    const watchedIds = new Set(pools.cursor.ids);
+    const currentTime = Date.now();
+    for (const account of cursorAccounts) {
+      if (!watchedIds.has(account.id)) continue;
+      if (cursorAutoFetched.current.has(account.id)) continue;
+      const cached = cursorQuotas[account.id]?.result ?? getCachedCursorQuota(account.id);
+      if (cached && (!cached.ok || !cursorQuotaResetIsDue(cached.quota, currentTime))) continue;
+      cursorAutoFetched.current.add(account.id);
+      void refreshCursorQuota(account.id);
+    }
+  }, [activeTab, editing, cursorAccounts, pools.cursor.ids, cursorQuotas, refreshCursorQuota]);
+
+  // Derived per-tab collections
+  const codexById = new Map(codexAccounts?.map((account) => [account.id, account]));
+  const watchedCodex = pools.codex.ids.flatMap((id) => {
+    const account = codexById.get(id);
     return account ? [account] : [];
   });
-  const refreshable = watched.filter(canRefreshQuota);
-  const refreshing = refreshable.some((account) => requests[account.id]?.status === "loading");
-  const selected = watched.find((account) => account.id === selectedId);
-  const canSwitch = (account: OpenAIAccount) =>
-    !switchBlocked &&
-    !accountsError &&
-    account.id !== currentAccountId &&
-    !account.quotaRefresh?.authRequired &&
-    canUseOpenAIAccountCredentials(account);
 
-  function setWatched(id: string, enabled: boolean) {
-    const ids = enabled ? [...pool.ids, id] : pool.ids.filter((entry) => entry !== id);
+  const antigravityById = new Map(antigravityAccounts?.map((account) => [account.id, account]));
+  const watchedAntigravity = pools.antigravity.ids.flatMap((id) => {
+    const account = antigravityById.get(id);
+    return account ? [account] : [];
+  });
+
+  const cursorById = new Map(cursorAccounts?.map((account) => [account.id, account]));
+  const watchedCursor = pools.cursor.ids.flatMap((id) => {
+    const account = cursorById.get(id);
+    return account ? [account] : [];
+  });
+
+  const watchedCountByTab: Record<QuotaPoolProvider, number> = {
+    codex: codexAccounts ? watchedCodex.length : pools.codex.ids.length,
+    antigravity: antigravityAccounts ? watchedAntigravity.length : pools.antigravity.ids.length,
+    cursor: cursorAccounts ? watchedCursor.length : pools.cursor.ids.length,
+  };
+
+  const activePool = pools[activeTab];
+  const activeAccountsLoaded =
+    activeTab === "codex"
+      ? codexAccounts !== undefined
+      : activeTab === "antigravity"
+        ? antigravityAccounts !== undefined
+        : cursorAccounts !== undefined;
+  const activeAccountsError =
+    activeTab === "codex" ? codexError : activeTab === "antigravity" ? antigravityError : cursorError;
+  const activeReloadAccounts =
+    activeTab === "codex"
+      ? reloadCodexAccounts
+      : activeTab === "antigravity"
+        ? reloadAntigravityAccounts
+        : reloadCursorAccounts;
+
+  const activeProviderLabel = quotaPoolProviderLabel(activeTab);
+  const activeCurrentAccountId = currentAccountByTab[activeTab];
+  const activeTabBlocked = switchBlockedByTab[activeTab];
+  const activeSelectedId = selectedByTab[activeTab];
+
+  const codexRefreshable = watchedCodex.filter(canRefreshCodexQuota);
+  const antigravityRefreshable = watchedAntigravity.filter((account) => account.connected);
+  const cursorRefreshable = watchedCursor;
+
+  const hasRefreshable =
+    activeTab === "codex"
+      ? codexRefreshable.length > 0
+      : activeTab === "antigravity"
+        ? antigravityRefreshable.length > 0
+        : cursorRefreshable.length > 0;
+
+  const refreshing =
+    activeTab === "codex"
+      ? codexRefreshable.some((account) => codexRequests[account.id]?.status === "loading")
+      : activeTab === "antigravity"
+        ? antigravityRefreshable.some((account) => antigravityQuotas[antigravityQuotaKey(account)]?.loading)
+        : cursorRefreshable.some((account) => cursorQuotas[account.id]?.loading);
+
+  const handleRefreshAll = () => {
+    if (activeTab === "codex") {
+      for (const account of codexRefreshable) void refreshCodexQuota(account.id, "manual");
+    } else if (activeTab === "antigravity") {
+      for (const account of antigravityRefreshable) void refreshAntigravityQuota(account, true);
+    } else {
+      for (const account of cursorRefreshable) void refreshCursorQuota(account.id);
+    }
+  };
+
+  function setWatched(provider: QuotaPoolProvider, id: string, enabled: boolean) {
+    const currentIds = pools[provider].ids;
+    const nextIds = enabled ? [...currentIds, id] : currentIds.filter((entry) => entry !== id);
     try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(ids));
-      setPool({ ids });
-      setStorageError(undefined);
+      const saved = writeQuotaPoolForProvider(provider, nextIds);
+      setPools((previous) => ({ ...previous, [provider]: { ids: saved } }));
+      setStorageErrors((previous) => ({ ...previous, [provider]: undefined }));
+      if (!enabled) {
+        setSelectedByTab((previous) =>
+          previous[provider] === id ? { ...previous, [provider]: undefined } : previous,
+        );
+      }
     } catch (error) {
-      setStorageError(errorMessage(error));
+      setStorageErrors((previous) => ({ ...previous, [provider]: errorMessage(error) }));
     }
   }
 
-  async function switchAccount(account: OpenAIAccount) {
-    if (switching || !canSwitch(account)) return;
-    setSelectedId(account.id);
+  const canSwitchAccount = (provider: QuotaPoolProvider, id: string): boolean => {
+    if (switchBlockedByTab[provider]) return false;
+    if (id === currentAccountByTab[provider]) return false;
+    if (provider === "codex") {
+      if (codexError) return false;
+      const account = codexById.get(id);
+      return Boolean(account && canSwitchCodexAccount(account));
+    }
+    if (provider === "antigravity") {
+      if (antigravityError) return false;
+      const account = antigravityById.get(id);
+      return Boolean(account && canSwitchAntigravityAccount(account));
+    }
+    if (cursorError) return false;
+    const account = cursorById.get(id);
+    return Boolean(account && canSwitchCursorAccount(account));
+  };
+
+  const activeWatchedLength =
+    activeTab === "codex"
+      ? watchedCodex.length
+      : activeTab === "antigravity"
+        ? watchedAntigravity.length
+        : watchedCursor.length;
+
+  const activeSelectedWatched =
+    activeSelectedId !== undefined &&
+    (activeTab === "codex"
+      ? watchedCodex.some((account) => account.id === activeSelectedId)
+      : activeTab === "antigravity"
+        ? watchedAntigravity.some((account) => account.id === activeSelectedId)
+        : watchedCursor.some((account) => account.id === activeSelectedId));
+
+  const canSwitchSelected =
+    activeSelectedWatched && activeSelectedId !== undefined && canSwitchAccount(activeTab, activeSelectedId);
+
+  async function switchAccount(provider: QuotaPoolProvider, accountId: string) {
+    if (switching || !canSwitchAccount(provider, accountId)) return;
+    setSelectedByTab((previous) => ({ ...previous, [provider]: accountId }));
     setSwitchError(undefined);
     setSwitching(true);
     try {
-      await onSwitch(account.id);
+      await onSwitch(provider, accountId);
       onClose();
     } catch (error) {
       setSwitchError(errorMessage(error));
@@ -261,7 +600,350 @@ export function CodexQuotaPoolDialog({
     }
   }
 
-  const preferenceError = pool.error ?? storageError;
+  const preferenceError = activePool.error ?? storageErrors[activeTab];
+  const willSwitchHarness =
+    !activeTabBlocked && canSwitchHarness && currentHarness !== undefined && activeTab !== currentHarness;
+  const activeTabPanelId = `${tabIdPrefix}-panel-${activeTab}`;
+
+  const renderWatchedRow = ({
+    id,
+    name,
+    subtitle,
+    planBadge,
+    isCurrent,
+    selectable,
+    quotaContent,
+    statusText,
+    errorText,
+  }: {
+    id: string;
+    name: string;
+    subtitle?: string | undefined;
+    planBadge?: string | undefined;
+    isCurrent: boolean;
+    selectable: boolean;
+    quotaContent: React.ReactNode;
+    statusText?: string | undefined;
+    errorText?: string | undefined;
+  }) => {
+    const radioId = `${radioName}-${activeTab}-${id}`;
+    const nameId = `${radioId}-name`;
+    const isChecked = activeTabBlocked ? isCurrent : id === activeSelectedId;
+    const radioDisabled = switching || Boolean(activeTabBlocked) || !selectable;
+    return (
+      <div
+        className={`codex-pool-row${isChecked ? " is-selected" : ""}${activeTabBlocked ? " is-view-only" : ""}`}
+        key={id}
+      >
+        <input
+          id={radioId}
+          type="radio"
+          name={`${radioName}-${activeTab}`}
+          checked={isChecked}
+          disabled={radioDisabled}
+          aria-labelledby={nameId}
+          onChange={() => {
+            setSelectedByTab((previous) => ({ ...previous, [activeTab]: id }));
+            setSwitchError(undefined);
+          }}
+          onKeyDown={(event) => {
+            if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+            event.preventDefault();
+            void switchAccount(activeTab, id);
+          }}
+        />
+        <label
+          className="codex-pool-row-main"
+          htmlFor={radioId}
+          onDoubleClick={() => {
+            if (!radioDisabled && canSwitchAccount(activeTab, id)) {
+              void switchAccount(activeTab, id);
+            }
+          }}
+        >
+          <span className="codex-pool-account">
+            <span className="codex-pool-identity">
+              <strong id={nameId}>{name}</strong>
+              {subtitle ? <span>{subtitle}</span> : null}
+            </span>
+            <span className="codex-pool-badges">
+              {planBadge ? <span className="codex-pool-plan">{planBadge}</span> : null}
+              {isCurrent ? <span className="codex-pool-current">{t("codexQuotaPool.current")}</span> : null}
+            </span>
+          </span>
+          {quotaContent}
+          {statusText ? <span className="codex-pool-note">{statusText}</span> : null}
+          {errorText ? (
+            <span className="codex-pool-error" title={errorText}>
+              {errorText}
+            </span>
+          ) : null}
+        </label>
+        <button
+          type="button"
+          className="mcp-icon-button codex-pool-remove"
+          disabled={switching}
+          aria-label={t("codexQuotaPool.removeAccount", { name })}
+          title={t("codexQuotaPool.removeAccount", { name })}
+          onClick={() => setWatched(activeTab, id, false)}
+        >
+          <X size={13} aria-hidden />
+        </button>
+      </div>
+    );
+  };
+
+  const renderEditChoices = () => {
+    if (activeTab === "codex" && codexAccounts) {
+      return (
+        <div className="codex-pool-choices">
+          {codexAccounts.map((account) => (
+            <label className="codex-pool-choice" key={account.id}>
+              <input
+                type="checkbox"
+                checked={pools.codex.ids.includes(account.id)}
+                onChange={(event) => setWatched("codex", account.id, event.target.checked)}
+              />
+              <span className="codex-pool-identity">
+                <strong>{account.name}</strong>
+                {account.email && account.email !== account.name ? <span>{account.email}</span> : null}
+              </span>
+            </label>
+          ))}
+          {pools.codex.ids
+            .filter((id) => !codexById.has(id))
+            .map((id) => (
+              <label className="codex-pool-choice" key={id} title={id}>
+                <input type="checkbox" checked onChange={() => setWatched("codex", id, false)} />
+                {t("codexQuotaPool.unavailableAccount")}
+              </label>
+            ))}
+          {codexAccounts.length === 0 && pools.codex.ids.length === 0 ? (
+            <p>{t("codexQuotaPool.noAccounts", { provider: activeProviderLabel })}</p>
+          ) : null}
+        </div>
+      );
+    }
+    if (activeTab === "antigravity" && antigravityAccounts) {
+      return (
+        <div className="codex-pool-choices">
+          {antigravityAccounts.map((account) => (
+            <label className="codex-pool-choice" key={account.id}>
+              <input
+                type="checkbox"
+                checked={pools.antigravity.ids.includes(account.id)}
+                onChange={(event) => setWatched("antigravity", account.id, event.target.checked)}
+              />
+              <span className="codex-pool-identity">
+                <strong>{account.name}</strong>
+                {!account.connected ? <span>{t("settings.openaiAccounts.notLoggedIn")}</span> : null}
+              </span>
+            </label>
+          ))}
+          {pools.antigravity.ids
+            .filter((id) => !antigravityById.has(id))
+            .map((id) => (
+              <label className="codex-pool-choice" key={id} title={id}>
+                <input type="checkbox" checked onChange={() => setWatched("antigravity", id, false)} />
+                {t("codexQuotaPool.unavailableAccount")}
+              </label>
+            ))}
+          {antigravityAccounts.length === 0 && pools.antigravity.ids.length === 0 ? (
+            <p>{t("codexQuotaPool.noAccounts", { provider: activeProviderLabel })}</p>
+          ) : null}
+        </div>
+      );
+    }
+    if (activeTab === "cursor" && cursorAccounts) {
+      return (
+        <div className="codex-pool-choices">
+          {cursorAccounts.map((account) => (
+            <label className="codex-pool-choice" key={account.id}>
+              <input
+                type="checkbox"
+                checked={pools.cursor.ids.includes(account.id)}
+                onChange={(event) => setWatched("cursor", account.id, event.target.checked)}
+              />
+              <span className="codex-pool-identity">
+                <strong>{account.name}</strong>
+                {!account.enabled ? (
+                  <span>{t("settings.cursorApiKeys.stateDisabled")}</span>
+                ) : account.oauthExpiresAt === 0 ? (
+                  <span>{t("settings.cursorApiKeys.oauthNotAuthorized")}</span>
+                ) : null}
+              </span>
+            </label>
+          ))}
+          {pools.cursor.ids
+            .filter((id) => !cursorById.has(id))
+            .map((id) => (
+              <label className="codex-pool-choice" key={id} title={id}>
+                <input type="checkbox" checked onChange={() => setWatched("cursor", id, false)} />
+                {t("codexQuotaPool.unavailableAccount")}
+              </label>
+            ))}
+          {cursorAccounts.length === 0 && pools.cursor.ids.length === 0 ? (
+            <p>{t("codexQuotaPool.noAccounts", { provider: activeProviderLabel })}</p>
+          ) : null}
+        </div>
+      );
+    }
+    return null;
+  };
+
+  const renderWatchedRows = () => {
+    if (activeTab === "codex") {
+      if (!watchedCodex.length) {
+        return <p>{t("codexQuotaPool.empty", { provider: activeProviderLabel })}</p>;
+      }
+      return (
+        <div className="codex-pool-rows" role="radiogroup" aria-label={`${t("codexQuotaPool.title")} · Codex`}>
+          {watchedCodex.map((account) => {
+            const request = codexRequests[account.id];
+            const loading = request?.status === "loading";
+            const quota = account.quota;
+            const quotaError =
+              account.quotaRefresh?.error ??
+              (request?.status === "error" && (!quota || quota.fetchedAt < request.failedAt)
+                ? request.message
+                : undefined);
+            const accountStatus =
+              account.sharedSource?.online === false
+                ? t("codexShare.offline")
+                : account.quotaRefresh?.authRequired || !canUseOpenAIAccountCredentials(account)
+                  ? t(
+                      account.authState === "missing"
+                        ? "settings.openaiAccounts.codexNotLoggedIn"
+                        : "settings.openaiAccounts.reloginCodex",
+                    )
+                  : undefined;
+            const windows = quota ? buildCodexMeterWindows(quota, t) : [];
+            return renderWatchedRow({
+              id: account.id,
+              name: account.name,
+              subtitle: account.email && account.email !== account.name ? account.email : undefined,
+              isCurrent: account.id === activeCurrentAccountId,
+              selectable: canSwitchCodexAccount(account),
+              quotaContent: windows.length ? (
+                <QuotaMeterWindows windows={windows} now={now} />
+              ) : (
+                <span className="codex-pool-note">
+                  {t(
+                    loading
+                      ? "settings.openaiAccounts.quotaLoading"
+                      : quota
+                        ? "codexQuotaPool.noWindows"
+                        : "settings.openaiAccounts.quotaIdle",
+                  )}
+                </span>
+              ),
+              statusText: accountStatus,
+              errorText: quotaError ? t("settings.openaiAccounts.quotaError", { message: quotaError }) : undefined,
+            });
+          })}
+        </div>
+      );
+    }
+
+    if (activeTab === "antigravity") {
+      if (!watchedAntigravity.length) {
+        return <p>{t("codexQuotaPool.empty", { provider: activeProviderLabel })}</p>;
+      }
+      return (
+        <div className="codex-pool-rows" role="radiogroup" aria-label={`${t("codexQuotaPool.title")} · Antigravity`}>
+          {watchedAntigravity.map((account) => {
+            const key = antigravityQuotaKey(account);
+            const quotaState = account.connected ? antigravityQuotas[key] : undefined;
+            const loading = quotaState?.loading === true;
+            const quota = account.connected ? (quotaState?.quota ?? account.quota) : undefined;
+            const quotaError = account.connected && !loading ? quotaState?.error : undefined;
+            const accountStatus = !account.connected ? t("settings.openaiAccounts.notLoggedIn") : undefined;
+            const windows = quota ? buildAntigravityMeterWindows(quota, t) : [];
+            return renderWatchedRow({
+              id: account.id,
+              name: account.name,
+              isCurrent: account.id === activeCurrentAccountId,
+              selectable: canSwitchAntigravityAccount(account),
+              quotaContent: windows.length ? (
+                <QuotaMeterWindows windows={windows} now={now} />
+              ) : (
+                <span className="codex-pool-note">
+                  {t(
+                    loading
+                      ? "settings.openaiAccounts.quotaLoading"
+                      : quota
+                        ? "codexQuotaPool.noWindows"
+                        : "settings.openaiAccounts.quotaIdle",
+                  )}
+                </span>
+              ),
+              statusText: accountStatus,
+              errorText: quotaError ? t("settings.openaiAccounts.quotaError", { message: quotaError }) : undefined,
+            });
+          })}
+        </div>
+      );
+    }
+
+    if (!watchedCursor.length) {
+      return <p>{t("codexQuotaPool.empty", { provider: activeProviderLabel })}</p>;
+    }
+    return (
+      <div className="codex-pool-rows" role="radiogroup" aria-label={`${t("codexQuotaPool.title")} · Cursor`}>
+        {watchedCursor.map((account) => {
+          const quotaState = cursorQuotas[account.id];
+          const loading = quotaState?.loading === true;
+          const quotaResult = quotaState?.result ?? getCachedCursorQuota(account.id);
+          const quota = quotaResult?.ok ? quotaResult.quota : undefined;
+          const quotaError =
+            !loading && quotaResult?.ok === false
+              ? quotaResult.code === "quotaHttpError"
+                ? t("settings.cursorApiKeys.quotaHttpError", { status: quotaResult.status })
+                : t(`settings.cursorApiKeys.${quotaResult.code}`)
+              : undefined;
+          const accountStatus = !account.enabled
+            ? t("settings.cursorApiKeys.stateDisabled")
+            : account.oauthExpiresAt === 0
+              ? t("settings.cursorApiKeys.oauthNotAuthorized")
+              : account.oauthExpiresAt !== undefined && account.oauthExpiresAt <= now
+                ? t("settings.cursorApiKeys.oauthExpired")
+                : undefined;
+          const windows: MeterWindow[] = quota
+            ? quota.buckets.map(({ kind, usedPercent }) => ({
+                id: kind,
+                label: t(`settings.cursorApiKeys.quotaBucket.${kind}`),
+                remaining: 100 - usedPercent,
+                resetAt: quota.resetAt,
+                fetchedAt: quota.fetchedAt,
+              }))
+            : [];
+          return renderWatchedRow({
+            id: account.id,
+            name: account.name,
+            planBadge: quota?.planType,
+            isCurrent: account.id === activeCurrentAccountId,
+            selectable: canSwitchCursorAccount(account),
+            quotaContent: windows.length ? (
+              <QuotaMeterWindows windows={windows} now={now} />
+            ) : (
+              <span className="codex-pool-note">
+                {t(
+                  loading
+                    ? "settings.openaiAccounts.quotaLoading"
+                    : quota
+                      ? "codexQuotaPool.noWindows"
+                      : "settings.openaiAccounts.quotaIdle",
+                )}
+              </span>
+            ),
+            statusText: accountStatus,
+            errorText: quotaError ? t("settings.openaiAccounts.quotaError", { message: quotaError }) : undefined,
+          });
+        })}
+      </div>
+    );
+  };
+
   return createPortal(
     <dialog
       ref={dialogRef}
@@ -280,8 +962,8 @@ export function CodexQuotaPoolDialog({
         )
           return;
         const radio =
-          event.currentTarget.querySelector<HTMLInputElement>("input[type=radio]:checked") ??
-          event.currentTarget.querySelector<HTMLInputElement>("input[type=radio]");
+          event.currentTarget.querySelector<HTMLInputElement>("input[type=radio]:checked:not(:disabled)") ??
+          event.currentTarget.querySelector<HTMLInputElement>("input[type=radio]:not(:disabled)");
         if (radio) {
           event.preventDefault();
           radio.focus();
@@ -295,16 +977,14 @@ export function CodexQuotaPoolDialog({
         <header className="codex-pool-header">
           <h2 id={titleId}>{t("codexQuotaPool.title")}</h2>
           <div className="codex-pool-actions">
-            {!editing && refreshable.length > 0 ? (
+            {!editing && hasRefreshable ? (
               <button
                 type="button"
                 className="mcp-icon-button"
                 disabled={refreshing}
                 aria-label={t("settings.openaiAccounts.refreshQuota")}
                 title={t("settings.openaiAccounts.refreshQuota")}
-                onClick={() => {
-                  for (const account of refreshable) void refreshQuota(account.id, "manual");
-                }}
+                onClick={handleRefreshAll}
               >
                 <RefreshCw size={15} className={refreshing ? "mcp-spin" : undefined} aria-hidden />
               </button>
@@ -312,7 +992,7 @@ export function CodexQuotaPoolDialog({
             <button
               type="button"
               className="codex-action-secondary"
-              disabled={!accounts || Boolean(pool.error) || switching}
+              disabled={!activeAccountsLoaded || Boolean(activePool.error) || switching}
               onClick={() => {
                 setSwitchError(undefined);
                 setEditing(!editing);
@@ -333,145 +1013,95 @@ export function CodexQuotaPoolDialog({
             </button>
           </div>
         </header>
-        <div className="codex-pool-body">
+        <div
+          className="codex-pool-tabs"
+          role="tablist"
+          aria-label={t("codexQuotaPool.title")}
+          onKeyDown={(event) => {
+            if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+            const index = QUOTA_POOL_PROVIDERS.indexOf(activeTab);
+            const delta = event.key === "ArrowRight" ? 1 : -1;
+            const nextTab = QUOTA_POOL_PROVIDERS[(index + delta + QUOTA_POOL_PROVIDERS.length) % QUOTA_POOL_PROVIDERS.length]!;
+            event.preventDefault();
+            setActiveTab(nextTab);
+            setSwitchError(undefined);
+            event.currentTarget.querySelector<HTMLButtonElement>(`#${CSS.escape(`${tabIdPrefix}-tab-${nextTab}`)}`)?.focus();
+          }}
+        >
+          {QUOTA_POOL_PROVIDERS.map((provider) => {
+            const selected = provider === activeTab;
+            const count = watchedCountByTab[provider];
+            const isActiveHarness = provider === currentHarness;
+            return (
+              <button
+                key={provider}
+                id={`${tabIdPrefix}-tab-${provider}`}
+                type="button"
+                role="tab"
+                className={`codex-pool-tab${selected ? " is-active" : ""}`}
+                aria-selected={selected}
+                aria-controls={`${tabIdPrefix}-panel-${provider}`}
+                tabIndex={selected ? 0 : -1}
+                disabled={switching}
+                onClick={() => {
+                  setActiveTab(provider);
+                  setSwitchError(undefined);
+                }}
+              >
+                {isActiveHarness ? <span className="codex-pool-tab-dot" aria-hidden /> : null}
+                <span>{quotaPoolProviderLabel(provider)}</span>
+                {count > 0 ? <span className="codex-pool-tab-count">{count}</span> : null}
+              </button>
+            );
+          })}
+        </div>
+        <div
+          className="codex-pool-body"
+          id={activeTabPanelId}
+          role="tabpanel"
+          aria-labelledby={`${tabIdPrefix}-tab-${activeTab}`}
+        >
           {preferenceError ? (
             <p className="codex-pool-error" role="alert">
               {t("codexQuotaPool.storageError", { message: preferenceError })}
             </p>
           ) : null}
-          {accountsError ? (
+          {activeAccountsError ? (
             <div className="codex-pool-load-error">
               <p className="codex-pool-error" role="alert">
-                {t("codexQuotaPool.loadFailed", { message: accountsError })}
+                {t("codexQuotaPool.loadFailed", {
+                  provider: activeProviderLabel,
+                  message: activeAccountsError,
+                })}
               </p>
-              <button className="codex-action-secondary" type="button" onClick={() => void reloadAccounts()}>
+              <button className="codex-action-secondary" type="button" onClick={() => void activeReloadAccounts()}>
                 {t("common.retry")}
               </button>
             </div>
           ) : null}
-          {!accounts && !accountsError ? <p role="status">{t("codexSwitch.loading")}</p> : null}
-          {accounts &&
-            (editing ? (
-              <div className="codex-pool-choices">
-                {accounts.map((account) => (
-                  <label className="codex-pool-choice" key={account.id}>
-                    <input
-                      type="checkbox"
-                      checked={pool.ids.includes(account.id)}
-                      onChange={(event) => setWatched(account.id, event.target.checked)}
-                    />
-                    <span className="codex-pool-identity">
-                      <strong>{account.name}</strong>
-                      {account.email && account.email !== account.name ? <span>{account.email}</span> : null}
-                    </span>
-                  </label>
-                ))}
-                {pool.ids
-                  .filter((id) => !byId.has(id))
-                  .map((id) => (
-                    <label className="codex-pool-choice" key={id} title={id}>
-                      <input type="checkbox" checked onChange={() => setWatched(id, false)} />
-                      {t("codexQuotaPool.unavailableAccount")}
-                    </label>
-                  ))}
-                {accounts.length === 0 && pool.ids.length === 0 ? (
-                  <p>{t("codexQuotaPool.noAccounts")}</p>
-                ) : null}
-              </div>
-            ) : watched.length ? (
-              <div className="codex-pool-rows" role="radiogroup" aria-label={t("codexQuotaPool.title")}>
-                {watched.map((account) => {
-                  const request = requests[account.id];
-                  const loading = request?.status === "loading";
-                  const quota = account.quota;
-                  const quotaError =
-                    account.quotaRefresh?.error ??
-                    (request?.status === "error" && (!quota || quota.fetchedAt < request.failedAt)
-                      ? request.message
-                      : undefined);
-                  const accountStatus =
-                    account.sharedSource?.online === false
-                      ? t("codexShare.offline")
-                      : account.quotaRefresh?.authRequired || !canUseOpenAIAccountCredentials(account)
-                        ? t(
-                            account.authState === "missing"
-                              ? "settings.openaiAccounts.codexNotLoggedIn"
-                              : "settings.openaiAccounts.reloginCodex",
-                          )
-                        : undefined;
-                  const nameId = `${radioName}-${account.id}`;
-                  return (
-                    <label className="codex-pool-row" key={account.id}>
-                      <input
-                        type="radio"
-                        name={radioName}
-                        checked={account.id === selectedId}
-                        disabled={switching}
-                        aria-labelledby={nameId}
-                        onChange={() => {
-                          setSelectedId(account.id);
-                          setSwitchError(undefined);
-                        }}
-                        onKeyDown={(event) => {
-                          if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
-                          event.preventDefault();
-                          void switchAccount(account);
-                        }}
-                      />
-                      <span className="codex-pool-account">
-                        <span className="codex-pool-identity">
-                          <strong id={nameId}>{account.name}</strong>
-                          {account.email && account.email !== account.name ? (
-                            <span>{account.email}</span>
-                          ) : null}
-                        </span>
-                        {account.id === currentAccountId ? (
-                          <span className="codex-pool-current">{t("codexQuotaPool.current")}</span>
-                        ) : null}
-                      </span>
-                      {quota && (quota.rateLimit.primaryWindow || quota.rateLimit.secondaryWindow) ? (
-                        <QuotaWindows quota={quota} now={now} />
-                      ) : (
-                        <span className="codex-pool-note">
-                          {t(
-                            loading
-                              ? "settings.openaiAccounts.quotaLoading"
-                              : quota
-                                ? "codexQuotaPool.noWindows"
-                                : "settings.openaiAccounts.quotaIdle",
-                          )}
-                        </span>
-                      )}
-                      {accountStatus ? <span className="codex-pool-note">{accountStatus}</span> : null}
-                      {quotaError ? (
-                        <span className="codex-pool-error" title={quotaError}>
-                          {t("settings.openaiAccounts.quotaError", { message: quotaError })}
-                        </span>
-                      ) : null}
-                    </label>
-                  );
-                })}
-              </div>
-            ) : (
-              <p>{t("codexQuotaPool.empty")}</p>
-            ))}
+          {!activeAccountsLoaded && !activeAccountsError ? <p role="status">{t("codexSwitch.loading")}</p> : null}
+          {activeAccountsLoaded && (editing ? renderEditChoices() : renderWatchedRows())}
         </div>
-        {!editing && watched.length > 0 ? (
+        {!editing && activeWatchedLength > 0 ? (
           <footer className="codex-pool-footer">
             {switchError ? (
               <p className="codex-pool-error" role="alert">
                 {switchError}
               </p>
+            ) : activeTabBlocked ? (
+              <p>{activeTabBlocked}</p>
+            ) : willSwitchHarness ? (
+              <p className="codex-pool-hint">
+                {t("codexQuotaPool.switchHarnessHint", { provider: activeProviderLabel })}
+              </p>
             ) : null}
-            {switchBlocked ? (
-              <p>{switchBlocked}</p>
-            ) : (
+            {!activeTabBlocked ? (
               <button
                 type="button"
                 className="settings-primary-button"
-                disabled={switching || !selected || !canSwitch(selected)}
+                disabled={switching || !canSwitchSelected}
                 onClick={() => {
-                  if (selected) void switchAccount(selected);
+                  if (activeSelectedId) void switchAccount(activeTab, activeSelectedId);
                 }}
               >
                 {switching ? (
@@ -481,7 +1111,7 @@ export function CodexQuotaPoolDialog({
                 )}
                 {t("codexQuotaPool.useAccount")}
               </button>
-            )}
+            ) : null}
           </footer>
         ) : null}
       </div>
