@@ -17,12 +17,12 @@ export async function listDiscoveredAntigravityAgents(options: {
   accountDir?: string;
   workspacePath?: string;
 } = {}): Promise<AntigravityAgentsListResult> {
-  const ordered: AntigravityAgentInfo[] = [];
+  const scanTasks: Array<Promise<AntigravityAgentInfo[]>> = [];
 
   if (options.accountDir?.trim()) {
     const accountDir = path.resolve(options.accountDir.trim());
     for (const rootRel of ANTIGRAVITY_ACCOUNT_AGENT_ROOTS) {
-      ordered.push(...(await scanAntigravityAgentsDir(path.join(accountDir, rootRel), "account", rootRel)));
+      scanTasks.push(scanAntigravityAgentsDir(path.join(accountDir, rootRel), "account", rootRel));
     }
   }
 
@@ -32,10 +32,12 @@ export async function listDiscoveredAntigravityAgents(options: {
     const chain = await resolveWorkspaceDiscoveryChain(resolvedWorkspace);
     for (const ancestor of chain) {
       for (const rootRel of ANTIGRAVITY_WORKSPACE_AGENT_ROOTS) {
-        ordered.push(...(await scanAntigravityAgentsDir(path.join(ancestor, rootRel), "project", rootRel)));
+        scanTasks.push(scanAntigravityAgentsDir(path.join(ancestor, rootRel), "project", rootRel));
       }
     }
   }
+
+  const ordered = (await Promise.all(scanTasks)).flat();
 
   return {
     ...(options.accountId ? { accountId: options.accountId } : {}),

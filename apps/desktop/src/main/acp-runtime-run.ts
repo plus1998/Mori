@@ -323,20 +323,28 @@ export async function startAcpThreadRunWithDriver(
         `[eco-acp] continue cold-start thread=${input.thread.id} reason=no_session_binding_before_first_agent_output\n`,
       );
     }
-    const mcpResources = await deps.resolveAcpMcpResources?.({
-      acpAgentId,
-      threadId: input.thread.id,
-      workspacePath: cwd,
-      prompt: input.prompt,
-    });
-    const resolvedPrompt = deps.resolvePromptImagesForMainContext
-      ? await deps.resolvePromptImagesForMainContext({
-          threadId: input.thread.id,
-          prompt: input.prompt,
-          ...(input.attachments?.length ? { attachments: input.attachments } : {}),
-          signal: controller.signal,
-        })
-      : input.prompt;
+    const accountId =
+      acpAgentId === "antigravity"
+        ? input.thread.runtimeConfig?.antigravityAccountId ?? ""
+        : input.thread.runtimeConfig?.cursorAccountId ?? "";
+    const [mcpResources, resolvedPrompt, initialAntigravityProxy, initialCursorProxy] = await Promise.all([
+      deps.resolveAcpMcpResources?.({
+        acpAgentId,
+        threadId: input.thread.id,
+        workspacePath: cwd,
+        prompt: input.prompt,
+      }),
+      deps.resolvePromptImagesForMainContext
+        ? deps.resolvePromptImagesForMainContext({
+            threadId: input.thread.id,
+            prompt: input.prompt,
+            ...(input.attachments?.length ? { attachments: input.attachments } : {}),
+            signal: controller.signal,
+          })
+        : Promise.resolve(input.prompt),
+      acpAgentId === "antigravity" ? deps.resolveAntigravityProxy?.(accountId) : Promise.resolve(undefined),
+      acpAgentId === "cursor" ? deps.resolveAcpCursorProxy?.(input.thread.id, accountId) : Promise.resolve(undefined),
+    ]);
     const promptAppend = mcpResources?.promptAppend?.trim();
     // agy dispatches native slash commands from the start of the user prompt.
     const antigravitySlashCommand = acpAgentId === "antigravity" && /^\/[\w-]+(?:\s|$)/u.test(resolvedPrompt.trimStart());
@@ -358,15 +366,26 @@ export async function startAcpThreadRunWithDriver(
       signal: controller.signal,
     });
     const { prepareAntigravity, resolveAntigravityProxy, resolveAcpCursorProxy } = deps;
+    let cachedInitialAntigravityProxy = initialAntigravityProxy;
+    let cachedInitialCursorProxy = initialCursorProxy;
+    let usedInitialProxy = false;
     const runOnce = async () => {
-      const accountId =
+      const antigravityProxy =
         acpAgentId === "antigravity"
-          ? input.thread.runtimeConfig?.antigravityAccountId ?? ""
-          : input.thread.runtimeConfig?.cursorAccountId ?? "";
-      const antigravityProxy = acpAgentId === "antigravity" ? await resolveAntigravityProxy?.(accountId) : undefined;
+          ? !usedInitialProxy
+            ? cachedInitialAntigravityProxy
+            : await resolveAntigravityProxy?.(accountId)
+          : undefined;
       const proxyEnv = antigravityProxy?.env;
       const cursorProxy =
-        acpAgentId === "cursor" ? await resolveAcpCursorProxy?.(input.thread.id, accountId) : undefined;
+        acpAgentId === "cursor"
+          ? !usedInitialProxy
+            ? cachedInitialCursorProxy
+            : await resolveAcpCursorProxy?.(input.thread.id, accountId)
+          : undefined;
+      usedInitialProxy = true;
+      cachedInitialAntigravityProxy = undefined;
+      cachedInitialCursorProxy = undefined;
       const model = acpAgentId === "antigravity"
         ? input.thread.runtimeConfig?.antigravityModelId
         : input.thread.runtimeConfig?.cursorModelId;

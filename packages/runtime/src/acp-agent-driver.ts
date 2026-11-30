@@ -1364,6 +1364,7 @@ export class AcpAgentDriver {
         const { sessionId, update } = params as { sessionId?: unknown; update?: { sessionUpdate?: unknown } };
         if (sessionId === connection.sessionId && update?.sessionUpdate === "config_option_update") {
           connection.sessionConfig = update;
+          return;
         }
         if (update?.sessionUpdate === "usage_update") {
           const turn = connection.turn;

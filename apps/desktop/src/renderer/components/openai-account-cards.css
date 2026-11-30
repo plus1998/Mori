@@ -15,6 +15,10 @@
     box-shadow: none;
     transition: border-color 150ms ease;
   }
+  & .codex-account-card:not(.has-open-popover) {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 172px;
+  }
   & .codex-account-card:hover {
     border-color: var(--border-strong);
     box-shadow: none;

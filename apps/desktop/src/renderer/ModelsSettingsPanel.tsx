@@ -28,6 +28,7 @@ import {
 import {
   type Dispatch,
   type DragEvent,
+  memo,
   type SetStateAction,
   Suspense,
   useCallback,
@@ -95,7 +96,7 @@ export type ModelsSettingsTab =
 
 type RuntimeConfigTab = "defaults" | "prompt" | "orchestration";
 
-interface ModelsSettingsPanelProps {
+export interface ModelsSettingsPanelProps {
   settings: ModelSettingsSnapshot;
   mcpServers?: McpServerConfigView[] | undefined;
   skillsSnapshot?: SkillsListResult | undefined;
@@ -104,6 +105,7 @@ interface ModelsSettingsPanelProps {
   initialChatGptAccountId?: string | undefined;
   onInitialChatGptAccountHandled?: (() => void) | undefined;
   mode?: "agentBuilder" | "providerSettings" | undefined;
+  antigravityAvailable?: boolean | undefined;
   hideCategoryTabs?: boolean | undefined;
   heading?: string | undefined;
   onSettingsChange: (settings: ModelSettingsSnapshot) => void;
@@ -215,7 +217,87 @@ function providerBrandPresentation(
   return providerProtocolPresentation(provider, translate);
 }
 
-export function ModelsSettingsPanel({
+const ChatGptTabMenuButton = memo(function ChatGptTabMenuButton({
+  activeTab,
+  tabs,
+  onSelectTab,
+}: {
+  activeTab: ModelsSettingsTab;
+  tabs: ReadonlyArray<{ id: ModelsSettingsTab; label: string }>;
+  onSelectTab: (tab: ModelsSettingsTab) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const active = tabs.some((tab) => tab.id === activeTab);
+
+  useEffect(() => {
+    setOpen(false);
+  }, [activeTab]);
+
+  useEffect(() => {
+    if (!open) return;
+    function dismissOutside(event: PointerEvent) {
+      if (event.target instanceof Node && !menuRef.current?.contains(event.target)) setOpen(false);
+    }
+    document.addEventListener("pointerdown", dismissOutside);
+    return () => document.removeEventListener("pointerdown", dismissOutside);
+  }, [open]);
+
+  return (
+    <div
+      ref={menuRef}
+      className="models-settings-tab-group"
+      onBlur={(event) => {
+        if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setOpen(false);
+      }}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || !open) return;
+        event.stopPropagation();
+        triggerRef.current?.focus();
+        setOpen(false);
+      }}
+    >
+      <button
+        ref={triggerRef}
+        type="button"
+        role="tab"
+        aria-selected={active}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        className={active ? "models-settings-tab active" : "models-settings-tab"}
+        onClick={() => setOpen((current) => !current)}
+      >
+        <img className="models-settings-tab-icon" src="./provider-icons/openai.svg" alt="" width="14" height="14" />
+        <span>ChatGPT</span>
+        <ChevronDown size={13} />
+      </button>
+      {open && (
+        <div className="codex-account-actions-menu models-settings-tab-menu" role="menu" aria-label="ChatGPT">
+          {tabs.map((option) => (
+            <button
+              key={option.id}
+              type="button"
+              role="menuitemradio"
+              aria-checked={activeTab === option.id}
+              className="codex-account-actions-menu-item"
+              onClick={() => {
+                onSelectTab(option.id);
+                setOpen(false);
+                triggerRef.current?.focus();
+              }}
+            >
+              <span>{option.label}</span>
+              {activeTab === option.id && <Check size={14} />}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+});
+
+export const ModelsSettingsPanel = memo(function ModelsSettingsPanel({
   settings,
   mcpServers = [],
   skillsSnapshot,
@@ -224,6 +306,7 @@ export function ModelsSettingsPanel({
   initialChatGptAccountId,
   onInitialChatGptAccountHandled,
   mode = "agentBuilder",
+  antigravityAvailable: antigravityAvailableProp,
   hideCategoryTabs = false,
   heading,
   onSettingsChange,
@@ -245,11 +328,8 @@ export function ModelsSettingsPanel({
   onSyncDomain,
 }: ModelsSettingsPanelProps) {
   const { t } = useTranslation();
-  const [antigravityAvailable, setAntigravityAvailable] = useState(false);
-  useEffect(() => {
-    if (mode !== "providerSettings") return;
-    void window.eco?.getCoreAvailability?.().then(value => setAntigravityAvailable(value.antigravity?.available === true)).catch(() => {});
-  }, [mode]);
+  const [probedAntigravityAvailable, setProbedAntigravityAvailable] = useState(false);
+  const antigravityAvailable = antigravityAvailableProp ?? probedAntigravityAvailable;
   const providerSettingsTabItems: Array<{ id: ModelsSettingsTab; label: string; icon?: string }> = [
     { id: "providers", label: t("settings.providers") },
     {
@@ -280,19 +360,21 @@ export function ModelsSettingsPanel({
       ? providerSettingsTabItems.some((tab) => tab.id === initialTab) ? initialTab : "providers"
       : initialTab === "providers" ? "subagents" : initialTab;
   const [activeTab, setActiveTab] = useState<ModelsSettingsTab>(resolvedInitialTab);
-  const [chatgptMenuOpen, setChatgptMenuOpen] = useState(false);
-  const chatgptMenuRef = useRef<HTMLDivElement>(null);
-  const chatgptTriggerRef = useRef<HTMLButtonElement>(null);
-  const chatgptTabs = providerSettingsTabItems.filter(tab => tab.id === "openaiAccounts" || tab.id === "chatgptAccounts");
-  const chatgptTabActive = chatgptTabs.some(tab => tab.id === activeTab);
   useEffect(() => {
-    if (!chatgptMenuOpen) return;
-    function dismissOutside(event: PointerEvent) {
-      if (event.target instanceof Node && !chatgptMenuRef.current?.contains(event.target)) setChatgptMenuOpen(false);
-    }
-    document.addEventListener("pointerdown", dismissOutside);
-    return () => document.removeEventListener("pointerdown", dismissOutside);
-  }, [chatgptMenuOpen]);
+    if (antigravityAvailableProp !== undefined || mode !== "providerSettings" || activeTab !== "antigravityAccounts") return;
+    let cancelled = false;
+    void window.eco?.getCoreAvailability?.()
+      .then((value) => { if (!cancelled) setProbedAntigravityAvailable(value.antigravity?.available === true); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [antigravityAvailableProp, mode, activeTab]);
+  const chatgptTabs = useMemo(
+    () => [
+      { id: "openaiAccounts" as ModelsSettingsTab, label: t("settings.models.tab.openaiAccounts") },
+      { id: "chatgptAccounts" as ModelsSettingsTab, label: t("settings.models.tab.chatgptAccounts") },
+    ],
+    [t],
+  );
   const openAIAccountsData = useOpenAIAccountsData(mode === "providerSettings" || activeTab === "openaiAccounts");
   const [cursorKeysRevision, setCursorKeysRevision] = useState(0);
   const [runtimeConfigTab, setRuntimeConfigTab] = useState<RuntimeConfigTab>("defaults");
@@ -415,19 +497,27 @@ export function ModelsSettingsPanel({
   }, [onSettingsChange]);
 
   useEffect(() => {
-    if (!window.eco?.listModelsDevModels) {
+    if (!providerModalOpen || !window.eco?.listModelsDevModels) {
       return;
     }
     if (modelsDevOptions.length > 0 || modelsDevLoading) {
       return;
     }
+    let cancelled = false;
     setModelsDevLoading(true);
     window.eco
       .listModelsDevModels()
-      .then((options) => setModelsDevOptions(options))
+      .then((options) => {
+        if (!cancelled) setModelsDevOptions(options);
+      })
       .catch(() => {})
-      .finally(() => setModelsDevLoading(false));
-  }, [modelsDevOptions.length, modelsDevLoading]);
+      .finally(() => {
+        if (!cancelled) setModelsDevLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [providerModalOpen, modelsDevOptions.length, modelsDevLoading]);
 
   const fetchModels = useCallback(
     async (target: ProviderConfigInput) => {
@@ -729,35 +819,12 @@ export function ModelsSettingsPanel({
           aria-label={t("settings.models.providerCategories")}
         >
           {providerSettingsTabItems.filter(tab => tab.id !== "chatgptAccounts").map((tab) => tab.id === "openaiAccounts" ? (
-            <div key={tab.id} ref={chatgptMenuRef} className="models-settings-tab-group" onBlur={event => {
-              if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setChatgptMenuOpen(false);
-            }} onKeyDown={event => {
-              if (event.key !== "Escape" || !chatgptMenuOpen) return;
-              event.stopPropagation();
-              chatgptTriggerRef.current?.focus();
-              setChatgptMenuOpen(false);
-            }}>
-              <button ref={chatgptTriggerRef} type="button" role="tab" aria-selected={chatgptTabActive} aria-haspopup="menu"
-                aria-expanded={chatgptMenuOpen} className={chatgptTabActive ? "models-settings-tab active" : "models-settings-tab"}
-                onClick={() => setChatgptMenuOpen(open => !open)}>
-                <img className="models-settings-tab-icon" src="./provider-icons/openai.svg" alt="" width="14" height="14" />
-                <span>ChatGPT</span><ChevronDown size={13} />
-              </button>
-              {chatgptMenuOpen && (
-                <div className="codex-account-actions-menu models-settings-tab-menu" role="menu" aria-label="ChatGPT">
-                  {chatgptTabs.map(option => (
-                    <button key={option.id} type="button" role="menuitemradio" aria-checked={activeTab === option.id}
-                      className="codex-account-actions-menu-item" onClick={() => {
-                        setActiveTab(option.id);
-                        setChatgptMenuOpen(false);
-                        chatgptTriggerRef.current?.focus();
-                      }}>
-                      <span>{option.label}</span>{activeTab === option.id && <Check size={14} />}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
+            <ChatGptTabMenuButton
+              key={tab.id}
+              activeTab={activeTab}
+              tabs={chatgptTabs}
+              onSelectTab={setActiveTab}
+            />
           ) : (
             <button
               key={tab.id}
@@ -765,7 +832,7 @@ export function ModelsSettingsPanel({
               role="tab"
               aria-selected={activeTab === tab.id}
               className={activeTab === tab.id ? "models-settings-tab active" : "models-settings-tab"}
-              onClick={() => { setChatgptMenuOpen(false); setActiveTab(tab.id); }}
+              onClick={() => setActiveTab(tab.id)}
             >
               {tab.icon ? <img className="models-settings-tab-icon" src={tab.icon} alt="" width="14" height="14" /> : null}
               {tab.id === "providers" && <Settings2 className="models-settings-tab-icon" size={14} aria-hidden="true" />}
@@ -1148,7 +1215,7 @@ export function ModelsSettingsPanel({
 
     </div>
   );
-}
+});
 
 function ProviderEditorModal({
   form,

@@ -2384,7 +2384,10 @@ function App() {
   const [cancelBusy, setCancelBusy] = useState(false);
   const [composerRuntimeConfig, setComposerRuntimeConfig] = useState<ThreadRuntimeConfig | null>(null);
   const [antigravityAccounts, setAntigravityAccounts] = useState<import("../shared/ipc").AntigravityAccount[]>([]);
+  const [antigravityAccountsLoaded, setAntigravityAccountsLoaded] = useState(false);
   const [draftAntigravityAccountId, setDraftAntigravityAccountId] = useState<string>();
+  const antigravitySwitchRequestRef = useRef(0);
+  const openCenterServerSettings = useCallback(() => setSettingsSection("centerServer"), []);
   const [draftAntigravityModels, setDraftAntigravityModels] = useState<Record<string, {
     modelId: string;
     thinkingLevel?: string;
@@ -3110,6 +3113,10 @@ function App() {
 
       if (event.titleGenerating !== undefined) {
         setTitleGeneratingThreadIds((current) => {
+          const already = current.has(event.threadId);
+          if (Boolean(event.titleGenerating) === already) {
+            return current;
+          }
           const next = new Set(current);
           if (event.titleGenerating) {
             next.add(event.threadId);
@@ -3121,11 +3128,15 @@ function App() {
       }
 
       if (event.title) {
-        setThreads((current) =>
-          current.map((thread) =>
+        setThreads((current) => {
+          const target = current.find((thread) => thread.id === event.threadId);
+          if (!target || target.title === event.title) {
+            return current;
+          }
+          return current.map((thread) =>
             thread.id === event.threadId ? { ...thread, title: event.title ?? thread.title } : thread,
-          ),
-        );
+          );
+        });
         if (event.type === "thread.title_updated" || event.type === "thread.title_delta") {
           return;
         }
@@ -3239,9 +3250,15 @@ function App() {
 
       if (event.externalSessionId) {
         const externalSessionId = event.externalSessionId;
-        setThreads((current) =>
-          current.map((thread) => (thread.id === event.threadId ? { ...thread, externalSessionId } : thread)),
-        );
+        setThreads((current) => {
+          const target = current.find((thread) => thread.id === event.threadId);
+          if (!target || target.externalSessionId === externalSessionId) {
+            return current;
+          }
+          return current.map((thread) =>
+            thread.id === event.threadId ? { ...thread, externalSessionId } : thread,
+          );
+        });
       }
 
       if (event.type === "bash_approval.requested" && event.bashApproval) {
@@ -3583,10 +3600,16 @@ function App() {
           if (cancelled) {
             return;
           }
-          setFollowUpsByThread((current) => ({
-            ...current,
-            [selectedThreadId]: mergeThreadFollowUps(current[selectedThreadId] ?? [], result.followUps),
-          }));
+          setFollowUpsByThread((current) => {
+            const existing = current[selectedThreadId];
+            if (result.followUps.length === 0 && (!existing || existing.length === 0)) {
+              return current;
+            }
+            return {
+              ...current,
+              [selectedThreadId]: mergeThreadFollowUps(existing ?? [], result.followUps),
+            };
+          });
         });
       }
     }
@@ -4181,8 +4204,12 @@ function App() {
       .then((artifacts) => {
         if (cancelled) return;
         setTtsArtifactsByThread((current) => {
+          const existing = current[selectedThreadId];
+          if (artifacts.length === 0 && (!existing || existing.length === 0)) {
+            return current;
+          }
           const byId = new Map(artifacts.map((artifact) => [artifact.id, artifact]));
-          for (const artifact of current[selectedThreadId] ?? []) {
+          for (const artifact of existing ?? []) {
             if (!byId.has(artifact.id) || artifact.updatedAt > byId.get(artifact.id)!.updatedAt)
               byId.set(artifact.id, artifact);
           }
@@ -4221,7 +4248,13 @@ function App() {
       .listImageGenerationArtifacts(selectedThreadId)
       .then((artifacts) => {
         if (!cancelled) {
-          setImageArtifactsByThread((current) => ({ ...current, [selectedThreadId]: artifacts }));
+          setImageArtifactsByThread((current) => {
+            const existing = current[selectedThreadId];
+            if (artifacts.length === 0 && (!existing || existing.length === 0)) {
+              return current;
+            }
+            return { ...current, [selectedThreadId]: artifacts };
+          });
         }
       })
       .catch((caught) => {
@@ -4239,12 +4272,19 @@ function App() {
       .listImageDisplayArtifacts(selectedThreadId)
       .then((artifacts) => {
         if (!cancelled) {
-          setImageDisplayArtifactsByThread((current) => ({
-            ...current,
-            [selectedThreadId]: artifacts.filter(
+          setImageDisplayArtifactsByThread((current) => {
+            const filtered = artifacts.filter(
               (artifact) => !deletedImageDisplayArtifactIdsRef.current.has(artifact.id),
-            ),
-          }));
+            );
+            const existing = current[selectedThreadId];
+            if (filtered.length === 0 && (!existing || existing.length === 0)) {
+              return current;
+            }
+            return {
+              ...current,
+              [selectedThreadId]: filtered,
+            };
+          });
         }
       })
       .catch((caught) => {
@@ -4262,10 +4302,16 @@ function App() {
       .listHtmlHostArtifacts(selectedThreadId)
       .then((artifacts) => {
         if (!cancelled) {
-          setHtmlHostArtifactsByThread((current) => ({
-            ...current,
-            [selectedThreadId]: artifacts,
-          }));
+          setHtmlHostArtifactsByThread((current) => {
+            const existing = current[selectedThreadId];
+            if (artifacts.length === 0 && (!existing || existing.length === 0)) {
+              return current;
+            }
+            return {
+              ...current,
+              [selectedThreadId]: artifacts,
+            };
+          });
         }
       })
       .catch((caught) => {
@@ -5477,12 +5523,21 @@ function App() {
     (activeThread ? activeThread.acpAgentId === "antigravity" : Boolean(draftAntigravityAccountId));
   const composerAntigravityAccountId = activeThread ? activeThread.runtimeConfig?.antigravityAccountId : draftAntigravityAccountId;
   useEffect(() => {
-    if (!workflowSettings.defaultAntigravityAccountId || !window.eco) return;
+    if (!window.eco?.listAntigravityAccounts) {
+      setAntigravityAccountsLoaded(true);
+      return;
+    }
     let cancelled = false;
     void window.eco.listAntigravityAccounts().then(accounts => {
-      if (!cancelled) setAntigravityAccounts(accounts);
+      if (!cancelled) {
+        setAntigravityAccounts(accounts);
+        setAntigravityAccountsLoaded(true);
+      }
     }).catch(caught => {
-      if (!cancelled) setError(errorMessage(caught));
+      if (!cancelled) {
+        setAntigravityAccountsLoaded(true);
+        if (workflowSettings.defaultAntigravityAccountId) setError(errorMessage(caught));
+      }
     });
     return () => { cancelled = true; };
   }, [workflowSettings.defaultAntigravityAccountId]);
@@ -6330,18 +6385,42 @@ function App() {
 
   const planFailureMessage = activeThread ? extractPlanFailureMessage(activeThread.message) : undefined;
 
+  const composerDraftInFlightRef = useRef(
+    new Map<string, ReturnType<NonNullable<typeof window.eco>["getComposerDraft"]>>(),
+  );
+  const fetchComposerDraftDeduped = useCallback((contextKey: string) => {
+    const api = window.eco;
+    if (!api?.getComposerDraft) return Promise.resolve(undefined);
+    const existing = composerDraftInFlightRef.current.get(contextKey);
+    if (existing) return existing;
+    const request = api.getComposerDraft(contextKey).finally(() => {
+      if (composerDraftInFlightRef.current.get(contextKey) === request) {
+        composerDraftInFlightRef.current.delete(contextKey);
+      }
+    });
+    composerDraftInFlightRef.current.set(contextKey, request);
+    return request;
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
-    setNewThreadWorktree(undefined);
-    setDraftWorktreeReadyKey(undefined);
-    setDraftWorktreeError(undefined);
-    if (!composerContextKey?.startsWith("landing:")) return;
+    setNewThreadWorktree((current) => (current === undefined ? current : undefined));
+    setDraftWorktreeError((current) => (current === undefined ? current : undefined));
+    if (!composerContextKey?.startsWith("landing:")) {
+      setDraftWorktreeReadyKey((current) => (current === undefined ? current : undefined));
+      return;
+    }
     const key = composerContextKey;
+    if (key in draftWorktreeBindingsRef.current && !draftWorktreeBindingsRef.current[key]) {
+      setDraftWorktreeReadyKey((current) => (current === key ? current : key));
+      return;
+    }
+    setDraftWorktreeReadyKey((current) => (current === undefined ? current : undefined));
     async function restoreWorktreeBinding() {
       const api = window.eco;
       if (!api) throw new Error("无法恢复草稿工作位置：桌面 API 不可用。");
       if (!(key in draftWorktreeBindingsRef.current)) {
-        const draft = await api.getComposerDraft(key);
+        const draft = await fetchComposerDraftDeduped(key);
         if (cancelled) return;
         // A selection made while loading takes precedence over the persisted draft.
         if (!(key in draftWorktreeBindingsRef.current))
@@ -6362,7 +6441,7 @@ function App() {
       if (!cancelled) { setDraftWorktreeError(errorMessage(caught)); setDraftWorktreeReadyKey(key); }
     });
     return () => { cancelled = true; };
-  }, [composerContextKey]);
+  }, [composerContextKey, fetchComposerDraftDeduped]);
 
   function selectDraftProjectMode(mode: typeof newThreadDevelopmentMode): void {
     const key = composerContextKeyRef.current;
@@ -6421,8 +6500,7 @@ function App() {
         composerContextKey &&
         typeof window.eco?.getComposerDraft === "function"
       ) {
-        void window.eco
-          .getComposerDraft(composerContextKey)
+        void fetchComposerDraftDeduped(composerContextKey)
           .then((persisted) => {
             if (
               requestId !== composerDraftLoadRequestRef.current ||
@@ -11620,28 +11698,47 @@ function App() {
 
   async function selectAntigravityHarness(asDefault = false) {
     if (!window.eco) return;
+    const requestId = ++antigravitySwitchRequestRef.current;
+    const preferredId = draftAntigravityAccountId ?? workflowSettings.defaultAntigravityAccountId;
+    const pickConnected = (list: readonly import("../shared/ipc").AntigravityAccount[]) =>
+      list.find(item => item.connected && item.id === preferredId)
+      ?? list.find(item => item.connected);
+    const cachedAvailability = coreAvailability ?? coreAvailabilityProbe.current.cached?.snapshot;
+    const antigravityAlreadyAvailable = cachedAvailability?.antigravity?.available === true;
+    const cachedAccount = pickConnected(antigravityAccounts);
+    const switchedOptimistically = !asDefault && antigravityAlreadyAvailable && Boolean(cachedAccount);
+    if (switchedOptimistically && cachedAccount) {
+      setDraftAntigravityAccountId(cachedAccount.id);
+      setNewThreadCoreKind("acp");
+    }
     if (asDefault) setAcpEnableInFlight(true);
     try {
       const [accounts, availability] = await Promise.all([
         window.eco.listAntigravityAccounts(),
-        refreshCoreAvailability({ reportError: asDefault }),
+        antigravityAlreadyAvailable
+          ? Promise.resolve(cachedAvailability)
+          : refreshCoreAvailability({ reportError: asDefault }),
       ]);
+      if (antigravitySwitchRequestRef.current !== requestId) return;
       setAntigravityAccounts(accounts);
-      const preferredId = draftAntigravityAccountId ?? workflowSettings.defaultAntigravityAccountId;
-      const account = accounts.find(item => item.connected && item.id === preferredId)
-        ?? accounts.find(item => item.connected);
+      const account = pickConnected(accounts);
       if (!account || availability?.antigravity?.available !== true) {
+        if (switchedOptimistically) {
+          setDraftAntigravityAccountId(undefined);
+        }
         openProviderSettings("antigravityAccounts");
         return;
       }
       if (asDefault) {
         await saveDefaultCoreKind("acp", "antigravity", account.id);
-      } else {
+      } else if (!switchedOptimistically || account.id !== cachedAccount?.id) {
         setDraftAntigravityAccountId(account.id);
         setNewThreadCoreKind("acp");
       }
     } catch (caught) {
-      setError(errorMessage(caught));
+      if (antigravitySwitchRequestRef.current === requestId) {
+        setError(errorMessage(caught));
+      }
     } finally {
       if (asDefault) setAcpEnableInFlight(false);
     }
@@ -13991,7 +14088,8 @@ function App() {
                               accountId={composerPickerModel?.providerId === "openai" ? composerPickerModel.accountId : undefined}
                               threads={activeThread ? [activeThread] : []}
                             />
-                          ) : composerAntigravity && composerAntigravityAccountId ? (
+                          ) : composerAntigravity && composerAntigravityAccountId &&
+                              (antigravityAccountsLoaded || Boolean(activeThread?.runtimeConfig?.antigravityLoginGeneration ?? antigravityLoginGeneration)) ? (
                             <AntigravityQuotaControl
                               key={JSON.stringify([composerAntigravityAccountId, activeThread?.runtimeConfig?.antigravityLoginGeneration ?? antigravityLoginGeneration])}
                               accountId={composerAntigravityAccountId}
@@ -14614,10 +14712,13 @@ function App() {
             onDismissAttentionItems={sidebarAttentionDismissals.dismiss}
             attentionDismissalError={sidebarAttentionDismissals.error}
             onChange={(coreKind) => {
+              antigravitySwitchRequestRef.current += 1;
               setDraftAntigravityAccountId(undefined);
               if (coreKind === "acp") {
                 setNewThreadCoreKind("acp");
-                void refreshCoreAvailability({ reportError: true });
+                if (coreAvailability?.cursor.available !== true) {
+                  void refreshCoreAvailability({ reportError: true });
+                }
                 return;
               }
               setNewThreadCoreKind(coreKind);
@@ -15828,9 +15929,10 @@ function App() {
                       settings={settings}
                       defaultCoreKind={workflowSettings.defaultCoreKind}
                       mode="providerSettings"
+                      antigravityAvailable={coreAvailability?.antigravity?.available === true}
                       projects={projects}
                       currentProjectPath={currentProjectPath}
-                      onOpenConnection={() => setSettingsSection("centerServer")}
+                      onOpenConnection={openCenterServerSettings}
                       initialTab={modelsSettingsTab}
                       busy={isSavingSettings}
                       onSettingsChange={setSettings}

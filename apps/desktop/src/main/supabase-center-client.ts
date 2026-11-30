@@ -198,6 +198,7 @@ export class SupabaseCenterDesktopClient implements DesktopEventCenterSink {
   private intentionallyStopped = true;
   private connectInFlight: Promise<void> | undefined;
   private accessTokenRefreshInFlight: Promise<string> | undefined;
+  private htmlHostingRefreshInFlight: Promise<HtmlHostingCapability> | undefined;
   private reconnectTimer: { cancel(): void } | undefined;
   private accessTokenRefreshTimer: { cancel(): void } | undefined;
   private reconnectAttempts = 0;
@@ -286,24 +287,45 @@ export class SupabaseCenterDesktopClient implements DesktopEventCenterSink {
         detail: "Supabase Center is not connected.",
       });
     }
-    if (
-      !options?.force &&
+    const hasVerifiedCache =
       this.htmlHostingCapability.reason !== "unchecked" &&
-      this.htmlHostingCapability.checkedAt
-    ) {
-      const age = this.now().getTime() - Date.parse(this.htmlHostingCapability.checkedAt);
+      Boolean(this.htmlHostingCapability.checkedAt);
+    if (!options?.force && hasVerifiedCache) {
+      const age = this.now().getTime() - Date.parse(this.htmlHostingCapability.checkedAt!);
       if (Number.isFinite(age) && age >= 0 && age < 5 * 60_000) {
         return this.htmlHostingCapability;
       }
+      // Return the last verified capability immediately and refresh in the background so
+      // new conversations never stall waiting on a remote Supabase probe after the 5m TTL.
+      void this.probeHtmlHostingCapabilityDeduped(settings.supabaseUrl, settings.anonKey).catch(() => {});
+      return this.htmlHostingCapability;
     }
-    const { probeHtmlHostingCapability } = await import("./html-host-store");
-    return this.setHtmlHostingCapability(
-      await probeHtmlHostingCapability({
-        supabaseUrl: settings.supabaseUrl,
-        anonKey: settings.anonKey,
-        fetchImpl: this.fetchImpl as typeof fetch,
-      }),
-    );
+    return this.probeHtmlHostingCapabilityDeduped(settings.supabaseUrl, settings.anonKey);
+  }
+
+  private probeHtmlHostingCapabilityDeduped(
+    supabaseUrl: string,
+    anonKey: string,
+  ): Promise<HtmlHostingCapability> {
+    if (this.htmlHostingRefreshInFlight) {
+      return this.htmlHostingRefreshInFlight;
+    }
+    const request = (async () => {
+      const { probeHtmlHostingCapability } = await import("./html-host-store");
+      return this.setHtmlHostingCapability(
+        await probeHtmlHostingCapability({
+          supabaseUrl,
+          anonKey,
+          fetchImpl: this.fetchImpl as typeof fetch,
+        }),
+      );
+    })().finally(() => {
+      if (this.htmlHostingRefreshInFlight === request) {
+        this.htmlHostingRefreshInFlight = undefined;
+      }
+    });
+    this.htmlHostingRefreshInFlight = request;
+    return request;
   }
 
   private setHtmlHostingCapability(capability: HtmlHostingCapability): HtmlHostingCapability {

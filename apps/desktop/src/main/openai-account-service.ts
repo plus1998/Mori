@@ -420,12 +420,35 @@ export class OpenAIAccountService {
   }
 
   async listLocalAccounts(): Promise<OpenAIAccount[]> {
-    return this.getStore().list().map((account) => {
-      const authState = this.accountAuthState(account.id, account.authJson);
+    const store = this.getStore();
+    const rejectedFingerprints = store.listRejectedCredentialFingerprints();
+    const now = Date.now();
+    return store.list().map((account) => {
+      let authState: OpenAIAccount["authState"] = "missing";
       let lastLogin: string | undefined;
+      let quotaRefresh: ReturnType<OpenAIAccountService["quotaState"]>;
       if (account.authJson) {
-        const auth = JSON.parse(account.authJson) as { last_refresh?: unknown };
-        if (typeof auth.last_refresh === "string") lastLogin = auth.last_refresh;
+        const fingerprint = contentFingerprint(account.authJson);
+        const parsedAuth = parseAuthJson(account.authJson);
+        if (typeof parsedAuth.last_refresh === "string") lastLogin = parsedAuth.last_refresh;
+        if (rejectedFingerprints.get(account.id) === fingerprint) {
+          authState = "reauthorization_required";
+        } else if (this.refreshingAccounts.has(account.id)) {
+          authState = "refreshing";
+        } else {
+          const tokens = typeof parsedAuth.tokens === "object" && parsedAuth.tokens !== null
+            ? (parsedAuth.tokens as Record<string, unknown>)
+            : undefined;
+          const accessToken = (tokens?.access_token ?? parsedAuth.access_token) as string;
+          const expiresAt = decodeJwtExpiry(accessToken);
+          if (expiresAt !== undefined && expiresAt * 1000 <= now) {
+            const refreshToken = tokens?.refresh_token ?? parsedAuth.refresh_token;
+            authState = typeof refreshToken === "string" && refreshToken.trim() ? "refreshable" : "expired";
+          } else {
+            authState = "configured";
+          }
+        }
+        quotaRefresh = this.quotaRefreshPolicy.state(account.id, fingerprint);
       }
       const hasProfileData = Boolean(account.email || account.password || account.pickupUrl || account.twoFactorSecret);
       return {
@@ -434,7 +457,7 @@ export class OpenAIAccountService {
         createdAt: account.createdAt,
         isLoggedIn: authState === "configured",
         webAuthState: account.webAuth
-          ? account.webAuth.expiresAt > Date.now() + 60_000 ? "configured" : "refreshable"
+          ? account.webAuth.expiresAt > now + 60_000 ? "configured" : "refreshable"
           : account.webAuthError ? "reauthorization_required" : "missing",
         ...(account.webAuthError ? { webAuthError: account.webAuthError } : {}),
         authState,
@@ -445,7 +468,7 @@ export class OpenAIAccountService {
         ...(account.proxyUrl ? { proxyUrl: account.proxyUrl } : {}),
         ...(lastLogin ? { lastLogin } : {}),
         ...(account.quota ? { quota: account.quota } : {}),
-        ...(this.quotaState(account.id, account.authJson) ? { quotaRefresh: this.quotaState(account.id, account.authJson)! } : {}),
+        ...(quotaRefresh ? { quotaRefresh } : {}),
         imageGenerationEnabled: account.imageGenerationEnabled ?? false,
         ...(account.imageQuota ? { imageQuota: account.imageQuota } : {}),
         ...(account.subscription ? { subscription: account.subscription } : {}),

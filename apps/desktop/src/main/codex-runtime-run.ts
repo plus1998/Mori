@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -107,6 +107,7 @@ import { ensureGlobalEcoGateway } from "./eco-gateway-lifecycle";
 import { assertEcoHttpMcpServersReachable } from "./mcp-streamable-http";
 import {
   probeCliVersionExecutable,
+  readCliVersionOutputAsync,
   readElectronResourcesPath,
   resolvePackagedCodexExecutableCandidate,
 } from "./packaged-runtime-executables";
@@ -1067,6 +1068,91 @@ export function resolveCodexExecutable(): string | undefined {
 
 export function isCodexCliAvailable(): boolean {
   return resolveCodexExecutable() !== undefined;
+}
+
+async function probeRunnableCodexExecutableAsync(
+  filePath: string,
+): Promise<{ available: true; executable: string; version?: string } | undefined> {
+  if (!isExecutableFile(filePath)) {
+    return undefined;
+  }
+  const result = await readCliVersionOutputAsync(filePath);
+  if (!result.ok) {
+    return undefined;
+  }
+  return {
+    available: true,
+    executable: filePath,
+    ...(result.version ? { version: result.version } : {}),
+  };
+}
+
+function resolveCodexExecutableFromPathAsync(): Promise<string | undefined> {
+  const command = process.platform === "win32" ? "where" : "which";
+  return new Promise((resolve) => {
+    try {
+      execFile(
+        command,
+        ["codex"],
+        { encoding: "utf8", timeout: 5_000, windowsHide: true },
+        (error, stdout) => {
+          if (error) {
+            resolve(undefined);
+            return;
+          }
+          const resolved = String(stdout ?? "")
+            .split(/\r?\n/)
+            .map((line) => line.trim())
+            .find(Boolean);
+          resolve(resolved);
+        },
+      );
+    } catch {
+      resolve(undefined);
+    }
+  });
+}
+
+export async function probeCodexCliAsync(): Promise<{
+  available: boolean;
+  executable?: string;
+  version?: string;
+}> {
+  const fromEnv = process.env.CODEX_EXECUTABLE?.trim();
+  if (fromEnv) {
+    const probed = await probeRunnableCodexExecutableAsync(fromEnv);
+    if (probed) return probed;
+  }
+
+  const resourcesPath = readElectronResourcesPath();
+  const packaged = resolvePackagedCodexExecutableCandidate({
+    resourcesPath,
+  });
+  if (packaged) {
+    const probed = await probeRunnableCodexExecutableAsync(packaged);
+    if (probed) return probed;
+  }
+  if (resourcesPath && fs.existsSync(path.join(resourcesPath, "app.asar"))) {
+    return { available: false };
+  }
+
+  for (const candidate of getProjectCodexCandidates()) {
+    const probed = await probeRunnableCodexExecutableAsync(candidate);
+    if (probed) return probed;
+  }
+
+  for (const candidate of LOCAL_CODEX_CANDIDATES) {
+    const probed = await probeRunnableCodexExecutableAsync(candidate);
+    if (probed) return probed;
+  }
+
+  const fromPath = await resolveCodexExecutableFromPathAsync();
+  if (fromPath) {
+    const probed = await probeRunnableCodexExecutableAsync(fromPath);
+    if (probed) return probed;
+  }
+
+  return { available: false };
 }
 
 export async function listCodexModels(modelProvider?: string): Promise<CodexModelCatalogEntryView[]> {

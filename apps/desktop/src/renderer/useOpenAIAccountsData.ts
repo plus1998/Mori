@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { OpenAIAccount } from "../shared/openai-account";
 
 export interface OpenAIAccountsData {
@@ -41,5 +41,5 @@ export function useOpenAIAccountsData(enabled = true): OpenAIAccountsData {
     };
   }, [enabled, eco, refresh]);
 
-  return { accounts, error, refresh };
+  return useMemo(() => ({ accounts, error, refresh }), [accounts, error, refresh]);
 }

@@ -230,14 +230,13 @@ import {
   requiredConversationV2Integer,
   requiredConversationV2String,
 } from "./conversation-v2-request";
-import { getClaudeVersion, getCodexVersion, getCursorVersion } from "./core-version";
+import { getAntigravityVersionAsync, getClaudeVersionAsync, getCursorVersionAsync } from "./core-version";
 import { applyDesktopDisplayName, configureDesktopIdentity } from "./desktop-app-identity";
 import { ensureDesktopPath } from "./fix-desktop-path";
 import { ImageViewReadError, readImageViewFile } from "./image-view-reader";
 import { buildApplicationMenuTemplate } from "./native-menu";
 import { isReloadShortcutInput } from "./packaged-window-shortcuts";
 import {
-  readCliVersionOutput,
   readElectronResourcesPath,
   resolvePackagedClaudeExecutableCandidate,
   resolveDevClaudeExecutable,
@@ -752,6 +751,7 @@ import {
   isCodexThreadForkPrepared,
   getCodexTurnRouteRegistry,
   isCodexCliAvailable,
+  probeCodexCliAsync,
   queryCodexThreadStatusForEcoThread,
   registerResolvedCodexGatewayTurnRoute,
   resolveCodexExecutable,
@@ -1186,7 +1186,11 @@ import {
 } from "./thread-runtime-routes";
 import { createThreadSdkTaskRuntime } from "./thread-sdk-task-runtime";
 import { createCursorApiKeyStore, type CursorApiKeyStore, type CursorCredential } from "./cursor-api-key-store";
-import { AntigravityAccounts, findAntigravityExecutable, isAntigravityAccountId } from "./antigravity-accounts";
+import {
+  AntigravityAccounts,
+  findAntigravityExecutableAsync,
+  isAntigravityAccountId,
+} from "./antigravity-accounts";
 import {
   isAntigravityExternalTerminalId,
   launchAntigravityExternalTerminal,
@@ -6532,7 +6536,7 @@ async function registerIpcHandlers(): Promise<void> {
       throw new Error("Antigravity account ID is invalid.");
     }
     await antigravityAccounts.assertReady(accountId);
-    const executable = findAntigravityExecutable();
+    const executable = await findAntigravityExecutableAsync();
     if (!executable) {
       throw new Error("Install the Antigravity CLI (agy) on macOS.");
     }
@@ -6656,30 +6660,29 @@ async function registerIpcHandlers(): Promise<void> {
     return cursorApiKeyStore.importText(payload);
   });
 
-  registerDesktopCommand(IPC_CHANNELS.coreAvailabilityGet, async () => {
-    const codexAvailable = isCodexCliAvailable();
-    const agy = findAntigravityExecutable();
+  const resolveCoreAvailability = async () => {
+    const agy = await findAntigravityExecutableAsync();
     const claude = app.isPackaged
       ? resolvePackagedClaudeExecutableCandidate({ resourcesPath: readElectronResourcesPath() })
       : resolveDevClaudeExecutable(app.getAppPath());
-    const [pi, codexVersion, claudeVersion, cursorVersion] = await Promise.all([
+    const [pi, codex, claudeVersion, cursorVersion, antigravityVersion] = await Promise.all([
       probePiCoreAvailability(),
-      getCodexVersion(),
-      getClaudeVersion(claude),
-      getCursorVersion(),
+      probeCodexCliAsync(),
+      getClaudeVersionAsync(claude),
+      getCursorVersionAsync(),
+      getAntigravityVersionAsync(agy),
     ]);
-    const antigravityVersion = agy ? readCliVersionOutput(agy) : undefined;
     return {
       claude: {
         available: true as const,
         ...(claudeVersion && { version: claudeVersion }),
       },
       codex: {
-        available: codexAvailable,
-        ...(!codexAvailable && {
+        available: codex.available,
+        ...(!codex.available && {
           reason: mainText("native.codexUnavailable"),
         }),
-        ...(codexVersion && { version: codexVersion }),
+        ...(codex.version && { version: codex.version }),
       },
       pi: {
         available: pi.available,
@@ -6700,6 +6703,13 @@ async function registerIpcHandlers(): Promise<void> {
         ...(cursorVersion && { version: cursorVersion }),
       },
     };
+  };
+  let coreAvailabilityInFlight: ReturnType<typeof resolveCoreAvailability> | undefined;
+  registerDesktopCommand(IPC_CHANNELS.coreAvailabilityGet, async () => {
+    coreAvailabilityInFlight ??= resolveCoreAvailability().finally(() => {
+      coreAvailabilityInFlight = undefined;
+    });
+    return coreAvailabilityInFlight;
   });
 
   ipcMain.handle(IPC_CHANNELS.appRendererReady, async (event) => {
@@ -10389,7 +10399,7 @@ async function registerIpcHandlers(): Promise<void> {
         gated.defaultAntigravityAccountId = accountId;
       } else {
         const wasCursorDefault = previous.defaultCoreKind === "acp" && previous.defaultAcpAgentId !== "antigravity";
-        if (!wasCursorDefault && !getCursorVersion()) throw new Error(mainText("native.cursorUnavailable"));
+        if (!wasCursorDefault && !(await getCursorVersionAsync())) throw new Error(mainText("native.cursorUnavailable"));
         gated.defaultAcpAgentId = "cursor";
       }
     } else {
@@ -13854,7 +13864,7 @@ function acpRuntimeOrchestrationDeps(): import("./acp-runtime-run").AcpRuntimeOr
       const isAntigravity = acpAgentId === "antigravity";
       const prepared = await resolvePiSessionResourcesForThread(
         threadId, workspacePath, isAntigravity ? prompt : undefined,
-        { includeIntegratedWebSearch: isAntigravity },
+        { includeIntegratedWebSearch: isAntigravity, includeSkills: false },
       );
       if (isAntigravity) {
         const hub = prepared.mcpServers[MORI_MCP_HUB_SERVER];
@@ -15117,14 +15127,13 @@ async function resolvePiSessionResourcesForThread(
   threadId: string,
   workspacePath: string,
   prompt?: string,
-  { includeIntegratedWebSearch = false } = {},
+  { includeIntegratedWebSearch = false, includeSkills = true } = {},
 ): Promise<{
   skillPaths: string[];
   browserSkillPath?: string;
   mcpServers: Record<string, unknown>;
   appendSystemPrompt: string[];
 }> {
-  const skillPaths = await resolvePiSkillPathsForThread(threadId, workspacePath);
   const thread = conversationStore.getThread(threadId);
   const hydrated = thread ? ensureThreadRuntimeConfig(thread) : undefined;
   const settings = getModelSettingsSnapshot();
@@ -15147,53 +15156,79 @@ async function resolvePiSessionResourcesForThread(
   const sessionAsrEnabled = integrationEnabled(hydrated?.runtimeConfig?.integrationsEnabled, "asr");
   const sessionTtsEnabled =
     ttsStore.getSettings().enabled && integrationEnabled(hydrated?.runtimeConfig?.integrationsEnabled, "tts");
+  const shouldInjectIntegratedWebSearch =
+    includeIntegratedWebSearch && integratedWebSearchSettingsStore.get().enabled;
 
-  const browserInject = await requireBrowserHost().resolveAgentBrowserMcpInjection({
-    threadId,
-    sessionEnabled: sessionEcoBrowserEnabled,
-  });
+  const [
+    skillPaths,
+    browserInject,
+    computerUseInject,
+    imageInject,
+    asrInject,
+    ttsInject,
+    imageViewInject,
+    imageDisplayInject,
+    htmlHostInject,
+    wechatInject,
+    schedulingInject,
+    webSearchInject,
+    contextReferenceInject,
+    modelManagementInject,
+  ] = await Promise.all([
+    includeSkills ? resolvePiSkillPathsForThread(threadId, workspacePath) : Promise.resolve<string[]>([]),
+    requireBrowserHost().resolveAgentBrowserMcpInjection({
+      threadId,
+      sessionEnabled: sessionEcoBrowserEnabled,
+    }),
+    computerUseGateway.resolveInjection({
+      threadId,
+      sessionEnabled: sessionComputerUseEnabled,
+    }),
+    imageGenerationGateway.resolveInjection({
+      threadId,
+      sessionEnabled: sessionImageGenerationEnabled,
+    }),
+    asrGateway.resolveInjection({ threadId, sessionEnabled: sessionAsrEnabled }),
+    ttsGateway.resolveInjection({
+      threadId,
+      sessionEnabled: sessionTtsEnabled,
+    }),
+    imageViewGateway.resolveInjection(threadId),
+    imageDisplayGateway.resolveInjection(threadId),
+    centerServerClient
+      .refreshHtmlHostingCapability()
+      .then((capability) => (capability.available ? htmlHostGateway.resolveInjection(threadId) : undefined)),
+    resolveThreadWechatInjection(threadId, prompt ?? ""),
+    schedulingGateway.resolveInjection(threadId),
+    shouldInjectIntegratedWebSearch
+      ? integratedWebSearchGateway.resolveInjection({ threadId, sessionEnabled: true })
+      : Promise.resolve(undefined),
+    contextReferenceGateway.resolveInjection(threadId),
+    modelManagementGateway.resolveInjection(threadId),
+  ]);
+
   if (sessionEcoBrowserEnabled && !browserInject.enabled) {
     throw new Error(`本会话已开启内置浏览器，但不可用：${browserInject.unavailableReason ?? "未知原因"}`);
   }
-  const computerUseInject = await computerUseGateway.resolveInjection({
-    threadId,
-    sessionEnabled: sessionComputerUseEnabled,
-  });
   if (sessionComputerUseEnabled && !computerUseInject.enabled) {
     throw new Error(`本会话已开启电脑操控，但不可用：${computerUseInject.unavailableReason ?? "未知原因"}`);
   }
-  const imageInject = await imageGenerationGateway.resolveInjection({
-    threadId,
-    sessionEnabled: sessionImageGenerationEnabled,
-  });
   if (sessionImageGenerationEnabled && !imageInject.enabled) {
     throw new Error(`本会话已开启创意绘画，但不可用：${imageInject.unavailableReason ?? "未知原因"}`);
   }
-  const asrInject = await asrGateway.resolveInjection({ threadId, sessionEnabled: sessionAsrEnabled });
   if (sessionAsrEnabled && !asrInject.enabled) throw new Error(`本会话已开启语音识别，但不可用：${asrInject.unavailableReason}`);
-  const ttsInject = await ttsGateway.resolveInjection({
-    threadId,
-    sessionEnabled: sessionTtsEnabled,
-  });
   if (sessionTtsEnabled && !ttsInject.enabled) {
     throw new Error(`本会话已开启语音生成，但不可用：${ttsInject.unavailableReason ?? "未知原因"}`);
   }
-  const imageViewInject = await imageViewGateway.resolveInjection(threadId);
-  const imageDisplayInject = await imageDisplayGateway.resolveInjection(threadId);
-  const htmlHostingCapability = await centerServerClient.refreshHtmlHostingCapability();
-  const htmlHostInject = htmlHostingCapability.available
-    ? await htmlHostGateway.resolveInjection(threadId)
-    : undefined;
-  const wechatInject = await resolveThreadWechatInjection(threadId, prompt ?? "");
 
   const browserSkillPath = browserInject.enabled ? resolveMoriAgentBrowserSkillFile() : undefined;
   if (browserInject.enabled && !browserSkillPath) {
     throw new Error("本会话已开启内置浏览器，但未找到打包的 mori-agent-browser skill 文件。");
   }
 
-  const schedulingInject = await schedulingGateway.resolveInjection(threadId);
+  const globalMcpConfig = mcpStore.buildSdkConfig();
   const mcpSession = buildPiMcpSessionConfig({
-    globalSdkConfig: mcpStore.buildSdkConfig(),
+    globalSdkConfig: globalMcpConfig,
     enabledMcpServerKeys: enabledMcpServers,
     browserInject: {
       enabled: browserInject.enabled,
@@ -15241,24 +15276,20 @@ async function resolvePiSessionResourcesForThread(
     mcpSession.mcpServers[ECO_WECHAT_MCP_SERVER] = wechatInject.sdkEntry;
     if (wechatInject.promptAppend) mcpSession.appendSystemPrompt.push(wechatInject.promptAppend);
   }
-  if (includeIntegratedWebSearch && integratedWebSearchSettingsStore.get().enabled) {
-    const webSearchInject = await integratedWebSearchGateway.resolveInjection({ threadId, sessionEnabled: true });
-    if (!webSearchInject.enabled || !webSearchInject.sdkEntry) {
-      throw new Error(`本会话已开启集成网络搜索，但不可用：${webSearchInject.unavailableReason ?? "未知原因"}`);
+  if (shouldInjectIntegratedWebSearch) {
+    if (!webSearchInject?.enabled || !webSearchInject.sdkEntry) {
+      throw new Error(`本会话已开启集成网络搜索，但不可用：${webSearchInject?.unavailableReason ?? "未知原因"}`);
     }
     mcpSession.mcpServers[ECO_WEB_SEARCH_MCP_SERVER] = webSearchInject.sdkEntry;
     if (webSearchInject.promptAppend) mcpSession.appendSystemPrompt.push(webSearchInject.promptAppend);
   }
 
-  mcpSession.mcpServers[CONTEXT_MCP_SERVER] = (
-    await contextReferenceGateway.resolveInjection(threadId)
-  ).sdkEntry;
+  mcpSession.mcpServers[CONTEXT_MCP_SERVER] = contextReferenceInject.sdkEntry;
   mcpSession.appendSystemPrompt.push(CONTEXT_REFERENCE_PROMPT + multiAgentsService.prompt(threadId));
-  mcpSession.mcpServers[MODEL_MANAGEMENT_MCP_SERVER] = (await modelManagementGateway.resolveInjection(threadId)).sdkEntry;
+  mcpSession.mcpServers[MODEL_MANAGEMENT_MCP_SERVER] = modelManagementInject.sdkEntry;
   mcpSession.appendSystemPrompt.push(MODEL_MANAGEMENT_PROMPT);
   mcpSession.mcpServers[SCHEDULING_MCP_SERVER] = schedulingInject.sdkEntry;
   mcpSession.appendSystemPrompt.push(SCHEDULING_PROMPT);
-  const globalMcpConfig = mcpStore.buildSdkConfig();
   const hubServerKeys = enabledMcpServers.filter(
     (key) => Object.hasOwn(globalMcpConfig.mcpServers, key) && !isBuiltinHubServerName(key),
   );
@@ -16449,7 +16480,7 @@ async function startNewThread(
   if (!isCoreKind(coreKind)) {
     throw new Error(`Unsupported Harness: ${String(payload.coreKind)}`);
   }
-  if (coreKind === "codex" && !isCodexCliAvailable()) {
+  if (coreKind === "codex" && !(await probeCodexCliAsync()).available) {
     throw new Error("Codex Harness 不可用：未找到可执行的 Codex CLI。请安装工作区依赖或设置 CODEX_EXECUTABLE。");
   }
   if (coreKind === "pi") {

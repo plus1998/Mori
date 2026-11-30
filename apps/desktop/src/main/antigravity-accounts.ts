@@ -26,10 +26,23 @@ const PROCESS_TIMEOUT = 10 * 60_000;
 const STORAGE_MARKER = "Using file-based token storage because AGY_CLI_FORCE_FILE_TOKEN_STORAGE is set";
 const execFileAsync = promisify(execFile);
 
+const MAX_RETAINED_MORI_LOG_FILES = 24;
+
+let cachedAntigravityExecutable: { pathEnv: string; executable: string } | undefined;
+
 export function findAntigravityExecutable(): string | undefined {
   if (process.platform !== "darwin") return undefined;
-  const locations = [...(process.env.PATH ?? "").split(path.delimiter), path.join(os.homedir(), ".local/bin")];
-  return locations.filter(location => path.isAbsolute(location)).map(location => path.join(location, "agy"))
+  const pathEnv = process.env.PATH ?? "";
+  if (cachedAntigravityExecutable && cachedAntigravityExecutable.pathEnv === pathEnv) {
+    try {
+      accessSync(cachedAntigravityExecutable.executable, constants.X_OK);
+      return cachedAntigravityExecutable.executable;
+    } catch {
+      cachedAntigravityExecutable = undefined;
+    }
+  }
+  const locations = [...pathEnv.split(path.delimiter), path.join(os.homedir(), ".local/bin")];
+  const found = locations.filter(location => path.isAbsolute(location)).map(location => path.join(location, "agy"))
     .find(executable => {
       try {
         accessSync(executable, constants.X_OK);
@@ -38,6 +51,35 @@ export function findAntigravityExecutable(): string | undefined {
         return false;
       }
     });
+  if (found) {
+    cachedAntigravityExecutable = { pathEnv, executable: found };
+  }
+  return found;
+}
+
+export async function findAntigravityExecutableAsync(): Promise<string | undefined> {
+  if (process.platform !== "darwin") return undefined;
+  const pathEnv = process.env.PATH ?? "";
+  if (cachedAntigravityExecutable && cachedAntigravityExecutable.pathEnv === pathEnv) {
+    try {
+      await fs.access(cachedAntigravityExecutable.executable, constants.X_OK);
+      return cachedAntigravityExecutable.executable;
+    } catch {
+      cachedAntigravityExecutable = undefined;
+    }
+  }
+  const locations = [...pathEnv.split(path.delimiter), path.join(os.homedir(), ".local/bin")];
+  const candidates = locations.filter(location => path.isAbsolute(location)).map(location => path.join(location, "agy"));
+  for (const executable of candidates) {
+    try {
+      await fs.access(executable, constants.X_OK);
+      cachedAntigravityExecutable = { pathEnv, executable };
+      return executable;
+    } catch {
+      // continue searching PATH
+    }
+  }
+  return undefined;
 }
 
 type Login = {
@@ -55,6 +97,7 @@ export class AntigravityAccounts {
   private readonly quotaCache = new Map<string, AntigravityAccountQuota>();
   private readonly catalogRequests = new Map<string, Promise<AntigravityModelCatalog>>();
   private readonly catalogRefreshes = new Map<string, Promise<AntigravityModelCatalog>>();
+  private readonly catalogCache = new Map<string, AntigravityModelCatalog>();
 
   constructor(
     private readonly root: string,
@@ -181,7 +224,7 @@ export class AntigravityAccounts {
   }
 
   private async launch(id: string, proxyEnv: NodeJS.ProcessEnv, { processPerSession = false } = {}) {
-    const executable = findAntigravityExecutable();
+    const executable = await findAntigravityExecutableAsync();
     if (!executable) throw new Error("Install the Antigravity CLI (agy) on macOS.");
     const dir = this.accountDir(id);
     await this.profile(id);
@@ -201,6 +244,7 @@ export class AntigravityAccounts {
     const logName = `${randomUUID()}.log`;
     const logFile = path.join(logs, logName);
     await fs.writeFile(logFile, "", { flag: "wx", mode: 0o600 });
+    void this.pruneOldLogs(logs, logName);
     const args = ["acp", "--gemini-dir", dir, "--app-data-dir", "antigravity-cli",
       "--sandbox", "--disable-telemetry", "--log-file", logFile];
     if (processPerSession) args.push("--process-per-session");
@@ -223,6 +267,33 @@ export class AntigravityAccounts {
     return { executable, args, env, dir, workspace, verifyStorage };
   }
 
+  private async pruneOldLogs(logsDir: string, activeLogPrefix: string): Promise<void> {
+    try {
+      const entries = await fs.readdir(logsDir, { withFileTypes: true });
+      const candidates = entries
+        .filter((entry) => entry.isFile() && !entry.name.startsWith(activeLogPrefix))
+        .map((entry) => path.join(logsDir, entry.name));
+      if (candidates.length <= MAX_RETAINED_MORI_LOG_FILES) return;
+      const stats = await Promise.all(
+        candidates.map(async (file) => {
+          try {
+            const stat = await fs.stat(file);
+            return { file, mtimeMs: stat.mtimeMs };
+          } catch {
+            return undefined;
+          }
+        }),
+      );
+      const sorted = stats
+        .filter((item): item is { file: string; mtimeMs: number } => Boolean(item))
+        .sort((left, right) => right.mtimeMs - left.mtimeMs);
+      const stale = sorted.slice(MAX_RETAINED_MORI_LOG_FILES);
+      await Promise.all(stale.map((item) => fs.rm(item.file, { force: true }).catch(() => {})));
+    } catch {
+      // Best-effort log directory maintenance; never interrupt launch.
+    }
+  }
+
   private processEnv(home: string, proxyEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
     return {
       PATH: process.env.PATH ?? "/usr/bin:/bin",
@@ -241,7 +312,7 @@ export class AntigravityAccounts {
   }
 
   async assertReady(id: string): Promise<string> {
-    if (!findAntigravityExecutable()) throw new Error("Install the Antigravity CLI (agy) on macOS.");
+    if (!await findAntigravityExecutableAsync()) throw new Error("Install the Antigravity CLI (agy) on macOS.");
     if (this.busy(id)) throw new Error("Wait for the Antigravity account operation to finish.");
     const dir = this.accountDir(id);
     if (!await this.connected(dir)) throw new Error("Sign in to this Antigravity account in Settings.");
@@ -332,10 +403,18 @@ export class AntigravityAccounts {
     for (const key of this.quotaCache.keys()) {
       if (key.startsWith(prefix)) this.quotaCache.delete(key);
     }
+    this.clearModelCatalogCache(id);
+  }
+
+  private clearModelCatalogCache(id: string): void {
+    const dir = path.join(this.accountDir(id), "antigravity-cli");
+    for (const cacheFile of this.catalogCache.keys()) {
+      if (path.dirname(cacheFile) === dir) this.catalogCache.delete(cacheFile);
+    }
   }
 
   private async readQuota(id: string, generation: string): Promise<AntigravityAccountQuota> {
-    const executable = findAntigravityExecutable();
+    const executable = await findAntigravityExecutableAsync();
     if (!executable) throw new Error("Install the Antigravity CLI (agy) on macOS.");
     const profile = await this.profile(id);
     const proxyEnv = (await this.proxyRoute(id)).env;
@@ -406,13 +485,15 @@ export class AntigravityAccounts {
   private async loadModelCatalog(
     id: string, generation: string, cacheFile: string, modelId: string | undefined,
   ): Promise<AntigravityModelCatalog> {
-    let cached = await this.readModelCatalogCache(cacheFile);
+    let cached = this.catalogCache.get(cacheFile) ?? await this.readModelCatalogCache(cacheFile);
     if (cached === undefined && modelId !== undefined) {
-      const defaultCatalog = await this.readModelCatalogCache(this.modelCatalogCacheFile(id, generation));
+      const defaultFile = this.modelCatalogCacheFile(id, generation);
+      const defaultCatalog = this.catalogCache.get(defaultFile) ?? await this.readModelCatalogCache(defaultFile);
       if (defaultCatalog?.modelId === modelId) cached = defaultCatalog;
     }
     if (!cached) return this.fetchModelCatalog(id, generation, cacheFile, modelId);
     await this.assertThreadReady(id, generation);
+    this.catalogCache.set(cacheFile, cached);
     return cached;
   }
 
@@ -427,6 +508,8 @@ export class AntigravityAccounts {
     const catalog = await this.fetchModelCatalog(id, generation, cacheFile, undefined);
     const entries = await fs.readdir(dir, { withFileTypes: true });
     await this.assertThreadReady(id, generation);
+    this.clearModelCatalogCache(id);
+    this.catalogCache.set(cacheFile, catalog);
     await Promise.all(entries
       .filter(entry => entry.isFile() && /^mori-models-v1-[a-f0-9]{64}\.json$/u.test(entry.name))
       .map(entry => path.join(dir, entry.name))
@@ -499,6 +582,7 @@ export class AntigravityAccounts {
     } finally {
       await fs.rm(pending, { force: true });
     }
+    this.catalogCache.set(cacheFile, catalog);
     return catalog;
   }
 

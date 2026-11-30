@@ -81,8 +81,10 @@ function proxyModeFor(mode: string | null | undefined, proxyUrl: string | null |
 
 function mapAccount(row: AccountRow): StoredOpenAIAccount {
   const proxyMode = proxyModeFor(row.proxy_mode, row.proxy_url);
+  const authAccountId = row.auth_json !== null ? readChatGptAccountId(row.auth_json) : undefined;
+  const webAuth = row.web_auth_json ? (JSON.parse(row.web_auth_json) as StoredOpenAIAccount["webAuth"]) : undefined;
   let quota: OpenAIAccountQuota | undefined;
-  if (row.quota_json !== null && row.auth_json !== null && readChatGptAccountId(row.auth_json) === row.quota_chatgpt_account_id) {
+  if (row.quota_json !== null && row.auth_json !== null && authAccountId === row.quota_chatgpt_account_id) {
     try {
       quota = JSON.parse(row.quota_json) as OpenAIAccountQuota;
       if (!quota || !Number.isFinite(quota.fetchedAt) || !quota.rateLimit) throw new Error("额度字段或刷新时间无效");
@@ -97,14 +99,14 @@ function mapAccount(row: AccountRow): StoredOpenAIAccount {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     authJson: row.auth_json,
-    ...(row.subscription_json && row.auth_json && readChatGptAccountId(row.auth_json) === row.subscription_account_id
+    ...(row.subscription_json && row.auth_json && authAccountId === row.subscription_account_id
       ? { subscription: JSON.parse(row.subscription_json) as NonNullable<OpenAIAccountDetails["subscription"]> } : {}),
-    ...(row.reset_credits_json && row.auth_json && readChatGptAccountId(row.auth_json) === row.reset_credits_account_id
+    ...(row.reset_credits_json && row.auth_json && authAccountId === row.reset_credits_account_id
       ? { resetCredits: JSON.parse(row.reset_credits_json) as NonNullable<OpenAIAccountDetails["resetCredits"]> } : {}),
-    ...(row.web_auth_json ? { webAuth: JSON.parse(row.web_auth_json) } : {}),
+    ...(webAuth ? { webAuth } : {}),
     ...(row.web_auth_error ? { webAuthError: row.web_auth_error } : {}),
     ...(row.image_generation_enabled === 1 ? { imageGenerationEnabled: true } : {}),
-    ...(row.image_quota_json && ((row.auth_json && readChatGptAccountId(row.auth_json) === row.image_quota_account_id) || (row.web_auth_json && JSON.parse(row.web_auth_json).accountId === row.image_quota_account_id))
+    ...(row.image_quota_json && ((row.auth_json && authAccountId === row.image_quota_account_id) || (webAuth && webAuth.accountId === row.image_quota_account_id))
       ? { imageQuota: JSON.parse(row.image_quota_json) as OpenAIAccountImageQuota } : {}),
     ...(quota ? { quota } : {}),
     ...(proxyMode === "manual" && row.proxy_url !== null ? { proxyUrl: row.proxy_url } : {}),
@@ -360,6 +362,18 @@ export class OpenAIAccountStore {
 
   getRejectedCredentialFingerprint(accountId: string): string | undefined {
     return this.setting(`auth_rejected:${accountId}`);
+  }
+
+  listRejectedCredentialFingerprints(): Map<string, string> {
+    const prefix = "auth_rejected:";
+    const rows = this.db
+      .prepare("SELECT key, value FROM openai_account_settings WHERE key LIKE 'auth_rejected:%'")
+      .all() as Array<{ key: string; value: string }>;
+    const map = new Map<string, string>();
+    for (const row of rows) {
+      if (row.key.startsWith(prefix)) map.set(row.key.slice(prefix.length), row.value);
+    }
+    return map;
   }
 
   rejectCredentials(accountId: string, fingerprint: string): void {
