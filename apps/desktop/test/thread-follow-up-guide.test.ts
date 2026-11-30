@@ -137,12 +137,41 @@ for (const core of ["claude", "codex", "pi"]) {
   });
 }
 
-test("ACP guidance retains its explicit cancel/resume path", async () => {
-  const push = mock(async () => queued);
-  const wait = mock(() => {});
+test("Cursor ACP guidance retains its explicit cancel/resume path", async () => {
+  for (const agentId of [undefined, "cursor"]) {
+    const push = mock(async () => queued);
+    const wait = mock(() => {});
+    const interrupt = mock(async () => queued);
+    expect(await deliverThreadFollowUpGuide("acp", queued, { push, current: () => queued, wait, interrupt }, agentId)).toBe(queued);
+    expect(interrupt).toHaveBeenCalledTimes(1);
+    expect(push).not.toHaveBeenCalled();
+    expect(wait).not.toHaveBeenCalled();
+  }
+});
+
+test("Antigravity ACP guidance uses native mid-turn push and waits instead of interrupting", async () => {
   const interrupt = mock(async () => queued);
-  expect(await deliverThreadFollowUpGuide("acp", queued, { push, current: () => queued, wait, interrupt })).toBe(queued);
-  expect(interrupt).toHaveBeenCalledTimes(1);
-  expect(push).not.toHaveBeenCalled();
+  const wait = mock(() => {});
+  const applied = { ...queued, status: "applied" as const, deliveryMode: "streaming_push" as const };
+  expect(
+    await deliverThreadFollowUpGuide(
+      "acp",
+      queued,
+      { push: async () => applied, current: () => queued, wait, interrupt },
+      "antigravity",
+    ),
+  ).toBe(applied);
+  expect(interrupt).not.toHaveBeenCalled();
   expect(wait).not.toHaveBeenCalled();
+
+  expect(
+    await deliverThreadFollowUpGuide(
+      "acp",
+      queued,
+      { push: async () => undefined, current: () => queued, wait, interrupt },
+      "antigravity",
+    ),
+  ).toBe(queued);
+  expect(wait).toHaveBeenCalledTimes(1);
+  expect(interrupt).not.toHaveBeenCalled();
 });

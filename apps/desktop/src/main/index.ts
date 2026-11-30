@@ -581,8 +581,10 @@ import {
   disposeAcpThread,
   getAcpRuntimeProcesses,
   invalidateAcpAccountProcesses,
+  isAntigravityAcpMidTurnAccepting,
   resolveAcpRunPrompt,
   startAcpThreadRun,
+  steerAntigravityAcpMidTurn,
   stopAcpRuntimeProcess,
   stopAllAcpRuntimes,
   toAcpThreadStartRunInput,
@@ -12005,6 +12007,7 @@ async function registerIpcHandlers(): Promise<void> {
       stream: false,
       bashApproval: outcome.request,
     });
+    retryGuidedThreadFollowUp(outcome.request.threadId);
     return { ok: true as const, alreadyResolved: false as const };
   });
 
@@ -12167,13 +12170,13 @@ function enqueueThreadFollowUpCommand(
           request.followUpDeliveryMode ?? workflowSettingsStore.get().followUpDeliveryMode ?? "steer";
         const metadata = resolveThreadFollowUpEnqueueMetadata(thread.id);
         const queuePaused = Boolean(thread.followUpQueuePaused);
-        // ACP has no mid-turn: steer means interrupt + resume. Other cores inject or wait.
+        // Cursor ACP has no mid-turn: steer means interrupt + resume. Claude/Codex/PI/Antigravity ACP inject natively.
         // Ordinary messages wait for Resume; submitted question answers use their own delivery lane.
         const preferEscalate =
           !queuePaused &&
           !contextMonitor.isCompactInFlight(thread.id) &&
           (request.priority === "escalated" ||
-            (coreUsesInterruptForSteer(thread.coreKind) && deliveryMode === "steer"));
+            (coreUsesInterruptForSteer(thread.coreKind, thread.acpAgentId) && deliveryMode === "steer"));
         const followUp = conversationStore.enqueueThreadFollowUp({
           threadId: thread.id,
           prompt: request.prompt,
@@ -12185,7 +12188,9 @@ function enqueueThreadFollowUpCommand(
               ? { priority: request.priority }
               : {}),
           deliveryMode:
-            preferEscalate && coreUsesInterruptForSteer(thread.coreKind) ? "interrupt_resume" : "queued",
+            preferEscalate && coreUsesInterruptForSteer(thread.coreKind, thread.acpAgentId)
+              ? "interrupt_resume"
+              : "queued",
           ...metadata,
         });
 
@@ -12253,7 +12258,9 @@ function registerRemainingDesktopCommands(): void {
                 prompt: request.prompt ?? "",
                 ...(request.attachments?.length ? { attachments: request.attachments } : {}),
                 priority: "escalated",
-                deliveryMode: coreUsesInterruptForSteer(thread.coreKind) ? "interrupt_resume" : "queued",
+                deliveryMode: coreUsesInterruptForSteer(thread.coreKind, thread.acpAgentId)
+                  ? "interrupt_resume"
+                  : "queued",
                 ...resolveThreadFollowUpEnqueueMetadata(thread.id),
               });
           if (!base) {
@@ -13053,32 +13060,37 @@ async function deliverEscalatedThreadFollowUp(
   thread: ThreadSummary,
   followUp: ThreadPendingFollowUp,
 ): Promise<ThreadPendingFollowUp> {
-  if (coreSupportsMidTurnFollowUp(thread.coreKind)) {
+  if (coreSupportsMidTurnFollowUp(thread.coreKind, thread.acpAgentId)) {
     pendingMidTurnFollowUpGuides.set(thread.id, followUp.id);
   }
   if (contextMonitor.isCompactInFlight(thread.id)) {
-    if (coreUsesInterruptForSteer(thread.coreKind)) pendingEscalatedFollowUpDrain.add(thread.id);
+    if (coreUsesInterruptForSteer(thread.coreKind, thread.acpAgentId)) pendingEscalatedFollowUpDrain.add(thread.id);
     return conversationStore.getThreadFollowUp(thread.id, followUp.id) ?? followUp;
   }
-  const current = await deliverThreadFollowUpGuide(thread.coreKind, followUp, {
-    push: () => tryDeliverFollowUpViaMidTurn(thread, followUp),
-    current: () => conversationStore.getThreadFollowUp(thread.id, followUp.id) ?? followUp,
-    wait: () => {
-      if (!activeRunRuntimeState.hasRun(thread.id)) retryGuidedThreadFollowUp(thread.id);
+  const current = await deliverThreadFollowUpGuide(
+    thread.coreKind,
+    followUp,
+    {
+      push: () => tryDeliverFollowUpViaMidTurn(thread, followUp),
+      current: () => conversationStore.getThreadFollowUp(thread.id, followUp.id) ?? followUp,
+      wait: () => {
+        if (!activeRunRuntimeState.hasRun(thread.id)) retryGuidedThreadFollowUp(thread.id);
+      },
+      interrupt: async () => {
+        const progressThread = conversationStore.getThread(thread.id);
+        if (!progressThread) throw new Error("Thread was not found.");
+        if (!canEscalatedFollowUpProgressNow({
+          hasActiveRun: activeRunRuntimeState.hasRun(thread.id),
+          status: progressThread.status,
+        })) {
+          pendingEscalatedFollowUpDrain.add(thread.id);
+          return conversationStore.getThreadFollowUp(thread.id, followUp.id) ?? followUp;
+        }
+        return requestEscalatedFollowUpInterrupt(progressThread, followUp);
+      },
     },
-    interrupt: async () => {
-      const progressThread = conversationStore.getThread(thread.id);
-      if (!progressThread) throw new Error("Thread was not found.");
-      if (!canEscalatedFollowUpProgressNow({
-        hasActiveRun: activeRunRuntimeState.hasRun(thread.id),
-        status: progressThread.status,
-      })) {
-        pendingEscalatedFollowUpDrain.add(thread.id);
-        return conversationStore.getThreadFollowUp(thread.id, followUp.id) ?? followUp;
-      }
-      return requestEscalatedFollowUpInterrupt(progressThread, followUp);
-    },
-  });
+    thread.acpAgentId,
+  );
   if (current.status !== "queued" && pendingMidTurnFollowUpGuides.get(thread.id) === followUp.id) {
     pendingMidTurnFollowUpGuides.delete(thread.id);
   }
@@ -13757,6 +13769,7 @@ function acpRuntimeOrchestrationDeps(): import("./acp-runtime-run").AcpRuntimeOr
     resolveSessionMode,
     startActiveRun,
     resolveThreadWorktree,
+    onMidTurnReady: (threadId) => retryGuidedThreadFollowUp(threadId),
     runThreadRequestOnce: (threadId, phase, signal, run, retryIndex, runtimeDispatch) =>
       runThreadRequestOnce(threadId, phase, signal, () => run(), retryIndex, runtimeDispatch),
     notifyAcprAutoRetry: ({ threadId, attempt, maxAttempts }) => {
@@ -17192,7 +17205,8 @@ function isAsyncClarificationAnswerFollowUp(followUp: ThreadPendingFollowUp): bo
 }
 
 /**
- * Mid-turn delivery for Claude (streamInput), Codex (turn/steer) and PI (AgentSession.steer).
+ * Mid-turn delivery for Claude (streamInput), Codex (turn/steer), PI (AgentSession.steer),
+ * and Antigravity ACP (concurrent `session/prompt` steer).
  * Uses the same image references as a normal send. Blocked approvals / no accepting port stay queued.
  * Returns a handled row (applied, failed, or concurrently finalized); undefined
  * only when the row is safely queued for a later delivery opportunity.
@@ -17204,12 +17218,19 @@ async function tryDeliverFollowUpViaMidTurn(
   thread: ThreadSummary,
   followUp: ThreadPendingFollowUp,
 ): Promise<ThreadPendingFollowUp | undefined> {
-  if (!coreSupportsMidTurnFollowUp(thread.coreKind)) {
+  if (!coreSupportsMidTurnFollowUp(thread.coreKind, thread.acpAgentId)) {
     return undefined;
   }
   const isCodex = thread.coreKind === "codex";
   const isPi = thread.coreKind === "pi";
-  const midTurnLabel = isCodex ? "Codex turn/steer" : isPi ? "PI steer" : "Claude streamInput";
+  const isAntigravityAcp = thread.coreKind === "acp" && thread.acpAgentId === "antigravity";
+  const midTurnLabel = isCodex
+    ? "Codex turn/steer"
+    : isPi
+      ? "PI steer"
+      : isAntigravityAcp
+        ? "Antigravity ACP steer"
+        : "Claude streamInput";
   let runtimePrompt = "";
   let codexTurnId: string | undefined;
   let finalizeCodexPrompt: ((occurredAt?: string) => void) | undefined;
@@ -17226,6 +17247,8 @@ async function tryDeliverFollowUpViaMidTurn(
         hasPendingBridgeApproval: Boolean(getPendingPlanApprovalForThread(thread.id)),
         // An async question must not block mid-turn delivery of an unrelated follow-up.
         hasPendingClarification: hasPendingBlockingClarificationForThread(thread.id),
+        // Antigravity ACP withdraws open permission prompts when a steering prompt takes over.
+        ...(isAntigravityAcp ? { hasPendingBashApproval: Boolean(getPendingBashApprovalForThread(thread.id)) } : {}),
         hasEditingFollowUp: editingThreadFollowUpByThread.has(thread.id),
         hasFollowUpQueuePaused: Boolean(currentThread.followUpQueuePaused) &&
           pendingMidTurnFollowUpGuides.get(thread.id) !== currentFollowUp.id,
@@ -17248,6 +17271,10 @@ async function tryDeliverFollowUpViaMidTurn(
     } else if (isPi) {
       // PI steer needs a live AgentSession run; an idle session keeps the row queued.
       if (!isPiThreadMidTurnAccepting(thread.id)) {
+        return undefined;
+      }
+    } else if (isAntigravityAcp) {
+      if (!isAntigravityAcpMidTurnAccepting(thread.id)) {
         return undefined;
       }
     } else if (!claudeMidTurnPorts.isAccepting(thread.id)) {
@@ -17279,7 +17306,9 @@ async function tryDeliverFollowUpViaMidTurn(
         ? "follow_up.turn_steer_claim_miss"
         : isPi
           ? "follow_up.pi_steer_claim_miss"
-          : "follow_up.stream_input_claim_miss",
+          : isAntigravityAcp
+            ? "follow_up.acp_steer_claim_miss"
+            : "follow_up.stream_input_claim_miss",
       {
         threadId: shortThreadId(thread.id),
         followUpId: followUp.id,
@@ -17314,9 +17343,11 @@ async function tryDeliverFollowUpViaMidTurn(
       })
     : isPi
       ? await pushPiMidTurnSteer(thread.id, runtimePrompt)
-      : await claudeMidTurnPorts.tryPushUserText(thread.id, runtimePrompt, {
-          uuid: followUp.id,
-        });
+      : isAntigravityAcp
+        ? await steerAntigravityAcpMidTurn(thread.id, runtimePrompt)
+        : await claudeMidTurnPorts.tryPushUserText(thread.id, runtimePrompt, {
+            uuid: followUp.id,
+          });
 
   if (finalizeWhenConsumed) {
     const current = conversationStore.getThreadFollowUp(thread.id, claimed.id) ?? claimed;
@@ -17347,7 +17378,9 @@ async function tryDeliverFollowUpViaMidTurn(
         ? "follow_up.turn_steer_failed"
         : isPi
           ? "follow_up.pi_steer_failed"
-          : "follow_up.stream_input_failed",
+          : isAntigravityAcp
+            ? "follow_up.acp_steer_failed"
+            : "follow_up.stream_input_failed",
       {
         threadId: shortThreadId(thread.id),
         followUpId: followUp.id,
@@ -17357,7 +17390,7 @@ async function tryDeliverFollowUpViaMidTurn(
     return undefined;
   }
 
-  if (!isCodex && !isPi) {
+  if (!isCodex && !isPi && !isAntigravityAcp) {
     const known = recentStreamingPushFollowUpIds.get(thread.id) ?? new Set<string>();
     known.add(claimed.id);
     recentStreamingPushFollowUpIds.set(thread.id, known);
@@ -17374,7 +17407,9 @@ async function tryDeliverFollowUpViaMidTurn(
           ? "Codex accepted turn/steer, but Mori could not commit the applied state."
           : isPi
             ? "PI accepted steer, but Mori could not commit the applied state."
-            : "Claude accepted streamInput, but Mori could not commit the applied state.",
+            : isAntigravityAcp
+              ? "Antigravity ACP accepted steer, but Mori could not commit the applied state."
+              : "Claude accepted streamInput, but Mori could not commit the applied state.",
       ) ?? claimed;
     if (followUp.conversationMessageId) {
       failAcceptedV2Messages(
@@ -17388,7 +17423,9 @@ async function tryDeliverFollowUpViaMidTurn(
         ? "follow_up.turn_steer_commit_miss"
         : isPi
           ? "follow_up.pi_steer_commit_miss"
-          : "follow_up.stream_input_commit_miss",
+          : isAntigravityAcp
+            ? "follow_up.acp_steer_commit_miss"
+            : "follow_up.stream_input_commit_miss",
       {
         threadId: shortThreadId(thread.id),
         followUpId: followUp.id,
@@ -17431,7 +17468,9 @@ async function tryDeliverFollowUpViaMidTurn(
       ? "已注入当前 Codex 回合（streaming_push / turn/steer）。"
       : isPi
         ? "已引导当前 PI 回合（mid-turn steer）。"
-        : "已注入当前 Claude 回合（streaming_push）。",
+        : isAntigravityAcp
+          ? "已注入当前 Antigravity 回合（mid-turn steer）。"
+          : "已注入当前 Claude 回合（streaming_push）。",
     "user",
     false,
     { followUp: applied },

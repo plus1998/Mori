@@ -459,3 +459,24 @@ test("ACP starts and captures events in selected worktree, then rebuilds after l
     expect(calls.markInterrupted).toEqual([]);
   }
 });
+
+test("Antigravity ACP forwards onMidTurnReady callback with threadId to the driver", async () => {
+  const readyThreads: string[] = [];
+  const driver = makeFakeDriver([{ status: "completed" }]);
+  const previousRun = driver.run.bind(driver);
+  driver.run = (input) => {
+    input.onMidTurnReady?.();
+    return previousRun(input);
+  };
+  const calls: Calls = { runOnce: 0, retryIndices: [], notify: [], markInterrupted: [], discard: undefined, decision: undefined };
+  const deps = makeDeps(calls, driver);
+  deps.onMidTurnReady = (threadId) => readyThreads.push(threadId);
+  await startAcpThreadRunWithDriver(
+    makeInput({
+      thread: { id: "thr_agy_ready", coreKind: "acp", acpAgentId: "antigravity" } as AcpThreadStartRunInput["thread"],
+    }),
+    deps,
+    driver,
+  );
+  expect(readyThreads).toEqual(["thr_agy_ready"]);
+});

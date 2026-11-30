@@ -9696,6 +9696,7 @@ function App() {
         const deliveryMode = resolveFollowUpDeliveryModeForCore(
           activeThread.coreKind,
           followUpDeliveryMode ?? defaultDelivery,
+          activeThread.acpAgentId,
         );
         await enqueueComposerFollowUp(activeThread.id, messagePrompt, deliveryMode, attachments);
         revokeComposerAttachmentPreviews(restoreAttachments);
@@ -12776,13 +12777,13 @@ function App() {
       return;
     }
     // Follow-up mode: ⌘↩ does the opposite of the default delivery (queue ↔ steer).
-    // ACP has no mid-turn steer; ⌘↩ queues the same as Enter.
+    // Cursor ACP has no native mid-turn steer; ⌘↩ queues the same as Enter.
     if (composerFollowUpMode && shortcutMatches(event, "composer-opposite")) {
       event.preventDefault();
       if (!canSend) {
         return;
       }
-      if (!coreSupportsMidTurnFollowUp(activeThread?.coreKind)) {
+      if (!coreSupportsMidTurnFollowUp(activeThread?.coreKind, activeThread?.acpAgentId)) {
         void sendComposerMessage("queue");
         return;
       }
@@ -13373,6 +13374,7 @@ function App() {
   const composerFollowUpDeliveryMode: FollowUpDeliveryMode = resolveFollowUpDeliveryModeForCore(
     activeThread?.coreKind,
     workflowSettings.followUpDeliveryMode ?? "steer",
+    activeThread?.acpAgentId,
   );
   const composerActionBusy =
     composerActionMode === "answer"
@@ -13716,7 +13718,9 @@ function App() {
                 moveToTodoBusyId={followUpToTodoBusyId}
                 onMoveToTodo={(followUp) => void moveQueuedFollowUpToTodo(followUp)}
                 escalateBusyId={followUpEscalateBusyId}
-                allowEscalate={activeThread ? coreSupportsFollowUpEscalate(activeThread.coreKind) : false}
+                allowEscalate={
+                  activeThread ? coreSupportsFollowUpEscalate(activeThread.coreKind, activeThread.acpAgentId) : false
+                }
                 onCancel={(followUp) => void cancelQueuedFollowUp(followUp)}
                 onEscalate={(followUp) => void escalateQueuedFollowUp(followUp)}
                 onEdit={startEditingFollowUp}

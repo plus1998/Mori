@@ -43,14 +43,15 @@ export async function deliverThreadFollowUpGuide(
     wait: () => void;
     interrupt: () => Promise<ThreadPendingFollowUp>;
   },
+  acpAgentId?: string,
 ): Promise<ThreadPendingFollowUp> {
-  if (coreSupportsMidTurnFollowUp(coreKind)) {
+  if (coreSupportsMidTurnFollowUp(coreKind, acpAgentId)) {
     const pushed = await deps.push();
     if (isFollowUpMidTurnResultDelivered(pushed)) return pushed;
     const current = deps.current();
     if (current.status === "queued") deps.wait();
     return current;
   }
-  if (coreUsesInterruptForSteer(coreKind)) return deps.interrupt();
+  if (coreUsesInterruptForSteer(coreKind, acpAgentId)) return deps.interrupt();
   throw new Error(`Runtime ${coreKind ?? "unknown"} does not support follow-up guidance (${followUp.id}).`);
 }

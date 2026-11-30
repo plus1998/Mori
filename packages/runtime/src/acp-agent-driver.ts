@@ -89,7 +89,13 @@ export type AcpAgentRunInput = {
   /** Override plan→execute continue text (defaults to ACP_PLAN_CONTINUE_PROMPT). */
   planContinuePrompt?: string;
   resolvePlanContinuePrompt?: () => string | undefined;
+  /** Called once Antigravity's initial `session/prompt` is in flight and accepts mid-turn steering. */
+  onMidTurnReady?: () => void;
 };
+
+export type AcpMidTurnSteerResult =
+  | { ok: true }
+  | { ok: false; reason: string; retriable: boolean; deliveryUnknown: boolean };
 
 export interface AcpDriverProcessSnapshot {
   pid: number;
@@ -116,6 +122,29 @@ export type AcpAgentDriverOptions = {
   idleSweepIntervalMs?: number;
 };
 
+type AcpPromptTiming = {
+  startedAt: number;
+  firstTokenAt?: number;
+  sawTool: boolean;
+};
+
+type AcpPromptSteerHandoff = {
+  next: AcpPromptSegment;
+  outcome: Promise<"accepted" | "rejected">;
+  resolve: (decision: "accepted" | "rejected") => void;
+};
+
+type AcpPromptSegment = {
+  segmentIndex: number;
+  promise: Promise<unknown>;
+  modelBeforePrompt?: string;
+  timing: AcpPromptTiming;
+  settled: boolean;
+  resolved?: { value: unknown };
+  rejected?: { error: unknown };
+  handoff?: AcpPromptSteerHandoff | undefined;
+};
+
 /** Per-turn hooks bound while `run()` is in flight; cleared when the turn ends. */
 type AcpLiveTurn = {
   input: AcpAgentRunInput;
@@ -126,11 +155,10 @@ type AcpLiveTurn = {
   suppressSessionUpdates: boolean;
   pendingContextUpdate?: { sessionId: string; events: AgentEvent[] };
   planAcceptedThisRun: boolean;
-  promptTiming?: {
-    startedAt: number;
-    firstTokenAt?: number;
-    sawTool: boolean;
-  };
+  acceptingMidTurn: boolean;
+  activeSegment: AcpPromptSegment | null;
+  steerChain: Promise<void>;
+  promptTiming?: AcpPromptTiming;
 };
 
 type AcpConnection = {
@@ -245,6 +273,48 @@ function extractProxyEndpoint(env: NodeJS.ProcessEnv | undefined): string | unde
 
 function connectionIsBusy(connection: AcpConnection): boolean {
   return connection.initializing || connection.busy;
+}
+
+function createAcpPromptSegment(input: {
+  segmentIndex: number;
+  promise: Promise<unknown>;
+  modelBeforePrompt?: string;
+  timing: AcpPromptTiming;
+}): AcpPromptSegment {
+  const segment: AcpPromptSegment = {
+    segmentIndex: input.segmentIndex,
+    promise: input.promise,
+    ...(input.modelBeforePrompt ? { modelBeforePrompt: input.modelBeforePrompt } : {}),
+    timing: input.timing,
+    settled: false,
+  };
+  input.promise.then(
+    (value) => {
+      segment.settled = true;
+      segment.resolved = { value };
+    },
+    (error: unknown) => {
+      segment.settled = true;
+      segment.rejected = { error };
+    },
+  );
+  return segment;
+}
+
+function isAcpSessionPromptRpcError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const rpcError = error as Error & { code?: unknown; rpcMethod?: unknown };
+  return (
+    typeof rpcError.code === "number" &&
+    Number.isFinite(rpcError.code) &&
+    rpcError.rpcMethod === "session/prompt"
+  );
+}
+
+function readAcpStopReason(value: unknown): string | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const stopReason = (value as { stopReason?: unknown }).stopReason;
+  return typeof stopReason === "string" ? stopReason : undefined;
 }
 
 /**
@@ -363,6 +433,9 @@ export class AcpAgentDriver {
         openToolCalls: 0,
         suppressSessionUpdates: false,
         planAcceptedThisRun: false,
+        acceptingMidTurn: false,
+        activeSegment: null,
+        steerChain: Promise.resolve(),
       };
 
       const sessionId = await this.ensureSession(connection, input);
@@ -436,6 +509,41 @@ export class AcpAgentDriver {
       const promptWork = (async () => {
         const active = connection!;
         const turn = active.turn!;
+        const recordSegmentUsage = (segment: AcpPromptSegment, result: unknown, finishedAt: number): void => {
+          if (input.acpAgentId !== "antigravity" || !result || typeof result !== "object") return;
+          const usage = parseAntigravityPromptUsage((result as { usage?: unknown }).usage);
+          if (!usage) return;
+          const modelAfterPrompt = parseAcpModelConfig(active.sessionConfig)?.currentModelId;
+          const ttftMs =
+            segment.timing.firstTokenAt !== undefined && segment.timing.firstTokenAt >= segment.timing.startedAt
+              ? Math.round(segment.timing.firstTokenAt - segment.timing.startedAt)
+              : undefined;
+          const sawTool = segment.timing.sawTool || Boolean(turn.mapCtx.turnProgress?.tools);
+          const generationMs =
+            !sawTool && segment.timing.firstTokenAt !== undefined && finishedAt >= segment.timing.firstTokenAt
+              ? Math.round(finishedAt - segment.timing.firstTokenAt)
+              : undefined;
+          const usageEventId =
+            segment.segmentIndex === 0
+              ? `${input.threadId}:acp:${sessionRunId}:usage`
+              : `${input.threadId}:acp:${sessionRunId}:usage:${segment.segmentIndex}`;
+          enqueue([createAgentEvent({
+            id: usageEventId,
+            threadId: input.threadId,
+            agentId: sessionRunId,
+            role: "main",
+            type: "usage.recorded",
+            payload: {
+              source: "antigravity",
+              usage,
+              ...(segment.modelBeforePrompt && segment.modelBeforePrompt === modelAfterPrompt
+                ? { modelId: segment.modelBeforePrompt }
+                : {}),
+              ...(ttftMs !== undefined && ttftMs > 0 ? { ttftMs } : {}),
+              ...(generationMs !== undefined && generationMs > 0 ? { generationMs } : {}),
+            },
+          })]);
+        };
         try {
           const prompt = buildAcpPromptBlocks({
             prompt: input.prompt,
@@ -444,43 +552,52 @@ export class AcpAgentDriver {
           });
           const modelBeforePrompt = input.acpAgentId === "antigravity"
             ? parseAcpModelConfig(active.sessionConfig)?.currentModelId : undefined;
-          const promptTiming = { startedAt: Date.now(), sawTool: false } as NonNullable<AcpLiveTurn["promptTiming"]>;
-          turn.promptTiming = promptTiming;
-          const result = await active.client.prompt({
+          const initialTiming: AcpPromptTiming = { startedAt: Date.now(), sawTool: false };
+          const initialPromise = active.client.prompt({
             sessionId,
             prompt,
           });
-          const promptFinishedAt = Date.now();
-          if (input.acpAgentId === "antigravity" && result && typeof result === "object") {
-            const usage = parseAntigravityPromptUsage((result as { usage?: unknown }).usage);
-            if (usage) {
-              const modelAfterPrompt = parseAcpModelConfig(active.sessionConfig)?.currentModelId;
-              const ttftMs =
-                promptTiming.firstTokenAt !== undefined && promptTiming.firstTokenAt >= promptTiming.startedAt
-                  ? Math.round(promptTiming.firstTokenAt - promptTiming.startedAt)
-                  : undefined;
-              const sawTool = promptTiming.sawTool || Boolean(turn.mapCtx.turnProgress?.tools);
-              const generationMs =
-                !sawTool && promptTiming.firstTokenAt !== undefined && promptFinishedAt >= promptTiming.firstTokenAt
-                  ? Math.round(promptFinishedAt - promptTiming.firstTokenAt)
-                  : undefined;
-              enqueue([createAgentEvent({
-                id: `${input.threadId}:acp:${sessionRunId}:usage`,
-                threadId: input.threadId,
-                agentId: sessionRunId,
-                role: "main",
-                type: "usage.recorded",
-                payload: {
-                  source: "antigravity",
-                  usage,
-                  ...(modelBeforePrompt && modelBeforePrompt === modelAfterPrompt ? { modelId: modelBeforePrompt } : {}),
-                  ...(ttftMs !== undefined && ttftMs > 0 ? { ttftMs } : {}),
-                  ...(generationMs !== undefined && generationMs > 0 ? { generationMs } : {}),
-                },
-              })]);
+          let current = createAcpPromptSegment({
+            segmentIndex: 0,
+            promise: initialPromise,
+            ...(modelBeforePrompt ? { modelBeforePrompt } : {}),
+            timing: initialTiming,
+          });
+          turn.activeSegment = current;
+          turn.promptTiming = initialTiming;
+          if (input.acpAgentId === "antigravity" && !isCancelled()) {
+            turn.acceptingMidTurn = true;
+            try {
+              input.onMidTurnReady?.();
+            } catch {
+              // Caller readiness notification must not abort the active prompt turn.
             }
           }
-          enqueue(mapAcpSessionUpdate(result, turn.mapCtx));
+
+          let finalResult: unknown;
+          for (;;) {
+            let segmentResult: unknown;
+            try {
+              segmentResult = await current.promise;
+            } catch (error) {
+              turn.acceptingMidTurn = false;
+              throw error;
+            }
+            recordSegmentUsage(current, segmentResult, Date.now());
+            const handoff = current.handoff;
+            if (handoff) {
+              const decision = await handoff.outcome;
+              if (decision === "accepted") {
+                current = handoff.next;
+                continue;
+              }
+            }
+            turn.acceptingMidTurn = false;
+            finalResult = segmentResult;
+            break;
+          }
+
+          enqueue(mapAcpSessionUpdate(finalResult, turn.mapCtx));
 
           // Cursor ACP: accept alone often ends the planning turn with no execution (HAPI #1097).
           // Same-session continue is the standard client handoff — not a Pi/Codex-style new run.
@@ -735,6 +852,227 @@ export class AcpAgentDriver {
   }
 
   /**
+   * True while an Antigravity `agy acp` prompt turn is in flight and accepts mid-turn steering
+   * by sending another concurrent `session/prompt`.
+   */
+  isMidTurnAccepting(threadId: string): boolean {
+    const connection = this.connections.get(threadId);
+    if (
+      !connection ||
+      connection.disposing ||
+      connection.cancelRequested ||
+      !connection.busy ||
+      connection.acpAgentId !== "antigravity" ||
+      !connection.sessionId ||
+      !connection.turn?.acceptingMidTurn ||
+      !connection.turn.activeSegment
+    ) {
+      return false;
+    }
+    return childIsAlive(connection.child);
+  }
+
+  /**
+   * Inject mid-turn user input into a live Antigravity `agy acp` turn via a concurrent
+   * `session/prompt`. On server acceptance, `agy acp` hands turn ownership to the new prompt
+   * and immediately resolves the previous prompt with `stopReason: "end_turn"`; this driver
+   * keeps the active run open and streams updates from the new owner until the final prompt
+   * completes.
+   */
+  async steer(
+    threadId: string,
+    prompt: string,
+    options?: { attachments?: readonly AcpPromptImageAttachment[] },
+  ): Promise<AcpMidTurnSteerResult> {
+    const trimmed = prompt.trim();
+    const attachments = options?.attachments;
+    if (!trimmed && !attachments?.length) {
+      return {
+        ok: false,
+        reason: "Mid-turn steer requires non-empty text or attachments.",
+        retriable: false,
+        deliveryUnknown: false,
+      };
+    }
+
+    const connection = this.connections.get(threadId);
+    if (!connection || connection.disposing || !childIsAlive(connection.child)) {
+      return {
+        ok: false,
+        reason: "No live Antigravity ACP turn is accepting mid-turn input.",
+        retriable: true,
+        deliveryUnknown: false,
+      };
+    }
+    if (connection.acpAgentId !== "antigravity") {
+      return {
+        ok: false,
+        reason: `ACP agent "${connection.acpAgentId}" does not support native mid-turn steering.`,
+        retriable: false,
+        deliveryUnknown: false,
+      };
+    }
+    const turn = connection.turn;
+    if (!connection.busy || !turn || !turn.acceptingMidTurn || connection.cancelRequested || !connection.sessionId) {
+      return {
+        ok: false,
+        reason: "No live Antigravity ACP turn is accepting mid-turn input.",
+        retriable: true,
+        deliveryUnknown: false,
+      };
+    }
+
+    const runSteer = async (): Promise<AcpMidTurnSteerResult> => {
+      const currentConnection = this.connections.get(threadId);
+      const currentTurn = currentConnection?.turn;
+      const prev = currentTurn?.activeSegment;
+      if (
+        currentConnection !== connection ||
+        currentTurn !== turn ||
+        connection.disposing ||
+        connection.cancelRequested ||
+        !connection.busy ||
+        !connection.sessionId ||
+        !childIsAlive(connection.child) ||
+        !turn.acceptingMidTurn ||
+        !prev ||
+        prev.settled ||
+        prev.handoff
+      ) {
+        return {
+          ok: false,
+          reason: "Antigravity ACP turn is no longer accepting mid-turn input.",
+          retriable: true,
+          deliveryUnknown: false,
+        };
+      }
+
+      const promptBlocks = buildAcpPromptBlocks({
+        prompt,
+        imageSupported: agentSupportsImagePrompt(connection.initializeResult ?? {}),
+        ...(attachments?.length ? { attachments } : {}),
+      });
+      const modelBeforePrompt = parseAcpModelConfig(connection.sessionConfig)?.currentModelId;
+      const nextTiming: AcpPromptTiming = { startedAt: Date.now(), sawTool: false };
+      let nextPromise: Promise<unknown>;
+      try {
+        nextPromise = connection.client.prompt({
+          sessionId: connection.sessionId,
+          prompt: promptBlocks,
+        });
+      } catch (error) {
+        return {
+          ok: false,
+          reason: error instanceof Error ? error.message : String(error),
+          retriable: true,
+          deliveryUnknown: false,
+        };
+      }
+
+      const next = createAcpPromptSegment({
+        segmentIndex: prev.segmentIndex + 1,
+        promise: nextPromise,
+        ...(modelBeforePrompt ? { modelBeforePrompt } : {}),
+        timing: nextTiming,
+      });
+
+      let resolveHandoff!: (decision: "accepted" | "rejected") => void;
+      const handoffOutcome = new Promise<"accepted" | "rejected">((resolve) => {
+        resolveHandoff = resolve;
+      });
+      const handoff: AcpPromptSteerHandoff = {
+        next,
+        outcome: handoffOutcome,
+        resolve: resolveHandoff,
+      };
+      prev.handoff = handoff;
+
+      const raceWinner = await Promise.race([
+        prev.promise.then(
+          () => "prev_resolved" as const,
+          () => "prev_rejected" as const,
+        ),
+        next.promise.then(
+          () => "next_resolved" as const,
+          () => "next_rejected" as const,
+        ),
+      ]);
+
+      if (raceWinner === "prev_resolved") {
+        if (next.rejected) {
+          prev.handoff = undefined;
+          handoff.resolve("rejected");
+          const error = next.rejected.error;
+          const reason = error instanceof Error ? error.message : String(error);
+          const explicitRpcError = isAcpSessionPromptRpcError(error);
+          return {
+            ok: false,
+            reason,
+            retriable: explicitRpcError,
+            deliveryUnknown: !explicitRpcError,
+          };
+        }
+        turn.activeSegment = next;
+        turn.promptTiming = next.timing;
+        handoff.resolve("accepted");
+        return { ok: true };
+      }
+
+      if (raceWinner === "next_resolved") {
+        const stopReason = readAcpStopReason(next.resolved?.value);
+        if (stopReason === "cancelled" && (connection.cancelRequested || connection.disposing)) {
+          prev.handoff = undefined;
+          handoff.resolve("rejected");
+          return {
+            ok: false,
+            reason: "Antigravity ACP turn was cancelled before steer completed.",
+            retriable: false,
+            deliveryUnknown: true,
+          };
+        }
+        turn.activeSegment = next;
+        turn.promptTiming = next.timing;
+        handoff.resolve("accepted");
+        return { ok: true };
+      }
+
+      if (raceWinner === "next_rejected") {
+        prev.handoff = undefined;
+        handoff.resolve("rejected");
+        const error = next.rejected?.error;
+        const reason = error instanceof Error ? error.message : String(error);
+        const explicitRpcError = isAcpSessionPromptRpcError(error);
+        return {
+          ok: false,
+          reason,
+          retriable: explicitRpcError,
+          deliveryUnknown: !explicitRpcError,
+        };
+      }
+
+      // `prev_rejected`: the previous turn failed/cancelled while our steer was in flight.
+      prev.handoff = undefined;
+      handoff.resolve("rejected");
+      const error = next.rejected?.error ?? prev.rejected?.error;
+      const reason = error instanceof Error ? error.message : String(error ?? "ACP prompt failed during steer");
+      const explicitRpcError = Boolean(next.rejected && isAcpSessionPromptRpcError(next.rejected.error));
+      return {
+        ok: false,
+        reason,
+        retriable: explicitRpcError,
+        deliveryUnknown: !explicitRpcError,
+      };
+    };
+
+    const resultPromise = turn.steerChain.then(runSteer, runSteer);
+    turn.steerChain = resultPromise.then(
+      () => undefined,
+      () => undefined,
+    );
+    return resultPromise;
+  }
+
+  /**
    * Soft-cancel the in-flight prompt (session/cancel). Keeps the process alive for reuse.
    * Also rejects pending JSON-RPC requests so Eco can finish the turn as cancelled without
    * waiting on a hung agent (Zed-style cancel + local abort of the prompt await).
@@ -743,6 +1081,9 @@ export class AcpAgentDriver {
     const connection = this.connections.get(threadId);
     if (!connection) return false;
     connection.cancelRequested = true;
+    if (connection.turn) {
+      connection.turn.acceptingMidTurn = false;
+    }
     if (connection.sessionId) {
       try {
         void connection.client.cancel({ sessionId: connection.sessionId });
@@ -775,6 +1116,9 @@ export class AcpAgentDriver {
     if (!connection) return false;
     connection.disposing = true;
     connection.cancelRequested = true;
+    if (connection.turn) {
+      connection.turn.acceptingMidTurn = false;
+    }
     connection.turn = null;
     connection.busy = false;
     try {

@@ -5,6 +5,7 @@ import {
   type AcpCreatePlanHandler,
   type AcpDriverProcessSnapshot,
   type AcpMcpServer,
+  type AcpMidTurnSteerResult,
   type AcpPermissionHandler,
   type AgentEvent,
   isAcpProviderExhaustionMessage,
@@ -133,6 +134,8 @@ export interface AcpRuntimeOrchestrationDeps {
   cannotResumeWithoutSessionMessage: () => string;
   /** Whether the thread already has substantive agent/model output in activity. */
   threadHasPriorAgentOutput: (threadId: string) => boolean;
+  /** Called once Antigravity's in-flight `session/prompt` opens mid-turn steering. */
+  onMidTurnReady?: (threadId: string) => void;
 }
 
 function createDefaultAcpDriver(): AcpAgentDriver {
@@ -392,6 +395,7 @@ export async function startAcpThreadRunWithDriver(
           ...(onCreatePlan ? { onCreatePlan } : {}),
           ...(onAskQuestion ? { onAskQuestion } : {}),
           ...(onRequestPermission ? { onRequestPermission } : {}),
+          ...(deps.onMidTurnReady ? { onMidTurnReady: () => deps.onMidTurnReady?.(input.thread.id) } : {}),
         } as Parameters<AcpAgentDriver["run"]>[0]),
         threadId: input.thread.id,
         worktreePath: cwd,
@@ -524,6 +528,19 @@ export function cancelAcpThread(threadId: string): void {
 /** Whether the ACP driver currently has an in-flight prompt turn for this thread. */
 export function acpThreadHasInFlightTurn(threadId: string): boolean {
   return activeDriver.hasInFlightTurn(threadId);
+}
+
+/** True while an Antigravity ACP thread has an in-flight turn accepting mid-turn steering. */
+export function isAntigravityAcpMidTurnAccepting(threadId: string): boolean {
+  return activeDriver.isMidTurnAccepting(threadId);
+}
+
+/** Inject mid-turn user input into a live Antigravity ACP turn via concurrent `session/prompt`. */
+export function steerAntigravityAcpMidTurn(
+  threadId: string,
+  prompt: string,
+): Promise<AcpMidTurnSteerResult> {
+  return activeDriver.steer(threadId, prompt);
 }
 
 /** Tear down the long-lived ACP process for a thread (delete thread / fingerprint miss). */

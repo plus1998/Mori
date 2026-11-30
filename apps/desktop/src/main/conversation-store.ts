@@ -4017,6 +4017,7 @@ export class ConversationStore {
              AND priority = 'escalated'`,
         )
         .run(now, threadId, followUpId);
+      const thread = this.getThread(threadId);
       this.db
         .prepare(
           `UPDATE ${this.pendingFollowupsTable()}
@@ -4026,7 +4027,7 @@ export class ConversationStore {
            WHERE thread_id = ? AND id = ?`,
         )
         .run(
-          coreUsesInterruptForSteer(this.getThread(threadId)?.coreKind) ? "interrupt_resume" : "queued",
+          coreUsesInterruptForSteer(thread?.coreKind, thread?.acpAgentId) ? "interrupt_resume" : "queued",
           now, threadId, followUpId,
         );
       this.db.exec("COMMIT");
@@ -4133,8 +4134,12 @@ export class ConversationStore {
            AND status IN ('delivered', 'applied')`,
       )
       .run(
-        existing.priority === "escalated" && coreUsesInterruptForSteer(this.getThread(threadId)?.coreKind)
-          ? "interrupt_resume" : "queued",
+        (() => {
+          const thread = this.getThread(threadId);
+          return existing.priority === "escalated" && coreUsesInterruptForSteer(thread?.coreKind, thread?.acpAgentId)
+            ? "interrupt_resume"
+            : "queued";
+        })(),
         input?.error ?? null, now, threadId, followUpId,
       );
     if (result.changes === 0) {

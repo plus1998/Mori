@@ -1918,6 +1918,366 @@ describe("AcpAgentDriver", () => {
       driver.disposeAll();
     }
   });
+
+  test("Antigravity mid-turn steer hands turn ownership to concurrent session/prompt and preserves both usages", async () => {
+    const fake = createFakeAcpChild();
+    const { AcpAgentDriver } = await import("../src/acp-agent-driver.js");
+    const driver = new AcpAgentDriver({ spawnFn: () => fake.child });
+    const readyCalls: number[] = [];
+
+    const respondPrompt = async (index: number, result: object) => {
+      await waitFor(() => fake.parseWritten().filter((m) => m.method === "session/prompt").length > index);
+      const req = fake.parseWritten().filter((m) => m.method === "session/prompt")[index]!;
+      fake.emitLine({ jsonrpc: "2.0", id: req.id, result });
+      return req;
+    };
+
+    try {
+      const eventsPromise = Array.fromAsync(
+        driver.run({
+          threadId: "thr_agy_steer",
+          prompt: "first task",
+          workspacePath: "/tmp/ws",
+          acpAgentId: "antigravity",
+          prepareAntigravity: async () => ({
+            executable: "agy",
+            args: ["acp"],
+            env: {},
+            verifyStorage: async () => {},
+          }),
+          onMidTurnReady: () => readyCalls.push(Date.now()),
+        }),
+      );
+
+      await waitFor(() => fake.parseWritten().some((m) => m.method === "initialize"));
+      expect(driver.isMidTurnAccepting("thr_agy_steer")).toBe(false);
+      fake.emitLine({
+        jsonrpc: "2.0",
+        id: fake.parseWritten().find((m) => m.method === "initialize")!.id,
+        result: INIT_RESULT,
+      });
+
+      await waitFor(() => fake.parseWritten().some((m) => m.method === "session/new"));
+      expect(driver.isMidTurnAccepting("thr_agy_steer")).toBe(false);
+      fake.emitLine({
+        jsonrpc: "2.0",
+        id: fake.parseWritten().find((m) => m.method === "session/new")!.id,
+        result: { sessionId: "agy-steer-session" },
+      });
+
+      await waitFor(() => fake.parseWritten().filter((m) => m.method === "session/prompt").length === 1);
+      expect(readyCalls).toHaveLength(1);
+      expect(driver.isMidTurnAccepting("thr_agy_steer")).toBe(true);
+
+      // Stream text before steer
+      fake.emitLine({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId: "agy-steer-session",
+          update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "part 1 " } },
+        },
+      });
+
+      // Trigger mid-turn steer while prompt #1 is still in flight
+      const steerPromise = driver.steer("thr_agy_steer", "adjust direction");
+      await waitFor(() => fake.parseWritten().filter((m) => m.method === "session/prompt").length === 2);
+      const steerReq = fake.parseWritten().filter((m) => m.method === "session/prompt")[1]!;
+      expect(steerReq.params).toEqual({
+        sessionId: "agy-steer-session",
+        prompt: [{ type: "text", text: "adjust direction" }],
+      });
+
+      // Simulate `agy acp` FinishSteer: prompt #1 resolves immediately with end_turn + segment 1 usage
+      await respondPrompt(0, {
+        stopReason: "end_turn",
+        usage: { inputTokens: 100, outputTokens: 20, cachedReadTokens: 0, cachedWriteTokens: 0, totalTokens: 120 },
+      });
+
+      expect(await steerPromise).toEqual({ ok: true });
+      // Turn stays alive and still accepts further mid-turn steering
+      expect(driver.isMidTurnAccepting("thr_agy_steer")).toBe(true);
+
+      // Subsequent updates belong to prompt #2
+      fake.emitLine({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId: "agy-steer-session",
+          update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "part 2" } },
+        },
+      });
+
+      // Final prompt #2 completes
+      await respondPrompt(1, {
+        stopReason: "end_turn",
+        usage: { inputTokens: 150, outputTokens: 30, cachedReadTokens: 0, cachedWriteTokens: 0, totalTokens: 180 },
+      });
+
+      const events = await eventsPromise;
+      expect(driver.isMidTurnAccepting("thr_agy_steer")).toBe(false);
+
+      const deltas = events
+        .filter((event) => event.type === "message.delta")
+        .map((event) => (event.payload as { text?: string }).text);
+      expect(deltas).toEqual(["part 1 ", "part 2"]);
+
+      const usages = events.filter((event) => event.type === "usage.recorded");
+      expect(usages).toHaveLength(2);
+      expect(new Set(usages.map((event) => event.id)).size).toBe(2);
+      expect(usages.map((event) => (event.payload as { usage: { inputTokens: number } }).usage.inputTokens)).toEqual([
+        100,
+        150,
+      ]);
+
+      const terminals = events.filter((event) => event.type === "run.terminal");
+      expect(terminals).toHaveLength(1);
+      expect(terminals[0]?.payload).toMatchObject({ status: "completed" });
+    } finally {
+      driver.dispose("thr_agy_steer");
+    }
+  });
+
+  test("Antigravity supports chained mid-turn steers (P1 -> P2 -> P3) in strict order", async () => {
+    const fake = createFakeAcpChild();
+    const { AcpAgentDriver } = await import("../src/acp-agent-driver.js");
+    const driver = new AcpAgentDriver({ spawnFn: () => fake.child });
+
+    try {
+      const eventsPromise = Array.fromAsync(
+        driver.run({
+          threadId: "thr_agy_chain",
+          prompt: "p1",
+          workspacePath: "/tmp/ws",
+          acpAgentId: "antigravity",
+          prepareAntigravity: async () => ({
+            executable: "agy",
+            args: ["acp"],
+            env: {},
+            verifyStorage: async () => {},
+          }),
+        }),
+      );
+
+      await waitFor(() => fake.parseWritten().some((m) => m.method === "initialize"));
+      fake.emitLine({
+        jsonrpc: "2.0",
+        id: fake.parseWritten().find((m) => m.method === "initialize")!.id,
+        result: INIT_RESULT,
+      });
+      await waitFor(() => fake.parseWritten().some((m) => m.method === "session/new"));
+      fake.emitLine({
+        jsonrpc: "2.0",
+        id: fake.parseWritten().find((m) => m.method === "session/new")!.id,
+        result: { sessionId: "agy-chain" },
+      });
+      await waitFor(() => fake.parseWritten().filter((m) => m.method === "session/prompt").length === 1);
+
+      // Fire two steers back-to-back; driver serializes P2 before sending P3
+      const steer2 = driver.steer("thr_agy_chain", "p2");
+      const steer3 = driver.steer("thr_agy_chain", "p3");
+
+      await waitFor(() => fake.parseWritten().filter((m) => m.method === "session/prompt").length === 2);
+      expect(fake.parseWritten().filter((m) => m.method === "session/prompt")).toHaveLength(2);
+
+      // P1 hands off to P2
+      fake.emitLine({
+        jsonrpc: "2.0",
+        id: fake.parseWritten().filter((m) => m.method === "session/prompt")[0]!.id,
+        result: { stopReason: "end_turn" },
+      });
+      expect(await steer2).toEqual({ ok: true });
+
+      // Now P3 is sent
+      await waitFor(() => fake.parseWritten().filter((m) => m.method === "session/prompt").length === 3);
+      // P2 hands off to P3
+      fake.emitLine({
+        jsonrpc: "2.0",
+        id: fake.parseWritten().filter((m) => m.method === "session/prompt")[1]!.id,
+        result: { stopReason: "end_turn" },
+      });
+      expect(await steer3).toEqual({ ok: true });
+
+      // P3 completes
+      fake.emitLine({
+        jsonrpc: "2.0",
+        id: fake.parseWritten().filter((m) => m.method === "session/prompt")[2]!.id,
+        result: { stopReason: "end_turn" },
+      });
+
+      const events = await eventsPromise;
+      const terminals = events.filter((event) => event.type === "run.terminal");
+      expect(terminals).toHaveLength(1);
+      expect(terminals[0]?.payload).toMatchObject({ status: "completed" });
+    } finally {
+      driver.dispose("thr_agy_chain");
+    }
+  });
+
+  test("Antigravity steer server RPC rejection leaves active prompt running and reports deliveryUnknown: false", async () => {
+    const fake = createFakeAcpChild();
+    const { AcpAgentDriver } = await import("../src/acp-agent-driver.js");
+    const driver = new AcpAgentDriver({ spawnFn: () => fake.child });
+
+    try {
+      const eventsPromise = Array.fromAsync(
+        driver.run({
+          threadId: "thr_agy_steer_err",
+          prompt: "p1",
+          workspacePath: "/tmp/ws",
+          acpAgentId: "antigravity",
+          prepareAntigravity: async () => ({
+            executable: "agy",
+            args: ["acp"],
+            env: {},
+            verifyStorage: async () => {},
+          }),
+        }),
+      );
+
+      await waitFor(() => fake.parseWritten().some((m) => m.method === "initialize"));
+      fake.emitLine({
+        jsonrpc: "2.0",
+        id: fake.parseWritten().find((m) => m.method === "initialize")!.id,
+        result: INIT_RESULT,
+      });
+      await waitFor(() => fake.parseWritten().some((m) => m.method === "session/new"));
+      fake.emitLine({
+        jsonrpc: "2.0",
+        id: fake.parseWritten().find((m) => m.method === "session/new")!.id,
+        result: { sessionId: "agy-err" },
+      });
+      await waitFor(() => fake.parseWritten().filter((m) => m.method === "session/prompt").length === 1);
+
+      const steerPromise = driver.steer("thr_agy_steer_err", "bad steer");
+      await waitFor(() => fake.parseWritten().filter((m) => m.method === "session/prompt").length === 2);
+      const steerReq = fake.parseWritten().filter((m) => m.method === "session/prompt")[1]!;
+      fake.emitLine({
+        jsonrpc: "2.0",
+        id: steerReq.id,
+        error: { code: -32603, message: "Failed to send user message: backend busy" },
+      });
+
+      const steerResult = await steerPromise;
+      expect(steerResult.ok).toBe(false);
+      if (!steerResult.ok) {
+        expect(steerResult.deliveryUnknown).toBe(false);
+        expect(steerResult.retriable).toBe(true);
+        expect(steerResult.reason).toContain("Failed to send user message");
+      }
+
+      // Original prompt #1 is still alive and completes normally
+      expect(driver.isMidTurnAccepting("thr_agy_steer_err")).toBe(true);
+      fake.emitLine({
+        jsonrpc: "2.0",
+        id: fake.parseWritten().filter((m) => m.method === "session/prompt")[0]!.id,
+        result: { stopReason: "end_turn" },
+      });
+
+      const events = await eventsPromise;
+      expect(events.filter((event) => event.type === "run.terminal").map((e) => e.payload)).toEqual([
+        expect.objectContaining({ status: "completed" }),
+      ]);
+    } finally {
+      driver.dispose("thr_agy_steer_err");
+    }
+  });
+
+  test("Antigravity steer reports deliveryUnknown: true when transport dies in flight, and Cursor ACP refuses steer", async () => {
+    const agyFake = createFakeAcpChild();
+    const cursorFake = createFakeAcpChild();
+    let spawnCount = 0;
+    const { AcpAgentDriver } = await import("../src/acp-agent-driver.js");
+    const driver = new AcpAgentDriver({
+      spawnFn: () => (spawnCount++ === 0 ? agyFake.child : cursorFake.child),
+    });
+
+    try {
+      // 1. Antigravity transport drop during steer -> deliveryUnknown: true
+      const agyRun = Array.fromAsync(
+        driver.run({
+          threadId: "thr_agy_drop",
+          prompt: "p1",
+          workspacePath: "/tmp/ws",
+          acpAgentId: "antigravity",
+          prepareAntigravity: async () => ({
+            executable: "agy",
+            args: ["acp"],
+            env: {},
+            verifyStorage: async () => {},
+          }),
+        }),
+      );
+      await waitFor(() => agyFake.parseWritten().some((m) => m.method === "initialize"));
+      agyFake.emitLine({
+        jsonrpc: "2.0",
+        id: agyFake.parseWritten().find((m) => m.method === "initialize")!.id,
+        result: INIT_RESULT,
+      });
+      await waitFor(() => agyFake.parseWritten().some((m) => m.method === "session/new"));
+      agyFake.emitLine({
+        jsonrpc: "2.0",
+        id: agyFake.parseWritten().find((m) => m.method === "session/new")!.id,
+        result: { sessionId: "agy-drop" },
+      });
+      await waitFor(() => agyFake.parseWritten().filter((m) => m.method === "session/prompt").length === 1);
+
+      const steerInFlight = driver.steer("thr_agy_drop", "might have landed");
+      await waitFor(() => agyFake.parseWritten().filter((m) => m.method === "session/prompt").length === 2);
+      // Child crashes before replying to either prompt
+      agyFake.child.emit("exit", 1, null);
+
+      const droppedResult = await steerInFlight;
+      expect(droppedResult.ok).toBe(false);
+      if (!droppedResult.ok) {
+        expect(droppedResult.deliveryUnknown).toBe(true);
+        expect(droppedResult.retriable).toBe(false);
+      }
+      await agyRun;
+
+      // 2. Cursor ACP never accepts native mid-turn steer
+      const cursorRun = Array.fromAsync(
+        driver.run({
+          threadId: "thr_cursor_no_steer",
+          prompt: "p1",
+          workspacePath: "/tmp/ws",
+          acpAgentId: "cursor",
+        }),
+      );
+      await waitFor(() => cursorFake.parseWritten().some((m) => m.method === "initialize"));
+      cursorFake.emitLine({
+        jsonrpc: "2.0",
+        id: cursorFake.parseWritten().find((m) => m.method === "initialize")!.id,
+        result: INIT_RESULT,
+      });
+      await waitFor(() => cursorFake.parseWritten().some((m) => m.method === "session/new"));
+      cursorFake.emitLine({
+        jsonrpc: "2.0",
+        id: cursorFake.parseWritten().find((m) => m.method === "session/new")!.id,
+        result: { sessionId: "cursor-sess" },
+      });
+      await answerSetMode(cursorFake, "cursor-sess");
+      await waitFor(() => cursorFake.parseWritten().filter((m) => m.method === "session/prompt").length === 1);
+
+      expect(driver.isMidTurnAccepting("thr_cursor_no_steer")).toBe(false);
+      const cursorSteer = await driver.steer("thr_cursor_no_steer", "nope");
+      expect(cursorSteer).toEqual({
+        ok: false,
+        reason: 'ACP agent "cursor" does not support native mid-turn steering.',
+        retriable: false,
+        deliveryUnknown: false,
+      });
+
+      cursorFake.emitLine({
+        jsonrpc: "2.0",
+        id: cursorFake.parseWritten().filter((m) => m.method === "session/prompt")[0]!.id,
+        result: { stopReason: "end_turn" },
+      });
+      await cursorRun;
+    } finally {
+      driver.disposeAll();
+    }
+  });
 });
 
 async function waitFor(predicate: () => boolean, timeoutMs = 2000): Promise<void> {
