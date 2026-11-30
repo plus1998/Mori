@@ -15,6 +15,12 @@ import type { ModelRef } from "../shared/agent-orchestration";
 export const QUOTA_POOL_PROVIDERS = ["codex", "antigravity", "cursor"] as const;
 export type QuotaPoolProvider = (typeof QUOTA_POOL_PROVIDERS)[number];
 
+export const QUOTA_POOL_PROVIDER_ICONS: Record<QuotaPoolProvider, string> = {
+  codex: "./agent-icons/codex.ico",
+  antigravity: "./agent-icons/gemini.png",
+  cursor: "./agent-icons/cursor.ico",
+};
+
 export const QUOTA_POOL_STORAGE_KEYS: Record<QuotaPoolProvider, string> = {
   codex: "eco.codex-quota-pool.v1",
   antigravity: "eco.antigravity-quota-pool.v1",

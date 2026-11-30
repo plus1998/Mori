@@ -1,4 +1,4 @@
-import { ArrowRight, Check, LoaderCircle, Plus, RefreshCw, X } from "lucide-react";
+import { AlertCircle, ArrowRight, Check, Info, LoaderCircle, Plus, RefreshCw, X } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
@@ -18,6 +18,7 @@ import {
 import { codexQuotaPeriod, codexQuotaResetAt } from "./codex-quota-reminder";
 import {
   QUOTA_POOL_PROVIDERS,
+  QUOTA_POOL_PROVIDER_ICONS,
   type QuotaPoolProvider,
   antigravityQuotaResetIsDue,
   canSwitchAntigravityAccount,
@@ -62,6 +63,7 @@ function QuotaMeterWindows({ windows, now }: { windows: readonly MeterWindow[]; 
     <span className="codex-pool-windows">
       {windows.map((window) => {
         const clamped = Math.max(0, Math.min(100, window.remaining));
+        const level = clamped <= 10 ? "limited" : clamped <= 20 ? "low" : "ok";
         const formattedPercent =
           window.maximumFractionDigits !== undefined
             ? new Intl.NumberFormat(locale, { maximumFractionDigits: window.maximumFractionDigits }).format(clamped)
@@ -74,14 +76,15 @@ function QuotaMeterWindows({ windows, now }: { windows: readonly MeterWindow[]; 
         const hasValidReset = Boolean(resetDate && Number.isFinite(resetDate.getTime()));
         const due = window.resetAt !== undefined && window.fetchedAt < window.resetAt && window.resetAt <= now;
         return (
-          <span className="codex-pool-window" key={window.id}>
+          <span className="codex-pool-window" data-level={level} key={window.id}>
             <span className="codex-pool-window-heading">
-              <span>{window.label}</span>
-              <strong>{formattedPercent}%</strong>
+              <span title={window.label}>{window.label}</span>
+              <strong data-level={level}>{formattedPercent}%</strong>
             </span>
             <span
               className="codex-pool-meter"
-              data-level={clamped <= 10 ? "limited" : clamped <= 20 ? "low" : "ok"}
+              data-level={level}
+              data-empty={clamped <= 0 ? "true" : undefined}
               role="meter"
               aria-label={window.label}
               aria-valuemin={0}
@@ -92,7 +95,7 @@ function QuotaMeterWindows({ windows, now }: { windows: readonly MeterWindow[]; 
               <span style={{ width: `${clamped}%` }} />
             </span>
             {hasValidReset && resetDate ? (
-              <time dateTime={resetDate.toISOString()}>
+              <time className="codex-pool-reset" dateTime={resetDate.toISOString()}>
                 {t("settings.openaiAccounts.quotaResetAtShort", {
                   time: formatAppDateTime(locale, resetDate, {
                     month: "short",
@@ -101,10 +104,10 @@ function QuotaMeterWindows({ windows, now }: { windows: readonly MeterWindow[]; 
                     minute: "2-digit",
                   }),
                 })}
-                {due ? ` · ${t("settings.openaiAccounts.quotaResetDueShort")}` : null}
+                {due ? <span className="codex-pool-due"> · {t("settings.openaiAccounts.quotaResetDueShort")}</span> : null}
               </time>
             ) : window.showUnknownReset ? (
-              <span>{t("settings.openaiAccounts.quotaResetUnknown")}</span>
+              <span className="codex-pool-reset">{t("settings.openaiAccounts.quotaResetUnknown")}</span>
             ) : null}
           </span>
         );
@@ -501,6 +504,7 @@ export function CodexQuotaPoolDialog({
         : reloadCursorAccounts;
 
   const activeProviderLabel = quotaPoolProviderLabel(activeTab);
+  const activeProviderIcon = QUOTA_POOL_PROVIDER_ICONS[activeTab];
   const activeCurrentAccountId = currentAccountByTab[activeTab];
   const activeTabBlocked = switchBlockedByTab[activeTab];
   const activeSelectedId = selectedByTab[activeTab];
@@ -605,6 +609,29 @@ export function CodexQuotaPoolDialog({
     !activeTabBlocked && canSwitchHarness && currentHarness !== undefined && activeTab !== currentHarness;
   const activeTabPanelId = `${tabIdPrefix}-panel-${activeTab}`;
 
+  const renderEmptyState = (message: string, showManageButton: boolean) => (
+    <div className="codex-pool-empty">
+      <div className="codex-pool-empty-icon" aria-hidden>
+        <img src={activeProviderIcon} alt="" />
+      </div>
+      <p>{message}</p>
+      {showManageButton ? (
+        <button
+          type="button"
+          className="codex-action-secondary codex-pool-empty-action"
+          disabled={!activeAccountsLoaded || Boolean(activePool.error) || switching}
+          onClick={() => {
+            setSwitchError(undefined);
+            setEditing(true);
+          }}
+        >
+          <Plus size={14} aria-hidden />
+          {t("codexQuotaPool.manage")}
+        </button>
+      ) : null}
+    </div>
+  );
+
   const renderWatchedRow = ({
     id,
     name,
@@ -612,6 +639,7 @@ export function CodexQuotaPoolDialog({
     planBadge,
     isCurrent,
     selectable,
+    loading,
     quotaContent,
     statusText,
     errorText,
@@ -622,6 +650,7 @@ export function CodexQuotaPoolDialog({
     planBadge?: string | undefined;
     isCurrent: boolean;
     selectable: boolean;
+    loading: boolean;
     quotaContent: React.ReactNode;
     statusText?: string | undefined;
     errorText?: string | undefined;
@@ -630,13 +659,23 @@ export function CodexQuotaPoolDialog({
     const nameId = `${radioId}-name`;
     const isChecked = activeTabBlocked ? isCurrent : id === activeSelectedId;
     const radioDisabled = switching || Boolean(activeTabBlocked) || !selectable;
+    const normalizedPlan = planBadge?.trim().toLowerCase();
     return (
       <div
-        className={`codex-pool-row${isChecked ? " is-selected" : ""}${activeTabBlocked ? " is-view-only" : ""}`}
+        className={[
+          "codex-pool-row",
+          isChecked ? "is-selected" : "",
+          isCurrent ? "is-current" : "",
+          activeTabBlocked ? "is-view-only" : "",
+          !selectable && !activeTabBlocked ? "is-unavailable" : "",
+        ]
+          .filter(Boolean)
+          .join(" ")}
         key={id}
       >
         <input
           id={radioId}
+          className="codex-pool-sr-input"
           type="radio"
           name={`${radioName}-${activeTab}`}
           checked={isChecked}
@@ -661,23 +700,46 @@ export function CodexQuotaPoolDialog({
             }
           }}
         >
-          <span className="codex-pool-account">
+          <span className="codex-pool-row-top">
+            <span
+              className={`codex-pool-radio-visual${isChecked ? " is-checked" : ""}${radioDisabled ? " is-disabled" : ""}`}
+              aria-hidden
+            >
+              <span />
+            </span>
             <span className="codex-pool-identity">
-              <strong id={nameId}>{name}</strong>
-              {subtitle ? <span>{subtitle}</span> : null}
+              <span className="codex-pool-identity-line">
+                <strong id={nameId} title={name}>
+                  {name}
+                </strong>
+                {planBadge ? (
+                  <span className="codex-pool-plan" data-plan={normalizedPlan}>
+                    {planBadge}
+                  </span>
+                ) : null}
+              </span>
+              {subtitle ? <span title={subtitle}>{subtitle}</span> : null}
             </span>
             <span className="codex-pool-badges">
-              {planBadge ? <span className="codex-pool-plan">{planBadge}</span> : null}
+              {loading ? <LoaderCircle size={13} className="mcp-spin codex-pool-row-spinner" aria-hidden /> : null}
               {isCurrent ? <span className="codex-pool-current">{t("codexQuotaPool.current")}</span> : null}
             </span>
           </span>
-          {quotaContent}
-          {statusText ? <span className="codex-pool-note">{statusText}</span> : null}
-          {errorText ? (
-            <span className="codex-pool-error" title={errorText}>
-              {errorText}
-            </span>
-          ) : null}
+          <span className="codex-pool-row-body">
+            {quotaContent}
+            {statusText ? (
+              <span className="codex-pool-status-pill">
+                <i aria-hidden />
+                {statusText}
+              </span>
+            ) : null}
+            {errorText ? (
+              <span className="codex-pool-error-callout" title={errorText}>
+                <AlertCircle size={13} aria-hidden />
+                <span>{errorText}</span>
+              </span>
+            ) : null}
+          </span>
         </label>
         <button
           type="button"
@@ -693,98 +755,120 @@ export function CodexQuotaPoolDialog({
     );
   };
 
+  const renderChoiceItem = ({
+    id,
+    name,
+    subtitle,
+    checked,
+    stale = false,
+  }: {
+    id: string;
+    name: string;
+    subtitle?: string | undefined;
+    checked: boolean;
+    stale?: boolean;
+  }) => (
+    <label className={`codex-pool-choice${checked ? " is-checked" : ""}`} key={id} title={stale ? id : undefined}>
+      <input
+        className="codex-pool-sr-input"
+        type="checkbox"
+        checked={checked}
+        onChange={(event) => setWatched(activeTab, id, event.target.checked)}
+      />
+      <span className={`codex-pool-checkbox-visual${checked ? " is-checked" : ""}`} aria-hidden>
+        {checked ? <Check size={11} strokeWidth={2.8} /> : null}
+      </span>
+      <img className="codex-pool-choice-icon" src={activeProviderIcon} alt="" aria-hidden />
+      <span className="codex-pool-identity">
+        <strong title={name}>{name}</strong>
+        {subtitle ? <span title={subtitle}>{subtitle}</span> : null}
+      </span>
+    </label>
+  );
+
   const renderEditChoices = () => {
     if (activeTab === "codex" && codexAccounts) {
+      if (codexAccounts.length === 0 && pools.codex.ids.length === 0) {
+        return renderEmptyState(t("codexQuotaPool.noAccounts", { provider: activeProviderLabel }), false);
+      }
       return (
         <div className="codex-pool-choices">
-          {codexAccounts.map((account) => (
-            <label className="codex-pool-choice" key={account.id}>
-              <input
-                type="checkbox"
-                checked={pools.codex.ids.includes(account.id)}
-                onChange={(event) => setWatched("codex", account.id, event.target.checked)}
-              />
-              <span className="codex-pool-identity">
-                <strong>{account.name}</strong>
-                {account.email && account.email !== account.name ? <span>{account.email}</span> : null}
-              </span>
-            </label>
-          ))}
+          {codexAccounts.map((account) =>
+            renderChoiceItem({
+              id: account.id,
+              name: account.name,
+              subtitle: account.email && account.email !== account.name ? account.email : undefined,
+              checked: pools.codex.ids.includes(account.id),
+            }),
+          )}
           {pools.codex.ids
             .filter((id) => !codexById.has(id))
-            .map((id) => (
-              <label className="codex-pool-choice" key={id} title={id}>
-                <input type="checkbox" checked onChange={() => setWatched("codex", id, false)} />
-                {t("codexQuotaPool.unavailableAccount")}
-              </label>
-            ))}
-          {codexAccounts.length === 0 && pools.codex.ids.length === 0 ? (
-            <p>{t("codexQuotaPool.noAccounts", { provider: activeProviderLabel })}</p>
-          ) : null}
+            .map((id) =>
+              renderChoiceItem({
+                id,
+                name: t("codexQuotaPool.unavailableAccount"),
+                checked: true,
+                stale: true,
+              }),
+            )}
         </div>
       );
     }
     if (activeTab === "antigravity" && antigravityAccounts) {
+      if (antigravityAccounts.length === 0 && pools.antigravity.ids.length === 0) {
+        return renderEmptyState(t("codexQuotaPool.noAccounts", { provider: activeProviderLabel }), false);
+      }
       return (
         <div className="codex-pool-choices">
-          {antigravityAccounts.map((account) => (
-            <label className="codex-pool-choice" key={account.id}>
-              <input
-                type="checkbox"
-                checked={pools.antigravity.ids.includes(account.id)}
-                onChange={(event) => setWatched("antigravity", account.id, event.target.checked)}
-              />
-              <span className="codex-pool-identity">
-                <strong>{account.name}</strong>
-                {!account.connected ? <span>{t("settings.openaiAccounts.notLoggedIn")}</span> : null}
-              </span>
-            </label>
-          ))}
+          {antigravityAccounts.map((account) =>
+            renderChoiceItem({
+              id: account.id,
+              name: account.name,
+              subtitle: !account.connected ? t("settings.openaiAccounts.notLoggedIn") : undefined,
+              checked: pools.antigravity.ids.includes(account.id),
+            }),
+          )}
           {pools.antigravity.ids
             .filter((id) => !antigravityById.has(id))
-            .map((id) => (
-              <label className="codex-pool-choice" key={id} title={id}>
-                <input type="checkbox" checked onChange={() => setWatched("antigravity", id, false)} />
-                {t("codexQuotaPool.unavailableAccount")}
-              </label>
-            ))}
-          {antigravityAccounts.length === 0 && pools.antigravity.ids.length === 0 ? (
-            <p>{t("codexQuotaPool.noAccounts", { provider: activeProviderLabel })}</p>
-          ) : null}
+            .map((id) =>
+              renderChoiceItem({
+                id,
+                name: t("codexQuotaPool.unavailableAccount"),
+                checked: true,
+                stale: true,
+              }),
+            )}
         </div>
       );
     }
     if (activeTab === "cursor" && cursorAccounts) {
+      if (cursorAccounts.length === 0 && pools.cursor.ids.length === 0) {
+        return renderEmptyState(t("codexQuotaPool.noAccounts", { provider: activeProviderLabel }), false);
+      }
       return (
         <div className="codex-pool-choices">
-          {cursorAccounts.map((account) => (
-            <label className="codex-pool-choice" key={account.id}>
-              <input
-                type="checkbox"
-                checked={pools.cursor.ids.includes(account.id)}
-                onChange={(event) => setWatched("cursor", account.id, event.target.checked)}
-              />
-              <span className="codex-pool-identity">
-                <strong>{account.name}</strong>
-                {!account.enabled ? (
-                  <span>{t("settings.cursorApiKeys.stateDisabled")}</span>
-                ) : account.oauthExpiresAt === 0 ? (
-                  <span>{t("settings.cursorApiKeys.oauthNotAuthorized")}</span>
-                ) : null}
-              </span>
-            </label>
-          ))}
+          {cursorAccounts.map((account) =>
+            renderChoiceItem({
+              id: account.id,
+              name: account.name,
+              subtitle: !account.enabled
+                ? t("settings.cursorApiKeys.stateDisabled")
+                : account.oauthExpiresAt === 0
+                  ? t("settings.cursorApiKeys.oauthNotAuthorized")
+                  : undefined,
+              checked: pools.cursor.ids.includes(account.id),
+            }),
+          )}
           {pools.cursor.ids
             .filter((id) => !cursorById.has(id))
-            .map((id) => (
-              <label className="codex-pool-choice" key={id} title={id}>
-                <input type="checkbox" checked onChange={() => setWatched("cursor", id, false)} />
-                {t("codexQuotaPool.unavailableAccount")}
-              </label>
-            ))}
-          {cursorAccounts.length === 0 && pools.cursor.ids.length === 0 ? (
-            <p>{t("codexQuotaPool.noAccounts", { provider: activeProviderLabel })}</p>
-          ) : null}
+            .map((id) =>
+              renderChoiceItem({
+                id,
+                name: t("codexQuotaPool.unavailableAccount"),
+                checked: true,
+                stale: true,
+              }),
+            )}
         </div>
       );
     }
@@ -794,7 +878,7 @@ export function CodexQuotaPoolDialog({
   const renderWatchedRows = () => {
     if (activeTab === "codex") {
       if (!watchedCodex.length) {
-        return <p>{t("codexQuotaPool.empty", { provider: activeProviderLabel })}</p>;
+        return renderEmptyState(t("codexQuotaPool.empty", { provider: activeProviderLabel }), true);
       }
       return (
         <div className="codex-pool-rows" role="radiogroup" aria-label={`${t("codexQuotaPool.title")} · Codex`}>
@@ -822,8 +906,10 @@ export function CodexQuotaPoolDialog({
               id: account.id,
               name: account.name,
               subtitle: account.email && account.email !== account.name ? account.email : undefined,
+              planBadge: quota?.planType,
               isCurrent: account.id === activeCurrentAccountId,
               selectable: canSwitchCodexAccount(account),
+              loading,
               quotaContent: windows.length ? (
                 <QuotaMeterWindows windows={windows} now={now} />
               ) : (
@@ -847,7 +933,7 @@ export function CodexQuotaPoolDialog({
 
     if (activeTab === "antigravity") {
       if (!watchedAntigravity.length) {
-        return <p>{t("codexQuotaPool.empty", { provider: activeProviderLabel })}</p>;
+        return renderEmptyState(t("codexQuotaPool.empty", { provider: activeProviderLabel }), true);
       }
       return (
         <div className="codex-pool-rows" role="radiogroup" aria-label={`${t("codexQuotaPool.title")} · Antigravity`}>
@@ -864,6 +950,7 @@ export function CodexQuotaPoolDialog({
               name: account.name,
               isCurrent: account.id === activeCurrentAccountId,
               selectable: canSwitchAntigravityAccount(account),
+              loading,
               quotaContent: windows.length ? (
                 <QuotaMeterWindows windows={windows} now={now} />
               ) : (
@@ -886,7 +973,7 @@ export function CodexQuotaPoolDialog({
     }
 
     if (!watchedCursor.length) {
-      return <p>{t("codexQuotaPool.empty", { provider: activeProviderLabel })}</p>;
+      return renderEmptyState(t("codexQuotaPool.empty", { provider: activeProviderLabel }), true);
     }
     return (
       <div className="codex-pool-rows" role="radiogroup" aria-label={`${t("codexQuotaPool.title")} · Cursor`}>
@@ -923,6 +1010,7 @@ export function CodexQuotaPoolDialog({
             planBadge: quota?.planType,
             isCurrent: account.id === activeCurrentAccountId,
             selectable: canSwitchCursorAccount(account),
+            loading,
             quotaContent: windows.length ? (
               <QuotaMeterWindows windows={windows} now={now} />
             ) : (
@@ -975,86 +1063,97 @@ export function CodexQuotaPoolDialog({
     >
       <div className="codex-pool-surface">
         <header className="codex-pool-header">
-          <h2 id={titleId}>{t("codexQuotaPool.title")}</h2>
-          <div className="codex-pool-actions">
-            {!editing && hasRefreshable ? (
+          <div className="codex-pool-header-top">
+            <h2 id={titleId}>{t("codexQuotaPool.title")}</h2>
+            <div className="codex-pool-actions">
+              {!editing && hasRefreshable ? (
+                <button
+                  type="button"
+                  className="mcp-icon-button"
+                  disabled={refreshing}
+                  aria-label={t("settings.openaiAccounts.refreshQuota")}
+                  title={t("settings.openaiAccounts.refreshQuota")}
+                  onClick={handleRefreshAll}
+                >
+                  <RefreshCw size={15} className={refreshing ? "mcp-spin" : undefined} aria-hidden />
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className={`codex-action-secondary${editing ? " is-editing" : ""}`}
+                disabled={!activeAccountsLoaded || Boolean(activePool.error) || switching}
+                onClick={() => {
+                  setSwitchError(undefined);
+                  setEditing(!editing);
+                }}
+              >
+                {editing ? <Check size={14} aria-hidden /> : <Plus size={14} aria-hidden />}
+                {t(editing ? "common.done" : "codexQuotaPool.manage")}
+              </button>
               <button
                 type="button"
                 className="mcp-icon-button"
-                disabled={refreshing}
-                aria-label={t("settings.openaiAccounts.refreshQuota")}
-                title={t("settings.openaiAccounts.refreshQuota")}
-                onClick={handleRefreshAll}
+                disabled={switching}
+                aria-label={t("common.close")}
+                title={t("common.close")}
+                onClick={onClose}
               >
-                <RefreshCw size={15} className={refreshing ? "mcp-spin" : undefined} aria-hidden />
+                <X size={16} aria-hidden />
               </button>
-            ) : null}
-            <button
-              type="button"
-              className="codex-action-secondary"
-              disabled={!activeAccountsLoaded || Boolean(activePool.error) || switching}
-              onClick={() => {
-                setSwitchError(undefined);
-                setEditing(!editing);
-              }}
-            >
-              {editing ? <Check size={14} aria-hidden /> : <Plus size={14} aria-hidden />}
-              {t(editing ? "common.done" : "codexQuotaPool.manage")}
-            </button>
-            <button
-              type="button"
-              className="mcp-icon-button"
-              disabled={switching}
-              aria-label={t("common.close")}
-              title={t("common.close")}
-              onClick={onClose}
-            >
-              <X size={16} aria-hidden />
-            </button>
+            </div>
+          </div>
+          <div
+            className="codex-pool-tabs"
+            role="tablist"
+            aria-label={t("codexQuotaPool.title")}
+            onKeyDown={(event) => {
+              if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+              const index = QUOTA_POOL_PROVIDERS.indexOf(activeTab);
+              const delta = event.key === "ArrowRight" ? 1 : -1;
+              const nextTab =
+                QUOTA_POOL_PROVIDERS[(index + delta + QUOTA_POOL_PROVIDERS.length) % QUOTA_POOL_PROVIDERS.length]!;
+              event.preventDefault();
+              setActiveTab(nextTab);
+              setSwitchError(undefined);
+              event.currentTarget
+                .querySelector<HTMLButtonElement>(`#${CSS.escape(`${tabIdPrefix}-tab-${nextTab}`)}`)
+                ?.focus();
+            }}
+          >
+            {QUOTA_POOL_PROVIDERS.map((provider) => {
+              const selected = provider === activeTab;
+              const count = watchedCountByTab[provider];
+              const isActiveHarness = provider === currentHarness;
+              return (
+                <button
+                  key={provider}
+                  id={`${tabIdPrefix}-tab-${provider}`}
+                  type="button"
+                  role="tab"
+                  className={`codex-pool-tab${selected ? " is-active" : ""}`}
+                  aria-selected={selected}
+                  aria-controls={`${tabIdPrefix}-panel-${provider}`}
+                  tabIndex={selected ? 0 : -1}
+                  disabled={switching}
+                  onClick={() => {
+                    setActiveTab(provider);
+                    setSwitchError(undefined);
+                  }}
+                >
+                  <img
+                    className="codex-pool-tab-icon"
+                    src={QUOTA_POOL_PROVIDER_ICONS[provider]}
+                    alt=""
+                    aria-hidden
+                  />
+                  <span className="codex-pool-tab-label">{quotaPoolProviderLabel(provider)}</span>
+                  {count > 0 ? <span className="codex-pool-tab-count">{count}</span> : null}
+                  {isActiveHarness ? <span className="codex-pool-tab-dot" aria-hidden /> : null}
+                </button>
+              );
+            })}
           </div>
         </header>
-        <div
-          className="codex-pool-tabs"
-          role="tablist"
-          aria-label={t("codexQuotaPool.title")}
-          onKeyDown={(event) => {
-            if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-            const index = QUOTA_POOL_PROVIDERS.indexOf(activeTab);
-            const delta = event.key === "ArrowRight" ? 1 : -1;
-            const nextTab = QUOTA_POOL_PROVIDERS[(index + delta + QUOTA_POOL_PROVIDERS.length) % QUOTA_POOL_PROVIDERS.length]!;
-            event.preventDefault();
-            setActiveTab(nextTab);
-            setSwitchError(undefined);
-            event.currentTarget.querySelector<HTMLButtonElement>(`#${CSS.escape(`${tabIdPrefix}-tab-${nextTab}`)}`)?.focus();
-          }}
-        >
-          {QUOTA_POOL_PROVIDERS.map((provider) => {
-            const selected = provider === activeTab;
-            const count = watchedCountByTab[provider];
-            const isActiveHarness = provider === currentHarness;
-            return (
-              <button
-                key={provider}
-                id={`${tabIdPrefix}-tab-${provider}`}
-                type="button"
-                role="tab"
-                className={`codex-pool-tab${selected ? " is-active" : ""}`}
-                aria-selected={selected}
-                aria-controls={`${tabIdPrefix}-panel-${provider}`}
-                tabIndex={selected ? 0 : -1}
-                disabled={switching}
-                onClick={() => {
-                  setActiveTab(provider);
-                  setSwitchError(undefined);
-                }}
-              >
-                {isActiveHarness ? <span className="codex-pool-tab-dot" aria-hidden /> : null}
-                <span>{quotaPoolProviderLabel(provider)}</span>
-                {count > 0 ? <span className="codex-pool-tab-count">{count}</span> : null}
-              </button>
-            );
-          })}
-        </div>
         <div
           className="codex-pool-body"
           id={activeTabPanelId}
@@ -1062,43 +1161,57 @@ export function CodexQuotaPoolDialog({
           aria-labelledby={`${tabIdPrefix}-tab-${activeTab}`}
         >
           {preferenceError ? (
-            <p className="codex-pool-error" role="alert">
-              {t("codexQuotaPool.storageError", { message: preferenceError })}
+            <p className="codex-pool-error-callout" role="alert">
+              <AlertCircle size={13} aria-hidden />
+              <span>{t("codexQuotaPool.storageError", { message: preferenceError })}</span>
             </p>
           ) : null}
           {activeAccountsError ? (
             <div className="codex-pool-load-error">
-              <p className="codex-pool-error" role="alert">
-                {t("codexQuotaPool.loadFailed", {
-                  provider: activeProviderLabel,
-                  message: activeAccountsError,
-                })}
+              <p className="codex-pool-error-callout" role="alert">
+                <AlertCircle size={13} aria-hidden />
+                <span>
+                  {t("codexQuotaPool.loadFailed", {
+                    provider: activeProviderLabel,
+                    message: activeAccountsError,
+                  })}
+                </span>
               </p>
               <button className="codex-action-secondary" type="button" onClick={() => void activeReloadAccounts()}>
                 {t("common.retry")}
               </button>
             </div>
           ) : null}
-          {!activeAccountsLoaded && !activeAccountsError ? <p role="status">{t("codexSwitch.loading")}</p> : null}
+          {!activeAccountsLoaded && !activeAccountsError ? (
+            <div className="codex-pool-loading" role="status">
+              <LoaderCircle size={16} className="mcp-spin" aria-hidden />
+              <span>{t("codexSwitch.loading")}</span>
+            </div>
+          ) : null}
           {activeAccountsLoaded && (editing ? renderEditChoices() : renderWatchedRows())}
         </div>
         {!editing && activeWatchedLength > 0 ? (
           <footer className="codex-pool-footer">
             {switchError ? (
-              <p className="codex-pool-error" role="alert">
-                {switchError}
+              <p className="codex-pool-footer-message is-error" role="alert">
+                <AlertCircle size={13} aria-hidden />
+                <span>{switchError}</span>
               </p>
             ) : activeTabBlocked ? (
-              <p>{activeTabBlocked}</p>
+              <p className="codex-pool-footer-message">
+                <Info size={13} aria-hidden />
+                <span>{activeTabBlocked}</span>
+              </p>
             ) : willSwitchHarness ? (
-              <p className="codex-pool-hint">
-                {t("codexQuotaPool.switchHarnessHint", { provider: activeProviderLabel })}
+              <p className="codex-pool-footer-message is-harness-hint">
+                <img className="codex-pool-footer-icon" src={activeProviderIcon} alt="" aria-hidden />
+                <span>{t("codexQuotaPool.switchHarnessHint", { provider: activeProviderLabel })}</span>
               </p>
             ) : null}
             {!activeTabBlocked ? (
               <button
                 type="button"
-                className="settings-primary-button"
+                className="settings-primary-button codex-pool-switch-button"
                 disabled={switching || !canSwitchSelected}
                 onClick={() => {
                   if (activeSelectedId) void switchAccount(activeTab, activeSelectedId);

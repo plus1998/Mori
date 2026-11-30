@@ -3,6 +3,7 @@ import type { CoreAvailabilitySnapshot, ThreadSummary } from "../src/shared/ipc"
 import type { OpenAIAccount } from "../src/shared/openai-account";
 import { i18nCatalogs } from "../src/shared/i18n-catalogs";
 import {
+  QUOTA_POOL_PROVIDER_ICONS,
   QUOTA_POOL_STORAGE_KEYS,
   antigravityQuotaResetIsDue,
   canSwitchAntigravityAccount,
@@ -408,6 +409,11 @@ describe("account usability, reset detection and cache helpers", () => {
       "codexQuotaPool.harnessUnavailableDetail",
       "codexQuotaPool.noCodexModels",
     ] as const;
+    expect(QUOTA_POOL_PROVIDER_ICONS).toEqual({
+      codex: "./agent-icons/codex.ico",
+      antigravity: "./agent-icons/gemini.png",
+      cursor: "./agent-icons/cursor.ico",
+    });
     for (const key of keys) {
       expect(i18nCatalogs["zh-CN"].translation[key]).toBeTruthy();
       expect(i18nCatalogs["en-US"].translation[key]).toBeTruthy();
