@@ -1,5 +1,10 @@
 import { expect, test } from "bun:test";
-import { formatActionLine, resolveActionKind, summarizeActionGroup } from "../src/shared/feed-action-kind";
+import {
+  formatActionLine,
+  resolveActionKind,
+  summarizeActionGroup,
+  summarizeRunningActionGroup,
+} from "../src/shared/feed-action-kind";
 import { tEn, tZh } from "./i18n-zh-stub";
 
 test("resolveActionKind maps aliases case-insensitively", () => {
@@ -282,4 +287,39 @@ test("summarizeActionGroup counts codemode scripts apart from generic tools", ()
   ];
   expect(summarizeActionGroup(items, tZh).label).toBe("已读取 2 个文件和已运行 1 个代码脚本");
   expect(summarizeActionGroup([resolveActionKind({ toolName: "codemode" })], tZh).icon).toBe("code");
+});
+
+test("summarizeRunningActionGroup summarizes concurrent running commands, reads, and subagents", () => {
+  const twoCommands = [resolveActionKind({ toolName: "Bash" }), resolveActionKind({ toolName: "Bash" })];
+  expect(summarizeRunningActionGroup(twoCommands, tZh)).toEqual({
+    label: "正在运行 2 条命令",
+    icon: "terminal",
+  });
+  expect(summarizeRunningActionGroup(twoCommands, tEn)).toEqual({
+    label: "Running 2 commands",
+    icon: "terminal",
+  });
+
+  const mixed = [
+    resolveActionKind({ toolName: "Read" }),
+    resolveActionKind({ toolName: "Read" }),
+    resolveActionKind({ toolName: "Agent" }),
+  ];
+  expect(summarizeRunningActionGroup(mixed, tZh)).toEqual({
+    label: "正在读取 2 个文件和正在调用 1 个子 Agent",
+    icon: "read",
+  });
+  expect(summarizeRunningActionGroup(mixed, tEn)).toEqual({
+    label: "Reading 2 files and Calling 1 subagent",
+    icon: "read",
+  });
+});
+
+test("resolveActionKind classifies historical ACP Run update_steps and Update TODOs as taskUpdate", () => {
+  for (const name of ["Run update_steps", "update_steps", "Update TODOs"]) {
+    const resolved = resolveActionKind({ toolName: name });
+    expect(resolved.kind).toBe("taskUpdate");
+    expect(resolved.bucket).toBe("taskUpdates");
+    expect(formatActionLine({ resolved, phase: "done" }, tZh)).toBe("更新了任务");
+  }
 });

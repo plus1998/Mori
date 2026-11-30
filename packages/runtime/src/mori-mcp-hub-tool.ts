@@ -33,6 +33,8 @@ export interface EcoMcpHubToolCall {
   name: string;
   /** Arguments for the nested tool, not the Hub wrapper arguments. */
   args?: Record<string, unknown>;
+  /** Optional wrapper-level summary (e.g. Antigravity `toolSummary`). */
+  summary?: string;
 }
 
 export interface EcoMcpHubSearchCall {
@@ -101,9 +103,11 @@ export function resolveEcoMcpHubToolCall(
     return undefined;
   }
   const args = readRecord(record.arguments) ?? readRecord(record.args) ?? readRecord(record.input);
+  const summary = readString(record.toolSummary) ?? readString(record.description);
   return {
     name,
     ...(args ? { args } : {}),
+    ...(summary ? { summary } : {}),
   };
 }
 

@@ -110,6 +110,8 @@ export type ActivityDetailBlock =
       startedAt?: string;
       subagent?: string;
       agentId?: string;
+      /** Subagent conversation UUID when forwarded onto the parent ACP stream. */
+      subagentConversationId?: string;
       bashRun?: BashRunCardDisplay;
       fileChange?: FileChangeCardDisplay;
       webSearch?: WebSearchCardDisplay;
@@ -142,6 +144,8 @@ export type ActivityDetailBlock =
       };
       subagent?: string;
       agentId?: string;
+      /** Subagent conversation UUID when forwarded onto the parent ACP stream. */
+      subagentConversationId?: string;
     }
   | {
       kind: "unknown-item";

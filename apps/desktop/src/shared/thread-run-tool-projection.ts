@@ -133,6 +133,9 @@ export function projectThreadRunToolMetadata(
       }),
     ...(tool.mcpDiscovery?.kind === "search" && { mcpDiscovery: { kind: "search" as const } }),
     ...(tool.parentToolCallId?.trim() && { parentToolCallId: tool.parentToolCallId.trim() }),
+    ...(tool.subagentConversationId?.trim() && {
+      subagentConversationId: tool.subagentConversationId.trim(),
+    }),
     ...(codemode && { codemode }),
     ...(tool.sendMessage && { sendMessage: tool.sendMessage }),
   };

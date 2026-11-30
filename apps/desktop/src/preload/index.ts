@@ -1857,6 +1857,9 @@ const api = {
   getPendingBashApproval(threadId: string): Promise<BashApprovalRequest | undefined> {
     return ipcRenderer.invoke(IPC_CHANNELS.bashApprovalGetPending, threadId);
   },
+  listPendingBashApprovals(threadId: string): Promise<BashApprovalRequest[]> {
+    return ipcRenderer.invoke(IPC_CHANNELS.bashApprovalListPending, threadId);
+  },
   resolveBashApproval(payload: BashApprovalResolvePayload): Promise<{
     ok: true;
     alreadyResolved?: boolean;

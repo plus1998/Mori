@@ -8723,6 +8723,41 @@ button.sidebar-settings-meta {
   line-height: 1.45;
 }
 
+.bash-approval-top-badges {
+  display: inline-flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.bash-approval-queue-badge,
+.bash-approval-subagent-badge {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.bash-approval-queue-badge {
+  border: 1px solid rgba(251, 191, 36, 0.32);
+  background: rgba(251, 191, 36, 0.12);
+  color: #fde68a;
+}
+
+.bash-approval-subagent-badge {
+  border: 1px solid rgba(147, 197, 253, 0.3);
+  background: rgba(59, 130, 246, 0.12);
+  color: #bfdbfe;
+}
+
 .bash-approval-risk {
   display: inline-flex;
   flex: 0 0 auto;
@@ -18074,6 +18109,22 @@ button.markdown-file-ref.run-log-user-prompt-file-ref {
 
 .run-log-tool-group-elapsed {
   margin-left: 8px;
+}
+
+.run-log-subagent-origin-badge {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  padding: 1px 6px;
+  border: 1px solid rgba(128, 128, 128, 0.28);
+  border-radius: 999px;
+  background: rgba(128, 128, 128, 0.1);
+  color: var(--codex-log-faint, #8a8a8a);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.35;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 /* Context compaction rows keep the duration in the text flow instead of at the row end. */

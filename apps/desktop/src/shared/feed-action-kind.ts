@@ -117,6 +117,9 @@ const ALIASES: Record<string, ActionKind> = {
   taskcreate: "taskCreate",
   taskupdate: "taskUpdate",
   todowrite: "taskUpdate",
+  "update todos": "taskUpdate",
+  update_steps: "taskUpdate",
+  "run update_steps": "taskUpdate",
   codemode: "codemode",
   skill: "skill",
   skills: "skill",
@@ -346,6 +349,26 @@ const SUMMARY_I18N_KEY: Record<ActionGroupBucket, string> = {
   otherTools: "activity.summary.tools",
 };
 
+const RUNNING_SUMMARY_I18N_KEY: Record<ActionGroupBucket, string> = {
+  readFiles: "activity.runningSummary.readFiles",
+  writtenFiles: "activity.runningSummary.writtenFiles",
+  editedFiles: "activity.runningSummary.editedFiles",
+  searches: "activity.runningSummary.searched",
+  web: "activity.runningSummary.web",
+  commands: "activity.runningSummary.commands",
+  taskCreates: "activity.runningSummary.createdTasks",
+  taskUpdates: "activity.runningSummary.updatedTasks",
+  agents: "activity.runningSummary.agents",
+  skills: "activity.runningSummary.skills",
+  mcpTools: "activity.runningSummary.mcpTools",
+  images: "activity.runningSummary.images",
+  speech: "activity.runningSummary.speech",
+  browser: "activity.runningSummary.browser",
+  computerUse: "activity.runningSummary.computerUse",
+  scripts: "activity.runningSummary.scripts",
+  otherTools: "activity.runningSummary.tools",
+};
+
 function clamp64(value: string): string {
   return value.length <= 64 ? value : value.slice(0, 64);
 }
@@ -492,8 +515,10 @@ export function formatActionLine(
   return t(`activity.running.${kind}`, { suffix: "" });
 }
 
-export function summarizeActionGroup(
+function summarizeActionGroupByKeys(
   items: readonly ResolvedAction[],
+  bucketKeys: Readonly<Record<ActionGroupBucket, string>>,
+  mcpNamedKey: string,
   t: ActionKindTranslate,
 ): { label: string; icon: ActivityActionIcon } {
   const clauses: string[] = [];
@@ -511,13 +536,13 @@ export function summarizeActionGroup(
         }
       }
       for (const [name, count] of servers) {
-        clauses.push(t("activity.summary.mcpNamed", { name, count }));
+        clauses.push(t(mcpNamedKey, { name, count }));
       }
       if (anonymousCount > 0) {
-        clauses.push(t(SUMMARY_I18N_KEY[bucket], { count: anonymousCount }));
+        clauses.push(t(bucketKeys[bucket], { count: anonymousCount }));
       }
     } else if (bucketItems.length > 0) {
-      clauses.push(t(SUMMARY_I18N_KEY[bucket], { count: bucketItems.length }));
+      clauses.push(t(bucketKeys[bucket], { count: bucketItems.length }));
     }
   }
 
@@ -540,4 +565,18 @@ export function summarizeActionGroup(
   }
 
   return { label, icon };
+}
+
+export function summarizeActionGroup(
+  items: readonly ResolvedAction[],
+  t: ActionKindTranslate,
+): { label: string; icon: ActivityActionIcon } {
+  return summarizeActionGroupByKeys(items, SUMMARY_I18N_KEY, "activity.summary.mcpNamed", t);
+}
+
+export function summarizeRunningActionGroup(
+  items: readonly ResolvedAction[],
+  t: ActionKindTranslate,
+): { label: string; icon: ActivityActionIcon } {
+  return summarizeActionGroupByKeys(items, RUNNING_SUMMARY_I18N_KEY, "activity.runningSummary.mcpNamed", t);
 }

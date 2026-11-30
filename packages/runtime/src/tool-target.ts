@@ -34,13 +34,22 @@ export function resolveReadTargetFromToolInput(
     readString(input.file_path) ??
     readString(input.filePath) ??
     readString(input.path) ??
+    readString(input.Path) ??
+    readString(input.FilePath) ??
+    readString(input.TargetFile) ??
     readString(input.notebook_path) ??
     readString(input.notebookPath);
   if (!filePath) {
     return undefined;
   }
-  const offset = readPositiveInt(input.offset);
-  const limit = readPositiveInt(input.limit);
+  const startLine = readPositiveInt(input.StartLine);
+  const endLine = readPositiveInt(input.EndLine);
+  const offset = readPositiveInt(input.offset) ?? startLine ?? (endLine !== undefined ? 1 : undefined);
+  const limit =
+    readPositiveInt(input.limit) ??
+    (endLine !== undefined && offset !== undefined && endLine >= offset
+      ? Math.max(1, endLine - offset + 1)
+      : undefined);
   return {
     filePath,
     ...(offset !== undefined && { offset }),

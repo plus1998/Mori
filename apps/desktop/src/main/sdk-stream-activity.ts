@@ -4,6 +4,7 @@ import {
   formatSendMessageToolInputSummary,
   formatSendMessageToolResultSummary,
   isEcoWebSearchToolName,
+  parseAcpSubagentForwardedToolCallId,
   parseEcoWebSearchToolOutput,
   parseSendMessageToolResult,
   readEcoWebSearchQuery,
@@ -657,6 +658,7 @@ function resolveSdkMcpToolIdentity(
 ): {
   displayName: string;
   toolInput: unknown;
+  hubSummary?: string;
   mcpDiscovery?: { kind: "search" };
 } {
   const hubCall = resolveEcoMcpHubToolCall(name, input);
@@ -665,6 +667,7 @@ function resolveSdkMcpToolIdentity(
   const proxyName = proxyCall ? resolvePiMcpProxyToolName(name, input) : undefined;
   const displayName = hubCall?.name ?? proxyName ?? name;
   const toolInput = hubCall?.args ?? proxyCall?.args ?? input;
+  const hubSummary = hubCall?.summary;
   const mcpDiscovery =
     hubSearch || (!hubCall && !proxyCall && resolvePiMcpProxyDiscoveryCall(name, input))
       ? { kind: "search" as const }
@@ -672,6 +675,7 @@ function resolveSdkMcpToolIdentity(
   return {
     displayName,
     toolInput,
+    ...(hubSummary ? { hubSummary } : {}),
     ...(mcpDiscovery ? { mcpDiscovery } : {}),
   };
 }
@@ -684,6 +688,23 @@ function resolveSdkMcpToolIdentity(
  */
 function readSdkNestedToolCallId(record: Record<string, unknown>): string | undefined {
   return readString(record.parent_tool_call_id);
+}
+
+function readSdkSubagentConversationId(
+  record: Record<string, unknown>,
+  toolUseId?: string,
+): string | undefined {
+  return (
+    readString(record.subagent_conversation_id) ??
+    parseAcpSubagentForwardedToolCallId(toolUseId)?.subagentConversationId
+  );
+}
+
+function readSdkToolExitCode(record: Record<string, unknown>): { exitCode?: number } {
+  const candidate = record.exit_code ?? record.exitCode;
+  return typeof candidate === "number" && Number.isFinite(candidate)
+    ? { exitCode: Math.trunc(candidate) }
+    : {};
 }
 
 function resolveSdkToolSummaryMetadata(payload: unknown): ThreadRunToolMetadata | undefined {
@@ -716,7 +737,7 @@ function resolveSdkToolSummaryMetadata(payload: unknown): ThreadRunToolMetadata 
     readString(record.bash_command) ??
     (targets.readTarget && formatThreadRunReadTargetLabel(targets.readTarget)) ??
     (targets.grepTarget && formatThreadRunGrepTargetLabel(targets.grepTarget)) ??
-    resolveSdkToolDisplayDetail(displayName, toolInput);
+    resolveSdkToolDisplayDetail(displayName, toolInput, identity.hubSummary);
   const output =
     readToolResultText(record.output) ??
     readToolResultText(record.stdout) ??
@@ -726,6 +747,7 @@ function resolveSdkToolSummaryMetadata(payload: unknown): ThreadRunToolMetadata 
   const imageViewMeta = toImageViewMetadata(imageViewCall);
   const toolUseId = readString(record.tool_use_id);
   const parentToolCallId = readSdkNestedToolCallId(record);
+  const subagentConversationId = readSdkSubagentConversationId(record, toolUseId);
   const description =
     name === "Bash"
       ? (readString(record.description) ?? readBashDescriptionFromToolInput(toolInput))
@@ -810,7 +832,9 @@ function resolveSdkToolSummaryMetadata(payload: unknown): ThreadRunToolMetadata 
     ...(mcpDiscovery && { mcpDiscovery }),
     ...(webSearch && { webSearch }),
     ...(parentToolCallId && { parentToolCallId }),
+    ...(subagentConversationId && { subagentConversationId }),
     ...(codemode && { codemode }),
+    ...readSdkToolExitCode(record),
     ...readSdkToolDuration(record),
     status: "completed",
   };
@@ -840,11 +864,9 @@ function resolveSdkToolFailedMetadata(payload: unknown): ThreadRunToolMetadata |
   const mcpDiscovery = identity.mcpDiscovery ?? imageMcpDiscovery;
   const targets = resolveThreadRunToolTargets(displayName, toolInput);
   const message =
-    typeof record.message === "string"
-      ? record.message
-      : typeof record.content === "string"
-        ? record.content
-        : undefined;
+    readString(record.message) ??
+    readToolResultText(record.output) ??
+    readToolResultText(record.content);
   const isExecutionFailure = isToolResultError;
   const nonExecutionKind =
     record.non_execution_kind === "cancelled" ||
@@ -855,13 +877,15 @@ function resolveSdkToolFailedMetadata(payload: unknown): ThreadRunToolMetadata |
   const detail =
     nonExecutionKind === "cancelled"
       ? `System cancelled ${name} — not a user denial${message ? `: ${message}` : ""}`
-      : message;
+      : (message ?? resolveSdkToolDisplayDetail(displayName, toolInput, identity.hubSummary));
   const outputPreview = message ? createToolOutputPreview(message) : undefined;
   const fileChange = isFileChangeToolName(displayName)
     ? resolveFileChangeFromToolInput(displayName, toolInput)
     : undefined;
   const failedImageViewMeta = toImageViewMetadata(imageViewCall);
+  const toolUseId = readString(record.tool_use_id);
   const parentToolCallId = readSdkNestedToolCallId(record);
+  const subagentConversationId = readSdkSubagentConversationId(record, toolUseId);
   const failedCodemode = resolveCodemodeMetadata({
     name: displayName,
     callInput: toolInput,
@@ -873,7 +897,7 @@ function resolveSdkToolFailedMetadata(payload: unknown): ThreadRunToolMetadata |
     ...(detail && { detail }),
     ...(isExecutionFailure && outputPreview?.text && { outputPreview: outputPreview.text }),
     ...(isExecutionFailure && outputPreview?.truncated && { outputPreviewTruncated: true }),
-    ...(typeof record.tool_use_id === "string" && { toolUseId: record.tool_use_id }),
+    ...(toolUseId && { toolUseId }),
     ...(fileChange && { fileChange }),
     ...(targets.readTarget && { readTarget: targets.readTarget }),
     ...(targets.grepTarget && { grepTarget: targets.grepTarget }),
@@ -881,7 +905,9 @@ function resolveSdkToolFailedMetadata(payload: unknown): ThreadRunToolMetadata |
     ...(mcpDiscovery && { mcpDiscovery }),
     ...(nonExecutionKind && { nonExecutionKind }),
     ...(parentToolCallId && { parentToolCallId }),
+    ...(subagentConversationId && { subagentConversationId }),
     ...(failedCodemode && { codemode: failedCodemode }),
+    ...readSdkToolExitCode(record),
     ...readSdkToolDuration(record),
     status: "failed",
   };
@@ -1000,7 +1026,8 @@ function readBashDescriptionFromToolInput(input: unknown): string | undefined {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
     return undefined;
   }
-  const value = (input as Record<string, unknown>).description;
+  const record = input as Record<string, unknown>;
+  const value = record.description ?? record.toolSummary;
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }
 
@@ -1069,9 +1096,10 @@ function resolveSdkToolUseMetadata(payload: unknown): ThreadRunToolMetadata | un
     imageViewCall?.ref ||
     (targets.readTarget && formatThreadRunReadTargetLabel(targets.readTarget)) ||
     (targets.grepTarget && formatThreadRunGrepTargetLabel(targets.grepTarget)) ||
-    resolveSdkToolDisplayDetail(displayName, toolInput);
+    resolveSdkToolDisplayDetail(displayName, toolInput, identity.hubSummary);
   const toolUseId = readString(record.tool_use_id);
   const parentToolCallId = readSdkNestedToolCallId(record);
+  const subagentConversationId = readSdkSubagentConversationId(record, toolUseId);
   const description = displayName === "Bash" ? readBashDescriptionFromToolInput(toolInput) : undefined;
   const fileChange = isFileChangeToolName(displayName)
     ? resolveFileChangeFromToolInput(displayName, toolInput)
@@ -1092,6 +1120,7 @@ function resolveSdkToolUseMetadata(payload: unknown): ThreadRunToolMetadata | un
     ...(mcpDiscovery && { mcpDiscovery }),
     ...(webSearch && { webSearch }),
     ...(parentToolCallId && { parentToolCallId }),
+    ...(subagentConversationId && { subagentConversationId }),
     status: "started",
   };
 }
@@ -1150,14 +1179,54 @@ function resolveSdkTaskProgressToolMetadata(payload: unknown): ThreadRunToolMeta
   };
 }
 
-function resolveSdkToolDisplayDetail(toolName: string, input: unknown): string | undefined {
+function resolveSdkToolDisplayDetail(
+  toolName: string,
+  input: unknown,
+  hubSummary?: string,
+): string | undefined {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
-    return undefined;
+    return readString(hubSummary);
   }
   const record = input as Record<string, unknown>;
   const taskDetail = resolveSdkTaskToolDisplayDetail(toolName, record);
   if (taskDetail) {
     return taskDetail;
+  }
+  if (toolName === "ManageTask" || toolName === "manage_task" || toolName === "Run manage_task") {
+    const action = readString(record.action) ?? readString(record.Action);
+    const rawTaskId = readString(record.taskId) ?? readString(record.TaskId);
+    const shortTaskId = rawTaskId ? (rawTaskId.split("/").pop() || rawTaskId) : undefined;
+    const rawInput = readString(record.input) ?? readString(record.Input);
+    const shortInput = rawInput
+      ? rawInput.length > 40
+        ? `${rawInput.slice(0, 37)}…`
+        : rawInput
+      : undefined;
+    const summary = [action, shortTaskId, shortInput].filter(Boolean).join(" · ");
+    if (summary) {
+      return summary;
+    }
+  }
+  if (toolName === "Schedule" || toolName === "schedule" || toolName === "Run schedule") {
+    const duration =
+      typeof record.durationSeconds === "number"
+        ? record.durationSeconds
+        : typeof record.DurationSeconds === "number"
+          ? record.DurationSeconds
+          : undefined;
+    const cron = readString(record.cronExpression) ?? readString(record.CronExpression);
+    const prompt = readString(record.prompt) ?? readString(record.Prompt);
+    const timing =
+      duration !== undefined && Number.isFinite(duration) ? `${Math.trunc(duration)}s` : cron;
+    const shortPrompt = prompt
+      ? prompt.length > 48
+        ? `${prompt.slice(0, 45)}…`
+        : prompt
+      : undefined;
+    const summary = [timing, shortPrompt].filter(Boolean).join(" · ");
+    if (summary) {
+      return summary;
+    }
   }
   if (toolName === "SendMessage") {
     return formatSendMessageToolInputSummary(record);
@@ -1180,28 +1249,90 @@ function resolveSdkToolDisplayDetail(toolName: string, input: unknown): string |
   }
   if (toolName === "Agent") {
     const label = normalizeSubagentToolDisplayLabel(
-      readString(record.subagent_type) ?? readString(record.agent_type),
+      readString(record.subagent_type) ??
+        readString(record.Role) ??
+        readString(record.agent_type) ??
+        readString(record.TypeName),
     );
     if (!label) {
       return undefined;
     }
-    const taskPrompt = readString(record.prompt);
+    const taskPrompt = readString(record.prompt) ?? readString(record.Prompt);
     if (!taskPrompt) {
       return label;
     }
     const summary = taskPrompt.length > 60 ? `${taskPrompt.slice(0, 57)}…` : taskPrompt;
     return `${label} · ${summary}`;
   }
-  const filePath = readString(record.file_path) ?? readString(record.path);
+  const filePath =
+    readString(record.file_path) ??
+    readString(record.path) ??
+    readString(record.Path) ??
+    readString(record.FilePath) ??
+    readString(record.TargetFile);
   const command =
-    readString(record.full_command) ?? readString(record.bash_command) ?? readString(record.command);
+    readString(record.full_command) ??
+    readString(record.bash_command) ??
+    readString(record.command) ??
+    readString(record.CommandLine);
   return (
     (filePath ? pathBasename(filePath) : undefined) ??
     command ??
     readString(record.pattern) ??
+    readString(record.Pattern) ??
     readString(record.query) ??
-    readString(record.url)
+    readString(record.Query) ??
+    readString(record.url) ??
+    readString(record.Url) ??
+    readString(hubSummary) ??
+    readString(record.toolSummary) ??
+    readString(record.description) ??
+    summarizeStructuredToolArgs(record)
   );
+}
+
+function summarizeStructuredToolArgs(record: Record<string, unknown>): string | undefined {
+  const database = readString(record.database) ?? readString(record.db);
+  const collection = readString(record.collection) ?? readString(record.table);
+  if (database && collection) {
+    return `${database}.${collection}`;
+  }
+  if (database) {
+    return database;
+  }
+  if (collection) {
+    return collection;
+  }
+  const candidateKeys = [
+    "conversationId",
+    "threadId",
+    "todoId",
+    "tabId",
+    "selector",
+    "target",
+    "ref",
+    "name",
+    "id",
+    "action",
+    "method",
+    "model",
+    "prompt",
+    "message",
+    "text",
+  ] as const;
+  const parts: string[] = [];
+  for (const key of candidateKeys) {
+    const value = readString(record[key]);
+    if (!value) continue;
+    const compact = value.replace(/\s+/g, " ");
+    parts.push(compact.length > 40 ? `${compact.slice(0, 37)}…` : compact);
+    if (parts.length >= 2) break;
+  }
+  if (parts.length === 0) {
+    return undefined;
+  }
+  const joined = parts.join(" · ");
+  return joined.length > 80 ? `${joined.slice(0, 77)}…` : joined;
 }
 
 function resolveSdkTaskToolDisplayDetail(
@@ -1220,8 +1351,39 @@ function resolveSdkTaskToolDisplayDetail(
     const status = formatSdkTaskStatus(readFirstSdkString(input, "status"));
     return [taskId ? `#${taskId}` : undefined, status].filter(Boolean).join(" · ") || undefined;
   }
-  if (toolName === "TodoWrite" && Array.isArray(input.todos)) {
-    return `${input.todos.length} 项`;
+  if (
+    toolName === "TodoWrite" ||
+    toolName === "Run update_steps" ||
+    toolName === "update_steps" ||
+    toolName === "Update TODOs"
+  ) {
+    const items = Array.isArray(input.steps)
+      ? input.steps
+      : Array.isArray(input.todos)
+        ? input.todos
+        : undefined;
+    if (items && items.length > 0) {
+      let activeTitle: string | undefined;
+      let doneCount = 0;
+      for (const entry of items) {
+        if (!isRecord(entry)) continue;
+        const status = readString(entry.status)?.toLowerCase();
+        if (status === "done" || status === "completed") {
+          doneCount += 1;
+        } else if (!activeTitle && (status === "in_progress" || status === "running")) {
+          activeTitle =
+            readString(entry.title) ?? readString(entry.content) ?? readString(entry.activeForm);
+        }
+      }
+      if (activeTitle) {
+        const short = activeTitle.length > 48 ? `${activeTitle.slice(0, 45)}…` : activeTitle;
+        return `${short} (${doneCount}/${items.length})`;
+      }
+      if (doneCount === items.length) {
+        return `已完成 ${items.length} 项`;
+      }
+      return `${items.length} 项`;
+    }
   }
   return undefined;
 }
@@ -1305,18 +1467,23 @@ function readToolResultText(value: unknown): string | undefined {
   }
   if (Array.isArray(value)) {
     const joined = value
-      .map((entry) => {
-        if (typeof entry === "string") return entry;
-        if (entry && typeof entry === "object" && !Array.isArray(entry)) {
-          const text = (entry as Record<string, unknown>).text;
-          if (typeof text === "string") return text;
-        }
-        return "";
-      })
+      .map((entry) => readToolResultText(entry) ?? "")
       .filter(Boolean)
       .join("\n")
       .trim();
     return joined || undefined;
+  }
+  if (value && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    if (record.type === "content" && "content" in record) {
+      return readToolResultText(record.content);
+    }
+    if (typeof record.text === "string" && record.text.trim()) {
+      return record.text.trim();
+    }
+    if (typeof record.output === "string" && record.output.trim()) {
+      return record.output.trim();
+    }
   }
   return undefined;
 }

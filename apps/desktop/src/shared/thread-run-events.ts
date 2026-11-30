@@ -99,6 +99,12 @@ export interface ThreadRunToolMetadata {
    * subagent link everywhere it is read (scope, owner agent, usage attribution).
    */
   parentToolCallId?: string;
+  /**
+   * Antigravity `agy acp` forwards permission-gated subagent calls onto the parent
+   * session with `<childConversationId>:<innerToolCallId>`. Kept as provenance only
+   * (not Eco AgentCard ownership) so the Feed can badge subagent-originated calls.
+   */
+  subagentConversationId?: string;
   /** Planner → subagent SendMessage resume/follow-up payload. */
   sendMessage?: ThreadRunSendMessageMetadata;
 }

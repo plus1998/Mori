@@ -110,12 +110,17 @@ import {
 } from "../shared/conversation-runtime-event-failure";
 import { isCodexAuthThread } from "../shared/codex-auth-thread";
 import {
+  formatShortSubagentConversationId,
+  parseAcpSubagentForwardedToolCallId,
+} from "../shared/acp-subagent";
+import {
   type ActionGroupBucket,
   type ActionKindPayload,
   formatActionLine,
   type ResolvedAction,
   resolveActionKind,
   summarizeActionGroup,
+  summarizeRunningActionGroup,
 } from "../shared/feed-action-kind";
 import { resolveFileChangeFromToolInput } from "../shared/file-change";
 import { isEcoImageDisplayToolName } from "../shared/image-display-tool";
@@ -1349,9 +1354,33 @@ function conversationV2ToolValue(
   return isRecord(value) ? value : undefined;
 }
 
+function extractConversationV2ReadableOutput(value: unknown): string | undefined {
+  if (typeof value === "string") {
+    return value.trim() ? value : undefined;
+  }
+  if (Array.isArray(value)) {
+    const parts = value
+      .map((entry) => extractConversationV2ReadableOutput(entry))
+      .filter((part): part is string => Boolean(part));
+    return parts.length > 0 ? parts.join("\n") : undefined;
+  }
+  if (isRecord(value)) {
+    if (value.type === "content" && "content" in value) {
+      return extractConversationV2ReadableOutput(value.content);
+    }
+    if (typeof value.text === "string" && value.text.trim()) {
+      return value.text;
+    }
+    if (typeof value.output === "string" && value.output.trim()) {
+      return value.output;
+    }
+  }
+  return undefined;
+}
+
 function conversationV2ToolPreview(value: unknown): string | undefined {
   if (value === undefined || value === null) return undefined;
-  const text = typeof value === "string" ? value : JSON.stringify(value);
+  const text = extractConversationV2ReadableOutput(value) ?? (typeof value === "string" ? value : JSON.stringify(value));
   if (!text?.trim()) return undefined;
   return text.length <= 4000 ? text : `${text.slice(0, 4000)}…`;
 }
@@ -1364,16 +1393,22 @@ function conversationV2ToolPresentation(tool: ConversationToolCall): {
   const values = conversationV2ToolInputRecord(tool);
   const detail = conversationV2ToolText(values, [
     "command",
+    "CommandLine",
     "cmd",
     "script",
     "file_path",
     "filePath",
     "path",
+    "Path",
     "query",
+    "Query",
     "url",
+    "Url",
     "pattern",
+    "Pattern",
     "detail",
     "description",
+    "toolSummary",
   ]);
   const outputPreview = conversationV2ToolPreview(tool.output);
   const presentation: Record<string, unknown> = {
@@ -1383,8 +1418,12 @@ function conversationV2ToolPresentation(tool: ConversationToolCall): {
   if (detail) presentation.detail = detail;
   if (outputPreview) presentation.outputPreview = outputPreview;
 
-  const description = conversationV2ToolText(values, ["description"]);
+  const description = conversationV2ToolText(values, ["description", "toolSummary"]);
   if (description) presentation.description = description;
+  const subagentConversationId =
+    conversationV2ToolText(values, ["subagentConversationId"]) ??
+    parseAcpSubagentForwardedToolCallId(tool.toolCallId)?.subagentConversationId;
+  if (subagentConversationId) presentation.subagentConversationId = subagentConversationId;
   for (const key of [
     "imageDisplay",
     "htmlHost",
@@ -3204,22 +3243,10 @@ export function ProjectionToolGroupEntry({
     [displayClock, entry.entries],
   );
   const { summary, lifecycle, remainingMs } = display;
-  // The live elapsed display derives from the running tool's own start time — the row's
-  // event/insertion timestamp (occurredAt on V2 rows, the tool.started insert otherwise).
-  // The group's `at` (its first child) is the same instant for a single running tool.
-  const runningStartedAt = useMemo(() => {
-    for (let index = entry.entries.length - 1; index >= 0; index -= 1) {
-      const child = entry.entries[index];
-      if (!child) {
-        continue;
-      }
-      const block = projectionItemToDetailBlock(child.item);
-      if (block?.kind === "action" && block.lifecycle === "running" && block.startedAt) {
-        return block.startedAt;
-      }
-    }
-    return entry.at;
-  }, [entry]);
+  const runningStartedAt = useMemo(
+    () => resolveToolGroupRunningStartedAt(entry.entries, entry.at),
+    [entry],
+  );
   const runningElapsedMs = useTurnDurationMs(runningStartedAt, undefined, lifecycle === "running");
   const { topLevel, nestedByParent } = useMemo(
     () => partitionCodemodeToolGroupChildren(entry.entries),
@@ -3407,22 +3434,54 @@ function readSettledToolDurationMs(item: ThreadRunProjectionTimelineItem): numbe
     : undefined;
 }
 
+/**
+ * Live elapsed anchor for a running tool group: pick the earliest running child's
+ * `startedAt` so overlapping concurrent tools keep the elapsed timer monotonic instead
+ * of jumping backwards whenever a newer sibling starts.
+ */
+export function resolveToolGroupRunningStartedAt(
+  entries: readonly ToolGroupChildEntry[],
+  fallbackAt: string,
+): string {
+  const { topLevel } = partitionCodemodeToolGroupChildren(entries);
+  let earliestStartedAt: string | undefined;
+  let earliestMs = Number.POSITIVE_INFINITY;
+  for (const child of topLevel) {
+    const block = projectionItemToDetailBlock(child.item);
+    if (block?.kind !== "action" || block.lifecycle !== "running" || !block.startedAt) {
+      continue;
+    }
+    const parsedMs = Date.parse(block.startedAt);
+    if (Number.isFinite(parsedMs)) {
+      if (parsedMs < earliestMs) {
+        earliestMs = parsedMs;
+        earliestStartedAt = block.startedAt;
+      }
+    } else if (!earliestStartedAt) {
+      earliestStartedAt = block.startedAt;
+    }
+  }
+  return earliestStartedAt ?? fallbackAt;
+}
+
 /** Label shown while a settled group still presents its minimum "running" window. */
 function resolveToolGroupRunningLabel(
   entries: readonly (ThreadRunProjectionTimelineFeedEntry | ThreadRunProjectionAgentEchoFeedEntry)[],
 ): { label: string; icon: ActivityActionIcon } | undefined {
-  for (let index = entries.length - 1; index >= 0; index -= 1) {
-    const child = entries[index];
-    if (!child) {
-      continue;
-    }
+  const actionBlocks: Array<Extract<ActivityDetailBlock, { kind: "action" }>> = [];
+  for (const child of entries) {
     const block = projectionItemToDetailBlock(child.item);
-    if (block?.kind !== "action") {
-      continue;
+    if (block?.kind === "action") {
+      actionBlocks.push(block);
     }
-    return { label: formatBlockActionLine(block, "running"), icon: block.icon };
   }
-  return undefined;
+  if (actionBlocks.length === 0) {
+    return undefined;
+  }
+  if (actionBlocks.length === 1 && actionBlocks[0]) {
+    return { label: formatBlockActionLine(actionBlocks[0], "running"), icon: actionBlocks[0].icon };
+  }
+  return summarizeRunningActionBlocks(actionBlocks);
 }
 
 function ProjectionToolGroupChildEntry(props: Parameters<typeof ProjectionToolGroupChildEntryContent>[0]) {
@@ -3542,6 +3601,13 @@ function ProjectionToolGroupBashChild({
       : formatToolGroupChildDetail(block);
   const lifecycle = block.kind === "tool-failed" ? "failed" : block.lifecycle;
   const icon = block.kind === "tool-failed" ? iconForToolName(block.tool) : block.icon;
+  const startedAt = block.kind === "action" ? block.startedAt : undefined;
+  const runningElapsedMs = useTurnDurationMs(
+    startedAt ?? "",
+    undefined,
+    startedAt !== undefined && lifecycle === "running",
+  );
+  const subagentConversationId = block.subagentConversationId;
 
   return (
     <div className={`run-log-tool-group-child${expanded ? " is-expanded" : ""}`}>
@@ -3569,10 +3635,23 @@ function ProjectionToolGroupBashChild({
         }}
         aria-expanded={hasDetails ? expanded : undefined}
       >
-        <RunLogActionIcon icon={icon} />
+        <RunLogActionIcon icon={icon} {...(lifecycle && { lifecycle })} />
+        {subagentConversationId ? (
+          <span
+            className="run-log-subagent-origin-badge"
+            title={i18n.t("activity.subagentOriginTitle", { id: subagentConversationId })}
+          >
+            {i18n.t("activity.subagentOriginTag", {
+              id: formatShortSubagentConversationId(subagentConversationId),
+            })}
+          </span>
+        ) : null}
         <span className="run-log-tool-group-summary">
           {lifecycle === "running" ? <ShimmerText>{summary}</ShimmerText> : summary}
         </span>
+        {lifecycle === "running" && runningElapsedMs > TOOL_ELAPSED_MIN_VISIBLE_MS ? (
+          <span className="run-log-tool-group-elapsed">{formatDuration(runningElapsedMs)}</span>
+        ) : null}
         {lifecycle === "failed" ? (
           <span className="run-log-tool-status-dot" title={i18n.t("activity.incomplete")} aria-hidden />
         ) : null}
@@ -3881,19 +3960,18 @@ function summarizeActionBlocks(blocks: readonly ToolGroupDetailBlock[]): {
     }
   }
 
-  let runningBlock: Extract<ActivityDetailBlock, { kind: "action" }> | undefined;
-  for (let index = blocks.length - 1; index >= 0; index -= 1) {
-    const block = blocks[index];
-    if (block?.kind === "action" && block.lifecycle === "running") {
-      runningBlock = block;
-      break;
-    }
-  }
-  if (runningBlock) {
+  const runningBlocks = blocks.filter(
+    (block): block is Extract<ActivityDetailBlock, { kind: "action" }> =>
+      block.kind === "action" && block.lifecycle === "running",
+  );
+  if (runningBlocks.length === 1 && runningBlocks[0]) {
     return {
-      label: formatBlockActionLine(runningBlock, "running"),
-      icon: runningBlock.icon,
+      label: formatBlockActionLine(runningBlocks[0], "running"),
+      icon: runningBlocks[0].icon,
     };
+  }
+  if (runningBlocks.length > 1) {
+    return summarizeRunningActionBlocks(runningBlocks);
   }
   if (actionBlocks.length === 1 && actionBlocks[0] && failedBlocks.length === 0) {
     return (
@@ -4021,8 +4099,40 @@ function summarizeSingleCommandGroupHeader(
   };
 }
 
-function formatToolGroupChildDetail(block: Extract<ActivityDetailBlock, { kind: "action" }>): string {
-  return formatBlockActionLine(block, "done");
+function summarizeRunningActionBlocks(
+  runningBlocks: readonly Extract<ActivityDetailBlock, { kind: "action" }>[],
+): { label: string; icon: ActivityActionIcon } {
+  const fileBucketKeys = new Map<ActionGroupBucket, Set<string>>();
+  const items: ResolvedAction[] = [];
+  for (const block of runningBlocks) {
+    const action = resolveBlockAction(block);
+    if (
+      action.bucket === "readFiles" ||
+      action.bucket === "writtenFiles" ||
+      action.bucket === "editedFiles"
+    ) {
+      const targetKey = actionBlockTargetKey(block);
+      if (targetKey) {
+        let seen = fileBucketKeys.get(action.bucket);
+        if (!seen) {
+          seen = new Set();
+          fileBucketKeys.set(action.bucket, seen);
+        }
+        if (seen.has(targetKey)) {
+          continue;
+        }
+        seen.add(targetKey);
+      }
+    }
+    items.push(action);
+  }
+  return summarizeRunningActionGroup(items, translateActionKind);
+}
+
+export function formatToolGroupChildDetail(block: Extract<ActivityDetailBlock, { kind: "action" }>): string {
+  const phase =
+    block.lifecycle === "running" || block.lifecycle === "approval-pending" ? "running" : "done";
+  return formatBlockActionLine(block, phase);
 }
 
 function summarizeFailedTool(
@@ -4092,14 +4202,16 @@ function resolveActionBlocksLifecycle(
     .filter((block): block is Extract<ActivityDetailBlock, { kind: "action" }> => block.kind === "action")
     .map((block) => block.lifecycle)
     .filter((value): value is ToolActionLifecycle => Boolean(value));
-  if (lifecycles.includes("failed")) {
-    return "failed";
-  }
+  // Active calls win over already-failed siblings so concurrent batches keep their
+  // shimmer and live elapsed timer until all running tools have settled.
   if (lifecycles.includes("running")) {
     return "running";
   }
   if (lifecycles.includes("approval-pending")) {
     return "approval-pending";
+  }
+  if (lifecycles.includes("failed")) {
+    return "failed";
   }
   if (lifecycles.includes("approval-rejected")) {
     return "approval-rejected";
@@ -5529,6 +5641,9 @@ function DetailBlock({
         {...(actionDetails && { details: actionDetails })}
         {...(block.lifecycle && { lifecycle: block.lifecycle })}
         {...(block.subagent && { subagent: block.subagent })}
+        {...(block.subagentConversationId && {
+          subagentConversationId: block.subagentConversationId,
+        })}
         omitRoleLabel={omitSubagent}
         forceDetailsExpanded={forceActionDetailsExpanded}
         {...(onActionActivate && { onActivate: onActionActivate })}
@@ -7709,6 +7824,7 @@ function RunLogAction({
   details,
   error,
   subagent,
+  subagentConversationId,
   modelByRole,
   omitRoleLabel,
   forceDetailsExpanded = false,
@@ -7731,6 +7847,7 @@ function RunLogAction({
   details?: ReactNode;
   error?: string;
   subagent?: string;
+  subagentConversationId?: string;
   modelByRole?: Record<string, string>;
   omitRoleLabel?: boolean;
   forceDetailsExpanded?: boolean;
@@ -7812,6 +7929,16 @@ function RunLogAction({
   const row = (
     <>
       <RunLogActionIcon icon={icon} {...(lifecycle && { lifecycle })} />
+      {subagentConversationId ? (
+        <span
+          className="run-log-subagent-origin-badge"
+          title={i18n.t("activity.subagentOriginTitle", { id: subagentConversationId })}
+        >
+          {i18n.t("activity.subagentOriginTag", {
+            id: formatShortSubagentConversationId(subagentConversationId),
+          })}
+        </span>
+      ) : null}
       <span ref={labelRef} className="run-log-action-label">
         {icon === "context" && lifecycle === "running" ? (
           <ShimmerText>{displayLabel}</ShimmerText>

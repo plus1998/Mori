@@ -32,6 +32,35 @@ export type AcpOpenSubagent = {
 /** Prefix for synthetic Eco agent ids minted for Cursor ACP nested Agent/Task calls. */
 export const ACP_SUBAGENT_AGENT_ID_PREFIX = "acp-sub:";
 
+const ACP_SUBAGENT_FORWARDED_TOOL_CALL_RE =
+  /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):(.+)$/i;
+
+export type AcpSubagentForwardedToolCall = {
+  subagentConversationId: string;
+  innerToolCallId: string;
+};
+
+/**
+ * Antigravity `agy acp` forwards permission-gated subagent tool calls onto the
+ * parent session with `<childConversationId>:<innerToolCallId>`.
+ */
+export function parseAcpSubagentForwardedToolCallId(
+  toolCallId: string | undefined | null,
+): AcpSubagentForwardedToolCall | undefined {
+  const trimmed = typeof toolCallId === "string" ? toolCallId.trim() : "";
+  if (!trimmed) {
+    return undefined;
+  }
+  const match = ACP_SUBAGENT_FORWARDED_TOOL_CALL_RE.exec(trimmed);
+  if (!match?.[1] || !match[2]?.trim()) {
+    return undefined;
+  }
+  return {
+    subagentConversationId: match[1].toLowerCase(),
+    innerToolCallId: match[2].trim(),
+  };
+}
+
 /** Stable agent id for an ACP nested Agent/Task tool call. */
 export function acpSubagentAgentId(toolCallId: string): string {
   return `${ACP_SUBAGENT_AGENT_ID_PREFIX}${toolCallId}`;
@@ -180,6 +209,7 @@ export function mapAcpSessionUpdate(params: unknown, ctx: AcpEventMapContext): A
 
   if (kind === "tool_call") {
     const toolCallId = typeof update?.toolCallId === "string" ? update.toolCallId : undefined;
+    const forwarded = parseAcpSubagentForwardedToolCallId(toolCallId);
     const mapped = mapAcpToolStart(update);
     const openSubagent = toolCallId ? ctx.openSubagents?.get(toolCallId) : undefined;
     if (toolCallId && ctx.tools) {
@@ -202,6 +232,7 @@ export function mapAcpSessionUpdate(params: unknown, ctx: AcpEventMapContext): A
           type: "tool_use",
           tool_name: mapped.tool_name,
           ...(toolCallId && { tool_use_id: toolCallId }),
+          ...(forwarded && { subagent_conversation_id: forwarded.subagentConversationId }),
           input: mapped.input,
           raw: params,
         },
@@ -212,6 +243,7 @@ export function mapAcpSessionUpdate(params: unknown, ctx: AcpEventMapContext): A
   if (kind === "tool_call_update") {
     const status = typeof update?.status === "string" ? update.status : undefined;
     const toolCallId = typeof update?.toolCallId === "string" ? update.toolCallId : undefined;
+    const forwarded = parseAcpSubagentForwardedToolCallId(toolCallId);
     const openSubagent = toolCallId ? ctx.openSubagents?.get(toolCallId) : undefined;
     const subagentBase = openSubagent
       ? {
@@ -257,7 +289,11 @@ export function mapAcpSessionUpdate(params: unknown, ctx: AcpEventMapContext): A
       ...(started?.input ?? {}),
       ...resolveAcpToolInput(update),
     };
-    const failed = status === "failed";
+    const cancelled = status === "cancelled";
+    const failed = status === "failed" || cancelled;
+    const outputText =
+      readAcpToolOutputText(update?.content) ?? readAcpToolOutputText(update?.rawOutput);
+    const exitCode = readAcpToolExitCode(update?.rawOutput);
 
     // Close the subagent on terminal status so attribution stops.
     if (openSubagent && ctx.openSubagents) {
@@ -276,8 +312,12 @@ export function mapAcpSessionUpdate(params: unknown, ctx: AcpEventMapContext): A
               type: "tool_result_error",
               tool_name: openSubagent ? "Agent" : tool_name,
               ...(toolCallId && { tool_use_id: toolCallId }),
+              ...(forwarded && { subagent_conversation_id: forwarded.subagentConversationId }),
               input,
               content: update?.content ?? update?.rawOutput,
+              ...(outputText ? { output: outputText, message: outputText } : {}),
+              ...(exitCode !== undefined ? { exit_code: exitCode } : {}),
+              ...(cancelled ? { non_execution_kind: "cancelled" } : {}),
               ...(openSubagent ? { subagent_output: subagentOutput ?? null } : {}),
               raw: params,
             }
@@ -285,8 +325,11 @@ export function mapAcpSessionUpdate(params: unknown, ctx: AcpEventMapContext): A
               type: "tool_result",
               tool_name: openSubagent ? "Agent" : tool_name,
               ...(toolCallId && { tool_use_id: toolCallId }),
+              ...(forwarded && { subagent_conversation_id: forwarded.subagentConversationId }),
               input,
               content: update?.content ?? update?.rawOutput,
+              ...(outputText ? { output: outputText } : {}),
+              ...(exitCode !== undefined ? { exit_code: exitCode } : {}),
               ...(openSubagent ? { subagent_output: subagentOutput ?? null } : {}),
               raw: params,
             },
@@ -653,16 +696,51 @@ function mapAcpToolStart(update: JsonRecord | undefined): AcpMappedTool {
 /**
  * Cursor ACP kinds observed at runtime: execute / search / read.
  * Titles: command preview, "grep", "Find", "Read File".
+ * Antigravity `agy acp` also sends `update.name` (e.g. `run_command`, `read_file`, `invoke_subagent`).
  */
 function mapAcpToolName(update: JsonRecord | undefined): string {
   const kind = typeof update?.kind === "string" ? update.kind.trim().toLowerCase() : "";
   const title = typeof update?.title === "string" ? update.title.trim() : "";
   const titleKey = title.toLowerCase();
-  if (kind === "execute") {
+  const name = typeof update?.name === "string" ? update.name.trim() : "";
+  const nameKey = name.toLowerCase();
+  if (
+    nameKey === "invoke_subagent" ||
+    titleKey === "run invoke_subagent" ||
+    titleKey === "agent" ||
+    titleKey === "task"
+  ) {
+    return "Agent";
+  }
+  if (nameKey === "update_steps" || titleKey === "run update_steps" || titleKey === "update todos") {
+    return "TodoWrite";
+  }
+  if (nameKey === "ask_question" || titleKey === "run ask_question") {
+    return "AskUserQuestion";
+  }
+  if (nameKey === "send_message" || titleKey === "run send_message") {
+    return "SendMessage";
+  }
+  if (nameKey === "manage_task" || titleKey === "run manage_task") {
+    return "ManageTask";
+  }
+  if (nameKey === "schedule" || titleKey === "run schedule") {
+    return "Schedule";
+  }
+  if (kind === "execute" || nameKey === "run_command") {
     return "Bash";
   }
-  if (kind === "read" || titleKey === "read file" || titleKey === "read") {
+  if (kind === "read" || nameKey === "read_file" || titleKey === "read file" || titleKey === "read") {
     return "Read";
+  }
+  if (nameKey === "write_file" || nameKey === "write_to_file") {
+    return "Write";
+  }
+  if (kind === "edit" || nameKey === "edit_file") {
+    return "Edit";
+  }
+  if (nameKey === "search_web" || nameKey === "web_search") {
+    return "WebSearch";
   }
   if (titleKey === "grep") {
     return "Grep";
@@ -672,12 +750,6 @@ function mapAcpToolName(update: JsonRecord | undefined): string {
   }
   if (kind === "search") {
     return "Grep";
-  }
-  if (kind === "edit") {
-    return "Edit";
-  }
-  if (titleKey === "agent" || titleKey === "task") {
-    return "Agent";
   }
   if (kind === "other" || kind === "fetch") {
     return (resolveAntigravityMcpHubToolName(title) ?? title) || (kind === "fetch" ? "Fetch" : "MCP");
@@ -689,7 +761,12 @@ function mapAcpToolName(update: JsonRecord | undefined): string {
 }
 
 function resolveAcpToolInput(update: JsonRecord | undefined): Record<string, unknown> {
-  const raw = isRecord(update?.rawInput) ? { ...update.rawInput } : {};
+  const raw: Record<string, unknown> = isRecord(update?.rawInput)
+    ? { ...update.rawInput }
+    : isRecord(update?.args)
+      ? { ...update.args }
+      : {};
+  normalizeAcpPascalToolInput(raw);
   const pathFromLocations = readFirstLocationPath(update?.locations);
   if (pathFromLocations && typeof raw.path !== "string" && typeof raw.file_path !== "string") {
     raw.file_path = pathFromLocations;
@@ -697,6 +774,172 @@ function resolveAcpToolInput(update: JsonRecord | undefined): Record<string, unk
   }
   mergeAcpDiffContentIntoToolInput(raw, update?.content);
   return raw;
+}
+
+/**
+ * Antigravity `agy acp` emits PascalCase keys (`CommandLine`, `Path`, `StartLine`, `EndLine`,
+ * `toolSummary`, `Prompt`, `Role`, `TypeName`, etc.). Map them into the canonical Eco tool input
+ * fields without overwriting any canonical keys already present.
+ */
+function normalizeAcpPascalToolInput(raw: Record<string, unknown>): void {
+  const commandLine = readNonEmptyString(raw.CommandLine);
+  if (commandLine && !readNonEmptyString(raw.command)) {
+    raw.command = commandLine;
+  }
+  const toolSummary = readNonEmptyString(raw.toolSummary);
+  if (toolSummary && !readNonEmptyString(raw.description)) {
+    raw.description = toolSummary;
+  }
+  const filePath =
+    readNonEmptyString(raw.Path) ?? readNonEmptyString(raw.FilePath) ?? readNonEmptyString(raw.TargetFile);
+  if (filePath) {
+    if (!readNonEmptyString(raw.file_path)) {
+      raw.file_path = filePath;
+    }
+    if (!readNonEmptyString(raw.path)) {
+      raw.path = filePath;
+    }
+  }
+  const startLine = readPositiveInt(raw.StartLine);
+  const endLine = readPositiveInt(raw.EndLine);
+  if (startLine !== undefined && readPositiveInt(raw.offset) === undefined) {
+    raw.offset = startLine;
+  }
+  if (endLine !== undefined && readPositiveInt(raw.limit) === undefined) {
+    const effectiveStart = readPositiveInt(raw.offset) ?? startLine ?? 1;
+    if (raw.offset === undefined) {
+      raw.offset = effectiveStart;
+    }
+    if (endLine >= effectiveStart) {
+      raw.limit = Math.max(1, endLine - effectiveStart + 1);
+    }
+  }
+  const prompt = readNonEmptyString(raw.Prompt);
+  if (prompt && !readNonEmptyString(raw.prompt)) {
+    raw.prompt = prompt;
+  }
+  const role = readNonEmptyString(raw.Role);
+  const typeName = readNonEmptyString(raw.TypeName);
+  if (typeName && !readNonEmptyString(raw.agent_type)) {
+    raw.agent_type = typeName;
+  }
+  const subagentLabel = role ?? typeName;
+  if (subagentLabel && !readNonEmptyString(raw.subagent_type)) {
+    raw.subagent_type = subagentLabel;
+  }
+  const query = readNonEmptyString(raw.Query);
+  if (query && !readNonEmptyString(raw.query)) {
+    raw.query = query;
+  }
+  const pattern = readNonEmptyString(raw.Pattern);
+  if (pattern && !readNonEmptyString(raw.pattern)) {
+    raw.pattern = pattern;
+  }
+  const url = readNonEmptyString(raw.Url) ?? readNonEmptyString(raw.URL);
+  if (url && !readNonEmptyString(raw.url)) {
+    raw.url = url;
+  }
+  if (Array.isArray(raw.steps) && !Array.isArray(raw.todos)) {
+    const todos = raw.steps
+      .filter((entry): entry is JsonRecord => isRecord(entry))
+      .map((entry) => {
+        const content = readNonEmptyString(entry.title) ?? readNonEmptyString(entry.content);
+        if (!content) {
+          return undefined;
+        }
+        const rawStatus = readNonEmptyString(entry.status)?.toLowerCase();
+        const status =
+          rawStatus === "done" || rawStatus === "completed"
+            ? "completed"
+            : rawStatus === "in_progress" || rawStatus === "running"
+              ? "in_progress"
+              : "pending";
+        return { content, status };
+      })
+      .filter((entry): entry is { content: string; status: string } => Boolean(entry));
+    if (todos.length > 0) {
+      raw.todos = todos;
+    }
+  }
+  const recipient = readNonEmptyString(raw.Recipient);
+  if (recipient && !readNonEmptyString(raw.to) && !readNonEmptyString(raw.recipient)) {
+    raw.to = recipient;
+  }
+  const message = readNonEmptyString(raw.Message);
+  if (message && !readNonEmptyString(raw.message)) {
+    raw.message = message;
+  }
+  const action = readNonEmptyString(raw.Action);
+  if (action && !readNonEmptyString(raw.action)) {
+    raw.action = action;
+  }
+  const taskId = readNonEmptyString(raw.TaskId);
+  if (taskId && !readNonEmptyString(raw.taskId)) {
+    raw.taskId = taskId;
+  }
+  const taskInput = readNonEmptyString(raw.Input);
+  if (taskInput && !readNonEmptyString(raw.input)) {
+    raw.input = taskInput;
+  }
+  const durationSeconds = readPositiveInt(raw.DurationSeconds);
+  if (durationSeconds !== undefined && readPositiveInt(raw.durationSeconds) === undefined) {
+    raw.durationSeconds = durationSeconds;
+  }
+  const cronExpression = readNonEmptyString(raw.CronExpression);
+  if (cronExpression && !readNonEmptyString(raw.cronExpression)) {
+    raw.cronExpression = cronExpression;
+  }
+}
+
+function readAcpToolOutputText(value: unknown): string | undefined {
+  if (typeof value === "string") {
+    return value.trim() ? value : undefined;
+  }
+  if (Array.isArray(value)) {
+    const parts = value
+      .map((entry) => readAcpToolOutputText(entry))
+      .filter((part): part is string => Boolean(part));
+    return parts.length > 0 ? parts.join("\n") : undefined;
+  }
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  if (value.type === "diff") {
+    return undefined;
+  }
+  if (value.type === "content") {
+    return readAcpToolOutputText(value.content);
+  }
+  if (value.type === "text" && typeof value.text === "string") {
+    return value.text.trim() ? value.text : undefined;
+  }
+  if (typeof value.output === "string" && value.output.trim()) {
+    return value.output;
+  }
+  if (typeof value.text === "string" && value.text.trim()) {
+    return value.text;
+  }
+  return undefined;
+}
+
+function readAcpToolExitCode(rawOutput: unknown): number | undefined {
+  if (!isRecord(rawOutput)) {
+    return undefined;
+  }
+  const candidate = rawOutput.exit_code ?? rawOutput.exitCode;
+  return typeof candidate === "number" && Number.isFinite(candidate) ? Math.trunc(candidate) : undefined;
+}
+
+function readNonEmptyString(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
+
+function readPositiveInt(value: unknown): number | undefined {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return undefined;
+  }
+  const rounded = Math.trunc(value);
+  return rounded >= 1 ? rounded : undefined;
 }
 
 /**

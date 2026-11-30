@@ -714,7 +714,9 @@ function formatAgentToolMissionMessage(input: unknown): string | null {
 function resolveAgentToolSubagentType(input: Record<string, unknown>): string | undefined {
   return (
     (typeof input.subagent_type === "string" && input.subagent_type.trim()) ||
+    (typeof input.Role === "string" && input.Role.trim()) ||
     (typeof input.agent_type === "string" && input.agent_type.trim()) ||
+    (typeof input.TypeName === "string" && input.TypeName.trim()) ||
     (typeof input.agent === "string" && input.agent.trim()) ||
     undefined
   );
@@ -723,6 +725,7 @@ function resolveAgentToolSubagentType(input: Record<string, unknown>): string | 
 function resolveAgentToolTaskPrompt(input: Record<string, unknown>): string {
   return (
     (typeof input.prompt === "string" && input.prompt.trim()) ||
+    (typeof input.Prompt === "string" && input.Prompt.trim()) ||
     (typeof input.task === "string" && input.task.trim()) ||
     (typeof input.description === "string" && input.description.trim()) ||
     ""
@@ -738,8 +741,34 @@ function formatToolResultDisplayDetail(toolName: string, input: unknown, content
   return inputDetail ?? contentDetail;
 }
 
+function extractReadableToolResultText(content: unknown): string {
+  if (typeof content === "string") {
+    return content.trim();
+  }
+  if (Array.isArray(content)) {
+    return content
+      .map((entry) => extractReadableToolResultText(entry))
+      .filter(Boolean)
+      .join("\n")
+      .trim();
+  }
+  if (!isRecord(content)) {
+    return "";
+  }
+  if (content.type === "content") {
+    return extractReadableToolResultText(content.content);
+  }
+  if (typeof content.text === "string" && content.text.trim()) {
+    return content.text.trim();
+  }
+  if (typeof content.output === "string" && content.output.trim()) {
+    return content.output.trim();
+  }
+  return "";
+}
+
 function formatToolResultContentSummary(content: unknown): string | null {
-  const text = typeof content === "string" ? content.trim() : "";
+  const text = extractReadableToolResultText(content);
   if (!text) {
     return null;
   }
@@ -757,6 +786,78 @@ function formatToolInputSummary(toolName: string, input: unknown): string | null
 
   if (toolName === "SendMessage") {
     return formatSendMessageToolInputSummary(input) ?? null;
+  }
+
+  if (toolName === "TodoWrite" || toolName === "Run update_steps" || toolName === "update_steps") {
+    const rawItems = Array.isArray(input.steps)
+      ? input.steps
+      : Array.isArray(input.todos)
+        ? input.todos
+        : undefined;
+    if (rawItems && rawItems.length > 0) {
+      let activeTitle: string | undefined;
+      let doneCount = 0;
+      for (const entry of rawItems) {
+        if (!isRecord(entry)) continue;
+        const status = typeof entry.status === "string" ? entry.status.trim().toLowerCase() : "";
+        if (status === "done" || status === "completed") {
+          doneCount += 1;
+        } else if (!activeTitle && (status === "in_progress" || status === "running")) {
+          const title =
+            (typeof entry.title === "string" && entry.title.trim()) ||
+            (typeof entry.content === "string" && entry.content.trim()) ||
+            undefined;
+          if (title) activeTitle = title;
+        }
+      }
+      if (activeTitle) {
+        const short = activeTitle.length > 48 ? `${activeTitle.slice(0, 45)}…` : activeTitle;
+        return `${short} (${doneCount}/${rawItems.length})`;
+      }
+      if (doneCount === rawItems.length) {
+        return `已完成 ${rawItems.length} 项`;
+      }
+      return `${rawItems.length} 项`;
+    }
+  }
+
+  if (toolName === "ManageTask" || toolName === "manage_task" || toolName === "Run manage_task") {
+    const action =
+      (typeof input.action === "string" && input.action.trim()) ||
+      (typeof input.Action === "string" && input.Action.trim()) ||
+      undefined;
+    const rawTaskId =
+      (typeof input.taskId === "string" && input.taskId.trim()) ||
+      (typeof input.TaskId === "string" && input.TaskId.trim()) ||
+      undefined;
+    const shortTaskId = rawTaskId ? (rawTaskId.split("/").pop() || rawTaskId) : undefined;
+    const parts = [action, shortTaskId].filter(Boolean);
+    if (parts.length > 0) {
+      return parts.join(" · ");
+    }
+  }
+
+  if (toolName === "Schedule" || toolName === "schedule" || toolName === "Run schedule") {
+    const duration =
+      typeof input.durationSeconds === "number"
+        ? input.durationSeconds
+        : typeof input.DurationSeconds === "number"
+          ? input.DurationSeconds
+          : undefined;
+    const cron =
+      (typeof input.cronExpression === "string" && input.cronExpression.trim()) ||
+      (typeof input.CronExpression === "string" && input.CronExpression.trim()) ||
+      undefined;
+    const prompt =
+      (typeof input.prompt === "string" && input.prompt.trim()) ||
+      (typeof input.Prompt === "string" && input.Prompt.trim()) ||
+      undefined;
+    const timing = duration !== undefined && Number.isFinite(duration) ? `${Math.trunc(duration)}s` : cron;
+    const shortPrompt = prompt ? (prompt.length > 48 ? `${prompt.slice(0, 45)}…` : prompt) : undefined;
+    const parts = [timing, shortPrompt].filter(Boolean);
+    if (parts.length > 0) {
+      return parts.join(" · ");
+    }
   }
 
   if (toolName === "AskUserQuestion") {
@@ -806,13 +907,21 @@ function formatToolInputSummary(toolName: string, input: unknown): string | null
       ? input.file_path
       : typeof input.path === "string"
         ? input.path
-        : undefined;
+        : typeof input.Path === "string"
+          ? input.Path
+          : undefined;
   if (filePath) {
     return pathBasename(filePath);
   }
 
-  if (typeof input.command === "string") {
-    const command = input.command.trim();
+  const commandText =
+    typeof input.command === "string"
+      ? input.command
+      : typeof input.CommandLine === "string"
+        ? input.CommandLine
+        : undefined;
+  if (commandText) {
+    const command = commandText.trim();
     return command.length > 80 ? `${command.slice(0, 77)}…` : command;
   }
 
@@ -832,6 +941,14 @@ function formatToolInputSummary(toolName: string, input: unknown): string | null
     if (url) {
       return url.length > 80 ? `${url.slice(0, 77)}…` : url;
     }
+  }
+
+  const summary =
+    (typeof input.toolSummary === "string" && input.toolSummary.trim()) ||
+    (typeof input.description === "string" && input.description.trim()) ||
+    undefined;
+  if (summary) {
+    return summary.length > 80 ? `${summary.slice(0, 77)}…` : summary;
   }
 
   return null;

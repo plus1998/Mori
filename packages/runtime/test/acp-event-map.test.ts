@@ -7,6 +7,7 @@ import {
   mapAcpCursorTask,
   mapAcpCursorUpdateTodos,
   mapAcpSessionUpdate,
+  parseAcpSubagentForwardedToolCallId,
 } from "../src/acp-event-map.js";
 
 const CTX = {
@@ -1047,4 +1048,310 @@ test("in_progress update on a non-subagent tool is still ignored", () => {
     },
   };
   expect(mapAcpSessionUpdate(params, ctx)).toEqual([]);
+});
+
+test("parseAcpSubagentForwardedToolCallId extracts child conversation UUID prefix", () => {
+  expect(
+    parseAcpSubagentForwardedToolCallId(
+      "61a69a8a-069b-4aba-890f-ea9917262d53:call_6475510453276980935",
+    ),
+  ).toEqual({
+    subagentConversationId: "61a69a8a-069b-4aba-890f-ea9917262d53",
+    innerToolCallId: "call_6475510453276980935",
+  });
+  expect(parseAcpSubagentForwardedToolCallId("call_14527384701828835084")).toBeUndefined();
+  expect(parseAcpSubagentForwardedToolCallId("not-a-uuid:call_1")).toBeUndefined();
+  expect(parseAcpSubagentForwardedToolCallId(undefined)).toBeUndefined();
+});
+
+test("maps Antigravity agy acp subagent-forwarded run_command with CommandLine, toolSummary, and nested content", () => {
+  const tools = new Map<string, { tool_name: string; input: Record<string, unknown> }>();
+  const ctx: Parameters<typeof mapAcpSessionUpdate>[1] = { ...CTX, acpAgentId: "antigravity", tools };
+  const toolCallId = "61a69a8a-069b-4aba-890f-ea9917262d53:call_6475510453276980935";
+
+  const [started] = mapAcpSessionUpdate(
+    {
+      sessionId: "691af03d-522b-46be-9710-0b129fd6bd0e",
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId,
+        name: "run_command",
+        status: "pending",
+        kind: "execute",
+        title: "echo subA_start && sleep 12 && echo subA_done",
+        rawInput: {
+          CommandLine: "echo subA_start && sleep 12 && echo subA_done",
+          WaitMsBeforeAsync: 10000,
+          toolSummary: "Run verification echo and sleep command",
+        },
+      },
+    },
+    ctx,
+  );
+  expect(started?.type).toBe("tool.started");
+  expect(started?.payload).toMatchObject({
+    type: "tool_use",
+    tool_name: "Bash",
+    tool_use_id: toolCallId,
+    subagent_conversation_id: "61a69a8a-069b-4aba-890f-ea9917262d53",
+    input: {
+      command: "echo subA_start && sleep 12 && echo subA_done",
+      description: "Run verification echo and sleep command",
+    },
+  });
+
+  const [completed] = mapAcpSessionUpdate(
+    {
+      sessionId: "691af03d-522b-46be-9710-0b129fd6bd0e",
+      update: {
+        sessionUpdate: "tool_call_update",
+        toolCallId,
+        name: "run_command",
+        status: "completed",
+        kind: "execute",
+        title: "echo subA_start && sleep 12 && echo subA_done",
+        rawInput: {
+          CommandLine: "echo subA_start && sleep 12 && echo subA_done",
+          toolSummary: "Run verification echo and sleep command",
+        },
+        rawOutput: {
+          output: "Command exited with code 0.\n\nCommand output:\nsubA_start\nsubA_done\n",
+          exit_code: 0,
+        },
+        content: [
+          {
+            type: "content",
+            content: {
+              type: "text",
+              text: "Command exited with code 0.\n\nCommand output:\nsubA_start\nsubA_done\n",
+            },
+          },
+        ],
+      },
+    },
+    ctx,
+  );
+  expect(completed?.type).toBe("tool.completed");
+  expect(completed?.payload).toMatchObject({
+    type: "tool_result",
+    tool_name: "Bash",
+    tool_use_id: toolCallId,
+    subagent_conversation_id: "61a69a8a-069b-4aba-890f-ea9917262d53",
+    output: "Command exited with code 0.\n\nCommand output:\nsubA_start\nsubA_done\n",
+    exit_code: 0,
+    input: {
+      command: "echo subA_start && sleep 12 && echo subA_done",
+      description: "Run verification echo and sleep command",
+    },
+  });
+});
+
+test("maps Antigravity agy acp read_file PascalCase Path/StartLine/EndLine and invoke_subagent without fake agent lifecycle", () => {
+  const tools = new Map<string, { tool_name: string; input: Record<string, unknown> }>();
+  const ctx: Parameters<typeof mapAcpSessionUpdate>[1] = { ...CTX, acpAgentId: "antigravity", tools };
+
+  const [readStarted] = mapAcpSessionUpdate(
+    {
+      sessionId: "sess_agy",
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "call_read_agy",
+        name: "read_file",
+        status: "in_progress",
+        kind: "read",
+        title: "File package.json",
+        locations: [{ path: "/repo/package.json" }],
+        rawInput: { Path: "/repo/package.json", StartLine: 1, EndLine: 10 },
+      },
+    },
+    ctx,
+  );
+  expect(readStarted?.payload).toMatchObject({
+    tool_name: "Read",
+    input: { file_path: "/repo/package.json", path: "/repo/package.json", offset: 1, limit: 10 },
+  });
+
+  const subagentStartEvents = mapAcpSessionUpdate(
+    {
+      sessionId: "sess_agy",
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "call_sub_1",
+        name: "invoke_subagent",
+        status: "in_progress",
+        kind: "other",
+        title: "Run invoke_subagent",
+        rawInput: {
+          TypeName: "self",
+          Role: "Subagent A Runner",
+          Prompt: "Run echo subA_start && sleep 12 && echo subA_done",
+        },
+      },
+    },
+    ctx,
+  );
+  expect(subagentStartEvents.map((e) => e.type)).toEqual(["tool.started"]);
+  expect(subagentStartEvents[0]?.payload).toMatchObject({
+    tool_name: "Agent",
+    tool_use_id: "call_sub_1",
+    input: {
+      subagent_type: "Subagent A Runner",
+      agent_type: "self",
+      prompt: "Run echo subA_start && sleep 12 && echo subA_done",
+    },
+  });
+
+  const subagentEndEvents = mapAcpSessionUpdate(
+    {
+      sessionId: "sess_agy",
+      update: {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "call_sub_1",
+        name: "invoke_subagent",
+        status: "completed",
+        kind: "other",
+        title: "Run invoke_subagent",
+        rawInput: {
+          TypeName: "self",
+          Role: "Subagent A Runner",
+          Prompt: "Run echo subA_start && sleep 12 && echo subA_done",
+        },
+      },
+    },
+    ctx,
+  );
+  expect(subagentEndEvents.map((e) => e.type)).toEqual(["tool.completed"]);
+});
+
+test("maps cancelled ACP tool_call_update to tool.failed with non_execution_kind cancelled", () => {
+  const tools = new Map<string, { tool_name: string; input: Record<string, unknown> }>([
+    ["call_cancel_1", { tool_name: "Bash", input: { command: "sleep 30" } }],
+  ]);
+  const [failed] = mapAcpSessionUpdate(
+    {
+      sessionId: "sess_agy",
+      update: {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "call_cancel_1",
+        status: "cancelled",
+      },
+    },
+    { ...CTX, tools },
+  );
+  expect(failed?.type).toBe("tool.failed");
+  expect(failed?.payload).toMatchObject({
+    type: "tool_result_error",
+    tool_name: "Bash",
+    tool_use_id: "call_cancel_1",
+    non_execution_kind: "cancelled",
+  });
+});
+
+test("maps Antigravity update_steps, manage_task, schedule, ask_question, and send_message to structured Eco tools", () => {
+  const tools = new Map<string, { tool_name: string; input: Record<string, unknown> }>();
+  const ctx: Parameters<typeof mapAcpSessionUpdate>[1] = { ...CTX, acpAgentId: "antigravity", tools };
+
+  const [stepsEv] = mapAcpSessionUpdate(
+    {
+      sessionId: "sess_agy",
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "call_steps",
+        name: "update_steps",
+        kind: "other",
+        title: "Run update_steps",
+        rawInput: {
+          steps: [
+            { status: "done", title: "检查现状" },
+            { status: "in_progress", title: "更新数据模型与日志集合" },
+            { status: "pending", title: "补单测" },
+          ],
+        },
+      },
+    },
+    ctx,
+  );
+  expect(stepsEv?.payload).toMatchObject({
+    tool_name: "TodoWrite",
+    input: {
+      todos: [
+        { content: "检查现状", status: "completed" },
+        { content: "更新数据模型与日志集合", status: "in_progress" },
+        { content: "补单测", status: "pending" },
+      ],
+    },
+  });
+
+  const [manageEv] = mapAcpSessionUpdate(
+    {
+      sessionId: "sess_agy",
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "call_manage",
+        name: "manage_task",
+        kind: "other",
+        title: "Run manage_task",
+        rawInput: { Action: "status", TaskId: "c4f70715-c8a4-49f9-b9c6-6089da3fad9b/task-185" },
+      },
+    },
+    ctx,
+  );
+  expect(manageEv?.payload).toMatchObject({
+    tool_name: "ManageTask",
+    input: { action: "status", taskId: "c4f70715-c8a4-49f9-b9c6-6089da3fad9b/task-185" },
+  });
+
+  const [scheduleEv] = mapAcpSessionUpdate(
+    {
+      sessionId: "sess_agy",
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "call_sched",
+        name: "schedule",
+        kind: "other",
+        title: "Run schedule",
+        rawInput: { DurationSeconds: 120, Prompt: "已观察 2 分钟，请拉取运行日志" },
+      },
+    },
+    ctx,
+  );
+  expect(scheduleEv?.payload).toMatchObject({
+    tool_name: "Schedule",
+    input: { durationSeconds: 120, prompt: "已观察 2 分钟，请拉取运行日志" },
+  });
+
+  const [askEv] = mapAcpSessionUpdate(
+    {
+      sessionId: "sess_agy",
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "call_ask",
+        name: "ask_question",
+        kind: "other",
+        title: "Run ask_question",
+        rawInput: { questions: [{ question: "需要部署到线上吗？", options: ["是", "否"] }] },
+      },
+    },
+    ctx,
+  );
+  expect(askEv?.payload).toMatchObject({ tool_name: "AskUserQuestion" });
+
+  const [sendEv] = mapAcpSessionUpdate(
+    {
+      sessionId: "sess_agy",
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "call_msg",
+        name: "send_message",
+        kind: "other",
+        title: "Run send_message",
+        rawInput: { Recipient: "sub-1", Message: "请继续检查索引" },
+      },
+    },
+    ctx,
+  );
+  expect(sendEv?.payload).toMatchObject({
+    tool_name: "SendMessage",
+    input: { to: "sub-1", message: "请继续检查索引" },
+  });
 });

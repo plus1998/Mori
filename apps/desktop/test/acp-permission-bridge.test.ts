@@ -478,3 +478,60 @@ test("browser always_ask still reviews open tools under ACP auto mode", async ()
   expect(reviewed).toEqual([]);
   expect(parked).toEqual([]);
 });
+
+test("maps Antigravity subagent-forwarded run_command permission with CommandLine, toolSummary, and provenance", async () => {
+  const agySubagentRequest: AcpPermissionRequest = {
+    sessionId: "691af03d-522b-46be-9710-0b129fd6bd0e",
+    toolCall: {
+      toolCallId: "61a69a8a-069b-4aba-890f-ea9917262d53:call_6475510453276980935",
+      name: "run_command",
+      kind: "execute",
+      title: "echo subA_start && sleep 12 && echo subA_done",
+      rawInput: {
+        CommandLine: "echo subA_start && sleep 12 && echo subA_done",
+        toolSummary: "Run verification echo and sleep command",
+      },
+    },
+    options: [
+      { optionId: "allow", name: "Allow", kind: "allow_once" },
+      { optionId: "deny", name: "Deny", kind: "reject_once" },
+    ],
+  };
+
+  const mapped = mapAcpPermissionToBashApprovalRequest({
+    threadId: "thr_agy",
+    request: agySubagentRequest,
+    cwd: "/repo",
+    agentId: "planner_1",
+    reason: "needs confirmation",
+  });
+  expect(mapped.command).toBe("echo subA_start && sleep 12 && echo subA_done");
+  expect(mapped.description).toBe("Run verification echo and sleep command");
+  expect(mapped.agentType).toBe("subagent");
+  expect(mapped.subagentConversationId).toBe("61a69a8a-069b-4aba-890f-ea9917262d53");
+
+  let reviewedInput: Record<string, unknown> | undefined;
+  const handler = createAcpPermissionHandler("thr_agy", {
+    agentName: "Antigravity",
+    getBashReviewMode: () => "auto",
+    getCwd: () => "/repo",
+    getWorkspacePath: () => "/repo",
+    getPlannerAgentId: () => "planner_1",
+    getRememberPrefixes: () => [],
+    evaluateConfirmation: () => ({ action: "ask", reason: "auto", userMessage: "需要确认" }),
+    reviewApproval: async (_req, tool) => {
+      reviewedInput = tool.toolInput;
+      return { action: "allow", rationale: "read-only echo", policyMatches: [] };
+    },
+    registerPending: async () => {
+      throw new Error("should not park when reviewer allows");
+    },
+    rememberPrefix: () => {},
+    emit: () => {},
+  });
+
+  await expect(handler(agySubagentRequest)).resolves.toEqual({
+    outcome: { outcome: "selected", optionId: "allow" },
+  });
+  expect(reviewedInput?.command).toBe("echo subA_start && sleep 12 && echo subA_done");
+});

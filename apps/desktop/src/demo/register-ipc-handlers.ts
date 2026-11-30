@@ -366,6 +366,7 @@ const handlers: Partial<Record<string, DemoHandler>> = {
   [IPC_CHANNELS.threadPlanExecutions]: () => [],
   [IPC_CHANNELS.clarificationGetPending]: () => undefined,
   [IPC_CHANNELS.bashApprovalGetPending]: () => undefined,
+  [IPC_CHANNELS.bashApprovalListPending]: () => [],
   [IPC_CHANNELS.composerDraftGet]: () => undefined,
   [IPC_CHANNELS.promptImageStage]: () => ({ path: "" }),
   [IPC_CHANNELS.promptImageUploadBegin]: () => ({ path: "", receivedBytes: 0, complete: false }),

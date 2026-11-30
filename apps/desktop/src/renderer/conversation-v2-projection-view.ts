@@ -6,7 +6,7 @@ import {
 } from "@eco/runtime/agent-mission";
 import { isSkillActivityLabel } from "@eco/runtime/skill-display";
 import { isReadToolName } from "@eco/runtime/tool-target";
-import { isAcpSubagentAgentId } from "../shared/acp-subagent";
+import { isAcpSubagentAgentId, parseAcpSubagentForwardedToolCallId } from "../shared/acp-subagent";
 import { isClarificationAnswerSummary, parseClarificationAnswersSummary, type ClarificationHistoryRow } from "./clarification-history";
 import { buildCodexAsyncQuestionItemId, parseCodexAsyncQuestionReplyText } from "../shared/codex-async-questions";
 import {
@@ -3317,6 +3317,9 @@ function buildProjectionToolActionBlock(
 ): ActivityDetailBlock {
   const subagent = resolveProjectionSubagent(item);
   const metadataTool = readProjectionToolMetadata(item);
+  const subagentConversationId =
+    metadataTool?.subagentConversationId?.trim() ||
+    parseAcpSubagentForwardedToolCallId(metadataTool?.toolUseId)?.subagentConversationId;
   const bashApproval = readProjectionBashApprovalMetadata(item);
   const description = input.description ?? metadataTool?.description ?? bashApproval?.description;
   const command = metadataTool?.detail?.trim() || bashApproval?.detail?.trim();
@@ -3392,6 +3395,7 @@ function buildProjectionToolActionBlock(
     ...(toolOutput && { toolOutput }),
     ...(subagent && { subagent }),
     ...(item.agentId && { agentId: item.agentId }),
+    ...(subagentConversationId && { subagentConversationId }),
   };
 }
 
@@ -3616,6 +3620,9 @@ function buildProjectionItemDetailBlock(
     const subagent = resolveProjectionSubagent(item);
     const tool = resolveProjectionToolName(item);
     const metadataTool = readProjectionToolMetadata(item);
+    const subagentConversationId =
+      metadataTool?.subagentConversationId?.trim() ||
+      parseAcpSubagentForwardedToolCallId(metadataTool?.toolUseId)?.subagentConversationId;
     const command = tool === "Bash" ? metadataTool?.detail?.trim() : undefined;
     const output = metadataTool?.outputPreview?.trim();
     const recoveredResult = resolvePatchAppliedNegativeSearchResult({
@@ -3650,6 +3657,7 @@ function buildProjectionItemDetailBlock(
       ...(recoveredResult && { recoveredResult }),
       ...(subagent && { subagent }),
       ...(item.agentId && { agentId: item.agentId }),
+      ...(subagentConversationId && { subagentConversationId }),
     };
   }
 

@@ -10749,7 +10749,8 @@ function isRicherThreadRunToolMetadata(
         incoming.htmlHost ||
         incoming.mcpDiscovery ||
         incoming.codemode ||
-        incoming.parentToolCallId,
+        incoming.parentToolCallId ||
+        incoming.subagentConversationId,
     );
   }
   if (existing.name !== incoming.name) {
@@ -10774,7 +10775,8 @@ function isRicherThreadRunToolMetadata(
       (incoming.htmlHost && !isSameJsonValue(incoming.htmlHost, existing.htmlHost)) ||
       (incoming.mcpDiscovery && !isSameJsonValue(incoming.mcpDiscovery, existing.mcpDiscovery)) ||
       (incoming.codemode && !isSameJsonValue(incoming.codemode, existing.codemode)) ||
-      (incoming.parentToolCallId && incoming.parentToolCallId !== existing.parentToolCallId),
+      (incoming.parentToolCallId && incoming.parentToolCallId !== existing.parentToolCallId) ||
+      (incoming.subagentConversationId && incoming.subagentConversationId !== existing.subagentConversationId),
   );
 }
 
@@ -10836,6 +10838,8 @@ function readThreadRunToolMetadata(
     ...(webSearch && { webSearch }),
     ...(typeof raw.parentToolCallId === "string" &&
       raw.parentToolCallId.trim() && { parentToolCallId: raw.parentToolCallId.trim() }),
+    ...(typeof raw.subagentConversationId === "string" &&
+      raw.subagentConversationId.trim() && { subagentConversationId: raw.subagentConversationId.trim() }),
     ...(codemode && { codemode }),
   };
 }

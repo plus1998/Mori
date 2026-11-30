@@ -5,6 +5,10 @@ function catalogTranslate(locale: "zh-CN" | "en-US"): ActionKindTranslate {
   return (key, vars) => {
     const catalog = i18nCatalogs[locale].translation as Record<string, string>;
     let template = catalog[key];
+    if (!template && typeof vars?.count === "number") {
+      const pluralKey = `${key}_${vars.count === 1 ? "one" : "other"}`;
+      template = catalog[pluralKey] ?? catalog[`${key}_other`];
+    }
     if (!template) {
       throw new Error(`missing i18n key ${key}`);
     }

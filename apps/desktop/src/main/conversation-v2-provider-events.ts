@@ -759,6 +759,7 @@ function mergeLegacyToolMetadata(
     "htmlHost",
     "mcpDiscovery",
     "sendMessage",
+    "subagentConversationId",
     "nonExecutionKind",
     "bashApproval",
     "clarification",

@@ -323,7 +323,15 @@ import {
   workspacePanelLayoutForMode,
 } from "./activity-workspace-layout";
 import {
+  activePendingBashApproval,
+  activePendingBashApprovalsMap,
+  enqueuePendingBashApproval,
+  isPerItemBashApprovalClearingEvent,
   isStalePendingBashApprovalError,
+  type PendingBashApprovalsByThread,
+  pendingBashApprovalCount,
+  removePendingBashApproval,
+  replacePendingBashApprovals,
   shouldClearPendingBashApproval,
   shouldClearPendingPlanApproval,
 } from "./approval-ui-state";
@@ -1819,9 +1827,8 @@ function App() {
   );
   const [clarificationBusy, setClarificationBusy] = useState(false);
   const clarificationBusyRef = useRef(false);
-  const [pendingBashApprovalsByThread, setPendingBashApprovalsByThread] = useState<
-    Record<string, BashApprovalRequest>
-  >({});
+  const [pendingBashApprovalsByThread, setPendingBashApprovalsByThread] =
+    useState<PendingBashApprovalsByThread>({});
   const [bashApprovalBusy, setBashApprovalBusy] = useState(false);
   const [followUpsByThread, setFollowUpsByThread] = useState<Record<string, ThreadPendingFollowUp[]>>({});
   const [followUpBusy, setFollowUpBusy] = useState(false);
@@ -3232,7 +3239,7 @@ function App() {
       }
 
       if (event.type === "bash_approval.requested" && event.bashApproval) {
-        upsertPendingBashApprovalForThread(event.threadId, event.bashApproval);
+        enqueuePendingBashApprovalForThread(event.threadId, event.bashApproval);
       }
 
       if (event.type === "plan_approval.requested" && event.plan) {
@@ -3315,7 +3322,15 @@ function App() {
         );
       }
       if (shouldClearPendingBashApproval(event.type)) {
-        clearPendingBashApprovalForThread(event.threadId);
+        if (isPerItemBashApprovalClearingEvent(event.type)) {
+          if (event.bashApproval?.toolUseId) {
+            clearPendingBashApprovalForThread(event.threadId, event.bashApproval.toolUseId);
+          } else {
+            void fetchPendingBashApprovalsForThread(event.threadId);
+          }
+        } else {
+          clearPendingBashApprovalForThread(event.threadId);
+        }
       }
       if (shouldClearPendingPlanApproval(event.type)) {
         clearPendingPlanForThread(event.threadId);
@@ -3546,16 +3561,15 @@ function App() {
           clearPendingClarificationForThread(selectedThreadId);
         }
       });
-      if (typeof window.eco.getPendingBashApproval === "function") {
-        void window.eco.getPendingBashApproval(selectedThreadId).then((approval) => {
+      if (
+        typeof window.eco.listPendingBashApprovals === "function" ||
+        typeof window.eco.getPendingBashApproval === "function"
+      ) {
+        void loadPendingBashApprovalsForThread(selectedThreadId).then((approvals) => {
           if (cancelled) {
             return;
           }
-          if (approval) {
-            upsertPendingBashApprovalForThread(selectedThreadId, approval);
-          } else {
-            clearPendingBashApprovalForThread(selectedThreadId);
-          }
+          replacePendingBashApprovalsForThread(selectedThreadId, approvals);
         });
       }
       if (typeof window.eco.listThreadFollowUps === "function") {
@@ -4078,7 +4092,12 @@ function App() {
     [projectTree],
   );
   const pendingBashApprovalThreadIds = useMemo(
-    () => new Set(Object.keys(pendingBashApprovalsByThread)),
+    () =>
+      new Set(
+        Object.entries(pendingBashApprovalsByThread)
+          .filter(([, queue]) => queue.length > 0)
+          .map(([threadId]) => threadId),
+      ),
     [pendingBashApprovalsByThread],
   );
   const pendingPlanThreadIds = useMemo(
@@ -4419,7 +4438,16 @@ function App() {
   const approvedPlan = activeThread ? approvedPlansByThread[activeThread.id] : undefined;
   const taskPanelPlan = pendingPlan ?? approvedPlan;
   const pendingClarification = activeThread ? pendingClarificationsByThread[activeThread.id] : undefined;
-  const pendingBashApproval = activeThread ? pendingBashApprovalsByThread[activeThread.id] : undefined;
+  const pendingBashApproval = activeThread
+    ? activePendingBashApproval(pendingBashApprovalsByThread, activeThread.id)
+    : undefined;
+  const pendingBashApprovalQueueCount = activeThread
+    ? pendingBashApprovalCount(pendingBashApprovalsByThread, activeThread.id)
+    : 0;
+  const activePendingBashApprovalsByThread = useMemo(
+    () => activePendingBashApprovalsMap(pendingBashApprovalsByThread),
+    [pendingBashApprovalsByThread],
+  );
   // Forced delegation retains the plan for retry until the child finishes.
   // That retained record must not keep the approval dock open during execution.
   const showPlanApproval = Boolean(
@@ -4445,7 +4473,7 @@ function App() {
           threads,
           unreadThreadIds,
           pendingPlansByThread,
-          pendingBashApprovalsByThread,
+          pendingBashApprovalsByThread: activePendingBashApprovalsByThread,
           pendingClarificationsByThread,
         }),
         sidebarAttentionDismissals.dismissed,
@@ -4454,7 +4482,7 @@ function App() {
       threads,
       unreadThreadIds,
       pendingPlansByThread,
-      pendingBashApprovalsByThread,
+      activePendingBashApprovalsByThread,
       pendingClarificationsByThread,
       sidebarAttentionDismissals.dismissed,
     ],
@@ -4523,12 +4551,35 @@ function App() {
     setPendingClarificationsByThread((current) => removeRecordKey(current, threadId));
   }
 
-  function upsertPendingBashApprovalForThread(threadId: string, approval: BashApprovalRequest) {
-    setPendingBashApprovalsByThread((current) => ({ ...current, [threadId]: approval }));
+  function enqueuePendingBashApprovalForThread(threadId: string, approval: BashApprovalRequest) {
+    setPendingBashApprovalsByThread((current) => enqueuePendingBashApproval(current, threadId, approval));
   }
 
-  function clearPendingBashApprovalForThread(threadId: string) {
-    setPendingBashApprovalsByThread((current) => removeRecordKey(current, threadId));
+  function replacePendingBashApprovalsForThread(
+    threadId: string,
+    approvals: readonly BashApprovalRequest[],
+  ) {
+    setPendingBashApprovalsByThread((current) => replacePendingBashApprovals(current, threadId, approvals));
+  }
+
+  function clearPendingBashApprovalForThread(threadId: string, toolUseId?: string) {
+    setPendingBashApprovalsByThread((current) => removePendingBashApproval(current, threadId, toolUseId));
+  }
+
+  async function loadPendingBashApprovalsForThread(threadId: string): Promise<BashApprovalRequest[]> {
+    if (typeof window.eco?.listPendingBashApprovals === "function") {
+      return window.eco.listPendingBashApprovals(threadId);
+    }
+    if (typeof window.eco?.getPendingBashApproval === "function") {
+      const single = await window.eco.getPendingBashApproval(threadId);
+      return single ? [single] : [];
+    }
+    return [];
+  }
+
+  async function fetchPendingBashApprovalsForThread(threadId: string) {
+    const approvals = await loadPendingBashApprovalsForThread(threadId);
+    replacePendingBashApprovalsForThread(threadId, approvals);
   }
   const composerContextKey = useMemo(
     () => composerContextKeyFromParts(activeThread?.id, activeThread ? undefined : currentProjectPath),
@@ -8998,15 +9049,13 @@ function App() {
     if (!window.eco) {
       return;
     }
-    const [plan, approvedPlan, clarification, bashApproval, followUps] = await Promise.all([
+    const [plan, approvedPlan, clarification, bashApprovals, followUps] = await Promise.all([
       window.eco.getPendingPlan(threadId),
       typeof window.eco.getApprovedPlan === "function"
         ? window.eco.getApprovedPlan(threadId)
         : Promise.resolve(undefined),
       window.eco.getPendingClarification(threadId),
-      typeof window.eco.getPendingBashApproval === "function"
-        ? window.eco.getPendingBashApproval(threadId)
-        : Promise.resolve(undefined),
+      loadPendingBashApprovalsForThread(threadId),
       typeof window.eco.listThreadFollowUps === "function"
         ? window.eco.listThreadFollowUps(threadId)
         : Promise.resolve({ followUps: [] }),
@@ -9026,11 +9075,7 @@ function App() {
     } else {
       clearPendingClarificationForThread(threadId);
     }
-    if (bashApproval) {
-      upsertPendingBashApprovalForThread(threadId, bashApproval);
-    } else {
-      clearPendingBashApprovalForThread(threadId);
-    }
+    replacePendingBashApprovalsForThread(threadId, bashApprovals);
     setFollowUpsByThread((current) => {
       const previous = current[threadId];
       if (!previous?.length && followUps.followUps.length === 0) return current;
@@ -10122,23 +10167,13 @@ function App() {
         ...(resolution.feedback ? { feedback: resolution.feedback } : {}),
         expectedHistoryRevision: displayProjection?.historyRevision ?? 0,
       });
-      clearPendingBashApprovalForThread(pendingBashApproval.threadId);
-      if (typeof window.eco.getPendingBashApproval === "function") {
-        const next = await window.eco.getPendingBashApproval(pendingBashApproval.threadId);
-        if (next) {
-          upsertPendingBashApprovalForThread(pendingBashApproval.threadId, next);
-        }
-      }
+      clearPendingBashApprovalForThread(pendingBashApproval.threadId, pendingBashApproval.toolUseId);
+      await fetchPendingBashApprovalsForThread(pendingBashApproval.threadId);
     } catch (caught) {
       const message = errorMessage(caught);
       if (isStalePendingBashApprovalError(message)) {
-        clearPendingBashApprovalForThread(pendingBashApproval.threadId);
-        if (typeof window.eco.getPendingBashApproval === "function") {
-          const next = await window.eco.getPendingBashApproval(pendingBashApproval.threadId);
-          if (next) {
-            upsertPendingBashApprovalForThread(pendingBashApproval.threadId, next);
-          }
-        }
+        clearPendingBashApprovalForThread(pendingBashApproval.threadId, pendingBashApproval.toolUseId);
+        await fetchPendingBashApprovalsForThread(pendingBashApproval.threadId);
       } else {
         setError(message);
       }
@@ -13711,6 +13746,7 @@ function App() {
             showBashApproval && pendingBashApproval ? (
               <BashApprovalPanel
                 request={pendingBashApproval}
+                queueCount={pendingBashApprovalQueueCount}
                 busy={bashApprovalBusy}
                 variant="dock"
                 onResolve={(resolution) => void resolvePendingBashApproval(resolution)}

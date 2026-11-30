@@ -1,6 +1,10 @@
 import { expect, test } from "bun:test";
 import {
+  acpPermissionCommandPreview,
+  acpPermissionDescription,
+  acpPermissionFilesystemPath,
   acpPermissionIsExecute,
+  acpPermissionToolName,
   isAcpSwitchModePermission,
   parseAcpPermissionRequest,
   resolveAcpPermissionAutoAllow,
@@ -70,4 +74,31 @@ test("resolveAcpPermissionAutoAllow prefers allow_once", () => {
       options: ALLOW_REJECT_OPTIONS,
     }),
   ).toEqual({ outcome: { outcome: "selected", optionId: "allow-once" } });
+});
+
+test("supports Antigravity agy acp PascalCase rawInput fields on permission requests", () => {
+  const runCmd = {
+    toolCallId: "61a69a8a-069b-4aba-890f-ea9917262d53:call_1",
+    name: "run_command",
+    kind: "execute",
+    title: "echo subA",
+    rawInput: {
+      CommandLine: "echo subA_start && sleep 12 && echo subA_done",
+      toolSummary: "Run verification echo and sleep command",
+    },
+  };
+  expect(acpPermissionIsExecute(runCmd)).toBe(true);
+  expect(acpPermissionToolName(runCmd)).toBe("Bash");
+  expect(acpPermissionCommandPreview(runCmd)).toBe("echo subA_start && sleep 12 && echo subA_done");
+  expect(acpPermissionDescription(runCmd)).toBe("Run verification echo and sleep command");
+
+  const editFile = {
+    toolCallId: "call_edit_agy",
+    name: "edit_file",
+    kind: "edit",
+    rawInput: { Path: "/repo/src/demo.ts" },
+  };
+  expect(acpPermissionToolName(editFile)).toBe("Edit");
+  expect(acpPermissionFilesystemPath(editFile)).toBe("/repo/src/demo.ts");
+  expect(acpPermissionIsExecute(editFile)).toBe(false);
 });

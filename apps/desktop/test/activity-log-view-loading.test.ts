@@ -14,6 +14,7 @@ import {
   reconcileActivityProjectionThreadStatus,
   resolveActiveSubagentDurationMs,
   resolveToolGroupDisplayState,
+  resolveToolGroupRunningStartedAt,
   splitThinkingCarouselLines,
 } from "../src/renderer/ActivityLogView";
 import { formatDuration, iconForToolName, reasoningSummaryLabel } from "../src/renderer/activity-log";
@@ -1816,7 +1817,7 @@ test("ActivityLogView keeps loading in collapsed running tool groups without a s
   );
 
   expect(html).toContain("run-log-tool-group-trigger is-running");
-  expect(html).toContain("正在读取 config.ts");
+  expect(html).toContain("正在读取 1 个文件和正在写入 1 个文件");
   expect(html).not.toContain("已写入 1 个文件和已读取 1 个文件");
   expect(html).not.toContain("run-log-inline-loading");
   expect(html).not.toContain('aria-label="会话进行中"');
@@ -4878,4 +4879,116 @@ test("speech and web search cards stay behind the shared tool summary and appear
       expect(expanded).toContain("检索结果标题");
     }
   }
+});
+
+test("concurrent running tool-group shows multi-running summary, anchors earliest timer, preserves running lifecycle over sibling failure, and badges subagent rows", () => {
+  const subAId = "61a69a8a-069b-4aba-890f-ea9917262d53";
+  const subBId = "bff59ba5-2722-45d0-be87-c61bf0a7e31a";
+  const earlierAt = "2026-11-30T11:26:25.181Z";
+  const laterAt = "2026-11-30T11:26:29.500Z";
+  const view = buildThreadRunProjectionViewModel(
+    projection({
+      status: "running",
+      timeline: [
+        item({
+          id: "tool-sub-a",
+          sequence: 1,
+          at: earlierAt,
+          eventType: "tool.started",
+          text: "Tool: Bash · echo subA_start && sleep 12 && echo subA_done",
+          metadata: {
+            tool: {
+              name: "Bash",
+              toolUseId: `${subAId}:call_6475510453276980935`,
+              detail: "echo subA_start && sleep 12 && echo subA_done",
+              subagentConversationId: subAId,
+              status: "started",
+            },
+          },
+        }),
+        item({
+          id: "tool-sub-b",
+          sequence: 2,
+          at: laterAt,
+          eventType: "tool.started",
+          text: "Tool: Bash · echo subB_start && sleep 8 && echo subB_done",
+          metadata: {
+            tool: {
+              name: "Bash",
+              toolUseId: `${subBId}:call_18127535547966939707`,
+              detail: "echo subB_start && sleep 8 && echo subB_done",
+              subagentConversationId: subBId,
+              status: "started",
+            },
+          },
+        }),
+      ],
+    }),
+  );
+
+  const group = view.mainFeedEntries[0];
+  if (group?.kind !== "tool-group") throw new Error("expected concurrent tool-group");
+
+  const display = resolveToolGroupDisplayState(group.entries, Date.parse("2026-11-30T11:26:32.000Z"));
+  expect(display.lifecycle).toBe("running");
+  expect(display.summary.label).toBe("正在运行 2 条命令");
+  expect(resolveToolGroupRunningStartedAt(group.entries, group.at)).toBe(earlierAt);
+
+  const expandedHtml = renderLocalized(
+    createElement(ProjectionToolGroupEntry, {
+      entry: group,
+      requestSpansById: new Map(),
+      defaultExpanded: true,
+    }),
+    "zh-CN",
+  );
+  expect(expandedHtml).toContain("正在运行 echo subA_start &amp;&amp; sleep 12 &amp;&amp; echo subA_done");
+  expect(expandedHtml).toContain("正在运行 echo subB_start &amp;&amp; sleep 8 &amp;&amp; echo subB_done");
+  expect(expandedHtml).not.toContain("运行了 echo subA_start");
+  expect(expandedHtml).toContain("子代理 · 61a69a");
+  expect(expandedHtml).toContain("子代理 · bff59b");
+
+  // Sibling failure must not suppress running lifecycle while another sibling is still active.
+  const mixedView = buildThreadRunProjectionViewModel(
+    projection({
+      status: "running",
+      timeline: [
+        item({
+          id: "tool-failed-1",
+          sequence: 1,
+          at: earlierAt,
+          eventType: "tool.completed",
+          text: "Tool: Bash · false",
+          metadata: {
+            tool: {
+              name: "Bash",
+              toolUseId: "call_failed_1",
+              detail: "false",
+              status: "failed",
+            },
+          },
+        }),
+        item({
+          id: "tool-running-2",
+          sequence: 2,
+          at: laterAt,
+          eventType: "tool.started",
+          text: "Tool: Bash · sleep 8",
+          metadata: {
+            tool: {
+              name: "Bash",
+              toolUseId: "call_running_2",
+              detail: "sleep 8",
+              status: "started",
+            },
+          },
+        }),
+      ],
+    }),
+  );
+  const mixedGroup = mixedView.mainFeedEntries[0];
+  if (mixedGroup?.kind !== "tool-group") throw new Error("expected mixed tool-group");
+  const mixedDisplay = resolveToolGroupDisplayState(mixedGroup.entries, Date.parse("2026-11-30T11:26:32.000Z"));
+  expect(mixedDisplay.lifecycle).toBe("running");
+  expect(mixedDisplay.summary.label).toBe("正在运行 sleep 8");
 });

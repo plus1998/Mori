@@ -6,10 +6,12 @@ import {
   type SdkToolPermissionRequest,
   acpPermissionCancelled,
   acpPermissionCommandPreview,
+  acpPermissionDescription,
   acpPermissionFilesystemPath,
   acpPermissionIsExecute,
   acpPermissionToolName,
   ECO_MCP_HUB_SEARCH_FULL_TOOL,
+  parseAcpSubagentForwardedToolCallId,
   resolveAcpPermissionAutoAllow,
   resolveAcpPermissionSelection,
   resolveAntigravityMcpHubToolName,
@@ -153,6 +155,8 @@ export function mapAcpPermissionToBashApprovalRequest(input: {
   const filesystemPath = acpPermissionFilesystemPath(input.request.toolCall);
   const toolName = acpPermissionToolName(input.request.toolCall);
   const kind = acpPermissionBashKind(input.request);
+  const forwarded = parseAcpSubagentForwardedToolCallId(input.request.toolCall.toolCallId);
+  const summaryDescription = acpPermissionDescription(input.request.toolCall);
   return {
     toolUseId: input.request.toolCall.toolCallId,
     threadId: input.threadId,
@@ -162,7 +166,8 @@ export function mapAcpPermissionToBashApprovalRequest(input: {
     riskScore: input.riskScore ?? 50,
     riskLevel: input.riskLevel ?? "medium",
     agentId: input.agentId,
-    description: input.description ?? input.request.toolCall.title ?? toolName,
+    ...(forwarded ? { agentType: "subagent", subagentConversationId: forwarded.subagentConversationId } : {}),
+    description: input.description ?? summaryDescription ?? input.request.toolCall.title ?? toolName,
     kind,
     ...(filesystemPath && kind === "file_change" ? { filesystemTool: toolName, filesystemPath } : {}),
   };
@@ -363,6 +368,13 @@ export function createAcpPermissionHandler(
       ...(description !== undefined ? { description } : {}),
     });
 
+    const reviewedToolInput: Record<string, unknown> = isExecute
+      ? {
+          ...(request.toolCall.rawInput ?? {}),
+          command,
+        }
+      : (request.toolCall.rawInput ?? { command });
+
     const reviewed = await applyAcpAuxiliaryReview({
       threadId,
       request,
@@ -370,7 +382,7 @@ export function createAcpPermissionHandler(
       bashReviewMode,
       toolName: isExecute ? "Bash" : toolName,
       command,
-      toolInput: request.toolCall.rawInput ?? { command },
+      toolInput: reviewedToolInput,
       deps,
     });
     if (reviewed.kind === "resolved") {

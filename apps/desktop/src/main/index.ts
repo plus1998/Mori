@@ -633,6 +633,7 @@ import {
   cancelBashApprovalsForThread,
   getPendingBashApprovalByToolUseId,
   getPendingBashApprovalForThread,
+  listPendingBashApprovalsForThread,
   registerPendingBashApproval,
   resolvePendingBashApproval,
 } from "./bash-approval-bridge";
@@ -8170,6 +8171,7 @@ async function registerIpcHandlers(): Promise<void> {
       listFollowUps: (targetId) => conversationStore.listThreadFollowUps(targetId),
       getPendingPlan: (targetId) => conversationStore.getPendingPlan(targetId),
       getPendingBashApproval: (targetId) => getPendingBashApprovalForThread(targetId),
+      listPendingBashApprovals: (targetId) => listPendingBashApprovalsForThread(targetId),
       getPendingClarification: (targetId) => getPendingClarificationForThread(targetId),
     });
     if (id && result.thread && titleGeneratingThreadIds.has(id)) {
@@ -11955,6 +11957,13 @@ async function registerIpcHandlers(): Promise<void> {
       return undefined;
     }
     return getPendingBashApprovalForThread(threadId);
+  });
+
+  registerDesktopCommand(IPC_CHANNELS.bashApprovalListPending, async (threadId: unknown) => {
+    if (typeof threadId !== "string" || !threadId.trim()) {
+      return [];
+    }
+    return listPendingBashApprovalsForThread(threadId);
   });
 
   registerDesktopCommand(IPC_CHANNELS.bashApprovalResolve, async (payload: unknown) => {

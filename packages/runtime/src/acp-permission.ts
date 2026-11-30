@@ -136,7 +136,7 @@ export function resolveAcpPermissionReject(params: unknown): AcpPermissionOutcom
 export function acpPermissionCommandPreview(toolCall: AcpPermissionToolCall): string {
   const raw = toolCall.rawInput;
   if (raw) {
-    for (const key of ["command", "cmd", "query", "url"] as const) {
+    for (const key of ["command", "CommandLine", "cmd", "query", "Query", "url", "Url", "URL"] as const) {
       const value = raw[key];
       if (typeof value === "string" && value.trim()) {
         return value.trim();
@@ -154,10 +154,23 @@ export function acpPermissionCommandPreview(toolCall: AcpPermissionToolCall): st
   return toolCall.toolCallId;
 }
 
+export function acpPermissionDescription(toolCall: AcpPermissionToolCall): string | undefined {
+  const raw = toolCall.rawInput;
+  if (raw) {
+    for (const key of ["toolSummary", "description"] as const) {
+      const value = raw[key];
+      if (typeof value === "string" && value.trim()) {
+        return value.trim();
+      }
+    }
+  }
+  return undefined;
+}
+
 export function acpPermissionFilesystemPath(toolCall: AcpPermissionToolCall): string | undefined {
   const raw = toolCall.rawInput;
   if (raw) {
-    for (const key of ["path", "file_path", "filePath"] as const) {
+    for (const key of ["path", "Path", "file_path", "filePath", "FilePath", "TargetFile"] as const) {
       const value = raw[key];
       if (typeof value === "string" && value.trim()) {
         return value.trim();
@@ -179,11 +192,15 @@ export function acpPermissionToolName(toolCall: AcpPermissionToolCall): string {
   const kind = toolCall.kind?.trim().toLowerCase() ?? "";
   const title = toolCall.title?.trim() ?? "";
   const titleKey = title.toLowerCase();
-  if (kind === "execute") return "Bash";
-  if (kind === "read" || titleKey === "read file" || titleKey === "read") return "Read";
-  if (kind === "edit") return "Edit";
+  const rawName = typeof toolCall.name === "string" ? toolCall.name.trim().toLowerCase() : "";
+  if (rawName === "invoke_subagent" || titleKey === "run invoke_subagent") return "Agent";
+  if (kind === "execute" || rawName === "run_command") return "Bash";
+  if (kind === "read" || rawName === "read_file" || titleKey === "read file" || titleKey === "read") return "Read";
+  if (rawName === "write_file" || rawName === "write_to_file") return "Write";
+  if (kind === "edit" || rawName === "edit_file") return "Edit";
   if (kind === "delete") return "Delete";
   if (kind === "fetch") return "Fetch";
+  if (rawName === "search_web" || rawName === "web_search") return "WebSearch";
   if (kind === "search") {
     const id = toolCall.toolCallId.toLowerCase();
     if (id.includes("web_search") || titleKey.includes("web")) return "WebSearch";
@@ -196,9 +213,16 @@ export function acpPermissionToolName(toolCall: AcpPermissionToolCall): string {
 
 export function acpPermissionIsExecute(toolCall: AcpPermissionToolCall): boolean {
   const kind = toolCall.kind?.trim().toLowerCase() ?? "";
-  if (kind === "execute" || kind === "shell" || kind === "bash" || kind === "terminal") {
+  const rawName = typeof toolCall.name === "string" ? toolCall.name.trim().toLowerCase() : "";
+  if (
+    kind === "execute" ||
+    kind === "shell" ||
+    kind === "bash" ||
+    kind === "terminal" ||
+    rawName === "run_command"
+  ) {
     return true;
   }
-  const command = toolCall.rawInput?.command;
+  const command = toolCall.rawInput?.command ?? toolCall.rawInput?.CommandLine;
   return typeof command === "string" && command.trim().length > 0;
 }

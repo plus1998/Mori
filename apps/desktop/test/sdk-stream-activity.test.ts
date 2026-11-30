@@ -2223,3 +2223,187 @@ test("an image-view tool_result without a recorded prompt still keeps the answer
     }),
   );
 });
+
+test("maps Antigravity ACP nested content blocks, subagent provenance, and exitCode onto tool metadata", () => {
+  const bridge = new SdkStreamActivityBridge();
+  const tools: Array<Record<string, unknown>> = [];
+  const emit = (
+    _threadId: string,
+    _type: string,
+    _message: string,
+    _role: string,
+    _stream: boolean,
+    _agentId?: string,
+    extras?: { tool?: Record<string, unknown> },
+  ) => {
+    if (extras?.tool) tools.push(extras.tool);
+  };
+
+  bridge.handleEvent(
+    "thr_agy_acp_stream",
+    {
+      type: "tool.started",
+      role: "main",
+      payload: {
+        type: "tool_use",
+        tool_name: "Bash",
+        tool_use_id: "61a69a8a-069b-4aba-890f-ea9917262d53:call_6475510453276980935",
+        subagent_conversation_id: "61a69a8a-069b-4aba-890f-ea9917262d53",
+        input: {
+          CommandLine: "echo subA_start && sleep 12 && echo subA_done",
+          toolSummary: "Run verification echo and sleep command",
+        },
+      },
+    },
+    emit,
+    undefined,
+    undefined,
+  );
+
+  bridge.handleEvent(
+    "thr_agy_acp_stream",
+    {
+      type: "tool.completed",
+      role: "main",
+      payload: {
+        type: "tool_result",
+        tool_name: "Bash",
+        tool_use_id: "61a69a8a-069b-4aba-890f-ea9917262d53:call_6475510453276980935",
+        subagent_conversation_id: "61a69a8a-069b-4aba-890f-ea9917262d53",
+        input: {
+          CommandLine: "echo subA_start && sleep 12 && echo subA_done",
+          toolSummary: "Run verification echo and sleep command",
+        },
+        content: [
+          {
+            type: "content",
+            content: {
+              type: "text",
+              text: "Command exited with code 0.\n\nCommand output:\nsubA_start\nsubA_done",
+            },
+          },
+        ],
+        exit_code: 0,
+      },
+    },
+    emit,
+    undefined,
+    undefined,
+  );
+
+  expect(tools[0]).toEqual(
+    expect.objectContaining({
+      name: "Bash",
+      detail: "echo subA_start && sleep 12 && echo subA_done",
+      description: "Run verification echo and sleep command",
+      subagentConversationId: "61a69a8a-069b-4aba-890f-ea9917262d53",
+      status: "started",
+    }),
+  );
+  expect(tools[1]).toEqual(
+    expect.objectContaining({
+      name: "Bash",
+      detail: "echo subA_start && sleep 12 && echo subA_done",
+      description: "Run verification echo and sleep command",
+      subagentConversationId: "61a69a8a-069b-4aba-890f-ea9917262d53",
+      outputPreview: "Command exited with code 0.\n\nCommand output:\nsubA_start\nsubA_done",
+      exitCode: 0,
+      status: "completed",
+    }),
+  );
+});
+
+test("extracts detail for update_steps, ManageTask, Schedule, and Mori MCP Hub call_tool summaries/args", () => {
+  const bridge = new SdkStreamActivityBridge();
+  const tools: Array<Record<string, unknown>> = [];
+  const emit = (
+    _threadId: string,
+    _type: string,
+    _message: string,
+    _role: string,
+    _stream: boolean,
+    _agentId?: string,
+    extras?: { tool?: Record<string, unknown> },
+  ) => {
+    if (extras?.tool) tools.push(extras.tool);
+  };
+
+  for (const payload of [
+    {
+      type: "tool_use",
+      tool_name: "TodoWrite",
+      tool_use_id: "call_steps_1",
+      input: {
+        steps: [
+          { status: "done", title: "排查根因" },
+          { status: "in_progress", title: "更新数据模型与日志集合" },
+          { status: "pending", title: "补全单测" },
+        ],
+      },
+    },
+    {
+      type: "tool_use",
+      tool_name: "ManageTask",
+      tool_use_id: "call_task_1",
+      input: { action: "status", taskId: "c4f70715-c8a4-49f9-b9c6-6089da3fad9b/task-185" },
+    },
+    {
+      type: "tool_use",
+      tool_name: "Schedule",
+      tool_use_id: "call_sched_1",
+      input: { durationSeconds: 120, prompt: "已观察 2 分钟，请拉取运行日志" },
+    },
+    {
+      type: "tool_use",
+      tool_name: "mcp__mori_mcp__call_tool",
+      tool_use_id: "call_mcp_summary",
+      input: {
+        name: "mongo:list-connections",
+        arguments: {},
+        toolSummary: "List MongoDB MCP connections",
+      },
+    },
+    {
+      type: "tool_use",
+      tool_name: "mcp__mori_mcp__call_tool",
+      tool_use_id: "call_mcp_db_args",
+      input: {
+        name: "mongo:find",
+        arguments: { database: "fadanjiance", collection: "speakerrosters", filter: { tenantId: 4 } },
+      },
+    },
+  ]) {
+    bridge.handleEvent("thr_agy_other_tools", { type: "tool.started", role: "main", payload }, emit);
+  }
+
+  expect(tools[0]).toEqual(
+    expect.objectContaining({
+      name: "TodoWrite",
+      detail: "更新数据模型与日志集合 (1/3)",
+    }),
+  );
+  expect(tools[1]).toEqual(
+    expect.objectContaining({
+      name: "ManageTask",
+      detail: "status · task-185",
+    }),
+  );
+  expect(tools[2]).toEqual(
+    expect.objectContaining({
+      name: "Schedule",
+      detail: "120s · 已观察 2 分钟，请拉取运行日志",
+    }),
+  );
+  expect(tools[3]).toEqual(
+    expect.objectContaining({
+      name: "mcp__mongo__list-connections",
+      detail: "List MongoDB MCP connections",
+    }),
+  );
+  expect(tools[4]).toEqual(
+    expect.objectContaining({
+      name: "mcp__mongo__find",
+      detail: "fadanjiance.speakerrosters",
+    }),
+  );
+});

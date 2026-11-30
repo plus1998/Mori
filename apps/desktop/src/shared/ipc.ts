@@ -301,6 +301,7 @@ export const IPC_CHANNELS = {
   clarificationSubmit: "clarification:submit",
   clarificationDismiss: "clarification:dismiss",
   bashApprovalGetPending: "bash-approval:get-pending",
+  bashApprovalListPending: "bash-approval:list-pending",
   bashApprovalResolve: "bash-approval:resolve",
   threadEventsSubscribe: "thread-events:subscribe",
   approvalResolve: "approval:resolve",
@@ -2855,6 +2856,11 @@ export interface BashApprovalRequest {
   riskLevel: "low" | "medium" | "high" | "critical";
   agentId: string;
   agentType?: string;
+  /**
+   * When set (e.g. Antigravity `agy acp` `<childConversationId>:<call_id>`),
+   * identifies the subagent conversation that originated this permission request.
+   */
+  subagentConversationId?: string;
   description?: string;
   /** Auxiliary-model explanation, kept separate from the original approval request. */
   reviewRationale?: string;
@@ -3121,6 +3127,7 @@ export interface ThreadSessionBootstrapResult {
   followUps: ThreadPendingFollowUp[];
   pendingPlan?: ThreadPendingPlan;
   pendingBash?: BashApprovalRequest;
+  pendingBashApprovals?: BashApprovalRequest[];
   pendingClarification?: ClarificationRequest;
 }
 
