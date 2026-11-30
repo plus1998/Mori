@@ -655,6 +655,31 @@ test("Antigravity end_turn with zero-output ⚠ error is unstarted; ordinary ⚠
   });
 });
 
+test("Antigravity executor Bad Gateway ends the run as failed even when ACP returns end_turn", () => {
+  const ctx = {
+    ...CTX,
+    acpAgentId: "antigravity" as const,
+    agentMessageText: { value: "" },
+    turnProgress: { tools: false, thoughts: false },
+  };
+  const error =
+    'agent executor error: generating and executing: request failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse": Bad Gateway';
+  mapAcpSessionUpdate(
+    {
+      sessionId: "sess_agy",
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: `⚠ ${error}` },
+      },
+    },
+    ctx,
+  );
+  expect(mapAcpSessionUpdate({ stopReason: "end_turn" }, ctx)[0]).toMatchObject({
+    type: "run.terminal",
+    payload: { status: "failed", error, unstarted: true },
+  });
+});
+
 test("user_message_chunk is ignored because Eco already recorded the user prompt", () => {
   const events = mapAcpSessionUpdate(
     {

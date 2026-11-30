@@ -67,7 +67,7 @@ export function splitAcpProviderExhaustion(message: string): { body: string; env
  * are never blindly auto-retried or rewritten as generic overload copy.
  */
 const ANTIGRAVITY_ERROR_ENVELOPE_RE =
-  /^⚠\uFE0F?\s+(?:[A-Z][A-Z0-9_]{2,}\s*\((?:code\s+)?\d{3}\)\s*:|HTTP\s+[45]\d\d\b|transport error\b|Agent execution terminated due to error\b|ERROR_[A-Z0-9_]+\b)/;
+  /^⚠\uFE0F?\s+(?:[A-Z][A-Z0-9_]{2,}\s*\((?:code\s+)?\d{3}\)\s*:|HTTP\s+[45]\d\d\b|transport error\b|agent executor error:|Agent execution terminated due to error\b|ERROR_[A-Z0-9_]+\b)/;
 
 export function isAntigravityErrorMessage(message: string): boolean {
   const trimmed = message.trim();
