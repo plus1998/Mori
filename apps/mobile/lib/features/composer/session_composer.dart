@@ -69,6 +69,7 @@ class SessionComposer extends ConsumerStatefulWidget {
     this.coreKind,
     this.acpAgentId,
     this.onCoreKindChanged,
+    this.onHarnessChanged,
     this.hostUiFeatures = AcpHostUiFeatures.showAll,
     this.onScheduledThreadCreated,
   });
@@ -100,6 +101,7 @@ class SessionComposer extends ConsumerStatefulWidget {
   final String? coreKind;
   final String? acpAgentId;
   final ValueChanged<String>? onCoreKindChanged;
+  final void Function(String coreKind, String? acpAgentId)? onHarnessChanged;
   final AcpHostUiFeatures hostUiFeatures;
   final ValueChanged<String>? onScheduledThreadCreated;
 
@@ -171,6 +173,7 @@ class _SessionComposerState extends ConsumerState<SessionComposer> {
       modelSettings,
       widget.runtimeConfig,
       coreKind: widget.coreKind,
+      acpAgentId: widget.acpAgentId,
     )) {
       return false;
     }
@@ -212,6 +215,7 @@ class _SessionComposerState extends ConsumerState<SessionComposer> {
         coreKind: widget.coreKind,
         acpAgentId: widget.acpAgentId,
         onCoreKindChanged: widget.onCoreKindChanged,
+        onHarnessChanged: widget.onHarnessChanged,
         canSchedule: _canSchedule,
         canReference: widget.controller is ComposerPromptEditingController,
         onPickFile: widget.onPickFile,
@@ -287,6 +291,7 @@ class _SessionComposerState extends ConsumerState<SessionComposer> {
   // Scheduling is independent of the active run; due messages join its queue.
   bool get _canSchedule =>
       !widget.sendBusy &&
+      widget.acpAgentId != 'antigravity' &&
       (widget.threadId.isNotEmpty ||
           (widget.workspacePath.trim().isNotEmpty &&
               widget.coreKind != null &&

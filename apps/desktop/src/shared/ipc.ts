@@ -131,6 +131,7 @@ export const IPC_CHANNELS = {
   accountBrowserClearCache: "account-browser:clear-cache",
   antigravityAccountsList: "antigravity:accounts-list",
   antigravityModelsList: "antigravity:models-list",
+  antigravityModelsRefresh: "antigravity:models-refresh",
   antigravityThreadModelsList: "antigravity:thread-models-list",
   antigravityThreadModelsRefresh: "antigravity:thread-models-refresh",
   antigravityModelsRefreshed: "antigravity:models-refreshed",

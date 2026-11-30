@@ -392,6 +392,10 @@ class ThreadRuntimeConfig {
   ThreadRuntimeConfig copyWith({
     String? cursorModelId,
     bool clearCursorModelId = false,
+    String? antigravityAccountId,
+    bool clearAntigravityAccountId = false,
+    String? antigravityLoginGeneration,
+    bool clearAntigravityLoginGeneration = false,
     String? antigravityModelId,
     bool clearAntigravityModelId = false,
     String? antigravityThinkingLevel,
@@ -413,22 +417,40 @@ class ThreadRuntimeConfig {
     SessionMode? sessionMode,
     String? bashReviewMode,
   }) {
+    final nextAntigravityAccountId = clearAntigravityAccountId
+        ? null
+        : (antigravityAccountId ?? this.antigravityAccountId);
+    final antigravityAccountChanged =
+        clearAntigravityAccountId ||
+        (antigravityAccountId != null &&
+            antigravityAccountId != this.antigravityAccountId);
+    final nextAntigravityModelId =
+        clearAntigravityModelId ||
+            (antigravityAccountChanged && antigravityModelId == null)
+        ? null
+        : (antigravityModelId ?? this.antigravityModelId);
+    final nextAntigravityLoginGeneration =
+        clearAntigravityLoginGeneration ||
+            (antigravityAccountChanged && antigravityLoginGeneration == null)
+        ? null
+        : (antigravityLoginGeneration ?? this.antigravityLoginGeneration);
+    final nextAntigravityThinkingLevel =
+        clearAntigravityModelId ||
+            (antigravityAccountChanged && antigravityThinkingLevel == null)
+        ? null
+        : antigravityThinkingLevel ??
+              (antigravityModelId == null ||
+                      antigravityModelId == this.antigravityModelId
+                  ? this.antigravityThinkingLevel
+                  : null);
     return ThreadRuntimeConfig(
       cursorModelId: clearCursorModelId
           ? null
           : (cursorModelId ?? this.cursorModelId),
-      antigravityAccountId: antigravityAccountId,
-      antigravityLoginGeneration: antigravityLoginGeneration,
-      antigravityModelId: clearAntigravityModelId
-          ? null
-          : (antigravityModelId ?? this.antigravityModelId),
-      antigravityThinkingLevel: clearAntigravityModelId
-          ? null
-          : antigravityThinkingLevel ??
-                (antigravityModelId == null ||
-                        antigravityModelId == this.antigravityModelId
-                    ? this.antigravityThinkingLevel
-                    : null),
+      antigravityAccountId: nextAntigravityAccountId,
+      antigravityLoginGeneration: nextAntigravityLoginGeneration,
+      antigravityModelId: nextAntigravityModelId,
+      antigravityThinkingLevel: nextAntigravityThinkingLevel,
       orchestrationSelection:
           orchestrationSelection ?? this.orchestrationSelection,
       resolvedOrchestrationSnapshot: clearOrchestrationSnapshot
@@ -572,6 +594,8 @@ class WorkflowSettingsSnapshot {
   const WorkflowSettingsSnapshot({
     required this.sessionMode,
     this.defaultCoreKind,
+    this.defaultAcpAgentId,
+    this.defaultAntigravityAccountId,
     this.acpCursorModelId,
     this.showBilling = true,
     this.defaultBashReviewMode = 'always',
@@ -639,6 +663,10 @@ class WorkflowSettingsSnapshot {
     return WorkflowSettingsSnapshot(
       sessionMode: sessionMode,
       defaultCoreKind: json['defaultCoreKind'] as String?,
+      defaultAcpAgentId: _optionalTrimmedString(json['defaultAcpAgentId']),
+      defaultAntigravityAccountId: _optionalTrimmedString(
+        json['defaultAntigravityAccountId'],
+      ),
       acpCursorModelId: _optionalTrimmedString(json['acpCursorModelId']),
       showBilling: json['showBilling'] != false,
       defaultBashReviewMode: normalizeBashReviewMode(
@@ -667,6 +695,11 @@ class WorkflowSettingsSnapshot {
     'sessionMode': sessionMode,
     'planModelEnabled': sessionMode == 'plan',
     if (defaultCoreKind != null) 'defaultCoreKind': defaultCoreKind,
+    if (defaultAcpAgentId != null && defaultAcpAgentId!.isNotEmpty)
+      'defaultAcpAgentId': defaultAcpAgentId,
+    if (defaultAntigravityAccountId != null &&
+        defaultAntigravityAccountId!.isNotEmpty)
+      'defaultAntigravityAccountId': defaultAntigravityAccountId,
     if (acpCursorModelId != null && acpCursorModelId!.isNotEmpty)
       'acpCursorModelId': acpCursorModelId,
     'showBilling': showBilling,
@@ -687,6 +720,8 @@ class WorkflowSettingsSnapshot {
 
   final SessionMode sessionMode;
   final String? defaultCoreKind;
+  final String? defaultAcpAgentId;
+  final String? defaultAntigravityAccountId;
   final String? acpCursorModelId;
   final bool showBilling;
   final String defaultBashReviewMode;

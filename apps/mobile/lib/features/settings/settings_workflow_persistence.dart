@@ -31,6 +31,8 @@ WorkflowSettingsSnapshot workflowSettingsWith({
     defaultCoreKind: clearDefaultCoreKind
         ? null
         : (defaultCoreKind ?? workflow?.defaultCoreKind),
+    defaultAcpAgentId: workflow?.defaultAcpAgentId,
+    defaultAntigravityAccountId: workflow?.defaultAntigravityAccountId,
     acpCursorModelId: workflow?.acpCursorModelId,
     showBilling: showBilling ?? workflow?.showBilling ?? true,
     defaultBashReviewMode: normalizeBashReviewMode(

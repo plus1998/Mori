@@ -1936,6 +1936,12 @@ void main() {
       await tester.tap(find.text('Gemini Pro'));
       await tester.pumpAndSettle();
 
+      expect(find.text('Work AGY'), findsOneWidget);
+      expect(find.text('Account is locked for this session'), findsOneWidget);
+      await tester.tap(find.text('Work AGY'));
+      await tester.pumpAndSettle();
+      expect(find.text('Personal AGY'), findsNothing);
+
       expect(find.text('Antigravity default'), findsOneWidget);
       expect(find.text('Cursor default'), findsNothing);
       expect(cursorCatalogRequests, 0);
@@ -2006,6 +2012,135 @@ void main() {
       expect(rpc.catalogRequests, 2);
       expect(rpc.thinkingRequests, priorThinkingRequests + 1);
     });
+
+    testWidgets(
+      'Antigravity new conversation switches accounts and reloads account models',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(390, 720);
+        addTearDown(tester.view.reset);
+        final thread = ThreadSummary.fromJson({
+          'id': 'thread-draft',
+          'coreKind': 'acp',
+          'acpAgentId': 'antigravity',
+        });
+        var config = const ThreadRuntimeConfig(
+          subagentEnabled: {},
+          sessionMode: 'agent',
+          bashReviewMode: 'always',
+          antigravityAccountId: 'agy_test',
+          antigravityLoginGeneration: 'login_1',
+          antigravityModelId: 'gemini-pro',
+          antigravityThinkingLevel: 'high',
+        );
+        final rpc = _AntigravityModelRpc(thread);
+        await tester.pumpWidget(
+          _TestApp(
+            overrides: [
+              desktopRpcProvider.overrideWithValue(rpc),
+              workflowSettingsProvider.overrideWith((ref) async => null),
+            ],
+            child: StatefulBuilder(
+              builder: (context, setState) => ComposerRouteSummary(
+                runtimeConfig: config,
+                threadId: '',
+                coreKind: 'acp',
+                acpAgentId: 'antigravity',
+                canEdit: true,
+                onChanged: (value) => setState(() => config = value),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Gemini Pro'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Work AGY'), findsOneWidget);
+        expect(find.text('Account is locked for this session'), findsNothing);
+
+        await tester.tap(find.text('Work AGY'));
+        await tester.pumpAndSettle();
+        expect(find.text('Personal AGY'), findsOneWidget);
+        expect(find.text('Offline AGY'), findsOneWidget);
+        expect(find.text('Not signed in'), findsOneWidget);
+
+        // Disconnected account is not selectable.
+        await tester.tap(find.text('Offline AGY'));
+        await tester.pumpAndSettle();
+        expect(find.text('Personal AGY'), findsOneWidget);
+
+        // Switching to another connected account clears stale model/thinking and reloads.
+        await tester.tap(find.text('Personal AGY'));
+        await tester.pumpAndSettle();
+        expect(config.antigravityAccountId, 'agy_alt');
+        expect(config.antigravityLoginGeneration, isNull);
+        expect(config.antigravityModelId, isNull);
+        expect(config.antigravityThinkingLevel, isNull);
+        expect(find.text('Personal AGY'), findsOneWidget);
+        expect(find.text('Claude Sonnet AGY'), findsWidgets);
+        expect(find.text('Gemini Pro'), findsNothing);
+
+        await tester.tap(find.byTooltip('Refresh models'));
+        await tester.pumpAndSettle();
+        expect(rpc.refreshedAccountId, 'agy_alt');
+
+        await tester.tap(find.text('Claude Sonnet AGY').last);
+        await tester.pumpAndSettle();
+        expect(config.antigravityAccountId, 'agy_alt');
+        expect(config.antigravityModelId, 'claude-sonnet-agy');
+        expect(find.text('Claude Sonnet AGY'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'plus menu lets new conversations choose Antigravity ACP harness',
+      (tester) async {
+        final controller = TextEditingController();
+        addTearDown(controller.dispose);
+        String? pickedCore;
+        String? pickedAgent;
+        await tester.pumpWidget(
+          _TestApp(
+            modelSettings: modelSettings,
+            candidates: candidates,
+            child: Align(
+              alignment: Alignment.bottomCenter,
+              child: SessionComposer(
+                controller: controller,
+                attachments: const [],
+                runtimeConfig: modelRuntimeConfig,
+                threadId: '',
+                workspacePath: '/workspace',
+                isRunning: false,
+                hasActivity: false,
+                coreKind: 'claude',
+                onHarnessChanged: (core, agent) {
+                  pickedCore = core;
+                  pickedAgent = agent;
+                },
+                onPickImage: () {},
+                onRemoveAttachment: (_) {},
+                onSend: () {},
+                onStop: () {},
+                onRuntimeConfigChanged: (_) {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byIcon(EcoIcons.add));
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(find.text('Harness'));
+        await tester.tap(find.text('Harness'));
+        await tester.pumpAndSettle();
+        expect(find.text('Antigravity · ACP'), findsOneWidget);
+        await tester.tap(find.text('Antigravity · ACP'));
+        await tester.pumpAndSettle();
+        expect(pickedCore, 'acp');
+        expect(pickedAgent, 'antigravity');
+      },
+    );
   });
 }
 
@@ -2109,8 +2244,77 @@ class _AntigravityModelRpc extends DesktopRpc {
   int catalogRequests = 0;
   int thinkingRequests = 0;
   String? refreshedThreadId;
+  String? refreshedAccountId;
   String? thinkingModelId;
   Map<String, dynamic>? savedConfig;
+
+  @override
+  Future<List<AntigravityAccountSummary>> listAntigravityAccounts() async =>
+      const [
+        AntigravityAccountSummary(
+          id: 'agy_test',
+          name: 'Work AGY',
+          connected: true,
+          loginGeneration: 'login_1',
+        ),
+        AntigravityAccountSummary(
+          id: 'agy_alt',
+          name: 'Personal AGY',
+          connected: true,
+          loginGeneration: 'login_2',
+        ),
+        AntigravityAccountSummary(
+          id: 'agy_offline',
+          name: 'Offline AGY',
+          connected: false,
+        ),
+      ];
+
+  @override
+  Future<AntigravityModelCatalog> listAntigravityAccountCatalog(
+    String accountId, {
+    String? modelId,
+  }) async {
+    if (accountId == 'agy_alt') {
+      return const AntigravityModelCatalog(
+        modelId: 'claude-sonnet-agy',
+        models: [
+          AcpModelOption(
+            id: 'claude-sonnet-agy',
+            displayName: 'Claude Sonnet AGY',
+            current: true,
+            isDefault: true,
+          ),
+        ],
+        thinkingLevels: {'low': 'Low', 'high': 'High'},
+        currentThinkingLevel: 'high',
+      );
+    }
+    return const AntigravityModelCatalog(
+      modelId: 'gemini-pro',
+      models: [
+        AcpModelOption(
+          id: 'gemini-pro',
+          displayName: 'Gemini Pro',
+          current: true,
+          isDefault: true,
+        ),
+        AcpModelOption(
+          id: 'gemini-flash',
+          displayName: 'Gemini Flash',
+          current: false,
+          isDefault: false,
+        ),
+      ],
+      thinkingLevels: {'high': 'High', 'low': 'Low'},
+      currentThinkingLevel: 'high',
+    );
+  }
+
+  @override
+  Future<void> refreshAntigravityAccountModels(String accountId) async {
+    refreshedAccountId = accountId;
+  }
 
   @override
   Future<List<AcpModelOption>> listAntigravityModels(String threadId) async {

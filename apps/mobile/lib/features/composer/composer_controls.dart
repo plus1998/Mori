@@ -88,6 +88,8 @@ Future<void> persistComposerMcpWorkflowDefaults(
     WorkflowSettingsSnapshot(
       sessionMode: workflow.sessionMode,
       defaultCoreKind: workflow.defaultCoreKind,
+      defaultAcpAgentId: workflow.defaultAcpAgentId,
+      defaultAntigravityAccountId: workflow.defaultAntigravityAccountId,
       acpCursorModelId: workflow.acpCursorModelId,
       showBilling: workflow.showBilling,
       defaultBashReviewMode: workflow.defaultBashReviewMode,
@@ -116,6 +118,8 @@ Future<void> persistAuxiliaryModelWorkflowDefault(
     WorkflowSettingsSnapshot(
       sessionMode: workflow.sessionMode,
       defaultCoreKind: workflow.defaultCoreKind,
+      defaultAcpAgentId: workflow.defaultAcpAgentId,
+      defaultAntigravityAccountId: workflow.defaultAntigravityAccountId,
       acpCursorModelId: workflow.acpCursorModelId,
       showBilling: workflow.showBilling,
       defaultBashReviewMode: workflow.defaultBashReviewMode,
@@ -144,6 +148,8 @@ Future<void> persistApprovalModelWorkflowDefault(
     WorkflowSettingsSnapshot(
       sessionMode: workflow.sessionMode,
       defaultCoreKind: workflow.defaultCoreKind,
+      defaultAcpAgentId: workflow.defaultAcpAgentId,
+      defaultAntigravityAccountId: workflow.defaultAntigravityAccountId,
       acpCursorModelId: workflow.acpCursorModelId,
       showBilling: workflow.showBilling,
       defaultBashReviewMode: workflow.defaultBashReviewMode,
@@ -172,6 +178,8 @@ Future<void> persistVisionModelWorkflowDefault(
     WorkflowSettingsSnapshot(
       sessionMode: workflow.sessionMode,
       defaultCoreKind: workflow.defaultCoreKind,
+      defaultAcpAgentId: workflow.defaultAcpAgentId,
+      defaultAntigravityAccountId: workflow.defaultAntigravityAccountId,
       acpCursorModelId: workflow.acpCursorModelId,
       showBilling: workflow.showBilling,
       defaultBashReviewMode: workflow.defaultBashReviewMode,
@@ -2551,20 +2559,34 @@ class _ComposerAcpModelControlState
   @override
   Widget build(BuildContext context) {
     final isAntigravity = widget.acpAgentId == 'antigravity';
-    final models =
-        (isAntigravity
-                ? ref.watch(antigravityModelsProvider(widget.threadId))
-                : ref.watch(cursorModelsProvider))
-            .valueOrNull ??
-        const [];
+    final accountId = widget.runtimeConfig.antigravityAccountId?.trim() ?? '';
+    final models = isAntigravity
+        ? (widget.threadId.isNotEmpty
+              ? ref.watch(antigravityModelsProvider(widget.threadId)).valueOrNull
+              : accountId.isNotEmpty
+              ? ref
+                    .watch(
+                      antigravityAccountCatalogProvider((
+                        accountId: accountId,
+                        modelId: null,
+                      )),
+                    )
+                    .valueOrNull
+                    ?.models
+              : const <AcpModelOption>[]) ??
+            const <AcpModelOption>[]
+        : ref.watch(cursorModelsProvider).valueOrNull ?? const <AcpModelOption>[];
     final selectedModelId = isAntigravity
         ? widget.runtimeConfig.antigravityModelId
         : widget.runtimeConfig.cursorModelId;
-    final modelName = resolveAcpModelDisplayName(
-      models,
-      selectedModelId,
-      defaultName: isAntigravity ? 'Antigravity' : 'Cursor',
-    );
+    final modelName =
+        isAntigravity && widget.threadId.isEmpty && accountId.isEmpty
+        ? context.l10n.composerMainModelPickerSelectAccount
+        : resolveAcpModelDisplayName(
+            models,
+            selectedModelId,
+            defaultName: isAntigravity ? 'Antigravity' : 'Cursor',
+          );
     final fullModelName = selectedModelId?.trim().isNotEmpty == true
         ? selectedModelId!.trim()
         : modelName;
@@ -2604,8 +2626,19 @@ class _ComposerAcpModelControlState
             onTap: () {
               HapticFeedback.selectionClick();
               if (isAntigravity) {
-                final catalog = antigravityModelsProvider(widget.threadId);
-                if (ref.read(catalog).hasError) ref.invalidate(catalog);
+                if (ref.read(antigravityAccountsProvider).hasError) {
+                  ref.invalidate(antigravityAccountsProvider);
+                }
+                if (widget.threadId.isNotEmpty) {
+                  final catalog = antigravityModelsProvider(widget.threadId);
+                  if (ref.read(catalog).hasError) ref.invalidate(catalog);
+                } else if (accountId.isNotEmpty) {
+                  final catalog = antigravityAccountCatalogProvider((
+                    accountId: accountId,
+                    modelId: null,
+                  ));
+                  if (ref.read(catalog).hasError) ref.invalidate(catalog);
+                }
               } else {
                 ref.invalidate(cursorModelsProvider);
               }
@@ -2652,9 +2685,7 @@ Future<void> showComposerAcpModelPickerSheet(
   bool isAntigravity = false,
   bool canEdit = true,
 }) {
-  final selectedModelId = isAntigravity
-      ? runtimeConfig.antigravityModelId
-      : runtimeConfig.cursorModelId;
+  var currentConfig = runtimeConfig;
   var saving = false;
   var refreshing = false;
   Object? refreshError;
@@ -2664,14 +2695,77 @@ Future<void> showComposerAcpModelPickerSheet(
     builder: (sheetContext) => StatefulBuilder(
       builder: (context, setSheetState) => Consumer(
         builder: (context, sheetRef, _) {
-          final models = isAntigravity
-              ? sheetRef.watch(antigravityModelsProvider(threadId))
+          final isNewThread = threadId.isEmpty;
+          final selectedAccountId =
+              currentConfig.antigravityAccountId?.trim() ?? '';
+          final hasAccount = selectedAccountId.isNotEmpty;
+          final selectedModelId = isAntigravity
+              ? currentConfig.antigravityModelId
+              : currentConfig.cursorModelId;
+          final accountsAsync = isAntigravity
+              ? sheetRef.watch(antigravityAccountsProvider)
+              : const AsyncValue<List<AntigravityAccountSummary>>.data([]);
+          final accounts =
+              accountsAsync.valueOrNull ?? const <AntigravityAccountSummary>[];
+          final connectedAccounts = accounts
+              .where((account) => account.connected)
+              .toList(growable: false);
+          final selectedAccount = hasAccount
+              ? accounts
+                    .where((account) => account.id == selectedAccountId)
+                    .firstOrNull
+              : null;
+          final AsyncValue<List<AcpModelOption>> models = isAntigravity
+              ? (!isNewThread
+                    ? sheetRef.watch(antigravityModelsProvider(threadId))
+                    : hasAccount
+                    ? sheetRef
+                          .watch(
+                            antigravityAccountCatalogProvider((
+                              accountId: selectedAccountId,
+                              modelId: null,
+                            )),
+                          )
+                          .whenData((catalog) => catalog.models)
+                    : const AsyncValue<List<AcpModelOption>>.data([]))
               : sheetRef.watch(cursorModelsProvider);
           final l10n = context.l10n;
           final enabled = canEdit && !saving && !refreshing;
+          final canPickAccount =
+              enabled && isNewThread && (accounts.isNotEmpty || accountsAsync.hasError);
+
+          Future<void> pickAccount() async {
+            if (!canPickAccount) return;
+            if (accountsAsync.hasError) {
+              sheetRef.invalidate(antigravityAccountsProvider);
+              return;
+            }
+            final pickedId = await showEcoActionSheet<String>(
+              context: sheetContext,
+              isScrollControlled: true,
+              builder: (_) => _AntigravityAccountPickerSheet(
+                accounts: accounts,
+                selectedAccountId: selectedAccountId,
+              ),
+            );
+            if (!sheetContext.mounted ||
+                pickedId == null ||
+                pickedId == selectedAccountId) {
+              return;
+            }
+            final nextConfig = currentConfig.copyWith(
+              antigravityAccountId: pickedId,
+            );
+            setSheetState(() {
+              currentConfig = nextConfig;
+              refreshError = null;
+            });
+            onChanged(nextConfig);
+          }
 
           Future<void> refreshModels() async {
             if (saving || refreshing) return;
+            if (isNewThread && !hasAccount) return;
             setSheetState(() {
               refreshing = true;
               refreshError = null;
@@ -2683,15 +2777,36 @@ Future<void> showComposerAcpModelPickerSheet(
                   AppErrorCode.threadNoPcSelected,
                 );
               }
-              await rpc.refreshAntigravityModels(threadId);
-              if (sheetContext.mounted) {
-                sheetRef.invalidate(antigravityModelsProvider(threadId));
-                sheetRef.invalidate(
-                  antigravityThinkingOptionsProvider((
-                    threadId: threadId,
-                    modelId: selectedModelId,
-                  )),
-                );
+              if (!isNewThread) {
+                await rpc.refreshAntigravityModels(threadId);
+                if (sheetContext.mounted) {
+                  sheetRef.invalidate(antigravityModelsProvider(threadId));
+                  sheetRef.invalidate(
+                    antigravityThinkingOptionsProvider((
+                      threadId: threadId,
+                      modelId: selectedModelId,
+                    )),
+                  );
+                }
+              } else {
+                await rpc.refreshAntigravityAccountModels(selectedAccountId);
+                if (sheetContext.mounted) {
+                  sheetRef.invalidate(antigravityAccountsProvider);
+                  sheetRef.invalidate(
+                    antigravityAccountCatalogProvider((
+                      accountId: selectedAccountId,
+                      modelId: null,
+                    )),
+                  );
+                  if (selectedModelId != null) {
+                    sheetRef.invalidate(
+                      antigravityAccountCatalogProvider((
+                        accountId: selectedAccountId,
+                        modelId: selectedModelId,
+                      )),
+                    );
+                  }
+                }
               }
             } catch (error) {
               refreshError = error;
@@ -2707,13 +2822,18 @@ Future<void> showComposerAcpModelPickerSheet(
               ref,
               threadId: threadId,
               config: config,
-              previousConfig: runtimeConfig,
+              previousConfig: currentConfig,
               onChanged: onChanged,
               reportFailure: true,
             );
             if (!sheetContext.mounted) return;
-            if (saved && ModalRoute.of(sheetContext)?.isCurrent == true) {
-              Navigator.of(sheetContext).pop();
+            if (saved) {
+              currentConfig = config;
+              if (ModalRoute.of(sheetContext)?.isCurrent == true) {
+                Navigator.of(sheetContext).pop();
+              } else {
+                setSheetState(() => saving = false);
+              }
             } else {
               setSheetState(() => saving = false);
             }
@@ -2727,14 +2847,34 @@ Future<void> showComposerAcpModelPickerSheet(
               child: Column(
                 children: [
                   if (isAntigravity)
-                    Align(
-                      alignment: AlignmentDirectional.centerEnd,
-                      child: IconButton(
-                        tooltip: l10n.composerRefreshModels,
-                        onPressed: enabled && !models.isLoading
-                            ? refreshModels
-                            : null,
-                        icon: const Icon(EcoIcons.refresh),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 4, 8, 6),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: _AntigravityAccountSummaryCard(
+                              account: selectedAccount,
+                              selectedAccountId: selectedAccountId,
+                              accountsLoading: accountsAsync.isLoading,
+                              accountsError: accountsAsync.error,
+                              hasConnectedAccounts: connectedAccounts.isNotEmpty,
+                              locked: !isNewThread,
+                              enabled: canPickAccount,
+                              onTap: canPickAccount ? pickAccount : null,
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          IconButton(
+                            tooltip: l10n.composerRefreshModels,
+                            onPressed:
+                                enabled &&
+                                    !models.isLoading &&
+                                    (!isNewThread || hasAccount)
+                                ? refreshModels
+                                : null,
+                            icon: const Icon(EcoIcons.refresh),
+                          ),
+                        ],
                       ),
                     ),
                   if (refreshError != null)
@@ -2752,65 +2892,108 @@ Future<void> showComposerAcpModelPickerSheet(
                   if (isAntigravity)
                     _AntigravityThinkingPicker(
                       threadId: threadId,
-                      runtimeConfig: runtimeConfig,
-                      enabled: enabled,
+                      runtimeConfig: currentConfig,
+                      enabled: enabled && (!isNewThread || hasAccount),
                       onChanged: (modelId, level) => save(
-                        runtimeConfig.copyWith(
+                        currentConfig.copyWith(
                           antigravityModelId: modelId,
                           antigravityThinkingLevel: level,
                         ),
                       ),
                     ),
                   Expanded(
-                    child: EcoModelCascadeList(
-                      options: [
-                        for (final model
-                            in models.valueOrNull ?? const <AcpModelOption>[])
-                          ModelCascadeEntry(
-                            key: model.id,
-                            providerKey: classifyAcpModelVendor(
-                              model,
-                            ).toString(),
-                            providerName: acpModelVendorLabel(
-                              l10n,
-                              classifyAcpModelVendor(model),
+                    child: isAntigravity && isNewThread && !hasAccount
+                        ? Center(
+                            child: Padding(
+                              padding: const EdgeInsets.all(24),
+                              child: accountsAsync.isLoading
+                                  ? const CircularProgressIndicator()
+                                  : accountsAsync.hasError
+                                  ? Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Text(
+                                          localizedAppError(
+                                            accountsAsync.error!,
+                                            l10n,
+                                          ),
+                                          textAlign: TextAlign.center,
+                                        ),
+                                        const SizedBox(height: 8),
+                                        TextButton(
+                                          onPressed: () => sheetRef.invalidate(
+                                            antigravityAccountsProvider,
+                                          ),
+                                          child: Text(l10n.commonRetry),
+                                        ),
+                                      ],
+                                    )
+                                  : Text(
+                                      connectedAccounts.isEmpty
+                                          ? l10n.composerMainModelPickerNoAccounts
+                                          : l10n.composerMainModelPickerSelectAccount,
+                                      textAlign: TextAlign.center,
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .bodyMedium
+                                          ?.copyWith(
+                                            color: ecoColors(context).textMuted,
+                                          ),
+                                    ),
                             ),
-                            modelId: model.id,
-                            title: model.displayName,
-                            badge: model.current
-                                ? l10n.composerAcpModelCurrent
-                                : null,
-                          ),
-                      ],
-                      selectedKey: selectedModelId,
-                      enabled: enabled,
-                      layout: EcoModelCascadeLayout.split,
-                      height: 400,
-                      flexibleBody: true,
-                      leading: [
-                        EcoSheetOptionTile(
-                          title: isAntigravity
-                              ? l10n.composerAntigravityModelDefault
-                              : l10n.composerAcpModelDefault,
-                          selected: selectedModelId == null,
-                          enabled: enabled,
-                          onTap: () => save(
-                            isAntigravity
-                                ? runtimeConfig.copyWith(
-                                    clearAntigravityModelId: true,
-                                  )
-                                : runtimeConfig.copyWith(
-                                    clearCursorModelId: true,
+                          )
+                        : EcoModelCascadeList(
+                            options: [
+                              for (final model
+                                  in models.valueOrNull ??
+                                      const <AcpModelOption>[])
+                                ModelCascadeEntry(
+                                  key: model.id,
+                                  providerKey: classifyAcpModelVendor(
+                                    model,
+                                  ).toString(),
+                                  providerName: acpModelVendorLabel(
+                                    l10n,
+                                    classifyAcpModelVendor(model),
                                   ),
+                                  modelId: model.id,
+                                  title: model.displayName,
+                                  badge: model.current
+                                      ? l10n.composerAcpModelCurrent
+                                      : null,
+                                ),
+                            ],
+                            selectedKey: selectedModelId,
+                            enabled: enabled,
+                            layout: EcoModelCascadeLayout.split,
+                            height: 400,
+                            flexibleBody: true,
+                            leading: [
+                              EcoSheetOptionTile(
+                                title: isAntigravity
+                                    ? l10n.composerAntigravityModelDefault
+                                    : l10n.composerAcpModelDefault,
+                                selected: selectedModelId == null,
+                                enabled: enabled,
+                                onTap: () => save(
+                                  isAntigravity
+                                      ? currentConfig.copyWith(
+                                          clearAntigravityModelId: true,
+                                        )
+                                      : currentConfig.copyWith(
+                                          clearCursorModelId: true,
+                                        ),
+                                ),
+                              ),
+                            ],
+                            onSelected: (id) => save(
+                              isAntigravity
+                                  ? currentConfig.copyWith(
+                                      antigravityModelId: id,
+                                    )
+                                  : currentConfig.copyWith(cursorModelId: id),
+                            ),
                           ),
-                        ),
-                      ],
-                      onSelected: (id) => save(
-                        isAntigravity
-                            ? runtimeConfig.copyWith(antigravityModelId: id)
-                            : runtimeConfig.copyWith(cursorModelId: id),
-                      ),
-                    ),
                   ),
                 ],
               ),
@@ -2820,6 +3003,238 @@ Future<void> showComposerAcpModelPickerSheet(
       ),
     ),
   );
+}
+
+class _AntigravityAccountSummaryCard extends StatelessWidget {
+  const _AntigravityAccountSummaryCard({
+    required this.account,
+    required this.selectedAccountId,
+    required this.accountsLoading,
+    required this.accountsError,
+    required this.hasConnectedAccounts,
+    required this.locked,
+    required this.enabled,
+    required this.onTap,
+  });
+
+  final AntigravityAccountSummary? account;
+  final String selectedAccountId;
+  final bool accountsLoading;
+  final Object? accountsError;
+  final bool hasConnectedAccounts;
+  final bool locked;
+  final bool enabled;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final eco = ecoColors(context);
+    final l10n = context.l10n;
+    final title = account?.name ??
+        (selectedAccountId.isNotEmpty
+            ? (accountsLoading
+                  ? l10n.settingsAccount
+                  : l10n.composerAntigravityAccountUnavailable)
+            : hasConnectedAccounts
+            ? l10n.composerMainModelPickerSelectAccount
+            : l10n.composerMainModelPickerNoAccounts);
+    final subtitle = locked
+        ? l10n.composerAntigravityAccountLocked
+        : accountsError != null
+        ? localizedAppError(accountsError!, l10n)
+        : (account != null && !account!.connected)
+        ? l10n.composerAntigravityAccountDisconnected
+        : null;
+    final interactive = enabled && onTap != null;
+    return Semantics(
+      button: interactive,
+      enabled: interactive,
+      label: title,
+      child: Material(
+        color: interactive
+            ? eco.composerPillBg
+            : eco.composerPillBg.withValues(alpha: 0.45),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: BorderSide(color: eco.borderSubtle),
+        ),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(14),
+          onTap: interactive ? onTap : null,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+            child: Row(
+              children: [
+                Container(
+                  width: 30,
+                  height: 30,
+                  decoration: BoxDecoration(
+                    color: eco.cardSurface,
+                    borderRadius: BorderRadius.circular(9),
+                  ),
+                  child: Icon(
+                    EcoIcons.user,
+                    size: 16,
+                    color: interactive ? eco.accentText : eco.textMuted,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: eco.textPrimary,
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      if (subtitle != null) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          subtitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: eco.textMuted,
+                            fontSize: 11.5,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Icon(
+                  locked ? Icons.lock_outline : EcoIcons.chevronRight,
+                  size: locked ? 15 : 17,
+                  color: interactive
+                      ? eco.textMuted
+                      : eco.textMuted.withValues(alpha: 0.55),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _AntigravityAccountPickerSheet extends StatelessWidget {
+  const _AntigravityAccountPickerSheet({
+    required this.accounts,
+    required this.selectedAccountId,
+  });
+
+  final List<AntigravityAccountSummary> accounts;
+  final String selectedAccountId;
+
+  @override
+  Widget build(BuildContext context) {
+    final eco = ecoColors(context);
+    final l10n = context.l10n;
+    return EcoSheetScaffold(
+      title: l10n.settingsAccount,
+      maxHeightFactor: 0.72,
+      bottomPadding: 8,
+      child: ListView.separated(
+        shrinkWrap: true,
+        padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+        itemCount: accounts.length,
+        separatorBuilder: (_, _) => const SizedBox(height: 8),
+        itemBuilder: (context, index) {
+          final account = accounts[index];
+          final selected = account.id == selectedAccountId;
+          final selectable = account.connected;
+          return Semantics(
+            button: selectable,
+            enabled: selectable,
+            selected: selected,
+            child: Material(
+              color: selected ? eco.composerPillBg : eco.cardSurface,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(16),
+                side: BorderSide(
+                  color: selected
+                      ? eco.accent.withValues(alpha: 0.58)
+                      : eco.borderSubtle,
+                ),
+              ),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(16),
+                onTap: selectable
+                    ? () {
+                        HapticFeedback.selectionClick();
+                        Navigator.of(context).pop(account.id);
+                      }
+                    : null,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 11, 12, 11),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              account.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: selectable
+                                    ? eco.textPrimary
+                                    : eco.textMuted,
+                                fontSize: 14,
+                                fontWeight: selected
+                                    ? FontWeight.w600
+                                    : FontWeight.w500,
+                              ),
+                            ),
+                            if (!selectable) ...[
+                              const SizedBox(height: 3),
+                              Text(
+                                l10n.composerAntigravityAccountDisconnected,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: eco.textMuted,
+                                  fontSize: 11.5,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      if (selected)
+                        Icon(
+                          EcoIcons.checkCircle,
+                          size: 19,
+                          color: eco.accentText,
+                        )
+                      else if (selectable)
+                        Icon(
+                          EcoIcons.chevronRight,
+                          size: 18,
+                          color: eco.textMuted,
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
 }
 
 class _AntigravityThinkingPicker extends ConsumerStatefulWidget {
@@ -2845,14 +3260,39 @@ class _AntigravityThinkingPickerState
   String? _previewLevel;
 
   @override
+  void didUpdateWidget(covariant _AntigravityThinkingPicker oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.runtimeConfig.antigravityAccountId !=
+            widget.runtimeConfig.antigravityAccountId ||
+        oldWidget.runtimeConfig.antigravityModelId !=
+            widget.runtimeConfig.antigravityModelId) {
+      _previewLevel = null;
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final options = ref.watch(
-      antigravityThinkingOptionsProvider((
-        threadId: widget.threadId,
-        modelId: widget.runtimeConfig.antigravityModelId,
-      )),
-    );
+    final isNewThread = widget.threadId.isEmpty;
+    final accountId = widget.runtimeConfig.antigravityAccountId?.trim() ?? '';
+    if (isNewThread && accountId.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    final options = isNewThread
+        ? ref
+              .watch(
+                antigravityAccountCatalogProvider((
+                  accountId: accountId,
+                  modelId: widget.runtimeConfig.antigravityModelId,
+                )),
+              )
+              .whenData((catalog) => catalog.toThinkingOptions())
+        : ref.watch(
+            antigravityThinkingOptionsProvider((
+              threadId: widget.threadId,
+              modelId: widget.runtimeConfig.antigravityModelId,
+            )),
+          );
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
       child: options.when(

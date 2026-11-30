@@ -2358,6 +2358,15 @@ class AppLocalizationsZh extends AppLocalizations {
   String get composerAntigravityModelDefault => 'Antigravity 默认';
 
   @override
+  String get composerAntigravityAccountLocked => '当前对话的账号已锁定';
+
+  @override
+  String get composerAntigravityAccountDisconnected => '未登录';
+
+  @override
+  String get composerAntigravityAccountUnavailable => '账号不可用';
+
+  @override
   String get composerRefreshModels => '刷新模型';
 
   @override

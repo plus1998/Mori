@@ -74,6 +74,22 @@ test("registers explicit remote command definitions", () => {
   expect(isRemoteCommandChannel("mcp-settings:get")).toBe(true);
   expect(isRemoteCommandChannel("settings:digest")).toBe(true);
   expect(isRemoteCommandChannel("cursor:models-list")).toBe(true);
+  expect(getRemoteCommandDefinition("antigravity:accounts-list")).toMatchObject({
+    risk: "read",
+    args: [],
+  });
+  expect(getRemoteCommandDefinition("antigravity:models-list")).toMatchObject({
+    risk: "read",
+    args: [{ kind: "string" }, { kind: "string", optional: true }],
+  });
+  expect(getRemoteCommandDefinition("antigravity:models-refresh")).toMatchObject({
+    risk: "write_safe",
+    args: [{ kind: "string" }],
+  });
+  expect(validateRemoteCommandArgs("antigravity:models-list", ["agy_1"])).toEqual({ ok: true });
+  expect(validateRemoteCommandArgs("antigravity:models-list", ["agy_1", "gemini-pro"])).toEqual({ ok: true });
+  expect(validateRemoteCommandArgs("antigravity:models-list", ["agy_1", 1])).toMatchObject({ ok: false });
+  expect(validateRemoteCommandArgs("antigravity:models-refresh", ["agy_1"])).toEqual({ ok: true });
   expect(getRemoteCommandDefinition("antigravity:thread-models-list")).toMatchObject({
     risk: "read",
     args: [{ kind: "string" }],

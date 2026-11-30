@@ -4316,6 +4316,24 @@ abstract class AppLocalizations {
   /// **'Antigravity default'**
   String get composerAntigravityModelDefault;
 
+  /// No description provided for @composerAntigravityAccountLocked.
+  ///
+  /// In en, this message translates to:
+  /// **'Account is locked for this session'**
+  String get composerAntigravityAccountLocked;
+
+  /// No description provided for @composerAntigravityAccountDisconnected.
+  ///
+  /// In en, this message translates to:
+  /// **'Not signed in'**
+  String get composerAntigravityAccountDisconnected;
+
+  /// No description provided for @composerAntigravityAccountUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Unavailable account'**
+  String get composerAntigravityAccountUnavailable;
+
   /// No description provided for @composerRefreshModels.
   ///
   /// In en, this message translates to:

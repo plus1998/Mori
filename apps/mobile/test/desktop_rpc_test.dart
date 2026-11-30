@@ -572,6 +572,39 @@ void main() {
   });
 
   test(
+    'lists Antigravity accounts and queries/refreshes account model catalogs',
+    () async {
+      final client = _RecordingEcoCenterClient();
+      final rpc = DesktopRpc(client, 'desktop_1');
+
+      final accounts = await rpc.listAntigravityAccounts();
+      expect(client.channel, 'antigravity:accounts-list');
+      expect(client.args, isEmpty);
+      expect(accounts, hasLength(2));
+      expect(accounts.first.id, 'agy_1');
+      expect(accounts.first.name, 'Work AGY');
+      expect(accounts.first.connected, isTrue);
+      expect(accounts.first.loginGeneration, 'gen_1');
+      expect(accounts.last.id, 'agy_2');
+      expect(accounts.last.connected, isFalse);
+
+      final catalog = await rpc.listAntigravityAccountCatalog('agy_1');
+      expect(client.channel, 'antigravity:models-list');
+      expect(client.args, ['agy_1']);
+      expect(catalog.models.single.id, 'gemini-pro');
+      expect(catalog.toThinkingOptions().levels, {'high': 'High'});
+
+      await rpc.listAntigravityAccountCatalog('agy_1', modelId: 'gemini-pro');
+      expect(client.channel, 'antigravity:models-list');
+      expect(client.args, ['agy_1', 'gemini-pro']);
+
+      await rpc.refreshAntigravityAccountModels('agy_1');
+      expect(client.channel, 'antigravity:models-refresh');
+      expect(client.args, ['agy_1']);
+    },
+  );
+
+  test(
     'loads a user message edit capability with the stable activity id',
     () async {
       final client = _RecordingEcoCenterClient();
@@ -1329,6 +1362,32 @@ class _RecordingEcoCenterClient extends EcoCenterClient {
     if (channel == 'antigravity:thread-thinking-levels') {
       return {
             'modelId': 'gemini-pro',
+            'thinkingLevels': [
+              {'value': 'high', 'label': 'High'},
+            ],
+            'currentThinkingLevel': 'high',
+          }
+          as T;
+    }
+    if (channel == 'antigravity:accounts-list') {
+      return [
+            {
+              'id': 'agy_1',
+              'name': 'Work AGY',
+              'connected': true,
+              'loginGeneration': 'gen_1',
+            },
+            {'id': 'agy_2', 'name': 'Personal AGY', 'connected': false},
+          ]
+          as T;
+    }
+    if (channel == 'antigravity:models-list' ||
+        channel == 'antigravity:models-refresh') {
+      return {
+            'modelId': 'gemini-pro',
+            'models': [
+              {'id': 'gemini-pro', 'displayName': 'Gemini Pro', 'current': true},
+            ],
             'thinkingLevels': [
               {'value': 'high', 'label': 'High'},
             ],

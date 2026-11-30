@@ -2383,6 +2383,43 @@ class DesktopRpc implements ReadAloudRemote {
   Future<List<CursorModelOption>> listCursorModels() =>
       _listAcpModels('cursor:models-list', const []);
 
+  Future<List<AntigravityAccountSummary>> listAntigravityAccounts() async {
+    final result = await _client.invoke<List<dynamic>>(
+      desktopDeviceId,
+      'antigravity:accounts-list',
+      const [],
+    );
+    return result
+        .map(
+          (entry) => AntigravityAccountSummary.fromJson(
+            Map<String, dynamic>.from(entry as Map),
+          ),
+        )
+        .toList(growable: false);
+  }
+
+  Future<AntigravityModelCatalog> listAntigravityAccountCatalog(
+    String accountId, {
+    String? modelId,
+  }) async {
+    final result = await _client.invoke<Map<String, dynamic>>(
+      desktopDeviceId,
+      'antigravity:models-list',
+      [accountId, ?modelId],
+      deadlineMs: 45000,
+    );
+    return AntigravityModelCatalog.fromJson(result);
+  }
+
+  Future<void> refreshAntigravityAccountModels(String accountId) async {
+    await _client.invoke<Map<String, dynamic>>(
+      desktopDeviceId,
+      'antigravity:models-refresh',
+      [accountId],
+      deadlineMs: 90000,
+    );
+  }
+
   Future<List<AcpModelOption>> listAntigravityModels(String threadId) =>
       _listAcpModels('antigravity:thread-models-list', [
         threadId,

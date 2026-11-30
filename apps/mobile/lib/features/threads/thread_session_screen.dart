@@ -100,6 +100,7 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
   bool _stopBusy = false;
   bool _starting = false;
   var _coreKind = 'claude';
+  String? _acpAgentId;
   String? _runtimeConfigScope;
   int _landingConfigEpoch = 0;
   String? _editingFollowUpId;
@@ -949,6 +950,7 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
                 orchestrationSelection:
                     projectOrchestration.valueOrNull?.orchestrationSelection,
                 coreKind: _coreKind,
+                acpAgentId: _coreKind == 'acp' ? _acpAgentId : null,
               )
             : ThreadRuntimeConfig(
                 subagentEnabled: defaultSubagentAvailability(),
@@ -1074,7 +1076,9 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
                             inputHint: composerLandingPlaceholder(context.l10n),
                             workspacePath: workspacePath,
                             coreKind: _coreKind,
+                            acpAgentId: _coreKind == 'acp' ? _acpAgentId : null,
                             onCoreKindChanged: _handleLandingCoreKindChanged,
+                            onHarnessChanged: _handleLandingHarnessChanged,
                             onPickImage: _pickImage,
                             onPickFile: _pickFile,
                             onRemoveAttachment: (index) =>
@@ -1089,8 +1093,26 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
                             },
                             onStop: () {},
                             onRuntimeConfigChanged: (config) {
+                              final previous = ref.read(runtimeConfigProvider);
                               ref.read(runtimeConfigProvider.notifier).state =
                                   config;
+                              if (_coreKind == 'acp' &&
+                                  _acpAgentId == 'antigravity' &&
+                                  config.antigravityAccountId !=
+                                      previous?.antigravityAccountId &&
+                                  config.antigravityAccountId
+                                          ?.trim()
+                                          .isNotEmpty ==
+                                      true) {
+                                unawaited(
+                                  _saveDefaultHarness(
+                                    'acp',
+                                    acpAgentId: 'antigravity',
+                                    antigravityAccountId:
+                                        config.antigravityAccountId!.trim(),
+                                  ),
+                                );
+                              }
                             },
                           ),
                         ),
@@ -1122,13 +1144,24 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
           );
     if (!mounted || _runtimeConfigScope != scope) return;
     _coreKind = workflow?.defaultCoreKind ?? 'claude';
-    final defaults = buildDefaultRuntimeConfig(
+    _acpAgentId = _coreKind == 'acp' ? workflow?.defaultAcpAgentId : null;
+    var defaults = buildDefaultRuntimeConfig(
       modelSettings: modelSettings,
       workflow: workflow,
       mcpServers: mcpSettings?.servers,
       orchestrationSelection: projectOrchestration?.orchestrationSelection,
       coreKind: _coreKind,
+      acpAgentId: _acpAgentId,
     );
+    if (_coreKind == 'acp' &&
+        _acpAgentId == 'antigravity' &&
+        (defaults.antigravityAccountId?.trim().isEmpty ?? true)) {
+      final accountId = await _resolveFirstConnectedAntigravityAccountId();
+      if (!mounted || epoch != _landingConfigEpoch) return;
+      if (accountId != null) {
+        defaults = defaults.copyWith(antigravityAccountId: accountId);
+      }
+    }
     final restored = await _restoreLandingModel(
       defaults,
       desktopId: currentDesktopId,
@@ -1137,6 +1170,20 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
     );
     if (!mounted || epoch != _landingConfigEpoch) return;
     ref.read(runtimeConfigProvider.notifier).state = restored;
+  }
+
+  Future<String?> _resolveFirstConnectedAntigravityAccountId() async {
+    try {
+      final accounts = await ref.read(antigravityAccountsProvider.future);
+      for (final account in accounts) {
+        if (account.connected) {
+          return account.id;
+        }
+      }
+    } catch (_) {
+      // Account list errors are surfaced when opening the Antigravity picker.
+    }
+    return null;
   }
 
   Future<ThreadRuntimeConfigInput> _restoreLandingModel(
@@ -1161,7 +1208,13 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
     }
   }
 
-  Future<void> _handleLandingCoreKindChanged(String coreKind) async {
+  Future<void> _handleLandingCoreKindChanged(String coreKind) =>
+      _handleLandingHarnessChanged(coreKind, null);
+
+  Future<void> _handleLandingHarnessChanged(
+    String coreKind,
+    String? acpAgentId,
+  ) async {
     final epoch = ++_landingConfigEpoch;
     final current = ref.read(runtimeConfigProvider);
     final modelSettings = ref.read(modelSettingsProvider).valueOrNull;
@@ -1173,11 +1226,39 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
         : ref
               .read(projectOrchestrationSettingsProvider(workspacePath))
               .valueOrNull;
+    final normalizedAcpAgentId = coreKind == 'acp'
+        ? (acpAgentId == 'antigravity' ? 'antigravity' : 'cursor')
+        : null;
+    String? antigravityAccountId;
+    if (coreKind == 'acp' && normalizedAcpAgentId == 'antigravity') {
+      final currentAccountId = current?.antigravityAccountId?.trim();
+      final workflowAccountId = workflow?.defaultAntigravityAccountId?.trim();
+      antigravityAccountId =
+          (currentAccountId != null && currentAccountId.isNotEmpty)
+          ? currentAccountId
+          : (workflowAccountId != null && workflowAccountId.isNotEmpty)
+          ? workflowAccountId
+          : await _resolveFirstConnectedAntigravityAccountId();
+      if (!mounted || epoch != _landingConfigEpoch) return;
+    }
+    final keepAntigravitySelection =
+        antigravityAccountId != null &&
+        current?.antigravityAccountId?.trim() == antigravityAccountId;
     final next = coreKind == 'acp'
         ? buildAcpRuntimeConfig(
             workflow: workflow,
+            acpAgentId: normalizedAcpAgentId,
             cursorModelId: current?.cursorModelId,
-            sessionMode: current?.sessionMode,
+            antigravityAccountId: antigravityAccountId,
+            antigravityModelId: keepAntigravitySelection
+                ? current?.antigravityModelId
+                : null,
+            antigravityThinkingLevel: keepAntigravitySelection
+                ? current?.antigravityThinkingLevel
+                : null,
+            sessionMode: normalizedAcpAgentId == 'antigravity'
+                ? 'agent'
+                : current?.sessionMode,
             bashReviewMode: current?.bashReviewMode,
             subagentEnabled: current?.subagentEnabled,
             auxiliaryModel: current?.auxiliaryModel,
@@ -1202,11 +1283,26 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
     );
     if (!mounted || epoch != _landingConfigEpoch) return;
     ref.read(runtimeConfigProvider.notifier).state = restored;
-    setState(() => _coreKind = coreKind);
-    unawaited(_saveDefaultCoreKind(coreKind));
+    setState(() {
+      _coreKind = coreKind;
+      _acpAgentId = normalizedAcpAgentId;
+    });
+    unawaited(
+      _saveDefaultHarness(
+        coreKind,
+        acpAgentId: normalizedAcpAgentId,
+        antigravityAccountId: normalizedAcpAgentId == 'antigravity'
+            ? restored.antigravityAccountId
+            : null,
+      ),
+    );
   }
 
-  Future<void> _saveDefaultCoreKind(String coreKind) async {
+  Future<void> _saveDefaultHarness(
+    String coreKind, {
+    String? acpAgentId,
+    String? antigravityAccountId,
+  }) async {
     final rpc = ref.read(desktopRpcProvider);
     final workflow = ref.read(workflowSettingsProvider).valueOrNull;
     if (rpc == null || workflow == null) return;
@@ -1215,6 +1311,9 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
         WorkflowSettingsSnapshot(
           sessionMode: workflow.sessionMode,
           defaultCoreKind: coreKind,
+          defaultAcpAgentId: acpAgentId ?? workflow.defaultAcpAgentId,
+          defaultAntigravityAccountId:
+              antigravityAccountId ?? workflow.defaultAntigravityAccountId,
           acpCursorModelId: workflow.acpCursorModelId,
           showBilling: workflow.showBilling,
           defaultBashReviewMode: workflow.defaultBashReviewMode,
@@ -1249,11 +1348,15 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
       modelSettings,
       runtimeConfig,
       coreKind: _coreKind,
+      acpAgentId: _coreKind == 'acp' ? _acpAgentId : null,
     )) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(context.l10n.commonNotConfigured)),
-        );
+        final message = _coreKind == 'acp' && _acpAgentId == 'antigravity'
+            ? context.l10n.composerMainModelPickerSelectAccount
+            : context.l10n.commonNotConfigured;
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(message)));
       }
       return;
     }

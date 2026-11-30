@@ -1151,6 +1151,29 @@ final cursorModelsProvider = FutureProvider<List<CursorModelOption>>((
   return rpc.listCursorModels();
 });
 
+final antigravityAccountsProvider =
+    FutureProvider.autoDispose<List<AntigravityAccountSummary>>((ref) async {
+      final rpc = ref.watch(desktopRpcProvider);
+      if (rpc == null) return const [];
+      return rpc.listAntigravityAccounts();
+    });
+
+final antigravityAccountCatalogProvider = FutureProvider.autoDispose
+    .family<AntigravityModelCatalog, ({String accountId, String? modelId})>((
+      ref,
+      request,
+    ) async {
+      _listenForAntigravityModelRefresh(ref);
+      final rpc = ref.watch(desktopRpcProvider);
+      if (rpc == null) {
+        throw const AppErrorCodeException(AppErrorCode.threadNoPcSelected);
+      }
+      return rpc.listAntigravityAccountCatalog(
+        request.accountId,
+        modelId: request.modelId,
+      );
+    });
+
 final antigravityModelsProvider = FutureProvider.autoDispose
     .family<List<AcpModelOption>, String>((ref, threadId) async {
       _listenForAntigravityModelRefresh(ref);

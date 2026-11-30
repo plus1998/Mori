@@ -2471,6 +2471,16 @@ class AppLocalizationsEn extends AppLocalizations {
   String get composerAntigravityModelDefault => 'Antigravity default';
 
   @override
+  String get composerAntigravityAccountLocked =>
+      'Account is locked for this session';
+
+  @override
+  String get composerAntigravityAccountDisconnected => 'Not signed in';
+
+  @override
+  String get composerAntigravityAccountUnavailable => 'Unavailable account';
+
+  @override
   String get composerRefreshModels => 'Refresh models';
 
   @override

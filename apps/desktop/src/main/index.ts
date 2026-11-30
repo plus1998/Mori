@@ -6465,8 +6465,16 @@ async function registerIpcHandlers(): Promise<void> {
     }
     return catalog;
   };
-  ipcMain.handle(IPC_CHANNELS.antigravityModelsList, (_event, id: unknown, modelId: unknown, force: unknown) =>
-    listAntigravityCatalog(id, modelId, force === true));
+  registerDesktopCommand(
+    IPC_CHANNELS.antigravityModelsList,
+    (id: unknown, modelId?: unknown, force?: unknown) =>
+      listAntigravityCatalog(id, modelId, force === true),
+    (id: unknown, modelId?: unknown) => listAntigravityCatalog(id, modelId, false),
+  );
+  registerDesktopCommand(IPC_CHANNELS.antigravityModelsRefresh, async (id: unknown) => {
+    await listAntigravityCatalog(id, undefined, true);
+    return true;
+  });
   const getAntigravityThreadModelCatalog = async (threadId: unknown, modelId?: unknown, refresh = false) => {
     const thread = typeof threadId === "string" ? conversationStore.getThread(threadId.trim()) : undefined;
     const accountId = thread?.runtimeConfig?.antigravityAccountId;
@@ -9223,15 +9231,29 @@ async function registerIpcHandlers(): Promise<void> {
     closePages: accountId => requireBrowserHost().closeAccountPages(accountId),
     reportError: error => logEcoDiag("openai-account-browser.flush.failed", { error: errorMessage(error) }),
   });
-  ipcMain.handle(IPC_CHANNELS.antigravityAccountsList, async () => {
-    const accounts = await antigravityAccounts.list();
-    return Promise.all(accounts.map(async account => {
-      const cookies = await accountBrowser.readCookies(account.id, { url: geminiWebUrl });
-      const webHasSession = cookies.some(cookie => Boolean(cookie.value) && /^\.?google\.com$/u.test(cookie.domain ?? "") &&
-        ["SID", "__Secure-1PSID", "__Secure-3PSID"].includes(cookie.name));
-      return { ...account, webHasSession };
-    }));
-  });
+  registerDesktopCommand(
+    IPC_CHANNELS.antigravityAccountsList,
+    async () => {
+      const accounts = await antigravityAccounts.list();
+      return Promise.all(accounts.map(async account => {
+        const cookies = await accountBrowser.readCookies(account.id, { url: geminiWebUrl });
+        const webHasSession = cookies.some(cookie => Boolean(cookie.value) && /^\.?google\.com$/u.test(cookie.domain ?? "") &&
+          ["SID", "__Secure-1PSID", "__Secure-3PSID"].includes(cookie.name));
+        return { ...account, webHasSession };
+      }));
+    },
+    async () => {
+      const accounts = await antigravityAccounts.list();
+      // Keep the account summary contract for remote clients without proxy URLs or browser cookies.
+      return accounts.map(({ id, name, connected, loginGeneration, quota }) => ({
+        id,
+        name,
+        connected,
+        ...(loginGeneration === undefined ? {} : { loginGeneration }),
+        ...(quota === undefined ? {} : { quota }),
+      }));
+    },
+  );
   ipcMain.handle(IPC_CHANNELS.antigravityAccountSave, (_event, input: unknown) => {
     const id = isRecord(input) && isAntigravityAccountId(input.id) ? input.id : undefined;
     if (!id) return antigravityAccounts.save(input);
