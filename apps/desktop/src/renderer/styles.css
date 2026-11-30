@@ -1605,6 +1605,30 @@ html[data-platform="win32"][data-windows-backdrop="win11"] .thread-info-workspac
   gap: 2px;
 }
 
+.sidebar-search-group-more {
+  display: block;
+  width: 100%;
+  margin-top: 3px;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 18px;
+  text-align: center;
+}
+
+button.sidebar-search-group-more {
+  cursor: pointer;
+}
+
+button.sidebar-search-group-more:hover,
+button.sidebar-search-group-more:focus-visible {
+  background: var(--popover-hover);
+  color: var(--text-primary);
+}
+
 .sidebar-search-result {
   display: grid;
   grid-template-columns: 24px minmax(0, 1fr) minmax(80px, 34%);

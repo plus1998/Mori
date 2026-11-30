@@ -1,5 +1,11 @@
 import { expect, test } from "bun:test";
-import { buildSidebarSearchResults, type SidebarSearchProject } from "../src/renderer/SidebarSearchDialog";
+import {
+  ALL_VIEW_GROUP_LIMITS,
+  CATEGORY_VIEW_GROUP_LIMITS,
+  buildSidebarSearchResults,
+  capResultsByGroup,
+  type SidebarSearchProject,
+} from "../src/renderer/SidebarSearchDialog";
 import { buildProjectSearchTerms } from "../src/shared/project-pinyin";
 import type { ThreadSummary } from "../src/shared/ipc";
 import type { ScheduleDefinition } from "../src/shared/scheduling";
@@ -202,4 +208,122 @@ test("sidebar search includes todos, custom websites, SSH bookmarks, and browser
       (result) => result.key,
     ),
   ).toEqual(["ssh_bookmark:ssh-1"]);
+});
+
+test("buildSidebarSearchResults returns uncapped matches and capResultsByGroup applies view budgets", () => {
+  const manyRunning = Array.from({ length: 12 }, (_, index) =>
+    thread(
+      `run-${index}`,
+      `运行中 ${index}`,
+      "/workspace/eco-coding",
+      `2026-02-${String(index + 1).padStart(2, "0")}T00:00:00.000Z`,
+      "running",
+    ),
+  );
+  const manyRecent = Array.from({ length: 60 }, (_, index) =>
+    thread(
+      `recent-${index}`,
+      `会话 ${index}`,
+      "/workspace/eco-coding",
+      `2026-01-${String((index % 28) + 1).padStart(2, "0")}T${String(Math.floor(index / 28)).padStart(2, "0")}:00:00.000Z`,
+    ),
+  );
+  const manyProjects: SidebarSearchProject[] = Array.from({ length: 15 }, (_, index) => ({
+    path: `/workspace/project-${index}`,
+    name: `Project ${index}`,
+  }));
+  const manyMessages = Array.from({ length: 55 }, (_, index) =>
+    scheduledMessage(
+      `msg-${index}`,
+      "recent-0",
+      `提醒 ${index}`,
+      `内容 ${index}`,
+      `2026-10-08T${String(Math.floor(index / 60)).padStart(2, "0")}:${String(index % 60).padStart(2, "0")}:00Z`,
+    ),
+  );
+  const manyTodos: ProjectTodo[] = Array.from({ length: 55 }, (_, index) => ({
+    id: `todo-${index}`,
+    revision: 1,
+    projectPath: "/workspace/eco-coding",
+    text: `待办 ${index}`,
+    images: [],
+    completed: false,
+    status: "pending",
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: `2026-01-${String((index % 28) + 1).padStart(2, "0")}T00:00:00Z`,
+  }));
+  const manyWebsites: WebChatItem[] = Array.from({ length: 12 }, (_, index) => ({
+    id: `site-${index}`,
+    title: `站点 ${index}`,
+    url: `https://site-${index}.example`,
+    builtin: false,
+    order: index,
+  }));
+  const manySsh: SshBookmarkView[] = Array.from({ length: 12 }, (_, index) => ({
+    id: `ssh-${index}`,
+    name: `主机 ${index}`,
+    host: `host-${index}.example`,
+    port: 22,
+    username: "root",
+    authType: "key",
+    order: index,
+    hasPassword: false,
+    hasStoredKey: false,
+  }));
+  const manyPages = Array.from({ length: 12 }, (_, index) => ({
+    id: `page-${index}`,
+    title: `页面 ${index}`,
+    url: `https://page-${index}.example`,
+  }));
+
+  const allMatches = buildSidebarSearchResults([...manyRunning, ...manyRecent], manyProjects, "", manyMessages, {
+    todos: manyTodos,
+    websites: manyWebsites,
+    sshBookmarks: manySsh,
+    browserPages: manyPages,
+  });
+
+  const countByKind = (items: typeof allMatches) => ({
+    running: items.filter((r) => r.kind === "thread" && r.thread.status === "running").length,
+    thread: items.filter((r) => r.kind === "thread" && r.thread.status !== "running").length,
+    project: items.filter((r) => r.kind === "project").length,
+    scheduled_message: items.filter((r) => r.kind === "scheduled_message").length,
+    todo: items.filter((r) => r.kind === "todo").length,
+    web_chat: items.filter((r) => r.kind === "web_chat").length,
+    ssh_bookmark: items.filter((r) => r.kind === "ssh_bookmark").length,
+    browser_page: items.filter((r) => r.kind === "browser_page").length,
+  });
+
+  expect(countByKind(allMatches)).toEqual({
+    running: 12,
+    thread: 60,
+    project: 15,
+    scheduled_message: 55,
+    todo: 55,
+    web_chat: 12,
+    ssh_bookmark: 12,
+    browser_page: 12,
+  });
+
+  expect(countByKind(capResultsByGroup(allMatches, ALL_VIEW_GROUP_LIMITS))).toEqual({
+    running: 12,
+    thread: 10,
+    project: 8,
+    scheduled_message: 10,
+    todo: 10,
+    web_chat: 8,
+    ssh_bookmark: 8,
+    browser_page: 8,
+  });
+
+  expect(countByKind(capResultsByGroup(allMatches, CATEGORY_VIEW_GROUP_LIMITS))).toEqual({
+    running: 12,
+    thread: 50,
+    project: 15,
+    scheduled_message: 50,
+    todo: 50,
+    web_chat: 12,
+    ssh_bookmark: 12,
+    browser_page: 12,
+  });
 });

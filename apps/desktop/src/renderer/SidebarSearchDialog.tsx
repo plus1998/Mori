@@ -73,9 +73,80 @@ interface SidebarSearchDialogProps {
   onSelectBrowserPage?: (page: SidebarSearchBrowserPage) => void;
 }
 
-const MAX_THREAD_RESULTS = 10;
-const MAX_PROJECT_RESULTS = 8;
-const MAX_MESSAGE_RESULTS = 10;
+export type SearchGroupKey =
+  | "running"
+  | "scheduled_message"
+  | "thread"
+  | "project"
+  | "todo"
+  | "web_chat"
+  | "ssh_bookmark"
+  | "browser_page";
+
+/**
+ * Per-group row budgets applied at render time, not in the result builder:
+ * - "全部" keeps every group short so one screen can still show several kinds.
+ * - A specific category tab lets bounded sources (projects, websites, SSH,
+ *   pages) render fully so the list scrolls; unbounded ones (threads, todos)
+ *   keep a generous cap with a truncation hint instead.
+ */
+export const ALL_VIEW_GROUP_LIMITS: Record<SearchGroupKey, number | null> = {
+  running: null,
+  scheduled_message: 10,
+  thread: 10,
+  project: 8,
+  todo: 10,
+  web_chat: 8,
+  ssh_bookmark: 8,
+  browser_page: 8,
+};
+export const CATEGORY_VIEW_GROUP_LIMITS: Record<SearchGroupKey, number | null> = {
+  running: null,
+  scheduled_message: 50,
+  thread: 50,
+  project: null,
+  todo: 50,
+  web_chat: null,
+  ssh_bookmark: null,
+  browser_page: null,
+};
+const GROUP_CATEGORY_BY_KEY: Record<SearchGroupKey, SidebarSearchCategory> = {
+  running: "running",
+  scheduled_message: "todos",
+  thread: "threads",
+  project: "projects",
+  todo: "todos",
+  web_chat: "websites",
+  ssh_bookmark: "ssh",
+  browser_page: "pages",
+};
+
+function resultGroupKey(result: SidebarSearchResult): SearchGroupKey {
+  if (result.kind === "thread") return result.thread.status === "running" ? "running" : "thread";
+  return result.kind;
+}
+
+export function capResultsByGroup(
+  results: readonly SidebarSearchResult[],
+  limits: Record<SearchGroupKey, number | null>,
+): SidebarSearchResult[] {
+  const counts = new Map<SearchGroupKey, number>();
+  const capped: SidebarSearchResult[] = [];
+  for (const result of results) {
+    const key = resultGroupKey(result);
+    const limit = limits[key];
+    if (limit == null) {
+      capped.push(result);
+      continue;
+    }
+    const seen = counts.get(key) ?? 0;
+    if (seen >= limit) continue;
+    counts.set(key, seen + 1);
+    capped.push(result);
+  }
+  return capped;
+}
+
 const EMPTY_MESSAGES: readonly ScheduleDefinition[] = [];
 const EMPTY_TODOS: readonly ProjectTodo[] = [];
 const EMPTY_WEBSITES: readonly WebChatItem[] = [];
@@ -104,9 +175,7 @@ export function buildSidebarSearchResults(
     .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
     .filter((thread) => !normalizedQuery || normalizeSearchText(thread.title).includes(normalizedQuery));
   const runningThreads = matchingThreads.filter((thread) => thread.status === "running");
-  const recentThreads = matchingThreads
-    .filter((thread) => thread.status !== "running")
-    .slice(0, MAX_THREAD_RESULTS);
+  const recentThreads = matchingThreads.filter((thread) => thread.status !== "running");
   const threadResults = [...runningThreads, ...recentThreads].map(
     (thread): SidebarSearchResult => ({
       kind: "thread",
@@ -123,7 +192,6 @@ export function buildSidebarSearchResults(
         normalizeSearchText(project.path).includes(normalizedQuery) ||
         matchesProjectSearchTerms(project.searchTerms, normalizedQuery),
     )
-    .slice(0, MAX_PROJECT_RESULTS)
     .map(
       (project): SidebarSearchResult => ({
         kind: "project",
@@ -154,7 +222,6 @@ export function buildSidebarSearchResults(
       message,
       thread,
     });
-    if (messageResults.length === MAX_MESSAGE_RESULTS) break;
   }
   const projectTodos = resources.todos ?? EMPTY_TODOS;
   const todoResults: SidebarSearchResult[] = projectTodos
@@ -164,7 +231,6 @@ export function buildSidebarSearchResults(
         [todo.text, todo.projectPath].some((text) => normalizeSearchText(text).includes(normalizedQuery)),
     )
     .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
-    .slice(0, MAX_MESSAGE_RESULTS)
     .map((todo) => ({
       kind: "todo",
       key: `todo:${todo.id}`,
@@ -177,7 +243,6 @@ export function buildSidebarSearchResults(
         !normalizedQuery ||
         [item.title, item.url].some((text) => normalizeSearchText(text).includes(normalizedQuery)),
     )
-    .slice(0, MAX_PROJECT_RESULTS)
     .map((item) => ({ kind: "web_chat", key: `web_chat:${item.id}`, item }));
   const sshResults: SidebarSearchResult[] = (resources.sshBookmarks ?? EMPTY_SSH)
     .filter(
@@ -187,7 +252,6 @@ export function buildSidebarSearchResults(
           normalizeSearchText(text).includes(normalizedQuery),
         ),
     )
-    .slice(0, MAX_PROJECT_RESULTS)
     .map((bookmark) => ({ kind: "ssh_bookmark", key: `ssh_bookmark:${bookmark.id}`, bookmark }));
   const pageResults: SidebarSearchResult[] = (resources.browserPages ?? EMPTY_PAGES)
     .filter(
@@ -195,7 +259,6 @@ export function buildSidebarSearchResults(
         !normalizedQuery ||
         [page.title, page.url].some((text) => normalizeSearchText(text).includes(normalizedQuery)),
     )
-    .slice(0, MAX_PROJECT_RESULTS)
     .map((page) => ({ kind: "browser_page", key: `browser_page:${page.id}`, page }));
   return [
     ...threadResults.filter((result) => result.kind === "thread" && result.thread.status === "running"),
@@ -235,6 +298,7 @@ export function SidebarSearchDialog({
   const [loadedTodos, setLoadedTodos] = useState<readonly ProjectTodo[]>(EMPTY_TODOS);
   const deferredQuery = useDeferredValue(query);
   const inputRef = useRef<HTMLInputElement>(null);
+  const resultsContainerRef = useRef<HTMLDivElement>(null);
   const activeResultRef = useRef<HTMLButtonElement>(null);
   const listboxId = useId();
   const effectiveTodos = todos.length > 0 ? todos : loadedTodos;
@@ -271,21 +335,58 @@ export function SidebarSearchDialog({
       }),
     [category, results],
   );
-  const runningThreadResults = results.filter(
-    (result) => result.kind === "thread" && result.thread.status === "running",
+  const groupTotals = useMemo(() => {
+    const totals = new Map<SearchGroupKey, number>();
+    for (const result of visibleResults) {
+      const key = resultGroupKey(result);
+      totals.set(key, (totals.get(key) ?? 0) + 1);
+    }
+    return totals;
+  }, [visibleResults]);
+  const displayedResults = useMemo(
+    () =>
+      capResultsByGroup(
+        visibleResults,
+        category === "all" ? ALL_VIEW_GROUP_LIMITS : CATEGORY_VIEW_GROUP_LIMITS,
+      ),
+    [category, visibleResults],
   );
-  const recentThreadResults = results.filter(
-    (result) => result.kind === "thread" && result.thread.status !== "running",
-  );
-  const projectResults = results.filter((result) => result.kind === "project");
-  const messageResults = results.filter((result) => result.kind === "scheduled_message");
-  const activeResult = visibleResults[activeIndex];
+  const { groupedResults, resultIndexByKey } = useMemo(() => {
+    const grouped: Record<SearchGroupKey, SidebarSearchResult[]> = {
+      running: [],
+      scheduled_message: [],
+      thread: [],
+      project: [],
+      todo: [],
+      web_chat: [],
+      ssh_bookmark: [],
+      browser_page: [],
+    };
+    const indexByKey = new Map<string, number>();
+    displayedResults.forEach((result, index) => {
+      grouped[resultGroupKey(result)].push(result);
+      indexByKey.set(result.key, index);
+    });
+    return { groupedResults: grouped, resultIndexByKey: indexByKey };
+  }, [displayedResults]);
+  const activeResult = displayedResults[activeIndex];
+
+  function switchCategory(nextCategory: SidebarSearchCategory) {
+    setCategory(nextCategory);
+    setActiveIndex(0);
+    if (resultsContainerRef.current) resultsContainerRef.current.scrollTop = 0;
+    inputRef.current?.focus();
+  }
+
+  function jumpToGroupCategory(groupKey: SearchGroupKey) {
+    switchCategory(GROUP_CATEGORY_BY_KEY[groupKey]);
+  }
 
   useEffect(() => {
     setActiveIndex((current) =>
-      visibleResults.length === 0 ? 0 : Math.min(current, visibleResults.length - 1),
+      displayedResults.length === 0 ? 0 : Math.min(current, displayedResults.length - 1),
     );
-  }, [visibleResults.length]);
+  }, [displayedResults.length]);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -369,14 +470,16 @@ export function SidebarSearchDialog({
               if (event.nativeEvent.isComposing || event.key === "Process" || event.keyCode === 229) {
                 return;
               }
-              if (event.key === "ArrowDown" && visibleResults.length > 0) {
+              if (event.key === "ArrowDown" && displayedResults.length > 0) {
                 event.preventDefault();
-                setActiveIndex((current) => (current + 1) % visibleResults.length);
+                setActiveIndex((current) => (current + 1) % displayedResults.length);
                 return;
               }
-              if (event.key === "ArrowUp" && visibleResults.length > 0) {
+              if (event.key === "ArrowUp" && displayedResults.length > 0) {
                 event.preventDefault();
-                setActiveIndex((current) => (current - 1 + visibleResults.length) % visibleResults.length);
+                setActiveIndex(
+                  (current) => (current - 1 + displayedResults.length) % displayedResults.length,
+                );
                 return;
               }
               if (event.key === "Enter") {
@@ -389,6 +492,7 @@ export function SidebarSearchDialog({
         </div>
 
         <div
+          ref={resultsContainerRef}
           id={listboxId}
           className="sidebar-search-results"
           role="listbox"
@@ -403,102 +507,36 @@ export function SidebarSearchDialog({
             <div className="sidebar-search-empty">{t("nav.noSearchResults")}</div>
           ) : (
             <>
-              {runningThreadResults.some((result) => visibleResults.includes(result)) ? (
-                <SearchResultGroup
-                  label={t("nav.running")}
-                  results={runningThreadResults.filter((result) => visibleResults.includes(result))}
-                  allResults={visibleResults}
-                  activeIndex={activeIndex}
-                  listboxId={listboxId}
-                  activeResultRef={activeResultRef}
-                  onActivate={setActiveIndex}
-                  onSelect={selectResult}
-                />
-              ) : null}
-              {messageResults.some((result) => visibleResults.includes(result)) ? (
-                <SearchResultGroup
-                  label={t("scheduling.session_message")}
-                  results={messageResults.filter((result) => visibleResults.includes(result))}
-                  allResults={visibleResults}
-                  activeIndex={activeIndex}
-                  listboxId={listboxId}
-                  activeResultRef={activeResultRef}
-                  onActivate={setActiveIndex}
-                  onSelect={selectResult}
-                />
-              ) : null}
-              {recentThreadResults.some((result) => visibleResults.includes(result)) ? (
-                <SearchResultGroup
-                  label={t("nav.threads")}
-                  results={recentThreadResults.filter((result) => visibleResults.includes(result))}
-                  allResults={visibleResults}
-                  activeIndex={activeIndex}
-                  listboxId={listboxId}
-                  activeResultRef={activeResultRef}
-                  onActivate={setActiveIndex}
-                  onSelect={selectResult}
-                />
-              ) : null}
-              {projectResults.some((result) => visibleResults.includes(result)) ? (
-                <SearchResultGroup
-                  label={t("nav.projects")}
-                  results={projectResults.filter((result) => visibleResults.includes(result))}
-                  allResults={visibleResults}
-                  activeIndex={activeIndex}
-                  listboxId={listboxId}
-                  activeResultRef={activeResultRef}
-                  onActivate={setActiveIndex}
-                  onSelect={selectResult}
-                />
-              ) : null}
-              {visibleResults.some((result) => result.kind === "todo") ? (
-                <SearchResultGroup
-                  label={t("nav.todos", "待办")}
-                  results={visibleResults.filter((result) => result.kind === "todo")}
-                  allResults={visibleResults}
-                  activeIndex={activeIndex}
-                  listboxId={listboxId}
-                  activeResultRef={activeResultRef}
-                  onActivate={setActiveIndex}
-                  onSelect={selectResult}
-                />
-              ) : null}
-              {visibleResults.some((result) => result.kind === "web_chat") ? (
-                <SearchResultGroup
-                  label={t("nav.websites", "网站")}
-                  results={visibleResults.filter((result) => result.kind === "web_chat")}
-                  allResults={visibleResults}
-                  activeIndex={activeIndex}
-                  listboxId={listboxId}
-                  activeResultRef={activeResultRef}
-                  onActivate={setActiveIndex}
-                  onSelect={selectResult}
-                />
-              ) : null}
-              {visibleResults.some((result) => result.kind === "ssh_bookmark") ? (
-                <SearchResultGroup
-                  label={t("nav.sshBookmarks", "SSH 书签")}
-                  results={visibleResults.filter((result) => result.kind === "ssh_bookmark")}
-                  allResults={visibleResults}
-                  activeIndex={activeIndex}
-                  listboxId={listboxId}
-                  activeResultRef={activeResultRef}
-                  onActivate={setActiveIndex}
-                  onSelect={selectResult}
-                />
-              ) : null}
-              {visibleResults.some((result) => result.kind === "browser_page") ? (
-                <SearchResultGroup
-                  label={t("nav.pages", "网页")}
-                  results={visibleResults.filter((result) => result.kind === "browser_page")}
-                  allResults={visibleResults}
-                  activeIndex={activeIndex}
-                  listboxId={listboxId}
-                  activeResultRef={activeResultRef}
-                  onActivate={setActiveIndex}
-                  onSelect={selectResult}
-                />
-              ) : null}
+              {(
+                [
+                  ["running", t("nav.running")],
+                  ["scheduled_message", t("scheduling.session_message")],
+                  ["thread", t("nav.threads")],
+                  ["project", t("nav.projects")],
+                  ["todo", t("nav.todos", "待办")],
+                  ["web_chat", t("nav.websites", "网站")],
+                  ["ssh_bookmark", t("nav.sshBookmarks", "SSH 书签")],
+                  ["browser_page", t("nav.pages", "网页")],
+                ] as const
+              ).map(([groupKey, label]) => {
+                const groupResults = groupedResults[groupKey];
+                if (groupResults.length === 0) return null;
+                return (
+                  <SearchResultGroup
+                    key={groupKey}
+                    label={label}
+                    results={groupResults}
+                    total={groupTotals.get(groupKey) ?? groupResults.length}
+                    resultIndexByKey={resultIndexByKey}
+                    activeIndex={activeIndex}
+                    listboxId={listboxId}
+                    activeResultRef={activeResultRef}
+                    onActivate={setActiveIndex}
+                    onSelect={selectResult}
+                    onSeeAll={category === "all" ? () => jumpToGroupCategory(groupKey) : undefined}
+                  />
+                );
+              })}
             </>
           )}
         </div>
@@ -519,10 +557,8 @@ export function SidebarSearchDialog({
               key={value}
               type="button"
               className={category === value ? "is-active" : ""}
-              onClick={() => {
-                setCategory(value);
-                setActiveIndex(0);
-              }}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => switchCategory(value)}
             >
               {label}
             </button>
@@ -537,31 +573,37 @@ export function SidebarSearchDialog({
 interface SearchResultGroupProps {
   label: string;
   results: readonly SidebarSearchResult[];
-  allResults: readonly SidebarSearchResult[];
+  /** Total matches in this group before the current view budget cut them. */
+  total: number;
+  resultIndexByKey: ReadonlyMap<string, number>;
   activeIndex: number;
   listboxId: string;
   activeResultRef: RefObject<HTMLButtonElement | null>;
   onActivate: (index: number) => void;
   onSelect: (result: SidebarSearchResult) => void;
+  /** In the "全部" view, jump to the dedicated category tab for this group. */
+  onSeeAll?: (() => void) | undefined;
 }
 
 function SearchResultGroup({
   label,
   results,
-  allResults,
+  total,
+  resultIndexByKey,
   activeIndex,
   listboxId,
   activeResultRef,
   onActivate,
   onSelect,
+  onSeeAll,
 }: SearchResultGroupProps) {
   const { t, i18n } = useTranslation();
   return (
-    <section className="sidebar-search-group" aria-label={label}>
+    <section className="sidebar-search-group" role="group" aria-label={label}>
       <h2>{label}</h2>
       <div className="sidebar-search-group-list">
         {results.map((result) => {
-          const index = allResults.findIndex((candidate) => candidate.key === result.key);
+          const index = resultIndexByKey.get(result.key) ?? -1;
           const active = index === activeIndex;
           return (
             <button
@@ -628,6 +670,25 @@ function SearchResultGroup({
           );
         })}
       </div>
+      {results.length < total ? (
+        onSeeAll ? (
+          <button
+            type="button"
+            className="sidebar-search-group-more"
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={onSeeAll}
+          >
+            {t("nav.searchSeeAll", "查看全部 {{total}} 个 →", { total })}
+          </button>
+        ) : (
+          <div className="sidebar-search-group-more">
+            {t("nav.searchTruncated", "共 {{total}} 个，仅显示前 {{shown}} 个，继续输入缩小范围", {
+              total,
+              shown: results.length,
+            })}
+          </div>
+        )
+      ) : null}
     </section>
   );
 }
