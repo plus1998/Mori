@@ -94,7 +94,7 @@ function terminalEvent(
 
 /** Fake ACP driver: replays the given terminals per run; records dispose calls. */
 function makeFakeDriver(terminals: FakeTerminalPayload[]): AcpAgentDriver {
-  const state = { runs: 0, disposed: 0, prompts: [] as string[], userPromptsForPlan: [] as string[], envs: [] as Array<NodeJS.ProcessEnv | undefined>, mcpServers: [] as Array<Parameters<AcpAgentDriver["run"]>[0]["mcpServers"]> };
+  const state = { runs: 0, disposed: 0, prompts: [] as string[], userPromptsForPlan: [] as string[], envs: [] as Array<NodeJS.ProcessEnv | undefined>, proxyEndpoints: [] as Array<string | undefined>, mcpServers: [] as Array<Parameters<AcpAgentDriver["run"]>[0]["mcpServers"]> };
   const fake = {
     run(input: Parameters<AcpAgentDriver["run"]>[0]): AsyncGenerator<SdkRunEventLike, void, unknown> {
       const index = state.runs;
@@ -102,6 +102,7 @@ function makeFakeDriver(terminals: FakeTerminalPayload[]): AcpAgentDriver {
       state.prompts.push(input.prompt);
       state.userPromptsForPlan.push(input.userPromptForPlan ?? "");
       state.envs.push(input.env);
+      state.proxyEndpoints.push(input.proxyEndpoint);
       state.mcpServers.push(input.mcpServers);
       const payload: SdkRunEventLike["payload"] = input.signal?.aborted
         ? { status: "cancelled", reason: "cancelled by user" }
@@ -205,9 +206,9 @@ test("ACP passes the conversation's Cursor key as ENV on initial run and retry",
   ]);
   const calls: Calls = { runOnce: 0, retryIndices: [], notify: [], markInterrupted: [], discard: undefined, decision: undefined };
   const deps = makeDeps(calls, driver);
-  deps.resolveAcpCursorEnv = (threadId) => {
+  deps.resolveAcpCursorProxy = async (threadId) => {
     expect(threadId).toBe("t1");
-    return { CURSOR_API_KEY: "conversation-key" };
+    return { env: { CURSOR_API_KEY: "conversation-key" } };
   };
   await startAcpThreadRunWithDriver(makeInput(), deps, driver);
   const state = (driver as unknown as { state: { envs: NodeJS.ProcessEnv[] } }).state;
@@ -218,9 +219,13 @@ test("ACP injects the selected account's access token for each conversation", as
   const driver = makeFakeDriver([{ status: "completed" }, { status: "completed" }]);
   const calls: Calls = { runOnce: 0, retryIndices: [], notify: [], markInterrupted: [], discard: undefined, decision: undefined };
   const deps = makeDeps(calls, driver);
-  deps.resolveAcpCursorEnv = async (threadId, accountId) => {
+  deps.resolveAcpCursorProxy = async (threadId, accountId) => {
     expect(accountId).toBe(`account-${threadId}`);
-    return { CURSOR_AUTH_TOKEN: `access-${accountId}` };
+    // The child env holds Mori's loopback forwarder; the report must carry the account's upstream.
+    return {
+      env: { CURSOR_AUTH_TOKEN: `access-${accountId}`, HTTPS_PROXY: "http://127.0.0.1:55098" },
+      endpoint: "socks5://proxy.example.test:1080",
+    };
   };
   for (const id of ["t1", "t2"]) {
     const runtimeConfig = { cursorAccountId: `account-${id}`, sessionMode: "agent", subagentEnabled: {}, bashReviewMode: "auto" } as const;
@@ -229,9 +234,11 @@ test("ACP injects the selected account's access token for each conversation", as
   }
   const state = (driver as unknown as { state: { envs: NodeJS.ProcessEnv[] } }).state;
   expect(state.envs).toEqual([
-    { CURSOR_AUTH_TOKEN: "access-account-t1" },
-    { CURSOR_AUTH_TOKEN: "access-account-t2" },
+    { CURSOR_AUTH_TOKEN: "access-account-t1", HTTPS_PROXY: "http://127.0.0.1:55098" },
+    { CURSOR_AUTH_TOKEN: "access-account-t2", HTTPS_PROXY: "http://127.0.0.1:55098" },
   ]);
+  const routes = driver as unknown as { state: { proxyEndpoints: (string | undefined)[] } };
+  expect(routes.state.proxyEndpoints).toEqual(["socks5://proxy.example.test:1080", "socks5://proxy.example.test:1080"]);
 });
 
 test.each(["cursor", "antigravity"] as const)("%s ACP receives MCP servers and the directory before the resolved user prompt", async (acpAgentId) => {

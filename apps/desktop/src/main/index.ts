@@ -1189,15 +1189,13 @@ import { createCursorApiKeyStore, type CursorApiKeyStore, type CursorCredential 
 import { AntigravityAccounts, findAntigravityExecutable, isAntigravityAccountId } from "./antigravity-accounts";
 import {
   isAntigravityExternalTerminalId,
-  isSocksProxyUrl,
   launchAntigravityExternalTerminal,
   listInstalledAntigravityTerminals,
   prepareAntigravityTerminalCommand,
 } from "./antigravity-terminal";
-import { resolveCodexProxyUrl } from "./codex-proxy";
 import { loginCursorInBrowser, runCursorBrowserLogin } from "./cursor-browser-login";
 import { CursorOAuthCredentials, renewCursorOAuthToken } from "./cursor-oauth-credentials";
-import { CursorAccountProxy } from "./cursor-account-proxy";
+import { type AccountProxyRoute, CursorAccountProxy } from "./cursor-account-proxy";
 import { queryCursorAccountQuota } from "./cursor-account-quota";
 import type { OpenAIAccountProxyConfig } from "../shared/openai-account";
 import { buildThreadSessionBootstrap } from "./thread-session-bootstrap";
@@ -1790,7 +1788,7 @@ let codexThreadMap: CodexThreadMap;
 let workflowSettingsStore: WorkflowSettingsStore;
 const antigravityAccounts = new AntigravityAccounts(
   path.join(app.getPath("userData"), "antigravity-accounts"),
-  antigravityProxyEnv,
+  antigravityProxyRoute,
   (id, allowNavigation) => {
     const browser = openaiAccountBrowser;
     if (!browser) throw new Error("账号浏览器尚未就绪。");
@@ -5512,12 +5510,18 @@ function cursorBrowserAccountId(id: string): string {
 
 const cursorAccountProxy = new CursorAccountProxy();
 
-function cursorProxyEnv(proxy: OpenAIAccountProxyConfig = { mode: "system" }): Promise<NodeJS.ProcessEnv> {
-  return cursorAccountProxy.env(proxy, () => session.defaultSession.resolveProxy("https://api2.cursor.sh"));
+function cursorProxyRoute(proxy: OpenAIAccountProxyConfig = { mode: "system" }): Promise<AccountProxyRoute> {
+  return cursorAccountProxy.route(proxy, () => session.defaultSession.resolveProxy("https://api2.cursor.sh"));
 }
 
-function antigravityProxyEnv(profile: import("../shared/ipc").AntigravityAccountInput): Promise<NodeJS.ProcessEnv> {
-  return cursorAccountProxy.env(
+function cursorProxyEnv(proxy: OpenAIAccountProxyConfig = { mode: "system" }): Promise<NodeJS.ProcessEnv> {
+  return cursorProxyRoute(proxy).then((route) => route.env);
+}
+
+function antigravityProxyRoute(
+  profile: import("../shared/ipc").AntigravityAccountInput,
+): Promise<AccountProxyRoute> {
+  return cursorAccountProxy.route(
     { mode: profile.proxyMode, ...(profile.proxyUrl ? { proxyUrl: profile.proxyUrl } : {}) },
     () => session.defaultSession.resolveProxy("https://daily-cloudcode-pa.googleapis.com/"),
   );
@@ -5538,18 +5542,28 @@ const cursorOAuthCredentials = new CursorOAuthCredentials({
   replace: (current, encrypted, expiry) => cursorApiKeyStore.replaceOAuthCredential(current, encrypted, expiry),
 });
 
-async function cursorCredentialEnv(credential: CursorCredential | undefined): Promise<NodeJS.ProcessEnv> {
-  if (!credential) return {};
-  const proxyEnv = await cursorProxyEnv(credential.proxy);
+async function cursorCredentialRoute(credential: CursorCredential | undefined): Promise<AccountProxyRoute | undefined> {
+  if (!credential) return undefined;
+  const route = await cursorProxyRoute(credential.proxy);
   if (credential.kind === "apiKey") {
-    return { ...proxyEnv, CURSOR_API_KEY: credential.value, CURSOR_AUTH_TOKEN: undefined, AGENT_CLI_CREDENTIAL_STORE: "memory" };
+    return {
+      ...route,
+      env: { ...route.env, CURSOR_API_KEY: credential.value, CURSOR_AUTH_TOKEN: undefined, AGENT_CLI_CREDENTIAL_STORE: "memory" },
+    };
   }
   return {
-    ...proxyEnv,
-    CURSOR_API_KEY: undefined,
-    CURSOR_AUTH_TOKEN: await cursorOAuthCredentials.accessToken(credential.accountId),
-    AGENT_CLI_CREDENTIAL_STORE: "memory",
+    ...route,
+    env: {
+      ...route.env,
+      CURSOR_API_KEY: undefined,
+      CURSOR_AUTH_TOKEN: await cursorOAuthCredentials.accessToken(credential.accountId),
+      AGENT_CLI_CREDENTIAL_STORE: "memory",
+    },
   };
+}
+
+async function cursorCredentialEnv(credential: CursorCredential | undefined): Promise<NodeJS.ProcessEnv> {
+  return (await cursorCredentialRoute(credential))?.env ?? {};
 }
 
 function localizeExpectedIpcError(error: unknown): unknown {
@@ -6527,19 +6541,16 @@ async function registerIpcHandlers(): Promise<void> {
       throw new Error("Antigravity account ID is invalid.");
     }
     const profile = await antigravityAccounts.profile(accountId);
-    const rawProxyUrl = await resolveCodexProxyUrl(
-      { mode: profile.proxyMode, ...(profile.proxyUrl ? { proxyUrl: profile.proxyUrl } : {}) },
-      () => session.defaultSession.resolveProxy("https://daily-cloudcode-pa.googleapis.com/"),
-    );
-    const proxyEnv = await antigravityProxyEnv(profile);
-    if (profile.proxyMode === "manual" && !proxyEnv.HTTPS_PROXY) {
+    // The route also tells whether Mori had to forward a SOCKS proxy for this account.
+    const proxyRoute = await antigravityProxyRoute(profile);
+    if (profile.proxyMode === "manual" && !proxyRoute.env.HTTPS_PROXY) {
       throw new Error("Could not configure this Antigravity account’s manual proxy.");
     }
     return {
       executable,
       accountDir,
-      proxyEnv,
-      usesMoriProxyBridge: isSocksProxyUrl(rawProxyUrl),
+      proxyEnv: proxyRoute.env,
+      usesMoriProxyBridge: proxyRoute.bridgeEndpoint !== undefined,
     };
   };
   ipcMain.handle(IPC_CHANNELS.antigravityTerminalsList, () => listInstalledAntigravityTerminals());
@@ -7571,29 +7582,11 @@ async function registerIpcHandlers(): Promise<void> {
       ? cursorApiKeyStore.list()
       : [];
     return processes.map((item): import("../shared/ipc").AcpProcessView => {
-      if (item.acpAgentId === "antigravity") {
-        const account = item.accountId ? antigravityList.find((entry) => entry.id === item.accountId) : undefined;
-        const proxyMode = account?.proxyMode;
-        return {
-          pid: item.pid,
-          threadId: item.threadId,
-          acpAgentId: item.acpAgentId,
-          executable: item.executable,
-          workspacePath: item.workspacePath,
-          busy: item.busy,
-          account: item.accountId
-            ? { id: item.accountId, ...(account?.name ? { name: account.name } : {}) }
-            : null,
-          proxy:
-            item.proxyEndpoint || proxyMode
-              ? {
-                  ...(proxyMode ? { mode: proxyMode } : {}),
-                  ...(item.proxyEndpoint ? { endpoint: item.proxyEndpoint } : {}),
-                }
-              : null,
-        };
-      }
-      const account = item.accountId ? cursorList.find((entry) => entry.id === item.accountId) : undefined;
+      const account = item.accountId
+        ? item.acpAgentId === "antigravity"
+          ? antigravityList.find((entry) => entry.id === item.accountId)
+          : cursorList.find((entry) => entry.id === item.accountId)
+        : undefined;
       const proxyMode = account?.proxyMode;
       return {
         pid: item.pid,
@@ -7605,6 +7598,8 @@ async function registerIpcHandlers(): Promise<void> {
         account: item.accountId
           ? { id: item.accountId, ...(account?.name ? { name: account.name } : {}) }
           : null,
+        // endpoint is the account's upstream (credentials stripped), not the loopback hop the
+        // child env holds when Mori forwards a SOCKS proxy.
         proxy:
           item.proxyEndpoint || proxyMode
             ? {
@@ -13850,11 +13845,11 @@ function acpRuntimeOrchestrationDeps(): import("./acp-runtime-run").AcpRuntimeOr
     },
     captureSession,
     getThreadCoreSession: (threadId) => conversationStore.getThreadCoreSession(threadId),
-    resolveAntigravityProxyEnv: id => antigravityAccounts.proxyEnv(id),
+    resolveAntigravityProxy: id => antigravityAccounts.proxyRoute(id),
     prepareAntigravity: (id, proxyEnv, generation) =>
       antigravityAccounts.runtime(id, proxyEnv, generation, { processPerSession: true }),
-    resolveAcpCursorEnv: (threadId, accountId) =>
-      cursorCredentialEnv(accountId ? cursorApiKeyStore.credentialForAccount(accountId) : cursorApiKeyStore.credentialForThread(threadId)),
+    resolveAcpCursorProxy: (threadId, accountId) =>
+      cursorCredentialRoute(accountId ? cursorApiKeyStore.credentialForAccount(accountId) : cursorApiKeyStore.credentialForThread(threadId)),
     resolveAcpMcpResources: async ({ acpAgentId, threadId, workspacePath, prompt }) => {
       const isAntigravity = acpAgentId === "antigravity";
       const prepared = await resolvePiSessionResourcesForThread(

@@ -1720,6 +1720,65 @@ describe("AcpAgentDriver", () => {
     expect(driver.stopProcess(42420)).toBe("not_found");
   });
 
+  test("listProcesses reports the account upstream when Mori bridges a SOCKS proxy to loopback", async () => {
+    const fake = createFakeAcpChild();
+    Object.defineProperty(fake.child, "pid", { value: 42423, configurable: true });
+    const { AcpAgentDriver } = await import("../src/acp-agent-driver.js");
+    const driver = new AcpAgentDriver({ spawnFn: () => fake.child });
+
+    const runPromise = Array.fromAsync(
+      driver.run({
+        threadId: "thr_agy_bridge",
+        prompt: "hello",
+        workspacePath: "/tmp/ws-bridge",
+        acpAgentId: "antigravity",
+        accountId: "agy_22222222-2222-2222-2222-222222222222",
+        // The child env can only ever hold the credential-free loopback forwarder, so the host
+        // passes the resolved route and it must be reported instead of the env value.
+        proxyEndpoint: "socks5://proxy.example.test:1080",
+        prepareAntigravity: async () => ({
+          executable: "/usr/local/bin/agy",
+          args: ["acp", "--process-per-session"],
+          env: { HTTPS_PROXY: "http://127.0.0.1:55098" },
+          verifyStorage: async () => {},
+        }),
+      }),
+    );
+
+    await waitFor(() => fake.parseWritten().some((m) => m.method === "initialize"));
+    expect(driver.listProcesses()).toMatchObject([
+      {
+        pid: 42423,
+        proxyEndpoint: "socks5://proxy.example.test:1080",
+      },
+    ]);
+
+    fake.emitLine({
+      jsonrpc: "2.0",
+      id: fake.parseWritten().find((m) => m.method === "initialize")!.id,
+      result: INIT_RESULT,
+    });
+    await waitFor(() => fake.parseWritten().some((m) => m.method === "session/new"));
+    fake.emitLine({
+      jsonrpc: "2.0",
+      id: fake.parseWritten().find((m) => m.method === "session/new")!.id,
+      result: { sessionId: "sess-bridge" },
+    });
+    await waitFor(() => fake.parseWritten().some((m) => m.method === "session/prompt"));
+    fake.emitLine({
+      jsonrpc: "2.0",
+      id: fake.parseWritten().find((m) => m.method === "session/prompt")!.id,
+      result: { stopReason: "end_turn" },
+    });
+    await runPromise;
+
+    // The route stays the spawn-time snapshot while the idle process is still registered.
+    expect(driver.listProcesses()).toMatchObject([
+      { pid: 42423, proxyEndpoint: "socks5://proxy.example.test:1080" },
+    ]);
+    expect(driver.dispose("thr_agy_bridge")).toBe(true);
+  });
+
   test("reapIdle disposes expired idle connections automatically and keeps busy connections alive", async () => {
     const idleFake = createFakeAcpChild();
     Object.defineProperty(idleFake.child, "pid", { value: 42421, configurable: true });

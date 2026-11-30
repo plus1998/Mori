@@ -22,6 +22,7 @@ import {
 } from "../shared/ipc";
 import type { ActiveRunRuntimeStateInput } from "./active-run-runtime-state";
 import type { PreparedConversationCommandDispatch } from "./conversation-command-dispatch";
+import type { AccountProxyRoute } from "./cursor-account-proxy";
 import type { RequestAttemptResult } from "./request-retry";
 import { resolveAcpThreadAgentId } from "./resolve-acp-thread-agent-id";
 import {
@@ -70,10 +71,10 @@ export interface AcpRuntimeOrchestrationDeps {
   getThreadCoreSession: (
     threadId: string,
   ) => { coreKind: string; externalSessionId: string; cwd: string } | undefined;
-  resolveAntigravityProxyEnv?: (id: string) => Promise<NodeJS.ProcessEnv>;
+  resolveAntigravityProxy?: (id: string) => Promise<AccountProxyRoute>;
   prepareAntigravity?: (id: string, proxyEnv: NodeJS.ProcessEnv, generation: string | undefined) => Promise<import("@eco/runtime").AcpProcessLaunch>;
-  /** Extra env for the Cursor ACP child (e.g. `{ CURSOR_API_KEY }`); empty when unset. */
-  resolveAcpCursorEnv?: (threadId: string, accountId?: string) => NodeJS.ProcessEnv | Promise<NodeJS.ProcessEnv>;
+  /** Env (incl. `{ CURSOR_API_KEY }`) plus the resolved outbound route for the Cursor ACP child. */
+  resolveAcpCursorProxy?: (threadId: string, accountId?: string) => Promise<AccountProxyRoute | undefined>;
   resolveAcpMcpResources?: (input: {
     acpAgentId: AcpAgentId;
     threadId: string;
@@ -356,13 +357,16 @@ export async function startAcpThreadRunWithDriver(
       workspacePath: cwd,
       signal: controller.signal,
     });
-    const { prepareAntigravity, resolveAntigravityProxyEnv } = deps;
+    const { prepareAntigravity, resolveAntigravityProxy, resolveAcpCursorProxy } = deps;
     const runOnce = async () => {
       const accountId =
         acpAgentId === "antigravity"
           ? input.thread.runtimeConfig?.antigravityAccountId ?? ""
           : input.thread.runtimeConfig?.cursorAccountId ?? "";
-      const proxyEnv = acpAgentId === "antigravity" ? await resolveAntigravityProxyEnv?.(accountId) : undefined;
+      const antigravityProxy = acpAgentId === "antigravity" ? await resolveAntigravityProxy?.(accountId) : undefined;
+      const proxyEnv = antigravityProxy?.env;
+      const cursorProxy =
+        acpAgentId === "cursor" ? await resolveAcpCursorProxy?.(input.thread.id, accountId) : undefined;
       const model = acpAgentId === "antigravity"
         ? input.thread.runtimeConfig?.antigravityModelId
         : input.thread.runtimeConfig?.cursorModelId;
@@ -386,7 +390,13 @@ export async function startAcpThreadRunWithDriver(
                 prepareAntigravity: () => prepareAntigravity(accountId, proxyEnv, input.thread.runtimeConfig?.antigravityLoginGeneration),
               }
             : {}),
-          ...(acpAgentId === "cursor" && deps.resolveAcpCursorEnv ? { env: await deps.resolveAcpCursorEnv(input.thread.id, input.thread.runtimeConfig?.cursorAccountId) } : {}),
+          ...(antigravityProxy?.endpoint ? { proxyEndpoint: antigravityProxy.endpoint } : {}),
+          ...(cursorProxy
+            ? {
+                env: cursorProxy.env,
+                ...(cursorProxy.endpoint ? { proxyEndpoint: cursorProxy.endpoint } : {}),
+              }
+            : {}),
           ...(resume.kind === "resume" ? { resumeSessionId: resume.sessionId } : {}),
           ...(!deps.resolvePromptImagesForMainContext && input.attachments?.length
             ? { attachments: input.attachments }

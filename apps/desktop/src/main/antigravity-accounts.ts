@@ -10,6 +10,7 @@ import { promisify } from "node:util";
 import { AcpClient, AcpJsonRpcPeer, killChildProcessTree, parseAcpModelConfig, parseAcpThoughtLevelConfig, spawnManagedProcess } from "@eco/runtime";
 import type { AccountBrowserPage } from "./account-browser-page";
 import { prepareAccountLoginBrowser } from "./account-login-locale";
+import type { AccountProxyRoute } from "./cursor-account-proxy";
 import { webChatProxyConfig } from "../shared/web-chat-list";
 import type { AntigravityAccountInput, AntigravityAccount, AntigravityAccountQuota, AntigravityLoginMode, AntigravityLoginStatus, AntigravityModelCatalog, AntigravityQuotaChange } from "../shared/ipc";
 import { parseAntigravityQuota, parseCachedAntigravityQuota } from "./antigravity-quota";
@@ -57,7 +58,7 @@ export class AntigravityAccounts {
 
   constructor(
     private readonly root: string,
-    private readonly resolveProxyEnv: (profile: AntigravityAccountInput) => Promise<NodeJS.ProcessEnv>,
+    private readonly resolveProxyRoute: (profile: AntigravityAccountInput) => Promise<AccountProxyRoute>,
     private readonly createLoginPage: (id: string, allowNavigation: (url: string) => boolean) => Promise<AccountBrowserPage>,
     private readonly onQuotaChange?: (event: AntigravityQuotaChange) => void,
   ) {}
@@ -102,8 +103,13 @@ export class AntigravityAccounts {
     return { name: await fs.readFile(path.join(dir, "name"), "utf8"), proxyMode: "system" };
   }
 
+  /** Full outbound route: env for the CLI plus the upstream it really traverses. */
+  async proxyRoute(id: string): Promise<AccountProxyRoute> {
+    return this.resolveProxyRoute(await this.profile(id));
+  }
+
   async proxyEnv(id: string): Promise<NodeJS.ProcessEnv> {
-    return this.resolveProxyEnv(await this.profile(id));
+    return (await this.proxyRoute(id)).env;
   }
 
   async list(): Promise<AntigravityAccount[]> {
@@ -332,7 +338,7 @@ export class AntigravityAccounts {
     const executable = findAntigravityExecutable();
     if (!executable) throw new Error("Install the Antigravity CLI (agy) on macOS.");
     const profile = await this.profile(id);
-    const proxyEnv = await this.resolveProxyEnv(profile);
+    const proxyEnv = (await this.proxyRoute(id)).env;
     if (profile.proxyMode === "manual" && !proxyEnv.HTTPS_PROXY) {
       throw new Error("Could not configure this Antigravity account’s manual proxy.");
     }
@@ -592,7 +598,7 @@ export class AntigravityAccounts {
     let attempted = false;
     try {
       const profile = await this.profile(login.id);
-      const proxyEnv = await this.resolveProxyEnv(profile);
+      const proxyEnv = (await this.proxyRoute(login.id)).env;
       if (profile.proxyMode === "manual" && !proxyEnv.HTTPS_PROXY) throw new Error("Could not configure this Antigravity account’s manual proxy.");
       const launch = await this.launch(login.id, proxyEnv);
       if (await this.tokenExists(launch.dir)) throw new Error("Sign out before switching this Antigravity account.");

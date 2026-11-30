@@ -76,6 +76,12 @@ export type AcpAgentRunInput = {
   executable?: string;
   /** Extra env for the child (e.g. `{ CURSOR_API_KEY }`); merged over driver options env. */
   env?: NodeJS.ProcessEnv;
+  /**
+   * Upstream proxy this child's traffic really traverses (scheme + host + port, never
+   * credentials). The child env may hold Mori's loopback forwarder instead, so the caller
+   * passes the resolved route explicitly and `listProcesses()` reports it verbatim.
+   */
+  proxyEndpoint?: string;
   attachments?: readonly AcpPromptImageAttachment[];
   /** Eco MCP servers mapped to ACP `session/new` / `session/load` `mcpServers`. */
   mcpServers?: readonly AcpMcpServer[];
@@ -1390,7 +1396,8 @@ export class AcpAgentDriver {
 
     // Register before handshake so cancel/abort during initialize can soft-cancel.
     const accountId = input.accountId?.trim() || undefined;
-    const proxyEndpoint = extractProxyEndpoint(launch ? launch.env : env);
+    // Prefer the route the host resolved; env only knows the loopback forwarder when SOCKS is bridged.
+    const proxyEndpoint = input.proxyEndpoint?.trim() || extractProxyEndpoint(launch ? launch.env : env);
     const connection: AcpConnection = {
       threadId: input.threadId,
       acpAgentId: input.acpAgentId,

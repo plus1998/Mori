@@ -1280,6 +1280,7 @@ export interface AcpProcessView {
   /** The route resolved at spawn time; endpoints never contain credentials. */
   proxy: {
     mode?: "system" | "direct" | "manual";
+    /** The account's upstream proxy this process really traverses, not Mori's loopback hop. */
     endpoint?: string;
   } | null;
 }

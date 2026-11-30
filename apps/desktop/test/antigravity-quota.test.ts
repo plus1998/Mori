@@ -140,7 +140,7 @@ test("loads persisted quota in list() and serves aged cache on non-forced queryQ
 
     const manager = new AntigravityAccounts(
       root,
-      async () => ({}),
+      async () => ({ env: {} }),
       async () => { throw new Error("unexpected login page"); },
     );
 
@@ -205,7 +205,7 @@ test("refresh drops old model catalogs after earlier thinking queries finish", a
   let refreshFails = false;
   try {
     await fs.mkdir(dir, { recursive: true });
-    const accounts = new AntigravityAccounts(root, async () => ({}), async () => {
+    const accounts = new AntigravityAccounts(root, async () => ({ env: {} }), async () => {
       throw new Error("unexpected login page");
     });
     accounts.assertReady = async () => "gen-1";
