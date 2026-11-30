@@ -260,15 +260,33 @@
   opacity: 0;
 }
 
-.mori-card-history {
+.mori-card-history,
+.mori-card-tasks {
   list-style: none;
   padding: 0;
   margin: 2px 0 0;
 }
-.mori-card-history .workspace-resource-row-title {
+.mori-card-history .workspace-resource-row-title,
+.mori-card-tasks .workspace-resource-row-title {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.mori-card-task-copy {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  gap: 2px;
+}
+.mori-card-task-status {
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 14px;
+}
+.mori-card-task > svg {
+  flex: none;
+  color: var(--text-muted);
 }
 .mori-card-sessions .mori-muted {
   padding: 4px 12px;
@@ -300,62 +318,8 @@
   display: flex;
   margin: 0 auto 24px;
 }
-.mori-tasks {
-  margin: 24px 0;
-  border: 1px solid var(--border-subtle);
-  border-radius: 16px;
-  padding: 4px;
-  min-width: 0;
-}
-.mori-tasks summary {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  cursor: pointer;
-  padding: 9px;
-  font-size: 12px;
-  list-style: none;
-}
-.mori-tasks summary > span {
-  flex: 1;
-}
-.mori-tasks summary > small {
-  color: var(--text-muted);
-}
-.mori-tasks summary > svg {
-  color: var(--text-muted);
-}
-.mori-tasks[open] summary > svg:last-child {
-  transform: rotate(180deg);
-}
-.mori-panel .mori-tasks .mori-task {
-  display: flex;
-  width: 100%;
-  text-align: left;
-  justify-content: flex-start;
-  padding: 11px;
-  border: 0;
-}
-.mori-task > span:nth-child(2) {
-  flex: 1;
-  min-width: 0;
-}
-.mori-task strong {
-  display: block;
-  font-size: 13px;
-  font-weight: 500;
-  line-height: 20px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.mori-task small {
-  display: block;
-  color: var(--text-muted);
-  font-size: 11px;
-  margin-top: 4px;
-}
 .mori-task-dot {
+  flex: none;
   width: 6px;
   height: 6px;
   border-radius: 50%;
@@ -1129,9 +1093,6 @@
 .mori-question > strong {
   font-size: 13px;
   font-weight: 500;
-}
-.mori-panel .mori-tasks .mori-task {
-  border-radius: 8px;
 }
 .mori-schedules {
   gap: 12px;

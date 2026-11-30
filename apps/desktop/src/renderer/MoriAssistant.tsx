@@ -1347,32 +1347,6 @@ export function MoriAssistantPanel({
           />
         </Suspense>
       ) : null}
-      {snapshot?.tasks.length ? (
-        <details className="mori-tasks" aria-label={t("moriUi.moriAssistant.tasksLabel")}>
-          <summary>
-            <FolderOpen strokeWidth={ICON_STROKE} aria-hidden size={ICON_SIZE.sm} />
-            <span>{t("moriUi.moriAssistant.tasks")}</span>
-            <small>{snapshot.tasks.length}</small>
-            <ChevronDown strokeWidth={ICON_STROKE} aria-hidden size={ICON_SIZE.sm} />
-          </summary>
-          {snapshot.tasks.slice(-8).map((task) => (
-            <SettingsButton
-              variant="ghost"
-              type="button"
-              key={task.id}
-              className="mori-task"
-              onClick={() => void perform(() => desktopApi().moriAssistantOpenTask(task.id))}
-            >
-              <span className={`mori-task-dot is-${task.status}`} />
-              <span>
-                <strong>{task.title}</strong>
-                <small>{taskStatus[task.status]}</small>
-              </span>
-              <ExternalLink strokeWidth={ICON_STROKE} aria-hidden size={ICON_SIZE.sm} />
-            </SettingsButton>
-          ))}
-        </details>
-      ) : null}
       {error || snapshot?.error ? (
         <p className="mori-error mori-chat-error" role="alert">
           {error || snapshot?.error}
@@ -1743,6 +1717,36 @@ export function MoriAssistantPanel({
               <p className="mori-muted">{t(query ? "moriUi.moriAssistant.noMatches" : "moriUi.moriAssistant.noHistory")}</p>
             ) : null}
           </WorkspacePanelSection>
+          {snapshot?.tasks.length ? (
+            <WorkspacePanelSection
+              id="mori-work-tasks"
+              title={t("moriUi.moriAssistant.tasks")}
+              summary={snapshot.tasks.length}
+              defaultExpanded
+              persistExpanded={false}
+              maxBodyHeight={240}
+            >
+              <ul className="mori-card-tasks" aria-label={t("moriUi.moriAssistant.tasksLabel")}>
+                {snapshot.tasks.slice(-8).map((task) => (
+                  <li key={task.id}>
+                    <button
+                      type="button"
+                      className="workspace-resource-row workspace-mori-card-action mori-card-task"
+                      title={task.title}
+                      onClick={() => void perform(() => desktopApi().moriAssistantOpenTask(task.id))}
+                    >
+                      <span className={`mori-task-dot is-${task.status}`} aria-hidden />
+                      <span className="mori-card-task-copy">
+                        <span className="workspace-resource-row-title">{task.title}</span>
+                        <small className="mori-card-task-status">{taskStatus[task.status]}</small>
+                      </span>
+                      <ExternalLink size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} aria-hidden />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </WorkspacePanelSection>
+          ) : null}
         </section>, cardsTarget,
       )}
       <ConversationWorkspaceLayout

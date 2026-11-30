@@ -24,6 +24,9 @@ test("Mori session controls and its browser entry share the workspace cards", ()
   const app = source("App.tsx");
   expect(mori).toContain('className="mori-card-history"');
   expect(mori).toMatch(/id="mori-conversation-history"[\s\S]*?defaultExpanded=\{false\}/);
+  expect(mori).toContain('id="mori-work-tasks"');
+  expect(mori).toContain('className="mori-card-tasks"');
+  expect(mori).not.toContain('className="mori-tasks"');
   expect(app).toContain('cardsTarget={moriCardsTarget}');
   expect(app).not.toContain('ref={setMoriCardsTarget}');
   const cards = source("WorkspaceFloatingCards.tsx");
