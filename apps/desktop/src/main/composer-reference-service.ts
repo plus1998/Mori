@@ -367,10 +367,16 @@ export class ComposerReferenceService {
     let live: { available: boolean; reason?: string } = { available: true };
     try { await this.requireSelections().validate(selection.id); }
     catch (error) { live = { available: false, reason: error instanceof Error ? error.message : String(error) }; }
-    const content: Array<{ type: "text"; text: string } | { type: "image"; data: string; mimeType: string }> = [
+    const content: Array<{ type: "text"; text: string }> = [
       { type: "text", text: JSON.stringify({ ...selection, screenshotScope: "page viewport at capture time", boundsCoordinateSpace: "selected frame viewport", live }) },
     ];
-    if (args.includeScreenshot === true) content.push({ type: "image", data: this.requireSelections().screenshot(selection.id), mimeType: "image/png" });
+    if (args.includeScreenshot === true) {
+      this.requireSelections().screenshot(selection.id);
+      content.push({
+        type: "text",
+        text: `网页选区截图路径：${JSON.stringify(selection.screenshotPath)}。请使用当前会话的看图工具（mori_image_view:view_image）传入该 path 和具体 prompt 查看截图，不要将图片内联到主上下文。`,
+      });
+    }
     return { content };
   }
 }

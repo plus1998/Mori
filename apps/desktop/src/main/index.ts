@@ -4296,6 +4296,7 @@ app
       },
       todos: new ProjectTodoAgentService({
         store: projectTodoStore,
+        imageDirectory: path.join(app.getPath("userData"), "project-todo-images"),
         workspacePath: threadId => {
           const thread = conversationStore.getThread(threadId);
           if (!thread) throw new Error("待办工具的会话不存在或已删除。");

@@ -1808,18 +1808,28 @@ test("Mori starts and sends original image todos to Agents, without marking rece
     expect(message.text).toContain("请优先处理");
     expect(composerReferences(message.text)[0]?.id).toBe(todo.id);
     expect(f.todos.get(todo.id).status).toBe("pending");
-    // The receiving Agent can read original images and update this same todo.
-    const agent = new ProjectTodoAgentService({
-      store: f.todos,
-      workspacePath: () => thread.workspacePath,
-      changed: () => {},
-    });
-    agent.resolveReference(threadId, todo.id);
-    expect(
-      agent.invoke(threadId, "read_todo", { todoId: todo.id, includeImages: true }).content[1],
-    ).toMatchObject({ type: "image", data });
-    agent.invoke(threadId, "update_todo_status", { todoId: todo.id, revision: 1, status: "in_progress" });
-    agent.invoke(threadId, "update_todo_status", { todoId: todo.id, revision: 2, status: "completed" });
+    // The receiving Agent can export original images as local paths for image_view and update this same todo.
+    const todoImageDir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-assistant-todo-images-"));
+    try {
+      const agent = new ProjectTodoAgentService({
+        store: f.todos,
+        imageDirectory: todoImageDir,
+        workspacePath: () => thread.workspacePath,
+        changed: () => {},
+      });
+      agent.resolveReference(threadId, todo.id);
+      const readWithImages = agent.invoke(threadId, "read_todo", { todoId: todo.id, includeImages: true });
+      const parsedTodo = JSON.parse(
+        readWithImages.content[0]?.type === "text" ? readWithImages.content[0].text : "{}",
+      ) as { images?: Array<{ path?: string }> };
+      const exportedPath = parsedTodo.images?.[0]?.path;
+      expect(typeof exportedPath).toBe("string");
+      expect((await fs.readFile(exportedPath!)).toString("base64")).toBe(data);
+      agent.invoke(threadId, "update_todo_status", { todoId: todo.id, revision: 1, status: "in_progress" });
+      agent.invoke(threadId, "update_todo_status", { todoId: todo.id, revision: 2, status: "completed" });
+    } finally {
+      await fs.rm(todoImageDir, { recursive: true, force: true });
+    }
     expect(f.todos.get(todo.id).status).toBe("completed");
     f.conversations.saveThread({ ...thread, id: "other-agent", workspacePath: "/other/project" });
     expect(

@@ -17,6 +17,7 @@ import type {
 import { truncateToolOutputForHistory } from "./codex-output-truncation.js";
 import { buildForcedPlanDelegationContract } from "./forced-plan-delegation.js";
 import { IMAGE_READ_DISABLED_REASON, isNativeImageFile } from "./native-image-read.js";
+import { containsImageInput } from "../../shared/src/image-input.js";
 import {
   readPlanFileContent,
   readPlanFromPhaseTranscript,
@@ -1861,17 +1862,53 @@ export function createPreCompactHook(onPreCompact: EcoHookContext["onPreCompact"
 }
 
 /**
+ * Replace image-bearing tool outputs for vision-disabled actors before they enter the
+ * Claude transcript (where anthropic-proxy would reject the next request with HTTP 400).
+ */
+export function resolveDisallowedImageToolOutput(
+  post: PostToolUseHookInput,
+  resolveSupportsImageInput: EcoHookContext["resolveSupportsImageInput"],
+): string | undefined {
+  if (!resolveSupportsImageInput || !containsImageInput(post.tool_response)) {
+    return undefined;
+  }
+  let supportsImages: boolean | undefined;
+  try {
+    supportsImages = resolveSupportsImageInput({
+      ...(post.agent_id ? { agentId: post.agent_id } : {}),
+      ...(post.agent_type ? { agentType: post.agent_type } : {}),
+    });
+  } catch (error) {
+    return `无法确认 Agent 的模型视觉配置，已拦截图片输出：${error instanceof Error ? error.message : String(error)}`;
+  }
+  return supportsImages === false ? IMAGE_READ_DISABLED_REASON : undefined;
+}
+
+/**
  * Codex-aligned record-time tool output prune: replace oversized tool_response before
  * it is written into the SDK transcript / model context (TruncationPolicy ≈ 10k tokens × 1.2).
- * Also stamps a short `classifierContext` (tool name + brief outcome) for PostToolUse.
+ * Also blocks image-bearing tool outputs for vision-disabled actors and stamps a short
+ * `classifierContext` (tool name + brief outcome) for PostToolUse.
  */
-export function createToolOutputTruncationPostToolHook(): HookCallback {
+export function createToolOutputTruncationPostToolHook(options?: {
+  resolveSupportsImageInput?: EcoHookContext["resolveSupportsImageInput"];
+}): HookCallback {
   return async (input) => {
     if (input.hook_event_name !== "PostToolUse") {
       return {};
     }
     const post = input as PostToolUseHookInput;
     const classifierContext = buildPostToolClassifierContext(post);
+    const blockedImageReason = resolveDisallowedImageToolOutput(post, options?.resolveSupportsImageInput);
+    if (blockedImageReason) {
+      return {
+        hookSpecificOutput: {
+          hookEventName: "PostToolUse",
+          updatedToolOutput: blockedImageReason,
+          classifierContext,
+        },
+      } satisfies HookJSONOutput;
+    }
     const pruned = truncateToolOutputForHistory(post.tool_response);
     if (!pruned.truncated) {
       return {
@@ -2135,7 +2172,13 @@ export function buildEcoSdkHooks(ctx: EcoHookContext): Partial<Record<HookEvent,
 
   pushHook(hooks, "Notification", createNotificationHook(ctx.onNotification));
   pushHook(hooks, "PreCompact", createPreCompactHook(ctx.onPreCompact));
-  pushHook(hooks, "PostToolUse", createToolOutputTruncationPostToolHook());
+  pushHook(
+    hooks,
+    "PostToolUse",
+    createToolOutputTruncationPostToolHook({
+      ...(ctx.resolveSupportsImageInput && { resolveSupportsImageInput: ctx.resolveSupportsImageInput }),
+    }),
+  );
 
   return hooks;
 }

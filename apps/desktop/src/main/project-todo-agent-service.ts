@@ -1,11 +1,22 @@
+import { createHash, randomUUID } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import {
   PROJECT_TODO_STATUSES,
   type ProjectTodo,
+  type ProjectTodoImage,
   type ProjectTodoStatus,
   projectTodoReference,
 } from "../shared/project-todos";
 import type { McpToolCallResult } from "./mcp-streamable-http";
 import type { ProjectTodoStore } from "./project-todo-store";
+
+const TODO_IMAGE_EXTENSIONS: Record<ProjectTodoImage["mediaType"], string> = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/gif": "gif",
+  "image/webp": "webp",
+};
 
 export class ProjectTodoAgentService {
   private readonly grants = new Map<string, Set<string>>();
@@ -14,6 +25,7 @@ export class ProjectTodoAgentService {
       store: Pick<ProjectTodoStore, "list" | "get" | "save" | "updateStatus" | "markComposed">;
       workspacePath(threadId: string): string;
       changed(): void;
+      imageDirectory: string;
     },
   ) {}
 
@@ -73,6 +85,46 @@ export class ProjectTodoAgentService {
       throw new Error(`分页参数必须是 ${min}–${max} 之间的整数。`);
     return Number(result);
   }
+  private exportTodoImage(image: ProjectTodoImage): string {
+    if (!image.data) throw new Error("待办图片数据缺失。");
+    const extension = Object.hasOwn(TODO_IMAGE_EXTENSIONS, image.mediaType)
+      ? TODO_IMAGE_EXTENSIONS[image.mediaType]
+      : undefined;
+    if (!extension) throw new Error(`不支持的待办图片类型：${image.mediaType}`);
+    const directory = this.deps.imageDirectory.trim();
+    if (!directory) throw new Error("待办图片导出目录未配置。");
+    const bytes = Buffer.from(image.data, "base64");
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    const imagePath = path.resolve(directory, `${sha256}.${extension}`);
+    fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+    try {
+      const existing = fs.lstatSync(imagePath);
+      if (existing.isSymbolicLink() || !existing.isFile()) {
+        throw new Error("待办图片缓存路径异常，拒绝覆盖非普通文件。");
+      }
+      const existingHash = createHash("sha256").update(fs.readFileSync(imagePath)).digest("hex");
+      if (existingHash === sha256) return imagePath;
+      throw new Error("待办图片缓存内容校验失败。");
+    } catch (error) {
+      if (!(error && typeof error === "object" && "code" in error && error.code === "ENOENT")) {
+        throw error;
+      }
+    }
+    const tempPath = `${imagePath}.${randomUUID()}.tmp`;
+    try {
+      fs.writeFileSync(tempPath, bytes, { mode: 0o600, flag: "wx" });
+      fs.renameSync(tempPath, imagePath);
+    } catch (error) {
+      try {
+        fs.unlinkSync(tempPath);
+      } catch {
+        // Preserve original write/rename failure.
+      }
+      throw error;
+    }
+    return imagePath;
+  }
+
   invoke(threadId: string, name: string, args: Record<string, unknown>): McpToolCallResult {
     let result: unknown;
     if (name === "list_todos") {
@@ -105,20 +157,29 @@ export class ProjectTodoAgentService {
       const limit = this.integer(args.limit, 8000, 16000, 1);
       const characters = Array.from(todo.text);
       const end = Math.min(characters.length, offset + limit);
+      const images =
+        args.includeImages === true
+          ? todo.images.map((image) => ({
+              imageId: image.id,
+              mediaType: image.mediaType,
+              path: this.exportTodoImage(image),
+            }))
+          : todo.images.map((image) => ({ imageId: image.id, mediaType: image.mediaType }));
       result = {
         ...this.summary(todo),
         text: characters.slice(offset, end).join(""),
         textTruncated: end < characters.length,
         totalCharacters: characters.length,
         ...(end < characters.length ? { nextOffset: end } : {}),
-        images: todo.images.map((image) => ({ imageId: image.id, mediaType: image.mediaType })),
+        images,
       };
       const content: McpToolCallResult["content"] = [{ type: "text", text: JSON.stringify(result) }];
-      if (args.includeImages === true)
-        for (const image of todo.images) {
-          if (!image.data) throw new Error("待办图片数据缺失。");
-          content.push({ type: "image", data: image.data, mimeType: image.mediaType });
-        }
+      if (args.includeImages === true && images.length > 0) {
+        content.push({
+          type: "text",
+          text: "待办附图已保存为本地路径（见 images[].path）。请使用当前会话的看图工具（mori_image_view:view_image）传入对应 path 和具体 prompt 查看图片，不要将图片内联到主上下文。",
+        });
+      }
       return { content };
     } else if (name === "create_todo") {
       if (typeof args.text !== "string" || !args.text.trim()) throw new Error("text 必须是非空字符串。");

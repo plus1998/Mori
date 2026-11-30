@@ -143,7 +143,10 @@ test("Agent reads immutable selections only after explicit grants and refuses st
   const prompt = await service.resolvePrompt("thread1", `修改 ${composerReferenceToken(browserSelectionReference(selection))}`);
   expect(prompt).toContain('"text":"立即购买"');
   expect(prompt).toContain('"selectionId"');
-  expect((await service.readBrowserSelection("thread1", { selectionId: selection.id, includeScreenshot: true })).content[1]).toMatchObject({ type: "image", mimeType: "image/png" });
+  const withShot = await service.readBrowserSelection("thread1", { selectionId: selection.id, includeScreenshot: true });
+  expect(withShot.content[1]).toMatchObject({ type: "text" });
+  expect(withShot.content[1]?.text).toContain(selection.screenshotPath);
+  expect(withShot.content[1]?.text).toContain("mori_image_view:view_image");
   await expect(service.browserTool("thread1", { browserId: "web1", action: "agent_browser_click" })).rejects.toThrow("selectionId");
   await service.browserTool("thread1", { browserId: "web1", selectionId: selection.id, action: "agent_browser_snapshot" });
   env.change();
