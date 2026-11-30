@@ -138,6 +138,39 @@ test("Multi-Agents run status is rendered inside workspace cards", () => {
   expect(markup).toContain("读取 Multi-Agents 状态失败：offline");
 });
 
+test("Multi-Agents run card uses stacked summary rows and omits empty task container while planning", () => {
+  const markup = renderToStaticMarkup(
+    createElement(WorkspaceFloatingCards, {
+      multiAgentsRuns: [
+        {
+          id: "run_1",
+          sourceThreadId: "thr_1",
+          workspacePath: "/repo",
+          status: "planning",
+          createdAt: "2026-11-30T10:00:00.000Z",
+          updatedAt: "2026-11-30T10:00:00.000Z",
+          config: {
+            id: "cfg_1",
+            name: "本地模型",
+            mode: "sessions",
+            maxConcurrency: 2,
+            agentKeys: [],
+            members: [],
+          },
+          tasks: [],
+        },
+      ],
+    }),
+  );
+
+  expect(markup).toContain("multi-agents-run-summary-top");
+  expect(markup).toContain("multi-agents-run-summary-meta");
+  expect(markup).toContain("本地模型");
+  expect(markup).toContain("待拆分");
+  expect(markup).toContain("等待主代理拆分任务，所选成员是可用成员池。");
+  expect(markup).not.toContain('class="multi-agents-tasks"');
+});
+
 test("workspace Skills render as a collapsible section", () => {
   const markup = renderToStaticMarkup(
     createElement(WorkspaceFloatingCards, {

@@ -713,15 +713,21 @@ export function MultiAgentsRunPanel({
             open={run.status !== "completed" && run.status !== "cancelled"}
           >
             <summary className="multi-agents-run-summary">
-              <UsersRound size={17} aria-hidden />
-              <span className="multi-agents-run-heading">
-                <strong>{run.config.name}</strong>
-                <small>{run.plan
-                  ? t("multiAgents.planVersion", { version: run.plan.version ?? 1 })
-                  : t("multiAgents.agentRequest")}</small>
-              </span>
-              <StatusBadge status={run.status} />
-              <ChevronRight size={14} className="multi-agents-run-chevron" aria-hidden />
+              <div className="multi-agents-run-summary-top">
+                <UsersRound size={15} className="multi-agents-run-icon" aria-hidden />
+                <strong className="multi-agents-run-title" title={run.config.name}>
+                  {run.config.name}
+                </strong>
+                <ChevronRight size={14} className="multi-agents-run-chevron" aria-hidden />
+              </div>
+              <div className="multi-agents-run-summary-meta">
+                <StatusBadge status={run.status} />
+                <small className="multi-agents-run-subtitle">
+                  {run.plan
+                    ? t("multiAgents.planVersion", { version: run.plan.version ?? 1 })
+                    : t("multiAgents.agentRequest")}
+                </small>
+              </div>
             </summary>
             <div className="multi-agents-run-body">
               {run.tasks.length > 0 && (
@@ -753,103 +759,105 @@ export function MultiAgentsRunPanel({
                   {t("multiAgents.nativeProgress", { members: run.config.agentKeys.join(", ") })}
                 </p>
               )}
-              <div className="multi-agents-tasks">
-                {run.tasks.map((task) => {
-                  const member = run.config.members.find((member) => member.id === task.memberId);
-                  const model = task.model ?? member?.runtimeConfig.orchestrationSelection?.mainModel;
-                  const integrated = task.integratedCommit && task.integratedCommit === task.resultCommit;
-                  return (
-                    <section className="multi-agents-task" key={task.id}>
-                      <div className="multi-agents-task-heading">
-                        {member && (
-                          <img src={`./agent-icons/${harnessIcons[member.coreKind]}`} alt="" aria-hidden />
+              {run.tasks.length > 0 && (
+                <div className="multi-agents-tasks">
+                  {run.tasks.map((task) => {
+                    const member = run.config.members.find((member) => member.id === task.memberId);
+                    const model = task.model ?? member?.runtimeConfig.orchestrationSelection?.mainModel;
+                    const integrated = task.integratedCommit && task.integratedCommit === task.resultCommit;
+                    return (
+                      <section className="multi-agents-task" key={task.id}>
+                        <div className="multi-agents-task-heading">
+                          {member && (
+                            <img src={`./agent-icons/${harnessIcons[member.coreKind]}`} alt="" aria-hidden />
+                          )}
+                          <strong>{task.title}</strong>
+                          {task.threadId && onNavigate && (
+                            <SettingsButton
+                              variant="ghost"
+                              className="multi-agents-open-thread"
+                              title={t("multiAgents.openMemberSession")}
+                              aria-label={t("multiAgents.openNamedSession", { name: member?.name ?? t("multiAgents.member") })}
+                              onClick={() => onNavigate(task.threadId!)}
+                            >
+                              <ArrowUpRight size={14} aria-hidden />
+                            </SettingsButton>
+                          )}
+                        </div>
+                        <div className="multi-agents-task-meta">
+                          <StatusBadge status={task.status} />
+                          {member?.name && <span>{member.name}</span>}
+                          {member && <span>{harnessLabels[member.coreKind]}</span>}
+                          <span>{t("multiAgents.attempt", { attempt: task.attempt })}</span>
+                          {integrated && (
+                            <span className="multi-agents-integrated">
+                              <CircleCheck size={12} aria-hidden />
+                              {task.integrationResolution ? t("multiAgents.manuallyIntegrated") : t("multiAgents.integrated")}
+                            </span>
+                          )}
+                        </div>
+                        {model && (
+                          <p className="multi-agents-task-model">
+                            {providerLabel(model.providerId)} · {model.modelId}
+                            {model.accountId ? t("multiAgents.account", { id: model.accountId }) : ""}
+                          </p>
                         )}
-                        <strong>{task.title}</strong>
-                        <StatusBadge status={task.status} />
-                        {task.threadId && onNavigate && (
-                          <SettingsButton
-                            variant="ghost"
-                            className="multi-agents-open-thread"
-                            title={t("multiAgents.openMemberSession")}
-                            aria-label={t("multiAgents.openNamedSession", { name: member?.name ?? t("multiAgents.member") })}
-                            onClick={() => onNavigate(task.threadId!)}
-                          >
-                            <ArrowUpRight size={15} aria-hidden />
-                          </SettingsButton>
+                        {task.dependsOn.length > 0 && (
+                          <p className="multi-agents-task-model">{t("multiAgents.dependencies")}{task.dependsOn.join("、")}</p>
                         )}
-                      </div>
-                      <div className="multi-agents-task-meta">
-                        <span>{member?.name}</span>
-                        <span>{member && harnessLabels[member.coreKind]}</span>
-                        <span>{t("multiAgents.attempt", { attempt: task.attempt })}</span>
-                        {integrated && (
-                          <span className="multi-agents-integrated">
-                            <CircleCheck size={12} aria-hidden />
-                            {task.integrationResolution ? t("multiAgents.manuallyIntegrated") : t("multiAgents.integrated")}
-                          </span>
+                        {task.error && <p className="multi-agents-notice is-error">{task.error}</p>}
+                        {task.integrationError && (
+                          <p className="multi-agents-notice is-error">{t("multiAgents.integrationConflict")}{task.integrationError}</p>
                         )}
-                      </div>
-                      {model && (
-                        <p className="multi-agents-task-model">
-                          {providerLabel(model.providerId)} · {model.modelId}
-                          {model.accountId ? t("multiAgents.account", { id: model.accountId }) : ""}
-                        </p>
-                      )}
-                      {task.dependsOn.length > 0 && (
-                        <p className="multi-agents-task-model">{t("multiAgents.dependencies")}{task.dependsOn.join("、")}</p>
-                      )}
-                      {task.error && <p className="multi-agents-notice is-error">{task.error}</p>}
-                      {task.integrationError && (
-                        <p className="multi-agents-notice is-error">{t("multiAgents.integrationConflict")}{task.integrationError}</p>
-                      )}
-                      {task.integrationResolution && (
-                        <p className="multi-agents-task-model">
-                          {t("multiAgents.manualIntegration")}{task.integrationResolution.review}
-                        </p>
-                      )}
-                      <div className="multi-agents-task-details">
-                        <details>
-                          <summary>
-                            <ChevronRight size={12} aria-hidden />
-                            {t("multiAgents.taskAndAcceptanceCriteria")}
-                          </summary>
-                          <div>
-                            <p>{task.instructions}</p>
-                            <p>{t("multiAgents.scope")}{task.scope.join("、")}</p>
-                            <p>{t("multiAgents.review")}{task.acceptance}</p>
-                          </div>
-                        </details>
-                        {Boolean(task.history?.length) && (
+                        {task.integrationResolution && (
+                          <p className="multi-agents-task-model">
+                            {t("multiAgents.manualIntegration")}{task.integrationResolution.review}
+                          </p>
+                        )}
+                        <div className="multi-agents-task-details">
                           <details>
                             <summary>
                               <ChevronRight size={12} aria-hidden />
-                              {t("multiAgents.previousAttempts", { total: task.history!.length })}
+                              {t("multiAgents.taskAndAcceptanceCriteria")}
                             </summary>
                             <div>
-                              {task.history!.map((attempt, index) => (
-                                <p key={index}>
-                                  {t("multiAgents.attempt", { attempt: attempt.attempt })} · {t(`multiAgents.status.${attempt.status}`)}
-                                  <br />
-                                  {attempt.error || attempt.result}
-                                </p>
-                              ))}
+                              <p>{task.instructions}</p>
+                              <p>{t("multiAgents.scope")}{task.scope.join("、")}</p>
+                              <p>{t("multiAgents.review")}{task.acceptance}</p>
                             </div>
                           </details>
-                        )}
-                        {task.result && (
-                          <details>
-                            <summary>
-                              <ChevronRight size={12} aria-hidden />
-                              {t("multiAgents.executionResults")}
-                            </summary>
-                            <pre>{task.result}</pre>
-                          </details>
-                        )}
-                      </div>
-                    </section>
-                  );
-                })}
-              </div>
+                          {Boolean(task.history?.length) && (
+                            <details>
+                              <summary>
+                                <ChevronRight size={12} aria-hidden />
+                                {t("multiAgents.previousAttempts", { total: task.history!.length })}
+                              </summary>
+                              <div>
+                                {task.history!.map((attempt, index) => (
+                                  <p key={index}>
+                                    {t("multiAgents.attempt", { attempt: attempt.attempt })} · {t(`multiAgents.status.${attempt.status}`)}
+                                    <br />
+                                    {attempt.error || attempt.result}
+                                  </p>
+                                ))}
+                              </div>
+                            </details>
+                          )}
+                          {task.result && (
+                            <details>
+                              <summary>
+                                <ChevronRight size={12} aria-hidden />
+                                {t("multiAgents.executionResults")}
+                              </summary>
+                              <pre>{task.result}</pre>
+                            </details>
+                          )}
+                        </div>
+                      </section>
+                    );
+                  })}
+                </div>
+              )}
               {run.review && (
                 <p className="multi-agents-run-review">
                   <CircleCheck size={15} aria-hidden />
