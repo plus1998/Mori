@@ -293,10 +293,7 @@ class _SharedImageSyntax extends md.ImageSyntax {
 }
 
 class _ComposerReferenceSyntax extends md.InlineSyntax {
-  _ComposerReferenceSyntax()
-    : super(
-        r'@(ssh|todo|plan|web|web_selection|conversation|integration|subagent|mcp)\{([^{}\s]+)\}',
-      );
+  _ComposerReferenceSyntax() : super(composerReferencePatternSource);
   @override
   bool onMatch(md.InlineParser parser, Match match) {
     final text = match.group(0)!;

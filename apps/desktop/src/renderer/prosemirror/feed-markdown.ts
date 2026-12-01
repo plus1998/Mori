@@ -10,7 +10,7 @@ import { COMPOSER_REFERENCE_PATTERN, parseComposerReference } from "../../shared
 import { previewBrowserSelection } from "../browser-selection-events";
 import { dispatchBrowserHtmlOpen, dispatchBrowserLinkOpen, isHttpishHref } from "../browser-link";
 import { copyTextToClipboard } from "../clipboard";
-import { composerReferenceIconNodes } from "../composer-reference-presentation";
+import { composerReferenceIconNodes, composerReferenceTitle } from "../composer-reference-presentation";
 import { i18n } from "../i18n";
 import { attachLightboxZoom, formatLightboxZoomPercent } from "../lightbox-zoom";
 import { copyMermaidAsImage, copyMermaidAsMarkdown } from "../markdown-mermaid-clipboard";
@@ -303,14 +303,28 @@ export const feedMarkdownSchema: Schema = new Schema({
         const reference = node.attrs as import("../../shared/composer-references").ComposerReference;
         const attrs = {
           class: "markdown-file-ref run-log-user-prompt-file-ref composer-reference-display",
-          title: `${reference.label} · ${reference.detail}`,
+          "data-reference-kind": reference.kind,
+          title: composerReferenceTitle(reference),
           ...(reference.kind === "web_selection" ? { type: "button", "data-prompt-selection": reference.id } : {}),
         };
         return [
           reference.kind === "web_selection" ? "button" : "span",
           attrs,
-          ["svg", { width: 14, height: 14, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": 1.65, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" },
-            ...composerReferenceIconNodes(reference).map(([tag, attributes]) => [tag, attributes])],
+          [
+            "http://www.w3.org/2000/svg svg",
+            {
+              width: 13,
+              height: 13,
+              viewBox: "0 0 24 24",
+              fill: "none",
+              stroke: "currentColor",
+              "stroke-width": 1.75,
+              "stroke-linecap": "round",
+              "stroke-linejoin": "round",
+              "aria-hidden": "true",
+            },
+            ...composerReferenceIconNodes(reference).map(([tag, attributes]) => [tag, attributes]),
+          ],
           ["span", `@${reference.label}`],
         ];
       },
@@ -615,8 +629,23 @@ function escapeHtml(value: string): string {
 
 function serializeInline(node: PMNode): string {
   if (node.type.name === "prompt_ref") {
-    const { label, detail } = node.attrs;
-    return `<span class="markdown-file-ref run-log-user-prompt-file-ref composer-reference-display" title="${escapeHtml(`${label} · ${detail}`)}">@${escapeHtml(String(label))}</span>`;
+    const reference = node.attrs as import("../../shared/composer-references").ComposerReference;
+    const tag = reference.kind === "web_selection" ? "button" : "span";
+    const extraAttrs =
+      reference.kind === "web_selection"
+        ? ` type="button" data-prompt-selection="${escapeHtml(String(reference.id))}"`
+        : "";
+    const iconSvg = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${composerReferenceIconNodes(
+      reference,
+    )
+      .map(
+        ([nodeTag, attributes]) =>
+          `<${nodeTag} ${Object.entries(attributes)
+            .map(([k, v]) => `${k}="${escapeHtml(v)}"`)
+            .join(" ")}/>`,
+      )
+      .join("")}</svg>`;
+    return `<${tag} class="markdown-file-ref run-log-user-prompt-file-ref composer-reference-display" data-reference-kind="${escapeHtml(String(reference.kind))}" title="${escapeHtml(composerReferenceTitle(reference))}"${extraAttrs}>${iconSvg}<span>@${escapeHtml(String(reference.label))}</span></${tag}>`;
   }
   if (node.type.name === "file_ref") {
     const reference: WorkspaceFileReference = {

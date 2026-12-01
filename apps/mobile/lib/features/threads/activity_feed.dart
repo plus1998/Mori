@@ -2947,10 +2947,17 @@ class _UserPromptTileState extends State<_UserPromptTile> {
                 maxLines: _collapsedMaxLines,
                 textDirection: Directionality.of(context),
               );
+          // Check Markdown syntax only on plain text segments so underscores in
+          // durable reference tokens (e.g. `@multi_agents{...}`, `@web_selection{...}`)
+          // do not force plain user prompts onto full-width Markdown layout.
+          final plainTextForMarkdownCheck = _promptSegments
+              .where((segment) => !segment.isReference)
+              .map((segment) => segment.text)
+              .join(' ');
           final useMarkdown = RegExp(
             r'[`*_<>\[\]~|]|(^|\n)\s*(#{1,6} |[-+] |[0-9]+[.)] |[-=]{3,}\s*($|\n))',
             multiLine: true,
-          ).hasMatch(_displayText);
+          ).hasMatch(plainTextForMarkdownCheck);
           final showCollapsed = canExpand && !_expanded;
           Widget markdownBody() => SizedBox(
             width: constraints.maxWidth,

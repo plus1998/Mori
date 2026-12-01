@@ -265,6 +265,39 @@ void main({Future<void> Function(WidgetTester, String)? enterSearchText}) {
       expect(find.byType(MarkdownBody), findsOneWidget);
     },
   );
+  testWidgets(
+    'EcoMarkdown renders @multi_agents and @project references as styled chips instead of encoded tokens',
+    (tester) async {
+      final multiRef = composerReferenceToken(
+        kind: 'multi_agents',
+        id: '6313659d-cf44-4e9f-99e3-ed23298ad695',
+        label: 'Codex-Luna',
+        detail: '独立会话 · Coder1, Coder2 · 并发 10',
+      );
+      final projectRef = composerReferenceToken(
+        kind: 'project',
+        id: '/repo/eco-coding',
+        label: 'eco-coding',
+        detail: '/repo/eco-coding',
+      );
+      await tester.pumpWidget(
+        app(
+          EcoMarkdown(
+            text: '$multiRef 接入，验收 **UI** $projectRef',
+            composerReferences: true,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.text('@Codex-Luna'), findsOneWidget);
+      expect(find.text('@eco-coding'), findsOneWidget);
+      expect(find.byIcon(Icons.people_outline_rounded), findsOneWidget);
+      expect(find.byIcon(Icons.folder_outlined), findsOneWidget);
+      expect(find.textContaining('@multi_agents{', findRichText: true), findsNothing);
+      expect(find.textContaining('%7B', findRichText: true), findsNothing);
+    },
+  );
   testWidgets('Markdown table cells retain reference chips', (tester) async {
     final token = composerReferenceToken(
       kind: 'todo',

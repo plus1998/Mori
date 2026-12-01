@@ -72,12 +72,13 @@ class ComposerPromptSegment {
   String get displayText => isReference ? '@$label' : text;
 }
 
-final _referencePattern = RegExp(
-  // Keep this list in sync with the desktop durable reference kinds. In
-  // particular, `multi_agents` is returned by an unfiltered search and must
-  // not make the whole mobile picker fail to parse its result.
-  r'@(project|ssh|todo|plan|web|web_selection|conversation|integration|subagent|multi_agents|mcp)\{([^{}\s]+)\}',
-);
+// Keep this list in sync with the desktop durable reference kinds. In
+// particular, `multi_agents` is returned by an unfiltered search and must
+// not make the whole mobile picker fail to parse its result.
+const composerReferencePatternSource =
+    r'@(project|ssh|todo|plan|web|web_selection|conversation|integration|subagent|multi_agents|mcp)\{([^{}\s]+)\}';
+
+final _referencePattern = RegExp(composerReferencePatternSource);
 
 List<ComposerPromptSegment> parseComposerPrompt(String text) {
   final segments = <ComposerPromptSegment>[];

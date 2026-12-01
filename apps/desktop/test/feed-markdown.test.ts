@@ -3,6 +3,7 @@ import { composerReferenceToken } from "../src/shared/composer-references";
 import { parseWorkspaceFileReferenceHref } from "../src/renderer/workspace-file-reference";
 import {
   createFeedMarkdownDoc,
+  feedMarkdownSchema,
   isMermaidLang,
   markdownTableHeaderMinWidthCh,
   renderFeedMarkdownHtml,
@@ -28,6 +29,39 @@ test("user prompt markdown preserves inline references and code", () => {
   expect(nodes).toContain("hard_break");
   expect(renderFeedMarkdownHtml(`**重点** ${token}`, true)).toContain("<strong>重点</strong>");
   expect(renderFeedMarkdownHtml(`**重点** ${token}`, true)).toContain("@页面");
+});
+
+test("user prompt markdown renders @multi_agents chip with SVG namespace and clean title", () => {
+  const reference = {
+    kind: "multi_agents" as const,
+    id: "6313659d-cf44-4e9f-99e3-ed23298ad695",
+    label: "Codex-Luna",
+    detail: "独立会话 · Coder1, Coder2 · 并发 10",
+  };
+  const token = composerReferenceToken(reference);
+  const doc = createFeedMarkdownDoc(`${token} 接入，你负责验收`, true);
+  let promptRefNode: import("prosemirror-model").Node | undefined;
+  doc.descendants((node) => {
+    if (node.type.name === "prompt_ref") promptRefNode = node;
+  });
+  expect(promptRefNode?.attrs).toMatchObject(reference);
+  const domSpec = feedMarkdownSchema.nodes.prompt_ref!.spec.toDOM!(promptRefNode!) as unknown[];
+  expect(domSpec[0]).toBe("span");
+  expect(domSpec[1]).toMatchObject({
+    "data-reference-kind": "multi_agents",
+    title: "Codex-Luna · 独立会话 · Coder1, Coder2 · 并发 10",
+  });
+  const svgSpec = domSpec[2] as unknown[];
+  expect(svgSpec[0]).toBe("http://www.w3.org/2000/svg svg");
+
+  const html = renderFeedMarkdownHtml(`${token} 接入，你负责验收`, true);
+  expect(html).toContain('data-reference-kind="multi_agents"');
+  expect(html).toContain("<svg ");
+  expect(html).toContain("@Codex-Luna");
+  expect(html).not.toContain("@multi_agents{");
+
+  const emptyDetailToken = composerReferenceToken({ ...reference, detail: "" });
+  expect(renderFeedMarkdownHtml(emptyDetailToken, true)).toContain('title="Codex-Luna"');
 });
 
 test("createFeedMarkdownDoc models paragraphs, code fences, and file refs", () => {
