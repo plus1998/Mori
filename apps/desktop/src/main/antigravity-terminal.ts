@@ -90,14 +90,36 @@ export function buildAntigravityTerminalLaunchScript(input: AntigravityTerminalS
   return `${lines.join("\n")}\n`;
 }
 
+function powerShellSingleQuote(value: string): string {
+  assertSafeShellValue(value, "Shell argument");
+  return `'${value.replace(/'/g, "''")}'`;
+}
+
 export function buildAntigravityTerminalCopyCommand(
-  input: Omit<AntigravityTerminalScriptInput, "pathEnv">,
+  input: Omit<AntigravityTerminalScriptInput, "pathEnv"> & { platform?: NodeJS.Platform },
 ): string {
   const executable = assertSafeShellValue(input.executable.trim(), "Antigravity executable");
   const accountDir = assertSafeShellValue(input.accountDir.trim(), "Antigravity account directory");
   const workspacePath = assertSafeShellValue(input.workspacePath.trim(), "Workspace path");
   if (!executable || !accountDir || !workspacePath) {
     throw new Error("Antigravity terminal command parameters are incomplete.");
+  }
+
+  const platform = input.platform ?? process.platform;
+  if (platform === "win32") {
+    const clearList = PROXY_ENV_KEYS_TO_CLEAR.map((key) => `Env:${key}`).join(",");
+    const statements: string[] = [
+      `Set-Location -LiteralPath ${powerShellSingleQuote(workspacePath)}`,
+      `Remove-Item ${clearList} -ErrorAction SilentlyContinue`,
+      "$env:AGY_CLI_FORCE_FILE_TOKEN_STORAGE='1'",
+    ];
+    for (const [key, value] of extractProxyExports(input.proxyEnv)) {
+      statements.push(`$env:${key}=${powerShellSingleQuote(value)}`);
+    }
+    statements.push(
+      `& ${powerShellSingleQuote(executable)} --gemini_dir ${powerShellSingleQuote(accountDir)} --app_data_dir 'antigravity-cli'`,
+    );
+    return statements.join("; ");
   }
 
   const envParts: string[] = ["env"];

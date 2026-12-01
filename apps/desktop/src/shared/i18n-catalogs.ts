@@ -824,7 +824,7 @@ export const i18nCatalogs = {
       "settings.defaultAgent.piDescription": "Pi 是一套极简的 Harness。",
       "settings.defaultAgent.cursorDescription": "Cursor 是 Agent 编程助手，能理解项目代码并协助编写与修改。",
       "settings.defaultAgent.antigravityDescription": "使用 Google Antigravity CLI（agy）和已登录的 Antigravity 账号。",
-      "settings.defaultAgent.antigravityUnavailable": "需要在 macOS 上安装 Antigravity CLI（agy）。",
+      "settings.defaultAgent.antigravityUnavailable": "需要安装 Antigravity CLI（agy）。",
       "settings.defaultAgent.antigravityAccount": "管理 Antigravity 账号",
       "settings.defaultAgent.versionUnknown": "版本未知",
       "settings.defaultAgent.acpLabel": "ACP",
@@ -4997,7 +4997,7 @@ export const i18nCatalogs = {
       "settings.defaultAgent.cursorDescription":
         "Cursor is an agentic coding assistant that understands your project and helps you write and edit code.",
       "settings.defaultAgent.antigravityDescription": "Uses the Google Antigravity CLI (agy) and a signed-in Antigravity account.",
-      "settings.defaultAgent.antigravityUnavailable": "Install the Antigravity CLI (agy) on macOS.",
+      "settings.defaultAgent.antigravityUnavailable": "Install the Antigravity CLI (agy).",
       "settings.defaultAgent.antigravityAccount": "Manage Antigravity accounts",
       "settings.defaultAgent.versionUnknown": "Version unknown",
       "settings.defaultAgent.acpLabel": "ACP",

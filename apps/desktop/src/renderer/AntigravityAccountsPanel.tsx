@@ -237,7 +237,7 @@ export function AntigravityAccountsPanel({
           </button>
         </div>
       </div>
-      {!available && <div className="codex-account-sync-error" role="status">{zh ? "使用 CLI 前请在 macOS 上安装 Antigravity CLI（agy），然后重新打开此页面。" : "To use the CLI, install Antigravity CLI (agy) on macOS and reopen this page."}</div>}
+      {!available && <div className="codex-account-sync-error" role="status">{zh ? "使用 CLI 前请先安装 Antigravity CLI（agy），然后重新打开此页面。" : "To use the CLI, install Antigravity CLI (agy) and reopen this page."}</div>}
       {!editor && !externalAccount && !signOut && error && <div className="codex-account-sync-error" role="alert">{error}</div>}
       {accounts.length > 0 && (
         <div className="codex-account-controls">

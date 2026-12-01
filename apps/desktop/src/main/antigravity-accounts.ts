@@ -1,13 +1,21 @@
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { accessSync, constants } from "node:fs";
+import { accessSync, constants, statSync } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
-import { AcpClient, AcpJsonRpcPeer, killChildProcessTree, parseAcpModelConfig, parseAcpThoughtLevelConfig, spawnManagedProcess } from "@eco/runtime";
+import {
+  AcpClient,
+  AcpJsonRpcPeer,
+  killChildProcessTree,
+  parseAcpModelConfig,
+  parseAcpThoughtLevelConfig,
+  spawnManagedProcess,
+  wrapForWindowsShellScript,
+} from "@eco/runtime";
 import type { AccountBrowserPage } from "./account-browser-page";
 import { prepareAccountLoginBrowser } from "./account-login-locale";
 import type { AccountProxyRoute } from "./cursor-account-proxy";
@@ -27,59 +35,248 @@ const STORAGE_MARKER = "Using file-based token storage because AGY_CLI_FORCE_FIL
 const execFileAsync = promisify(execFile);
 
 const MAX_RETAINED_MORI_LOG_FILES = 24;
+const INSTALL_AGY_ERROR = "Install the Antigravity CLI (agy).";
+const WINDOWS_DEFAULT_PATHEXT = [".EXE", ".CMD", ".BAT", ".COM"] as const;
+const WINDOWS_PASSTHROUGH_ENV_KEYS = [
+  "PATH",
+  "PATHEXT",
+  "SYSTEMROOT",
+  "WINDIR",
+  "COMSPEC",
+  "SYSTEMDRIVE",
+  "PROGRAMDATA",
+  "PROGRAMFILES",
+  "PROGRAMFILES(X86)",
+  "COMMONPROGRAMFILES",
+  "LOCALAPPDATA",
+  "APPDATA",
+  "OS",
+  "PROCESSOR_ARCHITECTURE",
+  "NUMBER_OF_PROCESSORS",
+  "USERNAME",
+  "USERDOMAIN",
+  "COMPUTERNAME",
+] as const;
+const POSIX_PASSTHROUGH_ENV_KEYS = [
+  "USER",
+  "LOGNAME",
+  "LANG",
+  "LC_ALL",
+  "LC_CTYPE",
+  "TERM",
+  "SHELL",
+] as const;
 
-let cachedAntigravityExecutable: { pathEnv: string; executable: string } | undefined;
+export interface FindAntigravityExecutableOptions {
+  platform?: NodeJS.Platform;
+  env?: NodeJS.ProcessEnv;
+  homeDir?: string;
+  pathImpl?: typeof path.posix | typeof path.win32;
+  isExecutableFileSync?: (target: string) => boolean;
+  isExecutableFileAsync?: (target: string) => Promise<boolean>;
+}
 
-export function findAntigravityExecutable(): string | undefined {
-  if (process.platform !== "darwin") return undefined;
-  const pathEnv = process.env.PATH ?? "";
-  if (cachedAntigravityExecutable && cachedAntigravityExecutable.pathEnv === pathEnv) {
-    try {
-      accessSync(cachedAntigravityExecutable.executable, constants.X_OK);
-      return cachedAntigravityExecutable.executable;
-    } catch {
-      cachedAntigravityExecutable = undefined;
+let cachedAntigravityExecutable: { cacheKey: string; executable: string } | undefined;
+
+export function clearAntigravityExecutableCacheForTests(): void {
+  cachedAntigravityExecutable = undefined;
+}
+
+function readEnvCaseInsensitive(env: NodeJS.ProcessEnv, key: string): string | undefined {
+  const direct = env[key];
+  if (typeof direct === "string") return direct;
+  const target = key.toUpperCase();
+  for (const [entryKey, entryValue] of Object.entries(env)) {
+    if (entryKey.toUpperCase() === target && typeof entryValue === "string") {
+      return entryValue;
     }
   }
-  const locations = [...pathEnv.split(path.delimiter), path.join(os.homedir(), ".local/bin")];
-  const found = locations.filter(location => path.isAbsolute(location)).map(location => path.join(location, "agy"))
-    .find(executable => {
-      try {
-        accessSync(executable, constants.X_OK);
-        return true;
-      } catch {
-        return false;
-      }
-    });
-  if (found) {
-    cachedAntigravityExecutable = { pathEnv, executable: found };
+  return undefined;
+}
+
+function resolveWindowsExecutableNames(env: NodeJS.ProcessEnv): string[] {
+  const configured = (readEnvCaseInsensitive(env, "PATHEXT") ?? "")
+    .split(";")
+    .map(ext => ext.trim())
+    .filter(Boolean)
+    .map(ext => (ext.startsWith(".") ? ext : `.${ext}`).toLowerCase());
+  const ordered = [".exe", ...(configured.length > 0 ? configured : WINDOWS_DEFAULT_PATHEXT.map(ext => ext.toLowerCase()))];
+  return [...new Set(ordered)].map(ext => `agy${ext}`);
+}
+
+function resolveAntigravityExecutableCandidates(options: FindAntigravityExecutableOptions = {}): {
+  platform: NodeJS.Platform;
+  cacheKey: string;
+  candidates: string[];
+} {
+  const platform = options.platform ?? process.platform;
+  if (platform !== "darwin" && platform !== "linux" && platform !== "win32") {
+    return { platform, cacheKey: platform, candidates: [] };
+  }
+  const env = options.env ?? process.env;
+  const pathApi = options.pathImpl ?? (platform === "win32" ? path.win32 : path.posix);
+  const delimiter = platform === "win32" ? ";" : ":";
+  const pathEnv = readEnvCaseInsensitive(env, "PATH") ?? "";
+  const home = options.homeDir
+    ?? (platform === "win32"
+      ? (readEnvCaseInsensitive(env, "USERPROFILE")?.trim() || os.homedir())
+      : (env.HOME?.trim() || os.homedir()));
+  const localAppData = platform === "win32"
+    ? (readEnvCaseInsensitive(env, "LOCALAPPDATA")?.trim() || (home ? pathApi.join(home, "AppData", "Local") : ""))
+    : "";
+  const pathExt = platform === "win32" ? (readEnvCaseInsensitive(env, "PATHEXT") ?? "") : "";
+  const cacheKey = JSON.stringify([platform, pathEnv, localAppData, home, pathExt]);
+
+  const rawLocations = [
+    ...pathEnv.split(delimiter).map(location => location.trim()),
+    ...(platform === "win32"
+      ? [
+          localAppData ? pathApi.join(localAppData, "agy", "bin") : "",
+          home ? pathApi.join(home, ".local", "bin") : "",
+        ]
+      : platform === "darwin"
+        ? [
+            home ? pathApi.join(home, ".local", "bin") : "",
+            "/opt/homebrew/bin",
+            "/usr/local/bin",
+          ]
+        : [
+            home ? pathApi.join(home, ".local", "bin") : "",
+            "/usr/local/bin",
+          ]),
+  ];
+  const uniqueLocations = [...new Set(rawLocations.filter(location => location && pathApi.isAbsolute(location)))];
+  const names = platform === "win32" ? resolveWindowsExecutableNames(env) : ["agy"];
+  const candidates: string[] = [];
+  for (const location of uniqueLocations) {
+    for (const name of names) {
+      candidates.push(pathApi.join(location, name));
+    }
+  }
+  return { platform, cacheKey, candidates };
+}
+
+function defaultIsExecutableFileSync(target: string, platform: NodeJS.Platform): boolean {
+  try {
+    const stat = statSync(target);
+    if (!stat.isFile()) return false;
+    if (platform !== "win32") accessSync(target, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function defaultIsExecutableFileAsync(target: string, platform: NodeJS.Platform): Promise<boolean> {
+  try {
+    const stat = await fs.stat(target);
+    if (!stat.isFile()) return false;
+    if (platform !== "win32") await fs.access(target, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function findAntigravityExecutable(options?: FindAntigravityExecutableOptions): string | undefined {
+  const { platform, cacheKey, candidates } = resolveAntigravityExecutableCandidates(options);
+  if (!candidates.length) return undefined;
+  const check = options?.isExecutableFileSync ?? ((target: string) => defaultIsExecutableFileSync(target, platform));
+  const useCache = options === undefined;
+  if (useCache && cachedAntigravityExecutable && cachedAntigravityExecutable.cacheKey === cacheKey) {
+    if (check(cachedAntigravityExecutable.executable)) return cachedAntigravityExecutable.executable;
+    cachedAntigravityExecutable = undefined;
+  }
+  const found = candidates.find(check);
+  if (useCache && found) {
+    cachedAntigravityExecutable = { cacheKey, executable: found };
   }
   return found;
 }
 
-export async function findAntigravityExecutableAsync(): Promise<string | undefined> {
-  if (process.platform !== "darwin") return undefined;
-  const pathEnv = process.env.PATH ?? "";
-  if (cachedAntigravityExecutable && cachedAntigravityExecutable.pathEnv === pathEnv) {
-    try {
-      await fs.access(cachedAntigravityExecutable.executable, constants.X_OK);
-      return cachedAntigravityExecutable.executable;
-    } catch {
-      cachedAntigravityExecutable = undefined;
-    }
+export async function findAntigravityExecutableAsync(options?: FindAntigravityExecutableOptions): Promise<string | undefined> {
+  const { platform, cacheKey, candidates } = resolveAntigravityExecutableCandidates(options);
+  if (!candidates.length) return undefined;
+  const check = options?.isExecutableFileAsync ?? ((target: string) => defaultIsExecutableFileAsync(target, platform));
+  const useCache = options === undefined;
+  if (useCache && cachedAntigravityExecutable && cachedAntigravityExecutable.cacheKey === cacheKey) {
+    if (await check(cachedAntigravityExecutable.executable)) return cachedAntigravityExecutable.executable;
+    cachedAntigravityExecutable = undefined;
   }
-  const locations = [...pathEnv.split(path.delimiter), path.join(os.homedir(), ".local/bin")];
-  const candidates = locations.filter(location => path.isAbsolute(location)).map(location => path.join(location, "agy"));
   for (const executable of candidates) {
-    try {
-      await fs.access(executable, constants.X_OK);
-      cachedAntigravityExecutable = { pathEnv, executable };
+    if (await check(executable)) {
+      if (useCache) cachedAntigravityExecutable = { cacheKey, executable };
       return executable;
-    } catch {
-      // continue searching PATH
     }
   }
   return undefined;
+}
+
+export function buildAntigravityProcessEnv(
+  home: string,
+  proxyEnv: NodeJS.ProcessEnv,
+  options: {
+    platform?: NodeJS.Platform;
+    baseEnv?: NodeJS.ProcessEnv;
+    tmpDir?: string;
+  } = {},
+): NodeJS.ProcessEnv {
+  const platform = options.platform ?? process.platform;
+  const baseEnv = options.baseEnv ?? process.env;
+  const tmpDir = options.tmpDir ?? os.tmpdir();
+  const env: NodeJS.ProcessEnv = {};
+
+  if (platform === "win32") {
+    for (const key of WINDOWS_PASSTHROUGH_ENV_KEYS) {
+      const value = readEnvCaseInsensitive(baseEnv, key);
+      if (value !== undefined) env[key] = value;
+    }
+    env.HOME = home;
+    env.USERPROFILE = home;
+    const driveMatch = /^([A-Za-z]:)([\\/].*)$/u.exec(home);
+    if (driveMatch) {
+      env.HOMEDRIVE = driveMatch[1];
+      env.HOMEPATH = driveMatch[2];
+    }
+    env.TEMP = tmpDir;
+    env.TMP = tmpDir;
+    env.TMPDIR = tmpDir;
+  } else {
+    env.PATH = baseEnv.PATH ?? "/usr/bin:/bin";
+    for (const key of POSIX_PASSTHROUGH_ENV_KEYS) {
+      const value = baseEnv[key];
+      if (value !== undefined) env[key] = value;
+    }
+    env.HOME = home;
+    env.TMPDIR = tmpDir;
+  }
+
+  env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = "1";
+  for (const [key, value] of Object.entries(proxyEnv)) {
+    if (value !== undefined) env[key] = value;
+  }
+  return env;
+}
+
+export function extractAntigravityCallbackCode(callbackUrl: string, authorizationUrl: string): string {
+  const callback = URL.parse(callbackUrl);
+  const authorization = new URL(authorizationUrl);
+  const redirect = URL.parse(authorization.searchParams.get("redirect_uri") ?? "");
+  if (
+    !callback || !redirect || callback.origin !== redirect.origin || callback.pathname !== redirect.pathname ||
+    callback.username || callback.password || callback.hash || callback.searchParams.has("error") ||
+    callback.searchParams.get("state") !== authorization.searchParams.get("state") ||
+    callback.searchParams.getAll("code").length !== 1
+  ) {
+    throw new Error("The returned URL does not match this Antigravity authorization.");
+  }
+  const code = callback.searchParams.get("code") ?? "";
+  if (!code || /\s/u.test(code)) throw new Error("The returned URL has no valid authorization code.");
+  return code;
+}
+
+export function resolveAntigravityPosixBrowserOpener(platform: NodeJS.Platform = process.platform): "open" | "xdg-open" {
+  return platform === "darwin" ? "open" : "xdg-open";
 }
 
 type Login = {
@@ -118,7 +315,9 @@ export class AntigravityAccounts {
   private async tokenExists(dir: string): Promise<boolean> {
     try {
       const file = await fs.lstat(path.join(dir, TOKEN_PATH));
-      if (!file.isFile() || (file.mode & 0o077) !== 0) throw new Error("Antigravity token file permissions are unsafe.");
+      if (!file.isFile() || (process.platform !== "win32" && (file.mode & 0o077) !== 0)) {
+        throw new Error("Antigravity token file permissions are unsafe.");
+      }
       return true;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
@@ -225,15 +424,16 @@ export class AntigravityAccounts {
 
   private async launch(id: string, proxyEnv: NodeJS.ProcessEnv, { processPerSession = false } = {}) {
     const executable = await findAntigravityExecutableAsync();
-    if (!executable) throw new Error("Install the Antigravity CLI (agy) on macOS.");
+    if (!executable) throw new Error(INSTALL_AGY_ERROR);
     const dir = this.accountDir(id);
     await this.profile(id);
     const cliDir = path.join(dir, "antigravity-cli");
     await fs.mkdir(cliDir, { mode: 0o700 })
       .catch((error: NodeJS.ErrnoException) => { if (error.code !== "EEXIST") throw error; });
+    const normalizedRoot = this.root.replace(/\\/g, "/");
     const settings = {
       toolPermission: "request-review",
-      permissions: { deny: [`read_file(${this.root}/**)`, `write_file(${this.root}/**)`] },
+      permissions: { deny: [`read_file(${normalizedRoot}/**)`, `write_file(${normalizedRoot}/**)`] },
     };
     await fs.writeFile(path.join(cliDir, "settings.json"), JSON.stringify(settings), { flag: "wx", mode: 0o600 })
       .catch((error: NodeJS.ErrnoException) => { if (error.code !== "EEXIST") throw error; });
@@ -295,16 +495,7 @@ export class AntigravityAccounts {
   }
 
   private processEnv(home: string, proxyEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-    return {
-      PATH: process.env.PATH ?? "/usr/bin:/bin",
-      HOME: home,
-      USER: process.env.USER,
-      LOGNAME: process.env.LOGNAME,
-      LANG: process.env.LANG,
-      TMPDIR: os.tmpdir(),
-      AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1",
-      ...proxyEnv,
-    };
+    return buildAntigravityProcessEnv(home, proxyEnv);
   }
 
   private busy(id: string): boolean {
@@ -312,7 +503,7 @@ export class AntigravityAccounts {
   }
 
   async assertReady(id: string): Promise<string> {
-    if (!await findAntigravityExecutableAsync()) throw new Error("Install the Antigravity CLI (agy) on macOS.");
+    if (!await findAntigravityExecutableAsync()) throw new Error(INSTALL_AGY_ERROR);
     if (this.busy(id)) throw new Error("Wait for the Antigravity account operation to finish.");
     const dir = this.accountDir(id);
     if (!await this.connected(dir)) throw new Error("Sign in to this Antigravity account in Settings.");
@@ -415,7 +606,7 @@ export class AntigravityAccounts {
 
   private async readQuota(id: string, generation: string): Promise<AntigravityAccountQuota> {
     const executable = await findAntigravityExecutableAsync();
-    if (!executable) throw new Error("Install the Antigravity CLI (agy) on macOS.");
+    if (!executable) throw new Error(INSTALL_AGY_ERROR);
     const profile = await this.profile(id);
     const proxyEnv = (await this.proxyRoute(id)).env;
     if (profile.proxyMode === "manual" && !proxyEnv.HTTPS_PROXY) {
@@ -427,18 +618,21 @@ export class AntigravityAccounts {
       const tokenPath = path.join(home, ".gemini", TOKEN_PATH);
       await fs.mkdir(path.dirname(tokenPath), { recursive: true, mode: 0o700 });
       await fs.copyFile(path.join(this.accountDir(id), TOKEN_PATH), tokenPath, constants.COPYFILE_EXCL);
-      await fs.chmod(tokenPath, 0o600);
+      if (process.platform !== "win32") await fs.chmod(tokenPath, 0o600);
       await this.assertThreadReady(id, generation);
       const logPath = path.join(home, "usage.log");
+      const target = wrapForWindowsShellScript(executable, [
+        "-p", "/usage", "--output-format", "json", "--print-timeout", "30s", "--sandbox", "--log-file", logPath,
+      ]);
       let stdout: string;
       try {
-        ({ stdout } = await execFileAsync(executable, [
-          "-p", "/usage", "--output-format", "json", "--print-timeout", "30s", "--sandbox", "--log-file", logPath,
-        ], {
+        ({ stdout } = await execFileAsync(target.command, target.args, {
           cwd: home,
           env: { ...this.processEnv(home, proxyEnv), AGY_CLI_DISABLE_AUTO_UPDATE: "true" },
           timeout: 45_000,
-          killSignal: "SIGKILL",
+          ...(process.platform !== "win32" ? { killSignal: "SIGKILL" as const } : {}),
+          windowsHide: true,
+          ...(target.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
           maxBuffer: 1024 * 1024,
         }));
       } catch (error) {
@@ -592,9 +786,15 @@ export class AntigravityAccounts {
     signal?: AbortSignal,
   ): Promise<T> {
     signal?.throwIfAborted();
+    const target = wrapForWindowsShellScript(launch.executable, launch.args);
     const { child } = spawnManagedProcess({
-      command: launch.executable, args: launch.args, env: launch.env, cwd: launch.workspace,
+      command: target.command,
+      args: target.args,
+      env: launch.env,
+      cwd: launch.workspace,
       stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+      ...(target.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
     });
     child.stderr?.resume();
     const lines = createInterface({ input: child.stdout! });
@@ -650,17 +850,7 @@ export class AntigravityAccounts {
     }
     let code = value;
     if (value.startsWith("http://") || value.startsWith("https://")) {
-      const callback = URL.parse(value);
-      const authorization = new URL(login.status.authorizationUrl);
-      const redirect = URL.parse(authorization.searchParams.get("redirect_uri") ?? "");
-      if (!callback || !redirect || callback.origin !== redirect.origin || callback.pathname !== redirect.pathname ||
-        callback.username || callback.password || callback.hash || callback.searchParams.has("error") ||
-        callback.searchParams.get("state") !== authorization.searchParams.get("state") ||
-        callback.searchParams.getAll("code").length !== 1) {
-        throw new Error("The returned URL does not match this Antigravity authorization.");
-      }
-      code = callback.searchParams.get("code") ?? "";
-      if (!code || /\s/u.test(code)) throw new Error("The returned URL has no valid authorization code.");
+      code = extractAntigravityCallbackCode(value, login.status.authorizationUrl);
     }
     const send = login.submit;
     delete login.submit;
@@ -688,7 +878,13 @@ export class AntigravityAccounts {
       if (await this.tokenExists(launch.dir)) throw new Error("Sign out before switching this Antigravity account.");
       if (mode === "browser") {
         attempted = true;
-        await this.browserLogin(login, launch);
+        if (process.platform === "win32") {
+          // Verify isolated file storage before starting the Windows browser login process.
+          await this.withConnection(launch, async () => {}, signal);
+          await this.windowsBrowserLogin(login, await this.launch(login.id, proxyEnv));
+        } else {
+          await this.browserLogin(login, launch);
+        }
       } else if (mode === "code") {
         attempted = true;
         // Check isolated storage before starting the code login process.
@@ -760,14 +956,15 @@ export class AntigravityAccounts {
     let page: AccountBrowserPage | undefined;
     let stopWatching: (() => void) | undefined;
     try {
-      // agy invokes macOS open via PATH. Route just this login subprocess to Mori.
-      await fs.writeFile(path.join(openerDir, "open"), [
+      // agy invokes `open` on macOS and `xdg-open` on Linux via PATH. Route just this login subprocess to Mori.
+      const openerName = resolveAntigravityPosixBrowserOpener();
+      await fs.writeFile(path.join(openerDir, openerName), [
         "#!/bin/sh",
         "umask 077",
-        'printf "%s\\n" "$@" > "$MORI_AGY_AUTH_URL.tmp" && /bin/mv "$MORI_AGY_AUTH_URL.tmp" "$MORI_AGY_AUTH_URL"',
+        'printf "%s\\n" "$@" > "$MORI_AGY_AUTH_URL.tmp" && mv "$MORI_AGY_AUTH_URL.tmp" "$MORI_AGY_AUTH_URL"',
         "",
       ].join("\n"), { mode: 0o700 });
-      const env = { ...launch.env, PATH: `${openerDir}:${launch.env.PATH}`, MORI_AGY_AUTH_URL: urlFile };
+      const env = { ...launch.env, PATH: `${openerDir}${path.delimiter}${launch.env.PATH ?? ""}`, MORI_AGY_AUTH_URL: urlFile };
       await this.withConnection({ ...launch, env }, async (peer, _client, init) => {
         if (!init.authMethods?.some(method => method.id === "oauth-personal")) {
           throw new Error("This agy version does not advertise Google sign-in.");
@@ -811,6 +1008,145 @@ export class AntigravityAccounts {
     }
   }
 
+  private async windowsBrowserLogin(
+    login: Login,
+    launch: Awaited<ReturnType<AntigravityAccounts["launch"]>>,
+  ): Promise<void> {
+    const signal = login.controller.signal;
+    signal.throwIfAborted();
+    const target = wrapForWindowsShellScript(launch.executable, [...launch.args, "--login"]);
+    const { child } = spawnManagedProcess({
+      command: target.command,
+      args: target.args,
+      env: { ...launch.env, SSH_CONNECTION: "127.0.0.1 0 127.0.0.1 0" },
+      cwd: launch.workspace,
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+      ...(target.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+    });
+    const stop = new AbortController();
+    const browserSignal = AbortSignal.any([signal, stop.signal]);
+    let page: AccountBrowserPage | undefined;
+    let stopWatching: (() => void) | undefined;
+    let submittedCode = false;
+    try {
+      let resolveUrl!: (url: URL) => void;
+      let rejectUrl!: (error: Error) => void;
+      const urlPromise = new Promise<URL>((resolve, reject) => {
+        resolveUrl = resolve;
+        rejectUrl = reject;
+      });
+      urlPromise.catch(() => {});
+      const urlTimer = setTimeout(() => {
+        const timeoutError = new Error("Antigravity did not hand off a browser authorization link.");
+        rejectUrl(timeoutError);
+        stop.abort(timeoutError);
+      }, 30_000);
+      let openedUrl = false;
+      const inspect = (stream: NodeJS.ReadableStream) => {
+        let output = "";
+        stream.on("data", (chunk: Buffer) => {
+          if (openedUrl || browserSignal.aborted) return;
+          output = (output + chunk.toString()).slice(-32_768);
+          const match = output.match(/https:\/\/accounts\.google\.com\/[^\s\x1b<>"']+(?=[\s\x1b])/u);
+          if (!match) return;
+          openedUrl = true;
+          clearTimeout(urlTimer);
+          try {
+            resolveUrl(new URL(this.authorizationUrl(match[0])));
+          } catch (error) {
+            rejectUrl(error instanceof Error ? error : new Error("Antigravity did not provide a valid Google authorization URL."));
+          }
+        });
+      };
+      inspect(child.stdout!);
+      inspect(child.stderr!);
+
+      const exitPromise = new Promise<void>((resolve, reject) => {
+        let settled = false;
+        const fail = (error: Error) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(urlTimer);
+          rejectUrl(error);
+          reject(error);
+        };
+        const onAbort = () => {
+          const reason = browserSignal.reason;
+          fail(reason instanceof Error ? reason : new Error("Google browser authorization did not complete."));
+        };
+        browserSignal.addEventListener("abort", onAbort, { once: true });
+        child.once("error", () => fail(new Error("Google browser authorization did not complete.")));
+        child.stdin!.on("error", () => fail(new Error("Google browser authorization did not complete.")));
+        child.once("close", code => {
+          browserSignal.removeEventListener("abort", onAbort);
+          clearTimeout(urlTimer);
+          if (settled) return;
+          settled = true;
+          if (code === 0 && submittedCode) {
+            resolve();
+          } else {
+            const error = new Error("Google browser authorization did not complete.");
+            rejectUrl(error);
+            reject(error);
+          }
+        });
+      });
+
+      exitPromise.catch(() => {});
+      const openBrowserTask = (async () => {
+        const url = await urlPromise;
+        const redirect = URL.parse(url.searchParams.get("redirect_uri") ?? "");
+        if (!redirect || redirect.protocol !== "https:" || redirect.username || redirect.password ||
+          !url.searchParams.get("state")) {
+          throw new Error("Antigravity did not provide a valid Google authorization URL.");
+        }
+        const opened = await this.createLoginPage(login.id, destinationUrl => {
+          const destination = URL.parse(destinationUrl);
+          if (!destination || destination.protocol !== "https:") return false;
+          if (destination.origin === redirect.origin && destination.pathname === redirect.pathname) {
+            if (!submittedCode) {
+              try {
+                const code = extractAntigravityCallbackCode(destinationUrl, url.href);
+                submittedCode = true;
+                child.stdin!.write(`${code}\n`);
+              } catch (error) {
+                stop.abort(error instanceof Error ? error : new Error("Google browser authorization did not complete."));
+              }
+            }
+            return false;
+          }
+          return true;
+        });
+        if (browserSignal.aborted) {
+          await opened.close();
+          browserSignal.throwIfAborted();
+        }
+        page = opened;
+        stopWatching = opened.onClosed(() => {
+          if (!submittedCode) login.controller.abort();
+        });
+        await prepareAccountLoginBrowser(opened);
+        browserSignal.throwIfAborted();
+        await opened.webContents.loadURL(url.href);
+      })();
+      openBrowserTask.catch(error => {
+        stop.abort(error instanceof Error ? error : new Error("Google browser authorization did not complete."));
+      });
+
+      await Promise.all([exitPromise, openBrowserTask]);
+      await launch.verifyStorage();
+    } finally {
+      stop.abort();
+      stopWatching?.();
+      try {
+        await page?.close();
+      } finally {
+        killChildProcessTree(child);
+      }
+    }
+  }
+
   private async waitForBrowserAuthorizationUrl(file: string, signal: AbortSignal): Promise<URL> {
     const deadline = Date.now() + 30_000;
     while (Date.now() < deadline) {
@@ -844,10 +1180,15 @@ export class AntigravityAccounts {
   ): Promise<void> {
     const signal = login.controller.signal;
     signal.throwIfAborted();
+    const target = wrapForWindowsShellScript(launch.executable, [...launch.args, "--login"]);
     const { child } = spawnManagedProcess({
-      command: launch.executable, args: [...launch.args, "--login"],
+      command: target.command,
+      args: target.args,
       env: { ...launch.env, SSH_CONNECTION: "127.0.0.1 0 127.0.0.1 0" },
-      cwd: launch.workspace, stdio: ["pipe", "pipe", "pipe"],
+      cwd: launch.workspace,
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+      ...(target.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
     });
     try {
       await new Promise<void>((resolve, reject) => {

@@ -6578,7 +6578,7 @@ async function registerIpcHandlers(): Promise<void> {
     await antigravityAccounts.assertReady(accountId);
     const executable = await findAntigravityExecutableAsync();
     if (!executable) {
-      throw new Error("Install the Antigravity CLI (agy) on macOS.");
+      throw new Error("Install the Antigravity CLI (agy).");
     }
     const accountDir = antigravityAccounts.resolveAccountDir(accountId);
     if (!accountDir) {

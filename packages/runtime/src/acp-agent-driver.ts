@@ -10,6 +10,7 @@ import {
   killChildProcessTree,
   resolveCursorAgentExecutable,
   spawnCursorAcpProcess,
+  wrapForWindowsShellScript,
 } from "./acp-cursor-agent.js";
 import {
   type AcpEventMapContext,
@@ -1303,13 +1304,16 @@ export class AcpAgentDriver {
     const launch = await input.prepareAntigravity?.();
     if (input.acpAgentId === "antigravity" && !launch) throw new Error("Antigravity account is required.");
     input.signal?.throwIfAborted();
-    const child = launch
+    const launchTarget = launch ? wrapForWindowsShellScript(launch.executable, launch.args) : undefined;
+    const child = launch && launchTarget
       ? spawnManagedProcess({
-          command: launch.executable,
-          args: launch.args,
+          command: launchTarget.command,
+          args: launchTarget.args,
           cwd: input.workspacePath,
           env: launch.env,
           stdio: ["pipe", "pipe", "pipe"],
+          windowsHide: true,
+          ...(launchTarget.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
           ...(this.options.spawnFn ? { spawnFn: this.options.spawnFn } : {}),
         }).child
       : spawnCursorAcpProcess({
