@@ -98,6 +98,7 @@ export interface MoriAssistantSnapshot {
   accounts: OpenAIAccount[];
   customProviders: MoriAssistantCustomProvider[];
   models: Array<{ id: string; label: string }>;
+  workspacePath: string;
   projects: string[];
   tasks: ThreadSummary[];
   computerUse: MoriComputerUseStatus;

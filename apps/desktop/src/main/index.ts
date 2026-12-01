@@ -9044,7 +9044,7 @@ async function registerIpcHandlers(): Promise<void> {
     ...(appIcon ? { icon: appIcon } : {}),
     currentProject: () => currentWorkspace?.path,
     desktopProjects: () => desktopProjects,
-    skills: { discover: () => listDiscoveredSkills() },
+    skills: { discover: (workspacePath) => listDiscoveredSkills(workspacePath) },
     computerUse: new MoriComputerUse({ gateway: computerUseGateway, settings: () => computerUseSettingsStore.get(), imageView: imageViewGateway }),
     mcp: new MoriAssistantMcp(mcpStore, new McpHubGateway()),
     browserSettings: () => browserSettingsStore.get(),

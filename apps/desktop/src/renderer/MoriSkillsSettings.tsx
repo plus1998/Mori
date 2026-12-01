@@ -13,68 +13,56 @@ function desktopApi() {
 }
 
 const keyOf = (skill: SkillInfo) => skill.settingsKey ?? skill.skillFilePath;
-const projectName = (projectPath: string) => projectPath.split(/[\\/]/).filter(Boolean).pop() ?? projectPath;
-
-interface ProjectSkills {
-  projectPath: string;
-  skills: SkillInfo[];
-}
+const normalizePath = (value: string) => value.replace(/[\\/]+$/, "");
 
 export function MoriSkillsSettings({
+  workspacePath,
   selected,
-  projects,
   disabled,
   onToggle,
 }: {
+  workspacePath: string;
   selected: readonly string[];
-  projects: readonly string[];
   disabled: boolean;
   onToggle: (key: string, checked: boolean) => void;
 }) {
   const { t } = useTranslation();
+  const [workspaceSkills, setWorkspaceSkills] = useState<SkillInfo[]>();
   const [globalSkills, setGlobalSkills] = useState<SkillInfo[]>();
-  const [projectSkills, setProjectSkills] = useState<ProjectSkills[]>([]);
   const [loading, setLoading] = useState(false);
-  const [errors, setErrors] = useState<string[]>([]);
+  const [error, setError] = useState("");
   const [query, setQuery] = useState("");
-  const projectsKey = projects.join("\n");
 
   const load = useCallback(async () => {
     setLoading(true);
-    const failures: string[] = [];
-    const message = (caught: unknown) => (caught instanceof Error ? caught.message : String(caught));
     try {
-      try {
-        setGlobalSkills((await desktopApi().listSkills()).userSkills);
-      } catch (caught) {
-        failures.push(message(caught));
-      }
-      const scanned = await Promise.all(
-        projectsKey
-          .split("\n")
-          .filter(Boolean)
-          .map(async (projectPath): Promise<ProjectSkills | undefined> => {
-            try {
-              const result = await desktopApi().listSkills(projectPath);
-              return { projectPath, skills: dedupeSkillsByName(result.projectSkills) };
-            } catch (caught) {
-              failures.push(`${projectName(projectPath)}：${message(caught)}`);
-              return undefined;
-            }
-          }),
+      const result = await desktopApi().listSkills(workspacePath);
+      const expectedRoot = normalizePath(workspacePath);
+      setWorkspaceSkills(
+        dedupeSkillsByName(
+          result.projectSkills.filter(
+            (skill) => !skill.baseDir || normalizePath(skill.baseDir) === expectedRoot,
+          ),
+        ),
       );
-      setProjectSkills(scanned.filter((item): item is ProjectSkills => !!item && item.skills.length > 0));
-      setErrors(failures);
+      setGlobalSkills(result.userSkills);
+      setError("");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
       setLoading(false);
     }
-  }, [projectsKey]);
+  }, [workspacePath]);
 
   useEffect(() => {
     void load();
   }, [load]);
 
   const trimmedQuery = query.trim();
+  const visibleWorkspace = useMemo(
+    () => (workspaceSkills ?? []).filter((skill) => skillMatchesQuery(skill, trimmedQuery)),
+    [workspaceSkills, trimmedQuery],
+  );
   const visibleGlobal = useMemo(
     () => (globalSkills ?? []).filter((skill) => skillMatchesQuery(skill, trimmedQuery)),
     [globalSkills, trimmedQuery],
@@ -87,7 +75,7 @@ export function MoriSkillsSettings({
     () => visibleGlobal.filter((skill) => !selected.includes(keyOf(skill))),
     [visibleGlobal, selected],
   );
-  // Selected but gone from disk: surfaced, never silently dropped.
+  // Selected global Skills gone from disk: surfaced, never silently dropped.
   const missing = useMemo(
     () =>
       globalSkills
@@ -101,22 +89,6 @@ export function MoriSkillsSettings({
         ? missing.filter((key) => key.toLowerCase().includes(trimmedQuery.toLowerCase()))
         : missing,
     [missing, trimmedQuery],
-  );
-  const visibleProjects = useMemo(
-    () =>
-      projectSkills
-        .map((project) => ({
-          ...project,
-          skills: project.skills.filter((skill) =>
-            skillMatchesQuery(skill, trimmedQuery, projectName(project.projectPath)),
-          ),
-        }))
-        .filter((project) => project.skills.length > 0),
-    [projectSkills, trimmedQuery],
-  );
-  const totalProjectSkills = useMemo(
-    () => visibleProjects.reduce((sum, project) => sum + project.skills.length, 0),
-    [visibleProjects],
   );
 
   const renderGroups = (skills: SkillInfo[], interactive: boolean): ReactNode => {
@@ -162,7 +134,7 @@ export function MoriSkillsSettings({
                         />
                       ) : (
                         <span className="mori-skills-readonly">
-                          {t("moriUi.moriAssistant.skillsProjectReadonly")}
+                          {t("moriUi.moriAssistant.skillsWorkspaceAlwaysOn")}
                         </span>
                       )}
                     </div>
@@ -182,11 +154,11 @@ export function MoriSkillsSettings({
       title={t("moriUi.moriAssistant.skills")}
       description={t("moriUi.moriAssistant.skillsHint")}
     >
-      {errors.map((error) => (
-        <p className="mori-error" role="alert" key={error}>
+      {error ? (
+        <p className="mori-error" role="alert">
           {error}
         </p>
-      ))}
+      ) : null}
 
       <div className="mori-skills-toolbar">
         <div className="mori-skills-search-box">
@@ -222,6 +194,32 @@ export function MoriSkillsSettings({
       </div>
 
       <section className="mori-skills-scope">
+        <div className="mori-skills-scope-header">
+          <h3 className="mori-skills-heading" title={workspacePath}>
+            <FolderOpen size={14} aria-hidden />
+            {t("moriUi.moriAssistant.skillsProject")}
+          </h3>
+          {workspaceSkills ? (
+            <span className="mori-skills-scope-meta">{visibleWorkspace.length}</span>
+          ) : null}
+        </div>
+        <p className="mori-settings-note">{t("moriUi.moriAssistant.skillsProjectHint")}</p>
+        {!workspaceSkills ? (
+          <p className="mori-skills-empty">{t("moriUi.moriAssistant.loadingSkills")}</p>
+        ) : visibleWorkspace.length ? (
+          renderGroups(visibleWorkspace, false)
+        ) : (
+          <p className="mori-skills-empty">
+            {t(
+              trimmedQuery
+                ? "moriUi.moriAssistant.skillsNoMatch"
+                : "moriUi.moriAssistant.skillsNoProject",
+            )}
+          </p>
+        )}
+      </section>
+
+      <section className="mori-skills-scope mori-skills-scope-global">
         <div className="mori-skills-scope-header">
           <h3 className="mori-skills-heading">
             <Globe size={14} aria-hidden />
@@ -312,40 +310,6 @@ export function MoriSkillsSettings({
               )}
             </div>
           </div>
-        )}
-      </section>
-
-      <section className="mori-skills-scope mori-skills-scope-project">
-        <div className="mori-skills-scope-header">
-          <h3 className="mori-skills-heading">
-            <FolderOpen size={14} aria-hidden />
-            {t("moriUi.moriAssistant.skillsProject")}
-          </h3>
-          <span className="mori-skills-scope-meta">{totalProjectSkills}</span>
-        </div>
-        <p className="mori-settings-note">{t("moriUi.moriAssistant.skillsProjectHint")}</p>
-        {visibleProjects.length ? (
-          <div className="mori-skills-projects">
-            {visibleProjects.map((project) => (
-              <div className="mori-skills-project" key={project.projectPath}>
-                <div className="mori-skills-bucket-header" title={project.projectPath}>
-                  <span className="mori-skills-bucket-title">
-                    {projectName(project.projectPath)}
-                  </span>
-                  <span className="mori-skills-count">{project.skills.length}</span>
-                </div>
-                {renderGroups(project.skills, false)}
-              </div>
-            ))}
-          </div>
-        ) : (
-          <p className="mori-skills-empty">
-            {t(
-              trimmedQuery
-                ? "moriUi.moriAssistant.skillsNoMatch"
-                : "moriUi.moriAssistant.skillsNoProject",
-            )}
-          </p>
         )}
       </section>
     </SettingsSection>

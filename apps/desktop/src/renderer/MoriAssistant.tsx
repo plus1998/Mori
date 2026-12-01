@@ -611,8 +611,8 @@ export function MoriAssistantSettingsPanel({
         ) : null}
         {tab === "skills" ? (
           <MoriSkillsSettings
+            workspacePath={snapshot.workspacePath}
             selected={settings.skillKeys}
-            projects={snapshot.projects}
             disabled={locked}
             onToggle={setSkillSelected}
           />

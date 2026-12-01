@@ -262,7 +262,7 @@ export class MoriAssistantService {
     this.store = new MoriAssistantStore(path.join(deps.dataDir, "mori-assistant.json"));
     this.workspacePath = path.join(deps.dataDir, "mori-assistant", "workspace");
     this.todos = new MoriAssistantTodos(deps.invoke, (value) => this.taskProjectPath(value));
-    this.skills = new MoriAssistantSkills(deps.skills, () => this.settings.skillKeys);
+    this.skills = new MoriAssistantSkills(deps.skills, this.workspacePath, () => this.settings.skillKeys);
     this.scheduledActions = new MoriScheduledActions({
       store: deps.schedules, conversations: deps.conversations,
       session: id => this.store.state.sessions.some(item => item.threadId === id) ? deps.conversations.getThread(id) : undefined,
@@ -402,6 +402,7 @@ export class MoriAssistantService {
         state.settings.modelSource === "custom"
           ? (customProviders.find((provider) => provider.id === state.settings.providerId)?.models ?? [])
           : this.models,
+      workspacePath: this.workspacePath,
       projects: this.projects(),
       tasks: state.taskIds
         .map((id) => this.deps.conversations.getThread(id))

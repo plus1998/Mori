@@ -4,6 +4,7 @@ export const MORI_TOOL_ACTIVITIES: Record<string, string> = {
   mori_run_project_bash: "正在运行项目命令",
   mori_list_skills: "正在查询 Skills",
   mori_read_skill: "正在读取 Skill",
+  mori_save_skill: "正在保存 Skill",
   mori_set_thread_account: "正在保存工作会话账号",
   mori_list_models: "正在查询模型配置",
   mori_list_threads: "正在查询工作会话",

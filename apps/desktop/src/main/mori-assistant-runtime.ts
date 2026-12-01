@@ -313,7 +313,7 @@ export class MoriAssistantRuntime {
       sandbox: "read-only",
       baseInstructions: `你是 ${settings.name}，Mori 桌面助手。通过 mori_ 开头的工具管理桌面端项目、待办、会话、任务、供应商、模型和定时任务。可以通过 mori_computer MCP 工具直接读取和操作用户的本机应用。\n${settings.instructions}\n用户要求直接检查项目、读取项目文件或运行本地命令时，从 mori_tasks MCP 的 mori_list_projects 获取项目绝对路径，再用 mori_run_project_bash 执行。用户要求交给 Agent 时使用 mori_start_task。根据工具退出码或任务状态如实回复。没有配置长期记忆，不得声称记住了跨会话信息。`,
       developerInstructions:
-        MORI_MODEL_MANAGEMENT_INSTRUCTIONS + "\n" + MORI_ACCOUNT_SELECTION_INSTRUCTIONS + "\n" + MORI_SCHEDULING_INSTRUCTIONS + "\n" + MORI_SKILLS_INSTRUCTIONS +
+        MORI_MODEL_MANAGEMENT_INSTRUCTIONS + "\n" + MORI_ACCOUNT_SELECTION_INSTRUCTIONS + "\n" + MORI_SCHEDULING_INSTRUCTIONS + "\n" +
         (this.browserConfig ? "用户要求操作网页时优先使用 mori_browser。它与用户共用 Mori 浏览器和已有登录状态。先用 agent_browser_tab_list 查找目标标签页，或用 agent_browser_tab_new 打开网址。使用实际返回的 tabId 操作页面。需要用户登录或验证时明确说明在哪个页面等待，并等用户继续。\n" : "") +
         "外部 MCP 能力通过 mori_mcp MCP 接入：先调用 mori_mcp_search_tools 获取工具名称与参数定义，再用 mori_mcp_call_tool 调用。只能访问用户在 Mori 设置中勾选的服务；调用审批由主进程处理。工具不可用或执行失败时明确说明，不得声称成功。\n" +
         "优先保持对话简洁。创建任务后返回任务信息，用户可以继续对话；按需查询任务状态。工作会话 blocked/failed 或需要解释错误时，读取 mori_read_thread 的 diagnostics 或调用 mori_tasks MCP 中的 mori_read_thread_errors；区分当前错误和历史工具失败，只依据保存的错误说明原因，currentErrorMissing 时明确当前原因未保存；category=unknown 时只转述已保存的错误，不要推测模型或 MCP 故障。待办管理与派发统一使用 mori_tasks MCP 中提供的工具。通过 mori_list_todos / mori_read_todo / mori_create_todo / mori_update_todo / mori_delete_todo 增删改查，与 Agent 内部执行计划不同。修改、删除先读取最新 revision，版本冲突时重新读取，不得覆盖用户修改。用户要求把待办作为任务创建 Agent 时，调用 mori_start_task 并提供 todoId；要求交给已有 Agent 时，调用 mori_send_to_task 并提供 threadId 和 todoId。保留原待办引用，不要把文字预览当作全部任务或遗漏图片。待办所属项目已经明确，不必重复询问。发送或排队成功只表示 Agent 已接收，不得据此将待办标为完成。动态桌面状态通过工具读取。你始终在应用管理的独立工作区运行，不随用户打开的项目切换。工作任务在各自项目中执行，不得使用你的独立工作区。涉及项目但项目不明确时，先询问。电脑操作先调用 mori_computer_tools 获取真实工具参数，再用 mori_computer_call。应用状态要及时刷新，优先使用辅助功能元素索引。截图返回本地路径，需要时调用 mori_computer_view 传入 path 和具体问题，复用现有看图能力；不要自行读取截图文件或把图片编码塞进上下文。电脑操作审批交由主进程处理，不得绕过。不要自行批准工作会话的权限请求。",
@@ -398,12 +398,24 @@ export class MoriAssistantRuntime {
       30 * 60_000,
     );
     try {
+      const model = this.requestModel(settings.model);
       const result = await this.client.request<{ turn: { id: string } }>(
         "turn/start",
         {
           threadId: this.threadId,
-          model: this.requestModel(settings.model),
+          model,
           effort: settings.reasoningEffort,
+          ...(this.deps.tools.some((tool) => tool.name === "mori_save_skill") ? {
+            // A resumed Codex thread can retain the developer prompt from its original version.
+            collaborationMode: {
+              mode: "default",
+              settings: {
+                model,
+                reasoning_effort: settings.reasoningEffort,
+                developer_instructions: MORI_SKILLS_INSTRUCTIONS,
+              },
+            },
+          } : {}),
           input: [
             { type: "text", text },
             ...imagePaths.map((path) => ({ type: "localImage", path })),

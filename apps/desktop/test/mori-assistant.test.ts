@@ -429,7 +429,7 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
     currentProject: () => currentProject,
     skills: {
       // Isolated home: never scan the developer's real ~/.agents or ~/.claude Skills.
-      discover: () => listDiscoveredSkills(undefined, { homedir: path.join(root, "skills-home") }),
+      discover: workspacePath => listDiscoveredSkills(workspacePath, { homedir: path.join(root, "skills-home") }),
     },
     computerUse: {
       status: () => ({ enabled: true, available: true, actionApprovalMode: computerMode }),
@@ -625,38 +625,83 @@ test("Mori binds a selected Codex account to a work session without changing the
   } finally { await f.service.close(); f.db.close(); }
 });
 
-test("Mori includes user Skills only when they are selected", async () => {
+test("Mori always enables workspace Skills, saves new ones, and gates global Skills by selection", async () => {
   const f = await fixture();
   try {
-    const writeSkill = async (name: string, description: string) => {
+    expect((await f.service.snapshot()).workspacePath).toBe(f.service.workspacePath);
+    const writeGlobalSkill = async (name: string, description: string) => {
       const directory = path.join(f.root, "skills-home", ".agents", "skills", name);
       await fs.mkdir(path.join(directory, "references"), { recursive: true });
-      await fs.writeFile(path.join(directory, "SKILL.md"), `---\nname: ${name}\ndescription: ${description}\n---\n正文 ${name}\n`);
+      await fs.writeFile(path.join(directory, "SKILL.md"), `---\nname: ${name}\ndescription: ${description}\n---\n全局正文 ${name}\n`);
       await fs.writeFile(path.join(directory, "references", "guide.md"), `引用 ${name}`);
       return `user:agents:${path.join(directory, "SKILL.md")}`;
     };
-    const reportKey = await writeSkill("report-format", "汇报规范");
-    await writeSkill("personal-style", "个人风格");
-    // Nothing selected: nothing is exposed, and reading fails explicitly.
-    expect((await assistantTool(f, "mori_list_skills", {})).output).toEqual({ skills: [], unavailable: [] });
+    const reportKey = await writeGlobalSkill("report-format", "全局汇报规范");
+    await writeGlobalSkill("personal-style", "个人风格");
+    // Nothing in workspace and nothing selected globally: nothing is exposed.
+    expect((await assistantTool(f, "mori_list_skills", {})).output).toEqual({
+      workspacePath: f.service.workspacePath,
+      skills: [],
+      unavailable: [],
+    });
     expect((await assistantTool(f, "mori_read_skill", { name: "report-format" })).status).toBe("failed");
+
+    // Save a Skill directly into Mori's own independent workspace (always enabled, no toggle needed).
+    const saved = await assistantTool(f, "mori_save_skill", {
+      name: "weekly-report",
+      description: "周报规范: 统一格式",
+      body: "# 周报\n\n按模块列出进度。",
+    });
+    expect(saved.output).toMatchObject({ saved: true, name: "weekly-report", source: "workspace", file: "SKILL.md" });
+    const savedRef = await assistantTool(f, "mori_save_skill", {
+      name: "weekly-report",
+      file: "references/template.md",
+      body: "模板内容",
+    });
+    expect(savedRef.output).toMatchObject({ saved: true, name: "weekly-report", file: path.join("references", "template.md") });
+    expect((await assistantTool(f, "mori_save_skill", { name: "../escape", description: "bad", body: "x" })).status).toBe("failed");
+    expect((await assistantTool(f, "mori_save_skill", { name: "weekly-report", file: "../escape.md", body: "x" })).status).toBe("failed");
+    expect((await assistantTool(f, "mori_save_skill", { name: "no-desc", body: "x" })).status).toBe("failed");
+
+    const outside = await temp();
+    const outsideFile = path.join(outside, "SKILL.md");
+    await fs.writeFile(outsideFile, "outside the workspace");
+    const linked = path.join(f.service.workspacePath, ".agents", "skills", "linked");
+    await fs.symlink(outside, linked, "junction");
+    expect((await assistantTool(f, "mori_save_skill", { name: "linked", description: "Linked", body: "overwrite" })).status)
+      .toBe("failed");
+    expect(await fs.readFile(outsideFile, "utf8")).toBe("outside the workspace");
+    await fs.unlink(linked);
+
     const missingKey = `user:agents:${path.join(f.root, "skills-home", ".agents", "skills", "gone", "SKILL.md")}`;
     await f.service.saveSettings({ ...f.service.settings, skillKeys: [reportKey, missingKey] });
     const listed = await assistantTool(f, "mori_list_skills", {});
     expect(listed.output).toMatchObject({
-      skills: [{ name: "report-format", description: "汇报规范" }],
+      workspacePath: f.service.workspacePath,
+      skills: [
+        { name: "weekly-report", description: "周报规范: 统一格式", source: "workspace" },
+        { name: "report-format", description: "全局汇报规范", source: "global" },
+      ],
       unavailable: [missingKey],
     });
-    expect((listed.output as { skills: unknown[] }).skills).toHaveLength(1);
-    const read = await assistantTool(f, "mori_read_skill", { name: "report-format" });
-    expect(read.output).toMatchObject({ name: "report-format", file: "SKILL.md", truncated: false });
-    expect((read.output as { content: string }).content).toContain("正文 report-format");
-    expect((read.output as { files: { files: string[]; truncated: boolean } }).files.truncated).toBe(false);
-    expect((read.output as { files: { files: string[] } }).files.files.sort())
-      .toEqual(["SKILL.md", path.join("references", "guide.md")].sort());
-    const reference = await assistantTool(f, "mori_read_skill", { name: "report-format", file: "references/guide.md" });
-    expect(reference.output).toMatchObject({ content: "引用 report-format" });
-    expect((await assistantTool(f, "mori_read_skill", { name: "report-format", file: "../../../../etc/hosts" })).status).toBe("failed");
+
+    // Workspace Skill overrides same-named global Skill.
+    await assistantTool(f, "mori_save_skill", {
+      name: "report-format",
+      description: "助手专属汇报规范",
+      body: "助手专属正文",
+    });
+    const readWorkspace = await assistantTool(f, "mori_read_skill", { name: "report-format" });
+    expect(readWorkspace.output).toMatchObject({ name: "report-format", source: "workspace", file: "SKILL.md" });
+    expect((readWorkspace.output as { content: string }).content).toContain("助手专属正文");
+
+    const readWeekly = await assistantTool(f, "mori_read_skill", { name: "weekly-report" });
+    expect(readWeekly.output).toMatchObject({ name: "weekly-report", source: "workspace", file: "SKILL.md", truncated: false });
+    expect((readWeekly.output as { files: { files: string[] } }).files.files.sort())
+      .toEqual(["SKILL.md", path.join("references", "template.md")].sort());
+    const reference = await assistantTool(f, "mori_read_skill", { name: "weekly-report", file: "references/template.md" });
+    expect(reference.output).toMatchObject({ content: "模板内容" });
+    expect((await assistantTool(f, "mori_read_skill", { name: "weekly-report", file: "../../../../etc/hosts" })).status).toBe("failed");
     expect((await assistantTool(f, "mori_read_skill", { name: "personal-style" })).status).toBe("failed");
   } finally { await f.service.close(); f.db.close(); }
 });
