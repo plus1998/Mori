@@ -642,3 +642,337 @@ test("同一对话开始新任务后，旧任务的待发完工通知失效", as
     expect(f.wechat.hasSentNotification("new-task")).toBe(true);
   } finally { await f.wechat.close(); }
 });
+
+test("对话进行中收到新微信消息立即中途插入，合并回复使用最新 context_token 且不重跑", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "mori-wechat-steer-"));
+  directories.push(dir);
+  const file = path.join(dir, "state.json");
+  await writeFile(file, JSON.stringify({ token: "token", userId: "user", cursor: "", inbox: [], outbox: [] }));
+  const firstReply = Promise.withResolvers<string>();
+  const secondPoll = Promise.withResolvers<void>();
+  const received: Array<{ id: string; text: string }> = [];
+  const steered: Array<{ id: string; text: string }> = [];
+  const sent: Array<{ client_id: string; context_token: string; item_list: Array<{ text_item?: { text: string } }> }> = [];
+  let polls = 0;
+  globalThis.fetch = (async (input, init) => {
+    const url = String(input);
+    if (url.endsWith("/getupdates")) {
+      polls += 1;
+      if (polls === 1) {
+        return Response.json({
+          msgs: [{ message_id: "101", from_user_id: "user", context_token: "ctx-1", item_list: [{ text_item: { text: "先查项目" } }] }],
+          get_updates_buf: "c1",
+        });
+      }
+      if (polls === 2) {
+        await secondPoll.promise;
+        return Response.json({
+          msgs: [{ message_id: "102", from_user_id: "user", context_token: "ctx-2", item_list: [{ text_item: { text: "顺便查待办" } }] }],
+          get_updates_buf: "c2",
+        });
+      }
+      return new Promise<Response>((_resolve, reject) => {
+        if (init?.signal?.aborted) reject(init.signal.reason);
+        else init?.signal?.addEventListener("abort", () => reject(init.signal.reason), { once: true });
+      });
+    }
+    if (url.endsWith("/getconfig")) return Response.json({ typing_ticket: "ticket" });
+    if (url.endsWith("/sendtyping")) return Response.json({});
+    if (url.endsWith("/sendmessage")) {
+      sent.push((JSON.parse(String(init?.body)) as { msg: (typeof sent)[number] }).msg);
+      return Response.json({});
+    }
+    throw new Error(`unexpected ${url}`);
+  }) as typeof fetch;
+  const wechat = new MoriAssistantWechat(file, {
+    changed() {},
+    receive: async (text, id) => {
+      received.push({ id, text });
+      secondPoll.resolve();
+      return firstReply.promise;
+    },
+    steerIfRunning: async (text, id) => {
+      steered.push({ id, text });
+      return { status: "steered" };
+    },
+  });
+  await wechat.load();
+  await wechat.setEnabled(true);
+  try {
+    await until(() => steered.length === 1);
+    expect(received).toEqual([{ id: "101", text: "先查项目" }]);
+    expect(steered).toEqual([{ id: "102", text: "顺便查待办" }]);
+    firstReply.resolve("项目与待办已一并查好");
+    await until(() => sent.length === 1);
+    // Give any unexpected second drain a chance to surface.
+    await Bun.sleep(30);
+    expect(received).toHaveLength(1);
+    expect(sent).toEqual([
+      expect.objectContaining({
+        client_id: "mori-101",
+        context_token: "ctx-2",
+        item_list: [{ type: 1, text_item: { text: "项目与待办已一并查好" } }],
+      }),
+    ]);
+  } finally {
+    secondPoll.resolve();
+    firstReply.resolve("cleanup");
+    await wechat.close();
+  }
+  const state = JSON.parse(await readFile(file, "utf8"));
+  expect(state.inbox.map((m: { id: string; status: string }) => [m.id, m.status])).toEqual([
+    ["101", "done"],
+    ["102", "done"],
+  ]);
+});
+
+test("同一批次拉取的连续两条微信消息直接中途插入第二条，无需等待下一次拉取", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "mori-wechat-batch-steer-"));
+  directories.push(dir);
+  const file = path.join(dir, "state.json");
+  await writeFile(file, JSON.stringify({ token: "token", userId: "user", cursor: "", inbox: [], outbox: [] }));
+  const firstReply = Promise.withResolvers<string>();
+  const steered: string[] = [];
+  const received: string[] = [];
+  const sent: Array<{ context_token: string; text?: string }> = [];
+  let polls = 0;
+  globalThis.fetch = (async (input, init) => {
+    const url = String(input);
+    if (url.endsWith("/getupdates")) {
+      if (polls++ === 0) {
+        return Response.json({
+          msgs: [
+            { message_id: "201", from_user_id: "user", context_token: "ctx-a", item_list: [{ text_item: { text: "第一句" } }] },
+            { message_id: "202", from_user_id: "user", context_token: "ctx-b", item_list: [{ text_item: { text: "紧跟补一句" } }] },
+          ],
+          get_updates_buf: "c1",
+        });
+      }
+      return new Promise<Response>((_resolve, reject) => {
+        if (init?.signal?.aborted) reject(init.signal.reason);
+        else init?.signal?.addEventListener("abort", () => reject(init.signal.reason), { once: true });
+      });
+    }
+    if (url.endsWith("/getconfig")) return Response.json({ typing_ticket: "ticket" });
+    if (url.endsWith("/sendtyping")) return Response.json({});
+    if (url.endsWith("/sendmessage")) {
+      const msg = (JSON.parse(String(init?.body)) as { msg: { context_token: string; item_list: Array<{ text_item?: { text: string } }> } }).msg;
+      sent.push({ context_token: msg.context_token, text: msg.item_list[0]?.text_item?.text });
+      return Response.json({});
+    }
+    throw new Error(`unexpected ${url}`);
+  }) as typeof fetch;
+  const wechat = new MoriAssistantWechat(file, {
+    changed() {},
+    receive: async (text) => {
+      received.push(text);
+      return firstReply.promise;
+    },
+    steerIfRunning: async (text) => {
+      steered.push(text);
+      return { status: "steered" };
+    },
+  });
+  await wechat.load();
+  await wechat.setEnabled(true);
+  try {
+    await until(() => steered.length === 1);
+    expect(steered).toEqual(["紧跟补一句"]);
+    firstReply.resolve("合并答复");
+    await until(() => sent.length === 1);
+    expect(received).toEqual(["第一句"]);
+    expect(sent).toEqual([{ context_token: "ctx-b", text: "合并答复" }]);
+  } finally {
+    firstReply.resolve("cleanup");
+    await wechat.close();
+  }
+});
+
+test("中途插入带图消息遇 not_steerable 退回排队，下一轮复用已下载图片不重复下载", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "mori-wechat-steer-fallback-"));
+  directories.push(dir);
+  const file = path.join(dir, "state.json");
+  await writeFile(file, JSON.stringify({ token: "token", userId: "user", cursor: "", inbox: [], outbox: [] }));
+  const firstReply = Promise.withResolvers<string>();
+  const secondPoll = Promise.withResolvers<void>();
+  let downloads = 0;
+  let steerAttempts = 0;
+  const received: Array<{ id: string; text: string; imageCount: number }> = [];
+  const sent: string[] = [];
+  let polls = 0;
+  globalThis.fetch = (async (input, init) => {
+    const url = String(input);
+    if (url === fullDownloadUrl) {
+      downloads += 1;
+      return new Response(receivedPng);
+    }
+    if (url.endsWith("/getupdates")) {
+      polls += 1;
+      if (polls === 1) {
+        return Response.json({
+          msgs: [{ message_id: "301", from_user_id: "user", context_token: "ctx-1", item_list: [{ text_item: { text: "先做第一件" } }] }],
+          get_updates_buf: "c1",
+        });
+      }
+      if (polls === 2) {
+        await secondPoll.promise;
+        return Response.json({
+          msgs: [{
+            message_id: "302",
+            from_user_id: "user",
+            context_token: "ctx-2",
+            item_list: [
+              { type: 1, text_item: { text: "附一张图" } },
+              { type: 2, image_item: { media: { full_url: fullDownloadUrl } } },
+            ],
+          }],
+          get_updates_buf: "c2",
+        });
+      }
+      return new Promise<Response>((_resolve, reject) => {
+        if (init?.signal?.aborted) reject(init.signal.reason);
+        else init?.signal?.addEventListener("abort", () => reject(init.signal.reason), { once: true });
+      });
+    }
+    if (url.endsWith("/getconfig")) return Response.json({ typing_ticket: "ticket" });
+    if (url.endsWith("/sendtyping")) return Response.json({});
+    if (url.endsWith("/sendmessage")) {
+      const msg = (JSON.parse(String(init?.body)) as { msg: { item_list: Array<{ text_item?: { text: string } }> } }).msg;
+      sent.push(msg.item_list[0]?.text_item?.text ?? "");
+      return Response.json({});
+    }
+    throw new Error(`unexpected ${url}`);
+  }) as typeof fetch;
+  const wechat = new MoriAssistantWechat(file, {
+    changed() {},
+    receive: async (text, id, images) => {
+      received.push({ id, text, imageCount: images.length });
+      if (id === "301") {
+        secondPoll.resolve();
+        return firstReply.promise;
+      }
+      return "已收到第二条和原图";
+    },
+    steerIfRunning: async () => {
+      steerAttempts += 1;
+      return { status: "not_steerable" };
+    },
+  });
+  await wechat.load();
+  await wechat.setEnabled(true);
+  try {
+    await until(() => steerAttempts === 1);
+    firstReply.resolve("第一件完成");
+    await until(() => sent.length === 2);
+    expect(downloads).toBe(1);
+    expect(received).toEqual([
+      { id: "301", text: "先做第一件", imageCount: 0 },
+      { id: "302", text: "附一张图", imageCount: 1 },
+    ]);
+    expect(sent).toEqual(["第一件完成", "已收到第二条和原图"]);
+  } finally {
+    secondPoll.resolve();
+    firstReply.resolve("cleanup");
+    await wechat.close();
+  }
+});
+
+test("等待审批期间不绕过审批触发中途插入，审批结束后恢复插入；未确认与不确定状态如实报错", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "mori-wechat-steer-honest-"));
+  directories.push(dir);
+  const file = path.join(dir, "state.json");
+  await writeFile(file, JSON.stringify({ token: "token", userId: "user", cursor: "", inbox: [], outbox: [] }));
+  const firstReply = Promise.withResolvers<{ reply: string; unconfirmedSteerIds?: string[] }>();
+  const secondPoll = Promise.withResolvers<void>();
+  const thirdPoll = Promise.withResolvers<void>();
+  const steered: string[] = [];
+  const sent: Array<{ client_id: string; text?: string }> = [];
+  let polls = 0;
+  let approvalAnswered = false;
+  globalThis.fetch = (async (input, init) => {
+    const url = String(input);
+    if (url.endsWith("/getupdates")) {
+      polls += 1;
+      if (polls === 1) {
+        return Response.json({
+          msgs: [{ message_id: "401", from_user_id: "user", context_token: "ctx-1", item_list: [{ text_item: { text: "执行操作" } }] }],
+          get_updates_buf: "c1",
+        });
+      }
+      if (polls === 2) {
+        await secondPoll.promise;
+        return Response.json({
+          msgs: [
+            { message_id: "402", from_user_id: "user", context_token: "ctx-2", item_list: [{ text_item: { text: "允许" } }] },
+            { message_id: "403", from_user_id: "user", context_token: "ctx-3", item_list: [{ text_item: { text: "顺便汇报状态" } }] },
+          ],
+          get_updates_buf: "c2",
+        });
+      }
+      if (polls === 3) {
+        await thirdPoll.promise;
+        return Response.json({
+          msgs: [{ message_id: "404", from_user_id: "user", context_token: "ctx-4", item_list: [{ text_item: { text: "不确定送达消息" } }] }],
+          get_updates_buf: "c3",
+        });
+      }
+      return new Promise<Response>((_resolve, reject) => {
+        if (init?.signal?.aborted) reject(init.signal.reason);
+        else init?.signal?.addEventListener("abort", () => reject(init.signal.reason), { once: true });
+      });
+    }
+    if (url.endsWith("/getconfig")) return Response.json({ typing_ticket: "ticket" });
+    if (url.endsWith("/sendtyping")) return Response.json({});
+    if (url.endsWith("/sendmessage")) {
+      const msg = (JSON.parse(String(init?.body)) as { msg: { client_id: string; item_list: Array<{ text_item?: { text: string } }> } }).msg;
+      sent.push({ client_id: msg.client_id, text: msg.item_list[0]?.text_item?.text });
+      return Response.json({});
+    }
+    throw new Error(`unexpected ${url}`);
+  }) as typeof fetch;
+  const wechat = new MoriAssistantWechat(file, {
+    changed() {},
+    receive: async () => {
+      wechat.setWaitingForInput(true);
+      secondPoll.resolve();
+      return firstReply.promise;
+    },
+    respondIfPending: async (text) => {
+      if (text !== "允许") return false;
+      approvalAnswered = true;
+      wechat.setWaitingForInput(false);
+      return true;
+    },
+    steerIfRunning: async (text, id) => {
+      steered.push(`${id}:${text}`);
+      if (id === "404") return { status: "delivery_unknown", reason: "turn/steer timed out" };
+      thirdPoll.resolve();
+      return { status: "steered" };
+    },
+  });
+  await wechat.load();
+  await wechat.setEnabled(true);
+  try {
+    await until(() => steered.length === 2);
+    expect(approvalAnswered).toBe(true);
+    expect(steered).toEqual(["403:顺便汇报状态", "404:不确定送达消息"]);
+    await until(() => sent.some((item) => item.client_id === "mori-error-404"));
+    expect(sent.find((item) => item.client_id === "mori-error-404")?.text).toContain("中途发送状态未确认");
+    firstReply.resolve({ reply: "主任务已完成", unconfirmedSteerIds: ["403"] });
+    await until(() => sent.some((item) => item.client_id === "mori-error-403"));
+    expect(sent.find((item) => item.client_id === "mori-401")?.text).toBe("主任务已完成");
+    expect(sent.find((item) => item.client_id === "mori-error-403")?.text).toContain("未被模型确认接收");
+  } finally {
+    secondPoll.resolve();
+    thirdPoll.resolve();
+    firstReply.resolve({ reply: "cleanup" });
+    await wechat.close();
+  }
+  const state = JSON.parse(await readFile(file, "utf8"));
+  expect(state.inbox.map((m: { id: string; status: string }) => [m.id, m.status])).toEqual([
+    ["401", "done"],
+    ["402", "done"],
+    ["403", "failed"],
+    ["404", "failed"],
+  ]);
+});

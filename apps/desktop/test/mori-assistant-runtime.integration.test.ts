@@ -240,6 +240,143 @@ text(await tools[save.name](${JSON.stringify(callArgs)}));`,
   }
 }, 30_000);
 
+realCodexTest("isolated Mori Codex injects mid-turn WeChat text and image via turn/steer", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "mori-codex-steer-"));
+  const imagePath = path.join(root, "steer.png");
+  await fs.writeFile(
+    imagePath,
+    Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAD0lEQVR4nGNgKP+EQMRxADvSFpGmw3yXAAAAAElFTkSuQmCC", "base64"),
+  );
+  const firstDelta = Promise.withResolvers<void>();
+  const releaseFirst = Promise.withResolvers<void>();
+  const requests: unknown[] = [];
+  const consumedSteers: string[] = [];
+  const interruptedItems: string[] = [];
+  const finals: Array<{ id: string; text: string }> = [];
+  const encoder = new TextEncoder();
+  let firstCancelled = false;
+  const upstream = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: async (request) => {
+      const body = (await request.json()) as { model: string; input: unknown[] };
+      const index = requests.push(body.input);
+      const first = index === 1;
+      const prefix = first ? "First partial " : "Steered final answer.";
+      const text = first ? `${prefix}done.` : prefix;
+      const item = {
+        id: `msg_steer_${index}`,
+        type: "message",
+        role: "assistant",
+        phase: first ? "commentary" : "final_answer",
+      };
+      const done = { ...item, status: "completed", content: [{ type: "output_text", text, annotations: [] }] };
+      const response = {
+        id: `resp_steer_${index}`,
+        object: "response",
+        model: body.model,
+        status: "completed",
+        output: [done],
+        usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 },
+      };
+      return new Response(
+        new ReadableStream({
+          async start(controller) {
+            const send = (type: string, payload: Record<string, unknown>) => {
+              controller.enqueue(encoder.encode(`event: ${type}\ndata: ${JSON.stringify({ type, ...payload })}\n\n`));
+            };
+            send("response.created", { response: { ...response, status: "in_progress", output: [] } });
+            send("response.output_item.added", {
+              output_index: 0,
+              item: { ...item, status: "in_progress", content: [] },
+            });
+            send("response.output_text.delta", {
+              output_index: 0,
+              content_index: 0,
+              item_id: item.id,
+              delta: prefix,
+            });
+            if (first) {
+              await releaseFirst.promise;
+              if (firstCancelled) return;
+              send("response.output_text.delta", {
+                output_index: 0,
+                content_index: 0,
+                item_id: item.id,
+                delta: text.slice(prefix.length),
+              });
+            }
+            send("response.output_item.done", { output_index: 0, item: done });
+            send("response.completed", { response });
+            controller.close();
+          },
+          cancel() {
+            if (first) firstCancelled = true;
+          },
+        }),
+        { headers: { "content-type": "text/event-stream" } },
+      );
+    },
+  });
+  const settings = {
+    ...DEFAULT_MORI_ASSISTANT_SETTINGS,
+    modelSource: "custom" as const,
+    providerId: "custom",
+    model: "custom-model",
+  };
+  const runtime = new MoriAssistantRuntime({
+    executable: process.env.CODEX_EXECUTABLE?.trim() || path.resolve("apps/desktop/node_modules/.bin/codex"),
+    home: path.join(root, "codex"),
+    cwd: path.join(root, "workspace"),
+    connection: {
+      type: "custom",
+      providerId: settings.providerId,
+      apiCompat: "openai_responses",
+      gatewayBaseUrl: `http://127.0.0.1:${upstream.port}/v1`,
+    },
+    resolveSystemProxy: async () => "DIRECT",
+    tools: [],
+    callTool: async () => {
+      throw new Error("No tools expected");
+    },
+    onText: (id, text, final) => {
+      if (!final && id === "msg_steer_1") firstDelta.resolve();
+      if (final) finals.push({ id, text });
+    },
+    onActivity: () => {},
+    onItemInterrupted: (itemId) => interruptedItems.push(itemId),
+    onSteerConsumed: (clientUserMessageId) => consumedSteers.push(clientUserMessageId),
+  });
+  try {
+    await runtime.openThread(settings);
+    const turn = runtime.send("Initial WeChat request", settings, "wechat", [], "mori-user-1");
+    await firstDelta.promise;
+    expect(runtime.canSteer).toBe(true);
+    const steered = await runtime.steer(
+      "Mid-turn WeChat addition",
+      "wechat",
+      [imagePath],
+      "mori-user-2",
+      "mori-user-2",
+    );
+    expect(steered.turnId).toBeTruthy();
+    releaseFirst.resolve();
+    await turn;
+    expect(requests).toHaveLength(2);
+    const secondPayload = JSON.stringify(requests[1]);
+    expect(secondPayload).toContain("Mid-turn WeChat addition");
+    expect(secondPayload).toContain("mori-user-2");
+    expect(secondPayload).toContain("image/png");
+    expect(consumedSteers).toEqual(["mori-user-2"]);
+    expect(finals.at(-1)).toEqual({ id: "msg_steer_2", text: "Steered final answer." });
+  } finally {
+    releaseFirst.resolve();
+    await runtime.close();
+    upstream.stop(true);
+    await fs.rm(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
 function completedStream(apiCompat: ChatApiCompat): string {
   const event = (type: string, data: unknown) => `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
   if (apiCompat === "openai_chat_completions") {

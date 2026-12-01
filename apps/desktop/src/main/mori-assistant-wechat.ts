@@ -94,6 +94,24 @@ export function parseWechatJson(raw: string): Record<string, unknown> {
   return value;
 }
 
+export interface WechatReceiveResult {
+  reply: string;
+  unconfirmedSteerIds?: string[];
+}
+
+export type WechatSteerResult =
+  | { status: "steered" }
+  | { status: "duplicate" }
+  | { status: "not_steerable" }
+  | { status: "delivery_unknown"; reason: string };
+
+interface ActiveWechatBatch {
+  generation: number;
+  userId: string;
+  steeredMessages: WechatMessage[];
+  latestContextToken: string;
+}
+
 export class MoriAssistantWechat {
   private state: WechatState = { cursor: "", inbox: [], outbox: [] };
   private writes: Promise<void> = Promise.resolve();
@@ -103,6 +121,10 @@ export class MoriAssistantWechat {
   private enabled = false;
   private generation = 0;
   private drainWork: Promise<void> | undefined;
+  private steerWork: Promise<void> | undefined;
+  private answeringMessageId: string | undefined;
+  private activeBatch: ActiveWechatBatch | undefined;
+  private readonly downloadedImages = new Map<string, PersistedPromptImage[]>();
   private binding: AbortController | undefined;
   private typing: MoriWechatTyping | undefined;
   private waitingForInput = false;
@@ -115,8 +137,9 @@ export class MoriAssistantWechat {
     private readonly file: string,
     private readonly deps: {
       changed(): void;
-      receive(text: string, id: string, images: PersistedPromptImage[]): Promise<string>;
+      receive(text: string, id: string, images: PersistedPromptImage[]): Promise<string | WechatReceiveResult>;
       respondIfPending?(text: string): Promise<boolean>;
+      steerIfRunning?(text: string, id: string, images: PersistedPromptImage[]): Promise<WechatSteerResult>;
       canSendFollowNotification?(threadId: string, requestId: string | undefined): boolean;
       typingDiagnostic?: WechatTypingDiagnostic;
     },
@@ -366,6 +389,8 @@ export class MoriAssistantWechat {
         await this.stopTyping("rebind");
         this.feedbackError = undefined;
         this.generation += 1;
+        this.activeBatch = undefined;
+        this.downloadedImages.clear();
         this.state = {
           token: result.bot_token,
           userId: result.ilink_user_id,
@@ -410,8 +435,19 @@ export class MoriAssistantWechat {
   }
 
   setWaitingForInput(waiting: boolean): void {
+    const wasWaiting = this.waitingForInput;
     this.waitingForInput = waiting;
     this.typing?.setWaiting(waiting);
+    if (
+      wasWaiting &&
+      !waiting &&
+      !this.answeringMessageId &&
+      this.draining &&
+      this.controller &&
+      !this.controller.signal.aborted
+    ) {
+      this.scheduleSteer(this.controller.signal);
+    }
   }
 
   private async stopTyping(reason: string): Promise<void> {
@@ -495,16 +531,26 @@ export class MoriAssistantWechat {
         if (typeof data.get_updates_buf === "string" && data.get_updates_buf)
           this.state.cursor = data.get_updates_buf;
         await this.save(); // Cursor and inbound queue are committed together before processing.
-        if (this.draining && this.deps.respondIfPending) {
-          for (const message of this.state.inbox) {
-            // A picture or caption must not be consumed as an answer to a pending approval.
-            if (message.status !== "queued" || !message.text.trim() || message.images?.length) continue;
-            if (await this.deps.respondIfPending(message.text)) {
-              message.status = "done";
-              await this.save();
-              break;
+        if (this.draining) {
+          if (this.deps.respondIfPending) {
+            for (const message of this.state.inbox) {
+              // A picture or caption must not be consumed as an answer to a pending approval.
+              if (message.status !== "queued" || !message.text.trim() || message.images?.length) continue;
+              this.answeringMessageId = message.id;
+              let answered = false;
+              try {
+                answered = await this.deps.respondIfPending(message.text);
+              } finally {
+                this.answeringMessageId = undefined;
+              }
+              if (answered) {
+                message.status = "done";
+                await this.save();
+                break;
+              }
             }
           }
+          if (!this.waitingForInput) this.scheduleSteer(controller.signal);
         }
         this.update({ status: "connected" });
         failures = 0;
@@ -521,13 +567,150 @@ export class MoriAssistantWechat {
     }
   }
 
+  private async downloadMessageImages(
+    message: WechatMessage,
+    signal: AbortSignal,
+  ): Promise<PersistedPromptImage[]> {
+    const images: PersistedPromptImage[] = [];
+    for (const image of message.images ?? []) {
+      const { bytes, mediaType } = await downloadWechatImage(image, signal);
+      signal.throwIfAborted();
+      try {
+        images.push(await this.imageStore.persistImageBytes(bytes, mediaType));
+      } catch (cause) {
+        const code = (cause as NodeJS.ErrnoException).code;
+        throw new Error(`微信图片保存失败${code ? `（${code}）` : ""}。`, { cause });
+      }
+    }
+    return images;
+  }
+
+  private scheduleSteer(signal: AbortSignal): void {
+    if (!this.deps.steerIfRunning || !this.draining || !this.activeBatch || this.waitingForInput) return;
+    if (this.steerWork) return;
+    const work = this.steerQueuedMessages(signal).finally(() => {
+      if (this.steerWork === work) this.steerWork = undefined;
+    });
+    this.steerWork = work;
+  }
+
+  private async steerQueuedMessages(signal: AbortSignal): Promise<void> {
+    const generation = this.generation;
+    while (
+      this.draining &&
+      this.enabled &&
+      !signal.aborted &&
+      !this.waitingForInput &&
+      generation === this.generation
+    ) {
+      const batch = this.activeBatch;
+      if (!batch || batch.generation !== generation || !this.deps.steerIfRunning) break;
+      const message = this.state.inbox.find(
+        (item) =>
+          item.status === "queued" &&
+          item.id !== this.answeringMessageId &&
+          item.userId === batch.userId &&
+          Boolean(item.text.trim() || item.images?.length),
+      );
+      if (!message) break;
+      message.status = "running";
+      await this.save();
+      if (generation !== this.generation) return;
+      let images: PersistedPromptImage[];
+      try {
+        images = this.downloadedImages.get(message.id) ?? (await this.downloadMessageImages(message, signal));
+        if (generation !== this.generation) return;
+        if (images.length) {
+          signal.throwIfAborted();
+          this.downloadedImages.set(message.id, images);
+        }
+      } catch (error) {
+        if (generation !== this.generation) return;
+        if (signal.aborted && message.images?.length) {
+          message.status = "queued";
+          await this.save();
+          return;
+        }
+        delete message.images;
+        this.downloadedImages.delete(message.id);
+        message.status = "failed";
+        message.error = error instanceof Error ? error.message : String(error);
+        this.state.outbox.push({
+          id: `mori-error-${message.id}`,
+          userId: message.userId,
+          contextToken: message.contextToken,
+          text: `Mori 处理未完成：${message.error}`,
+        });
+        await this.save();
+        await this.flushOutbox();
+        continue;
+      }
+      try {
+        const outcome = await this.deps.steerIfRunning(message.text, message.id, images);
+        if (generation !== this.generation) return;
+        if (outcome.status === "steered") {
+          delete message.images;
+          this.downloadedImages.delete(message.id);
+          if (this.activeBatch === batch) {
+            batch.steeredMessages.push(message);
+            batch.latestContextToken = message.contextToken;
+          } else if (message.status === "running") {
+            message.status = "done";
+          }
+          await this.save();
+          continue;
+        }
+        if (outcome.status === "duplicate") {
+          delete message.images;
+          this.downloadedImages.delete(message.id);
+          message.status = "done";
+          await this.save();
+          continue;
+        }
+        if (outcome.status === "delivery_unknown") {
+          delete message.images;
+          this.downloadedImages.delete(message.id);
+          message.status = "failed";
+          message.error = `中途发送状态未确认，为避免重复执行未自动重试：${outcome.reason}`;
+          this.state.outbox.push({
+            id: `mori-error-${message.id}`,
+            userId: message.userId,
+            contextToken: message.contextToken,
+            text: `Mori 处理未完成：${message.error}`,
+          });
+          await this.save();
+          await this.flushOutbox();
+          continue;
+        }
+        message.status = "queued";
+        await this.save();
+        break;
+      } catch (error) {
+        if (generation !== this.generation) return;
+        delete message.images;
+        this.downloadedImages.delete(message.id);
+        message.status = "failed";
+        message.error = error instanceof Error ? error.message : String(error);
+        this.state.outbox.push({
+          id: `mori-error-${message.id}`,
+          userId: message.userId,
+          contextToken: message.contextToken,
+          text: `Mori 处理未完成：${message.error}`,
+        });
+        await this.save();
+        await this.flushOutbox();
+      }
+    }
+  }
+
   private async drain(signal: AbortSignal): Promise<void> {
     if (this.draining) return;
     this.draining = true;
     const generation = this.generation;
     try {
-      for (const message of this.state.inbox) {
-        if (message.status !== "queued" || !this.enabled) continue;
+      while (this.enabled && generation === this.generation) {
+        const message = this.state.inbox.find((item) => item.status === "queued");
+        if (!message) break;
         message.status = "running";
         await this.save();
         if (generation !== this.generation) return;
@@ -558,36 +741,56 @@ export class MoriAssistantWechat {
             : undefined;
         this.typing = typing;
         typing?.setWaiting(this.waitingForInput);
+        const batch: ActiveWechatBatch = {
+          generation,
+          userId: message.userId,
+          steeredMessages: [],
+          latestContextToken: message.contextToken,
+        };
         let cleanup: Promise<void> | undefined;
         try {
-          const images: PersistedPromptImage[] = [];
-          for (const image of message.images ?? []) {
-            const { bytes, mediaType } = await downloadWechatImage(image, signal);
-            signal.throwIfAborted();
-            try {
-              images.push(await this.imageStore.persistImageBytes(bytes, mediaType));
-            } catch (cause) {
-              const code = (cause as NodeJS.ErrnoException).code;
-              throw new Error(`微信图片保存失败${code ? `（${code}）` : ""}。`, { cause });
-            }
-          }
+          const images = this.downloadedImages.get(message.id) ?? (await this.downloadMessageImages(message, signal));
+          this.downloadedImages.delete(message.id);
           if (generation !== this.generation) return;
           if (images.length) signal.throwIfAborted();
           delete message.images;
-          const reply = supported
+          if (supported) {
+            this.activeBatch = batch;
+            if (!this.waitingForInput) this.scheduleSteer(signal);
+          }
+          const received = supported
             ? await this.deps.receive(message.text, message.id, images)
             : "Mori 暂不支持这类微信消息，请发送文字、图片或微信已转写的语音。";
+          this.activeBatch = undefined;
+          const reply = typeof received === "string" ? received : received.reply;
+          const unconfirmed = new Set(typeof received === "string" ? [] : (received.unconfirmedSteerIds ?? []));
           cleanup = typing?.stop("reply-ready");
           if (generation !== this.generation) return;
           if (!reply.trim()) throw new Error("助手没有生成可发送的文字回复，请在桌面端检查任务状态。");
           this.state.outbox.push({
             id: `mori-${message.id}`,
             userId: message.userId,
-            contextToken: message.contextToken,
+            contextToken: batch.latestContextToken,
             text: reply,
           });
           message.status = "done";
+          for (const steered of batch.steeredMessages) {
+            if (!unconfirmed.has(steered.id)) steered.status = "done";
+          }
+          for (const unconfirmedId of unconfirmed) {
+            const item = this.state.inbox.find((entry) => entry.id === unconfirmedId);
+            if (!item) continue;
+            item.status = "failed";
+            item.error = "这条中途发送的消息在上一轮结束前未被模型确认接收，请检查上述回复后决定是否重新发送。";
+            this.state.outbox.push({
+              id: `mori-error-${item.id}`,
+              userId: item.userId,
+              contextToken: item.contextToken,
+              text: `Mori 提醒：${item.error}`,
+            });
+          }
         } catch (error) {
+          this.activeBatch = undefined;
           cleanup = typing?.stop("processing-failed");
           if (generation !== this.generation) return;
           if (signal.aborted && message.images?.length) {
@@ -596,15 +799,21 @@ export class MoriAssistantWechat {
             return;
           }
           delete message.images;
+          this.downloadedImages.delete(message.id);
           message.status = "failed";
           message.error = error instanceof Error ? error.message : String(error);
+          for (const steered of batch.steeredMessages) {
+            steered.status = "failed";
+            steered.error = message.error;
+          }
           this.state.outbox.push({
             id: `mori-error-${message.id}`,
             userId: message.userId,
-            contextToken: message.contextToken,
+            contextToken: batch.latestContextToken,
             text: `Mori 处理未完成：${message.error}`,
           });
         } finally {
+          if (this.activeBatch === batch) this.activeBatch = undefined;
           // Stop renewal immediately, but never hold the reply behind presence cleanup.
           cleanup ??= typing?.stop();
           void cleanup?.then(() => {
@@ -615,10 +824,13 @@ export class MoriAssistantWechat {
         await this.flushOutbox();
         // A previous cancel must not clear the next message's typing state.
         await cleanup;
+        // Wait for any in-flight steer attempt to settle (e.g. restoring queued state) before picking next message.
+        await this.steerWork;
       }
     } catch (error) {
       this.update({ status: "error", error: error instanceof Error ? error.message : String(error) });
     } finally {
+      this.activeBatch = undefined;
       this.draining = false;
     }
   }
@@ -696,6 +908,8 @@ export class MoriAssistantWechat {
   async disconnect(): Promise<void> {
     this.binding?.abort();
     this.generation += 1;
+    this.activeBatch = undefined;
+    this.downloadedImages.clear();
     await this.setEnabled(false);
     this.state = { cursor: "", inbox: [], outbox: [] };
     this.feedbackError = undefined;
@@ -774,6 +988,7 @@ export class MoriAssistantWechat {
   async close(): Promise<void> {
     this.binding?.abort();
     await this.setEnabled(false);
+    await this.steerWork;
     await this.drainWork;
     await this.flushWork;
     await Promise.allSettled([...this.enqueueWork.values()]);
