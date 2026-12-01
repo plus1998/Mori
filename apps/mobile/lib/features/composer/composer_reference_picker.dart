@@ -299,6 +299,7 @@ class _ComposerReferencePickerState
                                 'imageGeneration' =>
                                   l10n.composerImageGeneration,
                                 'computerUse' => l10n.composerComputerUse,
+                                'asr' => l10n.composerSpeechRecognition,
                                 'tts' => l10n.composerReferencesSpeech,
                                 _ => item.label,
                               }
@@ -422,6 +423,7 @@ String _kindLabel(AppLocalizations l10n, String? kind) => switch (kind) {
   'conversation' => l10n.composerReferencesConversation,
   'integration' => l10n.composerIntegrations,
   'todo' => l10n.todosTitle,
+  'plan' => l10n.approvalPlan,
   'mcp' => 'MCP',
   'subagent' => l10n.composerSubagents,
   _ => l10n.composerReferencesAll,
@@ -436,10 +438,12 @@ IconData _referenceIcon(ComposerReference reference) =>
         'browser' => EcoIcons.browser,
         'imageGeneration' => EcoIcons.image,
         'computerUse' => EcoIcons.computer,
+        'asr' => EcoIcons.mic,
         'tts' => EcoIcons.volume2,
         _ => EcoIcons.tool,
       },
       'todo' => EcoIcons.todos,
+      'plan' => EcoIcons.todos,
       'mcp' => EcoIcons.mcp,
       'subagent' => EcoIcons.subagents,
       _ => Icons.alternate_email_rounded,

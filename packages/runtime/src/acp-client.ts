@@ -18,7 +18,7 @@ import {
   parseAcpFsReadRequest,
   parseAcpFsWriteRequest,
 } from "./acp-fs.js";
-import type { AcpJsonRpcPeer } from "./acp-jsonrpc.js";
+import type { AcpJsonRpcPeer, JsonRpcId, JsonRpcRequest } from "./acp-jsonrpc.js";
 import type { AcpMcpServer } from "./acp-mcp.js";
 import {
   parseAcpPermissionRequest,
@@ -39,6 +39,9 @@ import {
   type AcpCreatePlanHandler,
   type AcpCreatePlanOutcome,
   type AcpCreatePlanRequest,
+  type AcpElicitationHandler,
+  type AcpElicitationOutcome,
+  type AcpElicitationRequest,
   type AcpInitializeResult,
   type AcpNewSessionResult,
   type AcpPermissionHandler,
@@ -60,24 +63,27 @@ export class AcpClient {
   private readonly clientInfo: AcpClientInfo;
   private readonly onCreatePlan: AcpCreatePlanHandler | undefined;
   private readonly onAskQuestion: AcpAskQuestionHandler | undefined;
+  private readonly onElicitation: AcpElicitationHandler | undefined;
   private readonly onRequestPermission: AcpPermissionHandler | undefined;
   private readonly fsHandler: import("./acp-fs.js").AcpFsHandler | undefined;
   private readonly onTask: AcpTaskHandler | undefined;
   private readonly onUpdateTodos: AcpUpdateTodosHandler | undefined;
   private readonly onGenerateImage: AcpGenerateImageHandler | undefined;
   private initializeResult: AcpInitializeResult | undefined;
+  private activeSessionId: string | undefined;
 
   constructor(options: AcpClientOptions) {
     this.peer = options.peer;
     this.clientInfo = options.clientInfo ?? DEFAULT_CLIENT_INFO;
     this.onCreatePlan = options.onCreatePlan;
     this.onAskQuestion = options.onAskQuestion;
+    this.onElicitation = options.onElicitation;
     this.onRequestPermission = options.onRequestPermission;
     this.fsHandler = options.fsHandler;
     this.onTask = options.onTask;
     this.onUpdateTodos = options.onUpdateTodos;
     this.onGenerateImage = options.onGenerateImage;
-    this.peer.onRequest((request) => this.handleIncomingRequest(request));
+    this.peer.onRequest((request, signal) => this.handleIncomingRequest(request, signal));
     this.bindCursorExtensionNotifications();
   }
 
@@ -86,7 +92,7 @@ export class AcpClient {
       protocolVersion: ACP_PROTOCOL.protocolVersion,
       // Empty fs/terminal capabilities: Cursor uses its own FS.
       // session/request_permission is answered by Eco (or auto-allow when no handler).
-      clientCapabilities: {},
+      clientCapabilities: this.onElicitation ? { elicitation: { form: {} } } : {},
       clientInfo: this.clientInfo,
     });
     if (!isRecord(result) || typeof result.protocolVersion !== "number") {
@@ -112,7 +118,9 @@ export class AcpClient {
     if (!isRecord(result) || typeof result.sessionId !== "string") {
       throw new Error("ACP session/new returned no sessionId");
     }
-    return { ...(result as AcpNewSessionResult) };
+    const session = { ...(result as AcpNewSessionResult) };
+    this.activeSessionId = session.sessionId;
+    return session;
   }
 
   /**
@@ -139,6 +147,7 @@ export class AcpClient {
         },
         { idleTimeoutMs: ACP_IDLE_TIMEOUT_MS },
       );
+      this.activeSessionId = input.sessionId;
       return isRecord(result) ? result : {};
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -171,6 +180,10 @@ export class AcpClient {
       const message = error instanceof Error ? error.message : String(error);
       throw new Error(`session/set_model modelId=${JSON.stringify(input.modelId)}: ${message}`);
     }
+  }
+
+  async setConfigOption(input: { sessionId: string; configId: string; value: string }): Promise<unknown> {
+    return this.peer.request(ACP_PROTOCOL.methods.sessionSetConfigOption, input);
   }
 
   async prompt(input: { sessionId: string; prompt: unknown }): Promise<unknown> {
@@ -225,9 +238,12 @@ export class AcpClient {
     });
   }
 
-  private async handleIncomingRequest(request: { method: string; params?: unknown }): Promise<unknown> {
+  private async handleIncomingRequest(request: JsonRpcRequest, signal: AbortSignal): Promise<unknown> {
     if (request.method === ACP_PROTOCOL.clientMethods.sessionRequestPermission) {
       return this.resolvePermission(request.params);
+    }
+    if (request.method === ACP_PROTOCOL.clientMethods.elicitationCreate) {
+      return this.resolveElicitation(request.params, request.id, signal);
     }
     if (isCursorMethod(request.method, ACP_PROTOCOL.clientMethods.cursorCreatePlan)) {
       return {
@@ -318,6 +334,60 @@ export class AcpClient {
       );
     }
     return this.onRequestPermission(parsed);
+  }
+
+  private async resolveElicitation(
+    params: unknown,
+    jsonRpcRequestId: JsonRpcId,
+    signal: AbortSignal,
+  ): Promise<AcpElicitationOutcome> {
+    if (!this.onElicitation) {
+      throw Object.assign(new Error("ACP elicitation/create form mode was not advertised"), { code: -32602 });
+    }
+    if (
+      !isRecord(params) ||
+      params.mode !== "form" ||
+      typeof params.sessionId !== "string" ||
+      !params.sessionId.trim() ||
+      typeof params.message !== "string" ||
+      !isRecord(params.requestedSchema) ||
+      params.requestedSchema.type !== "object"
+    ) {
+      throw Object.assign(new Error("ACP elicitation/create has invalid form parameters"), { code: -32602 });
+    }
+    if (!this.activeSessionId || params.sessionId !== this.activeSessionId) {
+      throw Object.assign(new Error("ACP elicitation/create sessionId does not match the active session"), {
+        code: -32602,
+      });
+    }
+
+    const request: AcpElicitationRequest = {
+      jsonRpcRequestId,
+      sessionId: params.sessionId,
+      mode: "form",
+      message: params.message,
+      requestedSchema: params.requestedSchema,
+      ...(typeof params.toolCallId === "string" ? { toolCallId: params.toolCallId } : {}),
+      signal,
+    };
+    if (signal.aborted) return { action: "cancel" };
+
+    let removeAbortListener = () => {};
+    const aborted = new Promise<AcpElicitationOutcome>((resolve) => {
+      const onAbort = () => resolve({ action: "cancel" });
+      signal.addEventListener("abort", onAbort, { once: true });
+      removeAbortListener = () => signal.removeEventListener("abort", onAbort);
+      if (signal.aborted) onAbort();
+    });
+    const onElicitation = this.onElicitation;
+    const handlerPromise = Promise.resolve().then(() => onElicitation(request));
+    // Prevent unhandled rejection if abort wins the race and the handler rejects later.
+    handlerPromise.catch(() => {});
+    try {
+      return await Promise.race([handlerPromise, aborted]);
+    } finally {
+      removeAbortListener();
+    }
   }
 
   private async resolveCreatePlan(params: unknown): Promise<AcpCreatePlanOutcome> {

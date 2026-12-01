@@ -10,6 +10,7 @@ import type {
   OpenAIAccountDetails,
   OpenAIAccountImageQuota,
 } from "../src/shared/openai-account";
+import { CHATGPT_WEB_IMAGE_MODELS_PATH } from "../src/main/chatgpt-web-image-model-catalog";
 
 const png = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a9xkAAAAASUVORK5CYII=",
@@ -30,6 +31,9 @@ function account(id: string, plan = "plus", enabled = true): OpenAIAccountDetail
     imageGenerationEnabled: enabled,
     authJson: JSON.stringify({ tokens: { access_token: `header.${claims}.signature`, account_id: id } }),
   };
+}
+function codex(signal?: AbortSignal) {
+  return { signal, route: "codex" as const, chatModel: "gpt-6.1-sol", imageModel: "gpt-image-2.6-flare" };
 }
 function imageResponse(): Response {
   const raw =
@@ -57,6 +61,37 @@ function imageResponse(): Response {
     { headers: { "content-type": "text/event-stream" } },
   );
 }
+
+test("Web model discovery uses the refreshed Free account's image transport and closes it on HTTP failure", async () => {
+  const item = account("free", "free");
+  let refreshed = false;
+  let closed = 0;
+  const requests: string[] = [];
+  let status = 200;
+  const service = new CodexImageService({
+    listAccounts: async () => [],
+    ensureAccountCredentials: async (id) => { expect(id).toBe("free"); refreshed = true; },
+    getAccountDetails: async () => { expect(refreshed).toBe(true); return item; },
+    saveImageQuota: () => {},
+  }, async (connected) => {
+    expect(connected.id).toBe("free");
+    return {
+      close: () => { closed++; },
+      fetch: async (path, init) => {
+        requests.push(path);
+        expect(init.body).toBeUndefined();
+        expect(new Headers(init.headers).get("authorization")).toBe(`Bearer ${JSON.parse(item.authJson!).tokens.access_token}`);
+        expect(new Headers(init.headers).get("X-OpenAI-Target-Path")).toBe(CHATGPT_WEB_IMAGE_MODELS_PATH);
+        return Response.json({ models: [] }, { status });
+      },
+    };
+  });
+  expect(await service.queryWebModels("free", new AbortController().signal)).toEqual({ models: [] });
+  status = 401;
+  await expect(service.queryWebModels("free", new AbortController().signal)).rejects.toThrow("HTTP 401");
+  expect(requests).toEqual([CHATGPT_WEB_IMAGE_MODELS_PATH, CHATGPT_WEB_IMAGE_MODELS_PATH]);
+  expect(closed).toBe(2);
+});
 function harness(
   items = [account("A"), account("B"), account("disabled", "plus", false), account("free", "free")],
 ) {
@@ -113,30 +148,62 @@ test("upstream SSE failure is surfaced instead of returning an empty success", a
 });
 test("each image rotates enabled paid accounts and disabling an account takes effect", async () => {
   const h = harness();
-  expect(await h.service.generate({ prompt: "leaf", count: 4 }, [])).toHaveLength(4);
+  h.items[0]!.email = "a@example.com";
+  const selected: unknown[] = [];
+  const images = await h.service.generate({ prompt: "leaf", count: 4 }, [], {
+    ...codex(), onAccountSelected: (identity) => selected.push(identity),
+  });
+  expect(images.map((image) => image.account)).toEqual(selected);
+  expect(images[0]?.account).toEqual({ id: "A", name: "A", email: "a@example.com" });
+  expect(images[1]?.account).toEqual({ id: "B", name: "B" });
+  expect(images).toHaveLength(4);
   expect(h.selected).toEqual(["A", "B", "A", "B"]);
   h.items[0]!.imageGenerationEnabled = false;
-  await h.service.generate({ prompt: "leaf" }, []);
+  await h.service.generate({ prompt: "leaf" }, [], codex());
   expect(h.selected.at(-1)).toBe("B");
   expect(h.bodies[0]).toMatchObject({
     model: "gpt-6.1-sol",
     store: false,
     stream: true,
-    tools: [{ type: "image_generation", model: "gpt-image-2", action: "generate" }],
+    tools: [{ type: "image_generation", model: "gpt-image-2.6-flare", action: "generate" }],
   });
 });
+test("chat and image models are sent exactly as the caller configures them", async () => {
+  const h = harness();
+  await h.service.generate({ prompt: "leaf" }, [], {
+    signal: undefined,
+    route: "codex",
+    chatModel: "gpt-6-luna",
+    imageModel: "gpt-image-2.5-sunburst",
+  });
+  expect(h.bodies[0]).toMatchObject({
+    model: "gpt-6-luna",
+    tools: [{ type: "image_generation", model: "gpt-image-2.5-sunburst" }],
+  });
+});
+test("unsupported selected models surface the upstream error without changing models", async () => {
+  const h = harness();
+  h.setResponse(async () => Response.json({ error: { code: "model_not_found", message: "gpt-5.5 unavailable" } }, { status: 400 }));
+  await expect(h.service.generate({ prompt: "leaf" }, [], {
+    ...codex(),
+    chatModel: "gpt-5.5",
+  })).rejects.toMatchObject({ code: "model_not_found" });
+  expect(h.bodies).toHaveLength(1);
+  expect(h.bodies[0]?.model).toBe("gpt-5.5");
+});
+
 test("concurrent callers retain deterministic account rotation", async () => {
   const h = harness();
   await Promise.all([
-    h.service.generate({ prompt: "1" }, []),
-    h.service.generate({ prompt: "2" }, []),
-    h.service.generate({ prompt: "3" }, []),
+    h.service.generate({ prompt: "1" }, [], codex()),
+    h.service.generate({ prompt: "2" }, [], codex()),
+    h.service.generate({ prompt: "3" }, [], codex()),
   ]);
   expect(h.selected).toEqual(["A", "B", "A"]);
 });
 test("no enabled paid account gives a specific error before any request", async () => {
   const h = harness([account("free", "free"), account("disabled", "plus", false)]);
-  await expect(h.service.generate({ prompt: "leaf" }, [])).rejects.toMatchObject({
+  await expect(h.service.generate({ prompt: "leaf" }, [], codex())).rejects.toMatchObject({
     code: "no_enabled_accounts",
   });
   expect(h.selected).toEqual([]);
@@ -152,14 +219,14 @@ test("Codex route rejects Free while the web route accepts its image quota, with
   expect(h.selected).toEqual([]);
   const paid = harness();
   expect(await paid.service.getAvailability()).toEqual({ available: true });
-  await paid.service.generate({ prompt: "leaf" }, []);
+  await paid.service.generate({ prompt: "leaf" }, [], codex());
   expect(paid.selected).toEqual(["A"]);
 });
 test("image edits pass local reference bytes to Codex with edit action", async () => {
   const h = harness();
   await h.service.generate({ prompt: "change color" }, [
     { bytes: png, mimeType: "image/png", fileName: "reference.png" },
-  ]);
+  ], codex());
   expect(h.bodies[0]?.tools[0].action).toBe("edit");
   expect(h.bodies[0]?.input[0].content[1]).toEqual({
     type: "input_image",
@@ -200,11 +267,12 @@ test("a failed second image preserves the first payload for artifact storage", a
       : Response.json({ error: { type: "usage_limit_reached", message: "limited" } }, { status: 429 }),
   );
   try {
-    await h.service.generate({ prompt: "leaf", count: 2 }, []);
+    await h.service.generate({ prompt: "leaf", count: 2 }, [], codex());
     throw new Error("expected failure");
   } catch (error) {
     expect(error).toBeInstanceOf(CodexImageBatchError);
     expect((error as CodexImageBatchError).payloads).toHaveLength(1);
+    expect((error as CodexImageBatchError).payloads[0]?.account).toEqual({ id: "A", name: "A" });
     expect(error).toMatchObject({ code: "usage_limit_reached", providerStatus: 429 });
   }
 });
@@ -219,13 +287,13 @@ test("a cancelled queued caller does not release another caller ahead of the run
     if (++count === 1) await pending;
     return imageResponse();
   });
-  const first = h.service.generate({ prompt: "first" }, []);
+  const first = h.service.generate({ prompt: "first" }, [], codex());
   const controller = new AbortController();
-  const cancelled = h.service.generate({ prompt: "cancelled" }, [], controller.signal);
+  const cancelled = h.service.generate({ prompt: "cancelled" }, [], codex(controller.signal));
   void cancelled.catch(() => {});
   controller.abort();
   await expect(cancelled).rejects.toThrow();
-  const third = h.service.generate({ prompt: "third" }, []);
+  const third = h.service.generate({ prompt: "third" }, [], codex());
   await new Promise((resolve) => setTimeout(resolve, 10));
   expect(h.selected).toEqual(["A"]);
   release();
@@ -252,7 +320,27 @@ test("renewable image accounts stay available and refresh only before a real ima
   expect(await service.getAvailability()).toEqual({ available: true });
   expect(refreshes).toBe(0);
   expect(connections).toBe(0);
-  expect(await service.generate({ prompt: "one image" }, [])).toHaveLength(1);
+  expect(await service.generate({ prompt: "one image" }, [], codex())).toHaveLength(1);
   expect(refreshes).toBe(1);
   expect(connections).toBe(1);
+});
+
+test("Web-only accounts can query models and image quota while Codex stays unavailable", async () => {
+  const item = { ...account("web-only", "free"), authJson: null };
+  let webReads = 0;
+  let codexRefreshes = 0;
+  const service = new CodexImageService({
+    listAccounts: async () => [{ ...item, isLoggedIn: false, authState: "missing", webAuthState: "refreshable" }] as unknown as OpenAIAccount[],
+    getAccountDetails: async () => item,
+    ensureAccountCredentials: async () => { codexRefreshes++; throw new Error("Codex is not authorized"); },
+    getWebAccount: async () => { webReads++; return account("web-only", "free"); },
+    saveImageQuota: () => {},
+  }, async () => ({ close: () => {}, fetch: async path => Response.json(path === CHATGPT_WEB_IMAGE_MODELS_PATH
+    ? { models: [] } : { limits_progress: [{ feature_name: "image_gen", remaining: 5 }] }) }));
+  expect((await service.getAvailability("chatgpt_web")).available).toBe(true);
+  expect((await service.getAvailability("codex")).available).toBe(false);
+  expect(await service.queryWebModels("web-only", new AbortController().signal)).toEqual({ models: [] });
+  expect((await service.queryQuota("web-only")).remaining).toBe(5);
+  expect(webReads).toBe(2);
+  expect(codexRefreshes).toBe(0);
 });

@@ -24,7 +24,7 @@ test.skipIf(process.platform === "win32")(
         executable,
         `#!${process.execPath}
 import {createInterface} from 'node:readline';
-if (process.argv.includes('--version')) { console.log('codex-cli 0.163.0'); process.exit(0); }
+if (process.argv.includes('--version')) { console.log('codex-cli 0.171.0'); process.exit(0); }
 if (process.argv.includes('--bundled')) {
   console.log(JSON.stringify({models:[{slug:'gpt-6.1-sol',apply_patch_tool_type:'freeform',context_window:180000}]}));
   process.exit(0);
@@ -58,6 +58,7 @@ for await (const line of createInterface({input:process.stdin})) {
       const run = () =>
         runThreadRequestWithRuntimeProxy({
           threadId: "thr-refresh-test",
+          resolveAccountId: () => "account-refresh-test",
           resolveRuntimeConfig: () => ({ ok: true, routes: [route] }),
           recordRouteFingerprint: () => {},
           onPrepared: () => {

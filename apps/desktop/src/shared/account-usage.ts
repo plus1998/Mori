@@ -1,4 +1,4 @@
-export type AccountUsageKind = "chatgpt_login" | "chatgpt_oauth" | "custom_provider";
+export type AccountUsageKind = "chatgpt_login" | "chatgpt_oauth" | "custom_provider" | "antigravity_login";
 export type AccountUsagePeriod = "5h" | "day" | "week" | "month";
 
 export interface AccountUsageQuery {

@@ -28,6 +28,8 @@ export type EventCenterEventKind =
   | "conversation.projection_extras"
   | "settings.updated"
   | "openai-accounts.changed"
+  | "antigravity-models.refreshed"
+  | "antigravity-quota.changed"
   | "scheduling.changed"
   | "project-todo.changed"
   | "workspace.terminal"
@@ -39,6 +41,8 @@ export type EventCenterEventKind =
 export type ThreadEventCenterEventKind = Exclude<
   EventCenterEventKind,
   | "openai-accounts.changed"
+  | "antigravity-models.refreshed"
+  | "antigravity-quota.changed"
   | "scheduling.changed"
   | "project-todo.changed"
   | "workspace.terminal"
@@ -145,6 +149,8 @@ export interface EventCenterPayloadMap {
   };
   "settings.updated": ThreadLiveEvent;
   "openai-accounts.changed": Record<string, never>;
+  "antigravity-models.refreshed": { accountId: string };
+  "antigravity-quota.changed": { accountId: string };
   "scheduling.changed": Record<string, never>;
   "project-todo.changed": Record<string, never>;
   "workspace.terminal": TerminalStreamEvent;
@@ -235,6 +241,7 @@ export function isEventCenterInvokeParams(value: unknown): value is EventCenterI
 const THREAD_PLAN_LIVE_EVENT_TYPES = new Set([
   "thread.awaiting_plan",
   "thread.plan_cleared",
+  "thread.plan_execution_updated",
   "plan_approval.requested",
   "plan_approval.approved",
   "plan_approval.denied",

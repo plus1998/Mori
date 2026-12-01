@@ -1,4 +1,4 @@
-import type { AcpJsonRpcPeer } from "./acp-jsonrpc.js";
+import type { AcpJsonRpcPeer, JsonRpcId } from "./acp-jsonrpc.js";
 
 export type AcpClientInfo = {
   name: string;
@@ -105,6 +105,28 @@ export type AcpPermissionHandler = (
   request: AcpPermissionRequest,
 ) => Promise<AcpPermissionOutcome> | AcpPermissionOutcome;
 
+/** Form-only ACP elicitation request forwarded to the active runtime UI. */
+export type AcpElicitationRequest = {
+  /** JSON-RPC request id from the agent; distinct from ACP's optional params.requestId. */
+  jsonRpcRequestId: JsonRpcId;
+  sessionId: string;
+  mode: "form";
+  message: string;
+  requestedSchema: Record<string, unknown>;
+  toolCallId?: string;
+  /** Aborted by `$/cancel_request`, turn cancellation, or turn completion. */
+  signal: AbortSignal;
+};
+
+export type AcpElicitationOutcome =
+  | { action: "accept"; content?: Record<string, unknown> | null }
+  | { action: "decline" }
+  | { action: "cancel" };
+
+export type AcpElicitationHandler = (
+  request: AcpElicitationRequest,
+) => Promise<AcpElicitationOutcome> | AcpElicitationOutcome;
+
 import type {
   AcpGenerateImageHandler,
   AcpTaskHandler,
@@ -126,6 +148,12 @@ export interface AcpClientOptions {
   onCreatePlan?: AcpCreatePlanHandler;
   /** Optional; without it ask_question is skipped with an explicit reason. */
   onAskQuestion?: AcpAskQuestionHandler;
+  /**
+   * Handles form-mode `elicitation/create`. When absent, the capability is not advertised.
+   * The runtime exposes `request.signal` to the UI and responds with `action: "cancel"`
+   * if its turn or the individual request is cancelled before the handler resolves.
+   */
+  onElicitation?: AcpElicitationHandler;
   /**
    * Eco host takes over `session/request_permission`.
    * Without it the client auto-allows so handshake probes / turns do not hang.
@@ -172,6 +200,7 @@ export const ACP_PROTOCOL = {
   /** Agent → client JSON-RPC requests (must be answered or the prompt turn hangs). */
   clientMethods: {
     sessionRequestPermission: "session/request_permission",
+    elicitationCreate: "elicitation/create",
     cursorCreatePlan: "cursor/create_plan",
     cursorAskQuestion: "cursor/ask_question",
     cursorTask: "cursor/task",

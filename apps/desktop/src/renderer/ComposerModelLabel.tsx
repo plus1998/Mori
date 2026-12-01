@@ -3,14 +3,14 @@ import type { ThinkingEffort } from "../shared/ipc";
 import { formatModelDisplayName } from "../shared/model-id";
 import { i18n } from "./i18n";
 
-const THINKING_EFFORT_KEYS: Record<ThinkingEffort, string> = {
+const THINKING_EFFORT_KEYS = {
   off: "settings.models.effort.off",
   low: "settings.models.effort.low",
   medium: "settings.models.effort.medium",
   high: "settings.models.effort.high",
   xhigh: "settings.models.effort.xhigh",
   max: "composer.model.effort.max",
-};
+} satisfies Record<ThinkingEffort, string>;
 
 export type ComposerModelLabelSize = "small" | "medium";
 
@@ -56,6 +56,9 @@ export function formatComposerModelName(modelId: string, displayName?: string): 
   return formatted.length > 24 ? `${formatted.slice(0, 12)}…${formatted.slice(-9)}` : formatted;
 }
 
-export function formatComposerThinkingEffortLabel(effort: ThinkingEffort | undefined): string {
-  return effort ? i18n.t(THINKING_EFFORT_KEYS[effort]) : i18n.t("common.default");
+export function formatComposerThinkingEffortLabel(effort: string | undefined): string {
+  if (!effort) return i18n.t("common.default");
+  return Object.hasOwn(THINKING_EFFORT_KEYS, effort)
+    ? i18n.t(THINKING_EFFORT_KEYS[effort as ThinkingEffort])
+    : effort;
 }

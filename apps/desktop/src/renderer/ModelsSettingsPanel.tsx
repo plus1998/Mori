@@ -1,8 +1,18 @@
+import { isOrchestrationHarness, type OrchestrationHarness } from "../shared/project-orchestration-settings";
+import { ModelFieldLabel } from "./ModelFieldLabel";
+import { StatelessModelControl } from "./StatelessModelControl";
+import { Switch } from "./components/Switch";
+import { ProviderEndpointEditor } from "./ProviderEndpointEditor";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { LazyOpenAIAccountsPanel } from "./lazy-app-panels";
-import { localizeMainAgentConfigName } from "./main-agent-config-display";
+import { MainModelControl } from "./ComposerRoutePopover";
 import { ChatGPTSubscriptionAccountsPanel } from "./ChatGPTSubscriptionAccountsPanel";
+import { ClaudeLoginPanel } from "./ClaudeLoginPanel";
+import { AntigravityAccountsPanel } from "./AntigravityAccountsPanel";
+import type { SchedulingProjectOption } from "./SchedulingProjectField";
+import { CursorApiKeysPanel } from "./CursorApiKeysPanel";
 import {
+  Check,
   ChevronDown,
   ChevronRight,
   Eraser,
@@ -18,7 +28,9 @@ import {
 import {
   type Dispatch,
   type DragEvent,
+  memo,
   type SetStateAction,
+  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -26,13 +38,13 @@ import {
   useState,
 } from "react";
 import { useTranslation } from "react-i18next";
+import { useOpenAIAccountsData } from "./useOpenAIAccountsData";
 import { requestPathPlaceholderForApiCompat } from "../shared/api-compat";
 import type { CenterServerSyncDomain, CenterServerSyncDomainResult } from "../shared/center-server";
 import type {
   AuxiliaryModelSelection,
   ApprovalModelSelection,
   CandidateModelView,
-  CommitModelOptionView,
   McpServerConfigView,
   ModelSettingsSnapshot,
   ModelsDevModelOption,
@@ -46,10 +58,7 @@ import type {
 } from "../shared/ipc";
 import { ROUTE_TEST_THINKING_EFFORT, type UpstreamModelOption } from "../shared/models";
 import { hasCompleteOrchestrationSelection } from "../shared/thread-runtime-config";
-import {
-  AgentCompositionResourcesSection,
-  type PendingMainAgentConfigCreateSeed,
-} from "./AgentCompositionResourcesSection";
+import { AgentCompositionResourcesSection } from "./AgentCompositionResourcesSection";
 import { EndpointCompatSelect, type EndpointCompatOption } from "./EndpointCompatSelect";
 import { AppMessage, formatDurationMs, useAppMessage, type AppMessageKind } from "./AppMessage";
 import { buildAgentTemplateCapabilityOptions } from "./agent-template-form";
@@ -57,15 +66,8 @@ import { AgentThemeColorField } from "./agent-theme-color-field";
 import { CandidateModelPanel } from "./CandidateModelListSection";
 import { CandidateModelEditor, type CandidateModelEditorHandle } from "./CandidateModelEditor";
 import { ComposerFieldSelect } from "./ComposerFieldSelect";
-import { CreateMainAgentConfigPromptDialog } from "./CreateMainAgentConfigPromptDialog";
-import { ModelCascadeSelect } from "./ModelCascadeSelect";
 import { CandidateModelSpecPanel } from "./ModelSpecSummary";
-import {
-  createCommitModelPricingExtra,
-  mapCommitModelOptions,
-  toCandidateModelSelection,
-  toModelCascadeSelection,
-} from "./model-cascade-options";
+
 import {
   applyProviderPreset,
   DEFAULT_NEW_PROVIDER_PRESET_ID,
@@ -79,17 +81,22 @@ import { ProviderPresetTabs } from "./ProviderPresetTabs";
 import { SettingsSyncControl } from "./SettingsSyncControl";
 import { SubagentSettingsSection } from "./SubagentSettingsSection";
 import { ToolCapabilityPanel } from "./ToolCapabilityPanel";
+import "./provider-settings.css";
+import "./runtime-settings.css";
 
 export type ModelsSettingsTab =
   | "subagents"
   | "providers"
   | "compositionParts"
   | "openaiAccounts"
-  | "chatgptAccounts";
+  | "claudeLogin"
+  | "chatgptAccounts"
+  | "cursorApiKeys"
+  | "antigravityAccounts";
 
-type RuntimeConfigTab = "defaults" | "mainConfig" | "prompt" | "orchestration";
+type RuntimeConfigTab = "defaults" | "prompt" | "orchestration";
 
-interface ModelsSettingsPanelProps {
+export interface ModelsSettingsPanelProps {
   settings: ModelSettingsSnapshot;
   mcpServers?: McpServerConfigView[] | undefined;
   skillsSnapshot?: SkillsListResult | undefined;
@@ -98,10 +105,13 @@ interface ModelsSettingsPanelProps {
   initialChatGptAccountId?: string | undefined;
   onInitialChatGptAccountHandled?: (() => void) | undefined;
   mode?: "agentBuilder" | "providerSettings" | undefined;
+  antigravityAvailable?: boolean | undefined;
   hideCategoryTabs?: boolean | undefined;
   heading?: string | undefined;
   onSettingsChange: (settings: ModelSettingsSnapshot) => void;
   defaultOrchestrationSelection?: OrchestrationSelection | undefined;
+  defaultCoreKind?: string | undefined;
+  onDefaultModelHarnessChange?: (coreKind: OrchestrationHarness) => void;
   onDefaultOrchestrationSelectionChange?:
     | ((selection: OrchestrationSelection | undefined) => void | Promise<void>)
     | undefined;
@@ -118,12 +128,10 @@ interface ModelsSettingsPanelProps {
     | ((selection: VisionModelSelection | undefined) => void | Promise<void>)
     | undefined;
   onSavingChange?: ((saving: boolean) => void) | undefined;
-  /** Ask App to open orchestration settings and create a main agent config. */
-  onRequestCreateMainAgentConfig?: ((seed: PendingMainAgentConfigCreateSeed) => void) | undefined;
-  /** When set (orchestration panel), open create dialog with this model preselected. */
-  pendingCreateMainConfig?: PendingMainAgentConfigCreateSeed | undefined;
-  onPendingCreateMainConfigConsumed?: (() => void) | undefined;
+  projects?: readonly SchedulingProjectOption[] | undefined;
+  currentProjectPath?: string | undefined;
   centerServerSyncVisible?: boolean;
+  onOpenConnection?: (() => void) | undefined;
   onSyncDomain?: (
     domain: CenterServerSyncDomain,
     mode: "pull" | "push",
@@ -209,7 +217,87 @@ function providerBrandPresentation(
   return providerProtocolPresentation(provider, translate);
 }
 
-export function ModelsSettingsPanel({
+const ChatGptTabMenuButton = memo(function ChatGptTabMenuButton({
+  activeTab,
+  tabs,
+  onSelectTab,
+}: {
+  activeTab: ModelsSettingsTab;
+  tabs: ReadonlyArray<{ id: ModelsSettingsTab; label: string }>;
+  onSelectTab: (tab: ModelsSettingsTab) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const active = tabs.some((tab) => tab.id === activeTab);
+
+  useEffect(() => {
+    setOpen(false);
+  }, [activeTab]);
+
+  useEffect(() => {
+    if (!open) return;
+    function dismissOutside(event: PointerEvent) {
+      if (event.target instanceof Node && !menuRef.current?.contains(event.target)) setOpen(false);
+    }
+    document.addEventListener("pointerdown", dismissOutside);
+    return () => document.removeEventListener("pointerdown", dismissOutside);
+  }, [open]);
+
+  return (
+    <div
+      ref={menuRef}
+      className="models-settings-tab-group"
+      onBlur={(event) => {
+        if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setOpen(false);
+      }}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || !open) return;
+        event.stopPropagation();
+        triggerRef.current?.focus();
+        setOpen(false);
+      }}
+    >
+      <button
+        ref={triggerRef}
+        type="button"
+        role="tab"
+        aria-selected={active}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        className={active ? "models-settings-tab active" : "models-settings-tab"}
+        onClick={() => setOpen((current) => !current)}
+      >
+        <img className="models-settings-tab-icon" src="./provider-icons/openai.svg" alt="" width="14" height="14" />
+        <span>ChatGPT</span>
+        <ChevronDown size={13} />
+      </button>
+      {open && (
+        <div className="codex-account-actions-menu models-settings-tab-menu" role="menu" aria-label="ChatGPT">
+          {tabs.map((option) => (
+            <button
+              key={option.id}
+              type="button"
+              role="menuitemradio"
+              aria-checked={activeTab === option.id}
+              className="codex-account-actions-menu-item"
+              onClick={() => {
+                onSelectTab(option.id);
+                setOpen(false);
+                triggerRef.current?.focus();
+              }}
+            >
+              <span>{option.label}</span>
+              {activeTab === option.id && <Check size={14} />}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+});
+
+export const ModelsSettingsPanel = memo(function ModelsSettingsPanel({
   settings,
   mcpServers = [],
   skillsSnapshot,
@@ -218,10 +306,13 @@ export function ModelsSettingsPanel({
   initialChatGptAccountId,
   onInitialChatGptAccountHandled,
   mode = "agentBuilder",
+  antigravityAvailable: antigravityAvailableProp,
   hideCategoryTabs = false,
   heading,
   onSettingsChange,
   defaultOrchestrationSelection,
+  defaultCoreKind,
+  onDefaultModelHarnessChange,
   onDefaultOrchestrationSelectionChange,
   defaultAuxiliaryModel,
   onDefaultAuxiliaryModelChange,
@@ -230,57 +321,67 @@ export function ModelsSettingsPanel({
   defaultVisionModel,
   onDefaultVisionModelChange,
   onSavingChange,
-  onRequestCreateMainAgentConfig,
-  pendingCreateMainConfig,
-  onPendingCreateMainConfigConsumed,
+  projects,
+  currentProjectPath,
   centerServerSyncVisible = false,
+  onOpenConnection,
   onSyncDomain,
 }: ModelsSettingsPanelProps) {
   const { t } = useTranslation();
+  const [probedAntigravityAvailable, setProbedAntigravityAvailable] = useState(false);
+  const antigravityAvailable = antigravityAvailableProp ?? probedAntigravityAvailable;
   const providerSettingsTabItems: Array<{ id: ModelsSettingsTab; label: string; icon?: string }> = [
-    { id: "providers", label: t("settings.models.providers") },
+    { id: "providers", label: t("settings.providers") },
     {
       id: "openaiAccounts" as ModelsSettingsTab,
       label: t("settings.models.tab.openaiAccounts"),
       icon: "./provider-icons/openai.svg",
     },
+    { id: "claudeLogin", label: "Anthropic", icon: "./provider-icons/claude.ico" },
     {
       id: "chatgptAccounts",
       label: t("settings.models.tab.chatgptAccounts"),
       icon: "./provider-icons/openai.svg",
     },
+    {
+      id: "cursorApiKeys",
+      label: "Cursor",
+      icon: "./agent-icons/cursor.ico",
+    },
+    { id: "antigravityAccounts", label: "Antigravity", icon: "./agent-icons/gemini.png" },
   ];
   const runtimeConfigTabItems: Array<{ id: RuntimeConfigTab; label: string }> = [
     { id: "defaults", label: t("settings.models.runtimeConfigTab.defaults") },
-    { id: "mainConfig", label: t("settings.models.runtimeConfigTab.mainAgent") },
     { id: "prompt", label: t("settings.models.runtimeConfigTab.prompt") },
     { id: "orchestration", label: t("settings.models.runtimeConfigTab.subagent") },
   ];
   const resolvedInitialTab =
-    mode === "providerSettings" ? "providers" : initialTab === "providers" ? "subagents" : initialTab;
+    mode === "providerSettings"
+      ? providerSettingsTabItems.some((tab) => tab.id === initialTab) ? initialTab : "providers"
+      : initialTab === "providers" ? "subagents" : initialTab;
   const [activeTab, setActiveTab] = useState<ModelsSettingsTab>(resolvedInitialTab);
-  const [runtimeConfigTab, setRuntimeConfigTab] = useState<RuntimeConfigTab>(() =>
-    pendingCreateMainConfig ? "mainConfig" : "defaults",
-  );
-
   useEffect(() => {
-    if (!pendingCreateMainConfig) {
-      return;
-    }
-    setActiveTab("compositionParts");
-    setRuntimeConfigTab("mainConfig");
-  }, [pendingCreateMainConfig]);
+    if (antigravityAvailableProp !== undefined || mode !== "providerSettings" || activeTab !== "antigravityAccounts") return;
+    let cancelled = false;
+    void window.eco?.getCoreAvailability?.()
+      .then((value) => { if (!cancelled) setProbedAntigravityAvailable(value.antigravity?.available === true); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [antigravityAvailableProp, mode, activeTab]);
+  const chatgptTabs = useMemo(
+    () => [
+      { id: "openaiAccounts" as ModelsSettingsTab, label: t("settings.models.tab.openaiAccounts") },
+      { id: "chatgptAccounts" as ModelsSettingsTab, label: t("settings.models.tab.chatgptAccounts") },
+    ],
+    [t],
+  );
+  const openAIAccountsData = useOpenAIAccountsData(mode === "providerSettings" || activeTab === "openaiAccounts");
+  const [cursorKeysRevision, setCursorKeysRevision] = useState(0);
+  const [runtimeConfigTab, setRuntimeConfigTab] = useState<RuntimeConfigTab>("defaults");
   const [providerModalOpen, setProviderModalOpen] = useState(false);
-  const [createMainConfigPromptSeed, setCreateMainConfigPromptSeed] = useState<
-    PendingMainAgentConfigCreateSeed | undefined
-  >();
   const [providerForm, setProviderForm] = useState<ProviderConfigInput>(() => providerToForm());
   const [providerSearchQuery, setProviderSearchQuery] = useState("");
-  const [oauthLoginStatus, setOauthLoginStatus] = useState<{ isLoggedIn: boolean; message: string; authState?: import("../shared/openai-account").OpenAIAccountAuthState }>({
-    isLoggedIn: false,
-    message: "",
-  });
-  const [oauthLoggingIn, setOauthLoggingIn] = useState(false);
+
   const [modelsCache, setModelsCache] = useState<Record<string, ModelsCacheEntry>>({});
   const [loadingProviderId, setLoadingProviderId] = useState<string | null>(null);
   const [panelError, setPanelError] = useState<string>();
@@ -298,46 +399,38 @@ export function ModelsSettingsPanel({
         domain={syncDomain}
         visible={centerServerSyncVisible}
         disabled={busy === true}
-        onSync={onSyncDomain}
+        onSync={async (domain, syncMode) => {
+          const result = await onSyncDomain(domain, syncMode);
+          if (syncMode === "pull") setCursorKeysRevision((value) => value + 1);
+          return result;
+        }}
       />
     ) : null;
   const [defaultOrchestrationDraft, setDefaultOrchestrationDraft] = useState<OrchestrationSelection>(
     () =>
       defaultOrchestrationSelection ?? {
-        mainAgentConfigId: "",
         mainPrompt: { mode: "builtin" },
         subagents: { mode: "none" },
       },
-  );
-  const [auxiliaryModelOptions, setAuxiliaryModelOptions] = useState<CommitModelOptionView[]>([]);
-  const [auxiliaryModelsLoading, setAuxiliaryModelsLoading] = useState(false);
-  const [auxiliaryModelsError, setAuxiliaryModelsError] = useState<string>();
-  const commitModelPricingExtra = useMemo(
-    () => createCommitModelPricingExtra(auxiliaryModelOptions),
-    [auxiliaryModelOptions],
-  );
-  const [approvalModelOptions, setApprovalModelOptions] = useState<CommitModelOptionView[]>([]);
-  const [approvalModelsLoading, setApprovalModelsLoading] = useState(false);
-  const [approvalModelsError, setApprovalModelsError] = useState<string>();
-  const approvalModelPricingExtra = useMemo(
-    () => createCommitModelPricingExtra(approvalModelOptions),
-    [approvalModelOptions],
   );
 
   useEffect(() => {
     setDefaultOrchestrationDraft(
       defaultOrchestrationSelection ?? {
-        mainAgentConfigId: "",
         mainPrompt: { mode: "builtin" },
         subagents: { mode: "none" },
       },
     );
-  }, [defaultOrchestrationSelection]);
+  }, [defaultOrchestrationSelection, defaultCoreKind]);
 
   const updateDefaultOrchestrationDraft = useCallback(
     (patch: Partial<OrchestrationSelection>) => {
       const next: OrchestrationSelection = {
-        mainAgentConfigId: patch.mainAgentConfigId ?? defaultOrchestrationDraft.mainAgentConfigId,
+        ...(!patch.mainModel && defaultOrchestrationDraft.mainAgentConfigId
+          ? { mainAgentConfigId: defaultOrchestrationDraft.mainAgentConfigId } : {}),
+        ...((patch.mainModel ?? defaultOrchestrationDraft.mainModel)
+          ? { mainModel: patch.mainModel ?? defaultOrchestrationDraft.mainModel }
+          : {}),
         mainPrompt: patch.mainPrompt ?? defaultOrchestrationDraft.mainPrompt,
         subagents: patch.subagents ?? defaultOrchestrationDraft.subagents,
       };
@@ -351,77 +444,6 @@ export function ModelsSettingsPanel({
     [defaultOrchestrationDraft, onDefaultOrchestrationSelectionChange],
   );
 
-  const auxiliaryModelLookupId = settings.mainAgentConfigs.some(
-    (config) => config.id === defaultOrchestrationDraft.mainAgentConfigId,
-  )
-    ? defaultOrchestrationDraft.mainAgentConfigId
-    : (settings.mainAgentConfigs[0]?.id ?? "");
-
-  useEffect(() => {
-    if (!window.eco?.listGitCommitModelOptions) {
-      setAuxiliaryModelOptions([]);
-      setAuxiliaryModelsLoading(false);
-      setAuxiliaryModelsError(undefined);
-      return;
-    }
-    let cancelled = false;
-    setAuxiliaryModelsLoading(true);
-    setAuxiliaryModelsError(undefined);
-    void window.eco
-      .listGitCommitModelOptions(auxiliaryModelLookupId ? { mainAgentConfigId: auxiliaryModelLookupId } : {})
-      .then((result) => {
-        if (!cancelled) {
-          setAuxiliaryModelOptions(result.options);
-        }
-      })
-      .catch((error) => {
-        if (!cancelled) {
-          setAuxiliaryModelOptions([]);
-          setAuxiliaryModelsError(error instanceof Error ? error.message : String(error));
-        }
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setAuxiliaryModelsLoading(false);
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [auxiliaryModelLookupId, settings.providers]);
-
-  useEffect(() => {
-    if (!window.eco?.listApprovalModelOptions) {
-      setApprovalModelOptions([]);
-      setApprovalModelsLoading(false);
-      setApprovalModelsError(undefined);
-      return;
-    }
-    let cancelled = false;
-    setApprovalModelsLoading(true);
-    setApprovalModelsError(undefined);
-    void window.eco
-      .listApprovalModelOptions(auxiliaryModelLookupId ? { mainAgentConfigId: auxiliaryModelLookupId } : {})
-      .then((result) => {
-        if (!cancelled) {
-          setApprovalModelOptions(result.options);
-        }
-      })
-      .catch((error) => {
-        if (!cancelled) {
-          setApprovalModelOptions([]);
-          setApprovalModelsError(error instanceof Error ? error.message : String(error));
-        }
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setApprovalModelsLoading(false);
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [auxiliaryModelLookupId, settings.providers]);
 
   const selectDefaultAuxiliaryModel = useCallback(
     (selection: AuxiliaryModelSelection | undefined) => {
@@ -474,63 +496,28 @@ export function ModelsSettingsPanel({
     onSettingsChange(snapshot);
   }, [onSettingsChange]);
 
-  const checkOauthStatus = useCallback(async () => {
-    if (!window.eco?.codexOAuthGetStatus) {
-      return;
-    }
-    try {
-      const status = await window.eco.codexOAuthGetStatus();
-      setOauthLoginStatus(status);
-    } catch {
-      setOauthLoginStatus({ isLoggedIn: false, message: "" });
-    }
-  }, []);
-
-  const handleOauthLogin = useCallback(async (upstreamProxyUrl?: string) => {
-    if (!window.eco?.codexOAuthStartLogin) {
-      return;
-    }
-    setOauthLoggingIn(true);
-    try {
-      await window.eco.codexOAuthStartLogin(upstreamProxyUrl);
-      // Listen for result event
-      window.eco.onCodexOauthLoginResult(async (res) => {
-        setOauthLoggingIn(false);
-        if (res.success) {
-          await checkOauthStatus();
-        }
-      });
-    } catch {
-      setOauthLoggingIn(false);
-    }
-  }, [checkOauthStatus]);
-
-  const handleOauthLogout = useCallback(async () => {
-    if (!window.eco?.codexOAuthLogout) {
-      return;
-    }
-    try {
-      await window.eco.codexOAuthLogout();
-      setOauthLoginStatus({ isLoggedIn: false, message: t("settings.models.provider.oauthLoggedOut") });
-    } catch {
-      // ignore
-    }
-  }, [t]);
-
   useEffect(() => {
-    if (!window.eco?.listModelsDevModels) {
+    if (!providerModalOpen || !window.eco?.listModelsDevModels) {
       return;
     }
     if (modelsDevOptions.length > 0 || modelsDevLoading) {
       return;
     }
+    let cancelled = false;
     setModelsDevLoading(true);
     window.eco
       .listModelsDevModels()
-      .then((options) => setModelsDevOptions(options))
+      .then((options) => {
+        if (!cancelled) setModelsDevOptions(options);
+      })
       .catch(() => {})
-      .finally(() => setModelsDevLoading(false));
-  }, [modelsDevOptions.length, modelsDevLoading]);
+      .finally(() => {
+        if (!cancelled) setModelsDevLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [providerModalOpen, modelsDevOptions.length, modelsDevLoading]);
 
   const fetchModels = useCallback(
     async (target: ProviderConfigInput) => {
@@ -638,57 +625,10 @@ export function ModelsSettingsPanel({
     }
   }
 
-  function closeProviderModal(options?: { clearCreateMainConfigPrompt?: boolean }) {
+  function closeProviderModal() {
     setProviderModalOpen(false);
     setModalError(undefined);
     setProviderForm(providerToForm());
-    if (options?.clearCreateMainConfigPrompt ?? true) {
-      setCreateMainConfigPromptSeed(undefined);
-    }
-  }
-
-  async function maybePromptCreateMainAgentConfigAfterSave(provider: ProviderConfigView) {
-    if (!window.eco) {
-      return;
-    }
-    const snapshot = await window.eco.getModelSettings();
-    const providerInMainConfigs = snapshot.mainAgentConfigs.some(
-      (config) => config.modelRef.providerId === provider.id,
-    );
-    if (providerInMainConfigs) {
-      return;
-    }
-
-    let candidates: CandidateModelView[] = [];
-    try {
-      candidates = await window.eco.listCandidateModels(provider.id);
-    } catch {
-      return;
-    }
-    const first = candidates[0];
-    if (!first) {
-      return;
-    }
-
-    setCreateMainConfigPromptSeed({
-      providerId: provider.id,
-      candidateModelId: first.id,
-      modelId: first.modelId,
-    });
-  }
-
-  function dismissCreateMainConfigPrompt() {
-    setCreateMainConfigPromptSeed(undefined);
-  }
-
-  function confirmCreateMainConfigPrompt() {
-    if (!createMainConfigPromptSeed || !onRequestCreateMainAgentConfig) {
-      setCreateMainConfigPromptSeed(undefined);
-      return;
-    }
-    onRequestCreateMainAgentConfig(createMainConfigPromptSeed);
-    setCreateMainConfigPromptSeed(undefined);
-    closeProviderModal();
   }
 
   async function saveProvider(options?: { closeOnSuccess?: boolean }) {
@@ -714,9 +654,8 @@ export function ModelsSettingsPanel({
       // Keep editor open after first create so candidate models can be added/tested immediately.
       setProviderForm(providerToForm(provider));
       if (closeOnSuccess) {
-        closeProviderModal({ clearCreateMainConfigPrompt: false });
+        closeProviderModal();
       }
-      await maybePromptCreateMainAgentConfigAfterSave(provider);
       return provider;
     } catch (caught) {
       setModalError(caught instanceof Error ? caught.message : String(caught));
@@ -857,7 +796,7 @@ export function ModelsSettingsPanel({
     );
   }, [providerOptions, providerSearchQuery]);
   return (
-    <>
+    <div className={activeTab === "compositionParts" ? "runtime-settings" : undefined}>
       {appMessage && (
         <AppMessage kind={appMessage.kind} message={appMessage.message} onDismiss={dismissAppMessage} />
       )}
@@ -879,7 +818,14 @@ export function ModelsSettingsPanel({
           role="tablist"
           aria-label={t("settings.models.providerCategories")}
         >
-          {providerSettingsTabItems.map((tab) => (
+          {providerSettingsTabItems.filter(tab => tab.id !== "chatgptAccounts").map((tab) => tab.id === "openaiAccounts" ? (
+            <ChatGptTabMenuButton
+              key={tab.id}
+              activeTab={activeTab}
+              tabs={chatgptTabs}
+              onSelectTab={setActiveTab}
+            />
+          ) : (
             <button
               key={tab.id}
               type="button"
@@ -888,14 +834,9 @@ export function ModelsSettingsPanel({
               className={activeTab === tab.id ? "models-settings-tab active" : "models-settings-tab"}
               onClick={() => setActiveTab(tab.id)}
             >
-              <div style={{ height: "100%", display: "flex", gap: 5 }}>
-                {tab.icon && (
-                  <div style={{ height: "100%", display: "flex", flexDirection: "column", justifyContent: "center" }}>
-                    <img src={tab.icon} alt="" width="14" height="14" style={{ display: "block" }} />
-                  </div>
-                )}
-                <div>{tab.label}</div>
-              </div>
+              {tab.icon ? <img className="models-settings-tab-icon" src={tab.icon} alt="" width="14" height="14" /> : null}
+              {tab.id === "providers" && <Settings2 className="models-settings-tab-icon" size={14} aria-hidden="true" />}
+              <span>{tab.label}</span>
             </button>
           ))}
         </div>
@@ -917,7 +858,7 @@ export function ModelsSettingsPanel({
         <section className="provider-list-panel providers-list-section">
           <div className="provider-list-hero">
             <div className="provider-list-heading">
-              <h2>{t("settings.models.providers")}</h2>
+              {mode !== "providerSettings" ? <h2>{t("settings.models.providers")}</h2> : null}
               <p>{t("settings.models.providersDescription")}</p>
             </div>
             <button type="button" className="settings-primary-button" disabled={busy} onClick={openCreateProvider}>
@@ -1029,7 +970,19 @@ export function ModelsSettingsPanel({
         </section>
       )}
 
-      {activeTab === "openaiAccounts" && <LazyOpenAIAccountsPanel onError={showAppMessageError} />}
+      {activeTab === "openaiAccounts" && (
+        <Suspense fallback={<div className="codex-empty-state" role="status" aria-busy="true">{t("common.loading")}</div>}>
+          <LazyOpenAIAccountsPanel
+            onError={showAppMessageError}
+            data={openAIAccountsData}
+            onOpenConnection={onOpenConnection}
+            projects={projects}
+            currentProjectPath={currentProjectPath}
+          />
+        </Suspense>
+      )}
+
+      {activeTab === "claudeLogin" && <ClaudeLoginPanel />}
 
       {activeTab === "chatgptAccounts" && (
         <ChatGPTSubscriptionAccountsPanel
@@ -1037,6 +990,14 @@ export function ModelsSettingsPanel({
           {...(onInitialChatGptAccountHandled && { onInitialAccountHandled: onInitialChatGptAccountHandled })}
         />
       )}
+      {activeTab === "antigravityAccounts" && (
+        <AntigravityAccountsPanel
+          available={antigravityAvailable}
+          projects={projects}
+          currentProjectPath={currentProjectPath}
+        />
+      )}
+      {activeTab === "cursorApiKeys" && <CursorApiKeysPanel busy={busy} revision={cursorKeysRevision} />}
 
 
       {activeTab === "compositionParts" && (
@@ -1080,7 +1041,6 @@ export function ModelsSettingsPanel({
                   disabled={busy || !defaultOrchestrationSelection}
                   onClick={() => {
                     setDefaultOrchestrationDraft({
-                      mainAgentConfigId: "",
                       mainPrompt: { mode: "builtin" },
                       subagents: { mode: "none" },
                     });
@@ -1095,114 +1055,73 @@ export function ModelsSettingsPanel({
                 </button>
               </div>
               <div className="settings-global-orchestration-list">
-                <label className="settings-global-orchestration-row">
-                  <span className="settings-global-orchestration-label">{t("composer.route.mainAgent")}</span>
-                  <ComposerFieldSelect
-                    value={defaultOrchestrationDraft.mainAgentConfigId.trim()}
-                    disabled={busy || settings.mainAgentConfigs.length === 0}
-                    showPlaceholder
-                    placeholder={t("composer.route.notConfigured")}
-                    searchable
-                    searchPlaceholder={t("composer.fieldSelect.searchMainAgent")}
-                    renderOptionIcon={(option) =>
-                      option.value === "__chatgpt_subscription__" ? (
-                        <img src="./provider-icons/openai.svg" alt="" />
-                      ) : null
-                    }
-                    invalid={
-                      Boolean(defaultOrchestrationDraft.mainAgentConfigId.trim()) &&
-                      !settings.mainAgentConfigs.some(
-                        (config) => config.id === defaultOrchestrationDraft.mainAgentConfigId,
-                      )
-                    }
+                {onDefaultModelHarnessChange && (
+                  <label className="settings-global-orchestration-row">
+                    <span className="settings-global-orchestration-label">{t("settings.defaultAgent.runtimeSection")}</span>
+                    <ComposerFieldSelect
+                      value={defaultCoreKind ?? "codex"}
+                      disabled={busy}
+                      onChange={(value) => {
+                        if (isOrchestrationHarness(value)) onDefaultModelHarnessChange(value);
+                      }}
+                    >
+                      <option value="codex">Codex</option>
+                      <option value="claude">Claude</option>
+                      <option value="pi">Pi</option>
+                    </ComposerFieldSelect>
+                  </label>
+                )}
+                <div className="settings-global-orchestration-row">
+                  <MainModelControl
+                    key={defaultCoreKind}
+                    model={defaultOrchestrationDraft.mainModel}
+                    coreKind={defaultCoreKind}
+                    disabled={busy}
+                    invalid={false}
                     invalidLabel={t("settings.models.resources.missingMainAgentHint")}
-                    onChange={(value) => updateDefaultOrchestrationDraft({ mainAgentConfigId: value })}
-                  >
-                    {defaultOrchestrationDraft.mainAgentConfigId.trim() &&
-                    !settings.mainAgentConfigs.some(
-                      (config) => config.id === defaultOrchestrationDraft.mainAgentConfigId,
-                    ) ? (
-                      <option value={defaultOrchestrationDraft.mainAgentConfigId}>
-                        {t("settings.models.resources.missingMainAgentOption", {
-                          id: defaultOrchestrationDraft.mainAgentConfigId,
-                        })}
-                      </option>
-                    ) : null}
-                    {settings.mainAgentConfigs.map((config) => (
-                      <option key={config.id} value={config.id}>
-                        {localizeMainAgentConfigName(config.id, config.name)} ({config.modelRef.modelId})
-                      </option>
-                    ))}
-                  </ComposerFieldSelect>
-                </label>
-                <label className="settings-global-orchestration-row settings-global-orchestration-row-with-hint">
-                  <span className="settings-global-orchestration-label">
-                    {t("composer.route.auxiliaryModel")}
-                    <span className="settings-global-orchestration-hint">
-                      {t("composer.route.auxiliaryModelHint")}
-                    </span>
-                  </span>
-                  <ModelCascadeSelect
-                    value={toModelCascadeSelection(defaultAuxiliaryModel)}
-                    options={mapCommitModelOptions(auxiliaryModelOptions)}
-                    loading={auxiliaryModelsLoading}
-                    error={auxiliaryModelsError}
-                    disabled={busy}
-                    clearable
-                    hint={t("composer.route.auxiliaryModelHint")}
-                    placeholder={t("composer.route.auxiliaryModel")}
-                    renderExtra={commitModelPricingExtra}
-                    onChange={(selection) =>
-                      selectDefaultAuxiliaryModel(
-                        selection ? toCandidateModelSelection(selection) : undefined,
-                      )
-                    }
+                    onAddProvider={openCreateProvider}
+                    onSelect={(mainModel) => updateDefaultOrchestrationDraft({ mainModel })}
                   />
-                </label>
-                <label className="settings-global-orchestration-row settings-global-orchestration-row-with-hint">
-                  <span className="settings-global-orchestration-label">
-                    {t("composer.route.approvalModel")}
-                    <span className="settings-global-orchestration-hint">
-                      {t("composer.route.approvalModelHint")}
-                    </span>
-                  </span>
-                  <ModelCascadeSelect
-                    value={toModelCascadeSelection(defaultApprovalModel)}
-                    options={mapCommitModelOptions(approvalModelOptions)}
-                    loading={approvalModelsLoading}
-                    error={approvalModelsError}
+                </div>
+                <div className="settings-global-orchestration-row">
+                  <ModelFieldLabel className="settings-global-orchestration-label"
+                    label={t("composer.route.auxiliaryModel")}
+                    hint={t("composer.route.auxiliaryModelHint")} />
+                  <StatelessModelControl
+                    value={defaultAuxiliaryModel} purpose="auxiliary"
+                    mainModel={defaultOrchestrationDraft.mainModel}
                     disabled={busy}
-                    clearable
-                    hint={t("composer.route.approvalModelHint")}
-                    placeholder={t("composer.route.approvalModel")}
-                    renderExtra={approvalModelPricingExtra}
-                    onChange={(selection) =>
-                      selectDefaultApprovalModel(selection ? toCandidateModelSelection(selection) : undefined)
-                    }
+                    onManageAccounts={() => setActiveTab("chatgptAccounts")}
+                    onAddProvider={() => setActiveTab("providers")}
+                    onChange={selectDefaultAuxiliaryModel}
                   />
-                </label>
-                <label className="settings-global-orchestration-row settings-global-orchestration-row-with-hint">
-                  <span className="settings-global-orchestration-label">
-                    {t("composer.route.visionModel")}
-                    <span className="settings-global-orchestration-hint">
-                      {t("composer.route.visionModelHint")}
-                    </span>
-                  </span>
-                  <ModelCascadeSelect
-                    value={toModelCascadeSelection(defaultVisionModel)}
-                    options={mapCommitModelOptions(auxiliaryModelOptions)}
-                    loading={auxiliaryModelsLoading}
-                    error={auxiliaryModelsError}
+                </div>
+                <div className="settings-global-orchestration-row">
+                  <ModelFieldLabel className="settings-global-orchestration-label"
+                    label={t("composer.route.approvalModel")}
+                    hint={t("composer.route.approvalModelHint")} />
+                  <StatelessModelControl
+                    value={defaultApprovalModel} purpose="approval"
+                    mainModel={defaultOrchestrationDraft.mainModel}
                     disabled={busy}
-                    clearable
-                    hint={t("composer.route.visionModelHint")}
-                    placeholder={t("composer.route.visionModel")}
-                    renderExtra={commitModelPricingExtra}
-                    onChange={(selection) =>
-                      selectDefaultVisionModel(selection ? toCandidateModelSelection(selection) : undefined)
-                    }
+                    onManageAccounts={() => setActiveTab("chatgptAccounts")}
+                    onAddProvider={() => setActiveTab("providers")}
+                    onChange={selectDefaultApprovalModel}
                   />
-                </label>
+                </div>
+                <div className="settings-global-orchestration-row">
+                  <ModelFieldLabel className="settings-global-orchestration-label"
+                    label={t("composer.route.visionModel")}
+                    hint={t("composer.route.visionModelHint")} />
+                  <StatelessModelControl
+                    value={defaultVisionModel} purpose="vision"
+                    mainModel={defaultOrchestrationDraft.mainModel}
+                    disabled={busy}
+                    onManageAccounts={() => setActiveTab("chatgptAccounts")}
+                    onAddProvider={() => setActiveTab("providers")}
+                    onChange={selectDefaultVisionModel}
+                  />
+                </div>
                 <label className="settings-global-orchestration-row">
                   <span className="settings-global-orchestration-label">{t("composer.route.prompt")}</span>
                   <ComposerFieldSelect
@@ -1266,23 +1185,13 @@ export function ModelsSettingsPanel({
           ) : (
             <AgentCompositionResourcesSection
               settings={settings}
+              mainModel={defaultOrchestrationDraft.mainModel}
               mcpServers={mcpServers}
               busy={busy}
               activeScope={runtimeConfigTab}
               onRegistryChange={refreshSettings}
               onSavingChange={onSavingChange}
               onErrorMessage={(message: string) => showProviderTestMessage("error", message)}
-              {...(pendingCreateMainConfig ? { pendingCreateMainConfig } : {})}
-              {...(onPendingCreateMainConfigConsumed ? { onPendingCreateMainConfigConsumed } : {})}
-              {...(defaultOrchestrationSelection ? { defaultOrchestrationSelection } : {})}
-              onUseMainAgentConfigAsDefault={(mainAgentConfigId) => {
-                updateDefaultOrchestrationDraft({
-                  mainAgentConfigId,
-                  mainPrompt: { mode: "builtin" },
-                  subagents: { mode: "none" },
-                });
-                setRuntimeConfigTab("defaults");
-              }}
             />
           )}
         </>
@@ -1307,20 +1216,12 @@ export function ModelsSettingsPanel({
           onDelete={() => void deleteProvider()}
           onRefreshModels={() => void fetchModels(providerForm)}
           onTestCandidate={(modelId) => void testProvider(providerForm, modelId)}
-          oauthLoginStatus={oauthLoginStatus}
-          oauthLoggingIn={oauthLoggingIn}
         />
       )}
 
-      {createMainConfigPromptSeed ? (
-        <CreateMainAgentConfigPromptDialog
-          onDismiss={dismissCreateMainConfigPrompt}
-          onConfirm={confirmCreateMainConfigPrompt}
-        />
-      ) : null}
-    </>
+    </div>
   );
-}
+});
 
 function ProviderEditorModal({
   form,
@@ -1338,8 +1239,6 @@ function ProviderEditorModal({
   onDelete,
   onRefreshModels,
   onTestCandidate,
-  oauthLoginStatus,
-  oauthLoggingIn,
 }: {
   form: ProviderConfigInput;
   setForm: Dispatch<SetStateAction<ProviderConfigInput>>;
@@ -1356,8 +1255,6 @@ function ProviderEditorModal({
   onDelete: () => void;
   onRefreshModels: () => void;
   onTestCandidate: (modelId: string) => void;
-  oauthLoginStatus: { isLoggedIn: boolean; message: string; authState?: import("../shared/openai-account").OpenAIAccountAuthState };
-  oauthLoggingIn: boolean;
 }) {
   const { t } = useTranslation();
   const isEditing = Boolean(form.id);
@@ -1528,20 +1425,14 @@ function ProviderEditorModal({
 
               <label className="mcp-field models-toggle-field provider-enable-row">
                 <span className="mcp-field-label">{t("settings.models.provider.enable")}</span>
-                <label
-                  className="mcp-toggle mcp-toggle-sm"
+                <Switch
+                  size="sm"
                   title={form.enabled ? t("common.enabled") : t("common.disabled")}
-                >
-                  <input
-                    type="checkbox"
-                    checked={form.enabled}
-                    disabled={busy}
-                    onChange={(event) =>
-                      setForm((current) => ({ ...current, enabled: event.target.checked }))
-                    }
-                  />
-                  <span className="mcp-toggle-track" aria-hidden />
-                </label>
+                  checked={form.enabled}
+                  disabled={busy}
+                  onCheckedChange={(checked) => setForm((current) => ({ ...current, enabled: checked }))}
+                  aria-label={form.enabled ? t("common.enabled") : t("common.disabled")}
+                />
               </label>
             </section>
 
@@ -1633,6 +1524,8 @@ function ProviderEditorModal({
                   />
                   <span className="mcp-field-hint">{t("settings.models.provider.versionHint")}</span>
                 </label>
+                <ProviderEndpointEditor endpoints={form.endpoints ?? []} baseUrl={form.baseUrl} disabled={Boolean(busy)}
+                  onChange={(endpoints) => setForm((current) => ({ ...current, endpoints }))} />
                 </>
               )}
             </section>
@@ -1727,7 +1620,15 @@ function ProviderEditorModal({
               key={editingCandidate.id}
               ref={candidateEditorRef}
               providerId={form.id}
+              beforeSave={async () => {
+                const saved = await onSave({ closeOnSuccess: false });
+                if (!saved) throw new Error(t("settings.models.saveFailed"));
+              }}
               candidate={editingCandidate}
+              endpoints={[
+                { id: "default", name: t("candidateModels.defaultEndpoint"), baseUrl: form.baseUrl, requestPath: form.requestPath ?? "", version: form.version ?? "v1", apiCompat: form.apiCompat ?? "anthropic", ...(form.tokenCountMode ? { tokenCountMode: form.tokenCountMode } : {}) },
+                ...(form.endpoints ?? []).map((endpoint) => ({ ...endpoint, baseUrl: endpoint.baseUrl || form.baseUrl })),
+              ]}
               modelsDevOptions={modelsDevOptions}
               modelsDevLoading={modelsDevLoading}
               busy={busy}
@@ -1752,17 +1653,10 @@ function ProviderEditorModal({
               onTestModel={onTestCandidate}
               onEditCandidate={(candidate) => {
                 setCandidateSaveError(undefined);
-                if (!editingCandidate) {
+                void (async () => {
+                  await candidateEditorRef.current?.savePendingEdits();
                   setEditingCandidate(candidate);
-                  return;
-                }
-                // 切换编辑对象前先把当前编辑区的修改落盘，避免静默丢改动。
-                void candidateEditorRef.current
-                  ?.savePendingEdits()
-                  .catch((error) => {
-                    setCandidateSaveError(error instanceof Error ? error.message : String(error));
-                  })
-                  .finally(() => setEditingCandidate(candidate));
+                })().catch((error) => setCandidateSaveError(error instanceof Error ? error.message : String(error)));
               }}
               onCandidateDeleted={(candidateId) => {
                 setEditingCandidate((current) => (current?.id === candidateId ? null : current));
@@ -1813,7 +1707,6 @@ function formatProviderDeleteReference(
 ): string {
   const key = {
     route_profile: "settings.models.providerDeleteReference.routeProfile",
-    main_agent_config: "settings.models.providerDeleteReference.mainAgentConfig",
     subagent_orchestration: "settings.models.providerDeleteReference.subagentOrchestration",
     active_thread: "settings.models.providerDeleteReference.activeThread",
   }[reference.kind];
@@ -1842,6 +1735,7 @@ function localizeProviderRequestError(
 
 function providerToForm(provider?: ProviderConfigView): ProviderConfigInput {
   const form: ProviderConfigInput = {
+    endpoints: provider?.endpoints ?? [],
     name: provider?.name ?? "Anthropic compatible",
     baseUrl: provider?.baseUrl ?? "https://api.anthropic.com",
     requestPath: provider?.requestPath ?? "",

@@ -6,6 +6,7 @@ import { shortenModelId } from "@eco/runtime/usage";
 import {
   AudioLines,
   Palette,
+  Play,
   Bot,
   Check,
   Circle,
@@ -54,6 +55,8 @@ import { useBrowserTaskInstances } from "./browser-state-store";
 import { copyTextToClipboard } from "./clipboard";
 import { i18n } from "./i18n";
 import { ImageLightbox } from "./image-lightbox";
+import { MediaArtifactPreview } from "./MediaArtifactPreview";
+import { ImageDisplayDeleteButton } from "./ImageDisplayDeleteButton";
 import {
   createImageObjectUrlFromBase64,
   revokeImageObjectUrl,
@@ -62,7 +65,9 @@ import { MarkdownContent } from "./MarkdownContent";
 import { type RuntimeAgentDisplayNames, resolveRuntimeAgentName } from "./runtime-agent-display";
 import { type RuntimeAgentThemes, resolveSubagentRowThemeStyle } from "./runtime-agent-theme";
 import { SshBookmarksPanel } from "./SshBookmarksPanel";
+import { StartupScriptsPanel } from "./StartupScriptsPanel";
 import type { ThreadRunProjectionSubagentCard } from "./conversation-v2-projection-view";
+import type { WorkspaceDiffSelection } from "./workspace-diff-paths";
 import { useEcoWorkspaceFileDiffLoader, WorkspaceDiffPanel } from "./WorkspaceDiffDrawer";
 import { WorkspaceFileBrowser } from "./WorkspaceFileBrowser";
 import { WorkspaceFileViewer } from "./WorkspaceFileViewer";
@@ -79,6 +84,7 @@ import {
   TASK_PANEL_PLAN_TAB_ID,
   TASK_PANEL_REVIEW_TAB_ID,
   TASK_PANEL_SSH_BOOKMARKS_TAB_ID,
+  TASK_PANEL_STARTUP_SCRIPTS_TAB_ID,
   type TaskPanelActiveTab,
   type TaskPanelHomeTool,
   isNewTaskPanelTabId,
@@ -462,7 +468,10 @@ function PlanDetailPanel({ plan }: { plan: ThreadPendingPlan }) {
   );
 }
 
-function ImageDisplayArtifactDetail({ artifact }: { artifact: ImageDisplayArtifact }) {
+function ImageDisplayArtifactDetail({ artifact, onDelete }: {
+  artifact: ImageDisplayArtifact;
+  onDelete?: (artifactId: string) => Promise<void>;
+}) {
   const { t } = useTranslation();
   const [src, setSrc] = useState<string>();
   const [fileName, setFileName] = useState<string>();
@@ -542,31 +551,34 @@ function ImageDisplayArtifactDetail({ artifact }: { artifact: ImageDisplayArtifa
     <section className="image-artifact-detail image-artifact-detail--display">
       <header>
         <div className="image-artifact-detail-heading">
-          <span className={`image-artifact-status is-${artifact.status}`}>
-            {t(`task.imageDisplay.status.${artifact.status}`)}
-          </span>
           <p className="image-artifact-detail-title" title={title}>
             {title}
           </p>
+          {metaParts.length > 0 ? (
+            <span className="image-artifact-detail-meta">{metaParts.join(" · ")}</span>
+          ) : null}
         </div>
-        {metaParts.length > 0 ? (
-          <span className="image-artifact-detail-meta">{metaParts.join(" · ")}</span>
-        ) : null}
+        <span className={`image-artifact-status is-${artifact.status}`}>
+          {t(`task.imageDisplay.status.${artifact.status}`)}
+        </span>
+        {onDelete ? <ImageDisplayDeleteButton artifactId={artifact.id} title={title} onDelete={onDelete} /> : null}
       </header>
-      {loadError ? <p className="image-artifact-error">{loadError}</p> : null}
+      {loadError ? <p className="image-artifact-error" role="alert">{loadError}</p> : null}
+      {!src && !loadError ? (
+        <div className="media-workspace-state" role="status">
+          <LoaderCircle size={24} className="media-workspace-spinner" />
+          {t("activity.imageDisplay.loading")}
+        </div>
+      ) : null}
       {src ? (
-        <div className="image-artifact-gallery image-artifact-gallery--display">
-          <figure>
-            <button
-              type="button"
-              className="image-artifact-preview-button"
-              onClick={() => setLightboxOpen(true)}
-              aria-label={t("activity.imageDisplay.open", { name: title })}
-              title={t("activity.imageDisplay.open", { name: title })}
-            >
-              <img src={src} alt={previewAlt} />
-            </button>
-          </figure>
+        <div className="image-artifact-gallery--display">
+          <MediaArtifactPreview
+            src={src}
+            mimeType={artifact.mimeType}
+            title={title}
+            layout="workspace"
+            onOpenImage={() => setLightboxOpen(true)}
+          />
         </div>
       ) : null}
       {lightboxOpen && src ? (
@@ -594,6 +606,7 @@ export function SubagentTaskDrawer({
   activeTab,
   openTabIds,
   onReorderTabs,
+  onDetachTab,
   threadStatus,
   agentDisplayNames,
   agentThemes,
@@ -602,12 +615,17 @@ export function SubagentTaskDrawer({
   onSelectTtsArtifact,
   imageArtifacts = [],
   imageDisplayArtifacts = [],
+  onDeleteImageDisplayArtifact,
   reviewDiff,
   reviewLoading,
   reviewError,
-  reviewSelectedPath,
+  reviewSelection,
   reviewRevision,
   onRefreshReview,
+  reviewDiscardBusy,
+  onDiscardReviewPath,
+  onDeleteReviewPath,
+  onOpenReviewContainingFolder,
   onSelectAgent,
   onSelectPlan,
   onCloseTab,
@@ -630,16 +648,18 @@ export function SubagentTaskDrawer({
   onOpenGenerationSettings,
   onSelectGenerationTool,
   onOpenHomeTool,
+  browserOnly = false,
   onNavigateNewTab,
   onSelectNewTab,
   onNewBrowserTab,
-  onSelectReviewPath,
+  onSelectReviewItem,
   onOpenTerminalTask,
   onStopTerminalTask,
   onSelectImageArtifact,
   onSelectImageDisplayArtifact,
   sshBookmarks = [],
   onSelectSshBookmarks,
+  onSelectStartupScripts,
   onConnectSshBookmark,
   onSshBookmarksChange,
   centerServerSyncVisible,
@@ -660,6 +680,7 @@ export function SubagentTaskDrawer({
   activeTab: TaskPanelActiveTab;
   openTabIds: readonly TaskPanelActiveTab[];
   onReorderTabs?: (source: string, target: string, position: "before" | "after") => void;
+  onDetachTab?: (tabId: string) => void;
   threadStatus?: ThreadStatus;
   agentDisplayNames?: RuntimeAgentDisplayNames;
   agentThemes?: RuntimeAgentThemes;
@@ -668,13 +689,18 @@ export function SubagentTaskDrawer({
   onSelectTtsArtifact?: (id: string) => void;
   imageArtifacts?: readonly ImageGenerationArtifact[];
   imageDisplayArtifacts?: readonly ImageDisplayArtifact[];
+  onDeleteImageDisplayArtifact?: (artifactId: string) => Promise<void>;
   reviewDiff?: WorkspaceDiffResult;
   reviewLoading?: boolean;
   reviewError?: string;
-  reviewSelectedPath?: string;
+  reviewSelection?: WorkspaceDiffSelection;
   /** Bumped when the reviewer refreshes manually, to drop cached per-file diffs. */
   reviewRevision?: number;
   onRefreshReview?: () => void;
+  reviewDiscardBusy?: boolean;
+  onDiscardReviewPath?: (path: string) => void | Promise<void>;
+  onDeleteReviewPath?: (path: string) => void | Promise<void>;
+  onOpenReviewContainingFolder?: (absolutePath: string) => void | Promise<void>;
   onSelectAgent: (agentId: string) => void;
   onSelectPlan: () => void;
   onCloseTab: (tabId: TaskPanelActiveTab) => void;
@@ -696,17 +722,19 @@ export function SubagentTaskDrawer({
   generationToolsActive?: boolean;
   onOpenGenerationSettings: (kind: "image" | "speech") => void;
   onSelectGenerationTool: (tabId: string) => void;
+  browserOnly?: boolean;
   onOpenHomeTool: (sourceTabId: string, tool: TaskPanelHomeTool) => void;
   onNavigateNewTab: (tabId: string, url: string) => Promise<void>;
   onSelectNewTab: (tabId: string) => void;
   onNewBrowserTab: () => void;
-  onSelectReviewPath: (path: string) => void;
+  onSelectReviewItem: (selection: WorkspaceDiffSelection) => void;
   onOpenTerminalTask: (task: BackgroundTerminalTask) => void;
   onStopTerminalTask: (task: BackgroundTerminalTask) => void;
   onSelectImageArtifact: (artifactId: string) => void;
   onSelectImageDisplayArtifact: (artifactId: string) => void;
   sshBookmarks?: readonly SshBookmarkView[];
   onSelectSshBookmarks: () => void;
+  onSelectStartupScripts: () => void;
   onConnectSshBookmark: (bookmark: SshBookmarkView) => void | Promise<void>;
   onSshBookmarksChange: (bookmarks: SshBookmarkView[]) => void;
   centerServerSyncVisible?: boolean;
@@ -725,6 +753,7 @@ export function SubagentTaskDrawer({
   const planSelected = activeTab === TASK_PANEL_PLAN_TAB_ID;
   const terminalTasksSelected = activeTab === TASK_PANEL_BACKGROUND_TERMINAL_TAB_ID;
   const sshBookmarksSelected = activeTab === TASK_PANEL_SSH_BOOKMARKS_TAB_ID;
+  const startupScriptsSelected = activeTab === TASK_PANEL_STARTUP_SCRIPTS_TAB_ID;
   const activeBrowserId = parseBrowserTaskTabId(String(activeTab));
   const browserSelected = Boolean(activeBrowserId);
   const newTabIds = openTabIds.filter(isNewTaskPanelTabId);
@@ -774,6 +803,7 @@ export function SubagentTaskDrawer({
   const planOpen = openTabIds.includes(TASK_PANEL_PLAN_TAB_ID);
   const terminalTasksOpen = openTabIds.includes(TASK_PANEL_BACKGROUND_TERMINAL_TAB_ID);
   const sshBookmarksOpen = openTabIds.includes(TASK_PANEL_SSH_BOOKMARKS_TAB_ID);
+  const startupScriptsOpen = openTabIds.includes(TASK_PANEL_STARTUP_SCRIPTS_TAB_ID);
   const browserOpen = browserTabs.length > 0;
   const openSubagentCards = useMemo(
     () =>
@@ -789,6 +819,7 @@ export function SubagentTaskDrawer({
     !planSelected &&
     !terminalTasksSelected &&
     !sshBookmarksSelected &&
+    !startupScriptsSelected &&
     activeTab !== TASK_PANEL_IMAGE_GENERATION_TAB_ID &&
     activeTab !== TASK_PANEL_SPEECH_GENERATION_TAB_ID &&
     !browserSelected &&
@@ -820,7 +851,9 @@ export function SubagentTaskDrawer({
         <TaskPanelTabOrder
           openTabIds={openTabIds}
           label={t("task.tabs")}
+          dragEnabled={surfaceActive}
           onReorder={onReorderTabs}
+          onDetach={onDetachTab}
           onCloseTabs={onCloseTabs}
         >
           {newTabIds.map((tabId) => (
@@ -1227,6 +1260,33 @@ export function SubagentTaskDrawer({
               </button>
             </span>
           ) : null}
+          {startupScriptsOpen ? (
+            <span
+              data-task-panel-tab-id={TASK_PANEL_STARTUP_SCRIPTS_TAB_ID}
+              className={`subagent-task-panel-tab-shell${startupScriptsSelected ? " is-active" : ""}`}
+            >
+              <button
+                type="button"
+                className={`subagent-task-panel-tab${startupScriptsSelected ? " is-active" : ""}`}
+                role="tab"
+                aria-selected={startupScriptsSelected}
+                aria-controls="subagent-task-tab-startup-scripts"
+                onClick={onSelectStartupScripts}
+              >
+                <Play size={15} aria-hidden />
+                <span>{t("startupScripts.title")}</span>
+              </button>
+              <button
+                type="button"
+                className="subagent-task-panel-tab-close"
+                aria-label={t("task.closeTab", { label: t("startupScripts.title") })}
+                title={t("task.closeTabTitle")}
+                onClick={() => onCloseTab(TASK_PANEL_STARTUP_SCRIPTS_TAB_ID)}
+              >
+                <X size={13} aria-hidden />
+              </button>
+            </span>
+          ) : null}
           {[
             { id: TASK_PANEL_IMAGE_GENERATION_TAB_ID, label: t("settings.imageGeneration.title"), Icon: Palette, pane: "image-generation" },
             { id: TASK_PANEL_SPEECH_GENERATION_TAB_ID, label: t("settings.tts.title"), Icon: AudioLines, pane: "speech-generation" },
@@ -1298,7 +1358,7 @@ export function SubagentTaskDrawer({
             role="tabpanel"
             hidden={activeTab !== tabId}
           >
-            <TaskPanelNewTab tabId={tabId} onOpenTool={onOpenHomeTool} onNavigate={onNavigateNewTab} />
+            <TaskPanelNewTab hideProjectTools={browserOnly} tabId={tabId} onOpenTool={onOpenHomeTool} onNavigate={onNavigateNewTab} />
           </div>
         ))}
         {filesSelected ? (
@@ -1328,18 +1388,22 @@ export function SubagentTaskDrawer({
           >
             <WorkspaceDiffPanel
               loading={(reviewLoading ?? false) && !reviewDiff}
+              discardBusy={reviewDiscardBusy ?? false}
               refreshing={reviewLoading ?? false}
               {...(reviewError && { error: reviewError })}
               {...(reviewDiff && { diff: reviewDiff })}
-              {...(reviewSelectedPath && { selectedPath: reviewSelectedPath })}
+              {...(reviewSelection && { selection: reviewSelection })}
               loadFileDiff={loadFileDiff}
               revision={reviewRevision ?? 0}
-              onSelectPath={onSelectReviewPath}
+              onSelectItem={onSelectReviewItem}
+              {...(onDiscardReviewPath && { onDiscardPath: onDiscardReviewPath })}
+              {...(onDeleteReviewPath && { onDeletePath: onDeleteReviewPath })}
+              {...(onOpenReviewContainingFolder && { onOpenContainingFolder: onOpenReviewContainingFolder })}
               {...(onRefreshReview && { onRefresh: onRefreshReview })}
             />
           </div>
         ) : null}
-        <BrowserTaskWorkspace instances={browserTabs} activeBrowserId={activeBrowserId}
+        <BrowserTaskWorkspace hideProjectTools={browserOnly} instances={browserTabs} activeBrowserId={activeBrowserId}
           surfaceActive={surfaceActive} split={browserSplit} splitBusy={browserSplitBusy}
           onChangeSplit={onChangeBrowserSplit} onToggleSplit={onToggleBrowserSplit}
           onSelectBrowser={onSelectBrowser} onOpenTool={onOpenHomeTool} />
@@ -1366,7 +1430,7 @@ export function SubagentTaskDrawer({
             className="subagent-task-panel-tab-pane subagent-task-panel-tab-pane--image-artifact"
             role="tabpanel"
           >
-            <ImageDisplayArtifactDetail artifact={activeImageDisplayArtifact} />
+            <ImageDisplayArtifactDetail artifact={activeImageDisplayArtifact} {...(onDeleteImageDisplayArtifact ? { onDelete: onDeleteImageDisplayArtifact } : {})} />
           </div>
         ) : null}
         {activeSubagentCard ? (
@@ -1409,6 +1473,11 @@ export function SubagentTaskDrawer({
               onBookmarksChange={onSshBookmarksChange}
               onConnect={onConnectSshBookmark}
             />
+          </div>
+        ) : null}
+        {startupScriptsSelected ? (
+          <div id="subagent-task-tab-startup-scripts" className="subagent-task-panel-tab-pane" role="tabpanel">
+            <StartupScriptsPanel workspacePath={workspacePath} />
           </div>
         ) : null}
       </div>

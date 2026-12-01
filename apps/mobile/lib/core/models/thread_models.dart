@@ -53,6 +53,7 @@ class MainAgentModelOverride {
     required this.providerId,
     required this.modelId,
     this.thinkingEffort,
+    this.serviceTier,
     this.candidateModelId,
   });
 
@@ -75,6 +76,7 @@ class MainAgentModelOverride {
       providerId: providerId,
       modelId: modelId,
       thinkingEffort: thinkingEffort,
+      serviceTier: json['serviceTier'] as String?,
       candidateModelId: candidateModelId,
     );
   }
@@ -83,12 +85,14 @@ class MainAgentModelOverride {
     'providerId': providerId,
     'modelId': modelId,
     if (thinkingEffort != null) 'thinkingEffort': thinkingEffort,
+    if (serviceTier != null) 'serviceTier': serviceTier,
     if (candidateModelId != null) 'candidateModelId': candidateModelId,
   };
 
   final String providerId;
   final String modelId;
   final String? thinkingEffort;
+  final String? serviceTier;
   final String? candidateModelId;
 }
 
@@ -97,10 +101,12 @@ class AuxiliaryModelSelection {
     required this.providerId,
     required this.modelId,
     required this.candidateModelId,
+    this.accountId,
   });
 
   factory AuxiliaryModelSelection.fromJson(Map<String, dynamic> json) {
     return AuxiliaryModelSelection(
+      accountId: json['accountId'] as String?,
       providerId: _requiredCandidateModelString(
         json,
         'providerId',
@@ -119,11 +125,13 @@ class AuxiliaryModelSelection {
     'providerId': providerId,
     'modelId': modelId,
     'candidateModelId': candidateModelId,
+    if (accountId != null) 'accountId': accountId,
   };
 
   final String providerId;
   final String modelId;
   final String candidateModelId;
+  final String? accountId;
 }
 
 class ApprovalModelSelection {
@@ -131,10 +139,12 @@ class ApprovalModelSelection {
     required this.providerId,
     required this.modelId,
     required this.candidateModelId,
+    this.accountId,
   });
 
   factory ApprovalModelSelection.fromJson(Map<String, dynamic> json) {
     return ApprovalModelSelection(
+      accountId: json['accountId'] as String?,
       providerId: _requiredCandidateModelString(
         json,
         'providerId',
@@ -153,11 +163,13 @@ class ApprovalModelSelection {
     'providerId': providerId,
     'modelId': modelId,
     'candidateModelId': candidateModelId,
+    if (accountId != null) 'accountId': accountId,
   };
 
   final String providerId;
   final String modelId;
   final String candidateModelId;
+  final String? accountId;
 }
 
 class VisionModelSelection {
@@ -165,10 +177,12 @@ class VisionModelSelection {
     required this.providerId,
     required this.modelId,
     required this.candidateModelId,
+    this.accountId,
   });
 
   factory VisionModelSelection.fromJson(Map<String, dynamic> json) {
     return VisionModelSelection(
+      accountId: json['accountId'] as String?,
       providerId: _requiredCandidateModelString(
         json,
         'providerId',
@@ -187,16 +201,22 @@ class VisionModelSelection {
     'providerId': providerId,
     'modelId': modelId,
     'candidateModelId': candidateModelId,
+    if (accountId != null) 'accountId': accountId,
   };
 
   final String providerId;
   final String modelId;
   final String candidateModelId;
+  final String? accountId;
 }
 
 class ThreadRuntimeConfig {
   const ThreadRuntimeConfig({
     this.cursorModelId,
+    this.antigravityAccountId,
+    this.antigravityLoginGeneration,
+    this.antigravityModelId,
+    this.antigravityThinkingLevel,
     this.orchestrationSelection,
     this.resolvedOrchestrationSnapshot,
     required this.subagentEnabled,
@@ -232,6 +252,17 @@ class ThreadRuntimeConfig {
       throw FormatException('Invalid cursorModelId');
     }
     final cursorModelId = (rawCursorModelId as String?)?.trim();
+    String? readAntigravityField(String key) {
+      final value = json[key];
+      if (value == null) return null;
+      if (value is! String ||
+          value.trim().isEmpty ||
+          value.trim().length > 256) {
+        throw FormatException('Invalid $key');
+      }
+      return value.trim();
+    }
+
     final rawSubagents = json['subagentEnabled'];
     Map<String, bool>? parsedSubagents;
     if (rawSubagents is Map) {
@@ -247,7 +278,8 @@ class ThreadRuntimeConfig {
         rawMcp.map((key, value) => MapEntry(key.toString(), value)),
       );
     }
-    final legacyBrowserEnabled = parsedMcp?['eco_agent_browser'];
+    final legacyBrowserEnabled =
+        parsedMcp?.remove('mori_agent_browser') ?? parsedMcp?['eco_agent_browser'];
     parsedMcp?.remove('eco_agent_browser');
     final parsedIntegrations =
         normalizeIntegrationsEnabled(json['integrationsEnabled']) ??
@@ -307,6 +339,14 @@ class ThreadRuntimeConfig {
     final sessionMode = normalizeSessionMode(json['sessionMode'] as String?);
     return ThreadRuntimeConfig(
       cursorModelId: cursorModelId,
+      antigravityAccountId: readAntigravityField('antigravityAccountId'),
+      antigravityLoginGeneration: readAntigravityField(
+        'antigravityLoginGeneration',
+      ),
+      antigravityModelId: readAntigravityField('antigravityModelId'),
+      antigravityThinkingLevel: readAntigravityField(
+        'antigravityThinkingLevel',
+      ),
       orchestrationSelection: orchestrationSelection,
       resolvedOrchestrationSnapshot: resolvedOrchestrationSnapshot,
       subagentEnabled: normalizeSubagentAvailability(parsedSubagents),
@@ -325,6 +365,13 @@ class ThreadRuntimeConfig {
   Map<String, dynamic> toJson() => {
     if (cursorModelId != null && cursorModelId!.trim().isNotEmpty)
       'cursorModelId': cursorModelId!.trim(),
+    if (antigravityAccountId != null)
+      'antigravityAccountId': antigravityAccountId,
+    if (antigravityLoginGeneration != null)
+      'antigravityLoginGeneration': antigravityLoginGeneration,
+    if (antigravityModelId != null) 'antigravityModelId': antigravityModelId,
+    if (antigravityModelId != null && antigravityThinkingLevel != null)
+      'antigravityThinkingLevel': antigravityThinkingLevel,
     if (orchestrationSelection != null)
       'orchestrationSelection': orchestrationSelection!.toJson(),
     if (resolvedOrchestrationSnapshot != null)
@@ -345,6 +392,13 @@ class ThreadRuntimeConfig {
   ThreadRuntimeConfig copyWith({
     String? cursorModelId,
     bool clearCursorModelId = false,
+    String? antigravityAccountId,
+    bool clearAntigravityAccountId = false,
+    String? antigravityLoginGeneration,
+    bool clearAntigravityLoginGeneration = false,
+    String? antigravityModelId,
+    bool clearAntigravityModelId = false,
+    String? antigravityThinkingLevel,
     OrchestrationSelection? orchestrationSelection,
     ResolvedOrchestrationSnapshot? resolvedOrchestrationSnapshot,
     bool clearOrchestrationSnapshot = false,
@@ -363,10 +417,40 @@ class ThreadRuntimeConfig {
     SessionMode? sessionMode,
     String? bashReviewMode,
   }) {
+    final nextAntigravityAccountId = clearAntigravityAccountId
+        ? null
+        : (antigravityAccountId ?? this.antigravityAccountId);
+    final antigravityAccountChanged =
+        clearAntigravityAccountId ||
+        (antigravityAccountId != null &&
+            antigravityAccountId != this.antigravityAccountId);
+    final nextAntigravityModelId =
+        clearAntigravityModelId ||
+            (antigravityAccountChanged && antigravityModelId == null)
+        ? null
+        : (antigravityModelId ?? this.antigravityModelId);
+    final nextAntigravityLoginGeneration =
+        clearAntigravityLoginGeneration ||
+            (antigravityAccountChanged && antigravityLoginGeneration == null)
+        ? null
+        : (antigravityLoginGeneration ?? this.antigravityLoginGeneration);
+    final nextAntigravityThinkingLevel =
+        clearAntigravityModelId ||
+            (antigravityAccountChanged && antigravityThinkingLevel == null)
+        ? null
+        : antigravityThinkingLevel ??
+              (antigravityModelId == null ||
+                      antigravityModelId == this.antigravityModelId
+                  ? this.antigravityThinkingLevel
+                  : null);
     return ThreadRuntimeConfig(
       cursorModelId: clearCursorModelId
           ? null
           : (cursorModelId ?? this.cursorModelId),
+      antigravityAccountId: nextAntigravityAccountId,
+      antigravityLoginGeneration: nextAntigravityLoginGeneration,
+      antigravityModelId: nextAntigravityModelId,
+      antigravityThinkingLevel: nextAntigravityThinkingLevel,
       orchestrationSelection:
           orchestrationSelection ?? this.orchestrationSelection,
       resolvedOrchestrationSnapshot: clearOrchestrationSnapshot
@@ -393,6 +477,10 @@ class ThreadRuntimeConfig {
   }
 
   final String? cursorModelId;
+  final String? antigravityAccountId;
+  final String? antigravityLoginGeneration;
+  final String? antigravityModelId;
+  final String? antigravityThinkingLevel;
   final OrchestrationSelection? orchestrationSelection;
   final ResolvedOrchestrationSnapshot? resolvedOrchestrationSnapshot;
   final Map<String, bool> subagentEnabled;
@@ -473,12 +561,13 @@ const contextWindowLimitMin = 32768;
 const contextWindowLimitMax = 1048576;
 const contextWindowLimitPresets = <int>[131072, 262144, 524288, 1048576];
 
-const defaultMaxOutputLimitTokens = 'dynamic';
+const defaultMaxOutputLimitTokens = 32768;
+const dynamicMaxOutputLimitTokens = 'dynamic';
 const maxOutputLimitMin = 8192;
 const maxOutputLimitMax = 262144;
 Object normalizeMaxOutputLimitTokens(Object? value) =>
-    value == defaultMaxOutputLimitTokens
-    ? defaultMaxOutputLimitTokens
+    value == dynamicMaxOutputLimitTokens
+    ? dynamicMaxOutputLimitTokens
     : (_optionalLimitInRange(value, maxOutputLimitMin, maxOutputLimitMax) ??
           defaultMaxOutputLimitTokens);
 
@@ -505,6 +594,8 @@ class WorkflowSettingsSnapshot {
   const WorkflowSettingsSnapshot({
     required this.sessionMode,
     this.defaultCoreKind,
+    this.defaultAcpAgentId,
+    this.defaultAntigravityAccountId,
     this.acpCursorModelId,
     this.showBilling = true,
     this.defaultBashReviewMode = 'always',
@@ -572,6 +663,10 @@ class WorkflowSettingsSnapshot {
     return WorkflowSettingsSnapshot(
       sessionMode: sessionMode,
       defaultCoreKind: json['defaultCoreKind'] as String?,
+      defaultAcpAgentId: _optionalTrimmedString(json['defaultAcpAgentId']),
+      defaultAntigravityAccountId: _optionalTrimmedString(
+        json['defaultAntigravityAccountId'],
+      ),
       acpCursorModelId: _optionalTrimmedString(json['acpCursorModelId']),
       showBilling: json['showBilling'] != false,
       defaultBashReviewMode: normalizeBashReviewMode(
@@ -600,6 +695,11 @@ class WorkflowSettingsSnapshot {
     'sessionMode': sessionMode,
     'planModelEnabled': sessionMode == 'plan',
     if (defaultCoreKind != null) 'defaultCoreKind': defaultCoreKind,
+    if (defaultAcpAgentId != null && defaultAcpAgentId!.isNotEmpty)
+      'defaultAcpAgentId': defaultAcpAgentId,
+    if (defaultAntigravityAccountId != null &&
+        defaultAntigravityAccountId!.isNotEmpty)
+      'defaultAntigravityAccountId': defaultAntigravityAccountId,
     if (acpCursorModelId != null && acpCursorModelId!.isNotEmpty)
       'acpCursorModelId': acpCursorModelId,
     'showBilling': showBilling,
@@ -620,6 +720,8 @@ class WorkflowSettingsSnapshot {
 
   final SessionMode sessionMode;
   final String? defaultCoreKind;
+  final String? defaultAcpAgentId;
+  final String? defaultAntigravityAccountId;
   final String? acpCursorModelId;
   final bool showBilling;
   final String defaultBashReviewMode;
@@ -821,6 +923,19 @@ bool _isSupportedPromptImageMediaType(String value) =>
 
 typedef ThreadStatus = String;
 
+class ThreadWorkLocation {
+  const ThreadWorkLocation({required this.mode, this.worktreeId});
+
+  factory ThreadWorkLocation.fromJson(Map<String, dynamic> json) =>
+      ThreadWorkLocation(
+        mode: json['mode'] as String,
+        worktreeId: (json['worktree'] as Map?)?['id'] as String?,
+      );
+
+  final String mode;
+  final String? worktreeId;
+}
+
 class ThreadSummary {
   const ThreadSummary({
     required this.id,
@@ -832,11 +947,14 @@ class ThreadSummary {
     required this.updatedAt,
     required this.message,
     this.coreKind,
+    this.acpAgentId,
     this.runtimeConfig,
+    this.workLocation,
     this.hostUiFeatures = AcpHostUiFeatures.showAll,
     this.cancelling = false,
     this.titleGenerating = false,
     this.followUpQueuePaused = false,
+    this.wechatFollowEnabled = false,
   });
 
   factory ThreadSummary.fromJson(Map<String, dynamic> json) => ThreadSummary(
@@ -849,15 +967,22 @@ class ThreadSummary {
     updatedAt: json['updatedAt'] as String? ?? '',
     message: json['message'] as String? ?? '',
     coreKind: json['coreKind'] as String?,
+    acpAgentId: json['acpAgentId'] as String?,
     runtimeConfig: json['runtimeConfig'] != null
         ? ThreadRuntimeConfig.fromJson(
             json['runtimeConfig'] as Map<String, dynamic>,
+          )
+        : null,
+    workLocation: json['workLocation'] is Map
+        ? ThreadWorkLocation.fromJson(
+            Map<String, dynamic>.from(json['workLocation'] as Map),
           )
         : null,
     hostUiFeatures: AcpHostUiFeatures.fromJson(json['hostUiFeatures']),
     cancelling: json['cancelling'] == true,
     titleGenerating: json['titleGenerating'] == true,
     followUpQueuePaused: json['followUpQueuePaused'] == true,
+    wechatFollowEnabled: json['wechatFollowEnabled'] == true,
   );
 
   ThreadSummary copyWith({
@@ -870,10 +995,12 @@ class ThreadSummary {
     String? message,
     String? coreKind,
     ThreadRuntimeConfig? runtimeConfig,
+    ThreadWorkLocation? workLocation,
     AcpHostUiFeatures? hostUiFeatures,
     bool? cancelling,
     bool? titleGenerating,
     bool? followUpQueuePaused,
+    bool? wechatFollowEnabled,
   }) {
     return ThreadSummary(
       id: id,
@@ -885,11 +1012,14 @@ class ThreadSummary {
       updatedAt: updatedAt ?? this.updatedAt,
       message: message ?? this.message,
       coreKind: coreKind ?? this.coreKind,
+      acpAgentId: acpAgentId,
       runtimeConfig: runtimeConfig ?? this.runtimeConfig,
+      workLocation: workLocation ?? this.workLocation,
       hostUiFeatures: hostUiFeatures ?? this.hostUiFeatures,
       cancelling: cancelling ?? this.cancelling,
       titleGenerating: titleGenerating ?? this.titleGenerating,
       followUpQueuePaused: followUpQueuePaused ?? this.followUpQueuePaused,
+      wechatFollowEnabled: wechatFollowEnabled ?? this.wechatFollowEnabled,
     );
   }
 
@@ -902,13 +1032,16 @@ class ThreadSummary {
   final String updatedAt;
   final String message;
   final String? coreKind;
+  final String? acpAgentId;
   final ThreadRuntimeConfig? runtimeConfig;
+  final ThreadWorkLocation? workLocation;
   final AcpHostUiFeatures hostUiFeatures;
   final bool cancelling;
 
   /// Live-only: desktop is currently auto-generating this thread's title.
   final bool titleGenerating;
   final bool followUpQueuePaused;
+  final bool wechatFollowEnabled;
 }
 
 class ThreadListCursor {
@@ -1040,10 +1173,13 @@ ThreadSummary mergeThreadSummaryFromRemoteList({
     updatedAt: listed.updatedAt,
     message: listed.message,
     coreKind: listed.coreKind ?? current.coreKind,
+    acpAgentId: listed.acpAgentId ?? current.acpAgentId,
     runtimeConfig: listed.runtimeConfig ?? current.runtimeConfig,
+    workLocation: listed.workLocation ?? current.workLocation,
     hostUiFeatures: listed.hostUiFeatures,
     cancelling: listed.cancelling,
     followUpQueuePaused: listed.followUpQueuePaused,
+    wechatFollowEnabled: listed.wechatFollowEnabled,
   );
 }
 
@@ -1244,6 +1380,8 @@ class ThreadPendingPlan {
     required this.workspacePath,
     required this.worktreePath,
     this.planFilePath,
+    this.referenceId,
+    this.version,
   });
 
   factory ThreadPendingPlan.fromJson(Map<String, dynamic> json) =>
@@ -1255,6 +1393,8 @@ class ThreadPendingPlan {
         workspacePath: json['workspacePath'] as String? ?? '',
         worktreePath: json['worktreePath'] as String? ?? '',
         planFilePath: json['planFilePath'] as String?,
+        referenceId: json['referenceId'] as String?,
+        version: (json['version'] as num?)?.toInt(),
       );
 
   final String threadId;
@@ -1264,12 +1404,15 @@ class ThreadPendingPlan {
   final String workspacePath;
   final String worktreePath;
   final String? planFilePath;
+  final String? referenceId;
+  final int? version;
 }
 
 class ClarificationQuestionOption {
   const ClarificationQuestionOption({
     required this.label,
     this.description,
+    this.kind,
     this.recommended,
   });
 
@@ -1277,12 +1420,62 @@ class ClarificationQuestionOption {
       ClarificationQuestionOption(
         label: json['label'] as String? ?? '',
         description: json['description'] as String?,
+        kind: json['kind'] as String?,
         recommended: json['recommended'] as bool?,
       );
 
   final String label;
   final String? description;
+  final String? kind;
   final bool? recommended;
+}
+
+class ClarificationQuestionFormText {
+  const ClarificationQuestionFormText({
+    this.label,
+    this.required,
+    this.minLength,
+    this.maxLength,
+  });
+
+  factory ClarificationQuestionFormText.fromJson(Map<String, dynamic> json) =>
+      ClarificationQuestionFormText(
+        label: json['label'] as String?,
+        required: json['required'] as bool?,
+        minLength: (json['minLength'] as num?)?.toInt(),
+        maxLength: (json['maxLength'] as num?)?.toInt(),
+      );
+
+  final String? label;
+  final bool? required;
+  final int? minLength;
+  final int? maxLength;
+}
+
+class ClarificationQuestionForm {
+  const ClarificationQuestionForm({
+    this.required,
+    this.minSelections,
+    this.maxSelections,
+    this.text,
+  });
+
+  factory ClarificationQuestionForm.fromJson(Map<String, dynamic> json) =>
+      ClarificationQuestionForm(
+        required: json['required'] as bool?,
+        minSelections: (json['minSelections'] as num?)?.toInt(),
+        maxSelections: (json['maxSelections'] as num?)?.toInt(),
+        text: json['text'] is Map<String, dynamic>
+            ? ClarificationQuestionFormText.fromJson(
+                json['text'] as Map<String, dynamic>,
+              )
+            : null,
+      );
+
+  final bool? required;
+  final int? minSelections;
+  final int? maxSelections;
+  final ClarificationQuestionFormText? text;
 }
 
 class ClarificationQuestion {
@@ -1293,6 +1486,7 @@ class ClarificationQuestion {
     this.multiSelect,
     this.allowCustom,
     this.preserveCustomText,
+    this.form,
   });
 
   factory ClarificationQuestion.fromJson(Map<String, dynamic> json) =>
@@ -1309,6 +1503,11 @@ class ClarificationQuestion {
         multiSelect: json['multiSelect'] as bool?,
         allowCustom: json['allowCustom'] as bool?,
         preserveCustomText: json['preserveCustomText'] as bool?,
+        form: json['form'] is Map<String, dynamic>
+            ? ClarificationQuestionForm.fromJson(
+                json['form'] as Map<String, dynamic>,
+              )
+            : null,
       );
 
   final String question;
@@ -1317,6 +1516,7 @@ class ClarificationQuestion {
   final bool? multiSelect;
   final bool? allowCustom;
   final bool? preserveCustomText;
+  final ClarificationQuestionForm? form;
 }
 
 class ClarificationRequest {
@@ -1324,6 +1524,8 @@ class ClarificationRequest {
     required this.toolUseId,
     required this.threadId,
     required this.questions,
+    this.presentation,
+    this.contextMessage,
   });
 
   factory ClarificationRequest.fromJson(Map<String, dynamic> json) =>
@@ -1335,11 +1537,15 @@ class ClarificationRequest {
               (e) => ClarificationQuestion.fromJson(e as Map<String, dynamic>),
             )
             .toList(),
+        presentation: json['presentation'] as String?,
+        contextMessage: json['contextMessage'] as String?,
       );
 
   final String toolUseId;
   final String threadId;
   final List<ClarificationQuestion> questions;
+  final String? presentation;
+  final String? contextMessage;
 }
 
 class BashApprovalRequest {
@@ -1362,29 +1568,38 @@ class BashApprovalRequest {
     this.mcpToolName,
   });
 
-  factory BashApprovalRequest.fromJson(Map<String, dynamic> json) =>
-      BashApprovalRequest(
-        toolUseId: json['toolUseId'] as String? ?? '',
-        threadId: json['threadId'] as String? ?? '',
-        command: json['command'] as String? ?? '',
-        cwd: json['cwd'] as String? ?? '',
-        reason: json['reason'] as String? ?? '',
-        riskScore: (json['riskScore'] as num?)?.toInt() ?? 0,
-        riskLevel: json['riskLevel'] as String? ?? 'medium',
-        description: json['description'] as String?,
-        reviewRationale: json['reviewRationale'] as String?,
-        filesystemTool: json['filesystemTool'] as String?,
-        filesystemPath: json['filesystemPath'] as String?,
-        agentId: json['agentId'] as String?,
-        defaultToNo: json['defaultToNo'] == true,
-        suppressAlwaysAllowRule: json['suppressAlwaysAllowRule'] == true,
-        mcpToolServerName:
-            (json['mcpToolApproval'] as Map<String, dynamic>?)?['serverName']
-                as String?,
-        mcpToolName:
-            (json['mcpToolApproval'] as Map<String, dynamic>?)?['toolName']
-                as String?,
-      );
+  factory BashApprovalRequest.fromJson(Map<String, dynamic> json) {
+    final toolUseId = json['toolUseId'];
+    final threadId = json['threadId'];
+    if (toolUseId is! String ||
+        toolUseId.trim().isEmpty ||
+        threadId is! String ||
+        threadId.trim().isEmpty) {
+      throw const FormatException('Invalid pending Bash approval identity');
+    }
+    return BashApprovalRequest(
+      toolUseId: toolUseId,
+      threadId: threadId,
+      command: json['command'] as String? ?? '',
+      cwd: json['cwd'] as String? ?? '',
+      reason: json['reason'] as String? ?? '',
+      riskScore: (json['riskScore'] as num?)?.toInt() ?? 0,
+      riskLevel: json['riskLevel'] as String? ?? 'medium',
+      description: json['description'] as String?,
+      reviewRationale: json['reviewRationale'] as String?,
+      filesystemTool: json['filesystemTool'] as String?,
+      filesystemPath: json['filesystemPath'] as String?,
+      agentId: json['agentId'] as String?,
+      defaultToNo: json['defaultToNo'] == true,
+      suppressAlwaysAllowRule: json['suppressAlwaysAllowRule'] == true,
+      mcpToolServerName:
+          (json['mcpToolApproval'] as Map<String, dynamic>?)?['serverName']
+              as String?,
+      mcpToolName:
+          (json['mcpToolApproval'] as Map<String, dynamic>?)?['toolName']
+              as String?,
+    );
+  }
 
   final String toolUseId;
   final String threadId;

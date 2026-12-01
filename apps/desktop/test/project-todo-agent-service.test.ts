@@ -1,7 +1,14 @@
 import { afterEach, expect, test } from "bun:test";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { runScriptedPiSession } from "../../../packages/runtime/test/pi-session-events-probe";
+import { containsImageInput } from "../../../packages/shared/src/image-input";
 import { ComposerReferenceService } from "../src/main/composer-reference-service";
 import { ContextReferenceMcpGateway } from "../src/main/context-reference-mcp-gateway";
+import { readImageViewFile } from "../src/main/image-view-reader";
+import { McpHubGateway } from "../src/main/mcp-hub-gateway";
 import type { McpToolCallResult, McpToolDefinition } from "../src/main/mcp-streamable-http";
 import { ProjectTodoAgentService } from "../src/main/project-todo-agent-service";
 import { ProjectTodoStore } from "../src/main/project-todo-store";
@@ -17,10 +24,13 @@ function setup() {
     new DatabaseSync(":memory:"),
     (bytes) => `data:image/png;base64,${bytes.toString("base64")}`,
   );
+  const imageDirectory = fs.mkdtempSync(path.join(os.tmpdir(), "eco-todo-images-"));
   cleanup.push(() => store.close());
+  cleanup.push(() => fs.rmSync(imageDirectory, { recursive: true, force: true }));
   let changes = 0;
   const todos = new ProjectTodoAgentService({
     store,
+    imageDirectory,
     changed: () => {
       changes++;
     },
@@ -35,6 +45,10 @@ function setup() {
     listSsh: () => [],
     listBrowsers: () => [],
     listThreads: () => [],
+    listPlans: () => [],
+    readPlan: () => {
+      throw new Error("No test plans");
+    },
     getThread: () => undefined,
     listCapabilities: async () => [],
     readHistory: () => ({ messages: [], historyRevision: 0, hasMore: false }),
@@ -109,6 +123,47 @@ test("Agent list filters and paginates current project without leaking other pro
   expect(() => todos.invoke("a", "list_todos", { offset: -1 })).toThrow();
 });
 
+test("reference picker excludes completed todos from all categories and searches, and includes reopened todos", () => {
+  const { todos, store, references } = setup();
+  const pending = store.save({ ...note, text: "Picker pending" });
+  const running = store.save({ ...note, text: "Picker running", status: "in_progress" });
+  const completed = store.save({ ...note, text: "Picker completed", completed: true });
+  const otherCompleted = store.save({
+    ...note,
+    projectPath: "/project/b",
+    text: "Picker other completed",
+    completed: true,
+  });
+  const expected = [pending.id, running.id].sort();
+  expect(
+    todos
+      .references()
+      .map((item) => item.id)
+      .sort(),
+  ).toEqual(expected);
+  for (const kind of [undefined, "todo"] as const) {
+    for (const query of ["", "Picker"]) {
+      expect(
+        references
+          .search({ query, ...(kind ? { kind } : {}) })
+          .items.map((item) => item.id)
+          .sort(),
+      ).toEqual(expected);
+    }
+    expect(references.search({ query: "completed", ...(kind ? { kind } : {}) }).items).toEqual([]);
+  }
+  // Completion hides a candidate; reopening makes it available again.
+  store.updateStatus({ id: pending.id, revision: pending.revision, status: "completed" });
+  expect(todos.references().map((item) => item.id)).toEqual([running.id]);
+  store.updateStatus({ id: completed.id, revision: completed.revision, status: "pending" });
+  expect(references.search({ query: "Picker completed", kind: "todo" }).items.map((item) => item.id)).toEqual(
+    [completed.id],
+  );
+  expect(todos.references().some((item) => item.id === otherCompleted.id)).toBe(false);
+  // Existing references remain readable after completion.
+  expect(todos.resolveReference("a", pending.id).status).toBe("completed");
+});
+
 test("@todo resolves authoritative metadata and grants only that item in the referencing conversation", async () => {
   const { todos, store, references } = setup();
   const todo = store.save({ ...note, projectPath: "/project/b", text: "Actual task" });
@@ -140,21 +195,35 @@ test("@todo resolves authoritative metadata and grants only that item in the ref
   expect(() => todos.invoke("b", "read_todo", { todoId: todo.id })).toThrow("no longer exists");
 });
 
-test("Agent reads paginated Unicode text and original images; status writes preserve attachments", async () => {
+test("Agent reads paginated Unicode text and exports original images as local paths for image_view; status writes preserve attachments", async () => {
   const { todos, store, references } = setup();
-  const data = Buffer.from("original image bytes").toString("base64");
+  const data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aF9sAAAAASUVORK5CYII=";
   const todo = store.save({
     ...note,
     text: "一😀二😀三",
     images: [
-      { id: "image-1", mediaType: "image/png", data, thumbnail: "data:image/png;base64,cHJldmlldw==" },
+      { id: "image-1", mediaType: "image/png", data, thumbnail: `data:image/png;base64,${data}` },
     ],
   });
   const first = json(todos.invoke("a", "read_todo", { todoId: todo.id, limit: 2 }));
   const next = json(todos.invoke("a", "read_todo", { todoId: todo.id, offset: first.nextOffset }));
   expect(first.text + next.text).toBe(todo.text);
+  expect(first.images[0]?.path).toBeUndefined();
   const read = todos.invoke("a", "read_todo", { todoId: todo.id, includeImages: true });
-  expect(read.content[1]).toMatchObject({ type: "image", data, mimeType: "image/png" });
+  expect(containsImageInput(read)).toBe(false);
+  const parsed = json(read);
+  const exportedPath = parsed.images[0]?.path as string;
+  expect(typeof exportedPath).toBe("string");
+  expect(path.isAbsolute(exportedPath)).toBe(true);
+  const viewed = await readImageViewFile(exportedPath);
+  expect(viewed.dataBase64).toBe(data);
+  if (process.platform !== "win32") expect(fs.statSync(exportedPath).mode & 0o777).toBe(0o600);
+  expect(read.content[1]?.type).toBe("text");
+  expect(read.content[1]?.text).toContain("mori_image_view:view_image");
+  // Repeat reads reuse the same content-addressed file.
+  expect(json(todos.invoke("a", "read_todo", { todoId: todo.id, includeImages: true })).images[0]?.path).toBe(
+    exportedPath,
+  );
   expect(todos.invoke("a", "read_todo", { todoId: todo.id }).content).toHaveLength(1);
   todos.invoke("a", "update_todo_status", {
     todoId: todo.id,
@@ -219,3 +288,95 @@ test("context MCP exposes todo writes through authenticated HTTP, validates fiel
   gateway.disposeThread("a");
   expect((await call("tools/call", { name: "list_todos", arguments: {} })).result.isError).toBe(true);
 });
+
+test("vision-disabled PI session reads todo image via read_todo(includeImages=true) and hands off path to image_view", async () => {
+  const { references, store } = setup();
+  const data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aF9sAAAAASUVORK5CYII=";
+  const todo = store.save({
+    ...note,
+    text: "点击刷新重置卡会变成2行",
+    images: [{ id: "img-1", mediaType: "image/png", data, thumbnail: `data:image/png;base64,${data}` }],
+  });
+  const gateway = new ContextReferenceMcpGateway(references);
+  const hub = new McpHubGateway();
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "eco-todo-pi-handoff-"));
+  let viewedPath: string | undefined;
+  let session: Awaited<ReturnType<typeof runScriptedPiSession>> | undefined;
+  cleanup.push(async () => {
+    await session?.dispose();
+    await hub.close();
+    await gateway.close();
+    fs.rmSync(workspace, { recursive: true, force: true });
+  });
+
+  const contextInjection = await gateway.resolveInjection("a");
+  hub.registerThreadServerEntry({
+    name: "mori_context",
+    threadId: "a",
+    sdkEntry: contextInjection.sdkEntry,
+  });
+  hub.registerServer({
+    name: "mori_image_view",
+    server: {
+      name: "mori_image_view",
+      listTools: async () => ({
+        tools: [
+          {
+            name: "view_image",
+            inputSchema: {
+              type: "object",
+              properties: { path: { type: "string" }, prompt: { type: "string" } },
+              required: ["path", "prompt"],
+            },
+          },
+        ],
+      }),
+      callTool: async ({ arguments: args }) => {
+        viewedPath = String(args.path);
+        expect((await readImageViewFile(viewedPath)).dataBase64).toBe(data);
+        return { content: [{ type: "text", text: "TODO_IMAGE_ANALYZED_OK" }] };
+      },
+    },
+  });
+  const prepared = await hub.prepareThread({
+    threadId: "a",
+    allowedServers: ["mori_context", "mori_image_view"],
+  });
+
+  session = await runScriptedPiSession({
+    workspace,
+    agentDir: path.join(workspace, "agent"),
+    threadId: "a",
+    supportsImageInput: false,
+    mcpServers: { mori_mcp: prepared.sdkEntry },
+    toolsAllowlist: ["codemode", "mcp__mori_mcp__call_tool"],
+    turns: [
+      {
+        tool: "codemode",
+        id: "read-todo-and-view",
+        input: {
+          code: `
+            const todoResult = await tools.mcp__mori_mcp__call_tool({
+              name: "mori_context:read_todo",
+              arguments: { todoId: ${JSON.stringify(todo.id)}, includeImages: true }
+            });
+            const parsed = JSON.parse(todoResult.content[0].text);
+            const imagePath = parsed.images?.[0]?.path;
+            if (!imagePath) throw new Error("Missing exported todo image path");
+            return await tools.mcp__mori_mcp__call_tool({
+              name: "mori_image_view:view_image",
+              arguments: { path: imagePath, prompt: "Inspect the reset card wrapping issue" }
+            });
+          `,
+        },
+      },
+      { text: "done" },
+    ],
+  });
+
+  expect(viewedPath).toBeDefined();
+  expect(session.requests).toHaveLength(2);
+  expect(session.requests.some((request) => containsImageInput(request.messages))).toBe(false);
+  expect(JSON.stringify(session.requests[1]?.messages)).toContain("TODO_IMAGE_ANALYZED_OK");
+  expect(session.events.some((event) => event.type === "thread.failed")).toBe(false);
+}, 30_000);

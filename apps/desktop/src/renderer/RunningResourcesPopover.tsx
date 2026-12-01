@@ -1,17 +1,26 @@
 import { Activity, Folder, Globe, Loader2, MessageSquare, Server, Square, Terminal, X } from "lucide-react";
-import { type CSSProperties, type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type CSSProperties, type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { type BrowserInstanceView, isPersonalBrowserScopeId } from "../shared/browser";
 import { pathToName } from "../shared/home-project";
-import type { ClaudeBackgroundTask, CodexBackgroundTerminal } from "../shared/ipc";
+import type {
+  BackgroundTerminalTask,
+  ClaudeBackgroundTask,
+  CodexBackgroundTerminal,
+  PiBashTask,
+  TerminalSessionView,
+} from "../shared/ipc";
+import { AcpProcessesSection } from "./AcpProcessesSection";
 import { AgentBrowserProcessesSection } from "./AgentBrowserProcessesSection";
+import { CodexAppServerProcessesSection } from "./CodexAppServerProcessesSection";
 import { DisplayControlsSection } from "./DisplayControlsSection";
 import { browserStateStore, useBrowserStateSelector } from "./browser-state-store";
 import { collectRunningTerminals, type RunningTerminal } from "./running-resources";
 import type { TerminalWorkspaceState } from "./terminal-panel-storage";
 import { listTerminalSessionEntriesForProject } from "./terminal-session-cache";
 import { webChatListPopoverBoxForRect } from "./web-chat-list-popover-layout";
+import { startResourcePanelPolling } from "./resource-panel-polling";
 
 interface RunningResourcesPopoverProps {
   anchorRef: RefObject<HTMLButtonElement | null>;
@@ -23,16 +32,18 @@ interface RunningResourcesPopoverProps {
   onTerminateCodexTerminal: (
     terminal: Pick<CodexBackgroundTerminal, "codexThreadId" | "processId">,
   ) => Promise<void>;
+  piTasks: readonly PiBashTask[];
+  piTaskError?: string;
+  onStopPiTask: (task: Pick<PiBashTask, "threadId" | "taskId">) => Promise<void>;
   claudeTasks: readonly ClaudeBackgroundTask[];
   claudeTaskError?: string;
-  onStopClaudeTask: (
-    task: Pick<ClaudeBackgroundTask, "threadId" | "taskId">,
-  ) => Promise<void>;
+  onStopClaudeTask: (task: Pick<ClaudeBackgroundTask, "threadId" | "taskId">) => Promise<void>;
   onClose: () => void;
   onTerminalClosed: (terminal: RunningTerminal) => void;
 }
 
 const EMPTY_PAGES: BrowserInstanceView[] = [];
+const EMPTY_PTY_SNAPSHOT = { sessions: [], tasks: [] };
 
 function requireDesktopApi() {
   if (!window.eco) throw new Error("Desktop API unavailable");
@@ -47,6 +58,9 @@ export function RunningResourcesPopover({
   codexTerminals,
   codexTerminalError,
   onTerminateCodexTerminal,
+  piTasks,
+  piTaskError,
+  onStopPiTask,
   claudeTasks,
   claudeTaskError,
   onStopClaudeTask,
@@ -58,15 +72,25 @@ export function RunningResourcesPopover({
   const closeRef = useRef<HTMLButtonElement>(null);
   const [style, setStyle] = useState<CSSProperties>({ visibility: "hidden" });
   const pages = useBrowserStateSelector((state) => state?.allInstances ?? EMPTY_PAGES);
-  const [terminals, setTerminals] = useState<RunningTerminal[]>([]);
+  const [ptySnapshot, setPtySnapshot] = useState<{
+    sessions: TerminalSessionView[];
+    tasks: BackgroundTerminalTask[];
+  }>(EMPTY_PTY_SNAPSHOT);
   const [loading, setLoading] = useState(true);
-  const [terminalError, setTerminalError] = useState("");
+  const [ptyError, setPtyError] = useState("");
   const [browserError, setBrowserError] = useState("");
   const [actionError, setActionError] = useState("");
   const [closing, setClosing] = useState<Set<string>>(() => new Set());
   const closingRef = useRef(new Set<string>());
   const [refreshEpoch, setRefreshEpoch] = useState(0);
   const [agentProcessCount, setAgentProcessCount] = useState(0);
+  const [codexAppServerCount, setCodexAppServerCount] = useState(0);
+  const [acpProcessCount, setAcpProcessCount] = useState(0);
+  const terminals = useMemo(
+    () => collectRunningTerminals(ptySnapshot.sessions, ptySnapshot.tasks, codexTerminals, claudeTasks, piTasks),
+    [ptySnapshot, codexTerminals, claudeTasks, piTasks],
+  );
+  const terminalError = [ptyError, codexTerminalError, claudeTaskError, piTaskError].filter(Boolean).join("\n");
 
   useLayoutEffect(() => {
     const update = () => {
@@ -122,7 +146,7 @@ export function RunningResourcesPopover({
     };
   }, []);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: A successful close invalidates the terminal snapshot via refreshEpoch.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: A stop attempt invalidates the PTY snapshot via refreshEpoch.
   useEffect(() => {
     let cancelled = false;
     let fetching = false;
@@ -136,11 +160,11 @@ export function RunningResourcesPopover({
           api.listBackgroundTerminalTasks(),
         ]);
         if (!cancelled) {
-          setTerminals(collectRunningTerminals(sessions, tasks, codexTerminals, claudeTasks));
-          setTerminalError([codexTerminalError, claudeTaskError].filter(Boolean).join("\n"));
+          setPtySnapshot({ sessions, tasks });
+          setPtyError("");
         }
       } catch (error) {
-        if (!cancelled) setTerminalError(String(error));
+        if (!cancelled) setPtyError(String(error));
       } finally {
         fetching = false;
         if (!cancelled) setLoading(false);
@@ -150,14 +174,13 @@ export function RunningResourcesPopover({
       if (event.type !== "output") void refresh();
     });
     void refresh();
-    // Explicit kills do not emit an exit event; reconcile while the list is open.
-    const timer = window.setInterval(() => void refresh(), 2000);
+    const stopPolling = startResourcePanelPolling(refresh, 2000);
     return () => {
       cancelled = true;
       unsubscribe?.();
-      window.clearInterval(timer);
+      stopPolling();
     };
-  }, [claudeTaskError, claudeTasks, codexTerminalError, codexTerminals, refreshEpoch]);
+  }, [refreshEpoch]);
 
   const threadLabel = (threadId: string) =>
     isPersonalBrowserScopeId(threadId)
@@ -190,9 +213,8 @@ export function RunningResourcesPopover({
     void closeResource(page.id, page.title || page.url, async () => {
       browserStateStore.setState(await requireDesktopApi().browserCloseInstance({ browserId: page.id }));
     });
-  const closeTerminal = (terminal: RunningTerminal) =>
-    void closeResource(terminal.sessionId, terminal.label || terminal.sessionId, async () => {
-      const api = requireDesktopApi();
+  const closeTerminal = (terminal: RunningTerminal, label: string) =>
+    void closeResource(terminal.sessionId, label, async () => {
       if (terminal.codexThreadId && terminal.codexProcessId) {
         await onTerminateCodexTerminal({
           codexThreadId: terminal.codexThreadId,
@@ -203,13 +225,20 @@ export function RunningResourcesPopover({
           threadId: terminal.threadId,
           taskId: terminal.claudeTaskId,
         });
-      } else if (terminal.taskId) {
-        await api.stopBackgroundTerminalTask({ taskId: terminal.taskId });
+      } else if (terminal.piTaskId && terminal.threadId) {
+        await onStopPiTask({ threadId: terminal.threadId, taskId: terminal.piTaskId });
       } else {
-        await api.killTerminal(terminal.sessionId);
+        try {
+          const api = requireDesktopApi();
+          const stopped = terminal.taskId
+            ? (await api.stopBackgroundTerminalTask({ taskId: terminal.taskId })).stopped
+            : (await api.killTerminal(terminal.sessionId)).killed;
+          if (!stopped) throw new Error(t("app.running.stopNotConfirmed"));
+          onTerminalClosed(terminal);
+        } finally {
+          setRefreshEpoch((epoch) => epoch + 1);
+        }
       }
-      onTerminalClosed(terminal);
-      setRefreshEpoch((epoch) => epoch + 1);
     });
 
   return createPortal(
@@ -240,7 +269,11 @@ export function RunningResourcesPopover({
       </div>
       <div className="running-resources-summary">
         <span>{t("app.running.allSessions")}</span>
-        <span>{t("app.running.resourceCount", { count: pages.length + terminals.length + agentProcessCount })}</span>
+        <span>
+          {t("app.running.resourceCount", {
+            count: pages.length + terminals.length + agentProcessCount + codexAppServerCount + acpProcessCount,
+          })}
+        </span>
       </div>
       <div className="running-resources-scroll">
         <DisplayControlsSection />
@@ -359,20 +392,25 @@ export function RunningResourcesPopover({
                         ? `processId ${terminal.codexProcessId}`
                         : terminal.claudeTaskId
                           ? `Claude taskId ${terminal.claudeTaskId}`
-                          : undefined,
+                          : terminal.piTaskId
+                            ? `PI taskId ${terminal.piTaskId}`
+                            : undefined,
                       terminal.endpoint || terminal.sessionId,
-                    ].filter(Boolean).join("\n")}
+                    ]
+                      .filter(Boolean)
+                      .join("\n")}
                   >
                     <span className="running-resources-title-line">
                       <span className="running-resources-item-title">{label}</span>
                       {terminal.kind === "ssh" ||
                       terminal.taskId ||
                       terminal.codexProcessId ||
-                      terminal.claudeTaskId ? (
+                      terminal.claudeTaskId ||
+                      terminal.piTaskId ? (
                         <span className="running-resources-tag">
                           {terminal.kind === "ssh"
                             ? "SSH"
-                            : terminal.codexProcessId || terminal.claudeTaskId
+                            : terminal.codexProcessId || terminal.claudeTaskId || terminal.piTaskId
                               ? t("app.running.agentBash")
                               : t("app.running.background")}
                         </span>
@@ -407,7 +445,7 @@ export function RunningResourcesPopover({
                     type="button"
                     className="running-resources-icon-button is-destructive"
                     disabled={closing.has(terminal.sessionId)}
-                    onClick={() => closeTerminal(terminal)}
+                    onClick={() => closeTerminal(terminal, label)}
                     title={t("app.running.closeTerminal")}
                     aria-label={t("app.running.closeNamed", { title: label })}
                   >
@@ -422,6 +460,8 @@ export function RunningResourcesPopover({
             })}
           </ul>
         </section>
+        <CodexAppServerProcessesSection onCountChange={setCodexAppServerCount} />
+        <AcpProcessesSection threads={threads} onCountChange={setAcpProcessCount} />
       </div>
       {actionError ? (
         <p className="running-resources-error is-action-error" role="alert">

@@ -110,7 +110,6 @@ export interface SyncCodexConfigResult {
   gatewayBaseUrl: string;
   providerSlugs: string[];
   mcpServerNames: string[];
-  defaultProviderSlug?: string;
   modelCatalogJsonPath?: string;
 }
 
@@ -141,8 +140,8 @@ export function resolveCodexHomeDir(ecoDataDir: string): string {
 /**
  * Codex's built-in provider id for the official OpenAI/ChatGPT subscription route
  * (credentials from CODEX_HOME/auth.json). Eco never writes `[model_providers.openai]`,
- * so this id must be pinned explicitly wherever config.toml's global `model_provider =
- * "eco_*"` default would otherwise apply (thread/start, role TOMLs).
+ * so this id must be pinned explicitly in the selected runtime's launch overrides,
+ * thread/start and role TOMLs. The shared provider registry has no selected provider.
  */
 export const CODEX_BUILT_IN_OPENAI_PROVIDER_ID = "openai";
 
@@ -164,7 +163,9 @@ export function buildCodexGatewayModelAlias(
   providerId: string,
   upstreamModelId: string,
   apiCompat?: CodexGatewayApiCompat,
+  candidateModelId?: string,
 ): string {
+  if (candidateModelId?.trim()) return candidateModelId.trim();
   return buildSharedCodexGatewayModelAlias(providerId, upstreamModelId, apiCompat);
 }
 
@@ -180,7 +181,6 @@ export function buildCodexConfigToml(input: SyncCodexConfigFromEcoProvidersInput
   const gatewayProviders = enabledProviders.filter(
     (provider) => provider.id !== CODEX_BUILT_IN_OPENAI_PROVIDER_ID,
   );
-  const defaultProvider = gatewayProviders[0];
   const agentRoles = uniqueAgentRoles(input.agentRoles ?? []);
   const enableMultiAgent = input.enableMultiAgent === true || agentRoles.length > 0;
   const lines = [
@@ -205,9 +205,8 @@ export function buildCodexConfigToml(input: SyncCodexConfigFromEcoProvidersInput
     lines.push(`model_catalog_json = ${tomlString(modelCatalogJsonPath)}`, "");
   }
 
-  if (defaultProvider) {
-    lines.push(`model_provider = "${buildCodexModelProviderSlug(defaultProvider.id)}"`, "");
-  }
+  // Register providers only. Selection belongs to the current conversation and
+  // is pinned in its app-server launch overrides, never inferred from list order.
 
   // Features are global to the app-server process. Always pin fail-closed defaults:
   // Codex also loads the built-in Apps catalog independently of plugins/MCP selection.
@@ -215,7 +214,8 @@ export function buildCodexConfigToml(input: SyncCodexConfigFromEcoProvidersInput
   // Role definitions stay thread-scoped via thread/start.config & thread/resume.config.
   lines.push("[features]", "remote_plugin = false", "plugins = false", "apps = false");
   if (enableMultiAgent) {
-    lines.push("multi_agent = true", "hooks = true", "", "[agents]", "max_threads = 16", "max_depth = 1");
+    // V1 is on by default; keep explicit V1/V2 selection in thread overrides.
+    lines.push("hooks = true", "", "[agents]", "enabled = true", "max_threads = 16", "max_depth = 1");
   }
   lines.push("");
   // Codex 0.152+ disables update_plan by default; Eco Plan→Todo requires it.
@@ -296,7 +296,6 @@ export async function syncCodexConfigFromEcoProviders(
     gatewayBaseUrl,
     providerSlugs,
     mcpServerNames: mcpServers.map((server) => server.name),
-    ...(providerSlugs[0] ? { defaultProviderSlug: providerSlugs[0] } : {}),
     ...(modelCatalogJsonPath ? { modelCatalogJsonPath } : {}),
   };
 }
@@ -510,7 +509,7 @@ function tomlBareKey(key: string): string {
  */
 export function defaultCodexMcpToolOutputTokenLimits(serverName: string): Record<string, number> | undefined {
   switch (serverName.trim()) {
-    case "eco_agent_browser":
+    case "mori_agent_browser":
       return {
         snapshot: 8_000,
         screenshot: 2_000,
@@ -520,7 +519,7 @@ export function defaultCodexMcpToolOutputTokenLimits(serverName: string): Record
         read: 8_000,
         eval: 4_000,
       };
-    case "eco_computer_use":
+    case "mori_computer_use":
       return {
         get_app_state: 8_000,
         list_apps: 2_000,
@@ -532,15 +531,15 @@ export function defaultCodexMcpToolOutputTokenLimits(serverName: string): Record
         set_value: 1_024,
         perform_secondary_action: 2_000,
       };
-    case "eco_image_view":
-      return { view_image: 6_000 };
-    case "eco_image_display":
-      return { display_image: 1_024 };
-    case "eco_image_generation":
+    case "mori_image_view":
+      return { view_image: 12_000 };
+    case "mori_image_display":
+      return { show_media_to_user: 1_024 };
+    case "mori_image_generation":
       return { create_image: 2_000 };
-    case "eco_html_host":
+    case "mori_html_host":
       return { publish_html: 2_000 };
-    case "eco_web_search":
+    case "mori_web_search":
       return { web_search: 4_000 };
     default:
       return undefined;

@@ -1,10 +1,11 @@
-import type { CoreKind } from "@eco/runtime/core-runtime";
+import type { AcpAgentId, CoreKind } from "@eco/runtime/core-runtime";
 import { Check, ChevronDown, Search } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { composerFloatingViewport } from "./composer-floating";
 import { i18n } from "./i18n";
+import { ICON_SIZE, ICON_STROKE } from "./icon-metrics";
 import { SidebarAttentionButton } from "./SidebarAttentionButton";
 import type { SidebarAttentionItem } from "./sidebar-attention-items";
 
@@ -19,6 +20,8 @@ interface SidebarCoreSelectorProps {
   piUnavailableReason?: string;
   piVersion?: string;
   cursorAvailable?: boolean;
+  antigravitySelected?: boolean;
+  onSelectAntigravity?: () => void;
   cursorUnavailableReason?: string;
   cursorVersion?: string;
   claudeVersion?: string;
@@ -35,6 +38,8 @@ interface SidebarCoreSelectorProps {
   onChange: (coreKind: CoreKind) => void;
   onOpenSearch: () => void;
   onSelectAttentionThread: (threadId: string) => void;
+  onDismissAttentionItems: (items: readonly SidebarAttentionItem[]) => void;
+  attentionDismissalError?: boolean;
   /** Test-only: start with the menu open. */
   initialMenuOpen?: boolean;
 }
@@ -67,7 +72,7 @@ function CoreMenuButton({
   const buttonRef = useRef<HTMLButtonElement>(null);
   const [hovered, setHovered] = useState(false);
   const [pos, setPos] = useState({ top: 0, left: 0 });
-  const tooltip = hint?.trim() || (version ? `v${version}` : undefined);
+  const tooltip = hint?.trim() || version;
 
   const show = useCallback(() => {
     if (!tooltip) return;
@@ -127,16 +132,17 @@ export function visibleCoreOptions(_acpCoreVisible?: boolean): typeof coreOption
   return runtimeCoreOptions();
 }
 
-export function coreDisplayName(coreKind: CoreKind | undefined): string {
+export function coreDisplayName(coreKind: CoreKind | undefined, acpAgentId?: AcpAgentId): string {
   if (coreKind === "codex") return "Codex";
   if (coreKind === "claude") return "Claude Code";
   if (coreKind === "pi") return "π";
-  if (coreKind === "acp") return "Cursor";
+  if (coreKind === "acp") return acpAgentId === "antigravity" ? "Antigravity" : "Cursor";
   return i18n.t("sidebar.unknownCore");
 }
 
 /** Brand icon for a core, for surfaces that show the logo instead of the core name. */
-export function coreIconSrc(coreKind: CoreKind | undefined): string {
+export function coreIconSrc(coreKind: CoreKind | undefined, acpAgentId?: AcpAgentId): string {
+  if (coreKind === "acp" && acpAgentId === "antigravity") return "./agent-icons/gemini.png";
   return coreOptions.find((option) => option.kind === coreKind)?.iconSrc ?? "./agent-icons/other.svg";
 }
 
@@ -148,10 +154,10 @@ function AcpCoreTag() {
   );
 }
 
-function CoreHeadingLabel({ coreKind }: { coreKind: CoreKind | undefined }) {
+function CoreHeadingLabel({ coreKind, antigravity }: { coreKind: CoreKind | undefined; antigravity: boolean }) {
   return (
     <span className="sidebar-core-heading-label">
-      <span>{coreDisplayName(coreKind)}</span>
+      <span>{coreDisplayName(coreKind, antigravity ? "antigravity" : undefined)}</span>
       {coreKind === "acp" ? <AcpCoreTag /> : null}
     </span>
   );
@@ -168,6 +174,8 @@ export function SidebarCoreSelector({
   piUnavailableReason,
   piVersion,
   cursorAvailable = false,
+  antigravitySelected = false,
+  onSelectAntigravity,
   cursorUnavailableReason,
   cursorVersion,
   claudeVersion,
@@ -176,6 +184,8 @@ export function SidebarCoreSelector({
   onChange,
   onOpenSearch,
   onSelectAttentionThread,
+  onDismissAttentionItems,
+  attentionDismissalError = false,
   initialMenuOpen = false,
 }: SidebarCoreSelectorProps) {
   const { t } = useTranslation();
@@ -212,7 +222,7 @@ export function SidebarCoreSelector({
           type="button"
           className="sidebar-core-heading is-editable"
           aria-label={t("sidebar.currentCore", {
-            core: coreKind === "acp" ? `Cursor ${t("sidebar.acpLabel")}` : coreDisplayName(coreKind),
+            core: coreKind === "acp" ? `${antigravitySelected ? "Antigravity" : "Cursor"} ${t("sidebar.acpLabel")}` : coreDisplayName(coreKind),
           })}
           aria-haspopup="menu"
           aria-expanded={open}
@@ -221,12 +231,12 @@ export function SidebarCoreSelector({
             setOpen((current) => !current);
           }}
         >
-          <CoreHeadingLabel coreKind={coreKind} />
-          <ChevronDown size={15} aria-hidden />
+          <CoreHeadingLabel coreKind={coreKind} antigravity={antigravitySelected} />
+          <ChevronDown size={ICON_SIZE.md} strokeWidth={ICON_STROKE} aria-hidden />
         </button>
       ) : (
         <div className="sidebar-core-heading">
-          <CoreHeadingLabel coreKind={coreKind} />
+          <CoreHeadingLabel coreKind={coreKind} antigravity={antigravitySelected} />
         </div>
       )}
 
@@ -252,6 +262,8 @@ export function SidebarCoreSelector({
             setAttentionOpen(next);
           }}
           onSelectThread={onSelectAttentionThread}
+          onDismissItems={onDismissAttentionItems}
+          dismissalError={attentionDismissalError}
         />
       </div>
 
@@ -311,8 +323,8 @@ export function SidebarCoreSelector({
             <CoreMenuButton
               type="button"
               role="menuitemradio"
-              aria-checked={coreKind === "acp"}
-              className={coreKind === "acp" ? "is-selected" : ""}
+              aria-checked={coreKind === "acp" && !antigravitySelected}
+              className={coreKind === "acp" && !antigravitySelected ? "is-selected" : ""}
               {...(cursorVersion ? { version: cursorVersion } : {})}
               {...(cursorProbeLoading
                 ? { hint: t("settings.defaultAgent.cursorProbing") }
@@ -331,8 +343,26 @@ export function SidebarCoreSelector({
                   <AcpCoreTag />
                 </span>
               </span>
-              {coreKind === "acp" ? <Check size={15} aria-hidden /> : null}
+              {coreKind === "acp" && !antigravitySelected ? <Check size={15} aria-hidden /> : null}
             </CoreMenuButton>
+            {onSelectAntigravity && (
+              <CoreMenuButton
+                type="button"
+                role="menuitemradio"
+                aria-checked={antigravitySelected}
+                className={antigravitySelected ? "is-selected" : ""}
+                onClick={() => {
+                  onSelectAntigravity();
+                  setOpen(false);
+                }}
+              >
+                <span className="sidebar-core-menu-label">
+                  <img className="sidebar-core-icon" src="./agent-icons/gemini.png" alt="" aria-hidden="true" />
+                  <span className="sidebar-core-menu-name"><span>Antigravity</span><AcpCoreTag /></span>
+                </span>
+                {antigravitySelected && <Check size={15} aria-hidden />}
+              </CoreMenuButton>
+            )}
           </section>
         </div>
       ) : null}

@@ -824,7 +824,7 @@ test("projectionItemToDetailBlock upgrades persisted imageView gaps to image Fee
   });
 });
 
-test("imageView projects as an independent image Feed entry", () => {
+test("imageView projects into a tool group", () => {
   const imageStarted = item({
     id: "image-view-started",
     sequence: 1,
@@ -873,23 +873,23 @@ test("imageView projects as an independent image Feed entry", () => {
 
   const view = buildThreadRunProjectionViewModel(projection({ timeline: [imageStarted, imageCompleted] }));
   expect(view.mainFeedEntries).toHaveLength(1);
-  expect(view.mainFeedEntries[0]?.kind).toBe("timeline");
-  if (view.mainFeedEntries[0]?.kind === "timeline") {
-    expect(view.mainFeedEntries[0].item.id).toBe("image-view-completed");
+  expect(view.mainFeedEntries[0]?.kind).toBe("tool-group");
+  if (view.mainFeedEntries[0]?.kind === "tool-group") {
+    expect(view.mainFeedEntries[0].entries.map((entry) => entry.item.id)).toEqual(["image-view-completed"]);
   }
 });
 
-test("eco_image_view MCP tool projects as an independent image Feed entry", () => {
+test("mori_image_view MCP tool projects into a tool group", () => {
   const imageStarted = item({
     id: "eco-image-view-started",
     sequence: 1,
     eventType: "tool.started",
     role: "tool",
-    text: "Tool: mcp__eco_image_view__view_image · /tmp/feed-preview.png",
+    text: "Tool: mcp__mori_image_view__view_image · /tmp/feed-preview.png",
     metadata: {
       itemType: "mcpToolCall",
       tool: {
-        name: "mcp__eco_image_view__view_image",
+        name: "mcp__mori_image_view__view_image",
         detail: "/tmp/feed-preview.png",
         toolUseId: "item_mcp_view_1",
         status: "started",
@@ -902,11 +902,11 @@ test("eco_image_view MCP tool projects as an independent image Feed entry", () =
     sequence: 2,
     eventType: "tool.completed",
     role: "tool",
-    text: "Tool: mcp__eco_image_view__view_image · /tmp/feed-preview.png",
+    text: "Tool: mcp__mori_image_view__view_image · /tmp/feed-preview.png",
     metadata: {
       itemType: "mcpToolCall",
       tool: {
-        name: "mcp__eco_image_view__view_image",
+        name: "mcp__mori_image_view__view_image",
         detail: "/tmp/feed-preview.png",
         toolUseId: "item_mcp_view_1",
         status: "completed",
@@ -918,7 +918,7 @@ test("eco_image_view MCP tool projects as an independent image Feed entry", () =
   expect(projectionItemToDetailBlock(imageCompleted)).toMatchObject({
     kind: "action",
     icon: "images",
-    toolName: "mcp__eco_image_view__view_image",
+    toolName: "mcp__mori_image_view__view_image",
     lifecycle: "completed",
     imageView: {
       path: "/tmp/feed-preview.png",
@@ -928,23 +928,23 @@ test("eco_image_view MCP tool projects as an independent image Feed entry", () =
 
   const view = buildThreadRunProjectionViewModel(projection({ timeline: [imageStarted, imageCompleted] }));
   expect(view.mainFeedEntries).toHaveLength(1);
-  expect(view.mainFeedEntries[0]?.kind).toBe("timeline");
-  if (view.mainFeedEntries[0]?.kind === "timeline") {
-    expect(view.mainFeedEntries[0].item.id).toBe("eco-image-view-completed");
+  expect(view.mainFeedEntries[0]?.kind).toBe("tool-group");
+  if (view.mainFeedEntries[0]?.kind === "tool-group") {
+    expect(view.mainFeedEntries[0].entries.map((entry) => entry.item.id)).toEqual(["eco-image-view-completed"]);
   }
 });
 
-test("eco_image_view result and prompt reach the image preview block", () => {
+test("mori_image_view result and prompt reach the image preview block", () => {
   const block = projectionItemToDetailBlock(
     item({
       id: "eco-image-view-answered",
       eventType: "tool.completed",
       role: "tool",
-      text: "Tool: mcp__eco_image_view__view_image · /tmp/feed-preview.png",
+      text: "Tool: mcp__mori_image_view__view_image · /tmp/feed-preview.png",
       metadata: {
         itemType: "mcpToolCall",
         tool: {
-          name: "mcp__eco_image_view__view_image",
+          name: "mcp__mori_image_view__view_image",
           detail: "/tmp/feed-preview.png",
           toolUseId: "item_mcp_view_1",
           status: "completed",
@@ -1479,7 +1479,7 @@ test("buildThreadRunProjectionViewModel replaces clarification waiting with the 
           sequence: 3,
           eventType: "message.final",
           role: "main",
-          text: "澄清回答：应该使用哪种部署方式？ → 蓝绿部署",
+          text: "询问回答：应该使用哪种部署方式？ → 蓝绿部署",
           metadata: {
             liveType: "clarification.answered",
             tool: { name: "AskUserQuestion", toolUseId: "question-1", status: "completed" },
@@ -1492,7 +1492,7 @@ test("buildThreadRunProjectionViewModel replaces clarification waiting with the 
   const timelineTexts = view.mainFeedEntries.flatMap((entry) =>
     entry.kind === "timeline" ? [entry.item.text] : [],
   );
-  expect(timelineTexts).toEqual(["澄清回答：应该使用哪种部署方式？ → 蓝绿部署"]);
+  expect(timelineTexts).toEqual(["询问回答：应该使用哪种部署方式？ → 蓝绿部署"]);
 });
 
 test("buildThreadRunProjectionViewModel anchors clarification answers beside AskUserQuestion and hides the tool row", () => {
@@ -1548,7 +1548,7 @@ test("buildThreadRunProjectionViewModel anchors clarification answers beside Ask
           at: "2026-01-01T00:05:00.000Z",
           eventType: "message.final",
           role: "main",
-          text: "澄清回答：应该使用哪种部署方式？ → 蓝绿部署",
+          text: "询问回答：应该使用哪种部署方式？ → 蓝绿部署",
           metadata: {
             liveType: "clarification.answered",
             tool: { name: "AskUserQuestion", toolUseId: "question-1", status: "completed" },
@@ -1595,7 +1595,7 @@ test("buildThreadRunProjectionViewModel anchors clarification answers beside Ask
     { kind: "timeline", text: "设计部署方案", at: "2026-01-01T00:00:01.000Z" },
     {
       kind: "timeline",
-      text: "澄清回答：应该使用哪种部署方式？ → 蓝绿部署",
+      text: "询问回答：应该使用哪种部署方式？ → 蓝绿部署",
       at: "2026-01-01T00:00:02.000Z",
     },
     { kind: "tool-group", texts: ["Read · src/app.ts"], at: "2026-01-01T00:00:03.000Z" },
@@ -1613,7 +1613,7 @@ test("buildThreadRunProjectionViewModel keeps clarification answers out of plann
           at: "2026-01-01T00:05:00.000Z",
           eventType: "message.final",
           role: "main",
-          text: "澄清回答：是否启用？ → 是",
+          text: "询问回答：是否启用？ → 是",
           metadata: { liveType: "clarification.answered" },
         }),
         item({
@@ -1631,7 +1631,7 @@ test("buildThreadRunProjectionViewModel keeps clarification answers out of plann
   const timelineTexts = view.mainFeedEntries.flatMap((entry) =>
     entry.kind === "timeline" ? [entry.item.text] : [],
   );
-  expect(timelineTexts).toEqual(["澄清回答：是否启用？ → 是", "好的，继续推进。"]);
+  expect(timelineTexts).toEqual(["询问回答：是否启用？ → 是", "好的，继续推进。"]);
 });
 
 test("buildThreadRunProjectionViewModel hides placeholder clarification.answered status lines", () => {
@@ -1651,7 +1651,7 @@ test("buildThreadRunProjectionViewModel hides placeholder clarification.answered
           sequence: 2,
           eventType: "message.final",
           role: "main",
-          text: "澄清回答：是否启用？ → 是",
+          text: "询问回答：是否启用？ → 是",
           metadata: {
             liveType: "clarification.answered",
             tool: { name: "AskUserQuestion", toolUseId: "q-2", status: "completed" },
@@ -1664,7 +1664,7 @@ test("buildThreadRunProjectionViewModel hides placeholder clarification.answered
   const timelineTexts = view.mainFeedEntries.flatMap((entry) =>
     entry.kind === "timeline" ? [entry.item.text] : [],
   );
-  expect(timelineTexts).toEqual(["澄清回答：是否启用？ → 是"]);
+  expect(timelineTexts).toEqual(["询问回答：是否启用？ → 是"]);
 });
 
 test("buildThreadRunProjectionViewModel hides MCP elicitation form status lines from the feed", () => {
@@ -3462,6 +3462,109 @@ test("buildThreadRunProjectionViewModel keeps final main agent text after empty 
   }
 });
 
+test("buildProjectionDisplayTimelineItems settles pre-steer output for a reused request stream", () => {
+  const requestId = "req_mid_turn";
+  const streamKey = "thr_view:main:block:message:0";
+  const timeline = [
+    item({
+      id: "request-start",
+      sequence: 1,
+      eventType: "request.started",
+      requestId,
+      at: "2026-01-01T00:00:01.000Z",
+    }),
+    item({
+      id: "before-steer",
+      sequence: 2,
+      eventType: "message.delta",
+      role: "main",
+      requestId,
+      streamKey,
+      text: "插话前已经输出的正文。",
+      at: "2026-01-01T00:00:02.000Z",
+    }),
+    item({
+      id: "mid-turn-prompt",
+      sequence: 3,
+      eventType: "thread.status",
+      role: "user",
+      text: "继续补充要求",
+      metadata: { liveType: "thread.user_prompt" },
+      at: "2026-01-01T00:00:03.000Z",
+    }),
+    item({
+      id: "after-steer",
+      sequence: 4,
+      eventType: "message.delta",
+      role: "main",
+      requestId,
+      streamKey,
+      text: "插话后继续输出。",
+      at: "2026-01-01T00:00:04.000Z",
+    }),
+  ];
+  const rows = buildProjectionDisplayTimelineItems(
+    timeline,
+    new Map([
+      [
+        requestId,
+        {
+          requestId,
+          status: "streaming",
+          startedAt: "2026-01-01T00:00:01.000Z",
+        },
+      ],
+    ]),
+  );
+
+  expect(rows.map((row) => row.id)).toEqual([
+    "request-start",
+    "before-steer",
+    "mid-turn-prompt",
+    "after-steer",
+  ]);
+  expect(rows.find((row) => row.id === "before-steer")).toMatchObject({
+    eventType: "message.final",
+    text: "插话前已经输出的正文。",
+  });
+  expect(rows.find((row) => row.id === "after-steer")).toMatchObject({
+    eventType: "message.delta",
+    text: "插话后继续输出。",
+  });
+});
+
+test("buildProjectionDisplayTimelineItems keeps message text when an empty final closes its stream", () => {
+  const streamKey = "thr_view:main:block:message:empty-final";
+  const rows = buildProjectionDisplayTimelineItems(
+    [
+      item({
+        id: "message-delta",
+        sequence: 1,
+        eventType: "message.delta",
+        role: "main",
+        streamKey,
+        text: "已输出的正文",
+      }),
+      item({
+        id: "message-empty-final",
+        sequence: 2,
+        eventType: "message.final",
+        role: "main",
+        streamKey,
+        text: "",
+      }),
+    ],
+    new Map(),
+  );
+
+  expect(rows).toHaveLength(1);
+  expect(rows[0]).toMatchObject({
+    id: "message-empty-final",
+    eventType: "message.final",
+    text: "已输出的正文",
+  });
+});
+
 test("buildThreadRunProjectionViewModel keeps separate SDK text blocks in one completed request", () => {
   const view = buildThreadRunProjectionViewModel(
     projection({
@@ -4515,11 +4618,11 @@ test("buildProjectionDisplayTimelineItems collapses duplicate tool rows by toolU
       item({
         id: "tool-start",
         eventType: "tool.started",
-        text: "Tool: mcp__eco_plan__finalize_plan",
+        text: "Tool: mcp__mori_plan__finalize_plan",
         sequence: 1,
         metadata: {
           tool: {
-            name: "mcp__eco_plan__finalize_plan",
+            name: "mcp__mori_plan__finalize_plan",
             toolUseId: "toolu_plan",
           },
         },
@@ -4527,11 +4630,11 @@ test("buildProjectionDisplayTimelineItems collapses duplicate tool rows by toolU
       item({
         id: "tool-input-complete",
         eventType: "tool.started",
-        text: "Tool: mcp__eco_plan__finalize_plan",
+        text: "Tool: mcp__mori_plan__finalize_plan",
         sequence: 2,
         metadata: {
           tool: {
-            name: "mcp__eco_plan__finalize_plan",
+            name: "mcp__mori_plan__finalize_plan",
             detail: "提交计划",
             toolUseId: "toolu_plan",
           },
@@ -6315,11 +6418,11 @@ test("projectionItemToDetailBlock formats MCP tool metadata", () => {
       eventType: "tool.started",
       scope: "main",
       role: "main",
-      text: "Tool: mcp__eco_plan__finalize_plan",
+      text: "Tool: mcp__mori_plan__finalize_plan",
       metadata: {
         liveType: "tool.started",
         tool: {
-          name: "mcp__eco_plan__finalize_plan",
+          name: "mcp__mori_plan__finalize_plan",
           toolUseId: "toolu_plan",
         },
       },
@@ -6337,12 +6440,12 @@ test("projectionItemToDetailBlock formats MCP tool metadata", () => {
       eventType: "tool.completed",
       scope: "main",
       role: "main",
-      text: "Tool: mcp_tool · mcp__eco_plan__finalize_plan (0.0s)",
+      text: "Tool: mcp_tool · mcp__mori_plan__finalize_plan (0.0s)",
       metadata: {
         liveType: "tool.completed",
         tool: {
           name: "mcp_tool",
-          detail: "mcp__eco_plan__finalize_plan",
+          detail: "mcp__mori_plan__finalize_plan",
           durationMs: 0,
         },
       },

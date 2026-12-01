@@ -1,3 +1,6 @@
+import { useTranslation } from "react-i18next";
+import { formatDuration } from "./activity-log";
+import { useTurnDurationMs } from "./use-turn-duration";
 import { shortcutMatches } from "./keyboard-shortcuts";
 import {
   type ClipboardEvent,
@@ -23,6 +26,7 @@ import {
   getSelectionOffsets,
   handleFileChipDeletion,
   renderEditablePrompt,
+  scrollEditorCaretIntoView,
   serializeEditable,
   setSelectionAtPoint,
   setSelectionOffsets,
@@ -36,6 +40,7 @@ export interface ComposerSkillsInputHandle {
   setCursor: (offset: number) => void;
   setSelection: (start: number, end: number) => void;
   insertNewline: () => void;
+  insertTextAtPoint: (text: string, x: number, y: number) => void;
   fitHeight: () => void;
 }
 
@@ -46,6 +51,7 @@ interface ComposerSkillsInputProps {
   skillsByName: ReadonlyMap<string, SkillInfo>;
   disabled?: boolean | undefined;
   placeholder?: string | undefined;
+  runningStartedAt?: string | undefined;
   maxHeight?: number | undefined;
   onKeyDown?: (event: KeyboardEvent<HTMLDivElement>) => void;
   onPaste?: (event: ClipboardEvent<HTMLDivElement>) => void;
@@ -63,6 +69,7 @@ export const ComposerSkillsInput = forwardRef<ComposerSkillsInputHandle, Compose
       skillsByName,
       disabled,
       placeholder,
+      runningStartedAt,
       maxHeight = 200,
       onKeyDown,
       onPaste,
@@ -71,6 +78,11 @@ export const ComposerSkillsInput = forwardRef<ComposerSkillsInputHandle, Compose
     },
     ref,
   ) {
+    const { t } = useTranslation();
+    const runningDurationMs = useTurnDurationMs(runningStartedAt, undefined, Boolean(runningStartedAt) && !value);
+    const displayPlaceholder = runningStartedAt
+      ? t("thread.composer.runningElapsed", { duration: formatDuration(runningDurationMs) || "0s" })
+      : placeholder;
     const editorRef = useRef<HTMLDivElement>(null);
     const isComposingRef = useRef(false);
     const lastEmittedValueRef = useRef(value);
@@ -172,6 +184,9 @@ export const ComposerSkillsInput = forwardRef<ComposerSkillsInputHandle, Compose
       renderEditablePrompt(editor, next, skillsByNameRef.current);
       setSelectionOffsets(editor, start + text.length, start + text.length);
       commitEditorValue();
+      if (inputType === "insertLineBreak" || inputType === "insertParagraph") {
+        scrollEditorCaretIntoView(editor);
+      }
     }, [captureEdit, commitEditorValue]);
 
     useEffect(() => {
@@ -225,13 +240,24 @@ export const ComposerSkillsInput = forwardRef<ComposerSkillsInputHandle, Compose
           }
           replaceSelectedText("\n", "insertLineBreak");
         },
+        insertTextAtPoint: (text, x, y) => {
+          const editor = editorRef.current;
+          if (!editor || disabled || isComposingRef.current) return;
+          editor.focus();
+          if (!setSelectionAtPoint(editor, x, y)) {
+            // A drop on the surrounding composer controls appends to the draft.
+            const end = serializeEditable(editor).length;
+            setSelectionOffsets(editor, end, end);
+          }
+          replaceSelectedText(text, "insertFromDrop");
+        },
         fitHeight: () => {
           if (editorRef.current) {
             fitHeight(editorRef.current);
           }
         },
       }),
-      [replaceSelectedText, fitHeight],
+      [replaceSelectedText, fitHeight, disabled],
     );
 
     const syncDomFromValue = useCallback(
@@ -241,11 +267,11 @@ export const ComposerSkillsInput = forwardRef<ComposerSkillsInputHandle, Compose
           return;
         }
         const serialized = serializeEditable(editor);
-        const hasChipTokens = parsePromptSegments(value).some(segment => segment.type !== "text");
-        const domHasChips = Boolean(editor.querySelector("[data-skill], [data-file-path], [data-reference-token]"));
-        // Plain-text token strings can serialize equal to `value` while chips are
-        // still missing (e.g. Playwright fill / paste of `@file{...}`).
-        if (serialized === value && !(hasChipTokens && !domHasChips)) {
+        const chipCount = parsePromptSegments(value).filter(segment => segment.type !== "text").length;
+        const domChipCount = editor.querySelectorAll("[data-skill], [data-file-path], [data-reference-token]").length;
+        // Equal serialized text can still mix chips with raw tokens. Check every
+        // expected chip so an existing reference cannot hide a missing second one.
+        if (serialized === value && chipCount === domChipCount) {
           return;
         }
         const selection = restoreCursor ? getSelectionOffsets(editor) : null;
@@ -504,7 +530,7 @@ export const ComposerSkillsInput = forwardRef<ComposerSkillsInputHandle, Compose
           aria-activedescendant={referencePopup && referencePopup.activeIndex >= 0 ? `composer-reference-option-${referencePopup.activeIndex}` : undefined}
           role="textbox"
           aria-multiline="true"
-          data-placeholder={placeholder}
+          data-placeholder={displayPlaceholder}
           spellCheck={false}
           onInput={handleInput}
           onCompositionStart={handleCompositionStart}

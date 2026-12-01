@@ -1,7 +1,17 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import path from "node:path";
+import { wrapForWindowsShellScript } from "@eco/runtime/acp-cursor-agent";
 
 const DEFAULT_CLI_PROBE_TIMEOUT_MS = 5_000;
+
+function firstNonEmptyLine(output: string): string | undefined {
+  return (
+    output
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find(Boolean) || undefined
+  );
+}
 
 /** Probe a native CLI with `--version`. Avoid `shell: true` on Windows — it breaks spaced paths like `Eco Coding`. */
 export function probeCliVersionExecutable(
@@ -24,20 +34,48 @@ export function readCliVersionOutput(
   timeoutMs = DEFAULT_CLI_PROBE_TIMEOUT_MS,
 ): string | undefined {
   try {
-    const output = execFileSync(executable, ["--version"], {
+    const { command, args, windowsVerbatimArguments } = wrapForWindowsShellScript(executable, ["--version"]);
+    const output = execFileSync(command, args, {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
       timeout: timeoutMs,
+      ...(windowsVerbatimArguments ? { windowsVerbatimArguments } : {}),
     });
-    return (
-      output
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .find(Boolean) || undefined
-    );
+    return firstNonEmptyLine(output);
   } catch {
     return undefined;
   }
+}
+
+export function readCliVersionOutputAsync(
+  executable: string,
+  timeoutMs = DEFAULT_CLI_PROBE_TIMEOUT_MS,
+): Promise<{ ok: boolean; version?: string }> {
+  return new Promise((resolve) => {
+    try {
+      const { command, args, windowsVerbatimArguments } = wrapForWindowsShellScript(executable, ["--version"]);
+      execFile(
+        command,
+        args,
+        {
+          encoding: "utf8",
+          timeout: timeoutMs,
+          windowsHide: true,
+          ...(windowsVerbatimArguments ? { windowsVerbatimArguments } : {}),
+        },
+        (error, stdout) => {
+          if (error) {
+            resolve({ ok: false });
+            return;
+          }
+          const version = firstNonEmptyLine(typeof stdout === "string" ? stdout : String(stdout ?? ""));
+          resolve(version ? { ok: true, version } : { ok: true });
+        },
+      );
+    } catch {
+      resolve({ ok: false });
+    }
+  });
 }
 
 const CODEX_TARGETS: Readonly<Record<string, { packageName: string; triple: string }>> = {
@@ -75,6 +113,12 @@ const CLAUDE_TARGET_PACKAGES: Readonly<Record<string, string>> = {
   "win32:arm64": "@anthropic-ai/claude-agent-sdk-win32-arm64",
   "win32:x64": "@anthropic-ai/claude-agent-sdk-win32-x64",
 };
+
+export function resolveDevClaudeExecutable(appPath: string): string | undefined {
+  const packageName = CLAUDE_TARGET_PACKAGES[`${process.platform}:${process.arch}`];
+  if (!packageName) return;
+  return path.join(appPath, "node_modules", packageName, process.platform === "win32" ? "claude.exe" : "claude");
+}
 
 interface PackagedExecutableInput {
   resourcesPath: string | undefined;

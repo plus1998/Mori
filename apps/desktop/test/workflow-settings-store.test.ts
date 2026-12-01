@@ -7,6 +7,7 @@ import {
   isWorkflowSettingsSnapshot,
   normalizeWorkflowSettingsSnapshot,
   resolveAcpCursorApiKeyForSave,
+  WorkflowSettingsStore,
 } from "../src/main/workflow-settings-store";
 
 const sqliteAvailable = await (async () => {
@@ -17,6 +18,66 @@ const sqliteAvailable = await (async () => {
     return false;
   }
 })();
+
+test.skipIf(!sqliteAvailable)("fresh settings select Codex and keep it after saving other preferences", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(":memory:");
+  try {
+    const store = new WorkflowSettingsStore(db);
+    store.initialize();
+    expect(store.get().defaultCoreKind).toBe("codex");
+    store.save({ ...store.get(), showBilling: false });
+
+    const reopened = new WorkflowSettingsStore(db);
+    reopened.initialize();
+    expect(reopened.get().defaultCoreKind).toBe("codex");
+    expect(reopened.get().showBilling).toBe(false);
+  } finally {
+    db.close();
+  }
+});
+
+test.skipIf(!sqliteAvailable)("initializing settings preserves an existing Harness selection", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(":memory:");
+  try {
+    const store = new WorkflowSettingsStore(db);
+    store.initialize();
+    for (const defaultCoreKind of ["claude", "codex", "pi", "acp"] as const) {
+      store.save({ ...store.get(), defaultCoreKind });
+      const reopened = new WorkflowSettingsStore(db);
+      reopened.initialize();
+      expect(reopened.get().defaultCoreKind).toBe(defaultCoreKind);
+    }
+  } finally {
+    db.close();
+  }
+});
+
+test.skipIf(!sqliteAvailable)("the Antigravity default and its account survive reopening settings", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(":memory:");
+  try {
+    const store = new WorkflowSettingsStore(db);
+    store.initialize();
+    const selection = {
+      defaultCoreKind: "acp",
+      defaultAcpAgentId: "antigravity",
+      defaultAntigravityAccountId: "agy_00000000-0000-0000-0000-000000000001",
+    } as const;
+    expect(isWorkflowSettingsSnapshot({ ...store.get(), ...selection })).toBe(true);
+    store.save({ ...store.get(), ...selection });
+
+    const reopened = new WorkflowSettingsStore(db);
+    reopened.initialize();
+    expect(reopened.get()).toMatchObject(selection);
+    reopened.save({ ...reopened.get(), defaultAcpAgentId: "cursor" });
+    expect(reopened.get().defaultAcpAgentId).toBe("cursor");
+    expect(reopened.get().defaultAntigravityAccountId).toBeUndefined();
+  } finally {
+    db.close();
+  }
+});
 
 test("workflow settings remember Codex Auth model and reasoning without accepting other providers", () => {
   const codexAuthModel = {
@@ -183,7 +244,7 @@ test.skipIf(!sqliteAvailable)("clears deleted subagent orchestration from the gl
     sessionMode: "agent",
     defaultCoreKind: "codex",
     defaultOrchestrationSelection: {
-      mainAgentConfigId: "user.main",
+      mainModel: { providerId: "provider-a", modelId: "model-a", candidateModelId: "candidate-a" },
       mainPrompt: { mode: "builtin" },
       subagents: { mode: "orchestration", orchestrationId: "user.orchestration" },
     },
@@ -191,14 +252,14 @@ test.skipIf(!sqliteAvailable)("clears deleted subagent orchestration from the gl
 
   expect(store.clearDefaultSubagentOrchestrationReference("user.orchestration")).toBe(true);
   expect(store.get().defaultOrchestrationSelection).toEqual({
-    mainAgentConfigId: "user.main",
+    mainModel: { providerId: "provider-a", modelId: "model-a", candidateModelId: "candidate-a" },
     mainPrompt: { mode: "builtin" },
     subagents: { mode: "none" },
   });
 });
 
 test.skipIf(!sqliteAvailable)(
-  "clearDefaultMainAgentConfigReference drops the global default selection",
+  "clearDefaultMainModelProviderReference drops the global default selection",
   async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-workflow-settings-clear-main-"));
     const store = await createWorkflowSettingsStore(path.join(dir, "settings.db"));
@@ -206,13 +267,13 @@ test.skipIf(!sqliteAvailable)(
       sessionMode: "agent",
       defaultCoreKind: "codex",
       defaultOrchestrationSelection: {
-        mainAgentConfigId: "user.main",
+        mainModel: { providerId: "provider-a", modelId: "model-a", candidateModelId: "candidate-a" },
         mainPrompt: { mode: "builtin" },
         subagents: { mode: "none" },
       },
     });
 
-    expect(store.clearDefaultMainAgentConfigReference("user.main")).toBe(true);
+    expect(store.clearDefaultMainModelProviderReference("provider-a")).toBe(true);
     expect(store.get().defaultOrchestrationSelection).toBeUndefined();
   },
 );
@@ -391,12 +452,14 @@ test.skipIf(!sqliteAvailable)("get migrates legacy cursor_core_enabled / cursor_
 });
 
 test.skipIf(!sqliteAvailable)(
-  "dynamic output defaults, persists, and preserves legacy fixed limits",
+  "output defaults to fixed 32K and preserves explicit dynamic and fixed settings",
   async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-output-mode-"));
     const dbPath = path.join(dir, "settings.db");
     const store = await createWorkflowSettingsStore(dbPath);
-    expect(store.get().maxOutputLimitTokens).toBe("dynamic");
+    expect(store.get().maxOutputLimitTokens).toBe(32_768);
+    store.save({ sessionMode: "agent" });
+    expect((await createWorkflowSettingsStore(dbPath)).get().maxOutputLimitTokens).toBe(32_768);
     expect(isWorkflowSettingsSnapshot({ sessionMode: "agent", maxOutputLimitTokens: "dynamic" })).toBe(true);
     expect(isWorkflowSettingsSnapshot({ sessionMode: "agent", maxOutputLimitTokens: "auto" })).toBe(false);
     store.save({ sessionMode: "agent", maxOutputLimitTokens: 65_536 });
@@ -406,3 +469,35 @@ test.skipIf(!sqliteAvailable)(
     await fs.rm(dir, { recursive: true, force: true });
   },
 );
+
+test.skipIf(!sqliteAvailable)("merges global Harness defaults independently and persists an explicit clear", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(":memory:");
+  try {
+    const store = new WorkflowSettingsStore(db);
+    store.initialize();
+    const selection = (providerId: string, modelId: string) => ({
+      mainModel: { providerId, modelId },
+      mainPrompt: { mode: "builtin" as const },
+      subagents: { mode: "none" as const },
+    });
+    store.save({ ...store.get(), harnessSelections: { codex: selection("openai", "codex") } });
+    store.save({ ...store.get(), harnessSelections: { claude: selection("api", "claude") } });
+    store.save({ ...store.get(), harnessSelections: { pi: null } });
+
+    const reopened = new WorkflowSettingsStore(db);
+    expect(reopened.get().harnessSelections).toEqual({
+      codex: selection("openai", "codex"),
+      claude: selection("api", "claude"),
+      pi: null,
+    });
+    expect(reopened.clearDefaultMainModelProviderReference("openai")).toBe(true);
+    expect(reopened.get().harnessSelections).toEqual({
+      codex: null,
+      claude: selection("api", "claude"),
+      pi: null,
+    });
+  } finally {
+    db.close();
+  }
+});

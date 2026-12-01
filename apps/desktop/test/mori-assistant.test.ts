@@ -3,21 +3,34 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import { DatabaseSync } from "node:sqlite";
 import { buildCodexGatewayModelAlias, buildCodexModelProviderSlug } from "@eco/runtime/codex-config-sync";
 import { defaultSubagentAvailability } from "@eco/runtime/subagent-availability";
 import { ConversationStore } from "../src/main/conversation-store";
 import { ProviderStore } from "../src/main/provider-store";
 import { ModelManagementService } from "../src/main/model-management-service";
-import { MoriAssistantService } from "../src/main/mori-assistant-service";
+import { MORI_ASSISTANT_TOOLS, MoriAssistantService, type MoriAssistantDeps } from "../src/main/mori-assistant-service";
+import { MORI_TOOL_ACTIVITIES, MORI_COMPUTER_ACTIVITIES, moriToolActivity } from "../src/main/mori-assistant-activity";
+import { ECO_COMPUTER_USE_TOOLS } from "../src/shared/computer-use";
 import { MoriScheduledActions } from "../src/main/mori-scheduled-actions";
 import { MoriAssistantStore, parseAssistantSettings } from "../src/main/mori-assistant-store";
+import { KeyboardShortcutsStore } from "../src/main/keyboard-shortcuts-store";
+import { GlobalShortcutBinding } from "../src/main/global-shortcut-binding";
 import { SchedulingService } from "../src/main/scheduling-service";
 import { SchedulingStore } from "../src/main/scheduling-store";
 import { previewSchedule } from "../src/main/schedule-time";
 import { MORI_SCHEDULING_TOOLS, MoriAssistantScheduling } from "../src/main/mori-assistant-scheduling";
+import { MoriAssistantMcp } from "../src/main/mori-assistant-mcp";
+import { listDiscoveredSkills } from "../src/main/skills-discovery";
+import { groupSkillsByPrefix, skillMatchesQuery, skillPrefix } from "../src/renderer/mori-skills-groups";
+import { McpHubGateway } from "../src/main/mcp-hub-gateway";
+import { McpStore } from "../src/main/mcp-store";
+import { handleMcpStreamableHttpRequest } from "../src/main/mcp-streamable-http";
 import { MoriAssistantTodos } from "../src/main/mori-assistant-todos";
 import { parseWechatJson, validateWechatBaseUrl } from "../src/main/mori-assistant-wechat";
+import { PromptImageFileStore } from "../src/main/prompt-image-file-store";
 import { OpenAIAccountService } from "../src/main/openai-account-service";
 import { ProjectTodoAgentService } from "../src/main/project-todo-agent-service";
 import { ProjectTodoStore } from "../src/main/project-todo-store";
@@ -25,6 +38,7 @@ import { composerReferences } from "../src/shared/composer-references";
 import { IPC_CHANNELS, type ThreadStartRequest } from "../src/shared/ipc";
 import { DEFAULT_MORI_ASSISTANT_SETTINGS, moriPetSize } from "../src/shared/mori-assistant";
 import { removeTempDirectory } from "./helpers/temp-directory";
+import { startMcpSseServer } from "./helpers/mcp-sse-server";
 
 const roots: string[] = [];
 const scheduleStores: SchedulingStore[] = [];
@@ -49,6 +63,10 @@ test("assistant settings retain their independent account pool and exclude secre
     token: "must-not-save",
   });
   expect(settings.accountIds).toEqual(["a"]);
+  expect(parseAssistantSettings({ mcpServerIds: [" a ", "a", "b"] }).mcpServerIds).toEqual(["a", "b"]);
+  expect(parseAssistantSettings({}).mcpServerIds).toEqual([]);
+  expect(() => parseAssistantSettings({ mcpServerIds: "all" })).toThrow("MCP");
+  expect(() => parseAssistantSettings({ mcpServerIds: [null] })).toThrow("MCP");
   expect(settings).not.toHaveProperty("token");
   expect(parseAssistantSettings({ ...settings, autoSwitchAccounts: true }).autoSwitchAccounts).toBe(true);
 });
@@ -62,6 +80,25 @@ test("custom assistant settings do not require ChatGPT; old settings keep their 
   ).toEqual([]);
   expect(() => parseAssistantSettings({ ...legacy, enabled: true, modelSource: "custom" })).toThrow("服务商");
   expect(() => parseAssistantSettings({ ...legacy, modelSource: "other" })).toThrow("来源");
+});
+
+test("Mori MCP permissions default to asking, validate modes and revoke deselected grants", async () => {
+  const { mcpApprovalModes: _omitted, ...legacy } = DEFAULT_MORI_ASSISTANT_SETTINGS;
+  expect(parseAssistantSettings(legacy).mcpApprovalModes).toEqual({});
+  const settings = parseAssistantSettings({
+    mcpServerIds: ["a", "b"],
+    mcpApprovalModes: { a: "always_allow", b: "always_ask", removed: "always_allow" },
+  });
+  expect(settings.mcpApprovalModes).toEqual({ a: "always_allow", b: "always_ask" });
+  for (const modes of [null, [], "always_allow", { a: "allow" }, { " ": "always_allow" }])
+    expect(() => parseAssistantSettings({ mcpApprovalModes: modes })).toThrow("MCP 调用权限");
+  const store = new MoriAssistantStore(path.join(await temp(), "assistant.json"));
+  store.state.settings = settings;
+  await store.save();
+  const restored = new MoriAssistantStore(store.filePath);
+  await restored.load();
+  expect(restored.state.settings.mcpApprovalModes).toEqual(settings.mcpApprovalModes);
+  expect(parseAssistantSettings({ ...settings, mcpServerIds: [] }).mcpApprovalModes).toEqual({});
 });
 
 test("pet sizes migrate with a default and remain separate per selected pet", () => {
@@ -130,7 +167,16 @@ test("WeChat keeps opaque message IDs lossless and rejects untrusted credential 
   expect(() => validateWechatBaseUrl("https://a@ilinkai.weixin.qq.com")).toThrow("不受信任");
 });
 
-async function fixture(options: { custom?: boolean; realTaskMessages?: boolean } = {}) {
+async function fixture(options: {
+  custom?: boolean;
+  realTaskMessages?: boolean;
+  viewScreenshot?: MoriAssistantDeps["computerUse"]["viewScreenshot"];
+  defaultRuntimeConfig?: MoriAssistantDeps["defaultRuntimeConfig"];
+  settingsChanged?: MoriAssistantDeps["settingsChanged"];
+  manageModels?: MoriAssistantDeps["manageModels"];
+  callBrowserTool?: MoriAssistantDeps["callBrowserTool"];
+  browserSettings?: MoriAssistantDeps["browserSettings"];
+} = {}) {
   const root = await fs.realpath(await temp());
   const executable = path.join(root, "fake-codex");
   await fs.writeFile(
@@ -139,7 +185,7 @@ async function fixture(options: { custom?: boolean; realTaskMessages?: boolean }
 const readline=require('node:readline');
 const send=x=>process.stdout.write(JSON.stringify(x)+'\\n');
 const epoch=require('node:crypto').randomUUID();
-let thread='native-assistant-'+epoch, turn=0, text='', computer, tasks, models, scheduling, accountId;
+let thread='native-assistant-'+epoch, turn=0, text='', computer, tasks, models, scheduling, browser, mcp, accountId;
 const callMcp=async(server,name,args,quotaAfter=false)=>{
  const headers={...server.http_headers,'Content-Type':'application/json','Accept':'application/json, text/event-stream'};
  const init=await fetch(server.url,{method:'POST',headers,body:JSON.stringify({jsonrpc:'2.0',id:'init',method:'initialize',params:{protocolVersion:'2025-03-26',capabilities:{},clientInfo:{name:'test',version:'1'}}})});
@@ -150,13 +196,23 @@ const callMcp=async(server,name,args,quotaAfter=false)=>{
  const result=await response.json();if(result.error)throw new Error(result.error.message);
  require('node:fs').appendFileSync(${JSON.stringify(path.join(root, "runtime-tool-results.jsonl"))},JSON.stringify({name,result:result.result})+'\\n');
  if(quotaAfter)send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:'usage_limit_reached'}}}});
- else complete();
+ else await finish();
 };
 const complete=()=>{
  const answer=text.startsWith('工作会话 ')?'任务已完成，已修复 loading 图标旋转。':'收到：'+text;
  send({method:'item/agentMessage/delta',params:{threadId:thread,itemId:'answer-'+epoch+'-'+thread+'-'+turn,delta:answer}});
  send({method:'item/completed',params:{threadId:thread,item:{id:'answer-'+epoch+'-'+thread+'-'+turn,type:'agentMessage',text:answer}}});
  send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'completed'}}});
+};
+const finish=async()=>{
+ if(text.startsWith('activity-')){
+  const fs=require('node:fs');
+  const waitFor=async(file)=>{while(!fs.existsSync(file))await new Promise(resolve=>setTimeout(resolve,10));};
+  await waitFor(${JSON.stringify(path.join(root, "activity-reply"))});
+  send({method:'item/agentMessage/delta',params:{threadId:thread,itemId:'answer-'+epoch+'-'+thread+'-'+turn,delta:'开始回复'}});
+  await waitFor(${JSON.stringify(path.join(root, "activity-complete"))});
+ }
+ complete();
 };
 readline.createInterface({input:process.stdin}).on('line',line=>{
  const m=JSON.parse(line);
@@ -169,18 +225,25 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
   accountId=m.params.chatgptAccountId;
  }
  if(m.method==='model/list')result={data:[{model:'gpt-6-luna'}]};
+ if(m.method==='command/exec'){
+  const {command,cwd,sandboxPolicy}=m.params;
+  const output=require('node:child_process').spawnSync(command[0],command.slice(1),{cwd,encoding:'utf8'});
+  result={exitCode:output.status,stdout:output.stdout,stderr:output.stderr,sandboxPolicy};
+ }
  if(m.method==='thread/start'||m.method==='thread/resume'){
   if(m.method==='thread/resume')thread=m.params.threadId;
   computer=m.params.config?.mcp_servers?.mori_computer;
   tasks=m.params.config?.mcp_servers?.mori_tasks;
   models=m.params.config?.mcp_servers?.mori_models;
   scheduling=m.params.config?.mcp_servers?.mori_scheduling;
+  mcp=m.params.config?.mcp_servers?.mori_mcp;
+  browser=m.params.config?.mcp_servers?.mori_browser;
   require('node:fs').appendFileSync(${JSON.stringify(path.join(root, "runtime-workspaces.jsonl"))},JSON.stringify({cwd:process.cwd(),threadCwd:m.params.cwd,method:m.method,taskTools:tasks?.enabled_tools,modelTools:models?.enabled_tools,schedulingTools:scheduling?.enabled_tools,model:m.params.model,modelProvider:m.params.modelProvider})+'\\n');
   result={thread:{id:thread}};
  }
  if(m.method==='turn/start'){
   turn++;text=m.params.input[0].text;
-  require('node:fs').appendFileSync(${JSON.stringify(path.join(root, "runtime-inputs.jsonl"))},JSON.stringify({text})+'\\n');
+  require('node:fs').appendFileSync(${JSON.stringify(path.join(root, "runtime-inputs.jsonl"))},JSON.stringify({text,input:m.params.input})+'\\n');
   result={turn:{id:'turn-'+turn}};
   send({id:m.id,result});
   if(text.startsWith('computer-')){
@@ -188,9 +251,9 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
    const args=text==='computer-catalog'?{}:{name:text==='computer-read'?'list_apps':'click',arguments:text==='computer-read'?{}:{app:'test',index:1}};
    callMcp(computer,name,args).catch(error=>send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:String(error)}}}}));
   }
-  else if(text.startsWith('mcp-tool:')){
-   const request=JSON.parse(text.slice('mcp-tool:'.length));
-   callMcp(scheduling?.enabled_tools.includes(request.name)?scheduling:models?.enabled_tools.includes(request.name)?models:tasks,request.name,request.args).catch(error=>send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:String(error)}}}}));
+  else if(text.startsWith('mcp-tool:')||text.startsWith('activity-mcp-tool:')){
+   const request=JSON.parse(text.slice(text.indexOf('mcp-tool:')+'mcp-tool:'.length).split('\\n')[0]);
+   callMcp(browser?.enabled_tools.includes(request.name)?browser:mcp?.enabled_tools.includes(request.name)?mcp:computer?.enabled_tools.includes(request.name)?computer:scheduling?.enabled_tools.includes(request.name)?scheduling:models?.enabled_tools.includes(request.name)?models:tasks,request.name,request.args).catch(error=>send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:String(error)}}}}));
   }
   else if(text.includes('SCHEDULE_TOOL:')){
    const request=JSON.parse(text.slice(text.indexOf('SCHEDULE_TOOL:')+'SCHEDULE_TOOL:'.length));
@@ -198,6 +261,7 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
   }
   else if(text.endsWith('SCHEDULE_WAIT'))return;
   else if(text==='tool')send({id:'tool-request',method:'item/tool/call',params:{threadId:thread,callId:'call-'+turn,tool:'mori_list_projects',arguments:{}}});
+  else if(text==='ask-question')send({id:'tool-request',method:'item/tool/call',params:{threadId:thread,callId:'call-'+turn,tool:'mori_ask_user',arguments:{question:'请提供要记录的文字'}}});
   else if(text==='private-task')send({id:'tool-request',method:'item/tool/call',params:{threadId:thread,callId:'call-'+turn,tool:'mori_start_task',arguments:{projectPath:process.cwd(),prompt:'must not start'}}});
   else if(text==='quota-failure')send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:'usage_limit_reached'}}}});
   else if(text==='quota-first'&&accountId==='chatgpt-a')send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:'usage_limit_reached'}}}});
@@ -206,6 +270,10 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
    send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:'usage_limit_reached'}}}});
   }
   else if(text==='quota-after-tool')callMcp(models,'mori_list_accounts',{},true).catch(error=>send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:String(error)}}}}));
+  else if(text==='activity-chat'){
+   send({method:'item/started',params:{threadId:thread,item:{id:'reasoning-'+turn,type:'reasoning'}}});
+   void finish();
+  }
   else if(text!=='wait')setTimeout(complete,5);
   return;
  }
@@ -256,16 +324,12 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
   const accountCalls: string[] = [];
   const tokenAccountIds: string[] = [];
   const accounts = {
-    getActiveAccountId: async () => "a",
     getPendingAccountId: () => undefined,
     getSyncStatus: () => ({ state: "ok" }),
     listAccounts: async () =>
       options.custom
         ? []
         : [{ id: "a", name: "Test", authState: "configured", isLoggedIn: true, proxyMode: "direct" }],
-    setQuotaUsage: () => {
-      accountCalls.push("quota");
-    },
     getAccountProxyConfig: async () => {
       accountCalls.push("proxy");
       return { mode: "direct" };
@@ -281,10 +345,14 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
   const computerCalls: string[] = [];
   let providerEnabled = true;
   const preparedProviders: string[] = [];
-  const globalRefreshes: string[] = [];
   const notifications: Array<{ threadId: string; channel: string; text: string; id: string }> = [];
   let notificationError: string | undefined;
+  const mcpStore = new McpStore(db);
+  mcpStore.initialize();
   const service = new MoriAssistantService({
+    mcp: new MoriAssistantMcp(mcpStore, new McpHubGateway()),
+    ...(options.callBrowserTool ? { callBrowserTool: options.callBrowserTool } : {}),
+    ...(options.browserSettings ? { browserSettings: options.browserSettings } : {}),
     schedules: schedulingStore,
     notifyScheduled: async (threadId, notification, text, id) => {
       if (notificationError) throw new Error(notificationError);
@@ -293,7 +361,6 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
     dataDir: root,
     conversations,
     accounts: async () => accounts,
-    globalAccountChanged: () => { globalRefreshes.push("requested"); },
     executable: () => executable,
     resolveSystemProxy: async () => "DIRECT",
     invoke: async (channel, args) => {
@@ -323,9 +390,15 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
           message: "",
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
+          ...(input.runtimeConfig ? { runtimeConfig: input.runtimeConfig } : {}),
         };
         conversations.saveThread(thread);
         return { thread };
+      }
+      if (channel === IPC_CHANNELS.threadUpdateRuntimeConfig) {
+        const { threadId, runtimeConfig } = args[0] as { threadId: string; runtimeConfig: NonNullable<ThreadStartRequest["runtimeConfig"]> };
+        conversations.saveThreadRuntimeConfig(threadId, runtimeConfig);
+        return { thread: conversations.getThread(threadId) };
       }
       if (channel === "conversation:send-message") {
         if (options.realTaskMessages) return conversations.conversationV2().sendMessage(args[0] as Parameters<ReturnType<typeof conversations.conversationV2>["sendMessage"]>[0]);
@@ -333,14 +406,14 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
       }
       throw new Error(`Unexpected command ${channel}`);
     },
-    defaultRuntimeConfig: () => ({
+    defaultRuntimeConfig: options.defaultRuntimeConfig ?? (() => ({
       subagentEnabled: defaultSubagentAvailability(),
       sessionMode: "agent",
       bashReviewMode: "auto",
-    }),
+    })),
     defaultScheduleProfile: scheduleProfile,
     modelSettings: () => ({}),
-    manageModels: (name, args) => modelManagement.invoke(name, args),
+    manageModels: options.manageModels ?? ((name, args) => modelManagement.invoke(name, args)),
     customProviders: () =>
       providerEnabled
         ? [{ id: "custom", name: "Custom", models: [{ id: "custom-model", label: "Custom Model" }] }]
@@ -354,6 +427,10 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
       };
     },
     currentProject: () => currentProject,
+    skills: {
+      // Isolated home: never scan the developer's real ~/.agents or ~/.claude Skills.
+      discover: workspacePath => listDiscoveredSkills(workspacePath, { homedir: path.join(root, "skills-home") }),
+    },
     computerUse: {
       status: () => ({ enabled: true, available: true, actionApprovalMode: computerMode }),
       listTools: async () => ({ tools: [{ name: "click", inputSchema: { type: "object" } }] }),
@@ -362,12 +439,12 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
         computerCalls.push(name);
         return { content: [{ type: "text", text: "done" }] };
       },
-      viewScreenshot: async () => ({ content: [{ type: "text", text: "screen" }] }),
+      viewScreenshot: options.viewScreenshot ?? (async () => ({ content: [{ type: "text", text: "screen" }] })),
       close: () => {},
     },
     openThread: async () => {},
     changed: () => {},
-    settingsChanged: async () => {},
+    settingsChanged: options.settingsChanged ?? (async () => {}),
   });
   await service.initialize();
   await service.saveSettings({
@@ -379,6 +456,7 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
   });
   return {
     service,
+    mcpStore,
     db,
     conversations,
     todos,
@@ -391,7 +469,6 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
     computerCalls,
     accountCalls,
     tokenAccountIds,
-    globalRefreshes,
     preparedProviders,
     notifications,
     setNotificationError: (value: string | undefined) => { notificationError = value; },
@@ -406,6 +483,35 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
     },
   };
 }
+
+test("global shortcut conflicts do not prevent assistant settings from being saved", async () => {
+  const shortcuts = new KeyboardShortcutsStore(path.join(await temp(), "keyboard-shortcuts.json"), "win32");
+  let attempts = 0;
+  const binding = new GlobalShortcutBinding({
+    register: () => { attempts++; return false; },
+    unregister: () => {},
+  }, () => {});
+  const f = await fixture({
+    settingsChanged: async (settings) => {
+      const accelerator = settings.enabled ? shortcuts.get()["mori-floating"]?.[0] ?? "" : "";
+      if (!binding.set(accelerator)) shortcuts.clearConflictingBinding("mori-floating", accelerator);
+    },
+  });
+  try {
+    expect(attempts).toBe(1);
+    expect(shortcuts.get()["mori-floating"]).toEqual([]);
+    expect(shortcuts.snapshot().conflicts?.["mori-floating"]).toBe("CommandOrControl+Shift+M");
+    await f.service.saveSettings({ ...f.service.settings, name: "Mori 参数已保存", instructions: "自定义助手说明" });
+    expect(f.service.settings.name).toBe("Mori 参数已保存");
+    const persisted = JSON.parse(await fs.readFile(path.join(f.root, "mori-assistant.json"), "utf8"));
+    expect(persisted.settings.name).toBe("Mori 参数已保存");
+    expect(persisted.settings.instructions).toBe("自定义助手说明");
+    expect(attempts).toBe(1);
+  } finally {
+    await f.service.close();
+    f.db.close();
+  }
+});
 
 test("resumed Mori conversation manages providers and models via its own MCP endpoint without persisting keys", async () => {
   const f = await fixture();
@@ -474,147 +580,187 @@ test("resumed assistant queries all account quotas through its authenticated MCP
   }
 });
 
-async function accountSelectionFixture() {
-  const f = await fixture();
+async function accountSelectionFixture(options?: Parameters<typeof fixture>[0]) {
+  const f = await fixture(options);
   const accounts = await f.service["deps"].accounts();
   const choices = [
     { accountId: "a", label: "Account A", authState: "configured" as const, selectable: true },
     { accountId: "b", label: "Account B", authState: "configured" as const, selectable: true },
     { accountId: "expired", label: "Expired", authState: "refreshable" as const, selectable: false },
   ];
-  const revisions = new Map(choices.map((choice) => [choice.accountId, `${choice.accountId}-revision`]));
   accounts.listAccountChoicesReadonly = () => choices.map((choice) => ({ ...choice }));
-  accounts.accountChoiceRevisionReadonly = (id) => revisions.get(id) ?? null;
   accounts.listAccounts = async () => choices.map((choice) => ({
     id: choice.accountId, name: choice.label, authState: choice.authState, isLoggedIn: choice.selectable, proxyMode: "direct",
   })) as Awaited<ReturnType<OpenAIAccountService["listAccounts"]>>;
-  const global = { selected: "a" as string | null, pending: undefined as string | null | undefined };
-  accounts.getActiveAccountId = async () => global.selected;
-  accounts.getPendingAccountId = () => global.pending;
-  accounts.switchGlobalAccountFromAssistant = async (input, signal) => {
-    signal.throwIfAborted();
-    if (global.pending !== undefined || global.selected !== input.expectedAccountId)
-      return { status: "failed", code: "selection_changed", selectedAccountId: global.selected, syncState: "ok" };
-    global.selected = input.accountId;
-    return { status: "applied", selectedAccountId: global.selected, syncState: "ok" };
-  };
   accounts.ensureAccountCredentials = async () => { throw new Error("Unexpected refresh"); };
-  return { ...f, accounts, choices, revisions, global };
+  return { ...f, accounts, choices };
 }
 
-test("global account selection requires confirmation and leaves the assistant account independent", async () => {
-  const f = await accountSelectionFixture();
+test("Mori binds a selected Codex account to a work session without changing the assistant login", async () => {
+  const f = await accountSelectionFixture({
+    defaultRuntimeConfig: () => ({
+      subagentEnabled: defaultSubagentAvailability(),
+      sessionMode: "agent",
+      bashReviewMode: "auto",
+      orchestrationSelection: {
+        mainModel: { providerId: "openai", modelId: "gpt-6-luna", accountId: "a" },
+        mainPrompt: { mode: "builtin" },
+        subagents: { mode: "none" },
+      },
+    }),
+  });
   try {
-    await f.service.send("prepare account selection", "desktop", "account-prepare");
-    const nativeId = f.conversations.getThreadCoreSession(f.service.store.state.currentThreadId!)?.externalSessionId;
-    const listed = await assistantTool(f, "mori_list_accounts", {}, "account-list");
-    expect(listed.output).toMatchObject({ scope: "global_chatgpt_login", selectedAccountId: "a", runningAccountId: "a",
-      assistantAccountIds: ["a"], assistantAutoSwitchAccounts: false,
-      accounts: [{ accountId: "a", selected: true, running: true }, { accountId: "b", selected: false }, { accountId: "expired", selectable: false }] });
-    const runtime = f.service["runtime"];
-    const previousSettings = { ...f.service.settings };
-    const switching = assistantTool(f, "mori_switch_account", { accountId: "b", expectedAccountId: "a" }, "account-switch");
-    const approval = await waitForApproval(f.service);
-    expect(approval.kind).toBe("approval");
-    expect(approval.title).toContain("Account B");
-    expect(approval.title).toContain("全局");
-    expect(approval.detail).toContain("运行中的全局登录调用保留原连接");
-    expect(approval.detail).toContain("不改变助手账号池或其连接");
-    expect(f.service.settings.accountIds).toEqual(["a"]);
-    expect(f.service["runtime"]).toBe(runtime);
-    expect(f.tokenAccountIds).toEqual(["a"]);
-    await f.service.respond(approval.id, "允许");
-    const switched = await switching;
-    expect(switched.status).toBe("completed");
-    expect(switched.output).toMatchObject({ status: "applied", selectedAccountId: "b", runningAccountId: "a", appliesTo: "subsequent_global_login_calls", runtimeRefresh: "queued", connectionVerified: false });
-    expect(f.service["runtime"]).toBe(runtime);
-    expect(f.service.settings).toEqual(previousSettings);
-    expect(f.global.selected).toBe("b");
-    expect(f.globalRefreshes).toEqual(["requested"]);
-    expect(JSON.parse(await fs.readFile(path.join(f.root, "mori-assistant.json"), "utf8")).settings.accountIds).toEqual(["a"]);
-    expect(f.tokenAccountIds).toEqual(["a"]);
-    await f.service.send("use selected account", "desktop", "account-next");
-    expect(f.tokenAccountIds).toEqual(["a"]);
-    expect((await f.service.snapshot()).accountId).toBe("a");
-    expect(f.conversations.getThreadCoreSession(f.service.store.state.currentThreadId!)?.externalSessionId).toBe(nativeId);
-    expect(f.commands).toEqual([]);
-    expect(JSON.stringify([listed, switched])).not.toMatch(/access-only|chatgpt-a|chatgpt-b/);
-  } finally { await f.service.close(); f.db.close(); }
-});
-
-test("account switch rejection, cancellation and background triggers never change selection", async () => {
-  const f = await accountSelectionFixture();
-  try {
-    const rejected = assistantTool(f, "mori_switch_account", { accountId: "b", expectedAccountId: "a" }, "account-reject");
-    const approval = await waitForApproval(f.service);
-    await f.service.respond(approval.id, "拒绝");
-    expect((await rejected).output).toMatchObject({ status: "rejected", selectedAccountId: "a" });
-    const cancelled = assistantTool(f, "mori_switch_account", { accountId: "b", expectedAccountId: "a" }, "account-cancel");
-    void cancelled.catch(() => {});
-    await waitForApproval(f.service);
-    await f.service.cancel();
-    await expect(cancelled).rejects.toThrow();
-    expect(f.service.settings.accountIds).toEqual(["a"]);
-    f.service["activeSource"] = "task";
-    await expect(f.service["callTool"]("mori_switch_account", { accountId: "b", expectedAccountId: "a" }, randomUUID(), new AbortController().signal)).rejects.toThrow("后台任务");
-    expect(f.service.settings.accountIds).toEqual(["a"]);
-    expect(f.tokenAccountIds).not.toContain("b");
-  } finally { await f.service.close(); f.db.close(); }
-});
-
-test("account selection rejects stale IDs, unusable targets and extra arguments without exposing rejected credentials", async () => {
-  const f = await accountSelectionFixture();
-  try {
-    for (const [args, error] of [
-      [{ accountId: "b", expectedAccountId: "other" }, "当前选择已变化"],
-      [{ accountId: "missing", expectedAccountId: "a" }, "目标账号不存在"],
-      [{ accountId: "expired", expectedAccountId: "a" }, "需要登录"],
-      [{ accountId: "b", expectedAccountId: "a", refreshToken: "PRIVATE_REFRESH" }, "不接受其他参数"],
-      [{ accountId: "b" }, "expectedAccountId"],
-    ] as const) {
-      const result = await assistantTool(f, "mori_switch_account", args, randomUUID());
-      expect(result.status).toBe("failed");
-      expect(JSON.stringify(result.output)).toContain(error);
-      expect(JSON.stringify(result)).not.toContain("PRIVATE_REFRESH");
-      expect((await f.service.snapshot()).pendingInput).toBeUndefined();
-    }
-    const unchanged = await assistantTool(f, "mori_switch_account", { accountId: "a", expectedAccountId: "a" }, "account-unchanged");
-    expect(unchanged.output).toMatchObject({ status: "unchanged", selectedAccountId: "a" });
-    expect(f.service.settings.accountIds).toEqual(["a"]);
-  } finally { await f.service.close(); f.db.close(); }
-});
-
-test("account changes during confirmation and persistence errors leave the previous selection intact", async () => {
-  const f = await accountSelectionFixture();
-  try {
-    const stale = assistantTool(f, "mori_switch_account", { accountId: "b", expectedAccountId: "a" }, "account-replaced");
-    const first = await waitForApproval(f.service);
-    f.revisions.set("b", "replacement-credentials");
-    await f.service.respond(first.id, "允许");
-    expect((await stale).status).toBe("failed");
-    expect(f.service.settings.accountIds).toEqual(["a"]);
-    const failing = assistantTool(f, "mori_switch_account", { accountId: "b", expectedAccountId: "a" }, "account-write-failure");
-    const second = await waitForApproval(f.service);
-    f.accounts.switchGlobalAccountFromAssistant = async () => { throw new Error("PRIVATE_ACCESS_PRIVATE_COOKIE"); };
-    await f.service.respond(second.id, "允许");
-    const failed = await failing;
-    expect(failed.status).toBe("failed");
-    expect(JSON.stringify(failed)).not.toContain("PRIVATE_ACCESS_PRIVATE_COOKIE");
-    expect(f.global.selected).toBe("a");
-    expect(f.service.settings.accountIds).toEqual(["a"]);
-    expect(f.globalRefreshes).toEqual([]);
+    const task = { projectPath: "/test/project", prompt: "检查 Git 状态" };
+    const rejected = await assistantTool(f, "mori_start_task", { ...task, accountId: "expired" });
+    expect(rejected.status).toBe("failed");
+    expect(f.commands).toHaveLength(0);
+    const started = await assistantTool(f, "mori_start_task", { ...task, accountId: "b" });
+    expect(started.output).toMatchObject({ threadId: "work-1", accountId: "b" });
+    expect(f.conversations.getThread("work-1")?.runtimeConfig?.orchestrationSelection?.mainModel)
+      .toEqual({ providerId: "openai", modelId: "gpt-6-luna", accountId: "b" });
+    const changed = await assistantTool(f, "mori_set_thread_account", { threadId: "work-1", accountId: "a" });
+    expect(changed.output).toEqual({ threadId: "work-1", accountId: "a", appliesTo: "next_turn" });
+    expect(f.conversations.getThread("work-1")?.runtimeConfig?.orchestrationSelection?.mainModel?.accountId).toBe("a");
     expect(f.tokenAccountIds).toEqual(["a"]);
   } finally { await f.service.close(); f.db.close(); }
 });
 
-test("assistant rotates through its selected accounts on quota exhaustion without switching the global account", async () => {
+test("Mori always enables workspace Skills, saves new ones, and gates global Skills by selection", async () => {
+  const f = await fixture();
+  try {
+    expect((await f.service.snapshot()).workspacePath).toBe(f.service.workspacePath);
+    const writeGlobalSkill = async (name: string, description: string) => {
+      const directory = path.join(f.root, "skills-home", ".agents", "skills", name);
+      await fs.mkdir(path.join(directory, "references"), { recursive: true });
+      await fs.writeFile(path.join(directory, "SKILL.md"), `---\nname: ${name}\ndescription: ${description}\n---\n全局正文 ${name}\n`);
+      await fs.writeFile(path.join(directory, "references", "guide.md"), `引用 ${name}`);
+      return `user:agents:${path.join(directory, "SKILL.md")}`;
+    };
+    const reportKey = await writeGlobalSkill("report-format", "全局汇报规范");
+    await writeGlobalSkill("personal-style", "个人风格");
+    // Nothing in workspace and nothing selected globally: nothing is exposed.
+    expect((await assistantTool(f, "mori_list_skills", {})).output).toEqual({
+      workspacePath: f.service.workspacePath,
+      skills: [],
+      unavailable: [],
+    });
+    expect((await assistantTool(f, "mori_read_skill", { name: "report-format" })).status).toBe("failed");
+
+    // Save a Skill directly into Mori's own independent workspace (always enabled, no toggle needed).
+    const saved = await assistantTool(f, "mori_save_skill", {
+      name: "weekly-report",
+      description: "周报规范: 统一格式",
+      body: "# 周报\n\n按模块列出进度。",
+    });
+    expect(saved.output).toMatchObject({ saved: true, name: "weekly-report", source: "workspace", file: "SKILL.md" });
+    const savedRef = await assistantTool(f, "mori_save_skill", {
+      name: "weekly-report",
+      file: "references/template.md",
+      body: "模板内容",
+    });
+    expect(savedRef.output).toMatchObject({ saved: true, name: "weekly-report", file: path.join("references", "template.md") });
+    expect((await assistantTool(f, "mori_save_skill", { name: "../escape", description: "bad", body: "x" })).status).toBe("failed");
+    expect((await assistantTool(f, "mori_save_skill", { name: "weekly-report", file: "../escape.md", body: "x" })).status).toBe("failed");
+    expect((await assistantTool(f, "mori_save_skill", { name: "no-desc", body: "x" })).status).toBe("failed");
+
+    const outside = await temp();
+    const outsideFile = path.join(outside, "SKILL.md");
+    await fs.writeFile(outsideFile, "outside the workspace");
+    const linked = path.join(f.service.workspacePath, ".agents", "skills", "linked");
+    await fs.symlink(outside, linked, "junction");
+    expect((await assistantTool(f, "mori_save_skill", { name: "linked", description: "Linked", body: "overwrite" })).status)
+      .toBe("failed");
+    expect(await fs.readFile(outsideFile, "utf8")).toBe("outside the workspace");
+    await fs.unlink(linked);
+
+    const missingKey = `user:agents:${path.join(f.root, "skills-home", ".agents", "skills", "gone", "SKILL.md")}`;
+    await f.service.saveSettings({ ...f.service.settings, skillKeys: [reportKey, missingKey] });
+    const listed = await assistantTool(f, "mori_list_skills", {});
+    expect(listed.output).toMatchObject({
+      workspacePath: f.service.workspacePath,
+      skills: [
+        { name: "weekly-report", description: "周报规范: 统一格式", source: "workspace" },
+        { name: "report-format", description: "全局汇报规范", source: "global" },
+      ],
+      unavailable: [missingKey],
+    });
+
+    // Workspace Skill overrides same-named global Skill.
+    await assistantTool(f, "mori_save_skill", {
+      name: "report-format",
+      description: "助手专属汇报规范",
+      body: "助手专属正文",
+    });
+    const readWorkspace = await assistantTool(f, "mori_read_skill", { name: "report-format" });
+    expect(readWorkspace.output).toMatchObject({ name: "report-format", source: "workspace", file: "SKILL.md" });
+    expect((readWorkspace.output as { content: string }).content).toContain("助手专属正文");
+
+    const readWeekly = await assistantTool(f, "mori_read_skill", { name: "weekly-report" });
+    expect(readWeekly.output).toMatchObject({ name: "weekly-report", source: "workspace", file: "SKILL.md", truncated: false });
+    expect((readWeekly.output as { files: { files: string[] } }).files.files.sort())
+      .toEqual(["SKILL.md", path.join("references", "template.md")].sort());
+    const reference = await assistantTool(f, "mori_read_skill", { name: "weekly-report", file: "references/template.md" });
+    expect(reference.output).toMatchObject({ content: "模板内容" });
+    expect((await assistantTool(f, "mori_read_skill", { name: "weekly-report", file: "../../../../etc/hosts" })).status).toBe("failed");
+    expect((await assistantTool(f, "mori_read_skill", { name: "personal-style" })).status).toBe("failed");
+  } finally { await f.service.close(); f.db.close(); }
+});
+
+test("Mori settings validate and persist selected Skills", () => {
+  expect(parseAssistantSettings({ ...DEFAULT_MORI_ASSISTANT_SETTINGS, skillKeys: [" a ", "a", "b"] }).skillKeys).toEqual(["a", "b"]);
+  expect(parseAssistantSettings({ ...DEFAULT_MORI_ASSISTANT_SETTINGS }).skillKeys).toEqual([]);
+  expect(() => parseAssistantSettings({ ...DEFAULT_MORI_ASSISTANT_SETTINGS, skillKeys: [""] })).toThrow("Skills");
+  expect(() => parseAssistantSettings({ ...DEFAULT_MORI_ASSISTANT_SETTINGS, skillKeys: "a" })).toThrow("Skills");
+});
+
+test("Mori Skills grouping clusters shared prefixes and filters by query", () => {
+  expect(skillPrefix("mori-release")).toBe("mori");
+  expect(skillPrefix("gstack:review")).toBe("gstack");
+  expect(skillPrefix("plain")).toBe("");
+  const grouped = groupSkillsByPrefix([
+    { name: "mori-release", layout: "agents" },
+    { name: "solo-task", layout: "agents" },
+    { name: "mori-dev-cdp", layout: "claude" },
+    { name: "plain", layout: "codex" },
+    { name: "gstack:plan", layout: "agents" },
+    { name: "gstack:review", layout: "agents" },
+  ]);
+  expect(grouped.map((g) => [g.prefix, g.items.map((i) => i.name)])).toEqual([
+    ["gstack", ["gstack:plan", "gstack:review"]],
+    ["mori", ["mori-dev-cdp", "mori-release"]],
+    ["", ["plain", "solo-task"]],
+  ]);
+  expect(skillMatchesQuery({ name: "mori-release", description: "发版流程", layout: "agents" }, "mori 发版")).toBe(true);
+  expect(skillMatchesQuery({ name: "mori-release", description: "发版流程", layout: "agents" }, "eco-coding", "eco-coding")).toBe(true);
+  expect(skillMatchesQuery({ name: "mori-release", description: "发版流程", layout: "agents" }, "不存在")).toBe(false);
+});
+
+test("Mori runs Bash directly in an imported project with no work session", async () => {
+  const f = await fixture();
+  try {
+    const projectPath = await fs.realpath(await temp());
+    f.service["deps"].desktopProjects = () => [{ path: projectPath, name: "已导入项目" }];
+    const projects = await assistantTool(f, "mori_list_projects", {});
+    expect(projects.output).toMatchObject({ projectDetails: [{ path: "/test/project" }, { path: projectPath, name: "已导入项目" }] });
+    const result = await assistantTool(f, "mori_run_project_bash", { projectPath, command: "pwd; echo check >&2; exit 3" });
+    expect(result.output).toMatchObject({
+      exitCode: 3, stdout: `${projectPath}\n`, stderr: "check\n",
+      sandboxPolicy: { type: "workspaceWrite", writableRoots: [projectPath], networkAccess: false },
+    });
+    expect((await assistantTool(f, "mori_run_project_bash", {
+      projectPath: path.dirname(projectPath), command: "pwd",
+    })).status).toBe("failed");
+    expect(f.commands).toHaveLength(0);
+  } finally { await f.service.close(); f.db.close(); }
+});
+
+test("assistant rotates through its selected accounts on quota exhaustion using its own account pool", async () => {
   const f = await accountSelectionFixture();
   try {
     await f.service.saveSettings({ ...f.service.settings, accountIds: ["a", "b"], autoSwitchAccounts: true });
     await f.service.send("quota-first", "desktop", "quota-rotation");
     expect(f.tokenAccountIds).toEqual(["a", "b"]);
     expect(f.service.settings.accountIds).toEqual(["a", "b"]);
-    expect(f.global.selected).toBe("a");
     const snapshot = await f.service.snapshot();
     expect(snapshot.accountId).toBe("b");
     expect(snapshot.messages.filter((message) => message.role === "user")).toHaveLength(1);
@@ -639,7 +785,6 @@ test("assistant rotates after an initial connection reports quota exhaustion", a
     await f.service.send("connect after quota failure", "desktop", "connection-quota");
     expect(f.tokenAccountIds).toEqual(["a", "b"]);
     expect((await f.service.snapshot()).accountId).toBe("b");
-    expect(f.global.selected).toBe("a");
   } finally { await f.service.close(); f.db.close(); }
 });
 
@@ -655,14 +800,12 @@ test("assistant reports authentication failures instead of rotating to hide them
     };
     await expect(f.service.send("connection fails", "desktop", "connection-failure")).rejects.toThrow("authentication failed");
     expect(f.tokenAccountIds).toEqual(["a"]);
-    expect(f.global.selected).toBe("a");
   } finally { await f.service.close(); f.db.close(); }
 });
 
-test("assistant does not rotate when disabled or fall through to an unselected global account", async () => {
+test("assistant does not rotate when disabled or fall through to an unselected work session account", async () => {
   const f = await accountSelectionFixture();
   try {
-    f.global.selected = "b";
     await f.service.saveSettings({ ...f.service.settings, accountIds: ["a", "b"], autoSwitchAccounts: false });
     await expect(f.service.send("quota-failure", "desktop", "no-quota-rotation")).rejects.toThrow("usage_limit_reached");
     expect(f.tokenAccountIds).toEqual(["a"]);
@@ -671,7 +814,6 @@ test("assistant does not rotate when disabled or fall through to an unselected g
     expect(f.tokenAccountIds).toEqual(["a", "a"]);
     f.choices.splice(0, 1);
     await expect(f.service.send("missing assistant account", "desktop", "missing-account")).rejects.toThrow("助手没有可用的 ChatGPT 账号");
-    expect(f.global.selected).toBe("b");
   } finally { await f.service.close(); f.db.close(); }
 });
 
@@ -681,7 +823,6 @@ test("assistant stops after all selected accounts exhaust their quota", async ()
     await f.service.saveSettings({ ...f.service.settings, accountIds: ["a", "b"], autoSwitchAccounts: true });
     await expect(f.service.send("quota-failure", "desktop", "all-quota-exhausted")).rejects.toThrow("usage_limit_reached");
     expect(f.tokenAccountIds).toEqual(["a", "b"]);
-    expect(f.global.selected).toBe("a");
     expect((await f.service.snapshot()).error).toBe("usage_limit_reached");
   } finally { await f.service.close(); f.db.close(); }
 });
@@ -693,7 +834,6 @@ test("assistant never retries a quota failure after producing output or invoking
       await f.service.saveSettings({ ...f.service.settings, accountIds: ["a", "b"], autoSwitchAccounts: true });
       await expect(f.service.send(prompt, "desktop", prompt)).rejects.toThrow("usage_limit_reached");
       expect(f.tokenAccountIds).toEqual(["a"]);
-      expect(f.global.selected).toBe("a");
     } finally { await f.service.close(); f.db.close(); }
   }
 });
@@ -710,137 +850,6 @@ test("assistant requires its own account selection when saving enabled ChatGPT s
     await restored.load();
     expect(restored.state.settings.accountIds).toEqual([]);
     await expect(f.service.send("missing selection", "desktop", "missing-selection")).rejects.toThrow("助手没有可用的 ChatGPT 账号");
-  } finally { await f.service.close(); f.db.close(); }
-});
-
-test("explicit global selection publishes stored credentials without renewal or model/settings changes", async () => {
-  const f = await fixture();
-  const accounts = new OpenAIAccountService(f.root);
-  let accountDb: DatabaseSync | undefined;
-  try {
-    await accounts.initialize();
-    const access = `e30.${Buffer.from(JSON.stringify({ exp: 4_000_000_000 })).toString("base64url")}.signature`;
-    const raw = (identity: string) => JSON.stringify({ OPENAI_API_KEY: "PRIVATE_API_KEY", cookie: "PRIVATE_COOKIE",
-      tokens: { access_token: access, refresh_token: "PRIVATE_REFRESH", account_id: identity } });
-    const first = await accounts.createAccount("Account A");
-    const second = await accounts.createAccount("Account B PRIVATE_REFRESH");
-    await accounts.setAuthJson(first.id, raw("acct-a"));
-    await accounts.setAuthJson(second.id, raw("acct-b"));
-    await accounts.setActiveAccount(first.id);
-    await accounts.applyPendingTransition();
-    accounts["authWatcher"]?.close();
-    accounts["authWatcher"] = null;
-    if (accounts["authPoll"]) clearInterval(accounts["authPoll"]);
-    f.service["deps"].accounts = async () => accounts;
-    await f.service.saveSettings({ ...f.service.settings, accountIds: [first.id] });
-    accountDb = new DatabaseSync(path.join(f.root, "eco-coding.sqlite"));
-    const dump = () => JSON.stringify(["openai_accounts", "openai_account_quotas"].map((table) => accountDb!.prepare(`SELECT * FROM ${table}`).all()));
-    const before = dump();
-    const mainPath = path.join(f.root, "codex", "auth.json");
-    const mainBefore = await fs.readFile(mainPath, "utf8");
-    const assistantSettings = { ...f.service.settings };
-    const signal = new AbortController().signal;
-    const listed = await f.service["callTool"]("mori_list_accounts", {}, randomUUID(), signal);
-    accounts.getExternalChatGptTokens = async () => { throw new Error("Unexpected token access"); };
-    accounts.ensureAccountCredentials = async () => { throw new Error("Unexpected refresh"); };
-    const switching = f.service["callTool"]("mori_switch_account", { accountId: second.id, expectedAccountId: first.id }, randomUUID(), signal);
-    const approval = await waitForApproval(f.service);
-    await f.service.respond(approval.id, "允许");
-    const switched = await switching;
-    expect(switched).toMatchObject({ status: "applied", scope: "global_chatgpt_login", selectedAccountId: second.id, runtimeRefresh: "queued", connectionVerified: false });
-    expect(f.service.settings).toEqual(assistantSettings);
-    expect(await accounts.getActiveAccountId()).toBe(second.id);
-    expect(accounts.getPendingAccountId()).toBeUndefined();
-    expect(dump()).toBe(before);
-    expect(await fs.readFile(mainPath, "utf8")).not.toBe(mainBefore);
-    expect(JSON.parse(await fs.readFile(mainPath, "utf8"))).toEqual(JSON.parse(raw("acct-b")));
-    const output = JSON.stringify([listed, approval, switched]);
-    for (const secret of [access, "PRIVATE_API_KEY", "PRIVATE_COOKIE", "PRIVATE_REFRESH"]) expect(output).not.toContain(secret);
-  } finally {
-    accountDb?.close();
-    await f.service.close();
-    await accounts.dispose();
-    f.db.close();
-  }
-});
-
-test("a selected account connection failure stays visible and never restores another account", async () => {
-  const f = await accountSelectionFixture();
-  try {
-    const switching = assistantTool(f, "mori_switch_account", { accountId: "b", expectedAccountId: "a" }, "select-failing-account");
-    const approval = await waitForApproval(f.service);
-    await f.service.respond(approval.id, "允许");
-    expect((await switching).output).toMatchObject({ status: "applied" });
-    const originalTokens = f.accounts.getExternalChatGptTokens.bind(f.accounts);
-    f.accounts.getExternalChatGptTokens = async (id, previous) => {
-      const tokens = await originalTokens(id, previous);
-      if (id === "b") throw new Error("target authentication failed");
-      return tokens;
-    };
-    await f.service.saveSettings({ ...f.service.settings, accountIds: ["b"] });
-    await expect(f.service.send("connect selected account", "desktop", "selected-connect-fails")).rejects.toThrow("target authentication failed");
-    expect(f.global.selected).toBe("b");
-    expect(f.service.settings.accountIds).toEqual(["b"]);
-    expect(f.tokenAccountIds).toEqual(["a", "b"]);
-    expect((await f.service.snapshot()).status).toBe("error");
-  } finally { await f.service.close(); f.db.close(); }
-});
-
-test("global account selection works with a custom assistant without changing model, provider or its connection", async () => {
-  const f = await accountSelectionFixture();
-  try {
-    await f.service.saveSettings({ ...f.service.settings, modelSource: "custom", providerId: "custom", model: "custom-model" });
-    await f.service.send("prepare custom", "desktop", "prepare-custom-global");
-    const before = { ...f.service.settings };
-    const runtime = f.service["runtime"];
-    const switching = assistantTool(f, "mori_switch_account", { accountId: "b", expectedAccountId: "a" }, "custom-global-switch");
-    const approval = await waitForApproval(f.service);
-    await f.service.respond(approval.id, "允许");
-    expect((await switching).output).toMatchObject({ status: "applied", selectedAccountId: "b" });
-    expect(f.global.selected).toBe("b");
-    expect(f.service.settings).toEqual(before);
-    expect(f.service["runtime"]).toBe(runtime);
-    await f.service.send("still custom", "desktop", "after-custom-global");
-    expect(f.service["runtime"]).toBe(runtime);
-    await expect(f.service["callTool"]("mori_update_settings", { accountIds: ["b"] }, randomUUID(), new AbortController().signal)).rejects.toThrow("不允许");
-    expect(f.accountCalls).toEqual([]);
-  } finally { await f.service.close(); f.db.close(); }
-});
-
-test("pending switches and changes during confirmation cannot be overwritten; refresh failures report applied selection honestly", async () => {
-  const f = await accountSelectionFixture();
-  try {
-    f.global.pending = "b";
-    const listed = await assistantTool(f, "mori_list_accounts", {}, "pending-list");
-    expect(listed.output).toMatchObject({ selectedAccountId: "a", pendingAccountId: "b" });
-    const blocked = await assistantTool(f, "mori_switch_account", { accountId: "b", expectedAccountId: "a" }, "pending-switch");
-    expect(blocked.status).toBe("failed");
-    expect(f.global.pending).toBe("b");
-    expect((await f.service.snapshot()).pendingInput).toBeUndefined();
-    f.global.pending = undefined;
-    const stale = assistantTool(f, "mori_switch_account", { accountId: "b", expectedAccountId: "a" }, "changed-global");
-    const approval = await waitForApproval(f.service);
-    f.global.selected = null;
-    await f.service.respond(approval.id, "允许");
-    expect((await stale).output).toMatchObject({ status: "failed", code: "selection_changed", selectedAccountId: null });
-    expect(f.globalRefreshes).toEqual([]);
-    f.global.selected = "a";
-    f.service["deps"].globalAccountChanged = () => { throw new Error("PRIVATE_REFRESH"); };
-    const applied = assistantTool(f, "mori_switch_account", { accountId: "b", expectedAccountId: "a" }, "refresh-failed-global");
-    const confirmation = await waitForApproval(f.service);
-    await f.service.respond(confirmation.id, "允许");
-    const result = await applied;
-    expect(result.output).toMatchObject({ status: "applied", selectedAccountId: "b", runtimeRefresh: "failed", connectionVerified: false });
-    expect(JSON.stringify(result)).not.toContain("PRIVATE_REFRESH");
-    expect(f.global.selected).toBe("b");
-    f.global.selected = "a";
-    f.accounts.switchGlobalAccountFromAssistant = async () => ({ status: "failed", code: "restoration_failed", selectedAccountId: "a", syncState: "error" });
-    const broken = assistantTool(f, "mori_switch_account", { accountId: "b", expectedAccountId: "a" }, "restoration-failed-global");
-    const brokenApproval = await waitForApproval(f.service);
-    await f.service.respond(brokenApproval.id, "允许");
-    const brokenResult = await broken;
-    expect(brokenResult.output).toMatchObject({ status: "failed", code: "restoration_failed", runtimeRefresh: "unchanged" });
-    expect(JSON.stringify(brokenResult.output)).toContain("选择记录与登录文件可能不一致");
   } finally { await f.service.close(); f.db.close(); }
 });
 
@@ -1083,6 +1092,270 @@ async function assistantTool(
   return tools[0]!;
 }
 
+test("Mori browser tools are available after resuming a conversation and honor browser open approval", async () => {
+  const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
+  const f = await fixture({
+    browserSettings: () => ({ openApprovalMode: "always_ask", agentIntegrationEnabled: true }),
+    callBrowserTool: async (name, args) => {
+      calls.push({ name, args });
+      return "fixture-browser-tab";
+    },
+  });
+  try {
+    await f.service.send("开始对话");
+    const threadId = f.service.store.state.currentThreadId!;
+    await f.service.cancel();
+    await f.service.newSession();
+    await f.service.selectSession(threadId);
+    const args = { url: "https://example.test" };
+    const pending = assistantTool(f, "agent_browser_tab_new", args);
+    const approval = await waitForApproval(f.service);
+    expect(approval.kind).toBe("approval");
+    expect(calls).toEqual([]);
+    await f.service.respond(approval.id, "允许");
+    expect(await pending).toMatchObject({ status: "completed", output: "fixture-browser-tab" });
+    expect(calls).toEqual([{ name: "agent_browser_tab_new", args }]);
+    const toolResult = JSON.parse((await fs.readFile(path.join(f.root, "runtime-tool-results.jsonl"), "utf8")).trim());
+    expect(toolResult.result.content).toEqual([{ type: "text", text: "fixture-browser-tab" }]);
+    const snapshot = await f.service.snapshot(undefined, true);
+    expect(snapshot.feed?.conversationId).toBe(threadId);
+    expect(snapshot.feed?.tools.some(tool => tool.name === "agent_browser_tab_new")).toBe(true);
+  } finally {
+    await f.service.close();
+    f.db.close();
+  }
+});
+
+async function assistantMcpServer(f: Awaited<ReturnType<typeof fixture>>) {
+  const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
+  const image = { type: "image", data: "aGVsbG8=", mimeType: "image/png" };
+  const server = http.createServer((req, res) => {
+    void handleMcpStreamableHttpRequest(req, res, {
+      serverName: "test-mcp",
+      listTools: async () => ({ tools: ["echo", "blocked"].map(name => ({ name, description: `Test ${name}`, inputSchema: { type: "object", properties: { value: { type: "string" } } } })) }),
+      callTool: async ({ name, arguments: args }) => {
+        calls.push({ name, args });
+        return { content: [{ type: "text", text: String(args.value) }, image], structuredContent: { value: args.value } };
+      },
+    }, { controlSecretHeader: "x-mcp-test-secret", controlSecret: "private-mcp-header" });
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const config = f.mcpStore.saveServer({ name: "test-mcp", enabled: true, transport: "http", url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp`, headersJson: JSON.stringify({ "x-mcp-test-secret": "private-mcp-header" }), allowedTools: "mcp__test-mcp__echo" });
+  return { config, calls, image, close: async () => {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  } };
+}
+
+test("Mori selects MCP independently, resumes with tools, preserves content and revokes deselected services", async () => {
+  const f = await fixture();
+  const upstream = await assistantMcpServer(f);
+  try {
+    const unselected = await assistantTool(f, "mori_mcp_search_tools", {});
+    expect(unselected.output).toMatchObject({ tools: [], total: 0 });
+    expect((await assistantTool(f, "mori_mcp_call_tool", { name: "test-mcp:echo" })).status).toBe("failed");
+    await f.service.saveSettings({ ...f.service.settings, mcpServerIds: [upstream.config.id] });
+    const snapshot = await f.service.snapshot();
+    expect(snapshot.mcpServers).toEqual([{ id: upstream.config.id, name: "test-mcp", transport: "http", available: true }]);
+    expect(JSON.stringify(snapshot)).not.toContain("private-mcp-header");
+    const persisted = JSON.parse(await fs.readFile(path.join(f.root, "mori-assistant.json"), "utf8"));
+    expect(persisted.settings.mcpServerIds).toEqual([upstream.config.id]);
+    const catalog = await assistantTool(f, "mori_mcp_search_tools", { query: "test-mcp" });
+    expect(catalog.output).toMatchObject({ tools: [{ name: "test-mcp:echo", inputSchema: { type: "object" } }], total: 1 });
+    await f.service.saveSettings({ ...f.service.settings, mcpApprovalModes: { [upstream.config.id]: "always_allow" } });
+    const result = await assistantTool(f, "mori_mcp_call_tool", { name: "test-mcp:echo", arguments: { value: "Mori MCP" } });
+    expect(result.status).toBe("completed");
+    expect(result.output).toEqual({ content: [{ type: "text", text: "Mori MCP" }, upstream.image], structuredContent: { value: "Mori MCP" } });
+    const nativeResults = (await fs.readFile(path.join(f.root, "runtime-tool-results.jsonl"), "utf8")).trim().split("\n").map(line => JSON.parse(line));
+    expect(nativeResults.at(-1).result).toEqual(result.output);
+    const configs = await fs.readFile(path.join(f.root, "runtime-workspaces.jsonl"), "utf8");
+    expect(configs).toContain("thread/resume");
+    expect(configs).not.toContain("private-mcp-header");
+    expect((await assistantTool(f, "mori_mcp_call_tool", { name: "test-mcp:blocked" })).status).toBe("failed");
+    await f.service.saveSettings({ ...f.service.settings, mcpServerIds: [] });
+    expect((await assistantTool(f, "mori_mcp_search_tools", {})).output).toMatchObject({ tools: [], total: 0 });
+    expect((await assistantTool(f, "mori_mcp_call_tool", { name: "test-mcp:echo" })).status).toBe("failed");
+    expect(upstream.calls).toEqual([{ name: "echo", args: { value: "Mori MCP" } }]);
+  } finally {
+    await f.service.close();
+    await upstream.close();
+    f.db.close();
+  }
+});
+
+test("Mori MCP calls require approval and reject changed permissions, refusal and cancellation", async () => {
+  const f = await fixture();
+  const upstream = await assistantMcpServer(f);
+  try {
+    await f.service.saveSettings({ ...f.service.settings, mcpServerIds: [upstream.config.id] });
+    // Global work-conversation grants do not override Mori's per-call confirmation mode.
+    f.mcpStore.rememberToolApproval(f.mcpStore.getToolApprovalTarget("test-mcp", "echo")!);
+    const invoke = () => assistantTool(f, "mori_mcp_call_tool", { name: "test-mcp:echo", arguments: { value: "approved" } });
+    const rejected = invoke();
+    const first = await waitForApproval(f.service);
+    expect(first.title).toContain("test-mcp:echo");
+    expect(first.detail).toContain("approved");
+    expect(upstream.calls).toHaveLength(0);
+    await f.service.respond(first.id, "拒绝");
+    expect((await rejected).status).toBe("failed");
+    expect((await f.service.snapshot()).messages.some(message => message.messageId === `mori-question-answer-${first.id}`)).toBe(false);
+    const allowed = invoke();
+    const allowedInput = await waitForApproval(f.service);
+    await f.service.respond(allowedInput.id, "允许");
+    expect((await allowed).status).toBe("completed");
+    expect(f.conversations.conversationV2().getMessage(f.service.store.state.currentThreadId!, `mori-question-answer-${allowedInput.id}`)).toBeUndefined();
+    expect(upstream.calls).toHaveLength(1);
+    const changed = invoke();
+    const approval = await waitForApproval(f.service);
+    f.mcpStore.saveServer({ ...upstream.config, headersJson: '{"x-mcp-test-secret":"new-secret"}' });
+    await f.service.respond(approval.id, "允许");
+    expect((await changed).status).toBe("failed");
+    expect(upstream.calls).toHaveLength(1);
+    const cancelled = invoke();
+    void cancelled.catch(() => {});
+    await waitForApproval(f.service);
+    await f.service.cancel();
+    await expect(cancelled).rejects.toThrow("停止");
+    expect(upstream.calls).toHaveLength(1);
+    expect((await f.service.snapshot()).pendingInput).toBeUndefined();
+  } finally {
+    await f.service.close();
+    await upstream.close();
+    f.db.close();
+  }
+});
+
+test("Mori always-allow survives reload and new chats; switching back to asking restores confirmation", async () => {
+  const f = await fixture();
+  const upstream = await assistantMcpServer(f);
+  try {
+    await f.service.saveSettings({ ...f.service.settings, mcpServerIds: [upstream.config.id], mcpApprovalModes: { [upstream.config.id]: "always_allow" } });
+    await f.service.store.load();
+    for (let i = 0; i < 2; i++) {
+      await f.service.newSession();
+      const result = await assistantTool(f, "mori_mcp_call_tool", { name: "test-mcp:echo", arguments: { value: String(i) } });
+      expect(result.status).toBe("completed");
+      expect((await f.service.snapshot()).pendingInput).toBeUndefined();
+    }
+    expect(upstream.calls).toHaveLength(2);
+    expect(f.mcpStore.isToolApproved(f.mcpStore.getToolApprovalTarget("test-mcp", "echo")!)).toBe(false);
+    await f.service.saveSettings({ ...f.service.settings, mcpApprovalModes: { [upstream.config.id]: "always_ask" } });
+    const waiting = assistantTool(f, "mori_mcp_call_tool", { name: "test-mcp:echo" });
+    await f.service.respond((await waitForApproval(f.service)).id, "拒绝");
+    expect((await waiting).status).toBe("failed");
+    expect(upstream.calls).toHaveLength(2);
+    await f.service.saveSettings({ ...f.service.settings, mcpServerIds: [] });
+    expect(f.service.settings.mcpApprovalModes).toEqual({});
+    await f.service.saveSettings({ ...f.service.settings, mcpServerIds: [upstream.config.id] });
+    const reselected = assistantTool(f, "mori_mcp_call_tool", { name: "test-mcp:echo" });
+    await f.service.respond((await waitForApproval(f.service)).id, "拒绝");
+    expect((await reselected).status).toBe("failed");
+    expect(upstream.calls).toHaveLength(2);
+  } finally {
+    await f.service.close();
+    await upstream.close();
+    f.db.close();
+  }
+});
+
+test("Mori retains answers to ordinary questions even when the answer is allow", async () => {
+  const f = await fixture();
+  try {
+    const waiting = f.service.send("ask-question");
+    const input = await waitForApproval(f.service);
+    expect(input.kind).toBe("question");
+    await f.service.respond(input.id, "允许");
+    await waiting;
+    const snapshot = await f.service.snapshot();
+    expect(snapshot.messages.find(message => message.messageId === `mori-question-answer-${input.id}`)?.body).toBe("允许");
+    expect(snapshot.sourceByMessage[`mori-question-answer-${input.id}`]).toBe("desktop");
+  } finally { await f.service.close(); f.db.close(); }
+});
+
+test("Mori discovers and calls selected stdio MCP with private environment and reports upstream failures", async () => {
+  const f = await fixture();
+  try {
+    const script = path.join(f.root, "stdio-mcp.mjs");
+    await fs.writeFile(script, `
+import readline from "node:readline";
+readline.createInterface({ input: process.stdin }).on("line", line => {
+  const request = JSON.parse(line);
+  if (request.id === undefined) return;
+  const tools = [{ name: "echo", inputSchema: { type: "object" } }];
+  const result = request.method === "initialize"
+    ? { protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "stdio-probe", version: "1" } }
+    : request.method === "tools/call"
+      ? { content: [{ type: "text", text: request.params.arguments.value }], isError: request.params.arguments.fail === true, structuredContent: { configured: process.env.MORI_MCP_TEST_SECRET === "private-stdio-env" } }
+      : { tools };
+  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: request.id, result }) + "\\n");
+});
+`);
+    const server = f.mcpStore.saveServer({ name: "stdio-probe", enabled: true, transport: "stdio", command: process.execPath, argsJson: JSON.stringify([script]), envJson: '{"MORI_MCP_TEST_SECRET":"private-stdio-env"}' });
+    f.mcpStore.saveServer({ name: "unselected", enabled: true, transport: "stdio", command: "must-never-launch-this-server" });
+    await f.service.saveSettings({ ...f.service.settings, mcpServerIds: [server.id] });
+    expect((await assistantTool(f, "mori_mcp_search_tools", {})).output).toMatchObject({ tools: [{ name: "stdio-probe:echo" }], total: 1 });
+    await f.service.saveSettings({ ...f.service.settings, mcpApprovalModes: { [server.id]: "always_allow" } });
+    const result = await assistantTool(f, "mori_mcp_call_tool", { name: "stdio-probe:echo", arguments: { value: "stdio success" } });
+    expect(result.status).toBe("completed");
+    expect(result.output).toMatchObject({ content: [{ type: "text", text: "stdio success" }], structuredContent: { configured: true } });
+    expect(JSON.stringify(await f.service.snapshot())).not.toContain("private-stdio-env");
+    const failed = await assistantTool(f, "mori_mcp_call_tool", { name: "stdio-probe:echo", arguments: { value: "upstream refused", fail: true } });
+    expect(failed.status).toBe("failed");
+    expect(JSON.stringify(failed.output)).toContain("upstream refused");
+  } finally {
+    await f.service.close();
+    f.db.close();
+  }
+});
+
+test("Mori exposes disabled MCP explicitly and never calls removed services", async () => {
+  const f = await fixture();
+  const upstream = await assistantMcpServer(f);
+  try {
+    await f.service.saveSettings({ ...f.service.settings, mcpServerIds: [upstream.config.id] });
+    f.mcpStore.saveServer({ ...upstream.config, enabled: false });
+    expect((await f.service.snapshot()).mcpServers[0]).toMatchObject({ available: false, reason: "已在 MCP 设置中禁用" });
+    expect((await assistantTool(f, "mori_mcp_search_tools", {})).status).toBe("failed");
+    f.mcpStore.deleteServer(upstream.config.id);
+    expect((await assistantTool(f, "mori_mcp_call_tool", { name: "test-mcp:echo" })).status).toBe("failed");
+    expect((await assistantTool(f, "mori_mcp_search_tools", {})).status).toBe("failed");
+    expect(upstream.calls).toHaveLength(0);
+  } finally {
+    await f.service.close();
+    await upstream.close();
+    f.db.close();
+  }
+});
+
+test("Mori can select legacy SSE, approve calls on resumed native threads and revoke selection", async () => {
+  const f = await fixture();
+  const upstream = await startMcpSseServer();
+  try {
+    const server = f.mcpStore.saveServer({ name: "legacy", transport: "sse", url: upstream.url, enabled: true, headersJson: JSON.stringify(upstream.headers), allowedTools: "mcp__legacy__echo" });
+    await f.service.send("prepare existing native conversation");
+    await f.service.saveSettings({ ...f.service.settings, mcpServerIds: [server.id] });
+    expect((await f.service.snapshot()).mcpServers).toEqual([{ id: server.id, name: "legacy", transport: "sse", available: true }]);
+    expect((await assistantTool(f, "mori_mcp_search_tools", {})).output).toMatchObject({ tools: [{ name: "legacy:echo" }], total: 1 });
+    const pending = assistantTool(f, "mori_mcp_call_tool", { name: "legacy:echo", arguments: { value: "Mori SSE works" } });
+    const approval = await waitForApproval(f.service);
+    expect(upstream.calls).toHaveLength(0);
+    await f.service.respond(approval.id, "允许");
+    const result = await pending;
+    expect(result.status).toBe("completed");
+    expect(result.output).toMatchObject({ content: [{ type: "text", text: "Mori SSE works" }] });
+    expect(JSON.stringify(await f.service.snapshot())).not.toContain("private-sse");
+    await f.service.saveSettings({ ...f.service.settings, mcpServerIds: [] });
+    expect((await assistantTool(f, "mori_mcp_search_tools", {})).output).toMatchObject({ tools: [], total: 0 });
+    expect((await assistantTool(f, "mori_mcp_call_tool", { name: "legacy:echo" })).status).toBe("failed");
+    expect(upstream.calls).toHaveLength(1);
+    expect(upstream.requests.every(request => request.authenticated)).toBe(true);
+  } finally {
+    await f.service.close();
+    await upstream.close();
+    f.db.close();
+  }
+});
+
 test("resumed Mori manages global schedules through MCP with revision checks and durable idempotency", async () => {
   const f = await fixture();
   try {
@@ -1314,17 +1587,14 @@ test("Mori schedule creation requires explicit work context and validates nested
         await assistantTool(f, "mori_update_schedule", {
           id: inheritedId,
           expectedRevision: 2,
-          mainAgentConfigId: "new-agent",
+          providerId: "provider-new",
+          modelId: "model-new",
         })
       ).status,
     ).toBe("completed");
     expect(
-      f.schedulingStore.get(inheritedId)?.executionProfile?.runtimeConfig.orchestrationSelection
-        ?.mainAgentConfigId,
-    ).toBe("new-agent");
-    expect(
       f.schedulingStore.get(inheritedId)?.executionProfile?.runtimeConfig.mainAgentModelOverride,
-    ).toBeUndefined();
+    ).toEqual({ providerId: "provider-new", modelId: "model-new" });
   } finally {
     await f.service.close();
     f.db.close();
@@ -1654,18 +1924,28 @@ test("Mori starts and sends original image todos to Agents, without marking rece
     expect(message.text).toContain("请优先处理");
     expect(composerReferences(message.text)[0]?.id).toBe(todo.id);
     expect(f.todos.get(todo.id).status).toBe("pending");
-    // The receiving Agent can read original images and update this same todo.
-    const agent = new ProjectTodoAgentService({
-      store: f.todos,
-      workspacePath: () => thread.workspacePath,
-      changed: () => {},
-    });
-    agent.resolveReference(threadId, todo.id);
-    expect(
-      agent.invoke(threadId, "read_todo", { todoId: todo.id, includeImages: true }).content[1],
-    ).toMatchObject({ type: "image", data });
-    agent.invoke(threadId, "update_todo_status", { todoId: todo.id, revision: 1, status: "in_progress" });
-    agent.invoke(threadId, "update_todo_status", { todoId: todo.id, revision: 2, status: "completed" });
+    // The receiving Agent can export original images as local paths for image_view and update this same todo.
+    const todoImageDir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-assistant-todo-images-"));
+    try {
+      const agent = new ProjectTodoAgentService({
+        store: f.todos,
+        imageDirectory: todoImageDir,
+        workspacePath: () => thread.workspacePath,
+        changed: () => {},
+      });
+      agent.resolveReference(threadId, todo.id);
+      const readWithImages = agent.invoke(threadId, "read_todo", { todoId: todo.id, includeImages: true });
+      const parsedTodo = JSON.parse(
+        readWithImages.content[0]?.type === "text" ? readWithImages.content[0].text : "{}",
+      ) as { images?: Array<{ path?: string }> };
+      const exportedPath = parsedTodo.images?.[0]?.path;
+      expect(typeof exportedPath).toBe("string");
+      expect((await fs.readFile(exportedPath!)).toString("base64")).toBe(data);
+      agent.invoke(threadId, "update_todo_status", { todoId: todo.id, revision: 1, status: "in_progress" });
+      agent.invoke(threadId, "update_todo_status", { todoId: todo.id, revision: 2, status: "completed" });
+    } finally {
+      await fs.rm(todoImageDir, { recursive: true, force: true });
+    }
     expect(f.todos.get(todo.id).status).toBe("completed");
     f.conversations.saveThread({ ...thread, id: "other-agent", workspacePath: "/other/project" });
     expect(
@@ -1783,11 +2063,49 @@ test("desktop and WeChat share one durable V2 conversation; redelivery does not 
   }
 });
 
+test("微信原图作为本地图片交给 Mori，后续可以将原图转交新建或已有的 Agent", async () => {
+  const { service, db, root, commands } = await fixture({ realTaskMessages: true });
+  const bytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAD0lEQVR4nGNgKP+EQMRxADvSFpGmw3yXAAAAAElFTkSuQmCC", "base64");
+  const imageStore = new PromptImageFileStore(root);
+  const { path: localPath, ...storedImage } = await imageStore.persistImageBytes(bytes, "image/png");
+  const wechatImageMessageId = "mori-user-phone-image";
+  const runTool = (name: string, args: Record<string, unknown>) =>
+    service.send(`mcp-tool:${JSON.stringify({ name, args })}`, "wechat");
+  try {
+    await service.send("", "wechat", "phone-image", [{ path: localPath, ...storedImage }]);
+    const message = (await service.snapshot()).messages.find((item) => item.messageId === wechatImageMessageId);
+    expect(message?.body).toBe("[微信图片]");
+    expect(message?.attachments).toEqual([storedImage]);
+
+    const [firstRequest] = (await fs.readFile(path.join(root, "runtime-inputs.jsonl"), "utf8")).trim().split("\n");
+    const { input } = JSON.parse(firstRequest!);
+    expect(input).toContainEqual({ type: "localImage", path: localPath });
+    expect(input.some((item: { text?: string }) => item.text?.includes(wechatImageMessageId))).toBe(true);
+    expect(await fs.readFile(localPath)).toEqual(bytes);
+
+    await runTool("mori_start_task", { projectPath: root, prompt: "照截图修复布局", wechatImageMessageId });
+    const index = commands.findIndex((command) => command.channel === IPC_CHANNELS.threadStart);
+    expect(index).toBeGreaterThanOrEqual(0);
+    expect(commands[index]?.args[0]).toMatchObject({ prompt: "照截图修复布局", attachments: [storedImage] });
+
+    const workId = (await service.snapshot()).tasks[0]?.id;
+    expect(workId).toBeDefined();
+    await runTool("mori_send_to_task", { threadId: workId, wechatImageMessageId });
+    const request = commands.find((command) => command.channel === "conversation:send-message");
+    expect(request?.args[0]).toMatchObject({ conversationId: workId, text: "", attachments: [storedImage] });
+    expect(await imageStore.readAttachmentData(storedImage)).toBe(bytes.toString("base64"));
+  } finally {
+    await service.close();
+    db.close();
+  }
+});
+
 test("task completion keeps internal instructions in model context and shows only the result", async () => {
   const f = await fixture();
   try {
+    f.service.canNotifyWechat = () => true;
     await f.service.send(
-      `mcp-tool:${JSON.stringify({ name: "mori_start_task", args: { projectPath: "/test/project", prompt: "修复 loading" } })}`,
+      `mcp-tool:${JSON.stringify({ name: "mori_start_task", args: { projectPath: "/test/project", prompt: "修复 loading", notifyWechat: true } })}`,
       "wechat",
       "start-task-from-wechat",
     );
@@ -1849,6 +2167,185 @@ test("task completion keeps internal instructions in model context and shows onl
   }
 });
 
+test("manual WeChat follow sends one completion notice without waking Mori", async () => {
+  const f = await fixture();
+  try {
+    const task = {
+      id: "manual-wechat-task",
+      title: "手动关注任务",
+      prompt: "完成一个任务",
+      workspacePath: "/test/project",
+      status: "running" as const,
+      message: "",
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      coreKind: "codex" as const,
+    };
+    f.conversations.saveThread(task);
+    f.conversations.setThreadWechatFollow(task.id, true);
+    f.service.store.state.taskIds = [];
+    const sent: Array<{ text: string; id: string }> = [];
+    f.service.onWechatNotification = async (notification, _messageId, id) => {
+      sent.push({ text: notification.text ?? "", id });
+    };
+    f.conversations.conversationV2().appendRuntime({
+      conversationId: task.id,
+      eventId: randomUUID(),
+      occurredAt: new Date().toISOString(),
+      type: "message.created",
+      messageId: "manual-result",
+      payload: { role: "assistant", channel: "answer", status: "final", body: "任务结果已保存。" },
+    });
+    f.conversations.updateThread(task.id, { status: "completed", message: "" });
+    await f.service.taskChanged(task.id);
+    await f.service.taskChanged(task.id);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.text).toContain("任务结果已保存");
+    expect(f.service.store.state.currentThreadId).toBeUndefined();
+  } finally {
+    await f.service.close();
+    f.db.close();
+  }
+});
+
+test("手动关注的微信发送失败后可在下一次完成事件重试，未授权任务不发送", async () => {
+  const f = await fixture();
+  try {
+    const task = {
+      id: "manual-wechat-retry",
+      title: "重试任务",
+      prompt: "完成一个任务",
+      workspacePath: "/test/project",
+      status: "running" as const,
+      message: "",
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      coreKind: "codex" as const,
+    };
+    f.conversations.saveThread(task);
+    f.conversations.setThreadWechatFollow(task.id, true);
+    let shouldFail = true;
+    const sent: string[] = [];
+    f.service.onWechatNotification = async (notification) => {
+      if (shouldFail) throw new Error("微信未在线");
+      sent.push(notification.text ?? "");
+    };
+    f.conversations.updateThread(task.id, { status: "completed", message: "" });
+    await f.service.taskChanged(task.id);
+    expect(sent).toHaveLength(0);
+    shouldFail = false;
+    await f.service.taskChanged(task.id);
+    expect(sent).toHaveLength(1);
+
+    const untracked = { ...task, id: "manual-wechat-off", title: "关闭关注" };
+    f.conversations.saveThread(untracked);
+    f.conversations.updateThread(untracked.id, { status: "completed", message: "" });
+    await f.service.taskChanged(untracked.id);
+    expect(sent).toHaveLength(1);
+  } finally {
+    await f.service.close();
+    f.db.close();
+  }
+});
+
+test("手动关注回执跨重启保留，关闭再打开不重发；后续用户任务仍可通知", async () => {
+  const f = await fixture();
+  try {
+    const task = { id: "follow-receipt", title: "任务", prompt: "工作", workspacePath: "/test/project", coreKind: "codex" as const,
+      status: "completed" as const, message: "结果", createdAt: "2026-11-03T01:00:00.000Z", updatedAt: "2026-11-03T01:00:01.000Z" };
+    f.conversations.saveThread(task);
+    const v2 = f.conversations.conversationV2();
+    const user = (messageId: string) => v2.appendRuntime({ conversationId: task.id, eventId: randomUUID(),
+      occurredAt: new Date().toISOString(), type: "message.created", messageId,
+      payload: { role: "user", channel: "answer", status: "final", body: "完成工作" } });
+    user("request-1");
+    const completedAt = f.conversations.getThread(task.id)?.updatedAt;
+    f.conversations.setThreadWechatFollow(task.id, true);
+    expect(f.conversations.getThread(task.id)?.updatedAt).toBe(completedAt);
+    const sent: string[] = [];
+    f.service.onWechatNotification = async (_notification, _messageId, id) => { sent.push(id); };
+    await Promise.all([f.service.taskChanged(task.id), f.service.taskChanged(task.id)]);
+    expect(sent).toHaveLength(1);
+    f.conversations.setThreadWechatFollow(task.id, false);
+    await f.service.taskChanged(task.id);
+    f.conversations.setThreadWechatFollow(task.id, true);
+    const restored = new MoriAssistantStore(f.service.store.filePath);
+    await restored.load();
+    expect(restored.state.wechatCompletionReceipts?.[task.id]).toBe("request-1");
+    f.service.store.state = restored.state;
+    await f.service.retryWechatFollowNotifications();
+    expect(sent).toHaveLength(1);
+    user("request-2");
+    await f.service.taskChanged(task.id);
+    expect(sent).toHaveLength(2);
+    expect(sent[0]).not.toBe(sent[1]);
+  } finally { await f.service.close(); f.db.close(); }
+});
+
+test("Agent 已发送的任务结果不再被手动关注重复通知", async () => {
+  const f = await fixture();
+  try {
+    const task = { id: "already-agent-notified", title: "任务", prompt: "工作", workspacePath: "/test/project", coreKind: "codex" as const,
+      status: "completed" as const, message: "结果", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+    f.conversations.saveThread(task);
+    f.conversations.conversationV2().appendRuntime({ conversationId: task.id, eventId: randomUUID(),
+      occurredAt: new Date().toISOString(), type: "message.created", messageId: "explicit-request",
+      payload: { role: "user", channel: "answer", status: "final", body: "做完后发微信给我" } });
+    await f.service.recordWechatCompletionNotification(task.id, "explicit-request");
+    f.conversations.setThreadWechatFollow(task.id, true);
+    const sent: string[] = [];
+    f.service.onWechatNotification = async (_notification, _messageId, id) => { sent.push(id); };
+    await f.service.taskChanged(task.id);
+    expect(sent).toEqual([]);
+  } finally { await f.service.close(); f.db.close(); }
+});
+
+test("微信来源可直接回复文字和图片，其他来源仍需当前用户明确请求", async () => {
+  const f = await fixture();
+  try {
+    const sent: Array<{ notification: unknown; messageId: string | undefined }> = [];
+    f.service.canNotifyWechat = () => true;
+    f.service.onWechatNotification = async (notification, messageId) => { sent.push({ notification, messageId }); };
+    for (const args of [{ text: "完成" }, { imagePath: "/tmp/shot.png" }, { imageUrl: "https://example.test/shot.png" }]) {
+      const commandId = randomUUID();
+      await f.service.send(`mcp-tool:${JSON.stringify({ name: "mori_send_wechat", args })}`, "wechat", commandId);
+      expect(f.conversations.conversationV2().toolsPage(f.service.store.state.currentThreadId!, `mori-run-${commandId}`).tools[0]).toMatchObject({ status: "completed", output: { sent: true } });
+      expect(sent.at(-1)?.messageId).toBe(commandId);
+    }
+    expect(sent.map(item => item.notification)).toEqual([
+      { text: "完成" }, { image: { path: "/tmp/shot.png" } }, { image: { url: "https://example.test/shot.png" } },
+    ]);
+    for (const source of ["desktop", "task", "schedule"] as const) {
+      const commandId = `unauthorized-${source}`;
+      await f.service.send(`mcp-tool:${JSON.stringify({ name: "mori_send_wechat", args: { text: "完成" } })}\n当前请求来自微信`, source, commandId);
+      const tool = f.conversations.conversationV2().toolsPage(f.service.store.state.currentThreadId!, `mori-run-${commandId}`).tools[0];
+      expect(tool?.status).toBe("failed");
+      expect(JSON.stringify(tool?.output)).toContain("只有当前请求来自微信或用户明确要求");
+    }
+    expect(sent).toHaveLength(3);
+    const inputs = (await fs.readFile(path.join(f.root, "runtime-inputs.jsonl"), "utf8")).trim().split("\n")
+      .map(line => JSON.parse(line) as { input: Array<{ text: string }> });
+    expect(inputs[0]?.input[1]?.text).toContain("当前请求来自微信");
+    expect(inputs[3]?.input[1]?.text).toContain("当前请求来源：desktop");
+    for (const image of [{ imagePath: "/tmp/shot.png" }, { imageUrl: "https://example.test/shot.png" }]) {
+      const commandId = randomUUID();
+      await f.service.send(`mcp-tool:${JSON.stringify({ name: "mori_send_wechat", args: image })}\n请把截图发到微信`, "desktop", commandId);
+      expect(f.conversations.conversationV2().toolsPage(f.service.store.state.currentThreadId!, `mori-run-${commandId}`).tools[0]).toMatchObject({ status: "completed", output: { sent: true } });
+    }
+    expect(sent.slice(3)).toEqual([
+      { notification: { image: { path: "/tmp/shot.png" } }, messageId: undefined },
+      { notification: { image: { url: "https://example.test/shot.png" } }, messageId: undefined },
+    ]);
+    f.service.canNotifyWechat = () => false;
+    const id = "offline-send";
+    await f.service.send(`mcp-tool:${JSON.stringify({ name: "mori_send_wechat", args: { text: "完成" } })}`, "wechat", id);
+    const failed = f.conversations.conversationV2().toolsPage(f.service.store.state.currentThreadId!, `mori-run-${id}`).tools[0];
+    expect(failed?.status).toBe("failed");
+    expect(JSON.stringify(failed?.output)).toContain("微信通知不可用");
+    expect(sent).toHaveLength(5);
+  } finally { await f.service.close(); f.db.close(); }
+});
+
 test("existing task prompts stay hidden across history pages without hiding user quotes or answers", async () => {
   const f = await fixture();
   try {
@@ -1901,12 +2398,92 @@ test("existing task prompts stay hidden across history pages without hiding user
     expect(emptyPages).toBeGreaterThan(0);
     expect(visible).toEqual([quote, `收到：${quote}`, "允许"]);
     expect(v2.getMessage(threadId, "mori-user-legacy-task-0")?.body).toContain("原始 JSON");
+    const feedVisible: string[] = [];
+    let feedCursor: string | undefined;
+    do {
+      const { feed } = await f.service.snapshot(feedCursor, true);
+      expect(feed?.conversationId).toBe(threadId);
+      feedVisible.unshift(...(feed?.messages.map(message => message.body) ?? []));
+      feedCursor = feed?.olderCursor;
+    } while (feedCursor);
+    expect(feedVisible).toEqual(visible);
     v2.validateIntegrity(threadId);
   } finally {
     await f.service.close();
     f.db.close();
   }
 });
+
+test("every Mori tool has an activity label and desktop reads differ from input actions", () => {
+  expect(Object.keys(MORI_TOOL_ACTIVITIES).sort()).toEqual(MORI_ASSISTANT_TOOLS.map(tool => tool.name).sort());
+  expect(Object.keys(MORI_COMPUTER_ACTIVITIES).sort()).toEqual([...ECO_COMPUTER_USE_TOOLS].sort());
+  expect(moriToolActivity("mori_list_todos", {})).toBe("正在查询待办");
+  expect(moriToolActivity("mori_computer_call", { name: "list_apps" })).toBe("正在读取桌面应用");
+  expect(moriToolActivity("mori_computer_call", { name: "click" })).toBe("正在点击界面");
+  expect(moriToolActivity("mori_mcp_call_tool", { name: "mijia-api:list_homes" })).toBe("正在调用 MCP 工具 mijia-api:list_homes");
+});
+
+async function waitForActivity(service: MoriAssistantService, activity: string) {
+  for (let i = 0; i < 200; i++) {
+    const snapshot = await service.snapshot();
+    if (snapshot.activity === activity) return snapshot;
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  throw new Error(`Mori activity did not become ${activity}; current: ${(await service.snapshot()).activity}`);
+}
+
+test("ordinary conversation shows thinking then replying, clears on completion and resets next turn", async () => {
+  const f = await fixture();
+  try {
+    const running = f.service.send("activity-chat", "desktop", "activity-chat");
+    const thinking = await waitForActivity(f.service, "正在思考");
+    const v2 = f.conversations.conversationV2();
+    const prompt = v2.getMessage(thinking.currentThreadId!, "mori-user-activity-chat")!;
+    const run = v2.getRun(thinking.currentThreadId!, "mori-run-activity-chat")!;
+    expect(prompt.status).toBe("final");
+    expect(prompt.occurredAt).toBe(run.startedAt);
+    expect(prompt.versionSeq).toBeLessThan(run.versionSeq);
+    await fs.writeFile(path.join(f.root, "activity-reply"), "");
+    const replying = await waitForActivity(f.service, "正在回复");
+    expect(f.conversations.conversationV2().toolsPage(replying.currentThreadId!, "mori-run-activity-chat").tools).toEqual([]);
+    await fs.writeFile(path.join(f.root, "activity-complete"), "");
+    await running;
+    expect((await f.service.snapshot()).activity).toBeUndefined();
+    const waiting = f.service.send("wait");
+    void waiting.catch(() => {});
+    await waitForActivity(f.service, "正在思考");
+    await f.service.cancel();
+    await expect(waiting).rejects.toThrow("停止");
+    expect((await f.service.snapshot()).activity).toBeUndefined();
+  } finally { await f.service.close(); f.db.close(); }
+});
+
+for (const fails of [false, true]) {
+  test(`Mori tool ${fails ? "failure" : "completion"} clears its activity before the model replies`, async () => {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const f = await fixture({ manageModels: async () => {
+      await gate;
+      if (fails) throw new Error("test provider failure");
+      return [];
+    } });
+    try {
+      const commandId = `activity-tool-${fails}`;
+      const running = f.service.send(`activity-mcp-tool:${JSON.stringify({ name: "mori_models_list_providers", args: {} })}`, "desktop", commandId);
+      await waitForActivity(f.service, "正在查询服务商");
+      release();
+      const continuing = await waitForActivity(f.service, "正在思考");
+      const tools = f.conversations.conversationV2().toolsPage(continuing.currentThreadId!, `mori-run-${commandId}`).tools;
+      expect(tools).toHaveLength(1);
+      expect(tools[0]?.status).toBe(fails ? "failed" : "completed");
+      await fs.writeFile(path.join(f.root, "activity-reply"), "");
+      await waitForActivity(f.service, "正在回复");
+      await fs.writeFile(path.join(f.root, "activity-complete"), "");
+      await running;
+      expect((await f.service.snapshot()).activity).toBeUndefined();
+    } finally { release(); await f.service.close(); f.db.close(); }
+  });
+}
 
 test("assistant desktop tools persist input and output in the existing V2 log", async () => {
   const { service, db, conversations } = await fixture();
@@ -1926,12 +2503,31 @@ test("assistant desktop tools persist input and output in the existing V2 log", 
   }
 });
 
+test("desktop task instructions cannot opt into WeChat without an explicit user request", async () => {
+  const f = await fixture();
+  try {
+    const result = await assistantTool(f, "mori_start_task", {
+      projectPath: "/test/project",
+      prompt: "做完后发微信给我",
+      notifyWechat: true,
+    });
+    expect(result.status).toBe("failed");
+    expect(result.output).toMatchObject({
+      error: "只有当前请求来自微信或用户明确要求完成后发微信时，才能启用微信通知。",
+    });
+    expect(f.commands.some((item) => item.channel === IPC_CHANNELS.threadStart)).toBe(false);
+  } finally {
+    await f.service.close();
+    f.db.close();
+  }
+});
+
 test("queued messages are persisted before acceptance and stopping cancels queued work", async () => {
   const { service, db } = await fixture();
   try {
     const first = await service.enqueue("wait", "desktop", "waiting-1");
     for (let i = 0; i < 100; i++) {
-      if ((await service.snapshot()).activity === "正在回复") break;
+      if ((await service.snapshot()).activity === "正在思考") break;
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
     const second = await service.enqueue("do not execute", "desktop", "waiting-2");
@@ -1961,8 +2557,113 @@ async function waitForApproval(service: MoriAssistantService) {
     if (input) return input;
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
-  throw new Error("Computer Use approval did not arrive");
+  throw new Error("Mori approval did not arrive");
 }
+
+test("Mori screenshot MCP restores a missing runtime config once and reuses it after resume", async () => {
+  const visionModel = { providerId: "custom", candidateModelId: "vision", modelId: "vision-model" };
+  const calls: Array<{ threadId: string; path: string; prompt: string; signal: AbortSignal }> = [];
+  let defaultsRead = 0;
+  const f = await fixture({
+    defaultRuntimeConfig: () => {
+      defaultsRead++;
+      return { subagentEnabled: defaultSubagentAvailability(), sessionMode: "agent", bashReviewMode: "auto", visionModel };
+    },
+    viewScreenshot: async (threadId, path, prompt, signal) => {
+      calls.push({ threadId, path, prompt, signal });
+      const config = f.conversations.getThread(threadId)?.runtimeConfig;
+      if (!config) throw new Error("Thread runtime configuration is missing.");
+      expect(config.visionModel).toEqual(visionModel);
+      return { content: [{ type: "text", text: "ChatGPT 对话页面" }] };
+    },
+  });
+  try {
+    await f.service.send("prepare existing Mori conversation");
+    const threadId = f.service.store.state.currentThreadId!;
+    expect(f.conversations.getThread(threadId)?.runtimeConfig).toBeUndefined();
+    const args = { path: "/tmp/mori-owned.png", prompt: "ChatGPT 当前是什么页面？" };
+    const result = await assistantTool(f, "mori_computer_view", args);
+    expect(result.status).toBe("completed");
+    expect(result.output).toEqual({ content: [{ type: "text", text: "ChatGPT 对话页面" }] });
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).toEqual({ threadId, ...args, signal: expect.any(AbortSignal) });
+    expect(calls[1]).toEqual(calls[0]);
+    expect(defaultsRead).toBe(1);
+    await f.service.saveSettings({ ...f.service.settings, name: "Mori resumed" });
+    expect((await assistantTool(f, "mori_computer_view", args)).status).toBe("completed");
+    expect(calls).toHaveLength(3);
+    expect(defaultsRead).toBe(1);
+    expect(f.conversations.getThread(threadId)?.runtimeConfig?.visionModel).toEqual(visionModel);
+  } finally {
+    await f.service.close();
+    f.db.close();
+  }
+});
+
+test.each([
+  { name: "repeated config failure", first: "Thread runtime configuration is missing.", second: "Thread runtime configuration is missing.", attempts: 2, restores: 1 },
+  { name: "model failure after recovery", first: "Thread runtime configuration is missing.", second: "vision provider disabled", attempts: 2, restores: 1 },
+  { name: "unrelated model error", first: "vision provider disabled", attempts: 1, restores: 0 },
+  { name: "unclassified MCP error", first: "MCP transport disconnected", attempts: 1, restores: 0 },
+  { name: "existing config", first: "Thread runtime configuration is missing.", existing: true, attempts: 1, restores: 0 },
+  { name: "default config unavailable", first: "Thread runtime configuration is missing.", restoreError: "请选择完整编排组合", attempts: 1, restores: 1 },
+])("Mori screenshot recovery reports $name without looping or replacing config", async (scenario) => {
+  let attempts = 0;
+  let restores = 0;
+  const config = { subagentEnabled: defaultSubagentAvailability(), sessionMode: "agent" as const, bashReviewMode: "always" as const };
+  const f = await fixture({
+    defaultRuntimeConfig: () => {
+      restores++;
+      if (scenario.restoreError) throw new Error(scenario.restoreError);
+      return config;
+    },
+    viewScreenshot: async () => {
+      attempts++;
+      throw new Error(attempts === 1 ? scenario.first : scenario.second);
+    },
+  });
+  try {
+    await f.service.send("prepare existing Mori conversation");
+    const threadId = f.service.store.state.currentThreadId!;
+    if (scenario.existing) f.conversations.saveThreadRuntimeConfig(threadId, config);
+    const result = await assistantTool(f, "mori_computer_view", { path: "/tmp/mori-owned.png", prompt: "查看截图" });
+    const message = scenario.restoreError ?? scenario.second ?? scenario.first;
+    expect(result.status).toBe("failed");
+    expect(JSON.stringify(result)).toContain(message);
+    const responses = (await fs.readFile(path.join(f.root, "runtime-tool-results.jsonl"), "utf8")).trim().split("\n").map(line => JSON.parse(line));
+    expect(responses.at(-1).result).toEqual({ isError: true, content: [{ type: "text", text: message }] });
+    expect(attempts).toBe(scenario.attempts);
+    expect(restores).toBe(scenario.restores);
+    if (scenario.existing) expect(f.conversations.getThread(threadId)?.runtimeConfig?.bashReviewMode).toBe("always");
+  } finally {
+    await f.service.close();
+    f.db.close();
+  }
+});
+
+test("stopping Mori during screenshot failure prevents runtime recovery and retry", async () => {
+  let attempts = 0;
+  let restores = 0;
+  let cancellation: Promise<void> | undefined;
+  const f = await fixture({
+    defaultRuntimeConfig: () => { restores++; throw new Error("must not restore"); },
+    viewScreenshot: async () => {
+      attempts++;
+      cancellation = f.service.cancel();
+      throw new Error("Thread runtime configuration is missing.");
+    },
+  });
+  try {
+    await expect(f.service.send(`mcp-tool:${JSON.stringify({ name: "mori_computer_view", args: { path: "/tmp/mori-owned.png", prompt: "查看" } })}`)).rejects.toThrow("停止");
+    await cancellation;
+    expect(attempts).toBe(1);
+    expect(restores).toBe(0);
+    expect(f.conversations.getThread(f.service.store.state.currentThreadId!)?.runtimeConfig).toBeUndefined();
+  } finally {
+    await f.service.close();
+    f.db.close();
+  }
+});
 
 test("computer actions wait for explicit approval, rejection never clicks, read tools do not ask", async () => {
   const { service, db, computerCalls } = await fixture();
@@ -2008,7 +2709,7 @@ test("computer approval is cancellable and always_allow still follows the global
   }
 });
 
-test("computer approval from WeChat includes the action and records the explicit reply", async () => {
+test("computer approval from WeChat includes the action without adding a reply bubble", async () => {
   const { service, db, computerCalls } = await fixture();
   const replies: string[] = [];
   service.onWechatReply = async (text) => {
@@ -2028,7 +2729,8 @@ test("computer approval from WeChat includes the action and records the explicit
     await waiting;
     expect(computerCalls).toEqual(["click"]);
     const snapshot = await service.snapshot();
-    expect(snapshot.sourceByMessage[`mori-question-answer-${approval.id}`]).toBe("wechat");
+    expect(snapshot.sourceByMessage[`mori-question-answer-${approval.id}`]).toBeUndefined();
+    expect(snapshot.messages.some(message => message.messageId === `mori-question-answer-${approval.id}`)).toBe(false);
   } finally {
     await service.close();
     db.close();
@@ -2247,7 +2949,7 @@ test("restart recovery never replays a claimed Mori action or automatically rese
   } finally { await f.service.close(); f.db.close(); }
 });
 
-test("scheduled approval and its answer remain bound to the executing session after the user changes chats", async () => {
+test("scheduled approval continues the executing session without a reply bubble after changing chats", async () => {
   const f = await fixture();
   try {
     const schedule = await createMoriAction(f, { type: "execute" }, `SCHEDULE_TOOL:${JSON.stringify({ name: "mori_computer_call", args: { name: "click", arguments: { app: "test", index: 1 } } })}`);
@@ -2260,7 +2962,7 @@ test("scheduled approval and its answer remain bound to the executing session af
     await f.service.respond(input.id, "允许");
     await waitScheduled(f, occurrence.id, item => item.status === "completed" && item.assistant?.notification?.stage === "result" && item.assistant.notification.status === "sent");
     expect(f.computerCalls).toEqual(["click"]);
-    expect(f.conversations.conversationV2().getMessage(schedule.threadId!, `mori-question-answer-${input.id}`)?.body).toBe("允许");
+    expect(f.conversations.conversationV2().getMessage(schedule.threadId!, `mori-question-answer-${input.id}`)).toBeUndefined();
     expect(f.notifications.map(item => item.id)).toEqual([`${occurrence.id}:waiting_user`, `${occurrence.id}:result`]);
     expect(f.service.store.state.currentThreadId).toBeUndefined();
   } finally { await f.service.close(); f.db.close(); }
@@ -2283,5 +2985,21 @@ test("restart safely restores a persisted scheduled message only when no model r
     expect(v2.getMessage(schedule.threadId!, accepted.messageId)?.status).toBe("final");
     expect(v2.listUserMessages(schedule.threadId!).filter(item => item.messageId === accepted.messageId)).toHaveLength(1);
     expect(f.notifications).toHaveLength(1);
+  } finally { await f.service.close(); f.db.close(); }
+});
+
+
+test("assistant lists account availability without a global selection or switch tool", async () => {
+  const f = await accountSelectionFixture();
+  try {
+    const result = await f.service["callTool"]("mori_list_accounts", {}, randomUUID(), new AbortController().signal);
+    expect(result).toMatchObject({ assistantAccountIds: ["a"], accounts: [
+      { accountId: "a", selectable: true }, { accountId: "b", selectable: true },
+      { accountId: "expired", selectable: false },
+    ] });
+    expect(result).not.toHaveProperty("selectedAccountId");
+    expect(result).not.toHaveProperty("pendingAccountId");
+    expect(JSON.stringify(result)).not.toContain("access-only");
+    await expect(f.service["callTool"]("mori_switch_account", {}, randomUUID(), new AbortController().signal)).rejects.toThrow();
   } finally { await f.service.close(); f.db.close(); }
 });

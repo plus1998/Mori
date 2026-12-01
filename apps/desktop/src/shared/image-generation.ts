@@ -1,6 +1,6 @@
 import { buildEcoMcpHubToolUsage } from "./mcp-hub-tool-usage";
 
-export const ECO_IMAGE_GENERATION_MCP_SERVER = "eco_image_generation";
+export const ECO_IMAGE_GENERATION_MCP_SERVER = "mori_image_generation";
 export const ECO_IMAGE_GENERATION_TOOL = "create_image";
 export const ECO_IMAGE_GENERATION_FULL_TOOL = `mcp__${ECO_IMAGE_GENERATION_MCP_SERVER}__${ECO_IMAGE_GENERATION_TOOL}`;
 export const IMAGE_GENERATION_TASK_TAB_PREFIX = "image:";
@@ -24,15 +24,56 @@ export function parseImageGenerationTaskTabId(tabId: string): string | undefined
     : undefined;
 }
 
-export const IMAGE_GENERATION_PROVIDERS = ["openai", "gemini", "openai_compatible", "codex", "chatgpt_web"] as const;
+export const IMAGE_GENERATION_PROVIDERS = [
+  "openai",
+  "gemini",
+  "openai_compatible",
+  "codex",
+  "chatgpt_web",
+] as const;
 export type ImageGenerationProvider = (typeof IMAGE_GENERATION_PROVIDERS)[number];
+
+export type ImageGenerationLoginRoute = "chatgpt_web" | "codex";
+export type ImageGenerationSource = "api" | "chatgpt_login";
+export interface ImageGenerationChatModelOption {
+  modelId: string;
+  displayName: string;
+}
+
+/** Dedicated to the Creative Drawing Web route, independent of the Codex catalog. */
+export interface ChatGptWebImageModelCatalogSnapshot {
+  models: ImageGenerationChatModelOption[];
+  fetchedAt?: number;
+  lastError?: string;
+}
+
+export interface ImageGenerationSourceInput {
+  source: ImageGenerationSource;
+  route?: ImageGenerationLoginRoute;
+}
+
+export function isImageGenerationLoginProvider(
+  provider: ImageGenerationProvider,
+): provider is ImageGenerationLoginRoute {
+  return provider === "chatgpt_web" || provider === "codex";
+}
+
+/** Codex route image models offered in the UI; the Web route has no image model selector. */
+export const IMAGE_GENERATION_CODEX_IMAGE_MODELS = [
+  "gpt-image-2.5-flare",
+  "gpt-image-2.5-sunburst",
+  "gpt-image-2.6-flare",
+] as const;
 
 export interface ImageGenerationProfileSnapshot {
   id: string;
   name: string;
   provider: ImageGenerationProvider;
   endpoint: string;
+  /** Image model. Empty on the Web route, where the server chooses the image model. */
   model: string;
+  /** Chat model that drives the Codex / Web generation request. Empty for API providers. */
+  chatModel: string;
   /** When true, create_image may accept input_images for image-to-image edits. */
   supportsImageToImage: boolean;
   hasApiKey: boolean;
@@ -46,6 +87,7 @@ export interface ImageGenerationProfileSaveInput {
   provider: ImageGenerationProvider;
   endpoint: string;
   model: string;
+  chatModel?: string;
   supportsImageToImage?: boolean;
   apiKey?: string;
 }
@@ -74,7 +116,17 @@ export interface ImageGenerationToolInput {
 
 export type ImageGenerationArtifactStatus = "running" | "completed" | "failed";
 
+/** Identity snapshot only; never include login credentials. */
+export interface ImageGenerationAccount {
+  id: string;
+  name: string;
+  email?: string;
+}
+
 export interface GeneratedImageFile {
+  account?: ImageGenerationAccount;
+  /** Durable original owned by Mori. Paths below refer only to an independent working copy. */
+  libraryImageId?: string;
   absolutePath: string;
   relativePath: string;
   mimeType: string;
@@ -90,6 +142,8 @@ export interface ImageGenerationArtifact {
   parameters: Omit<ImageGenerationToolInput, "prompt">;
   provider: ImageGenerationProvider;
   profileName: string;
+  /** Accounts actually selected for this request, including partially failed batches. */
+  accounts?: ImageGenerationAccount[];
   model: string;
   workspacePath: string;
   generationRoot: string;
@@ -141,10 +195,28 @@ export function defaultImageGenerationEndpoint(provider: ImageGenerationProvider
 }
 
 export function defaultImageGenerationModel(provider: ImageGenerationProvider): string {
-  if (provider === "codex" || provider === "chatgpt_web") return "gpt-image-2";
+  if (provider === "codex") return "gpt-image-2.6-flare";
+  if (provider === "chatgpt_web") return "";
   if (provider === "gemini") return "gemini-2.5-flash-image";
   if (provider === "openai") return "gpt-image-2";
   return "";
+}
+
+/** Older builds stored the API image model on Codex profiles; map it to the Codex default. */
+export function remapLegacyImageGenerationModel(provider: ImageGenerationProvider, model: string): string {
+  if (provider === "codex" && model === "gpt-image-2") return defaultImageGenerationModel(provider);
+  return model;
+}
+
+export function defaultImageGenerationChatModel(provider: ImageGenerationProvider): string {
+  if (provider === "codex") return "gpt-6.1-terra";
+  if (provider === "chatgpt_web") return "gpt-5.5";
+  return "";
+}
+
+/** Image models the user may pick; only the Codex route exposes this selector. */
+export function imageGenerationImageModelOptions(provider: ImageGenerationProvider): readonly string[] {
+  return provider === "codex" ? IMAGE_GENERATION_CODEX_IMAGE_MODELS : [];
 }
 
 /** Default for new profiles: official OpenAI/Gemini support edits; compatible gateways often do not. */
@@ -156,6 +228,7 @@ export function buildImageGenerationPromptAppend(input: {
   provider: ImageGenerationProvider;
   profileName: string;
   model: string;
+  chatModel?: string;
   supportsImageToImage: boolean;
 }): string {
   const providerParameters =
@@ -170,9 +243,12 @@ export function buildImageGenerationPromptAppend(input: {
   return [
     "Built-in Creative Drawing (Mori): generate illustrations and visual assets; edit reference images when the active profile supports image-to-image. Use this integration for image generation and editing.",
     buildEcoMcpHubToolUsage({ server: ECO_IMAGE_GENERATION_MCP_SERVER }),
-    `Active profile: ${input.profileName}; provider=${input.provider}; model=${input.model}.`,
+    input.provider === "codex" || input.provider === "chatgpt_web"
+      ? `Active profile: ${input.profileName}; provider=${input.provider}; chat model=${input.chatModel ?? ""}; image model=${input.model || "server-selected"}.`
+      : `Active profile: ${input.profileName}; provider=${input.provider}; model=${input.model}.`,
     providerParameters,
     imageToImage,
+    "Generated originals are saved automatically in Mori’s image library. Returned file paths are independent temporary working copies; you may edit or move them without changing the saved originals. Do not modify or clean Mori’s internal image-library storage; users manage originals through the library.",
     "Mori handles approval for every drawing call. After an error, changes to provider, model, size, quality, count or aspect ratio require the user's decision.",
   ].join("\n");
 }

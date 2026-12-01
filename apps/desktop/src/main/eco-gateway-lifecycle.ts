@@ -50,6 +50,11 @@ export interface EcoProviderForGateway {
   modelIds?: readonly string[];
   models?: readonly {
     modelId: string;
+    baseUrl?: string;
+    requestPath?: string;
+    version?: string;
+    apiCompat?: UpstreamApiCompat;
+    tokenCountMode?: ProviderTokenCountMode;
     maxOutputTokens?: number;
     contextTokens?: number;
     supportsImageInput?: boolean;
@@ -69,6 +74,7 @@ export interface GatewayProviderPayload {
   upstreamProxyUrl?: string;
   upstreamModelId: string;
   models: string[];
+  modelUpstreams?: GatewayProvider["modelUpstreams"];
   modelMaxOutputTokens?: Record<string, number>;
   modelContextTokens?: Record<string, number>;
   modelSupportsImageInput?: Record<string, boolean>;
@@ -77,6 +83,8 @@ export interface GatewayProviderPayload {
 
 export interface EcoGatewayLifecycleOptions {
   ecoDataDir: string;
+  resolveCandidateModel?: EcoSdkBridgeOptions["resolveCandidateModel"];
+  resolveLegacyCandidateId?: EcoSdkBridgeOptions["resolveLegacyCandidateId"];
   listProviders: () => readonly EcoProviderForGateway[] | Promise<readonly EcoProviderForGateway[]>;
   /** Global Proxy Bridge User-Agent override; undefined = passthrough / Eco default. */
   getUpstreamUserAgent?: () => string | undefined;
@@ -92,9 +100,7 @@ export interface EcoGatewayLifecycleOptions {
         request?: Request;
       }) => Promise<{ accessToken: string; accountId?: string; upstreamProxyUrl?: string }>)
     | undefined;
-  getGatewayCredentialReporter?: () =>
-    | ((input: GatewayCredentialResult) => void | Promise<void>)
-    | undefined;
+  getGatewayCredentialReporter?: () => ((input: GatewayCredentialResult) => void | Promise<void>) | undefined;
   /** Fixed ceiling or per-request remaining-window budget. */
   getGlobalMaxOutputTokens?: () => GlobalMaxOutputTokens;
   countInputTokens?: GatewayConfig["countInputTokens"];
@@ -151,11 +157,11 @@ export class EcoGatewayLifecycle {
   }
 
   /** In-process Gateway handler (product counters / internal callers; not Bridge face). */
-  handleGatewayRequest(request: Request): Promise<Response> {
+  handleGatewayRequest(request: Request, provider?: GatewayProvider): Promise<Response> {
     if (!this.gateway) {
       throw new Error("eco-gateway is not running. Call ensureRunning() first.");
     }
-    return Promise.resolve(this.gateway.handleRequest(request));
+    return Promise.resolve(this.gateway.handleRequest(request, provider));
   }
 
   async ensureRunning(): Promise<GatewayProviderPayload[]> {
@@ -253,6 +259,12 @@ export class EcoGatewayLifecycle {
       try {
         this.bridge = await startEcoSdkBridge("127.0.0.1", this.port, {
           gateway: this.gateway,
+          ...(this.options.resolveLegacyCandidateId
+            ? { resolveLegacyCandidateId: this.options.resolveLegacyCandidateId }
+            : {}),
+          ...(this.options.resolveCandidateModel
+            ? { resolveCandidateModel: this.options.resolveCandidateModel }
+            : {}),
           onLog: bridgeLog,
           getTurnRouteRegistry: () => this.options.getTurnRouteRegistry?.(),
           getProviders: () =>
@@ -263,23 +275,26 @@ export class EcoGatewayLifecycle {
             })) ?? [],
           prepareClaudeMessages:
             this.options.prepareClaudeMessages ??
-            (async ({ path, body, model, headers }) => {
+            (async ({ path, requestUrl, body, model, headers, candidateRoute }) => {
               const { prepareClaudeBridgeMessagesRequest } = await import("./anthropic-proxy");
               return prepareClaudeBridgeMessagesRequest({
                 path,
+                ...(requestUrl ? { requestUrl } : {}),
                 body,
                 requestedModel: model,
+                candidateRoute,
                 headers,
               });
             }),
           prepareGatewayBindingForward:
             this.options.prepareGatewayBindingForward ??
-            (async ({ face, body, model, headers }) => {
+            (async ({ face, body, model, headers, candidateRoute }) => {
               const { prepareGatewayBindingForwardRequest } = await import("./anthropic-proxy");
               return prepareGatewayBindingForwardRequest({
                 face,
                 body,
                 requestedModel: model,
+                candidateRoute,
                 headers,
               });
             }),
@@ -472,15 +487,16 @@ export function buildGatewayProvidersFromEcoProviders(
       incompleteProviderIds.push(id || provider.id || "(unknown)");
       continue;
     }
+    const gatewayModels = (provider.models ?? []).filter((model) => model.apiCompat !== "system_one");
     const upstreamModels = uniqueNonEmpty([
       defaultModel,
-      ...(provider.models ?? []).map((model) => model.modelId),
+      ...gatewayModels.map((model) => model.modelId),
       ...(provider.modelIds ?? []),
     ]);
     // Gateway only sees concrete upstream model ids for listing; eco_ aliases resolve product-side.
     const models = uniqueNonEmpty(upstreamModels);
     const modelMaxOutputTokens = collectModelMaxOutputTokens(
-      provider.models,
+      gatewayModels,
       upstreamModels,
       globalMaxOutputTokens,
     );
@@ -497,8 +513,24 @@ export function buildGatewayProvidersFromEcoProviders(
       ...(provider.upstreamProxyUrl?.trim() ? { upstreamProxyUrl: provider.upstreamProxyUrl.trim() } : {}),
       upstreamModelId: defaultModel,
       models,
+      modelUpstreams: Object.fromEntries(
+        gatewayModels
+          .filter((model) => model.baseUrl && model.apiCompat)
+          .map((model) => [
+            model.modelId,
+            {
+              baseUrl: normalizeGatewayBaseUrl(model.baseUrl!, model.version),
+              ...(model.requestPath !== undefined
+                ? { requestPath: normalizeGatewayRequestPath(model.requestPath) }
+                : {}),
+              version: normalizeGatewayApiVersion(model.version),
+              upstreamKind: mapApiCompatToUpstreamKind(model.apiCompat!),
+              ...(model.tokenCountMode ? { tokenCountMode: model.tokenCountMode } : {}),
+            },
+          ]),
+      ),
       modelSupportsImageInput: Object.fromEntries(
-        (provider.models ?? []).flatMap((model) =>
+        gatewayModels.flatMap((model) =>
           model.supportsImageInput === undefined
             ? []
             : [[model.modelId.trim(), model.supportsImageInput] as const],
@@ -508,7 +540,7 @@ export function buildGatewayProvidersFromEcoProviders(
       ...(globalMaxOutputTokens === "dynamic"
         ? {
             modelContextTokens: Object.fromEntries(
-              (provider.models ?? []).map((model) => {
+              gatewayModels.map((model) => {
                 if (model.contextTokens === undefined) {
                   throw new Error(
                     `Dynamic max output requires a resolved context window for ${model.modelId}.`,
@@ -611,14 +643,17 @@ export function getGlobalEcoBridgeBaseUrl(): string {
 }
 
 /** Direct embedded gateway (skips public Bridge face — for count_tokens recursion-safe product path). */
-export async function handleGlobalEcoGatewayRequest(request: Request): Promise<Response> {
+export async function handleGlobalEcoGatewayRequest(
+  request: Request,
+  provider?: GatewayProvider,
+): Promise<Response> {
   if (!globalGateway) {
     throw new Error(
       "eco-gateway lifecycle is not configured. Call configureEcoGatewayLifecycle() at startup.",
     );
   }
   await globalGateway.ensureRunning();
-  return globalGateway.handleGatewayRequest(request);
+  return globalGateway.handleGatewayRequest(request, provider);
 }
 
 /**

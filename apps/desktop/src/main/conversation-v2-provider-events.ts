@@ -98,7 +98,7 @@ export function appendProviderEventToConversationV2(
     suffix: string,
     payload: Record<string, unknown>,
     ids: { messageId?: string; toolCallId?: string } = {},
-    emitOptions: { omitAgentOwnership?: boolean; parentToolCallId?: string } = {},
+    emitOptions: { omitAgentOwnership?: boolean; parentToolCallId?: string; occurredAt?: string } = {},
   ): void => {
     const sourceEventKey = `${sourceBase}:${suffix}`;
     // A codemode script's own calls carry their nesting link on the tool metadata, not on the
@@ -111,7 +111,7 @@ export function appendProviderEventToConversationV2(
       eventId: `legacy_v2_${stableHash(sourceEventKey)}`,
       sourceEventKey,
       type,
-      occurredAt: event.observedAt,
+      occurredAt: emitOptions.occurredAt ?? event.observedAt,
       ...(turnId ? { turnId } : {}),
       ...(runId ? { runId } : {}),
       ...(ids.messageId ? { messageId: ids.messageId } : {}),
@@ -206,7 +206,14 @@ export function appendProviderEventToConversationV2(
     // from the request phase, not from this event.
     if (event.message.trim()) {
       const threadFailure = isThreadFailureNotice(event);
-      const noticeRole = threadFailure ? liveType : legacyProviderRole(event);
+      const retryNotice = liveType === "sdk.notice" && event.metadata?.willRetry === true;
+      // Preserve retry semantics through the durable message projection; ordinary
+      // informational diagnostics stay separate from an active provider wait.
+      const noticeRole = threadFailure
+        ? liveType
+        : retryNotice
+          ? "request.retry_scheduled"
+          : legacyProviderRole(event);
       emit(
         "message.created",
         "notice",
@@ -218,6 +225,9 @@ export function appendProviderEventToConversationV2(
           body: event.message,
           status: "final",
           ...(noticeRole ? { providerRole: noticeRole } : {}),
+          ...(retryNotice && typeof event.metadata?.retryAt === "string"
+            ? { retryAt: event.metadata.retryAt }
+            : {}),
         },
         { messageId: legacyNoticeMessageId(event) },
       );
@@ -246,12 +256,28 @@ export function appendProviderEventToConversationV2(
     const body = event.message;
     const historyTarget = event.role === "user" ? providerHistoryTarget(event, runtime) : undefined;
     const isFinal = event.eventType === "message.final" || event.eventType === "thinking.final";
+    if (isFinal && event.metadata?.codexOutputInterrupted === true) {
+      if (existing?.status === "streaming") {
+        emit(
+          "message.finalized",
+          "finalize",
+          { status: "cancelled" },
+          { messageId },
+          // Closing the stream must not move it past the prompt that interrupted it.
+          existing.occurredAt ? { occurredAt: existing.occurredAt } : {},
+        );
+      }
+      return emitted;
+    }
     // Placeholder stream rows carry no text. Creating a V2 message for them
     // leaves a permanently `streaming` row behind (the matching final row never
     // arrives), which every reader renders as output that never finishes.
     // Empty bodies therefore never create or overwrite a message; they may only
     // close an existing one.
-    const hasBody = (runtime && isFinal) || body.trim().length > 0;
+    // An empty terminal row is a lifecycle signal for an existing stream. It
+    // must not create a blank message, or replace the accumulated body with an
+    // empty string; callers use the stream identity to finalize that message.
+    const hasBody = body.trim().length > 0 || (runtime && isFinal && Boolean(existing));
     if (!existing) {
       if (!hasBody) return emitted;
       emit(
@@ -270,7 +296,7 @@ export function appendProviderEventToConversationV2(
         },
         { messageId },
       );
-    } else if (hasBody && existing.body !== body) {
+    } else if (body.trim().length > 0 && existing.body !== body) {
       const appendOnly = runtime && body.startsWith(existing.body);
       emit(
         appendOnly ? "message.delta" : "message.replaced",
@@ -733,6 +759,7 @@ function mergeLegacyToolMetadata(
     "htmlHost",
     "mcpDiscovery",
     "sendMessage",
+    "subagentConversationId",
     "nonExecutionKind",
     "bashApproval",
     "clarification",

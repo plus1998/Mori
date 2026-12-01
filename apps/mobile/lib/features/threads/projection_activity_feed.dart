@@ -16,6 +16,28 @@ import '../../core/utils/thread_status.dart';
 import '../../l10n/generated/app_localizations.dart';
 import 'activity_feed.dart';
 
+// Intrinsic classification depends only on an immutable timeline row, not on
+// neighboring rows, request spans or turn boundaries. Reuse it across batches;
+// weak keys release facts when the projection window no longer retains a row.
+typedef _ProjectionItemFacts = ({
+  String? reconnectKey,
+  String? lifecycleKey,
+  bool clarificationSummary,
+  bool internalNoise,
+});
+final _projectionItemFacts = Expando<_ProjectionItemFacts>();
+
+_ProjectionItemFacts _factsFor(ThreadRunProjectionTimelineItem item) =>
+    _projectionItemFacts[item] ??= (
+      reconnectKey: _computeProjectionReconnectDisplayKey(item),
+      lifecycleKey: _computeProjectionToolLifecycleKey(item),
+      clarificationSummary: isClarificationAnswerSummary(item.text),
+      internalNoise:
+          isLegacyBashApprovalActivityText(item.text) ||
+          _isProjectionInternalMessageText(item.text) ||
+          isThreadFollowUpActivityMessage(item.text),
+    );
+
 /// Reuses a row's display conversion while its immutable projection item,
 /// inferred Feed identity, owner and localization stay the same. Weak keys
 /// release rows once they leave the projection window.
@@ -163,10 +185,15 @@ class _MutableProjectionTurn {
 }
 
 class _UserPromptBoundary {
-  const _UserPromptBoundary({required this.sequence, required this.at});
+  const _UserPromptBoundary({
+    required this.sequence,
+    required this.at,
+    this.deliverySequence,
+  });
 
   final int sequence;
   final String at;
+  final int? deliverySequence;
 }
 
 class _OrderedFeedSection {
@@ -197,17 +224,32 @@ List<ActivityFeedEntry> groupProjectionActivityFeedTurns(
   final attemptById = {
     for (final attempt in attempts) attempt.attemptId: attempt,
   };
+  final deliverySequences = <int, int>{};
+  for (final item in projection.timeline) {
+    final version = item.metadata?['conversationV2VersionSeq'];
+    if (version is int && _isProjectionUserPromptItem(item)) {
+      deliverySequences[item.sequence] = version;
+    }
+  }
   final userBoundaries = [
     for (final entry in entries)
       if (_isUserSideFeedEntry(entry))
-        _UserPromptBoundary(sequence: entry.sequence, at: entry.at ?? ''),
+        _UserPromptBoundary(
+          sequence: entry.sequence,
+          at: entry.at ?? '',
+          deliverySequence: deliverySequences[entry.sequence],
+        ),
   ]..sort((left, right) => left.sequence.compareTo(right.sequence));
   // Acceptance sequences remain unchanged when reordered queue rows are sent.
   // Time-based lookups need a separate index in actual delivery order.
   final userBoundariesByTime = [...userBoundaries]
     ..sort((left, right) {
       final time = left.at.compareTo(right.at);
-      return time != 0 ? time : left.sequence.compareTo(right.sequence);
+      return time != 0
+          ? time
+          : (left.deliverySequence ?? left.sequence).compareTo(
+              right.deliverySequence ?? right.sequence,
+            );
     });
   final v2TimelineSequences = {
     for (final item in projection.timeline)
@@ -315,7 +357,14 @@ List<ActivityFeedEntry> groupProjectionActivityFeedTurns(
     sections.add(
       _OrderedFeedSection(
         value: turn,
-        at: turn.boundaryAt ?? turn.attempt.startedAt,
+        // Retries can share one prompt. Keep each attempt at its own start;
+        // a synthetic live row has sequence 0 and must not reorder the runs.
+        // A later mid-turn prompt still anchors its continuation segment.
+        at:
+            turn.boundaryAt != null &&
+                turn.boundaryAt!.compareTo(turn.attempt.startedAt) > 0
+            ? turn.boundaryAt!
+            : turn.attempt.startedAt,
         sequence: sortSequence,
         isUser: false,
         sortKey: entry.key,
@@ -365,11 +414,13 @@ _UserPromptBoundary? _lastUserBoundaryForEntry(
   for (final boundary in boundaries) {
     if (useObservedAt) {
       final time = boundary.at.compareTo(entryAt);
-      if (time < 0 || (time == 0 && boundary.sequence < entry.sequence)) {
+      if (time > 0) break;
+      if (time < 0 ||
+          (time == 0 &&
+              (boundary.deliverySequence ?? boundary.sequence) < entry.sequence)) {
         found = boundary;
-        continue;
       }
-      break;
+      continue;
     }
     if (boundary.sequence < entry.sequence) {
       found = boundary;
@@ -461,6 +512,7 @@ ActivityFeedEntry? _resolveFinalProjectionOutput(
     final entry = entries[index];
     if (entry.kind == ActivityFeedKind.assistant &&
         !entry.streaming &&
+        !entry.outputInterrupted &&
         entry.agentId == null &&
         entry.text.trim().isNotEmpty) {
       return entry;
@@ -1834,9 +1886,7 @@ bool _isMainTimelineNoiseItem(
   if (_isProjectionContextCompactionItem(item)) return false;
   if (_isSpuriousClarificationAnsweredItem(item)) return true;
   if (_isSupersededAskUserQuestionToolItem(item, timeline)) return true;
-  if (isLegacyBashApprovalActivityText(item.text) ||
-      _isProjectionInternalMessageText(item.text) ||
-      isThreadFollowUpActivityMessage(item.text)) {
+  if (_factsFor(item).internalNoise) {
     return true;
   }
   final liveType = _projectionLiveType(item);
@@ -1998,6 +2048,7 @@ ActivityFeedEntry? _projectionItemToFeedEntry(
       kind: ActivityFeedKind.assistant,
       text: item.text,
       streaming: item.eventType == 'message.delta',
+      outputInterrupted: _isInterruptedProjectionOutput(item),
       subagentRole: agentRole ?? _resolveProjectionSubagentRole(item),
       agentId: agentId,
       runAttemptId: item.runAttemptId,
@@ -2010,7 +2061,7 @@ ActivityFeedEntry? _projectionItemToFeedEntry(
   if (item.eventType == 'thinking.delta' ||
       item.eventType == 'thinking.final') {
     if (text.isEmpty && item.eventType == 'thinking.final') return null;
-    if (isReasoningSummaryItem(item)) {
+    if (!_isInterruptedProjectionOutput(item) && isReasoningSummaryItem(item)) {
       final label = reasoningSummaryLabel(item.text);
       if (label.isEmpty) return null;
       return ActivityFeedEntry(
@@ -2067,6 +2118,10 @@ ActivityFeedEntry? _projectionItemToFeedEntry(
 
   return null;
 }
+
+bool _isInterruptedProjectionOutput(ThreadRunProjectionTimelineItem item) =>
+    item.metadata?['conversationV2Status'] == 'cancelled' ||
+    item.metadata?['codexOutputInterrupted'] == true;
 
 ActivityFeedEntry _buildProjectionToolActionEntry(
   ThreadRunProjectionTimelineItem item, {
@@ -2472,6 +2527,12 @@ _ProjectionApiError? _readProjectionApiError(
 }
 
 String? _projectionToolLifecycleKey(ThreadRunProjectionTimelineItem item) {
+  return _factsFor(item).lifecycleKey;
+}
+
+String? _computeProjectionToolLifecycleKey(
+  ThreadRunProjectionTimelineItem item,
+) {
   final bashApproval = readBashApprovalMetadata(item.metadata);
   if (bashApproval != null) return 'lifecycle:${bashApproval.toolUseId}';
   final tool = readProjectionToolMetadata(item.metadata);
@@ -2498,6 +2559,12 @@ String? _projectionToolDisplayKey(ThreadRunProjectionTimelineItem item) {
 }
 
 String? _projectionReconnectDisplayKey(ThreadRunProjectionTimelineItem item) {
+  return _factsFor(item).reconnectKey;
+}
+
+String? _computeProjectionReconnectDisplayKey(
+  ThreadRunProjectionTimelineItem item,
+) {
   final origin = item.metadata?['activityOrigin'];
   if (origin is String && isReconnectActivityOrigin(origin)) {
     return 'reconnect';
@@ -2564,7 +2631,7 @@ String? _projectionStreamDisplayKey(
   // the planner role stream and plant answers in the wrong feed slot).
   if (liveType == 'clarification.answered' ||
       liveType == 'clarification.requested' ||
-      item.text.trim().startsWith('澄清回答：')) {
+      _factsFor(item).clarificationSummary) {
     return null;
   }
   final channel = _streamDisplayChannel(item);

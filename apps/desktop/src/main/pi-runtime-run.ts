@@ -1,9 +1,12 @@
+import path from "node:path";
+import { isCompactCommand } from "@eco/shared";
 import type { ResolvedModelRoute } from "@eco/model-router";
 import {
   type AgentEvent,
   type CoreKind,
   type EcoAgentRuntimeConfig,
   type EcoApiCompat,
+  globalPiBashTaskRegistry,
   globalPiSessionRegistry,
   listEnabledPiSubagents,
   materializeEcoToolPolicy,
@@ -18,13 +21,14 @@ import {
 } from "@eco/runtime";
 import type { WorktreePlan } from "@eco/workspace";
 import { resolveUpstreamApiCompat } from "../shared/api-compat";
-import type {
-  IntegratedWebSearchSettingsSnapshot,
-  PromptImageAttachment,
-  RouteManualSpec,
-  RuntimeRoleRouteConfig,
-  ThreadSummary,
-  WorkspaceInfo,
+import {
+  type IntegratedWebSearchSettingsSnapshot,
+  PI_SESSION_IDLE_TIMEOUT_MS,
+  type PromptImageAttachment,
+  type RouteManualSpec,
+  type RuntimeRoleRouteConfig,
+  type ThreadSummary,
+  type WorkspaceInfo,
 } from "../shared/ipc";
 import type { ActiveRunRuntimeStateInput } from "./active-run-runtime-state";
 import type { AgentLifecycleService } from "./agent-lifecycle-service.js";
@@ -109,6 +113,7 @@ export interface PiRuntimeOrchestrationDeps {
     decision: RequestAttemptResult;
     mode: "agent" | "plan" | "ask";
     hasPendingPlan: boolean;
+    manualCompact?: boolean;
   }) => Promise<void> | Promise<boolean> | void;
   finalizeCleanup: (threadId: string) => Promise<void>;
   markInterrupted: (threadId: string, reason: string) => void;
@@ -228,8 +233,20 @@ const armedBindingByThread = new Map<
 >();
 
 let sharedDriver: PiCodingAgentDriver | undefined;
+let idleReapConfigured = false;
+
+function ensurePiIdleReapConfigured(): void {
+  if (idleReapConfigured) return;
+  idleReapConfigured = true;
+  globalPiSessionRegistry.configureIdleReap({
+    idleTimeoutMs: PI_SESSION_IDLE_TIMEOUT_MS,
+    hasBackgroundWork: (threadId) =>
+      globalPiBashTaskRegistry.list().some((task) => task.threadId === threadId),
+  });
+}
 
 export function getPiCodingAgentDriver(ecoDataDir: string): PiCodingAgentDriver {
+  ensurePiIdleReapConfigured();
   if (!sharedDriver) {
     sharedDriver = new PiCodingAgentDriver({
       resolveBridgeModel: async ({ threadId, routes, role }) => {
@@ -262,6 +279,7 @@ export function getPiCodingAgentDriver(ecoDataDir: string): PiCodingAgentDriver 
         ) as EcoApiCompat;
         const headers = buildPiGatewayRequestHeaders({
           bindingId: armed.binding.bindingId,
+          role: bindingRoute.role,
           threadId,
           ...(armed.runAttemptId ? { runAttemptId: armed.runAttemptId } : {}),
           providerId: bindingRoute.provider.id,
@@ -275,6 +293,7 @@ export function getPiCodingAgentDriver(ecoDataDir: string): PiCodingAgentDriver 
           agentDir: armed.agentDir,
           apiCompat,
           bindingId: armed.binding.bindingId,
+          role: bindingRoute.role,
           providerId: bindingRoute.provider.id,
           headers,
           ...(bindingRoute.supportsImageInput !== undefined && {
@@ -312,13 +331,13 @@ export async function startPiThreadRun(
   }
 
   const controller = new AbortController();
-  deps.startActiveRun(input.thread.id, {
-    controller,
-    worktreePlan: deps.createSessionPlan(input.workspace.path, input.thread.id),
-  });
 
   let cwd = input.workspace.path;
   try {
+    deps.startActiveRun(input.thread.id, {
+      controller,
+      worktreePlan: deps.createSessionPlan(input.workspace.path, input.thread.id),
+    });
     const resolved = await deps.resolveThreadWorktree(input.workspace, input.thread.id);
     cwd = resolved.cwd;
     deps.startActiveRun(input.thread.id, {
@@ -404,6 +423,10 @@ export async function startPiThreadRun(
                     };
                   },
                   registry: input.agentRegistry,
+                  assertSubagentLaunchAllowed: () => {
+                    const result = deps.resolveRuntimeConfigForThreadId(input.thread.id);
+                    if (!result.ok) throw new Error(result.reason);
+                  },
                   conversationStore: deps.conversationStore,
                   toolPermissionHandler,
                   getIntegratedWebSearchRuntime: deps.getIntegratedWebSearchRuntime,
@@ -538,6 +561,7 @@ export async function startPiThreadRun(
       decision: outcome,
       mode,
       hasPendingPlan,
+      ...(isCompactCommand(input.prompt) ? { manualCompact: true } : {}),
     });
   } catch (error) {
     deps.markInterrupted(input.thread.id, deps.errorMessage(error));
@@ -558,6 +582,11 @@ export async function disposeAllPiSessions(): Promise<void> {
   await globalPiSessionRegistry.deleteAll();
 }
 
+export async function reapIdlePiSessions(now = Date.now()): Promise<number> {
+  ensurePiIdleReapConfigured();
+  return globalPiSessionRegistry.reapIdle(now);
+}
+
 /** Remove Eco-owned `pi-agent/<threadId>` tree after disposing the in-process session. */
 export async function removePiThreadAgentDir(ecoDataDir: string, threadId: string): Promise<void> {
   await removePiAgentThreadDir(ecoDataDir, threadId);
@@ -567,7 +596,7 @@ export async function removePiThreadAgentDir(ecoDataDir: string, threadId: strin
  * Resolve disk-resume fields from a stored PI core session binding.
  * Only `sessionFile` gates resume — fingerprints are passed through for the
  * driver to decide AgentSession rebuild, never to refuse opening the JSONL.
- * `cwd` is accepted for call-site symmetry but does not block resume.
+ * Work-location changes must create a fresh session in the selected directory.
  */
 export function resolvePiDiskResume(input: {
   binding:
@@ -586,9 +615,8 @@ export function resolvePiDiskResume(input: {
       resumeMcpFingerprint: string;
     }
   | undefined {
-  void input.cwd;
   const binding = input.binding;
-  if (!binding || binding.coreKind !== "pi") {
+  if (!binding || binding.coreKind !== "pi" || path.resolve(binding.cwd) !== path.resolve(input.cwd)) {
     return undefined;
   }
   const metadata = binding.metadata ?? {};

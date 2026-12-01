@@ -2,7 +2,7 @@ import type { AcpHostUiFeatures } from "@eco/runtime/acp-host-ui-features";
 import { formatUsageBadge } from "@eco/runtime/usage";
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import type { ThreadBillingSnapshot, ThreadContextSnapshot, ThreadStatus } from "../shared/ipc";
+import type { ThreadBillingSnapshot, ThreadStatus } from "../shared/ipc";
 import {
   contextCardPlaceholderKey,
   shouldShowBillingUsagePanel,

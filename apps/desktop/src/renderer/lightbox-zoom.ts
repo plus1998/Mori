@@ -1,3 +1,4 @@
+import { startPointerDragSession } from "./pointer-drag-session";
 export const LIGHTBOX_ZOOM_MIN = 0.25;
 export const LIGHTBOX_ZOOM_MAX = 8;
 export const LIGHTBOX_ZOOM_STEP = 1.2;
@@ -155,8 +156,8 @@ export function fitSvgIntoStage(svg: SVGSVGElement, stage: HTMLElement): void {
   svg.style.height = `${sized.height}px`;
 }
 
-/** Fit raster images to the stage without upscaling past native pixels. */
-export function fitImgIntoStage(img: HTMLImageElement, stage: HTMLElement): void {
+/** Fit raster images to the stage; upscaling past native pixels is opt-in. */
+export function fitImgIntoStage(img: HTMLImageElement, stage: HTMLElement, allowUpscale = false): void {
   const nw = img.naturalWidth;
   const nh = img.naturalHeight;
   const box = { width: stage.clientWidth, height: stage.clientHeight };
@@ -167,14 +168,14 @@ export function fitImgIntoStage(img: HTMLImageElement, stage: HTMLElement): void
     img.style.height = "";
     return;
   }
-  const sized = computeContainSize({ width: nw, height: nh }, box, { allowUpscale: false });
+  const sized = computeContainSize({ width: nw, height: nh }, box, { allowUpscale });
   img.style.maxWidth = "none";
   img.style.maxHeight = "none";
   img.style.width = `${sized.width}px`;
   img.style.height = `${sized.height}px`;
 }
 
-function prepareLightboxMedia(canvas: HTMLElement, stage: HTMLElement): void {
+function prepareLightboxMedia(canvas: HTMLElement, stage: HTMLElement, allowUpscale = false): void {
   const svg = canvas.querySelector("svg");
   if (svg instanceof SVGSVGElement) {
     fitSvgIntoStage(svg, stage);
@@ -182,7 +183,7 @@ function prepareLightboxMedia(canvas: HTMLElement, stage: HTMLElement): void {
   }
   const img = canvas.querySelector("img");
   if (img instanceof HTMLImageElement) {
-    fitImgIntoStage(img, stage);
+    fitImgIntoStage(img, stage, allowUpscale);
   }
 }
 
@@ -204,17 +205,18 @@ export function attachLightboxZoom(options: {
   stage: HTMLElement;
   canvas: HTMLElement;
   onChange?: (transform: LightboxZoomTransform) => void;
+  /** Workspace previews fill the available canvas, including small source images. */
+  allowUpscale?: boolean;
 }): LightboxZoomController {
   let transform = createLightboxZoomTransform();
   let dragging = false;
-  let lastPointer: { x: number; y: number } | null = null;
-  let activePointerId: number | null = null;
+  let stopDrag: (() => void) | undefined;
 
   const refit = () => {
     if (transform.scale !== LIGHTBOX_ZOOM_DEFAULT || transform.x !== 0 || transform.y !== 0) {
       return;
     }
-    prepareLightboxMedia(options.canvas, options.stage);
+    prepareLightboxMedia(options.canvas, options.stage, options.allowUpscale);
   };
 
   const apply = () => {
@@ -224,7 +226,7 @@ export function attachLightboxZoom(options: {
       transform.scale === LIGHTBOX_ZOOM_DEFAULT && transform.x === 0 && transform.y === 0;
     if (idle) {
       options.canvas.style.transform = "";
-      prepareLightboxMedia(options.canvas, options.stage);
+      prepareLightboxMedia(options.canvas, options.stage, options.allowUpscale);
     } else {
       options.canvas.style.transform = lightboxZoomCssTransform(transform);
     }
@@ -257,31 +259,25 @@ export function attachLightboxZoom(options: {
   };
 
   const onPointerDown = (event: PointerEvent) => {
-    if (event.button !== 0) return;
-    if (transform.scale <= LIGHTBOX_ZOOM_DEFAULT) return;
+    if (event.button !== 0 || !event.isPrimary || transform.scale <= LIGHTBOX_ZOOM_DEFAULT) return;
+    stopDrag?.();
+    let lastPointer = { x: event.clientX, y: event.clientY };
+    stopDrag = startPointerDragSession({
+      handle: options.stage,
+      pointerId: event.pointerId,
+      onMove: point => {
+        const delta = { x: point.clientX - lastPointer.x, y: point.clientY - lastPointer.y };
+        lastPointer = { x: point.clientX, y: point.clientY };
+        setTransform(panLightboxZoom(transform, delta));
+      },
+      onEnd: () => {
+        dragging = false;
+        stopDrag = undefined;
+        options.stage.classList.remove("is-panning");
+      },
+    });
     dragging = true;
-    activePointerId = event.pointerId;
-    lastPointer = { x: event.clientX, y: event.clientY };
-    options.stage.setPointerCapture(event.pointerId);
     options.stage.classList.add("is-panning");
-  };
-
-  const onPointerMove = (event: PointerEvent) => {
-    if (!dragging || activePointerId !== event.pointerId || !lastPointer) return;
-    const delta = { x: event.clientX - lastPointer.x, y: event.clientY - lastPointer.y };
-    lastPointer = { x: event.clientX, y: event.clientY };
-    setTransform(panLightboxZoom(transform, delta));
-  };
-
-  const endDrag = (event: PointerEvent) => {
-    if (activePointerId !== event.pointerId) return;
-    dragging = false;
-    activePointerId = null;
-    lastPointer = null;
-    options.stage.classList.remove("is-panning");
-    if (options.stage.hasPointerCapture(event.pointerId)) {
-      options.stage.releasePointerCapture(event.pointerId);
-    }
   };
 
   const onDoubleClick = (event: MouseEvent) => {
@@ -312,9 +308,6 @@ export function attachLightboxZoom(options: {
 
   options.stage.addEventListener("wheel", onWheel, { passive: false });
   options.stage.addEventListener("pointerdown", onPointerDown);
-  options.stage.addEventListener("pointermove", onPointerMove);
-  options.stage.addEventListener("pointerup", endDrag);
-  options.stage.addEventListener("pointercancel", endDrag);
   options.stage.addEventListener("dblclick", onDoubleClick);
   options.canvas.style.transformOrigin = "0 0";
   apply();
@@ -334,15 +327,13 @@ export function attachLightboxZoom(options: {
       apply();
     },
     destroy: () => {
+      stopDrag?.();
       if (img instanceof HTMLImageElement) {
         img.removeEventListener("load", onImgLoad);
       }
       resizeObserver?.disconnect();
       options.stage.removeEventListener("wheel", onWheel);
       options.stage.removeEventListener("pointerdown", onPointerDown);
-      options.stage.removeEventListener("pointermove", onPointerMove);
-      options.stage.removeEventListener("pointerup", endDrag);
-      options.stage.removeEventListener("pointercancel", endDrag);
       options.stage.removeEventListener("dblclick", onDoubleClick);
       options.canvas.style.transform = "";
       options.canvas.style.transformOrigin = "";

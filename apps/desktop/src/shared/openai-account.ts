@@ -32,6 +32,17 @@ export interface OpenAIAccountQuotaWindow {
   resetAt: number;
 }
 
+export interface OpenAIAccountResetCredit {
+  id: string;
+  /** Unix seconds; null explicitly means this credit does not expire. */
+  expiresAt: number | null;
+}
+
+export interface OpenAIAccountResetCredits {
+  availableCount: number;
+  credits: OpenAIAccountResetCredit[];
+}
+
 export interface OpenAIAccountQuota {
   planType: string;
   email: string;
@@ -41,8 +52,10 @@ export interface OpenAIAccountQuota {
     primaryWindow: OpenAIAccountQuotaWindow | null;
     secondaryWindow: OpenAIAccountQuotaWindow | null;
   };
-  resetCreditsAvailable: number;
-  /** Time of the last successful quota refresh, in Unix milliseconds. */
+  /** Legacy cached quota snapshots can include reset-credit data. */
+  resetCreditsAvailable?: number;
+  resetCredits?: OpenAIAccountResetCredit[] | null;
+  /** Time of the last successful quota query or native quota update, in Unix milliseconds. */
   fetchedAt: number;
 }
 
@@ -72,6 +85,11 @@ export interface OpenAIAccountImageQuota {
   error?: string;
 }
 
+export type OpenAIAccountSubscription =
+  | { status: "available"; activeUntil: string; willRenew?: boolean }
+  | { status: "unavailable" }
+  | { status: "error"; httpStatus?: number };
+
 export type OpenAIAccountAuthState =
   | "missing"
   | "configured"
@@ -92,7 +110,27 @@ export function canUseOpenAIAccountCredentials(account: {
   );
 }
 
+/** Web authorization is independent of Codex OAuth. */
+export interface OpenAIAccountWebAuth {
+  accessToken: string;
+  accountId: string;
+  email?: string;
+  expiresAt: number;
+}
+
+export function canUseOpenAIAccountWebCredentials(account: {
+  webAuthState?: "missing" | "configured" | "refreshable" | "reauthorization_required";
+}): boolean {
+  return account.webAuthState === "configured" || account.webAuthState === "refreshable";
+}
+
 export interface OpenAIAccount {
+  subscription?: OpenAIAccountSubscription;
+  resetCredits?: OpenAIAccountResetCredits;
+  sharedSource?: import("./codex-account-sharing").SharedCodexAccountSource;
+  sharedWithDeviceCount?: number;
+  webAuthState?: "missing" | "configured" | "refreshable" | "reauthorization_required";
+  webAuthError?: string;
   imageGenerationEnabled?: boolean;
   imageQuota?: OpenAIAccountImageQuota;
   id: string;
@@ -112,7 +150,22 @@ export interface OpenAIAccount {
   quotaRefresh?: OpenAIAccountQuotaRefreshState;
 }
 
+export const openAIAccountAssistantTargets = ["web", "codex", "claude"] as const;
+export type OpenAIAccountAssistantTarget = typeof openAIAccountAssistantTargets[number];
+
+export function isOpenAIAccountAssistantTarget(value: unknown): value is OpenAIAccountAssistantTarget {
+  return openAIAccountAssistantTargets.some(target => target === value);
+}
+
+export const openAIAccountAssistantTitleKeys = {
+  web: "assistant.webWindowTitle",
+  codex: "assistant.codexWindowTitle",
+  claude: "settings.claudeLogin.assistantTitle",
+} as const;
+
 export interface OpenAIAccountAssistantState {
+  target: OpenAIAccountAssistantTarget;
+  provider?: "claude";
   accountId: string;
   name: string;
   email?: string;
@@ -122,7 +175,7 @@ export interface OpenAIAccountAssistantState {
   hasTwoFactorSecret: boolean;
   code?: string;
   remainingSeconds?: number;
-  /** Seconds remaining before the active Codex OAuth login expires. */
+  /** Seconds remaining before the active login expires. */
   loginRemainingSeconds?: number;
   codeError?: string;
   canFill: boolean;
@@ -142,6 +195,10 @@ export interface OpenAIAccountAssistantActionResult {
 }
 
 export interface OpenAIAccountDetails extends OpenAIAccountProfile {
+  subscription?: OpenAIAccountSubscription;
+  resetCredits?: OpenAIAccountResetCredits;
+  webAuth?: OpenAIAccountWebAuth;
+  webAuthError?: string;
   imageGenerationEnabled?: boolean;
   imageQuota?: OpenAIAccountImageQuota;
   id: string;
@@ -155,11 +212,7 @@ export interface OpenAIAccountDetails extends OpenAIAccountProfile {
   quotaRefresh?: OpenAIAccountQuotaRefreshState;
 }
 
-export interface OpenAIAccountSyncStatus {
-  state: "ok" | "error" | "conflict";
-  message?: string;
-  updatedAt?: string;
-}
+
 
 export interface OpenAIAccountImportResult {
   added: number;

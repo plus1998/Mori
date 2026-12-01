@@ -1,3 +1,4 @@
+import { normalizeStoredMoriMcpName } from "@eco/shared";
 export type { FileChangeCardDisplay, FileChangePreviewLine } from "./file-change";
 export { resolveFileChangeCardDisplay } from "./file-change";
 
@@ -165,6 +166,7 @@ const NAMED_ECO_TOOL_SUFFIXES = new Set([
   "computer_use",
   "view_image",
   "display_image",
+  "show_media_to_user",
   ...NAMED_AGENT_BROWSER_TOOL_SUFFIXES,
 ]);
 
@@ -183,7 +185,7 @@ function resolveNamedToolSuffix(tool: string): string | undefined {
     return "view_image";
   }
   if (isEcoImageDisplayToolName(tool)) {
-    return "display_image";
+    return "show_media_to_user";
   }
   const browserSuffix = ecoAgentBrowserToolSuffix(tool);
   if (browserSuffix) {
@@ -203,7 +205,8 @@ function resolveNamedToolSuffix(tool: string): string | undefined {
   return undefined;
 }
 
-export function formatMcpToolDisplayName(tool: string, t: ActionKindTranslate): string {
+export function formatMcpToolDisplayName(rawTool: string, t: ActionKindTranslate): string {
+  const tool = normalizeStoredMoriMcpName(rawTool);
   const named = resolveNamedToolSuffix(tool);
   if (named) {
     return t(`activity.named.${named}`);
@@ -297,8 +300,12 @@ export function formatBashRunMeta(command: string, durationMs?: number): string 
       ? `${(durationMs / 1000).toFixed(1)}s`
       : "";
   }
-  const segments = trimmed.split(/\s*(?:&&|\|\||;)\s*/u).filter(Boolean);
-  const firstToken = segments[0]?.trim().split(/\s+/u)[0] ?? "";
+  // Split separators first so long whitespace runs are not scanned at every position.
+  const segments = trimmed
+    .split(/&&|\|\||;/u)
+    .map((segment) => segment.trim())
+    .filter(Boolean);
+  const firstToken = segments[0]?.match(/^\S+/u)?.[0] ?? "";
   const metaToken =
     firstToken && (firstToken.startsWith("/") || firstToken.startsWith("./") || firstToken.startsWith("~/"))
       ? pathBasename(firstToken)
@@ -366,7 +373,11 @@ export interface WebSearchCardDisplay {
 }
 
 export function isNetworkToolName(toolName: string | undefined): boolean {
-  return toolName === "WebSearch" || toolName === "WebFetch" || isEcoWebSearchToolName(toolName);
+  return (
+    toolName === "WebSearch" ||
+    toolName === "WebFetch" ||
+    (toolName !== undefined && isEcoWebSearchToolName(normalizeStoredMoriMcpName(toolName)))
+  );
 }
 
 export function resolveWebSearchCardDisplay(

@@ -58,7 +58,7 @@ test("buildCodexConfigToml maps enabled providers to eco_* model_providers", () 
     ],
   });
 
-  expect(toml).toContain('model_provider = "eco_anthropic-main"');
+  expect(toml).not.toContain("model_provider =");
   expect(toml).toContain('model_reasoning_summary = "detailed"');
   expect(toml).toContain("[model_providers.eco_anthropic-main]");
   expect(toml).toContain('name = "Mori Gateway (eco_anthropic-main)"');
@@ -97,11 +97,7 @@ test("buildCodexConfigToml leaves the built-in OpenAI provider on Codex's offici
   expect(toml).not.toContain("view_image = false");
 });
 
-test("buildCodexConfigToml defaults model_provider to a gateway provider when both exist", () => {
-  // The trap behind the built-in OpenAI 404: with any gateway provider present the global
-  // default points at eco-gateway, so anything that relies on the default instead of an
-  // explicit provider is routed into a gateway that has no "openai" entry. thread/start and
-  // role TOMLs must therefore pin the built-in route explicitly.
+test("buildCodexConfigToml registers mixed providers without selecting a global default", () => {
   const toml = buildCodexConfigToml({
     ecoDataDir: "/data",
     gatewayBaseUrl: "http://127.0.0.1:18765/v1",
@@ -111,8 +107,28 @@ test("buildCodexConfigToml defaults model_provider to a gateway provider when bo
     ],
   });
 
-  expect(toml).toContain('model_provider = "eco_anthropic-main"');
+  expect(toml).not.toContain("model_provider =");
+  expect(toml).toContain("[model_providers.eco_anthropic-main]");
   expect(toml).not.toContain("eco_openai");
+});
+
+test("sync removes stale provider selection and never derives it from provider order", async () => {
+  const ecoDataDir = await makeTempEcoDataDir();
+  const configPath = path.join(ecoDataDir, "codex", "config.toml");
+  await fs.mkdir(path.dirname(configPath), { recursive: true });
+  await fs.writeFile(configPath, 'model_provider = "eco_sixoner"\n');
+  const providers = [
+    { id: "sixoner", name: "Sixoner", enabled: true },
+    { id: "openai", name: "ChatGPT Login", enabled: true },
+    { id: "another", name: "Another", enabled: true },
+  ];
+  for (const ordered of [providers, [...providers].reverse()]) {
+    const result = await syncCodexConfigFromEcoProviders({ ecoDataDir, providers: ordered });
+    const config = Bun.TOML.parse(await fs.readFile(configPath, "utf8"));
+    expect(config).not.toHaveProperty("model_provider");
+    expect(result).not.toHaveProperty("defaultProviderSlug");
+    expect(Object.keys(config.model_providers as object).sort()).toEqual(["eco_another", "eco_sixoner"]);
+  }
 });
 
 test("buildCodexConfigToml keeps native view_image thread-scoped and leaves Eco's MCP viewer available", () => {
@@ -121,7 +137,7 @@ test("buildCodexConfigToml keeps native view_image thread-scoped and leaves Eco'
     providers: [{ id: "local", name: "Local", enabled: true }],
     mcpServers: [
       {
-        name: "eco_image_view",
+        name: "mori_image_view",
         transport: "http",
         url: "http://127.0.0.1:12345/mcp",
         enabledTools: ["view_image"],
@@ -131,7 +147,7 @@ test("buildCodexConfigToml keeps native view_image thread-scoped and leaves Eco'
 
   expect(toml).toContain("[features]\nremote_plugin = false\nplugins = false");
   expect(toml).not.toContain("view_image = false");
-  expect(toml).toContain("[mcp_servers.eco_image_view]");
+  expect(toml).toContain("[mcp_servers.mori_image_view]");
   expect(toml).toContain('enabled_tools = ["view_image"]');
   expect(toml).not.toContain("[tools.view_image]");
 });
@@ -145,7 +161,7 @@ test("syncCodexConfigFromEcoProviders does not report built-in OpenAI as a Gatew
   });
 
   expect(result.providerSlugs).toEqual([]);
-  expect(result.defaultProviderSlug).toBeUndefined();
+  expect(result).not.toHaveProperty("defaultProviderSlug");
   const written = await fs.readFile(result.configPath, "utf8");
   expect(written).not.toContain("eco_openai");
   expect(Bun.TOML.parse(written).features).toMatchObject({
@@ -207,7 +223,8 @@ test("buildCodexConfigToml enables multi-agent without leaking mutable global ro
   expect(toml).toContain("[features]");
   expect(toml).toContain("remote_plugin = false");
   expect(toml).toContain("plugins = false");
-  expect(toml).toContain("multi_agent = true");
+  expect(toml).not.toContain("multi_agent = true");
+  expect(toml).toContain("[agents]\nenabled = true");
   expect(toml).toContain("hooks = true");
   expect(toml).toContain("[agents]");
   expect(toml).toContain("max_threads = 16");
@@ -223,7 +240,8 @@ test("buildCodexConfigToml keeps process-global multi-agent support without glob
     enableMultiAgent: true,
   });
 
-  expect(toml).toContain("multi_agent = true");
+  expect(toml).not.toContain("multi_agent = true");
+  expect(toml).toContain("[agents]\nenabled = true");
   expect(toml).toContain("hooks = true");
   expect(toml).toContain("[agents]");
   expect(toml).not.toContain("[agents.");
@@ -264,7 +282,7 @@ test("buildCodexConfigToml writes only selected MCP servers", () => {
 test("buildCodexMcpServerOverride mirrors the TOML descriptor for thread-scoped config", () => {
   expect(
     buildCodexMcpServerOverride({
-      name: "eco_mcp_abc",
+      name: "mori_mcp_abc",
       transport: "http",
       url: "http://127.0.0.1:9/mcp",
       httpHeaders: { Authorization: "Bearer t" },
@@ -325,7 +343,7 @@ test("buildCodexConfigToml writes tool_timeout_sec when set", () => {
     providers: [{ id: "custom", name: "Custom", enabled: true }],
     mcpServers: [
       {
-        name: "eco_image_generation",
+        name: "mori_image_generation",
         transport: "stdio",
         command: "/bin/electron",
         args: ["stdio.mjs"],
@@ -334,10 +352,10 @@ test("buildCodexConfigToml writes tool_timeout_sec when set", () => {
       },
     ],
   });
-  expect(toml).toContain("[mcp_servers.eco_image_generation]");
+  expect(toml).toContain("[mcp_servers.mori_image_generation]");
   expect(toml).toContain("startup_timeout_sec = 60");
   expect(toml).toContain("tool_timeout_sec = 300");
-  expect(toml).toContain("[mcp_servers.eco_image_generation.tools.create_image]");
+  expect(toml).toContain("[mcp_servers.mori_image_generation.tools.create_image]");
   expect(toml).toContain("output_token_limit = 2000");
 });
 
@@ -348,7 +366,7 @@ test("buildCodexConfigToml writes explicit per-tool output_token_limit", () => {
     providers: [{ id: "custom", name: "Custom", enabled: true }],
     mcpServers: [
       {
-        name: "eco_agent_browser",
+        name: "mori_agent_browser",
         transport: "stdio",
         command: "agent-browser",
         args: ["mcp"],
@@ -356,9 +374,9 @@ test("buildCodexConfigToml writes explicit per-tool output_token_limit", () => {
       },
     ],
   });
-  expect(toml).toContain("[mcp_servers.eco_agent_browser.tools.snapshot]");
+  expect(toml).toContain("[mcp_servers.mori_agent_browser.tools.snapshot]");
   expect(toml).toContain("output_token_limit = 4096");
-  expect(toml).toContain("[mcp_servers.eco_agent_browser.tools.get_url]");
+  expect(toml).toContain("[mcp_servers.mori_agent_browser.tools.get_url]");
   expect(toml).toContain("output_token_limit = 256");
 });
 
@@ -405,7 +423,7 @@ test("syncCodexConfigFromEcoProviders writes config.toml under CODEX_HOME", asyn
   expect(result.gatewayBaseUrl).toBe("http://127.0.0.1:18765/v1");
   expect(result.providerSlugs).toEqual(["eco_anthropic-main"]);
   expect(result.mcpServerNames).toEqual([]);
-  expect(result.defaultProviderSlug).toBe("eco_anthropic-main");
+  expect(result).not.toHaveProperty("defaultProviderSlug");
 
   const written = await fs.readFile(result.configPath, "utf8");
   expect(written).toContain("[model_providers.eco_anthropic-main]");
@@ -489,10 +507,10 @@ test("syncCodexConfigFromEcoProviders includes provider id custom as eco_custom"
   });
 
   expect(result.providerSlugs).toEqual(["eco_custom"]);
-  expect(result.defaultProviderSlug).toBe("eco_custom");
+  expect(result).not.toHaveProperty("defaultProviderSlug");
 
   const written = await fs.readFile(result.configPath, "utf8");
-  expect(written).toContain('model_provider = "eco_custom"');
+  expect(written).not.toContain("model_provider =");
   expect(written).toContain("[model_providers.eco_custom]");
   expect(written).toContain('name = "Mori Gateway (eco_custom)"');
 });

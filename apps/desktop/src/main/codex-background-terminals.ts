@@ -2,7 +2,7 @@ import type { CodexBackgroundTerminal, CodexBackgroundTerminalTerminateResult } 
 
 interface CodexBackgroundTerminalClient {
   readonly isInitialized: boolean;
-  request<T = unknown>(method: string, params?: unknown): Promise<T>;
+  request<T = unknown>(method: string, params?: unknown, options?: { trackActivity?: boolean }): Promise<T>;
 }
 
 interface CursorPage<T> {
@@ -21,10 +21,9 @@ interface CodexBackgroundTerminalRow {
 }
 
 export interface CodexBackgroundTerminalServiceDeps {
-  getClient(): CodexBackgroundTerminalClient | undefined;
-  getClients?(): CodexBackgroundTerminalClient[];
-  getClientForThread?(codexThreadId: string): CodexBackgroundTerminalClient | undefined;
+  getClients(): readonly CodexBackgroundTerminalClient[];
   resolveEcoThreadId(codexThreadId: string): string | undefined;
+  setClientBackgroundTerminalWork?(client: CodexBackgroundTerminalClient, hasWork: boolean): void;
 }
 
 const LOADED_THREAD_PAGE_SIZE = 100;
@@ -36,18 +35,31 @@ const BACKGROUND_TERMINAL_PAGE_SIZE = 100;
  * the producer can prove which Codex thread owns a processId.
  */
 export class CodexBackgroundTerminalService {
+  // This is process ownership, which can outlive a change to the thread's runtime binding.
+  private listedOwners = new Map<string, CodexBackgroundTerminalClient | null>();
+  private listSequence = 0;
+  private appliedListSequence = 0;
+
   constructor(private readonly deps: CodexBackgroundTerminalServiceDeps) {}
 
   async list(): Promise<CodexBackgroundTerminal[]> {
+    const sequence = ++this.listSequence;
     const terminalsByKey = new Map<string, CodexBackgroundTerminal>();
-    const clients = this.deps.getClients?.() ?? [this.deps.getClient()];
-    for (const client of clients) {
-      if (!client?.isInitialized) continue;
+    const owners = new Map<string, CodexBackgroundTerminalClient | null>();
+    for (const client of new Set(this.deps.getClients())) {
+      if (!client.isInitialized) continue;
+      let clientHasWork = false;
       const codexThreadIds = await this.listLoadedThreadIds(client);
       for (const codexThreadId of codexThreadIds) {
         const rows = await this.listThreadTerminals(client, codexThreadId);
+        clientHasWork ||= rows.length > 0;
         for (const row of rows) {
           const key = `${codexThreadId}\0${row.processId}`;
+          if (owners.has(key) && owners.get(key) !== client) {
+            owners.set(key, null);
+            continue;
+          }
+          owners.set(key, client);
           terminalsByKey.set(key, {
             codexThreadId,
             threadId: this.deps.resolveEcoThreadId(codexThreadId)?.trim() || codexThreadId,
@@ -61,6 +73,11 @@ export class CodexBackgroundTerminalService {
           });
         }
       }
+      this.deps.setClientBackgroundTerminalWork?.(client, clientHasWork);
+    }
+    if (sequence > this.appliedListSequence) {
+      this.listedOwners = owners;
+      this.appliedListSequence = sequence;
     }
     return [...terminalsByKey.values()].sort(
       (left, right) =>
@@ -73,14 +90,17 @@ export class CodexBackgroundTerminalService {
     codexThreadId: string;
     processId: string;
   }): Promise<CodexBackgroundTerminalTerminateResult> {
-    const client = this.deps.getClientForThread?.(input.codexThreadId) ?? this.requireClient();
-    if (!client) {
-      throw new Error("Codex app-server is not running; cannot terminate the Agent Bash process.");
-    }
     const codexThreadId = input.codexThreadId.trim();
     const processId = input.processId.trim();
     if (!codexThreadId || !processId) {
       throw new Error("Codex thread id and process id are required.");
+    }
+    const client = this.listedOwners.get(`${codexThreadId}\0${processId}`);
+    if (client === null) {
+      throw new Error("Multiple Codex app-servers reported this terminal; its owner is ambiguous.");
+    }
+    if (!client?.isInitialized || !this.deps.getClients().includes(client)) {
+      throw new Error("The Codex app-server that listed this terminal is no longer available, or the terminal has already exited.");
     }
     const result = await client.request<unknown>("thread/backgroundTerminals/terminate", {
       threadId: codexThreadId,
@@ -92,11 +112,6 @@ export class CodexBackgroundTerminalService {
     return { terminated: result.terminated };
   }
 
-  private requireClient(): CodexBackgroundTerminalClient | undefined {
-    const client = this.deps.getClient();
-    return client?.isInitialized ? client : undefined;
-  }
-
   private async listLoadedThreadIds(client: CodexBackgroundTerminalClient): Promise<string[]> {
     let cursor: string | null = null;
     const seenCursors = new Set<string>();
@@ -105,7 +120,7 @@ export class CodexBackgroundTerminalService {
       const page: unknown = await client.request<unknown>("thread/loaded/list", {
         limit: LOADED_THREAD_PAGE_SIZE,
         ...(cursor ? { cursor } : {}),
-      });
+      }, { trackActivity: false });
       const parsed: CursorPage<string> = parseCursorPage(page, (value) => {
         if (typeof value !== "string" || !value.trim()) {
           throw new Error("Codex app-server returned an invalid loaded thread id.");
@@ -133,7 +148,7 @@ export class CodexBackgroundTerminalService {
         threadId: codexThreadId,
         limit: BACKGROUND_TERMINAL_PAGE_SIZE,
         ...(cursor ? { cursor } : {}),
-      });
+      }, { trackActivity: false });
       const parsed: CursorPage<CodexBackgroundTerminalRow> = parseCursorPage(
         page,
         parseBackgroundTerminalRow,

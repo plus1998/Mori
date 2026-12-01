@@ -9,6 +9,25 @@ class AppLocalizationsZh extends AppLocalizations {
   AppLocalizationsZh([String locale = 'zh']) : super(locale);
 
   @override
+  String get composerFastHint => '更快的响应速度，会增加账号额度消耗。切换后从下一轮请求生效。';
+
+  @override
+  String get composerFastUnavailable =>
+      '模型目录尚未确认此模型支持 Fast，请在 ChatGPT Login 设置中刷新模型目录。';
+
+  @override
+  String get activityNamedShowMediaToUser => '向用户展示媒体';
+
+  @override
+  String get mediaPlay => '播放';
+
+  @override
+  String get mediaPause => '暂停';
+
+  @override
+  String get mediaPlaybackFailed => '无法播放此媒体，文件可能损坏或当前设备不支持其编码。';
+
+  @override
   String get readAloudTitle => '朗读';
 
   @override
@@ -173,6 +192,13 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get settingsSessionDefaults => '会话默认';
+
+  @override
+  String get settingsAutoConnectDesktop => '启动时自动连接上次电脑';
+
+  @override
+  String get settingsAutoConnectDesktopSubtitle =>
+      '开启后自动连接上次使用的电脑并显示会话列表；关闭后显示电脑列表';
 
   @override
   String get settingsRuntimeConfig => '运行配置';
@@ -342,6 +368,39 @@ class AppLocalizationsZh extends AppLocalizations {
   String get commonLoading => '加载中…';
 
   @override
+  String get filePreviewUnsupported => '不支持预览';
+
+  @override
+  String get filePreviewLoadFailed => '文件加载失败';
+
+  @override
+  String get filePreviewResourceFailed => '关联资源加载失败';
+
+  @override
+  String get filePreviewTooLarge => '文件过大，暂不支持预览';
+
+  @override
+  String get filePreviewTextTooLarge => '文本文件过大，暂不支持预览';
+
+  @override
+  String get filePreviewEmpty => '文件为空';
+
+  @override
+  String get filePreviewDecodeFailed => '文件内容无法解码';
+
+  @override
+  String get filePreviewSource => '源码';
+
+  @override
+  String get filePreviewRendered => '预览';
+
+  @override
+  String get filePreviewNoContext => '当前会话没有可用的文件目录';
+
+  @override
+  String get filePreviewDirectoryEmpty => '文件夹为空';
+
+  @override
   String get commonOnline => '在线';
 
   @override
@@ -507,6 +566,15 @@ class AppLocalizationsZh extends AppLocalizations {
   String get approvalClarificationCompleteSelection => '确认选择';
 
   @override
+  String get approvalClarificationRequired => '（必填）';
+
+  @override
+  String get approvalClarificationEmptySelection => '提交空列表';
+
+  @override
+  String get approvalClarificationSupplementalDetails => '补充说明';
+
+  @override
   String get approvalSeverityCritical => '严重';
 
   @override
@@ -564,6 +632,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get composerImage => '图片';
 
   @override
+  String get composerFile => '文件';
+
+  @override
   String get composerPlusModeSection => '对话模式';
 
   @override
@@ -580,6 +651,9 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get composerPlusImageHint => '上传设计稿、截图或本地图片';
+
+  @override
+  String get composerPlusFileHint => '从手机上传文件';
 
   @override
   String get composerPlusScheduleHint => '延时发送或按周期发送到当前对话';
@@ -624,6 +698,9 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get composerMcpServers => 'MCP 服务器';
+
+  @override
+  String get composerSpeechRecognition => '语音识别';
 
   @override
   String get composerVoiceInput => '语音输入';
@@ -993,6 +1070,11 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get composerImageTooLarge => '图片不能超过 20 MB';
+
+  @override
+  String composerFilePickFailed(String error) {
+    return '文件选择或上传失败：$error';
+  }
 
   @override
   String get composerOrchestrationSelection => '协作配置';
@@ -1473,13 +1555,13 @@ class AppLocalizationsZh extends AppLocalizations {
   String get activityImageViewViewed => '已查看 1 张图像';
 
   @override
-  String get activityImageDisplayViewing => '正在展示 1 张图像';
+  String get activityImageDisplayViewing => '正在向你展示媒体';
 
   @override
-  String get activityImageDisplayViewed => '已展示 1 张图像';
+  String get activityImageDisplayViewed => '已向你展示媒体';
 
   @override
-  String get activityImageDisplayErrorReadFailed => '加载展示图片失败。';
+  String get activityImageDisplayErrorReadFailed => '加载展示媒体失败。';
 
   @override
   String get activityImageDisplayTapToRetry => '点击重试';
@@ -1490,7 +1572,7 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String get taskImageDisplayHistory => '展示图片';
+  String get taskImageDisplayHistory => '展示媒体';
 
   @override
   String get taskImageGenerationHistory => '绘画任务';
@@ -2282,6 +2364,21 @@ class AppLocalizationsZh extends AppLocalizations {
   String get composerAcpModelDefault => 'Cursor 默认';
 
   @override
+  String get composerAntigravityModelDefault => 'Antigravity 默认';
+
+  @override
+  String get composerAntigravityAccountLocked => '当前对话的账号已锁定';
+
+  @override
+  String get composerAntigravityAccountDisconnected => '未登录';
+
+  @override
+  String get composerAntigravityAccountUnavailable => '账号不可用';
+
+  @override
+  String get composerRefreshModels => '刷新模型';
+
+  @override
   String get composerAcpModelDefaultHint => '与 Cursor CLI 当前配置保持一致';
 
   @override
@@ -2735,6 +2832,30 @@ class AppLocalizationsZh extends AppLocalizations {
   String get modelCascadeSearchHint => '搜索服务商或模型…';
 
   @override
+  String get composerMainModelPickerTitle => '选择主模型';
+
+  @override
+  String get composerMainModelPickerProvider => '供应商';
+
+  @override
+  String get composerMainModelPickerSelectAccount => '先选择账号';
+
+  @override
+  String get composerMainModelPickerNoAccounts => '没有可用账号';
+
+  @override
+  String get composerMainModel => '主模型';
+
+  @override
+  String get composerSelectModel => '选择模型';
+
+  @override
+  String get composerThinkingEffort => '思考强度';
+
+  @override
+  String get composerSelectThinkingEffort => '选择思考强度';
+
+  @override
   String get modelCascadeNoMatch => '没有匹配的模型';
 
   @override
@@ -2999,6 +3120,12 @@ class AppLocalizationsZh extends AppLocalizations {
   String get todosPending => '未完成';
 
   @override
+  String get todosNotStarted => '未开始';
+
+  @override
+  String get todosInProgress => '进行中';
+
+  @override
   String get todosCompleted => '已完成';
 
   @override
@@ -3105,7 +3232,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String codexQuotaCurrentAccount(String name) {
-    return '当前使用账号：$name';
+    return '此会话账号：$name';
   }
 
   @override
@@ -3132,6 +3259,24 @@ class AppLocalizationsZh extends AppLocalizations {
   String codexQuotaResetCount(String count) {
     return '可用重置：$count 次';
   }
+
+  @override
+  String codexQuotaResetExpiresAt(int count, String time) {
+    return '$count 张 · 有效期至 $time';
+  }
+
+  @override
+  String codexQuotaResetNeverExpires(int count) {
+    return '$count 张 · 不过期';
+  }
+
+  @override
+  String codexQuotaResetExpiryUnknown(int count) {
+    return '$count 张 · 有效期未知';
+  }
+
+  @override
+  String get codexQuotaResetCreditsUnknown => '暂无重置卡数量';
 
   @override
   String get codexQuotaNoCredit => '当前账号没有可用重置次数';
@@ -3235,7 +3380,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get imagePreviewTitle => '图片预览';
 
   @override
-  String get imageGalleryTitle => '图片画廊';
+  String get imageGalleryTitle => '媒体库';
 
   @override
   String get imageSaveToPhotos => '保存到相册';
@@ -3329,4 +3474,420 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get approvalClarificationTitle => '回答问题';
+
+  @override
+  String get approvalPlanExecutionOptions => '更多计划执行选项';
+
+  @override
+  String get approvalPlanScheduleExecution => '指定时间执行';
+
+  @override
+  String get approvalPlanExecuteInNewSession => '添加到新会话';
+
+  @override
+  String get approvalPlanDelegateTitle => '指定子 Agent 执行';
+
+  @override
+  String get approvalPlanDelegateReadOnly => '只读子 Agent，无法执行计划';
+
+  @override
+  String get approvalPlanDelegateMessage => '给子 Agent 的补充说明（可选）';
+
+  @override
+  String get approvalPlanDelegateMessageHint => '例如：先补充测试，再实现接口……';
+
+  @override
+  String get approvalPlanScheduleHint =>
+      '到点后在当前会话中执行这份计划。可在定时消息中修改时间或取消；若计划或会话内容变更，需要重新设置。';
+
+  @override
+  String get approvalPlanChanged => '计划已更新或已处理，请重新打开当前计划。';
+
+  @override
+  String get approvalPlanWorkLocationRequired => '来源会话的工作位置尚未就绪，请先选择可用的工作位置。';
+
+  @override
+  String approvalPlanReferenceLabel(int version) {
+    return '计划 v$version';
+  }
+
+  @override
+  String get conversationShare => '分享会话';
+
+  @override
+  String get conversationShareHint =>
+      '将当前消息和媒体副本发布为可通过链接访问的快照。持有链接的人都能查看，请确认内容适合分享。';
+
+  @override
+  String get conversationShareCreate => '生成分享链接';
+
+  @override
+  String get conversationShareExpires => '过期时间';
+
+  @override
+  String get conversationShareCopy => '复制链接';
+
+  @override
+  String get conversationSharePreview => '预览分享';
+
+  @override
+  String get conversationFork => '分叉会话';
+
+  @override
+  String get conversationForkHint =>
+      '从这条消息创建独立会话，并将此条消息的文字和图片放入新草稿。工作目录保持相同，文件不会回滚。';
+
+  @override
+  String get conversationOpen => '打开会话';
+
+  @override
+  String get conversationMissing => '会话已删除或不可用';
+
+  @override
+  String get conversationMessageMissing => '原消息已删除或不在当前历史中';
+
+  @override
+  String get conversationMediaDelete => '删除媒体记录';
+
+  @override
+  String get conversationMediaDeleteHint => '删除后，此媒体将从会话产物中移除。';
+
+  @override
+  String get conversationPlanLinks => '计划与执行会话';
+
+  @override
+  String get conversationPlanSource => '来源计划';
+
+  @override
+  String get conversationPlanExecution => '执行会话';
+
+  @override
+  String get conversationTodoHistory => '转入记录';
+
+  @override
+  String get conversationOpenDraft => '打开草稿';
+
+  @override
+  String get conversationHistoryError => '产物记录加载失败';
+
+  @override
+  String get conversationWechat => '微信完工通知';
+
+  @override
+  String get conversationWechatHint =>
+      '此会话完成时通过已绑定的微信通知。需要先在电脑端连接微信，并向 Mori 发过消息。';
+
+  @override
+  String get usageTitle => '用量与费用';
+
+  @override
+  String get usageOverview => '总览';
+
+  @override
+  String get usageAccountHistory => '账号历史';
+
+  @override
+  String get usagePeriod5h => '5 小时';
+
+  @override
+  String get usagePeriodDay => '日';
+
+  @override
+  String get usagePeriodWeek => '周';
+
+  @override
+  String get usagePeriodMonth => '月';
+
+  @override
+  String get usagePeriodAll => '全部';
+
+  @override
+  String get usageEstimatedCost => '估算费用（USD）';
+
+  @override
+  String get usageUnpriced => '未计价记录';
+
+  @override
+  String get usageRecordingFailures => '记录失败次数';
+
+  @override
+  String get usageTokenDetails => 'Token 明细';
+
+  @override
+  String get usageTotalTokens => '总 Tokens';
+
+  @override
+  String get usageRecords => '请求记录';
+
+  @override
+  String get usageInput => '输入 Tokens';
+
+  @override
+  String get usageOutput => '输出 Tokens';
+
+  @override
+  String get usageCacheRead => '缓存读取';
+
+  @override
+  String get usageCacheWrite => '缓存写入';
+
+  @override
+  String get usageReasoning => '推理 Tokens（已含于输出）';
+
+  @override
+  String get usageTrackingSince => '开始记录于';
+
+  @override
+  String get usageTimeZone => '统计时区';
+
+  @override
+  String get usageEmpty => '此时间范围内没有用量记录';
+
+  @override
+  String get usageOlder => '加载更早记录';
+
+  @override
+  String get usagePrevious => '上一时段';
+
+  @override
+  String get usageNext => '下一时段';
+
+  @override
+  String get usageAccount => '账号或供应商';
+
+  @override
+  String get usageAllProviders => '所有供应商';
+
+  @override
+  String get usageAllModels => '所有模型';
+
+  @override
+  String get usageChatgptLogin => 'ChatGPT Login';
+
+  @override
+  String get usageChatgptOauth => 'ChatGPT OAuth';
+
+  @override
+  String get usageCustomProvider => '自定义供应商';
+
+  @override
+  String get usageUnknownAccount => '当前没有可用账号';
+
+  @override
+  String get conversationSearchLoadingError => '搜索数据加载失败';
+
+  @override
+  String get schedulingInterrupted => '已中断';
+
+  @override
+  String get conversationDraftMissing => '原草稿已发送、清空或删除';
+
+  @override
+  String get multiAgentsTitle => 'Multi-Agents 协作';
+
+  @override
+  String get multiAgentsFlowTitle => 'Multi-Agents 协作流程';
+
+  @override
+  String get multiAgentsNeedsAttention => '需处理';
+
+  @override
+  String multiAgentsExecutionSessionsCount(int count) {
+    return '$count 个执行会话';
+  }
+
+  @override
+  String get multiAgentsStatusPlanning => '待拆分';
+
+  @override
+  String get multiAgentsStatusRunning => '执行中';
+
+  @override
+  String get multiAgentsStatusAwaitingReview => '待主代理验收';
+
+  @override
+  String get multiAgentsStatusCompleted => '已验收';
+
+  @override
+  String get multiAgentsStatusPaused => '已暂停';
+
+  @override
+  String get multiAgentsStatusStopping => '停止中';
+
+  @override
+  String get multiAgentsStatusCancelled => '已停止';
+
+  @override
+  String get multiAgentsStatusInterrupted => '已中断';
+
+  @override
+  String get multiAgentsStatusQueued => '等待依赖';
+
+  @override
+  String get multiAgentsStatusSucceeded => '已完成';
+
+  @override
+  String get multiAgentsStatusFailed => '失败';
+
+  @override
+  String get multiAgentsStatusBlocked => '阻塞';
+
+  @override
+  String multiAgentsPlanVersion(int version) {
+    return '计划 v$version';
+  }
+
+  @override
+  String get multiAgentsAgentRequest => 'Agent 请求';
+
+  @override
+  String multiAgentsCompletedProgress(int completed, int total) {
+    return '已完成 $completed / $total';
+  }
+
+  @override
+  String multiAgentsFilterAll(int count) {
+    return '全部 ($count)';
+  }
+
+  @override
+  String multiAgentsFilterActive(int count) {
+    return '进行/排队 ($count)';
+  }
+
+  @override
+  String multiAgentsFilterIssues(int count) {
+    return '需处理 ($count)';
+  }
+
+  @override
+  String multiAgentsFilterDone(int count) {
+    return '已完成 ($count)';
+  }
+
+  @override
+  String get multiAgentsOpenSession => '会话';
+
+  @override
+  String get multiAgentsCurrentSession => '当前会话';
+
+  @override
+  String get multiAgentsBackToParent => '主会话';
+
+  @override
+  String multiAgentsMembersBadge(int current, int total) {
+    return '成员 $current/$total';
+  }
+
+  @override
+  String multiAgentsAttemptCount(int attempt) {
+    return '第 $attempt 次';
+  }
+
+  @override
+  String get multiAgentsIntegrated => '已集成';
+
+  @override
+  String get multiAgentsManuallyIntegrated => '已手动集成';
+
+  @override
+  String get multiAgentsDependencies => '依赖';
+
+  @override
+  String get multiAgentsTaskCriteria => '任务与验收标准';
+
+  @override
+  String get multiAgentsExecutionResult => '执行结果';
+
+  @override
+  String multiAgentsPreviousAttempts(int count) {
+    return '历史尝试 ($count)';
+  }
+
+  @override
+  String get multiAgentsScopeLabel => '范围：';
+
+  @override
+  String get multiAgentsAcceptanceLabel => '验收：';
+
+  @override
+  String get multiAgentsReviewLabel => '验收结论：';
+
+  @override
+  String get multiAgentsIntegrationConflict => '集成冲突：';
+
+  @override
+  String get multiAgentsManualIntegration => '手动集成：';
+
+  @override
+  String get multiAgentsWaitingForTasks => '等待主代理拆分并派发任务…';
+
+  @override
+  String multiAgentsNativeProgress(String members) {
+    return '原生子代理：$members';
+  }
+
+  @override
+  String get multiAgentsPauseDispatch => '暂停派发';
+
+  @override
+  String get multiAgentsResumeScheduling => '继续调度';
+
+  @override
+  String get multiAgentsStopAll => '停止全部';
+
+  @override
+  String get multiAgentsRetryStop => '重试停止';
+
+  @override
+  String get multiAgentsStopConfirmTitle => '停止全部 Multi-Agents 协作？';
+
+  @override
+  String get multiAgentsStopConfirmBody => '将停止所有运行中的成员会话并取消排队任务。';
+
+  @override
+  String get multiAgentsTaskPromptTitle => 'Multi-Agents 派发任务';
+
+  @override
+  String get multiAgentsTaskPromptShow => '展开完整派发指令';
+
+  @override
+  String get multiAgentsTaskPromptHide => '收起完整派发指令';
+
+  @override
+  String get multiAgentsPlanExecuteAction => '使用 Multi-Agents 协作执行';
+
+  @override
+  String get multiAgentsPlanPickerTitle => '选择 Multi-Agents 协作方案';
+
+  @override
+  String get multiAgentsPlanPickerEmpty => '暂无 Multi-Agents 配置，请先在桌面端创建。';
+
+  @override
+  String multiAgentsSessionSummary(int members, int limit) {
+    return '独立会话模式 · $members 名成员 · 最大并发 $limit';
+  }
+
+  @override
+  String multiAgentsNativeSummary(int members) {
+    return '原生子代理模式 · $members 个角色';
+  }
+
+  @override
+  String get multiAgentsMembersUnavailable => '部分原生子代理在当前会话不可用';
+
+  @override
+  String get multiAgentsLoadFailed => '无法加载 Multi-Agents 状态';
+
+  @override
+  String get antigravityQuotaTitle => 'Antigravity 账号额度';
+
+  @override
+  String get antigravityQuotaWeekly => '每周额度';
+
+  @override
+  String get antigravityQuotaModelUnavailable => '当前模型暂无对应额度桶';
+
+  @override
+  String get antigravityQuotaOtherModels => '其他模型分组';
 }

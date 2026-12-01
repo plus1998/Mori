@@ -1,4 +1,5 @@
-import { Blocks, Globe, Image, Monitor, Volume2 } from "lucide-react";
+import { Switch } from "./components/Switch";
+import { Blocks, Globe, Image, Monitor, Mic, Volume2 } from "lucide-react";
 import { type CSSProperties, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
@@ -23,6 +24,7 @@ interface Props {
 function integrationLabelKey(id: IntegrationId): string {
   if (id === "browser") return "settings.browser";
   if (id === "imageGeneration") return "settings.imageGeneration.title";
+  if (id === "asr") return "asr.integrationTitle";
   if (id === "tts") return "settings.tts.title";
   return "settings.computerUse";
 }
@@ -30,6 +32,7 @@ function integrationLabelKey(id: IntegrationId): string {
 function IntegrationIcon({ id }: { id: IntegrationId }) {
   if (id === "browser") return <Globe size={16} strokeWidth={1.75} />;
   if (id === "imageGeneration") return <Image size={16} strokeWidth={1.75} />;
+  if (id === "asr") return <Mic size={16} strokeWidth={1.75} />;
   if (id === "tts") return <Volume2 size={16} strokeWidth={1.75} />;
   return <Monitor size={16} strokeWidth={1.75} />;
 }
@@ -62,16 +65,14 @@ function IntegrationRows({ availability, enabledSettings, canEdit, saving, onTog
                   : t("composer.integrations.unavailable")}
               </span>
             </div>
-            <label className="composer-switch" title={label}>
-              <input
-                type="checkbox"
-                checked={enabled}
-                disabled={!canEdit || saving || !item.available}
-                aria-label={label}
-                onChange={() => onToggle(item.id, !enabled)}
-              />
-              <span className="composer-switch-track" aria-hidden />
-            </label>
+            <Switch
+              size="sm"
+              title={label}
+              checked={enabled}
+              disabled={!canEdit || saving || !item.available}
+              aria-label={label}
+              onCheckedChange={() => onToggle(item.id, !enabled)}
+            />
           </div>
         );
       })}
@@ -197,7 +198,7 @@ export function ComposerIntegrations({
           }}
         >
           <Blocks size={COMPOSER_TOOLBAR_ICON_PX} aria-hidden />
-          <span className="composer-context-trigger-label">{enabledCount}</span>
+          {enabledCount > 0 ? <span className="composer-context-trigger-label">{enabledCount}</span> : null}
         </button>
       </ComposerHoverTooltip>
       {popover}

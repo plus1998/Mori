@@ -1,16 +1,16 @@
+import { ModelFieldLabel } from "./ModelFieldLabel";
 import { ArrowLeft, ChevronDown, LayoutTemplate, RotateCcw, Settings2, X } from "lucide-react";
 import {
   type RefObject,
-  useEffect,
-  useMemo,
+  useRef,
   useState,
 } from "react";
 import { useTranslation } from "react-i18next";
 import type {
   ApprovalModelSelection,
   AuxiliaryModelSelection,
-  CommitModelOptionView,
   MainAgentPromptSelection,
+  ModelRef,
   ModelSettingsSnapshot,
   SubagentSelection,
   ThreadRuntimeConfig,
@@ -18,28 +18,23 @@ import type {
 } from "../shared/ipc";
 import { ComposerFieldSelect } from "./ComposerFieldSelect";
 import { ComposerAbovePanel } from "./ComposerAbovePanel";
+import { ComposerMainModelPicker } from "./ComposerMainModelPicker";
 import { COMPOSER_TOOLBAR_ICON_PX, COMPOSER_TOOLBAR_ICON_STROKE } from "./composer-icon-metrics";
-import { ModelCascadeSelect } from "./ModelCascadeSelect";
-import {
-  createCommitModelPricingExtra,
-  mapCommitModelOptions,
-  toCandidateModelSelection,
-  toModelCascadeSelection,
-} from "./model-cascade-options";
+import { StatelessModelControl } from "./StatelessModelControl";
+
 import type { OrchestrationFieldIssue, OrchestrationFieldKey } from "./orchestration-readiness";
 import { orchestrationIssueDetailKey } from "./orchestration-readiness";
-import { localizeMainAgentConfigName } from "./main-agent-config-display";
 
 const BUILTIN_PROMPT_VALUE = "builtin";
 const SUBAGENTS_NONE_VALUE = "__none__";
 
 interface CompositionControlHandlers {
-  onSelectMainAgentConfig: (id: string) => void | Promise<void>;
+  onSelectMainModel: (model: ModelRef) => void | Promise<void>;
   onSelectMainPrompt: (selection: MainAgentPromptSelection) => void | Promise<void>;
   onSelectSubagents: (selection: SubagentSelection) => void | Promise<void>;
-  onSelectAuxiliaryModel: (selection: AuxiliaryModelSelection) => void | Promise<void>;
+  onSelectAuxiliaryModel: (selection: AuxiliaryModelSelection | undefined) => void | Promise<void>;
   onSelectApprovalModel: (selection: ApprovalModelSelection) => void | Promise<void>;
-  onSelectVisionModel: (selection: VisionModelSelection) => void | Promise<void>;
+  onSelectVisionModel: (selection: VisionModelSelection | undefined) => void | Promise<void>;
 }
 
 function mainPromptSelectionValue(selection: MainAgentPromptSelection | undefined): string {
@@ -54,6 +49,32 @@ function subagentSelectionValue(selection: SubagentSelection | undefined): strin
     return SUBAGENTS_NONE_VALUE;
   }
   return selection.orchestrationId;
+}
+
+export function MainModelControl({ model, coreKind, disabled, invalid, invalidLabel, onSelect, onAddProvider }: {
+  model?: ModelRef | undefined;
+  coreKind?: string | undefined;
+  disabled?: boolean | undefined;
+  invalid: boolean;
+  invalidLabel: string;
+  onSelect: (model: ModelRef) => void | Promise<void>;
+  onAddProvider: () => void;
+}) {
+  const { t } = useTranslation();
+  const anchorRef = useRef<HTMLDivElement>(null);
+  return <div ref={anchorRef} className="composer-route-prompt-control composer-route-main-model-control">
+    <span className="composer-route-prompt-label">{t("composer.route.mainModel")}</span>
+    <ComposerMainModelPicker
+      anchorRef={anchorRef}
+      model={model}
+      coreKind={coreKind ?? ""}
+      disabled={disabled}
+      invalid={invalid}
+      invalidLabel={invalidLabel}
+      onSelect={onSelect}
+      onAddProvider={onAddProvider}
+    />
+  </div>;
 }
 
 interface ComposerRoutePopoverProps extends CompositionControlHandlers {
@@ -75,8 +96,10 @@ interface ComposerRoutePopoverProps extends CompositionControlHandlers {
   triggerRef?: RefObject<HTMLElement | null> | undefined;
   onBack: () => void;
   onClose: () => void;
+  onAddProvider: () => void;
   onResetToGlobalSettings: () => void | Promise<void>;
   onOpenFullSettings: () => void;
+  onManageAccounts: () => void;
 }
 
 interface ComposerRouteCardBodyProps extends CompositionControlHandlers {
@@ -90,6 +113,7 @@ interface ComposerRouteCardBodyProps extends CompositionControlHandlers {
   orchestrationIssues?: readonly OrchestrationFieldIssue[] | undefined;
   coreKind?: string | undefined;
   onOpenFullSettings: () => void;
+  onManageAccounts: () => void;
 }
 
 export function ComposerRoutePopover({
@@ -108,13 +132,15 @@ export function ComposerRoutePopover({
   onBack,
   onClose,
   onResetToGlobalSettings,
-  onSelectMainAgentConfig,
+  onSelectMainModel,
+  onAddProvider,
   onSelectMainPrompt,
   onSelectSubagents,
   onSelectAuxiliaryModel,
   onSelectApprovalModel,
   onSelectVisionModel,
   onOpenFullSettings,
+  onManageAccounts,
 }: ComposerRoutePopoverProps) {
   const { t } = useTranslation();
   const [singleColumn, setSingleColumn] = useState(false);
@@ -160,7 +186,12 @@ export function ComposerRoutePopover({
         invalidFields={invalidFields}
         orchestrationIssues={orchestrationIssues}
         coreKind={coreKind}
-        onSelectMainAgentConfig={onSelectMainAgentConfig}
+        onAddProvider={() => {
+          onClose();
+          onAddProvider();
+        }}
+        onManageAccounts={onManageAccounts}
+        onSelectMainModel={onSelectMainModel}
         onSelectMainPrompt={onSelectMainPrompt}
         onSelectSubagents={onSelectSubagents}
         onSelectAuxiliaryModel={onSelectAuxiliaryModel}
@@ -180,13 +211,14 @@ export function ComposerRouteCardBody({
   invalidFields,
   orchestrationIssues,
   coreKind,
-  onSelectMainAgentConfig,
+  onSelectMainModel,
   onSelectMainPrompt,
   onSelectSubagents,
   onSelectAuxiliaryModel,
   onSelectApprovalModel,
   onSelectVisionModel,
   onOpenFullSettings,
+  onManageAccounts,
 }: ComposerRouteCardBodyProps) {
   const { t } = useTranslation();
 
@@ -201,7 +233,9 @@ export function ComposerRouteCardBody({
         invalidFields={invalidFields}
         orchestrationIssues={orchestrationIssues}
         coreKind={coreKind}
-        onSelectMainAgentConfig={onSelectMainAgentConfig}
+        onAddProvider={onOpenFullSettings}
+        onManageAccounts={onManageAccounts}
+        onSelectMainModel={onSelectMainModel}
         onSelectMainPrompt={onSelectMainPrompt}
         onSelectSubagents={onSelectSubagents}
         onSelectAuxiliaryModel={onSelectAuxiliaryModel}
@@ -233,7 +267,9 @@ function ComposerRouteCompositionControls({
   showOrchestration = true,
   invalidFields,
   orchestrationIssues,
-  onSelectMainAgentConfig,
+  onAddProvider,
+  onManageAccounts,
+  onSelectMainModel,
   onSelectMainPrompt,
   onSelectSubagents,
   onSelectAuxiliaryModel,
@@ -249,42 +285,15 @@ function ComposerRouteCompositionControls({
   invalidFields?: readonly OrchestrationFieldKey[] | undefined;
   orchestrationIssues?: readonly OrchestrationFieldIssue[] | undefined;
   coreKind?: string | undefined;
+  onAddProvider: () => void;
+  onManageAccounts: () => void;
 } & CompositionControlHandlers) {
   const { t } = useTranslation();
-  const mainAgentConfigs = (settings.mainAgentConfigs ?? []).filter(
-    (config) => config.id !== "__openai_official__" || coreKind === "codex",
-  );
   const mainAgentPrompts = (settings.mainAgentPrompts ?? []).filter(
     (prompt) => prompt.mode === "custom_append",
   );
   const subagentOrchestrations = settings.subagentOrchestrations ?? [];
-  const [auxiliaryModelOptions, setAuxiliaryModelOptions] = useState<CommitModelOptionView[]>([]);
-  const [auxiliaryModelsLoading, setAuxiliaryModelsLoading] = useState(false);
-  const [auxiliaryModelsError, setAuxiliaryModelsError] = useState<string>();
-  const auxiliaryModelCascadeOptions = useMemo(
-    () => mapCommitModelOptions(auxiliaryModelOptions),
-    [auxiliaryModelOptions],
-  );
-  const auxiliaryModelPricingExtra = useMemo(
-    () => createCommitModelPricingExtra(auxiliaryModelOptions),
-    [auxiliaryModelOptions],
-  );
-  const [approvalModelOptions, setApprovalModelOptions] = useState<CommitModelOptionView[]>([]);
-  const [approvalModelsLoading, setApprovalModelsLoading] = useState(false);
-  const [approvalModelsError, setApprovalModelsError] = useState<string>();
-  const approvalModelCascadeOptions = useMemo(
-    () => mapCommitModelOptions(approvalModelOptions),
-    [approvalModelOptions],
-  );
-  const approvalModelPricingExtra = useMemo(
-    () => createCommitModelPricingExtra(approvalModelOptions),
-    [approvalModelOptions],
-  );
   const selection = runtimeConfig?.orchestrationSelection;
-  const selectedMainAgentConfigId = selection?.mainAgentConfigId ?? "";
-  const mainAgentConfigId = mainAgentConfigs.some((config) => config.id === selectedMainAgentConfigId)
-    ? selectedMainAgentConfigId
-    : "";
   const mainAgentInvalid = Boolean(invalidFields?.includes("mainAgent"));
   const subagentOrchestrationInvalid = Boolean(invalidFields?.includes("subagentOrchestration"));
   const mainAgentIssue = orchestrationIssues?.find((issue) => issue.field === "mainAgent");
@@ -304,70 +313,6 @@ function ComposerRouteCompositionControls({
         provider: subagentIssue.providerName,
       }).replace(/^[:：]\s*/, "")
     : t("composer.route.fieldInvalid");
-  useEffect(() => {
-    if (!window.eco) {
-      setAuxiliaryModelOptions([]);
-      setAuxiliaryModelsLoading(false);
-      setAuxiliaryModelsError(undefined);
-      return;
-    }
-    let cancelled = false;
-    setAuxiliaryModelsLoading(true);
-    setAuxiliaryModelsError(undefined);
-    void window.eco
-      .listGitCommitModelOptions(mainAgentConfigId ? { mainAgentConfigId } : {})
-      .then((result) => {
-        if (!cancelled) {
-          setAuxiliaryModelOptions(result.options);
-        }
-      })
-      .catch((error) => {
-        if (!cancelled) {
-          setAuxiliaryModelOptions([]);
-          setAuxiliaryModelsError(error instanceof Error ? error.message : String(error));
-        }
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setAuxiliaryModelsLoading(false);
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [mainAgentConfigId, settings.providers]);
-  useEffect(() => {
-    if (!window.eco) {
-      setApprovalModelOptions([]);
-      setApprovalModelsLoading(false);
-      setApprovalModelsError(undefined);
-      return;
-    }
-    let cancelled = false;
-    setApprovalModelsLoading(true);
-    setApprovalModelsError(undefined);
-    void window.eco
-      .listApprovalModelOptions(mainAgentConfigId ? { mainAgentConfigId } : {})
-      .then((result) => {
-        if (!cancelled) {
-          setApprovalModelOptions(result.options);
-        }
-      })
-      .catch((error) => {
-        if (!cancelled) {
-          setApprovalModelOptions([]);
-          setApprovalModelsError(error instanceof Error ? error.message : String(error));
-        }
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setApprovalModelsLoading(false);
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [mainAgentConfigId, settings.providers]);
   const auxiliaryHint = showOrchestration
     ? t("composer.route.auxiliaryModelHint")
     : t("composer.route.auxiliaryModelHintAcp");
@@ -391,91 +336,47 @@ function ComposerRouteCompositionControls({
 
   return (
     <div className="composer-route-composition-controls">
-      {showOrchestration ? (
-        <div className="composer-route-prompt-control">
-          <span className="composer-route-prompt-label">{t("composer.route.mainAgent")}</span>
-          <ComposerFieldSelect
-            value={mainAgentConfigId}
-            disabled={disabled || mainAgentConfigs.length === 0}
-            showPlaceholder
-            placeholder={t("composer.route.notConfigured")}
-            invalid={mainAgentInvalid}
-            invalidLabel={mainAgentInvalidLabel}
-            searchable
-            searchPlaceholder={t("composer.fieldSelect.searchMainAgent")}
-            renderOptionIcon={(option) =>
-              option.value === "__chatgpt_subscription__" ? (
-                <img src="./provider-icons/openai.svg" alt="" />
-              ) : option.value === "__openai_official__" ? (
-                <img src="./agent-icons/codex.ico" alt="" />
-              ) : null
-            }
-            onChange={(value) => void onSelectMainAgentConfig(value)}
-          >
-            {mainAgentConfigs.map((config) => (
-              <option key={config.id} value={config.id}>
-                {localizeMainAgentConfigName(config.id, config.name)} ({config.modelRef.modelId})
-              </option>
-            ))}
-          </ComposerFieldSelect>
-        </div>
-      ) : null}
+      {showOrchestration ? <MainModelControl
+        model={selection?.mainModel}
+        coreKind={coreKind}
+        disabled={disabled}
+        invalid={mainAgentInvalid}
+        invalidLabel={mainAgentInvalidLabel}
+        onAddProvider={onAddProvider}
+        onSelect={onSelectMainModel}
+      /> : null}
       <div className="composer-route-prompt-control">
-        <span className="composer-route-prompt-label">{t("composer.route.auxiliaryModel")}</span>
-        <ModelCascadeSelect
-          value={toModelCascadeSelection(runtimeConfig?.auxiliaryModel)}
-          options={auxiliaryModelCascadeOptions}
-          loading={auxiliaryModelsLoading}
-          error={auxiliaryModelsError}
+        <ModelFieldLabel className="composer-route-prompt-label" label={t("composer.route.auxiliaryModel")} hint={auxiliaryHint} />
+        <StatelessModelControl
+          value={runtimeConfig?.auxiliaryModel} purpose="auxiliary"
+          mainModel={runtimeConfig?.orchestrationSelection?.mainModel}
           disabled={statelessModelsDisabled ?? disabled}
-          hint={auxiliaryHint}
-          placeholder={t("composer.route.auxiliaryModel")}
-          renderExtra={auxiliaryModelPricingExtra}
-          onChange={(selection) => {
-            if (selection) {
-              void onSelectAuxiliaryModel(toCandidateModelSelection(selection));
-            }
-          }}
+          onManageAccounts={onManageAccounts}
+          onAddProvider={onAddProvider}
+          onChange={onSelectAuxiliaryModel}
         />
-        <span className="composer-route-prompt-hint">{auxiliaryHint}</span>
       </div>
       <div className="composer-route-prompt-control">
-        <span className="composer-route-prompt-label">{t("composer.route.approvalModel")}</span>
-        <ModelCascadeSelect
-          value={toModelCascadeSelection(runtimeConfig?.approvalModel)}
-          options={approvalModelCascadeOptions}
-          loading={approvalModelsLoading}
-          error={approvalModelsError}
+        <ModelFieldLabel className="composer-route-prompt-label" label={t("composer.route.approvalModel")} hint={t("composer.route.approvalModelHint")} />
+        <StatelessModelControl
+          value={runtimeConfig?.approvalModel} purpose="approval"
+          mainModel={runtimeConfig?.orchestrationSelection?.mainModel}
           disabled={statelessModelsDisabled ?? disabled}
-          hint={t("composer.route.approvalModelHint")}
-          placeholder={t("composer.route.approvalModel")}
-          renderExtra={approvalModelPricingExtra}
-          onChange={(selection) => {
-            if (selection) {
-              void onSelectApprovalModel(toCandidateModelSelection(selection));
-            }
-          }}
+          onManageAccounts={onManageAccounts}
+          onAddProvider={onAddProvider}
+          onChange={(next) => { if (next) return onSelectApprovalModel(next); }}
         />
-        <span className="composer-route-prompt-hint">{t("composer.route.approvalModelHint")}</span>
       </div>
       <div className="composer-route-prompt-control">
-        <span className="composer-route-prompt-label">{t("composer.route.visionModel")}</span>
-        <ModelCascadeSelect
-          value={toModelCascadeSelection(runtimeConfig?.visionModel)}
-          options={auxiliaryModelCascadeOptions}
-          loading={auxiliaryModelsLoading}
-          error={auxiliaryModelsError}
+        <ModelFieldLabel className="composer-route-prompt-label" label={t("composer.route.visionModel")} hint={visionHint} />
+        <StatelessModelControl
+          value={runtimeConfig?.visionModel} purpose="vision"
+          mainModel={runtimeConfig?.orchestrationSelection?.mainModel}
           disabled={statelessModelsDisabled ?? disabled}
-          hint={visionHint}
-          placeholder={t("composer.route.visionModel")}
-          renderExtra={auxiliaryModelPricingExtra}
-          onChange={(selection) => {
-            if (selection) {
-              void onSelectVisionModel(toCandidateModelSelection(selection));
-            }
-          }}
+          onManageAccounts={onManageAccounts}
+          onAddProvider={onAddProvider}
+          onChange={onSelectVisionModel}
         />
-        <span className="composer-route-prompt-hint">{visionHint}</span>
       </div>
       {showOrchestration ? (
         <>

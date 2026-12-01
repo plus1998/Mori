@@ -1,3 +1,4 @@
+import { Switch } from "./components/Switch";
 import {
   Check,
   ChevronLeft,
@@ -53,7 +54,10 @@ import {
 } from "../shared/center-server";
 import { i18n } from "./i18n";
 import { SupabaseDeploymentPanel } from "./SupabaseDeploymentPanel";
+import { SupabaseSelfHostDeploymentPanel } from "./SupabaseSelfHostDeploymentPanel";
+import type { SshBookmarkView } from "../shared/ssh-bookmarks";
 import type { SupabaseDeploymentConnection } from "../shared/supabase-deployment";
+import "./runtime-settings.css";
 
 interface CenterServerSettingsPanelProps {
   snapshot: CenterServerSettingsSnapshot;
@@ -89,6 +93,8 @@ interface CenterServerSettingsPanelProps {
   ecoConnectLink?: EcoConnectDeepLink | undefined;
   /** Dismiss the deep-link confirmation dialog. */
   onEcoConnectLinkDismiss: () => void;
+  onPrepareSelfHostDeployment: (bookmark: SshBookmarkView) => Promise<void>;
+  onSshBookmarksChange: (bookmarks: SshBookmarkView[]) => void;
 }
 
 type PanelView = "list" | "edit-server" | "edit-account";
@@ -120,6 +126,8 @@ export function CenterServerSettingsPanel({
   onCancelVaultClaim,
   ecoConnectLink,
   onEcoConnectLinkDismiss,
+  onPrepareSelfHostDeployment,
+  onSshBookmarksChange,
 }: CenterServerSettingsPanelProps) {
   const { t } = useTranslation();
   const [view, setView] = useState<PanelView>("list");
@@ -941,18 +949,13 @@ export function CenterServerSettingsPanel({
                 >
                   <Settings2 size={16} strokeWidth={1.75} />
                 </button>
-                <label
-                  className="cs-switch"
+                <Switch
                   title={form.enabled ? t("common.enabled") : t("common.disabled")}
-                >
-                  <input
-                    type="checkbox"
-                    checked={form.enabled}
-                    disabled={actionBusy || isConnecting}
-                    onChange={(event) => void handleToggle(event.target.checked)}
-                  />
-                  <span className="cs-switch-track" aria-hidden />
-                </label>
+                  checked={form.enabled}
+                  disabled={actionBusy || isConnecting}
+                  onCheckedChange={(checked) => void handleToggle(checked)}
+                  aria-label={form.enabled ? t("common.enabled") : t("common.disabled")}
+                />
               </div>
             </div>
           </div>
@@ -1243,6 +1246,11 @@ export function CenterServerSettingsPanel({
           projectUrl={serverUrl}
           disabled={actionBusy}
           onUseProject={handleUseDeployedProject}
+        />
+        <SupabaseSelfHostDeploymentPanel
+          disabled={actionBusy}
+          onPrepare={onPrepareSelfHostDeployment}
+          onBookmarksChange={onSshBookmarksChange}
         />
       </div>
 

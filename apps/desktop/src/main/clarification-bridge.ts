@@ -29,6 +29,7 @@ interface PendingClarification {
   promise: Promise<ClarificationAnswers>;
   resolve: (answers: ClarificationAnswers) => void;
   reject: (error: Error) => void;
+  validate?: (answers: ClarificationAnswers) => void;
 }
 
 const pending = new Map<string, PendingClarification>();
@@ -39,7 +40,10 @@ export function registerPendingClarification(
   parsed: {
     questions: ClarificationRequest["questions"];
     delivery?: ClarificationRequest["delivery"];
+    presentation?: ClarificationRequest["presentation"];
+    contextMessage?: ClarificationRequest["contextMessage"];
     blocking?: boolean;
+    validate?: (answers: ClarificationAnswers) => void;
   },
 ): Promise<ClarificationAnswers> {
   if (pending.has(toolUseId)) {
@@ -59,11 +63,14 @@ export function registerPendingClarification(
       threadId,
       questions: parsed.questions,
       ...(parsed.delivery ? { delivery: parsed.delivery } : {}),
+      ...(parsed.presentation ? { presentation: parsed.presentation } : {}),
+      ...(parsed.contextMessage ? { contextMessage: parsed.contextMessage } : {}),
     },
     blocking: parsed.blocking ?? true,
     promise,
     resolve: resolveAnswers,
     reject: rejectAnswers,
+    ...(parsed.validate ? { validate: parsed.validate } : {}),
   });
   return promise;
 }
@@ -123,17 +130,31 @@ export function submitClarification(toolUseId: string, answers: ClarificationAns
   return true;
 }
 
+export function validatePendingClarification(toolUseId: string, answers: ClarificationAnswers): void {
+  pending.get(toolUseId)?.validate?.(answers);
+}
+
+export function cancelPendingClarification(toolUseId: string, reason: string): boolean {
+  const entry = pending.get(toolUseId);
+  if (!entry) return false;
+  pending.delete(toolUseId);
+  entry.reject(new Error(reason));
+  return true;
+}
+
 export function cancelClarificationsForThread(threadId: string, reason: string): void {
   for (const [toolUseId, entry] of pending) {
     if (entry.threadId !== threadId) {
       continue;
     }
-    pending.delete(toolUseId);
-    entry.reject(new Error(reason));
+    cancelPendingClarification(toolUseId, reason);
   }
 }
 
 export function buildIgnoredClarificationAnswers(request: ClarificationRequest): ClarificationAnswers {
+  if (request.presentation === "form") {
+    return { toolUseId: request.toolUseId, selections: [], dismissed: true };
+  }
   const skipped = "忽略 — 请根据代码与常见做法推进，并在计划中写明假设";
   return {
     toolUseId: request.toolUseId,
@@ -190,7 +211,7 @@ export function formatClarificationAnswersSummary(
     }
     return `${question.question} → ${selected.join("、")}`;
   });
-  return `澄清回答：${parts.join("；")}`;
+  return `询问回答：${parts.join("；")}`;
 }
 
 function readRawAskUserQuestionKey(rawQuestions: unknown, index: number, fallback: string): string {

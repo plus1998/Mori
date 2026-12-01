@@ -3,6 +3,7 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { CodexEventAdapter } from "@eco/runtime";
 import type { ConversationEffect } from "@eco/shared";
 import { ConversationStore } from "../src/main/conversation-store";
 import { ConversationV2RuntimeWriter } from "../src/main/conversation-v2-runtime-writer";
@@ -134,6 +135,80 @@ test("native provider snapshots append only new text and old replays cannot over
   }
 });
 
+test("Codex retry notifications become durable system notices without settling the active run", () => {
+  const { db, v2, writer } = setup();
+  try {
+    const adapter = new CodexEventAdapter({
+      resolveEcoThreadId: () => "thread",
+      recordThreadRunEvent: (event) => writer.append({ ...event, runAttemptId: "run" }),
+    });
+    adapter.dispatch("error", {
+      threadId: "codex-thread",
+      turnId: "codex-turn",
+      willRetry: true,
+      error: {
+        message: "Reconnecting... 2/5",
+        codexErrorInfo: "serverOverloaded",
+        additionalDetails: "Selected model is at capacity. Please try a different model.",
+      },
+    });
+    const notice = v2.bootstrap("thread").messages[0];
+    expect(notice).toMatchObject({
+      role: "system",
+      channel: "commentary",
+      status: "final",
+      providerRole: "request.retry_scheduled",
+    });
+    expect(notice?.body).toContain(
+      "（2/5）：Selected model is at capacity. Please try a different model.",
+    );
+    expect(
+      db
+        .prepare(
+          "SELECT type FROM conversation_events_v2 WHERE type IN ('run.completed', 'run.failed', 'run.interrupted')",
+        )
+        .all(),
+    ).toHaveLength(0);
+    v2.rebuildReadModels("thread");
+    expect(v2.bootstrap("thread").messages[0]?.body).toBe(notice?.body);
+  } finally {
+    db.close();
+  }
+});
+
+test("a first retry visible only in process logs persists immediately and survives projection rebuild", () => {
+  const { db, v2, writer } = setup();
+  try {
+    const adapter = new CodexEventAdapter({
+      resolveEcoThreadId: () => "thread",
+      recordThreadRunEvent: (event) => writer.append({ ...event, runAttemptId: "run" }),
+    });
+    adapter.observeRetryLog({
+      threadId: "codex-thread",
+      turnId: "codex-turn",
+      attempt: 1,
+      maxRetries: 5,
+      delayMs: 314998.382375,
+      error: "Selected model is at capacity. Please try a different model.",
+    });
+    const notice = v2.bootstrap("thread").messages[0];
+    expect(notice).toMatchObject({
+      role: "system",
+      channel: "commentary",
+      status: "final",
+      providerRole: "request.retry_scheduled",
+    });
+    expect(notice?.body).toContain(
+      "（1/5）：Selected model is at capacity. Please try a different model.",
+    );
+    expect(v2.bootstrap("thread").runs[0]?.status).toBe("running");
+    v2.rebuildReadModels("thread");
+    expect(v2.bootstrap("thread").messages[0]?.body).toBe(notice?.body);
+  } finally {
+    db.close();
+  }
+});
+
 test("SDK informational notices without a tag remain valid after runtime ingestion and restart", () => {
   const { db, v2, writer } = setup();
   try {
@@ -206,14 +281,25 @@ test("runtime prompts keep provisional rewind ids out of the immutable message t
   }
 });
 
-test("runtime final empty text replaces the draft instead of silently keeping it", () => {
+test("runtime final empty text settles the draft without clearing its body or stream identity", () => {
   const { db, v2, writer } = setup();
   try {
     writer.append(snapshot("discarded draft"));
     writer.append(snapshot("", true));
-    expect(v2.bootstrap("thread").messages[0]).toMatchObject({ body: "", status: "final" });
+    const message = v2.bootstrap("thread").messages[0];
+    expect(message).toMatchObject({ body: "discarded draft", status: "final" });
+    expect(
+      db
+        .prepare("SELECT message_id, message FROM conversation_provider_inputs_v2 WHERE conversation_id = ?")
+        .get("thread"),
+    ).toMatchObject({ message_id: message?.messageId, message: null });
+    expect(
+      db
+        .prepare("SELECT event_type, message FROM conversation_provider_events_v2 WHERE thread_id = ?")
+        .get("thread"),
+    ).toEqual({ event_type: "message.final", message: "discarded draft" });
     v2.rebuildReadModels("thread");
-    expect(v2.bootstrap("thread").messages[0]).toMatchObject({ body: "", status: "final" });
+    expect(v2.bootstrap("thread").messages[0]).toMatchObject({ body: "discarded draft", status: "final" });
   } finally {
     db.close();
   }

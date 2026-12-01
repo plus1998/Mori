@@ -1,17 +1,19 @@
-import { AudioLines, FolderOpen, Globe, Palette, KeyRound, ListChecks, Terminal } from "lucide-react";
+import { AudioLines, FolderOpen, Globe, Palette, KeyRound, ListChecks, Terminal, Play } from "lucide-react";
 import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { normalizeBrowserNavigateUrl } from "../shared/browser";
+import { resolveBrowserNavigateTarget } from "../shared/browser";
 import { BrowserAddressInput } from "./BrowserAddressInput";
 import type { TaskPanelHomeTool } from "./task-panel-tabs";
 
 /** A local start page. It has no browser guest until an address is submitted. */
 export function TaskPanelNewTab({
   tabId,
+  hideProjectTools = false,
   onOpenTool,
   onNavigate,
 }: {
   tabId: string;
+  hideProjectTools?: boolean;
   onOpenTool: (tabId: string, tool: TaskPanelHomeTool) => void;
   onNavigate: (tabId: string, url: string) => Promise<void>;
 }) {
@@ -28,7 +30,7 @@ export function TaskPanelNewTab({
           className="browser-panel-address-form"
           onSubmit={(event) => {
             event.preventDefault();
-            const url = normalizeBrowserNavigateUrl(address);
+            const url = resolveBrowserNavigateTarget(address);
             if (!url || opening) return;
             setOpening(true);
             void onNavigate(tabId, url).finally(() => setOpening(false));
@@ -47,7 +49,7 @@ export function TaskPanelNewTab({
         </form>
       </div>
       <div className="browser-panel-content">
-        <section className="task-panel-home-actions browser-panel-tool-home" aria-labelledby={titleId}>
+        {!hideProjectTools ? <section className="task-panel-home-actions browser-panel-tool-home" aria-labelledby={titleId}>
           <h2 id={titleId}>{t("browser.toolsTitle")}</h2>
           <button type="button" disabled={opening} onClick={() => onOpenTool(tabId, "review")}>
             <ListChecks size={17} aria-hidden />
@@ -73,7 +75,11 @@ export function TaskPanelNewTab({
             <AudioLines size={17} aria-hidden />
             <span>{t("settings.tts.title")}</span>
           </button>
-        </section>
+          <button type="button" disabled={opening} onClick={() => onOpenTool(tabId, "startupScripts")}>
+            <Play size={17} aria-hidden />
+            <span>{t("startupScripts.title")}</span>
+          </button>
+        </section> : null}
       </div>
     </div>
   );

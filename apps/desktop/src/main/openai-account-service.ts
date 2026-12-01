@@ -1,11 +1,11 @@
+import { listCodexModelCatalog } from "@eco/runtime";
+import { AccountWakeBatches } from "./account-wake-batches";
+import { isSharedCodexAccountId, type SharedCodexAccountProvider, type SharedCodexTokens } from "../shared/codex-account-sharing";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
-import fsSync from "node:fs";
-import http from "node:http";
-import net from "node:net";
 import path from "node:path";
 import os from "node:os";
-import { SocksClient } from "socks";
+import { startSocksToHttpBridge, type SocksHttpBridge } from "./socks-http-bridge";
 import type { AccountUsageRecord } from "./account-usage-store";
 import type {
   OpenAIAccount as OpenAIAccountShared,
@@ -15,12 +15,10 @@ import type {
   OpenAIAccountProxyMode,
   OpenAIAccountQuota,
   OpenAIAccountImageQuota,
-  OpenAIAccountSyncStatus,
   OpenAIAccountUpdateInput,
   OpenAIAccountWakeResult,
 } from "../shared/openai-account";
-import { CODEX_QUOTA_REFRESH_MS } from "../shared/codex-quota-refresh";
-import { OpenAIAccountStore } from "./openai-account-store";
+import { OpenAIAccountStore, type OpenAIAccountMetadata } from "./openai-account-store";
 import { startCodexBrowserLogin, type CodexBrowserLogin } from "./codex-browser-login";
 import {
   withIsolatedCodexAccountClient,
@@ -28,12 +26,11 @@ import {
   type CodexQuotaClient,
 } from "./codex-account-quota";
 import { CodexQuotaRefreshPolicy, type QuotaRefreshReason } from "./codex-quota-refresh-policy";
+import { mergeCodexQuotaUpdate } from "./codex-quota-update";
 import { wakeCodexAccount } from "./codex-account-wake";
 import { isCodexReauthenticationRequired } from "./codex-reauthentication";
-import { canUseOpenAIAccountCredentials } from "../shared/openai-account";
 import { queryReadonlyAccountQuotas, readReadonlyQuota, ReadonlyQuotaError, redactAccountSummaryStrings } from "./readonly-account-quota";
 import {
-  buildCodexProxyEnv,
   resolveCodexProxyUrl,
   type CodexProxyEnvironment,
   type SystemProxyResolver,
@@ -45,22 +42,14 @@ export type { OpenAIAccount, OpenAIAccountQuota } from "../shared/openai-account
  * OpenAI Account Management Service
  *
  * Stores account data and raw auth.json content in eco-coding.sqlite. The
- * Main-process managed credential operations own refresh tokens. Conversation
- * runtimes receive external access tokens; CODEX_HOME/auth.json remains a
- * compatibility mirror reconciled with SQLite, not an independent writer.
+ * Main-process credential operations own refresh tokens. Each conversation
+ * selects an account explicitly and receives only that account’s access token.
  *
  * Directory structure:
  *   <userData>/eco-coding.sqlite
- *   <userData>/codex/auth.json (active account credentials published atomically)
  */
 
 type OpenAIAccount = OpenAIAccountShared;
-
-export interface OpenAIAccountStatus {
-  isLoggedIn: boolean;
-  authState?: OpenAIAccount["authState"];
-  message: string;
-}
 
 export interface OpenAIAccountLoginResult {
   success: boolean;
@@ -142,94 +131,24 @@ export function readAuthAccountId(content: string): string | undefined {
   }
 }
 
-/**
- * Start a local HTTP CONNECT proxy that tunnels through SOCKS5 (with auth).
- * Returns { port, close } for the local server.
- */
-export function startSocksToHttpBridge(proxyUrl: string): Promise<{ port: number; close: () => void }> {
-  return new Promise((resolve, reject) => {
-    const parsed = new URL(proxyUrl);
-    const socksHost = parsed.hostname;
-    const socksPort = Number(parsed.port) || 1080;
-    const username = parsed.username ? decodeURIComponent(parsed.username) : undefined;
-    const password = parsed.password ? decodeURIComponent(parsed.password) : undefined;
-
-    const server = http.createServer();
-
-    server.on("connect", (req, clientSocket, head) => {
-      const requestTarget = req.url;
-      if (!requestTarget) {
-        clientSocket.write("HTTP/1.1 400 Bad Request\r\n\r\n");
-        clientSocket.destroy();
-        return;
-      }
-      console.log(`[socks-bridge] CONNECT request: ${requestTarget}`);
-      const [targetHost, targetPort] = requestTarget.split(":");
-      if (!targetHost) {
-        clientSocket.write("HTTP/1.1 400 Bad Request\r\n\r\n");
-        clientSocket.destroy();
-        return;
-      }
-      const port = targetPort ? parseInt(targetPort, 10) : 443;
-
-      SocksClient.createConnection({
-        proxy: {
-          ipaddress: socksHost,
-          port: socksPort,
-          type: 5,
-          ...(username ? { userId: username } : {}),
-          ...(password ? { password } : {}),
-        },
-        destination: {
-          host: targetHost,
-          port,
-        },
-        command: "connect",
-      })
-        .then(({ socket }) => {
-          console.log(`[socks-bridge] Tunnel established to ${targetHost}:${port}`);
-          clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
-          if (head.length > 0) socket.write(head);
-          socket.pipe(clientSocket);
-          clientSocket.pipe(socket);
-          socket.on("error", (e) => console.error(`[socks-bridge] socket error:`, e.message));
-          clientSocket.on("error", (e) => console.error(`[socks-bridge] client error:`, e.message));
-        })
-        .catch((err) => {
-          console.error(`[socks-bridge] SOCKS connect failed:`, err.message);
-          clientSocket.write("HTTP/1.1 502 Bad Gateway\r\n\r\n");
-          clientSocket.destroy();
-        });
-    });
-
-    server.listen(0, "127.0.0.1", () => {
-      const addr = server.address();
-      const port = typeof addr === "object" && addr ? addr.port : 0;
-      resolve({
-        port,
-        close: () => {
-          server.close();
-        },
-      });
-    });
-
-    server.on("error", reject);
-  });
-}
+export { startSocksToHttpBridge } from "./socks-http-bridge";
 
 export class OpenAIAccountService {
+  private sharedAccounts: SharedCodexAccountProvider | undefined;
+
+  setSharedAccountProvider(provider: SharedCodexAccountProvider): void {
+    this.sharedAccounts = provider;
+  }
+
+  private sharedProvider(): SharedCodexAccountProvider {
+    if (!this.sharedAccounts) throw new Error("共享账号服务尚未连接，请检查 Supabase 同步服务。");
+    return this.sharedAccounts;
+  }
   private readonly accountsDir: string;
   private readonly mainCodexDir: string;
   private readonly databasePath: string;
   private store: OpenAIAccountStore | undefined;
-  private authWatcher: fsSync.FSWatcher | null = null;
-  private authPoll: ReturnType<typeof setInterval> | undefined;
-  private quotaPoll: ReturnType<typeof setInterval> | undefined;
-  private authDebounce: ReturnType<typeof setTimeout> | undefined;
-  private authSyncQueue: Promise<void> = Promise.resolve();
-  private isPublishingMainAuth = false;
-  private authWatcherHealthy = false;
-  private syncStatus: OpenAIAccountSyncStatus = { state: "ok" };
+  private readonly accountWork = new Map<string, Promise<void>>();
   private initialized = false;
   private readonly codexExecutableProvider: () => string | undefined;
   private readonly activeLogins = new Map<string, CodexBrowserLogin>();
@@ -238,16 +157,16 @@ export class OpenAIAccountService {
   private readonly refreshingAccounts = new Set<string>();
   private readonly wakeRequests = new Map<string, Promise<OpenAIAccountWakeResult>>();
   private readonly quotaRefreshPolicy = new CodexQuotaRefreshPolicy();
-  private readonly quotaUsage = new Map<string, string>();
   private disposing = false;
+  wakeBatches!: AccountWakeBatches;
 
   constructor(
     userDataDir: string,
     codexExecutable: string | (() => string | undefined) = () => undefined,
-    private readonly onAccountsChanged?: (state: { syncStatus: OpenAIAccountSyncStatus }) => void,
-    private readonly getActiveQuotaClient?: () => Promise<CodexQuotaClient>,
+    private readonly onAccountsChanged?: () => void,
     private readonly resolveSystemProxy?: SystemProxyResolver,
     private readonly onUsage?: (record:AccountUsageRecord,aggregate:boolean) => void,
+    private readonly runAccountClient: typeof withIsolatedCodexAccountClient = withIsolatedCodexAccountClient,
   ) {
     this.accountsDir = path.join(userDataDir, "codex-accounts");
     this.mainCodexDir = path.join(userDataDir, "codex");
@@ -255,7 +174,7 @@ export class OpenAIAccountService {
     this.codexExecutableProvider = typeof codexExecutable === "string" ? () => codexExecutable : codexExecutable;
   }
 
-  async initialize(): Promise<void> {
+  async initialize(options: { startBackground?: boolean } = {}): Promise<void> {
     if (this.initialized) return;
     this.disposing = false;
     await fs.mkdir(this.accountsDir, { recursive: true });
@@ -263,112 +182,28 @@ export class OpenAIAccountService {
     this.store = await OpenAIAccountStore.open(this.databasePath);
     try {
       await this.store.migrateLegacyFiles(this.accountsDir);
-      const persistedConflict = this.store.getLatestSyncConflict();
-      if (persistedConflict) {
-        this.setSyncStatus({
-          state: "conflict",
-          message: persistedConflict.message,
-          updatedAt: persistedConflict.updatedAt,
-        });
+      const mainAuth = await this.readFileOrNull(path.join(this.mainCodexDir, "auth.json"));
+      this.store.migrateSessionAccounts(mainAuth);
+      if (mainAuth !== null) {
+        const archive = path.join(path.dirname(this.accountsDir), "codex-accounts-archive");
+        await fs.mkdir(archive, { recursive: true });
+        await fs.rename(path.join(this.mainCodexDir, "auth.json"), path.join(archive, `global-auth-${Date.now()}.json`));
       }
-      this.startAuthWatcher();
-      // Reconcile credentials left by the prior process before applying a queued switch.
-      await this.reconcileMainAuth({ allowPublishMissing: true }).catch((error) => this.setSyncError(error));
-      if (this.store.getPendingTransition()) await this.applyPendingTransition();
-      this.authPoll = setInterval(() => {
-        if (!this.authWatcherHealthy) this.startAuthWatcher();
-        this.enqueueMainAuthReconcile();
-      }, 5_000);
-      this.authPoll.unref?.();
+      this.wakeBatches = new AccountWakeBatches({
+        load: () => this.getStore().getWakeBatches(),
+        save: (state) => this.getStore().setWakeBatches(state),
+        accounts: () => this.getStore().list().map(({ id, name }) => ({ id, name })),
+        wake: (id) => this.wakeAccount(id),
+        changed: () => this.onAccountsChanged?.(),
+      });
       this.initialized = true;
+      if (options.startBackground !== false) this.wakeBatches.start();
     } catch (error) {
-      if (this.authPoll) clearInterval(this.authPoll);
-      this.authPoll = undefined;
-      if (this.quotaPoll) clearInterval(this.quotaPoll);
-      this.quotaPoll = undefined;
       this.initialized = false;
-      this.authWatcher?.close();
-      this.authWatcher = null;
-      this.authWatcherHealthy = false;
       this.store.close();
       this.store = undefined;
       throw error;
     }
-  }
-
-  /** Synchronous snapshot for request-time usage attribution. */
-  getUsageAccountId(): string | undefined {
-    const id = this.store?.getActiveAccountId();
-    return id && this.store?.get(id)?.authJson ? id : undefined;
-  }
-
-  /** Called by the main-process task lifecycle; queued/idle/UI state is not usage. */
-  setQuotaUsage(taskId: string, running: boolean, accountId?: string): void {
-    if (!this.store || this.disposing) return;
-    const previous = this.quotaUsage.get(taskId);
-    if (running) {
-      if (previous) return;
-      const activeId = accountId ?? this.store.getActiveAccountId();
-      if (!activeId || !this.store.get(activeId)?.authJson) return;
-      this.quotaUsage.set(taskId, activeId);
-      this.refreshUsageQuota(activeId);
-      if (!this.quotaPoll) {
-        this.quotaPoll = setInterval(() => {
-          for (const id of new Set(this.quotaUsage.values())) this.refreshUsageQuota(id);
-        }, CODEX_QUOTA_REFRESH_MS);
-        this.quotaPoll.unref?.();
-      }
-    } else if (previous) {
-      this.quotaUsage.delete(taskId);
-      this.refreshUsageQuota(previous, true);
-      if (this.quotaUsage.size === 0 && this.quotaPoll) {
-        clearInterval(this.quotaPoll);
-        this.quotaPoll = undefined;
-      }
-    }
-  }
-
-  private refreshUsageQuota(accountId: string, finalUsage = false): void {
-    // Do not start isolated processes for accounts no longer in use.
-    if (!this.store || (!finalUsage && this.store.getActiveAccountId() !== accountId && ![...this.quotaUsage.values()].includes(accountId))) return;
-    const account = this.store.get(accountId);
-    if (!account?.authJson) return;
-    try {
-      const decision = this.quotaRefreshPolicy.check(accountId, contentFingerprint(account.authJson), account.quota, "usage");
-      if (decision !== "query") return;
-    } catch { return; } // The recorded failure remains visible; no retry before its deadline.
-    void this.queryQuota(accountId, "usage").catch((error) =>
-      console.error(`[codex-quota] Usage refresh failed for ${accountId}:`, error),
-    );
-  }
-
-  /**
-   * Watch the main codex auth.json for changes (token refreshes).
-   * When it changes, sync the content back to the active account's directory.
-   */
-  private startAuthWatcher(): void {
-    if (this.authWatcher) return;
-    try {
-      fsSync.mkdirSync(this.mainCodexDir, { recursive: true });
-      this.authWatcher = fsSync.watch(this.mainCodexDir, (_eventType, filename) => {
-        const name = filename?.toString();
-        if (name === "auth.json") this.debounceMainAuthReconcile();
-      });
-      this.authWatcherHealthy = true;
-      this.authWatcher.on("error", (error) => {
-        this.authWatcher?.close();
-        this.authWatcher = null;
-        this.authWatcherHealthy = false;
-        this.setSyncError(new Error(`auth.json 文件监听失败：${error.message}`));
-      });
-    } catch (error) {
-      this.authWatcherHealthy = false;
-      this.setSyncError(new Error(`auth.json 文件监听失败：${error instanceof Error ? error.message : String(error)}`));
-    }
-  }
-
-  async syncMainAuthFromActiveAccount(): Promise<boolean> {
-    return (await this.runAuthWork(() => this.reconcileMainAuth({ allowPublishMissing: true }))) === "published";
   }
 
   private getStore(): OpenAIAccountStore {
@@ -376,44 +211,32 @@ export class OpenAIAccountService {
     return this.store;
   }
 
-  private setSyncStatus(status: OpenAIAccountSyncStatus): void {
-    const changed = this.syncStatus.state !== status.state || this.syncStatus.message !== status.message;
-    this.syncStatus = status;
-    if (changed) this.onAccountsChanged?.({ syncStatus: status });
+  /** The runtime supplies its bound identity; notifications never initiate another RPC. */
+  observeQuotaUpdate(accountId: string, chatgptAccountId: string, params: unknown): void {
+    if (!this.store || this.disposing) return;
+    const account = this.store.get(accountId);
+    if (!account?.authJson || !account.quota || readAuthAccountId(account.authJson) !== chatgptAccountId) return;
+    try {
+      if (params && typeof params === "object" && "accountId" in params &&
+          params.accountId != null && params.accountId !== chatgptAccountId) return;
+      const quota = mergeCodexQuotaUpdate(account.quota, params);
+      if (!quota || JSON.stringify(quota) === JSON.stringify(account.quota)) return;
+      this.store.saveQuota(accountId, chatgptAccountId, quota);
+      this.onAccountsChanged?.();
+    } catch (error) {
+      console.error(`[codex-quota] Invalid quota update for ${accountId}:`, error);
+    }
   }
 
-  private setSyncError(error: unknown): void {
-    const message = error instanceof Error ? error.message : String(error);
-    this.setSyncStatus({ state: "error", message, updatedAt: new Date().toISOString() });
-  }
-
-  private setSyncConflict(message: string, mainContent?: string, storedContent?: string | null): void {
-    // Both raw credential copies remain available: the account JSON stays in SQLite,
-    // and the running-directory version is left untouched until a user action resolves it.
-    if (mainContent !== undefined) this.recordSyncConflict(mainContent, storedContent ?? null, message);
-    this.setSyncStatus({ state: "conflict", message, updatedAt: new Date().toISOString() });
-  }
-
-  private recordSyncConflict(mainContent: string, storedContent: string | null, message: string): void {
-    this.getStore().recordSyncConflict(this.getStore().getActiveAccountId(), mainContent, storedContent, message);
-  }
-
-  private debounceMainAuthReconcile(): void {
-    if (this.authDebounce) clearTimeout(this.authDebounce);
-    this.authDebounce = setTimeout(() => this.enqueueMainAuthReconcile(), 250);
-  }
-
-  private enqueueMainAuthReconcile(): void {
-    void this.runAuthWork(() => this.reconcileMainAuth());
-  }
-
-  private runAuthWork<T>(work: () => Promise<T>): Promise<T> {
-    const operation = this.authSyncQueue.then(work);
-    this.authSyncQueue = operation.then(
-      () => undefined,
-      (error) => this.setSyncError(error),
-    );
-    return operation;
+  private runAccountWork<T>(accountId: string, operation: () => Promise<T>): Promise<T> {
+    if (this.disposing) return Promise.reject(new Error("账号服务正在关闭。"));
+    const work = (this.accountWork.get(accountId) ?? Promise.resolve()).then(operation);
+    const tail = work.then(() => undefined, () => undefined);
+    this.accountWork.set(accountId, tail);
+    void tail.then(() => {
+      if (this.accountWork.get(accountId) === tail) this.accountWork.delete(accountId);
+    });
+    return work;
   }
 
   private async readFileOrNull(filePath: string): Promise<string | null> {
@@ -425,232 +248,14 @@ export class OpenAIAccountService {
     }
   }
 
-  private async readStableMainAuth(): Promise<string | null> {
-    const mainAuthPath = path.join(this.mainCodexDir, "auth.json");
-    for (let attempt = 0; attempt < 4; attempt += 1) {
-      const content = await this.readFileOrNull(mainAuthPath);
-      if (content === null) {
-        if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, 150));
-        continue;
-      }
-      try {
-        parseAuthJson(content);
-        return content;
-      } catch (error) {
-        if (attempt === 3) throw new Error(`运行目录 auth.json 持续无效：${error instanceof Error ? error.message : String(error)}`);
-        await new Promise((resolve) => setTimeout(resolve, 150));
-      }
-    }
-    return null;
-  }
-
-  private async publishMainAuth(content: string | null): Promise<void> {
-    const authPath = path.join(this.mainCodexDir, "auth.json");
-    this.isPublishingMainAuth = true;
-    try {
-      if (content === null) {
-        await fs.rm(authPath, { force: true });
-        return;
-      }
-      parseAuthJson(content);
-      const tempPath = path.join(this.mainCodexDir, `.auth-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.tmp`);
-      await fs.writeFile(tempPath, content, { encoding: "utf8", mode: 0o600 });
-      await fs.rename(tempPath, authPath);
-    } finally {
-      this.isPublishingMainAuth = false;
-    }
-  }
-
-  private async reconcileMainAuth(options: { allowPublishMissing?: boolean } = {}): Promise<"same" | "published" | "stored" | "missing"> {
-    if (this.isPublishingMainAuth) return "same";
-    const activeId = this.getStore().getActiveAccountId();
-    const mainContent = await this.readStableMainAuth();
-    if (!activeId) {
-      if (mainContent !== null) {
-        this.setSyncConflict("运行目录存在 auth.json，但当前没有活动账号，无法确认凭据归属", mainContent, null);
-        return "same";
-      }
-      this.getStore().clearUnassignedSyncConflict();
-      this.markSyncRecovered();
-      return "missing";
-    }
-
-    const account = this.getStore().get(activeId);
-    if (!account) throw new Error(`当前 OpenAI 账号不存在：${activeId}`);
-    const storedContent = account.authJson;
-    if (mainContent === null) {
-      if (storedContent === null) {
-        this.markSyncRecovered();
-        return "missing";
-      }
-      if (!options.allowPublishMissing) return "missing";
-      await this.publishMainAuth(storedContent);
-      this.getStore().setLastPublishedFingerprint(contentFingerprint(storedContent));
-      this.getStore().clearSyncConflict(activeId);
-      this.markSyncRecovered();
-      return "published";
-    }
-    if (storedContent === null) {
-      this.setSyncConflict(`账号 ${account.name} 在 SQLite 中没有凭据，运行目录凭据未回写`, mainContent, null);
-      return "same";
-    }
-
-    parseAuthJson(mainContent);
-    parseAuthJson(storedContent);
-    const mainAccountId = readAuthAccountId(mainContent);
-    const storedAccountId = readAuthAccountId(storedContent);
-    if (!mainAccountId || !storedAccountId || mainAccountId !== storedAccountId) {
-      this.setSyncConflict(`账号身份不匹配，保留账号 ${account.name} 和运行目录中的双方凭据`, mainContent, storedContent);
-      return "same";
-    }
-    if (mainContent === storedContent) {
-      const fingerprint = contentFingerprint(mainContent);
-      if (this.getStore().getLastPublishedFingerprint() !== fingerprint) {
-        this.getStore().setLastPublishedFingerprint(fingerprint);
-      }
-      this.getStore().clearSyncConflict(activeId);
-      this.markSyncRecovered();
-      return "same";
-    }
-
-    const mainStamp = readAuthRefreshStamp(mainContent);
-    const storedStamp = readAuthRefreshStamp(storedContent);
-    let direction: "main" | "stored" | undefined;
-    if (mainStamp !== undefined && storedStamp !== undefined && mainStamp !== storedStamp) {
-      direction = mainStamp > storedStamp ? "main" : "stored";
-    } else {
-      const lastPublished = this.getStore().getLastPublishedFingerprint();
-      if (lastPublished === contentFingerprint(mainContent)) direction = "stored";
-      else if (lastPublished === contentFingerprint(storedContent)) direction = "main";
-    }
-    if (!direction) {
-      this.setSyncConflict(`无法判断账号 ${account.name} 的凭据哪一份更新，已保留双方内容`, mainContent, storedContent);
-      return "same";
-    }
-
-    if (direction === "main") {
-      this.getStore().saveAuthJson(activeId, mainContent);
-      this.getStore().setLastPublishedFingerprint(contentFingerprint(mainContent));
-      this.getStore().clearSyncConflict(activeId);
-      this.markSyncRecovered();
-      return "stored";
-    }
-    await this.publishMainAuth(storedContent);
-    this.getStore().setLastPublishedFingerprint(contentFingerprint(storedContent));
-    this.getStore().clearSyncConflict(activeId);
-    this.markSyncRecovered();
-    return "published";
-  }
-
-  private markSyncRecovered(): void {
-    if (!this.authWatcherHealthy) {
-      if (this.syncStatus.state !== "error") this.setSyncError(new Error("auth.json 文件监听不可用，正在由轮询同步"));
-      return;
-    }
-    const conflict = this.getStore().getLatestSyncConflict();
-    if (conflict) {
-      this.setSyncStatus({ state: "conflict", message: conflict.message, updatedAt: conflict.updatedAt });
-      return;
-    }
-    this.setSyncStatus({ state: "ok", updatedAt: new Date().toISOString() });
-  }
-
-  getSyncStatus(): OpenAIAccountSyncStatus {
-    return this.syncStatus;
-  }
-
-  reportSyncError(error: unknown): void {
-    this.setSyncError(error);
-  }
-
-  getPendingAccountId(): string | null | undefined {
-    return this.getStore().getPendingTransition()?.targetAccountId;
-  }
-
-  /** Flush the running auth file after the old app-server has stopped. */
-  async flushFinalAuthWriteback(): Promise<void> {
-    await this.runAuthWork(() => this.reconcileMainAuth());
-  }
-
-  async applyPendingTransition(): Promise<void> {
-    await this.runAuthWork(() => this.applyPendingTransitionUnlocked());
-  }
-
-  private async applyPendingTransitionUnlocked(validate?: () => void): Promise<void> {
-    const store = this.getStore();
-    if (!store.getPendingTransition()) return;
-
-    // Capture the old runtime's last refresh before publishing another account.
-    await this.reconcileMainAuth();
-    const previousContent = await this.readFileOrNull(path.join(this.mainCodexDir, "auth.json"));
-    let publishedUncommitted = false;
-    try {
-      for (;;) {
-        validate?.();
-        const latest = store.getPendingTransition();
-        if (!latest) {
-          if (publishedUncommitted) {
-            await this.publishMainAuth(previousContent);
-            publishedUncommitted = false;
-            // A new request can arrive while restoring the original file.
-            continue;
-          }
-          this.markSyncRecovered();
-          break;
-        }
-        const targetId = latest.targetAccountId;
-        const targetAccount = targetId ? store.get(targetId) : undefined;
-        if (targetId && !targetAccount) throw new Error(`待切换的 OpenAI 账号不存在：${targetId}`);
-        const publishContent = latest.stagedAuth?.accountId === targetId
-          ? latest.stagedAuth.authJson
-          : targetAccount?.authJson ?? null;
-        if (publishContent !== null) parseAuthJson(publishContent);
-        await this.publishMainAuth(publishContent);
-        publishedUncommitted = true;
-        validate?.();
-        const newest = store.getPendingTransition();
-        if (JSON.stringify(newest) !== JSON.stringify(latest)) continue;
-        const fingerprint = publishContent === null ? undefined : contentFingerprint(publishContent);
-        // Both staged credentials and account selection commit in one transaction.
-        store.commitPendingTransition(fingerprint);
-        publishedUncommitted = false;
-        if (targetId) store.clearSyncConflict(targetId);
-        this.markSyncRecovered();
-        for (const accountId of latest.deleteAccountIds) {
-          if (accountId !== targetId) await fs.rm(this.accountDir(accountId), { recursive: true, force: true });
-        }
-        break;
-      }
-    } catch (error) {
-      if (publishedUncommitted) {
-        try {
-          await this.publishMainAuth(previousContent);
-        } catch (restoreError) {
-          throw new AggregateError([error, restoreError], "账号切换失败，恢复原 auth.json 也失败，请检查本地存储");
-        }
-      }
-      throw error;
-    }
-    this.onAccountsChanged?.({ syncStatus: this.syncStatus });
-  }
-
-  /** Stop file polling and close the SQLite handle after the final writeback. */
   async dispose(): Promise<void> {
     this.disposing = true;
+    await this.wakeBatches?.stop();
     const logins = [...this.activeLogins.values()];
     for (const login of logins) login.cancel();
-    await Promise.all(logins.map((login) => login.result)).catch((error) => this.setSyncError(error));
-    if (this.authDebounce) clearTimeout(this.authDebounce);
-    if (this.authPoll) clearInterval(this.authPoll);
-    if (this.quotaPoll) clearInterval(this.quotaPoll);
-    this.authWatcher?.close();
-    this.authWatcher = null;
-    this.authPoll = undefined;
-    this.quotaPoll = undefined;
-    this.quotaUsage.clear();
-    await Promise.allSettled(this.quotaQueries.values());
-    await this.flushFinalAuthWriteback().catch((error) => this.setSyncError(error));
-    this.authWatcherHealthy = false;
+    await Promise.allSettled(logins.map((login) => login.result));
+    await Promise.allSettled([...this.quotaQueries.values(), ...this.credentialRefreshes.values()]);
+    await Promise.allSettled([...this.accountWork.values(), ...this.wakeRequests.values()]);
     this.store?.close();
     this.store = undefined;
     this.initialized = false;
@@ -707,34 +312,26 @@ export class OpenAIAccountService {
     }
   }
 
-  /** Refresh on demand, deduplicated and serialized with credential publication/writeback. */
+  /** Refresh on demand; operations on the same account share one credential owner. */
   ensureAccountCredentials(accountId: string): Promise<void> {
+    if (isSharedCodexAccountId(accountId)) return this.sharedProvider().getTokens(accountId).then(() => undefined);
     const existing = this.credentialRefreshes.get(accountId);
     if (existing) return existing;
-    const work = this.authSyncQueue.then(() => this.ensureAccountCredentialsUnlocked(accountId));
-    this.authSyncQueue = work.then(() => undefined, () => undefined);
+    const work = this.runAccountWork(accountId, () => this.ensureAccountCredentialsUnlocked(accountId));
     this.credentialRefreshes.set(accountId, work);
     void work.finally(() => this.credentialRefreshes.delete(accountId)).catch(() => undefined);
     return work;
   }
 
-  async ensureActiveCredentials(): Promise<void> {
-    const id = await this.getActiveAccountId();
-    if (!id) throw new Error("未选择 ChatGPT Login 账号。");
-    await this.ensureAccountCredentials(id);
-    if (await this.getActiveAccountId() !== id || this.getPendingAccountId() !== undefined) {
-      throw new Error("当前账号已变更或正在切换，请重试。");
-    }
-  }
-
   /** External runtimes never receive refresh tokens or write their own auth.json. */
-  async getExternalChatGptTokens(accountId: string, previousAccessToken?: string): Promise<{
+  async getExternalChatGptTokens(accountId: string, previousAccessToken?: string, previousVersion?: string): Promise<{
     accessToken: string;
     chatgptAccountId: string;
     chatgptPlanType?: string;
   }> {
-    const work = this.authSyncQueue.then(async () => {
-      if (this.getStore().getActiveAccountId() === accountId) await this.reconcileMainAuth();
+    if (isSharedCodexAccountId(accountId)) return this.sharedProvider().getTokens(accountId, previousAccessToken);
+    const work = this.runAccountWork(accountId, async () => {
+      await this.ensureAccountCredentialsUnlocked(accountId);
       let account = await this.requireAccount(accountId);
       const read = (raw: string | null) => {
         if (!raw) throw new Error("账号没有登录凭据。");
@@ -748,39 +345,39 @@ export class OpenAIAccountService {
       let tokens = read(account.authJson);
       // A second waiter reuses a refresh already completed by the first. The existing
       // credential operation is the sole refresh-token owner for this account.
-      if (previousAccessToken && tokens.accessToken === previousAccessToken) {
+      if ((previousAccessToken && tokens.accessToken === previousAccessToken)
+        || (previousVersion && contentFingerprint(tokens.accessToken) === previousVersion)) {
         const original = account.authJson!;
         try {
           await this.withAccountClient(accountId, client => client.request("account/read", { refreshToken: true }, { timeoutMs: 30_000 }));
         } catch (error) {
           this.recordCredentialFailure(accountId, original, error);
-          this.onAccountsChanged?.({ syncStatus: this.syncStatus });
+          this.onAccountsChanged?.();
           throw error;
         }
         account = await this.requireAccount(accountId);
         tokens = read(account.authJson);
-        if (tokens.accessToken === previousAccessToken) throw new Error("Codex 尚未回写新的访问令牌，请重新登录或重试。");
+        if (tokens.accessToken === previousAccessToken || (previousVersion && contentFingerprint(tokens.accessToken) === previousVersion)) throw new Error("Codex 尚未回写新的访问令牌，请重新登录或重试。");
       }
       return { ...tokens, ...(account.quota?.planType ? { chatgptPlanType: account.quota.planType } : {}) };
     });
-    this.authSyncQueue = work.then(() => undefined, () => undefined);
     return work;
   }
 
   async getAccountProxyConfig(accountId: string): Promise<OpenAIAccountProxyConfig> {
+    if (isSharedCodexAccountId(accountId)) return { mode: "system" };
     const account = await this.requireAccount(accountId);
     return { mode: account.proxyMode, ...(account.proxyUrl ? { proxyUrl: account.proxyUrl } : {}) };
   }
 
   private async ensureAccountCredentialsUnlocked(accountId: string): Promise<void> {
-    if (this.getStore().getActiveAccountId() === accountId) await this.reconcileMainAuth();
     const account = await this.requireAccount(accountId);
     const state = this.accountAuthState(accountId, account.authJson);
     if (state === "configured") return;
     if (state !== "refreshable") throw new Error("账号需要重新登录：没有可刷新的凭据，或刷新凭据已明确失效。");
     const original = account.authJson!;
     this.refreshingAccounts.add(accountId);
-    this.onAccountsChanged?.({ syncStatus: this.syncStatus });
+    this.onAccountsChanged?.();
     try {
       await this.withAccountClient(accountId, async (client) => {
         await client.request("account/read", { refreshToken: true }, { timeoutMs: 30_000 });
@@ -796,18 +393,62 @@ export class OpenAIAccountService {
       throw error;
     } finally {
       this.refreshingAccounts.delete(accountId);
-      this.onAccountsChanged?.({ syncStatus: this.syncStatus });
+      this.onAccountsChanged?.();
     }
   }
 
-  /** List all accounts with their login status. */
+  saveWebAuth(accountId: string, auth: import("../shared/openai-account").OpenAIAccountWebAuth | undefined, error?: string): void {
+    this.getStore().saveWebAuth(accountId, auth, error);
+    this.onAccountsChanged?.();
+  }
+
+  /** Only local accounts can be published as a credential owner. */
+  async getShareableTokens(accountId: string, previousVersion?: string): Promise<SharedCodexTokens> {
+    if (isSharedCodexAccountId(accountId)) throw new Error("远端账号不能再次共享。");
+    const tokens = await this.getExternalChatGptTokens(accountId, undefined, previousVersion);
+    const expiry = decodeJwtExpiry(tokens.accessToken);
+    if (expiry === undefined || expiry * 1000 <= Date.now()) throw new Error("账号没有有效的访问令牌，请在主设备重新登录。");
+    return { ...tokens, expiresAt: expiry * 1000, version: contentFingerprint(tokens.accessToken) };
+  }
+
+  /** List all local and explicitly authorized remote accounts. */
   async listAccounts(): Promise<OpenAIAccount[]> {
-    return this.getStore().list().map((account) => {
-      const authState = this.accountAuthState(account.id, account.authJson);
+    const local = (await this.listLocalAccounts()).map(account => ({
+      ...account, sharedWithDeviceCount: this.sharedAccounts?.sharedDeviceCount?.(account.id) ?? 0,
+    }));
+    return [...local, ...(this.sharedAccounts?.listAccounts() ?? [])];
+  }
+
+  async listLocalAccounts(): Promise<OpenAIAccount[]> {
+    const store = this.getStore();
+    const rejectedFingerprints = store.listRejectedCredentialFingerprints();
+    const now = Date.now();
+    return store.list().map((account) => {
+      let authState: OpenAIAccount["authState"] = "missing";
       let lastLogin: string | undefined;
+      let quotaRefresh: ReturnType<OpenAIAccountService["quotaState"]>;
       if (account.authJson) {
-        const auth = JSON.parse(account.authJson) as { last_refresh?: unknown };
-        if (typeof auth.last_refresh === "string") lastLogin = auth.last_refresh;
+        const fingerprint = contentFingerprint(account.authJson);
+        const parsedAuth = parseAuthJson(account.authJson);
+        if (typeof parsedAuth.last_refresh === "string") lastLogin = parsedAuth.last_refresh;
+        if (rejectedFingerprints.get(account.id) === fingerprint) {
+          authState = "reauthorization_required";
+        } else if (this.refreshingAccounts.has(account.id)) {
+          authState = "refreshing";
+        } else {
+          const tokens = typeof parsedAuth.tokens === "object" && parsedAuth.tokens !== null
+            ? (parsedAuth.tokens as Record<string, unknown>)
+            : undefined;
+          const accessToken = (tokens?.access_token ?? parsedAuth.access_token) as string;
+          const expiresAt = decodeJwtExpiry(accessToken);
+          if (expiresAt !== undefined && expiresAt * 1000 <= now) {
+            const refreshToken = tokens?.refresh_token ?? parsedAuth.refresh_token;
+            authState = typeof refreshToken === "string" && refreshToken.trim() ? "refreshable" : "expired";
+          } else {
+            authState = "configured";
+          }
+        }
+        quotaRefresh = this.quotaRefreshPolicy.state(account.id, fingerprint);
       }
       const hasProfileData = Boolean(account.email || account.password || account.pickupUrl || account.twoFactorSecret);
       return {
@@ -815,6 +456,10 @@ export class OpenAIAccountService {
         name: account.name,
         createdAt: account.createdAt,
         isLoggedIn: authState === "configured",
+        webAuthState: account.webAuth
+          ? account.webAuth.expiresAt > now + 60_000 ? "configured" : "refreshable"
+          : account.webAuthError ? "reauthorization_required" : "missing",
+        ...(account.webAuthError ? { webAuthError: account.webAuthError } : {}),
         authState,
         hasProfileData,
         profileFields: { email: Boolean(account.email), password: Boolean(account.password), pickupUrl: Boolean(account.pickupUrl), twoFactorSecret: Boolean(account.twoFactorSecret) },
@@ -823,9 +468,11 @@ export class OpenAIAccountService {
         ...(account.proxyUrl ? { proxyUrl: account.proxyUrl } : {}),
         ...(lastLogin ? { lastLogin } : {}),
         ...(account.quota ? { quota: account.quota } : {}),
-        ...(this.quotaState(account.id, account.authJson) ? { quotaRefresh: this.quotaState(account.id, account.authJson)! } : {}),
+        ...(quotaRefresh ? { quotaRefresh } : {}),
         imageGenerationEnabled: account.imageGenerationEnabled ?? false,
         ...(account.imageQuota ? { imageQuota: account.imageQuota } : {}),
+        ...(account.subscription ? { subscription: account.subscription } : {}),
+        ...(account.resetCredits ? { resetCredits: account.resetCredits } : {}),
       };
     });
   }
@@ -841,7 +488,7 @@ export class OpenAIAccountService {
     }
     const account = this.getStore().create(input);
     await fs.mkdir(this.accountDir(account.id), { recursive: true });
-    this.onAccountsChanged?.({ syncStatus: this.syncStatus });
+    this.onAccountsChanged?.();
     const authState = this.accountAuthState(account.id, account.authJson);
     return {
       id: account.id,
@@ -860,29 +507,28 @@ export class OpenAIAccountService {
   /** Delete an account and its auth data. */
   async deleteAccount(accountId: string): Promise<void> {
     await this.requireAccount(accountId);
-    this.quotaRefreshPolicy.forget(accountId);
-    const store = this.getStore();
-    const activeId = store.getActiveAccountId();
-    const pending = store.getPendingTransition();
-    if (activeId === accountId) {
-      store.queueTransition(null, { deleteAccountId: accountId });
-    } else {
-      if (pending?.targetAccountId === accountId) {
-        if (pending.stagedAuth && pending.stagedAuth.accountId === activeId && activeId) {
-          store.queueTransition(activeId, { stagedAuth: pending.stagedAuth });
-        } else {
-          store.cancelPendingTransition();
-        }
-      }
-      store.delete(accountId);
-      await fs.rm(this.accountDir(accountId), { recursive: true, force: true });
-      this.markSyncRecovered();
+    const login = this.activeLogins.get(accountId);
+    if (login) {
+      login.cancel();
+      await login.result;
     }
-    this.onAccountsChanged?.({ syncStatus: this.syncStatus });
+    // Keep the account registered if filesystem cleanup fails so deletion can be retried.
+    // Chromium can finish a profile write after its final guest closes. Retry
+    // transient ENOTEMPTY/EBUSY filesystem errors; persistent failures still reject.
+    await fs.rm(this.accountDir(accountId), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    this.quotaRefreshPolicy.forget(accountId);
+    this.getStore().delete(accountId);
+    this.onAccountsChanged?.();
+  }
+
+  async getBrowserDataPath(accountId: string): Promise<string> {
+    await this.requireAccount(accountId);
+    return path.join(this.accountDir(accountId), "browser");
   }
 
   /** Check if an account has a valid auth.json. */
   async isAccountLoggedIn(accountId: string): Promise<boolean> {
+    if (isSharedCodexAccountId(accountId)) return this.sharedProvider().listAccounts().some(a => a.id === accountId && a.isLoggedIn);
     const account = await this.requireAccount(accountId);
     return this.accountAuthState(accountId, account.authJson) === "configured";
   }
@@ -913,7 +559,7 @@ export class OpenAIAccountService {
       const login = await startCodexBrowserLogin({
         executable: codexExecutable,
         codexHomeDir,
-        env: buildCodexProxyEnv(process.env, proxyEnvironment),
+        proxy: proxyEnvironment,
         onAuthenticated: async (signal) => {
           let saveError: unknown;
           for (let attempt = 0; attempt < 5; attempt += 1) {
@@ -929,7 +575,6 @@ export class OpenAIAccountService {
               if (attempt < 4) await new Promise((resolve) => setTimeout(resolve, 150));
             }
           }
-          this.setSyncError(saveError);
           throw saveError;
         },
       });
@@ -970,77 +615,8 @@ export class OpenAIAccountService {
 
   private async saveCredentialsAfterLogin(accountId: string, content: string): Promise<void> {
     parseAuthJson(content);
-    const store = this.getStore();
-    if (store.getActiveAccountId() === accountId) {
-      const pending = store.getPendingTransition();
-      store.queueTransition(pending ? pending.targetAccountId : accountId, { stagedAuth: { accountId, authJson: content } });
-    } else {
-      store.saveAuthJson(accountId, content);
-    }
-    this.onAccountsChanged?.({ syncStatus: this.syncStatus });
-  }
-
-  /** Get the currently active account ID. */
-  async getActiveAccountId(): Promise<string | null> {
-    return this.getStore().getActiveAccountId();
-  }
-
-  /** Keep auth.json bound to the requested account for an explicit account operation. */
-  async withActiveAccount<T>(accountId: string, operation: () => Promise<T>): Promise<T> {
-    const work = this.authSyncQueue.then(async () => {
-      await this.reconcileMainAuth();
-      if (
-        this.getStore().getActiveAccountId() !== accountId ||
-        this.getPendingAccountId() !== undefined ||
-        this.syncStatus.state !== "ok"
-      ) {
-        throw new Error("当前使用账号已变更或正在切换，请刷新后重试。");
-      }
-      await this.ensureAccountCredentialsUnlocked(accountId);
-      if (!(await this.getActiveStatus()).isLoggedIn) throw new Error("当前使用账号尚未登录。");
-      return operation();
-    });
-    // An operation error is not an auth synchronization error.
-    this.authSyncQueue = work.then(
-      () => undefined,
-      () => undefined,
-    );
-    return work;
-  }
-
-  /** Queue global selection for explicit publication by the runtime coordinator. */
-  async setActiveAccount(accountId: string | null): Promise<void> {
-    if (accountId) await this.requireAccount(accountId);
-    const pending = this.getStore().getPendingTransition();
-    if (accountId === this.getStore().getActiveAccountId() && pending && pending.targetAccountId !== accountId) {
-      if (pending.stagedAuth) {
-        this.getStore().queueTransition(accountId, { stagedAuth: pending.stagedAuth });
-      } else {
-        this.getStore().cancelPendingTransition();
-      }
-      this.onAccountsChanged?.({ syncStatus: this.syncStatus });
-      return;
-    }
-    if (accountId === this.getStore().getActiveAccountId() && !pending) return;
-    this.getStore().queueTransition(accountId);
-    this.onAccountsChanged?.({ syncStatus: this.syncStatus });
-  }
-
-  /** Get login status for the active account. */
-  async getActiveStatus(): Promise<OpenAIAccountStatus> {
-    const activeId = await this.getActiveAccountId();
-    if (!activeId) {
-      return { isLoggedIn: false, message: "未选择账号" };
-    }
-    const account = await this.requireAccount(activeId);
-    const authState = this.accountAuthState(activeId, account.authJson);
-    const isLoggedIn = authState === "configured";
-    if (!canUseOpenAIAccountCredentials({ isLoggedIn, authState })) {
-      return { isLoggedIn: false, authState, message: "账号需要登录" };
-    }
-    const mainAuth = await this.readFileOrNull(path.join(this.mainCodexDir, "auth.json"));
-    if (!mainAuth) return { isLoggedIn: false, authState: "missing", message: "auth.json 未同步" };
-    return { isLoggedIn, authState, message: isLoggedIn ? "已登录" : "已授权，访问令牌待刷新" };
+    this.getStore().saveAuthJson(accountId, content);
+    this.onAccountsChanged?.();
   }
 
   /** Manually set auth.json content for an account. */
@@ -1051,23 +627,25 @@ export class OpenAIAccountService {
     } catch (error) {
       return { success: false, message: error instanceof Error ? error.message : "auth.json 格式无效" };
     }
-    if (this.getStore().getActiveAccountId() === accountId) {
-      const pending = this.getStore().getPendingTransition();
-      this.getStore().queueTransition(pending ? pending.targetAccountId : accountId, { stagedAuth: { accountId, authJson: content } });
-    } else {
-      this.getStore().saveAuthJson(accountId, content);
-    }
-    this.onAccountsChanged?.({ syncStatus: this.syncStatus });
+    this.getStore().saveAuthJson(accountId, content);
+    this.onAccountsChanged?.();
     return { success: true, message: "auth.json 已保存" };
   }
 
   /** Get the raw auth.json content for an account. */
   async getAuthJsonContent(accountId: string): Promise<string | null> {
+    if (isSharedCodexAccountId(accountId)) throw new Error("共享账号的完整凭据仅保存在主设备，无法在本机导出。");
     await this.requireAccount(accountId);
     return this.getStore().getAuthJson(accountId);
   }
 
   async getAccountDetails(accountId: string): Promise<OpenAIAccountDetails> {
+    if (isSharedCodexAccountId(accountId)) {
+      const account = this.sharedProvider().listAccounts().find(a => a.id === accountId);
+      if (!account) throw new Error("共享账号不存在或已取消授权。");
+      return { id: account.id, name: account.name, proxyMode: "system", createdAt: account.createdAt,
+        updatedAt: account.createdAt, authJson: null, ...(account.quota ? { quota: account.quota } : {}) };
+    }
     const account = await this.requireAccount(accountId);
     const quotaRefresh = this.quotaState(account.id, account.authJson);
     return { ...account, ...(quotaRefresh ? { quotaRefresh } : {}) };
@@ -1105,62 +683,46 @@ export class OpenAIAccountService {
       throw new Error("手动代理模式需要填写代理地址。");
     }
     this.getStore().update(input);
-    this.onAccountsChanged?.({ syncStatus: this.syncStatus });
+    this.onAccountsChanged?.();
     return { success: true };
   }
 
   importAccounts(input: string): { added: number; updated: number } {
     const result = this.getStore().importProfiles(input);
-    this.onAccountsChanged?.({ syncStatus: this.syncStatus });
+    this.onAccountsChanged?.();
     return result;
   }
 
   async setImageGenerationEnabled(accountId: string, enabled: boolean): Promise<void> {
     await this.requireAccount(accountId);
     this.getStore().setImageGenerationEnabled(accountId, enabled);
-    this.onAccountsChanged?.({ syncStatus: this.syncStatus });
+    this.onAccountsChanged?.();
   }
 
   saveImageQuota(accountId: string, authJson: string, quota: OpenAIAccountImageQuota): void {
     this.getStore().saveImageQuota(accountId, authJson, quota);
-    this.onAccountsChanged?.({ syncStatus: this.syncStatus });
+    this.onAccountsChanged?.();
   }
 
-  async cancelPendingAccountSwitch(): Promise<{ success: boolean }> {
-    const store = this.getStore();
-    const pending = store.getPendingTransition();
-    const activeId = store.getActiveAccountId();
-    if (pending?.stagedAuth && pending.stagedAuth.accountId === activeId && pending.targetAccountId !== activeId) {
-      store.queueTransition(activeId, { stagedAuth: pending.stagedAuth });
-    } else {
-      store.cancelPendingTransition();
+  async listUltrafastModels(accountId: string): Promise<string[]> {
+    if (isSharedCodexAccountId(accountId)) {
+      throw new Error("共享账号无法从本机确认超快模式资格。");
     }
-    this.onAccountsChanged?.({ syncStatus: this.syncStatus });
-    return { success: true };
-  }
-
-  /** Quota/usage data for an OpenAI account. */
-  async getActiveProxyConfig(): Promise<OpenAIAccountProxyConfig> {
-    const activeId = await this.getActiveAccountId();
-    if (!activeId) return { mode: "system" };
-    const account = await this.requireAccount(activeId);
-    return {
-      mode: account.proxyMode,
-      ...(account.proxyMode === "manual" && account.proxyUrl ? { proxyUrl: account.proxyUrl.trim() } : {}),
-    };
-  }
-
-  async getActiveProxyUrl(): Promise<string | undefined> {
-    const config = await this.getActiveProxyConfig();
-    return config.mode === "manual" ? config.proxyUrl : undefined;
+    return this.runAccountWork(accountId, async () => {
+      await this.ensureAccountCredentialsUnlocked(accountId);
+      return this.withAccountClient(accountId, async (client) => {
+        const models = await listCodexModelCatalog(client, { modelProvider: "openai" });
+        return models.filter((model) => model.supportsUltrafast).map((model) => model.model);
+      });
+    });
   }
 
   queryQuota(accountId: string, reason: QuotaRefreshReason = "manual"): Promise<OpenAIAccountQuota> {
+    if (isSharedCodexAccountId(accountId)) return this.sharedProvider().queryQuota(accountId);
     const existing = this.quotaQueries.get(accountId);
     if (existing) return existing;
-    // Hold the auth queue until credential writeback finishes. Account switches
-    // must not publish this account's old refresh token while a query rotates it.
-    const work = this.authSyncQueue.then(async () => {
+    // Serialize credential operations until refreshed tokens are saved to SQLite.
+    const work = this.runAccountWork(accountId, async () => {
       const account = await this.requireAccount(accountId);
       if (!account.authJson) throw new Error("该账号没有登录凭据，请先登录。");
       const credentials = contentFingerprint(account.authJson);
@@ -1175,10 +737,30 @@ export class OpenAIAccountService {
       });
     });
     // An unavailable quota endpoint is not an auth-file synchronization error.
-    this.authSyncQueue = work.then(() => undefined, () => undefined);
     this.quotaQueries.set(accountId, work);
     void work.finally(() => this.quotaQueries.delete(accountId)).catch(() => undefined);
     return work;
+  }
+
+  async refreshAccountMetadata(
+    accountId: string,
+    read: (account: OpenAIAccountDetails, accessToken: string, chatgptAccountId: string) => Promise<OpenAIAccountMetadata>,
+  ): Promise<void> {
+    if (isSharedCodexAccountId(accountId)) throw new Error("请在主设备查询共享账号的订阅或重置卡。");
+    await this.runAccountWork(accountId, async () => {
+      await this.ensureAccountCredentialsUnlocked(accountId);
+      const account = await this.requireAccount(accountId);
+      const chatgptAccountId = account.authJson && readAuthAccountId(account.authJson);
+      if (!account.authJson || !chatgptAccountId) throw new Error("账号缺少 ChatGPT 登录凭据。");
+      const auth = parseAuthJson(account.authJson);
+      const tokens = auth.tokens as Record<string, unknown> | undefined;
+      const accessToken = (tokens?.access_token ?? auth.access_token) as string;
+      const metadata = await read(account, accessToken, chatgptAccountId);
+      if (!this.getStore().saveAccountMetadata(accountId, account.authJson, metadata)) {
+        throw new Error("查询期间账号凭据已变更，请重试。");
+      }
+      this.onAccountsChanged?.();
+    });
   }
 
   /** Assistant-only read capability. Never joins refresh, reconciliation, switching or writeback paths. */
@@ -1190,64 +772,6 @@ export class OpenAIAccountService {
       catch { authState = "invalid"; }
       return { accountId: account.id, label: account.name, authState, selectable: authState === "configured" };
     }), accounts);
-  }
-
-  /** Explicit global selection. No token renewal, model edits or generic settings access. */
-  async switchGlobalAccountFromAssistant(input: { accountId: string; expectedAccountId: string | null; revision: string }, signal: AbortSignal) {
-    let failureCode = "publication_failed";
-    let status: "applied" | "unchanged" | "failed" = "failed";
-    const operation = this.authSyncQueue.then(async () => {
-      const store = this.getStore();
-      const check = (condition: boolean, code: string) => {
-        if (!condition) { failureCode = code; throw new Error("Global account selection precondition failed."); }
-      };
-      signal.throwIfAborted();
-      check(!store.getPendingTransition(), "transition_pending");
-      check(store.getActiveAccountId() === input.expectedAccountId, "selection_changed");
-      const validateTarget = () => {
-        check(this.accountChoiceRevisionReadonly(input.accountId) === input.revision, "account_changed");
-        check(this.listAccountChoicesReadonly().some((a) => a.accountId === input.accountId && a.selectable), "login_required");
-      };
-      validateTarget();
-      if (input.accountId === input.expectedAccountId) return "unchanged" as const;
-      store.queueTransition(input.accountId);
-      const ownedTransition = JSON.stringify(store.getPendingTransition());
-      try {
-        await this.applyPendingTransitionUnlocked(() => {
-          signal.throwIfAborted();
-          check(store.getActiveAccountId() === input.expectedAccountId && JSON.stringify(store.getPendingTransition()) === ownedTransition, "selection_changed");
-          validateTarget();
-        });
-      } catch (error) {
-        // Never leave a failed assistant request queued for an unconfirmed retry.
-        // A newer transition owned by settings/login is left intact.
-        if (JSON.stringify(store.getPendingTransition()) === ownedTransition) store.cancelPendingTransition();
-        if (error instanceof AggregateError) failureCode = "restoration_failed";
-        if (failureCode === "publication_failed" || failureCode === "restoration_failed")
-          this.setSyncError(new Error("全局账号发布失败，请在账号设置检查本地凭据同步状态。"));
-        throw new Error("Global account selection failed.");
-      }
-      return "applied" as const;
-    });
-    // Serialize with the broker without letting raw exceptions reach sync-status UI.
-    this.authSyncQueue = operation.then(() => undefined, () => undefined);
-    try {
-      status = await operation;
-    } catch {
-      // Never pass filesystem, credential broker or database exception text to a model.
-      if (signal.aborted && failureCode !== "restoration_failed") failureCode = "cancelled";
-      this.onAccountsChanged?.({ syncStatus: this.syncStatus });
-    }
-    return { status, ...(status === "failed" ? { code: failureCode } : {}),
-      selectedAccountId: this.getStore().getActiveAccountId(),
-      ...(this.getPendingAccountId() !== undefined ? { pendingAccountId: this.getPendingAccountId() } : {}),
-      syncState: this.syncStatus.state };
-  }
-
-  /** Main-process race guard only. This fingerprint is never returned by assistant tools. */
-  accountChoiceRevisionReadonly(accountId: string): string | null {
-    const account = this.getStore().listReadonlyQuotaAccounts().find((item) => item.id === accountId);
-    return account ? contentFingerprint(JSON.stringify([account.name, account.authJson])) : null;
   }
 
   async queryAllAccountQuotasReadonly(source: "live" | "cache" = "live", signal?: AbortSignal) {
@@ -1324,17 +848,29 @@ export class OpenAIAccountService {
       this.recordCredentialFailure(accountId, before.authJson, error);
       throw displayedError;
     } finally {
-      this.onAccountsChanged?.({ syncStatus: this.syncStatus });
+      this.onAccountsChanged?.();
     }
   }
 
   /** Execute a reset and publish its required fresh read before releasing the auth queue. */
   async resetQuota<T>(accountId: string, operation: (client: CodexQuotaClient) => Promise<T>): Promise<T> {
-    return this.withActiveAccount(accountId, () => this.trackQuotaQuery(accountId, async () => {
+    const work = this.runAccountWork(accountId, async () => {
+      await this.ensureAccountCredentialsUnlocked(accountId);
+      return this.trackQuotaQuery(accountId, async () => {
       let result!: T;
-      await this.queryQuotaUnlocked(accountId, async (client) => { result = await operation(client); });
+      await this.queryQuotaUnlocked(accountId, async (client, _refreshToken, expectedAccountId) => {
+        const account = await this.requireAccount(accountId);
+        // Invalidate before dispatch: a lost response could still have consumed a credit.
+        if (account.authJson && readAuthAccountId(account.authJson) === expectedAccountId &&
+            account.resetCredits && this.getStore().saveAccountMetadata(accountId, account.authJson, { resetCredits: null })) {
+          this.onAccountsChanged?.();
+        }
+        result = await operation(client);
+      });
       return result;
-    }));
+      });
+    });
+    return work;
   }
 
   getWakeModel(): string | null {
@@ -1349,7 +885,7 @@ export class OpenAIAccountService {
     const existing = this.wakeRequests.get(accountId);
     if (existing) return existing;
     const modelId = this.getWakeModel();
-    const work = this.authSyncQueue.then(async () => {
+    const work = this.runAccountWork(accountId, async () => {
       await this.ensureAccountCredentialsUnlocked(accountId);
       let reply: string | undefined;
       let wakeFailure: { error: unknown } | undefined;
@@ -1375,7 +911,6 @@ export class OpenAIAccountService {
       if (reply === undefined) throw new Error("Codex 唤醒未收到回复。");
       return { reply };
     });
-    this.authSyncQueue = work.then(() => undefined, () => undefined);
     this.wakeRequests.set(accountId, work);
     void work.finally(() => this.wakeRequests.delete(accountId)).catch(() => undefined);
     return work;
@@ -1403,32 +938,17 @@ export class OpenAIAccountService {
     accountId: string,
     operation: (client: CodexQuotaClient, refreshToken: boolean, expectedAccountId: string) => Promise<T>,
   ): Promise<T> {
-    const active = this.getStore().getActiveAccountId() === accountId;
-    if (active) {
-      await this.reconcileMainAuth();
-      if (this.getPendingAccountId() !== undefined || this.syncStatus.state !== "ok") {
-        throw new Error("当前账号凭据正在更新、切换或同步失败，请稍后重试账号操作。");
-      }
-    }
     const account = await this.requireAccount(accountId);
     if (!account.authJson) throw new Error("该账号没有登录凭据，请先登录。");
     const chatgptAccountId = readAuthAccountId(account.authJson);
     if (!chatgptAccountId) throw new Error("账号凭据缺少 ChatGPT 账号身份，请重新登录。");
     const refreshToken = ["expired", "refreshable"].includes(this.readAuthState(account.authJson));
     let result: T;
-    if (active && this.getActiveQuotaClient) {
-      try {
-        const client = await this.getActiveQuotaClient();
-        result = await operation(client, refreshToken, chatgptAccountId);
-      } finally {
-        // A token refresh may have succeeded even if the later quota read failed.
-        await this.reconcileMainAuth();
-      }
-    } else {
+    {
       const executable = this.codexExecutableProvider();
       if (!executable) throw new Error("Codex CLI 未找到，无法访问账号。");
       const codexHomeDir = await fs.mkdtemp(path.join(this.accountsDir, `quota-${accountId}-`));
-      let bridge: { close: () => void } | undefined;
+      let bridge: SocksHttpBridge | undefined;
       let preserveCredentials = false;
       try {
         await fs.writeFile(path.join(codexHomeDir, "auth.json"), account.authJson, { mode: 0o600 });
@@ -1442,10 +962,14 @@ export class OpenAIAccountService {
           proxyUrl = `http://127.0.0.1:${socksBridge.port}`;
         }
         try {
-          result = await withIsolatedCodexAccountClient({
+          result = await this.runAccountClient({
             executable, codexHomeDir,
             proxy: proxyUrl ? { mode: "proxy", url: proxyUrl } : { mode: "direct" },
           }, (client) => operation(client, refreshToken, chatgptAccountId));
+        } catch (error) {
+          const failure = bridge?.getLastFailure();
+          if (!failure) throw error;
+          throw new Error(`${error instanceof Error ? error.message : String(error)}；最近一次代理桥接失败：${failure.destination}，${failure.phase}，${failure.code}：${failure.message}`, { cause: error });
         } finally {
           const updatedAuth = await this.readFileOrNull(path.join(codexHomeDir, "auth.json"));
           if (updatedAuth !== null && updatedAuth !== account.authJson) {
@@ -1454,8 +978,7 @@ export class OpenAIAccountService {
               if (readAuthAccountId(updatedAuth) !== chatgptAccountId) throw new Error("刷新后的账号身份不匹配");
               if (this.getStore().get(accountId)?.authJson !== account.authJson) throw new Error("查询期间账号凭据已变更");
               this.getStore().saveAuthJson(accountId, updatedAuth);
-              if (active) await this.reconcileMainAuth();
-              this.onAccountsChanged?.({ syncStatus: this.syncStatus });
+              this.onAccountsChanged?.();
             } catch (error) {
               preserveCredentials = true;
               throw new Error(`账号操作后的凭据保存失败，新凭据已保留在 ${codexHomeDir}：${error instanceof Error ? error.message : String(error)}`);

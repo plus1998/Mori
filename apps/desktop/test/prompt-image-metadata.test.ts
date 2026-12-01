@@ -32,3 +32,13 @@ test("accepts durable V2 attachments without a UI-only id", () => {
     },
   ]);
 });
+
+test("the shared Feed can request previews from durable references without inline bytes", () => {
+  const contentRef = `sha256:${"a".repeat(64)}`;
+  const attachment = { mediaType: "image/png", contentRef, byteLength: 80 };
+  const metadata = { promptImagePreviews: [attachment, { mediaType: "image/png", contentRef: "sha256:invalid" }] };
+  expect(readPromptImagePreviews(metadata)).toEqual([]);
+  expect(readPromptImagePreviews(metadata, true)).toEqual([
+    { ...attachment, id: `prompt-image:${contentRef}` },
+  ]);
+});

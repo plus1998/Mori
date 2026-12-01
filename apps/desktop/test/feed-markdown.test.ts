@@ -1,10 +1,68 @@
 import { expect, test } from "bun:test";
+import { composerReferenceToken } from "../src/shared/composer-references";
+import { parseWorkspaceFileReferenceHref } from "../src/renderer/workspace-file-reference";
 import {
   createFeedMarkdownDoc,
+  feedMarkdownSchema,
   isMermaidLang,
   markdownTableHeaderMinWidthCh,
   renderFeedMarkdownHtml,
 } from "../src/renderer/prosemirror/feed-markdown";
+
+test("user prompt markdown preserves inline references and code", () => {
+  const reference = { kind: "web_selection" as const, id: "selection-1", label: "页面", detail: "选区" };
+  const token = composerReferenceToken(reference);
+  const doc = createFeedMarkdownDoc(`**重点 ${token}**\n@file{/tmp/a b.ts}\n\`${token}\``, true);
+  const nodes: string[] = [];
+  let selectionId = "";
+  let filePath = "";
+  let codeText = "";
+  doc.descendants((node) => {
+    nodes.push(node.type.name);
+    if (node.type.name === "prompt_ref") selectionId = node.attrs.id;
+    if (node.type.name === "file_ref") filePath = node.attrs.path;
+    if (node.isText && node.marks.some((mark) => mark.type.name === "code")) codeText = node.text ?? "";
+  });
+  expect(selectionId).toBe(reference.id);
+  expect(filePath).toBe("/tmp/a b.ts");
+  expect(codeText).toBe(token);
+  expect(nodes).toContain("hard_break");
+  expect(renderFeedMarkdownHtml(`**重点** ${token}`, true)).toContain("<strong>重点</strong>");
+  expect(renderFeedMarkdownHtml(`**重点** ${token}`, true)).toContain("@页面");
+});
+
+test("user prompt markdown renders @multi_agents chip with SVG namespace and clean title", () => {
+  const reference = {
+    kind: "multi_agents" as const,
+    id: "6313659d-cf44-4e9f-99e3-ed23298ad695",
+    label: "Codex-Luna",
+    detail: "独立会话 · Coder1, Coder2 · 并发 10",
+  };
+  const token = composerReferenceToken(reference);
+  const doc = createFeedMarkdownDoc(`${token} 接入，你负责验收`, true);
+  let promptRefNode: import("prosemirror-model").Node | undefined;
+  doc.descendants((node) => {
+    if (node.type.name === "prompt_ref") promptRefNode = node;
+  });
+  expect(promptRefNode?.attrs).toMatchObject(reference);
+  const domSpec = feedMarkdownSchema.nodes.prompt_ref!.spec.toDOM!(promptRefNode!) as unknown[];
+  expect(domSpec[0]).toBe("span");
+  expect(domSpec[1]).toMatchObject({
+    "data-reference-kind": "multi_agents",
+    title: "Codex-Luna · 独立会话 · Coder1, Coder2 · 并发 10",
+  });
+  const svgSpec = domSpec[2] as unknown[];
+  expect(svgSpec[0]).toBe("http://www.w3.org/2000/svg svg");
+
+  const html = renderFeedMarkdownHtml(`${token} 接入，你负责验收`, true);
+  expect(html).toContain('data-reference-kind="multi_agents"');
+  expect(html).toContain("<svg ");
+  expect(html).toContain("@Codex-Luna");
+  expect(html).not.toContain("@multi_agents{");
+
+  const emptyDetailToken = composerReferenceToken({ ...reference, detail: "" });
+  expect(renderFeedMarkdownHtml(emptyDetailToken, true)).toContain('title="Codex-Luna"');
+});
 
 test("createFeedMarkdownDoc models paragraphs, code fences, and file refs", () => {
   const doc = createFeedMarkdownDoc(
@@ -28,6 +86,24 @@ test("createFeedMarkdownDoc recognizes @file attachment tokens", () => {
     }
   });
   expect(fileRefPath).toBe("/tmp/report.md");
+});
+
+test("Feed renders a local file URL with a line range as a workspace file reference", () => {
+  const text = "[speakerRoster.ts](file:///repo/src/server/service/speakerRoster.ts#L239-L426)";
+  for (const userPrompt of [false, true]) {
+    const doc = createFeedMarkdownDoc(text, userPrompt);
+    const ref = doc.firstChild?.firstChild;
+    expect(ref?.type.name).toBe("file_ref");
+    expect(ref?.attrs.href).toStartWith("eco-file:");
+    expect(parseWorkspaceFileReferenceHref(ref?.attrs.href)).toEqual({
+      path: "/repo/src/server/service/speakerRoster.ts",
+      line: 239,
+      endLine: 426,
+    });
+    const html = renderFeedMarkdownHtml(text, userPrompt);
+    expect(html).toContain("speakerRoster.ts (lines 239–426)");
+    expect(html).not.toContain('href="file:');
+  }
 });
 
 test("createFeedMarkdownDoc models GFM tables and blockquotes", () => {

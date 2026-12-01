@@ -6,6 +6,7 @@ import type { CodexMcpServerForConfigSync, EcoAgentRuntimeConfig } from "@eco/ru
 import {
   getCodexRuntimeClients,
   getGlobalCodexRuntimeLifecycle,
+  reapIdleCodexRuntimes,
   retainCodexRuntimeClient,
   stopGlobalCodexRuntimeLifecycle,
 } from "../src/main/codex-runtime-lifecycle";
@@ -13,12 +14,12 @@ import {
   configureCodexRuntimeRun,
   type EcoProviderForCodexCatalog,
   prepareCodexRuntime,
-  requestCodexAccountRuntimeRestart,
   scheduleCodexGlobalRuntimeRefresh,
   shutdownCodexGlobalRuntimeRefresh,
 } from "../src/main/codex-runtime-run";
 import type { CodexThreadMap } from "../src/main/codex-thread-map";
 import { resolveCodexThreadWebSearchPlan } from "../src/main/resolve-thread-web-search";
+import { CODEX_APP_SERVER_IDLE_TIMEOUT_MS } from "../src/shared/ipc";
 
 const realAppServerTest = process.env.ECO_CODEX_REAL_APP_SERVER_TEST === "1" ? test : test.skip;
 
@@ -145,8 +146,8 @@ realAppServerTest(
           ...(plan.backend === "native" ? {} : { webSearchOverride: "disabled" as const }),
         });
         expect(prepared.threadConfig?.web_search).toBe(enabled ? "live" : "disabled");
-        const client = getGlobalCodexRuntimeLifecycle()?.getClient();
-        if (!client) throw new Error("Missing native app-server");
+        const client = prepared.runtimeClient;
+        if (!client) throw new Error("Missing provider-bound native app-server");
         const result = await client.request<{ thread: { id: string } }>(
           threadId ? "thread/resume" : "thread/start",
           {
@@ -284,64 +285,6 @@ realAppServerTest(
 );
 
 realAppServerTest(
-  "unchanged gateway prepares during account publication and after its failure",
-  async () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), "eco-codex-account-gateway-"));
-    const previousExecutable = process.env.CODEX_EXECUTABLE;
-    process.env.CODEX_EXECUTABLE = path.resolve(import.meta.dir, "../node_modules/.bin/codex");
-    let providers: EcoProviderForCodexCatalog[] = [
-      {
-        id: "vendor",
-        name: "Offline fixture",
-        enabled: true,
-        apiCompat: "openai_responses",
-        models: [{ modelId: "probe" }],
-      },
-    ];
-    const publication = Promise.withResolvers<void>();
-    try {
-      configureCodexRuntimeRun({
-        ecoDataDir: root,
-        listProviders: () => providers,
-        threadMap: {} as CodexThreadMap,
-        appendConversationRuntimeEvent: () => {},
-        scheduleThreadRunProjectionUpdated: () => {},
-      });
-      await prepareCodexRuntime();
-      const client = getGlobalCodexRuntimeLifecycle()?.getClient();
-      requestCodexAccountRuntimeRestart("account");
-      scheduleCodexGlobalRuntimeRefresh({
-        beforePrepare: async () => {
-          await publication.promise;
-          throw new Error("account publication failed");
-        },
-      });
-      const gatewayInput = {
-        mainProviderId: "vendor",
-        mainModelId: "probe",
-        signal: AbortSignal.timeout(2_000),
-      };
-      const during = await prepareCodexRuntime(gatewayInput);
-      expect(during.runtimeClient).toBe(client);
-      const login = prepareCodexRuntime({ requiredProviderIds: ["openai"] });
-      publication.resolve();
-      await expect(login).rejects.toThrow("account publication failed");
-      expect((await prepareCodexRuntime(gatewayInput)).runtimeClient).toBe(client);
-      providers = providers.map((provider) => ({ ...provider, enabled: false }));
-      await expect(prepareCodexRuntime(gatewayInput)).rejects.toThrow("account publication failed");
-    } finally {
-      publication.resolve();
-      await shutdownCodexGlobalRuntimeRefresh();
-      await stopGlobalCodexRuntimeLifecycle();
-      if (previousExecutable === undefined) delete process.env.CODEX_EXECUTABLE;
-      else process.env.CODEX_EXECUTABLE = previousExecutable;
-      fs.rmSync(root, { recursive: true, force: true });
-    }
-  },
-  20_000,
-);
-
-realAppServerTest(
   "native idle thread releases its writer and resumes on a replacement",
   async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "eco-codex-native-handoff-"));
@@ -373,9 +316,9 @@ realAppServerTest(
         appendConversationRuntimeEvent: () => {},
         scheduleThreadRunProjectionUpdated: () => {},
       });
-      await prepareCodexRuntime();
-      const old = getGlobalCodexRuntimeLifecycle()?.getClient();
-      if (!old) throw new Error("Missing native app-server");
+      const prepare = () => prepareCodexRuntime({ mainProviderId: "vendor", mainModelId: "probe" });
+      const old = (await prepare()).runtimeClient;
+      if (!old) throw new Error("Missing provider-bound native app-server");
       releaseOld = retainCodexRuntimeClient(old);
       const started = await old.request<{ thread: { id: string } }>("thread/start", {
         cwd: root,
@@ -390,15 +333,26 @@ realAppServerTest(
       });
       contextWindowLimit = 131_072;
       scheduleCodexGlobalRuntimeRefresh();
-      await prepareCodexRuntime();
-      const current = getGlobalCodexRuntimeLifecycle()?.getClient();
-      if (!current || current === old) throw new Error("Missing replacement app-server");
+      const current = (await prepare()).runtimeClient;
+      if (!current || current === old) throw new Error("Missing provider-bound replacement app-server");
       const { handoffCodexRuntimeThread } = await import("../src/main/codex-runtime-lifecycle");
       await handoffCodexRuntimeThread(started.thread.id, current, AbortSignal.timeout(5_000));
       const resumed = await current.request<{ thread: { id: string } }>("thread/resume", {
         threadId: started.thread.id,
       });
       expect(resumed.thread.id).toBe(started.thread.id);
+      // Reclaim the current process, then prepare and resume the persisted conversation.
+      for (let attempt = 0; attempt < 3 && getCodexRuntimeClients().includes(current); attempt++) {
+        await Bun.sleep(50);
+        await reapIdleCodexRuntimes(Date.now() + CODEX_APP_SERVER_IDLE_TIMEOUT_MS + 1_000);
+      }
+      expect(getCodexRuntimeClients()).not.toContain(current);
+      const restarted = (await prepare()).runtimeClient;
+      if (!restarted || restarted === current) throw new Error("Idle app-server did not restart");
+      const afterIdle = await restarted.request<{ thread: { id: string } }>("thread/resume", {
+        threadId: started.thread.id,
+      });
+      expect(afterIdle.thread.id).toBe(started.thread.id);
     } finally {
       releaseOld?.();
       await shutdownCodexGlobalRuntimeRefresh();

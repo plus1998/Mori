@@ -71,6 +71,35 @@ test("resolveThreadRuntimeConfig validates full role routes and keeps route meta
   });
 });
 
+test("one provider routes models through their own protocol and endpoint", () => {
+  const settings = {
+    providers: [], routeProfiles: [], agentTemplates: [], mainAgentConfigs: [],
+    mainAgentPrompts: [], subagentOrchestrations: [],
+  };
+  const resolved = resolveThreadRuntimeConfig(settings, [provider("mixed")], [
+    {
+      role: "main", providerId: "mixed", modelId: "oai-model",
+      apiCompat: "openai_responses", baseUrl: "https://responses.test/v1",
+      requestPath: "", version: "v1",
+    },
+    {
+      role: "explore", providerId: "mixed", modelId: "claude-model",
+      apiCompat: "anthropic", baseUrl: "https://messages.test",
+      requestPath: "/anthropic", version: "v1",
+    },
+  ], { requireCompleteCodingRoutes: false });
+  expect(resolved.ok).toBe(true);
+  if (!resolved.ok) throw new Error(resolved.reason);
+  expect(resolved.routes[0]).toMatchObject({
+    apiCompat: "openai_responses",
+    provider: { baseUrl: "https://responses.test/v1", requestPath: "", apiCompat: "openai_responses" },
+  });
+  expect(resolved.routes[1]).toMatchObject({
+    apiCompat: "anthropic",
+    provider: { baseUrl: "https://messages.test", requestPath: "/anthropic", apiCompat: "anthropic" },
+  });
+});
+
 test("persisted planner routes resolve as main without changing the saved model", () => {
   const legacyRoutes = routes().map((route) => ({
     ...route,
@@ -327,4 +356,16 @@ test("resolveContextTokensByRole keeps a model window smaller than the global ca
   }
   const byRole = await resolveContextTokensByRole(resolved.routes, cache, 262_144);
   expect(byRole.main).toBe(128_000);
+});
+
+
+test("Login speed survives runtime resolution and both driver-route builders", () => {
+  const resolved = resolveThreadRuntimeConfig({} as never, [], [
+    { role: "main", providerId: "openai", modelId: "gpt-6.1-sol", serviceTier: "fast" },
+  ], { requireCompleteCodingRoutes: false });
+  expect(resolved.ok).toBe(true);
+  if (!resolved.ok) return;
+  expect(roleRoutesFromRuntime(resolved.routes)[0]?.serviceTier).toBe("fast");
+  expect(buildDriverRoutesFromRuntime(resolved.routes)[0]?.serviceTier).toBe("fast");
+  expect(buildDriverRoutes(resolved.routes.map(route => ({ ...route, aliasModelId: "alias" })))[0]?.serviceTier).toBe("fast");
 });

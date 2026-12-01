@@ -1,12 +1,18 @@
+import type { ConversationFeedWindow } from "./conversation-feed-window";
 import type { ConversationMessage } from "@eco/shared";
 import type { ComputerUseActionApprovalMode } from "./computer-use";
+import type { MoriAvatarSettings } from "./mori-avatar";
+import type { MoriPetActionOverrides } from "./mori-pet-actions";
 import type { ThreadSummary } from "./ipc";
 import type { OpenAIAccount } from "./openai-account";
 import type { ScheduleDefinition, ScheduleOccurrence } from "./scheduling";
 
+export type MoriMcpApprovalMode = "always_ask" | "always_allow";
+
 export interface MoriAssistantSettings {
   enabled: boolean;
   name: string;
+  avatar: MoriAvatarSettings | null;
   instructions: string;
   modelSource: "chatgpt" | "custom";
   providerId: string;
@@ -14,10 +20,17 @@ export interface MoriAssistantSettings {
   reasoningEffort: "low" | "medium" | "high";
   /** Ordered account pool used independently by the assistant's ChatGPT connection. */
   accountIds: string[];
+  /** Stable IDs of MCP servers explicitly assigned to Mori. */
+  mcpServerIds: string[];
+  /** Mori-only server permissions. Missing entries require confirmation for every call. */
+  mcpApprovalModes: Record<string, MoriMcpApprovalMode>;
+  /** Settings keys of user-level Skills explicitly assigned to Mori (SkillInfo.settingsKey). */
+  skillKeys: string[];
   autoSwitchAccounts: boolean;
   floatingEnabled: boolean;
   petKey: string;
   petSizes: Record<string, number>;
+  petActions: Record<string, MoriPetActionOverrides>;
   backgroundEnabled: boolean;
   shortcut: string;
   wechatEnabled: boolean;
@@ -37,6 +50,7 @@ export interface MoriAssistantState {
   draft: string;
   taskIds: string[];
   taskOrigins?: Record<string, { channel: "desktop" | "wechat"; messageId?: string }>;
+  wechatCompletionReceipts?: Record<string, string>;
   sourceByMessage: Record<string, "desktop" | "wechat" | "task" | "schedule">;
   ballPosition?: { x: number; y: number };
 }
@@ -65,12 +79,12 @@ export interface MoriAssistantSnapshot {
   activeThreadId?: string;
   schedules: ScheduleDefinition[];
   scheduledOccurrences: ScheduleOccurrence[];
-  globalAccountId?: string | null;
   settings: MoriAssistantSettings;
   sessions: MoriAssistantSession[];
   currentThreadId?: string;
   draft: string;
   messages: ConversationMessage[];
+  feed?: ConversationFeedWindow;
   hasMoreMessages: boolean;
   messageCursor?: string;
   sourceByMessage: MoriAssistantState["sourceByMessage"];
@@ -84,9 +98,11 @@ export interface MoriAssistantSnapshot {
   accounts: OpenAIAccount[];
   customProviders: MoriAssistantCustomProvider[];
   models: Array<{ id: string; label: string }>;
+  workspacePath: string;
   projects: string[];
   tasks: ThreadSummary[];
   computerUse: MoriComputerUseStatus;
+  mcpServers: Array<{ id: string; name: string; transport: string; available: boolean; reason?: string }>;
   wechat: {
     status: "disconnected" | "waiting" | "connected" | "error";
     qrContent?: string;
@@ -127,6 +143,7 @@ export const MORI_ASSISTANT_CHANNELS = {
   petImport: "mori-assistant:pet-import",
   petAsset: "mori-assistant:pet-asset",
   petLook: "mori-assistant:pet-look",
+  petPaused: "mori-assistant:pet-paused",
   petReaction: "mori-assistant:pet-reaction",
   petHitMap: "mori-assistant:pet-hit-map",
   petDragging: "mori-assistant:pet-dragging",
@@ -135,16 +152,21 @@ export const MORI_ASSISTANT_CHANNELS = {
 export const DEFAULT_MORI_ASSISTANT_SETTINGS: MoriAssistantSettings = {
   enabled: false,
   name: "Mori",
+  avatar: null,
   instructions: "使用中文，简洁清楚地回答。需要操作桌面端时使用提供的工具；只有工具执行成功后才能确认完成。",
   modelSource: "chatgpt",
   providerId: "",
   model: "gpt-6-luna",
   reasoningEffort: "high",
   accountIds: [],
+  mcpServerIds: [],
+  mcpApprovalModes: {},
+  skillKeys: [],
   autoSwitchAccounts: false,
   floatingEnabled: false,
   petKey: "",
   petSizes: {},
+  petActions: {},
   backgroundEnabled: false,
   shortcut: "CommandOrControl+Shift+M",
   wechatEnabled: false,

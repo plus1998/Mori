@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { CODEX_QUOTA_REFRESH_MS } from "../shared/codex-quota-refresh";
-import type { CodexQuotaClient } from "./codex-account-quota";
+import { codexQuotaReadParams, type CodexQuotaClient } from "./codex-account-quota";
 
 /** Internal main-process input, never returned by the tool. */
 export interface ReadonlyQuotaAccount {
@@ -40,6 +40,7 @@ const rpcBucket = z.object({
 });
 const rpcResponse = z.object({
   accountId: z.string(),
+  ordinaryUsageAllowed: z.boolean().nullish(),
   rateLimits: rpcBucket,
   rateLimitsByLimitId: z.record(z.string(), rpcBucket).nullish(),
 });
@@ -57,7 +58,7 @@ export interface WindowSummary {
   resetAt: number | null; // Unix seconds, unlike fetchedAt/checkedAt (milliseconds).
 }
 export interface BucketSummary { bucket: string; planType: string; windows: WindowSummary[] }
-export interface Snapshot { fetchedAt: number; buckets: BucketSummary[] }
+export interface Snapshot { fetchedAt: number; buckets: BucketSummary[]; ordinaryUsageAllowed?: boolean }
 
 function readTokens(raw: string | null): { accessToken: string; chatgptAccountId: string } {
   if (!raw) throw new ReadonlyQuotaError("missing_credentials");
@@ -87,7 +88,7 @@ export async function readReadonlyQuota(client: CodexQuotaClient, rawAuth: strin
   const tokens = readTokens(rawAuth);
   try {
     await client.request("account/login/start", { type: "chatgptAuthTokens", ...tokens }, { timeoutMs: 30_000 });
-    const raw = await client.request("account/rateLimits/read", undefined, { timeoutMs: 30_000 });
+    const raw = await client.request("account/rateLimits/read", codexQuotaReadParams, { timeoutMs: 30_000 });
     const parsed = rpcResponse.safeParse(raw);
     if (!parsed.success) {
       if (!raw || typeof raw !== "object" || !("accountId" in raw) || typeof raw.accountId !== "string")
@@ -106,7 +107,8 @@ export async function readReadonlyQuota(client: CodexQuotaClient, rawAuth: strin
       }),
     }));
     if (!buckets.length || buckets.every((bucket) => !bucket.windows.length)) throw new ReadonlyQuotaError("invalid_response");
-    return { fetchedAt: Date.now(), buckets };
+    const ordinaryUsageAllowed = parsed.data.ordinaryUsageAllowed;
+    return { fetchedAt: Date.now(), buckets, ...(ordinaryUsageAllowed == null ? {} : { ordinaryUsageAllowed }) };
   } catch (error) {
     throw safeError(error);
   }
@@ -193,6 +195,7 @@ export async function queryReadonlyAccountQuotas(input: {
       fetchedAt: snapshot?.fetchedAt ?? null,
       cachedAt: cache.snapshot?.fetchedAt ?? null,
       cacheStatus: cache.status,
+      ordinaryUsageAllowed: snapshot?.ordinaryUsageAllowed ?? null,
       ageSeconds: snapshot ? Math.max(0, Math.floor((Date.now() - snapshot.fetchedAt) / 1_000)) : null,
       buckets: snapshot?.buckets ?? [],
     });
@@ -206,7 +209,7 @@ export async function queryReadonlyAccountQuotas(input: {
       Object.assign(summary, {
         status: "error", error: { code: "account_changed", message: messages.account_changed },
         source: null, freshness: "unavailable", fetchedAt: null, cachedAt: null,
-        cacheStatus: "account_changed", ageSeconds: null, buckets: [],
+        cacheStatus: "account_changed", ageSeconds: null, ordinaryUsageAllowed: null, buckets: [],
       });
     } else if (summary.fetchedAt !== null) {
       summary.ageSeconds = Math.max(0, Math.floor((Date.now() - summary.fetchedAt) / 1_000));

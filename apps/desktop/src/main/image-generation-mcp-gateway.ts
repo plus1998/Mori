@@ -16,7 +16,8 @@ import {
 import type { McpSdkConfig } from "../shared/mcp";
 import { BrowserMcpAuthRegistry, createBrowserMcpControlSecret } from "./browser-mcp-auth";
 import { BrowserMcpToolClaimRouter } from "./browser-mcp-router";
-import { generateImagesToWorkspace, normalizeImageGenerationToolInput } from "./image-generation-client";
+import { generateImagesToWorkspace, normalizeImageGenerationToolInput, type ImagePayload } from "./image-generation-client";
+import type { ImageLibraryStore } from "./image-library-store";
 import type { ImageGenerationStore } from "./image-generation-store";
 import { buildEcoHttpCodexServer, buildEcoHttpInjection } from "./mcp-http-descriptor";
 import { handleMcpStreamableHttpRequest, type McpToolDefinition } from "./mcp-streamable-http";
@@ -35,6 +36,7 @@ export interface ImageGenerationMcpInjection {
 export interface ImageGenerationGatewayDeps {
   generateCodex?: Parameters<typeof generateImagesToWorkspace>[0]["generateCodex"];
   store: ImageGenerationStore;
+  library?: ImageLibraryStore;
   resolveWorkspacePath(threadId: string): string | undefined;
   resolveGenerationRoot(threadId: string): string | undefined;
   onArtifactChanged(artifact: ImageGenerationArtifact): void;
@@ -48,6 +50,53 @@ export class ImageGenerationMcpGateway {
   private port: number | undefined;
 
   constructor(private readonly deps: ImageGenerationGatewayDeps) {}
+
+  /** Import a result produced by Codex's native image_generation tool. */
+  async importCodexResult(input: {
+    threadId: string;
+    toolUseId?: string;
+    prompt?: string;
+    item: Record<string, unknown>;
+  }): Promise<ImageGenerationArtifact | undefined> {
+    const result = input.item.result && typeof input.item.result === "object" ? input.item.result as Record<string, unknown> : input.item;
+    const encoded = [
+      result.data,
+      result.result,
+      input.item.data,
+      typeof input.item.result === "string" ? input.item.result : undefined,
+    ].find((value) => typeof value === "string" && value.length > 0) as string | undefined;
+    if (!encoded) return undefined;
+    const bytes = Buffer.from(encoded.replace(/^data:[^;]+;base64,/, ""), "base64");
+    if (!bytes.length) return undefined;
+    const workspacePath = this.deps.resolveWorkspacePath(input.threadId)?.trim();
+    const generationRoot = this.deps.resolveGenerationRoot(input.threadId)?.trim();
+    if (!workspacePath || !generationRoot) return undefined;
+    const config = this.deps.store.getActiveClientConfig();
+    const artifact = this.deps.store.createArtifact({
+      threadId: input.threadId,
+      ...(input.toolUseId ? { toolUseId: input.toolUseId } : {}),
+      prompt: input.prompt?.trim() || "Codex 原生图片生成",
+      parameters: {},
+      config,
+      workspacePath,
+      generationRoot,
+    });
+    try {
+      const image = await this.deps.library?.saveGeneratedImage(
+        artifact,
+        { bytes, mimeType: "image/png" },
+        0,
+        `${artifact.id}.png`,
+      );
+      const completed = this.deps.store.completeArtifact(artifact.id, image ? [image] : []);
+      this.deps.onArtifactChanged(completed);
+      return completed;
+    } catch (error) {
+      const failed = this.deps.store.failArtifact(artifact.id, "native_import_failed", error instanceof Error ? error.message : String(error));
+      this.deps.onArtifactChanged(failed);
+      throw error;
+    }
+  }
 
   noteUpcomingTool(threadId: string, toolName?: string, toolUseId?: string): void {
     if (
@@ -183,7 +232,7 @@ export class ImageGenerationMcpGateway {
         {
           serverName: ECO_IMAGE_GENERATION_MCP_SERVER,
           instructions:
-            "Mori Creative Drawing. Create or edit images into the conversation work directory; every call requires user approval.",
+            "Mori Creative Drawing. Create or edit images, save originals to Mori’s image library and return temporary working copies; every call requires user approval.",
           listTools: async () => ({ tools: [imageGenerationToolDefinition()] }),
           callTool: async ({ name, arguments: args, authToken, signal }) =>
             this.executeToolCall(name, args, authToken, signal),
@@ -324,12 +373,21 @@ export class ImageGenerationMcpGateway {
     });
     this.deps.onArtifactChanged(artifact);
     try {
+      const library = this.deps.library;
       const images = await generateImagesToWorkspace({
         config,
         toolInput: normalized,
         generationRoot,
         threadDirectory: threadDirectoryName(threadId),
         workspacePath,
+        onAccountSelected: (account) => {
+          const updated = this.deps.store.recordArtifactAccount(artifact.id, account);
+          this.deps.onArtifactChanged(updated);
+        },
+        ...(library ? {
+          persistImage: (payload: ImagePayload, index: number, name: string) =>
+            library.saveGeneratedImage(artifact, payload, index, name),
+        } : {}),
         ...(this.deps.generateCodex ? { generateCodex: this.deps.generateCodex } : {}),
         ...(signal ? { signal } : {}),
       });
@@ -364,7 +422,7 @@ function imageGenerationToolDefinition(): McpToolDefinition {
   return {
     name: ECO_IMAGE_GENERATION_TOOL,
     description:
-      "Create or edit images with Mori's active Creative Drawing provider and save them into the current conversation work directory. Pass input_images for image-to-image edits when the active profile supports it. Every call requires user approval.",
+      "Create or edit images with Mori's active Creative Drawing provider and save originals automatically to Mori’s image library. Returned paths are independent temporary working copies. Pass input_images for image-to-image edits when the active profile supports it. Every call requires user approval.",
     inputSchema: {
       type: "object",
       additionalProperties: false,

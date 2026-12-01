@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:eco_mobile/core/models/conversation_v2_models.dart';
 import 'package:eco_mobile/core/models/thread_models.dart';
+import 'package:eco_mobile/core/models/plan_execution.dart';
 import 'package:eco_mobile/core/storage/conversation_v2_cache.dart';
 import 'package:eco_mobile/core/sync/conversation_v2_session.dart';
 import 'package:eco_mobile/core/sync/conversation_v2_sync_engine.dart';
@@ -29,6 +30,7 @@ void main() {
   var pending = const ConversationV2PendingInteractions();
   Future<ConversationV2PendingInteractions> Function()? reply;
   Object? actionError;
+  PlanExecutionTarget? approvedTarget;
   setUp(() async {
     final directory = await Directory.systemTemp.createTemp('eco-v2-session-');
     cache = ConversationV2Cache(
@@ -41,6 +43,7 @@ void main() {
     pending = const ConversationV2PendingInteractions();
     reply = null;
     actionError = null;
+    approvedTarget = null;
     controller = ConversationV2SessionController(
       conversationId: 'thread',
       cache: cache,
@@ -51,7 +54,10 @@ void main() {
           pending = const ConversationV2PendingInteractions();
           if (actionError != null) throw actionError!;
         },
-        approvePlan: () async {},
+        approvePlan: ({executionTarget}) async {
+          approvedTarget = executionTarget;
+          pending = const ConversationV2PendingInteractions();
+        },
         dismissPlan: () async {},
         submitClarification: (id, selections, {customInputIndices}) async {},
         dismissClarification: (id) async {},
@@ -63,6 +69,49 @@ void main() {
       await directory.delete(recursive: true);
     });
   });
+
+  test('history failures preserve the cursor and can be retried', () async {
+    remote.hasOlder = true;
+    remote.historyError = StateError('history unavailable');
+    await controller.start();
+    expect(controller.state.historyCursor, 'older-page');
+
+    await expectLater(controller.loadOlder(), throwsStateError);
+    expect(controller.state.error.toString(), contains('history unavailable'));
+    expect(controller.state.historyCursor, 'older-page');
+    expect(controller.state.hasOlder, isTrue);
+
+    remote.historyError = null;
+    await controller.loadOlder();
+    expect(remote.historyCursors, ['older-page', 'older-page']);
+    expect(controller.state.error, isNull);
+    expect(controller.state.hasOlder, isFalse);
+    expect(controller.state.historyCursor, isNull);
+  });
+
+  test(
+    'plan approval carries the explicit target through V2 and refreshes pending requests',
+    () async {
+      pending = const ConversationV2PendingInteractions(
+        plan: ThreadPendingPlan(
+          threadId: 'thread',
+          userPrompt: 'Do it',
+          analysis: '',
+          plan: 'Full plan',
+          workspacePath: '/repo',
+          worktreePath: '/repo',
+        ),
+      );
+      await controller.start();
+      const target = PlanExecutionTarget.subagent(
+        'coder',
+        additionalMessage: 'Keep the scope',
+      );
+      await controller.approvePlan(executionTarget: target);
+      expect(approvedTarget, same(target));
+      expect(controller.state.pendingPlan, isNull);
+    },
+  );
 
   test(
     'loads complete live MCP requests independently of run detail pages',
@@ -256,6 +305,9 @@ class _Remote implements ConversationV2Remote {
   List<ConversationV2Detail> bootstrapDetails = [];
   int snapshotSeq = 0;
   int syncCalls = 0;
+  bool hasOlder = false;
+  Object? historyError;
+  final historyCursors = <String?>[];
   final effects = <Map<String, dynamic>>[];
   @override
   Future<ConversationV2Capabilities> capabilities() async =>
@@ -282,9 +334,31 @@ class _Remote implements ConversationV2Remote {
     runs: [],
     tools: [],
     details: bootstrapDetails,
-    olderCursor: null,
-    hasOlder: false,
+    olderCursor: hasOlder ? 'older-page' : null,
+    hasOlder: hasOlder,
   );
+
+  @override
+  Future<ConversationV2MessagePage> messagesPage(
+    String conversationId, {
+    String? beforeCursor,
+    int limit = 30,
+    int maxBytes = 512 * 1024,
+  }) async {
+    historyCursors.add(beforeCursor);
+    if (historyError != null) throw historyError!;
+    return ConversationV2MessagePage(
+      protocolVersion: 2,
+      storeEpoch: 'epoch',
+      conversationId: conversationId,
+      readSeq: snapshotSeq,
+      historyRevision: 0,
+      messages: const [],
+      nextCursor: null,
+      hasMore: false,
+    );
+  }
+
   @override
   Future<ConversationV2Head> head(String conversationId) async =>
       ConversationV2Head(

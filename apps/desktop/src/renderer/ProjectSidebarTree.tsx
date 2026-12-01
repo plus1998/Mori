@@ -1,4 +1,5 @@
 import {
+  ChevronRight,
   Folder,
   FolderOpen,
   Home,
@@ -9,19 +10,38 @@ import {
   Pin,
   PinOff,
   RotateCcw,
+  Share2,
   Terminal,
   Trash2,
 } from "lucide-react";
-import { type DragEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  type DragEvent,
+  type CSSProperties,
+  type FocusEvent,
+  type MouseEvent as ReactMouseEvent,
+  memo,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import type { ThreadSummary } from "../shared/ipc";
+import type { MultiAgentsSnapshot } from "../shared/multi-agents";
+import { MULTI_AGENTS_STATUS_LABELS } from "../shared/multi-agents";
+import { groupSidebarThreads } from "./multi-agents-sidebar";
 import type { AppLocale } from "../shared/locale";
+import type { PlanExecutionStatus } from "../shared/plan-execution";
 import { ICON_SIZE, ICON_STROKE } from "./icon-metrics";
 import { coreDisplayName, coreIconSrc } from "./SidebarCoreSelector";
-import type { ProjectReorderPosition } from "./project-sidebar-order";
+import { PROJECT_DRAG_MIME, type ProjectReorderPosition } from "./project-sidebar-order";
 import { formatRelativeTime } from "./relative-time";
-
-const PROJECT_DRAG_MIME = "application/x-eco-project-path";
+import { OverflowFadeText } from "./OverflowFadeText";
+import { useSidebarPlanExecutions } from "./sidebar-plan-executions";
+import { startConversationReferenceDrag } from "./conversation-reference-drag";
+import { type ContextMenuBox, contextMenuBoxForPoint } from "./context-menu-layout";
 
 export interface ProjectTreeItem {
   project: { path: string; name: string; pinned?: boolean; isHome?: boolean };
@@ -32,6 +52,7 @@ export interface ProjectTreeItem {
 }
 
 interface ProjectSidebarTreeProps {
+  multiAgentsSnapshot?: MultiAgentsSnapshot;
   projectTree: ProjectTreeItem[];
   currentProjectPath: string | undefined;
   activeThreadId: string | undefined;
@@ -41,16 +62,18 @@ interface ProjectSidebarTreeProps {
   draftThreadIds?: ReadonlySet<string>;
   onSwitchProject: (path: string) => void;
   onSelectThread: (thread: ThreadSummary) => void;
+  onShareThread?: (thread: ThreadSummary) => void;
   onToggleProjectCollapsed: (path: string) => void;
   onExpandProjectThreads: (path: string) => void;
   onReorderProjects: (draggedPath: string, targetPath: string, position: ProjectReorderPosition) => void;
   onOpenProjectPath: (path: string) => Promise<void>;
+  onOpenProjectFolder?: ((path: string) => void) | undefined;
   onPinProject: (path: string) => void;
   onUnpinProject: (path: string) => void;
   onRemoveProject: (path: string) => void;
   onRenameProject: (path: string, name: string) => void;
   onResetProjectName: (path: string) => void;
-  onOpenTerminalSettings?: (path: string, name: string) => void;
+  onOpenTerminalSettings?: ((path: string, name: string) => void) | undefined;
   customProjectNames?: Readonly<Record<string, string>> | undefined;
   onPinThread: (threadId: string) => void;
   onUnpinThread: (threadId: string) => void;
@@ -74,7 +97,51 @@ function resolveDropPosition(event: DragEvent, element: HTMLElement): ProjectReo
   return offsetY < rect.height / 2 ? "before" : "after";
 }
 
-export function ProjectSidebarTree({
+// App also renders streamed conversation content. Keep its changing callback
+// identities outside the memoized tree, while dispatching to the latest committed
+// handlers so project/thread actions never capture stale application state.
+export function ProjectSidebarTree(props: ProjectSidebarTreeProps) {
+  const latest = useRef(props);
+  useLayoutEffect(() => {
+    latest.current = props;
+  });
+  const actions = useMemo(() => ({
+    onSwitchProject: (path: string) => latest.current.onSwitchProject(path),
+    onSelectThread: (thread: ThreadSummary) => latest.current.onSelectThread(thread),
+    onShareThread: (thread: ThreadSummary) => latest.current.onShareThread?.(thread),
+    onToggleProjectCollapsed: (path: string) => latest.current.onToggleProjectCollapsed(path),
+    onExpandProjectThreads: (path: string) => latest.current.onExpandProjectThreads(path),
+    onReorderProjects: (from: string, to: string, position: ProjectReorderPosition) =>
+      latest.current.onReorderProjects(from, to, position),
+    onOpenProjectPath: (path: string) => latest.current.onOpenProjectPath(path),
+    onOpenProjectFolder: (path: string) => {
+      latest.current.onOpenProjectFolder?.(path);
+    },
+    onPinProject: (path: string) => latest.current.onPinProject(path),
+    onUnpinProject: (path: string) => latest.current.onUnpinProject(path),
+    onRemoveProject: (path: string) => latest.current.onRemoveProject(path),
+    onRenameProject: (path: string, name: string) => latest.current.onRenameProject(path, name),
+    onResetProjectName: (path: string) => latest.current.onResetProjectName(path),
+    onOpenTerminalSettings: (path: string, name: string) =>
+      latest.current.onOpenTerminalSettings?.(path, name),
+    onPinThread: (id: string) => latest.current.onPinThread(id),
+    onUnpinThread: (id: string) => latest.current.onUnpinThread(id),
+    onDeleteThread: (thread: ThreadSummary) => latest.current.onDeleteThread(thread),
+  }), []);
+  return (
+    <MemoizedProjectSidebarTree
+      {...props}
+      {...actions}
+      onOpenTerminalSettings={props.onOpenTerminalSettings ? actions.onOpenTerminalSettings : undefined}
+      onOpenProjectFolder={props.onOpenProjectFolder ? actions.onOpenProjectFolder : undefined}
+    />
+  );
+}
+
+const MemoizedProjectSidebarTree = memo(ProjectSidebarTreeView);
+
+function ProjectSidebarTreeView({
+  multiAgentsSnapshot,
   projectTree,
   currentProjectPath,
   activeThreadId,
@@ -84,10 +151,12 @@ export function ProjectSidebarTree({
   draftThreadIds,
   onSwitchProject,
   onSelectThread,
+  onShareThread,
   onToggleProjectCollapsed,
   onExpandProjectThreads,
   onReorderProjects,
   onOpenProjectPath,
+  onOpenProjectFolder,
   onPinProject,
   onUnpinProject,
   onRemoveProject,
@@ -103,13 +172,37 @@ export function ProjectSidebarTree({
   pendingPlanThreadIds,
 }: ProjectSidebarTreeProps) {
   const { t, i18n } = useTranslation();
+  const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => new Set());
+  const expandedForSelection = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!activeThreadId) return;
+    const group = multiAgentsSnapshot?.groups?.find(group => group.children.some(child => child.id === activeThreadId));
+    if (group && expandedForSelection.current !== activeThreadId) {
+      expandedForSelection.current = activeThreadId;
+      setExpandedGroups(current => current.has(group.source.id) ? current : new Set([...current, group.source.id]));
+    }
+  }, [activeThreadId, multiAgentsSnapshot?.groups]);
+  const planSourceIdsKey = JSON.stringify(
+    projectTree.flatMap((project) => project.collapsed ? [] : project.visibleThreads
+      .filter((thread) => thread.status === "awaiting_plan" || pendingPlanThreadIds?.has(thread.id))
+      .map((thread) => thread.id),
+    ).sort(),
+  );
+  const planExecutions = useSidebarPlanExecutions(planSourceIdsKey);
   const locale = (i18n.resolvedLanguage ?? i18n.language) as AppLocale;
   const [fileDropActive, setFileDropActive] = useState(false);
   const [draggingPath, setDraggingPath] = useState<string>();
   const [dropTarget, setDropTarget] = useState<{ path: string; position: ProjectReorderPosition }>();
   const [openMenuPath, setOpenMenuPath] = useState<string>();
+  const [threadContextMenu, setThreadContextMenu] = useState<{
+    thread: ThreadSummary;
+    x: number;
+    y: number;
+  }>();
   const [renamingPath, setRenamingPath] = useState<string>();
   const [renameDraft, setRenameDraft] = useState("");
+  const [threadTooltip, setThreadTooltip] = useState<{ thread: ThreadSummary; projectName: string; top: number; left: number }>();
+  const tooltipTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
   const renameDraftRef = useRef("");
   const renameInputRef = useRef<HTMLInputElement>(null);
   const dragCounterRef = useRef(0);
@@ -127,11 +220,48 @@ export function ProjectSidebarTree({
     }
   }, [renamingPath]);
 
+  function hideThreadTooltip() {
+    clearTimeout(tooltipTimerRef.current);
+    setThreadTooltip(undefined);
+  }
+
+  function showThreadTooltip(
+    event: ReactMouseEvent<HTMLButtonElement> | FocusEvent<HTMLButtonElement>,
+    thread: ThreadSummary,
+    projectName: string,
+    delay: number,
+  ) {
+    clearTimeout(tooltipTimerRef.current);
+    const rect = event.currentTarget.getBoundingClientRect();
+    const top = Math.max(8, Math.min(rect.top, window.innerHeight - 88));
+    const left = Math.max(8, Math.min(rect.right + 12, window.innerWidth - 328));
+    tooltipTimerRef.current = setTimeout(() => setThreadTooltip({ thread, projectName, top, left }), delay);
+  }
+
+  useEffect(() => {
+    const hide = () => hideThreadTooltip();
+    window.addEventListener("scroll", hide, true);
+    window.addEventListener("resize", hide);
+    return () => {
+      clearTimeout(tooltipTimerRef.current);
+      window.removeEventListener("scroll", hide, true);
+      window.removeEventListener("resize", hide);
+    };
+  }, []);
+
   function startRenameProject(projectPath: string, currentName: string) {
     renameDraftRef.current = currentName;
     setRenameDraft(currentName);
     setRenamingPath(projectPath);
     setOpenMenuPath(undefined);
+  }
+
+  function handleThreadContextMenu(event: ReactMouseEvent<HTMLElement>, thread: ThreadSummary) {
+    event.preventDefault();
+    event.stopPropagation();
+    hideThreadTooltip();
+    setOpenMenuPath(undefined);
+    setThreadContextMenu({ thread, x: event.clientX, y: event.clientY });
   }
 
   function commitRenameProject() {
@@ -164,19 +294,21 @@ export function ProjectSidebarTree({
   }, [revealTarget, revealThreadVisible]);
 
   useEffect(() => {
-    if (!openMenuPath) {
+    if (!openMenuPath && !threadContextMenu) {
       return;
     }
     const closeOnOutsideClick = (event: MouseEvent) => {
       const target = event.target;
-      if (target instanceof Element && target.closest(".sidebar-menu-wrap")) {
+      if (target instanceof Element && target.closest(".sidebar-menu-wrap, .thread-context-menu")) {
         return;
       }
       setOpenMenuPath(undefined);
+      setThreadContextMenu(undefined);
     };
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         setOpenMenuPath(undefined);
+        setThreadContextMenu(undefined);
       }
     };
     document.addEventListener("mousedown", closeOnOutsideClick);
@@ -185,7 +317,20 @@ export function ProjectSidebarTree({
       document.removeEventListener("mousedown", closeOnOutsideClick);
       document.removeEventListener("keydown", closeOnEscape);
     };
-  }, [openMenuPath]);
+  }, [openMenuPath, threadContextMenu]);
+
+  useEffect(() => {
+    if (!threadContextMenu) return;
+    const close = () => setThreadContextMenu(undefined);
+    window.addEventListener("resize", close);
+    window.addEventListener("blur", close);
+    window.addEventListener("scroll", close, true);
+    return () => {
+      window.removeEventListener("resize", close);
+      window.removeEventListener("blur", close);
+      window.removeEventListener("scroll", close, true);
+    };
+  }, [threadContextMenu]);
 
   function clearFileDropState() {
     dragCounterRef.current = 0;
@@ -252,11 +397,9 @@ export function ProjectSidebarTree({
   }
 
   function handleProjectDragStart(event: DragEvent<HTMLElement>, projectPath: string, isHome?: boolean) {
-    if (isHome) {
-      return;
-    }
     event.dataTransfer.setData(PROJECT_DRAG_MIME, projectPath);
-    event.dataTransfer.effectAllowed = "move";
+    // The Home project stays fixed in the sidebar but can still be referenced.
+    event.dataTransfer.effectAllowed = isHome ? "copy" : "copyMove";
     setDraggingPath(projectPath);
   }
 
@@ -266,18 +409,15 @@ export function ProjectSidebarTree({
   }
 
   function handleProjectRowDragOver(event: DragEvent<HTMLElement>, projectPath: string, isHome?: boolean) {
-    if (!isInternalProjectDrag(event) || isHome) {
-      return;
-    }
-    const draggedPath = event.dataTransfer.getData(PROJECT_DRAG_MIME);
-    if (draggedPath && projectTree.some(({ project }) => project.isHome && project.path === draggedPath)) {
+    if (!isInternalProjectDrag(event) || isHome || event.dataTransfer.effectAllowed === "copy") {
       return;
     }
     event.preventDefault();
     event.stopPropagation();
     event.dataTransfer.dropEffect = "move";
     const position = resolveDropPosition(event, event.currentTarget);
-    setDropTarget({ path: projectPath, position });
+    setDropTarget((current) => current?.path === projectPath && current.position === position
+      ? current : { path: projectPath, position });
   }
 
   function handleProjectRowDrop(event: DragEvent<HTMLElement>, projectPath: string, isHome?: boolean) {
@@ -307,7 +447,7 @@ export function ProjectSidebarTree({
   if (fileDropActive) {
     treeClassNames.push("project-tree-drop-target");
   }
-  if (openMenuPath) {
+  if (openMenuPath || threadContextMenu) {
     treeClassNames.push("project-tree-menu-open");
   }
 
@@ -350,10 +490,14 @@ export function ProjectSidebarTree({
             aria-label={t("projectTree.dragArea", { name: project.name })}
             className={projectMainClassNames.join(" ")}
             data-project-path={project.path}
-            draggable={!project.isHome}
+            draggable={renamingPath !== project.path}
             onDragStart={(event) => handleProjectDragStart(event, project.path, project.isHome)}
             onDragEnd={handleProjectDragEnd}
             onDragOver={(event) => handleProjectRowDragOver(event, project.path, project.isHome)}
+            onDragLeave={(event) => {
+              if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
+              setDropTarget((current) => current?.path === project.path ? undefined : current);
+            }}
             onDrop={(event) => handleProjectRowDrop(event, project.path, project.isHome)}
           >
             {renamingPath === project.path ? (
@@ -393,19 +537,20 @@ export function ProjectSidebarTree({
                 }
                 onClick={() => onToggleProjectCollapsed(project.path)}
               >
+                <span className="project-group-icon" aria-hidden>
+                  {project.isHome ? (
+                    <Home size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />
+                  ) : (
+                    <Folder size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />
+                  )}
+                  <ChevronRight size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className="project-group-disclosure" />
+                </span>
+                <OverflowFadeText className="project-group-title">{project.name}</OverflowFadeText>
                 {project.pinned && !project.isHome ? (
                   <span className="project-pin-indicator" title={t("projectTree.pinned")} aria-hidden>
-                    <Pin size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />
+                    <Pin size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />
                   </span>
                 ) : null}
-                {project.isHome ? (
-                  <Home size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />
-                ) : collapsed ? (
-                  <Folder size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />
-                ) : (
-                  <FolderOpen size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />
-                )}
-                <span>{project.name}</span>
               </button>
             )}
             <span
@@ -457,6 +602,14 @@ export function ProjectSidebarTree({
                           onResetProjectName(project.path);
                           setOpenMenuPath(undefined);
                         }}
+                        {...(onOpenProjectFolder
+                          ? {
+                              onOpenProjectFolder: () => {
+                                setOpenMenuPath(undefined);
+                                onOpenProjectFolder(project.path);
+                              },
+                            }
+                          : {})}
                         onRemove={() => {
                           onRemoveProject(project.path);
                           setOpenMenuPath(undefined);
@@ -484,22 +637,31 @@ export function ProjectSidebarTree({
         {!collapsed ? (
           projectThreads.length > 0 ? (
             <>
-              {visibleThreads.map((thread) => {
-                const isThreadBusy = thread.status === "running" || thread.status === "queued";
+              {groupSidebarThreads(visibleThreads, projectThreads, multiAgentsSnapshot?.groups ?? [], expandedGroups).map(({ thread, depth, childCount }) => {
+                const multiRun = multiAgentsSnapshot?.runs.find(run => run.sourceThreadId === thread.id);
+                const memberTask = multiAgentsSnapshot?.runs.flatMap(run => run.tasks).find(task => task.threadId === thread.id);
+                const execution = planExecutions[thread.id];
+                const displayStatus = sidebarThreadStatus(thread, execution?.status);
+                const isThreadBusy = displayStatus === "running" || displayStatus === "queued";
                 const isThreadAwaitingApproval = isThreadWaitingForApproval(thread, {
                   hasPendingBashApproval: pendingBashApprovalThreadIds?.has(thread.id) === true,
                   hasPendingPlan: pendingPlanThreadIds?.has(thread.id) === true,
+                  ...(execution?.status ? { planExecutionStatus: execution.status } : {}),
                 });
+                const executionError = execution?.error
+                  ? t("planExecution.loadFailed", { detail: execution.error }) : undefined;
                 const isThreadUnread = unreadThreadIds.has(thread.id);
                 const hasThreadStatusIndicator =
                   isThreadAwaitingApproval ||
                   isThreadBusy ||
-                  thread.status === "failed" ||
-                  thread.status === "blocked" ||
+                  executionError ||
+                  displayStatus === "failed" ||
+                  displayStatus === "blocked" ||
                   isThreadUnread;
                 const isThreadPinned = pinnedThreadIds.has(thread.id);
                 const rowClassName = [
                   "chat-item-row",
+                  depth ? "is-multi-agents-child" : "",
                   activeThreadId === thread.id ? "active" : "",
                   isThreadPinned ? "is-thread-pinned" : "",
                 ]
@@ -507,17 +669,31 @@ export function ProjectSidebarTree({
                   .join(" ");
 
                 return (
-                  <div key={thread.id} className={rowClassName} data-thread-id={thread.id}>
-                    <button type="button" className="chat-item nested" onClick={() => onSelectThread(thread)}>
-                      {thread.coreKind ? (
-                        <img
-                          className="chat-item-core-icon"
-                          src={coreIconSrc(thread.coreKind)}
-                          alt={coreDisplayName(thread.coreKind)}
-                        />
-                      ) : null}
+                  <div
+                    key={thread.id}
+                    className={rowClassName}
+                    data-thread-id={thread.id}
+                    onContextMenu={(event) => handleThreadContextMenu(event, thread)}
+                  >
+                    {childCount > 0 ? <button type="button" className="multi-agents-group-toggle" aria-label={`${expandedGroups.has(thread.id) ? "收起" : "展开"}执行会话`} aria-expanded={expandedGroups.has(thread.id)} onClick={() => setExpandedGroups(current => { const next = new Set(current); if (next.has(thread.id)) next.delete(thread.id); else next.add(thread.id); return next; })}><ChevronRight size={13} style={{ transform: expandedGroups.has(thread.id) ? "rotate(90deg)" : undefined }} /></button> : null}
+                    <button
+                      type="button"
+                      className="chat-item nested"
+                      draggable
+                      onDragStart={(event) => {
+                        hideThreadTooltip();
+                        startConversationReferenceDrag(event.dataTransfer, thread);
+                      }}
+                      aria-describedby={threadTooltip?.thread.id === thread.id ? "sidebar-thread-tooltip" : undefined}
+                      onMouseEnter={(event) => showThreadTooltip(event, thread, project.name, 500)}
+                      onMouseLeave={hideThreadTooltip}
+                      onFocus={(event) => showThreadTooltip(event, thread, project.name, 0)}
+                      onBlur={hideThreadTooltip}
+                      onClick={() => { hideThreadTooltip(); onSelectThread(thread); }}
+                    >
                       <span className="chat-item-title-row">
-                        <span className="chat-item-title">{thread.title}</span>
+                        <OverflowFadeText className="chat-item-title">{thread.title}</OverflowFadeText>
+                        {childCount > 0 ? <span className="multi-agents-group-progress" title={multiRun ? MULTI_AGENTS_STATUS_LABELS[multiRun.status] : "关联的计划执行会话"}>{multiRun ? `${multiRun.tasks.filter(task => task.status === "succeeded").length}/${multiRun.tasks.length} · ${MULTI_AGENTS_STATUS_LABELS[multiRun.status]}${multiRun.tasks.some(task => task.error || task.status === "failed" || task.status === "blocked") ? " · 需处理" : ""}` : `${childCount} 个执行会话`}</span> : memberTask ? <span className="multi-agents-group-progress">{MULTI_AGENTS_STATUS_LABELS[memberTask.status]}</span> : null}
                         {draftThreadIds?.has(thread.id) ? (
                           <span className="chat-item-draft" title={t("projectTree.draftHint")}>
                             {t("projectTree.draft")}
@@ -526,7 +702,9 @@ export function ProjectSidebarTree({
                       </span>
                       {hasThreadStatusIndicator ? (
                         <span className="chat-item-meta">
-                          {isThreadAwaitingApproval ? (
+                          {executionError && !pendingBashApprovalThreadIds?.has(thread.id) ? (
+                            <span className="status-dot failed" title={executionError} role="img" aria-label={executionError} />
+                          ) : isThreadAwaitingApproval ? (
                             <span
                               className="chat-item-approval"
                               title={thread.message || t("projectTree.awaitingApproval")}
@@ -535,15 +713,14 @@ export function ProjectSidebarTree({
                             </span>
                           ) : isThreadBusy ? (
                             <span
-                              className="chat-item-loading"
-                              title={thread.cancelling ? t("activity.stopping") : thread.status}
+                              className="chat-item-loading spinning"
+                              title={thread.cancelling ? t("activity.stopping") : t("task.status.running")}
                               role="img"
-                              aria-label={thread.cancelling ? t("activity.stopping") : thread.status}
+                              aria-label={thread.cancelling ? t("activity.stopping") : t("task.status.running")}
                             >
                               <LoaderCircle
                                 size={ICON_SIZE.sm}
                                 strokeWidth={ICON_STROKE}
-                                className="spinning"
                                 aria-hidden
                               />
                             </span>
@@ -555,7 +732,7 @@ export function ProjectSidebarTree({
                               aria-label={t("projectTree.completedUnread")}
                             />
                           ) : (
-                            <span className={`status-dot ${thread.status}`} title={thread.status} />
+                            <span className={`status-dot ${displayStatus}`} title={displayStatus} />
                           )}
                         </span>
                       ) : null}
@@ -567,17 +744,11 @@ export function ProjectSidebarTree({
                           : "chat-item-trailing"
                       }
                     >
-                      {!hasThreadStatusIndicator ? (
+                      {!hasThreadStatusIndicator && isThreadPinned ? (
                         <span className="chat-item-trailing-label">
-                          {isThreadPinned ? (
-                            <span className="chat-item-pin-indicator" aria-hidden>
-                              <Pin size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />
-                            </span>
-                          ) : (
-                            <span className="chat-item-time">
-                              {formatRelativeTime(thread.updatedAt ?? thread.createdAt, Date.now(), locale)}
-                            </span>
-                          )}
+                          <span className="chat-item-pin-indicator" aria-hidden>
+                            <Pin size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />
+                          </span>
                         </span>
                       ) : null}
                       <span className="chat-item-trailing-actions">
@@ -681,7 +852,144 @@ export function ProjectSidebarTree({
         <p className="project-tree-empty-drop">{t("projectTree.dropFolder")}</p>
       ) : null}
       {renderProjectSection(t("nav.projects"), displayProjectTree)}
+      {threadContextMenu ? (
+        <ThreadContextMenu
+          thread={threadContextMenu.thread}
+          x={threadContextMenu.x}
+          y={threadContextMenu.y}
+          pinned={pinnedThreadIds.has(threadContextMenu.thread.id)}
+          busy={threadContextMenu.thread.status === "running" || threadContextMenu.thread.status === "queued"}
+          onShare={() => {
+            setThreadContextMenu(undefined);
+            onShareThread?.(threadContextMenu.thread);
+          }}
+          onTogglePin={() => {
+            const thread = threadContextMenu.thread;
+            setThreadContextMenu(undefined);
+            if (pinnedThreadIds.has(thread.id)) {
+              onUnpinThread(thread.id);
+            } else {
+              onPinThread(thread.id);
+            }
+          }}
+          onDelete={() => {
+            const thread = threadContextMenu.thread;
+            setThreadContextMenu(undefined);
+            onDeleteThread(thread);
+          }}
+        />
+      ) : null}
+      {threadTooltip ? createPortal(
+        <div id="sidebar-thread-tooltip" className="sidebar-thread-tooltip" role="tooltip" style={{ top: threadTooltip.top, left: threadTooltip.left }}>
+          <div className="sidebar-thread-tooltip-heading">
+            <span className="sidebar-thread-tooltip-title">
+              {threadTooltip.thread.coreKind ? (
+                <img
+                  className="sidebar-thread-tooltip-core-icon"
+                  src={coreIconSrc(threadTooltip.thread.coreKind, threadTooltip.thread.acpAgentId)}
+                  alt={coreDisplayName(threadTooltip.thread.coreKind, threadTooltip.thread.acpAgentId)}
+                  draggable={false}
+                />
+              ) : null}
+              {threadTooltip.thread.title}
+            </span>
+            <span className="sidebar-thread-tooltip-time">{formatRelativeTime(threadTooltip.thread.updatedAt ?? threadTooltip.thread.createdAt, Date.now(), locale)}</span>
+          </div>
+          <div className="sidebar-thread-tooltip-project"><Folder size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} aria-hidden />{threadTooltip.projectName}</div>
+        </div>,
+        document.body,
+      ) : null}
     </div>
+  );
+}
+
+interface ThreadContextMenuProps {
+  thread: ThreadSummary;
+  x: number;
+  y: number;
+  pinned: boolean;
+  busy: boolean;
+  onShare: () => void;
+  onTogglePin: () => void;
+  onDelete: () => void;
+}
+
+function ThreadContextMenu({
+  thread,
+  x,
+  y,
+  pinned,
+  busy,
+  onShare,
+  onTogglePin,
+  onDelete,
+}: ThreadContextMenuProps) {
+  const { t } = useTranslation();
+  const menuRef = useRef<HTMLDivElement>(null);
+  const [box, setBox] = useState<ContextMenuBox>();
+
+  useLayoutEffect(() => {
+    const menu = menuRef.current;
+    if (!menu) return;
+    setBox(
+      contextMenuBoxForPoint(
+        { x, y },
+        { height: menu.getBoundingClientRect().height },
+        { width: window.innerWidth, height: window.innerHeight },
+      ),
+    );
+  }, [x, y]);
+
+  useEffect(() => {
+    menuRef.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
+  }, []);
+
+  if (typeof document === "undefined") return null;
+  const style: CSSProperties = box
+    ? { position: box.position, top: box.top, left: box.left, width: box.width, zIndex: box.zIndex }
+    : { position: "fixed", top: y, left: x, visibility: "hidden" };
+
+  return createPortal(
+    <div
+      ref={menuRef}
+      className="thread-context-menu project-menu"
+      role="menu"
+      aria-label={t("projectTree.contextMenuLabel")}
+      style={style}
+      onKeyDown={(event) => {
+        if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+        event.preventDefault();
+        const buttons = Array.from(menuRef.current?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? []);
+        const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
+        const next = event.key === "Home"
+          ? 0
+          : event.key === "End"
+            ? buttons.length - 1
+            : (index + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length;
+        buttons[next]?.focus();
+      }}
+    >
+      <button type="button" className="project-menu-item" role="menuitem" onClick={onShare}>
+        <Share2 size={ICON_SIZE.md} strokeWidth={ICON_STROKE} aria-hidden />
+        <span>{t("share.title")}</span>
+      </button>
+      <button type="button" className="project-menu-item" role="menuitem" onClick={onTogglePin}>
+        {pinned ? <PinOff size={ICON_SIZE.md} strokeWidth={ICON_STROKE} aria-hidden /> : <Pin size={ICON_SIZE.md} strokeWidth={ICON_STROKE} aria-hidden />}
+        <span>{pinned ? t("projectTree.unpin") : t("projectTree.pin")}</span>
+      </button>
+      <button
+        type="button"
+        className="project-menu-item danger"
+        role="menuitem"
+        disabled={busy}
+        title={busy ? t("thread.stopFirst") : t("projectTree.deleteThreadNamed", { name: thread.title })}
+        onClick={onDelete}
+      >
+        <Trash2 size={ICON_SIZE.md} strokeWidth={ICON_STROKE} aria-hidden />
+        <span>{t("projectTree.deleteThread")}</span>
+      </button>
+    </div>,
+    document.body,
   );
 }
 
@@ -692,6 +1000,7 @@ export interface ProjectActionMenuProps {
   onStartRename: () => void;
   onResetName: () => void;
   onRemove: () => void;
+  onOpenProjectFolder?: (() => void) | undefined;
   onOpenTerminalSettings?: () => void;
 }
 
@@ -702,11 +1011,18 @@ export function ProjectActionMenu({
   onStartRename,
   onResetName,
   onRemove,
+  onOpenProjectFolder,
   onOpenTerminalSettings,
 }: ProjectActionMenuProps) {
   const { t } = useTranslation();
   return (
     <>
+      {onOpenProjectFolder ? (
+        <button type="button" className="project-menu-item" role="menuitem" onClick={onOpenProjectFolder}>
+          <FolderOpen size={ICON_SIZE.md} strokeWidth={ICON_STROKE} aria-hidden />
+          <span>{t("projectTree.openFolder")}</span>
+        </button>
+      ) : null}
       <button
         type="button"
         className="project-menu-item"
@@ -761,10 +1077,26 @@ export function ProjectActionMenu({
 
 export function isThreadWaitingForApproval(
   thread: Pick<ThreadSummary, "status">,
-  input?: { hasPendingBashApproval?: boolean; hasPendingPlan?: boolean },
+  input?: {
+    hasPendingBashApproval?: boolean;
+    hasPendingPlan?: boolean;
+    planExecutionStatus?: PlanExecutionStatus;
+  },
 ): boolean {
+  if (input?.hasPendingBashApproval === true) return true;
   if (thread.status === "awaiting_plan" || input?.hasPendingPlan === true) {
-    return true;
+    return input?.planExecutionStatus === undefined;
   }
-  return input?.hasPendingBashApproval === true;
+  return false;
+}
+
+/** Presentation only: the source's runtime must keep its real approval state. */
+export function sidebarThreadStatus(
+  thread: Pick<ThreadSummary, "status">,
+  executionStatus?: PlanExecutionStatus,
+): ThreadSummary["status"] {
+  if (thread.status !== "awaiting_plan" || !executionStatus) return thread.status;
+  if (executionStatus === "interrupted") return "blocked";
+  if (executionStatus === "cancelled") return "idle";
+  return executionStatus;
 }

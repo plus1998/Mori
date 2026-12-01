@@ -32,6 +32,8 @@ class ThreadSessionConversationLayout extends StatefulWidget {
     super.key,
     required this.feedBuilder,
     required this.composer,
+    this.topBanner,
+    this.onTopBannerHeightChanged,
     this.floatingComposer,
     this.floatingOverlayBuilder,
     this.foreground,
@@ -39,6 +41,8 @@ class ThreadSessionConversationLayout extends StatefulWidget {
 
   final ThreadSessionFeedBuilder feedBuilder;
   final Widget composer;
+  final Widget? topBanner;
+  final ValueChanged<double>? onTopBannerHeightChanged;
   final Widget? floatingComposer;
   /// Non-occluding overlay (e.g. image display floating gallery).
   final ThreadSessionOverlayBuilder? floatingOverlayBuilder;
@@ -53,6 +57,28 @@ class _ThreadSessionConversationLayoutState
     extends State<ThreadSessionConversationLayout> {
   double _composerHeight = 0;
   double _floatingComposerHeight = 0;
+  double _topBannerHeight = 0;
+
+  @override
+  void didUpdateWidget(covariant ThreadSessionConversationLayout oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.topBanner != null &&
+        widget.topBanner == null &&
+        _topBannerHeight != 0) {
+      _topBannerHeight = 0;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) widget.onTopBannerHeightChanged?.call(0);
+      });
+    }
+  }
+
+  void _handleTopBannerSize(Size size) {
+    if (!mounted) return;
+    final nextHeight = size.height;
+    if ((nextHeight - _topBannerHeight).abs() < 0.5) return;
+    setState(() => _topBannerHeight = nextHeight);
+    widget.onTopBannerHeightChanged?.call(nextHeight);
+  }
 
   void _handleComposerSize(Size size) {
     if (!mounted) return;
@@ -100,6 +126,16 @@ class _ThreadSessionConversationLayoutState
             ),
           ),
         ),
+        if (widget.topBanner != null)
+          Positioned(
+            top: sessionAppBarChromeHeight(context),
+            left: 0,
+            right: 0,
+            child: _MeasureSize(
+              onChange: _handleTopBannerSize,
+              child: widget.topBanner!,
+            ),
+          ),
         Positioned(
           left: 0,
           right: 0,

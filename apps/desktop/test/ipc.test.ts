@@ -13,6 +13,7 @@ test("declares the core desktop IPC channels", () => {
   expect(IPC_CHANNELS.workspaceReadFile).toBe("workspace:read-file");
   expect(IPC_CHANNELS.workspaceInspect).toBe("workspace:inspect");
   expect(IPC_CHANNELS.workspaceOpenInFileManager).toBe("workspace:open-in-file-manager");
+  expect(IPC_CHANNELS.workspaceDeletePath).toBe("workspace:delete-path");
   expect(IPC_CHANNELS.workspacePrepareGit).toBe("workspace:prepare-git");
   expect(IPC_CHANNELS.workspaceListPackageScripts).toBe("workspace:list-package-scripts");
   expect(IPC_CHANNELS.workspaceSavePackageScriptArgs).toBe("workspace:save-package-script-args");
@@ -35,8 +36,6 @@ test("declares the core desktop IPC channels", () => {
   expect(IPC_CHANNELS.agentTemplateDelete).toBe("agent-template:delete");
   expect(IPC_CHANNELS.agentTemplateExport).toBe("agent-template:export");
   expect(IPC_CHANNELS.agentTemplateImport).toBe("agent-template:import");
-  expect(IPC_CHANNELS.mainAgentConfigSave).toBe("main-agent-config:save");
-  expect(IPC_CHANNELS.mainAgentConfigDelete).toBe("main-agent-config:delete");
   expect(IPC_CHANNELS.mainAgentPromptSave).toBe("main-agent-prompt:save");
   expect(IPC_CHANNELS.mainAgentPromptDelete).toBe("main-agent-prompt:delete");
   expect(IPC_CHANNELS.subagentOrchestrationSave).toBe("subagent-orchestration:save");

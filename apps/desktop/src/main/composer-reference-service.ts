@@ -1,4 +1,5 @@
 import type { ConversationMessage } from "@eco/shared";
+import path from "node:path";
 import type { BrowserInstanceView } from "../shared/browser";
 import type { ComposerCapabilityReference } from "../shared/composer-capability-references";
 import {
@@ -11,9 +12,11 @@ import {
   type ComposerReferenceSearchResult,
 } from "../shared/composer-references";
 import type { ThreadSummary } from "../shared/ipc";
+import type { PlanReferenceSnapshot } from "../shared/plan-execution";
 import type { SshBookmarkPublic } from "../shared/ssh-bookmarks";
 import type { BrowserSelectionService } from "./browser-selection-service";
 import type { ProjectTodoAgentService } from "./project-todo-agent-service";
+import type { MultiAgentsService } from "./multi-agents-service";
 
 export interface ReferenceHistoryPage {
   messages: Array<{
@@ -31,6 +34,7 @@ export interface ReferenceHistoryPage {
   historyRevision: number;
 }
 export interface ComposerReferenceDeps {
+  multiAgents?: Pick<MultiAgentsService, "references" | "resolveReference" | "disposeThread">;
   todos: Pick<ProjectTodoAgentService, "references" | "resolveReference" | "invoke" | "disposeThread">;
   selections?: Pick<BrowserSelectionService, "read" | "validate" | "screenshot">;
   listThreads(
@@ -38,6 +42,8 @@ export interface ComposerReferenceDeps {
     limit: number,
   ): Array<Pick<ThreadSummary, "id" | "title" | "workspacePath" | "updatedAt">>;
   getThread(id: string): ThreadSummary | undefined;
+  listPlans(query: string, limit: number): ComposerReference[];
+  readPlan(id: string): PlanReferenceSnapshot;
   listSsh(): SshBookmarkPublic[];
   listBrowsers(): BrowserInstanceView[];
   listCapabilities(threadId: string): Promise<ComposerCapabilityReference[]>;
@@ -67,6 +73,9 @@ export class ComposerReferenceService {
     if (!request || typeof request.query !== "string") throw new Error("引用搜索需要 query。");
     if (request.kind !== undefined && !COMPOSER_REFERENCE_KINDS.includes(request.kind))
       throw new Error("未知引用类型。");
+    if (request.browserScopeId !== undefined &&
+      (typeof request.browserScopeId !== "string" || !request.browserScopeId.trim()))
+      throw new Error("网页引用搜索需要有效的浏览器会话范围。");
     const limit = request.limit ?? 12;
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50)
       throw new Error("引用搜索 limit 必须在 1–50 之间。");
@@ -79,10 +88,11 @@ export class ComposerReferenceService {
           .listSsh()
           .map((item) => ({ kind: "ssh", id: item.id, label: item.name, detail: endpoint(item) })),
       );
-    if (!request.kind || request.kind === "web")
+    if (request.browserScopeId && (!request.kind || request.kind === "web"))
       groups.push(
         this.deps
           .listBrowsers()
+          .filter((item) => item.threadId === request.browserScopeId)
           .map((item) => ({ kind: "web", id: item.id, label: item.title || item.url, detail: item.url })),
       );
     if (!request.kind || request.kind === "conversation")
@@ -97,6 +107,11 @@ export class ComposerReferenceService {
             detail: item.workspacePath,
           })),
       );
+    if (!request.kind || request.kind === "plan") groups.push(this.deps.listPlans(query, limit + 1));
+    if (!request.kind || request.kind === "multi_agents") {
+      if (this.deps.multiAgents) groups.push(this.deps.multiAgents.references());
+      else if (request.kind === "multi_agents") throw new Error("Multi-Agents 引用服务尚未连接。");
+    }
     let hasMore = false;
     const items = groups.flatMap((group) => {
       const matches = group.filter((item) =>
@@ -108,6 +123,9 @@ export class ComposerReferenceService {
     return { items, hasMore };
   }
   async resolvePrompt(threadId: string, prompt: string): Promise<string> {
+    const multiReferences = composerReferences(prompt).filter(ref => ref.kind === "multi_agents");
+    if (new Set(multiReferences.map(ref => ref.id)).size > 1)
+      throw new Error("每条消息只能选择一个 Multi-Agents 配置，请删除多余引用。");
     const needsCapabilities = composerReferences(prompt).some((ref) =>
       ["integration", "subagent", "mcp"].includes(ref.kind),
     );
@@ -116,8 +134,20 @@ export class ComposerReferenceService {
     const replaced = prompt.replace(COMPOSER_REFERENCE_PATTERN, (token, kind: string, encoded: string) => {
       const ref = parseComposerReference(kind, encoded);
       if (!ref) throw new Error("引用格式无效，请删除后重新选择。");
-      if (ref.kind === "todo") {
+      if (ref.kind === "project") {
+        if (!path.isAbsolute(ref.id) && !path.win32.isAbsolute(ref.id))
+          throw new Error("项目引用的路径必须是绝对路径，请删除后重新选择。");
+        return ref.id;
+      } else if (ref.kind === "todo") {
         details.push(this.deps.todos.resolveReference(threadId, ref.id));
+      } else if (ref.kind === "plan") {
+        const plan = this.deps.readPlan(ref.id);
+        details.push({
+          type: "plan", planId: plan.id, sourceThreadId: plan.sourceThreadId, version: plan.version,
+          title: plan.title, workspacePath: plan.workspacePath,
+          plan: Array.from(plan.plan).slice(0, 8000).join(""), planTruncated: Array.from(plan.plan).length > 8000,
+          tool: "mori_context.read_plan",
+        });
       } else if (ref.kind === "ssh") {
         const ssh = this.deps.listSsh().find((item) => item.id === ref.id);
         if (!ssh) throw new Error(`SSH 标签已删除：${ref.label}`);
@@ -144,8 +174,8 @@ export class ComposerReferenceService {
           text: selection.text, context: selection.context, textTruncated: selection.textTruncated,
           frameUrl: selection.frameUrl, selectorPath: selection.selectorPath,
           screenshot: "read_browser_selection(includeScreenshot=true)",
-          tool: "eco_context.read_browser_selection",
-          liveTool: "eco_context.browser_reference (selectionId required; validates original document and element)",
+          tool: "mori_context.read_browser_selection",
+          liveTool: "mori_context.browser_reference (selectionId required; validates original document and element)",
         });
       } else if (ref.kind === "web") {
         const browser = this.deps.listBrowsers().find((item) => item.id === ref.id);
@@ -158,7 +188,7 @@ export class ComposerReferenceService {
           browserId: browser.id,
           title: browser.title,
           url: browser.url,
-          tool: "eco_context.browser_reference",
+          tool: "mori_context.browser_reference",
         });
       } else if (ref.kind === "conversation") {
         const thread = this.requireThread(ref.id);
@@ -167,8 +197,11 @@ export class ComposerReferenceService {
           conversationId: thread.id,
           title: thread.title,
           workspacePath: thread.workspacePath,
-          tool: "eco_context.read_conversation",
+          tool: "mori_context.read_conversation",
         });
+      } else if (ref.kind === "multi_agents") {
+        if (!this.deps.multiAgents) throw new Error("Multi-Agents 引用服务尚未连接。");
+        details.push(this.deps.multiAgents.resolveReference(threadId, ref.id, prompt));
       } else {
         const capability = capabilities.find((item) => item.kind === ref.kind && item.id === ref.id);
         if (!capability)
@@ -195,8 +228,8 @@ export class ComposerReferenceService {
       return `[${ref.kind}: ${ref.label}]`;
     });
     return details.length
-      ? `${replaced}\n\n<eco_references>\n${JSON.stringify(details)}\n</eco_references>`
-      : prompt;
+      ? `${replaced}\n\n<mori_references>\n${JSON.stringify(details)}\n</mori_references>`
+      : replaced;
   }
   private requireThread(id: unknown): ThreadSummary {
     if (typeof id !== "string" || !id.trim()) throw new Error("conversationId 必须是非空字符串。");
@@ -206,6 +239,21 @@ export class ComposerReferenceService {
   }
   todoTool(threadId: string, name: string, args: Record<string, unknown>) {
     return this.deps.todos.invoke(threadId, name, args);
+  }
+  readPlan(args: Record<string, unknown>) {
+    if (typeof args.planId !== "string" || !args.planId.trim()) throw new Error("planId 必须是非空字符串。");
+    const plan = this.deps.readPlan(args.planId);
+    const offset = args.offset ?? 0, limit = args.limit ?? 8000;
+    if (!Number.isSafeInteger(offset) || Number(offset) < 0 || !Number.isSafeInteger(limit) || Number(limit) < 1 || Number(limit) > 16000)
+      throw new Error("offset 必须非负，limit 必须在 1–16000 之间。");
+    const characters = Array.from(plan.plan);
+    const end = Math.min(characters.length, Number(offset) + Number(limit));
+    return {
+      planId: plan.id, sourceThreadId: plan.sourceThreadId, version: plan.version, title: plan.title,
+      workspacePath: plan.workspacePath, plan: characters.slice(Number(offset), end).join(""),
+      totalCharacters: characters.length, hasMore: end < characters.length,
+      ...(end < characters.length ? { nextOffset: end } : {}),
+    };
   }
   readConversation(args: Record<string, unknown>) {
     const thread = this.requireThread(args.conversationId);
@@ -299,6 +347,7 @@ export class ComposerReferenceService {
   }
   disposeThread(id: string) {
     this.deps.todos.disposeThread(id);
+    this.deps.multiAgents?.disposeThread(id);
     this.browserGrants.delete(id);
     this.selectionGrants.delete(id);
   }
@@ -318,10 +367,16 @@ export class ComposerReferenceService {
     let live: { available: boolean; reason?: string } = { available: true };
     try { await this.requireSelections().validate(selection.id); }
     catch (error) { live = { available: false, reason: error instanceof Error ? error.message : String(error) }; }
-    const content: Array<{ type: "text"; text: string } | { type: "image"; data: string; mimeType: string }> = [
+    const content: Array<{ type: "text"; text: string }> = [
       { type: "text", text: JSON.stringify({ ...selection, screenshotScope: "page viewport at capture time", boundsCoordinateSpace: "selected frame viewport", live }) },
     ];
-    if (args.includeScreenshot === true) content.push({ type: "image", data: this.requireSelections().screenshot(selection.id), mimeType: "image/png" });
+    if (args.includeScreenshot === true) {
+      this.requireSelections().screenshot(selection.id);
+      content.push({
+        type: "text",
+        text: `网页选区截图路径：${JSON.stringify(selection.screenshotPath)}。请使用当前会话的看图工具（mori_image_view:view_image）传入该 path 和具体 prompt 查看截图，不要将图片内联到主上下文。`,
+      });
+    }
     return { content };
   }
 }

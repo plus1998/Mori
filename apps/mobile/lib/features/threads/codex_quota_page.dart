@@ -19,10 +19,8 @@ class CodexQuotaPage extends ConsumerStatefulWidget {
 
 class _CodexQuotaPageState extends ConsumerState<CodexQuotaPage>
     with WidgetsBindingObserver {
-  var _choosing = false;
   var _busy = false;
   String? _message;
-  var _search = '';
 
   @override
   void initState() {
@@ -92,34 +90,22 @@ class _CodexQuotaPageState extends ConsumerState<CodexQuotaPage>
     final l = context.l10n;
     final account = snapshot?.account;
     final quota = account?.quota;
-    final candidates =
-        snapshot?.candidates
-            .where(
-              (a) => [a.name, a.email, a.quota?.email ?? ''].any(
-                (s) => s.toLowerCase().contains(_search.toLowerCase().trim()),
-              ),
-            )
-            .toList() ??
-        [];
+    final resetCreditsAvailable = quota?.resetCreditsAvailable;
+    final hasResetCredit =
+        resetCreditsAvailable != null && resetCreditsAvailable > 0;
+    final resetCreditsLabel = switch (resetCreditsAvailable) {
+      null => l.codexQuotaResetCreditsUnknown,
+      > 0 => l.codexQuotaResetCount('$resetCreditsAvailable'),
+      _ => l.codexQuotaNoCredit,
+    };
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
       children: [
         Row(
           children: [
-            if (_choosing)
-              IconButton(
-                tooltip: l.codexQuotaBack,
-                icon: const Icon(EcoIcons.back, size: 20),
-                onPressed: _busy
-                    ? null
-                    : () => setState(() {
-                        _choosing = false;
-                        _message = null;
-                      }),
-              ),
             Expanded(
               child: Text(
-                _choosing ? l.codexQuotaSwitchAccount : l.codexQuotaTitle,
+                l.codexQuotaTitle,
                 style: Theme.of(
                   context,
                 ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600),
@@ -130,14 +116,7 @@ class _CodexQuotaPageState extends ConsumerState<CodexQuotaPage>
               onPressed: _busy || usage.isLoading
                   ? null
                   : () => _run((c) async {
-                      if (_choosing) {
-                        for (final a
-                            in snapshot?.candidates ?? <CodexAccount>[]) {
-                          await c.refreshCandidate(a.id);
-                        }
-                      } else {
-                        await c.refresh();
-                      }
+                      await c.refresh();
                     }),
               icon: _busy || usage.isLoading
                   ? const SizedBox.square(
@@ -152,94 +131,8 @@ class _CodexQuotaPageState extends ConsumerState<CodexQuotaPage>
           _Notice(text: _error(usage.error!))
         else if (usage.isLoading && snapshot == null)
           _Notice(text: l.codexQuotaLoading)
-        else if (_choosing) ...[
-          _Notice(text: l.codexQuotaSwitchDescription),
-          TextField(
-            onChanged: (s) => setState(() => _search = s),
-            decoration: InputDecoration(
-              prefixIcon: const Icon(EcoIcons.search, size: 18),
-              hintText: l.codexQuotaSearch,
-            ),
-          ),
-          const SizedBox(height: 16),
-          if (candidates.isEmpty)
-            _Notice(
-              text: _search.isEmpty
-                  ? l.codexQuotaNoCandidates
-                  : l.codexQuotaNoResults,
-            ),
-          for (final candidate in candidates) ...[
-            EcoGroupedSurface(
-              margin: EdgeInsets.zero,
-              child: InkWell(
-                onTap:
-                    _busy || snapshot!.active.hasPending || !candidate.available
-                    ? null
-                    : () => _run((c) async {
-                        await c.switchAccount(candidate.id);
-                        if (mounted) setState(() => _choosing = false);
-                      }),
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              candidate.name,
-                              style: const TextStyle(
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                          if (candidate.quota?.planType.isNotEmpty == true)
-                            Text(
-                              candidate.quota!.planType,
-                              style: TextStyle(color: eco.textMuted),
-                            ),
-                          IconButton(
-                            tooltip: l.codexQuotaRefresh,
-                            onPressed: _busy
-                                ? null
-                                : () => _run(
-                                    (c) => c.refreshCandidate(candidate.id),
-                                  ),
-                            icon: const Icon(EcoIcons.refresh, size: 17),
-                          ),
-                        ],
-                      ),
-                      if (candidate.email.isNotEmpty &&
-                          candidate.email != candidate.name)
-                        Text(
-                          candidate.email,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(color: eco.textMuted, fontSize: 12),
-                        ),
-                      const SizedBox(height: 12),
-                      if (candidate.quota != null)
-                        _QuotaWindows(quota: candidate.quota!),
-                      if (!candidate.available)
-                        _Notice(
-                          text: candidate.quota == null
-                              ? l.codexQuotaUnknown
-                              : l.codexQuotaExhausted,
-                        ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(height: 12),
-          ],
-        ] else if (account == null) ...[
+        else if (account == null) ...[
           _Notice(text: l.codexQuotaNoAccount),
-          TextButton(
-            onPressed: _busy ? null : () => setState(() => _choosing = true),
-            child: Text(l.codexQuotaSwitchAccount),
-          ),
         ] else ...[
           EcoGroupedSurface(
             margin: EdgeInsets.zero,
@@ -290,37 +183,20 @@ class _CodexQuotaPageState extends ConsumerState<CodexQuotaPage>
                   _QuotaWindows(quota: quota),
                 const SizedBox(height: 8),
                 Text(
-                  quota != null && quota.resetCreditsAvailable > 0
-                      ? l.codexQuotaResetCount('${quota.resetCreditsAvailable}')
-                      : l.codexQuotaNoCredit,
+                  resetCreditsLabel,
                   style: TextStyle(color: eco.textMuted, fontSize: 12),
                 ),
-                if (snapshot!.active.hasPending) ...[
-                  const SizedBox(height: 10),
-                  Text(
-                    l.codexQuotaSwitching,
-                    style: TextStyle(color: eco.textSecondary, fontSize: 13),
+                if (hasResetCredit)
+                  _ResetCreditExpiry(
+                    availableCount: resetCreditsAvailable,
+                    credits: quota?.resetCredits ?? const [],
                   ),
-                ],
                 const SizedBox(height: 16),
                 Row(
                   children: [
                     Expanded(
-                      child: OutlinedButton(
-                        onPressed: _busy || snapshot.active.hasPending
-                            ? null
-                            : () => setState(() => _choosing = true),
-                        child: Text(l.codexQuotaSwitchAccount),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
                       child: FilledButton.tonal(
-                        onPressed:
-                            _busy ||
-                                snapshot.active.hasPending ||
-                                quota == null ||
-                                quota.resetCreditsAvailable <= 0
+                        onPressed: _busy || !hasResetCredit
                             ? null
                             : () => _run(_reset),
                         child: Text(l.codexQuotaUseReset),
@@ -349,6 +225,64 @@ class _CodexQuotaPageState extends ConsumerState<CodexQuotaPage>
       ],
     );
   }
+}
+
+class _ResetCreditExpiry extends StatelessWidget {
+  const _ResetCreditExpiry({
+    required this.availableCount,
+    required this.credits,
+  });
+  final int availableCount;
+  final List<CodexResetCredit> credits;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = context.l10n;
+    final locale = Localizations.localeOf(context).toLanguageTag();
+    final groups = <int?, int>{};
+    for (final credit in credits) {
+      groups.update(credit.expiresAt, (count) => count + 1, ifAbsent: () => 1);
+    }
+    final expiries = groups.entries.toList()
+      ..sort(
+        (a, b) => a.key == null
+            ? (b.key == null ? 0 : 1)
+            : b.key == null
+            ? -1
+            : a.key!.compareTo(b.key!),
+      );
+    final unknownCount = availableCount - credits.length;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        for (final group in expiries)
+          _line(
+            context,
+            group.key == null
+                ? l.codexQuotaResetNeverExpires(group.value)
+                : l.codexQuotaResetExpiresAt(
+                    group.value,
+                    _formatExpiry(group.key!, locale),
+                  ),
+          ),
+        if (unknownCount > 0)
+          _line(context, l.codexQuotaResetExpiryUnknown(unknownCount)),
+      ],
+    );
+  }
+
+  String _formatExpiry(int expiresAt, String locale) {
+    final date = DateTime.fromMillisecondsSinceEpoch(expiresAt * 1000);
+    return '${DateFormat.yMd(locale).add_Hm().format(date)} ${date.timeZoneName}';
+  }
+
+  Widget _line(BuildContext context, String text) => Padding(
+    padding: const EdgeInsets.only(top: 3),
+    child: Text(
+      text,
+      style: TextStyle(color: ecoColors(context).textMuted, fontSize: 11),
+    ),
+  );
 }
 
 class _Notice extends StatelessWidget {

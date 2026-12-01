@@ -33,13 +33,21 @@ test("builds File and View commands and dispatches their typed command ids", () 
   });
   const fileMenu = submenuFor(template, "File");
   const viewMenu = submenuFor(template, "View");
+  expect(fileMenu.find((item) => item.id === "open-image-library")?.accelerator).toBe(
+    "CommandOrControl+Shift+G",
+  );
+  expect(fileMenu.find((item) => item.id === "open-codex-quota-pool")?.accelerator).toBe(
+    "CommandOrControl+Shift+Y",
+  );
 
   expect(fileMenu.filter((item) => item.label).map((item) => item.label)).toEqual([
     "New Chat",
     "Open Folder...",
     "Mori",
     "Scheduled Tasks",
+    "Image Library",
     "Todos",
+    "Quota Pool",
     "Search",
     "Settings",
   ]);
@@ -62,7 +70,9 @@ test("builds File and View commands and dispatches their typed command ids", () 
     "open-folder",
     "open-mori",
     "open-scheduling",
+    "open-image-library",
     "open-todos",
+    "open-codex-quota-pool",
     "open-search",
     "open-settings",
     "toggle-sidebar",
@@ -98,12 +108,32 @@ test("preserves native application, edit, view, and window roles", () => {
   expect(submenuFor(linuxTemplate, "File").some((item) => item.role === "quit")).toBe(true);
 });
 
+test("macOS toggle DevTools targets the resolved desktop window", () => {
+  let toggles = 0;
+  const desktopWindow = {
+    webContents: { toggleDevTools: () => { toggles += 1; } },
+  };
+  const template = buildApplicationMenuTemplate(
+    "Mori",
+    "darwin",
+    () => {},
+    defaultShortcutBindings("darwin"),
+    () => desktopWindow as never,
+  );
+  const item = submenuFor(template, "View").find((entry) => entry.role === "toggleDevTools");
+
+  expect(item?.click).toBeDefined();
+  (item?.click as () => void)();
+  expect(toggles).toBe(1);
+});
+
 test("custom accelerators replace defaults, cleared roles stay unbound, aliases dispatch", () => {
   const commands: AppMenuCommand[] = [];
   const bindings = {
     ...defaultShortcutBindings("darwin"),
     "new-chat": ["Alt+N", "Control+Shift+N"],
     "open-todos": ["Alt+T"],
+    "open-image-library": ["Alt+G"],
   };
   const template = buildApplicationMenuTemplate(
     "Mori",
@@ -121,6 +151,7 @@ test("custom accelerators replace defaults, cleared roles stay unbound, aliases 
   (alias?.click as () => void)();
   expect(commands).toEqual(["new-chat"]);
   expect(file.find((item) => item.id === "open-todos")?.accelerator).toBe("Alt+T");
+  expect(file.find((item) => item.id === "open-image-library")?.accelerator).toBe("Alt+G");
 });
 
 test("native menu roles retain Electron defaults across platforms", () => {

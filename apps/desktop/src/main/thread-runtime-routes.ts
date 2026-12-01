@@ -48,12 +48,25 @@ export function resolveThreadRuntimeConfig(
   const routes = activeRoutes.map((route): RuntimeRoute | undefined => {
     const provider = providersById.get(route.providerId);
     if (!provider) return undefined;
+    const resolvedProvider: ProviderConfigSecret = {
+      ...provider,
+      ...(route.baseUrl ? { baseUrl: route.baseUrl } : {}),
+      ...(route.requestPath !== undefined ? { requestPath: route.requestPath } : {}),
+      ...(route.version ? { version: route.version } : {}),
+      ...(route.apiCompat ? { apiCompat: route.apiCompat } : {}),
+      ...(route.tokenCountMode ? { tokenCountMode: route.tokenCountMode } : {}),
+    };
     return {
       role: route.role,
-      provider,
+      provider: resolvedProvider,
       modelId: route.modelId,
-      apiCompat: resolveUpstreamApiCompat(route.apiCompat, provider.apiCompat),
+      ...(route.accountId ? { accountId: route.accountId.trim() } : {}),
+      ...(route.candidateModelId ? { candidateModelId: route.candidateModelId } : {}),
+      apiCompat: provider.authMethod === "chatgpt_subscription"
+        ? "openai_responses"
+        : resolveUpstreamApiCompat(route.apiCompat, resolvedProvider.apiCompat),
       ...(route.thinkingEffort && { thinkingEffort: route.thinkingEffort }),
+      ...(route.serviceTier ? { serviceTier: route.serviceTier } : {}),
       ...(route.modelsDevMapping && { modelsDevMapping: route.modelsDevMapping }),
       ...(route.manualSpec && { manualSpec: route.manualSpec }),
     };
@@ -66,6 +79,9 @@ export function resolveThreadRuntimeConfig(
 
   const resolvedRoutes = routes.filter((route): route is RuntimeRoute => Boolean(route));
   for (const route of resolvedRoutes) {
+    if (route.provider.authMethod === "chatgpt_subscription" && !route.accountId) {
+      return { ok: false, reason: `${route.role} 的 ChatGPT OAuth 模型尚未选择账号，请先选择账号和模型。` };
+    }
     if (!route.modelId.trim()) {
       return { ok: false, reason: `Model id is required for ${route.role}.` };
     }
@@ -99,8 +115,11 @@ export function roleRoutesFromRuntime(routes: readonly RuntimeRoute[]): RuntimeR
     role: route.role,
     providerId: route.provider.id,
     modelId: route.modelId,
+    ...(route.accountId ? { accountId: route.accountId } : {}),
+    ...(route.candidateModelId ? { candidateModelId: route.candidateModelId } : {}),
     apiCompat: resolveUpstreamApiCompat(route.apiCompat, route.provider.apiCompat),
     ...(route.thinkingEffort && { thinkingEffort: route.thinkingEffort }),
+    ...(route.serviceTier ? { serviceTier: route.serviceTier } : {}),
     ...(route.modelsDevMapping && { modelsDevMapping: route.modelsDevMapping }),
     ...(route.manualSpec && { manualSpec: route.manualSpec }),
   }));
@@ -110,6 +129,7 @@ export function buildDriverRoutes(routes: readonly AnthropicProxyResolvedRoute[]
   return routes.map((route) => ({
     role: route.role,
     upstreamModelId: route.modelId,
+    ...(route.candidateModelId ? { candidateModelId: route.candidateModelId } : {}),
     primary: {
       id: `${route.role}:${route.provider.id}`,
       provider: "custom",
@@ -126,6 +146,7 @@ export function buildDriverRoutes(routes: readonly AnthropicProxyResolvedRoute[]
     },
     fallbacks: [],
     ...(route.thinkingEffort && { thinkingEffort: route.thinkingEffort }),
+    ...(route.serviceTier ? { serviceTier: route.serviceTier } : {}),
     ...(route.maxOutputTokens !== undefined && { maxOutputTokens: route.maxOutputTokens }),
   }));
 }
@@ -155,12 +176,14 @@ export function buildDriverRoutesFromRuntime(
   contextTokensByRole?: Partial<Record<RuntimeAgentRole, number>>,
 ): ResolvedModelRoute[] {
   return routes.map((route) => {
-    const baseAlias = createModelAlias(route.role, route.provider.id, route.modelId);
+    const baseAlias =
+      route.candidateModelId || createModelAlias(route.role, route.provider.id, route.modelId);
     const contextWindow = contextTokensByRole?.[route.role];
     const aliasModelId = toSdkModelAlias(baseAlias, contextWindow);
     return {
       role: route.role,
       upstreamModelId: route.modelId,
+      ...(route.candidateModelId ? { candidateModelId: route.candidateModelId } : {}),
       providerId: route.provider.id,
       apiCompat: resolveUpstreamApiCompat(route.apiCompat, route.provider.apiCompat),
       primary: {
@@ -175,6 +198,7 @@ export function buildDriverRoutesFromRuntime(
       },
       fallbacks: [],
       ...(route.thinkingEffort && { thinkingEffort: route.thinkingEffort }),
+      ...(route.serviceTier ? { serviceTier: route.serviceTier } : {}),
     };
   });
 }

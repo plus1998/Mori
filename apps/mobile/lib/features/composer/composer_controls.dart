@@ -3,13 +3,14 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../core/locale/app_error_localizations.dart';
 import '../../core/locale/app_localizations_ext.dart';
 import '../../core/models/codex_account_models.dart';
 import '../../core/constants/bash_review_ui.dart';
 import 'composer_toolbar_icon.dart';
 import '../../core/models/acp_models.dart';
+import '../../core/models/app_error.dart';
 import '../../core/models/composer_mcp.dart';
-import '../../core/models/git_models.dart';
 import '../../core/models/integration_models.dart';
 import '../../core/models/mcp_models.dart';
 import '../../core/models/project_orchestration_settings.dart';
@@ -18,20 +19,26 @@ import '../../core/models/thread_models.dart';
 import '../../core/models/acp_host_ui_features.dart';
 import '../../core/models/thread_runtime_config.dart';
 import '../../core/models/thread_usage_models.dart';
+import '../../core/providers/app_providers.dart';
+import '../../core/storage/composer_model_preferences.dart';
 import '../../core/theme/eco_icons.dart';
 import '../../core/theme/eco_theme.dart';
 import '../../core/utils/model_id.dart';
+import '../../core/utils/acp_model_vendor.dart';
 import '../../core/utils/thread_usage_display.dart';
 import '../../core/widgets/eco_action_sheet.dart';
 import '../../core/widgets/eco_grouped_list.dart';
 import '../../core/widgets/eco_model_cascade.dart';
 import '../../core/widgets/eco_pressable.dart';
 import '../../l10n/generated/app_localizations.dart';
+import '../threads/antigravity_quota_page.dart';
 import '../threads/thread_info_sheets.dart';
 import '../threads/thread_providers.dart';
 import 'composer_context_ring.dart';
 import 'composer_quota_bars.dart';
-import 'composer_model_effort_sheet.dart';
+import 'composer_main_model_picker.dart';
+import 'composer_runtime_config_provider.dart';
+import 'composer_thinking_slider.dart';
 
 const _subagentRoleLabels = {
   'explore': 'Explore',
@@ -40,22 +47,6 @@ const _subagentRoleLabels = {
   'reviewer': 'Reviewer',
   'tester': 'Tester',
 };
-
-class ComposerTemporaryModelOption {
-  const ComposerTemporaryModelOption({
-    required this.providerId,
-    required this.modelId,
-    this.displayName,
-    this.candidateModelId,
-    this.supportsReasoning,
-  });
-
-  final String providerId;
-  final String modelId;
-  final String? displayName;
-  final String? candidateModelId;
-  final bool? supportsReasoning;
-}
 
 List<({String value, String label})> composerThinkingEffortOptions(
   AppLocalizations l10n,
@@ -72,73 +63,6 @@ List<({String value, String label})> _thinkingEffortOptions(
   AppLocalizations l10n,
 ) => composerThinkingEffortOptions(l10n);
 
-List<ComposerTemporaryModelOption> buildComposerTemporaryModelOptions({
-  required ModelProviderView provider,
-  required OrchestrationModelRef templateModel,
-  required List<CandidateModelView> candidates,
-}) {
-  if (!provider.enabled || provider.id != templateModel.providerId) {
-    return const [];
-  }
-  final seen = <String>{};
-  final options = <ComposerTemporaryModelOption>[];
-  for (final candidate in candidates) {
-    final modelId = candidate.modelId.trim();
-    if (candidate.providerId != provider.id ||
-        modelId.isEmpty ||
-        !seen.add(modelId)) {
-      continue;
-    }
-    options.add(
-      ComposerTemporaryModelOption(
-        providerId: provider.id,
-        modelId: modelId,
-        displayName: candidate.displayName?.trim().isEmpty == true
-            ? null
-            : candidate.displayName?.trim(),
-        candidateModelId: candidate.id.trim().isEmpty
-            ? null
-            : candidate.id.trim(),
-        supportsReasoning: candidate.resolvedSupportsReasoning,
-      ),
-    );
-  }
-  final defaultModel = provider.defaultModel.trim();
-  if (defaultModel.isNotEmpty && seen.add(defaultModel)) {
-    options.add(
-      ComposerTemporaryModelOption(
-        providerId: provider.id,
-        modelId: defaultModel,
-      ),
-    );
-  }
-  final templateModelId = templateModel.modelId.trim();
-  if (templateModelId.isNotEmpty && seen.add(templateModelId)) {
-    options.insert(
-      0,
-      ComposerTemporaryModelOption(
-        providerId: provider.id,
-        modelId: templateModelId,
-        candidateModelId: templateModel.candidateModelId,
-      ),
-    );
-  }
-  return options;
-}
-
-String? composerTemporaryModelEffort(
-  MainAgentModelOverride? override,
-  OrchestrationModelRef templateModel,
-) {
-  final overrideUsesTemplateModel =
-      override?.providerId.trim() == templateModel.providerId.trim() &&
-      override?.modelId.trim() == templateModel.modelId.trim();
-  return override?.thinkingEffort ??
-      (override == null || overrideUsesTemplateModel
-          ? templateModel.thinkingEffort
-          : null);
-}
-
 String _thinkingEffortLabel(String? effort, AppLocalizations l10n) {
   final value = effort ?? 'off';
   for (final option in _thinkingEffortOptions(l10n)) {
@@ -153,59 +77,6 @@ String composerThinkingEffortLabel(String? effort, AppLocalizations l10n) =>
 String composerModelDisplayName(String modelId) =>
     shortenModelId(formatModelDisplayName(modelId));
 
-MainAgentModelOverride? buildComposerTemporaryModelOverride({
-  required ComposerTemporaryModelOption model,
-  required String? thinkingEffort,
-  required OrchestrationModelRef templateModel,
-}) {
-  final providerId = model.providerId.trim();
-  final modelId = model.modelId.trim();
-  final candidateModelId = model.candidateModelId?.trim();
-  final sameAsTemplate =
-      providerId == templateModel.providerId.trim() &&
-      modelId == templateModel.modelId.trim() &&
-      candidateModelId == templateModel.candidateModelId?.trim() &&
-      thinkingEffort == templateModel.thinkingEffort;
-  if (sameAsTemplate) return null;
-  return MainAgentModelOverride(
-    providerId: providerId,
-    modelId: modelId,
-    thinkingEffort: thinkingEffort,
-    candidateModelId: candidateModelId?.isEmpty == true
-        ? null
-        : candidateModelId,
-  );
-}
-
-bool composerTemporaryModelSelected(
-  MainAgentModelOverride? override,
-  ComposerTemporaryModelOption option,
-) {
-  if (override == null) return false;
-  final overrideCandidateId = override.candidateModelId?.trim();
-  final optionCandidateId = option.candidateModelId?.trim();
-  if (overrideCandidateId?.isNotEmpty == true &&
-      optionCandidateId?.isNotEmpty == true) {
-    return overrideCandidateId == optionCandidateId;
-  }
-  return override.providerId == option.providerId &&
-      override.modelId == option.modelId;
-}
-
-bool composerTemporaryModelMatchesTemplate(
-  ComposerTemporaryModelOption option,
-  OrchestrationModelRef templateModel,
-) {
-  final optionCandidateId = option.candidateModelId?.trim();
-  final templateCandidateId = templateModel.candidateModelId?.trim();
-  if (optionCandidateId?.isNotEmpty == true &&
-      templateCandidateId?.isNotEmpty == true) {
-    return optionCandidateId == templateCandidateId;
-  }
-  return option.providerId == templateModel.providerId &&
-      option.modelId == templateModel.modelId;
-}
-
 Future<void> persistComposerMcpWorkflowDefaults(
   WidgetRef ref, {
   required Map<String, bool> mcpServersEnabled,
@@ -218,6 +89,8 @@ Future<void> persistComposerMcpWorkflowDefaults(
     WorkflowSettingsSnapshot(
       sessionMode: workflow.sessionMode,
       defaultCoreKind: workflow.defaultCoreKind,
+      defaultAcpAgentId: workflow.defaultAcpAgentId,
+      defaultAntigravityAccountId: workflow.defaultAntigravityAccountId,
       acpCursorModelId: workflow.acpCursorModelId,
       showBilling: workflow.showBilling,
       defaultBashReviewMode: workflow.defaultBashReviewMode,
@@ -246,6 +119,8 @@ Future<void> persistAuxiliaryModelWorkflowDefault(
     WorkflowSettingsSnapshot(
       sessionMode: workflow.sessionMode,
       defaultCoreKind: workflow.defaultCoreKind,
+      defaultAcpAgentId: workflow.defaultAcpAgentId,
+      defaultAntigravityAccountId: workflow.defaultAntigravityAccountId,
       acpCursorModelId: workflow.acpCursorModelId,
       showBilling: workflow.showBilling,
       defaultBashReviewMode: workflow.defaultBashReviewMode,
@@ -274,6 +149,8 @@ Future<void> persistApprovalModelWorkflowDefault(
     WorkflowSettingsSnapshot(
       sessionMode: workflow.sessionMode,
       defaultCoreKind: workflow.defaultCoreKind,
+      defaultAcpAgentId: workflow.defaultAcpAgentId,
+      defaultAntigravityAccountId: workflow.defaultAntigravityAccountId,
       acpCursorModelId: workflow.acpCursorModelId,
       showBilling: workflow.showBilling,
       defaultBashReviewMode: workflow.defaultBashReviewMode,
@@ -302,6 +179,8 @@ Future<void> persistVisionModelWorkflowDefault(
     WorkflowSettingsSnapshot(
       sessionMode: workflow.sessionMode,
       defaultCoreKind: workflow.defaultCoreKind,
+      defaultAcpAgentId: workflow.defaultAcpAgentId,
+      defaultAntigravityAccountId: workflow.defaultAntigravityAccountId,
       acpCursorModelId: workflow.acpCursorModelId,
       showBilling: workflow.showBilling,
       defaultBashReviewMode: workflow.defaultBashReviewMode,
@@ -371,7 +250,7 @@ class OrchestrationCompositionSelectors extends ConsumerWidget {
     required this.canEdit,
     this.canEditStatelessModels,
     this.isAcp = false,
-    this.mainAgentLabel,
+    this.coreKind,
     required this.onChanged,
     required this.workspacePath,
     this.mcpServers = const [],
@@ -388,7 +267,7 @@ class OrchestrationCompositionSelectors extends ConsumerWidget {
   final bool canEdit;
   final bool? canEditStatelessModels;
   final bool isAcp;
-  final String? mainAgentLabel;
+  final String? coreKind;
   final ValueChanged<ThreadRuntimeConfigInput> onChanged;
   final String workspacePath;
   final List<McpServerConfigView> mcpServers;
@@ -433,21 +312,21 @@ class OrchestrationCompositionSelectors extends ConsumerWidget {
         ? subagentsNoneValue
         : '';
 
-    void applyPatch({
-      String? mainAgentConfigId,
+    Future<void> applyPatch({
+      OrchestrationModelRef? mainModel,
       MainAgentPromptSelection? mainPrompt,
       SubagentSelection? subagents,
-    }) {
+    }) async {
       final nextConfig = applyOrchestrationSelectionPatch(
         settings: settings,
         runtimeConfig: runtimeConfig,
         servers: mcpServers,
         remembered: rememberedMcp,
-        mainAgentConfigId: mainAgentConfigId,
+        mainModel: mainModel,
         mainPrompt: mainPrompt,
         subagents: subagents,
       );
-      persistRuntimeConfig(
+      final saved = await persistRuntimeConfig(
         ref,
         previousConfig: runtimeConfig,
         reportFailure: true,
@@ -455,6 +334,10 @@ class OrchestrationCompositionSelectors extends ConsumerWidget {
         config: nextConfig,
         onChanged: onChanged,
       );
+      if (!saved && mainModel != null) {
+        throw StateError('模型保存失败');
+      }
+      if (!saved) return;
       final selection = nextConfig.orchestrationSelection;
       if (threadId.isEmpty &&
           workspacePath.trim().isNotEmpty &&
@@ -472,10 +355,14 @@ class OrchestrationCompositionSelectors extends ConsumerWidget {
     final selectedMainAgent = mainAgentConfigs
         .where((config) => config.id == mainAgentConfigId)
         .firstOrNull;
-    final selectedMainAgentLabel = selectedMainAgent == null
-        ? context.l10n.commonNotConfigured
-        : selectedMainAgent.name;
-    final selectedMainAgentDetail = selectedMainAgent == null
+    final selectedMainAgentLabel = selection.mainModel == null
+        ? selectedMainAgent?.name ?? context.l10n.commonNotConfigured
+        : '${selection.mainModel!.modelId} · ${settings.providers.where((p) => p.id == selection.mainModel!.providerId).firstOrNull?.name ?? selection.mainModel!.providerId}';
+    final selectedMainAgentDetail = selection.mainModel?.accountId != null
+        ? selection.mainModel!.providerId == 'openai'
+              ? 'ChatGPT Login'
+              : 'ChatGPT OAuth'
+        : selectedMainAgent == null
         ? null
         : shortenModelId(selectedMainAgent.modelRef.modelId);
 
@@ -506,25 +393,23 @@ class OrchestrationCompositionSelectors extends ConsumerWidget {
     if (showOrchestrationPickers) {
       children.addAll([
         _OrchestrationPickerRow(
-          label: mainAgentLabel ?? context.l10n.composerMainAgent,
+          label: context.l10n.composerMainModel,
           value: selectedMainAgentLabel,
           detail: selectedMainAgentDetail,
-          enabled: canEdit && mainAgentConfigs.isNotEmpty,
-          onTap: !canEdit || mainAgentConfigs.isEmpty
+          enabled: canEdit,
+          onTap: !canEdit
               ? null
-              : () => _showOrchestrationOptionSheet(
+              : () => showComposerMainModelPickerSheet(
                   context,
-                  title: mainAgentLabel ?? context.l10n.composerMainAgent,
-                  options: [
-                    for (final config in mainAgentConfigs)
-                      _OrchestrationPickerOption(
-                        value: config.id,
-                        title: config.name,
-                        subtitle: shortenModelId(config.modelRef.modelId),
-                      ),
-                  ],
-                  selectedValue: mainAgentConfigId,
-                  onSelected: (value) => applyPatch(mainAgentConfigId: value),
+                  selectedModel:
+                      selection.mainModel ?? selectedMainAgent?.modelRef,
+                  coreKind:
+                      coreKind ??
+                      ref
+                          .read(workflowSettingsProvider)
+                          .valueOrNull
+                          ?.defaultCoreKind,
+                  onSelected: (model) => applyPatch(mainModel: model),
                 ),
         ),
         const EcoGroupedDivider(indent: 16),
@@ -1001,19 +886,32 @@ class _ComposerRouteSheetState extends ConsumerState<ComposerRouteSheet> {
     final integrations =
         integrationAvailability?.integrations ??
         const <IntegrationAvailabilityItem>[];
+    final draftConfigProvider = widget.threadId.isEmpty
+        ? newThreadComposerRuntimeConfigProvider((
+            runtimeConfig: runtimeConfig,
+            workspacePath: widget.workspacePath,
+          ))
+        : null;
+    final draftConfig = draftConfigProvider == null
+        ? null
+        : ref.watch(draftConfigProvider);
     final integrationsEnabled =
+        draftConfig?.valueOrNull?.integrationsEnabled ??
         runtimeConfig.integrationsEnabled ??
         projectIntegrations?.enabled ??
         workflow?.integrationsEnabled ??
         const <String, bool>{};
     final integrationsUnavailable =
+        (draftConfig?.hasError == true && draftConfig?.hasValue == false) ||
         (integrationAvailabilityState.hasError &&
             !integrationAvailabilityState.hasValue) ||
         (integrationAvailabilityState.hasValue &&
             integrationAvailability == null);
-    final integrationsSummary =
-        integrationAvailabilityState.isLoading &&
-            !integrationAvailabilityState.hasValue
+    final integrationsLoading =
+        (draftConfig?.isLoading == true && draftConfig?.hasValue == false) ||
+        (integrationAvailabilityState.isLoading &&
+            !integrationAvailabilityState.hasValue);
+    final integrationsSummary = integrationsLoading
         ? '…'
         : integrationsUnavailable
         ? '!'
@@ -1262,8 +1160,7 @@ class _ComposerRouteSheetState extends ConsumerState<ComposerRouteSheet> {
                       ),
                     ),
                   if (_selectedCategory == ComposerRouteCategory.integrations &&
-                      integrationAvailabilityState.isLoading &&
-                      !integrationAvailabilityState.hasValue)
+                      integrationsLoading)
                     _ComposerRouteEmptyState(
                       message: context.l10n.commonLoading,
                     ),
@@ -1271,11 +1168,25 @@ class _ComposerRouteSheetState extends ConsumerState<ComposerRouteSheet> {
                       integrationsUnavailable)
                     _ComposerRouteErrorState(
                       message: context.l10n.composerIntegrationsLoadFailed,
-                      onRetry: () =>
-                          ref.invalidate(integrationAvailabilityProvider),
+                      onRetry: () {
+                        ref.invalidate(integrationAvailabilityProvider);
+                        if (draftConfigProvider != null) {
+                          if (workspacePath.isEmpty) {
+                            ref.invalidate(workflowSettingsProvider);
+                          } else {
+                            ref.invalidate(
+                              projectIntegrationsSettingsProvider(
+                                workspacePath,
+                              ),
+                            );
+                          }
+                          ref.invalidate(draftConfigProvider);
+                        }
+                      },
                     ),
                   if (_selectedCategory == ComposerRouteCategory.integrations &&
-                      integrationAvailability != null &&
+                      !integrationsLoading &&
+                      !integrationsUnavailable &&
                       integrations.isNotEmpty)
                     EcoGroupedSection(
                       label: context.l10n.composerIntegrations,
@@ -1297,7 +1208,10 @@ class _ComposerRouteSheetState extends ConsumerState<ComposerRouteSheet> {
                                     context.l10n.composerImageGeneration,
                                   'computerUse' =>
                                     context.l10n.composerComputerUse,
-                                  'tts' => context.l10n.composerReferencesSpeech,
+                                  'asr' =>
+                                    context.l10n.composerSpeechRecognition,
+                                  'tts' =>
+                                    context.l10n.composerReferencesSpeech,
                                   _ => integration.id,
                                 };
                                 return EcoSheetSwitchTile(
@@ -1692,15 +1606,14 @@ class ComposerAuxiliaryModelSection extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final options = ref.watch(auxiliaryModelOptionsProvider(mainAgentConfigId));
-
-    void select(CommitModelOptionView? option) {
+    void select(OrchestrationModelRef? option) {
       final selection = option == null
           ? null
           : AuxiliaryModelSelection(
               providerId: option.providerId,
               modelId: option.modelId,
-              candidateModelId: option.candidateModelId,
+              candidateModelId: option.candidateModelId!,
+              accountId: option.accountId,
             );
       var next = option == null
           ? runtimeConfig.copyWith(clearAuxiliaryModel: true)
@@ -1733,58 +1646,20 @@ class ComposerAuxiliaryModelSection extends ConsumerWidget {
             enabled: canEdit,
             onTap: !canEdit ? null : () => select(null),
           ),
-          options.when(
-            data: (items) => Column(
-              children: [
-                const EcoGroupedDivider(indent: 16),
-                // Unified provider → model cascade (search + grouped) instead
-                // of a flat model list.
-                EcoModelCascadeList(
-                  layout: EcoModelCascadeLayout.split,
-                  height: 360,
-                  options: [
-                    for (final option in items)
-                      ModelCascadeEntry(
-                        key: option.candidateModelId,
-                        providerKey: option.providerId,
-                        providerName: option.providerName,
-                        modelId: option.modelId,
-                        title: option.modelLabel,
-                        subtitle: option.modelId,
-                      ),
-                  ],
-                  selectedKey: runtimeConfig.auxiliaryModel?.candidateModelId,
-                  enabled: canEdit,
-                  onSelected: (key) {
-                    for (final option in items) {
-                      if (option.candidateModelId == key) {
-                        select(option);
-                        break;
-                      }
-                    }
-                  },
-                ),
-              ],
-            ),
-            loading: () => const Column(
-              children: [
-                EcoGroupedDivider(indent: 16),
-                EcoGroupedTile(
-                  child: Padding(
-                    padding: EdgeInsets.symmetric(vertical: 2),
-                    child: LinearProgressIndicator(minHeight: 2),
+          ComposerStatelessModelPicker(
+            selectedModel: runtimeConfig.auxiliaryModel == null
+                ? null
+                : OrchestrationModelRef(
+                    providerId: runtimeConfig.auxiliaryModel!.providerId,
+                    modelId: runtimeConfig.auxiliaryModel!.modelId,
+                    candidateModelId:
+                        runtimeConfig.auxiliaryModel!.candidateModelId,
+                    accountId: runtimeConfig.auxiliaryModel!.accountId,
                   ),
-                ),
-              ],
-            ),
-            error: (_, _) => Column(
-              children: [
-                const EcoGroupedDivider(indent: 16),
-                EcoGroupedTile(
-                  child: Text(context.l10n.composerModelLoadFailed),
-                ),
-              ],
-            ),
+            enabled: canEdit,
+            mainAgentConfigId: mainAgentConfigId,
+            approval: false,
+            onSelected: select,
           ),
         ],
       ),
@@ -1869,15 +1744,14 @@ class ComposerApprovalModelSection extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final options = ref.watch(approvalModelOptionsProvider(mainAgentConfigId));
-
-    void select(CommitModelOptionView? option) {
+    void select(OrchestrationModelRef? option) {
       final selection = option == null
           ? null
           : ApprovalModelSelection(
               providerId: option.providerId,
               modelId: option.modelId,
-              candidateModelId: option.candidateModelId,
+              candidateModelId: option.candidateModelId!,
+              accountId: option.accountId,
             );
       var next = option == null
           ? runtimeConfig.copyWith(clearApprovalModel: true)
@@ -1916,58 +1790,20 @@ class ComposerApprovalModelSection extends ConsumerWidget {
             enabled: canEdit,
             onTap: !canEdit ? null : () => select(null),
           ),
-          options.when(
-            data: (items) => Column(
-              children: [
-                const EcoGroupedDivider(indent: 16),
-                // Unified provider → model cascade (search + grouped) instead
-                // of a flat model list.
-                EcoModelCascadeList(
-                  layout: EcoModelCascadeLayout.split,
-                  height: 360,
-                  options: [
-                    for (final option in items)
-                      ModelCascadeEntry(
-                        key: option.candidateModelId,
-                        providerKey: option.providerId,
-                        providerName: option.providerName,
-                        modelId: option.modelId,
-                        title: option.modelLabel,
-                        subtitle: option.modelId,
-                      ),
-                  ],
-                  selectedKey: runtimeConfig.approvalModel?.candidateModelId,
-                  enabled: canEdit,
-                  onSelected: (key) {
-                    for (final option in items) {
-                      if (option.candidateModelId == key) {
-                        select(option);
-                        break;
-                      }
-                    }
-                  },
-                ),
-              ],
-            ),
-            loading: () => const Column(
-              children: [
-                EcoGroupedDivider(indent: 16),
-                EcoGroupedTile(
-                  child: Padding(
-                    padding: EdgeInsets.symmetric(vertical: 2),
-                    child: LinearProgressIndicator(minHeight: 2),
+          ComposerStatelessModelPicker(
+            selectedModel: runtimeConfig.approvalModel == null
+                ? null
+                : OrchestrationModelRef(
+                    providerId: runtimeConfig.approvalModel!.providerId,
+                    modelId: runtimeConfig.approvalModel!.modelId,
+                    candidateModelId:
+                        runtimeConfig.approvalModel!.candidateModelId,
+                    accountId: runtimeConfig.approvalModel!.accountId,
                   ),
-                ),
-              ],
-            ),
-            error: (_, _) => Column(
-              children: [
-                const EcoGroupedDivider(indent: 16),
-                EcoGroupedTile(
-                  child: Text(context.l10n.composerModelLoadFailed),
-                ),
-              ],
-            ),
+            enabled: canEdit,
+            mainAgentConfigId: mainAgentConfigId,
+            approval: true,
+            onSelected: select,
           ),
         ],
       ),
@@ -2050,15 +1886,14 @@ class ComposerVisionModelSection extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final options = ref.watch(auxiliaryModelOptionsProvider(mainAgentConfigId));
-
-    void select(CommitModelOptionView? option) {
+    void select(OrchestrationModelRef? option) {
       final selection = option == null
           ? null
           : VisionModelSelection(
               providerId: option.providerId,
               modelId: option.modelId,
-              candidateModelId: option.candidateModelId,
+              candidateModelId: option.candidateModelId!,
+              accountId: option.accountId,
             );
       final next = option == null
           ? runtimeConfig.copyWith(clearVisionModel: true)
@@ -2095,58 +1930,20 @@ class ComposerVisionModelSection extends ConsumerWidget {
             enabled: canEdit,
             onTap: !canEdit ? null : () => select(null),
           ),
-          options.when(
-            data: (items) => Column(
-              children: [
-                const EcoGroupedDivider(indent: 16),
-                // Unified provider → model cascade (search + grouped) instead
-                // of a flat model list.
-                EcoModelCascadeList(
-                  layout: EcoModelCascadeLayout.split,
-                  height: 360,
-                  options: [
-                    for (final option in items)
-                      ModelCascadeEntry(
-                        key: option.candidateModelId,
-                        providerKey: option.providerId,
-                        providerName: option.providerName,
-                        modelId: option.modelId,
-                        title: option.modelLabel,
-                        subtitle: option.modelId,
-                      ),
-                  ],
-                  selectedKey: runtimeConfig.visionModel?.candidateModelId,
-                  enabled: canEdit,
-                  onSelected: (key) {
-                    for (final option in items) {
-                      if (option.candidateModelId == key) {
-                        select(option);
-                        break;
-                      }
-                    }
-                  },
-                ),
-              ],
-            ),
-            loading: () => const Column(
-              children: [
-                EcoGroupedDivider(indent: 16),
-                EcoGroupedTile(
-                  child: Padding(
-                    padding: EdgeInsets.symmetric(vertical: 2),
-                    child: LinearProgressIndicator(minHeight: 2),
+          ComposerStatelessModelPicker(
+            selectedModel: runtimeConfig.visionModel == null
+                ? null
+                : OrchestrationModelRef(
+                    providerId: runtimeConfig.visionModel!.providerId,
+                    modelId: runtimeConfig.visionModel!.modelId,
+                    candidateModelId:
+                        runtimeConfig.visionModel!.candidateModelId,
+                    accountId: runtimeConfig.visionModel!.accountId,
                   ),
-                ),
-              ],
-            ),
-            error: (_, _) => Column(
-              children: [
-                const EcoGroupedDivider(indent: 16),
-                EcoGroupedTile(
-                  child: Text(context.l10n.composerModelLoadFailed),
-                ),
-              ],
-            ),
+            enabled: canEdit,
+            mainAgentConfigId: mainAgentConfigId,
+            approval: false,
+            onSelected: select,
           ),
         ],
       ),
@@ -2403,9 +2200,7 @@ class ComposerCompositionControl extends ConsumerWidget {
     final settings = await ref.read(modelSettingsProvider.future);
     final workflow = await ref.read(workflowSettingsProvider.future);
     final mcpServers = await ref.read(mcpSettingsProvider.future);
-    if (settings == null ||
-        settings.mainAgentConfigs.isEmpty ||
-        !context.mounted) {
+    if (settings == null || !context.mounted) {
       return;
     }
 
@@ -2454,8 +2249,12 @@ Future<void> persistProjectOrchestrationSelection(
       ),
     );
     ref.invalidate(projectOrchestrationSettingsProvider(workspacePath));
-  } catch (_) {
-    // The local new-thread selection remains usable when persistence fails.
+  } catch (error) {
+    if (ref.context.mounted) {
+      ScaffoldMessenger.of(
+        ref.context,
+      ).showSnackBar(SnackBar(content: Text('新对话模型偏好保存失败：$error')));
+    }
   }
 }
 
@@ -2612,6 +2411,7 @@ class ComposerRouteSummary extends ConsumerWidget {
     this.threadStatus,
     this.workspacePath = '',
     this.coreKind,
+    this.acpAgentId,
     this.hostUiFeatures = AcpHostUiFeatures.showAll,
   });
 
@@ -2624,6 +2424,7 @@ class ComposerRouteSummary extends ConsumerWidget {
   final String? threadStatus;
   final String workspacePath;
   final String? coreKind;
+  final String? acpAgentId;
   final AcpHostUiFeatures hostUiFeatures;
 
   @override
@@ -2636,26 +2437,22 @@ class ComposerRouteSummary extends ConsumerWidget {
       modelSettings,
       runtimeConfig,
     );
-    ModelProviderView? modelProvider;
-    final templateProviderId = snapshot?.mainAgent.modelRef.providerId;
-    if (templateProviderId != null) {
-      for (final provider in modelSettings?.providers ?? const []) {
-        if (provider.id == templateProviderId) {
-          modelProvider = provider;
-          break;
-        }
-      }
-    }
     final themeSource = SubagentThemeSource.fromSnapshot(snapshot);
     final currentMainModelId = isAcp
-        ? runtimeConfig.cursorModelId
+        ? (acpAgentId == 'antigravity'
+              ? runtimeConfig.antigravityModelId
+              : runtimeConfig.cursorModelId)
         : runtimeConfig.mainAgentModelOverride?.modelId ??
+              runtimeConfig.orchestrationSelection?.mainModel?.modelId ??
               snapshot?.mainAgent.modelRef.modelId;
     final features = hostUiFeatures;
     final showBilling =
         features.showBilling &&
         (ref.watch(workflowSettingsProvider).valueOrNull?.showBilling ?? true);
-    final occupancyPct = features.showContextUsage
+    final showContextUsage =
+        features.showContextUsage &&
+        (acpAgentId != 'antigravity' || contextSnapshot != null);
+    final occupancyPct = showContextUsage
         ? resolvePlannerOccupancyPct(contextSnapshot)
         : null;
     final showCodexQuota = usesCodexAccount(
@@ -2663,12 +2460,16 @@ class ComposerRouteSummary extends ConsumerWidget {
       coreKind,
       resolvedSnapshot: snapshot,
     );
+    final antigravityAccountId = isAcp && acpAgentId == 'antigravity'
+        ? runtimeConfig.antigravityAccountId?.trim()
+        : null;
+    final showAntigravityQuota =
+        antigravityAccountId != null && antigravityAccountId.isNotEmpty;
     final showRing =
         showCodexQuota ||
-        ((features.showContextUsage || showBilling) &&
-            (features.showContextUsage
-                ? contextSnapshot != null
-                : billing != null));
+        showAntigravityQuota ||
+        ((showContextUsage || showBilling) &&
+            (showContextUsage ? contextSnapshot != null : billing != null));
 
     return Row(
       mainAxisSize: MainAxisSize.min,
@@ -2681,17 +2482,16 @@ class ComposerRouteSummary extends ConsumerWidget {
               canEdit: canEdit,
               onChanged: onChanged,
               coreKind: coreKind,
+              acpAgentId: acpAgentId,
             ),
           )
-        else if (snapshot != null && modelProvider != null)
+        else
           Flexible(
-            child: ComposerModelEffortControl(
+            child: ComposerDirectMainModelControl(
               runtimeConfig: runtimeConfig,
               threadId: threadId,
               canEdit: canEdit,
               onChanged: onChanged,
-              provider: modelProvider,
-              templateModel: snapshot.mainAgent.modelRef,
               workspacePath: workspacePath,
               coreKind: coreKind,
             ),
@@ -2700,26 +2500,44 @@ class ComposerRouteSummary extends ConsumerWidget {
           ComposerToolbarIconButton(
             onPressed: () => showThreadContextSheet(
               context: context,
-              contextSnapshot: features.showContextUsage
-                  ? contextSnapshot
-                  : null,
+              contextSnapshot: showContextUsage ? contextSnapshot : null,
               billing: showBilling ? billing : null,
-              showContextUsage: features.showContextUsage,
+              showContextUsage: showContextUsage,
               showBilling: showBilling,
               showCodexQuota: showCodexQuota,
+              showAntigravityQuota: showAntigravityQuota,
+              antigravityAccountId: antigravityAccountId,
+              antigravityLoginGeneration:
+                  runtimeConfig.antigravityLoginGeneration,
               currentMainModelId: currentMainModelId,
               mainAgentConfigName: snapshot?.mainAgentConfigName,
               threadStatus: threadStatus,
               themeSource: themeSource,
             ),
-            tooltip: showCodexQuota
-                ? context.l10n.codexQuotaTitle
-                : [
-                    if (occupancyPct != null) '$occupancyPct%',
-                    if (showBilling) formatBillingPillCost(billing),
-                  ].join(' · '),
-            icon: showCodexQuota
+            tooltip:
+                contextSnapshot?.error ??
+                (showCodexQuota
+                    ? context.l10n.codexQuotaTitle
+                    : showAntigravityQuota
+                    ? context.l10n.antigravityQuotaTitle
+                    : [
+                        if (occupancyPct != null) '$occupancyPct%',
+                        if (showBilling) formatBillingPillCost(billing),
+                      ].join(' · ')),
+            icon: contextSnapshot?.error != null
+                ? Icon(
+                    Icons.error_outline,
+                    color: ecoColors(context).danger,
+                    size: kComposerToolbarIconSize,
+                  )
+                : showCodexQuota
                 ? const ComposerQuotaBars()
+                : showAntigravityQuota
+                ? ComposerAntigravityQuotaBars(
+                    accountId: antigravityAccountId,
+                    loginGeneration: runtimeConfig.antigravityLoginGeneration,
+                    modelId: currentMainModelId,
+                  )
                 : ComposerContextRing(
                     pct: occupancyPct ?? 0,
                     size: kComposerToolbarIconSize,
@@ -2738,6 +2556,7 @@ class ComposerAcpModelControl extends ConsumerStatefulWidget {
     required this.canEdit,
     required this.onChanged,
     this.coreKind,
+    this.acpAgentId,
   });
 
   final ThreadRuntimeConfigInput runtimeConfig;
@@ -2745,6 +2564,7 @@ class ComposerAcpModelControl extends ConsumerStatefulWidget {
   final bool canEdit;
   final ValueChanged<ThreadRuntimeConfigInput> onChanged;
   final String? coreKind;
+  final String? acpAgentId;
 
   @override
   ConsumerState<ComposerAcpModelControl> createState() =>
@@ -2757,9 +2577,35 @@ class _ComposerAcpModelControlState
 
   @override
   Widget build(BuildContext context) {
-    final models = ref.watch(cursorModelsProvider).valueOrNull ?? const [];
-    final selectedModelId = widget.runtimeConfig.cursorModelId;
-    final modelName = resolveCursorModelDisplayName(models, selectedModelId);
+    final isAntigravity = widget.acpAgentId == 'antigravity';
+    final accountId = widget.runtimeConfig.antigravityAccountId?.trim() ?? '';
+    final models = isAntigravity
+        ? (widget.threadId.isNotEmpty
+              ? ref.watch(antigravityModelsProvider(widget.threadId)).valueOrNull
+              : accountId.isNotEmpty
+              ? ref
+                    .watch(
+                      antigravityAccountCatalogProvider((
+                        accountId: accountId,
+                        modelId: null,
+                      )),
+                    )
+                    .valueOrNull
+                    ?.models
+              : const <AcpModelOption>[]) ??
+            const <AcpModelOption>[]
+        : ref.watch(cursorModelsProvider).valueOrNull ?? const <AcpModelOption>[];
+    final selectedModelId = isAntigravity
+        ? widget.runtimeConfig.antigravityModelId
+        : widget.runtimeConfig.cursorModelId;
+    final modelName =
+        isAntigravity && widget.threadId.isEmpty && accountId.isEmpty
+        ? context.l10n.composerMainModelPickerSelectAccount
+        : resolveAcpModelDisplayName(
+            models,
+            selectedModelId,
+            defaultName: isAntigravity ? 'Antigravity' : 'Cursor',
+          );
     final fullModelName = selectedModelId?.trim().isNotEmpty == true
         ? selectedModelId!.trim()
         : modelName;
@@ -2798,7 +2644,23 @@ class _ComposerAcpModelControlState
             scale: 0.96,
             onTap: () {
               HapticFeedback.selectionClick();
-              ref.invalidate(cursorModelsProvider);
+              if (isAntigravity) {
+                if (ref.read(antigravityAccountsProvider).hasError) {
+                  ref.invalidate(antigravityAccountsProvider);
+                }
+                if (widget.threadId.isNotEmpty) {
+                  final catalog = antigravityModelsProvider(widget.threadId);
+                  if (ref.read(catalog).hasError) ref.invalidate(catalog);
+                } else if (accountId.isNotEmpty) {
+                  final catalog = antigravityAccountCatalogProvider((
+                    accountId: accountId,
+                    modelId: null,
+                  ));
+                  if (ref.read(catalog).hasError) ref.invalidate(catalog);
+                }
+              } else {
+                ref.invalidate(cursorModelsProvider);
+              }
               unawaited(
                 showComposerAcpModelPickerSheet(
                   context,
@@ -2808,6 +2670,7 @@ class _ComposerAcpModelControlState
                   threadId: widget.threadId,
                   onChanged: widget.onChanged,
                   coreKind: widget.coreKind,
+                  isAntigravity: isAntigravity,
                   canEdit: widget.canEdit,
                 ),
               );
@@ -2838,152 +2701,801 @@ Future<void> showComposerAcpModelPickerSheet(
   required String threadId,
   required ValueChanged<ThreadRuntimeConfigInput> onChanged,
   String? coreKind,
+  bool isAntigravity = false,
   bool canEdit = true,
 }) {
-  return showComposerModelEffortSheet(
-    context,
-    ref,
-    anchorKey: anchorKey,
-    runtimeConfig: runtimeConfig,
-    threadId: threadId,
-    onChanged: onChanged,
-    provider: null,
-    templateModel: null,
-    coreKind: coreKind,
-    canEdit: canEdit,
+  var currentConfig = runtimeConfig;
+  var saving = false;
+  var refreshing = false;
+  Object? refreshError;
+  return showEcoActionSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    builder: (sheetContext) => StatefulBuilder(
+      builder: (context, setSheetState) => Consumer(
+        builder: (context, sheetRef, _) {
+          final isNewThread = threadId.isEmpty;
+          final selectedAccountId =
+              currentConfig.antigravityAccountId?.trim() ?? '';
+          final hasAccount = selectedAccountId.isNotEmpty;
+          final selectedModelId = isAntigravity
+              ? currentConfig.antigravityModelId
+              : currentConfig.cursorModelId;
+          final accountsAsync = isAntigravity
+              ? sheetRef.watch(antigravityAccountsProvider)
+              : const AsyncValue<List<AntigravityAccountSummary>>.data([]);
+          final accounts =
+              accountsAsync.valueOrNull ?? const <AntigravityAccountSummary>[];
+          final connectedAccounts = accounts
+              .where((account) => account.connected)
+              .toList(growable: false);
+          final selectedAccount = hasAccount
+              ? accounts
+                    .where((account) => account.id == selectedAccountId)
+                    .firstOrNull
+              : null;
+          final AsyncValue<List<AcpModelOption>> models = isAntigravity
+              ? (!isNewThread
+                    ? sheetRef.watch(antigravityModelsProvider(threadId))
+                    : hasAccount
+                    ? sheetRef
+                          .watch(
+                            antigravityAccountCatalogProvider((
+                              accountId: selectedAccountId,
+                              modelId: null,
+                            )),
+                          )
+                          .whenData((catalog) => catalog.models)
+                    : const AsyncValue<List<AcpModelOption>>.data([]))
+              : sheetRef.watch(cursorModelsProvider);
+          final l10n = context.l10n;
+          final enabled = canEdit && !saving && !refreshing;
+          final canPickAccount =
+              enabled && isNewThread && (accounts.isNotEmpty || accountsAsync.hasError);
+
+          Future<void> pickAccount() async {
+            if (!canPickAccount) return;
+            if (accountsAsync.hasError) {
+              sheetRef.invalidate(antigravityAccountsProvider);
+              return;
+            }
+            final pickedId = await showEcoActionSheet<String>(
+              context: sheetContext,
+              isScrollControlled: true,
+              builder: (_) => _AntigravityAccountPickerSheet(
+                accounts: accounts,
+                selectedAccountId: selectedAccountId,
+                selectedModelId: selectedModelId,
+              ),
+            );
+            if (!sheetContext.mounted ||
+                pickedId == null ||
+                pickedId == selectedAccountId) {
+              return;
+            }
+            final nextConfig = currentConfig.copyWith(
+              antigravityAccountId: pickedId,
+            );
+            setSheetState(() {
+              currentConfig = nextConfig;
+              refreshError = null;
+            });
+            onChanged(nextConfig);
+          }
+
+          Future<void> refreshModels() async {
+            if (saving || refreshing) return;
+            if (isNewThread && !hasAccount) return;
+            setSheetState(() {
+              refreshing = true;
+              refreshError = null;
+            });
+            try {
+              final rpc = sheetRef.read(desktopRpcProvider);
+              if (rpc == null) {
+                throw const AppErrorCodeException(
+                  AppErrorCode.threadNoPcSelected,
+                );
+              }
+              if (!isNewThread) {
+                await rpc.refreshAntigravityModels(threadId);
+                if (sheetContext.mounted) {
+                  sheetRef.invalidate(antigravityModelsProvider(threadId));
+                  sheetRef.invalidate(
+                    antigravityThinkingOptionsProvider((
+                      threadId: threadId,
+                      modelId: selectedModelId,
+                    )),
+                  );
+                }
+              } else {
+                await rpc.refreshAntigravityAccountModels(selectedAccountId);
+                if (sheetContext.mounted) {
+                  sheetRef.invalidate(antigravityAccountsProvider);
+                  sheetRef.invalidate(
+                    antigravityAccountCatalogProvider((
+                      accountId: selectedAccountId,
+                      modelId: null,
+                    )),
+                  );
+                  if (selectedModelId != null) {
+                    sheetRef.invalidate(
+                      antigravityAccountCatalogProvider((
+                        accountId: selectedAccountId,
+                        modelId: selectedModelId,
+                      )),
+                    );
+                  }
+                }
+              }
+            } catch (error) {
+              refreshError = error;
+            } finally {
+              if (sheetContext.mounted) setSheetState(() => refreshing = false);
+            }
+          }
+
+          Future<void> save(ThreadRuntimeConfigInput config) async {
+            if (saving) return;
+            setSheetState(() => saving = true);
+            final saved = await persistRuntimeConfig(
+              ref,
+              threadId: threadId,
+              config: config,
+              previousConfig: currentConfig,
+              onChanged: onChanged,
+              reportFailure: true,
+            );
+            if (!sheetContext.mounted) return;
+            if (saved) {
+              currentConfig = config;
+              if (ModalRoute.of(sheetContext)?.isCurrent == true) {
+                Navigator.of(sheetContext).pop();
+              } else {
+                setSheetState(() => saving = false);
+              }
+            } else {
+              setSheetState(() => saving = false);
+            }
+          }
+
+          return EcoSheetScaffold(
+            title: l10n.composerSelectModel,
+            maxHeightFactor: 0.78,
+            child: SizedBox(
+              height: MediaQuery.sizeOf(context).height * 0.6,
+              child: Column(
+                children: [
+                  if (isAntigravity)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 4, 8, 6),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: _AntigravityAccountSummaryCard(
+                              account: selectedAccount,
+                              selectedAccountId: selectedAccountId,
+                              selectedModelId: selectedModelId,
+                              accountsLoading: accountsAsync.isLoading,
+                              accountsError: accountsAsync.error,
+                              hasConnectedAccounts: connectedAccounts.isNotEmpty,
+                              locked: !isNewThread,
+                              enabled: canPickAccount,
+                              onTap: canPickAccount ? pickAccount : null,
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          IconButton(
+                            tooltip: l10n.composerRefreshModels,
+                            onPressed:
+                                enabled &&
+                                    !models.isLoading &&
+                                    (!isNewThread || hasAccount)
+                                ? refreshModels
+                                : null,
+                            icon: const Icon(EcoIcons.refresh),
+                          ),
+                        ],
+                      ),
+                    ),
+                  if (refreshError != null)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      child: Text(localizedAppError(refreshError!, l10n)),
+                    ),
+                  if (models.hasError)
+                    Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Text(models.error.toString()),
+                    ),
+                  if (models.isLoading || refreshing)
+                    const LinearProgressIndicator(),
+                  if (isAntigravity)
+                    _AntigravityThinkingPicker(
+                      threadId: threadId,
+                      runtimeConfig: currentConfig,
+                      enabled: enabled && (!isNewThread || hasAccount),
+                      onChanged: (modelId, level) => save(
+                        currentConfig.copyWith(
+                          antigravityModelId: modelId,
+                          antigravityThinkingLevel: level,
+                        ),
+                      ),
+                    ),
+                  Expanded(
+                    child: isAntigravity && isNewThread && !hasAccount
+                        ? Center(
+                            child: Padding(
+                              padding: const EdgeInsets.all(24),
+                              child: accountsAsync.isLoading
+                                  ? const CircularProgressIndicator()
+                                  : accountsAsync.hasError
+                                  ? Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Text(
+                                          localizedAppError(
+                                            accountsAsync.error!,
+                                            l10n,
+                                          ),
+                                          textAlign: TextAlign.center,
+                                        ),
+                                        const SizedBox(height: 8),
+                                        TextButton(
+                                          onPressed: () => sheetRef.invalidate(
+                                            antigravityAccountsProvider,
+                                          ),
+                                          child: Text(l10n.commonRetry),
+                                        ),
+                                      ],
+                                    )
+                                  : Text(
+                                      connectedAccounts.isEmpty
+                                          ? l10n.composerMainModelPickerNoAccounts
+                                          : l10n.composerMainModelPickerSelectAccount,
+                                      textAlign: TextAlign.center,
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .bodyMedium
+                                          ?.copyWith(
+                                            color: ecoColors(context).textMuted,
+                                          ),
+                                    ),
+                            ),
+                          )
+                        : EcoModelCascadeList(
+                            options: [
+                              for (final model
+                                  in models.valueOrNull ??
+                                      const <AcpModelOption>[])
+                                ModelCascadeEntry(
+                                  key: model.id,
+                                  providerKey: classifyAcpModelVendor(
+                                    model,
+                                  ).toString(),
+                                  providerName: acpModelVendorLabel(
+                                    l10n,
+                                    classifyAcpModelVendor(model),
+                                  ),
+                                  modelId: model.id,
+                                  title: model.displayName,
+                                  badge: model.current
+                                      ? l10n.composerAcpModelCurrent
+                                      : null,
+                                ),
+                            ],
+                            selectedKey: selectedModelId,
+                            enabled: enabled,
+                            layout: EcoModelCascadeLayout.split,
+                            height: 400,
+                            flexibleBody: true,
+                            leading: [
+                              EcoSheetOptionTile(
+                                title: isAntigravity
+                                    ? l10n.composerAntigravityModelDefault
+                                    : l10n.composerAcpModelDefault,
+                                selected: selectedModelId == null,
+                                enabled: enabled,
+                                onTap: () => save(
+                                  isAntigravity
+                                      ? currentConfig.copyWith(
+                                          clearAntigravityModelId: true,
+                                        )
+                                      : currentConfig.copyWith(
+                                          clearCursorModelId: true,
+                                        ),
+                                ),
+                              ),
+                            ],
+                            onSelected: (id) => save(
+                              isAntigravity
+                                  ? currentConfig.copyWith(
+                                      antigravityModelId: id,
+                                    )
+                                  : currentConfig.copyWith(cursorModelId: id),
+                            ),
+                          ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    ),
   );
 }
 
-class ComposerModelEffortControl extends ConsumerStatefulWidget {
-  const ComposerModelEffortControl({
+class _AntigravityAccountSummaryCard extends StatelessWidget {
+  const _AntigravityAccountSummaryCard({
+    required this.account,
+    required this.selectedAccountId,
+    this.selectedModelId,
+    required this.accountsLoading,
+    required this.accountsError,
+    required this.hasConnectedAccounts,
+    required this.locked,
+    required this.enabled,
+    required this.onTap,
+  });
+
+  final AntigravityAccountSummary? account;
+  final String selectedAccountId;
+  final String? selectedModelId;
+  final bool accountsLoading;
+  final Object? accountsError;
+  final bool hasConnectedAccounts;
+  final bool locked;
+  final bool enabled;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final eco = ecoColors(context);
+    final l10n = context.l10n;
+    final title = account?.name ??
+        (selectedAccountId.isNotEmpty
+            ? (accountsLoading
+                  ? l10n.settingsAccount
+                  : l10n.composerAntigravityAccountUnavailable)
+            : hasConnectedAccounts
+            ? l10n.composerMainModelPickerSelectAccount
+            : l10n.composerMainModelPickerNoAccounts);
+    final subtitle = locked
+        ? l10n.composerAntigravityAccountLocked
+        : accountsError != null
+        ? localizedAppError(accountsError!, l10n)
+        : (account != null && !account!.connected)
+        ? l10n.composerAntigravityAccountDisconnected
+        : null;
+    final showQuotaSummary =
+        account != null && account!.connected && accountsError == null;
+    final interactive = enabled && onTap != null;
+    return Semantics(
+      button: interactive,
+      enabled: interactive,
+      label: title,
+      child: Material(
+        color: interactive
+            ? eco.composerPillBg
+            : eco.composerPillBg.withValues(alpha: 0.45),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: BorderSide(color: eco.borderSubtle),
+        ),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(14),
+          onTap: interactive ? onTap : null,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+            child: Row(
+              children: [
+                Container(
+                  width: 30,
+                  height: 30,
+                  decoration: BoxDecoration(
+                    color: eco.cardSurface,
+                    borderRadius: BorderRadius.circular(9),
+                  ),
+                  child: Icon(
+                    EcoIcons.user,
+                    size: 16,
+                    color: interactive ? eco.accentText : eco.textMuted,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: eco.textPrimary,
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      if (showQuotaSummary) ...[
+                        const SizedBox(height: 2),
+                        AntigravityQuotaSummaryText(
+                          quota: account!.quota,
+                          modelId: selectedModelId,
+                        ),
+                      ],
+                      if (subtitle != null) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          subtitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: eco.textMuted,
+                            fontSize: 11.5,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Icon(
+                  locked ? Icons.lock_outline : EcoIcons.chevronRight,
+                  size: locked ? 15 : 17,
+                  color: interactive
+                      ? eco.textMuted
+                      : eco.textMuted.withValues(alpha: 0.55),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _AntigravityAccountPickerSheet extends StatelessWidget {
+  const _AntigravityAccountPickerSheet({
+    required this.accounts,
+    required this.selectedAccountId,
+    this.selectedModelId,
+  });
+
+  final List<AntigravityAccountSummary> accounts;
+  final String selectedAccountId;
+  final String? selectedModelId;
+
+  @override
+  Widget build(BuildContext context) {
+    final eco = ecoColors(context);
+    final l10n = context.l10n;
+    return EcoSheetScaffold(
+      title: l10n.settingsAccount,
+      maxHeightFactor: 0.72,
+      bottomPadding: 8,
+      child: ListView.separated(
+        shrinkWrap: true,
+        padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+        itemCount: accounts.length,
+        separatorBuilder: (_, _) => const SizedBox(height: 8),
+        itemBuilder: (context, index) {
+          final account = accounts[index];
+          final selected = account.id == selectedAccountId;
+          final selectable = account.connected;
+          return Semantics(
+            button: selectable,
+            enabled: selectable,
+            selected: selected,
+            child: Material(
+              color: selected ? eco.composerPillBg : eco.cardSurface,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(16),
+                side: BorderSide(
+                  color: selected
+                      ? eco.accent.withValues(alpha: 0.58)
+                      : eco.borderSubtle,
+                ),
+              ),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(16),
+                onTap: selectable
+                    ? () {
+                        HapticFeedback.selectionClick();
+                        Navigator.of(context).pop(account.id);
+                      }
+                    : null,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 11, 12, 11),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              account.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: selectable
+                                    ? eco.textPrimary
+                                    : eco.textMuted,
+                                fontSize: 14,
+                                fontWeight: selected
+                                    ? FontWeight.w600
+                                    : FontWeight.w500,
+                              ),
+                            ),
+                            if (!selectable) ...[
+                              const SizedBox(height: 3),
+                              Text(
+                                l10n.composerAntigravityAccountDisconnected,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: eco.textMuted,
+                                  fontSize: 11.5,
+                                ),
+                              ),
+                            ] else ...[
+                              const SizedBox(height: 7),
+                              AntigravityQuotaBarsList(
+                                quota: account.quota,
+                                modelId: selectedModelId,
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      if (selected)
+                        Icon(
+                          EcoIcons.checkCircle,
+                          size: 19,
+                          color: eco.accentText,
+                        )
+                      else if (selectable)
+                        Icon(
+                          EcoIcons.chevronRight,
+                          size: 18,
+                          color: eco.textMuted,
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _AntigravityThinkingPicker extends ConsumerStatefulWidget {
+  const _AntigravityThinkingPicker({
+    required this.threadId,
+    required this.runtimeConfig,
+    required this.enabled,
+    required this.onChanged,
+  });
+
+  final String threadId;
+  final ThreadRuntimeConfigInput runtimeConfig;
+  final bool enabled;
+  final void Function(String modelId, String level) onChanged;
+
+  @override
+  ConsumerState<_AntigravityThinkingPicker> createState() =>
+      _AntigravityThinkingPickerState();
+}
+
+class _AntigravityThinkingPickerState
+    extends ConsumerState<_AntigravityThinkingPicker> {
+  String? _previewLevel;
+
+  @override
+  void didUpdateWidget(covariant _AntigravityThinkingPicker oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.runtimeConfig.antigravityAccountId !=
+            widget.runtimeConfig.antigravityAccountId ||
+        oldWidget.runtimeConfig.antigravityModelId !=
+            widget.runtimeConfig.antigravityModelId) {
+      _previewLevel = null;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final isNewThread = widget.threadId.isEmpty;
+    final accountId = widget.runtimeConfig.antigravityAccountId?.trim() ?? '';
+    if (isNewThread && accountId.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    final options = isNewThread
+        ? ref
+              .watch(
+                antigravityAccountCatalogProvider((
+                  accountId: accountId,
+                  modelId: widget.runtimeConfig.antigravityModelId,
+                )),
+              )
+              .whenData((catalog) => catalog.toThinkingOptions())
+        : ref.watch(
+            antigravityThinkingOptionsProvider((
+              threadId: widget.threadId,
+              modelId: widget.runtimeConfig.antigravityModelId,
+            )),
+          );
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+      child: options.when(
+        loading: () => const LinearProgressIndicator(),
+        error: (error, _) => Text(
+          '${l10n.composerThinkingEffort} · ${localizedAppError(error, l10n)}',
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+        ),
+        data: (options) {
+          final modelId = options.modelId;
+          if (modelId == null || options.levels.isEmpty) {
+            return Text(l10n.composerReasoningUnsupported);
+          }
+          final level =
+              widget.runtimeConfig.antigravityThinkingLevel ??
+              options.currentLevel;
+          final value = _previewLevel ?? level;
+          return ComposerThinkingSlider(
+            options: options.levels.keys.toList(growable: false),
+            value: value,
+            optionLabel: (level) => options.levels[level]!,
+            statusLabel: options.levels.containsKey(value)
+                ? null
+                : l10n.composerSelectThinkingEffort,
+            onChanged: widget.enabled
+                ? (level) => setState(() => _previewLevel = level)
+                : null,
+            onChangeEnd: (next) {
+              setState(() => _previewLevel = null);
+              if (next != level) widget.onChanged(modelId, next);
+            },
+          );
+        },
+      ),
+    );
+  }
+}
+
+class ComposerDirectMainModelControl extends ConsumerWidget {
+  const ComposerDirectMainModelControl({
     super.key,
     required this.runtimeConfig,
     required this.threadId,
     required this.canEdit,
     required this.onChanged,
-    required this.provider,
-    required this.templateModel,
-    this.workspacePath = '',
-    this.coreKind,
+    required this.workspacePath,
+    required this.coreKind,
   });
 
   final ThreadRuntimeConfigInput runtimeConfig;
   final String threadId;
   final bool canEdit;
   final ValueChanged<ThreadRuntimeConfigInput> onChanged;
-  final ModelProviderView provider;
-  final OrchestrationModelRef templateModel;
   final String workspacePath;
   final String? coreKind;
 
   @override
-  ConsumerState<ComposerModelEffortControl> createState() =>
-      _ComposerModelEffortControlState();
-}
-
-class _ComposerModelEffortControlState
-    extends ConsumerState<ComposerModelEffortControl> {
-  final GlobalKey _anchorKey = GlobalKey();
-
-  @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final selected = resolveThreadMainModel(runtimeConfig);
+    final modelId = selected?.modelId ?? '';
+    final effort = selected?.thinkingEffort ?? 'low';
     final eco = ecoColors(context);
-    final candidates = ref.watch(candidateModelsProvider(widget.provider.id));
-    final options = buildComposerTemporaryModelOptions(
-      provider: widget.provider,
-      templateModel: widget.templateModel,
-      candidates: candidates.valueOrNull ?? const [],
-    );
-    final override = widget.runtimeConfig.mainAgentModelOverride;
-    final currentModel = resolveComposerTemporaryModel(
-      options: options,
-      override: override,
-      templateModel: widget.templateModel,
-    );
-    final currentEffort = composerTemporaryModelEffort(
-      override,
-      widget.templateModel,
-    );
-    final effort = composerThinkingEffortLabel(currentEffort, context.l10n);
-    final modelName = composerModelDisplayName(currentModel.modelId);
-    final fullModelName = currentModel.modelId.trim();
-    final effortAccent = override != null;
-    final nameColor = widget.canEdit ? eco.textSecondary : eco.textMuted;
-    final effortColor = !widget.canEdit
-        ? eco.textMuted
-        : effortAccent
-        ? eco.accentText
-        : eco.textMuted;
     final labelStyle = Theme.of(context).textTheme.labelSmall?.copyWith(
       fontSize: 14,
       fontWeight: FontWeight.w500,
       height: 1,
-      letterSpacing: 0,
     );
-
-    final nameStyle = labelStyle?.copyWith(color: nameColor);
-    final effortStyle = labelStyle?.copyWith(color: effortColor);
-
     final label = SizedBox(
-      key: _anchorKey,
       height: kComposerToolbarHitSize,
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 4),
         child: Row(
           mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.center,
           children: [
             Flexible(
               child: Text(
-                modelName,
+                modelId.isEmpty
+                    ? context.l10n.composerSelectModel
+                    : composerModelDisplayName(modelId),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: nameStyle,
+                style: labelStyle?.copyWith(
+                  color: canEdit ? eco.textSecondary : eco.textMuted,
+                ),
               ),
             ),
-            const SizedBox(width: 4),
-            Text(effort, maxLines: 1, softWrap: false, style: effortStyle),
+            if (modelId.isNotEmpty) ...[
+              const SizedBox(width: 4),
+              Text(
+                composerThinkingEffortLabel(effort, context.l10n),
+                style: labelStyle?.copyWith(color: eco.accentText),
+              ),
+            ],
           ],
         ),
       ),
     );
-
-    final interactive = widget.canEdit
-        ? EcoPressable(
-            borderRadius: BorderRadius.circular(8),
-            scale: 0.96,
-            onTap: () {
-              HapticFeedback.selectionClick();
-              unawaited(
-                showComposerModelEffortSheet(
-                  context,
-                  ref,
-                  anchorKey: _anchorKey,
-                  runtimeConfig: widget.runtimeConfig,
-                  threadId: widget.threadId,
-                  onChanged: widget.onChanged,
-                  provider: widget.provider,
-                  templateModel: widget.templateModel,
-                  workspacePath: widget.workspacePath,
-                  coreKind: widget.coreKind,
-                  canEdit: widget.canEdit,
-                ),
-              );
-            },
-            child: label,
-          )
-        : label;
-
     return Semantics(
-      button: widget.canEdit,
-      label: '$modelName $effort',
-      child: fullModelName.isEmpty
-          ? interactive
-          : Tooltip(
-              message: fullModelName,
-              triggerMode: TooltipTriggerMode.longPress,
-              child: interactive,
-            ),
+      button: canEdit,
+      label: modelId.isEmpty
+          ? context.l10n.composerSelectModel
+          : '$modelId ${composerThinkingEffortLabel(effort, context.l10n)}',
+      child: canEdit
+          ? EcoPressable(
+              borderRadius: BorderRadius.circular(8),
+              scale: 0.96,
+              onTap: () => unawaited(
+                showComposerMainModelPickerSheet(
+                  context,
+                  selectedModel: selected,
+                  coreKind: coreKind,
+                  onSelected: (model) async {
+                    final settings = await ref.read(
+                      modelSettingsProvider.future,
+                    );
+                    if (settings == null) throw StateError('模型设置尚未加载');
+                    final mcp = await ref.read(mcpSettingsProvider.future);
+                    final workflow = await ref.read(
+                      workflowSettingsProvider.future,
+                    );
+                    final current =
+                        ref.read(runtimeConfigProvider) ?? runtimeConfig;
+                    final next = applyOrchestrationSelectionPatch(
+                      settings: settings,
+                      runtimeConfig: current,
+                      servers: mcp?.servers ?? const [],
+                      remembered: workflow?.mcpServersEnabled,
+                      mainModel: model,
+                    );
+                    final saved = await persistRuntimeConfig(
+                      ref,
+                      previousConfig: current,
+                      threadId: threadId,
+                      config: next,
+                      onChanged: onChanged,
+                    );
+                    if (!saved) throw StateError('保存模型失败');
+                    if (threadId.isEmpty) {
+                      await ComposerModelPreferenceScope(
+                        desktopId: ref.read(selectedDesktopIdProvider) ?? '',
+                        workspacePath: workspacePath,
+                        coreKind:
+                            coreKind ?? workflow?.defaultCoreKind ?? 'claude',
+                      ).remember(next);
+                    }
+                    if (threadId.isEmpty && workspacePath.trim().isNotEmpty) {
+                      final selection = next.orchestrationSelection;
+                      if (selection != null &&
+                          hasCompleteOrchestrationSelection(selection)) {
+                        await persistProjectOrchestrationSelection(
+                          ref,
+                          workspacePath: workspacePath,
+                          selection: selection,
+                        );
+                      }
+                    }
+                  },
+                ),
+              ),
+              child: label,
+            )
+          : label,
     );
   }
 }

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { AcpAgentDriver } from "@eco/runtime";
+import type { AcpAgentDriver, AcpElicitationOutcome, AcpElicitationRequest } from "@eco/runtime";
 import type { WorktreePlan } from "@eco/workspace";
 import {
   ACP_MAX_ATTEMPTS,
@@ -11,6 +11,8 @@ import {
 } from "../src/main/acp-runtime-run";
 import type { RequestAttemptResult } from "../src/main/request-retry";
 import { consumeSdkRunEvents, type SdkRunEventLike } from "../src/main/sdk-run-event-loop";
+import { createAcpElicitationHandler } from "../src/main/acp-elicitation-bridge";
+import { submitClarification } from "../src/main/clarification-bridge";
 
 const KEEPALIVE_ERROR = "Error: RetriableError: [internal] HTTP/2 keepalive ping timed out after 5000ms";
 
@@ -94,13 +96,16 @@ function terminalEvent(
 
 /** Fake ACP driver: replays the given terminals per run; records dispose calls. */
 function makeFakeDriver(terminals: FakeTerminalPayload[]): AcpAgentDriver {
-  const state = { runs: 0, disposed: 0, prompts: [] as string[], userPromptsForPlan: [] as string[] };
+  const state = { runs: 0, disposed: 0, prompts: [] as string[], userPromptsForPlan: [] as string[], envs: [] as Array<NodeJS.ProcessEnv | undefined>, proxyEndpoints: [] as Array<string | undefined>, mcpServers: [] as Array<Parameters<AcpAgentDriver["run"]>[0]["mcpServers"]> };
   const fake = {
-    run(input: { threadId: string; signal?: AbortSignal; prompt: string; userPromptForPlan: string }): AsyncGenerator<SdkRunEventLike, void, unknown> {
+    run(input: Parameters<AcpAgentDriver["run"]>[0]): AsyncGenerator<SdkRunEventLike, void, unknown> {
       const index = state.runs;
       state.runs += 1;
       state.prompts.push(input.prompt);
-      state.userPromptsForPlan.push(input.userPromptForPlan);
+      state.userPromptsForPlan.push(input.userPromptForPlan ?? "");
+      state.envs.push(input.env);
+      state.proxyEndpoints.push(input.proxyEndpoint);
+      state.mcpServers.push(input.mcpServers);
       const payload: SdkRunEventLike["payload"] = input.signal?.aborted
         ? { status: "cancelled", reason: "cancelled by user" }
         : (terminals[Math.min(index, terminals.length - 1)] ?? { status: "completed" });
@@ -138,7 +143,10 @@ function makeDeps(calls: Calls, driver: AcpAgentDriver): AcpRuntimeOrchestration
     requireThreadCore: () => {},
     resolveSessionMode: () => "agent",
     startActiveRun: () => {},
-    createSessionPlan: () => ({}) as WorktreePlan,
+    resolveThreadWorktree: async (workspace) => ({
+      cwd: workspace.path,
+      worktreePlan: { workspacePath: workspace.path, worktreePath: workspace.path, branchName: "" } as WorktreePlan,
+    }),
     runThreadRequestOnce: async (_threadId, _phase, _signal, run, retryIndex = 0) => {
       calls.runOnce += 1;
       calls.retryIndices.push(retryIndex);
@@ -193,22 +201,75 @@ function makeInput(overrides: Partial<AcpThreadStartRunInput> = {}): AcpThreadSt
   };
 }
 
-test("ACP receives the prepared MCP directory before the resolved user prompt", async () => {
+test("ACP passes the conversation's Cursor key as ENV on initial run and retry", async () => {
+  const driver = makeFakeDriver([
+    { status: "failed", error: KEEPALIVE_ERROR, unstarted: true },
+    { status: "completed" },
+  ]);
+  const calls: Calls = { runOnce: 0, retryIndices: [], notify: [], markInterrupted: [], discard: undefined, decision: undefined };
+  const deps = makeDeps(calls, driver);
+  deps.resolveAcpCursorProxy = async (threadId) => {
+    expect(threadId).toBe("t1");
+    return { env: { CURSOR_API_KEY: "conversation-key" } };
+  };
+  await startAcpThreadRunWithDriver(makeInput(), deps, driver);
+  const state = (driver as unknown as { state: { envs: NodeJS.ProcessEnv[] } }).state;
+  expect(state.envs).toEqual([{ CURSOR_API_KEY: "conversation-key" }, { CURSOR_API_KEY: "conversation-key" }]);
+});
+
+test("ACP injects the selected account's access token for each conversation", async () => {
+  const driver = makeFakeDriver([{ status: "completed" }, { status: "completed" }]);
+  const calls: Calls = { runOnce: 0, retryIndices: [], notify: [], markInterrupted: [], discard: undefined, decision: undefined };
+  const deps = makeDeps(calls, driver);
+  deps.resolveAcpCursorProxy = async (threadId, accountId) => {
+    expect(accountId).toBe(`account-${threadId}`);
+    // The child env holds Mori's loopback forwarder; the report must carry the account's upstream.
+    return {
+      env: { CURSOR_AUTH_TOKEN: `access-${accountId}`, HTTPS_PROXY: "http://127.0.0.1:55098" },
+      endpoint: "socks5://proxy.example.test:1080",
+    };
+  };
+  for (const id of ["t1", "t2"]) {
+    const runtimeConfig = { cursorAccountId: `account-${id}`, sessionMode: "agent", subagentEnabled: {}, bashReviewMode: "auto" } as const;
+    const thread = { ...makeInput().thread, id, runtimeConfig } as AcpThreadStartRunInput["thread"];
+    await startAcpThreadRunWithDriver(makeInput({ thread }), deps, driver);
+  }
+  const state = (driver as unknown as { state: { envs: NodeJS.ProcessEnv[] } }).state;
+  expect(state.envs).toEqual([
+    { CURSOR_AUTH_TOKEN: "access-account-t1", HTTPS_PROXY: "http://127.0.0.1:55098" },
+    { CURSOR_AUTH_TOKEN: "access-account-t2", HTTPS_PROXY: "http://127.0.0.1:55098" },
+  ]);
+  const routes = driver as unknown as { state: { proxyEndpoints: (string | undefined)[] } };
+  expect(routes.state.proxyEndpoints).toEqual(["socks5://proxy.example.test:1080", "socks5://proxy.example.test:1080"]);
+});
+
+test.each(["cursor", "antigravity"] as const)("%s ACP receives MCP servers and the directory before the resolved user prompt", async (acpAgentId) => {
   const driver = makeFakeDriver([{ status: "completed" }]);
   const calls: Calls = { runOnce: 0, retryIndices: [], notify: [], markInterrupted: [], discard: undefined, decision: undefined };
   const deps = makeDeps(calls, driver);
-  let prepared = false;
-  deps.resolveAcpMcpServers = async () => { prepared = true; return []; };
-  deps.resolveAcpSystemPromptAppend = ({ threadId }) => {
-    expect(prepared).toBe(true);
-    expect(threadId).toBe("t1");
-    return "External MCP: database — query records";
+  const hub = { name: "mori_mcp", type: "http", url: "http://127.0.0.1/mcp", headers: [] } as const;
+  deps.resolveAcpMcpResources = async input => {
+    expect(input).toEqual({ acpAgentId, threadId: "t1", workspacePath: "/tmp/ws", prompt: "hello" });
+    return { mcpServers: [{ ...hub, headers: [] }], promptAppend: "External MCP: database — query records" };
   };
   deps.resolvePromptImagesForMainContext = async () => "resolved user prompt";
-  await startAcpThreadRunWithDriver(makeInput(), deps, driver);
-  const state = (driver as unknown as { state: { prompts: string[]; userPromptsForPlan: string[] } }).state;
+  const input = makeInput();
+  await startAcpThreadRunWithDriver({ ...input, thread: { ...input.thread, acpAgentId } }, deps, driver);
+  const state = (driver as unknown as { state: { prompts: string[]; userPromptsForPlan: string[]; mcpServers: unknown[] } }).state;
+  expect(state.mcpServers).toEqual([[hub]]);
   expect(state.prompts).toEqual(["External MCP: database — query records\n\nresolved user prompt"]);
   expect(state.userPromptsForPlan).toEqual(["hello"]);
+});
+
+test("AGY keeps a native slash command at the start of the prompt", async () => {
+  const driver = makeFakeDriver([{ status: "completed" }]);
+  const calls: Calls = { runOnce: 0, retryIndices: [], notify: [], markInterrupted: [], discard: undefined, decision: undefined };
+  const deps = makeDeps(calls, driver);
+  deps.resolveAcpMcpResources = async () => ({ mcpServers: [], promptAppend: "Hub tools" });
+  const input = makeInput({ prompt: "/usage" });
+  await startAcpThreadRunWithDriver({ ...input, thread: { ...input.thread, acpAgentId: "antigravity" } }, deps, driver);
+  const state = (driver as unknown as { state: { prompts: string[] } }).state;
+  expect(state.prompts).toEqual(["/usage"]);
 });
 
 test("auto-retries once on unstarted keepalive failure, then completes", async () => {
@@ -379,4 +440,162 @@ test("aborted run (steer landed in the gap) is never retried", async () => {
   expect(calls.discard).toBeUndefined();
   expect(calls.markInterrupted).toEqual([]);
   expect(calls.decision).toEqual({ kind: "cancelled", reason: "cancelled by user" });
+});
+
+test("ACP starts and captures events in selected worktree, then rebuilds after location change", async () => {
+  for (const continuation of [false, true]) {
+    const driver = makeFakeDriver([{ status: "completed" }]);
+    const calls: Calls = { runOnce: 0, retryIndices: [], notify: [], markInterrupted: [], discard: undefined, decision: undefined };
+    const deps = makeDeps(calls, driver);
+    const cwd = "/tmp/isolated-selected";
+    const previousRun = driver.run.bind(driver);
+    let called = false;
+    driver.run = input => {
+      expect(input.workspacePath).toBe(cwd);
+      expect(input.resumeSessionId).toBeUndefined();
+      called = true;
+      return previousRun(input);
+    };
+    deps.resolveThreadWorktree = async () => ({ cwd, worktreePlan: { workspacePath: "/tmp/ws", worktreePath: cwd, branchName: "mori/test" } });
+    deps.getThreadCoreSession = () => ({ coreKind: "acp", externalSessionId: "old-session", cwd: "/tmp/deleted" });
+    deps.threadHasPriorAgentOutput = () => true;
+    const consume = deps.consumeEvents;
+    deps.consumeEvents = input => { expect(input.worktreePath).toBe(cwd); return consume(input); };
+    await startAcpThreadRunWithDriver(makeInput({ continuation,
+      thread: { id: "t1", coreKind: "acp", workLocation: { mode: "direct", contextResetPending: true } } as AcpThreadStartRunInput["thread"],
+    }), deps, driver);
+    expect(called).toBe(true);
+    expect(calls.markInterrupted).toEqual([]);
+  }
+});
+
+test("Antigravity ACP forwards onMidTurnReady callback with threadId to the driver", async () => {
+  const readyThreads: string[] = [];
+  const driver = makeFakeDriver([{ status: "completed" }]);
+  const previousRun = driver.run.bind(driver);
+  driver.run = (input) => {
+    input.onMidTurnReady?.();
+    return previousRun(input);
+  };
+  const calls: Calls = { runOnce: 0, retryIndices: [], notify: [], markInterrupted: [], discard: undefined, decision: undefined };
+  const deps = makeDeps(calls, driver);
+  deps.onMidTurnReady = (threadId) => readyThreads.push(threadId);
+  await startAcpThreadRunWithDriver(
+    makeInput({
+      thread: { id: "thr_agy_ready", coreKind: "acp", acpAgentId: "antigravity" } as AcpThreadStartRunInput["thread"],
+    }),
+    deps,
+    driver,
+  );
+  expect(readyThreads).toEqual(["thr_agy_ready"]);
+});
+
+test("AGY elicitation returns selected schema values in the same ACP run and Cursor stays unchanged", async () => {
+  const driver = makeFakeDriver([{ status: "completed" }]);
+  const calls: Calls = { runOnce: 0, retryIndices: [], notify: [], markInterrupted: [], discard: undefined, decision: undefined };
+  const deps = makeDeps(calls, driver);
+  let elicitationHandlerResolutions = 0;
+  let outcome: AcpElicitationOutcome | undefined;
+  deps.resolveAcpElicitationHandler = ({ threadId }) => {
+    elicitationHandlerResolutions += 1;
+    return createAcpElicitationHandler(threadId, {
+      updateThreadRunning: () => {},
+      emit: (type, _message, clarification) => {
+        if (type === "clarification.requested") {
+          expect(submitClarification(clarification.toolUseId, {
+            toolUseId: clarification.toolUseId,
+            selections: [["Blue"], ["Blue"]],
+          })).toBe(true);
+        }
+      },
+    });
+  };
+
+  const originalRun = driver.run.bind(driver);
+  driver.run = (input) => {
+    if (input.acpAgentId !== "antigravity") {
+      expect(input.onElicitation).toBeUndefined();
+      return originalRun(input);
+    }
+    expect(input.onElicitation).toBeDefined();
+    const request: AcpElicitationRequest = {
+      jsonRpcRequestId: "request-1",
+      sessionId: "agy-session",
+      mode: "form",
+      message: "Choose one color.",
+      requestedSchema: {
+        type: "object",
+        properties: {
+          q1: {
+            type: "string",
+            title: "Which color?",
+            oneOf: [{ const: "1", title: "Blue" }, { const: "2", title: "Green" }],
+          },
+          q1_other: { type: "string" },
+        },
+        required: ["q1"],
+      },
+      toolCallId: "call-1",
+      signal: input.signal ?? new AbortController().signal,
+    };
+    return (async function* () {
+      outcome = await input.onElicitation!(request);
+      yield terminalEvent(input.threadId, 0, { status: "completed" });
+    })();
+  };
+
+  await startAcpThreadRunWithDriver(
+    makeInput({
+      thread: { id: "thr_agy_elicitation", coreKind: "acp", acpAgentId: "antigravity" } as AcpThreadStartRunInput["thread"],
+    }),
+    deps,
+    driver,
+  );
+  expect(outcome).toEqual({ action: "accept", content: { q1: "1", q1_other: "Blue" } });
+  expect(elicitationHandlerResolutions).toBe(1);
+
+  await startAcpThreadRunWithDriver(makeInput(), deps, driver);
+  expect(elicitationHandlerResolutions).toBe(1);
+});
+
+test("AGY passes plan sessionMode to driver and rejects ask sessionMode explicitly", async () => {
+  const driver = makeFakeDriver([{ status: "completed" }]);
+  const seenModes: Array<string | undefined> = [];
+  const originalRun = driver.run.bind(driver);
+  driver.run = (input) => {
+    seenModes.push(input.sessionMode);
+    return originalRun(input);
+  };
+  const calls: Calls = { runOnce: 0, retryIndices: [], notify: [], markInterrupted: [], discard: undefined, decision: undefined };
+  const deps = makeDeps(calls, driver);
+  deps.resolveSessionMode = (runtimeConfig) => runtimeConfig?.sessionMode ?? "agent";
+
+  await startAcpThreadRunWithDriver(
+    makeInput({
+      thread: {
+        id: "thr_agy_plan",
+        coreKind: "acp",
+        acpAgentId: "antigravity",
+        runtimeConfig: { sessionMode: "plan" },
+      } as AcpThreadStartRunInput["thread"],
+    }),
+    deps,
+    driver,
+  );
+  expect(seenModes).toEqual(["plan"]);
+
+  await expect(
+    startAcpThreadRunWithDriver(
+      makeInput({
+        thread: {
+          id: "thr_agy_ask",
+          coreKind: "acp",
+          acpAgentId: "antigravity",
+          runtimeConfig: { sessionMode: "ask" },
+        } as AcpThreadStartRunInput["thread"],
+      }),
+      deps,
+      driver,
+    ),
+  ).rejects.toThrow("Antigravity 不支持 Ask 模式。");
 });

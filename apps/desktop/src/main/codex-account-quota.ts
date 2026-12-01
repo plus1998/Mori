@@ -1,7 +1,8 @@
 import { spawn } from "node:child_process";
 import { CodexAppServerClient, type CodexAppServerServerRequestHandler } from "@eco/runtime/codex-app-server-client";
 import type { OpenAIAccountQuota, OpenAIAccountQuotaWindow } from "../shared/openai-account";
-import type { CodexProxyEnvironment } from "./codex-proxy";
+import { moriCodexClientInfo } from "./codex-client-info";
+import { buildCodexProxyArgs, type CodexProxyEnvironment } from "./codex-proxy";
 import { buildCodexAppServerEnv } from "./codex-runtime-lifecycle";
 
 export interface CodexQuotaClient {
@@ -31,9 +32,10 @@ interface RateLimitsResponse {
   accountId?: string | null;
   rateLimits: RateLimitSnapshot;
   rateLimitsByLimitId?: Record<string, RateLimitSnapshot> | null;
-  rateLimitResetCredits?: { availableCount: number } | null;
   ordinaryUsageAllowed?: boolean | null;
 }
+
+export const codexQuotaReadParams = { excludeResetCreditDetails: true } as const;
 
 function isAuthenticationError(error: unknown): boolean {
   return error instanceof Error && /\b401\b|unauthorized|access[_ ]token.*expir|token[_ ]expired/iu.test(error.message);
@@ -46,13 +48,13 @@ export async function readCodexAccountQuota(client: CodexQuotaClient, refreshTok
   let result: RateLimitsResponse;
   try {
     account = await client.request<AccountResponse>("account/read", { refreshToken }, requestOptions);
-    result = await client.request<RateLimitsResponse>("account/rateLimits/read", undefined, requestOptions);
+    result = await client.request<RateLimitsResponse>("account/rateLimits/read", codexQuotaReadParams, requestOptions);
   } catch (error) {
     // Refresh once, and only for an authentication failure. Network/server
     // errors must remain visible instead of rotating credentials unnecessarily.
     if (refreshToken || !isAuthenticationError(error)) throw error;
     account = await client.request<AccountResponse>("account/read", { refreshToken: true }, requestOptions);
-    result = await client.request<RateLimitsResponse>("account/rateLimits/read", undefined, requestOptions);
+    result = await client.request<RateLimitsResponse>("account/rateLimits/read", codexQuotaReadParams, requestOptions);
   }
   // account/read describes the selected model provider. A gateway that does
   // not require OpenAI auth returns null even with valid managed ChatGPT auth.
@@ -96,7 +98,6 @@ export async function readCodexAccountQuota(client: CodexQuotaClient, refreshTok
       primaryWindow,
       secondaryWindow,
     },
-    resetCreditsAvailable: result.rateLimitResetCredits?.availableCount ?? 0,
     fetchedAt,
   };
 }
@@ -131,7 +132,7 @@ export async function withIsolatedCodexAccountClient<T>(input: {
   delete env.OPENAI_API_KEY;
   delete env.CODEX_API_KEY;
   delete env.CODEX_ACCESS_TOKEN;
-  const child = spawn(input.executable, ["app-server", "--stdio", "-c", `cli_auth_credentials_store="${input.credentialsStore ?? "file"}"`], {
+  const child = spawn(input.executable, ["app-server", "--stdio", ...buildCodexProxyArgs(input.proxy), "-c", `cli_auth_credentials_store="${input.credentialsStore ?? "file"}"`], {
     env,
     ...(input.credentialsStore === "ephemeral" ? { cwd: input.codexHomeDir } : {}),
     stdio: ["pipe", "pipe", "pipe"],
@@ -150,7 +151,7 @@ export async function withIsolatedCodexAccountClient<T>(input: {
   });
   try {
     await client.initialize({
-      clientInfo: { name: "eco_coding", title: "Mori", version: "0.1.0" },
+      clientInfo: moriCodexClientInfo(),
       capabilities: { experimentalApi: true },
     });
     return await operation(client);

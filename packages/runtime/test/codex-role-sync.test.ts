@@ -69,7 +69,7 @@ test("disabling built-in imagegen preserves user skill switches on repeated conf
 test("native image viewing follows the selected provider without changing other thread features", () => {
   const config = {
     features: { multi_agent: true, hooks: true, multi_agent_v2: false },
-    mcp_servers: { eco_image_view: { enabled: true } },
+    mcp_servers: { mori_image_view: { enabled: true } },
   };
   expect(withCodexNativeImageView(config, "custom")).toEqual({
     ...config,
@@ -171,30 +171,6 @@ test("execution mode changes per-turn role policy without changing immutable rol
   expect(restored.roles.every((role) => role.toolPolicy.approvalPolicy === "on-request")).toBe(true);
 });
 
-test("syncOrchestrationAgentsToCodexRoles appends V4A teaching to role developer instructions when enabled", async () => {
-  const ecoDataDir = await makeTempEcoDataDir();
-  const codexHomeDir = resolveCodexHomeDir(ecoDataDir);
-  const orchestration = buildOrchestration();
-  const result = await syncOrchestrationAgentsToCodexRoles({
-    codexHomeDir,
-    orchestration: {
-      ...orchestration,
-      mainAgent: { ...orchestration.mainAgent, v4aTeachingEnabled: true },
-      agents: orchestration.agents.map((agent) =>
-        agent.agentKey === "researcher" ? { ...agent, v4aTeachingEnabled: true } : agent,
-      ),
-    },
-    templates: [researchTemplate, codingTemplate],
-  });
-
-  const exploreToml = await fs.readFile(path.join(result.agentsDir, "explore.toml"), "utf8");
-  const researcherToml = await fs.readFile(path.join(result.agentsDir, "researcher.toml"), "utf8");
-  const coderToml = await fs.readFile(path.join(result.agentsDir, "coder.toml"), "utf8");
-  expect(researcherToml).toContain("Mori V4A teaching");
-  expect(coderToml).not.toContain("Mori V4A teaching");
-  expect(exploreToml).not.toContain("Mori V4A teaching");
-});
-
 test("syncOrchestrationAgentsToCodexRoles keeps bundles outside discovery and removes legacy Eco roles", async () => {
   const ecoDataDir = await makeTempEcoDataDir();
   const codexHomeDir = resolveCodexHomeDir(ecoDataDir);
@@ -272,7 +248,8 @@ test("multi-agent config keeps roles thread-scoped and heterogeneous models immu
 
   const configToml = await fs.readFile(configSync.configPath, "utf8");
   expect(configToml).not.toContain("multi_agent_v2");
-  expect(configToml).toContain("multi_agent = true");
+  expect(configToml).not.toContain("multi_agent = true");
+  expect(configToml).toContain("[agents]\nenabled = true");
   expect(configToml).toContain("[features]");
   expect(configToml).toContain("[agents]");
   expect(configToml).toContain("max_threads = 16");
@@ -318,9 +295,7 @@ test("official OpenAI subagents retain native image viewing beside custom provid
   const officialToml = await fs.readFile(path.join(result.agentsDir, "explore.toml"), "utf8");
   const customToml = await fs.readFile(path.join(result.agentsDir, "researcher.toml"), "utf8");
   expect(officialToml).toContain('model = "gpt-5"');
-  // Pinned to Codex's built-in provider: config.toml carries a global
-  // `model_provider = "eco_*"` default, so an omitted value would route the
-  // official-subscription role through eco-gateway (which has no "openai" provider).
+  // Pin the role's own provider rather than inheriting the parent runtime selection.
   expect(officialToml).toContain('model_provider = "openai"');
   expect(officialToml).not.toContain("eco_openai");
   expect(officialToml).toContain("[features]\nview_image = true");
@@ -369,7 +344,7 @@ test("role TOML carries an explicit apiCompat override in the V1 gateway alias",
 });
 
 test("thread remote compaction changes do not mutate other threads or MCP policy", () => {
-  const config = { mcp_servers: { eco_mcp: { enabled: true } } };
+  const config = { mcp_servers: { mori_mcp: { enabled: true } } };
   const remote = withCodexRemoteCompaction(config, "vendor", "v2");
   const local = withCodexRemoteCompaction(remote, "vendor", "unsupported");
   expect(remote.model_providers?.eco_vendor?.capabilities.remote_compaction).toBe("v2");
@@ -775,7 +750,7 @@ test("concurrent threads keep independent thread MCP definitions", async () => {
         templates: [],
         mcpServers: [
           {
-            name: `eco_mcp_${suffix}`,
+            name: `mori_mcp_${suffix}`,
             transport: "http" as const,
             url: `http://127.0.0.1:19${suffix === "a" ? 1 : 2}/mcp`,
             httpHeaders: { Authorization: `Bearer ${suffix}` },
@@ -788,14 +763,14 @@ test("concurrent threads keep independent thread MCP definitions", async () => {
   // Each thread carries only its own Hub descriptor, so one thread's cache
   // refresh can never redirect another thread's MCP calls.
   expect(first.threadConfig.mcp_servers).toEqual({
-    eco_mcp_a: {
+    mori_mcp_a: {
       url: "http://127.0.0.1:191/mcp",
       http_headers: { Authorization: "Bearer a" },
       enabled: true,
     },
   });
   expect(second.threadConfig.mcp_servers).toEqual({
-    eco_mcp_b: {
+    mori_mcp_b: {
       url: "http://127.0.0.1:192/mcp",
       http_headers: { Authorization: "Bearer b" },
       enabled: true,
@@ -921,3 +896,41 @@ function firstOrchestrationAgent(): EcoOrchestrationConfig["agents"][number] {
   }
   return agent;
 }
+
+test("generated role TOML keeps the candidate ID while sharing a supplier config block", async () => {
+  const ecoDataDir = await makeTempEcoDataDir();
+  const orchestration = buildOrchestration();
+  const agents = orchestration.agents.map((agent, index) => ({
+    ...agent,
+    modelRef: { ...agent.modelRef, providerId: "one-supplier", candidateModelId: `cand-stable-${index}` },
+  }));
+  const result = await syncOrchestrationAgentsToCodexRoles({
+    codexHomeDir: resolveCodexHomeDir(ecoDataDir),
+    orchestration: { ...orchestration, agents },
+    templates: [researchTemplate, codingTemplate],
+  });
+  for (const role of result.roles) {
+    expect(role.candidateModelId?.startsWith("cand-stable-")).toBe(true);
+    const text = await fs.readFile(role.rolePath, "utf8");
+    expect(text).toContain(`model = "${role.candidateModelId}"`);
+    expect(text).toContain('model_provider = "eco_one-supplier"');
+    expect(text).not.toContain("eco_route_v1.");
+  }
+});
+
+
+test("Login role files keep their own speed preference instead of inheriting the parent's Fast tier", async () => {
+  const ecoDataDir = await makeTempEcoDataDir();
+  const orchestration = buildOrchestration();
+  for (const agent of orchestration.agents) {
+    agent.modelRef.providerId = "openai";
+    if (agent.agentKey === "coder") agent.modelRef.serviceTier = "fast";
+  }
+  const result = await syncOrchestrationAgentsToCodexRoles({
+    codexHomeDir: resolveCodexHomeDir(ecoDataDir), orchestration, templates: [researchTemplate, codingTemplate],
+  });
+  const coder = await fs.readFile(path.join(result.agentsDir, "coder.toml"), "utf8");
+  const researcher = await fs.readFile(path.join(result.agentsDir, "researcher.toml"), "utf8");
+  expect(coder).toContain('service_tier = "fast"');
+  expect(researcher).toContain('service_tier = "default"');
+});

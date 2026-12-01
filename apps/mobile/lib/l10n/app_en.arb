@@ -1,4 +1,10 @@
 {
+  "composerFastHint": "Faster responses with higher account usage. Changes apply from the next turn.",
+  "composerFastUnavailable": "Fast support is not confirmed by the catalog. Refresh models in ChatGPT Login settings.",
+  "activityNamedShowMediaToUser": "Show media to user",
+  "mediaPlay": "Play",
+  "mediaPause": "Pause",
+  "mediaPlaybackFailed": "Unable to play this media. The file may be damaged or its codec unsupported on this device.",
   "readAloudTitle": "Read aloud",
   "readAloudEngine": "Reading engine (this device)",
   "readAloudOnline": "Online TTS",
@@ -63,6 +69,8 @@
     }
   },
   "settingsSessionDefaults": "Session defaults",
+  "settingsAutoConnectDesktop": "Auto-connect to last PC on launch",
+  "settingsAutoConnectDesktopSubtitle": "Connect to your last PC and show the session list, or turn off to show the PC list",
   "settingsRuntimeConfig": "Runtime config",
   "settingsModels": "More models",
   "settingsModelsCaption": "Default auxiliary, approval, and vision models for new threads",
@@ -153,6 +161,17 @@
   "commonNotConfigured": "Not configured",
   "commonUnavailable": "Unavailable",
   "commonLoading": "Loading...",
+  "filePreviewUnsupported": "Preview not supported",
+  "filePreviewLoadFailed": "Failed to load file",
+  "filePreviewResourceFailed": "Failed to load linked resource",
+  "filePreviewTooLarge": "File is too large to preview",
+  "filePreviewTextTooLarge": "Text file is too large to preview",
+  "filePreviewEmpty": "File is empty",
+  "filePreviewDecodeFailed": "The file could not be decoded",
+  "filePreviewSource": "Source",
+  "filePreviewRendered": "Preview",
+  "filePreviewNoContext": "This conversation has no file directory",
+  "filePreviewDirectoryEmpty": "Folder is empty",
   "commonOnline": "Online",
   "commonOffline": "Offline",
   "commonChecking": "Checking",
@@ -208,6 +227,9 @@
   "approvalClarificationCustomDescription": "Enter your own answer.",
   "approvalClarificationCustomHint": "Type your answer",
   "approvalClarificationCompleteSelection": "Confirm",
+  "approvalClarificationRequired": " (Required)",
+  "approvalClarificationEmptySelection": "Submit empty list",
+  "approvalClarificationSupplementalDetails": "Other",
   "approvalSeverityCritical": "Critical",
   "approvalSeverityHigh": "High",
   "approvalSeverityMedium": "Medium",
@@ -227,12 +249,14 @@
   "approvalAutoReviewErrorHint": "The reviewer did not return a valid result; escalated to a human. Raw error below.",
   "composerAddImage": "Add image",
   "composerImage": "Image",
+  "composerFile": "File",
   "composerPlusModeSection": "Modes and session",
   "composerPlusActionSection": "Add and actions",
   "composerPlusConfigSection": "Configuration",
   "composerPlusPlanHint": "Plan the steps before making changes",
   "composerPlusAskHint": "Ask questions and analyze without editing files",
   "composerPlusImageHint": "Attach designs, screenshots or local images",
+  "composerPlusFileHint": "Upload a file from this device or a cloud drive",
   "composerPlusScheduleHint": "Send later or repeat in this conversation",
   "composerPlusFirstMessageHint": "Send the first message at a scheduled time",
   "composerPlusConfigHint": "Main agent, prompt, subagents and models",
@@ -252,6 +276,7 @@
     }
   },
   "composerMcpServers": "MCP Servers",
+  "composerSpeechRecognition": "Speech recognition",
   "composerVoiceInput": "Voice input",
   "composerVoiceInputFailed": "Voice recognition failed",
   "composerStopVoiceInput": "Stop voice input",
@@ -381,6 +406,12 @@
   "composerSettings": "Composer settings",
   "composerUnsupportedImage": "Only JPEG, PNG, GIF, and WebP images are supported",
   "composerImageTooLarge": "Images must be 20 MB or smaller",
+  "composerFilePickFailed": "File selection or upload failed: {error}",
+  "@composerFilePickFailed": {
+    "placeholders": {
+      "error": {"type": "String"}
+    }
+  },
   "composerOrchestrationSelection": "Orchestration",
   "activityToolIncomplete": "Tool incomplete · {text}",
   "activityReadFiles": "Read {count} files",
@@ -501,9 +532,9 @@
   "activityViewImages": "View {count} images",
   "activityImageViewViewing": "Viewing 1 image",
   "activityImageViewViewed": "Viewed 1 image",
-  "activityImageDisplayViewing": "Displaying 1 image",
-  "activityImageDisplayViewed": "Displayed 1 image",
-  "activityImageDisplayErrorReadFailed": "Failed to load the displayed image.",
+  "activityImageDisplayViewing": "Showing media to you",
+  "activityImageDisplayViewed": "Shared media with you",
+  "activityImageDisplayErrorReadFailed": "Failed to load the displayed media.",
   "activityImageDisplayTapToRetry": "Tap to retry",
   "activityImageDisplayLoadingPercent": "{percent}%",
   "@activityImageDisplayLoadingPercent": {
@@ -511,7 +542,7 @@
       "percent": { "type": "int" }
     }
   },
-  "taskImageDisplayHistory": "Displayed images",
+  "taskImageDisplayHistory": "Displayed media",
   "taskImageGenerationHistory": "Drawing tasks",
   "taskHtmlHostHistory": "HTML pages",
   "taskImageGenerationEmpty": "No drawing tasks yet",
@@ -797,6 +828,11 @@
   "composerModel": "Model",
   "composerAcpModelHint": "Models come from Cursor Agent CLI",
   "composerAcpModelDefault": "Cursor default",
+  "composerAntigravityModelDefault": "Antigravity default",
+  "composerAntigravityAccountLocked": "Account is locked for this session",
+  "composerAntigravityAccountDisconnected": "Not signed in",
+  "composerAntigravityAccountUnavailable": "Unavailable account",
+  "composerRefreshModels": "Refresh models",
   "composerAcpModelDefaultHint": "Same as Cursor CLI's current configuration",
   "composerAcpModelCurrent": "Current",
   "composerAcpModelLoadFailed": "Could not load models from Cursor Agent CLI",
@@ -947,6 +983,14 @@
   "threadProjectionNoPcSelected": "Select a PC before requesting projection details",
   "threadEarlierHistoryLoadFailed": "Failed to load earlier conversation history. Pull down at the top to retry.",
 "modelCascadeSearchHint": "Search provider or model…",
+"composerMainModelPickerTitle": "Select main model",
+"composerMainModelPickerProvider": "Provider",
+"composerMainModelPickerSelectAccount": "Select an account first",
+"composerMainModelPickerNoAccounts": "No available accounts",
+"composerMainModel": "Main model",
+"composerSelectModel": "Select model",
+"composerThinkingEffort": "Reasoning",
+"composerSelectThinkingEffort": "Select reasoning level",
 "modelCascadeNoMatch": "No matching models",
 "modelCascadeEmpty": "No models available",
 "modelCascadeVendorOther": "Other",
@@ -1041,6 +1085,8 @@
   "todosSearchProjects": "Search project name or path",
   "todosSearch": "Search to-dos or projects",
   "todosPending": "To do",
+  "todosNotStarted": "Not started",
+  "todosInProgress": "In progress",
   "todosCompleted": "Completed",
   "todosMarkComplete": "Mark complete",
   "todosMarkPending": "Mark incomplete",
@@ -1076,12 +1122,32 @@
   "todosTextLimit": "To-do text cannot exceed 100,000 characters.",
   "codexQuotaTab": "Usage",
   "codexQuotaTitle": "ChatGPT Login account usage",
-  "codexQuotaCurrentAccount": "Current account: {name}",
+  "codexQuotaCurrentAccount": "Session account: {name}",
   "codexQuotaRemaining": "{percent}% remaining",
   "codexQuotaDays": "{count}-day quota",
   "codexQuotaHours": "{count}-hour quota",
   "codexQuotaResetsAt": "Resets on {time}",
   "codexQuotaResetCount": "Available resets: {count}",
+  "codexQuotaResetExpiresAt": "{count, plural, =1{1 reset} other{{count} resets}} · Expires {time}",
+  "@codexQuotaResetExpiresAt": {
+    "placeholders": {
+      "count": { "type": "int" },
+      "time": { "type": "String" }
+    }
+  },
+  "codexQuotaResetNeverExpires": "{count, plural, =1{1 reset · Does not expire} other{{count} resets · Do not expire}}",
+  "@codexQuotaResetNeverExpires": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "codexQuotaResetExpiryUnknown": "{count, plural, =1{1 reset} other{{count} resets}} · Expiry unknown",
+  "@codexQuotaResetExpiryUnknown": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "codexQuotaResetCreditsUnknown": "Reset credit count unavailable",
   "codexQuotaNoCredit": "This account has no reset credits",
   "codexQuotaNothingToReset": "No quota window is available to reset",
   "codexQuotaSwitching": "Switching accounts. Reset will be available when complete.",
@@ -1164,7 +1230,7 @@
   "composerReferencesHint": "SSH, pages, chats and tools",
   "composerReferencesSpeech": "Speech generation",
   "imagePreviewTitle": "Image preview",
-  "imageGalleryTitle": "Image gallery",
+  "imageGalleryTitle": "Media library",
   "imageSaveToPhotos": "Save to Photos",
   "imageSaving": "Saving…",
   "imageSavedToPhotos": "Saved to Photos",
@@ -1201,5 +1267,208 @@
       }
     }
   },
-  "approvalClarificationTitle": "Answer a question"
+  "approvalClarificationTitle": "Answer a question",
+  "approvalPlanExecutionOptions": "More plan execution options",
+  "approvalPlanScheduleExecution": "Schedule execution",
+  "approvalPlanExecuteInNewSession": "Add to new conversation",
+  "approvalPlanDelegateTitle": "Execute with a subagent",
+  "approvalPlanDelegateReadOnly": "Read-only subagent; cannot execute plans",
+  "approvalPlanDelegateMessage": "Additional instructions for the subagent (optional)",
+  "approvalPlanDelegateMessageHint": "For example: add tests first, then implement the API…",
+  "approvalPlanScheduleHint": "Execute this plan in the current conversation at the chosen time. Edit or cancel it in scheduled messages. If the plan or conversation changes, schedule it again.",
+  "approvalPlanChanged": "The plan changed or was already handled. Open the current plan again.",
+  "approvalPlanWorkLocationRequired": "Choose an available work location for the source conversation first.",
+  "approvalPlanReferenceLabel": "Plan v{version}",
+  "@approvalPlanReferenceLabel": {
+    "placeholders": {
+      "version": {
+        "type": "int"
+      }
+    }
+  },
+  "conversationShare": "Share conversation",
+  "conversationShareHint": "Publish a snapshot of messages and media copies. Anyone with the link can view it. Check the content before sharing.",
+  "conversationShareCreate": "Create share link",
+  "conversationShareExpires": "Expires",
+  "conversationShareCopy": "Copy link",
+  "conversationSharePreview": "Preview share",
+  "conversationFork": "Fork conversation",
+  "conversationForkHint": "Create an independent conversation with this message’s text and images in its draft. The working directory is shared; files are not rolled back.",
+  "conversationOpen": "Open conversation",
+  "conversationMissing": "Conversation was deleted or is unavailable",
+  "conversationMessageMissing": "The original message was deleted or is no longer in the conversation history",
+  "conversationMediaDelete": "Delete media record",
+  "conversationMediaDeleteHint": "This media will be removed from the conversation artifacts.",
+  "conversationPlanLinks": "Plan and execution conversations",
+  "conversationPlanSource": "Source plan",
+  "conversationPlanExecution": "Execution conversation",
+  "conversationTodoHistory": "Transfer history",
+  "conversationOpenDraft": "Open draft",
+  "conversationHistoryError": "Could not load artifact history",
+  "conversationWechat": "WeChat completion notification",
+  "conversationWechatHint": "Notify your linked WeChat when this conversation completes. Connect WeChat on the desktop and send Mori a message first.",
+  "usageTitle": "Usage and costs",
+  "usageOverview": "Overview",
+  "usageAccountHistory": "Account history",
+  "usagePeriod5h": "5 hours",
+  "usagePeriodDay": "Day",
+  "usagePeriodWeek": "Week",
+  "usagePeriodMonth": "Month",
+  "usagePeriodAll": "All time",
+  "usageEstimatedCost": "Est. cost (USD)",
+  "usageUnpriced": "Unpriced records",
+  "usageRecordingFailures": "Recording failures",
+  "usageTokenDetails": "Token details",
+  "usageTotalTokens": "Total tokens",
+  "usageRecords": "Request records",
+  "usageInput": "Input tokens",
+  "usageOutput": "Output tokens",
+  "usageCacheRead": "Cache reads",
+  "usageCacheWrite": "Cache writes",
+  "usageReasoning": "Reasoning tokens (included in output)",
+  "usageTrackingSince": "Tracking since",
+  "usageTimeZone": "Reporting time zone",
+  "usageEmpty": "No usage recorded in this time range",
+  "usageOlder": "Load older records",
+  "usagePrevious": "Previous period",
+  "usageNext": "Next period",
+  "usageAccount": "Account or provider",
+  "usageAllProviders": "All providers",
+  "usageAllModels": "All models",
+  "usageChatgptLogin": "ChatGPT Login",
+  "usageChatgptOauth": "ChatGPT OAuth",
+  "usageCustomProvider": "Custom provider",
+  "usageUnknownAccount": "No accounts available",
+  "conversationSearchLoadingError": "Could not load search data",
+  "schedulingInterrupted": "Interrupted",
+  "conversationDraftMissing": "The original draft was sent, cleared, or deleted",
+  "multiAgentsTitle": "Multi-Agents",
+  "multiAgentsFlowTitle": "Multi-Agents workflow",
+  "multiAgentsNeedsAttention": "Needs attention",
+  "multiAgentsExecutionSessionsCount": "{count} execution sessions",
+  "@multiAgentsExecutionSessionsCount": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "multiAgentsStatusPlanning": "Planning",
+  "multiAgentsStatusRunning": "Running",
+  "multiAgentsStatusAwaitingReview": "Awaiting review",
+  "multiAgentsStatusCompleted": "Accepted",
+  "multiAgentsStatusPaused": "Paused",
+  "multiAgentsStatusStopping": "Stopping",
+  "multiAgentsStatusCancelled": "Stopped",
+  "multiAgentsStatusInterrupted": "Interrupted",
+  "multiAgentsStatusQueued": "Queued",
+  "multiAgentsStatusSucceeded": "Done",
+  "multiAgentsStatusFailed": "Failed",
+  "multiAgentsStatusBlocked": "Blocked",
+  "multiAgentsPlanVersion": "Plan v{version}",
+  "@multiAgentsPlanVersion": {
+    "placeholders": {
+      "version": { "type": "int" }
+    }
+  },
+  "multiAgentsAgentRequest": "Agent request",
+  "multiAgentsCompletedProgress": "Completed {completed} / {total}",
+  "@multiAgentsCompletedProgress": {
+    "placeholders": {
+      "completed": { "type": "int" },
+      "total": { "type": "int" }
+    }
+  },
+  "multiAgentsFilterAll": "All ({count})",
+  "@multiAgentsFilterAll": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "multiAgentsFilterActive": "Active ({count})",
+  "@multiAgentsFilterActive": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "multiAgentsFilterIssues": "Issues ({count})",
+  "@multiAgentsFilterIssues": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "multiAgentsFilterDone": "Done ({count})",
+  "@multiAgentsFilterDone": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "multiAgentsOpenSession": "Session",
+  "multiAgentsCurrentSession": "Current",
+  "multiAgentsBackToParent": "Main session",
+  "multiAgentsMembersBadge": "Members {current}/{total}",
+  "@multiAgentsMembersBadge": {
+    "placeholders": {
+      "current": { "type": "int" },
+      "total": { "type": "int" }
+    }
+  },
+  "multiAgentsAttemptCount": "Attempt {attempt}",
+  "@multiAgentsAttemptCount": {
+    "placeholders": {
+      "attempt": { "type": "int" }
+    }
+  },
+  "multiAgentsIntegrated": "Integrated",
+  "multiAgentsManuallyIntegrated": "Manually integrated",
+  "multiAgentsDependencies": "Depends on",
+  "multiAgentsTaskCriteria": "Task & acceptance criteria",
+  "multiAgentsExecutionResult": "Execution result",
+  "multiAgentsPreviousAttempts": "Previous attempts ({count})",
+  "@multiAgentsPreviousAttempts": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "multiAgentsScopeLabel": "Scope: ",
+  "multiAgentsAcceptanceLabel": "Acceptance: ",
+  "multiAgentsReviewLabel": "Review: ",
+  "multiAgentsIntegrationConflict": "Integration conflict: ",
+  "multiAgentsManualIntegration": "Manual integration: ",
+  "multiAgentsWaitingForTasks": "Waiting for main agent to split and dispatch tasks…",
+  "multiAgentsNativeProgress": "Native subagents: {members}",
+  "@multiAgentsNativeProgress": {
+    "placeholders": {
+      "members": { "type": "String" }
+    }
+  },
+  "multiAgentsPauseDispatch": "Pause dispatch",
+  "multiAgentsResumeScheduling": "Resume",
+  "multiAgentsStopAll": "Stop all",
+  "multiAgentsRetryStop": "Retry stop",
+  "multiAgentsStopConfirmTitle": "Stop Multi-Agents workflow?",
+  "multiAgentsStopConfirmBody": "This stops all active member sessions and cancels queued tasks.",
+  "multiAgentsTaskPromptTitle": "Multi-Agents task",
+  "multiAgentsTaskPromptShow": "Show full dispatch instructions",
+  "multiAgentsTaskPromptHide": "Hide full dispatch instructions",
+  "multiAgentsPlanExecuteAction": "Run with Multi-Agents",
+  "multiAgentsPlanPickerTitle": "Choose Multi-Agents team",
+  "multiAgentsPlanPickerEmpty": "No Multi-Agents configurations yet. Create one on Desktop first.",
+  "multiAgentsSessionSummary": "Independent sessions · {members} members · max {limit} concurrent",
+  "@multiAgentsSessionSummary": {
+    "placeholders": {
+      "members": { "type": "int" },
+      "limit": { "type": "int" }
+    }
+  },
+  "multiAgentsNativeSummary": "Native subagents · {members} roles",
+  "@multiAgentsNativeSummary": {
+    "placeholders": {
+      "members": { "type": "int" }
+    }
+  },
+  "multiAgentsMembersUnavailable": "Some native subagents are unavailable in this session",
+  "multiAgentsLoadFailed": "Unable to load Multi-Agents status",
+  "antigravityQuotaTitle": "Antigravity account quota",
+  "antigravityQuotaWeekly": "Weekly quota",
+  "antigravityQuotaModelUnavailable": "No quota bucket for the current model",
+  "antigravityQuotaOtherModels": "Other model groups"
 }

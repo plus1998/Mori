@@ -9,6 +9,27 @@ class AppLocalizationsEn extends AppLocalizations {
   AppLocalizationsEn([String locale = 'en']) : super(locale);
 
   @override
+  String get composerFastHint =>
+      'Faster responses with higher account usage. Changes apply from the next turn.';
+
+  @override
+  String get composerFastUnavailable =>
+      'Fast support is not confirmed by the catalog. Refresh models in ChatGPT Login settings.';
+
+  @override
+  String get activityNamedShowMediaToUser => 'Show media to user';
+
+  @override
+  String get mediaPlay => 'Play';
+
+  @override
+  String get mediaPause => 'Pause';
+
+  @override
+  String get mediaPlaybackFailed =>
+      'Unable to play this media. The file may be damaged or its codec unsupported on this device.';
+
+  @override
   String get readAloudTitle => 'Read aloud';
 
   @override
@@ -182,6 +203,13 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsSessionDefaults => 'Session defaults';
+
+  @override
+  String get settingsAutoConnectDesktop => 'Auto-connect to last PC on launch';
+
+  @override
+  String get settingsAutoConnectDesktopSubtitle =>
+      'Connect to your last PC and show the session list, or turn off to show the PC list';
 
   @override
   String get settingsRuntimeConfig => 'Runtime config';
@@ -394,6 +422,39 @@ class AppLocalizationsEn extends AppLocalizations {
   String get commonLoading => 'Loading...';
 
   @override
+  String get filePreviewUnsupported => 'Preview not supported';
+
+  @override
+  String get filePreviewLoadFailed => 'Failed to load file';
+
+  @override
+  String get filePreviewResourceFailed => 'Failed to load linked resource';
+
+  @override
+  String get filePreviewTooLarge => 'File is too large to preview';
+
+  @override
+  String get filePreviewTextTooLarge => 'Text file is too large to preview';
+
+  @override
+  String get filePreviewEmpty => 'File is empty';
+
+  @override
+  String get filePreviewDecodeFailed => 'The file could not be decoded';
+
+  @override
+  String get filePreviewSource => 'Source';
+
+  @override
+  String get filePreviewRendered => 'Preview';
+
+  @override
+  String get filePreviewNoContext => 'This conversation has no file directory';
+
+  @override
+  String get filePreviewDirectoryEmpty => 'Folder is empty';
+
+  @override
   String get commonOnline => 'Online';
 
   @override
@@ -560,6 +621,15 @@ class AppLocalizationsEn extends AppLocalizations {
   String get approvalClarificationCompleteSelection => 'Confirm';
 
   @override
+  String get approvalClarificationRequired => ' (Required)';
+
+  @override
+  String get approvalClarificationEmptySelection => 'Submit empty list';
+
+  @override
+  String get approvalClarificationSupplementalDetails => 'Other';
+
+  @override
   String get approvalSeverityCritical => 'Critical';
 
   @override
@@ -620,6 +690,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get composerImage => 'Image';
 
   @override
+  String get composerFile => 'File';
+
+  @override
   String get composerPlusModeSection => 'Modes and session';
 
   @override
@@ -638,6 +711,10 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get composerPlusImageHint =>
       'Attach designs, screenshots or local images';
+
+  @override
+  String get composerPlusFileHint =>
+      'Upload a file from this device or a cloud drive';
 
   @override
   String get composerPlusScheduleHint =>
@@ -687,6 +764,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get composerMcpServers => 'MCP Servers';
+
+  @override
+  String get composerSpeechRecognition => 'Speech recognition';
 
   @override
   String get composerVoiceInput => 'Voice input';
@@ -1082,6 +1162,11 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get composerImageTooLarge => 'Images must be 20 MB or smaller';
+
+  @override
+  String composerFilePickFailed(String error) {
+    return 'File selection or upload failed: $error';
+  }
 
   @override
   String get composerOrchestrationSelection => 'Orchestration';
@@ -1562,14 +1647,14 @@ class AppLocalizationsEn extends AppLocalizations {
   String get activityImageViewViewed => 'Viewed 1 image';
 
   @override
-  String get activityImageDisplayViewing => 'Displaying 1 image';
+  String get activityImageDisplayViewing => 'Showing media to you';
 
   @override
-  String get activityImageDisplayViewed => 'Displayed 1 image';
+  String get activityImageDisplayViewed => 'Shared media with you';
 
   @override
   String get activityImageDisplayErrorReadFailed =>
-      'Failed to load the displayed image.';
+      'Failed to load the displayed media.';
 
   @override
   String get activityImageDisplayTapToRetry => 'Tap to retry';
@@ -1580,7 +1665,7 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String get taskImageDisplayHistory => 'Displayed images';
+  String get taskImageDisplayHistory => 'Displayed media';
 
   @override
   String get taskImageGenerationHistory => 'Drawing tasks';
@@ -2392,6 +2477,22 @@ class AppLocalizationsEn extends AppLocalizations {
   String get composerAcpModelDefault => 'Cursor default';
 
   @override
+  String get composerAntigravityModelDefault => 'Antigravity default';
+
+  @override
+  String get composerAntigravityAccountLocked =>
+      'Account is locked for this session';
+
+  @override
+  String get composerAntigravityAccountDisconnected => 'Not signed in';
+
+  @override
+  String get composerAntigravityAccountUnavailable => 'Unavailable account';
+
+  @override
+  String get composerRefreshModels => 'Refresh models';
+
+  @override
   String get composerAcpModelDefaultHint =>
       'Same as Cursor CLI\'s current configuration';
 
@@ -2894,6 +2995,30 @@ class AppLocalizationsEn extends AppLocalizations {
   String get modelCascadeSearchHint => 'Search provider or model…';
 
   @override
+  String get composerMainModelPickerTitle => 'Select main model';
+
+  @override
+  String get composerMainModelPickerProvider => 'Provider';
+
+  @override
+  String get composerMainModelPickerSelectAccount => 'Select an account first';
+
+  @override
+  String get composerMainModelPickerNoAccounts => 'No available accounts';
+
+  @override
+  String get composerMainModel => 'Main model';
+
+  @override
+  String get composerSelectModel => 'Select model';
+
+  @override
+  String get composerThinkingEffort => 'Reasoning';
+
+  @override
+  String get composerSelectThinkingEffort => 'Select reasoning level';
+
+  @override
   String get modelCascadeNoMatch => 'No matching models';
 
   @override
@@ -3169,6 +3294,12 @@ class AppLocalizationsEn extends AppLocalizations {
   String get todosPending => 'To do';
 
   @override
+  String get todosNotStarted => 'Not started';
+
+  @override
+  String get todosInProgress => 'In progress';
+
+  @override
   String get todosCompleted => 'Completed';
 
   @override
@@ -3284,7 +3415,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String codexQuotaCurrentAccount(String name) {
-    return 'Current account: $name';
+    return 'Session account: $name';
   }
 
   @override
@@ -3311,6 +3442,42 @@ class AppLocalizationsEn extends AppLocalizations {
   String codexQuotaResetCount(String count) {
     return 'Available resets: $count';
   }
+
+  @override
+  String codexQuotaResetExpiresAt(int count, String time) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count resets',
+      one: '1 reset',
+    );
+    return '$_temp0 · Expires $time';
+  }
+
+  @override
+  String codexQuotaResetNeverExpires(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count resets · Do not expire',
+      one: '1 reset · Does not expire',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String codexQuotaResetExpiryUnknown(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count resets',
+      one: '1 reset',
+    );
+    return '$_temp0 · Expiry unknown';
+  }
+
+  @override
+  String get codexQuotaResetCreditsUnknown => 'Reset credit count unavailable';
 
   @override
   String get codexQuotaNoCredit => 'This account has no reset credits';
@@ -3422,7 +3589,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get imagePreviewTitle => 'Image preview';
 
   @override
-  String get imageGalleryTitle => 'Image gallery';
+  String get imageGalleryTitle => 'Media library';
 
   @override
   String get imageSaveToPhotos => 'Save to Photos';
@@ -3527,4 +3694,434 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get approvalClarificationTitle => 'Answer a question';
+
+  @override
+  String get approvalPlanExecutionOptions => 'More plan execution options';
+
+  @override
+  String get approvalPlanScheduleExecution => 'Schedule execution';
+
+  @override
+  String get approvalPlanExecuteInNewSession => 'Add to new conversation';
+
+  @override
+  String get approvalPlanDelegateTitle => 'Execute with a subagent';
+
+  @override
+  String get approvalPlanDelegateReadOnly =>
+      'Read-only subagent; cannot execute plans';
+
+  @override
+  String get approvalPlanDelegateMessage =>
+      'Additional instructions for the subagent (optional)';
+
+  @override
+  String get approvalPlanDelegateMessageHint =>
+      'For example: add tests first, then implement the API…';
+
+  @override
+  String get approvalPlanScheduleHint =>
+      'Execute this plan in the current conversation at the chosen time. Edit or cancel it in scheduled messages. If the plan or conversation changes, schedule it again.';
+
+  @override
+  String get approvalPlanChanged =>
+      'The plan changed or was already handled. Open the current plan again.';
+
+  @override
+  String get approvalPlanWorkLocationRequired =>
+      'Choose an available work location for the source conversation first.';
+
+  @override
+  String approvalPlanReferenceLabel(int version) {
+    return 'Plan v$version';
+  }
+
+  @override
+  String get conversationShare => 'Share conversation';
+
+  @override
+  String get conversationShareHint =>
+      'Publish a snapshot of messages and media copies. Anyone with the link can view it. Check the content before sharing.';
+
+  @override
+  String get conversationShareCreate => 'Create share link';
+
+  @override
+  String get conversationShareExpires => 'Expires';
+
+  @override
+  String get conversationShareCopy => 'Copy link';
+
+  @override
+  String get conversationSharePreview => 'Preview share';
+
+  @override
+  String get conversationFork => 'Fork conversation';
+
+  @override
+  String get conversationForkHint =>
+      'Create an independent conversation with this message’s text and images in its draft. The working directory is shared; files are not rolled back.';
+
+  @override
+  String get conversationOpen => 'Open conversation';
+
+  @override
+  String get conversationMissing =>
+      'Conversation was deleted or is unavailable';
+
+  @override
+  String get conversationMessageMissing =>
+      'The original message was deleted or is no longer in the conversation history';
+
+  @override
+  String get conversationMediaDelete => 'Delete media record';
+
+  @override
+  String get conversationMediaDeleteHint =>
+      'This media will be removed from the conversation artifacts.';
+
+  @override
+  String get conversationPlanLinks => 'Plan and execution conversations';
+
+  @override
+  String get conversationPlanSource => 'Source plan';
+
+  @override
+  String get conversationPlanExecution => 'Execution conversation';
+
+  @override
+  String get conversationTodoHistory => 'Transfer history';
+
+  @override
+  String get conversationOpenDraft => 'Open draft';
+
+  @override
+  String get conversationHistoryError => 'Could not load artifact history';
+
+  @override
+  String get conversationWechat => 'WeChat completion notification';
+
+  @override
+  String get conversationWechatHint =>
+      'Notify your linked WeChat when this conversation completes. Connect WeChat on the desktop and send Mori a message first.';
+
+  @override
+  String get usageTitle => 'Usage and costs';
+
+  @override
+  String get usageOverview => 'Overview';
+
+  @override
+  String get usageAccountHistory => 'Account history';
+
+  @override
+  String get usagePeriod5h => '5 hours';
+
+  @override
+  String get usagePeriodDay => 'Day';
+
+  @override
+  String get usagePeriodWeek => 'Week';
+
+  @override
+  String get usagePeriodMonth => 'Month';
+
+  @override
+  String get usagePeriodAll => 'All time';
+
+  @override
+  String get usageEstimatedCost => 'Est. cost (USD)';
+
+  @override
+  String get usageUnpriced => 'Unpriced records';
+
+  @override
+  String get usageRecordingFailures => 'Recording failures';
+
+  @override
+  String get usageTokenDetails => 'Token details';
+
+  @override
+  String get usageTotalTokens => 'Total tokens';
+
+  @override
+  String get usageRecords => 'Request records';
+
+  @override
+  String get usageInput => 'Input tokens';
+
+  @override
+  String get usageOutput => 'Output tokens';
+
+  @override
+  String get usageCacheRead => 'Cache reads';
+
+  @override
+  String get usageCacheWrite => 'Cache writes';
+
+  @override
+  String get usageReasoning => 'Reasoning tokens (included in output)';
+
+  @override
+  String get usageTrackingSince => 'Tracking since';
+
+  @override
+  String get usageTimeZone => 'Reporting time zone';
+
+  @override
+  String get usageEmpty => 'No usage recorded in this time range';
+
+  @override
+  String get usageOlder => 'Load older records';
+
+  @override
+  String get usagePrevious => 'Previous period';
+
+  @override
+  String get usageNext => 'Next period';
+
+  @override
+  String get usageAccount => 'Account or provider';
+
+  @override
+  String get usageAllProviders => 'All providers';
+
+  @override
+  String get usageAllModels => 'All models';
+
+  @override
+  String get usageChatgptLogin => 'ChatGPT Login';
+
+  @override
+  String get usageChatgptOauth => 'ChatGPT OAuth';
+
+  @override
+  String get usageCustomProvider => 'Custom provider';
+
+  @override
+  String get usageUnknownAccount => 'No accounts available';
+
+  @override
+  String get conversationSearchLoadingError => 'Could not load search data';
+
+  @override
+  String get schedulingInterrupted => 'Interrupted';
+
+  @override
+  String get conversationDraftMissing =>
+      'The original draft was sent, cleared, or deleted';
+
+  @override
+  String get multiAgentsTitle => 'Multi-Agents';
+
+  @override
+  String get multiAgentsFlowTitle => 'Multi-Agents workflow';
+
+  @override
+  String get multiAgentsNeedsAttention => 'Needs attention';
+
+  @override
+  String multiAgentsExecutionSessionsCount(int count) {
+    return '$count execution sessions';
+  }
+
+  @override
+  String get multiAgentsStatusPlanning => 'Planning';
+
+  @override
+  String get multiAgentsStatusRunning => 'Running';
+
+  @override
+  String get multiAgentsStatusAwaitingReview => 'Awaiting review';
+
+  @override
+  String get multiAgentsStatusCompleted => 'Accepted';
+
+  @override
+  String get multiAgentsStatusPaused => 'Paused';
+
+  @override
+  String get multiAgentsStatusStopping => 'Stopping';
+
+  @override
+  String get multiAgentsStatusCancelled => 'Stopped';
+
+  @override
+  String get multiAgentsStatusInterrupted => 'Interrupted';
+
+  @override
+  String get multiAgentsStatusQueued => 'Queued';
+
+  @override
+  String get multiAgentsStatusSucceeded => 'Done';
+
+  @override
+  String get multiAgentsStatusFailed => 'Failed';
+
+  @override
+  String get multiAgentsStatusBlocked => 'Blocked';
+
+  @override
+  String multiAgentsPlanVersion(int version) {
+    return 'Plan v$version';
+  }
+
+  @override
+  String get multiAgentsAgentRequest => 'Agent request';
+
+  @override
+  String multiAgentsCompletedProgress(int completed, int total) {
+    return 'Completed $completed / $total';
+  }
+
+  @override
+  String multiAgentsFilterAll(int count) {
+    return 'All ($count)';
+  }
+
+  @override
+  String multiAgentsFilterActive(int count) {
+    return 'Active ($count)';
+  }
+
+  @override
+  String multiAgentsFilterIssues(int count) {
+    return 'Issues ($count)';
+  }
+
+  @override
+  String multiAgentsFilterDone(int count) {
+    return 'Done ($count)';
+  }
+
+  @override
+  String get multiAgentsOpenSession => 'Session';
+
+  @override
+  String get multiAgentsCurrentSession => 'Current';
+
+  @override
+  String get multiAgentsBackToParent => 'Main session';
+
+  @override
+  String multiAgentsMembersBadge(int current, int total) {
+    return 'Members $current/$total';
+  }
+
+  @override
+  String multiAgentsAttemptCount(int attempt) {
+    return 'Attempt $attempt';
+  }
+
+  @override
+  String get multiAgentsIntegrated => 'Integrated';
+
+  @override
+  String get multiAgentsManuallyIntegrated => 'Manually integrated';
+
+  @override
+  String get multiAgentsDependencies => 'Depends on';
+
+  @override
+  String get multiAgentsTaskCriteria => 'Task & acceptance criteria';
+
+  @override
+  String get multiAgentsExecutionResult => 'Execution result';
+
+  @override
+  String multiAgentsPreviousAttempts(int count) {
+    return 'Previous attempts ($count)';
+  }
+
+  @override
+  String get multiAgentsScopeLabel => 'Scope: ';
+
+  @override
+  String get multiAgentsAcceptanceLabel => 'Acceptance: ';
+
+  @override
+  String get multiAgentsReviewLabel => 'Review: ';
+
+  @override
+  String get multiAgentsIntegrationConflict => 'Integration conflict: ';
+
+  @override
+  String get multiAgentsManualIntegration => 'Manual integration: ';
+
+  @override
+  String get multiAgentsWaitingForTasks =>
+      'Waiting for main agent to split and dispatch tasks…';
+
+  @override
+  String multiAgentsNativeProgress(String members) {
+    return 'Native subagents: $members';
+  }
+
+  @override
+  String get multiAgentsPauseDispatch => 'Pause dispatch';
+
+  @override
+  String get multiAgentsResumeScheduling => 'Resume';
+
+  @override
+  String get multiAgentsStopAll => 'Stop all';
+
+  @override
+  String get multiAgentsRetryStop => 'Retry stop';
+
+  @override
+  String get multiAgentsStopConfirmTitle => 'Stop Multi-Agents workflow?';
+
+  @override
+  String get multiAgentsStopConfirmBody =>
+      'This stops all active member sessions and cancels queued tasks.';
+
+  @override
+  String get multiAgentsTaskPromptTitle => 'Multi-Agents task';
+
+  @override
+  String get multiAgentsTaskPromptShow => 'Show full dispatch instructions';
+
+  @override
+  String get multiAgentsTaskPromptHide => 'Hide full dispatch instructions';
+
+  @override
+  String get multiAgentsPlanExecuteAction => 'Run with Multi-Agents';
+
+  @override
+  String get multiAgentsPlanPickerTitle => 'Choose Multi-Agents team';
+
+  @override
+  String get multiAgentsPlanPickerEmpty =>
+      'No Multi-Agents configurations yet. Create one on Desktop first.';
+
+  @override
+  String multiAgentsSessionSummary(int members, int limit) {
+    return 'Independent sessions · $members members · max $limit concurrent';
+  }
+
+  @override
+  String multiAgentsNativeSummary(int members) {
+    return 'Native subagents · $members roles';
+  }
+
+  @override
+  String get multiAgentsMembersUnavailable =>
+      'Some native subagents are unavailable in this session';
+
+  @override
+  String get multiAgentsLoadFailed => 'Unable to load Multi-Agents status';
+
+  @override
+  String get antigravityQuotaTitle => 'Antigravity account quota';
+
+  @override
+  String get antigravityQuotaWeekly => 'Weekly quota';
+
+  @override
+  String get antigravityQuotaModelUnavailable =>
+      'No quota bucket for the current model';
+
+  @override
+  String get antigravityQuotaOtherModels => 'Other model groups';
 }

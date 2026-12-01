@@ -17,6 +17,7 @@
  */
 
 import { summarizeAgentObjective } from "./agent-mission.js";
+import { parseCodexGatewayModelAlias } from "./codex-config-sync.js";
 import { formatApiErrorUserMessage, type ThreadApiErrorInfo } from "./api-error.js";
 import {
   type CodexContextSnapshotResolution,
@@ -25,25 +26,31 @@ import {
 } from "./codex-context-snapshot.js";
 import type { CodexSpawnPayload, CodexSpawnPayloadMatchInput } from "./codex-spawn-role-queue.js";
 import type { CodexThreadAttribution } from "./codex-thread-attribution.js";
-import type { CodexTurnRouteRecord, CodexTurnRouteRegistry, CodexTurnTokenUsageSnapshot } from "./codex-turn-route-registry.js";
-import { resolveEcoMcpHubSearchCall, resolveEcoMcpHubToolCall } from "./eco-mcp-hub-tool.js";
-import { resolveEcoImageViewToolCall } from "./eco-image-view-tool.js";
+import type { CodexRetryLogNotice } from "./codex-retry-log.js";
+import type {
+  CodexTurnRouteIdentity,
+  CodexTurnRouteRecord,
+  CodexTurnRouteRegistry,
+  CodexTurnTokenUsageSnapshot,
+} from "./codex-turn-route-registry.js";
+import { resolveEcoMcpHubSearchCall, resolveEcoMcpHubToolCall } from "./mori-mcp-hub-tool.js";
+import { resolveEcoImageViewToolCall } from "./mori-image-view-tool.js";
 import { readMcpToolOutputText } from "./mcp-tool-output-text.js";
 import {
   isAgentBrowserScreenshotToolName,
   isEcoImageDisplayToolName,
   readAbsolutePathFromMcpToolOutput,
   readImageDisplayMetadataFromToolOutput,
-} from "./eco-image-display-tool.js";
+} from "./mori-image-display-tool.js";
 import {
   isEcoHtmlHostToolName,
   readHtmlHostMetadataFromToolOutput,
-} from "./eco-html-host-tool.js";
+} from "./mori-html-host-tool.js";
 import {
   isEcoWebSearchToolName,
   parseEcoWebSearchToolOutput,
   readEcoWebSearchQuery,
-} from "./eco-web-search-tool.js";
+} from "./mori-web-search-tool.js";
 import { CODEX_GENERAL_SPAWN_ROLE } from "./subagent-availability.js";
 import {
   appendToolOutputPreviewCapture,
@@ -63,6 +70,7 @@ export type CodexThreadRunEventType =
   | "thinking.delta"
   | "thinking.final"
   | "thread.status"
+  | "diagnostic"
   | "api.error"
   | "tool.started"
   | "tool.completed"
@@ -164,13 +172,26 @@ export interface CodexAsyncQuestionsInput {
 }
 
 export interface CodexEventAdapterOptions {
+  resolveCandidateModel?: (id: string) => { providerId: string; upstreamModelId: string; apiCompat?: "anthropic" | "openai_responses" | "openai_chat_completions" } | undefined;
   /** Map Codex `threadId` from notifications to Eco thread id. */
   resolveEcoThreadId: (codexThreadId: string) => string;
   recordThreadRunEvent: (event: CodexThreadRunEventInput) => void;
+  /** Raw native image result; consumers must persist bytes separately from the feed event. */
+  onImageGenerationResult?: (input: {
+    codexThreadId: string;
+    turnId?: string;
+    itemId: string;
+    item: Record<string, unknown>;
+  }) => void | Promise<void>;
   /** Optional richer attribution for billing (sub-thread roles, agentId). */
   resolveThreadAttribution?: (codexThreadId: string) => CodexThreadAttribution | undefined;
   /** Shared with CodexAppServerDriver; official completion notifications omit route and usage. */
   turnRouteRegistry?: CodexTurnRouteRegistry;
+  /** Exact persisted turn identity for usage replay after restarting the host. */
+  resolveTurnContextIdentity?: (
+    codexThreadId: string,
+    turnId: string,
+  ) => Pick<CodexTurnRouteIdentity, "providerId" | "upstreamModelId"> | undefined;
   /** Persist `parentThreadId` + `agentRole` when spawn / `thread/started` arrives (§6.4). */
   recordThreadAttribution?: (codexThreadId: string, record: CodexThreadAttributionRecord) => void;
   /** Read persisted attribution (parent codex id + agentRole) for lifecycle close events. */
@@ -183,6 +204,8 @@ export interface CodexEventAdapterOptions {
   resolveOrchestrationRoleIds?: () => readonly string[] | undefined;
   /** Called when `turn/started` is observed (main or child). */
   onTurnStarted?: (input: { codexThreadId: string; turnId: string }) => void;
+  /** Reports the native rollout JSONL path carried by a `thread/started` notification. */
+  onThreadRolloutPath?: (input: { codexThreadId: string; rolloutPath: string }) => void;
   /** Raw, validated usage for account history, including native child turns and compaction. */
   onAccountTokenUsage?: (input: { codexThreadId: string; turnId: string; usage: CodexTurnTokenUsageSnapshot }) => void;
   /** Registered turn usage; the host decides which routes can bill directly. */
@@ -227,6 +250,12 @@ type EmitInput = {
   metadata?: Record<string, unknown> | undefined;
 };
 
+type TurnOutput = {
+  pending: Map<string, EmitInput>;
+  interrupted: Set<string>;
+  consumedUserIds: Set<string>;
+};
+
 type AdapterContext = CodexEventAdapterOptions & {
   observedAt: string;
   eventCounter: number;
@@ -241,12 +270,15 @@ type AdapterContext = CodexEventAdapterOptions & {
   /** Per-reasoning-item wall-clock start; request TTFT is not a reasoning duration. */
   reasoningStartedAtByItemId: Map<string, string>;
   agentMessageTextByItemId: Map<string, string>;
+  outputByTurn: Map<string, TurnOutput>;
   pendingEventsByCodexThreadId: Map<string, EmitInput[]>;
   /** Async question messages that arrived before their Codex thread was attributed. */
   pendingAsyncQuestionsByCodexThreadId: Map<string, Omit<CodexAsyncQuestionsInput, "ecoThreadId">[]>;
   /** Dedupe agent.started from spawn item + thread/started for the same child. */
   emittedAgentStartedIds: Set<string>;
-  /** Same absolute path from native imageView + eco_image_view MCP → one Feed card. */
+  /** Actual models reported by native spawn activity, not role configuration guesses. */
+  nativeChildRoutes: Map<string, CodexTurnRouteIdentity>;
+  /** Same absolute path from native imageView + mori_image_view MCP → one Feed card. */
   emittedImageViewPaths: Set<string>;
   /** display_image artifact ids emitted once per tool item. */
   emittedImageDisplayArtifacts: Set<string>;
@@ -263,6 +295,7 @@ const HANDLED_ITEM_TYPES = new Set([
   "mcpToolCall",
   "webSearch",
   "imageView",
+  "imageGeneration",
   "reasoning",
   "plan",
   "contextCompaction",
@@ -271,6 +304,7 @@ const HANDLED_ITEM_TYPES = new Set([
 ]);
 
 const POC_HANDLERS: Record<string, NotificationHandler> = {
+  error: handleRetryNotice,
   "turn/started": handleTurnStarted,
   "turn/completed": handleTurnCompleted,
   "turn/plan/updated": handleTurnPlanUpdated,
@@ -311,6 +345,7 @@ export class CodexEventAdapter {
    * so each `message.delta` must carry the full prefix so far.
    */
   private readonly agentMessageTextByItemId = new Map<string, string>();
+  private readonly outputByTurn = new Map<string, TurnOutput>();
   /**
    * Child-thread events may arrive before spawn / thread/started attribution.
    * Buffer until parent eco thread id is known — never write an unmapped Codex id.
@@ -321,8 +356,10 @@ export class CodexEventAdapter {
     Omit<CodexAsyncQuestionsInput, "ecoThreadId">[]
   >();
   private readonly emittedAgentStartedIds = new Set<string>();
+  private readonly nativeChildRoutes = new Map<string, CodexTurnRouteIdentity>();
   private readonly emittedImageViewPaths = new Set<string>();
   private readonly emittedImageDisplayArtifacts = new Set<string>();
+  private readonly firstRetrySources = new Map<string, "stderr" | "notification">();
 
   constructor(private readonly options: CodexEventAdapterOptions) {}
 
@@ -338,9 +375,11 @@ export class CodexEventAdapter {
       reasoningSummaryNeedsSeparatorByItemId: this.reasoningSummaryNeedsSeparatorByItemId,
       reasoningStartedAtByItemId: this.reasoningStartedAtByItemId,
       agentMessageTextByItemId: this.agentMessageTextByItemId,
+      outputByTurn: this.outputByTurn,
       pendingEventsByCodexThreadId: this.pendingEventsByCodexThreadId,
       pendingAsyncQuestionsByCodexThreadId: this.pendingAsyncQuestionsByCodexThreadId,
       emittedAgentStartedIds: this.emittedAgentStartedIds,
+      nativeChildRoutes: this.nativeChildRoutes,
       emittedImageViewPaths: this.emittedImageViewPaths,
       emittedImageDisplayArtifacts: this.emittedImageDisplayArtifacts,
     };
@@ -351,9 +390,59 @@ export class CodexEventAdapter {
     if (!handler || !isRecord(params)) {
       return;
     }
+    const threadId = readCodexThreadId(params);
+    const turnId = readCodexTurnId(params);
+    if (threadId && turnId && method.startsWith("item/")) {
+      const output = this.outputByTurn.get(`${threadId}:${turnId}`);
+      const itemId = readCodexItemId(params, readItemPayload(params));
+      if (itemId && output?.interrupted.has(itemId)) return;
+    }
+    if (threadId && turnId && ["item/started", "turn/started", "turn/completed"].includes(method)) {
+      this.firstRetrySources.delete(`${threadId}:${turnId}`);
+    }
+    if (threadId && ["thread/closed", "thread/deleted"].includes(method)) {
+      for (const key of this.firstRetrySources.keys()) {
+        if (key.startsWith(`${threadId}:`)) this.firstRetrySources.delete(key);
+      }
+    }
+    if (method === "error" && this.isDuplicateFirstRetry(params, "notification")) return;
     const ctx = this.buildContext();
     handler(ctx, params);
     this.eventCounter = ctx.eventCounter;
+  }
+
+  /** Structured process logs expose the first retry that release WebSockets suppress. */
+  observeRetryLog(notice: CodexRetryLogNotice): void {
+    const params = {
+      threadId: notice.threadId,
+      turnId: notice.turnId,
+      willRetry: true,
+      retryDelayMs: notice.delayMs,
+      error: {
+        message: `Reconnecting... ${notice.attempt}/${notice.maxRetries}`,
+        additionalDetails: notice.error,
+      },
+    };
+    if (this.isDuplicateFirstRetry(params, "stderr")) return;
+    const ctx = this.buildContext();
+    handleRetryNotice(ctx, params, "stderr");
+    this.eventCounter = ctx.eventCounter;
+  }
+
+  private isDuplicateFirstRetry(params: Record<string, unknown>, source: "stderr" | "notification"): boolean {
+    if (params.willRetry !== true || !isRecord(params.error)) return false;
+    if (!/^Reconnecting\.{3}\s*1\/\d+$/u.test(String(params.error.message ?? ""))) return false;
+    const threadId = readCodexThreadId(params);
+    const turnId = readCodexTurnId(params);
+    if (!threadId || !turnId) return false;
+    const key = `${threadId}:${turnId}`;
+    const previous = this.firstRetrySources.get(key);
+    if (previous && previous !== source) {
+      this.firstRetrySources.delete(key);
+      return true;
+    }
+    this.firstRetrySources.set(key, source);
+    return false;
   }
 
   /** Replay events buffered while a child Codex thread lacked parent attribution. */
@@ -425,6 +514,10 @@ function handleTurnStarted(ctx: AdapterContext, params: Record<string, unknown>)
     return;
   }
 
+  const childRoute = ctx.nativeChildRoutes.get(codexThreadId);
+  if (childRoute && !ctx.turnRouteRegistry?.peek(codexThreadId, turnId)) {
+    ctx.turnRouteRegistry?.register(codexThreadId, turnId, childRoute);
+  }
   ctx.onTurnStarted?.({ codexThreadId, turnId });
 
   emit(ctx, {
@@ -448,10 +541,17 @@ function handleTurnCompleted(ctx: AdapterContext, params: Record<string, unknown
   if (!codexThreadId || !turnId || !status) {
     return;
   }
+  const outputKey = `${codexThreadId}:${turnId}`;
+  const output = ctx.outputByTurn.get(outputKey);
+  if (output) {
+    interruptPendingOutput(ctx, output);
+    ctx.outputByTurn.delete(outputKey);
+  }
 
   // Consume before emitting/callbacks so every terminal status and thrown callback
   // clears the route exactly once.
   const turnRoute = ctx.turnRouteRegistry?.consume(codexThreadId, turnId);
+  const contextIdentity = turnRoute ?? ctx.turnRouteRegistry?.resolveContextIdentity(codexThreadId, turnId);
   ctx.onTurnFinished?.({codexThreadId,turnId});
   const appServerTokenUsage = turnRoute?.appServerTokenUsage;
   const turnApiError = readCodexTurnApiError(params);
@@ -464,6 +564,9 @@ function handleTurnCompleted(ctx: AdapterContext, params: Record<string, unknown
   // `collabAgentToolCall` / `subAgentActivity`. Close the agent card on the parent
   // thread only; never treat child turn terminal as parent session end.
   if (attribution?.isSubagentThread && attribution.agentId === codexThreadId) {
+    // Direct Login child turns bypass the gateway too. Retry their last native
+    // checkpoint on completion; the host gates providers and deduplicates usage.
+    if (turnRoute?.appServerTokenUsage) ctx.onTurnTokenUsageUpdated?.(turnRoute);
     const record = ctx.getThreadAttributionRecord?.(codexThreadId);
     const parentCodexThreadId = record?.parentThreadId?.trim();
     const lifecycleRole = resolveSubagentDisplayRole(
@@ -489,11 +592,12 @@ function handleTurnCompleted(ctx: AdapterContext, params: Record<string, unknown
           turnId,
           status,
           subagentChildTurn: true,
+          ...(contextIdentity ? { usageModelId: contextIdentity.upstreamModelId, usageProviderId: contextIdentity.providerId } : {}),
         },
       });
     }
-    // Gateway request usage is the only Codex ledger source. This terminal event
-    // closes lifecycle state and consumes the registry; it must never bill again.
+    // A child terminal never completes the parent run. Gateway-backed routes
+    // remain billed only by gateway usage; the host rejects their native usage.
     return;
   }
 
@@ -522,7 +626,7 @@ function handleTurnCompleted(ctx: AdapterContext, params: Record<string, unknown
       ...(turnRoute?.appServerTokenUsageSnapshot
         ? { appServerTokenUsageSnapshot: turnRoute.appServerTokenUsageSnapshot }
         : {}),
-      ...(turnRoute ? { usageModelId: turnRoute.upstreamModelId, usageProviderId: turnRoute.providerId } : {}),
+      ...(contextIdentity ? { usageModelId: contextIdentity.upstreamModelId, usageProviderId: contextIdentity.providerId } : {}),
       ...(errorMessage ? { errorMessage } : {}),
     },
   });
@@ -675,10 +779,14 @@ function handleTokenUsageUpdated(ctx: AdapterContext, params: Record<string, unk
   if (!ctx.onTokenUsageUpdated) {
     return;
   }
+  const contextIdentity = turnRoute ?? (codexThreadId && turnId
+    ? ctx.turnRouteRegistry?.resolveContextIdentity(codexThreadId, turnId)
+      ?? ctx.resolveTurnContextIdentity?.(codexThreadId, turnId)
+    : undefined);
   const resolution = resolveCodexContextFromNotification(params, {
     resolveEcoThreadId: ctx.resolveEcoThreadId,
     ...(ctx.resolveThreadAttribution && { resolveThreadAttribution: ctx.resolveThreadAttribution }),
-    ...(turnRoute && { modelId: turnRoute.aliasModelId }),
+    ...(contextIdentity && { providerId: contextIdentity.providerId, modelId: contextIdentity.upstreamModelId }),
   });
   if (resolution) {
     ctx.onTokenUsageUpdated(resolution);
@@ -688,6 +796,7 @@ function handleTokenUsageUpdated(ctx: AdapterContext, params: Record<string, unk
 function handleThreadRouteCleanup(ctx: AdapterContext, params: Record<string, unknown>): void {
   const codexThreadId = readCodexThreadId(params);
   if (codexThreadId) {
+    ctx.nativeChildRoutes.delete(codexThreadId);
     ctx.turnRouteRegistry?.clearThread(codexThreadId);
     ctx.onThreadRouteCleanup?.(codexThreadId);
   }
@@ -699,6 +808,10 @@ function handleThreadStarted(ctx: AdapterContext, params: Record<string, unknown
     return;
   }
   const codexThreadId = readString(thread, "id");
+  const rolloutPath = readString(thread, "path");
+  if (codexThreadId && rolloutPath) {
+    ctx.onThreadRolloutPath?.({ codexThreadId, rolloutPath });
+  }
   const parentThreadId = readString(thread, "parentThreadId") ?? readString(thread, "parent_thread_id");
   const agentNickname = readAgentNickname(thread);
   const existingRecord = codexThreadId ? ctx.getThreadAttributionRecord?.(codexThreadId) : undefined;
@@ -787,12 +900,16 @@ function handleItemStarted(ctx: AdapterContext, params: Record<string, unknown>)
     emitImageViewToolEvent(ctx, params, item, "tool.started");
     return;
   }
+  if (itemType === "imageGeneration") {
+    emitImageGenerationToolEvent(ctx, params, item, "tool.started");
+    return;
+  }
   if (itemType === "reasoning") {
     const codexThreadId = readCodexThreadId(params);
     const itemId = readCodexItemId(params, item);
     if (!codexThreadId || !itemId || ctx.reasoningStartedAtByItemId.has(itemId)) return;
     ctx.reasoningStartedAtByItemId.set(itemId, ctx.observedAt);
-    emit(ctx, {
+    emitOutputDelta(ctx, {
       eventType: "thinking.delta",
       codexThreadId,
       turnId: readCodexTurnId(params),
@@ -844,7 +961,7 @@ function handleAgentMessageDelta(ctx: AdapterContext, params: Record<string, unk
   const next = `${previous}${delta}`;
   ctx.agentMessageTextByItemId.set(itemId, next);
 
-  emit(ctx, {
+  emitOutputDelta(ctx, {
     eventType: "message.delta",
     codexThreadId,
     turnId,
@@ -930,7 +1047,7 @@ function emitReasoningDelta(
   ctx.reasoningTextByItemId.set(itemId, next);
   ctx.reasoningDisplayByItemId.set(itemId, reasoningDisplay);
 
-  emit(ctx, {
+  emitOutputDelta(ctx, {
     eventType: "thinking.delta",
     codexThreadId,
     turnId,
@@ -948,6 +1065,57 @@ function emitReasoningDelta(
       thinkingStartedAt,
     },
   });
+}
+
+function emitOutputDelta(ctx: AdapterContext, input: EmitInput): void {
+  if (input.turnId && input.itemId) {
+    turnOutput(ctx, input.codexThreadId, input.turnId).pending.set(input.itemId, input);
+  }
+  emit(ctx, input);
+}
+
+function forgetPendingOutput(
+  ctx: AdapterContext,
+  codexThreadId: string,
+  turnId: string | undefined,
+  itemId: string,
+): void {
+  if (!turnId) return;
+  ctx.outputByTurn.get(`${codexThreadId}:${turnId}`)?.pending.delete(itemId);
+}
+
+function turnOutput(ctx: AdapterContext, codexThreadId: string, turnId: string): TurnOutput {
+  const key = `${codexThreadId}:${turnId}`;
+  let output = ctx.outputByTurn.get(key);
+  if (!output) {
+    output = { pending: new Map(), interrupted: new Set(), consumedUserIds: new Set() };
+    ctx.outputByTurn.set(key, output);
+  }
+  return output;
+}
+
+function clearReasoningOutput(ctx: AdapterContext, itemId: string): void {
+  ctx.reasoningTextByItemId.delete(itemId);
+  ctx.reasoningDisplayByItemId.delete(itemId);
+  ctx.reasoningSummaryIndexByItemId.delete(itemId);
+  ctx.reasoningSummaryNeedsSeparatorByItemId.delete(itemId);
+  ctx.reasoningStartedAtByItemId.delete(itemId);
+}
+
+function interruptPendingOutput(ctx: AdapterContext, output: TurnOutput): void {
+  for (const [itemId, item] of output.pending) {
+    output.interrupted.add(itemId);
+    if (item.eventType === "thinking.delta") clearReasoningOutput(ctx, itemId);
+    else ctx.agentMessageTextByItemId.delete(itemId);
+    emit(ctx, {
+      ...item,
+      eventType: item.eventType === "thinking.delta" ? "thinking.final" : "message.final",
+      message: "",
+      streamState: "finalized",
+      metadata: { ...item.metadata, codexOutputInterrupted: true },
+    });
+  }
+  output.pending.clear();
 }
 
 function handleCommandExecutionOutputDelta(ctx: AdapterContext, params: Record<string, unknown>): void {
@@ -975,6 +1143,14 @@ function handleItemCompleted(ctx: AdapterContext, params: Record<string, unknown
 
   if (itemType === "userMessage") {
     const clientUserMessageId = readString(item, "clientId") ?? readString(item, "clientUserMessageId");
+    // A steered user item is emitted when the new input enters the model context.
+    // Codex can abandon an open output item without sending item/completed for it.
+    if (clientUserMessageId && turnId) {
+      const output = turnOutput(ctx, codexThreadId, turnId);
+      if (output.consumedUserIds.has(clientUserMessageId)) return;
+      output.consumedUserIds.add(clientUserMessageId);
+      interruptPendingOutput(ctx, output);
+    }
     emit(ctx, {
       eventType: "message.final",
       codexThreadId,
@@ -1001,6 +1177,7 @@ function handleItemCompleted(ctx: AdapterContext, params: Record<string, unknown
     handleItemAsyncQuestions(ctx, params, item);
     const text = readString(item, "text") ?? ctx.agentMessageTextByItemId.get(itemId) ?? "";
     ctx.agentMessageTextByItemId.delete(itemId);
+    forgetPendingOutput(ctx, codexThreadId, turnId, itemId);
     emit(ctx, {
       eventType: "message.final",
       codexThreadId,
@@ -1076,18 +1253,23 @@ function handleItemCompleted(ctx: AdapterContext, params: Record<string, unknown
     return;
   }
 
+  if (itemType === "imageGeneration") {
+    const status = readImageGenerationStatus(item);
+    emitImageGenerationToolEvent(
+      ctx,
+      params,
+      item,
+      status === "failed" ? "tool.failed" : "tool.completed",
+    );
+    return;
+  }
+
   if (itemType === "reasoning") {
     const text = readReasoningItemText(item) || ctx.reasoningTextByItemId.get(itemId) || "";
     const reasoningDisplay = readReasoningDisplay(item) ?? ctx.reasoningDisplayByItemId.get(itemId);
-    ctx.reasoningTextByItemId.delete(itemId);
-    ctx.reasoningDisplayByItemId.delete(itemId);
-    ctx.reasoningSummaryIndexByItemId.delete(itemId);
-    ctx.reasoningSummaryNeedsSeparatorByItemId.delete(itemId);
-    if (!ctx.reasoningStartedAtByItemId.has(itemId)) {
-      ctx.reasoningStartedAtByItemId.set(itemId, ctx.observedAt);
-    }
     const thinkingStartedAt = ctx.reasoningStartedAtByItemId.get(itemId) ?? ctx.observedAt;
-    ctx.reasoningStartedAtByItemId.delete(itemId);
+    clearReasoningOutput(ctx, itemId);
+    forgetPendingOutput(ctx, codexThreadId, turnId, itemId);
     const thinkingDurationMs = resolveObservedDurationMs(thinkingStartedAt, ctx.observedAt);
     emit(ctx, {
       eventType: "thinking.final",
@@ -1219,6 +1401,59 @@ function buildUnprojectedItemPayload(item: Record<string, unknown>): string | un
   } catch {
     return undefined;
   }
+}
+
+/** Retriable errors are provider notices; only turn/completed settles a failed turn. */
+function handleRetryNotice(
+  ctx: AdapterContext,
+  params: Record<string, unknown>,
+  source: "stderr" | "notification" = "notification",
+): void {
+  if (params.willRetry !== true || !isRecord(params.error)) return;
+  const codexThreadId = readCodexThreadId(params);
+  if (!codexThreadId) return;
+  const error = params.error;
+  const upstreamMessage = readString(error, "message");
+  const details = readString(error, "additionalDetails");
+  if (!upstreamMessage && !details) return;
+  const progress = upstreamMessage?.match(/Reconnecting\.{3}\s*(\d+)\/(\d+)/iu);
+  const reason = details ?? upstreamMessage;
+  const progressLabel = progress ? `（${progress[1]}/${progress[2]}）` : "";
+  const delayMs =
+    typeof params.retryDelayMs === "number" &&
+    Number.isFinite(params.retryDelayMs) &&
+    params.retryDelayMs >= 0
+      ? params.retryDelayMs
+      : undefined;
+  emit(ctx, {
+    eventType: "diagnostic",
+    codexThreadId,
+    turnId: readCodexTurnId(params),
+    role: "system",
+    message: `Codex 正在自动重试${progressLabel}：${reason}`,
+    streamState: "none",
+    metadata: {
+      codexMethod: source === "stderr" ? "stderr" : "error",
+      ...(source === "stderr" ? { codexLogTarget: "codex_core::responses_retry" } : {}),
+      liveType: "sdk.notice",
+      activityOrigin: "sdk.informational",
+      level: "warning",
+      willRetry: true,
+      ...(progress
+        ? {
+            retry: {
+              attempt: Number(progress[1]),
+              maxRetries: Number(progress[2]),
+              ...(delayMs === undefined ? {} : { delayMs }),
+            },
+          }
+        : {}),
+      ...(delayMs === undefined
+        ? {}
+        : { retryAt: new Date(Date.parse(ctx.observedAt) + delayMs).toISOString() }),
+      upstreamError: error,
+    },
+  });
 }
 
 function handleDeprecationNotice(ctx: AdapterContext, params: Record<string, unknown>): void {
@@ -1419,6 +1654,89 @@ function emitImageViewToolEvent(
       },
     },
   });
+}
+
+function emitImageGenerationToolEvent(
+  ctx: AdapterContext,
+  params: Record<string, unknown>,
+  item: Record<string, unknown>,
+  eventType: "tool.started" | "tool.completed" | "tool.failed",
+): void {
+  const codexThreadId = readCodexThreadId(params);
+  const itemId = readCodexItemId(params, item);
+  if (!codexThreadId || !itemId) {
+    return;
+  }
+  const turnId = readCodexTurnId(params);
+  const image = readImageGenerationMetadata(item);
+  if (eventType === "tool.completed") {
+    void ctx.onImageGenerationResult?.({ codexThreadId, ...(turnId ? { turnId } : {}), itemId, item });
+  }
+  const detail = image.fileId ?? image.generationId ?? "image";
+  const toolStatus = eventType === "tool.started" ? "started" : eventType === "tool.completed" ? "completed" : "failed";
+  const error = isRecord(item.error) ? readString(item.error, "message") : readString(item, "error");
+  emit(ctx, {
+    eventType,
+    codexThreadId,
+    turnId,
+    itemId,
+    role: "tool",
+    message: `Tool: ImageGeneration · ${detail}`,
+    streamState: eventType === "tool.started" ? "streaming" : "finalized",
+    stableEventId: `tre:codex:tool:${itemId}:${eventType === "tool.started" ? "started" : "done"}`,
+    metadata: {
+      codexMethod: eventType === "tool.started" ? "item/started" : "item/completed",
+      liveType: eventType,
+      logicalEntityId: itemId,
+      itemId,
+      itemType: "imageGeneration",
+      tool: {
+        name: "ImageGeneration",
+        detail,
+        toolUseId: itemId,
+        status: toolStatus,
+        ...(error ? { outputPreview: error } : {}),
+        imageGeneration: image,
+      },
+    },
+  });
+}
+
+function readImageGenerationStatus(item: Record<string, unknown>): "inProgress" | "completed" | "failed" | undefined {
+  const status = readString(item, "status");
+  if (status === "inProgress" || status === "completed" || status === "failed") {
+    return status;
+  }
+  return undefined;
+}
+
+function readImageGenerationMetadata(item: Record<string, unknown>): {
+  fileId?: string;
+  generationId?: string;
+  revisedPrompt?: string;
+  inputImageCount?: number;
+} {
+  const result = isRecord(item.result) ? item.result : undefined;
+  const fileId =
+    readString(item, "fileId") ??
+    readString(item, "file_id") ??
+    (result ? readString(result, "fileId") ?? readString(result, "file_id") : undefined);
+  const generationId =
+    readString(item, "generationId") ??
+    readString(item, "generation_id") ??
+    (result ? readString(result, "generationId") ?? readString(result, "generation_id") : undefined);
+  const revisedPrompt =
+    readString(item, "revisedPrompt") ??
+    readString(item, "revised_prompt") ??
+    (result ? readString(result, "revisedPrompt") ?? readString(result, "revised_prompt") : undefined);
+  const inputImages = item.inputImages ?? item.input_images ?? result?.inputImages ?? result?.input_images;
+  const inputImageCount = Array.isArray(inputImages) ? inputImages.length : undefined;
+  return {
+    ...(fileId ? { fileId } : {}),
+    ...(generationId ? { generationId } : {}),
+    ...(revisedPrompt ? { revisedPrompt } : {}),
+    ...(inputImageCount !== undefined ? { inputImageCount } : {}),
+  };
 }
 
 function emitCommandExecutionToolEvent(
@@ -2113,9 +2431,29 @@ function handleSubAgentActivityLifecycle(
     return;
   }
 
+  // Completion/activity item IDs are distinct from the spawn tool call. They
+  // must never replace the immutable parent ownership link of an existing child.
+  if (kind !== "started" && kind !== "interrupted") return;
+
+  if (kind === "started") {
+    const model = readString(item, "model");
+    if (model) {
+      const candidate = model.startsWith("cand-") ? ctx.resolveCandidateModel?.(model) : undefined;
+      if (model.startsWith("cand-") && !candidate) throw new Error(`Candidate model ${model} is unavailable for child attribution.`);
+      const gateway = candidate ?? parseCodexGatewayModelAlias(model);
+      ctx.nativeChildRoutes.set(agentThreadId, {
+        aliasModelId: model,
+        providerId: gateway?.providerId ?? "openai",
+        upstreamModelId: gateway?.upstreamModelId ?? model,
+        ...(gateway?.apiCompat ? { apiCompat: gateway.apiCompat } : {}),
+      });
+    }
+  }
+
   // agentPath is /root/{task_name}, not agent_type. Role comes from PreToolUse queue,
   // persisted attribution, or thread/started — never from task_name alone.
-  const existingRole = ctx.getThreadAttributionRecord?.(agentThreadId)?.agentRole;
+  const existingRecord = ctx.getThreadAttributionRecord?.(agentThreadId);
+  const existingRole = existingRecord?.agentRole;
   const existingOrchestrationRole = resolveChosenOrchestrationRole(ctx, existingRole);
   const taskName = taskNameFromAgentPath(agentPath);
   const queuedPayload =
@@ -2143,9 +2481,10 @@ function handleSubAgentActivityLifecycle(
     spawnPrompt && kind === "started" ? buildSpawnDelegationMetadata(displayRole, spawnPrompt) : undefined;
 
   ctx.recordThreadAttribution?.(agentThreadId, {
+    ...existingRecord,
     parentThreadId,
     agentRole: displayRole,
-    ...(itemId && { spawnCallId: itemId }),
+    ...(kind === "started" && itemId && { spawnCallId: itemId }),
     ...(spawnPrompt && { spawnMessage: spawnPrompt }),
   });
 
@@ -2183,7 +2522,7 @@ function handleSubAgentActivityLifecycle(
       turnId,
       itemId,
       agentId: agentThreadId,
-      ...(itemId && { parentToolUseId: itemId }),
+      ...(existingRecord?.spawnCallId && { parentToolUseId: existingRecord.spawnCallId }),
       role: displayRole,
       message: `Subagent ${displayRole} interrupted`,
       metadata: {

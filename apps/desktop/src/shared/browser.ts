@@ -2,12 +2,27 @@ import type { BrowserViewport } from "./browser-viewport";
 import { buildEcoMcpHubToolUsage, mergeEcoMcpHubPromptParts } from "./mcp-hub-tool-usage";
 
 /** Built-in Eco browser MCP server name (must stay sanitizable for MCP tool prefixes). */
-export const ECO_AGENT_BROWSER_MCP_SERVER = "eco_agent_browser";
+export const ECO_AGENT_BROWSER_MCP_SERVER = "mori_agent_browser";
 
 export const ECO_AGENT_BROWSER_ALLOWED_TOOL = `mcp__${ECO_AGENT_BROWSER_MCP_SERVER}__*`;
 
-/** Claude / skill frontmatter name and disk folder under ~/.claude/skills. */
-export const ECO_AGENT_BROWSER_SKILL_NAME = "eco-agent-browser";
+/** Skill frontmatter name and folder shared by all runtimes. */
+export const MORI_AGENT_BROWSER_SKILL_NAME = "mori-agent-browser";
+export const MORI_BROWSER_PLUGIN_NAME = "mori";
+export const MORI_CLAUDE_BROWSER_SKILL_NAME = `${MORI_BROWSER_PLUGIN_NAME}:${MORI_AGENT_BROWSER_SKILL_NAME}`;
+export const LEGACY_ECO_AGENT_BROWSER_SKILL_NAME = "eco-agent-browser";
+
+/** Old managed installs must not be injected alongside the renamed built-in skill. */
+export function isBuiltinAgentBrowserSkillName(name: string): boolean {
+  return (
+    name === MORI_AGENT_BROWSER_SKILL_NAME ||
+    name === LEGACY_ECO_AGENT_BROWSER_SKILL_NAME ||
+    name === MORI_CLAUDE_BROWSER_SKILL_NAME
+  );
+}
+
+/** All Mori conversations and the human browser panel use this scope. */
+export const MORI_BROWSER_SCOPE_ID = "__mori_browser__";
 
 /** Scope id when the user browses without an active Eco thread (not injectable to Agent). */
 export const ECO_BROWSER_PERSONAL_SCOPE_ID = "__personal__";
@@ -49,16 +64,19 @@ export function browserAgentSessionKey(threadId: string): string {
 }
 
 /**
- * Short system append when this *thread* enabled eco_agent_browser MCP.
- * Detailed workflow lives in the bundled skill `eco-agent-browser`.
- * Server name is always `eco_agent_browser`; isolation is auth-token + Eco gateway routing.
+ * Short system append when this *thread* enabled mori_agent_browser MCP.
+ * Detailed workflow lives in the bundled skill `mori-agent-browser`.
+ * Server name is always `mori_agent_browser`; isolation is auth-token + Eco gateway routing.
  */
-export function buildEcoAgentBrowserPromptAppend(_threadId?: string): string {
+export function buildEcoAgentBrowserPromptAppend(
+  _threadId?: string,
+  skillName: string = MORI_AGENT_BROWSER_SKILL_NAME,
+): string {
   return [
-    "Built-in browser (Mori): browse and interact with websites, read pages, fill forms, extract data, capture screenshots and verify web UIs.",
+    "Built-in browser (Mori): use a tabId on every page call; use tab_switch only to show the user a page.",
     buildEcoMcpHubToolUsage({ server: ECO_AGENT_BROWSER_MCP_SERVER }),
     "Tabs are auth-bound to the conversation thread; cookies, localStorage and IndexedDB are shared within this workspace. Mori binds the browser session automatically; do not pass a custom `session`.",
-    `Use the bundled Skill \`${ECO_AGENT_BROWSER_SKILL_NAME}\` for browser workflows. Discover capabilities through tool search; this server exposes tools only.`,
+    `Use the bundled Skill \`${skillName}\` for browser workflows. Discover capabilities through tool search; this server exposes tools only.`,
   ].join("\n");
 }
 
@@ -93,8 +111,7 @@ export function isBrowserOpenApprovalMode(value: unknown): value is BrowserOpenA
 
 export interface BrowserSettingsSnapshot {
   /**
-   * When true, `eco_agent_browser` may appear in Composer/workpanel MCP toggles.
-   * Does not inject into sessions; each thread enables via mcpServersEnabled.
+   * Allows conversations to use the browser integration when enabled for the thread.
    */
   agentIntegrationEnabled: boolean;
   /**
@@ -106,21 +123,25 @@ export interface BrowserSettingsSnapshot {
 
 export function defaultBrowserSettings(): BrowserSettingsSnapshot {
   return {
-    agentIntegrationEnabled: false,
+    agentIntegrationEnabled: true,
     openApprovalMode: "always_allow",
   };
 }
 
 export function normalizeBrowserSettingsSnapshot(value: unknown): BrowserSettingsSnapshot {
+  const defaults = defaultBrowserSettings();
   if (!value || typeof value !== "object") {
-    return defaultBrowserSettings();
+    return defaults;
   }
   const record = value as Record<string, unknown>;
   return {
-    agentIntegrationEnabled: record.agentIntegrationEnabled === true,
+    agentIntegrationEnabled:
+      record.agentIntegrationEnabled === undefined
+        ? defaults.agentIntegrationEnabled
+        : record.agentIntegrationEnabled === true,
     openApprovalMode: isBrowserOpenApprovalMode(record.openApprovalMode)
       ? record.openApprovalMode
-      : "always_allow",
+      : defaults.openApprovalMode,
   };
 }
 
@@ -153,8 +174,8 @@ export function requiresBrowserOpenApproval(toolName: string): boolean {
     return false;
   }
   const isEcoBrowser =
-    name.includes("eco_agent_browser") ||
-    name.includes("mcp__eco_agent_browser") ||
+    name.includes("mori_agent_browser") ||
+    name.includes("mcp__mori_agent_browser") ||
     name.includes("mcp__eco_ab_") ||
     name.includes("agent_browser_");
   if (!isEcoBrowser) {
@@ -185,6 +206,15 @@ export interface BrowserLoadError {
 }
 
 export interface BrowserInstanceView {
+  /** The guest is hosted by a separate built-in browser window. */
+  windowed?: boolean;
+  /** An active OAuth page must stay in its original window. */
+  presentationLocked?: boolean;
+  /** Account pages retain their own site data and proxy, independent of the workspace. */
+  accountId?: string;
+  accountName?: string;
+  /** OAuth has completed remotely and is waiting for the local callback. */
+  closeBlocked?: boolean;
   /** Fixed CSS viewport, independently scaled to fit the panel; absent means auto. */
   viewport?: BrowserViewport;
   viewportError?: string;
@@ -211,6 +241,7 @@ export interface BrowserInstanceView {
 export interface BrowserGuestInstanceView {
   id: string;
   partition: string;
+  windowed?: boolean;
 }
 
 /** First usable favicon from Chromium's page-favicon-updated list. */
@@ -259,6 +290,7 @@ export interface BrowserViewState {
   visible: boolean;
   cdpPort?: number;
   agentIntegrationEnabled: boolean;
+  moriBrowserActive?: boolean;
   agentBrowserAvailable: boolean;
   agentBrowserUnavailableReason?: string;
   /**
@@ -273,6 +305,10 @@ export interface BrowserViewState {
    * as soon as that page closes — a stale id re-opens a tab for a dead browser.
    */
   activateBrowserId?: string;
+  /** Distinguishes repeated requests to show the same tab. */
+  activationRevision?: number;
+  /** An explicit request to show the page even if the panel is closed. */
+  openPanelOnActivate?: boolean;
 }
 
 export interface BrowserRegisterGuestRequest {
@@ -376,6 +412,7 @@ export function resolveBrowserScopePartition(
   scopeId: string,
   options?: { workspacePath?: string | null },
 ): string {
+  if (scopeId === MORI_BROWSER_SCOPE_ID) return "persist:eco-mori-browser";
   const workspacePath = options?.workspacePath?.trim();
   if (isPersonalBrowserScopeId(scopeId)) {
     if (workspacePath) {
@@ -631,8 +668,8 @@ export function isEcoAgentBrowserToolName(toolName: string | undefined): boolean
     return false;
   }
   return (
-    name.includes("eco_agent_browser") ||
-    name.includes("mcp__eco_agent_browser") ||
+    name.includes("mori_agent_browser") ||
+    name.includes("mcp__mori_agent_browser") ||
     name.includes("mcp__eco_ab_") ||
     name.includes("agent_browser_")
   );
@@ -670,7 +707,7 @@ export function ecoAgentBrowserToolSuffix(toolName: string): string | undefined 
   }
   const match = name.match(/^mcp__(?:[^_]+(?:_[^_]+)*)__(.+)$/i);
   let suffix = (match?.[1] ?? name).trim().toLowerCase();
-  // Pi proxy form `eco_agent_browser_agent_browser_open` → short tool name.
+  // Pi proxy form `mori_agent_browser_agent_browser_open` → short tool name.
   if (!suffix.startsWith("agent_browser") && suffix.startsWith(`${ECO_AGENT_BROWSER_MCP_SERVER}_`)) {
     suffix = suffix.slice(ECO_AGENT_BROWSER_MCP_SERVER.length + 1);
   }

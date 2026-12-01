@@ -28,7 +28,7 @@ describe("resolveVisionModelRoute", () => {
   test("throws when selection is missing", () => {
     const providerStore = {
       listProvidersWithSecrets: () => [],
-      listCandidateModels: () => [],
+      listStatelessModelCandidates: () => [],
     } as unknown as ProviderStore;
     expect(() => resolveVisionModelRoute(undefined, providerStore)).toThrow(/未配置视觉模型/);
   });
@@ -43,11 +43,13 @@ describe("resolveVisionModelRoute", () => {
     };
     const providerStore = {
       listProvidersWithSecrets: () => [provider],
-      listCandidateModels: () => [
+      listStatelessModelCandidates: () => [
         {
           id: "candidate-vision",
           providerId: "provider-1",
           modelId: "vision-model",
+          baseUrl: "https://example.test",
+          apiCompat: "openai_chat_completions",
           sortOrder: 0,
           createdAt: "",
           updatedAt: "",
@@ -81,7 +83,7 @@ describe("resolveVisionModelRoute", () => {
     };
     const providerStore = {
       listProvidersWithSecrets: () => [provider],
-      listCandidateModels: () => [
+      listStatelessModelCandidates: () => [
         {
           id: "candidate-vision",
           providerId: "provider-1",
@@ -109,8 +111,17 @@ describe("resolveVisionModelRoute", () => {
 describe("resolveThreadVisionAnalysisRoute", () => {
   const providerStore = {
     listProvidersWithSecrets: () => [],
-    listCandidateModels: () => [],
+    listStatelessModelCandidates: () => [],
   } as unknown as ProviderStore;
+
+  test("native Login is never sent to the HTTP image analysis route", () => {
+    expect(() => resolveThreadVisionAnalysisRoute({
+      coreKind: "codex",
+      visionSelection: undefined,
+      providerStore,
+      resolveEcoFallback: () => ({ provider: { id: "openai" }, modelId: "gpt-test" }) as never,
+    })).toThrow("请使用 Codex 原生 view_image");
+  });
 
   test("uses the configured vision model before Eco fallback", () => {
     const provider = {
@@ -122,11 +133,13 @@ describe("resolveThreadVisionAnalysisRoute", () => {
     };
     const store = {
       listProvidersWithSecrets: () => [provider],
-      listCandidateModels: () => [
+      listStatelessModelCandidates: () => [
         {
           id: "candidate-vision",
           providerId: "provider-1",
           modelId: "vision-model",
+          baseUrl: "https://example.test",
+          apiCompat: "openai_chat_completions",
           sortOrder: 0,
           createdAt: "",
           updatedAt: "",

@@ -23,6 +23,7 @@ function timelineItem(
     role: input.role ?? "main",
     text: input.text ?? "Model request failed",
     at: input.at ?? `2026-01-01T00:00:0${sequence}.000Z`,
+    ...(input.runAttemptId && { runAttemptId: input.runAttemptId }),
     ...(input.metadata && { metadata: input.metadata }),
   };
 }
@@ -102,6 +103,20 @@ test("feed error card renders a model error and text retry action", () => {
   expect(markup).not.toContain("refresh-cw");
 });
 
+test("failed queued user prompt is visibly marked as not delivered", () => {
+  const projection = failedProjection(
+    timelineItem("failure", 2, {
+      eventType: "thread.status",
+      role: "user",
+      text: "补充要求",
+      metadata: { liveType: "thread.user_prompt", conversationV2Status: "failed" },
+    }),
+  );
+  const markup = renderToStaticMarkup(createElement(ActivityLogView, { projection }));
+  expect(markup).toContain("未送达");
+  expect(markup).toContain("补充要求");
+});
+
 test("feed error card keeps optional request context and expandable detail", () => {
   const markup = renderToStaticMarkup(
     createElement(FeedErrorCard, {
@@ -154,6 +169,56 @@ test("ActivityLogView routes model API errors through the shared error card", ()
   expect(markup).toContain('class="feed-error-card"');
   expect(markup).toContain("Selected model is at capacity");
   expect(markup).toContain('class="feed-error-card-retry"');
+});
+
+test("Codex Login capacity notice keeps the countdown beside immediate retry", () => {
+  const retryAt = new Date(Date.now() + 300_000).toISOString();
+  const projection: ThreadRunProjectionSnapshot = {
+    thread: {
+      threadId: "thread-codex-capacity",
+      status: "running",
+      generatedAt: new Date().toISOString(),
+    },
+    attempts: [],
+    agents: [],
+    requestSpans: [],
+    timeline: [
+      timelineItem("codex-prompt", 1, {
+        eventType: "thread.status",
+        role: "user",
+        text: "继续实现登录页",
+        metadata: { liveType: "thread.user_prompt" },
+      }),
+      timelineItem("codex-retry", 2, {
+        eventType: "request.retry_scheduled",
+        role: "system",
+        text: "Codex 正在自动重试（1/5）：Selected model is at capacity. Please try a different model.",
+        runAttemptId: "attempt-1",
+        metadata: { retryAt, liveType: "request.retry_scheduled" },
+      }),
+    ],
+    diagnostics: [],
+    sourceEventCount: 2,
+  };
+  const markup = renderToStaticMarkup(
+    createElement(ActivityLogView, {
+      projection,
+      thread: {
+        ...failedThread,
+        id: "thread-codex-capacity",
+        status: "running",
+        coreKind: "codex",
+        runtimeConfig: {
+          mainAgentModelOverride: { providerId: "openai", modelId: "gpt-5" },
+        } as ThreadSummary["runtimeConfig"],
+      },
+      onRetryFailedRequest: () => undefined,
+    }),
+  );
+
+  expect(markup).toContain("约 ");
+  expect(markup).toContain("秒后重试");
+  expect(markup).toContain(">立即重试</button>");
 });
 
 test("ActivityLogView routes upstream final errors through the shared error card", () => {
@@ -228,7 +293,7 @@ test.each([
   );
 
   expect(markup).toContain('class="feed-error-card"');
-  expect(markup).toContain(">切换账号</button>");
+  expect(markup).toContain(">更换模型</button>");
   expect(markup).toContain("Oct 24th, 2026 9:36 AM.");
   expect(markup).not.toContain(">重试</button>");
 });
@@ -246,7 +311,7 @@ test("Codex usage exhaustion can switch accounts after the turn has produced out
   );
 
   expect(markup).toContain("Work so far");
-  expect(markup).toContain(">切换账号</button>");
+  expect(markup).toContain(">更换模型</button>");
 });
 
 test("Codex usage exhaustion recognizes the structured error code", () => {
@@ -258,7 +323,7 @@ test("Codex usage exhaustion recognizes the structured error code", () => {
     { coreKind: "codex" },
   );
 
-  expect(markup).toContain(">切换账号</button>");
+  expect(markup).toContain(">更换模型</button>");
 });
 
 test("subscription quota failures show the account-specific usage recovery card", () => {
@@ -284,7 +349,7 @@ test("subscription quota failures show the account-specific usage recovery card"
   expect(markup).toContain('href="https://chatgpt.com/settings/usage"');
   expect(markup).toContain(">查看 Usage</a>");
   expect(markup).toContain(">手动测试账号</button>");
-  expect(markup).not.toContain(">切换账号</button>");
+  expect(markup).not.toContain(">更换模型</button>");
   expect(markup).not.toContain(">重试</button>");
   expect(projectionItemToDetailBlock(item)).toMatchObject({
     kind: "api-error",
@@ -339,7 +404,7 @@ test("other cores and ordinary Codex rate limits retain their retry action", () 
   );
 
   for (const markup of [otherCore, rateLimit]) {
-    expect(markup).not.toContain(">切换账号</button>");
+    expect(markup).not.toContain(">更换模型</button>");
     expect(markup).toContain(">重试</button>");
   }
 });
@@ -350,7 +415,7 @@ test("the error card action invokes account switching without propagating to the
   let stopped = false;
   const card = FeedErrorCard({
     message: codexUsageLimitMessage,
-    actionLabel: "切换账号",
+    actionLabel: "更换模型",
     onAction: () => {
       switched = true;
     },

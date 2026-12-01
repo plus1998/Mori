@@ -1,28 +1,42 @@
-import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
+import { type ChildProcess, type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import path from "node:path";
 import {
   CodexAppServerClient,
   type CodexAppServerClientOptions,
-  type CodexAppServerNotificationHandler,
+  type CodexRetryLogNotice,
+  CodexRetryLogObserver,
   readCodexThreadStatus,
   resolveCodexHomeDir,
 } from "@eco/runtime";
+import { CODEX_APP_SERVER_IDLE_TIMEOUT_MS, type CodexAppServerProcessView } from "../shared/ipc";
 import type { OpenAIAccountProxyConfig } from "../shared/openai-account";
+import { moriCodexClientInfo } from "./codex-client-info";
 import {
+  buildCodexProxyArgs,
   buildCodexProxyEnv,
   type CodexProxyEnvironment,
   parseElectronProxyResolution,
   resolveCodexProxyUrl,
   type SystemProxyResolver,
 } from "./codex-proxy";
+import { startSocksToHttpBridge } from "./socks-http-bridge";
+import { appendUpstreamLogLine } from "./upstream-log";
 
 export { type CodexProxyEnvironment, parseElectronProxyResolution, resolveCodexProxyUrl };
 
 export interface CodexRuntimeLifecycleOptions {
   ecoDataDir: string;
+  /** When set, the app-server stays bound to this exact ChatGPT Login account. */
+  accountId?: string;
+  /** Exact Codex provider selected by the conversation; omitted only for control-plane runtimes. */
+  modelProvider?: string;
   codexExecutable?: string;
+  modelCatalogPath?: string;
   clientOptions?: Omit<CodexAppServerClientOptions, "onNotification">;
-  onNotification?: CodexAppServerNotificationHandler;
+  /** The client that emitted this notification, including after an idle restart. */
+  onNotification?: (method: string, params: unknown, client: CodexAppServerClient) => void;
+  onRetryNotice?: (notice: CodexRetryLogNotice) => void;
+  onAccountRateLimitsUpdated?: (accountId: string, chatgptAccountId: string, params: unknown) => void;
   onStderr?: (chunk: string) => void;
 }
 
@@ -41,10 +55,10 @@ export function setCodexExternalAuthProvider(provider: typeof externalAuthProvid
 
 // Module-level configuration shared by the global and temporary runtimes.
 let accountProxyConfigGetter:
-  | (() => OpenAIAccountProxyConfig | Promise<OpenAIAccountProxyConfig>)
+  | ((accountId: string) => OpenAIAccountProxyConfig | Promise<OpenAIAccountProxyConfig>)
   | undefined;
 export function setCodexAccountProxyConfigGetter(
-  getter: (() => OpenAIAccountProxyConfig | Promise<OpenAIAccountProxyConfig>) | undefined,
+  getter: ((accountId: string) => OpenAIAccountProxyConfig | Promise<OpenAIAccountProxyConfig>) | undefined,
 ): void {
   accountProxyConfigGetter = getter;
 }
@@ -61,6 +75,7 @@ export class CodexRuntimeLifecycle {
   private stopPromise: Promise<void> | undefined;
   private generation = 0;
   private socksBridge: { close: () => void } | undefined;
+  private processDetails: Omit<CodexAppServerProcessView, "pid" | "busy"> | undefined;
 
   constructor(private readonly options: CodexRuntimeLifecycleOptions) {}
 
@@ -76,6 +91,25 @@ export class CodexRuntimeLifecycle {
     return this.client;
   }
 
+  isBusy(): boolean {
+    return Boolean(this.startPromise || this.stopPromise || this.client?.hasPendingOperations ||
+      (this.client && clientReservations.has(this.client)));
+  }
+
+  /** Return the OS PID while this lifecycle still owns a live child process. */
+  getProcessId(): number | undefined {
+    const child = this.child;
+    if (!child || child.exitCode !== null || child.signalCode !== null) return undefined;
+    return child.pid ?? undefined;
+  }
+
+  getProcessView(): CodexAppServerProcessView | undefined {
+    const pid = this.getProcessId();
+    const details = this.processDetails;
+    if (pid === undefined || !details) return undefined;
+    return { pid, busy: this.isBusy(), account: details.account ? { ...details.account } : null, proxy: { ...details.proxy } };
+  }
+
   async start(): Promise<CodexAppServerClient> {
     if (this.stopPromise) {
       await this.stopPromise;
@@ -85,6 +119,7 @@ export class CodexRuntimeLifecycle {
       return this.startPromise;
     }
     if (this.client) {
+      this.client.markActivity();
       return this.client;
     }
     if (this.child) {
@@ -97,7 +132,9 @@ export class CodexRuntimeLifecycle {
     const startPromise = this.spawnAndInitialize(this.generation);
     this.startPromise = startPromise;
     try {
-      return await startPromise;
+      const client = await startPromise;
+      scheduleIdleSweep();
+      return client;
     } finally {
       if (this.startPromise === startPromise) {
         this.startPromise = undefined;
@@ -131,7 +168,7 @@ export class CodexRuntimeLifecycle {
     client?.close();
 
     if (child) {
-      await terminateProcess(child);
+      await terminateCodexProcess(child);
       if (this.child === child) {
         this.child = undefined;
       }
@@ -153,6 +190,13 @@ export class CodexRuntimeLifecycle {
   }
 
   private async spawnAndInitialize(generation: number): Promise<CodexAppServerClient> {
+    const modelProvider = this.options.modelProvider?.trim();
+    if (this.options.modelProvider !== undefined && !modelProvider) {
+      throw new Error("Codex runtime requires a non-empty selected model provider.");
+    }
+    const providerArgs = modelProvider ? ["-c", `model_provider=${JSON.stringify(modelProvider)}`] : [];
+    const catalogArgs = this.options.modelCatalogPath
+      ? ["-c", `model_catalog_json=${JSON.stringify(this.options.modelCatalogPath)}`] : [];
     const codexHomeDir = this.codexHomeDir;
     await import("node:fs/promises").then((fs) => fs.mkdir(codexHomeDir, { recursive: true }));
     if (generation !== this.generation) {
@@ -164,9 +208,13 @@ export class CodexRuntimeLifecycle {
 
     // Resolve the explicit account proxy or the current OS proxy before spawning.
     let proxyEnvironment: CodexProxyEnvironment;
+    let proxy: CodexAppServerProcessView["proxy"];
     try {
-      const proxyConfig = (await accountProxyConfigGetter?.()) ?? { mode: "system" };
+      const proxyConfig = this.options.accountId
+        ? (await accountProxyConfigGetter?.(this.options.accountId)) ?? { mode: "system" }
+        : { mode: "system" as const };
       const rawProxy = await resolveCodexProxyUrl(proxyConfig, systemProxyResolver);
+      proxy = { mode: proxyConfig.mode };
       let proxyHttp = rawProxy;
       if (rawProxy) {
         const parsed = new URL(rawProxy);
@@ -174,11 +222,12 @@ export class CodexRuntimeLifecycle {
           throw new Error("Unsupported proxy protocol.");
         }
         const proxyEndpoint = `${parsed.protocol}//${parsed.hostname}${parsed.port ? `:${parsed.port}` : ""}`;
+        proxy.endpoint = proxyEndpoint;
         if (parsed.protocol.startsWith("socks")) {
-          // Bridge SOCKS → local HTTP for Codex (Rust doesn't support SOCKS natively)
-          const { startSocksToHttpBridge } = await import("./openai-account-service");
+          // Codex's HTTP and WebSocket paths both consume an HTTP proxy URL.
           const bridge = await startSocksToHttpBridge(rawProxy);
           proxyHttp = `http://127.0.0.1:${bridge.port}`;
+          proxy.bridgeEndpoint = proxyHttp;
           this.socksBridge = { close: bridge.close };
         }
         process.stderr.write(`[eco-codex] ${proxyConfig.mode} proxy configured endpoint=${proxyEndpoint}\n`);
@@ -187,7 +236,15 @@ export class CodexRuntimeLifecycle {
         proxyEnvironment = { mode: "direct" };
       }
     } catch (error) {
+      this.socksBridge?.close();
+      this.socksBridge = undefined;
       throw new Error("Configured OpenAI account proxy could not be initialized.", { cause: error });
+    }
+
+    if (generation !== this.generation) {
+      this.socksBridge?.close();
+      this.socksBridge = undefined;
+      throw new Error("Codex app-server start was cancelled before process spawn.");
     }
 
     const env = buildCodexAppServerEnv(process.env, codexHomeDir, proxyEnvironment);
@@ -198,14 +255,24 @@ export class CodexRuntimeLifecycle {
       delete env.OPENAI_API_KEY;
       delete env.CODEX_API_KEY;
     }
-    const child = spawn(executable, ["app-server", "--stdio", ...(externalAuthProvider ? ["-c", 'cli_auth_credentials_store="ephemeral"'] : [])], {
-      env,
-      stdio: ["pipe", "pipe", "pipe"],
-    });
+    let child: ChildProcessWithoutNullStreams;
+    try {
+      child = spawn(executable, ["app-server", "--stdio", ...providerArgs, ...catalogArgs, ...buildCodexProxyArgs(proxyEnvironment), ...(externalAuthProvider ? ["-c", 'cli_auth_credentials_store="ephemeral"'] : [])], {
+        env,
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+    } catch (error) {
+      this.socksBridge?.close();
+      this.socksBridge = undefined;
+      throw error;
+    }
 
+    const retryLogs = new CodexRetryLogObserver((notice) => this.options.onRetryNotice?.(notice));
     child.stderr.setEncoding("utf8");
     child.stderr.on("data", (chunk: string) => {
       this.options.onStderr?.(chunk);
+      if (generation !== this.generation || this.child !== child) return;
+      retryLogs.push(chunk);
     });
 
     let boundAuth: CodexExternalAuth | undefined;
@@ -225,7 +292,14 @@ export class CodexRuntimeLifecycle {
         return this.options.clientOptions?.onServerRequest?.(method, params);
       } } : {}),
       diagnosticGeneration: nextDiagnosticGeneration++,
-      ...(this.options.onNotification ? { onNotification: this.options.onNotification } : {}),
+      onNotification: (method: string, params: unknown) => {
+        if (generation !== this.generation || this.client !== client) return;
+        if (method === "account/rateLimits/updated" && boundAuth) {
+          this.options.onAccountRateLimitsUpdated?.(boundAuth.accountId, boundAuth.chatgptAccountId, params);
+        }
+        this.options.onNotification?.(method, params, client);
+        retryLogs.observeNotification(method, params);
+      },
     };
     const client = CodexAppServerClient.attachToProcess(child, clientOptions);
     const spawnFailure = new Promise<never>((_resolve, reject) => {
@@ -237,20 +311,39 @@ export class CodexRuntimeLifecycle {
       if (this.child === child) {
         this.child = undefined;
         this.client = undefined;
+        this.socksBridge?.close();
+        this.socksBridge = undefined;
       }
     });
 
     this.child = child;
     this.client = client;
+    this.processDetails = {
+      account: authProvider && this.options.accountId ? { id: this.options.accountId, status: "binding" } : null,
+      proxy,
+    };
+    const spawnMessage =
+      `[eco-codex] app-server spawned pid=${child.pid ?? "unknown"} scope=${this.options.accountId ? `account:${this.options.accountId}` : "global"} modelProvider=${modelProvider ?? "control-plane"} generation=${generation}`;
+    this.options.onStderr?.(spawnMessage);
+    appendUpstreamLogLine(`${spawnMessage}\n`);
     try {
-      await Promise.race([client.initialize(), spawnFailure]);
-      if (authProvider) {
-        boundAuth = await authProvider();
-        if (boundAuth) await client.request("account/login/start", {
-          type: "chatgptAuthTokens", accessToken: boundAuth.accessToken,
-          chatgptAccountId: boundAuth.chatgptAccountId,
-          ...(boundAuth.chatgptPlanType ? { chatgptPlanType: boundAuth.chatgptPlanType } : {}),
-        });
+      await Promise.race([
+        client.initialize({ clientInfo: moriCodexClientInfo(), capabilities: { experimentalApi: true } }),
+        spawnFailure,
+      ]);
+      if (authProvider && this.options.accountId) {
+        boundAuth = await authProvider(this.options.accountId);
+        if (this.options.accountId && boundAuth?.accountId !== this.options.accountId) {
+          throw new Error(`ChatGPT Login 账号 ${this.options.accountId} 已不可用。`);
+        }
+        if (boundAuth) {
+          await client.request("account/login/start", {
+            type: "chatgptAuthTokens", accessToken: boundAuth.accessToken,
+            chatgptAccountId: boundAuth.chatgptAccountId,
+            ...(boundAuth.chatgptPlanType ? { chatgptPlanType: boundAuth.chatgptPlanType } : {}),
+          });
+          this.processDetails.account = { id: boundAuth.accountId, status: "bound" };
+        }
       }
       if (generation !== this.generation) {
         throw new Error("Codex app-server start was cancelled during initialization.");
@@ -262,7 +355,7 @@ export class CodexRuntimeLifecycle {
       }
       client.close();
       try {
-        await terminateProcess(child);
+        await terminateCodexProcess(child);
       } catch (cleanupError) {
         throw new AggregateError(
           [error, cleanupError],
@@ -271,6 +364,8 @@ export class CodexRuntimeLifecycle {
       }
       if (this.child === child) {
         this.child = undefined;
+        this.socksBridge?.close();
+        this.socksBridge = undefined;
       }
       throw error;
     }
@@ -289,10 +384,13 @@ export function buildCodexAppServerEnv(
   return {
     ...buildCodexProxyEnv(source, proxy),
     CODEX_HOME: codexHomeDir,
+    // Keep first-retry attribution and timing available even when JSON-RPC hides it.
+    LOG_FORMAT: "json",
+    RUST_LOG: [source.RUST_LOG?.trim(), "codex_core::responses_retry=warn"].filter(Boolean).join(","),
   };
 }
 
-function waitForProcessExit(child: ChildProcessWithoutNullStreams, timeoutMs: number): Promise<boolean> {
+function waitForProcessExit(child: ChildProcess, timeoutMs: number): Promise<boolean> {
   if (child.exitCode !== null || child.signalCode !== null) {
     return Promise.resolve(true);
   }
@@ -312,7 +410,7 @@ function waitForProcessExit(child: ChildProcessWithoutNullStreams, timeoutMs: nu
   });
 }
 
-async function terminateProcess(child: ChildProcessWithoutNullStreams): Promise<void> {
+export async function terminateCodexProcess(child: ChildProcess): Promise<void> {
   if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) {
     return;
   }
@@ -336,15 +434,114 @@ let runtimeEpoch = 0;
 let replacementTail: Promise<void> = Promise.resolve();
 const startingReplacements = new Set<CodexRuntimeLifecycle>();
 const retiringLifecycles = new Set<CodexRuntimeLifecycle>();
+type ScopedRuntimeEntry = { lifecycle: CodexRuntimeLifecycle; revision: number | string };
+const accountLifecycles = new Map<string, ScopedRuntimeEntry>();
+const providerLifecycles = new Map<string, ScopedRuntimeEntry>();
 const threadClients = new Map<string, CodexAppServerClient>();
 const clientReservations = new Map<CodexAppServerClient, number>();
+// A resource-panel/list probe can observe a background terminal after the
+// native idle probe has already started. Keep that observation as a hard hold
+// until a later successful probe confirms that the client has no terminals.
+const clientsWithBackgroundTerminals = new Set<CodexAppServerClient>();
 let retirementTimer: ReturnType<typeof setTimeout> | undefined;
 let retirementSweep: Promise<void> | undefined;
+let idleTimer: ReturnType<typeof setTimeout> | undefined;
+let idleSweep: Promise<void> | undefined;
+
+function managedLifecycles(): Set<CodexRuntimeLifecycle> {
+  return new Set([
+    ...(globalLifecycle ? [globalLifecycle] : []),
+    ...[...accountLifecycles.values()].map((entry) => entry.lifecycle),
+    ...[...providerLifecycles.values()].map((entry) => entry.lifecycle),
+    ...retiringLifecycles,
+    ...startingReplacements,
+  ]);
+}
+
+function scheduleIdleSweep(): void {
+  if (
+    globalStopPromise ||
+    idleTimer ||
+    idleSweep ||
+    ![...managedLifecycles()].some((lifecycle) => lifecycle.getProcessId() !== undefined)
+  )
+    return;
+  idleTimer = setTimeout(() => {
+    idleTimer = undefined;
+    idleSweep = reapIdleCodexRuntimes().finally(() => {
+      idleSweep = undefined;
+      scheduleIdleSweep();
+    });
+  }, 30_000);
+  idleTimer.unref();
+}
+
+/** Probe native work without treating resource monitoring as user activity. */
+async function hasRuntimeWork(client: CodexAppServerClient): Promise<boolean> {
+  const monitor = {
+    request: <T>(method: string, params?: unknown) =>
+      client.request<T>(method, params, { trackActivity: false, timeoutMs: 5_000 }),
+  };
+  const ids = await listRuntimeThreadIds(monitor);
+  const statuses = await Promise.all(ids.map((id) => readCodexThreadStatus(monitor, id)));
+  if (statuses.some((status) => status === "active" || status === "unknown")) return true;
+  const terminals = await Promise.all(
+    ids.map((threadId) =>
+      monitor.request<{ data: unknown[] }>("thread/backgroundTerminals/list", { threadId, limit: 1 }),
+    ),
+  );
+  if (terminals.some((page) => !Array.isArray(page.data))) {
+    throw new Error("Cannot release Codex runtime: invalid background terminal list.");
+  }
+  return terminals.some((page) => page.data.length > 0);
+}
+
+async function releaseRuntime(lifecycle: CodexRuntimeLifecycle, idleBefore?: number): Promise<boolean> {
+  const client = lifecycle.getClient();
+  if (!client?.isInitialized || lifecycle.isBusy()) return false;
+  if (clientsWithBackgroundTerminals.has(client)) return false;
+  if (idleBefore !== undefined && client.lastActivityAt > idleBefore) return false;
+  const version = client.activityVersion;
+  if (await hasRuntimeWork(client)) return false;
+  // Acquisition, a new RPC or a native notification can race the status checks.
+  if (
+    lifecycle.getClient() !== client ||
+    lifecycle.isBusy() ||
+    client.activityVersion !== version ||
+    clientsWithBackgroundTerminals.has(client)
+  )
+    return false;
+  await lifecycle.stop();
+  clientsWithBackgroundTerminals.delete(client);
+  retiringLifecycles.delete(lifecycle);
+  for (const [id, owner] of threadClients) if (owner === client) threadClients.delete(id);
+  return true;
+}
+
+export async function stopCodexRuntimeProcess(pid: number): Promise<void> {
+  if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error("Invalid Codex app-server PID.");
+  const lifecycle = [...managedLifecycles()].find((item) => item.getProcessId() === pid);
+  if (!lifecycle) throw new Error("Codex app-server 进程已退出或不属于 Mori。");
+  if (!(await releaseRuntime(lifecycle))) {
+    throw new Error("该进程仍在使用中，请等待任务、请求或后台终端结束后再退出。");
+  }
+}
+
+export async function reapIdleCodexRuntimes(now = Date.now()): Promise<void> {
+  for (const lifecycle of managedLifecycles()) {
+    if (globalStopPromise) return;
+    try {
+      await releaseRuntime(lifecycle, now - CODEX_APP_SERVER_IDLE_TIMEOUT_MS);
+    } catch (error) {
+      process.stderr.write(`[eco-codex] idle runtime cleanup failed: ${String(error)}\n`);
+    }
+  }
+}
 
 export function getCodexRuntimeClients(): CodexAppServerClient[] {
   return [
     ...new Set(
-      [globalLifecycle, ...retiringLifecycles].flatMap((lifecycle) => {
+      [globalLifecycle, ...[...accountLifecycles.values()].map((entry) => entry.lifecycle), ...[...providerLifecycles.values()].map((entry) => entry.lifecycle), ...retiringLifecycles].flatMap((lifecycle) => {
         const client = lifecycle?.getClient();
         return client ? [client] : [];
       }),
@@ -352,14 +549,29 @@ export function getCodexRuntimeClients(): CodexAppServerClient[] {
   ];
 }
 
+/** Record resource-panel knowledge that must outlive a single idle probe. */
+export function setCodexRuntimeBackgroundTerminalWork(
+  client: CodexAppServerClient,
+  hasWork: boolean,
+): void {
+  if (hasWork) clientsWithBackgroundTerminals.add(client);
+  else clientsWithBackgroundTerminals.delete(client);
+}
+
 export function getCodexRuntimeClientForThread(
   threadId: string,
   defaultClient = globalLifecycle?.getClient(),
 ): CodexAppServerClient | undefined {
-  const owner = threadClients.get(threadId);
+  const owner = getOwnedCodexRuntimeClientForThread(threadId);
   const clients = getCodexRuntimeClients();
-  if (owner && clients.includes(owner)) return owner;
+  if (owner) return owner;
   return defaultClient && clients.includes(defaultClient) ? defaultClient : globalLifecycle?.getClient();
+}
+
+/** Live-turn operations require the actual owner; a control-plane client cannot steer them. */
+export function getOwnedCodexRuntimeClientForThread(threadId: string): CodexAppServerClient | undefined {
+  const owner = threadClients.get(threadId);
+  return owner && getCodexRuntimeClients().includes(owner) ? owner : undefined;
 }
 
 /** Unload an idle thread before another generation tries to acquire its disk writer lock. */
@@ -425,6 +637,7 @@ export function recordCodexRuntimeThreadOwner(threadId: string, client: CodexApp
 
 /** Hold a generation across preparation, driver startup and its final event delivery. */
 export function retainCodexRuntimeClient(client: CodexAppServerClient): () => void {
+  client.markActivity();
   clientReservations.set(client, (clientReservations.get(client) ?? 0) + 1);
   let released = false;
   return () => {
@@ -433,7 +646,9 @@ export function retainCodexRuntimeClient(client: CodexAppServerClient): () => vo
     const count = (clientReservations.get(client) ?? 1) - 1;
     if (count > 0) clientReservations.set(client, count);
     else clientReservations.delete(client);
+    client.markActivity();
     scheduleRetirementSweep();
+    scheduleIdleSweep();
   };
 }
 
@@ -449,7 +664,7 @@ function scheduleRetirementSweep(): void {
   retirementTimer.unref();
 }
 
-async function listRuntimeThreadIds(client: CodexAppServerClient): Promise<string[]> {
+async function listRuntimeThreadIds(client: Pick<CodexAppServerClient, "request">): Promise<string[]> {
   const ids: string[] = [];
   const cursors = new Set<string>();
   let cursor: string | undefined;
@@ -491,6 +706,7 @@ export async function reapRetiredCodexRuntimes(): Promise<void> {
       // A driver may have reserved this generation while the status RPC was in flight.
       if (client && (clientReservations.get(client) ?? 0) > 0) continue;
       await lifecycle.stop();
+      if (client) clientsWithBackgroundTerminals.delete(client);
       retiringLifecycles.delete(lifecycle);
       for (const [id, owner] of threadClients) if (owner === client) threadClients.delete(id);
     } catch (error) {
@@ -546,6 +762,96 @@ export function getGlobalCodexRuntimeLifecycle(): CodexRuntimeLifecycle | undefi
   return globalLifecycle;
 }
 
+/** Snapshot all app-server child processes currently owned by the desktop. */
+export function getCodexRuntimeProcesses(): CodexAppServerProcessView[] {
+  const lifecycles = managedLifecycles();
+  const processes = new Map<number, CodexAppServerProcessView>();
+  for (const lifecycle of lifecycles) {
+    const view = lifecycle.getProcessView();
+    if (view) processes.set(view.pid, view);
+  }
+  return [...processes.values()].sort((left, right) => left.pid - right.pid);
+}
+
+export async function ensureCodexAccountRuntimeLifecycle(
+  accountId: string,
+  options: CodexRuntimeLifecycleOptions,
+  revision: number | string,
+): Promise<CodexAppServerClient> {
+  const id = accountId.trim();
+  if (!id) throw new Error("ChatGPT Login 会话没有绑定账号。");
+  if (options.modelProvider !== undefined && options.modelProvider !== "openai") {
+    throw new Error("ChatGPT Login runtime requires the selected openai provider.");
+  }
+  return ensureScopedCodexRuntime(accountLifecycles, id, {
+    ...options, accountId: id, modelProvider: "openai",
+  }, revision);
+}
+
+/** Different conversation providers must never share a process-level selection. */
+export async function ensureCodexProviderRuntimeLifecycle(
+  modelProvider: string,
+  options: CodexRuntimeLifecycleOptions,
+  revision: number | string,
+): Promise<CodexAppServerClient> {
+  const id = modelProvider.trim();
+  if (!id) throw new Error("Codex 会话没有选择供应商。");
+  if (options.accountId || (options.modelProvider !== undefined && options.modelProvider !== id)) {
+    throw new Error("Codex runtime selection does not match the conversation provider.");
+  }
+  return ensureScopedCodexRuntime(providerLifecycles, id, { ...options, modelProvider: id }, revision);
+}
+
+async function ensureScopedCodexRuntime(
+  runtimes: Map<string, ScopedRuntimeEntry>,
+  id: string,
+  options: CodexRuntimeLifecycleOptions,
+  revision: number | string,
+): Promise<CodexAppServerClient> {
+  while (globalStopPromise) await globalStopPromise;
+  const epoch = runtimeEpoch;
+  const current = runtimes.get(id);
+  if (current?.revision === revision) return current.lifecycle.start();
+  const lifecycle = new CodexRuntimeLifecycle(options);
+  runtimes.set(id, { lifecycle, revision });
+  try {
+    const client = await lifecycle.start();
+    if (epoch !== runtimeEpoch) throw new Error("Codex runtime startup was cancelled by shutdown.");
+    if (current) retiringLifecycles.add(current.lifecycle);
+    scheduleRetirementSweep();
+    return client;
+  } catch (error) {
+    if (runtimes.get(id)?.lifecycle === lifecycle) {
+      if (current && epoch === runtimeEpoch) runtimes.set(id, current);
+      else runtimes.delete(id);
+    }
+    await lifecycle.stop();
+    throw error;
+  }
+}
+
+/** A changed proxy applies to the account's next turn; active turns retain their client. */
+export function invalidateCodexAccountRuntimeLifecycle(accountId: string): void {
+  const entry = accountLifecycles.get(accountId);
+  if (!entry) return;
+  accountLifecycles.delete(accountId);
+  retiringLifecycles.add(entry.lifecycle);
+  scheduleRetirementSweep();
+}
+
+/** Revoked remote credentials must not remain usable in an active app-server. */
+export async function revokeCodexAccountRuntimeLifecycle(accountId: string): Promise<void> {
+  const entry = accountLifecycles.get(accountId);
+  accountLifecycles.delete(accountId);
+  const lifecycles = new Set<CodexRuntimeLifecycle>();
+  if (entry) lifecycles.add(entry.lifecycle);
+  for (const lifecycle of retiringLifecycles) {
+    if (lifecycle.getProcessView()?.account?.id === accountId) lifecycles.add(lifecycle);
+  }
+  for (const lifecycle of lifecycles) retiringLifecycles.delete(lifecycle);
+  await Promise.all([...lifecycles].map(lifecycle => lifecycle.stop()));
+}
+
 export function setGlobalCodexRuntimeLifecycle(lifecycle: CodexRuntimeLifecycle | undefined): void {
   globalLifecycle = lifecycle;
 }
@@ -569,12 +875,18 @@ export async function stopGlobalCodexRuntimeLifecycle(): Promise<void> {
   runtimeEpoch += 1;
   if (retirementTimer) clearTimeout(retirementTimer);
   retirementTimer = undefined;
-  const lifecycles = [...new Set([globalLifecycle, ...retiringLifecycles, ...startingReplacements])];
+  if (idleTimer) clearTimeout(idleTimer);
+  idleTimer = undefined;
+  const lifecycles = [...managedLifecycles()];
   const stopPromise = (async () => {
     await Promise.all(lifecycles.map((lifecycle) => lifecycle?.stop?.()));
     await replacementTail;
     await retirementSweep;
+    await idleSweep;
     retiringLifecycles.clear();
+    clientsWithBackgroundTerminals.clear();
+    accountLifecycles.clear();
+    providerLifecycles.clear();
     threadClients.clear();
     clientReservations.clear();
   })();

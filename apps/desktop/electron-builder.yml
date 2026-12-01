@@ -22,6 +22,7 @@ asar: true
 asarUnpack:
   # In-process Agent focus interception must be loaded from a real signed dylib.
   - "dist/native/browser-focus-hook/**"
+  - "dist/native/mac-window-frame-fix.dylib"
   - "**/node_modules/@anthropic-ai/**"
   # Native Codex CLI + platform binaries (and code-mode host) cannot run from inside asar.
   - "**/node_modules/@openai/**"
@@ -47,6 +48,10 @@ asarUnpack:
 
 # Platform agent-browser native binary for CDP-driven Agent tools.
 extraResources:
+  - from: ../../scripts/supabase-self-host-apply.mjs
+    to: scripts/supabase-self-host-apply.mjs
+  - from: ../../docs/supabase-self-host.md
+    to: docs/supabase-self-host.md
   - from: ../../supabase/
     to: supabase
     filter:
@@ -63,13 +68,13 @@ extraResources:
     to: open-computer-use
     filter:
       - "**/*"
-  - from: packaging/skills/
-    to: skills
+  - from: packaging/plugins/
+    to: plugins
     filter:
       - "**/*"
   # Legacy debug-only; agents use HTTP MCP. Keep for offline stdio probing.
-  - from: packaging/eco-computer-use-mcp-stdio.mjs
-    to: eco-computer-use-mcp-stdio.mjs
+  - from: packaging/mori-computer-use-mcp-stdio.mjs
+    to: mori-computer-use-mcp-stdio.mjs
 
 npmRebuild: false
 nodeGypRebuild: false

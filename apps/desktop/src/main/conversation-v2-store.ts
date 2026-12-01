@@ -1,3 +1,8 @@
+import {
+  FEED_MESSAGE_LIMIT, FEED_TOOL_LIMIT, FEED_PAGE_BYTES, FEED_TIMELINE_PAGE_LIMIT, buildTimelineFeedWindow,
+  isStandaloneFeedSkeletonMessage,
+  type ConversationFeedWindow, type ConversationFeedWindowRequest,
+} from "../shared/conversation-feed-window";
 import crypto from "node:crypto";
 import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
 import {
@@ -395,6 +400,7 @@ interface MessageRow {
   // put a message between two tools of the same turn.
   occurred_at?: string | null;
   started_at?: string | null;
+  retry_at?: string | null;
   provider_role?: string | null;
   history_activity_line_id?: string | null;
   history_user_message_id?: string | null;
@@ -705,6 +711,7 @@ export class ConversationV2Store {
         agent_instance_id TEXT,
         occurred_at TEXT,
         started_at TEXT,
+        retry_at TEXT,
         provider_role TEXT,
         history_activity_line_id TEXT,
         history_user_message_id TEXT,
@@ -935,6 +942,14 @@ export class ConversationV2Store {
       );
       CREATE INDEX IF NOT EXISTS idx_conversation_provider_inputs_v2_sequence
         ON conversation_provider_inputs_v2(conversation_id, version_seq);
+      CREATE INDEX IF NOT EXISTS idx_conversation_provider_inputs_v2_message
+        ON conversation_provider_inputs_v2(conversation_id, message_id) WHERE message_id IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS idx_conversation_provider_inputs_v2_codex_context
+        ON conversation_provider_inputs_v2(
+          conversation_id,
+          json_extract(source_json, '$.metadata.codexThreadId'),
+          json_extract(source_json, '$.metadata.turnId')
+        ) WHERE visible = 1 AND json_extract(source_json, '$.metadata.codexMethod') = 'turn/completed';
       CREATE VIEW IF NOT EXISTS conversation_provider_events_v2 AS
         SELECT p.input_id AS id, p.conversation_id AS thread_id,
           p.version_seq AS sequence,
@@ -1141,6 +1156,7 @@ export class ConversationV2Store {
           "agent_instance_id",
           "occurred_at",
           "started_at",
+          "retry_at",
           "provider_role",
           "history_activity_line_id",
           "history_user_message_id",
@@ -2760,6 +2776,207 @@ export class ConversationV2Store {
     });
   }
 
+  /** One transactional snapshot; navigation replaces the resident page instead of accumulating it. */
+  feedWindow(request: ConversationFeedWindowRequest): ConversationFeedWindow {
+    return this.readTransaction(() => {
+      const { conversationId } = request;
+      if (request.skeleton) return this.feedSkeleton(conversationId);
+      const base = this.bootstrap(conversationId, FEED_MESSAGE_LIMIT, FEED_PAGE_BYTES);
+      if (request.timeline) return this.timelineFeedWindow(base, request);
+      const page = request.beforeCursor
+        ? this.messagesPage(conversationId, request.beforeCursor, FEED_MESSAGE_LIMIT, FEED_PAGE_BYTES)
+        : undefined;
+      const snapshot: ConversationBootstrap = page ? {
+        ...base, snapshotSeq: page.readSeq, historyRevision: page.historyRevision,
+        messages: page.messages, runs: page.runs ?? [], tools: page.tools ?? [],
+        agents: page.agents ?? [], details: page.details ?? [], turns: [],
+        toolSummaryCounts: page.toolSummaryCounts ?? {}, hasOlder: page.hasMore,
+        ...(page.nextCursor ? { olderCursor: page.nextCursor } : {}),
+      } : base;
+      if (page && !page.nextCursor) delete snapshot.olderCursor;
+      const toolPages: ConversationFeedWindow["toolPages"] = {};
+      if (request.toolRunId) {
+        if (!(request.toolRunId in (snapshot.toolSummaryCounts ?? {}))) {
+          throw new Error("The requested tool run is outside the Feed window.");
+        }
+        const tools = this.toolsPage(conversationId, request.toolRunId, request.toolCursor,
+          FEED_TOOL_LIMIT, FEED_PAGE_BYTES);
+        snapshot.tools = tools.tools;
+        snapshot.details = tools.details ?? [];
+        toolPages[request.toolRunId] = {
+          total: tools.totalCount, hasOlder: tools.hasMore, ...(tools.nextCursor ? { olderCursor: tools.nextCursor } : {}),
+        };
+      }
+      for (const [runId, total] of Object.entries(snapshot.toolSummaryCounts ?? {})) {
+        if (toolPages[runId]) continue;
+        const rows = snapshot.tools.filter(tool => tool.runId === runId)
+          .sort((a, b) => a.createdSeq - b.createdSeq || a.toolCallId.localeCompare(b.toolCallId));
+        const oldest = rows[0];
+        toolPages[runId] = {
+          total, hasOlder: rows.length < total,
+          ...(rows.length < total && oldest ? { olderCursor: encodeConversationCursor({
+            kind: "tools", storeEpoch: snapshot.storeEpoch, historyRevision: snapshot.historyRevision,
+            createdSeq: oldest.createdSeq, id: oldest.toolCallId,
+          }) } : {}),
+        };
+      }
+      return { ...snapshot, toolPages };
+    });
+  }
+
+  /**
+   * Complete lightweight Feed rows: user prompts, one answer per turn, and failure
+   * notices. A queued or running turn remains fully expanded until it settles, so
+   * its thinking messages, tools and detail items are also included.
+   */
+  private feedSkeleton(conversationId: string): ConversationFeedWindow {
+    const stream = this.requireExistingStream(conversationId);
+    const runs = this.listRuns(conversationId, CONVERSATION_V2_MAX_PAGE_SIZE);
+    const activeRunIds = runs
+      .filter((run) => run.status === "queued" || run.status === "running")
+      .map((run) => run.runId);
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM conversation_messages_v2
+         WHERE conversation_id = ? AND is_deleted = 0
+           AND ((role = 'user' AND channel = 'answer') OR
+                (role = 'assistant' AND channel = 'answer') OR
+                (role = 'system' AND channel = 'system'))
+         ORDER BY created_seq ASC, message_id ASC`,
+      )
+      .all(conversationId) as unknown as MessageRow[];
+    const finalAnswerByTurn = new Map<string, ConversationMessage>();
+    const retainedMessagesById = new Map<string, ConversationMessage>();
+    for (const row of rows) {
+      const message = rowToMessage(row);
+      if (isStandaloneFeedSkeletonMessage(message)) {
+        retainedMessagesById.set(message.messageId, message);
+        continue;
+      }
+      if (message.status === "cancelled") continue;
+      const previous = finalAnswerByTurn.get(message.turnId);
+      if (
+        !previous ||
+        message.versionSeq > previous.versionSeq ||
+        (message.versionSeq === previous.versionSeq && message.createdSeq > previous.createdSeq)
+      ) {
+        finalAnswerByTurn.set(message.turnId, message);
+      }
+    }
+    for (const message of finalAnswerByTurn.values()) {
+      retainedMessagesById.set(message.messageId, message);
+    }
+    if (activeRunIds.length > 0) {
+      const activeRows = this.db
+        .prepare(
+          `SELECT * FROM conversation_messages_v2
+             WHERE conversation_id = ? AND is_deleted = 0
+               AND run_id IN (${activeRunIds.map(() => "?").join(", ")})
+             ORDER BY created_seq ASC, message_id ASC`,
+        )
+        .all(conversationId, ...activeRunIds) as unknown as MessageRow[];
+      for (const message of activeRows.map(rowToMessage)) {
+        retainedMessagesById.set(message.messageId, message);
+      }
+    }
+    const messages = [...retainedMessagesById.values()].sort(
+      (left, right) => left.createdSeq - right.createdSeq || left.messageId.localeCompare(right.messageId),
+    );
+    const tools =
+      activeRunIds.length === 0
+        ? []
+        : (
+            this.db
+              .prepare(
+                `SELECT * FROM conversation_tool_calls_v2
+                   WHERE conversation_id = ?
+                     AND run_id IN (${activeRunIds.map(() => "?").join(", ")})
+                   ORDER BY created_seq ASC, tool_call_id ASC`,
+              )
+              .all(conversationId, ...activeRunIds) as unknown as ToolRow[]
+          ).map(rowToTool);
+    const details =
+      activeRunIds.length === 0
+        ? []
+        : (
+            this.db
+              .prepare(
+                `SELECT * FROM conversation_detail_items_v2
+                   WHERE conversation_id = ?
+                     AND run_id IN (${activeRunIds.map(() => "?").join(", ")})
+                   ORDER BY created_seq ASC, item_id ASC`,
+              )
+              .all(conversationId, ...activeRunIds) as unknown as DetailRow[]
+          ).map(rowToDetail);
+    const toolSummaryCounts = this.listToolSummaryCounts(conversationId, activeRunIds);
+    const toolPages = Object.fromEntries(
+      activeRunIds.map((runId) => [
+        runId,
+        { total: toolSummaryCounts[runId] ?? 0, hasOlder: false },
+      ]),
+    );
+    return {
+      protocolVersion: CONVERSATION_V2_PROTOCOL_VERSION,
+      storeEpoch: stream.store_epoch,
+      conversationId,
+      snapshotSeq: stream.last_seq,
+      historyRevision: stream.history_revision,
+      messages,
+      runs,
+      tools,
+      toolSummaryCounts,
+      agents: this.listAgents(conversationId),
+      todos: this.listTodos(conversationId),
+      details,
+      turns: this.listTurns(conversationId, CONVERSATION_V2_MAX_PAGE_SIZE),
+      hasOlder: false,
+      toolPages,
+      skeleton: true,
+    };
+  }
+
+  private timelineFeedWindow(base: ConversationBootstrap, request: ConversationFeedWindowRequest): ConversationFeedWindow {
+    const cursorValue = request.beforeFeedCursor ?? request.afterFeedCursor;
+    if (request.beforeFeedCursor && request.afterFeedCursor) throw new Error("Ambiguous Feed cursor direction.");
+    const cursor = cursorValue ? decodeConversationCursor(cursorValue, "feed") : undefined;
+    this.validateCursor(cursor, this.requireExistingStream(request.conversationId));
+    const feedSql = `WITH feed AS (
+      SELECT created_seq AS seq, 'm:' || message_id AS entity_key FROM conversation_messages_v2 WHERE conversation_id = ?
+      UNION ALL
+      SELECT created_seq AS seq, 't:' || tool_call_id AS entity_key FROM conversation_tool_calls_v2 WHERE conversation_id = ?
+    )`;
+    const direction = request.afterFeedCursor ? ">" : "<";
+    const params: Array<string | number> = [request.conversationId, request.conversationId];
+    if (cursor) params.push(cursor.createdSeq, cursor.createdSeq, cursor.id);
+    const rows = this.db.prepare(`${feedSql} SELECT seq, entity_key FROM feed
+      ${cursor ? `WHERE seq ${direction} ? OR (seq = ? AND entity_key ${direction} ?)` : ""}
+      ORDER BY seq ${request.afterFeedCursor ? "ASC" : "DESC"}, entity_key ${request.afterFeedCursor ? "ASC" : "DESC"} LIMIT ?`)
+      .all(...params, FEED_TIMELINE_PAGE_LIMIT + 1) as Array<{seq:number;entity_key:string}>;
+    const messages = rows.filter(row => row.entity_key.startsWith("m:")).map(row => this.getMessage(request.conversationId, row.entity_key.slice(2))!);
+    const tools = rows.filter(row => row.entity_key.startsWith("t:")).map(row => limitConversationToolSummaryPayload(this.getTool(request.conversationId, row.entity_key.slice(2))));
+    const runIds = [...new Set([...messages.flatMap(row => row.runId ? [row.runId] : []), ...tools.map(row => row.runId)])];
+    const runs = new Map(base.runs.map(run => [run.runId, run]));
+    for (const id of runIds) { const run = this.getRun(request.conversationId,id); if (run) runs.set(id,run); }
+    const firstSeq = Math.min(...rows.map(row => row.seq));
+    const lastSeq = request.beforeFeedCursor || request.afterFeedCursor ? Math.max(...rows.map(row => row.seq)) : base.snapshotSeq;
+    const compactions = rows.length ? (this.db.prepare(`SELECT * FROM conversation_detail_items_v2
+      WHERE conversation_id = ? AND type LIKE 'context.compaction.%' AND created_seq >= ? AND created_seq <= ?
+      ORDER BY created_seq DESC LIMIT 120`).all(request.conversationId,firstSeq,lastSeq) as unknown as DetailRow[]).map(rowToDetail) : [];
+    const response = buildTimelineFeedWindow({ ...base, messages, tools, runs:[...runs.values()],
+      toolSummaryCounts:this.listToolSummaryCounts(request.conversationId,runIds),
+      details:[...compactions, ...this.listClarificationDetails(tools)],
+    },request);
+    const exists = (value: string | undefined, comparison: "<" | ">") => {
+      if (!value) return false;
+      const position = decodeConversationCursor(value,"feed");
+      return !!this.db.prepare(`${feedSql} SELECT 1 FROM feed WHERE seq ${comparison} ? OR (seq = ? AND entity_key ${comparison} ?) LIMIT 1`)
+        .get(request.conversationId,request.conversationId,position.createdSeq,position.createdSeq,position.id);
+    };
+    response.hasOlder = exists(response.olderFeedCursor,"<");
+    response.hasNewer = exists(response.newerFeedCursor,">");
+    return response;
+  }
+
   /** Internal, bounded failure facts. Callers must authorize the conversation and redact text before export. */
   failureDetails(conversationId: string) {
     return this.readTransaction(() => {
@@ -3255,13 +3472,51 @@ export class ConversationV2Store {
         `SELECT message_id, conversation_id, turn_id, run_id, role, channel,
                 created_seq, version_seq, content_version, body, attachments_json,
                 origin_json,
-                agent_id, agent_instance_id, occurred_at, started_at, provider_role,
+                agent_id, agent_instance_id, occurred_at, started_at, retry_at, provider_role,
                 history_activity_line_id, history_user_message_id,
                 status, is_deleted
          FROM conversation_messages_v2 WHERE conversation_id = ? AND message_id = ?`,
       )
       .get(id, messageId) as MessageRow | undefined;
     return row ? rowToMessage(row) : undefined;
+  }
+
+  listMessageIdsByCommandPrefix(conversationId: string, principalId: string, prefix: string): string[] {
+    const id = this.requireExistingStream(conversationId).conversation_id;
+    const rows = this.db.prepare(
+      `SELECT json_extract(result_json, '$.messageId') AS message_id
+         FROM conversation_command_receipts_v2
+         WHERE conversation_id = ? AND principal_id = ?
+           AND substr(client_command_id, 1, length(?)) = ?`,
+    ).all(id, principalId, prefix, prefix) as { message_id: string }[];
+    return rows.map((row) => row.message_id);
+  }
+
+  /** Freeze main conversation text without tool payloads, thinking or internal metadata. */
+  snapshotForSharing(conversationId: string): import("../shared/conversation-share").ConversationShareMessage[] {
+    return this.readTransaction(() => {
+      this.requireExistingStream(conversationId);
+      const rows = this.db.prepare(`SELECT m.* FROM conversation_messages_v2 m
+        LEFT JOIN conversation_agents_v2 a ON a.agent_instance_id = m.agent_instance_id
+          AND a.conversation_id = m.conversation_id
+        WHERE m.conversation_id = ? AND m.is_deleted = 0
+          AND m.role IN ('user', 'assistant') AND m.channel IN ('answer', 'commentary')
+          AND m.status NOT IN ('queued', 'deleted')
+          AND (m.agent_instance_id IS NULL OR a.kind = 'main')
+        ORDER BY COALESCE(julianday(m.occurred_at), 0), m.created_seq, m.message_id`)
+        .all(conversationId) as unknown as MessageRow[];
+      return rows.filter(row => row.agent_instance_id || !row.agent_id || row.agent_id.startsWith("main:") || row.agent_id.startsWith("planner:"))
+        .map(row => ({ role: row.role as "user" | "assistant", text: row.body,
+          sequence: row.created_seq, ...(row.occurred_at ? { occurredAt: row.occurred_at } : {}) }));
+    });
+  }
+
+  /** Candidates for rebuilding todo handoff links from durable, unexpanded reference tokens. */
+  listTodoReferenceMessages(): ConversationMessage[] {
+    const rows = this.db.prepare(`SELECT * FROM conversation_messages_v2
+      WHERE role='user' AND is_deleted=0 AND instr(body, '@todo{')>0
+      ORDER BY occurred_at, message_id`).all() as unknown as MessageRow[];
+    return rows.map(rowToMessage);
   }
 
   /** Read the durable user-message projection without consulting the legacy tables. */
@@ -4271,6 +4526,53 @@ export class ConversationV2Store {
     return candidates.length === 1 ? candidates[0] : undefined;
   }
 
+  /** Recover the request identity omitted by normalized Feed answer records. */
+  listAnswerMessageRequestIds(
+    conversationId: string,
+    scope?: readonly string[],
+  ): Record<string, string> {
+    const rows = this.db.prepare(`
+      SELECT m.message_id, MIN(json_extract(p.source_json, '$.requestId')) AS request_id
+      FROM conversation_messages_v2 m
+      JOIN conversation_provider_inputs_v2 p
+        ON p.conversation_id = m.conversation_id AND p.message_id = m.message_id
+      WHERE m.conversation_id = ? AND m.is_deleted = 0
+        AND m.role = 'assistant' AND m.channel = 'answer' AND p.visible = 1
+        AND json_type(p.source_json, '$.requestId') = 'text'
+        AND trim(json_extract(p.source_json, '$.requestId')) <> ''
+      GROUP BY m.message_id
+      HAVING COUNT(DISTINCT json_extract(p.source_json, '$.requestId')) = 1
+        ${scope ? `AND EXISTS (SELECT 1 FROM json_each(?)
+          WHERE value IN (m.run_id, m.turn_id, request_id))` : ""}
+    `).all(conversationId, ...(scope ? [JSON.stringify(scope)] : [])) as Array<{
+      message_id: string;
+      request_id: string;
+    }>;
+    return Object.fromEntries(rows.map(({ message_id, request_id }) => [message_id, request_id]));
+  }
+
+  /** Recover identity from the original turn, never from today's model selection. */
+  resolveCodexTurnContextIdentity(
+    conversationId: string,
+    codexThreadId: string,
+    turnId: string,
+  ): { providerId: string; upstreamModelId: string } | undefined {
+    const rows = this.db.prepare(`
+      SELECT DISTINCT
+        json_extract(source_json, '$.metadata.usageProviderId') AS provider_id,
+        json_extract(source_json, '$.metadata.usageModelId') AS model_id
+      FROM conversation_provider_inputs_v2
+      WHERE conversation_id = ? AND visible = 1
+        AND json_extract(source_json, '$.metadata.codexThreadId') = ?
+        AND json_extract(source_json, '$.metadata.turnId') = ?
+        AND json_extract(source_json, '$.metadata.codexMethod') = 'turn/completed'
+    `).all(conversationId, codexThreadId, turnId) as Array<{ provider_id: string | null; model_id: string | null }>;
+    if (rows.length !== 1) return undefined;
+    const providerId = typeof rows[0]?.provider_id === "string" ? rows[0].provider_id.trim() : "";
+    const upstreamModelId = typeof rows[0]?.model_id === "string" ? rows[0].model_id.trim() : "";
+    return providerId && upstreamModelId ? { providerId, upstreamModelId } : undefined;
+  }
+
   getDetail(conversationId: string, itemId: string): ConversationDetailItem | undefined {
     const id = this.requireExistingStream(conversationId).conversation_id;
     const row = this.db
@@ -4650,6 +4952,10 @@ export class ConversationV2Store {
     const agentInstanceId =
       optionalText(record.agentInstanceId) ??
       optionalPayloadText(record.payload.agentInstanceId, "agentInstanceId");
+    const retryAt = optionalPayloadText(record.payload.retryAt, "retryAt");
+    if (retryAt !== undefined && !Number.isFinite(Date.parse(retryAt))) {
+      throw v2Invalid("message.retryAt must be a valid timestamp");
+    }
     // The provider's own label for this row (`main`, `coder`, ...). It is not a
     // rendering of `role`: `role` is the normalized channel role a client switches on,
     // while this is the fact the Feed uses to tell a turn's final output from any other
@@ -4668,6 +4974,7 @@ export class ConversationV2Store {
         existing.role !== role ||
         existing.channel !== channel ||
         existing.body !== body ||
+        (existing.retry_at ?? null) !== (retryAt ?? null) ||
         !sameJsonValue(parseJson(existing.attachments_json), attachments) ||
         !sameJsonValue(parseJson(existing.origin_json ?? null), origin) ||
         existing.status !== status ||
@@ -4689,9 +4996,9 @@ export class ConversationV2Store {
         `INSERT INTO conversation_messages_v2
          (message_id, conversation_id, turn_id, run_id, role, channel, created_seq,
           version_seq, content_version, body, attachments_json, origin_json, agent_id,
-          agent_instance_id, occurred_at, started_at, provider_role, history_activity_line_id,
+          agent_instance_id, occurred_at, started_at, retry_at, provider_role, history_activity_line_id,
           history_user_message_id, status, is_deleted)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
       )
       .run(
         messageId,
@@ -4709,6 +5016,7 @@ export class ConversationV2Store {
         agentInstanceId ?? null,
         record.occurredAt,
         startedAt ?? null,
+        retryAt ?? null,
         providerRole ?? null,
         historyTarget?.activityLineId ?? null,
         historyTarget?.userMessageId ?? null,
@@ -6276,10 +6584,14 @@ export class ConversationV2Store {
     }
   }
 
+  private readTransactionDepth = 0;
+
   private readTransaction<T>(read: () => T): T {
+    if (this.readTransactionDepth > 0) return read();
     this.ensureInitialized();
     try {
       this.db.exec("BEGIN");
+      this.readTransactionDepth++;
       const result = read();
       this.db.exec("COMMIT");
       return result;
@@ -6290,6 +6602,8 @@ export class ConversationV2Store {
         // Preserve the original read/reducer error.
       }
       throw error;
+    } finally {
+      this.readTransactionDepth = 0;
     }
   }
 
@@ -6336,6 +6650,17 @@ export class ConversationV2Store {
       )
       .all(conversationId, normalizeLimit(limit, CONVERSATION_V2_MAX_PAGE_SIZE)) as unknown as TurnRow[];
     return rows.map(rowToTurn);
+  }
+
+  latestRun(conversationId: string): ConversationRun | undefined {
+    return this.listRuns(conversationId, 1)[0];
+  }
+
+  latestUserMessageId(conversationId: string): string | undefined {
+    const row = this.db.prepare(`SELECT message_id FROM conversation_messages_v2
+      WHERE conversation_id = ? AND role = 'user' AND is_deleted = 0
+      ORDER BY created_seq DESC LIMIT 1`).get(conversationId) as { message_id: string } | undefined;
+    return row?.message_id;
   }
 
   private listRuns(conversationId: string, limit: number): ConversationRun[] {
@@ -6883,6 +7208,7 @@ function rowToMessage(row: MessageRow): ConversationMessage {
   const versionSeq = rowPositiveInteger(row.version_seq, "message.version_seq");
   const occurredAt = rowOptionalText(row.occurred_at, "message.occurred_at");
   const startedAt = rowOptionalText(row.started_at, "message.started_at");
+  const retryAt = rowOptionalText(row.retry_at, "message.retry_at");
   const providerRole = rowOptionalText(row.provider_role, "message.provider_role");
   const historyActivityLineId = rowOptionalText(
     row.history_activity_line_id,
@@ -6918,6 +7244,7 @@ function rowToMessage(row: MessageRow): ConversationMessage {
     ...(agentInstanceId ? { agentInstanceId } : {}),
     ...(occurredAt ? { occurredAt } : {}),
     ...(startedAt ? { startedAt } : {}),
+    ...(retryAt ? { retryAt } : {}),
     ...(providerRole ? { providerRole } : {}),
     ...(historyActivityLineId
       ? {
@@ -7276,6 +7603,7 @@ function storedMessage(value: unknown, field: string): ConversationMessage {
   const agentInstanceId = storedEffectOptionalText(object.agentInstanceId, `${field}.agentInstanceId`);
   const occurredAt = storedEffectOptionalText(object.occurredAt, `${field}.occurredAt`);
   const startedAt = storedEffectOptionalText(object.startedAt, `${field}.startedAt`);
+  const retryAt = storedEffectOptionalText(object.retryAt, `${field}.retryAt`);
   const providerRole = storedEffectOptionalText(object.providerRole, `${field}.providerRole`);
   const historyTarget = storedHistoryTarget(object.historyTarget, `${field}.historyTarget`);
   const status = storedMessageStatus(object.status);
@@ -7299,6 +7627,7 @@ function storedMessage(value: unknown, field: string): ConversationMessage {
     ...(agentInstanceId ? { agentInstanceId } : {}),
     ...(occurredAt ? { occurredAt } : {}),
     ...(startedAt ? { startedAt } : {}),
+    ...(retryAt ? { retryAt } : {}),
     ...(providerRole ? { providerRole } : {}),
     ...(historyTarget ? { historyTarget } : {}),
     ...(object.attachments !== undefined

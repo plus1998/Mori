@@ -4,7 +4,11 @@ import type {
   ThreadRunProjectionMainFeedEntry,
   ThreadRunProjectionTimelineFeedEntry,
 } from "./conversation-v2-projection-view";
-import { isProjectionUserPromptItem, projectionItemToDetailBlock } from "./conversation-v2-projection-view";
+import {
+  isInterruptedProjectionOutput,
+  isProjectionUserPromptItem,
+  projectionItemToDetailBlock,
+} from "./conversation-v2-projection-view";
 import { isContextCompactionEventType } from "../shared/thread-run-events";
 
 export type ThreadRunTurnFeedSection =
@@ -37,7 +41,13 @@ export type ThreadRunTurnFeedSection =
 type UserPromptBoundary = {
   sequence: number;
   at: string;
+  deliverySequence?: number;
 };
+
+function compareUserPromptDelivery(left: UserPromptBoundary, right: UserPromptBoundary): number {
+  return left.at.localeCompare(right.at) ||
+    (left.deliverySequence ?? left.sequence) - (right.deliverySequence ?? right.sequence);
+}
 
 /**
  * Group main feed entries into user-prompt boundaries and turn segments.
@@ -67,18 +77,33 @@ export function buildThreadRunTurnFeedSections(
   };
 
   const userBoundaries: UserPromptBoundary[] = [];
+  const userBoundariesByMessageId = new Map<string, UserPromptBoundary>();
   for (const entry of entries) {
     if (entry.kind === "timeline" && isProjectionUserPromptItem(entry.item)) {
-      userBoundaries.push({ sequence: entry.sequence, at: entry.at });
+      const deliverySequence = entry.item.metadata?.conversationV2VersionSeq;
+      const boundary: UserPromptBoundary = {
+        sequence: entry.sequence,
+        at: entry.at,
+        ...(typeof deliverySequence === "number" && { deliverySequence }),
+      };
+      userBoundaries.push(boundary);
+      const messageId = entry.item.metadata?.conversationV2MessageId;
+      if (typeof messageId === "string") userBoundariesByMessageId.set(messageId, boundary);
     }
   }
+  const openingBoundary = (attempt: ThreadRunProjectionAttempt) =>
+    attempt.openingPromptMessageId
+      ? userBoundariesByMessageId.get(attempt.openingPromptMessageId)
+      : undefined;
+  const attemptFeedStart = (attempt: ThreadRunProjectionAttempt) => {
+    const prompt = openingBoundary(attempt);
+    return prompt && prompt.at > attempt.startedAt ? prompt.at : attempt.startedAt;
+  };
   userBoundaries.sort((left, right) => left.sequence - right.sequence);
   // Queued prompts keep their acceptance sequence after delivery updates `at`.
   // Reordering the queue can therefore invert sequence order and delivery time.
   // Each boundary lookup must walk an index sorted by the clock it compares.
-  const userBoundariesByTime = [...userBoundaries].sort(
-    (left, right) => left.at.localeCompare(right.at) || left.sequence - right.sequence,
-  );
+  const userBoundariesByTime = [...userBoundaries].sort(compareUserPromptDelivery);
 
   const sections: OrderedSection[] = [];
   const turnBySegmentKey = new Map<string, MutableTurnSection>();
@@ -104,10 +129,15 @@ export function buildThreadRunTurnFeedSections(
       });
       continue;
     }
-    const boundary = lastUserBoundaryForEntry(
+    const observedBoundary = lastUserBoundaryForEntry(
       shouldUseObservedAtForUserBoundary(entry) ? userBoundariesByTime : userBoundaries,
       entry,
     );
+    const opening = openingBoundary(attempt);
+    const boundary =
+      opening && (!observedBoundary || compareUserPromptDelivery(observedBoundary, opening) < 0)
+        ? opening
+        : observedBoundary;
     const afterUserSequence = boundary?.sequence ?? 0;
     const segmentKey = `${attempt.attemptId}#after:${afterUserSequence}`;
     let turn = turnBySegmentKey.get(segmentKey);
@@ -128,8 +158,11 @@ export function buildThreadRunTurnFeedSections(
   }
 
   for (const attempt of attempts) {
-    const rootKey = `${attempt.attemptId}#after:0`;
-    const hasInitialPrompt = userBoundariesByTime.some((boundary) => boundary.at <= attempt.startedAt);
+    const opening = openingBoundary(attempt);
+    const afterUserSequence = opening?.sequence ?? 0;
+    const rootKey = `${attempt.attemptId}#after:${afterUserSequence}`;
+    const feedStart = attemptFeedStart(attempt);
+    const hasInitialPrompt = userBoundariesByTime.some((boundary) => boundary.at <= feedStart);
     if (
       attempt.status === "completed" ||
       turnBySegmentKey.has(rootKey) ||
@@ -139,7 +172,7 @@ export function buildThreadRunTurnFeedSections(
           (attempt.status !== "running" ||
             !hasInitialPrompt ||
             !turn.boundaryAt ||
-            turn.boundaryAt <= attempt.startedAt),
+            turn.boundaryAt <= feedStart),
       ) ||
       (attempt.status !== "running" && !visibleTimelineAttemptIds.has(attempt.attemptId))
     ) {
@@ -154,12 +187,14 @@ export function buildThreadRunTurnFeedSections(
       running: attempt.status === "running",
       processEntries: [],
       entries: [],
-      afterUserSequence: 0,
+      afterUserSequence,
+      ...(opening ? { boundaryAt: opening.at } : {}),
     };
     turnBySegmentKey.set(rootKey, turn);
   }
 
   for (const turn of turnBySegmentKey.values()) {
+    const feedStart = attemptFeedStart(turn.attempt);
     const minEntrySequence =
       turn.entries.length > 0
         ? Math.min(...turn.entries.map((entry) => entry.sequence))
@@ -168,7 +203,15 @@ export function buildThreadRunTurnFeedSections(
       section: turn,
       // Mid-turn segments sort from the preceding user bubble so steered output
       // cannot jump above the mid-turn prompt via attempt.startedAt.
-      at: turn.boundaryAt ?? turn.attempt.startedAt,
+      // A new attempt can continue the same user prompt after an earlier attempt
+      // was cancelled. Its boundary is the original prompt's time, but sorting the
+      // whole turn at that time would move the retry above the earlier stopped turn.
+      // Keep a mid-turn segment anchored at the inserted prompt while keeping a
+      // later attempt anchored at its own start.
+      at:
+        turn.boundaryAt && turn.boundaryAt > feedStart
+          ? turn.boundaryAt
+          : feedStart,
       // Stopped skeleton cards have empty agent timelines, so sequence may be 0.
       // Bump past the preceding user prompt (same rule as mobile) so the turn
       // cannot sort above the bubble that opened the segment.
@@ -220,11 +263,17 @@ function lastUserBoundaryForEntry(
       // Agent cards on the skeleton Feed also need wall-clock: their timeline is
       // cleared, so sequence falls back to 0 and would otherwise open a second
       // empty turn (duplicate "已处理" / stopped headings) for the same attempt.
-      if (boundary.at < entry.at) {
-        found = boundary;
-        continue;
-      }
-      break;
+      // App-server can deliver the user item and the next delta in the same
+      // millisecond. Compare durable sequences at that boundary.
+      const sameTimeAfterDelivery =
+        boundary.at === entry.at &&
+        boundary.deliverySequence !== undefined &&
+        entry.kind === "timeline" &&
+        isConversationV2FeedEntry(entry) &&
+        boundary.deliverySequence < entry.sequence;
+      if (boundary.at > entry.at) break;
+      if (boundary.at < entry.at || sameTimeAfterDelivery) found = boundary;
+      continue;
     }
     if (boundary.sequence < entry.sequence) {
       found = boundary;
@@ -340,7 +389,8 @@ function resolveFinalOutputEntry(
   }
   for (let index = entries.length - 1; index >= 0; index -= 1) {
     const entry = entries[index];
-    if (entry?.kind !== "timeline" || entry.item.eventType !== "message.final") {
+    if (entry?.kind !== "timeline" || entry.item.eventType !== "message.final" ||
+        isInterruptedProjectionOutput(entry.item)) {
       continue;
     }
     if (entry.item.role === "user" || entry.item.role === "tool" || entry.item.role === "thinking") {

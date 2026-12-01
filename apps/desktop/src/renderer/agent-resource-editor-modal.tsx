@@ -1,12 +1,12 @@
-import type { TFunction } from "i18next";
-import { ChevronDown, X } from "lucide-react";
-import { type Dispatch, type SetStateAction, useEffect, useMemo, useState } from "react";
+import { X } from "lucide-react";
+import { type Dispatch, type SetStateAction, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { UPSTREAM_API_COMPAT_OPTIONS } from "../shared/api-compat";
 import type {
   AgentTemplate,
   CandidateModelView,
   McpServerConfigView,
+  ModelRef,
+  ThinkingEffort,
   ProviderConfigView,
 } from "../shared/ipc";
 import {
@@ -15,19 +15,18 @@ import {
   agentCapabilityFromAgentForm,
   agentCapabilityPatchToAgentForm,
   createResourceAgentFormFromTemplate,
-  mainCapabilityFromResourceForm,
-  mainCapabilityPatchToResourceForm,
 } from "./agent-resource-form";
 import { buildAgentTemplateCapabilityOptions } from "./agent-template-form";
 import { AgentThemeColorField } from "./agent-theme-color-field";
-import { ComposerFieldSelect } from "./ComposerFieldSelect";
+import { ComposerMainModelPicker } from "./ComposerMainModelPicker";
 import { CandidateModelSpecPanel } from "./ModelSpecSummary";
 import { SubagentOrchestrationRosterEditor } from "./SubagentOrchestrationRosterEditor";
-import { ThreadInfoHelpButton } from "./ThreadInfoHelpButton";
 import { ToolCapabilityPanel } from "./ToolCapabilityPanel";
-import { matchesToolCapabilityPreset, TOOL_CAPABILITY_PRESETS } from "./tool-capability-groups";
+import { SettingsButton, SettingsInput, SettingsTextarea } from "./components/SettingsControls";
+import { ICON_SIZE, ICON_STROKE } from "./icon-metrics";
+import "./agent-resource-editor.css";
 
-export type AgentCompositionEditorScope = "mainConfig" | "prompt" | "orchestration";
+export type AgentCompositionEditorScope = "prompt" | "orchestration";
 export type AgentCompositionEditorMode = "create" | "edit" | "copy";
 
 type AgentResourceSelectedNode = { kind: "agent"; agentKey: string };
@@ -41,43 +40,13 @@ function selectPresetDefaultProvider(
     providers.find((provider) => provider.defaultModel.trim())
   );
 }
-
-function V4aTeachingCheckboxField({
-  checked,
-  disabled,
-  onChange,
-}: {
-  checked: boolean;
-  disabled?: boolean | undefined;
-  onChange: (checked: boolean) => void;
-}) {
-  const { t } = useTranslation();
-  const label = t("settings.models.editor.v4aTeaching");
-  const hint = t("settings.models.editor.v4aTeachingHint");
-  return (
-    <div className="mcp-field models-v4a-teaching-field">
-      <span className="mcp-field-label-row">
-        <label className="models-v4a-teaching-label">
-          <input
-            type="checkbox"
-            checked={checked}
-            disabled={disabled}
-            onChange={(event) => onChange(event.target.checked)}
-          />
-          <span className="mcp-field-label">{label}</span>
-        </label>
-        <ThreadInfoHelpButton label={hint}>{hint}</ThreadInfoHelpButton>
-      </span>
-    </div>
-  );
-}
-
 export function AgentResourceEditorModal({
   form,
   setForm,
   providers,
   templates,
   mcpServers,
+  mainModel,
   error,
   busy,
   mode,
@@ -90,6 +59,7 @@ export function AgentResourceEditorModal({
   providers: ProviderConfigView[];
   templates: AgentTemplate[];
   mcpServers: McpServerConfigView[];
+  mainModel?: ModelRef | undefined;
   error?: string | undefined;
   busy?: boolean | undefined;
   mode: AgentCompositionEditorMode;
@@ -99,13 +69,7 @@ export function AgentResourceEditorModal({
 }) {
   const { t } = useTranslation();
   const scopeTitle =
-    scope === "mainConfig"
-      ? mode === "edit"
-        ? t("settings.models.editor.mainConfigEdit")
-        : mode === "copy"
-          ? t("settings.models.editor.mainConfigCopy")
-          : t("settings.models.editor.mainConfigCreate")
-      : scope === "prompt"
+    scope === "prompt"
         ? mode === "edit"
           ? t("settings.models.editor.promptEdit")
           : mode === "copy"
@@ -123,12 +87,6 @@ export function AgentResourceEditorModal({
       : mode === "copy"
         ? t("settings.models.editor.copyTitle")
         : t("settings.models.editor.createTitle"));
-  const modalBadge =
-    mode === "edit"
-      ? t("common.edit")
-      : mode === "copy"
-        ? t("settings.models.editor.copyBadge")
-        : t("settings.models.editor.newBadge");
   const modalHint =
     mode === "edit"
       ? t("settings.models.editor.editHint")
@@ -142,11 +100,6 @@ export function AgentResourceEditorModal({
         ? t("settings.models.editor.createCopy")
         : t("common.create");
   const [selectedNode, setSelectedNode] = useState<AgentResourceSelectedNode | null>(null);
-  /** Main-agent tool capability UI is opt-in to cut default cognitive load. */
-  const [mainAdvancedOpen, setMainAdvancedOpen] = useState(false);
-  useEffect(() => {
-    setMainAdvancedOpen(false);
-  }, [form.id, scope, mode]);
   const selectedAgentKey = selectedNode?.agentKey;
   const selectedAgentIndex =
     selectedAgentKey !== undefined
@@ -163,27 +116,8 @@ export function AgentResourceEditorModal({
     }
   }, [selectedAgentIndex, selectedAgentKey]);
 
-  const mainCapabilityOptions = useMemo(
-    () =>
-      scope === "mainConfig"
-        ? buildAgentTemplateCapabilityOptions({
-            templates,
-            form: {
-              advancedDisallowedTools: form.mainAdvancedDisallowedTools,
-            },
-          })
-        : { tools: [] },
-    [scope, templates, form.mainAdvancedDisallowedTools],
-  );
-  const { candidates: mainCandidates, loading: mainCandidatesLoading } = useCandidateModels(
-    scope === "mainConfig" ? form.mainProviderId : "",
-  );
-  const selectedMainCandidate = mainCandidates.find(
-    (candidate) => candidate.id === form.mainCandidateModelId,
-  );
-
   function patchName(name: string) {
-    patch(scope === "mainConfig" ? { name, mainName: name } : { name });
+    patch({ name });
   }
 
   function patch(patch: Partial<AgentResourceFormState>) {
@@ -196,13 +130,6 @@ export function AgentResourceEditorModal({
       agents: current.agents.map((agent, agentIndex) =>
         agentIndex === index ? { ...agent, ...patch } : agent,
       ),
-    }));
-  }
-
-  function patchMainToolPolicy(toolPatch: Parameters<typeof mainCapabilityPatchToResourceForm>[0]) {
-    setForm((current) => ({
-      ...current,
-      ...mainCapabilityPatchToResourceForm(toolPatch),
     }));
   }
 
@@ -253,9 +180,8 @@ export function AgentResourceEditorModal({
     <section className="models-agent-resource-form-section">
       <div className="models-agent-resource-meta-grid">
         <label className="mcp-field">
-          <span className="mcp-field-label">{t("settings.models.editor.resourceName")}</span>
-          <input
-            className="mcp-field-input"
+          <span className="settings-ui-field-label">{t("settings.models.editor.resourceName")}</span>
+          <SettingsInput
             value={form.name}
             disabled={busy}
             onChange={(event) => patchName(event.target.value)}
@@ -273,7 +199,7 @@ export function AgentResourceEditorModal({
   );
 
   return (
-    <div className="settings-modal-backdrop">
+    <div className="settings-modal-backdrop agent-resource-editor-backdrop">
       <button
         type="button"
         className="settings-modal-backdrop-close"
@@ -283,7 +209,7 @@ export function AgentResourceEditorModal({
         disabled={busy}
       />
       <div
-        className={`settings-modal settings-modal-agent-resource${agentSideOpen ? " is-agent-side-open" : ""}`}
+        className={`settings-modal settings-modal-agent-resource agent-resource-editor${agentSideOpen ? " is-agent-side-open" : ""}`}
         role="dialog"
         aria-modal="true"
         aria-labelledby="agent-resource-modal-title"
@@ -294,20 +220,20 @@ export function AgentResourceEditorModal({
               <h2 id="agent-resource-modal-title" className="settings-modal-title">
                 {modalTitle}
               </h2>
-              <span className="models-agent-source-badge">{modalBadge}</span>
             </div>
             <p>{modalHint}</p>
           </div>
-          <button
+          <SettingsButton
             type="button"
-            className="mcp-icon-button"
+            variant="ghost"
+            className="agent-resource-icon-button"
             onClick={onClose}
             aria-label={t("common.close")}
             title={t("common.close")}
             disabled={busy}
           >
-            <X size={18} />
-          </button>
+            <X size={ICON_SIZE.md} strokeWidth={ICON_STROKE} aria-hidden />
+          </SettingsButton>
         </header>
 
         <div className="settings-modal-body mcp-editor-form models-agent-resource-form">
@@ -317,10 +243,10 @@ export function AgentResourceEditorModal({
                 {metaSection}
                 <section className="models-agent-resource-form-section composition-editor-section composition-editor-section--guidance">
                   <label className="mcp-field composition-guidance-field">
-                    <span className="mcp-field-label">{t("settings.models.editor.guidanceLabel")}</span>
+                    <span className="settings-ui-field-label">{t("settings.models.editor.guidanceLabel")}</span>
                     <span className="composition-field-hint">{t("settings.models.editor.guidanceHint")}</span>
-                    <textarea
-                      className="mcp-field-input mcp-field-textarea composition-guidance-textarea"
+                    <SettingsTextarea
+                      className="composition-guidance-textarea"
                       value={form.guidancePrompt}
                       disabled={busy}
                       onChange={(event) => patch({ guidancePrompt: event.target.value })}
@@ -351,7 +277,7 @@ export function AgentResourceEditorModal({
                     template={selectedAgentTemplate}
                     templates={templates}
                     mcpServers={mcpServers}
-                    providers={providers.filter((provider) => provider.apiCompat !== "system_one")}
+                    mainModel={mainModel}
                     busy={busy}
                     onClose={() => setSelectedNode(null)}
                     onPatchAgent={patchAgent}
@@ -366,10 +292,10 @@ export function AgentResourceEditorModal({
               {scope === "prompt" ? (
                 <section className="models-agent-resource-form-section composition-editor-section composition-editor-section--prompt">
                   <label className="mcp-field composition-guidance-field">
-                    <span className="mcp-field-label">{t("settings.models.node.mainPrompt")}</span>
+                    <span className="settings-ui-field-label">{t("settings.models.node.mainPrompt")}</span>
                     <span className="composition-field-hint">{t("settings.models.editor.promptHint")}</span>
-                    <textarea
-                      className="mcp-field-input mcp-field-textarea composition-guidance-textarea models-agent-prompt-textarea"
+                    <SettingsTextarea
+                      className="composition-guidance-textarea models-agent-prompt-textarea"
                       value={form.mainPrompt}
                       disabled={busy}
                       onChange={(event) => patch({ mainPrompt: event.target.value })}
@@ -379,134 +305,20 @@ export function AgentResourceEditorModal({
                 </section>
               ) : null}
 
-              {scope === "mainConfig" ? (
-                <section className="models-agent-resource-form-section composition-editor-section composition-editor-section--main">
-                  <p className="models-subagent-card-desc">{t("settings.models.node.mainDescription")}</p>
-                  <ResourceNodeCandidateModelFields
-                    providerId={form.mainProviderId}
-                    candidateModelId={form.mainCandidateModelId}
-                    thinkingEffort={form.mainThinkingEffort}
-                    apiCompat={form.mainApiCompat}
-                    providers={providers.filter((provider) => provider.apiCompat !== "system_one")}
-                    candidates={mainCandidates}
-                    candidatesLoading={mainCandidatesLoading}
-                    {...(selectedMainCandidate ? { selectedCandidate: selectedMainCandidate } : {})}
-                    {...(busy !== undefined ? { busy } : {})}
-                    onProviderChange={(nextProviderId) => {
-                      const provider = providers.find((entry) => entry.id === nextProviderId);
-                      patch({
-                        mainProviderId: nextProviderId,
-                        mainModelId: provider?.defaultModel || form.mainModelId,
-                        mainCandidateModelId: "",
-                      });
-                    }}
-                    onCandidateChange={(candidateId, modelId) =>
-                      patch({
-                        mainCandidateModelId: candidateId,
-                        mainModelId: modelId,
-                      })
-                    }
-                    onThinkingEffortChange={(value) => patch({ mainThinkingEffort: value })}
-                    onApiCompatChange={(value) => patch({ mainApiCompat: value })}
-                  />
-                  <div className="provider-advanced-section composition-main-advanced-section">
-                    <button
-                      type="button"
-                      className="provider-advanced-toggle"
-                      aria-expanded={mainAdvancedOpen}
-                      aria-controls="main-agent-advanced-body"
-                      disabled={busy}
-                      onClick={() => setMainAdvancedOpen((open) => !open)}
-                    >
-                      <span className="composition-main-advanced-toggle-label">
-                        <span>{t("settings.models.editor.advancedSettings")}</span>
-                        {!mainAdvancedOpen ? (
-                          <small className="composition-main-advanced-summary">
-                            {mainCapabilitySummary(mainCapabilityFromResourceForm(form), t)}
-                          </small>
-                        ) : null}
-                      </span>
-                      <ChevronDown size={15} className="provider-advanced-toggle-icon" aria-hidden />
-                    </button>
-                    {mainAdvancedOpen ? (
-                      <div
-                        id="main-agent-advanced-body"
-                        className="provider-advanced-body composition-main-advanced-body"
-                      >
-                        <V4aTeachingCheckboxField
-                          checked={form.mainV4aTeachingEnabled}
-                          {...(busy !== undefined ? { disabled: busy } : {})}
-                          onChange={(value) => patch({ mainV4aTeachingEnabled: value })}
-                        />
-                        <ToolCapabilityPanel
-                          values={mainCapabilityFromResourceForm(form)}
-                          {...(busy !== undefined ? { disabled: busy } : {})}
-                          capabilityOptions={mainCapabilityOptions}
-                          showPresets
-                          onChange={(toolPatch) => patchMainToolPolicy(toolPatch)}
-                        />
-                      </div>
-                    ) : null}
-                  </div>
-                </section>
-              ) : null}
-
               {error && <p className="settings-form-error">{error}</p>}
             </>
           )}
         </div>
 
         <footer className="settings-modal-footer">
-          <button type="button" className="settings-modal-cancel" onClick={onClose} disabled={busy}>
+          <SettingsButton size="dialog" onClick={onClose} disabled={busy}>
             {t("common.cancel")}
-          </button>
-          <button type="button" className="mcp-save-button" disabled={busy} onClick={onSave}>
+          </SettingsButton>
+          <SettingsButton variant="primary" size="dialog" disabled={busy} onClick={onSave}>
             {saveLabel}
-          </button>
+          </SettingsButton>
         </footer>
       </div>
-    </div>
-  );
-}
-
-function CandidateModelSelectField({
-  value,
-  candidates,
-  loading,
-  disabled,
-  onChange,
-}: {
-  value: string;
-  candidates: CandidateModelView[];
-  loading: boolean;
-  disabled?: boolean;
-  onChange: (candidateId: string) => void;
-}) {
-  const { t } = useTranslation();
-  return (
-    <div className="mcp-field">
-      <span className="mcp-field-label">{t("settings.models.candidateModels")}</span>
-      {loading ? (
-        <span className="mcp-field-hint">{t("settings.models.loading")}</span>
-      ) : candidates.length === 0 ? (
-        <span className="mcp-field-hint candidate-model-empty-hint">
-          {t("settings.models.addCandidatesFirst")}
-        </span>
-      ) : (
-        <ComposerFieldSelect
-          value={value}
-          disabled={disabled || candidates.length === 0}
-          showPlaceholder
-          placeholder={t("settings.models.selectCandidate")}
-          onChange={onChange}
-        >
-          {candidates.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.displayName || c.modelId}
-            </option>
-          ))}
-        </ComposerFieldSelect>
-      )}
     </div>
   );
 }
@@ -542,152 +354,13 @@ function useCandidateModels(providerId: string): {
   return { candidates, loading };
 }
 
-function ThinkingEffortSelect({
-  value,
-  disabled,
-  onChange,
-}: {
-  value: string;
-  disabled?: boolean;
-  onChange: (value: string) => void;
-}) {
-  const { t } = useTranslation();
-  return (
-    <label className="mcp-field">
-      <span className="mcp-field-label">{t("settings.models.thinkingEffort")}</span>
-      <ComposerFieldSelect
-        value={value}
-        {...(disabled !== undefined ? { disabled } : {})}
-        onChange={onChange}
-      >
-        <option value="">{t("common.default")}</option>
-        <option value="off">{t("settings.models.effort.off")}</option>
-        <option value="low">{t("settings.models.effort.low")}</option>
-        <option value="medium">{t("settings.models.effort.medium")}</option>
-        <option value="high">{t("settings.models.effort.high")}</option>
-        <option value="xhigh">{t("settings.models.effort.xhigh")}</option>
-        <option value="max">{t("settings.models.effort.max")}</option>
-      </ComposerFieldSelect>
-    </label>
-  );
-}
-
-function ApiCompatSelect({
-  value,
-  disabled,
-  onChange,
-}: {
-  value: string;
-  disabled?: boolean;
-  onChange: (value: string) => void;
-}) {
-  const { t } = useTranslation();
-  return (
-    <label className="mcp-field">
-      <span className="mcp-field-label">{t("settings.models.apiCompat")}</span>
-      <ComposerFieldSelect
-        value={value}
-        {...(disabled !== undefined ? { disabled } : {})}
-        onChange={onChange}
-      >
-        <option value="">{t("common.default")}</option>
-        {UPSTREAM_API_COMPAT_OPTIONS.filter((option) => option.value !== "system_one").map((option) => (
-          <option key={option.value} value={option.value}>
-            {option.label}
-          </option>
-        ))}
-      </ComposerFieldSelect>
-    </label>
-  );
-}
-
-function ResourceNodeCandidateModelFields({
-  providerId,
-  candidateModelId,
-  thinkingEffort,
-  apiCompat,
-  providers,
-  candidates,
-  candidatesLoading,
-  selectedCandidate,
-  busy,
-  onProviderChange,
-  onCandidateChange,
-  onThinkingEffortChange,
-  onApiCompatChange,
-}: {
-  providerId: string;
-  candidateModelId: string;
-  thinkingEffort: string;
-  apiCompat: string;
-  providers: ProviderConfigView[];
-  candidates: CandidateModelView[];
-  candidatesLoading: boolean;
-  selectedCandidate?: CandidateModelView;
-  busy?: boolean;
-  onProviderChange: (providerId: string) => void;
-  onCandidateChange: (candidateId: string, modelId: string) => void;
-  onThinkingEffortChange: (value: string) => void;
-  onApiCompatChange: (value: string) => void;
-}) {
-  const { t } = useTranslation();
-  return (
-    <div className="profile-node-model-fields">
-      <div className="models-agent-template-form-grid">
-        <label className="mcp-field">
-          <span className="mcp-field-label">{t("settings.models.providers")}</span>
-          <ComposerFieldSelect
-            value={providerId}
-            disabled={busy || providers.length === 0}
-            showPlaceholder={providers.length === 0}
-            placeholder={t("settings.models.addCandidatesFirst")}
-            renderOptionIcon={(option) =>
-              option.value === "eco-coding-chatgpt" ? <img src="./provider-icons/openai.svg" alt="" /> : null
-            }
-            onChange={onProviderChange}
-          >
-            {providers
-              .filter((provider) => provider.apiCompat !== "system_one")
-              .map((provider) => (
-                <option key={provider.id} value={provider.id}>
-                  {provider.name}
-                </option>
-              ))}
-          </ComposerFieldSelect>
-        </label>
-        <CandidateModelSelectField
-          value={candidateModelId}
-          candidates={candidates}
-          loading={candidatesLoading}
-          {...(busy !== undefined ? { disabled: busy } : {})}
-          onChange={(nextCandidateId) => {
-            const candidate = candidates.find((entry) => entry.id === nextCandidateId);
-            onCandidateChange(nextCandidateId, candidate?.modelId ?? "");
-          }}
-        />
-        <ThinkingEffortSelect
-          value={thinkingEffort}
-          {...(busy !== undefined ? { disabled: busy } : {})}
-          onChange={onThinkingEffortChange}
-        />
-        <ApiCompatSelect
-          value={apiCompat}
-          {...(busy !== undefined ? { disabled: busy } : {})}
-          onChange={onApiCompatChange}
-        />
-      </div>
-      <CandidateModelSpecPanel {...(selectedCandidate ? { candidate: selectedCandidate } : {})} />
-    </div>
-  );
-}
-
 function SubagentRosterAgentConfigPanel({
   agent,
   agentIndex,
   template,
   templates,
   mcpServers,
-  providers,
+  mainModel,
   busy,
   onClose,
   onPatchAgent,
@@ -697,13 +370,14 @@ function SubagentRosterAgentConfigPanel({
   template?: AgentTemplate | undefined;
   templates: AgentTemplate[];
   mcpServers: McpServerConfigView[];
-  providers: ProviderConfigView[];
+  mainModel?: ModelRef | undefined;
   busy?: boolean | undefined;
   onClose: () => void;
   onPatchAgent: (index: number, patch: Partial<AgentResourceAgentFormState>) => void;
 }) {
   const { t } = useTranslation();
-  const { candidates: nodeCandidates, loading: nodeCandidatesLoading } = useCandidateModels(agent.providerId);
+  const modelAnchorRef = useRef<HTMLDivElement>(null);
+  const { candidates: nodeCandidates } = useCandidateModels(agent.providerId);
   const selectedCandidate = nodeCandidates.find((candidate) => candidate.id === agent.candidateModelId);
   const modelContextTokens =
     selectedCandidate?.manualSpec?.contextTokens ?? selectedCandidate?.resolvedContextTokens;
@@ -731,14 +405,6 @@ function SubagentRosterAgentConfigPanel({
     [agent.advancedDisallowedTools, templates],
   );
 
-  function handleProviderChange(nextProviderId: string, fallbackModelId: string) {
-    return {
-      providerId: nextProviderId,
-      modelId: fallbackModelId,
-      candidateModelId: "",
-    };
-  }
-
   return (
     <div
       className="models-agent-resource-side-panel-inner"
@@ -749,16 +415,17 @@ function SubagentRosterAgentConfigPanel({
         <h3 id="agent-resource-node-config-title" className="models-agent-resource-side-panel-title">
           {nodeTitle}
         </h3>
-        <button
+        <SettingsButton
           type="button"
-          className="mcp-icon-button"
+          variant="ghost"
+          className="agent-resource-icon-button"
           onClick={onClose}
           aria-label={t("common.close")}
           title={t("common.close")}
           disabled={busy}
         >
-          <X size={18} />
-        </button>
+          <X size={ICON_SIZE.md} strokeWidth={ICON_STROKE} aria-hidden />
+        </SettingsButton>
       </header>
 
       <div className="models-agent-resource-node-config-form">
@@ -778,44 +445,41 @@ function SubagentRosterAgentConfigPanel({
           </p>
         </div>
 
-        <ResourceNodeCandidateModelFields
-          providerId={agent.providerId}
-          candidateModelId={agent.candidateModelId}
-          thinkingEffort={agent.thinkingEffort}
-          apiCompat={agent.apiCompat}
-          providers={providers.filter((provider) => provider.apiCompat !== "system_one")}
-          candidates={nodeCandidates}
-          candidatesLoading={nodeCandidatesLoading}
-          {...(selectedCandidate ? { selectedCandidate } : {})}
-          {...(busy !== undefined ? { busy } : {})}
-          onProviderChange={(nextProviderId) => {
-            const provider = providers.find((entry) => entry.id === nextProviderId);
-            onPatchAgent(agentIndex, {
-              ...handleProviderChange(nextProviderId, provider?.defaultModel || agent.modelId || ""),
-            });
-          }}
-          onCandidateChange={(candidateId, modelId) =>
-            onPatchAgent(agentIndex, {
-              candidateModelId: candidateId,
-              modelId,
-            })
-          }
-          onThinkingEffortChange={(value) => onPatchAgent(agentIndex, { thinkingEffort: value })}
-          onApiCompatChange={(value) => onPatchAgent(agentIndex, { apiCompat: value })}
-        />
-
-        <V4aTeachingCheckboxField
-          checked={agent.v4aTeachingEnabled}
-          {...(busy !== undefined ? { disabled: busy } : {})}
-          onChange={(value) => onPatchAgent(agentIndex, { v4aTeachingEnabled: value })}
-        />
+        <div className="profile-node-model-fields">
+          <div ref={modelAnchorRef} className="stateless-model-control">
+            <ComposerMainModelPicker
+              key={agent.agentKey}
+              anchorRef={modelAnchorRef}
+              coreKind=""
+              purpose="subagent"
+              panelZIndex={11500}
+              disabled={busy}
+              mainAccountId={mainModel?.providerId === "eco-coding-chatgpt" ? mainModel.accountId : undefined}
+              model={agent.providerId && agent.modelId ? {
+                providerId: agent.providerId,
+                modelId: agent.modelId,
+                ...(agent.accountId ? { accountId: agent.accountId } : {}),
+                ...(agent.candidateModelId ? { candidateModelId: agent.candidateModelId } : {}),
+                ...(agent.thinkingEffort ? { thinkingEffort: agent.thinkingEffort as ThinkingEffort } : {}),
+              } : undefined}
+              onSelect={(model) => onPatchAgent(agentIndex, {
+                providerId: model.providerId,
+                modelId: model.modelId,
+                accountId: model.accountId ?? "",
+                candidateModelId: model.candidateModelId ?? "",
+                thinkingEffort: model.thinkingEffort ?? "",
+                apiCompat: model.providerId === "eco-coding-chatgpt" ? "openai_responses" : "",
+              })}
+            />
+          </div>
+          <CandidateModelSpecPanel {...(selectedCandidate ? { candidate: selectedCandidate } : {})} />
+        </div>
 
         <details className="mcp-advanced">
           <summary>{t("settings.models.editor.claudeCompactionAdvanced")}</summary>
           <label className="mcp-field">
-            <span className="mcp-field-label">{t("settings.models.editor.claudeCompactionWindow")}</span>
-            <input
-              className="mcp-field-input"
+            <span className="settings-ui-field-label">{t("settings.models.editor.claudeCompactionWindow")}</span>
+            <SettingsInput
               type="number"
               min={100000}
               max={1000000}
@@ -858,23 +522,4 @@ function SubagentRosterAgentConfigPanel({
       </div>
     </div>
   );
-}
-
-function mainCapabilitySummary(
-  values: ReturnType<typeof mainCapabilityFromResourceForm>,
-  t: TFunction,
-): string {
-  const preset = TOOL_CAPABILITY_PRESETS.find((entry) => matchesToolCapabilityPreset(values, entry));
-  if (preset) {
-    return t("settings.models.editor.advancedPresetSummary", { name: preset.label });
-  }
-  const bits: string[] = [];
-  if (values.readCodebase) bits.push(t("capability.read"));
-  if (values.writeCodebase) bits.push(t("capability.write"));
-  if (values.bash) bits.push(t("capability.bash"));
-  if (values.network) bits.push(t("capability.network"));
-  if (bits.length === 0) {
-    return t("settings.models.editor.advancedEmptySummary");
-  }
-  return bits.slice(0, 3).join(" · ");
 }

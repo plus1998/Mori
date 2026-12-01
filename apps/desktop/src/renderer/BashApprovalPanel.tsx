@@ -1,6 +1,7 @@
 import { AlertTriangle, Loader2, Pencil, Shield, ShieldAlert, ShieldCheck, Terminal } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { formatShortSubagentConversationId } from "../shared/acp-subagent";
 import {
   type BashApprovalChoice,
   bashApprovalInitialChoiceIndex,
@@ -19,6 +20,8 @@ export interface BashApprovalResolutionInput {
 
 interface BashApprovalPanelProps {
   request: BashApprovalRequest;
+  /** Total pending bash approvals queued for this thread (including the active card). */
+  queueCount?: number;
   busy?: boolean;
   variant?: "feed" | "dock";
   onResolve: (resolution: BashApprovalResolutionInput) => void;
@@ -50,6 +53,7 @@ function isReviewRequestError(rationale: string): boolean {
 
 export function BashApprovalPanel({
   request,
+  queueCount,
   busy,
   variant = "dock",
   onResolve,
@@ -284,18 +288,42 @@ export function BashApprovalPanel({
   const reviewRationale = request.reviewRationale?.trim();
   const reviewError = reviewRationale ? isReviewRequestError(reviewRationale) : false;
 
+  const showQueueBadge = typeof queueCount === "number" && queueCount > 1;
+  const subagentConversationId = request.subagentConversationId?.trim();
+  const showRiskBadge = !request.filesystemTool && !docked;
+  const showTopBadges = showQueueBadge || Boolean(subagentConversationId) || showRiskBadge;
+
   const panelBody = (
     <>
       <header className="bash-approval-top">
         <p className="bash-approval-title">{title}</p>
-        {!request.filesystemTool && !docked ? (
-          <span className={`bash-approval-risk bash-approval-risk-${request.riskLevel}`}>
-            <span className="bash-approval-risk-icon" aria-hidden>
-              <RiskLevelIcon level={request.riskLevel} />
-            </span>
-            <span className="bash-approval-risk-label">{t(`approval.bash.risk.${request.riskLevel}`)}</span>
-            <span className="bash-approval-risk-score">{request.riskScore}</span>
-          </span>
+        {showTopBadges ? (
+          <div className="bash-approval-top-badges">
+            {subagentConversationId ? (
+              <span
+                className="bash-approval-subagent-badge"
+                title={t("approval.bash.subagentOriginTitle", { id: subagentConversationId })}
+              >
+                {t("approval.bash.subagentOrigin", {
+                  id: formatShortSubagentConversationId(subagentConversationId),
+                })}
+              </span>
+            ) : null}
+            {showQueueBadge ? (
+              <span className="bash-approval-queue-badge">
+                {t("approval.bash.queueBadge", { count: queueCount })}
+              </span>
+            ) : null}
+            {showRiskBadge ? (
+              <span className={`bash-approval-risk bash-approval-risk-${request.riskLevel}`}>
+                <span className="bash-approval-risk-icon" aria-hidden>
+                  <RiskLevelIcon level={request.riskLevel} />
+                </span>
+                <span className="bash-approval-risk-label">{t(`approval.bash.risk.${request.riskLevel}`)}</span>
+                <span className="bash-approval-risk-score">{request.riskScore}</span>
+              </span>
+            ) : null}
+          </div>
         ) : null}
       </header>
 

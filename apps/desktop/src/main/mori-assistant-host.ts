@@ -1,8 +1,10 @@
+import { isPromptImageAttachmentRecord, PromptImageFileStore } from "./prompt-image-file-store";
 import path from "node:path";
 import { BrowserWindow, dialog, ipcMain, type NativeImage } from "electron";
 import { MORI_ASSISTANT_CHANNELS as C } from "../shared/mori-assistant";
 import type { MoriPetHitMap } from "../shared/mori-pet";
 import { type MoriAssistantDeps, MoriAssistantService } from "./mori-assistant-service";
+import type { WechatNotification } from "./mori-assistant-wechat";
 import { MoriAssistantWechat } from "./mori-assistant-wechat";
 import { MoriAssistantWindows } from "./mori-assistant-windows";
 import { MoriPets } from "./mori-pets";
@@ -20,6 +22,7 @@ export class MoriAssistantHost {
   constructor(
     deps: Omit<MoriAssistantDeps, "changed" | "settingsChanged"> & {
       moriShortcut(): string;
+      moriShortcutConflict(accelerator: string): void;
       preload: string;
       renderer: string;
       icon?: NativeImage;
@@ -29,11 +32,18 @@ export class MoriAssistantHost {
     },
   ) {
     this.pets = new MoriPets(deps.dataDir);
+    let lastWechatStatus: string | undefined;
     const changed = () => {
       if (this.closed) return;
       this.service?.scheduledActions.reconcileWechatNotifications(id => this.wechat.hasSentNotification(id));
       this.wechat.setWaitingForInput(this.service.isWaitingForInput);
       this.service.wechatStatus = this.wechat.status;
+      const wechatStatus = this.wechat.status.status;
+      const retryWechat =
+        lastWechatStatus === undefined ? wechatStatus === "connected" : lastWechatStatus !== wechatStatus;
+      lastWechatStatus = wechatStatus;
+      if (retryWechat)
+        void this.service.retryWechatFollowNotifications().catch(deps.reportError);
       for (const window of BrowserWindow.getAllWindows())
         if (!window.isDestroyed()) window.webContents.send(C.changed);
     };
@@ -41,24 +51,31 @@ export class MoriAssistantHost {
       ...deps,
       changed,
       settingsChanged: async (settings) => {
-        await this.windows.apply({ ...settings, shortcut: deps.moriShortcut() });
+        const conflict = await this.windows.apply({ ...settings, shortcut: deps.moriShortcut() });
+        if (conflict) deps.moriShortcutConflict(conflict);
         await this.wechat.setEnabled(settings.enabled && settings.wechatEnabled);
       },
     });
     this.wechat = new MoriAssistantWechat(path.join(deps.dataDir, "mori-wechat.json"), {
       changed,
+      canSendFollowNotification: (threadId, requestId) => {
+        const thread = deps.conversations.getThread(threadId);
+        if (!thread?.wechatFollowEnabled || thread.status !== "completed") return false;
+        const v2 = deps.conversations.conversationV2();
+        return (v2.latestUserMessageId(threadId) ?? v2.latestRun(threadId)?.runId ?? thread.updatedAt) === requestId;
+      },
       // Always retain presence diagnostics in packaged builds, without payloads or credentials.
       typingDiagnostic: (event, fields) =>
         appendUpstreamLogLine(
           `[mori-wechat-typing] ${JSON.stringify({ time: new Date().toISOString(), pid: process.pid, event, ...fields })}\n`,
         ),
-      receive: async (text, id) => {
+      receive: async (text, id, images) => {
         const before = await this.service.snapshot();
-        if (before.pendingInput) {
+        if (before.pendingInput && !images.length) {
           await this.service.respond(before.pendingInput.id, text, "wechat");
           return "已收到回答，Mori 将继续处理。";
         }
-        await this.service.send(text, "wechat", id);
+        await this.service.send(text, "wechat", id, images);
         const snapshot = await this.service.snapshot();
         return snapshot.messages
           .filter((message) => message.role === "assistant" && message.runId === `mori-run-${id}`)
@@ -84,6 +101,10 @@ export class MoriAssistantHost {
     this.service.onWechatReply = (text, messageId, id) => {
       this.wechat.setWaitingForInput(this.service.isWaitingForInput);
       return this.wechat.enqueueNotification(text, messageId, id);
+    };
+    this.service.onWechatNotification = (notification, messageId, id) => {
+      this.wechat.setWaitingForInput(this.service.isWaitingForInput);
+      return this.wechat.enqueueMediaNotification(notification, messageId, id);
     };
     const initialThreads = deps.conversations.listThreads();
     const previousStatuses = new Map(initialThreads.map((thread) => [thread.id, thread.status]));
@@ -119,17 +140,26 @@ export class MoriAssistantHost {
       });
       this.handlers.push(channel);
     };
-    handle(C.snapshot, (cursor?: string) => this.service.snapshot(cursor));
+    handle(C.snapshot, (cursor?: string, includeFeed?: boolean) => this.service.snapshot(cursor, includeFeed === true));
     handle(C.saveSettings, async (value) => {
       await this.service.saveSettings(value);
       return this.service.snapshot();
     });
-    handle(C.send, async (request: { text: string; commandId: string }) => {
+    const promptImages = new PromptImageFileStore(deps.dataDir);
+    handle(C.send, async (request: { text: string; commandId: string; attachments?: unknown }) => {
       if (!request || typeof request.text !== "string" || typeof request.commandId !== "string")
         throw new Error("助手消息参数无效。");
       if (!this.service.settings.enabled) throw new Error("请先在设置中启用助手。");
       // A turn outlives the IPC acknowledgement. Progress and errors arrive as state.
-      const accepted = await this.service.enqueue(request.text, "desktop", request.commandId);
+      const attachments = request.attachments ?? [];
+      if (!Array.isArray(attachments) || attachments.length > 5) throw new Error("最多可附加 5 张图片。");
+      const images = await Promise.all(attachments.map(attachment => {
+        if (!isPromptImageAttachmentRecord(attachment) || !attachment.data || attachment.data.length > Math.ceil(5 * 1024 * 1024 / 3) * 4) {
+          throw new Error("图片格式无效或超过 5 MB。");
+        }
+        return promptImages.persistImageBytes(Buffer.from(attachment.data, "base64"), attachment.mediaType);
+      }));
+      const accepted = await this.service.enqueue(request.text, "desktop", request.commandId, undefined, undefined, images);
       void accepted.completion.catch(deps.reportError);
       return { accepted: true };
     });
@@ -186,6 +216,17 @@ export class MoriAssistantHost {
       await this.service.initialize();
     })();
     return this.ready;
+  }
+
+  async sendWechatNotification(
+    notification: WechatNotification,
+    id: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    signal?.throwIfAborted();
+    if (!this.service.canNotifyWechat?.()) throw new Error("微信通知不可用，请重新连接后重试。");
+    await this.wechat.enqueueMediaNotification(notification, undefined, id);
+    signal?.throwIfAborted();
   }
   get keepsBackground(): boolean {
     return this.service.settings.enabled && this.service.settings.backgroundEnabled;

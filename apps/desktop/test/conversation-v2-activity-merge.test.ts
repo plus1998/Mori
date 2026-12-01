@@ -10,6 +10,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { resolveNonRewindRetryUserMessage } from "../src/main/conversation-nonrewind-retry-command";
 import { appendLegacyThreadRunEventToConversationV2 } from "../src/main/conversation-v2-legacy-adapter";
+import { ConversationV2RuntimeWriter } from "../src/main/conversation-v2-runtime-writer";
 import { ConversationV2Store } from "../src/main/conversation-v2-store";
 import {
   ActivityLogView,
@@ -25,12 +26,14 @@ import {
 } from "../src/renderer/conversation-v2-projection-view";
 import type { ConversationV2RendererState } from "../src/renderer/conversation-v2-renderer-state";
 import { buildThreadRunTurnFeedSections } from "../src/renderer/conversation-v2-turn-feed";
+import { formatTokenSpeedStats } from "../src/renderer/token-speed";
 import {
   buildRequestFailureRetryTargets,
   isRetryableRequestFailureItem,
 } from "../src/renderer/request-failure-retry";
 import type { ThreadRunProjectionSnapshot, ThreadRunProjectionTimelineItem } from "../src/shared/ipc";
 import { buildCodexAsyncQuestionReplyText } from "../src/shared/codex-async-questions";
+import { composerReferenceToken } from "../src/shared/composer-references";
 
 function message(messageId: string, createdSeq: number): ConversationMessage {
   return {
@@ -54,6 +57,65 @@ function queuedMessage(messageId: string, createdSeq: number): ConversationMessa
     status: "queued",
   };
 }
+
+test("the V2 Feed answer resolves its provider span for the speed badge", () => {
+  const db = new DatabaseSync(":memory:");
+  const store = new ConversationV2Store(db);
+  store.initialize();
+  const startedAt = "2026-09-14T00:00:01.000Z";
+  const endedAt = "2026-09-14T00:00:05.000Z";
+  store.append({
+    conversationId: "thread_merge",
+    eventId: "codex_run_started",
+    type: "run.started",
+    occurredAt: startedAt,
+    runId: "attempt_1",
+    turnId: "attempt_1",
+    payload: { phase: "execution", retryIndex: 0 },
+  });
+  new ConversationV2RuntimeWriter(db, store).append({
+    id: "codex_answer_event",
+    threadId: "thread_merge",
+    eventType: "message.final",
+    scope: "main",
+    streamState: "finalized",
+    message: "完成了。",
+    observedAt: endedAt,
+    role: "assistant",
+    runAttemptId: "attempt_1",
+    requestId: "native_turn_1",
+    streamKey: "codex_answer",
+  });
+  const answer = store.bootstrap("thread_merge").messages[0]!;
+  const answerRequestIds = store.listAnswerMessageRequestIds("thread_merge", ["attempt_1"]);
+  expect(answerRequestIds).toEqual({ [answer.messageId]: "native_turn_1" });
+  expect(store.listAnswerMessageRequestIds("thread_merge", ["attempt_2"])).toEqual({});
+
+  const projection = buildConversationV2OnlyProjection({
+    ...v2State([answer]),
+    projectionExtras: {
+      answerRequestIds,
+      requestSpans: [{
+        requestId: "native_turn_1",
+        status: "completed",
+        startedAt,
+        firstTokenAt: "2026-09-14T00:00:02.000Z",
+        endedAt,
+        ttftMs: 1_000,
+        generationMs: 3_000,
+        outputTokens: 100,
+      }],
+    },
+  });
+  const item = projection.timeline[0]!;
+  expect(item.requestId).toBe("native_turn_1");
+  const span = projection.requestSpans.find((candidate) => candidate.requestId === item.requestId)!;
+  expect(formatTokenSpeedStats(span, item.text, Date.parse(endedAt))).toMatchObject({
+    ttftMs: 1_000,
+    totalTps: 25,
+    tokenSource: "usage",
+  });
+});
 
 function legacyUserItem(id: string, sequence: number): ThreadRunProjectionTimelineItem {
   return {
@@ -249,9 +311,12 @@ test("native history and V2 approval feedback render a card while retaining the 
 });
 
 test("native history and V2 async answer messages render answer cards without showing the wire envelope", () => {
+  const reference = composerReferenceToken({
+    kind: "conversation", id: "reference-thread", label: "验收记录", detail: "",
+  });
   const wireText = buildCodexAsyncQuestionReplyText([
     { questionItemId: "q1", question: "处理方式？", answer: "保留记录\n保留 <原始内容> & 换行" },
-    { questionItemId: "q2", question: "何时执行？", answer: "下周" },
+    { questionItemId: "q2", question: "何时执行？", answer: `下周，参考 ${reference}` },
   ]);
   const state = v2State([{ ...message("async-answer", 1), body: wireText }]);
   const native = projection([{ ...legacyUserItem("sdk:async-answer", 1), text: wireText }]);
@@ -265,6 +330,8 @@ test("native history and V2 async answer messages render answer cards without sh
     expect(html).toContain("保留记录\n保留 &lt;原始内容&gt; &amp; 换行");
     expect(html).toContain("何时执行？");
     expect(html).toContain("下周");
+    expect(html).toContain("@验收记录");
+    expect(html).not.toContain("@conversation{");
     expect(html).not.toContain("send_user_message_question_reply");
     expect(html).not.toContain("questionItemId");
   }
@@ -293,6 +360,86 @@ test("places a finalized queued follow-up after the turn that accepted it", () =
   });
 
   expect(onlyV2.timeline.map((item) => item.text)).toEqual(["第一轮回答", "第二轮问题"]);
+});
+
+test("a mid-turn user message without a run id splits the same attempt in the V2 Feed", () => {
+  const run: ConversationRun = {
+    runId: "run_1",
+    conversationId: "thread_merge",
+    turnId: "run_turn",
+    status: "running",
+    startedAt: "2026-09-14T00:00:01.000Z",
+    versionSeq: 2,
+    timingQuality: "recorded",
+  };
+  const initialUser: ConversationMessage = {
+    ...message("initial_user", 1),
+    turnId: "initial_turn",
+    body: "开始",
+    occurredAt: "2026-09-14T00:00:00.500Z",
+  };
+  const beforeSteer: ConversationMessage = {
+    ...assistantMessage("before_steer", 3, "插话前的输出"),
+    turnId: "run_turn",
+    versionSeq: 3,
+    occurredAt: "2026-09-14T00:00:05.000Z",
+  };
+  const midTurn: ConversationMessage = {
+    ...message("mid_turn", 10),
+    turnId: "mid_turn",
+    versionSeq: 11,
+    body: "中途补充要求",
+    occurredAt: "2026-09-14T00:00:20.000Z",
+  };
+  const afterSteer: ConversationMessage = {
+    ...assistantMessage("after_steer", 12, "插话后的输出"),
+    turnId: "run_turn",
+    versionSeq: 12,
+    occurredAt: "2026-09-14T00:00:25.000Z",
+  };
+  const state = v2State([initialUser, beforeSteer, midTurn, afterSteer], [run]);
+  const current = buildConversationV2OnlyProjection(state, { status: "running" });
+  const sections = buildThreadRunTurnFeedSections(
+    buildThreadRunProjectionViewModel(current).mainFeedEntries,
+    current,
+  );
+
+  expect(sections.map((section) => section.kind)).toEqual(["entry", "turn", "entry", "turn"]);
+  if (sections[1]?.kind !== "turn" || sections[2]?.kind !== "entry" || sections[3]?.kind !== "turn") {
+    throw new Error("expected a mid-turn prompt to split the running attempt");
+  }
+  expect(
+    sections[1].processEntries.some(
+      (entry) => entry.kind === "timeline" && entry.item.text === "插话前的输出",
+    ),
+  ).toBe(true);
+  expect(sections[2].entry.kind === "timeline" && sections[2].entry.item.text).toBe("中途补充要求");
+  expect(sections[3].continuation).toBe(true);
+  expect(
+    sections[3].processEntries.some(
+      (entry) => entry.kind === "timeline" && entry.item.text === "插话后的输出",
+    ),
+  ).toBe(true);
+
+  const settled = buildConversationV2OnlyProjection(
+    v2State(
+      [initialUser, beforeSteer, midTurn, afterSteer],
+      [{ ...run, status: "completed", endedAt: "2026-09-14T00:00:26.000Z" }],
+    ),
+    { status: "completed" },
+  );
+  const settledSections = buildThreadRunTurnFeedSections(
+    buildThreadRunProjectionViewModel(settled).mainFeedEntries,
+    settled,
+  ).filter((section) => section.kind === "turn");
+  expect(settledSections).toHaveLength(2);
+  expect(settledSections[0]?.finalEntry?.kind === "timeline" && settledSections[0].finalEntry.item.text).toBe(
+    "插话前的输出",
+  );
+  expect(settledSections[1]?.continuation).toBe(true);
+  expect(settledSections[1]?.finalEntry?.kind === "timeline" && settledSections[1].finalEntry.item.text).toBe(
+    "插话后的输出",
+  );
 });
 
 test("keeps a directly accepted continuation out of the Feed until finalization", () => {
@@ -663,6 +810,54 @@ test("keeps the V2 order of a turn whose narrative rows left the feed skeleton",
   expect(feedEntryMessageId(turn.finalEntry!)).toBe("legacy_message_aabbcc03");
 });
 
+test("keeps a later retry below the stopped attempt for the same user prompt", () => {
+  const prompt = legacyUserItem("prompt", 1);
+  prompt.at = "2026-09-16T09:19:38.000Z";
+  const retryNotice = {
+    ...prompt,
+    id: "retry-notice",
+    sequence: 2,
+    eventType: "request.retry_scheduled" as const,
+    role: "system" as const,
+    text: "Codex 正在自动重试（1/5）",
+    runAttemptId: "cancelled-attempt",
+    at: "2026-09-16T09:19:40.000Z",
+    metadata: { activityOrigin: "sdk.api_retry" },
+  };
+  const answer = legacyAssistantItem("retry-answer", 3, "retry-attempt");
+  answer.scope = "main";
+  answer.at = "2026-09-16T09:20:10.000Z";
+  const base = projection([prompt, retryNotice, answer]);
+  base.attempts = [
+    {
+      attemptId: "cancelled-attempt",
+      phase: "execution",
+      retryIndex: 0,
+      status: "cancelled",
+      startedAt: "2026-09-16T09:19:39.000Z",
+      endedAt: "2026-09-16T09:19:50.000Z",
+    },
+    {
+      attemptId: "retry-attempt",
+      phase: "execution",
+      retryIndex: 0,
+      status: "completed",
+      startedAt: "2026-09-16T09:19:55.000Z",
+      endedAt: "2026-09-16T09:20:20.000Z",
+    },
+  ];
+
+  const sections = buildThreadRunTurnFeedSections(
+    buildThreadRunProjectionViewModel(base).mainFeedEntries,
+    base,
+  ).filter((section) => section.kind === "turn");
+
+  expect(sections.map((section) => section.attempt.attemptId)).toEqual([
+    "cancelled-attempt",
+    "retry-attempt",
+  ]);
+});
+
 function feedEntryItemIds(entry: ThreadRunProjectionMainFeedEntry): string[] {
   if (entry.kind === "tool-group") {
     return entry.entries.flatMap(feedEntryItemIds);
@@ -865,6 +1060,7 @@ test("keeps complete V2 message and tool ownership facts in the agent Feed proje
     streamKey: "message_agent_facts",
     metadata: {
       conversationV2MessageId: "message_agent_facts",
+      conversationV2ConversationId: "thread_merge",
       conversationV2TurnId: "turn_1",
       conversationV2VersionSeq: 9,
       conversationV2ContentVersion: 2,

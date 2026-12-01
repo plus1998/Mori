@@ -1,6 +1,10 @@
 import { expect, test } from "bun:test";
 import { createElement } from "react";
-import { ClarificationPanel } from "../src/renderer/ClarificationPanel";
+import {
+  buildClarificationAnswers,
+  ClarificationPanel,
+  nextClarificationMultiSelection,
+} from "../src/renderer/ClarificationPanel";
 import {
   CLARIFICATION_CUSTOM_OPTION_LABEL,
   isClarificationQuestionReady,
@@ -65,12 +69,129 @@ test("ClarificationPanel renders the AskUserQuestion surface as a Composer dock"
   expect(markup).not.toContain("下一题");
   // One-click fixed options — no secondary confirm for single-select last question.
   expect(markup).not.toContain(">确认<");
-  expect(markup).toContain(CLARIFICATION_CUSTOM_OPTION_LABEL);
+  expect(markup).toContain(">自定义说明<");
   expect(markup).toContain("（推荐）");
   expect(markup).not.toContain("(Recommended)");
   expect(markup).toContain("is-highlighted");
   expect(markup).not.toContain("is-selected");
+  expect(markup).toContain('role="radiogroup"');
+  expect(markup).toContain('role="radio"');
   expect(markup).toContain("保留审计记录");
+});
+
+test("ClarificationPanel hides freeform entry when the upstream field forbids it", () => {
+  const markup = renderLocalized(
+    createElement(ClarificationPanel, {
+      request: {
+        threadId: "thread-agy",
+        toolUseId: "agy-form-enum",
+        questions: [
+          {
+            question: "选择预设值",
+            options: [{ label: "安全" }, { label: CLARIFICATION_CUSTOM_OPTION_LABEL }],
+            allowCustom: false,
+          },
+        ],
+      },
+      variant: "dock",
+      onSubmit: () => {},
+      onDismiss: () => {},
+    }),
+    "zh-CN",
+  );
+
+  expect(markup).toContain("选择预设值");
+  expect(markup).toContain("安全");
+  expect(markup).not.toContain(CLARIFICATION_CUSTOM_OPTION_LABEL);
+  expect(markup).not.toContain("clarification-custom-input");
+  expect(markup).toContain('role="radiogroup"');
+});
+
+test("ClarificationPanel renders AGY free-text fields as a labelled input", () => {
+  const markup = renderLocalized(
+    createElement(ClarificationPanel, {
+      request: {
+        threadId: "thread-agy",
+        toolUseId: "agy-form-text",
+        questions: [
+          {
+            question: "填写补充说明",
+            options: [],
+            allowCustom: true,
+            preserveCustomText: true,
+          },
+        ],
+      },
+      variant: "dock",
+      onSubmit: () => {},
+      onDismiss: () => {},
+    }),
+    "zh-CN",
+  );
+
+  expect(markup).toContain("填写补充说明");
+  expect(markup).toContain('id="clarification-custom-agy-form-text"');
+  expect(markup).toContain('for="clarification-custom-agy-form-text"');
+  expect(markup).toContain('class="clarification-custom-input"');
+  expect(markup).not.toContain('role="radiogroup"');
+});
+
+test("ClarificationPanel renders upstream multi-select choices as checkboxes", () => {
+  const markup = renderLocalized(
+    createElement(ClarificationPanel, {
+      request: {
+        threadId: "thread-agy",
+        toolUseId: "agy-form-array",
+        questions: [
+          {
+            question: "选择多个值",
+            options: [{ label: "选项 A" }, { label: "选项 B" }, { label: "提交空列表" }],
+            multiSelect: true,
+            allowCustom: false,
+          },
+        ],
+      },
+      variant: "dock",
+      onSubmit: () => {},
+      onDismiss: () => {},
+    }),
+    "zh-CN",
+  );
+
+  expect(markup).toContain('role="group"');
+  expect(markup).toContain('role="checkbox"');
+  expect(markup).toContain('aria-checked="false"');
+  expect(markup).toContain("提交空列表");
+  expect(markup).not.toContain(CLARIFICATION_CUSTOM_OPTION_LABEL);
+});
+
+test("buildClarificationAnswers preserves AGY free text and includes its provenance", () => {
+  const answers = buildClarificationAnswers(
+    {
+      threadId: "thread-agy",
+      toolUseId: "agy-form",
+      questions: [
+        { question: "枚举", options: [{ label: "同名答案" }], allowCustom: false },
+        { question: "自由文本", options: [], allowCustom: true, preserveCustomText: true },
+        { question: "可选字段", options: [{ label: "跳过此项" }], allowCustom: true },
+      ],
+    },
+    [["同名答案"], [CLARIFICATION_CUSTOM_OPTION_LABEL], ["跳过此项"]],
+    ["同名答案", "  原样保留\n第二行  ", ""],
+  );
+
+  expect(answers).toEqual({
+    toolUseId: "agy-form",
+    selections: [["同名答案"], ["  原样保留\n第二行  "], ["跳过此项"]],
+    customInputIndices: [1],
+  });
+});
+
+test("multi-select skip and empty-list choices stay exclusive", () => {
+  expect(nextClarificationMultiSelection(["选项 A"], "跳过此项")).toEqual(["跳过此项"]);
+  expect(nextClarificationMultiSelection(["跳过此项"], "选项 B")).toEqual(["选项 B"]);
+  expect(nextClarificationMultiSelection(["选项 A"], "提交空列表")).toEqual(["提交空列表"]);
+  expect(nextClarificationMultiSelection(["提交空列表"], "提交空列表")).toEqual([]);
 });
 
 test("ClarificationPanel advances intermediate single-choice questions without a next button", () => {

@@ -33,8 +33,6 @@ import {
 } from "./codex-tool-policy.js";
 import { exploreAgentDescription, exploreAgentPrompt } from "./prompts/explore.js";
 import { isThreadSubagentRoleEnabledForCodex } from "./subagent-availability.js";
-import { appendV4aTeachingToPrompt } from "./v4a-teaching.js";
-import { isV4aTeachingEnabled } from "./v4a-teaching-flags.js";
 
 /** Reserved Codex role id for the editable Explore roster entry. */
 export const CODEX_EXPLORE_ROLE_ID = "explore";
@@ -189,6 +187,7 @@ export function withCodexNativeImageView(
 }
 
 export interface SyncedCodexRole {
+  candidateModelId?: string;
   agentKey: string;
   roleId: string;
   rolePath: string;
@@ -298,7 +297,6 @@ export async function syncOrchestrationAgentsToCodexRoles(
         secretsToRedact,
         mcpVisibility,
         input.mcpServers ?? [],
-        isV4aTeachingEnabled(exploreAgent),
         exploreToolPolicy,
         input.resolveSupportsImageInput?.(exploreAgent!.modelRef),
       ),
@@ -361,6 +359,7 @@ export async function syncOrchestrationAgentsToCodexRoles(
       description: draft.description,
       configFile: rolePath,
       modelId: draft.modelId,
+      ...(draft.candidateModelId ? { candidateModelId: draft.candidateModelId } : {}),
       providerId: draft.providerId,
       ...(draft.apiCompat && { apiCompat: draft.apiCompat }),
       sandboxMode: draft.sandboxMode,
@@ -678,6 +677,7 @@ function isNodeError(error: unknown): error is NodeJS.ErrnoException {
 }
 
 export function buildCodexRoleToml(input: {
+  candidateModelId?: string;
   roleId: string;
   description: string;
   developerInstructions: string;
@@ -685,6 +685,7 @@ export function buildCodexRoleToml(input: {
   providerId: string;
   apiCompat?: CodexGatewayApiCompat;
   reasoningEffort?: string;
+  serviceTier?: "fast" | "ultrafast" | "default";
   supportsImageInput?: boolean;
   toolPolicy: EcoToolPolicy;
   mcpVisibility?: Readonly<Record<string, CodexMcpServerVisibilityOverride>>;
@@ -694,10 +695,9 @@ export function buildCodexRoleToml(input: {
   const isBuiltInOpenAi = input.providerId === CODEX_BUILT_IN_OPENAI_PROVIDER_ID;
   const modelValue = isBuiltInOpenAi
     ? input.modelId
-    : buildCodexGatewayModelAlias(input.providerId, input.modelId, input.apiCompat);
-  // Role configs inherit config.toml's global `model_provider = "eco_*"` default, so the
-  // built-in OpenAI route must be pinned to Codex's own provider here too — otherwise the
-  // role's official-subscription model would be sent to eco-gateway as a route miss (404).
+    : buildCodexGatewayModelAlias(input.providerId, input.modelId, input.apiCompat, input.candidateModelId);
+  // Every role pins its selected provider explicitly instead of inheriting the
+  // parent runtime's provider. ChatGPT Login uses the built-in OpenAI route.
   const modelProviderValue = isBuiltInOpenAi
     ? CODEX_BUILT_IN_OPENAI_PROVIDER_ID
     : buildCodexModelProviderSlug(input.providerId);
@@ -713,6 +713,9 @@ export function buildCodexRoleToml(input: {
   ];
   if (permission.web_search) {
     lines.push(`web_search = ${tomlString(permission.web_search)}`);
+  }
+  if (isBuiltInOpenAi) {
+    lines.push(`service_tier = ${tomlString(input.serviceTier ?? "default")}`);
   }
   if (input.reasoningEffort) {
     lines.push(`model_reasoning_effort = ${tomlString(input.reasoningEffort)}`);
@@ -767,6 +770,7 @@ export function codexRoleSyncContainsSecret(value: string, secrets: readonly str
 }
 
 interface BuiltCodexRole {
+  candidateModelId?: string;
   description: string;
   toml: string;
   modelId: string;
@@ -799,17 +803,20 @@ function buildCodexRole(
     toolPolicy: cloneEcoToolPolicy(toolPolicy),
     description,
     modelId,
+    ...(agent.modelRef.candidateModelId ? { candidateModelId: agent.modelRef.candidateModelId } : {}),
     providerId,
     ...(apiCompat && { apiCompat }),
     toml: buildCodexRoleToml({
       roleId,
       description,
       developerInstructions,
+      ...(agent.modelRef.candidateModelId ? { candidateModelId: agent.modelRef.candidateModelId } : {}),
       modelId: redactKnownSecrets(modelId, secretsToRedact),
       providerId: redactKnownSecrets(providerId, secretsToRedact),
       ...(apiCompat && { apiCompat }),
       ...(supportsImageInput !== undefined && { supportsImageInput }),
       ...withCodexReasoningEffort(agent.modelRef.thinkingEffort),
+      ...(agent.modelRef.serviceTier ? { serviceTier: agent.modelRef.serviceTier } : {}),
       toolPolicy,
       mcpVisibility,
       mcpServers,
@@ -822,7 +829,6 @@ function buildExploreCodexRole(
   secretsToRedact: readonly string[],
   mcpVisibility: Readonly<Record<string, CodexMcpServerVisibilityOverride>>,
   mcpServers: readonly CodexMcpServerForConfigSync[],
-  v4aTeachingEnabled = false,
   toolPolicy: EcoToolPolicy = BUILTIN_EXPLORE_TOOL_POLICY,
   supportsImageInput?: boolean,
 ): BuiltCodexRole {
@@ -830,25 +836,25 @@ function buildExploreCodexRole(
   const providerId = requireProviderId(modelRef.providerId, CODEX_EXPLORE_ROLE_ID);
   const apiCompat = resolveCodexRoleApiCompat(modelRef.apiCompat, CODEX_EXPLORE_ROLE_ID);
   const description = redactKnownSecrets(exploreAgentDescription, secretsToRedact);
-  const developerInstructions = redactKnownSecrets(
-    appendV4aTeachingToPrompt(exploreAgentPrompt, v4aTeachingEnabled),
-    secretsToRedact,
-  );
+  const developerInstructions = redactKnownSecrets(exploreAgentPrompt, secretsToRedact);
   return {
     sandboxMode: toolPolicy.sandboxMode,
     toolPolicy: cloneEcoToolPolicy(toolPolicy),
     description,
     modelId,
+    ...(modelRef.candidateModelId ? { candidateModelId: modelRef.candidateModelId } : {}),
     providerId,
     ...(apiCompat && { apiCompat }),
     toml: buildCodexRoleToml({
       roleId: CODEX_EXPLORE_ROLE_ID,
       description,
       developerInstructions,
+      ...(modelRef.candidateModelId ? { candidateModelId: modelRef.candidateModelId } : {}),
       modelId: redactKnownSecrets(modelId, secretsToRedact),
       providerId: redactKnownSecrets(providerId, secretsToRedact),
       ...(apiCompat && { apiCompat }),
       ...withCodexReasoningEffort(modelRef.thinkingEffort),
+      ...(modelRef.serviceTier ? { serviceTier: modelRef.serviceTier } : {}),
       ...(supportsImageInput !== undefined && { supportsImageInput }),
       toolPolicy,
       mcpVisibility,
@@ -915,7 +921,7 @@ function buildDeveloperInstructions(
   template: EcoAgentTemplateConfig,
   _roleId: string,
 ): string {
-  return appendV4aTeachingToPrompt(template.prompt.trim(), isV4aTeachingEnabled(agent));
+  return template.prompt.trim();
 }
 
 function resolveEffectiveAgentToolPolicy(

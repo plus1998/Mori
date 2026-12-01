@@ -1,49 +1,7 @@
-import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { execFile } from "node:child_process";
 import { resolveCursorAgentExecutable } from "@eco/runtime";
 import { resolveCodexExecutable } from "./codex-runtime-run";
-import { readCliVersionOutput } from "./packaged-runtime-executables";
-
-const requireFromHere = createRequire(import.meta.url);
-
-function readPackageJsonVersion(pkgPath: string, expectedName?: string): string | undefined {
-  try {
-    const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as { name?: string; version?: string };
-    if (expectedName && pkg.name !== expectedName) return undefined;
-    return pkg.version?.trim() || undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * Resolve an npm package version via Node module resolution, then fall back to
- * `apps/desktop/node_modules/<name>/package.json` (same `../..` root as other main helpers).
- * Do not use `../../..` — from `src/main` or bundled `dist/main` that lands on `apps/`, not desktop.
- */
-function readLocalNpmPackageVersion(packageName: string): string | undefined {
-  try {
-    const entry = requireFromHere.resolve(packageName);
-    let dir = path.dirname(entry);
-    for (let i = 0; i < 8; i += 1) {
-      const version = readPackageJsonVersion(path.join(dir, "package.json"), packageName);
-      if (version) return version;
-      const parent = path.dirname(dir);
-      if (parent === dir) break;
-      dir = parent;
-    }
-  } catch {
-    // fall through to relative node_modules
-  }
-
-  const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-  return readPackageJsonVersion(
-    path.join(appRoot, "node_modules", ...packageName.split("/"), "package.json"),
-    packageName,
-  );
-}
+import { readCliVersionOutput, readCliVersionOutputAsync } from "./packaged-runtime-executables";
 
 export function getCodexVersion(): string | undefined {
   const executable = resolveCodexExecutable();
@@ -51,14 +9,65 @@ export function getCodexVersion(): string | undefined {
   return readCliVersionOutput(executable);
 }
 
-export function getClaudeVersion(): string | undefined {
-  return readLocalNpmPackageVersion("@anthropic-ai/claude-agent-sdk");
+export function getClaudeVersion(executable: string | undefined): string | undefined {
+  return executable ? readCliVersionOutput(executable) : undefined;
+}
+
+export async function getClaudeVersionAsync(executable: string | undefined): Promise<string | undefined> {
+  if (!executable) return undefined;
+  const result = await readCliVersionOutputAsync(executable);
+  return result.ok ? result.version : undefined;
+}
+
+export async function getAntigravityVersionAsync(executable: string | undefined): Promise<string | undefined> {
+  if (!executable) return undefined;
+  const result = await readCliVersionOutputAsync(executable);
+  return result.ok ? result.version : undefined;
+}
+
+function whichAsync(name: string, env: NodeJS.ProcessEnv): Promise<string | undefined> {
+  const command = process.platform === "win32" ? "where.exe" : "which";
+  return new Promise((resolve) => {
+    try {
+      execFile(
+        command,
+        [name],
+        { encoding: "utf8", env, timeout: 5_000, windowsHide: true },
+        (error, stdout) => {
+          if (error) {
+            resolve(undefined);
+            return;
+          }
+          const first = String(stdout ?? "")
+            .split(/\r?\n/)
+            .map((line) => line.trim())
+            .find(Boolean);
+          resolve(first || undefined);
+        },
+      );
+    } catch {
+      resolve(undefined);
+    }
+  });
 }
 
 export function getCursorVersion(): string | undefined {
   try {
     const executable = resolveCursorAgentExecutable();
     return readCliVersionOutput(executable);
+  } catch {
+    return undefined;
+  }
+}
+
+export async function getCursorVersionAsync(): Promise<string | undefined> {
+  try {
+    let executable = resolveCursorAgentExecutable(undefined, { which: () => undefined });
+    if (executable === "agent") {
+      executable = (await whichAsync("agent", process.env)) ?? "agent";
+    }
+    const result = await readCliVersionOutputAsync(executable);
+    return result.ok ? result.version : undefined;
   } catch {
     return undefined;
   }

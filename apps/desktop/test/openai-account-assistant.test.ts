@@ -57,6 +57,18 @@ function runFill(field: "email" | "password" | "code", value: string, inputs: Ar
   return { filled, elements };
 }
 
+test("Claude Login fill is restricted to official sign-in pages and the current document", () => {
+  expect(isAccountLoginPage("https://claude.ai/login?returnTo=%2Foauth", "claude")).toBe(true);
+  expect(isAccountLoginPage("https://claude.com/oauth/authorize", "claude")).toBe(true);
+  for (const url of ["https://claude.ai/new", "https://claude.ai.example.test/login", "https://auth.openai.com/login", "http://claude.ai/login"]) {
+    expect(isAccountLoginPage(url, "claude")).toBe(false);
+  }
+  expect(isAccountLoginPage("https://claude.ai/login")).toBe(false);
+  const script = accountLoginFillScript("email", "fixture@example.test", "https://claude.ai", "/login");
+  expect(vm.runInNewContext(script, { location: { origin: "https://example.test", pathname: "/login" } })).toBe(false);
+  expect(vm.runInNewContext(script, { location: { origin: "https://claude.ai", pathname: "/new" } })).toBe(false);
+});
+
 test("fill skips hidden and disabled fields, preserves literal passwords, and does not submit", () => {
   const value = 'password " \\ ${literal}';
   const { filled, elements } = runFill("password", value, [{ visible: false }, { disabled: true }, {}]);
@@ -81,14 +93,14 @@ function renderAssistant(state: OpenAIAccountAssistantState, locale: "zh-CN" | "
 }
 
 const filledState = {
-  accountId: "oa_test", name: "Test", email: "a@example.test", hasPassword: true, hasPickupUrl: true,
+  accountId: "oa_test", target: "codex", name: "Test", email: "a@example.test", hasPassword: true, hasPickupUrl: true,
   pickupHost: "pickup.test", hasTwoFactorSecret: true, code: "012345", remainingSeconds: 9,
   loginRemainingSeconds: 599, canFill: true, hasLoginWindow: true, pinned: true,
 } satisfies OpenAIAccountAssistantState;
 
 // The profile the account has not filled in yet: every row falls back to its empty-state copy.
 const emptyState = {
-  accountId: "oa_test", name: "Test", hasPassword: false, hasPickupUrl: false, hasTwoFactorSecret: false,
+  accountId: "oa_test", target: "web", name: "Test", hasPassword: false, hasPickupUrl: false, hasTwoFactorSecret: false,
   canFill: false, hasLoginWindow: false, pinned: false,
 } satisfies OpenAIAccountAssistantState;
 
@@ -143,7 +155,9 @@ test("profile presence identifies saved fields without exposing their values", (
 });
 
 test("the login helper window title follows the app locale", () => {
-  expect(translateCatalog("zh-CN", "assistant.windowTitle")).toBe("ChatGPT Login 助手");
-  expect(translateCatalog("en-US", "assistant.windowTitle")).toBe("ChatGPT Login helper");
+  expect(renderAssistant(filledState, "zh-CN")).toContain("Codex 登录助手");
+  expect(renderAssistant(filledState, "en-US")).toContain("Codex login helper");
+  expect(renderAssistant(emptyState, "zh-CN")).toContain("ChatGPT Web 登录助手");
+  expect(renderAssistant(emptyState, "en-US")).toContain("ChatGPT Web login helper");
   expect(translateCatalog("en-US", "assistant.inboxWindowTitle", { name: "Test" })).toBe("Inbox · Test");
 });

@@ -1,6 +1,7 @@
 import {
   AudioLines,
   Palette,
+  Play,
   ArrowLeft,
   ArrowRight,
   Camera,
@@ -17,24 +18,32 @@ import {
   MousePointer2,
   TextSelect,
   Columns2,
+  AppWindow,
+  Hand,
+  Sparkles,
 } from "lucide-react";
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { type BrowserViewState, normalizeBrowserNavigateUrl } from "../shared/browser";
+import { MORI_BROWSER_SCOPE_ID, type BrowserViewState, resolveBrowserNavigateTarget } from "../shared/browser";
 import { BrowserViewportControls } from "./BrowserViewportControls";
 import { BrowserDownloadsPanel } from "./BrowserDownloadsPanel";
+import { BrowserPanelOverlay } from "./BrowserPanelOverlay";
 import { BrowserWebviewViewportMarker } from "./BrowserWebviewViewportMarker";
 import { useBrowserInstanceIds } from "./browser-state-store";
 import type { TaskPanelHomeTool } from "./task-panel-tabs";
-import { insertBrowserSelection } from "./browser-selection-events";
+import { insertBrowserSelection, MORI_BROWSER_ATTACH_EVENT } from "./browser-selection-events";
 import { formatIpcInvokeError } from "./AppMessage";
 import { BrowserAddressInput, browserAddressDisplayValue } from "./BrowserAddressInput";
 import { showBrowserScreenshot } from "./browser-screenshot-events";
 import { BrowserToolbarMenu, type BrowserToolbarMenuItem } from "./BrowserToolbarMenu";
 
+import "./browser-window.css";
+
 const ICON_SIZE = 15;
 
 export interface BrowserPanelProps {
+  standalone?: boolean;
+  hideProjectTools?: boolean;
   /** True when this browser task-panel tab is the active pane. */
   active: boolean;
   /** A split's secondary pane stays visible without taking the focused browser. */
@@ -52,7 +61,7 @@ export interface BrowserPanelProps {
  * {@link browserWebviewPool} in {@link BrowserWebviewLayer}; this panel only
  * publishes viewport bounds via {@link BrowserWebviewViewportMarker}.
  */
-export function BrowserPanel({ active, visible = active, browserId, onOpenTool, onToggleSplit, split, splitBusy }: BrowserPanelProps) {
+export function BrowserPanel({ active, visible = active, browserId, onOpenTool, onToggleSplit, split, splitBusy, standalone = false, hideProjectTools = false }: BrowserPanelProps) {
   const { t } = useTranslation();
   const toolHomeTitleId = `browser-tool-home-title-${browserId}`;
   const [state, setState] = useState<BrowserViewState | undefined>();
@@ -77,30 +86,34 @@ export function BrowserPanel({ active, visible = active, browserId, onOpenTool, 
   const selectionRequest = useRef(0);
   const addressInputId = useId();
   const [addressMenuOpen, setAddressMenuOpen] = useState(false);
+  const [windowError, setWindowError] = useState<string>();
+  const [movingWindow, setMovingWindow] = useState(false);
   /** Main drops a closed browser from its guest list — never focus a page that is gone. */
   const liveBrowserIds = useBrowserInstanceIds();
-  const browserLive = liveBrowserIds.includes(browserId);
-
-  const instance = state?.instances.find((item) => item.id === browserId);
+  const instance = state?.allInstances.find((item) => item.id === browserId);
+  const browserLive = standalone ? Boolean(instance) : liveBrowserIds.includes(browserId);
+  const inOtherWindow = Boolean(instance?.windowed && !standalone);
   const downloads = instance?.downloads;
   const viewportControlsVisible = showViewportControls ?? Boolean(instance?.viewport);
   const displayUrl = instance?.url ?? "about:blank";
   const canGoBack = instance?.canGoBack ?? false;
   const canGoForward = instance?.canGoForward ?? false;
   const isLoading = instance?.isLoading ?? false;
+  const isMoriBrowser = instance?.threadId === MORI_BROWSER_SCOPE_ID;
+  const moriBusy = isMoriBrowser && state?.moriBrowserActive;
   const showToolHome = instance !== undefined && !isLoading && displayUrl === "about:blank";
 
   useEffect(() => {
     void window.eco?.getBrowserState?.().then((next) => {
       setState(next);
-      const url = next.instances.find((i) => i.id === browserId)?.url;
+      const url = next.allInstances.find((i) => i.id === browserId)?.url;
       if (url === undefined) return;
       setAddress(url === "about:blank" ? "" : url);
     });
   }, [browserId]);
 
   useEffect(() => {
-    if (!active || !browserLive) {
+    if (!active || !browserLive || standalone || inOtherWindow) {
       return;
     }
     void window.eco?.browserFocus?.({ browserId, reveal: true });
@@ -109,7 +122,7 @@ export function BrowserPanel({ active, visible = active, browserId, onOpenTool, 
         setState(next);
       }
     });
-  }, [active, browserId, browserLive]);
+  }, [active, browserId, browserLive, standalone, inOtherWindow]);
 
   useEffect(() => {
     const unsubscribe = window.eco?.onBrowserStateChanged?.((next) => {
@@ -118,7 +131,7 @@ export function BrowserPanel({ active, visible = active, browserId, onOpenTool, 
         return;
       }
       if (!addressMenuOpen && document.activeElement?.id !== addressInputId) {
-        const url = next.instances.find((i) => i.id === browserId)?.url;
+        const url = next.allInstances.find((i) => i.id === browserId)?.url;
         if (url === undefined) return;
         setAddress(url === "about:blank" ? "" : url);
       }
@@ -128,14 +141,14 @@ export function BrowserPanel({ active, visible = active, browserId, onOpenTool, 
 
   async function submitAddress(event: FormEvent) {
     event.preventDefault();
-    const url = normalizeBrowserNavigateUrl(address);
+    const url = resolveBrowserNavigateTarget(address);
     if (!url || !window.eco?.browserNavigate) {
       return;
     }
     event.currentTarget.querySelector("input")?.blur();
     const next = await window.eco.browserNavigate({ url, reveal: true, browserId });
     setState(next);
-    const shown = next.instances.find((i) => i.id === browserId)?.url;
+    const shown = next.allInstances.find((i) => i.id === browserId)?.url;
     if (shown === undefined) return;
     setAddress(shown === "about:blank" ? "" : shown);
   }
@@ -201,7 +214,23 @@ export function BrowserPanel({ active, visible = active, browserId, onOpenTool, 
     }
   }
 
+  async function moveWindow(windowed: boolean) {
+    if (movingWindow) return;
+    setMovingWindow(true);
+    setWindowError(undefined);
+    try {
+      if (!window.eco) throw new Error(t("browser.selection.unavailable"));
+      await window.eco.browserSetWindowed(browserId, windowed);
+    }
+    catch (error) { setWindowError(formatIpcInvokeError(error)); }
+    finally { setMovingWindow(false); }
+  }
+
   const toolbarMenuItems: BrowserToolbarMenuItem[] = [
+    ...(!instance?.presentationLocked ? [{
+      id: "window", label: t(standalone ? "browser.window.dock" : "browser.window.detach"), icon: <AppWindow size={ICON_SIZE} />,
+      disabled: movingWindow || !instance, onSelect: () => void moveWindow(!standalone),
+    }] : []),
     ...(toolbarMenu?.compactNav ? [
       { id: "back", label: t("browser.back"), icon: <ArrowLeft size={ICON_SIZE} />, disabled: !canGoBack, onSelect: () => void window.eco?.browserGoBack?.(browserId) },
       { id: "forward", label: t("browser.forward"), icon: <ArrowRight size={ICON_SIZE} />, disabled: !canGoForward, onSelect: () => void window.eco?.browserGoForward?.(browserId) },
@@ -224,6 +253,16 @@ export function BrowserPanel({ active, visible = active, browserId, onOpenTool, 
       active: Boolean(split), disabled: splitBusy ?? false, onSelect: onToggleSplit,
     }] : []),
   ];
+
+  if (inOtherWindow) return (
+    <div className="browser-panel browser-window-placeholder" role="status">
+      <AppWindow size={28} />
+      <p>{t("browser.window.opened")}</p>
+      <button type="button" onClick={() => void window.eco?.browserFocus({ browserId })}>{t("browser.window.focus")}</button>
+      {!instance?.presentationLocked ? <button type="button" disabled={movingWindow} onClick={() => void moveWindow(false)}>{t("browser.window.dock")}</button> : null}
+      {windowError ? <p role="alert">{windowError}</p> : null}
+    </div>
+  );
 
   return (
     <div className="browser-panel" aria-label={t("browser.title")}>
@@ -292,6 +331,21 @@ export function BrowserPanel({ active, visible = active, browserId, onOpenTool, 
           />
         </form>
         <div className="browser-panel-actions">
+          {isMoriBrowser && (!standalone || moriBusy) ? (
+            <button type="button" className="browser-panel-icon-btn"
+              aria-label={t(moriBusy ? "moriUi.moriAssistant.browserTakeover" : "moriUi.moriAssistant.browserHandoff")}
+              title={t(moriBusy ? "moriUi.moriAssistant.browserTakeover" : "moriUi.moriAssistant.browserHandoff")}
+              disabled={!moriBusy && (showToolHome || !state?.agentIntegrationEnabled)}
+              onClick={() => {
+                if (moriBusy) {
+                  void window.eco?.moriAssistantCancel().catch(error => setSelectionError(formatIpcInvokeError(error)));
+                } else {
+                  window.dispatchEvent(new CustomEvent(MORI_BROWSER_ATTACH_EVENT, { detail: browserId }));
+                }
+              }}>
+              {moriBusy ? <Hand size={ICON_SIZE} aria-hidden /> : <Sparkles size={ICON_SIZE} aria-hidden />}
+            </button>
+          ) : null}
           <button
             type="button"
             className="browser-panel-icon-btn"
@@ -349,11 +403,16 @@ export function BrowserPanel({ active, visible = active, browserId, onOpenTool, 
           {t("browser.screenshotFailed", { error: screenshotError })}
         </div>
       ) : null}
-      {showDownloads ? <BrowserDownloadsPanel browserId={browserId} files={downloads ?? []} /> : null}
+      {windowError ? <div className="browser-viewport-error" role="alert">{windowError}</div> : null}
+      {visible && (showDownloads || selecting === "element") ? (
+        <BrowserPanelOverlay browserId={browserId}>
+          {showDownloads ? <BrowserDownloadsPanel browserId={browserId} files={downloads ?? []} onClose={() => setShowDownloads(false)} /> : null}
+          {selecting === "element" ? <div className="browser-selection-hint" role="status">{t("browser.selection.hint")}</div> : null}
+        </BrowserPanelOverlay>
+      ) : null}
       {viewportControlsVisible ? (
         <BrowserViewportControls browserId={browserId} viewport={instance?.viewport} onChange={setState} />
       ) : null}
-      {selecting === "element" ? <div className="browser-selection-hint" role="status">{t("browser.selection.hint")}</div> : null}
       {selectionError ? <div className="browser-viewport-error" role="alert">{selectionError}</div> : null}
       {instance?.viewportError ? (
         <div className="browser-viewport-error" role="alert">
@@ -361,7 +420,7 @@ export function BrowserPanel({ active, visible = active, browserId, onOpenTool, 
         </div>
       ) : null}
       <div className="browser-panel-content">
-        {showToolHome ? (
+        {showToolHome && !hideProjectTools && !isMoriBrowser ? (
           <section
             className="task-panel-home-actions browser-panel-tool-home"
             aria-labelledby={toolHomeTitleId}
@@ -390,6 +449,10 @@ export function BrowserPanel({ active, visible = active, browserId, onOpenTool, 
             <button type="button" onClick={() => onOpenTool(browserId, "speechGeneration")}>
               <AudioLines size={17} aria-hidden />
               <span>{t("settings.tts.title")}</span>
+            </button>
+            <button type="button" onClick={() => onOpenTool(browserId, "startupScripts")}>
+              <Play size={17} aria-hidden />
+              <span>{t("startupScripts.title")}</span>
             </button>
           </section>
         ) : null}

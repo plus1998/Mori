@@ -1,10 +1,14 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createCipheriv, createHash, randomBytes, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { MoriAssistantSnapshot } from "../shared/mori-assistant";
+import { downloadWechatImage, WECHAT_CDN_BASE, type WechatInboundImage } from "./mori-assistant-wechat-image";
 import { MoriWechatTyping, type WechatTypingDiagnostic } from "./mori-assistant-wechat-typing";
+import { PromptImageFileStore, PROMPT_IMAGE_UPLOAD_MAX_BYTES as MAX_IMAGE_BYTES, type PersistedPromptImage } from "./prompt-image-file-store";
 
 const BASE = "https://ilinkai.weixin.qq.com";
+const TEXT_ITEM_TYPE = 1;
+const IMAGE_ITEM_TYPE = 2;
 function pause(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
     const done = () => {
@@ -22,15 +26,41 @@ interface WechatMessage {
   userId: string;
   contextToken: string;
   text: string;
+  images?: WechatInboundImage[];
   status: "queued" | "running" | "done" | "failed";
   error?: string;
 }
+export interface WechatNotificationMedia {
+  /** Absolute local image path. */
+  path?: string;
+  /** HTTP(S) image URL. */
+  url?: string;
+}
+export interface WechatNotification {
+  text?: string;
+  image?: WechatNotificationMedia;
+  /** Host-owned cancellation guard for a manual completion subscription. */
+  followThreadId?: string;
+  followRequestId?: string;
+}
+type WechatItem = {
+  type: number;
+  text_item?: { text: string };
+  image_item?: {
+    media: { encrypt_query_param: string; aes_key: string; encrypt_type: number };
+    mid_size: number;
+  };
+};
 interface WechatOutbox {
   id: string;
   userId: string;
   contextToken: string;
   text: string;
+  itemList?: WechatItem[];
+  sentItemCount?: number;
   error?: string;
+  followThreadId?: string;
+  followRequestId?: string;
 }
 interface WechatState {
   sentNotificationIds?: string[];
@@ -77,31 +107,55 @@ export class MoriAssistantWechat {
   private typing: MoriWechatTyping | undefined;
   private waitingForInput = false;
   private feedbackError: string | undefined;
+  private readonly imageStore: PromptImageFileStore;
+  private readonly enqueueWork = new Map<string, Promise<void>>();
+  private readonly outboxControllers = new Map<string, AbortController>();
   status: MoriAssistantSnapshot["wechat"] = { status: "disconnected" };
   constructor(
     private readonly file: string,
     private readonly deps: {
       changed(): void;
-      receive(text: string, id: string): Promise<string>;
+      receive(text: string, id: string, images: PersistedPromptImage[]): Promise<string>;
       respondIfPending?(text: string): Promise<boolean>;
+      canSendFollowNotification?(threadId: string, requestId: string | undefined): boolean;
       typingDiagnostic?: WechatTypingDiagnostic;
     },
-  ) {}
+  ) {
+    this.imageStore = new PromptImageFileStore(path.dirname(file));
+  }
 
   async load(): Promise<void> {
     try {
       const state = JSON.parse(await fs.readFile(this.file, "utf8")) as WechatState;
       if (!Array.isArray(state.inbox) || !Array.isArray(state.outbox) || typeof state.cursor !== "string")
         throw new Error("微信连接状态文件无效，原文件已保留。");
+      if (
+        state.outbox.some(
+          (item) =>
+            !item ||
+            typeof item !== "object" ||
+            typeof item.id !== "string" ||
+            typeof item.userId !== "string" ||
+            typeof item.contextToken !== "string" ||
+            typeof item.text !== "string" ||
+            (item.itemList !== undefined && !Array.isArray(item.itemList)) ||
+            (item.sentItemCount !== undefined &&
+              (!Number.isSafeInteger(item.sentItemCount) || item.sentItemCount < 0)),
+        )
+      )
+        throw new Error("微信待发送通知无效，原文件已保留。");
       if (state.sentNotificationIds !== undefined && (!Array.isArray(state.sentNotificationIds) || state.sentNotificationIds.some(id => typeof id !== "string")))
         throw new Error("微信通知回执无效，原文件已保留。");
       if (state.baseUrl) validateWechatBaseUrl(state.baseUrl);
       this.state = state;
-      for (const message of this.state.inbox)
+      for (const message of this.state.inbox) {
+        if (message.text === "[此消息没有可处理的文字]") message.text = "";
         if (message.status === "running") {
           message.status = "failed";
           message.error = "应用退出中断了处理；为避免重复执行任务，请重新发送指令。";
+          delete message.images;
         }
+      }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
@@ -168,6 +222,110 @@ export class MoriAssistantWechat {
         `微信返回错误 ${value.ret || value.errcode}：${typeof value.errmsg === "string" ? value.errmsg : "请求未成功"}`,
       );
     return value;
+  }
+
+  private imageMimeType(value: string): string {
+    const ext = path.extname(value).toLowerCase();
+    if (ext === ".jpg" || ext === ".jpeg") return "image/jpeg";
+    if (ext === ".png") return "image/png";
+    if (ext === ".gif") return "image/gif";
+    if (ext === ".webp") return "image/webp";
+    if (ext === ".bmp") return "image/bmp";
+    throw new Error("微信图片只支持 PNG、JPEG、GIF、WEBP 或 BMP。");
+  }
+
+  private async readImage(media: WechatNotificationMedia): Promise<{ bytes: Buffer; mimeType: string }> {
+    const local = media.path?.trim();
+    const remote = media.url?.trim();
+    if ((local ? 1 : 0) + (remote ? 1 : 0) !== 1)
+      throw new Error("微信图片必须提供一个绝对路径或图片 URL。");
+    if (local) {
+      if (!path.isAbsolute(local)) throw new Error("微信图片路径必须是绝对路径。");
+      const mimeType = this.imageMimeType(local);
+      const stat = await fs.stat(local);
+      if (!stat.isFile()) throw new Error("微信图片路径不是文件。");
+      if (stat.size > MAX_IMAGE_BYTES) throw new Error("微信图片不能超过 20 MB。");
+      return { bytes: await fs.readFile(local), mimeType };
+    }
+    if (!remote) throw new Error("微信图片必须提供一个绝对路径或图片 URL。");
+    const url = new URL(remote);
+    if (url.protocol !== "https:" && url.protocol !== "http:")
+      throw new Error("微信图片 URL 必须使用 HTTP 或 HTTPS。");
+    const response = await fetch(url, { signal: AbortSignal.timeout(30_000) });
+    if (!response.ok) throw new Error(`微信图片下载失败（HTTP ${response.status}）。`);
+    const bytes = Buffer.from(await response.arrayBuffer());
+    if (bytes.length > MAX_IMAGE_BYTES) throw new Error("微信图片不能超过 20 MB。");
+    const headerType = response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
+    const mimeType =
+      headerType && /^image\/(?:png|jpe?g|gif|webp|bmp)$/.test(headerType)
+        ? headerType === "image/jpg" ? "image/jpeg" : headerType
+        : this.imageMimeType(url.pathname);
+    return { bytes, mimeType };
+  }
+
+  private async uploadImage(media: WechatNotificationMedia, userId: string): Promise<WechatItem> {
+    const { bytes } = await this.readImage(media);
+    const rawSize = bytes.length;
+    const cipherSize = Math.ceil((rawSize + 1) / 16) * 16;
+    const fileKey = randomBytes(16).toString("hex");
+    const aesKey = randomBytes(16);
+    const upload = await this.api("/ilink/bot/getuploadurl", {
+      filekey: fileKey,
+      media_type: 1,
+      to_user_id: userId,
+      rawsize: rawSize,
+      rawfilemd5: createHash("md5").update(bytes).digest("hex"),
+      filesize: cipherSize,
+      no_need_thumb: true,
+      aeskey: aesKey.toString("hex"),
+      base_info: { channel_version: "2.4.8", bot_agent: "Mori/1" },
+    });
+    const uploadFullUrl = typeof upload.upload_full_url === "string" ? upload.upload_full_url.trim() : "";
+    const uploadParam = typeof upload.upload_param === "string" ? upload.upload_param : "";
+    const uploadUrl =
+      uploadFullUrl ||
+      (uploadParam
+        ? `${WECHAT_CDN_BASE}/upload?encrypted_query_param=${encodeURIComponent(uploadParam)}&filekey=${encodeURIComponent(fileKey)}`
+        : "");
+    if (!uploadUrl) throw new Error("微信没有返回图片上传地址。");
+    const cipher = createCipheriv("aes-128-ecb", aesKey, null);
+    const encrypted = Buffer.concat([cipher.update(bytes), cipher.final()]);
+    let downloadParam = "";
+    let lastError: unknown;
+    for (let attempt = 0; attempt < 3 && !downloadParam; attempt++) {
+      try {
+        const response = await fetch(uploadUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/octet-stream" },
+          body: encrypted,
+          signal: AbortSignal.timeout(30_000),
+        });
+        if (!response.ok) {
+          const detail = response.headers.get("x-error-message") || `HTTP ${response.status}`;
+          if (response.status >= 400 && response.status < 500)
+            throw Object.assign(new Error(`微信图片上传失败：${detail}`), { retryable: false });
+          throw new Error(`微信图片上传暂时失败：${detail}`);
+        }
+        downloadParam = response.headers.get("x-encrypted-param")?.trim() ?? "";
+        if (!downloadParam) throw new Error("微信图片上传响应缺少下载参数。");
+      } catch (error) {
+        lastError = error;
+        if (attempt === 2 || (error as { retryable?: boolean }).retryable === false) throw error;
+      }
+    }
+    if (!downloadParam) throw lastError instanceof Error ? lastError : new Error("微信图片上传失败。");
+    return {
+      type: IMAGE_ITEM_TYPE,
+      image_item: {
+        media: {
+          encrypt_query_param: downloadParam,
+          // Match Tencent/ClawBot's outgoing media encoding: base64 of the hex key.
+          aes_key: Buffer.from(aesKey.toString("hex")).toString("base64"),
+          encrypt_type: 1,
+        },
+        mid_size: encrypted.length,
+      },
+    };
   }
 
   async bind(): Promise<void> {
@@ -304,6 +462,7 @@ export class MoriAssistantWechat {
               type: number;
               text_item?: { text?: string };
               voice_item?: { text?: string };
+              image_item?: WechatInboundImage;
             }>;
           };
           const messageId = msg.message_id ?? msg.msg_id;
@@ -316,15 +475,20 @@ export class MoriAssistantWechat {
             continue;
           const id = String(messageId);
           if (this.state.inbox.some((item) => item.id === id)) continue;
-          const text = (msg.item_list ?? [])
-            .map((item) => item.text_item?.text ?? item.voice_item?.text ?? "")
-            .filter(Boolean)
+          const items = Array.isArray(msg.item_list) ? msg.item_list : [];
+          const text = items
+            .map((item) => item?.text_item?.text ?? item?.voice_item?.text)
+            .filter((value): value is string => typeof value === "string" && Boolean(value.trim()))
             .join("\n");
+          const images = items
+            .filter((item) => item?.type === IMAGE_ITEM_TYPE)
+            .map((item) => item.image_item ?? {});
           this.state.inbox.push({
             id,
             userId: msg.from_user_id,
             contextToken: msg.context_token,
-            text: text || "[此消息没有可处理的文字]",
+            text,
+            ...(images.length ? { images } : {}),
             status: "queued",
           });
         }
@@ -333,7 +497,8 @@ export class MoriAssistantWechat {
         await this.save(); // Cursor and inbound queue are committed together before processing.
         if (this.draining && this.deps.respondIfPending) {
           for (const message of this.state.inbox) {
-            if (message.status !== "queued") continue;
+            // A picture or caption must not be consumed as an answer to a pending approval.
+            if (message.status !== "queued" || !message.text.trim() || message.images?.length) continue;
             if (await this.deps.respondIfPending(message.text)) {
               message.status = "done";
               await this.save();
@@ -343,7 +508,7 @@ export class MoriAssistantWechat {
         }
         this.update({ status: "connected" });
         failures = 0;
-        this.drainWork ??= this.drain().finally(() => {
+        this.drainWork ??= this.drain(controller.signal).finally(() => {
           this.drainWork = undefined;
         });
         await this.flushOutbox();
@@ -356,7 +521,7 @@ export class MoriAssistantWechat {
     }
   }
 
-  private async drain(): Promise<void> {
+  private async drain(signal: AbortSignal): Promise<void> {
     if (this.draining) return;
     this.draining = true;
     const generation = this.generation;
@@ -370,13 +535,14 @@ export class MoriAssistantWechat {
         const traceId = randomUUID();
         const diagnostic: WechatTypingDiagnostic = (event, fields) =>
           this.deps.typingDiagnostic?.(event, { ...fields, traceId });
+        const supported = Boolean(message.text.trim() || message.images?.length);
         diagnostic("processing", {
           waitingForInput: this.waitingForInput,
           enabled: this.enabled,
-          supported: message.text !== "[此消息没有可处理的文字]",
+          supported,
         });
         const typing =
-          this.enabled && message.text !== "[此消息没有可处理的文字]"
+          this.enabled && supported
             ? new MoriWechatTyping({
                 userId: message.userId,
                 contextToken: message.contextToken,
@@ -394,10 +560,23 @@ export class MoriAssistantWechat {
         typing?.setWaiting(this.waitingForInput);
         let cleanup: Promise<void> | undefined;
         try {
-          const reply =
-            message.text === "[此消息没有可处理的文字]"
-              ? "第一版支持文字和微信已转写的语音，请发送文字说明任务。"
-              : await this.deps.receive(message.text, message.id);
+          const images: PersistedPromptImage[] = [];
+          for (const image of message.images ?? []) {
+            const { bytes, mediaType } = await downloadWechatImage(image, signal);
+            signal.throwIfAborted();
+            try {
+              images.push(await this.imageStore.persistImageBytes(bytes, mediaType));
+            } catch (cause) {
+              const code = (cause as NodeJS.ErrnoException).code;
+              throw new Error(`微信图片保存失败${code ? `（${code}）` : ""}。`, { cause });
+            }
+          }
+          if (generation !== this.generation) return;
+          if (images.length) signal.throwIfAborted();
+          delete message.images;
+          const reply = supported
+            ? await this.deps.receive(message.text, message.id, images)
+            : "Mori 暂不支持这类微信消息，请发送文字、图片或微信已转写的语音。";
           cleanup = typing?.stop("reply-ready");
           if (generation !== this.generation) return;
           if (!reply.trim()) throw new Error("助手没有生成可发送的文字回复，请在桌面端检查任务状态。");
@@ -411,6 +590,12 @@ export class MoriAssistantWechat {
         } catch (error) {
           cleanup = typing?.stop("processing-failed");
           if (generation !== this.generation) return;
+          if (signal.aborted && message.images?.length) {
+            message.status = "queued";
+            await this.save();
+            return;
+          }
+          delete message.images;
           message.status = "failed";
           message.error = error instanceof Error ? error.message : String(error);
           this.state.outbox.push({
@@ -453,18 +638,46 @@ export class MoriAssistantWechat {
       while (this.state.outbox.length && this.enabled && this.state.token) {
         const message = this.state.outbox[0];
         if (!message) break;
-        await this.api("/ilink/bot/sendmessage", {
-          msg: {
-            from_user_id: "",
-            to_user_id: message.userId,
-            client_id: message.id,
-            message_type: 2,
-            message_state: 2,
-            context_token: message.contextToken,
-            item_list: [{ type: 1, text_item: { text: message.text } }],
-          },
-          base_info: { channel_version: "2.4.8", bot_agent: "Mori/1" },
-        });
+        if (message.followThreadId && !this.deps.canSendFollowNotification?.(message.followThreadId, message.followRequestId)) {
+          this.state.outbox.shift();
+          await this.save();
+          continue;
+        }
+        const itemList = message.itemList?.length
+          ? message.itemList
+          : [{ type: TEXT_ITEM_TYPE, text_item: { text: message.text } } satisfies WechatItem];
+        const sentItemCount = Math.max(0, Math.min(message.sentItemCount ?? 0, itemList.length));
+        const item = itemList[sentItemCount];
+        if (!item) {
+          this.state.outbox.shift();
+          continue;
+        }
+        const controller = new AbortController();
+        const generation = this.generation;
+        this.outboxControllers.set(message.id, controller);
+        try {
+          await this.api("/ilink/bot/sendmessage", {
+            msg: {
+              from_user_id: "",
+              to_user_id: message.userId,
+              client_id: itemList.length === 1 ? message.id : `${message.id}:${sentItemCount}`,
+              message_type: 2,
+              message_state: 2,
+              context_token: message.contextToken,
+              item_list: [item],
+            },
+            base_info: { channel_version: "2.4.8", bot_agent: "Mori/1" },
+          }, AbortSignal.any([controller.signal, ...(this.controller ? [this.controller.signal] : [])]));
+        } finally {
+          this.outboxControllers.delete(message.id);
+        }
+        if (generation !== this.generation || this.state.outbox[0] !== message) continue;
+        if (sentItemCount + 1 < itemList.length) {
+          message.itemList = itemList;
+          message.sentItemCount = sentItemCount + 1;
+          await this.save();
+          continue;
+        }
         this.state.outbox.shift();
         this.state.sentNotificationIds = [...(this.state.sentNotificationIds ?? []), message.id].slice(-2000);
         await this.save();
@@ -491,22 +704,69 @@ export class MoriAssistantWechat {
   }
 
   get canNotify(): boolean {
-    return Boolean(this.state.token && this.state.inbox.length && this.enabled);
+    return Boolean(this.state.token && this.state.inbox.length && this.enabled && this.status.status === "connected");
   }
 
   async enqueueNotification(text: string, messageId: string | undefined, id: string): Promise<void> {
+    await this.enqueueMediaNotification({ text }, messageId, id);
+  }
+
+  enqueueMediaNotification(
+    notification: WechatNotification,
+    messageId: string | undefined,
+    id: string,
+  ): Promise<void> {
+    const existing = this.enqueueWork.get(id);
+    if (existing) return existing;
+    const work = this.enqueueMediaNotificationOnce(notification, messageId, id);
+    this.enqueueWork.set(id, work);
+    void work.finally(() => this.enqueueWork.delete(id)).catch(() => {});
+    return work;
+  }
+
+  private async enqueueMediaNotificationOnce(
+    notification: WechatNotification,
+    messageId: string | undefined,
+    id: string,
+  ): Promise<void> {
     if (this.hasSentNotification(id)) return;
+    if (!this.enabled) throw new Error("微信渠道未在线，请连接后重试。");
+    const generation = this.generation;
     const original = messageId
       ? this.state.inbox.find((item) => item.id === messageId)
       : this.state.inbox.at(-1);
     if (!original || !this.state.token) throw new Error("没有可回复的微信会话，请先从微信向 Mori 发消息。");
     const latest = this.state.inbox.findLast((item) => item.userId === original.userId) ?? original;
-    if (!this.state.outbox.some((item) => item.id === id))
-      this.state.outbox.push({ id, userId: original.userId, contextToken: latest.contextToken, text });
+    const text = notification.text?.trim() ?? "";
+    if (!text && !notification.image) throw new Error("微信通知至少需要文字或图片。");
+    if (!this.state.outbox.some((item) => item.id === id)) {
+      const itemList: WechatItem[] = [];
+      if (text) itemList.push({ type: TEXT_ITEM_TYPE, text_item: { text } });
+      if (notification.image) itemList.push(await this.uploadImage(notification.image, original.userId));
+      if (generation !== this.generation || !this.enabled) throw new Error("微信连接已关闭，本次通知未入队。");
+      if (notification.followThreadId && !this.deps.canSendFollowNotification?.(notification.followThreadId, notification.followRequestId))
+        throw new Error("微信关注已关闭或任务状态已改变，本次通知已取消。");
+      this.state.outbox.push({
+        id,
+        userId: original.userId,
+        contextToken: latest.contextToken,
+        text,
+        itemList,
+        ...(notification.followThreadId ? { followThreadId: notification.followThreadId } : {}),
+        ...(notification.followRequestId ? { followRequestId: notification.followRequestId } : {}),
+      });
+    }
     await this.save();
     await this.flushOutbox();
-    if (this.state.outbox.some(item => item.id === id))
+    if (!this.hasSentNotification(id))
       throw new Error(this.status.error ?? "微信通知已入队，尚未确认送达。");
+  }
+
+  async cancelFollowNotifications(threadId: string): Promise<void> {
+    const cancelled = this.state.outbox.filter(item => item.followThreadId === threadId);
+    for (const item of cancelled) this.outboxControllers.get(item.id)?.abort();
+    this.state.outbox = this.state.outbox.filter(item => item.followThreadId !== threadId);
+    if (cancelled.length) await this.save();
   }
 
   hasSentNotification(id: string): boolean { return this.state.sentNotificationIds?.includes(id) === true; }
@@ -515,6 +775,8 @@ export class MoriAssistantWechat {
     this.binding?.abort();
     await this.setEnabled(false);
     await this.drainWork;
+    await this.flushWork;
+    await Promise.allSettled([...this.enqueueWork.values()]);
     await this.writes;
   }
 }

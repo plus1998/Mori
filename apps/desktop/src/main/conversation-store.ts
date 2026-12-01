@@ -1,3 +1,6 @@
+import type { ThreadWorkLocation, ThreadWorktreeRecord } from "../shared/thread-worktree";
+import { PlanExecutionStore, planReferenceId } from "./plan-execution-store";
+import type { PlanExecutionLink, PlanReferenceSnapshot } from "../shared/plan-execution";
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -53,6 +56,7 @@ import { readPromptImagePreviews } from "../shared/prompt-image-metadata";
 import {
   mergeThreadRunImageViewMetadata,
   parseThreadRunCodemodeMetadata,
+  parseThreadRunImageGenerationMetadata,
   parseThreadRunImageViewMetadata,
 } from "../shared/thread-run-events";
 import { keepsOutputPreview, projectThreadRunToolMetadata } from "../shared/thread-run-tool-projection.js";
@@ -77,7 +81,7 @@ import {
 } from "./conversation-v2-legacy-adapter";
 import { ConversationV2LegacyMigrator } from "./conversation-v2-legacy-migration";
 import { conversationV2RunEventForAttempt } from "./conversation-v2-run-events";
-import { buildThreadRunProjectionRequestSpans } from "./conversation-v2-runtime-projection";
+import { ConversationRequestSpanCache } from "./conversation-request-span-cache";
 import { ConversationV2RuntimeWriter } from "./conversation-v2-runtime-writer";
 import {
   type ConversationAppendResult,
@@ -151,7 +155,9 @@ interface ThreadRow {
   runtime_config_json: string | null;
   external_session_id: string | null;
   follow_up_queue_paused: number | null;
+  wechat_follow_enabled: number | null;
   has_composer_draft?: number;
+  work_location_json?: string | null;
 }
 
 export interface ThreadListCursor {
@@ -618,6 +624,7 @@ const CONVERSATION_V2_RUN_RECONCILE_SOURCE_PREFIX = "desktop:run-reconciled";
  * conversation that has nothing left to fix.
  */
 const CONVERSATION_V2_REPAIR_CODEX_USER_DUPLICATES = "codex-user-echo-duplicate-v2";
+const CONVERSATION_V2_REPAIR_CODEX_STEER_OUTPUT = "codex-steer-output";
 const CONVERSATION_V2_REPAIR_ACCEPTED_PROMPT_DUPLICATES = "accepted-prompt-duplicate";
 
 function normalizeLegacyRunAttemptStatus(value: string): RunAttemptStatus | undefined {
@@ -700,6 +707,8 @@ export class ConversationStore {
   private readonly threadRunEventAppendedListeners = new Set<(event: ThreadRunEvent) => void>();
   private readonly v2: ConversationV2Store;
   private readonly runtimeWriter: ConversationV2RuntimeWriter;
+  private readonly requestSpanCache: ConversationRequestSpanCache;
+  private readonly planExecutions: PlanExecutionStore;
   private storageMode: ConversationV2StorageMode = "legacy_compat";
   private promptImageFileStore: PromptImageFileStore | undefined;
 
@@ -708,7 +717,9 @@ export class ConversationStore {
     private readonly options: ConversationStoreOptions = {},
   ) {
     this.v2 = new ConversationV2Store(db);
+    this.planExecutions = new PlanExecutionStore(db);
     this.runtimeWriter = new ConversationV2RuntimeWriter(db, this.v2);
+    this.requestSpanCache = new ConversationRequestSpanCache(db);
     this.promptImageFileStore = options.promptImageFileStore;
   }
 
@@ -846,7 +857,7 @@ export class ConversationStore {
    * usage/context panels on the same durable boundary without hydrating the
    * old projection snapshot.
    */
-  getConversationV2ProjectionExtras(threadId: string): ConversationV2ProjectionExtras | undefined {
+  getConversationV2ProjectionExtras(threadId: string, requestIds?: readonly string[]): ConversationV2ProjectionExtras | undefined {
     const id = threadId.trim();
     if (!id || !this.v2.hasConversation(id)) {
       if (this.isV2OnlyStorage() && id) {
@@ -899,15 +910,18 @@ export class ConversationStore {
     // Request spans are derived from the V2 provider event index at read time.
     // This keeps streaming state current without a second write for every token
     // delta, and never consults the legacy event/projection tables.
-    const derivedRequestSpans = buildThreadRunProjectionRequestSpans({
-      events: this.listConversationRequestSpanSources(id),
-      threadStatus: thread.status,
-      agents,
-      historyComplete: true,
-    });
+    const derivedRequestSpans = this.requestSpanCache.read(this.v2.head(id), thread.status, agents);
+    const answerRequestIds = this.v2.listAnswerMessageRequestIds(id, requestIds);
+    const scope = requestIds ? new Set([...requestIds, ...Object.values(answerRequestIds)]) : undefined;
+    const visibleSpans = scope ? derivedRequestSpans.filter(span => scope.has(span.requestId)).slice(-100) : derivedRequestSpans;
+    const ledgerViews = this.listConversationV2UsageLedgerEventViews(ledgerEvents, derivedRequestSpans);
     return {
-      requestSpans: derivedRequestSpans,
-      ledgerEvents: this.listConversationV2UsageLedgerEventViews(ledgerEvents, derivedRequestSpans),
+      requestSpans: visibleSpans,
+      answerRequestIds,
+      // The billing panel is conversation-wide, just like its total above.
+      // Feed window IDs only scope request timing; they may be Mori run IDs
+      // rather than the provider request IDs carried by ledger observations.
+      ledgerEvents: ledgerViews,
       ...(billing !== undefined
         ? {
             billing: normalizeBillingSnapshotRoles(
@@ -948,49 +962,6 @@ export class ConversationStore {
       return views;
     }
     return spans.length > 0 ? attachSpanTimingToLedgerEventViews(views, spans) : views;
-  }
-
-  /**
-   * Timing needs event envelopes and ownership metadata, not every historical
-   * message body. Keep the full source reader for history operations; this
-   * projection reads text only where the span reducer actually consumes it.
-   * All rows remain present so terminal timestamps and ordering are unchanged.
-   */
-  private listConversationRequestSpanSources(threadId: string): ThreadRunEvent[] {
-    const rows = this.db
-      .prepare(`
-      SELECT p.input_id, p.conversation_id, p.version_seq, p.source_json,
-        CASE WHEN json_extract(p.source_json, '$.eventType') IN
-          ('thinking.delta', 'tool.writing', 'request.failed', 'api.error')
-          THEN CASE WHEN p.message_id IS NULL THEN p.message ELSE COALESCE(m.body, '') END
-          ELSE '' END AS message
-      FROM conversation_provider_inputs_v2 p
-      LEFT JOIN conversation_messages_v2 m
-        ON m.message_id = p.message_id AND m.conversation_id = p.conversation_id
-        AND json_extract(p.source_json, '$.eventType') IN
-          ('thinking.delta', 'tool.writing', 'request.failed', 'api.error')
-      WHERE p.conversation_id = ? AND p.visible = 1
-      ORDER BY p.version_seq ASC, p.input_id ASC
-    `)
-      .all(threadId) as Array<{
-      input_id: string;
-      conversation_id: string;
-      version_seq: number;
-      source_json: string;
-      message: string;
-    }>;
-    return rows.map((row) => {
-      // Decode the source once rather than repeatedly extracting every field
-      // through the full-text provider view. Preserve all ownership metadata.
-      const source = JSON.parse(row.source_json) as ThreadRunEventInput;
-      return withLegacyConversationV2MessageIdentity({
-        ...source,
-        id: row.input_id,
-        threadId: row.conversation_id,
-        sequence: row.version_seq,
-        message: repairActivityText(row.message).text,
-      });
-    });
   }
 
   /** Persist only the mutable panel facts owned by V2. */
@@ -1401,7 +1372,8 @@ export class ConversationStore {
         core_locked_at TEXT,
         acp_agent_id TEXT,
         claude_plan_file_path TEXT,
-        follow_up_queue_paused INTEGER NOT NULL DEFAULT 0
+        follow_up_queue_paused INTEGER NOT NULL DEFAULT 0,
+        wechat_follow_enabled INTEGER NOT NULL DEFAULT 0
       );
 
       CREATE INDEX IF NOT EXISTS idx_threads_workspace_updated
@@ -1497,6 +1469,7 @@ export class ConversationStore {
 
     `);
     this.ensureCommonSchemaColumns();
+    this.planExecutions.initialize();
     if (this.storageMode === "legacy_compat") {
       this.initializeLegacyStorageTables();
       this.migrateSchema();
@@ -1554,6 +1527,8 @@ export class ConversationStore {
       ["acp_agent_id", "TEXT"],
       ["claude_plan_file_path", "TEXT"],
       ["follow_up_queue_paused", "INTEGER NOT NULL DEFAULT 0"],
+      ["wechat_follow_enabled", "INTEGER NOT NULL DEFAULT 0"],
+      ["work_location_json", "TEXT"],
     ] as const;
     for (const [name, definition] of threadMigrations) {
       if (!threadColumns.has(name)) {
@@ -1561,12 +1536,19 @@ export class ConversationStore {
       }
     }
 
+    this.db.exec(`CREATE TABLE IF NOT EXISTS thread_worktrees (
+      id TEXT PRIMARY KEY,
+      thread_id TEXT NOT NULL,
+      record_json TEXT NOT NULL
+    ); CREATE INDEX IF NOT EXISTS thread_worktrees_thread ON thread_worktrees(thread_id)`);
+
     const composerDraftColumns = new Set(
       (this.db.prepare(`PRAGMA table_info(composer_drafts)`).all() as Array<{ name?: string }>).map(
         (column) => column.name,
       ),
     );
     const composerDraftMigrations = [
+      ["managed_worktree_id", "TEXT"],
       ["attachments_json", "TEXT"],
       ["recovery_reason", "TEXT"],
       ["revision", "TEXT"],
@@ -1783,6 +1765,9 @@ export class ConversationStore {
       name: string;
     }>;
     const composerDraftNames = new Set(composerDraftColumns.map((column) => column.name));
+    if (!composerDraftNames.has("managed_worktree_id")) {
+      this.db.exec(`ALTER TABLE composer_drafts ADD COLUMN managed_worktree_id TEXT`);
+    }
     if (!composerDraftNames.has("attachments_json")) {
       this.db.exec(`ALTER TABLE composer_drafts ADD COLUMN attachments_json TEXT`);
     }
@@ -2476,7 +2461,21 @@ export class ConversationStore {
     }
   }
 
-  saveThreadRuntimeConfig(threadId: string, config: ThreadRuntimeConfig): void {
+  saveThreadRuntimeConfig(
+    threadId: string,
+    config: ThreadRuntimeConfig,
+    options: { touchUpdatedAt?: boolean } = {},
+  ): void {
+    if (options.touchUpdatedAt === false) {
+      this.db
+        .prepare(
+          `UPDATE threads
+           SET runtime_config_json = ?
+           WHERE id = ?`,
+        )
+        .run(serializeThreadRuntimeConfig(config), threadId);
+      return;
+    }
     this.db
       .prepare(
         `UPDATE threads
@@ -3060,6 +3059,77 @@ export class ConversationStore {
     }
   }
 
+  saveThreadWorkLocation(threadId: string, location: ThreadWorkLocation): void {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = this.db.prepare(`UPDATE threads SET work_location_json = ? WHERE id = ?`)
+        .run(JSON.stringify(location), threadId);
+      if (Number(result.changes) !== 1) throw new Error(`Thread not found: ${threadId}`);
+      if (location.worktree) {
+        const record = location.worktree;
+        if (record.threadId !== threadId) {
+          const existing = this.getWorktree(record.id);
+          if (!existing || existing.threadId !== record.threadId ||
+            existing.worktreePath !== record.worktreePath ||
+            this.getThread(threadId)?.workspacePath !== existing.workspacePath)
+            throw new Error("工作树关联与管理记录不匹配。");
+        }
+        const saved = this.db.prepare(`INSERT INTO thread_worktrees (id, thread_id, record_json) VALUES (?, ?, ?)
+          ON CONFLICT(id) DO UPDATE SET record_json = excluded.record_json WHERE thread_id = excluded.thread_id`)
+          .run(record.id, record.threadId, JSON.stringify(record));
+        if (Number(saved.changes) !== 1) throw new Error("工作树所属对话与管理记录不匹配。");
+      }
+      this.db.exec("COMMIT");
+    } catch (error) {
+      rollbackConversationTransaction(this.db);
+      throw error;
+    }
+  }
+
+  listThreadWorktrees(threadId: string): ThreadWorktreeRecord[] {
+    return (this.db.prepare(`SELECT record_json FROM thread_worktrees WHERE thread_id = ? ORDER BY rowid`)
+      .all(threadId) as Array<{ record_json: string }>).map(row => JSON.parse(row.record_json) as ThreadWorktreeRecord);
+  }
+
+  getWorktree(id: string): ThreadWorktreeRecord | undefined {
+    const row = this.db.prepare(`SELECT record_json FROM thread_worktrees WHERE id = ?`).get(id) as
+      { record_json: string } | undefined;
+    return row ? JSON.parse(row.record_json) as ThreadWorktreeRecord : undefined;
+  }
+
+  listWorktreeThreads(worktreeId: string): ThreadSummary[] {
+    return (this.db.prepare(`${THREAD_SUMMARY_SELECT}
+      WHERE json_extract(threads.work_location_json, '$.worktree.id') = ?
+        AND json_extract(threads.work_location_json, '$.mode') IN ('isolated', 'needs_choice')`)
+      .all(worktreeId) as unknown as ThreadRow[]).map(rowToThread);
+  }
+
+  listWorktrees(): ThreadWorktreeRecord[] {
+    return (this.db.prepare(`SELECT record_json FROM thread_worktrees ORDER BY rowid DESC`).all() as
+      Array<{ record_json: string }>).map(row => JSON.parse(row.record_json) as ThreadWorktreeRecord);
+  }
+
+  saveWorktree(record: ThreadWorktreeRecord): void {
+    const result = this.db.prepare(`UPDATE thread_worktrees SET record_json = ? WHERE id = ? AND thread_id = ?`)
+      .run(JSON.stringify(record), record.id, record.threadId);
+    if (Number(result.changes) !== 1) throw new Error("工作树记录不存在或所属对话不匹配。");
+  }
+
+  /** Change the runtime binding without deleting any saved conversation history. */
+  resetThreadRuntimeForWorkLocation(threadId: string): void {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.db.prepare(`UPDATE threads SET sdk_session_id = NULL, sdk_cwd = NULL WHERE id = ?`).run(threadId);
+      this.db.prepare(`DELETE FROM thread_core_sessions WHERE thread_id = ?`).run(threadId);
+      this.db.prepare(`DELETE FROM thread_compact_handoff WHERE thread_id = ?`).run(threadId);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      rollbackConversationTransaction(this.db);
+      throw error;
+    }
+    this.clearSubagentSessions(threadId);
+  }
+
   /** Commit the independent child, its references, draft and command receipt together. */
   commitForkConversation(input: {
     source: ThreadSummary;
@@ -3403,6 +3473,7 @@ export class ConversationStore {
 
     this.db.exec("BEGIN IMMEDIATE");
     try {
+      this.preserveWorktreeThreadTitle(id);
       this.deleteComposerDraft(`thread:${id}`);
       const ownedTables = this.isV2OnlyStorage()
         ? threadOwnedTables.filter((table) => !legacyConversationSourceTableSet.has(table))
@@ -3414,6 +3485,7 @@ export class ConversationStore {
       }
       this.v2.deleteConversationInCurrentTransaction(id);
       this.db.prepare(`DELETE FROM threads WHERE id = ?`).run(id);
+      this.planExecutions.threadDeleted(id);
       this.db.exec("COMMIT");
       this.invalidateThreadRunEventCaches(id);
       return true;
@@ -3421,6 +3493,14 @@ export class ConversationStore {
       rollbackConversationTransaction(this.db);
       throw error;
     }
+  }
+
+  private preserveWorktreeThreadTitle(threadId: string): void {
+    const thread = this.getThread(threadId);
+    if (!thread) return;
+    // Worktrees outlive chats. Retain their last human-readable title in the independent registry.
+    this.db.prepare(`UPDATE thread_worktrees SET record_json = json_set(record_json, '$.threadTitle', ?)
+      WHERE thread_id = ?`).run(thread.title, threadId);
   }
 
   acceptThreadDeleteCommand(input: ThreadDeleteCommandInput): ThreadDeleteCommandReceipt {
@@ -3579,6 +3659,7 @@ export class ConversationStore {
         );
       }
       this.deleteComposerDraft(`thread:${receipt.threadId}`);
+      this.preserveWorktreeThreadTitle(receipt.threadId);
       const ownedTables = this.isV2OnlyStorage()
         ? threadOwnedTables.filter((table) => !legacyConversationSourceTableSet.has(table))
         : threadOwnedTables;
@@ -3589,6 +3670,7 @@ export class ConversationStore {
       }
       this.v2.deleteConversationInCurrentTransaction(receipt.threadId);
       this.db.prepare(`DELETE FROM threads WHERE id = ?`).run(receipt.threadId);
+      this.planExecutions.threadDeleted(receipt.threadId);
       const changed = this.db
         .prepare(
           `UPDATE thread_delete_receipts_v2
@@ -3935,6 +4017,7 @@ export class ConversationStore {
              AND priority = 'escalated'`,
         )
         .run(now, threadId, followUpId);
+      const thread = this.getThread(threadId);
       this.db
         .prepare(
           `UPDATE ${this.pendingFollowupsTable()}
@@ -3944,7 +4027,7 @@ export class ConversationStore {
            WHERE thread_id = ? AND id = ?`,
         )
         .run(
-          coreUsesInterruptForSteer(this.getThread(threadId)?.coreKind) ? "interrupt_resume" : "queued",
+          coreUsesInterruptForSteer(thread?.coreKind, thread?.acpAgentId) ? "interrupt_resume" : "queued",
           now, threadId, followUpId,
         );
       this.db.exec("COMMIT");
@@ -4051,8 +4134,12 @@ export class ConversationStore {
            AND status IN ('delivered', 'applied')`,
       )
       .run(
-        existing.priority === "escalated" && coreUsesInterruptForSteer(this.getThread(threadId)?.coreKind)
-          ? "interrupt_resume" : "queued",
+        (() => {
+          const thread = this.getThread(threadId);
+          return existing.priority === "escalated" && coreUsesInterruptForSteer(thread?.coreKind, thread?.acpAgentId)
+            ? "interrupt_resume"
+            : "queued";
+        })(),
         input?.error ?? null, now, threadId, followUpId,
       );
     if (result.changes === 0) {
@@ -4224,6 +4311,18 @@ export class ConversationStore {
     return this.getThread(threadId);
   }
 
+  setThreadWechatFollow(threadId: string, enabled: boolean): ThreadSummary | undefined {
+    if (!this.getThread(threadId)) return undefined;
+    this.db
+      .prepare(
+        `UPDATE threads
+         SET wechat_follow_enabled = ?
+         WHERE id = ?`,
+      )
+      .run(enabled ? 1 : 0, threadId);
+    return this.getThread(threadId);
+  }
+
   private assertThreadCore(threadId: string, coreKind: CoreKind): void {
     const row = this.db
       .prepare(`SELECT core_kind, core_locked_at, acp_agent_id FROM threads WHERE id = ?`)
@@ -4307,6 +4406,11 @@ export class ConversationStore {
         updatedAt,
         updatedAt,
       );
+    this.db.prepare(`UPDATE threads SET work_location_json = json_remove(work_location_json, '$.contextResetPending')
+      WHERE id = ? AND json_extract(work_location_json, '$.contextResetPending') = 1
+      AND ((json_extract(work_location_json, '$.mode') = 'direct' AND workspace_path = ?)
+        OR (json_extract(work_location_json, '$.mode') = 'isolated' AND json_extract(work_location_json, '$.worktree.worktreePath') = ?))`)
+      .run(input.threadId, input.cwd, input.cwd);
   }
 
   saveSdkSession(threadId: string, sessionId: string, cwd: string): void {
@@ -4998,7 +5102,9 @@ export class ConversationStore {
     const id = threadId.trim();
     if (!id || !this.v2.hasConversation(id)) return undefined;
     const sources = this.listConversationRuntimeSources(id);
-    if (sources.length === 0 && !this.isV2OnlyStorage()) return undefined;
+    if (sources.length === 0 && !this.isV2OnlyStorage() && !this.hasNativeProviderInputs(id)) {
+      return undefined;
+    }
     const messages = this.v2.listUserMessages(id);
     const provider = this.getThread(id)?.coreKind;
     return messages.map((message) => {
@@ -5028,7 +5134,11 @@ export class ConversationStore {
   }
 
   private hasNativeProviderInputs(threadId: string): boolean {
-    return this.v2.hasConversation(threadId) && this.listConversationRuntimeSources(threadId).length > 0;
+    // History rewrites hide input rows without removing V2's ownership of the history.
+    return this.v2.hasConversation(threadId) && Boolean(
+      this.db.prepare(`SELECT 1 FROM conversation_provider_inputs_v2 WHERE conversation_id = ? LIMIT 1`)
+        .get(threadId),
+    );
   }
 
   bindLatestUserActivityToSdkMessage(
@@ -5195,7 +5305,22 @@ export class ConversationStore {
         : undefined;
       if (!message || message.isDeleted || message.role !== "user") return undefined;
       if (message.historyTarget?.userMessageId && message.historyTarget.userMessageId !== id) {
-        throw new Error("Codex follow-up receipt conflicts with its accepted message identity.");
+        // A steer can race with the provider's user-message echo. The first echo
+        // establishes the durable identity; a later echo for the same accepted
+        // follow-up is a duplicate and must not take down the main process.
+        const acceptedTarget = message.historyTarget;
+        if (acceptedTarget.activityLineId?.trim() && acceptedTarget.userMessageId?.trim()) {
+          return {
+            id: acceptedTarget.activityLineId,
+            role: "user",
+            message: message.body,
+            rewindTarget: {
+              activityLineId: acceptedTarget.activityLineId,
+              userMessageId: acceptedTarget.userMessageId,
+            },
+          };
+        }
+        return undefined;
       }
       sourceEvents = sourceEvents.filter((event) => sourceMessageId(event.metadata) === message.messageId);
       if (!sourceEvents.length) {
@@ -5251,7 +5376,10 @@ export class ConversationStore {
           ...(pendingLocal?.created_at ? { createdAt: pendingLocal.created_at } : {}),
         });
         if (pendingLocal && pendingLocal.activity_line_id !== activityLineId) {
-          void this.promptImageFileStore?.deleteMessageActivity(threadId, pendingLocal.activity_line_id);
+          // Keep the activity-scoped image files for the lifetime of the thread.
+          // The SDK may reconcile this local activity with a different upstream
+          // id, but image-view/tool records can still reference the original
+          // path. Thread deletion removes the whole message image tree.
           this.db
             .prepare(
               `DELETE FROM thread_user_messages
@@ -5333,7 +5461,8 @@ export class ConversationStore {
         ...(pendingLocal?.created_at ? { createdAt: pendingLocal.created_at } : {}),
       });
       if (pendingLocal && pendingLocal.activity_line_id !== activityLineId) {
-        void this.promptImageFileStore?.deleteMessageActivity(threadId, pendingLocal.activity_line_id);
+        // Do not delete reconciled message images here. They are thread-owned
+        // assets and may still be referenced by a delayed image-view call.
         this.db
           .prepare(
             `DELETE FROM thread_user_messages
@@ -5381,7 +5510,8 @@ export class ConversationStore {
         ...(pendingLocal?.created_at ? { createdAt: pendingLocal.created_at } : {}),
       });
       if (pendingLocal && pendingLocal.activity_line_id !== activityLineId) {
-        void this.promptImageFileStore?.deleteMessageActivity(threadId, pendingLocal.activity_line_id);
+        // Do not delete reconciled message images here. They are thread-owned
+        // assets and are cleaned up with the thread.
         this.db
           .prepare(
             `DELETE FROM thread_user_messages
@@ -5444,7 +5574,8 @@ export class ConversationStore {
       ...(pendingLocal?.created_at ? { createdAt: pendingLocal.created_at } : {}),
     });
     if (pendingLocal && pendingLocal.activity_line_id !== activityLineId) {
-      void this.promptImageFileStore?.deleteMessageActivity(threadId, pendingLocal.activity_line_id);
+      // Do not delete reconciled message images here. They are thread-owned
+      // assets and are cleaned up with the thread.
       this.db
         .prepare(
           `DELETE FROM thread_user_messages
@@ -7072,6 +7203,71 @@ export class ConversationStore {
     }
     this.reconcileConversationV2CodexUserMessageDuplicates(id);
     this.reconcileConversationV2AcceptedPromptDuplicates(id);
+    if (this.getThread(id)?.coreKind === "codex") this.repairCodexSteerOutput(id);
+  }
+
+  /** Older builds exposed steers on enqueue and could leave the preempted item open. */
+  private repairCodexSteerOutput(threadId: string): void {
+    const repairKey = CONVERSATION_V2_REPAIR_CODEX_STEER_OUTPUT;
+    if (this.v2.hasConversationRepair(repairKey, threadId)) return;
+    const receipts = this.db.prepare(
+      `SELECT DISTINCT user.message_id, bound.seq, bound.occurred_at,
+                json_extract(prompt.source_json, '$.metadata.codexForkTurnId') AS codex_turn_id
+         FROM ${this.pendingFollowupsTable()} AS follow_up
+         JOIN conversation_messages_v2 AS user ON user.message_id = follow_up.conversation_message_id
+         JOIN conversation_events_v2 AS bound ON bound.conversation_id = user.conversation_id
+            AND bound.seq = user.version_seq AND bound.type = 'message.history_targeted'
+         JOIN conversation_provider_inputs_v2 AS prompt ON prompt.conversation_id = user.conversation_id
+            AND prompt.message_id = user.message_id AND prompt.visible = 1
+        WHERE follow_up.thread_id = ? AND follow_up.delivery_mode = 'streaming_push'
+          AND follow_up.status = 'applied' AND user.status = 'final' AND user.is_deleted = 0
+          AND user.occurred_at <= bound.occurred_at
+          AND json_extract(prompt.source_json, '$.metadata.liveType') = 'thread.user_prompt'
+          AND json_extract(prompt.source_json, '$.metadata.rewindTarget.userMessageId') = user.history_user_message_id
+          AND codex_turn_id IS NOT NULL
+        ORDER BY bound.seq`,
+    ).all(threadId) as Array<{ message_id: string; seq: number; occurred_at: string; codex_turn_id: string }>;
+    const unfinished = this.db.prepare(
+      `SELECT message.message_id, message.occurred_at
+         FROM conversation_messages_v2 AS message
+        WHERE message.conversation_id = ? AND message.role = 'assistant'
+          AND message.status = 'streaming' AND message.is_deleted = 0 AND message.version_seq < ?
+          AND EXISTS (
+            SELECT 1 FROM conversation_provider_inputs_v2 AS source
+             WHERE source.conversation_id = message.conversation_id
+               AND source.message_id = message.message_id AND source.visible = 1
+               AND json_extract(source.source_json, '$.metadata.turnId') = ?
+          )`,
+    );
+    const settled = new Set<string>();
+    const repairs = receipts.flatMap((receipt) => {
+      const interrupted = unfinished.all(threadId, receipt.seq, receipt.codex_turn_id) as Array<{
+        message_id: string;
+        occurred_at: string | null;
+      }>;
+      const events = interrupted.flatMap(({ message_id, occurred_at }) => {
+        if (!occurred_at || settled.has(message_id)) return [];
+        settled.add(message_id);
+        return [{
+          conversationId: threadId,
+          eventId: `codex_steer_output_${stableHash(message_id)}`,
+          type: "message.finalized" as const,
+          messageId: message_id,
+          occurredAt: occurred_at,
+          payload: { status: "cancelled" },
+        }];
+      });
+      return [...events, {
+        conversationId: threadId,
+        eventId: `codex_steer_prompt_${stableHash(receipt.message_id)}`,
+        type: "message.finalized" as const,
+        messageId: receipt.message_id,
+        occurredAt: receipt.occurred_at,
+        payload: { status: "final", authority: "maintenance" },
+      }];
+    });
+    this.v2.appendBatch(repairs);
+    this.v2.markConversationRepaired(repairKey, threadId);
   }
 
   /** Whether the conversation still holds a queued user prompt. */
@@ -8932,6 +9128,17 @@ export class ConversationStore {
       ORDER BY updated_at DESC, id DESC LIMIT ?`).all(query, limit) as Array<Pick<ThreadSummary, "id" | "title" | "workspacePath" | "updatedAt">>;
   }
 
+  listCleanupThreads(): Pick<ThreadSummary, "id" | "status" | "updatedAt" | "coreKind">[] {
+    return this.db.prepare(
+      `SELECT id, status, updated_at AS updatedAt, core_kind AS coreKind FROM threads ORDER BY created_at DESC`,
+    ).all() as Pick<ThreadSummary, "id" | "status" | "updatedAt" | "coreKind">[];
+  }
+
+  listThreadIds(): string[] {
+    const rows = this.db.prepare("SELECT id FROM threads ORDER BY created_at DESC").all() as { id: string }[];
+    return rows.map((row) => row.id);
+  }
+
   listThreads(): ThreadSummary[] {
     const rows = this.db
       .prepare(
@@ -9062,10 +9269,15 @@ export class ConversationStore {
     };
   }
 
-  /** Compact free pages after bulk deletes. No-op gate is caller's responsibility. */
+  /** Compact free pages after bulk deletes. */
   vacuum(): void {
     this.db.exec(`PRAGMA wal_checkpoint(TRUNCATE);`);
     this.db.exec(`VACUUM;`);
+    this.db.exec(`PRAGMA wal_checkpoint(TRUNCATE);`);
+  }
+
+  hasThread(threadId: string): boolean {
+    return this.db.prepare("SELECT 1 FROM threads WHERE id = ?").get(threadId) !== undefined;
   }
 
   getThread(threadId: string): ThreadSummary | undefined {
@@ -9086,7 +9298,7 @@ export class ConversationStore {
     }
     const row = this.db
       .prepare(
-        `SELECT context_key, prompt, attachments_json, recovery_reason, revision, updated_at
+        `SELECT context_key, prompt, attachments_json, recovery_reason, managed_worktree_id, revision, updated_at
          FROM composer_drafts
          WHERE context_key = ?`,
       )
@@ -9096,6 +9308,7 @@ export class ConversationStore {
           prompt: string;
           attachments_json: string | null;
           recovery_reason: string | null;
+          managed_worktree_id: string | null;
           revision: string;
           updated_at: string;
         }
@@ -9106,6 +9319,7 @@ export class ConversationStore {
     const attachments = parsePromptImageAttachments(row.attachments_json);
     return {
       contextKey: row.context_key,
+      ...(row.managed_worktree_id ? { managedWorktreeId: row.managed_worktree_id } : {}),
       prompt: row.prompt,
       ...(attachments.length > 0 ? { attachments } : {}),
       ...(row.recovery_reason?.trim() ? { recoveryReason: row.recovery_reason.trim() } : {}),
@@ -9119,23 +9333,26 @@ export class ConversationStore {
     prompt: string,
     attachments?: PromptImageAttachment[],
     recoveryReason?: string,
+    managedWorktreeId?: string | null,
   ): ComposerDraftRecord | undefined {
     const key = contextKey.trim();
     if (!key) {
       throw new Error("Composer draft context key is required.");
     }
     const storedAttachments = attachments?.filter(isPromptImageAttachment) ?? [];
-    if (prompt.length === 0 && storedAttachments.length === 0) {
+    const existing = this.getComposerDraft(key);
+    const binding = managedWorktreeId === undefined ? existing?.managedWorktreeId : managedWorktreeId || undefined;
+    if (prompt.length === 0 && storedAttachments.length === 0 && !binding) {
       this.deleteComposerDraft(key);
       return undefined;
     }
-    const existing = this.getComposerDraft(key);
     const storedRecoveryReason =
       recoveryReason === undefined ? existing?.recoveryReason : recoveryReason.trim() || undefined;
     if (
       existing?.prompt === prompt &&
       JSON.stringify(existing.attachments ?? []) === JSON.stringify(storedAttachments) &&
-      existing.recoveryReason === storedRecoveryReason
+      existing.recoveryReason === storedRecoveryReason &&
+      existing.managedWorktreeId === binding
     ) {
       return existing;
     }
@@ -9149,20 +9366,23 @@ export class ConversationStore {
            prompt,
            attachments_json,
            recovery_reason,
+           managed_worktree_id,
            revision,
            updated_at
          )
-         VALUES (?, ?, ?, ?, ?, ?)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(context_key) DO UPDATE SET
            prompt = excluded.prompt,
            attachments_json = excluded.attachments_json,
            recovery_reason = excluded.recovery_reason,
+           managed_worktree_id = excluded.managed_worktree_id,
            revision = excluded.revision,
            updated_at = excluded.updated_at`,
       )
-      .run(key, prompt, attachmentsJson, storedRecoveryReason ?? null, revision, updatedAt);
+      .run(key, prompt, attachmentsJson, storedRecoveryReason ?? null, binding ?? null, revision, updatedAt);
     return {
       contextKey: key,
+      ...(binding ? { managedWorktreeId: binding } : {}),
       prompt,
       ...(storedAttachments.length > 0 ? { attachments: storedAttachments } : {}),
       ...(storedRecoveryReason ? { recoveryReason: storedRecoveryReason } : {}),
@@ -9315,6 +9535,7 @@ export class ConversationStore {
 
   savePendingPlan(plan: ThreadPendingPlan & { routesJson: string }): void {
     this.v2.initialize();
+    this.planExecutions.capture(plan);
     if (this.isV2OnlyStorage()) {
       this.v2.savePendingPlan({
         conversationId: plan.threadId,
@@ -9367,6 +9588,8 @@ export class ConversationStore {
       const plan = this.v2.getPendingPlan(threadId);
       if (!plan) return undefined;
       return {
+        ...this.pendingPlanReference({ threadId, userPrompt: plan.userPrompt, analysis: plan.analysis, plan: plan.plan,
+          workspacePath: plan.workspacePath, worktreePath: plan.worktreePath }),
         threadId: plan.conversationId,
         userPrompt: plan.userPrompt,
         analysis: plan.analysis,
@@ -9406,6 +9629,8 @@ export class ConversationStore {
     }
 
     return {
+      ...this.pendingPlanReference({ threadId, userPrompt: row.user_prompt, analysis: row.analysis, plan: row.plan,
+        workspacePath: row.workspace_path, worktreePath: row.worktree_path }),
       threadId: row.thread_id,
       userPrompt: row.user_prompt,
       analysis: row.analysis,
@@ -9418,6 +9643,99 @@ export class ConversationStore {
         ? { deferredExitPlanToolUseId: row.deferred_exit_plan_tool_use_id.trim() }
         : {}),
     };
+  }
+
+  private pendingPlanReference(plan: ThreadPendingPlan): { referenceId: string; version: number } {
+    const snapshot = this.planExecutions.capture(plan);
+    return { referenceId: snapshot.id, version: snapshot.version };
+  }
+
+  getPlanReference(id: string): PlanReferenceSnapshot {
+    return this.planExecutions.requireSnapshot(id);
+  }
+
+  searchPlanReferences(query: string, limit: number) {
+    // Materialize versions for plans saved before this feature was installed.
+    const table = this.isV2OnlyStorage() ? "conversation_pending_plans_v2" : "thread_pending_plans";
+    const column = this.isV2OnlyStorage() ? "conversation_id" : "thread_id";
+    for (const row of this.db.prepare(`SELECT ${column} AS id FROM ${table}`).all()) {
+      this.getPendingPlan(String(row.id));
+    }
+    return this.planExecutions.references(query, limit);
+  }
+
+  validatePlanExecution(planId: string, workspacePath: string): PlanReferenceSnapshot {
+    const plan = this.getPlanReference(planId);
+    const source = this.getThread(plan.sourceThreadId);
+    if (!source) throw new Error("来源会话已删除，无法交接执行计划。");
+    if (plan.workspacePath !== workspacePath) throw new Error("请在计划所属项目中执行，避免修改其他项目。");
+    if (this.v2.listRecoverableCommandJobs().some(job => job.conversationId === source.id && job.commandType === "plan.resolve")) {
+      throw new Error("来源计划正在处理审批，请等待处理结束后再执行。");
+    }
+    const pending = this.getPendingPlan(plan.sourceThreadId);
+    if (!pending || planReferenceId(pending) !== plan.id || source.status !== "awaiting_plan") {
+      throw new Error("来源计划已更新或已处理，请回到来源会话选择当前待执行计划。");
+    }
+    return plan;
+  }
+
+  reservePlanExecution(planId: string, executionThreadId: string): void {
+    const thread = this.getThread(executionThreadId);
+    if (!thread) throw new Error("执行会话不存在。");
+    this.validatePlanExecution(planId, thread.workspacePath);
+    this.planExecutions.reserve(planId, executionThreadId);
+  }
+
+  assertPlanApprovalNotHandedOff(threadId: string): void {
+    const pending = this.getPendingPlan(threadId);
+    if (pending?.referenceId) this.planExecutions.assertAvailable(pending.referenceId);
+  }
+
+  /** Bind execution attempts without consuming the source plan or its approval. */
+  startPlanExecution(executionThreadId: string, attemptId: string): void {
+    const queued = this.planExecutions.queuedForThread(executionThreadId);
+    if (!queued && !this.planExecutions.canResume(executionThreadId)) return;
+    const attempt = this.listRunAttempts(executionThreadId).find(item => item.attemptId === attemptId);
+    if (!queued) {
+      // A provider failure or user stop ends an attempt, not the whole plan.
+      // Only a real execution/continuation can resume it; unrelated asks and
+      // completed plans retain their prior outcome. Source approval remains available.
+      if (attempt?.status === "running" && (attempt.phase === "execution" || attempt.phase === "continuation")) {
+        this.planExecutions.resumeAttempt(executionThreadId, attemptId);
+      }
+      return;
+    }
+    if (attempt?.status !== "running") {
+      throw new Error("执行尚未启动，不能绑定计划执行记录。");
+    }
+    this.planExecutions.bindAttempt(executionThreadId, attemptId);
+    return;
+  }
+
+  settlePlanExecution(threadId: string, attemptId: string, message?: string): void {
+    const attempt = this.listRunAttempts(threadId).find(item => item.attemptId === attemptId);
+    if (!attempt || attempt.status === "running") return;
+    if (attempt.status !== "completed" && this.planExecutions.queuedForThread(threadId)) {
+      this.planExecutions.failQueued(threadId, message ?? "执行未能启动，来源计划仍待审批。");
+      return;
+    }
+    this.planExecutions.settleAttempt(threadId, attemptId, attempt.status, message ?? this.getThread(threadId)?.message ?? "");
+  }
+
+  failQueuedPlanExecution(threadId: string, message: string): void {
+    this.planExecutions.failQueued(threadId, message);
+  }
+
+  recoverPlanExecutions(): void {
+    // Persisted attempt outcomes take precedence over a crash between settlement and UI notification.
+    for (const row of this.db.prepare("SELECT execution_thread_id AS threadId, attempt_id AS attemptId FROM plan_execution_links WHERE status = 'running'").all()) {
+      if (typeof row.attemptId === "string") this.settlePlanExecution(String(row.threadId), row.attemptId);
+    }
+    this.planExecutions.recoverInterrupted();
+  }
+
+  listPlanExecutions(threadId: string): PlanExecutionLink[] {
+    return this.planExecutions.links(threadId);
   }
 
   getThreadClaudePlanFilePath(threadId: string): string | undefined {
@@ -10374,11 +10692,13 @@ function mergeThreadRunToolMetadata(
   }
   const description = incoming.description ?? existing.description;
   const imageView = mergeThreadRunImageViewMetadata(existing.imageView, incoming.imageView);
+  const imageGeneration = incoming.imageGeneration ?? existing.imageGeneration;
   return {
     ...existing,
     ...incoming,
     ...(description !== undefined ? { description } : {}),
     ...(imageView && { imageView }),
+    ...(imageGeneration && { imageGeneration }),
     ...(incoming.readTarget
       ? { readTarget: incoming.readTarget }
       : existing.readTarget
@@ -10429,11 +10749,13 @@ function isRicherThreadRunToolMetadata(
         incoming.readTarget ||
         incoming.grepTarget ||
         incoming.imageView ||
+        incoming.imageGeneration ||
         incoming.imageDisplay ||
         incoming.htmlHost ||
         incoming.mcpDiscovery ||
         incoming.codemode ||
-        incoming.parentToolCallId,
+        incoming.parentToolCallId ||
+        incoming.subagentConversationId,
     );
   }
   if (existing.name !== incoming.name) {
@@ -10453,11 +10775,13 @@ function isRicherThreadRunToolMetadata(
       (incoming.readTarget && !isSameJsonValue(incoming.readTarget, existing.readTarget)) ||
       (incoming.grepTarget && !isSameJsonValue(incoming.grepTarget, existing.grepTarget)) ||
       (incoming.imageView && !isSameJsonValue(incoming.imageView, existing.imageView)) ||
+      (incoming.imageGeneration && !isSameJsonValue(incoming.imageGeneration, existing.imageGeneration)) ||
       (incoming.imageDisplay && !isSameJsonValue(incoming.imageDisplay, existing.imageDisplay)) ||
       (incoming.htmlHost && !isSameJsonValue(incoming.htmlHost, existing.htmlHost)) ||
       (incoming.mcpDiscovery && !isSameJsonValue(incoming.mcpDiscovery, existing.mcpDiscovery)) ||
       (incoming.codemode && !isSameJsonValue(incoming.codemode, existing.codemode)) ||
-      (incoming.parentToolCallId && incoming.parentToolCallId !== existing.parentToolCallId),
+      (incoming.parentToolCallId && incoming.parentToolCallId !== existing.parentToolCallId) ||
+      (incoming.subagentConversationId && incoming.subagentConversationId !== existing.subagentConversationId),
   );
 }
 
@@ -10481,6 +10805,7 @@ function readThreadRunToolMetadata(
   const grepTarget = parseThreadRunGrepToolTarget(raw.grepTarget);
   const sendMessage = parseThreadRunSendMessageMetadata(raw.sendMessage);
   const imageView = parseThreadRunImageViewMetadata(raw.imageView);
+  const imageGeneration = parseThreadRunImageGenerationMetadata(raw.imageGeneration);
   const imageDisplay = parseThreadRunImageDisplayMetadata(raw.imageDisplay);
   const htmlHost = parseThreadRunHtmlHostMetadata(raw.htmlHost);
   const mcpDiscovery = parseThreadRunMcpDiscoveryMetadata(raw.mcpDiscovery);
@@ -10510,6 +10835,7 @@ function readThreadRunToolMetadata(
     ...(readTarget && { readTarget }),
     ...(grepTarget && { grepTarget }),
     ...(imageView && { imageView }),
+    ...(imageGeneration && { imageGeneration }),
     ...(imageDisplay && { imageDisplay }),
     ...(htmlHost && { htmlHost }),
     ...(mcpDiscovery && { mcpDiscovery }),
@@ -10517,6 +10843,8 @@ function readThreadRunToolMetadata(
     ...(webSearch && { webSearch }),
     ...(typeof raw.parentToolCallId === "string" &&
       raw.parentToolCallId.trim() && { parentToolCallId: raw.parentToolCallId.trim() }),
+    ...(typeof raw.subagentConversationId === "string" &&
+      raw.subagentConversationId.trim() && { subagentConversationId: raw.subagentConversationId.trim() }),
     ...(codemode && { codemode }),
   };
 }
@@ -10903,7 +11231,9 @@ const THREAD_SUMMARY_SELECT = `SELECT threads.id AS id,
                 threads.sdk_session_id AS sdk_session_id,
                 threads.sdk_cwd AS sdk_cwd,
                 threads.runtime_config_json AS runtime_config_json,
+                threads.work_location_json AS work_location_json,
                 threads.follow_up_queue_paused AS follow_up_queue_paused,
+                threads.wechat_follow_enabled AS wechat_follow_enabled,
                 sessions.external_session_id AS external_session_id,
                 EXISTS (
                   SELECT 1 FROM composer_drafts
@@ -10948,7 +11278,9 @@ function rowToThread(row: ThreadRow): ThreadSummary {
     ...(row.sdk_session_id && row.sdk_cwd ? { sdkSessionId: row.sdk_session_id, sdkCwd: row.sdk_cwd } : {}),
     ...(row.external_session_id?.trim() ? { externalSessionId: row.external_session_id.trim() } : {}),
     ...(runtimeConfig ? { runtimeConfig } : {}),
+    ...(row.work_location_json ? { workLocation: JSON.parse(row.work_location_json) as ThreadWorkLocation } : {}),
     ...(row.follow_up_queue_paused ? { followUpQueuePaused: true } : {}),
+    ...(row.wechat_follow_enabled ? { wechatFollowEnabled: true } : {}),
     ...(row.has_composer_draft ? { hasComposerDraft: true } : {}),
   };
 }

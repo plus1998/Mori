@@ -773,6 +773,16 @@ test("buildEcoPiModel does not enable supportsMidConvoEffort (Gateway is not fai
   expect(model.compat).toBeUndefined();
 });
 
+test("buildEcoPiModel exposes PI 1.5 tool-history compatibility only when requested", () => {
+  const model = buildEcoPiModel({
+    bridgeBaseUrl: "http://127.0.0.1:18765",
+    bridgeModelId: "alias-history",
+    apiCompat: "openai_chat_completions",
+    requiresToolsWithToolHistory: true,
+  });
+  expect(model.compat).toEqual({ requiresToolsWithToolHistory: true });
+});
+
 test("buildEcoPiModel opts in xhigh/max so PI does not clamp max thinking to high", () => {
   const model = buildEcoPiModel({
     bridgeBaseUrl: "http://127.0.0.1:18765",
@@ -1310,14 +1320,14 @@ test("token-only MCP env change reuses registry session", async () => {
   ];
 
   const serversA = {
-    eco_agent_browser: {
+    mori_agent_browser: {
       command: "node",
       args: ["b.mjs"],
       env: { ECO_BROWSER_AUTH_TOKEN: "a", ELECTRON_RUN_AS_NODE: "1" },
     },
   };
   const serversB = {
-    eco_agent_browser: {
+    mori_agent_browser: {
       command: "node",
       args: ["b.mjs"],
       env: { ECO_BROWSER_AUTH_TOKEN: "b", ELECTRON_RUN_AS_NODE: "1" },
@@ -1438,7 +1448,7 @@ test("inherited spawn env in live MCP config does not recreate or clear JSONL", 
   ];
 
   const parentEnv = {
-    eco_image_view: {
+    mori_image_view: {
       command: "Electron",
       args: ["stdio.mjs"],
       env: {
@@ -1449,7 +1459,7 @@ test("inherited spawn env in live MCP config does not recreate or clear JSONL", 
     },
   };
   const subagentPoisonedEnv = {
-    eco_image_view: {
+    mori_image_view: {
       command: "Electron",
       args: ["stdio.mjs"],
       env: {
@@ -1575,14 +1585,14 @@ test("legacy resumeMcpFingerprint with embedded token still disk-resumes", async
   ];
 
   const serversA = {
-    eco_agent_browser: {
+    mori_agent_browser: {
       command: "node",
       args: ["b.mjs"],
       env: { ECO_BROWSER_AUTH_TOKEN: "a", ELECTRON_RUN_AS_NODE: "1" },
     },
   };
   const serversB = {
-    eco_agent_browser: {
+    mori_agent_browser: {
       command: "node",
       args: ["b.mjs"],
       env: { ECO_BROWSER_AUTH_TOKEN: "b", ELECTRON_RUN_AS_NODE: "1" },
@@ -1599,7 +1609,7 @@ test("legacy resumeMcpFingerprint with embedded token still disk-resumes", async
     routes,
   });
   // Legacy fingerprint: raw JSON with embedded auth token (pre-strip era).
-  const legacyMcpFp = JSON.stringify([["eco_agent_browser", serversA.eco_agent_browser]]);
+  const legacyMcpFp = JSON.stringify([["mori_agent_browser", serversA.mori_agent_browser]]);
   const resumePath = "/tmp/pi-resume-t_token.jsonl";
 
   for await (const _ of driver.run({
@@ -2086,4 +2096,56 @@ test("PI model receives dynamic output budget and preserves explicitly larger fi
     globalMaxOutputTokens: 64_000,
   });
   expect(resolved.maxTokens).toBe(64_000);
+});
+
+test("Pi recreates the same chat in the user-selected directory after worktree disposal", async () => {
+  const registry = new PiSessionRegistry();
+  const directories: string[] = [];
+  const openedFiles: Array<string | undefined> = [];
+  const driver = new PiCodingAgentDriver({
+    resolveBridgeModel: async () => ({ bridgeBaseUrl: "http://127.0.0.1:18765", bridgeModelId: "alias", apiKey: "test",
+      agentDir: "/tmp/pi-worktree-test", apiCompat: "anthropic", bindingId: "binding", providerId: "test" }),
+    createSession: async input => {
+      directories.push(input.cwd);
+      openedFiles.push(input.sessionFile);
+      return {
+        sessionId: `session-${directories.length}`, cwd: input.cwd, routeFingerprint: input.routeFingerprint,
+        bindingId: input.bindingId, skillsFingerprint: "", mcpFingerprint: "",
+        abort: async () => {}, dispose: () => {}, isStreaming: () => false,
+        steer: async () => {}, rebind: async () => {}, updateSkillPaths: async () => {},
+        async *prompt() {},
+      };
+    },
+  }, registry);
+  const routes = [{ role: "main" as const, providerId: "test", modelId: "model", primary: { modelId: "model" } }];
+  for (const cwd of ["/isolated-selected", "/project"]) {
+    const events: AgentEvent[] = [];
+    for await (const event of driver.run({ threadId: "same-chat", prompt: "continue", workspacePath: "/project",
+      worktreePath: cwd, routes, signal: new AbortController().signal })) events.push(event);
+    expect(events.find(event => event.type === "session.captured")?.payload).toMatchObject({ cwd });
+    // Desktop disposes the old runtime when the user chooses the next work location.
+    await registry.deleteThread("same-chat");
+  }
+  expect(directories).toEqual(["/isolated-selected", "/project"]);
+  expect(openedFiles).toEqual([undefined, undefined]);
+});
+
+
+test("Pi reports unavailable replayed reasoning without retaining raw diagnostics or repeating the notice", () => {
+  const ctx = makeCtx();
+  const message = {
+    role: "assistant",
+    diagnostics: [{
+      type: "openai_input_transformations",
+      details: { transformations: [
+        { type: "reasoning", id: "opaque-1", action: "removed", reason: "prefix_mismatch" },
+        { type: "reasoning", id: "opaque-2", action: "removed", reason: "turn_boundary" },
+      ] },
+    }],
+  };
+  const event = { type: "message_end", message };
+  const notice = mapPiSessionEventToAgentEvents(event, ctx).find((entry) => entry.type === "agent.started");
+  expect(notice?.payload).toMatchObject({ tag: "pi_openai_input_transformations", content: "OpenAI 未重放 1 段推理（prefix_mismatch）。" });
+  expect(JSON.stringify(notice)).not.toContain("opaque-1");
+  expect(mapPiSessionEventToAgentEvents(event, ctx)).not.toContainEqual(expect.objectContaining({ type: "agent.started" }));
 });

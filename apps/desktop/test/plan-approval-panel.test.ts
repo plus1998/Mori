@@ -55,7 +55,7 @@ test("plan approval exposes the subagent delegation split button and popover", (
 
 test("plan approval exposes the new-session option without requiring executable subagents", () => {
   expect(panelSource).toContain("onStartNewSession?: (() => void) | undefined");
-  expect(panelSource).toContain("const canOpenExecuteMenu = canDelegate || Boolean(onStartNewSession)");
+  expect(panelSource).toMatch(/const canOpenExecuteMenu =\s*canDelegate\s*\|\|\s*Boolean\(onStartNewSession\)/);
   expect(panelSource).toContain("{canOpenExecuteMenu ? (");
   expect(panelSource).toContain('className="plan-approval-menu-option"');
   expect(panelSource).toContain('executeMenuView === "options" ? (');
@@ -74,7 +74,9 @@ test("subagent controls appear only in the second view, with a back action", () 
   expect(panelSource).toContain('setExecuteMenuView("options")');
   expect(panelSource).toContain('role="dialog"');
   expect(panelSource).toContain('aria-haspopup="dialog"');
-  expect(panelSource).toContain('event.key === "Escape"');
+  const floatingPanel = readFileSync(fileURLToPath(new URL("../src/renderer/ComposerAbovePanel.tsx", import.meta.url)), "utf8");
+  expect(panelSource).toContain("<ComposerAbovePanel");
+  expect(floatingPanel).toContain('event.key === "Escape"');
   expect(panelSource).toContain("onClick={() => submitDelegation(agent)}");
   expect(panelSource).toContain("additionalMessage?.trim()");
   expect(styles).toContain(".plan-approval-menu-agents");
@@ -88,11 +90,11 @@ test("the execute menu and its new-session option are disabled for busy or empty
 });
 
 test("new-session plan execution copy exists in both catalogs", () => {
-  expect(i18nCatalogs["zh-CN"].translation["approval.plan.executeInNewSession"]).toBe("在新对话中执行");
+  expect(i18nCatalogs["zh-CN"].translation["approval.plan.executeInNewSession"]).toBe("添加到新会话");
   expect(i18nCatalogs["zh-CN"].translation["approval.plan.executeMenuAria"]).toBe("更多计划执行选项");
   expect(i18nCatalogs["zh-CN"].translation["approval.plan.backToOptions"]).toBe("返回执行方式");
   expect(i18nCatalogs["en-US"].translation["approval.plan.executeInNewSession"]).toBe(
-    "Run in new chat",
+    "Add to new chat",
   );
   expect(i18nCatalogs["en-US"].translation["approval.plan.executeMenuAria"]).toBe(
     "More plan execution options",

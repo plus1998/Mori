@@ -14,6 +14,7 @@ bool usesCodexAccount(
   if (coreKind != 'codex') return false;
   final provider =
       config.mainAgentModelOverride?.providerId ??
+      config.orchestrationSelection?.mainModel?.providerId ??
       (config.resolvedOrchestrationSnapshot ?? resolvedSnapshot)
           ?.mainAgent
           .modelRef
@@ -54,6 +55,23 @@ class CodexQuotaWindow {
       : null;
 }
 
+class CodexResetCredit {
+  const CodexResetCredit({required this.id, required this.expiresAt});
+  factory CodexResetCredit.fromJson(Map<String, dynamic> json) {
+    if (!json.containsKey('expiresAt')) {
+      throw const FormatException('Missing reset credit expiry');
+    }
+    return CodexResetCredit(
+      id: json['id'] as String,
+      expiresAt: (json['expiresAt'] as num?)?.toInt(),
+    );
+  }
+  final String id;
+
+  /// Unix seconds; null explicitly means this credit does not expire.
+  final int? expiresAt;
+}
+
 class CodexAccountQuota {
   const CodexAccountQuota({
     required this.planType,
@@ -61,8 +79,9 @@ class CodexAccountQuota {
     required this.allowed,
     required this.limitReached,
     required this.windows,
-    required this.resetCreditsAvailable,
     required this.fetchedAt,
+    this.resetCreditsAvailable,
+    this.resetCredits,
   });
   factory CodexAccountQuota.fromJson(Map<String, dynamic> json) {
     final rate = Map<String, dynamic>.from(json['rateLimit'] as Map);
@@ -78,7 +97,14 @@ class CodexAccountQuota {
               Map<String, dynamic>.from(rate[key] as Map),
             ),
       ],
-      resetCreditsAvailable: (json['resetCreditsAvailable'] as num).toInt(),
+      resetCreditsAvailable: (json['resetCreditsAvailable'] as num?)?.toInt(),
+      resetCredits: (json['resetCredits'] as List?)
+          ?.map(
+            (credit) => CodexResetCredit.fromJson(
+              Map<String, dynamic>.from(credit as Map),
+            ),
+          )
+          .toList(),
       fetchedAt: (json['fetchedAt'] as num).toInt(),
     );
   }
@@ -87,7 +113,12 @@ class CodexAccountQuota {
   final bool allowed;
   final bool limitReached;
   final List<CodexQuotaWindow> windows;
-  final int resetCreditsAvailable;
+
+  /// Ordinary desktop quota responses omit the independently queried count.
+  final int? resetCreditsAvailable;
+
+  /// Null means details are unknown; the service may return fewer details than the count.
+  final List<CodexResetCredit>? resetCredits;
   final int fetchedAt;
   bool get available =>
       allowed &&
@@ -133,46 +164,5 @@ class CodexAccount {
     isLoggedIn: isLoggedIn,
     authState: authState,
     quota: value,
-  );
-}
-
-class CodexActiveAccount {
-  const CodexActiveAccount({
-    required this.id,
-    required this.isLoggedIn,
-    required this.syncState,
-    this.authState,
-    this.syncMessage,
-    this.pendingId,
-    this.hasPending = false,
-  });
-  factory CodexActiveAccount.fromJson(Map<String, dynamic> json) {
-    final sync = Map<String, dynamic>.from(json['syncStatus'] as Map);
-    return CodexActiveAccount(
-      id: json['activeAccountId'] as String?,
-      isLoggedIn: json['isLoggedIn'] as bool,
-      authState: json['authState'] as String?,
-      syncState: sync['state'] as String,
-      syncMessage: sync['message'] as String?,
-      pendingId: json['pendingAccountId'] as String?,
-      hasPending: json.containsKey('pendingAccountId'),
-    );
-  }
-  final String? id;
-  final bool isLoggedIn;
-  final String? authState;
-  bool get canUseCredentials => _canUseCredentials(isLoggedIn, authState);
-  final String syncState;
-  final String? syncMessage;
-  final String? pendingId;
-  final bool hasPending;
-  Object get signature => (
-    id,
-    isLoggedIn,
-    authState,
-    syncState,
-    syncMessage,
-    hasPending,
-    pendingId,
   );
 }

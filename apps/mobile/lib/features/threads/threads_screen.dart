@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../core/locale/app_localizations_ext.dart';
 import '../../core/locale/app_error_localizations.dart';
+import '../../core/models/multi_agents_models.dart';
 import '../../core/models/project_models.dart';
 import '../../core/theme/eco_icons.dart';
 import '../../core/theme/eco_theme.dart';
@@ -12,6 +13,7 @@ import '../../core/widgets/adaptive_toolbar_icon.dart';
 import '../projects/project_list_widgets.dart';
 import '../projects/project_menu_sheets.dart';
 import '../projects/project_providers.dart';
+import '../scheduling/schedule_editor.dart';
 import 'thread_menu_sheets.dart';
 import 'thread_attention_sheet.dart';
 import 'thread_providers.dart';
@@ -28,7 +30,6 @@ class ThreadsScreen extends ConsumerStatefulWidget {
 }
 
 class _ThreadsScreenState extends ConsumerState<ThreadsScreen> {
-  final _dismissedAttentionIds = <String>{};
   bool _attentionSheetOpen = false;
   bool _newThreadOpening = false;
   bool _searchOpening = false;
@@ -39,19 +40,16 @@ class _ThreadsScreenState extends ConsumerState<ThreadsScreen> {
     final pinnedPaths = ref.watch(pinnedProjectPathsProvider);
     final pinnedThreadIds = ref.watch(pinnedThreadIdsProvider).toSet();
     final threadsByProject = ref.watch(threadsByProjectProvider);
+    final multiAgentsSnapshot =
+        ref.watch(multiAgentsSnapshotProvider).valueOrNull ??
+        MultiAgentsSnapshot.empty;
     final threadPageMetadata = ref.watch(threadListPageMetadataProvider);
     final attention = ref.watch(threadAttentionProvider);
     final attentionItems =
         attention.valueOrNull ?? const <ThreadAttentionItem>[];
-    final visibleAttentionItems = attentionItems
-        .where((item) => !_dismissedAttentionIds.contains(item.id))
-        .toList(growable: false);
     ref.watch(collapsedProjectPathsProvider);
     final collapsedNotifier = ref.read(collapsedProjectPathsProvider.notifier);
 
-    ref.listen(threadAttentionProvider, (previous, next) {
-      next.whenData(_retainActiveDismissedAttentionIds);
-    });
     ref.listen(displayProjectsProvider, (previous, next) {
       next.whenData(collapsedNotifier.applyProjectDefaults);
     });
@@ -60,13 +58,28 @@ class _ThreadsScreenState extends ConsumerState<ThreadsScreen> {
     final frostCanvas = ecoColors(context).bgMain;
     final projectsBooting = projectsAsync.isLoading && !projectsAsync.hasValue;
 
-    // Entering / switching PC should land on this route's boot surface, not
-    // linger on the connect PC list. Hide shell chrome until projects resolve.
+    // Keep an exit available while the selected PC is still connecting.
     if (projectsBooting) {
       return Scaffold(
-        body: SessionContentBootLoading(
-          semanticLabel: context.l10n.commonLoading,
-          continueFromLaunchSplash: false,
+        body: Stack(
+          fit: StackFit.expand,
+          children: [
+            SessionContentBootLoading(
+              semanticLabel: context.l10n.commonLoading,
+              continueFromLaunchSplash: false,
+            ),
+            Align(
+              alignment: Alignment.bottomCenter,
+              child: SafeArea(
+                minimum: const EdgeInsets.all(16),
+                child: TextButton.icon(
+                  onPressed: () => context.go('/connect'),
+                  icon: const Icon(EcoIcons.desktop),
+                  label: Text(context.l10n.toolbarSwitchPc),
+                ),
+              ),
+            ),
+          ],
         ),
       );
     }
@@ -115,7 +128,7 @@ class _ThreadsScreenState extends ConsumerState<ThreadsScreen> {
                 ),
                 const SizedBox(width: sessionToolbarButtonGap),
                 _ThreadAttentionButton(
-                  count: visibleAttentionItems.length,
+                  count: attentionItems.length,
                   loading: attention.isLoading || projectsAsync.isLoading,
                   onPressed: _attentionSheetOpen
                       ? null
@@ -180,6 +193,7 @@ class _ThreadsScreenState extends ConsumerState<ThreadsScreen> {
                         return ProjectSectionCard(
                           project: project,
                           threads: threads,
+                          multiAgentsSnapshot: multiAgentsSnapshot,
                           hasMoreThreads: pageMetadata?.hasMore ?? false,
                           totalThreadCount:
                               pageMetadata?.totalCount ?? threads.length,
@@ -260,9 +274,35 @@ class _ThreadsScreenState extends ConsumerState<ThreadsScreen> {
         context: context,
         threads: threads,
         projects: projects,
+        loadSchedules: () async {
+          final rpc = ref.read(desktopRpcProvider);
+          if (rpc == null) throw StateError('Desktop is not connected');
+          return (await rpc.listSchedules()).schedules;
+        },
+        loadProjectTerms: () async {
+          final rpc = ref.read(desktopRpcProvider);
+          if (rpc == null) throw StateError('Desktop is not connected');
+          final terms = <String, List<String>>{};
+          for (var start = 0; start < projects.length; start += 1000) {
+            terms.addAll(
+              await rpc.projectSearchTerms(
+                projects
+                    .skip(start)
+                    .take(1000)
+                    .map((p) => {'path': p.path, 'name': p.name})
+                    .toList(),
+              ),
+            );
+          }
+          return terms;
+        },
       );
       if (selection == null || !context.mounted) return;
 
+      if (selection.schedule != null) {
+        await showScheduleEditor(context, definition: selection.schedule!);
+        return;
+      }
       final thread = selection.thread;
       if (thread != null) {
         context.push('/threads/${thread.id}');
@@ -289,35 +329,17 @@ class _ThreadsScreenState extends ConsumerState<ThreadsScreen> {
     if (_attentionSheetOpen) return;
     setState(() => _attentionSheetOpen = true);
     try {
-      final item = await showThreadAttentionSheet(
-        context: context,
-        itemsFuture: ref.read(threadAttentionProvider.future),
-        hiddenItemIds: Set.unmodifiable(_dismissedAttentionIds),
-      );
+      ref.invalidate(threadAttentionProvider);
+      final item = await showThreadAttentionSheet(context: context);
       if (item != null && context.mounted) {
-        setState(() => _dismissedAttentionIds.add(item.id));
-        ref.invalidate(threadAttentionProvider);
-        context.push('/threads/${item.threadId}');
+        await context.push('/threads/${item.threadId}');
+        if (mounted) ref.invalidate(threadAttentionProvider);
       }
     } finally {
       if (mounted) {
         setState(() => _attentionSheetOpen = false);
       }
     }
-  }
-
-  void _retainActiveDismissedAttentionIds(List<ThreadAttentionItem> items) {
-    final activeIds = items.map((item) => item.id).toSet();
-    final retainedIds = _dismissedAttentionIds
-        .where(activeIds.contains)
-        .toSet();
-    if (retainedIds.length == _dismissedAttentionIds.length) return;
-    if (!mounted) return;
-    setState(() {
-      _dismissedAttentionIds
-        ..clear()
-        ..addAll(retainedIds);
-    });
   }
 
   Future<void> _onProjectHeaderTap(

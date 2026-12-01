@@ -54,6 +54,7 @@ export type AgentEventType =
   | "changeset.created"
   | "changeset.applied"
   | "usage.recorded"
+  | "context.usage.updated"
   | "context.compaction.started"
   | "context.compaction.completed"
   | "context.compaction.failed"

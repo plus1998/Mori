@@ -79,9 +79,11 @@ export interface ThreadRunToolMetadata {
   webSearch?: ThreadRunWebSearchMetadata;
   /** Codex view_image structured fields for Feed previews. */
   imageView?: ThreadRunImageViewMetadata;
-  /** eco_image_display.display_image artifact for user-facing feed previews. */
+  /** Codex imageGeneration output; fileId is the durable reference for the image. */
+  imageGeneration?: ThreadRunImageGenerationMetadata;
+  /** mori_image_display.display_image artifact for user-facing feed previews. */
   imageDisplay?: ThreadRunImageDisplayMetadata;
-  /** eco_html_host.publish_html hosted page for Feed cards. */
+  /** mori_html_host.publish_html hosted page for Feed cards. */
   htmlHost?: ThreadRunHtmlHostMetadata;
   /** PI `mcp({ search })` / `mcp({ action })` probes before a real `{ tool, args }` call. */
   mcpDiscovery?: ThreadRunMcpDiscoveryMetadata;
@@ -97,6 +99,12 @@ export interface ThreadRunToolMetadata {
    * subagent link everywhere it is read (scope, owner agent, usage attribution).
    */
   parentToolCallId?: string;
+  /**
+   * Antigravity `agy acp` forwards permission-gated subagent calls onto the parent
+   * session with `<childConversationId>:<innerToolCallId>`. Kept as provenance only
+   * (not Eco AgentCard ownership) so the Feed can badge subagent-originated calls.
+   */
+  subagentConversationId?: string;
   /** Planner → subagent SendMessage resume/follow-up payload. */
   sendMessage?: ThreadRunSendMessageMetadata;
 }
@@ -230,6 +238,38 @@ export interface ThreadRunImageViewMetadata {
   prompt?: string;
 }
 
+export interface ThreadRunImageGenerationMetadata {
+  fileId?: string;
+  generationId?: string;
+  revisedPrompt?: string;
+  inputImageCount?: number;
+}
+
+export function parseThreadRunImageGenerationMetadata(
+  value: unknown,
+): ThreadRunImageGenerationMetadata | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return undefined;
+  }
+  const record = value as Record<string, unknown>;
+  const fileId = typeof record.fileId === "string" ? record.fileId.trim() : "";
+  const generationId = typeof record.generationId === "string" ? record.generationId.trim() : "";
+  const revisedPrompt = typeof record.revisedPrompt === "string" ? record.revisedPrompt.trim() : "";
+  const inputImageCount =
+    typeof record.inputImageCount === "number" && Number.isFinite(record.inputImageCount)
+      ? Math.max(0, Math.floor(record.inputImageCount))
+      : undefined;
+  if (!fileId && !generationId && !revisedPrompt && inputImageCount === undefined) {
+    return undefined;
+  }
+  return {
+    ...(fileId ? { fileId } : {}),
+    ...(generationId ? { generationId } : {}),
+    ...(revisedPrompt ? { revisedPrompt } : {}),
+    ...(inputImageCount !== undefined ? { inputImageCount } : {}),
+  };
+}
+
 /**
  * `tool.started` and `tool.completed` arrive as two events whose metadata gets merged, and the
  * two halves are not distributed evenly: the prompt is known when the call starts, the path may
@@ -251,6 +291,7 @@ export function mergeThreadRunImageViewMetadata(
 export interface ThreadRunImageDisplayMetadata {
   artifactId: string;
   title?: string;
+  mimeType?: string;
 }
 
 export interface ThreadRunHtmlHostMetadata {

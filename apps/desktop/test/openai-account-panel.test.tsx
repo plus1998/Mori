@@ -4,7 +4,6 @@ import {
   OpenAIAccountProxyFields,
   OpenAIAccountProfileFields,
   OpenAIAccountQuotaSummary,
-  OpenAIAccountSwitchStatus,
 } from "../src/renderer/components/OpenAIAccountsPanel";
 import type { OpenAIAccountQuota } from "../src/shared/openai-account";
 import { renderLocalized } from "./i18n-test";
@@ -26,14 +25,16 @@ test("account profile editor renders all four fields and masks secrets by defaul
   const markup = renderLocalized(
     createElement(OpenAIAccountProfileFields, {
       email: "demo@example.test",
-      password: "fictional password",
       pickupUrl: "https://pickup.example.test/?key=demo",
-      twoFactorSecret: "JBSWY3DPEHPK3PXP",
-      instanceKey: "test-account",
+      secrets: {
+        password: "fictional password",
+        twoFactorSecret: "JBSWY3DPEHPK3PXP",
+        instanceKey: "test-account",
+        onPasswordChange: () => undefined,
+        onTwoFactorSecretChange: () => undefined,
+      },
       onEmailChange: () => undefined,
-      onPasswordChange: () => undefined,
       onPickupUrlChange: () => undefined,
-      onTwoFactorSecretChange: () => undefined,
     }),
     "zh-CN",
   );
@@ -52,14 +53,16 @@ test("account profile editor labels every field in English for en-US", () => {
   const markup = renderLocalized(
     createElement(OpenAIAccountProfileFields, {
       email: "demo@example.test",
-      password: "fictional password",
       pickupUrl: "https://pickup.example.test/?key=demo",
-      twoFactorSecret: "JBSWY3DPEHPK3PXP",
-      instanceKey: "test-account",
+      secrets: {
+        password: "fictional password",
+        twoFactorSecret: "JBSWY3DPEHPK3PXP",
+        instanceKey: "test-account",
+        onPasswordChange: () => undefined,
+        onTwoFactorSecretChange: () => undefined,
+      },
       onEmailChange: () => undefined,
-      onPasswordChange: () => undefined,
       onPickupUrlChange: () => undefined,
-      onTwoFactorSecretChange: () => undefined,
     }),
     "en-US",
   );
@@ -97,58 +100,6 @@ test("account proxy editor exposes system, direct, and manual modes", () => {
   expect(en).not.toMatch(/[\u3400-\u9fff]/u);
 });
 
-test("pending account switch shows the last target and a cancel action", () => {
-  const markup = renderLocalized(
-    createElement(OpenAIAccountSwitchStatus, {
-      activeAccountId: "account-current",
-      activeAccountName: "当前账号",
-      pendingAccountId: "account-target",
-      pendingAccountName: "目标账号",
-      busy: false,
-      onCancel: () => undefined,
-    }),
-    "zh-CN",
-  );
-
-  expect(markup).toContain("待切换：目标账号");
-  expect(markup).toContain("取消切换");
-  expect(markup).toContain('class="codex-active-summary"');
-});
-
-test("credential replacement on the active account has a distinct pending label", () => {
-  const markup = renderLocalized(
-    createElement(OpenAIAccountSwitchStatus, {
-      activeAccountId: "account-current",
-      activeAccountName: "当前账号",
-      pendingAccountId: "account-current",
-      pendingAccountName: "当前账号",
-      busy: false,
-      onCancel: () => undefined,
-    }),
-    "zh-CN",
-  );
-
-  expect(markup).toContain("凭据待应用：当前账号");
-  expect(markup).toContain("取消凭据更新");
-});
-
-test("pending switch labels translate while the account name stays verbatim", () => {
-  const markup = renderLocalized(
-    createElement(OpenAIAccountSwitchStatus, {
-      activeAccountId: "account-current",
-      activeAccountName: "当前账号",
-      pendingAccountId: "account-target",
-      pendingAccountName: "目标账号",
-      busy: false,
-      onCancel: () => undefined,
-    }),
-    "en-US",
-  );
-
-  expect(markup).toContain("Switch pending: 目标账号");
-  expect(markup).toContain("Cancel switch");
-});
-
 test("cached quota shows the last successful refresh time after credentials expire", () => {
   const markup = renderLocalized(
     createElement(OpenAIAccountQuotaSummary, {
@@ -160,7 +111,8 @@ test("cached quota shows the last successful refresh time after credentials expi
     "zh-CN",
   );
   expect(markup).toContain("剩余 63%");
-  expect(markup).toContain("2 次重置");
+  expect(markup).not.toContain("2 次重置");
+  expect(markup).not.toContain("2 张 · 有效期未知");
   expect(markup).toContain('dateTime="2025-01-01T08:30:00.000Z"');
   expect(markup).toContain("上次刷新");
   expect(markup).toContain("已到重置时间，待刷新");
@@ -178,7 +130,7 @@ test("cached quota renders English quota copy and app-locale timestamps for en-U
     "en-US",
   );
   expect(markup).toContain("63% left");
-  expect(markup).toContain("2 resets");
+  expect(markup).not.toContain("2 resets");
   expect(markup).toContain("Last refreshed");
   expect(markup).toContain("Reset due, waiting to refresh");
   // The timestamp must follow the app locale, not the OS locale.
@@ -215,7 +167,7 @@ test("quota failures show the actual error alongside explicitly timestamped cach
     expect(markup).toContain('role="alert">额度刷新失败：OpenAI quota request failed with status 503.</span>');
     expect(markup).toContain("剩余 63%");
     expect(markup).toContain('role="meter"');
-    expect(markup).toContain("2 次重置");
+    expect(markup).not.toContain("2 次重置");
     expect(markup).toContain("已到重置时间，待刷新");
     expect(markup).toContain("上次刷新");
   }

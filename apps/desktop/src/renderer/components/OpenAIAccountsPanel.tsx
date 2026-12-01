@@ -1,11 +1,33 @@
-import { canUseOpenAIAccountCredentials } from "../../shared/openai-account";
-import { useCodexQuotaResetRefresh } from "../useCodexQuotaResetRefresh";
+import { AccountTerminalDialog } from "./AccountTerminalDialog";
+import type { SchedulingProjectOption } from "../SchedulingProjectField";
+import { AccountQuotaSummary } from "./AccountQuotaSummary";
+import { LoginAccountEditor, LoginAccountProfileFields } from "./LoginAccountEditor";
+import { ClearAccountBrowserCacheDialog } from "./ClearAccountBrowserCacheDialog";
+import { codexQuotaPeriod } from "../codex-quota-reminder";
+import { AccountWakeBatchesPanel } from "./AccountWakeBatchesPanel";
+import { canUseOpenAIAccountCredentials, canUseOpenAIAccountWebCredentials } from "../../shared/openai-account";
 import { QuotaRefreshedAt } from "../QuotaRefreshedAt";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { CodexResetCreditExpiry } from "../CodexResetCreditExpiry";
+import { useOpenAIAccountsData, type OpenAIAccountsData } from "../useOpenAIAccountsData";
+import {
+  type DragEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+  memo,
+  type MouseEvent as ReactMouseEvent,
+  type RefObject,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
 import {
   Plus,
   Trash2,
+  Eraser,
   Check,
   Loader2,
   LogIn,
@@ -19,30 +41,28 @@ import {
   Globe2,
   ShieldCheck,
   UserRound,
-  Copy,
-  Eye,
-  EyeOff,
   Mail,
   KeyRound,
   Inbox,
   ChevronDown,
   Zap,
+  Monitor,
+  Share2,
+  Terminal,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import type { TFunction } from "i18next";
 import type {
   OpenAIAccount,
+  OpenAIAccountAssistantTarget,
   OpenAIAccountDetails,
-  OpenAIAccountImageQuota,
   OpenAIAccountProxyMode,
   OpenAIAccountQuota,
-  OpenAIAccountQuotaWindow,
-  OpenAIAccountSyncStatus,
 } from "../../shared/openai-account";
 import { type AppLocale, formatAppDateTime } from "../../shared/locale";
 import { AccountUsageHistoryButton } from "./AccountUsageHistoryDialog";
-import { AccountModelCatalogSection } from "./AccountModelCatalogSection";
 import { CodexExternalLoginDialog } from "./CodexExternalLoginDialog";
+import { CodexAccountSharingDialog } from "./CodexAccountSharingDialog";
+import { SharedCodexAccountCard } from "./SharedCodexAccountCard";
 import type { CodexModelCatalogSnapshot } from "../../shared/models";
 import { latestLunaModelId } from "../../shared/codex-wake-model";
 import {
@@ -51,32 +71,12 @@ import {
   readOpenAIAccountOrder,
   sortOpenAIAccounts,
 } from "../openai-account-order";
-
-type Translate = TFunction<"translation", undefined>;
+import "./openai-account-cards.css";
 
 const CODEX_ACCOUNT_ACTION_MENU_WIDTH = 220;
 const MENU_VIEWPORT_MARGIN = 8;
-
-function formatResetTime(window: OpenAIAccountQuotaWindow, fetchedAt: number, t: Translate): string {
-  const resetAt = window.resetAt > 0 ? window.resetAt * 1_000 : fetchedAt + window.resetAfterSeconds * 1_000;
-  return formatQuotaResetTime(resetAt, t);
-}
-
-function formatQuotaResetTime(resetAt: number, t: Translate): string {
-  const seconds = Math.ceil((resetAt - Date.now()) / 1_000);
-  if (seconds <= 0) return t("settings.openaiAccounts.quotaResetDue");
-  if (seconds < 3600) {
-    return t("settings.openaiAccounts.quotaResetsIn", { duration: `${Math.ceil(seconds / 60)}m` });
-  }
-  if (seconds < 86400) {
-    const h = Math.floor(seconds / 3600);
-    const m = Math.ceil((seconds % 3600) / 60);
-    return t("settings.openaiAccounts.quotaResetsIn", { duration: m > 0 ? `${h}h ${m}m` : `${h}h` });
-  }
-  const d = Math.floor(seconds / 86400);
-  const h = Math.ceil((seconds % 86400) / 3600);
-  return t("settings.openaiAccounts.quotaResetsIn", { duration: h > 0 ? `${d}d ${h}h` : `${d}d` });
-}
+const EMPTY_ACCOUNTS: OpenAIAccount[] = [];
+const hasAnyLogin = (account: OpenAIAccount) => canUseOpenAIAccountCredentials(account) || canUseOpenAIAccountWebCredentials(account);
 
 export function OpenAIAccountQuotaSummary({ quota, isLoggedIn, loading, error, showRefreshedAt = true }: {
   quota: OpenAIAccountQuota | undefined;
@@ -86,219 +86,25 @@ export function OpenAIAccountQuotaSummary({ quota, isLoggedIn, loading, error, s
   showRefreshedAt?: boolean;
 }) {
   const { t } = useTranslation();
-  if (!quota && !isLoggedIn && !loading && !error) return null;
-  return <span className="codex-quota-summary codex-text-quota-summary" aria-busy={loading}>
-    {loading ? <Loader2 size={13} className="mcp-spin" aria-label={t("settings.openaiAccounts.refreshingQuotaAria")} /> : null}
-    {error ? <span className="codex-quota-error is-error" role="alert">{t("settings.openaiAccounts.quotaError", { message: error })}</span> : null}
-    {quota ? <>
-      {[quota.rateLimit.primaryWindow, quota.rateLimit.secondaryWindow].map((window, index) => {
-        if (!window) return null;
-        const remaining = Math.min(100, Math.max(0, 100 - window.usedPercent));
-        const tone = remaining <= 10 ? "is-limited" : remaining <= 20 ? "is-low" : "is-ok";
-        const label = window.limitWindowSeconds === 604_800
-          ? t("settings.openaiAccounts.weeklyQuota")
-          : window.limitWindowSeconds > 0
-            ? t("settings.openaiAccounts.windowHours", { count: window.limitWindowSeconds / 3_600 })
-            : t("settings.openaiAccounts.quotaWindow");
-        const remainingText = t("codexSwitch.remaining", { percent: Math.round(remaining) });
-        return (
-          <span className="codex-quota-window" key={index}>
-            <span className="codex-quota-window-heading">
-              <span>{label}</span>
-              <em className={tone}>{remainingText}</em>
-            </span>
-            <span
-              className={`codex-quota-energy ${tone}`}
-              role="meter"
-              aria-label={label}
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={remaining}
-              aria-valuetext={remainingText}
-            >
-              <span style={{ width: `${remaining}%` }} />
-            </span>
-            {window.resetAt > 0 || window.resetAfterSeconds > 0 ? <span className="codex-quota-window-reset">{formatResetTime(window, quota.fetchedAt, t)}</span> : null}
-          </span>
-        );
-      })}
-      {quota.resetCreditsAvailable > 0 ? <span className="codex-quota-note">{t("settings.openaiAccounts.resetCredits", { count: quota.resetCreditsAvailable })}</span> : null}
-      {showRefreshedAt ? <QuotaRefreshedAt fetchedAt={quota.fetchedAt} /> : null}
-    </> : <span>{loading ? t("settings.openaiAccounts.quotaLoading") : t("settings.openaiAccounts.quotaIdle")}</span>}
-  </span>;
+  const windows = quota && [quota.rateLimit.primaryWindow, quota.rateLimit.secondaryWindow].flatMap((window, index) => {
+    if (!window) return [];
+    const period = codexQuotaPeriod(window.limitWindowSeconds);
+    const label = period === "month"
+      ? t("settings.openaiAccounts.monthlyQuota")
+      : period === "week"
+        ? t("settings.openaiAccounts.weeklyQuota")
+        : window.limitWindowSeconds > 0
+          ? t("settings.openaiAccounts.windowHours", { count: window.limitWindowSeconds / 3_600 })
+          : t("settings.openaiAccounts.quotaWindow");
+    const resetAt = window.resetAt > 0 ? window.resetAt * 1_000
+      : window.resetAfterSeconds > 0 ? quota.fetchedAt + window.resetAfterSeconds * 1_000 : undefined;
+    return [{ id: String(index), label, usedPercent: window.usedPercent, resetAt }];
+  });
+  return <AccountQuotaSummary windows={windows} loading={loading} error={error} showIdle={isLoggedIn || Boolean(error)}
+    fetchedAt={showRefreshedAt ? quota?.fetchedAt : undefined} />;
 }
 
-function ProfileSecretInput({
-  label,
-  value,
-  onChange,
-  placeholder,
-}: {
-  label: string;
-  value: string;
-  onChange: (value: string) => void;
-  placeholder?: string;
-}) {
-  const { t } = useTranslation();
-  const [visible, setVisible] = useState(false);
-  return (
-    <label className="mcp-field">
-      <span className="mcp-field-label">{label}</span>
-      <div className="openai-secret-field">
-        <input
-          className="mcp-field-input"
-          type={visible ? "text" : "password"}
-          value={value}
-          placeholder={placeholder}
-          onChange={(event) => onChange(event.target.value)}
-        />
-        <button type="button" className="mcp-icon-button" aria-label={visible ? t("common.hideValue") : t("common.showValue")} onClick={() => setVisible((shown) => !shown)}>
-          {visible ? <EyeOff size={15} /> : <Eye size={15} />}
-        </button>
-        <button type="button" className="mcp-icon-button" aria-label={t("common.copyNamed", { name: label })} disabled={!value} onClick={() => void navigator.clipboard.writeText(value)}>
-          <Copy size={14} />
-        </button>
-      </div>
-    </label>
-  );
-}
-
-export function OpenAIAccountProxyFields({
-  mode,
-  proxyUrl,
-  onModeChange,
-  onProxyUrlChange,
-  disabled = false,
-}: {
-  mode: OpenAIAccountProxyMode;
-  proxyUrl: string;
-  onModeChange: (mode: OpenAIAccountProxyMode) => void;
-  onProxyUrlChange: (value: string) => void;
-  disabled?: boolean;
-}) {
-  const { t } = useTranslation();
-  const options: Array<{ mode: OpenAIAccountProxyMode; label: string; hint: string }> = [
-    {
-      mode: "system",
-      label: t("settings.openaiAccounts.proxyModeSystem"),
-      hint: t("settings.openaiAccounts.proxyModeSystemHint"),
-    },
-    {
-      mode: "direct",
-      label: t("settings.openaiAccounts.proxyModeDirect"),
-      hint: t("settings.openaiAccounts.proxyModeDirectHint"),
-    },
-    {
-      mode: "manual",
-      label: t("settings.openaiAccounts.proxyModeManual"),
-      hint: t("settings.openaiAccounts.proxyModeManualHint"),
-    },
-  ];
-  const selected = options.find((option) => option.mode === mode) ?? options[0]!;
-  return (
-    <div className="openai-proxy-fields">
-      <span className="mcp-field-label">{t("settings.openaiAccounts.proxyMode")}</span>
-      <div
-        className="openai-proxy-mode-toggle"
-        role="radiogroup"
-        aria-label={t("settings.openaiAccounts.proxyMode")}
-      >
-        {options.map((option) => (
-          <button
-            key={option.mode}
-            type="button"
-            role="radio"
-            aria-checked={option.mode === mode}
-            className={option.mode === mode ? "is-active" : ""}
-            disabled={disabled}
-            onClick={() => onModeChange(option.mode)}
-          >
-            {option.label}
-          </button>
-        ))}
-      </div>
-      <p className="mcp-field-hint">{selected.hint}</p>
-      {mode === "manual" ? (
-        <label className="mcp-field openai-manual-proxy-field">
-          <span className="mcp-field-label">{t("settings.openaiAccounts.proxyUrl")}</span>
-          <input
-            className="mcp-field-input"
-            type="url"
-            value={proxyUrl}
-            placeholder="http://127.0.0.1:7890"
-            disabled={disabled}
-            onChange={(event) => onProxyUrlChange(event.target.value)}
-          />
-        </label>
-      ) : null}
-    </div>
-  );
-}
-
-export function OpenAIAccountImageQuotaSummary({ account, loading, showRefreshedAt = true }: { account: OpenAIAccount; loading: boolean; showRefreshedAt?: boolean }) {
-  const { t, i18n } = useTranslation();
-  const locale = (i18n.resolvedLanguage ?? i18n.language) as AppLocale;
-  const quota: OpenAIAccountImageQuota | undefined = account.imageQuota;
-  const resetAt = quota?.status === "available" && quota.resetAt ? Date.parse(quota.resetAt) : undefined;
-  return <div className="codex-quota-summary codex-image-quota-summary" aria-busy={loading}>
-    {loading ? <Loader2 size={13} className="mcp-spin" aria-label={t("settings.openaiAccounts.imageQuotaLoadingAria")} /> : null}
-    <span className="codex-quota-window-heading" title={t("settings.openaiAccounts.imageQuotaTooltip")}>
-      <b>{t("settings.openaiAccounts.imageQuotaLabel")}</b>
-      {quota?.status === "available" ? (
-        <em className={quota.remaining === 0 ? "is-limited" : "is-ok"}>{t("settings.openaiAccounts.imageQuotaRemaining", { total: quota.remaining })}</em>
-      ) : <span className={quota?.status === "error" ? "is-error" : undefined} title={quota?.error}>
-        {quota?.status === "error" ? t("settings.openaiAccounts.imageQuotaFailed") : t("settings.openaiAccounts.imageQuotaIdle")}
-      </span>}
-    </span>
-    {resetAt !== undefined && Number.isFinite(resetAt) ? <span className="codex-quota-window-reset" title={t("settings.openaiAccounts.imageQuotaRestoresAt", { time: formatAppDateTime(locale, new Date(resetAt)) })}>{formatQuotaResetTime(resetAt, t)}</span> : null}
-    {quota && showRefreshedAt ? <QuotaRefreshedAt fetchedAt={quota.fetchedAt} /> : null}
-    {quota?.status === "error" ? <span className="codex-image-quota-error is-error" role="alert">{quota.error}</span> : null}
-  </div>;
-}
-
-export function OpenAIAccountProfileFields({
-  email,
-  password,
-  pickupUrl,
-  twoFactorSecret,
-  instanceKey,
-  onEmailChange,
-  onPasswordChange,
-  onPickupUrlChange,
-  onTwoFactorSecretChange,
-}: {
-  email: string;
-  password: string;
-  pickupUrl: string;
-  twoFactorSecret: string;
-  instanceKey: string;
-  onEmailChange: (value: string) => void;
-  onPasswordChange: (value: string) => void;
-  onPickupUrlChange: (value: string) => void;
-  onTwoFactorSecretChange: (value: string) => void;
-}) {
-  const { t } = useTranslation();
-  return (
-    <fieldset className="openai-profile-fields">
-      <legend>
-        {t("settings.openaiAccounts.profileLegend")} <span>{t("settings.openaiAccounts.optionalBadge")}</span>
-      </legend>
-      <p>{t("settings.openaiAccounts.profileHint")}</p>
-      <div className="openai-profile-grid">
-      <label className="mcp-field openai-profile-wide">
-        <span className="mcp-field-label">{t("settings.openaiAccounts.emailField")}</span>
-        <input className="mcp-field-input" type="email" autoComplete="off" value={email} onChange={(event) => onEmailChange(event.target.value)} placeholder="name@example.com" />
-      </label>
-      <ProfileSecretInput key={`password-${instanceKey}`} label={t("settings.openaiAccounts.passwordField")} value={password} onChange={onPasswordChange} />
-      <ProfileSecretInput key={`twofa-${instanceKey}`} label={t("settings.openaiAccounts.twoFactorField")} value={twoFactorSecret} onChange={onTwoFactorSecretChange} placeholder="Base32" />
-      <label className="mcp-field openai-profile-wide">
-        <span className="mcp-field-label">{t("settings.openaiAccounts.pickupField")}</span>
-        <input className="mcp-field-input" type="url" value={pickupUrl} onChange={(event) => onPickupUrlChange(event.target.value)} placeholder="https://example.com" />
-      </label>
-      </div>
-    </fieldset>
-  );
-}
+export { LoginAccountProxyFields as OpenAIAccountProxyFields, LoginAccountProfileFields as OpenAIAccountProfileFields } from "./LoginAccountEditor";
 
 export function OpenAIAccountProfilePresence({ fields }: { fields: OpenAIAccount["profileFields"] }) {
   const { t } = useTranslation();
@@ -310,61 +116,369 @@ export function OpenAIAccountProfilePresence({ fields }: { fields: OpenAIAccount
   </div>;
 }
 
-export function OpenAIAccountSwitchStatus({
-  activeAccountId,
-  activeAccountName,
-  pendingAccountId,
-  pendingAccountName,
-  busy,
-  onCancel,
-}: {
-  activeAccountId: string | null;
-  activeAccountName?: string | undefined;
-  pendingAccountId: string | null | undefined;
-  pendingAccountName?: string | undefined;
+interface OpenAIAccountCardProps {
+  account: OpenAIAccount;
+  accountIndex: number;
+  locale: AppLocale;
   busy: boolean;
-  onCancel: () => void;
-}) {
-  const { t } = useTranslation();
-  const summary = pendingAccountId !== undefined
-    ? pendingAccountId === null
-      ? t("settings.openaiAccounts.pendingDeactivate")
-      : pendingAccountId === activeAccountId
-        ? t("settings.openaiAccounts.pendingCredentials", { name: activeAccountName ?? t("settings.openaiAccounts.currentAccountFallback") })
-        : t("settings.openaiAccounts.pendingSwitch", { name: pendingAccountName ?? t("settings.openaiAccounts.targetAccountFallback") })
-    : activeAccountName
-      ? t("settings.openaiAccounts.inUseNamed", { name: activeAccountName })
-      : t("settings.openaiAccounts.noCurrentAccount");
-  return (
-    <>
-      <span className="codex-active-summary"><i />{summary}</span>
-      {pendingAccountId !== undefined ? (
-        <button type="button" className="chatgpt-inline-link" disabled={busy} onClick={onCancel}>
-          {pendingAccountId === activeAccountId ? t("settings.openaiAccounts.cancelCredentials") : t("settings.openaiAccounts.cancelSwitch")}
-        </button>
-      ) : null}
-    </>
-  );
+  isDragging: boolean;
+  dropPosition: "before" | "after" | null;
+  openStatusMenuKind: "web" | "codex" | null;
+  isActionMenuOpen: boolean;
+  isLoggingIn: boolean;
+  anyLoggingIn: boolean;
+  isQuotaLoading: boolean;
+  quotaError: string | undefined;
+  statusMenuRef: RefObject<HTMLDivElement | null>;
+  onToggleStatusMenu: (accountId: string, kind: "web" | "codex", trigger: HTMLButtonElement) => void;
+  onCloseStatusMenu: () => void;
+  onToggleActionMenu: (accountId: string, trigger: HTMLButtonElement) => void;
+  onOpenChatGPT: (accountId: string) => void;
+  onOpenAssistant: (accountId: string, target: Exclude<OpenAIAccountAssistantTarget, "claude">) => void;
+  onLogin: (accountId: string) => void;
+  onExternalLogin: (accountId: string) => void;
+  onOpenTerminal?: ((account: OpenAIAccount) => void) | undefined;
+  onShare: (accountId: string) => void;
+  onOpenEdit: (accountId: string) => void;
+  onDragStart: (accountId: string, event: DragEvent<HTMLButtonElement>) => void;
+  onDragOver: (accountId: string, event: DragEvent<HTMLElement>) => void;
+  onDragLeave: (accountId: string, event: DragEvent<HTMLElement>) => void;
+  onDrop: (accountId: string, event: DragEvent<HTMLElement>) => void;
+  onDragEnd: () => void;
+  onKeyboardReorder: (accountId: string, accountIndex: number, event: ReactKeyboardEvent<HTMLButtonElement>) => void;
 }
 
-export function OpenAIAccountsPanel({ onError }: { onError: (message: string) => void }) {
+const OpenAIAccountCard = memo(function OpenAIAccountCard({
+  account,
+  accountIndex,
+  locale,
+  busy,
+  isDragging,
+  dropPosition,
+  openStatusMenuKind,
+  isActionMenuOpen,
+  isLoggingIn,
+  anyLoggingIn,
+  isQuotaLoading,
+  quotaError,
+  statusMenuRef,
+  onToggleStatusMenu,
+  onCloseStatusMenu,
+  onToggleActionMenu,
+  onOpenChatGPT,
+  onOpenAssistant,
+  onLogin,
+  onExternalLogin,
+  onOpenTerminal,
+  onShare,
+  onOpenEdit,
+  onDragStart,
+  onDragOver,
+  onDragLeave,
+  onDrop,
+  onDragEnd,
+  onKeyboardReorder,
+}: OpenAIAccountCardProps) {
+  const { t } = useTranslation();
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const accountQuota = account.quota;
+  if (account.sharedSource) {
+    return (
+      <SharedCodexAccountCard account={account} onOpenTerminal={onOpenTerminal}>
+        {accountQuota ? (
+          <div className="codex-account-quotas">
+            <OpenAIAccountQuotaSummary quota={accountQuota} isLoggedIn={account.isLoggedIn} loading={false} error={undefined} />
+          </div>
+        ) : null}
+      </SharedCodexAccountCard>
+    );
+  }
+  const canUseCreds = canUseOpenAIAccountCredentials(account);
+  const canUseWebCreds = canUseOpenAIAccountWebCredentials(account);
+  const status = account.authState === "refreshing"
+    ? t("settings.openaiAccounts.refreshingCredentials")
+    : account.authState === "refreshable"
+      ? t("settings.openaiAccounts.refreshableCredentials")
+      : !canUseCreds
+        ? t(account.authState === "expired" ? "settings.openaiAccounts.expired" : "settings.openaiAccounts.codexNotLoggedIn")
+        : t("settings.openaiAccounts.codexLoggedIn");
+  const statusTone = account.authState === "refreshable" || account.authState === "refreshing"
+    ? "warning" : canUseCreds ? "ready" : "danger";
+  const email = account.email || accountQuota?.email;
+  const showTextQuota = Boolean(accountQuota || canUseCreds || isQuotaLoading || quotaError);
+  const cardClassName = `codex-account-card${isDragging ? " is-dragging" : ""}${dropPosition ? ` is-drop-${dropPosition}` : ""}${openStatusMenuKind ? " has-open-popover" : ""}`;
+  return (
+    <article
+      className={cardClassName}
+      onDragOver={(event) => onDragOver(account.id, event)}
+      onDragLeave={(event) => onDragLeave(account.id, event)}
+      onDrop={(event) => onDrop(account.id, event)}
+    >
+      <div className="codex-account-card-main">
+        <div className="codex-account-avatar">
+          <span>{(email || account.name).slice(0, 1).toUpperCase()}</span>
+        </div>
+        <div className="codex-account-identity">
+          <div className="codex-account-identity-title">
+            <strong title={account.name}>{account.name}</strong>
+            {accountQuota?.planType ? (
+              <span className="codex-account-plan" data-plan={accountQuota.planType.trim().toLowerCase()}>
+                {accountQuota.planType}
+              </span>
+            ) : null}
+          </div>
+          {!email || email.trim().toLocaleLowerCase() !== account.name.trim().toLocaleLowerCase() ? (
+            <span title={email}>
+              {email || (canUseCreds ? t("settings.openaiAccounts.oauthLoggedIn") : t("settings.openaiAccounts.notLoggedIn"))}
+            </span>
+          ) : null}
+          {account.subscription?.status === "available" ? (
+            <span>
+              {t(account.subscription.willRenew === false
+                ? "settings.openaiAccounts.subscriptionEnds"
+                : "settings.openaiAccounts.subscriptionActiveUntil", {
+                date: formatAppDateTime(locale, new Date(account.subscription.activeUntil), {
+                  year: "numeric", month: "2-digit", day: "2-digit",
+                }),
+              })}
+            </span>
+          ) : account.subscription ? (
+            <span>
+              {account.subscription.status === "unavailable"
+                ? t("settings.openaiAccounts.subscriptionUnavailable")
+                : account.subscription.httpStatus
+                  ? t("settings.openaiAccounts.subscriptionHttpError", { status: account.subscription.httpStatus })
+                  : t("settings.openaiAccounts.subscriptionError")}
+            </span>
+          ) : null}
+        </div>
+        <div className="codex-account-header-actions">
+          <div className="codex-account-status-tags">
+            <div className="codex-account-status-wrap">
+              <button
+                type="button"
+                className={`codex-status-tag is-${account.webAuthState === "refreshable" ? "warning" : canUseWebCreds ? "ready" : "danger"}`}
+                aria-haspopup="menu"
+                aria-expanded={openStatusMenuKind === "web"}
+                title={t("settings.openaiAccounts.webSectionTitle")}
+                onClick={(event: ReactMouseEvent<HTMLButtonElement>) => {
+                  event.stopPropagation();
+                  onToggleStatusMenu(account.id, "web", event.currentTarget);
+                }}
+              >
+                <i />
+                <span>Web</span>
+                <ChevronDown size={11} />
+              </button>
+              {openStatusMenuKind === "web" ? (
+                <div ref={statusMenuRef} className="codex-account-status-popover" role="menu" aria-label={t("settings.openaiAccounts.webSectionTitle")}>
+                  <div className="codex-account-status-popover-header">
+                    <span>{t("settings.openaiAccounts.webSectionTitle")}</span>
+                    <strong className={`is-${account.webAuthState === "refreshable" ? "warning" : canUseWebCreds ? "ready" : "danger"}`}>
+                      <i />
+                      {t(account.webAuthState === "refreshable" ? "settings.openaiAccounts.webRefreshable" : canUseWebCreds ? "settings.openaiAccounts.webLoggedIn" : "settings.openaiAccounts.webNotLoggedIn")}
+                    </strong>
+                  </div>
+                  <button type="button" role="menuitem" className="codex-account-status-item" disabled={busy} onClick={() => { onCloseStatusMenu(); onOpenChatGPT(account.id); }}>
+                    <Globe2 size={14} />
+                    <span>{t("settings.openaiAccounts.openChatGPT")}</span>
+                  </button>
+                  <button type="button" role="menuitem" className="codex-account-status-item is-primary" disabled={busy} onClick={() => { onCloseStatusMenu(); onOpenAssistant(account.id, "web"); }}>
+                    <KeyRound size={14} />
+                    <span>{t("settings.openaiAccounts.openLoginAssistant")}</span>
+                  </button>
+                </div>
+              ) : null}
+            </div>
+            <div className="codex-account-status-wrap">
+              <button
+                type="button"
+                className={`codex-status-tag is-${statusTone}`}
+                aria-haspopup="menu"
+                aria-expanded={openStatusMenuKind === "codex"}
+                title={t("settings.openaiAccounts.codexSectionTitle")}
+                onClick={(event: ReactMouseEvent<HTMLButtonElement>) => {
+                  event.stopPropagation();
+                  onToggleStatusMenu(account.id, "codex", event.currentTarget);
+                }}
+              >
+                <i />
+                <span>Codex</span>
+                <ChevronDown size={11} />
+              </button>
+              {openStatusMenuKind === "codex" ? (
+                <div ref={statusMenuRef} className="codex-account-status-popover" role="menu" aria-label={t("settings.openaiAccounts.codexSectionTitle")}>
+                  <div className="codex-account-status-popover-header">
+                    <span>{t("settings.openaiAccounts.codexSectionTitle")}</span>
+                    <strong className={`is-${statusTone}`}><i />{status}</strong>
+                  </div>
+                  {onOpenTerminal && canUseCreds ? (
+                    <button type="button" role="menuitem" className="codex-account-status-item is-primary" disabled={busy || anyLoggingIn}
+                      onClick={() => { onCloseStatusMenu(); onOpenTerminal(account); }}>
+                      <Terminal size={14} />
+                      <span>{t("settings.openaiAccounts.openInTerminal")}</span>
+                    </button>
+                  ) : null}
+                  <button type="button" role="menuitem" className={`codex-account-status-item${onOpenTerminal && canUseCreds ? "" : " is-primary"}`} disabled={busy || anyLoggingIn} onClick={() => { onCloseStatusMenu(); onLogin(account.id); }}>
+                    {isLoggingIn ? <Loader2 size={14} className="mcp-spin" /> : <LogIn size={14} />}
+                    <span>{isLoggingIn ? t("settings.openaiAccounts.loggingIn") : canUseCreds ? t("settings.openaiAccounts.reloginCodex") : t("settings.openaiAccounts.loginCodex")}</span>
+                  </button>
+                  <button type="button" role="menuitem" className="codex-account-status-item" disabled={busy || anyLoggingIn} onClick={() => { onCloseStatusMenu(); onExternalLogin(account.id); }}>
+                    <Globe2 size={14} />
+                    <span>{t("settings.openaiAccounts.externalLogin")}</span>
+                  </button>
+                  <button type="button" role="menuitem" className="codex-account-status-item" disabled={busy} onClick={() => { onCloseStatusMenu(); onOpenAssistant(account.id, "codex"); }}>
+                    <KeyRound size={14} />
+                    <span>{t("settings.openaiAccounts.openLoginAssistant")}</span>
+                  </button>
+                </div>
+              ) : null}
+            </div>
+          </div>
+          <div className="codex-account-actions">
+            <button
+              type="button"
+              className="mcp-icon-button"
+              aria-label={t("codexShare.accountAction")}
+              title={account.sharedWithDeviceCount ? t("codexShare.sharedCount", { count: account.sharedWithDeviceCount }) : t("codexShare.accountAction")}
+              onClick={() => onShare(account.id)}
+            >
+              <Share2 size={14} />
+              {account.sharedWithDeviceCount ? <span>{account.sharedWithDeviceCount}</span> : null}
+            </button>
+            <button
+              type="button"
+              className="mcp-icon-button codex-account-drag-handle"
+              draggable={!busy}
+              disabled={busy}
+              aria-label={t("settings.openaiAccounts.reorderAccount", { name: account.name })}
+              title={t("settings.openaiAccounts.reorderHint")}
+              aria-keyshortcuts="ArrowUp ArrowDown"
+              onDragStart={(event) => onDragStart(account.id, event)}
+              onDragEnd={onDragEnd}
+              onKeyDown={(event) => onKeyboardReorder(account.id, accountIndex, event)}
+            >
+              <GripVertical size={15} />
+            </button>
+            <AccountUsageHistoryButton kind="chatgpt_login" accountId={account.id} name={account.name} />
+            <button
+              type="button"
+              className="mcp-icon-button"
+              aria-label={t("settings.openaiAccounts.moreActionsAria", { name: account.name })}
+              aria-haspopup="menu"
+              aria-expanded={isActionMenuOpen}
+              disabled={busy}
+              onClick={(event) => onToggleActionMenu(account.id, event.currentTarget)}
+            >
+              <MoreHorizontal size={16} />
+            </button>
+          </div>
+        </div>
+      </div>
+      {showTextQuota ? (
+        <div className="codex-account-quotas">
+          <OpenAIAccountQuotaSummary quota={accountQuota} isLoggedIn={canUseCreds} loading={isQuotaLoading} error={quotaError} showRefreshedAt={true} />
+        </div>
+      ) : null}
+      {account.resetCredits ? (
+        <div className="codex-account-quotas">
+          <span className="codex-quota-note">
+            {t("settings.openaiAccounts.resetCredits", { count: account.resetCredits.availableCount })}
+            <CodexResetCreditExpiry {...account.resetCredits} />
+          </span>
+        </div>
+      ) : null}
+      <details
+        className="codex-account-details"
+        onToggle={(event) => setDetailsOpen(event.currentTarget.open)}
+      >
+        <summary>
+          {t("settings.openaiAccounts.accountDetails")}
+          <ChevronDown size={13} />
+        </summary>
+        {detailsOpen ? (
+          <div className="codex-account-details-content">
+            <OpenAIAccountProfilePresence fields={account.profileFields} />
+            <div className="codex-account-details-row">
+              <button
+                type="button"
+                className="codex-proxy-link"
+                disabled={busy}
+                onClick={() => onOpenEdit(account.id)}
+              >
+                <Globe2 size={13} />
+                {account.proxyMode === "manual"
+                  ? t("settings.openaiAccounts.proxyOwn")
+                  : account.proxyMode === "direct"
+                    ? t("settings.openaiAccounts.proxyDirect")
+                    : t("settings.openaiAccounts.proxySystem")}
+              </button>
+              <span>
+                {account.lastLogin
+                  ? t("settings.openaiAccounts.lastLogin", {
+                      time: formatAppDateTime(locale, new Date(account.lastLogin), {
+                        month: "numeric",
+                        day: "numeric",
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      }),
+                    })
+                  : t("settings.openaiAccounts.notLoggedIn")}
+              </span>
+            </div>
+            {accountQuota ? (
+              <div className="codex-account-details-row">
+                <span>Codex</span>
+                <QuotaRefreshedAt fetchedAt={accountQuota.fetchedAt} />
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+      </details>
+    </article>
+  );
+});
+
+export interface OpenAIAccountsPanelProps {
+  onError: (message: string) => void;
+  data?: OpenAIAccountsData;
+  onOpenConnection?: (() => void) | undefined;
+  projects?: readonly SchedulingProjectOption[] | undefined;
+  currentProjectPath?: string | undefined;
+}
+
+export const OpenAIAccountsPanel = memo(function OpenAIAccountsPanel(props: OpenAIAccountsPanelProps) {
+  const localData = useOpenAIAccountsData(!props.data);
+  return <OpenAIAccountsContent {...props} data={props.data ?? localData} />;
+});
+
+function OpenAIAccountsContent({ onError, data, onOpenConnection, projects = [], currentProjectPath }: OpenAIAccountsPanelProps & {
+  data: OpenAIAccountsData;
+}) {
   const { t, i18n } = useTranslation();
   const locale = (i18n.resolvedLanguage ?? i18n.language) as AppLocale;
   const eco = window.eco;
-  const [accounts, setAccounts] = useState<OpenAIAccount[]>([]);
-  const [accountOrder, setAccountOrder] = useState<string[]>([]);
+  const { accounts: snapshot, error: loadError, refresh } = data;
+  const accounts = snapshot ?? EMPTY_ACCOUNTS;
+  const [initialOrder] = useState(() => {
+    try {
+      return { ids: readOpenAIAccountOrder(window.localStorage), error: "" };
+    } catch (cause) {
+      return { ids: [], error: cause instanceof Error ? cause.message : String(cause) };
+    }
+  });
+  const [accountOrder, setAccountOrder] = useState<string[]>(initialOrder.ids);
   const [draggedAccountId, setDraggedAccountId] = useState<string | null>(null);
   const [accountDropTarget, setAccountDropTarget] = useState<{ id: string; position: "before" | "after" } | null>(null);
-  const [activeAccountId, setActiveAccountId] = useState<string | null>(null);
-  const [pendingAccountId, setPendingAccountId] = useState<string | null | undefined>();
-  const [syncStatus, setSyncStatus] = useState<OpenAIAccountSyncStatus>({ state: "ok" });
-  const [loadError, setLoadError] = useState<string>();
-  const [operationError, setOperationError] = useState("");
+  const [operationError, setOperationError] = useState(() => initialOrder.error
+    ? t("settings.openaiAccounts.orderLoadFailed", { message: initialOrder.error }) : "");
   const [searchQuery, setSearchQuery] = useState("");
+  const [sharingAccountId, setSharingAccountId] = useState<string | null | undefined>();
   const [statusFilter, setStatusFilter] = useState<"all" | "ready" | "missing">("all");
   const [busy, setBusy] = useState(false);
   const [loggingInId, setLoggingInId] = useState<string | null>(null);
   const [quotaErrors, setQuotaErrors] = useState<Record<string, { message: string; attemptedAt: number }>>({});
+  const [metadataLoading, setMetadataLoading] = useState<Record<string, boolean>>({});
   const [quotaLoading, setQuotaLoading] = useState(false);
   const [quotaLoadingId, setQuotaLoadingId] = useState<string | null>(null);
   const wakingRef = useRef(false);
@@ -373,28 +487,28 @@ export function OpenAIAccountsPanel({ onError }: { onError: (message: string) =>
   const [wakeModelReady, setWakeModelReady] = useState(false);
   const [wakeModelSaving, setWakeModelSaving] = useState(false);
   const [wakeModelError, setWakeModelError] = useState("");
+  const [wakePanelOpen, setWakePanelOpen] = useState(false);
   const [wakeDialogAccountId, setWakeDialogAccountId] = useState<string | null>(null);
   const wakeDialogRef = useRef<HTMLDialogElement>(null);
   const [wakeModels, setWakeModels] = useState<CodexModelCatalogSnapshot["models"]>([]);
-  const onCatalogSnapshot = useCallback((snapshot: CodexModelCatalogSnapshot) => setWakeModels(snapshot.models), []);
-  const [imageOperation, setImageOperation] = useState<{ accountId: string; kind: "toggle" | "quota" } | null>(null);
+  const wakeModelsAutoFetchedRef = useRef(false);
+  const [wakeModelsNeedsInitialFetch, setWakeModelsNeedsInitialFetch] = useState(false);
   const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
+  const [terminalAccount, setTerminalAccount] = useState<OpenAIAccount>();
+  const [clearBrowserAccount, setClearBrowserAccount] = useState<OpenAIAccount>();
+  const [statusMenu, setStatusMenu] = useState<{ accountId: string; kind: "web" | "codex" } | null>(null);
+  const [accountActionsOpen, setAccountActionsOpen] = useState(false);
   const [menuPos, setMenuPos] = useState<{ top: number; left: number }>({
     top: 0,
     left: 0,
   });
   const menuRef = useRef<HTMLDivElement>(null);
   const menuTriggerRef = useRef<HTMLButtonElement | null>(null);
-
-  useEffect(() => {
-    try {
-      setAccountOrder(readOpenAIAccountOrder(window.localStorage));
-    } catch (error) {
-      setOperationError(t("settings.openaiAccounts.orderLoadFailed", {
-        message: error instanceof Error ? error.message : String(error),
-      }));
-    }
-  }, [t]);
+  const statusMenuRef = useRef<HTMLDivElement>(null);
+  const statusTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const accountActionsRef = useRef<HTMLDivElement>(null);
+  const accountActionsTriggerRef = useRef<HTMLButtonElement>(null);
+  const accountActionsMenuRef = useRef<HTMLDivElement>(null);
 
   // Modal state
   const [modalOpen, setModalOpen] = useState(false);
@@ -417,39 +531,70 @@ export function OpenAIAccountsPanel({ onError }: { onError: (message: string) =>
   const [manualAuthId, setManualAuthId] = useState<string | null>(null);
   const [manualAuthContent, setManualAuthContent] = useState("");
 
-  const refresh = useCallback(async () => {
-    if (!eco) return;
-    try {
-      const [list, active] = await Promise.all([
-        eco.openAIAccountsList(),
-        eco.openAIAccountsGetActive(),
-      ]);
-      setAccounts(list);
-      setQuotaErrors((previous) => Object.fromEntries(Object.entries(previous).filter(([id, error]) => {
-        const account = list.find((entry) => entry.id === id);
-        return account && (account.quota?.fetchedAt ?? 0) < error.attemptedAt;
-      })));
-      setActiveAccountId(active.activeAccountId);
-      setPendingAccountId(active.pendingAccountId);
-      setSyncStatus(active.syncStatus);
-      setLoadError(undefined);
-    } catch (error) {
-      setLoadError(error instanceof Error ? error.message : String(error));
-    }
-  }, [eco]);
-
   useEffect(() => {
-    if (!eco) return;
+    if (!snapshot) return;
+    setQuotaErrors((previous) => Object.fromEntries(Object.entries(previous).filter(([id, error]) => {
+      const account = snapshot.find((entry) => entry.id === id);
+      return account && (account.quota?.fetchedAt ?? 0) < error.attemptedAt;
+    })));
+  }, [snapshot]);
+
+  const wakeDataLoadedRef = useRef(false);
+  useEffect(() => {
+    if (!eco || (!wakePanelOpen && !wakeDialogAccountId) || wakeDataLoadedRef.current) return;
+    wakeDataLoadedRef.current = true;
     let cancelled = false;
     void eco.openAIAccountsGetWakeModel().then((modelId) => {
       if (cancelled) return;
       setWakeModel(modelId);
       setWakeModelReady(true);
     }).catch((error) => {
+      wakeDataLoadedRef.current = false;
+      if (!cancelled) setWakeModelError(error instanceof Error ? error.message : String(error));
+    });
+    if (eco.getCodexModelCatalog) {
+      void eco.getCodexModelCatalog().then((snapshot) => {
+        if (cancelled) return;
+        setWakeModels(snapshot.models);
+        setWakeModelsNeedsInitialFetch(snapshot.status.fetchedAt === undefined && snapshot.models.length === 0);
+      }).catch(() => {});
+    }
+    return () => { cancelled = true; };
+  }, [eco, wakePanelOpen, wakeDialogAccountId]);
+
+  useEffect(() => {
+    if (!eco?.refreshCodexModelCatalog || (!wakePanelOpen && !wakeDialogAccountId)) return;
+    if (!wakeModelsNeedsInitialFetch || wakeModelsAutoFetchedRef.current) return;
+    wakeModelsAutoFetchedRef.current = true;
+    let cancelled = false;
+    void eco.refreshCodexModelCatalog().then((snapshot) => {
+      if (cancelled) return;
+      setWakeModels(snapshot.models);
+      setWakeModelsNeedsInitialFetch(false);
+    }).catch((error) => {
       if (!cancelled) setWakeModelError(error instanceof Error ? error.message : String(error));
     });
     return () => { cancelled = true; };
-  }, [eco]);
+  }, [eco, wakePanelOpen, wakeDialogAccountId, wakeModelsNeedsInitialFetch]);
+
+  async function refreshAccountMetadata(accountId: string, kind: "subscription" | "resetCredits") {
+    if (!eco) return;
+    setMenuOpenId(null);
+    const key = `${accountId}:${kind}`;
+    setMetadataLoading((previous) => ({ ...previous, [key]: true }));
+    try {
+      await eco.openAIAccountsRefreshMetadata(accountId, kind);
+      await refresh();
+    } catch (error) {
+      onError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setMetadataLoading((previous) => {
+        const next = { ...previous };
+        delete next[key];
+        return next;
+      });
+    }
+  }
 
   useEffect(() => {
     if (!wakeDialogAccountId) return;
@@ -478,7 +623,6 @@ export function OpenAIAccountsPanel({ onError }: { onError: (message: string) =>
 
   useEffect(() => {
     if (!eco) return undefined;
-    void refresh();
     const unsubOauth = eco.onCodexOauthLoginResult(async (result) => {
       if (result.accountId && !result.loginId) {
         setLoggingInId((current) => current === result.accountId ? null : current);
@@ -489,12 +633,8 @@ export function OpenAIAccountsPanel({ onError }: { onError: (message: string) =>
       }
       await refresh();
     });
-    const unsubAccounts = eco.onOpenAIAccountsChanged(async () => {
-      await refresh();
-    });
     return () => {
       if (typeof unsubOauth === "function") unsubOauth();
-      unsubAccounts();
     };
   }, [eco, onError, refresh]);
 
@@ -548,6 +688,69 @@ export function OpenAIAccountsPanel({ onError }: { onError: (message: string) =>
     };
   }, [menuOpenId]);
 
+  useEffect(() => {
+    if (!statusMenu) return;
+    const close = () => setStatusMenu(null);
+    const onPointerDown = (event: PointerEvent) => {
+      if (
+        !statusMenuRef.current?.contains(event.target as Node) &&
+        !statusTriggerRef.current?.contains(event.target as Node)
+      ) close();
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        close();
+        statusTriggerRef.current?.focus();
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    window.addEventListener("resize", close);
+    document.addEventListener("scroll", close, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("resize", close);
+      document.removeEventListener("scroll", close, true);
+    };
+  }, [statusMenu]);
+
+  useEffect(() => {
+    if (!accountActionsOpen) return;
+    const close = () => setAccountActionsOpen(false);
+    const onPointerDown = (event: PointerEvent) => {
+      if (!accountActionsRef.current?.contains(event.target as Node)) close();
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        close();
+        accountActionsTriggerRef.current?.focus();
+        return;
+      }
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        const items = Array.from(
+          accountActionsMenuRef.current?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? [],
+        );
+        const index = items.indexOf(document.activeElement as HTMLButtonElement);
+        items[(index + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length]?.focus();
+        return;
+      }
+      if (event.key === "Tab") close();
+    };
+    accountActionsMenuRef.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    window.addEventListener("resize", close);
+    document.addEventListener("scroll", close, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("resize", close);
+      document.removeEventListener("scroll", close, true);
+    };
+  }, [accountActionsOpen]);
+
   useLayoutEffect(() => {
     if (!menuOpenId || !menuRef.current) return;
     const height = menuRef.current.getBoundingClientRect().height;
@@ -598,34 +801,6 @@ export function OpenAIAccountsPanel({ onError }: { onError: (message: string) =>
     }
   }
 
-  async function handleImageEnabled(accountId: string, enabled: boolean) {
-    if (!eco || imageOperation) return;
-    setImageOperation({ accountId, kind: "toggle" });
-    setOperationError("");
-    try {
-      await eco.openAIAccountsSetImageEnabled(accountId, enabled);
-      await refresh();
-    } catch (error) {
-      setOperationError(error instanceof Error ? error.message : String(error));
-    } finally {
-      setImageOperation(null);
-    }
-  }
-
-  async function handleImageQuotaRefresh(accountId: string) {
-    if (!eco || imageOperation) return;
-    setImageOperation({ accountId, kind: "quota" });
-    setOperationError("");
-    try {
-      await eco.openAIAccountsQueryImageQuota(accountId);
-      await refresh();
-    } catch (error) {
-      setOperationError(error instanceof Error ? error.message : String(error));
-    } finally {
-      setImageOperation(null);
-    }
-  }
-
   const refreshQuotas = useCallback(async () => {
     if (!eco || accounts.length === 0 || quotaLoading || quotaLoadingId !== null) return;
     setQuotaLoading(true);
@@ -638,13 +813,20 @@ export function OpenAIAccountsPanel({ onError }: { onError: (message: string) =>
   }, [accounts, eco, quotaLoading, quotaLoadingId, refreshAccountQuota, refresh]);
 
   const orderedAccounts = useMemo(
-    () => sortOpenAIAccounts(accounts, accountOrder, activeAccountId),
-    [accounts, accountOrder, activeAccountId],
+    () => sortOpenAIAccounts(accounts, accountOrder),
+    [accounts, accountOrder],
+  );
+  const localAccounts = useMemo(
+    () => accounts.filter((account) => !account.sharedSource),
+    [accounts],
   );
 
-  function reorderAccount(draggedId: string, targetId: string, position: "before" | "after") {
+  const orderedAccountsRef = useRef(orderedAccounts);
+  orderedAccountsRef.current = orderedAccounts;
+
+  const reorderAccount = useCallback((draggedId: string, targetId: string, position: "before" | "after") => {
     if (draggedId === targetId) return;
-    const next = moveOpenAIAccount(orderedAccounts.map((account) => account.id), draggedId, targetId, position);
+    const next = moveOpenAIAccount(orderedAccountsRef.current.map((account) => account.id), draggedId, targetId, position);
     try {
       window.localStorage.setItem(OPENAI_ACCOUNT_ORDER_STORAGE_KEY, JSON.stringify(next));
       setAccountOrder(next);
@@ -653,21 +835,117 @@ export function OpenAIAccountsPanel({ onError }: { onError: (message: string) =>
         message: error instanceof Error ? error.message : String(error),
       }));
     }
-  }
+  }, [t]);
 
-  function clearAccountDrag() {
+  const clearAccountDrag = useCallback(() => {
     setDraggedAccountId(null);
     setAccountDropTarget(null);
-  }
+  }, []);
+
+  const deferredSearchQuery = useDeferredValue(searchQuery);
 
   // Filter after ordering so hidden accounts retain their saved positions.
   const filteredAccounts = useMemo(() => {
-    const query = searchQuery.trim().toLowerCase();
+    const query = deferredSearchQuery.trim().toLowerCase();
     return orderedAccounts.filter((a) => (!query || a.name.toLowerCase().includes(query) || a.email?.toLowerCase().includes(query))
-      && (statusFilter === "all" || (statusFilter === "ready" ? canUseOpenAIAccountCredentials(a) : !canUseOpenAIAccountCredentials(a))));
-  }, [orderedAccounts, searchQuery, statusFilter]);
+      && (statusFilter === "all" || (statusFilter === "ready" ? hasAnyLogin(a) : !hasAnyLogin(a))));
+  }, [orderedAccounts, deferredSearchQuery, statusFilter]);
 
-  useCodexQuotaResetRefresh(orderedAccounts, eco, refresh, onError);
+  const filteredAccountsRef = useRef(filteredAccounts);
+  filteredAccountsRef.current = filteredAccounts;
+  const draggedAccountIdRef = useRef(draggedAccountId);
+  draggedAccountIdRef.current = draggedAccountId;
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
+
+  const handleToggleStatusMenu = useCallback((accountId: string, kind: "web" | "codex", trigger: HTMLButtonElement) => {
+    setStatusMenu((current) => {
+      if (current?.accountId === accountId && current.kind === kind) return null;
+      setMenuOpenId(null);
+      statusTriggerRef.current = trigger;
+      return { accountId, kind };
+    });
+  }, []);
+
+  const handleCloseStatusMenu = useCallback(() => {
+    setStatusMenu(null);
+  }, []);
+
+  const handleToggleActionMenu = useCallback((accountId: string, trigger: HTMLButtonElement) => {
+    setMenuOpenId((current) => {
+      if (current === accountId) return null;
+      setStatusMenu(null);
+      menuTriggerRef.current = trigger;
+      const rect = trigger.getBoundingClientRect();
+      const menuWidth = Math.min(
+        CODEX_ACCOUNT_ACTION_MENU_WIDTH,
+        window.innerWidth - MENU_VIEWPORT_MARGIN * 2,
+      );
+      setMenuPos({
+        top: Math.max(MENU_VIEWPORT_MARGIN, rect.bottom + 4),
+        left: Math.max(
+          MENU_VIEWPORT_MARGIN,
+          Math.min(
+            rect.right - menuWidth,
+            window.innerWidth - menuWidth - MENU_VIEWPORT_MARGIN,
+          ),
+        ),
+      });
+      return accountId;
+    });
+  }, []);
+
+  const handleCardDragStart = useCallback((accountId: string, event: DragEvent<HTMLButtonElement>) => {
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("text/plain", accountId);
+    const card = event.currentTarget.closest("article");
+    if (card) event.dataTransfer.setDragImage(card, 24, 24);
+    setMenuOpenId(null);
+    setStatusMenu(null);
+    setDraggedAccountId(accountId);
+  }, []);
+
+  const handleCardDragOver = useCallback((accountId: string, event: DragEvent<HTMLElement>) => {
+    const draggedId = draggedAccountIdRef.current;
+    if (!draggedId || busyRef.current || draggedId === accountId) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+    const rect = event.currentTarget.getBoundingClientRect();
+    const position = event.clientY < rect.top + rect.height / 2 ? "before" : "after";
+    setAccountDropTarget((current) => current?.id === accountId && current.position === position
+      ? current : { id: accountId, position });
+  }, []);
+
+  const handleCardDragLeave = useCallback((accountId: string, event: DragEvent<HTMLElement>) => {
+    if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
+    setAccountDropTarget((current) => current?.id === accountId ? null : current);
+  }, []);
+
+  const handleCardDrop = useCallback((accountId: string, event: DragEvent<HTMLElement>) => {
+    const draggedId = draggedAccountIdRef.current;
+    if (!draggedId || busyRef.current) return;
+    event.preventDefault();
+    const rect = event.currentTarget.getBoundingClientRect();
+    reorderAccount(draggedId, accountId, event.clientY < rect.top + rect.height / 2 ? "before" : "after");
+    clearAccountDrag();
+  }, [clearAccountDrag, reorderAccount]);
+
+  const handleCardKeyboardReorder = useCallback((accountId: string, accountIndex: number, event: ReactKeyboardEvent<HTMLButtonElement>) => {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+    event.preventDefault();
+    const previous = event.key === "ArrowUp";
+    const target = filteredAccountsRef.current[accountIndex + (previous ? -1 : 1)];
+    if (target) reorderAccount(accountId, target.id, previous ? "before" : "after");
+  }, [reorderAccount]);
+
+  const handleExternalLogin = useCallback((accountId: string) => {
+    setExternalLoginId(accountId);
+  }, []);
+
+  const handleShareAccount = useCallback((accountId: string) => {
+    setSharingAccountId(accountId);
+  }, []);
 
   const handleCreate = useCallback(async (saveOnly = false) => {
     const name = modalName.trim();
@@ -710,15 +988,11 @@ export function OpenAIAccountsPanel({ onError }: { onError: (message: string) =>
           const authResult = await eco.openAIAccountsSetAuthJson(account.id, modalAuthJson.trim());
           if (!authResult.success) throw new Error(authResult.message);
         } else if (!saveOnly && modalMode === "login") {
-          try {
-            const loginResult = await eco.openAIAccountsStartLogin(account.id);
-            if (!loginResult.success) {
-              onError(loginResult.message);
-              return;
-            }
-          } catch (error) {
-            onError(error instanceof Error ? error.message : String(error));
-            return;
+          setLoggingInId(account.id);
+          const result = await eco.openAIAccountsStartLogin(account.id);
+          if (!result.success) {
+            setLoggingInId(null);
+            onError(result.message);
           }
         } else if (!saveOnly && modalMode === "external") {
           setExternalLoginId(account.id);
@@ -792,12 +1066,12 @@ export function OpenAIAccountsPanel({ onError }: { onError: (message: string) =>
     [eco, onError],
   );
 
-  const handleOpenAssistant = useCallback(async (accountId: string) => {
+  const handleOpenChatGPT = useCallback(async (accountId: string) => {
     if (!eco) return;
     setBusy(true);
     setOperationError("");
     try {
-      await eco.openAIAccountsOpenAssistant(accountId);
+      await eco.openAIAccountsOpenChatGPT(accountId);
     } catch (error) {
       setOperationError(error instanceof Error ? error.message : String(error));
     } finally {
@@ -805,21 +1079,18 @@ export function OpenAIAccountsPanel({ onError }: { onError: (message: string) =>
     }
   }, [eco]);
 
-  const handleSetActive = useCallback(
-    async (accountId: string) => {
-      if (!eco) return;
-      setBusy(true);
-      try {
-        await eco.openAIAccountsSetActive(accountId);
-        await refresh();
-      } catch (error) {
-        setOperationError(error instanceof Error ? error.message : String(error));
-      } finally {
-        setBusy(false);
-      }
-    },
-    [eco, refresh],
-  );
+  const handleOpenAssistant = useCallback(async (accountId: string, target: Exclude<OpenAIAccountAssistantTarget, "claude">) => {
+    if (!eco) return;
+    setBusy(true);
+    setOperationError("");
+    try {
+      await eco.openAIAccountsOpenAssistant(accountId, target);
+    } catch (error) {
+      setOperationError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(false);
+    }
+  }, [eco]);
 
   const handleManualAuth = useCallback(async () => {
     if (!eco || !manualAuthId || !manualAuthContent.trim()) return;
@@ -881,27 +1152,10 @@ export function OpenAIAccountsPanel({ onError }: { onError: (message: string) =>
     }
   }, [eco, importText, refresh, t]);
 
-  const handleCancelSwitch = useCallback(async () => {
-    if (!eco) return;
-    setBusy(true);
-    try {
-      await eco.openAIAccountsCancelSwitch();
-      await refresh();
-    } catch (error) {
-      setOperationError(error instanceof Error ? error.message : String(error));
-    } finally {
-      setBusy(false);
-    }
-  }, [eco, refresh]);
-
-  const loggedInCount = accounts.filter((account) => canUseOpenAIAccountCredentials(account)).length;
+  const loggedInCount = accounts.filter(hasAnyLogin).length;
   const defaultWakeModel = latestLunaModelId(wakeModels.map((model) => model.modelId));
   const wakeAccount = accounts.find((account) => account.id === wakeDialogAccountId);
   const currentWakeStatus = wakeDialogAccountId ? wakeStatus[wakeDialogAccountId] : undefined;
-  const activeAccount = accounts.find(
-    (account) => account.id === activeAccountId,
-  );
-
   return (
     <section className="codex-accounts-panel providers-list-section">
       <div className="codex-accounts-hero">
@@ -909,16 +1163,6 @@ export function OpenAIAccountsPanel({ onError }: { onError: (message: string) =>
           <h2>{t("settings.models.tab.openaiAccounts")}</h2>
         </div>
         <div className="codex-account-header-actions">
-          <AccountModelCatalogSection onSnapshot={onCatalogSnapshot} />
-          <button
-            type="button"
-            className="codex-action-secondary"
-            disabled={busy}
-            onClick={() => { setImportMessage(""); setImportOpen(true); }}
-          >
-            <FileUp size={14} />
-            {t("settings.openaiAccounts.bulkImport")}
-          </button>
           <button
             type="button"
             className="settings-primary-button"
@@ -940,93 +1184,155 @@ export function OpenAIAccountsPanel({ onError }: { onError: (message: string) =>
             <Plus size={15} />
             {t("settings.openaiAccounts.addAccount")}
           </button>
-        </div>
-        <p className="codex-accounts-description">{t("settings.openaiAccounts.description")}</p>
-      </div>
-
-      {loadError ? <div className="codex-account-sync-error">{t("settings.openaiAccounts.loadFailed", { message: loadError })}</div> : null}
-      {operationError ? <div className="codex-account-sync-error">{operationError}</div> : null}
-      {syncStatus.state !== "ok" ? (
-        <div className={syncStatus.state === "conflict" ? "codex-account-sync-conflict" : "codex-account-sync-error"}>
-          {syncStatus.state === "conflict"
-            ? t("settings.openaiAccounts.syncConflict", { message: syncStatus.message })
-            : t("settings.openaiAccounts.syncError", { message: syncStatus.message })}
-        </div>
-      ) : null}
-
-      <div className="codex-accounts-toolbar">
-        <span>
-          {t("settings.openaiAccounts.accountCount", { count: accounts.length })}
-          <span className="codex-toolbar-divider">·</span>
-          {t("settings.openaiAccounts.loggedInCount", { total: loggedInCount })}
-        </span>
-        {/* The active account already sorts first and carries a 当前使用 badge, so
-            the switch line only appears while a switch or credential update is pending. */}
-        {pendingAccountId !== undefined ? (
-          <span className="codex-toolbar-switch"><OpenAIAccountSwitchStatus
-            activeAccountId={activeAccountId}
-            activeAccountName={activeAccount?.name}
-            pendingAccountId={pendingAccountId}
-            pendingAccountName={accounts.find((account) => account.id === pendingAccountId)?.name}
-            busy={busy}
-            onCancel={() => void handleCancelSwitch()}
-          /></span>
-        ) : null}
-        <div className="codex-toolbar-links">
-          <button
-            type="button"
-            className="chatgpt-inline-link"
-            onClick={() => void refreshQuotas()}
-            disabled={quotaLoading || quotaLoadingId !== null || !accounts.some((account) => canUseOpenAIAccountCredentials(account))}
-          >
-            <RefreshCw
-              size={13}
-              className={quotaLoading ? "mcp-spin" : undefined}
-            />
-            {quotaLoading
-              ? t("settings.openaiAccounts.refreshing")
-              : t("settings.openaiAccounts.refreshQuota")}
-          </button>
-        </div>
-      </div>
-
-      <div className="codex-account-controls">
-        <div className="codex-account-filters" role="group" aria-label={t("settings.openaiAccounts.filterAria")}>
-          {([
-            ["all", t("settings.openaiAccounts.filterAll"), accounts.length],
-            ["ready", t("settings.openaiAccounts.filterReady"), loggedInCount],
-            ["missing", t("settings.openaiAccounts.filterMissing"), accounts.length - loggedInCount],
-          ] as const).map(([value, label, count]) =>
-            <button key={value} type="button" aria-pressed={statusFilter === value} className={statusFilter === value ? "is-selected" : ""} onClick={() => setStatusFilter(value)}>{label}<span>{count}</span></button>)}
-        </div>
-        <div className="codex-accounts-search">
-          <Search size={14} className="search-input-icon" />
-          <input
-            className="mcp-field-input search-input"
-            type="text"
-            value={searchQuery}
-            placeholder={t("settings.openaiAccounts.searchPlaceholder")}
-            onChange={(event) => setSearchQuery(event.target.value)}
-          />
-          {searchQuery ? (
+          <div className="codex-account-actions-menu-wrap" ref={accountActionsRef}>
             <button
+              ref={accountActionsTriggerRef}
               type="button"
-              className="search-input-clear"
-              aria-label={t("common.clearSearch")}
-              onClick={() => setSearchQuery("")}
+              className="codex-action-secondary codex-account-actions-trigger"
+              aria-haspopup="menu"
+              aria-expanded={accountActionsOpen}
+              onClick={() => setAccountActionsOpen((open) => !open)}
             >
-              <X size={12} />
+              <MoreHorizontal size={15} />
+              {t("settings.openaiAccounts.moreActions")}
+              <ChevronDown size={13} aria-hidden="true" />
             </button>
+            {accountActionsOpen ? (
+              <div
+                ref={accountActionsMenuRef}
+                className="codex-account-actions-menu"
+                role="menu"
+                aria-label={t("settings.openaiAccounts.moreActions")}
+              >
+                <button
+                  type="button"
+                  className="codex-account-actions-menu-item"
+                  role="menuitem"
+                  onClick={() => {
+                    setAccountActionsOpen(false);
+                    setWakePanelOpen(true);
+                  }}
+                >
+                  <Zap size={14} />
+                  {t("wakeBatch.title")}
+                </button>
+                <button
+                  type="button"
+                  className="codex-account-actions-menu-item"
+                  role="menuitem"
+                  disabled={quotaLoading || quotaLoadingId !== null || !accounts.some((account) => canUseOpenAIAccountCredentials(account))}
+                  onClick={() => {
+                    setAccountActionsOpen(false);
+                    void refreshQuotas();
+                  }}
+                >
+                  <RefreshCw size={14} className={quotaLoading ? "mcp-spin" : undefined} />
+                  {quotaLoading
+                    ? t("settings.openaiAccounts.refreshing")
+                    : t("settings.openaiAccounts.refreshQuota")}
+                </button>
+                <button
+                  type="button"
+                  className="codex-account-actions-menu-item"
+                  role="menuitem"
+                  disabled={busy}
+                  onClick={() => {
+                    setAccountActionsOpen(false);
+                    setImportMessage("");
+                    setImportOpen(true);
+                  }}
+                >
+                  <FileUp size={14} />
+                  {t("settings.openaiAccounts.bulkImport")}
+                </button>
+                <button
+                  type="button"
+                  className="codex-account-actions-menu-item"
+                  role="menuitem"
+                  onClick={() => {
+                    setAccountActionsOpen(false);
+                    accountActionsTriggerRef.current?.focus();
+                    setSharingAccountId(null);
+                  }}
+                >
+                  <Monitor size={14} />
+                  {t("codexShare.open")}
+                </button>
+              </div>
+            ) : null}
+          </div>
+          {wakePanelOpen ? (
+            <AccountWakeBatchesPanel
+              accounts={localAccounts}
+              model={wakeModel}
+              models={wakeModels}
+              modelBusy={wakeModelSaving || !wakeModelReady}
+              modelError={wakeModelError}
+              onModelChange={handleWakeModelChange}
+              hideTrigger
+              open={wakePanelOpen}
+              onOpenChange={setWakePanelOpen}
+            />
           ) : null}
         </div>
       </div>
 
-      {loadError ? (
-        <div className="codex-empty-state">
+      {loadError && snapshot !== undefined ? <div className="codex-account-sync-error" role="alert">
+        {t("settings.openaiAccounts.loadFailed", { message: loadError })}
+        <button type="button" className="chatgpt-inline-link" onClick={() => void refresh()}>{t("common.retry")}</button>
+      </div> : null}
+      {operationError ? <div className="codex-account-sync-error">{operationError}</div> : null}
+      {snapshot !== undefined ? (
+        <>
+          <div className="codex-accounts-toolbar">
+            <span>
+              {t("settings.openaiAccounts.accountCount", { count: accounts.length })}
+              <span className="codex-toolbar-divider">·</span>
+              {t("settings.openaiAccounts.loggedInCount", { total: loggedInCount })}
+            </span>
+          </div>
+
+          <div className="codex-account-controls">
+            <div className="codex-account-filters" role="group" aria-label={t("settings.openaiAccounts.filterAria")}>
+              {([
+                ["all", t("settings.openaiAccounts.filterAll"), accounts.length],
+                ["ready", t("settings.openaiAccounts.filterReady"), loggedInCount],
+                ["missing", t("settings.openaiAccounts.filterMissing"), accounts.length - loggedInCount],
+              ] as const).map(([value, label, count]) =>
+                <button key={value} type="button" aria-pressed={statusFilter === value} className={statusFilter === value ? "is-selected" : ""} onClick={() => setStatusFilter(value)}>{label}<span>{count}</span></button>)}
+            </div>
+            <div className="codex-accounts-search">
+              <Search size={14} className="search-input-icon" />
+              <input
+                className="mcp-field-input search-input"
+                type="text"
+                value={searchQuery}
+                placeholder={t("settings.openaiAccounts.searchPlaceholder")}
+                onChange={(event) => setSearchQuery(event.target.value)}
+              />
+              {searchQuery ? (
+                <button
+                  type="button"
+                  className="search-input-clear"
+                  aria-label={t("common.clearSearch")}
+                  onClick={() => setSearchQuery("")}
+                >
+                  <X size={12} />
+                </button>
+              ) : null}
+            </div>
+          </div>
+        </>
+      ) : null}
+
+      {snapshot === undefined ? loadError ? (
+        <div className="codex-empty-state" role="alert">
           <strong>{t("settings.openaiAccounts.listLoadFailed")}</strong>
           <p>{loadError}</p>
           <button type="button" className="settings-primary-button" onClick={() => void refresh()}>{t("common.retry")}</button>
         </div>
+      ) : (
+        <div className="codex-empty-state" role="status" aria-busy="true">{t("common.loading")}</div>
       ) : filteredAccounts.length === 0 ? (
         <div className="codex-empty-state">
           {searchQuery || accounts.length > 0 ? (
@@ -1065,390 +1371,174 @@ export function OpenAIAccountsPanel({ onError }: { onError: (message: string) =>
       ) : (
         <div className="codex-account-list">
           {filteredAccounts.map((account, accountIndex) => {
-            const accountQuota = account.quota;
-            const isActive = activeAccountId === account.id;
-            const isPending = pendingAccountId === account.id || (pendingAccountId !== undefined && isActive);
-            const status = pendingAccountId === account.id
-              ? isActive
-                ? t("settings.openaiAccounts.pendingCredentialsBadge")
-                : t("settings.openaiAccounts.pendingSwitchBadge")
-              : pendingAccountId !== undefined && isActive
-                ? pendingAccountId === null
-                  ? t("settings.openaiAccounts.pendingDeactivateBadge")
-                  : t("settings.openaiAccounts.waitingSwitchBadge")
-              : account.authState === "refreshing"
-                ? t("settings.openaiAccounts.refreshingCredentials")
-              : account.authState === "refreshable"
-                ? t("settings.openaiAccounts.refreshableCredentials")
-              : !canUseOpenAIAccountCredentials(account)
-              ? account.authState === "expired"
-                ? t("settings.openaiAccounts.expired")
-                : t("settings.openaiAccounts.needsLogin")
-              : isActive
-                ? t("settings.openaiAccounts.inUse")
-                : t("settings.openaiAccounts.loggedIn");
-            const statusTone = isPending || account.authState === "refreshable" || account.authState === "refreshing"
-              ? "warning"
-              : !canUseOpenAIAccountCredentials(account)
-              ? "danger"
-              : isActive
-                ? "ready"
-                : "muted";
-            const email = account.email || accountQuota?.email;
             const isQuotaLoading = (quotaLoading && canUseOpenAIAccountCredentials(account)) || quotaLoadingId === account.id;
-            const showTextQuota = Boolean(accountQuota || canUseOpenAIAccountCredentials(account) || isQuotaLoading || quotaErrors[account.id]);
-            const showImageQuota = Boolean(account.imageGenerationEnabled || account.imageQuota);
             return (
-              <article
+              <OpenAIAccountCard
                 key={account.id}
-                className={`codex-account-card ${isActive ? "is-active" : ""} ${draggedAccountId === account.id ? "is-dragging" : ""} ${accountDropTarget?.id === account.id ? `is-drop-${accountDropTarget.position}` : ""}`}
-                onDragOver={(event) => {
-                  if (!draggedAccountId || busy || draggedAccountId === account.id) return;
-                  event.preventDefault();
-                  event.dataTransfer.dropEffect = "move";
-                  const rect = event.currentTarget.getBoundingClientRect();
-                  const position = event.clientY < rect.top + rect.height / 2 ? "before" : "after";
-                  setAccountDropTarget((current) => current?.id === account.id && current.position === position
-                    ? current : { id: account.id, position });
-                }}
-                onDragLeave={(event) => {
-                  if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
-                  setAccountDropTarget((current) => current?.id === account.id ? null : current);
-                }}
-                onDrop={(event) => {
-                  if (!draggedAccountId || busy) return;
-                  event.preventDefault();
-                  const rect = event.currentTarget.getBoundingClientRect();
-                  reorderAccount(draggedAccountId, account.id, event.clientY < rect.top + rect.height / 2 ? "before" : "after");
-                  clearAccountDrag();
-                }}
-              >
-                <div className="codex-account-card-main">
-                  <div className="codex-account-avatar">
-                    <span>{(email || account.name).slice(0, 1).toUpperCase()}</span>
-                  </div>
-                  <div className="codex-account-identity">
-                    <div className="codex-account-identity-title">
-                      <strong title={account.name}>{account.name}</strong>
-                      {accountQuota?.planType ? <span className="codex-account-plan">{accountQuota.planType}</span> : null}
-                    </div>
-                    <span title={email}>
-                      {email ||
-                        (canUseOpenAIAccountCredentials(account)
-                          ? t("settings.openaiAccounts.oauthLoggedIn")
-                          : t("settings.openaiAccounts.notLoggedIn"))}
-                    </span>
-                  </div>
-                  <span className={`codex-status-badge is-${statusTone}`}>
-                    <i />
-                    {status}
-                  </span>
-                  <div className="codex-account-actions">
-                    <button
-                      type="button"
-                      className="mcp-icon-button codex-account-drag-handle"
-                      draggable={!busy}
-                      disabled={busy}
-                      aria-label={t("settings.openaiAccounts.reorderAccount", { name: account.name })}
-                      title={t("settings.openaiAccounts.reorderHint")}
-                      aria-keyshortcuts="ArrowUp ArrowDown"
-                      onDragStart={(event) => {
-                        event.dataTransfer.effectAllowed = "move";
-                        event.dataTransfer.setData("text/plain", account.id);
-                        const card = event.currentTarget.closest("article");
-                        if (card) event.dataTransfer.setDragImage(card, 24, 24);
-                        setMenuOpenId(null);
-                        setDraggedAccountId(account.id);
-                      }}
-                      onDragEnd={clearAccountDrag}
-                      onKeyDown={(event) => {
-                        if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-                        if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
-                        event.preventDefault();
-                        const previous = event.key === "ArrowUp";
-                        const target = filteredAccounts[accountIndex + (previous ? -1 : 1)];
-                        if (target) reorderAccount(account.id, target.id, previous ? "before" : "after");
-                      }}
-                    >
-                      <GripVertical size={15} />
-                    </button>
-                    {!isActive && canUseOpenAIAccountCredentials(account) ? (
-                      <button
-                        type="button"
-                        className="codex-action-primary"
-                        disabled={busy}
-                        onClick={() => void handleSetActive(account.id)}
-                      >
-                        <Check size={14} />
-                        {t("settings.openaiAccounts.setAsCurrent")}
-                      </button>
-                    ) : null}
-                    {!canUseOpenAIAccountCredentials(account) ? (
-                      <button
-                        type="button"
-                        className="codex-action-primary"
-                        disabled={busy || loggingInId !== null}
-                        onClick={() => void handleLogin(account.id)}
-                      >
-                        {loggingInId === account.id ? <Loader2 size={14} className="mcp-spin" /> : <LogIn size={14} />}
-                        {loggingInId === account.id ? t("settings.openaiAccounts.loggingIn") : t("settings.openaiAccounts.login")}
-                      </button>
-                    ) : null}
-                    <AccountUsageHistoryButton kind="chatgpt_login" accountId={account.id} name={account.name} />
-                    <button
-                      type="button"
-                      className="mcp-icon-button"
-                      aria-label={t("settings.openaiAccounts.moreActionsAria", { name: account.name })}
-                      aria-haspopup="menu"
-                      aria-expanded={menuOpenId === account.id}
-                      disabled={busy}
-                      onClick={(event) => {
-                        if (menuOpenId === account.id) {
-                          setMenuOpenId(null);
-                          return;
-                        }
-                        menuTriggerRef.current = event.currentTarget;
-                        const rect =
-                          event.currentTarget.getBoundingClientRect();
-                        const menuWidth = Math.min(
-                          CODEX_ACCOUNT_ACTION_MENU_WIDTH,
-                          window.innerWidth - MENU_VIEWPORT_MARGIN * 2,
-                        );
-                        setMenuPos({
-                          top: Math.max(MENU_VIEWPORT_MARGIN, rect.bottom + 4),
-                          left: Math.max(
-                            MENU_VIEWPORT_MARGIN,
-                            Math.min(
-                              rect.right - menuWidth,
-                              window.innerWidth - menuWidth - MENU_VIEWPORT_MARGIN,
-                            ),
-                          ),
-                        });
-                        setMenuOpenId(account.id);
-                      }}
-                    >
-                      <MoreHorizontal size={16} />
-                    </button>
-                  </div>
-                </div>
-                {showTextQuota || showImageQuota ? (
-                  <div className={`codex-account-quotas ${showTextQuota && showImageQuota ? "has-image-quota" : ""}`}>
-                    {showTextQuota ? <OpenAIAccountQuotaSummary quota={accountQuota} isLoggedIn={canUseOpenAIAccountCredentials(account)} loading={isQuotaLoading} error={account.quotaRefresh?.error ?? quotaErrors[account.id]?.message} showRefreshedAt={true} /> : null}
-                    {showImageQuota ? <OpenAIAccountImageQuotaSummary account={account} loading={imageOperation?.accountId === account.id && imageOperation.kind === "quota"} showRefreshedAt={false} /> : null}
-                  </div>
-                ) : null}
-                <details className="codex-account-details">
-                  <summary>
-                    {t("settings.openaiAccounts.accountDetails")}
-                    <ChevronDown size={13} />
-                  </summary>
-                  <div className="codex-account-details-content">
-                    <OpenAIAccountProfilePresence fields={account.profileFields} />
-                    <div className="codex-account-details-row">
-                      <button
-                        type="button"
-                        className="codex-proxy-link"
-                        disabled={busy}
-                        onClick={() => void openEdit(account.id)}
-                      >
-                        <Globe2 size={13} />
-                        {account.proxyMode === "manual"
-                          ? t("settings.openaiAccounts.proxyOwn")
-                          : account.proxyMode === "direct"
-                            ? t("settings.openaiAccounts.proxyDirect")
-                            : t("settings.openaiAccounts.proxySystem")}
-                      </button>
-                      <span>
-                        {account.lastLogin
-                          ? t("settings.openaiAccounts.lastLogin", {
-                              time: formatAppDateTime(locale, new Date(account.lastLogin), {
-                                month: "numeric",
-                                day: "numeric",
-                                hour: "2-digit",
-                                minute: "2-digit",
-                              }),
-                            })
-                          : t("settings.openaiAccounts.notLoggedIn")}
-                      </span>
-                    </div>
-                    {accountQuota ? <div className="codex-account-details-row">
-                      <span>Codex</span>
-                      <QuotaRefreshedAt fetchedAt={accountQuota.fetchedAt} />
-                    </div> : null}
-                    {account.imageQuota ? <div className="codex-account-details-row">
-                      <span>{t("settings.openaiAccounts.imageQuotaLabel")}</span>
-                      <QuotaRefreshedAt fetchedAt={account.imageQuota.fetchedAt} />
-                    </div> : null}
-                  </div>
-                </details>
-                {menuOpenId === account.id
-                  ? createPortal(
-                      <div
-                        ref={menuRef}
-                        className="account-action-menu codex-account-action-menu"
-                        role="menu"
-                        aria-label={t("settings.openaiAccounts.accountActionsAria")}
-                        style={{
-                          position: "fixed",
-                          top: menuPos.top,
-                          left: menuPos.left,
-                        }}
-                      >
-                        <button
-                          type="button"
-                          role="menuitem"
-                          className="account-action-item"
-                          onClick={() => {
-                            setMenuOpenId(null);
-                            void handleLogin(account.id);
-                          }}
-                          disabled={busy || loggingInId !== null}
-                        >
-                          <LogIn size={14} />
-                          {canUseOpenAIAccountCredentials(account)
-                            ? t("settings.openaiAccounts.relogin")
-                            : t("settings.openaiAccounts.login")}
-                        </button>
-                        <button
-                          type="button"
-                          role="menuitem"
-                          className="account-action-item"
-                          onClick={() => {
-                            setMenuOpenId(null);
-                            void handleOpenAssistant(account.id);
-                          }}
-                          disabled={busy}
-                        >
-                          <KeyRound size={14} />
-                          {t("settings.openaiAccounts.openLoginAssistant")}
-                        </button>
-                        <button
-                          type="button"
-                          role="menuitem"
-                          className="account-action-item"
-                          onClick={() => { setMenuOpenId(null); setExternalLoginId(account.id); }}
-                          disabled={busy || loggingInId !== null}
-                        >
-                          <Globe2 size={14} />
-                          {t("settings.openaiAccounts.externalLogin")}
-                        </button>
-                        <button
-                          type="button"
-                          role="menuitem"
-                          className="account-action-item"
-                          onClick={() => {
-                            setMenuOpenId(null);
-                            void openEdit(account.id);
-                          }}
-                          disabled={busy}
-                        >
-                          <Pencil size={14} />
-                          {t("common.edit")}
-                        </button>
-                        <button
-                          type="button"
-                          role="menuitem"
-                          className="account-action-item"
-                          onClick={async () => {
-                            setMenuOpenId(null);
-                            if (!eco) return;
-                            setQuotaLoadingId(account.id);
-                            try {
-                              await refreshAccountQuota(account.id);
-                              await refresh();
-                            } finally {
-                              setQuotaLoadingId(null);
-                            }
-                          }}
-                          disabled={
-                            !canUseOpenAIAccountCredentials(account) || quotaLoading || quotaLoadingId !== null
-                          }
-                        >
-                          <RefreshCw size={14} />
-                          {t("settings.openaiAccounts.refreshQuota")}
-                        </button>
-                        <button
-                          type="button"
-                          role="menuitem"
-                          className="account-action-item"
-                          disabled={busy || !canUseOpenAIAccountCredentials(account) || isPending || loggingInId !== null}
-                          title={t("settings.openaiAccounts.wakeHint")}
-                          onClick={() => {
-                            setMenuOpenId(null);
-                            setWakeStatus((previous) => {
-                              const next = { ...previous };
-                              delete next[account.id];
-                              return next;
-                            });
-                            setWakeDialogAccountId(account.id);
-                          }}
-                        >
-                          <Zap size={14} />
-                          {t("settings.openaiAccounts.wake")}
-                        </button>
-                        <button
-                          type="button"
-                          role="menuitem"
-                          className="account-action-item"
-                          disabled={busy || !canUseOpenAIAccountCredentials(account) || imageOperation !== null}
-                          onClick={() => {
-                            setMenuOpenId(null);
-                            void handleImageQuotaRefresh(account.id);
-                          }}
-                        >
-                          <RefreshCw size={14} />
-                          {t("settings.openaiAccounts.refreshImageQuota")}
-                        </button>
-                        <label className="account-action-item codex-account-action-checkbox">
-                          <input
-                            type="checkbox"
-                            role="menuitemcheckbox"
-                            aria-label={t("settings.openaiAccounts.useForImageGeneration")}
-                            aria-checked={account.imageGenerationEnabled ?? false}
-                            checked={account.imageGenerationEnabled ?? false}
-                            disabled={busy || imageOperation !== null}
-                            onChange={(event) => void handleImageEnabled(account.id, event.target.checked)}
-                          />
-                          {t("settings.openaiAccounts.useForImageGeneration")}
-                        </label>
-                        {!isActive && canUseOpenAIAccountCredentials(account) ? (
-                          <button
-                            type="button"
-                            role="menuitem"
-                            className="account-action-item"
-                            onClick={() => {
-                              setMenuOpenId(null);
-                              void handleSetActive(account.id);
-                            }}
-                            disabled={busy}
-                          >
-                            <Check size={14} />
-                            {t("settings.openaiAccounts.setAsCurrent")}
-                          </button>
-                        ) : null}
-                        <button
-                          type="button"
-                          role="menuitem"
-                          className="account-action-item danger"
-                          onClick={() => {
-                            setMenuOpenId(null);
-                            void handleDelete(account.id);
-                          }}
-                          disabled={busy}
-                        >
-                          <Trash2 size={14} />
-                          {t("common.delete")}
-                        </button>
-                      </div>,
-                      document.body,
-                    )
-                  : null}
-              </article>
+                account={account}
+                accountIndex={accountIndex}
+                locale={locale}
+                busy={busy}
+                isDragging={draggedAccountId === account.id}
+                dropPosition={accountDropTarget?.id === account.id ? accountDropTarget.position : null}
+                openStatusMenuKind={statusMenu?.accountId === account.id ? statusMenu.kind : null}
+                isActionMenuOpen={menuOpenId === account.id}
+                isLoggingIn={loggingInId === account.id}
+                anyLoggingIn={loggingInId !== null}
+                isQuotaLoading={isQuotaLoading}
+                quotaError={account.quotaRefresh?.error ?? quotaErrors[account.id]?.message}
+                statusMenuRef={statusMenuRef}
+                onToggleStatusMenu={handleToggleStatusMenu}
+                onCloseStatusMenu={handleCloseStatusMenu}
+                onToggleActionMenu={handleToggleActionMenu}
+                onOpenChatGPT={handleOpenChatGPT}
+                onOpenAssistant={handleOpenAssistant}
+                onLogin={handleLogin}
+                onExternalLogin={handleExternalLogin}
+                onOpenTerminal={eco?.platform === "darwin" || eco?.platform === "linux" ? setTerminalAccount : undefined}
+                onShare={handleShareAccount}
+                onOpenEdit={openEdit}
+                onDragStart={handleCardDragStart}
+                onDragOver={handleCardDragOver}
+                onDragLeave={handleCardDragLeave}
+                onDrop={handleCardDrop}
+                onDragEnd={clearAccountDrag}
+                onKeyboardReorder={handleCardKeyboardReorder}
+              />
             );
           })}
         </div>
       )}
 
+      {(() => {
+        const menuAccount = menuOpenId ? accounts.find((candidate) => candidate.id === menuOpenId) : undefined;
+        if (!menuAccount || menuAccount.sharedSource) return null;
+        return createPortal(
+          <div
+            ref={menuRef}
+            className="account-action-menu codex-account-action-menu"
+            role="menu"
+            aria-label={t("settings.openaiAccounts.accountActionsAria")}
+            style={{
+              position: "fixed",
+              top: menuPos.top,
+              left: menuPos.left,
+            }}
+          >
+            <button
+              type="button"
+              role="menuitem"
+              className="account-action-item"
+              onClick={() => {
+                setMenuOpenId(null);
+                void openEdit(menuAccount.id);
+              }}
+              disabled={busy}
+            >
+              <Pencil size={14} />
+              {t("common.edit")}
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="account-action-item"
+              disabled={busy || loggingInId === menuAccount.id}
+              onClick={() => {
+                setMenuOpenId(null);
+                setClearBrowserAccount(menuAccount);
+              }}
+            >
+              <Eraser size={14} />
+              {t("settings.openaiAccounts.clearBrowserCache")}
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="account-action-item"
+              onClick={async () => {
+                setMenuOpenId(null);
+                if (!eco) return;
+                setQuotaLoadingId(menuAccount.id);
+                try {
+                  await refreshAccountQuota(menuAccount.id);
+                  await refresh();
+                } finally {
+                  setQuotaLoadingId(null);
+                }
+              }}
+              disabled={
+                !canUseOpenAIAccountCredentials(menuAccount) || quotaLoading || quotaLoadingId !== null
+              }
+            >
+              <RefreshCw size={14} />
+              {t("settings.openaiAccounts.refreshQuota")}
+            </button>
+            {(["resetCredits", "subscription"] as const).map((kind) => {
+              const loading = metadataLoading[`${menuAccount.id}:${kind}`];
+              return (
+                <button
+                  key={kind}
+                  type="button"
+                  role="menuitem"
+                  className="account-action-item"
+                  onClick={() => void refreshAccountMetadata(menuAccount.id, kind)}
+                  disabled={loading || !canUseOpenAIAccountCredentials(menuAccount)}
+                >
+                  {loading ? <Loader2 size={14} className="mcp-spin" /> : <RefreshCw size={14} />}
+                  {t(kind === "resetCredits" ? "settings.openaiAccounts.refreshResetCredits" : "settings.openaiAccounts.refreshSubscription")}
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              role="menuitem"
+              className="account-action-item"
+              disabled={busy || !canUseOpenAIAccountCredentials(menuAccount) || loggingInId !== null}
+              title={t("settings.openaiAccounts.wakeHint")}
+              onClick={() => {
+                setMenuOpenId(null);
+                setWakeStatus((previous) => {
+                  const next = { ...previous };
+                  delete next[menuAccount.id];
+                  return next;
+                });
+                setWakeDialogAccountId(menuAccount.id);
+              }}
+            >
+              <Zap size={14} />
+              {t("settings.openaiAccounts.wake")}
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="account-action-item danger"
+              onClick={() => {
+                setMenuOpenId(null);
+                void handleDelete(menuAccount.id);
+              }}
+              disabled={busy}
+            >
+              <Trash2 size={14} />
+              {t("common.delete")}
+            </button>
+          </div>,
+          document.body,
+        );
+      })()}
+
+      {sharingAccountId !== undefined ? <CodexAccountSharingDialog accounts={accounts} initialAccountId={sharingAccountId}
+        onClose={() => setSharingAccountId(undefined)} onOpenConnection={onOpenConnection} /> : null}
+      {clearBrowserAccount && <ClearAccountBrowserCacheDialog provider="codex" account={clearBrowserAccount}
+        onClose={() => setClearBrowserAccount(undefined)} />}
+      {terminalAccount ? (
+        <AccountTerminalDialog
+          provider="codex"
+          account={terminalAccount}
+          projects={projects}
+          currentProjectPath={currentProjectPath}
+          onClose={() => setTerminalAccount(undefined)}
+        />
+      ) : null}
       {externalLoginId ? <CodexExternalLoginDialog accountId={externalLoginId} onClose={() => setExternalLoginId(null)} /> : null}
 
       {/* Manual auth inline editor */}
@@ -1584,140 +1674,39 @@ export function OpenAIAccountsPanel({ onError }: { onError: (message: string) =>
         </div>
       ) : null}
 
-      {/* Add Account Modal */}
       {modalOpen && (
-        <div className="settings-modal-backdrop">
-          <button
-            type="button"
-            className="settings-modal-backdrop-close"
-            onClick={() => setModalOpen(false)}
-            aria-label={t("common.close")}
-            disabled={busy}
-          />
-          <div
-            className="settings-modal settings-modal-provider-editor codex-account-editor"
-            role="dialog"
-            aria-modal="true"
-          >
-            <header className="settings-modal-header">
-              <h2 className="settings-modal-title">
-                {modalEditId
-                  ? t("settings.openaiAccounts.editAccount")
-                  : t("settings.openaiAccounts.addAccount")}
-              </h2>
-              <div className="settings-modal-header-actions">
-                <button
-                  type="button"
-                  className="mcp-icon-button"
-                  onClick={() => setModalOpen(false)}
-                  aria-label={t("common.close")}
-                >
-                  <X size={18} />
-                </button>
-              </div>
-            </header>
-
-            <div className="settings-modal-body openai-account-modal-body">
-              {operationError ? <div className="codex-account-sync-error">{operationError}</div> : null}
-              <label className="mcp-field">
-                <span className="mcp-field-label">
-                  {t("settings.openaiAccounts.name")}
-                </span>
-                <input
-                  className="mcp-field-input"
-                  type="text"
-                  value={modalName}
-                  placeholder={t("settings.openaiAccounts.namePlaceholder")}
-                  onChange={(e) => setModalName(e.target.value)}
-                  autoFocus
-                />
-              </label>
-
-              <OpenAIAccountProfileFields
-                email={modalEmail}
-                password={modalPassword}
-                pickupUrl={modalPickupUrl}
-                twoFactorSecret={modalTwoFactorSecret}
-                instanceKey={modalEditId ?? "new"}
-                onEmailChange={setModalEmail}
-                onPasswordChange={setModalPassword}
-                onPickupUrlChange={setModalPickupUrl}
-                onTwoFactorSecretChange={setModalTwoFactorSecret}
-              />
-
-              <OpenAIAccountProxyFields
-                mode={modalProxyMode}
-                proxyUrl={modalProxy}
-                disabled={busy}
-                onModeChange={setModalProxyMode}
-                onProxyUrlChange={setModalProxy}
-              />
-
-              {/* Mode toggle */}
-              <div className="modal-mode-toggle">
-                <button
-                  type="button"
-                  className={
-                    modalMode === "login"
-                      ? "modal-mode-btn active"
-                      : "modal-mode-btn"
-                  }
-                  onClick={() => setModalMode("login")}
-                >
-                  <LogIn size={14} />
-                  {t("settings.openaiAccounts.loginMode")}
-                </button>
-                <button type="button" className={modalMode === "external" ? "modal-mode-btn active" : "modal-mode-btn"} onClick={() => setModalMode("external")}>
-                  <Globe2 size={14} />
-                  {t("settings.openaiAccounts.externalLogin")}
-                </button>
-                <button
-                  type="button"
-                  className={
-                    modalMode === "manual"
-                      ? "modal-mode-btn active"
-                      : "modal-mode-btn"
-                  }
-                  onClick={() => setModalMode("manual")}
-                >
-                  <FileUp size={14} />
-                  {t("settings.openaiAccounts.manualMode")}
-                </button>
-              </div>
-
-              {modalMode === "manual" && (
-                <label className="mcp-field">
-                  <span className="mcp-field-label">auth.json</span>
-                  <textarea
-                    className="mcp-field-input mcp-field-textarea"
-                    value={modalAuthJson}
-                    placeholder='{"auth_mode":"chatgpt","tokens":{"access_token":"..."}}'
-                    onChange={(e) => setModalAuthJson(e.target.value)}
-                    rows={5}
-                  />
-                </label>
-              )}
-            </div>
-
-            <footer className="settings-modal-footer settings-modal-footer-split">
+        <LoginAccountEditor
+          editing={Boolean(modalEditId)}
+          name={modalName}
+          onNameChange={setModalName}
+          mode={modalProxyMode}
+          proxyUrl={modalProxy}
+          onModeChange={setModalProxyMode}
+          onProxyUrlChange={setModalProxy}
+          busy={busy}
+          error={operationError}
+          onClose={() => setModalOpen(false)}
+          profileFields={
+            <LoginAccountProfileFields
+              email={modalEmail}
+              pickupUrl={modalPickupUrl}
+              secrets={{ password: modalPassword, twoFactorSecret: modalTwoFactorSecret, instanceKey: modalEditId ?? "new",
+                onPasswordChange: setModalPassword, onTwoFactorSecretChange: setModalTwoFactorSecret }}
+              onEmailChange={setModalEmail}
+              onPickupUrlChange={setModalPickupUrl}
+            />
+          }
+          actions={
+            <>
               <button
                 type="button"
                 className="settings-modal-cancel"
-                onClick={() => setModalOpen(false)}
-                disabled={busy}
+                onClick={() => void handleCreate(true)}
+                disabled={busy || !modalName.trim() || (modalProxyMode === "manual" && !modalProxy.trim())}
               >
-                {t("common.cancel")}
+                {busy ? t("settings.openaiAccounts.saving") : t("settings.openaiAccounts.saveProfileOnly")}
               </button>
-              <div className="settings-modal-footer-actions">
-                <button
-                  type="button"
-                  className="settings-modal-cancel"
-                  onClick={() => void handleCreate(true)}
-                  disabled={busy || !modalName.trim() || (modalProxyMode === "manual" && !modalProxy.trim())}
-                >
-                  {busy ? t("settings.openaiAccounts.saving") : t("settings.openaiAccounts.saveProfileOnly")}
-                </button>
-                {!modalEditId ? (
+              {!modalEditId ? (
                 <button
                   type="button"
                   className="plan-button primary"
@@ -1736,15 +1725,59 @@ export function OpenAIAccountsPanel({ onError }: { onError: (message: string) =>
                       : t("settings.openaiAccounts.createAndLogin")
                       : t("settings.openaiAccounts.createWithAuth")}
                 </button>
-                ) : modalMode === "manual" && modalAuthJson.trim() ? (
-                  <button type="button" className="plan-button primary" onClick={() => void handleCreate(false)} disabled={busy}>
-                    {busy ? t("settings.openaiAccounts.saving") : t("settings.openaiAccounts.saveAccountAndAuth")}
-                  </button>
-                ) : null}
-              </div>
-            </footer>
+              ) : modalMode === "manual" && modalAuthJson.trim() ? (
+                <button type="button" className="plan-button primary" onClick={() => void handleCreate(false)} disabled={busy}>
+                  {busy ? t("settings.openaiAccounts.saving") : t("settings.openaiAccounts.saveAccountAndAuth")}
+                </button>
+              ) : null}
+            </>
+          }
+        >
+          {/* Mode toggle */}
+          <div className="modal-mode-toggle">
+            <button
+              type="button"
+              className={
+                modalMode === "login"
+                  ? "modal-mode-btn active"
+                  : "modal-mode-btn"
+              }
+              onClick={() => setModalMode("login")}
+            >
+              <LogIn size={14} />
+              {t("settings.openaiAccounts.loginMode")}
+            </button>
+            <button type="button" className={modalMode === "external" ? "modal-mode-btn active" : "modal-mode-btn"} onClick={() => setModalMode("external")}>
+              <Globe2 size={14} />
+              {t("settings.openaiAccounts.externalLogin")}
+            </button>
+            <button
+              type="button"
+              className={
+                modalMode === "manual"
+                  ? "modal-mode-btn active"
+                  : "modal-mode-btn"
+              }
+              onClick={() => setModalMode("manual")}
+            >
+              <FileUp size={14} />
+              {t("settings.openaiAccounts.manualMode")}
+            </button>
           </div>
-        </div>
+
+          {modalMode === "manual" && (
+            <label className="mcp-field">
+              <span className="mcp-field-label">auth.json</span>
+              <textarea
+                className="mcp-field-input mcp-field-textarea"
+                value={modalAuthJson}
+                placeholder='{"auth_mode":"chatgpt","tokens":{"access_token":"..."}}'
+                onChange={(e) => setModalAuthJson(e.target.value)}
+                rows={5}
+              />
+            </label>
+          )}
+        </LoginAccountEditor>
       )}
     </section>
   );

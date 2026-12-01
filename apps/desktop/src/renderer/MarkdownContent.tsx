@@ -18,6 +18,7 @@ import { EMPTY_PM_PLUGINS, ProseMirrorHost, type ProseMirrorDocProvider } from "
 interface MarkdownContentProps {
   text: string;
   className?: string;
+  userPrompt?: boolean;
   /** When set, relative / workspace-local image srcs are loaded via readWorkspaceFile. */
   localImageContext?: MarkdownLocalImageContext;
   /** Replaces the default feed plugin list (e.g. to add a caret decoration). */
@@ -26,6 +27,8 @@ interface MarkdownContentProps {
   docProvider?: ProseMirrorDocProvider;
   /** Receives the editor view, e.g. so a controller can drive decorations. */
   onView?: (view: EditorView | null) => void;
+  /** Retain the editor while an adjacent streaming tail temporarily holds all text. */
+  keepMounted?: boolean;
 }
 
 function canUseProseMirrorHost(): boolean {
@@ -35,12 +38,15 @@ function canUseProseMirrorHost(): boolean {
 export function MarkdownContent({
   text,
   className,
+  userPrompt = false,
   localImageContext,
   plugins,
   docProvider,
   onView,
+  keepMounted = false,
 }: MarkdownContentProps) {
-  if (!text.trim()) {
+  const empty = !text.trim();
+  if (empty && !keepMounted) {
     return null;
   }
 
@@ -48,13 +54,21 @@ export function MarkdownContent({
 
   // SSR / renderToStaticMarkup (tests): emit HTML from the same PM document model.
   if (!canUseProseMirrorHost()) {
-    return <div className={rootClass} dangerouslySetInnerHTML={{ __html: renderFeedMarkdownHtml(text) }} />;
+    return (
+      <div
+        className={rootClass}
+        hidden={empty}
+        dangerouslySetInnerHTML={{ __html: renderFeedMarkdownHtml(text, userPrompt) }}
+      />
+    );
   }
 
   return (
     <MarkdownContentProseMirror
       text={text}
       className={rootClass}
+      hidden={empty}
+      userPrompt={userPrompt}
       {...(localImageContext ? { localImageContext } : {})}
       {...(plugins ? { plugins } : {})}
       {...(docProvider ? { docProvider } : {})}
@@ -70,6 +84,8 @@ function MarkdownContentProseMirror({
   plugins: pluginsOverride,
   docProvider,
   onView,
+  hidden,
+  userPrompt,
 }: {
   text: string;
   className: string;
@@ -77,6 +93,8 @@ function MarkdownContentProseMirror({
   plugins?: readonly PMPlugin[];
   docProvider?: ProseMirrorDocProvider;
   onView?: (view: EditorView | null) => void;
+  hidden: boolean;
+  userPrompt: boolean;
 }) {
   const plugins = useMemo(() => pluginsOverride ?? FEED_MARKDOWN_PLUGINS, [pluginsOverride]);
   const serializeDoc = useMemo(() => () => "__feed_markdown__", []);
@@ -109,7 +127,7 @@ function MarkdownContentProseMirror({
     }
 
     let cancelled = false;
-    const doc = createFeedMarkdownDoc(text);
+      const doc = createFeedMarkdownDoc(text, userPrompt);
     const srcs = collectLocalImageSrcs(doc);
     if (srcs.length === 0) {
       setUrlBySrc(new Map());
@@ -130,18 +148,18 @@ function MarkdownContentProseMirror({
     return () => {
       cancelled = true;
     };
-  }, [text, localImageContext?.workspacePath, localImageContext?.filePath]);
+  }, [text, userPrompt, localImageContext?.workspacePath, localImageContext?.filePath]);
 
   const createDoc = useCallback(
     (value: string) => {
-      const doc = createFeedMarkdownDoc(value);
+      const doc = createFeedMarkdownDoc(value, userPrompt);
       return rewriteLocalImageSrcs(doc, urlBySrc);
     },
-    [urlBySrc],
+    [urlBySrc, userPrompt],
   );
 
   return (
-    <div className={className}>
+    <div className={className} hidden={hidden}>
       <ProseMirrorHost
         key={`md-images:${imageEpoch}`}
         className="pm-feed-markdown"

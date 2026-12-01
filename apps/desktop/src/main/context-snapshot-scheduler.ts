@@ -16,8 +16,28 @@ export class ContextSnapshotScheduler {
   /** Planner-only breakdown segments from SDK `getContextUsage()` (once per turn `result`). */
   private readonly lastPlannerSegments = new Map<string, ThreadContextSnapshot["segments"]>();
   private readonly lastEmitted = new Map<string, ThreadContextSnapshot>();
+  private readonly errors = new Map<string, string>();
 
   constructor(private readonly options: ContextSnapshotSchedulerOptions) {}
+
+  applyAntigravityContextUsage(threadId: string, used: number, size: number): void {
+    const previous = this.lastEmitted.get(threadId);
+    if (previous?.source === "antigravity" && previous.occupied === used && previous.limit === size) return;
+    const snapshot: ThreadContextSnapshot = {
+      source: "antigravity",
+      occupied: used,
+      limit: size,
+      occupancyPct: Math.min(100, Math.round(used / size * 100)),
+      limitsResolved: true,
+      displayRole: "main",
+      segments: [],
+      updatedAt: Date.now(),
+    };
+    // AGY owns this window and compaction. Preserve its reported size directly.
+    this.errors.delete(threadId);
+    this.lastEmitted.set(threadId, snapshot);
+    this.options.emitContext(threadId, snapshot);
+  }
 
   applySdkContextUsageBreakdown(threadId: string, payload: unknown): boolean {
     const parsed = parseSdkGetContextUsageBreakdown(payload);
@@ -53,6 +73,7 @@ export class ContextSnapshotScheduler {
 
   /** Real-time meter from usage / monitor — never marked stale. */
   emitLiveFromMonitor(threadId: string): void {
+    if (this.lastEmitted.get(threadId)?.source === "antigravity") return;
     const snapshot = this.buildSnapshot(threadId);
     if (!snapshot) {
       return;
@@ -70,7 +91,26 @@ export class ContextSnapshotScheduler {
     return this.lastEmitted.get(threadId) ?? this.buildSnapshot(threadId);
   }
 
+  setError(threadId: string, error: string): void {
+    this.errors.set(threadId, error);
+    this.emitLiveFromMonitor(threadId);
+  }
+
+  clearError(threadId: string): void {
+    this.errors.delete(threadId);
+  }
+
   restoreSnapshot(threadId: string, snapshot: ThreadContextSnapshot): void {
+    if (snapshot.source === "antigravity") {
+      this.lastEmitted.set(threadId, snapshot);
+      return;
+    }
+    if (snapshot.error) {
+      this.errors.set(threadId, snapshot.error);
+      this.lastEmitted.set(threadId, snapshot);
+      return;
+    }
+    this.errors.delete(threadId);
     const plannerRole = snapshot.roles?.find((role) => role.role === "main");
     const plannerSegments =
       plannerRole?.segments.filter((segment) => segment.tokens > 0) ?? snapshot.segments;
@@ -85,6 +125,7 @@ export class ContextSnapshotScheduler {
   }
 
   clearThread(threadId: string): void {
+    this.errors.delete(threadId);
     this.lastPlannerSegments.delete(threadId);
     this.lastEmitted.delete(threadId);
     this.options.monitor.clearThread(threadId);
@@ -92,6 +133,7 @@ export class ContextSnapshotScheduler {
 
   clearSubagentState(threadId: string): void {
     const emitted = this.lastEmitted.get(threadId);
+    if (emitted?.source === "antigravity") return;
     const plannerRole = emitted?.roles?.find((role) => role.role === "main");
     if (!emitted || !plannerRole) {
       this.lastEmitted.delete(threadId);
@@ -114,6 +156,20 @@ export class ContextSnapshotScheduler {
   }
 
   private buildSnapshot(threadId: string): ThreadContextSnapshot | undefined {
+    const error = this.errors.get(threadId);
+    if (error) {
+      return {
+        error,
+        occupied: 0,
+        limit: 0,
+        occupancyPct: 0,
+        limitsResolved: false,
+        segments: [],
+        roles: [],
+        instances: [],
+        updatedAt: Date.now(),
+      };
+    }
     const monitorSnap = this.options.monitor.getSnapshot(threadId);
     if (!monitorSnap || monitorSnap.occupied <= 0) {
       return undefined;

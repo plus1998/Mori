@@ -1,15 +1,19 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:uuid/uuid.dart';
 
 import '../models/acp_models.dart';
+import '../models/conversation_actions.dart';
+import '../models/account_usage_models.dart';
 import '../models/composer_reference_models.dart';
 import '../models/codex_account_models.dart';
 import '../models/asr_models.dart';
 import '../models/tts_models.dart';
 import '../models/display_control_models.dart';
 import '../models/eco_types.dart';
+import '../models/file_preview_models.dart';
 import '../models/conversation_v2_models.dart';
 import '../models/git_models.dart';
 import '../models/html_host_models.dart';
@@ -18,11 +22,13 @@ import '../models/image_generation_models.dart';
 import '../models/image_view_models.dart';
 import '../models/integration_models.dart';
 import '../models/mcp_models.dart';
+import '../models/multi_agents_models.dart';
 import '../models/project_orchestration_settings.dart';
 import '../models/skill_models.dart';
 import '../models/thread_models.dart';
 import '../models/scheduling_models.dart';
 import '../models/project_todo_models.dart';
+import '../models/plan_execution.dart';
 import '../network/eco_center_client.dart';
 import '../storage/conversation_v2_cache.dart';
 import '../utils/conversation_v2_hash.dart';
@@ -39,7 +45,284 @@ class PromptImageUploadResult {
   final int byteLength;
 }
 
+class ComposerFileUploadResult {
+  const ComposerFileUploadResult({
+    required this.path,
+    required this.byteLength,
+  });
+
+  final String path;
+  final int byteLength;
+}
+
 class DesktopRpc implements ReadAloudRemote {
+  Future<RemoteDirectoryData> listThreadDirectory({
+    required String threadId,
+    required String directoryPath,
+    String? relativeTo,
+  }) async {
+    final result = await _client.invoke<Map<String, dynamic>>(
+      desktopDeviceId,
+      'thread:list-directory',
+      [
+        {
+          'threadId': threadId,
+          'filePath': directoryPath,
+          'relativeTo': ?relativeTo,
+        },
+      ],
+      deadlineMs: 60000,
+    );
+    return RemoteDirectoryData.fromJson(result);
+  }
+
+  Future<RemoteFileData> readThreadFile({
+    required String threadId,
+    required String filePath,
+    String? relativeTo,
+    bool Function()? isCancelled,
+    void Function(int received, int total)? onProgress,
+  }) async {
+    final bytes = BytesBuilder(copy: false);
+    var offset = 0;
+    int? total;
+    String? revision, resolvedPath, name;
+    do {
+      if (isCancelled?.call() == true) throw const FilePreviewCancelled();
+      final result = await _client.invoke<Map<String, dynamic>>(
+        desktopDeviceId,
+        'thread:read-file',
+        [
+          {
+            'threadId': threadId,
+            'filePath': resolvedPath ?? filePath,
+            'relativeTo': ?relativeTo,
+            'offset': offset,
+            'revision': ?revision,
+          },
+        ],
+        deadlineMs: 60000,
+      );
+      if (isCancelled?.call() == true) throw const FilePreviewCancelled();
+      final size = result['size'];
+      final next = result['nextOffset'];
+      final path = result['path'];
+      final fileName = result['name'];
+      final version = result['revision'];
+      if (size is! int ||
+          size < 0 ||
+          next is! int ||
+          result['offset'] != offset ||
+          path is! String ||
+          path.isEmpty ||
+          fileName is! String ||
+          fileName.isEmpty ||
+          version is! String ||
+          version.isEmpty ||
+          (total != null && total != size) ||
+          (revision != null && revision != version) ||
+          (resolvedPath != null && resolvedPath != path)) {
+        throw const FormatException('Invalid file preview response identity.');
+      }
+      if (result['unsupportedReason'] == 'too_large' &&
+          offset == 0 &&
+          size > filePreviewMaxBytes) {
+        return RemoteFileData(
+          path: path,
+          name: fileName,
+          bytes: Uint8List(0),
+          unsupportedReason: 'too_large',
+        );
+      }
+      final data = result['data'];
+      if (size > filePreviewMaxBytes ||
+          data is! String ||
+          result['unsupportedReason'] != null) {
+        throw const FormatException('Invalid file preview size or data.');
+      }
+      final chunk = base64Decode(data);
+      if (chunk.length > 64 * 1024 ||
+          next != offset + chunk.length ||
+          next > size ||
+          (chunk.isEmpty && offset < size)) {
+        throw const FormatException('Invalid file preview chunk bounds.');
+      }
+      bytes.add(chunk);
+      total = size;
+      offset = next;
+      revision = version;
+      resolvedPath = path;
+      name = fileName;
+      onProgress?.call(offset, size);
+    } while (offset < total);
+    return RemoteFileData(
+      path: resolvedPath,
+      name: name,
+      bytes: bytes.takeBytes(),
+    );
+  }
+
+  Future<ConversationShare> shareConversation(String threadId) async =>
+      ConversationShare.fromJson(
+        await _client.invoke<Map<String, dynamic>>(
+          desktopDeviceId,
+          'conversation:share',
+          [
+            {'threadId': threadId},
+          ],
+          deadlineMs: 240000,
+        ),
+      );
+
+  Future<void> deleteImageDisplayArtifact(String artifactId) async {
+    await _client.invoke<dynamic>(
+      desktopDeviceId,
+      'image-display-artifact:delete',
+      [
+        {'artifactId': artifactId},
+      ],
+    );
+  }
+
+  Future<List<PlanExecutionLink>> listPlanExecutions(String threadId) async =>
+      (await _client.invoke<List<dynamic>>(
+            desktopDeviceId,
+            'thread:plan-executions',
+            [threadId],
+          ))
+          .map(
+            (row) => PlanExecutionLink.fromJson(
+              Map<String, dynamic>.from(row as Map),
+            ),
+          )
+          .toList();
+
+  Future<ThreadSummary> setWechatFollow(String threadId, bool enabled) async =>
+      ThreadSummary.fromJson(
+        await _client.invoke<Map<String, dynamic>>(
+          desktopDeviceId,
+          'thread:wechat-follow',
+          [
+            {'threadId': threadId, 'enabled': enabled},
+          ],
+        ),
+      );
+
+  Future<ForkedConversation> forkThreadFromMessage({
+    required String principalId,
+    required String clientCommandId,
+    required String threadId,
+    required String activityLineId,
+    required int expectedHistoryRevision,
+  }) async => ForkedConversation.fromJson(
+    await _client.invoke<Map<String, dynamic>>(
+      desktopDeviceId,
+      'thread:fork-from-message',
+      [
+        {
+          'principalId': principalId,
+          'clientCommandId': clientCommandId,
+          'threadId': threadId,
+          'activityLineId': activityLineId,
+          'expectedHistoryRevision': expectedHistoryRevision,
+        },
+      ],
+      deadlineMs: 60000,
+    ),
+  );
+
+  Future<Map<String, List<String>>> projectSearchTerms(
+    List<Map<String, String>> projects,
+  ) async {
+    final rows = await _client.invoke<List<dynamic>>(
+      desktopDeviceId,
+      'workspace:project-search-terms',
+      [
+        {'projects': projects},
+      ],
+    );
+    return {
+      for (final row in rows)
+        row['path'] as String: List<String>.from(row['terms'] as List),
+    };
+  }
+
+  Future<UsageOverview> usageOverview({
+    required String period,
+    int? at,
+    String? providerKey,
+    String? modelId,
+  }) async => UsageOverview.fromJson(
+    await _client.invoke<Map<String, dynamic>>(
+      desktopDeviceId,
+      'usage:overview',
+      [
+        {
+          'period': period,
+          'at': ?at,
+          'providerKey': ?providerKey,
+          'modelId': ?modelId,
+        },
+      ],
+    ),
+  );
+
+  Future<AccountUsageHistory> accountUsageHistory({
+    required String kind,
+    required String accountId,
+    required String period,
+    int? before,
+  }) async => AccountUsageHistory.fromJson(
+    await _client.invoke<Map<String, dynamic>>(
+      desktopDeviceId,
+      'account-usage:history',
+      [
+        {
+          'kind': kind,
+          'accountId': accountId,
+          'period': period,
+          'before': ?before,
+        },
+      ],
+    ),
+  );
+
+  Future<List<Map<String, dynamic>>> listChatGptOauthAccounts() async {
+    final result = await _client.invoke<List<dynamic>>(
+      desktopDeviceId,
+      'chatgpt-subscription:accounts-list',
+      [],
+    );
+    return result
+        .map((entry) => Map<String, dynamic>.from(entry as Map))
+        .toList();
+  }
+
+  Future<List<Map<String, dynamic>>> listChatGptOauthAccountModels(
+    String accountId,
+  ) async {
+    final result = await _client.invoke<List<dynamic>>(
+      desktopDeviceId,
+      'chatgpt-subscription:account-models-list',
+      [accountId],
+    );
+    return result
+        .map((entry) => Map<String, dynamic>.from(entry as Map))
+        .toList();
+  }
+
+  Future<List<Map<String, dynamic>>> listCodexAccountModels() async {
+    final result = await _client.invoke<Map<String, dynamic>>(
+      desktopDeviceId,
+      'codex-model-catalog:get',
+      [],
+    );
+    final models = result['models'] as List<dynamic>? ?? const [];
+    return models
+        .map((entry) => Map<String, dynamic>.from(entry as Map))
+        .toList();
+  }
+
   Future<DesktopDisplayState> getDisplayControl() async =>
       DesktopDisplayState.fromJson(
         await _client.invoke<Map<String, dynamic>>(
@@ -89,15 +372,6 @@ class DesktopRpc implements ReadAloudRemote {
         .toList();
   }
 
-  Future<CodexActiveAccount> getActiveCodexAccount() async =>
-      CodexActiveAccount.fromJson(
-        await _client.invoke<Map<String, dynamic>>(
-          desktopDeviceId,
-          'openai-accounts:get-active',
-          [],
-        ),
-      );
-
   Future<CodexAccountQuota> queryCodexAccountQuota(String accountId) async =>
       CodexAccountQuota.fromJson(
         await _client.invoke<Map<String, dynamic>>(
@@ -108,20 +382,6 @@ class DesktopRpc implements ReadAloudRemote {
           ],
         ),
       );
-
-  Future<bool> setActiveCodexAccount(String accountId) async {
-    final result = await _client.invoke<Map<String, dynamic>>(
-      desktopDeviceId,
-      'openai-accounts:set-active',
-      [
-        {'accountId': accountId},
-      ],
-    );
-    if (result['success'] != true) {
-      throw StateError('Codex account switch failed');
-    }
-    return result['pending'] == true;
-  }
 
   Future<String> resetCodexAccountQuota(
     String accountId,
@@ -444,6 +704,29 @@ class DesktopRpc implements ReadAloudRemote {
         {'path': path},
       ],
     );
+    return _decodeImageViewResponse(result);
+  }
+
+  Future<ImageViewReadData> readImageDisplayThumbnail(String artifactId) async {
+    final result = await _client.invoke<dynamic>(
+      desktopDeviceId,
+      'image-display:read',
+      [
+        // Desktop builds that only support chunked originals return at most
+        // one byte when they ignore the thumbnail flag.
+        {'artifactId': artifactId, 'thumbnail': true, 'offset': 0, 'length': 1},
+      ],
+    );
+    if (result is Map &&
+        (result.containsKey('chunkBytes') || result.containsKey('offset'))) {
+      throw const ImageViewReadException(
+        ImageViewReadFailureCode.unsupportedType,
+      );
+    }
+    return _decodeImageViewResponse(result);
+  }
+
+  ImageViewReadData _decodeImageViewResponse(Object? result) {
     if (result is! Map<String, dynamic>) {
       throw const ImageViewReadException(
         ImageViewReadFailureCode.invalidResponse,
@@ -645,7 +928,7 @@ class DesktopRpc implements ReadAloudRemote {
 
       if (totalBytes > 0 && offset >= totalBytes) break;
       if (decoded.length < chunkBytes) break;
-      if (offset > 20 * 1024 * 1024) {
+      if (offset > 100 * 1024 * 1024) {
         throw const ImageViewReadException(ImageViewReadFailureCode.tooLarge);
       }
     }
@@ -1257,6 +1540,137 @@ class DesktopRpc implements ReadAloudRemote {
     );
   }
 
+  /// Uploads an arbitrary mobile file to the Desktop's temporary Composer
+  /// directory and returns the path that can be passed to the agent.
+  Future<ComposerFileUploadResult> uploadComposerFile({
+    required String sourcePath,
+    required String fileName,
+    void Function(int sentBytes, int totalBytes)? onProgress,
+    int maxChunkAttempts = 3,
+  }) async {
+    final file = File(sourcePath);
+    final totalBytes = await file.length();
+    if (totalBytes <= 0) {
+      throw StateError('Selected file is empty.');
+    }
+    if (totalBytes > 100 * 1024 * 1024) {
+      throw StateError('Selected file exceeds 100 MB.');
+    }
+    final uploadId = 'file_${const Uuid().v4()}';
+    const chunkBytes = 64 * 1024;
+    var offset = 0;
+
+    Future<Map<String, dynamic>> begin() async {
+      final result = await _client.invoke<dynamic>(
+        desktopDeviceId,
+        'composer-file:upload-begin',
+        [
+          {
+            'uploadId': uploadId,
+            'fileName': fileName,
+            'totalBytes': totalBytes,
+          },
+        ],
+        deadlineMs: 60000,
+      );
+      if (result is! Map) {
+        throw StateError('Invalid Composer file upload begin response.');
+      }
+      return Map<String, dynamic>.from(result);
+    }
+
+    final beginResult = await begin();
+    if (beginResult['complete'] == true && beginResult['path'] is String) {
+      onProgress?.call(totalBytes, totalBytes);
+      return ComposerFileUploadResult(
+        path: beginResult['path'] as String,
+        byteLength: totalBytes,
+      );
+    }
+    final received = beginResult['receivedBytes'];
+    if (received is num) offset = received.toInt();
+    if (offset < 0 || offset > totalBytes) {
+      throw StateError('Invalid Composer file upload resume offset.');
+    }
+    onProgress?.call(offset, totalBytes);
+
+    final input = await file.open();
+    try {
+      while (offset < totalBytes) {
+        await input.setPosition(offset);
+        final end = (offset + chunkBytes).clamp(0, totalBytes);
+        final chunk = await input.read(end - offset);
+        if (chunk.isEmpty) {
+          throw StateError('Selected file changed while uploading.');
+        }
+        final chunkB64 = base64Encode(chunk);
+        var attempt = 0;
+        while (true) {
+          attempt += 1;
+          try {
+            final result = await _client.invoke<dynamic>(
+              desktopDeviceId,
+              'composer-file:upload-chunk',
+              [
+                {
+                  'uploadId': uploadId,
+                  'fileName': fileName,
+                  'offset': offset,
+                  'data': chunkB64,
+                },
+              ],
+              deadlineMs: 60000,
+            );
+            if (result is! Map || result['receivedBytes'] is! num) {
+              throw StateError('Invalid Composer file upload chunk response.');
+            }
+            offset = (result['receivedBytes'] as num).toInt();
+            onProgress?.call(offset, totalBytes);
+            break;
+          } catch (_) {
+            if (attempt >= maxChunkAttempts) rethrow;
+            final retry = await begin();
+            if (retry['complete'] == true && retry['path'] is String) {
+              offset = totalBytes;
+              onProgress?.call(offset, totalBytes);
+              break;
+            }
+            final retryOffset = retry['receivedBytes'];
+            if (retryOffset is num) offset = retryOffset.toInt();
+            if (offset < 0 || offset > totalBytes) {
+              throw StateError('Invalid Composer file upload resume offset.');
+            }
+            onProgress?.call(offset, totalBytes);
+            if (offset != end - chunk.length) {
+              break;
+            }
+          }
+        }
+      }
+    } finally {
+      await input.close();
+    }
+
+    final finish = await _client.invoke<dynamic>(
+      desktopDeviceId,
+      'composer-file:upload-finish',
+      [
+        {'uploadId': uploadId, 'fileName': fileName, 'totalBytes': totalBytes},
+      ],
+      deadlineMs: 60000,
+    );
+    if (finish is! Map ||
+        finish['path'] is! String ||
+        finish['byteLength'] is! num) {
+      throw StateError('Invalid Composer file upload finish response.');
+    }
+    onProgress?.call(totalBytes, totalBytes);
+    return ComposerFileUploadResult(
+      path: finish['path'] as String,
+      byteLength: (finish['byteLength'] as num).toInt(),
+    );
+  }
+
   Future<Uint8List> downloadPromptImage({
     required String contextKey,
     required String contentRef,
@@ -1331,6 +1745,9 @@ class DesktopRpc implements ReadAloudRemote {
     required ThreadRuntimeConfigInput runtimeConfig,
     String? coreKind,
     List<PromptImageAttachment>? attachments,
+    String? planExecutionId,
+    String? developmentMode,
+    String? managedWorktreeId,
   }) async {
     final result = await _client.invoke<Map<String, dynamic>>(
       desktopDeviceId,
@@ -1340,6 +1757,9 @@ class DesktopRpc implements ReadAloudRemote {
           'workspacePath': workspacePath,
           'prompt': prompt,
           'coreKind': ?coreKind,
+          'planExecutionId': ?planExecutionId,
+          'developmentMode': ?developmentMode,
+          'managedWorktreeId': ?managedWorktreeId,
           if (attachments != null && attachments.isNotEmpty)
             'attachments': attachments.map((a) => a.toWireJson()).toList(),
           'runtimeConfig': runtimeConfig.toJson(),
@@ -1565,6 +1985,7 @@ class DesktopRpc implements ReadAloudRemote {
     required String clientCommandId,
     required String threadId,
     required int expectedHistoryRevision,
+    PlanExecutionTarget? executionTarget,
   }) async {
     await _client.invoke(desktopDeviceId, 'thread:approve-plan', [
       {
@@ -1572,6 +1993,8 @@ class DesktopRpc implements ReadAloudRemote {
         'clientCommandId': clientCommandId,
         'threadId': threadId,
         'expectedHistoryRevision': expectedHistoryRevision,
+        if (executionTarget != null)
+          'executionTarget': executionTarget.toJson(),
       },
     ]);
   }
@@ -1958,17 +2381,126 @@ class DesktopRpc implements ReadAloudRemote {
     return GlobalSettingsDigest.fromJson(result);
   }
 
-  Future<List<CursorModelOption>> listCursorModels() async {
+  Future<List<CursorModelOption>> listCursorModels() =>
+      _listAcpModels('cursor:models-list', const []);
+
+  Future<List<AntigravityAccountSummary>> listAntigravityAccounts() async {
     final result = await _client.invoke<List<dynamic>>(
       desktopDeviceId,
-      'cursor:models-list',
-      [],
+      'antigravity:accounts-list',
+      const [],
     );
     return result
         .map(
-          (entry) => CursorModelOption.fromJson(
+          (entry) => AntigravityAccountSummary.fromJson(
             Map<String, dynamic>.from(entry as Map),
           ),
+        )
+        .toList(growable: false);
+  }
+
+  Future<AntigravityModelCatalog> listAntigravityAccountCatalog(
+    String accountId, {
+    String? modelId,
+  }) async {
+    final result = await _client.invoke<Map<String, dynamic>>(
+      desktopDeviceId,
+      'antigravity:models-list',
+      [accountId, ?modelId],
+      deadlineMs: 45000,
+    );
+    return AntigravityModelCatalog.fromJson(result);
+  }
+
+  Future<void> refreshAntigravityAccountModels(String accountId) async {
+    await _client.invoke<Map<String, dynamic>>(
+      desktopDeviceId,
+      'antigravity:models-refresh',
+      [accountId],
+      deadlineMs: 90000,
+    );
+  }
+
+  Future<AntigravityAccountQuota> queryAntigravityAccountQuota(
+    String accountId, {
+    bool force = true,
+    String? loginGeneration,
+  }) async {
+    final result = await _client.invoke<Map<String, dynamic>>(
+      desktopDeviceId,
+      'antigravity:quota-query',
+      [accountId, force, ?loginGeneration],
+      deadlineMs: 60000,
+    );
+    return AntigravityAccountQuota.fromJson(result);
+  }
+
+  Future<List<AcpModelOption>> listAntigravityModels(String threadId) =>
+      _listAcpModels('antigravity:thread-models-list', [
+        threadId,
+      ], deadlineMs: 45000);
+
+  Future<AntigravityThinkingOptions> getAntigravityThinkingOptions(
+    String threadId, {
+    String? modelId,
+  }) async {
+    final result = await _client.invoke<Map<String, dynamic>>(
+      desktopDeviceId,
+      'antigravity:thread-thinking-levels',
+      [threadId, ?modelId],
+      deadlineMs: 45000,
+    );
+    return AntigravityThinkingOptions.fromJson(result);
+  }
+
+  Future<void> refreshAntigravityModels(String threadId) async {
+    await _client.invoke<bool>(
+      desktopDeviceId,
+      'antigravity:thread-models-refresh',
+      [threadId],
+      deadlineMs: 90000,
+    );
+  }
+
+  Future<MultiAgentsSnapshot> getMultiAgentsSnapshot() async {
+    final result = await _client.invoke<Map<String, dynamic>>(
+      desktopDeviceId,
+      'multi-agents:snapshot',
+      const [],
+    );
+    return MultiAgentsSnapshot.fromJson(result);
+  }
+
+  Future<MultiAgentsRun> controlMultiAgentsRun({
+    required String id,
+    required String action,
+  }) async {
+    final result = await _client.invoke<Map<String, dynamic>>(
+      desktopDeviceId,
+      'multi-agents:control',
+      [
+        {'id': id, 'action': action},
+      ],
+      deadlineMs: 45000,
+    );
+    return MultiAgentsRun.fromJson(result);
+  }
+
+  Future<List<AcpModelOption>> _listAcpModels(
+    String channel,
+    List<dynamic> args, {
+    int? deadlineMs,
+  }) async {
+    final result = await _client.invoke<List<dynamic>>(
+      desktopDeviceId,
+      channel,
+      args,
+      deadlineMs: deadlineMs,
+    );
+    return result
+        .map(
+          (entry) =>
+              AcpModelOption.fromJson(Map<String, dynamic>.from(entry as Map)),
         )
         .toList(growable: false);
   }
@@ -2215,6 +2747,7 @@ class DesktopRpc implements ReadAloudRemote {
     String? mainAgentConfigId,
     bool includeUnstaged = true,
     String? candidateModelId,
+    AuxiliaryModelSelection? modelSelection,
   }) async {
     final result = await _client.invoke<Map<String, dynamic>>(
       desktopDeviceId,
@@ -2227,6 +2760,7 @@ class DesktopRpc implements ReadAloudRemote {
             'mainAgentConfigId': mainAgentConfigId.trim(),
           if (candidateModelId != null && candidateModelId.isNotEmpty)
             'candidateModelId': candidateModelId,
+          if (modelSelection != null) 'modelSelection': modelSelection.toJson(),
         },
       ],
       deadlineMs: 120000,
@@ -2240,6 +2774,7 @@ class DesktopRpc implements ReadAloudRemote {
     bool includeUnstaged = true,
     String? message,
     String? candidateModelId,
+    AuxiliaryModelSelection? modelSelection,
   }) async {
     final result = await _client.invoke<Map<String, dynamic>>(
       desktopDeviceId,
@@ -2253,6 +2788,7 @@ class DesktopRpc implements ReadAloudRemote {
           if (message != null && message.isNotEmpty) 'message': message,
           if (candidateModelId != null && candidateModelId.isNotEmpty)
             'candidateModelId': candidateModelId,
+          if (modelSelection != null) 'modelSelection': modelSelection.toJson(),
         },
       ],
       deadlineMs: 120000,

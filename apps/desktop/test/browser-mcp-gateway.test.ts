@@ -19,6 +19,7 @@ test("core tool catalog covers open/snapshot without spawning CDP", () => {
   expect(AGENT_BROWSER_CORE_TOOL_NAMES).toContain("agent_browser_open");
   expect(AGENT_BROWSER_CORE_TOOL_NAMES).toContain("agent_browser_snapshot");
   expect(AGENT_BROWSER_CORE_TOOL_NAMES).toContain("agent_browser_tab_new");
+  expect(AGENT_BROWSER_CORE_TOOL_NAMES).toContain("agent_browser_cdp");
   const catalog = agentBrowserCoreToolsCatalog();
   expect(catalog).toHaveLength(AGENT_BROWSER_CORE_TOOL_NAMES.length);
   expect(catalog.every((tool) => typeof tool.name === "string" && tool.inputSchema)).toBe(true);
@@ -33,7 +34,7 @@ test("agent_browser_open schema declares required url (matches CLI/native impl)"
     properties?: Record<string, unknown>;
   };
   expect(schema.type).toBe("object");
-  expect(schema.required).toEqual(["url"]);
+  expect(schema.required).toEqual(["url", "tabId"]);
   expect(schema.properties?.url).toMatchObject({ type: "string" });
   expect(Object.keys(schema.properties ?? {})).toContain("url");
 });
@@ -42,8 +43,8 @@ test("click/fill schemas require ref (or selector) matching bridge", () => {
   const catalog = agentBrowserCoreToolsCatalog();
   const click = catalog.find((tool) => tool.name === "agent_browser_click")!;
   const fill = catalog.find((tool) => tool.name === "agent_browser_fill")!;
-  expect((click.inputSchema as { required: string[] }).required).toEqual(["ref"]);
-  expect((fill.inputSchema as { required: string[] }).required).toEqual(["ref", "text"]);
+  expect((click.inputSchema as { required: string[] }).required).toEqual(["ref", "tabId"]);
+  expect((fill.inputSchema as { required: string[] }).required).toEqual(["ref", "text", "tabId"]);
 });
 
 test("auth registry issues unique thread tokens", () => {
@@ -101,10 +102,10 @@ test("claim router preserves toolUseId and isolates authenticated thread claims"
   expect(router.claimDetails("create_image", "thr_a")).toBeUndefined();
 });
 
-test("logical MCP server name is always eco_agent_browser", () => {
-  expect(ECO_AGENT_BROWSER_MCP_SERVER).toBe("eco_agent_browser");
-  expect(isEcoAgentBrowserRuntimeServerName("eco_agent_browser")).toBe(true);
-  expect(buildEcoAgentBrowserPromptAppend("thr_x")).toContain("Hub target: `eco_agent_browser`");
+test("logical MCP server name is always mori_agent_browser", () => {
+  expect(ECO_AGENT_BROWSER_MCP_SERVER).toBe("mori_agent_browser");
+  expect(isEcoAgentBrowserRuntimeServerName("mori_agent_browser")).toBe(true);
+  expect(buildEcoAgentBrowserPromptAppend("thr_x")).toContain("Hub target: `mori_agent_browser`");
   expect(buildEcoAgentBrowserPromptAppend("thr_x")).toContain("auth");
   expect(buildEcoAgentBrowserPromptAppend("thr_x")).toContain("this server exposes tools only");
 });
@@ -118,7 +119,7 @@ test("merge eco browser SDK config keeps fixed server name", () => {
       sdkEntry: { type: "stdio", command: "node", args: ["x.mjs"] },
     },
   );
-  expect(merged.mcpServers.eco_agent_browser).toBeDefined();
+  expect(merged.mcpServers.mori_agent_browser).toBeDefined();
   expect(merged.mcpServers.eco_ab_ea4a60abe66).toBeUndefined();
   expect(merged.allowedTools).toContain(ECO_AGENT_BROWSER_ALLOWED_TOOL);
 });
@@ -130,7 +131,7 @@ function controlBaseUrl(codexServer: { url?: string }): string {
 test("global browser Codex server starts control plane without creating a thread CDP", async () => {
   let cdpRequests = 0;
   const gateway = new BrowserMcpGateway({
-    getFocusedTargetId: () => "test-target",
+    prepareTab: async () => {},
     ensureCdpPort: async () => {
       cdpRequests += 1;
       return 9222;
@@ -152,7 +153,7 @@ test("global browser Codex server starts control plane without creating a thread
 test("prepareThread injects MCP without starting CDP or minting a page", async () => {
   let cdpRequests = 0;
   const gateway = new BrowserMcpGateway({
-    getFocusedTargetId: () => "test-target",
+    prepareTab: async () => {},
     ensureCdpPort: async () => {
       cdpRequests += 1;
       return 9222;
@@ -194,7 +195,7 @@ test("prepareThread injects MCP without starting CDP or minting a page", async (
 test("tab_list native path does not start CDP", async () => {
   let cdpRequests = 0;
   const gateway = new BrowserMcpGateway({
-    getFocusedTargetId: () => "test-target",
+    prepareTab: async () => {},
     ensureCdpPort: async () => {
       cdpRequests += 1;
       return 9222;
@@ -232,7 +233,7 @@ test("tab_list native path does not start CDP", async () => {
 test("tab_switch native path does not start CDP", async () => {
   let cdpRequests = 0;
   const gateway = new BrowserMcpGateway({
-    getFocusedTargetId: () => "test-target",
+    prepareTab: async () => {},
     ensureCdpPort: async () => {
       cdpRequests += 1;
       return 9222;
@@ -292,7 +293,7 @@ test("browser calls serialize native switches with other tools only within the s
     markStarted = resolve;
   });
   const gateway = new BrowserMcpGateway({
-    getFocusedTargetId: () => "test-target",
+    prepareTab: async () => {},
     ensureCdpPort: async () => {
       throw new Error("native tools must not start CDP");
     },
@@ -320,7 +321,7 @@ test("browser calls serialize native switches with other tools only within the s
           ),
           Authorization: `Bearer ${prepared.token}`,
         },
-        body: JSON.stringify({ name }),
+        body: JSON.stringify({ name, arguments: { tabId: "test-target" } }),
       });
     }
     const snapshot = call(a, "agent_browser_snapshot");

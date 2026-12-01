@@ -1,18 +1,22 @@
+import { ECO_ASR_MCP_SERVER, ASR_MCP_TOOL_TIMEOUT_MS } from "../shared/asr-tool";
 import http from "node:http";
 import { randomBytes } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
 import {
   StreamableHTTPClientTransport,
   StreamableHTTPError,
 } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { McpSdkConfig } from "../shared/mcp";
-import { buildEcoMcpHubDirectoryPrompt } from "../shared/mcp-hub-tool-usage";
+import { isBuiltinHubServerName } from "../shared/composer-references";
+import { buildEcoMcpHubDirectoryPrompt, ECO_MCP_HUB_MCP_SERVER } from "../shared/mcp-hub-tool-usage";
 import {
   ECO_IMAGE_GENERATION_MCP_SERVER,
   IMAGE_GENERATION_MCP_TOOL_TIMEOUT_MS,
 } from "../shared/image-generation";
 import { ECO_TTS_MCP_SERVER, TTS_MCP_TOOL_TIMEOUT_MS } from "../shared/tts";
+import { ECO_IMAGE_VIEW_MCP_SERVER, IMAGE_VIEW_MCP_TOOL_TIMEOUT_MS } from "../shared/image-view-tool";
 import { buildEcoHttpInjection } from "./mcp-http-descriptor";
 import { McpHub, type McpHubServer, type McpHubSession } from "./mcp-hub";
 import { prepareMcpSdkConfigForRuntime } from "./mcp-runtime";
@@ -86,6 +90,20 @@ export class McpHubGateway {
     this.servers.set(name, { name, server });
   }
 
+  async searchThreadTools(threadId: string, query: string, signal: AbortSignal) {
+    return this.hub.searchTools({ token: this.requireThreadToken(threadId), query, signal });
+  }
+
+  async callThreadTool(threadId: string, toolId: string, args: Record<string, unknown>, signal: AbortSignal) {
+    return this.hub.callTool({ token: this.requireThreadToken(threadId), toolId, arguments: args, signal });
+  }
+
+  private requireThreadToken(threadId: string): string {
+    const token = this.threadTokens.get(threadId);
+    if (!token) throw new Error("MCP 会话尚未授权或已撤销。");
+    return token;
+  }
+
   /**
    * Attach an existing thread-bound Eco gateway endpoint to the Hub.
    *
@@ -101,8 +119,8 @@ export class McpHubGateway {
   }): void {
     const name = normalizeServerName(input.name);
     const threadId = input.threadId.trim();
-    if (!name.startsWith("eco_")) {
-      throw new Error("线程级 Hub 代理只允许 eco_* 内置网关");
+    if (!isBuiltinHubServerName(name)) {
+      throw new Error("线程级 Hub 代理只允许内置网关");
     }
     if (!threadId) throw new Error("MCP Hub thread id is required");
     const existing = this.servers.get(name);
@@ -130,9 +148,9 @@ export class McpHubGateway {
 
   /**
    * Synchronize the user MCP config into Hub adapters.
-   * Built-in `eco_*` entries are skipped because their dedicated gateway owns
-   * approval and thread routing. Unsupported SSE entries are returned to the
-   * caller instead of silently disappearing.
+   * Built-in gateway entries are skipped because their dedicated gateway owns
+   * approval and thread routing. Remote entries use their configured HTTP or
+   * legacy SSE transport; malformed entries are reported to the caller.
    */
   syncSdkConfig(config: McpSdkConfig): { registered: string[]; unsupported: string[] } {
     const registered: string[] = [];
@@ -140,7 +158,7 @@ export class McpHubGateway {
     const desired = new Set<string>();
     for (const [rawName, rawEntry] of Object.entries(config.mcpServers)) {
       const name = normalizeServerName(rawName);
-      if (!name || name.startsWith("eco_")) continue;
+      if (!name || isBuiltinHubServerName(name)) continue;
       desired.add(name);
       const entry = isRecord(rawEntry) ? rawEntry : undefined;
       if (!entry) {
@@ -150,11 +168,6 @@ export class McpHubGateway {
         continue;
       }
       const type = typeof entry.type === "string" ? entry.type : undefined;
-      if (type === "sse") {
-        this.removeServer(name);
-        unsupported.push(name);
-        continue;
-      }
       const existing = this.servers.get(name);
       // Keep a running adapter so stdio process / remote MCP session remains
       // stable across Pi runs. Config changes replace it below.
@@ -195,6 +208,7 @@ export class McpHubGateway {
           entry.url.trim(),
           recordOfStrings(entry.headers),
           resolveMcpRequestTimeoutMs(entry),
+          type === "sse" ? "sse" : "http",
         );
         this.hub.registerServer(adapter);
         this.servers.set(name, { name, server: adapter, close: () => adapter.close(), sourceEntry: entry });
@@ -250,7 +264,7 @@ export class McpHubGateway {
     });
     const directory = await this.hub.listServiceDirectory({
       token: injection.token,
-      servers: allowedServers.filter((name) => !name.startsWith("eco_")),
+      servers: allowedServers.filter((name) => !isBuiltinHubServerName(name)),
     });
     const promptAppend = buildEcoMcpHubDirectoryPrompt(directory);
     if (promptAppend) this.threadPromptAppends.set(input.threadId.trim(), promptAppend);
@@ -287,18 +301,20 @@ export class McpHubGateway {
       ...(allowedTools ? { allowedTools } : {}),
     });
     this.threadTokens.set(threadId, token);
-    // The Hub wrapper is the runtime-visible MCP server. When it contains the
-    // image or speech generation gateway, the wrapper must carry the long timeout;
-    // the nested gateway's timeout cannot protect an outer SDK call that has
-    // already been aborted by the generic 60-second MCP default.
+    // The runtime calls the Hub wrapper, so it needs the longest timeout
+    // among its enabled built-in tools to avoid the SDK's 60-second default.
     const toolTimeoutMs = allowedServers.includes(ECO_IMAGE_GENERATION_MCP_SERVER)
       ? IMAGE_GENERATION_MCP_TOOL_TIMEOUT_MS
       : allowedServers.includes(ECO_TTS_MCP_SERVER)
         ? TTS_MCP_TOOL_TIMEOUT_MS
-        : undefined;
+        : allowedServers.includes(ECO_ASR_MCP_SERVER)
+          ? ASR_MCP_TOOL_TIMEOUT_MS
+          : allowedServers.includes(ECO_IMAGE_VIEW_MCP_SERVER)
+            ? IMAGE_VIEW_MCP_TOOL_TIMEOUT_MS
+            : undefined;
     const toolTimeoutSec = toolTimeoutMs === undefined ? undefined : Math.ceil(toolTimeoutMs / 1000);
     const injection = buildEcoHttpInjection({
-      name: input.runtimeName?.trim() || "eco_mcp",
+      name: input.runtimeName?.trim() || ECO_MCP_HUB_MCP_SERVER,
       controlBaseUrl: this.controlBaseUrl,
       controlSecretHeader: CONTROL_SECRET_HEADER,
       controlSecret: this.controlSecret,
@@ -423,7 +439,7 @@ export class McpHubGateway {
 
 type HttpMcpConnection = {
   client: Client;
-  transport: StreamableHTTPClientTransport;
+  transport: StreamableHTTPClientTransport | SSEClientTransport;
   ready: Promise<void>;
   inFlight: number;
   retired: boolean;
@@ -440,6 +456,7 @@ class HttpMcpHubServer implements McpHubServer {
     private readonly url: string,
     private readonly headers: Record<string, string>,
     private readonly requestTimeoutMs?: number,
+    private readonly transportType: "http" | "sse" = "http",
   ) {}
 
   async listTools(input: { signal: AbortSignal }): Promise<{ tools: McpToolDefinition[] }> {
@@ -460,7 +477,7 @@ class HttpMcpHubServer implements McpHubServer {
     arguments: Record<string, unknown>;
     signal: AbortSignal;
   }): Promise<McpToolCallResult> {
-    // This client is a second MCP hop for Codex's eco_mcp wrapper. Its SDK
+    // This client is a second MCP hop for Codex's mori_mcp wrapper. Its SDK
     // default is 60s, so the outer runtime timeout alone cannot protect a
     // long-running built-in tool such as create_image.
     return normalizeToolCallResult(
@@ -499,7 +516,8 @@ class HttpMcpHubServer implements McpHubServer {
         // rejected the request before tool dispatch. Never replay ambiguous
         // network failures, application errors, or a failed initialize.
         const expired =
-          error instanceof StreamableHTTPError && error.code === 404 && connection.transport.sessionId;
+          error instanceof StreamableHTTPError && error.code === 404 &&
+          connection.transport instanceof StreamableHTTPClientTransport && connection.transport.sessionId;
         if (expired) this.retireConnection(connection);
         signal.throwIfAborted();
         if (!expired || retried || this.closed) throw error;
@@ -539,10 +557,11 @@ class HttpMcpHubServer implements McpHubServer {
     if (this.closed) throw new Error(`MCP Hub HTTP connection is closed: ${this.name}`);
     let connection = this.connection;
     if (!connection) {
-      const client = new Client({ name: "eco_mcp_hub", version: "1.0.0" });
-      const transport = new StreamableHTTPClientTransport(new URL(this.url), {
-        requestInit: { headers: this.headers },
-      });
+      const client = new Client({ name: "mori_mcp_hub", version: "1.0.0" });
+      const options = { requestInit: { headers: this.headers } };
+      const transport = this.transportType === "sse"
+        ? new SSEClientTransport(new URL(this.url), options)
+        : new StreamableHTTPClientTransport(new URL(this.url), options);
       const created: HttpMcpConnection = {
         client,
         transport,

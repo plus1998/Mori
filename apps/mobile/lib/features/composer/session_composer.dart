@@ -53,6 +53,7 @@ class SessionComposer extends ConsumerStatefulWidget {
     this.stopBusy = false,
     required this.hasActivity,
     required this.onPickImage,
+    this.onPickFile,
     required this.onRemoveAttachment,
     required this.onSend,
     this.onSendWithMode,
@@ -66,7 +67,9 @@ class SessionComposer extends ConsumerStatefulWidget {
     this.threadStatus,
     this.workspacePath = '',
     this.coreKind,
+    this.acpAgentId,
     this.onCoreKindChanged,
+    this.onHarnessChanged,
     this.hostUiFeatures = AcpHostUiFeatures.showAll,
     this.onScheduledThreadCreated,
   });
@@ -82,6 +85,7 @@ class SessionComposer extends ConsumerStatefulWidget {
   final bool stopBusy;
   final bool hasActivity;
   final VoidCallback onPickImage;
+  final Future<void> Function()? onPickFile;
   final void Function(int index) onRemoveAttachment;
   final VoidCallback onSend;
   final ValueChanged<FollowUpDeliveryMode>? onSendWithMode;
@@ -95,7 +99,9 @@ class SessionComposer extends ConsumerStatefulWidget {
   final String? threadStatus;
   final String workspacePath;
   final String? coreKind;
+  final String? acpAgentId;
   final ValueChanged<String>? onCoreKindChanged;
+  final void Function(String coreKind, String? acpAgentId)? onHarnessChanged;
   final AcpHostUiFeatures hostUiFeatures;
   final ValueChanged<String>? onScheduledThreadCreated;
 
@@ -167,6 +173,7 @@ class _SessionComposerState extends ConsumerState<SessionComposer> {
       modelSettings,
       widget.runtimeConfig,
       coreKind: widget.coreKind,
+      acpAgentId: widget.acpAgentId,
     )) {
       return false;
     }
@@ -206,9 +213,12 @@ class _SessionComposerState extends ConsumerState<SessionComposer> {
         onChanged: widget.onRuntimeConfigChanged,
         workspacePath: widget.workspacePath,
         coreKind: widget.coreKind,
+        acpAgentId: widget.acpAgentId,
         onCoreKindChanged: widget.onCoreKindChanged,
+        onHarnessChanged: widget.onHarnessChanged,
         canSchedule: _canSchedule,
         canReference: widget.controller is ComposerPromptEditingController,
+        onPickFile: widget.onPickFile,
       ),
     );
     setState(() => _plusMenuRoute = route);
@@ -221,6 +231,10 @@ class _SessionComposerState extends ConsumerState<SessionComposer> {
       case ComposerPlusMenuAction.plan:
       case ComposerPlusMenuAction.ask:
         if (widget.isRunning) return;
+        if (widget.acpAgentId == 'antigravity' &&
+            action == ComposerPlusMenuAction.ask) {
+          return;
+        }
         final mode = action == ComposerPlusMenuAction.plan ? 'plan' : 'ask';
         await persistRuntimeConfig(
           ref,
@@ -236,6 +250,8 @@ class _SessionComposerState extends ConsumerState<SessionComposer> {
         );
       case ComposerPlusMenuAction.image:
         widget.onPickImage();
+      case ComposerPlusMenuAction.file:
+        await widget.onPickFile?.call();
       case ComposerPlusMenuAction.reference:
         final controller = widget.controller;
         if (controller is ComposerPromptEditingController) {
@@ -279,6 +295,7 @@ class _SessionComposerState extends ConsumerState<SessionComposer> {
   // Scheduling is independent of the active run; due messages join its queue.
   bool get _canSchedule =>
       !widget.sendBusy &&
+      widget.acpAgentId != 'antigravity' &&
       (widget.threadId.isNotEmpty ||
           (widget.workspacePath.trim().isNotEmpty &&
               widget.coreKind != null &&
@@ -614,7 +631,8 @@ class _SessionComposerState extends ConsumerState<SessionComposer> {
                           ),
                         ),
                         if (widget.runtimeConfig.sessionMode == 'plan' ||
-                            widget.runtimeConfig.sessionMode == 'ask')
+                            (widget.acpAgentId != 'antigravity' &&
+                                widget.runtimeConfig.sessionMode == 'ask'))
                           ComposerSessionModeTag(
                             mode: widget.runtimeConfig.sessionMode,
                             onClose: !canEditConfig
@@ -646,6 +664,7 @@ class _SessionComposerState extends ConsumerState<SessionComposer> {
                               threadStatus: widget.threadStatus,
                               workspacePath: widget.workspacePath,
                               coreKind: widget.coreKind,
+                              acpAgentId: widget.acpAgentId,
                               hostUiFeatures: widget.hostUiFeatures,
                             ),
                           ),

@@ -122,11 +122,11 @@ test("native sanitized tool names use their actual server owner for the allowlis
   try {
     result = await runScriptedPiSession({
       ...input,
-      mcpServers: { "eco-mcp": input.mcpServers.lc_echo },
+      mcpServers: { "mori-mcp": input.mcpServers.lc_echo },
       threadId: "mcp-sanitized-name",
-      turns: [{ tool: "mcp__eco_mcp__echo", id: "echo", input: { text: "SANITIZED" } }, { text: "done" }],
+      turns: [{ tool: "mcp__mori_mcp__echo", id: "echo", input: { text: "SANITIZED" } }, { text: "done" }],
     });
-    expect(result.requests[0]?.toolNames).toContain("mcp__eco_mcp__echo");
+    expect(result.requests[0]?.toolNames).toContain("mcp__mori_mcp__echo");
     expect(toolResult(result.events, "echo")?.content).toContain("MCP-ECHO: SANITIZED");
   } finally {
     await result?.dispose();
@@ -171,12 +171,13 @@ test("unreachable MCP fails before any model request", async () => {
     result = await runScriptedPiSession({
       ...input,
       threadId: "mcp-unreachable",
-      mcpServers: { eco_mcp: { type: "http", url: "http://127.0.0.1:1/mcp" } },
+      mcpStartupWaitMs: 500,
+      mcpServers: { mori_mcp: { type: "http", url: "http://127.0.0.1:1/mcp" } },
       turns: [{ text: "must not run" }],
     });
     expect(result.requests).toHaveLength(0);
     expect(terminal(result.events)).toMatchObject({ status: "failed" });
-    expect(terminal(result.events)?.error).toContain("eco_mcp");
+    expect(terminal(result.events)?.error).toContain("MCP servers are still connecting");
   } finally {
     await result?.dispose();
     await rm(input.workspace, { recursive: true, force: true });
@@ -274,25 +275,56 @@ test("failed MCP startup retries with a fresh connection, including a server wit
   }
 });
 
-for (const sessionMode of ["ask", "plan"] as const) {
-  test(`${sessionMode} never connects configured MCP or declares codemode`, async () => {
-    const input = await fixture();
-    let result: ProbeSessionResult | undefined;
-    try {
-      result = await runScriptedPiSession({
-        ...input,
-        sessionMode,
-        threadId: `mcp-${sessionMode}`,
-        turns: [{ text: "done" }],
-      });
-      expect(result.requests[0]?.toolNames).toEqual(
-        sessionMode === "plan" ? ["read", "bash", "finalize_plan"] : ["read", "bash"],
-      );
-      expect(terminal(result.events)?.status).toBe("completed");
-      expect(await Bun.file(input.pidPath).exists()).toBe(false);
-    } finally {
-      await result?.dispose();
-      await rm(input.workspace, { recursive: true, force: true });
-    }
-  });
-}
+test("Ask never connects configured MCP or declares codemode", async () => {
+  const input = await fixture();
+  let result: ProbeSessionResult | undefined;
+  try {
+    result = await runScriptedPiSession({
+      ...input,
+      sessionMode: "ask",
+      threadId: "mcp-ask",
+      turns: [{ text: "done" }],
+    });
+    expect(result.requests[0]?.toolNames).toEqual(["read", "bash"]);
+    expect(terminal(result.events)?.status).toBe("completed");
+    expect(await Bun.file(input.pidPath).exists()).toBe(false);
+  } finally {
+    await result?.dispose();
+    await rm(input.workspace, { recursive: true, force: true });
+  }
+});
+
+test("Plan connects MCP and executes research tools through the normal permission handler", async () => {
+  const input = await fixture();
+  const approvals: string[] = [];
+  let result: ProbeSessionResult | undefined;
+  try {
+    result = await runScriptedPiSession({
+      ...input,
+      sessionMode: "plan",
+      threadId: "mcp-plan-research",
+      toolPermissionHandler: async (request) => {
+        approvals.push(request.toolName);
+        return { behavior: "allow", updatedInput: request.input };
+      },
+      turns: [
+        { tool: echoTool, id: "research", input: { text: "PLAN-RESEARCH" } },
+        { tool: "bash", id: "bash-research", input: { command: `node -p '"PLAN-BASH-RESEARCH"'` } },
+        { text: "done" },
+      ],
+    });
+    // Tool availability is the contract; the registry may change declaration order.
+    expect([...(result.requests[0]?.toolNames ?? [])].sort()).toEqual(
+      ["read", "finalize_plan", "bash", echoTool].sort(),
+    );
+    expect(toolResult(result.events, "research")?.content).toContain("MCP-ECHO: PLAN-RESEARCH");
+    expect(toolResult(result.events, "bash-research")?.content).toContain("PLAN-BASH-RESEARCH");
+    expect(approvals).toContain(echoTool);
+    expect(approvals).toContain("Bash");
+    expect(terminal(result.events)?.status).toBe("completed");
+    expect(await Bun.file(input.pidPath).exists()).toBe(true);
+  } finally {
+    await result?.dispose();
+    await rm(input.workspace, { recursive: true, force: true });
+  }
+});

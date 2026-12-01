@@ -56,6 +56,13 @@ jobs:
       - name: Test desktop release policies
         run: bun run --cwd apps/desktop test:release
 
+      - name: Test Codex Gateway billing and Anthropic request conversion
+        run: |
+          bun test \
+            apps/desktop/test/codex-gateway-usage-billing.test.ts \
+            apps/gateway/test/anthropic-messages-golden.test.ts \
+            packages/openai-anthropic-bridge/test/responses-roundtrip.test.ts
+
       - name: Typecheck desktop release surface
         run: bun run --cwd apps/desktop typecheck:release
 
@@ -224,8 +231,10 @@ jobs:
         with:
           tag_name: ${{ needs.validate.outputs.tag }}
           name: Mori ${{ needs.validate.outputs.tag }}
-          prerelease: ${{ needs.validate.outputs.channel == 'beta' }}
-          make_latest: ${{ needs.validate.outputs.channel == 'latest' }}
+          # GitHub download visibility is independent of the app's update channel.
+          # Beta packages retain their beta version and beta*.yml update pointers.
+          prerelease: false
+          make_latest: true
           body_path: release-notes.md
           fail_on_unmatched_files: true
           files: |

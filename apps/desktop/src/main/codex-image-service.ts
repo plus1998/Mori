@@ -4,12 +4,14 @@ import {
   ImageGenerationError,
   type ImageGenerationToolInput,
 } from "../shared/image-generation";
-import { canUseOpenAIAccountCredentials, type OpenAIAccount, type OpenAIAccountDetails, type OpenAIAccountImageQuota } from "../shared/openai-account";
+import { canUseOpenAIAccountCredentials, canUseOpenAIAccountWebCredentials, type OpenAIAccount, type OpenAIAccountDetails, type OpenAIAccountImageQuota } from "../shared/openai-account";
 import { generateChatGptWebImage } from "./chatgpt-web-image-client";
-import type { ImagePayload, LoadedInputImage } from "./image-generation-client";
+import type { CodexImageGenerationOptions, ImagePayload, LoadedInputImage } from "./image-generation-client";
+import { CHATGPT_WEB_IMAGE_MODELS_PATH } from "./chatgpt-web-image-model-catalog";
 
 export interface CodexImageAccountPort {
   listAccounts(): Promise<OpenAIAccount[]>;
+  getWebAccount?(id: string): Promise<OpenAIAccountDetails>;
   getAccountDetails(id: string): Promise<OpenAIAccountDetails>;
   ensureAccountCredentials(id: string): Promise<void>;
   saveImageQuota(id: string, authJson: string, quota: OpenAIAccountImageQuota): void | Promise<void>;
@@ -95,9 +97,25 @@ export class CodexImageService {
     private readonly connect: CodexImageConnect,
   ) {}
 
+  async queryWebModels(id: string, signal: AbortSignal): Promise<unknown> {
+    const account = await this.webAccount(id);
+    signal.throwIfAborted();
+    const { token } = credentials(account);
+    const connection = await this.connect(account);
+    try {
+      const response = await connection.fetch(CHATGPT_WEB_IMAGE_MODELS_PATH, {
+        signal,
+        headers: headers(token, CHATGPT_WEB_IMAGE_MODELS_PATH),
+      });
+      if (!response.ok) throw new Error(`Web 生图模型列表获取失败（HTTP ${response.status}）。`);
+      return await response.json();
+    } finally {
+      connection.close();
+    }
+  }
+
   async queryQuota(id: string): Promise<OpenAIAccountImageQuota> {
-    await this.accounts.ensureAccountCredentials(id);
-    const account = await this.accounts.getAccountDetails(id);
+    const account = await this.webAccount(id);
     if (!account.authJson) throw new Error("账号尚未登录，无法查询图片额度。");
     let connection: CodexImageConnection | undefined;
     let quota: OpenAIAccountImageQuota;
@@ -153,9 +171,9 @@ export class CodexImageService {
   async generate(
     input: ImageGenerationToolInput,
     images: LoadedInputImage[],
-    signal?: AbortSignal,
-    route: "codex" | "chatgpt_web" = "codex",
+    options: CodexImageGenerationOptions,
   ): Promise<ImagePayload[]> {
+    const { signal, route, chatModel, imageModel } = options;
     const requestSignal = signal
       ? AbortSignal.any([signal, AbortSignal.timeout(IMAGE_GENERATION_REQUEST_TIMEOUT_MS)])
       : AbortSignal.timeout(IMAGE_GENERATION_REQUEST_TIMEOUT_MS);
@@ -180,13 +198,23 @@ export class CodexImageService {
       for (let index = 0; index < (input.count ?? 1); index++) {
         requestSignal.throwIfAborted();
         const account = await this.nextAccount(route);
+        const identity = { id: account.id, name: account.name, ...(account.email ? { email: account.email } : {}) };
+        options.onAccountSelected?.(identity);
         const connection = await this.connect(account);
         try {
           const { token } = credentials(account);
           if (route === "chatgpt_web") {
-            result.push(
-              await generateChatGptWebImage(connection, headers(token, "/"), input, requestSignal, images),
-            );
+            result.push({
+              ...await generateChatGptWebImage(
+                connection,
+                headers(token, "/"),
+                input,
+                requestSignal,
+                chatModel,
+                images,
+              ),
+              account: identity,
+            });
             await this.queryQuota(account.id);
             continue;
           }
@@ -196,7 +224,7 @@ export class CodexImageService {
             headers: headers(token, path),
             signal: requestSignal,
             body: JSON.stringify({
-              model: "gpt-6.1-sol",
+              model: chatModel,
               instructions:
                 "Use the image_generation tool to create exactly one image for the user's request. Return the generated image result.",
               store: false,
@@ -216,7 +244,7 @@ export class CodexImageService {
               tools: [
                 {
                   type: "image_generation",
-                  model: "gpt-image-2",
+                  model: imageModel,
                   action: images.length ? "edit" : "generate",
                   size: input.size ?? "1024x1024",
                   quality: input.quality ?? "auto",
@@ -228,6 +256,7 @@ export class CodexImageService {
           });
           await requireOk(response);
           result.push({
+            account: identity,
             bytes: await readCodexImageResponse(response, requestSignal),
             mimeType: "image/png",
           });
@@ -269,14 +298,15 @@ export class CodexImageService {
     const candidates: OpenAIAccountDetails[] = [];
     const reasons: string[] = [];
     for (const account of list) {
-      if (!canUseOpenAIAccountCredentials(account)) {
+      if (!canUseOpenAIAccountCredentials(account) && !(route === "chatgpt_web" && canUseOpenAIAccountWebCredentials(account))) {
         reasons.push(`账号“${account.name}”未登录或登录已过期。`);
         continue;
       }
       const details = await this.accounts.getAccountDetails(account.id);
       if (!details.imageGenerationEnabled) continue;
       try {
-        const { plan } = credentials(details, account.authState === "refreshable" || account.authState === "refreshing");
+        const { plan } = route === "chatgpt_web" && canUseOpenAIAccountWebCredentials(account)
+          ? { plan: undefined } : credentials(details, account.authState === "refreshable" || account.authState === "refreshing");
         if (
           route === "chatgpt_web" &&
           details.imageQuota?.status === "available" &&
@@ -309,11 +339,18 @@ export class CodexImageService {
     return candidates;
   }
 
+  private async webAccount(id: string): Promise<OpenAIAccountDetails> {
+    if (this.accounts.getWebAccount) return this.accounts.getWebAccount(id);
+    await this.accounts.ensureAccountCredentials(id);
+    return this.accounts.getAccountDetails(id);
+  }
+
   private async nextAccount(route: "codex" | "chatgpt_web"): Promise<OpenAIAccountDetails> {
     const candidates = await this.eligibleAccounts(route);
     const previous = candidates.findIndex((account) => account.id === this.lastAccountId);
     const selected = candidates[(previous + 1) % candidates.length]!;
     this.lastAccountId = selected.id;
+    if (route === "chatgpt_web") return this.webAccount(selected.id);
     await this.accounts.ensureAccountCredentials(selected.id);
     return this.accounts.getAccountDetails(selected.id);
   }

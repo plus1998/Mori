@@ -316,9 +316,10 @@ for (const [kind, face, endpoint, outputField] of [
     expect(outputs).toEqual([76_122, 65_120]);
   });
 
-  for (const failure of ["malformed", "network", "unauthorized", "server_error", "rate_limited"] as const) {
-    test(`${kind} ${failure} counting fails without sending generation`, async () => {
+  for (const failure of ["malformed", "network", "unauthorized", "forbidden", "server_error", "rate_limited"] as const) {
+    test(`${kind} ${failure} counting continues generation with fixed 32K`, async () => {
       const calls: string[] = [];
+      const logs: string[] = [];
       const handler = createTestGatewayFetchHandler(
         {
           host: "127.0.0.1",
@@ -337,14 +338,22 @@ for (const [kind, face, endpoint, outputField] of [
           ],
           countInputTokens: countGatewayInputTokens,
         },
-        async (url) => {
+        async (url, init) => {
           calls.push(String(url));
+          if (!String(url).endsWith(`/${endpoint}`)) {
+            expect(JSON.parse(String(init?.body))[outputField]).toBe(32_768);
+            return Response.json(kind === "responses"
+              ? { id: "resp_test", object: "response", status: "completed", output: [] }
+              : { id: "msg_test", type: "message", role: "assistant", content: [{ type: "text", text: "ok" }], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 } });
+          }
           if (failure === "network") throw new Error("count endpoint unavailable");
           if (failure === "unauthorized") return new Response("unauthorized", { status: 401 });
+          if (failure === "forbidden") return Response.json({ error: { type: "packy_invalid_request_error", message: "request rejected", request_id: "req-packy" } }, { status: 403 });
           if (failure === "server_error") return new Response("server error", { status: 500 });
           if (failure === "rate_limited") return new Response("rate limited", { status: 429 });
           return Response.json({});
         },
+        message => logs.push(message),
       );
       const response = await handler(
         new Request(`http://127.0.0.1/v1/${face}`, {
@@ -353,10 +362,18 @@ for (const [kind, face, endpoint, outputField] of [
           body: JSON.stringify({ model: "m", input: "hi", messages: [{ role: "user", content: "hi" }] }),
         }),
       );
-      expect(response.status).toBe(400);
-      expect(await response.text()).toContain("dynamic_output_budget_error");
-      expect(calls).toHaveLength(1);
-      expect(calls[0]).toEndWith(`/${endpoint}`);
+      expect(response.status).toBe(200);
+      const responseBody = await response.json();
+      expect(responseBody.error).toBeUndefined();
+      expect(response.headers.get("x-eco-error-origin")).toBeNull();
+      const fallback = logs.find(message => message.startsWith("dynamic output count unavailable "));
+      expect(fallback).toContain("fixed=32768");
+      if (failure === "forbidden") {
+        expect(fallback).toContain("HTTP 403");
+        expect(fallback).toContain("req-packy");
+        expect(fallback).toContain(`https://upstream.test/v1/${face}/${endpoint}`);
+      }
+      expect(calls).toEqual([`https://upstream.test/v1/${face}/${endpoint}`, `https://upstream.test/v1/${face}`]);
     });
   }
 }

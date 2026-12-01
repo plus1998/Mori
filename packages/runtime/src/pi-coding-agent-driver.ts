@@ -1,10 +1,11 @@
 import type { ExtensionAPI, ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import type { ResolvedModelRoute } from "../../model-router/src";
-import { type AgentEvent, createAgentEvent } from "../../shared/src";
+import { type AgentEvent, createAgentEvent, isCompactCommand } from "../../shared/src";
 import type { SdkToolPermissionHandler } from "./ask-user-question.js";
 import { createPlanReadyEvent } from "./claude-agent-sdk.js";
 import type { CoreSessionMode } from "./core-runtime.js";
 import type { AgentRuntimeDriver, AgentRuntimeRunInput } from "./index.js";
+import { createPiBashTaskExtensionFactory } from "./pi-bash-tasks.js";
 import { createPiCodemodeExtensionFactory, PI_CODEMODE_EXTENSION_NAME } from "./pi-codemode-extension.js";
 import { createEcoPiAgentExtensionFactory } from "./pi-eco-extensions.js";
 import {
@@ -18,7 +19,7 @@ import {
   PI_FINALIZE_PLAN_EXTENSION_NAME,
 } from "./pi-finalize-plan.js";
 import { assertPiImageInputAllowed, createEcoPiImageInputExtensionFactory } from "./pi-image-input-policy.js";
-import { canonicalizePiMcpFingerprint, fingerprintPiMcpServers, PI_MCP_HUB_TOOL_NAMES } from "./pi-mcp.js";
+import { canonicalizePiMcpFingerprint, fingerprintPiMcpServers, PI_MCP_HUB_SERVER_NAME, PI_MCP_HUB_TOOL_NAMES } from "./pi-mcp.js";
 import { createPiMcpExtensionFactory } from "./pi-mcp-extension-factory.js";
 import {
   type BuildEcoPiModelInput,
@@ -350,12 +351,52 @@ export interface PiCodingAgentDriverOptions {
   }) => Promise<PiBridgeModelResolution>;
 }
 
+export interface PiSessionRegistryOptions {
+  /** When positive, idle in-process PI parent sessions are disposed after this many milliseconds. */
+  idleTimeoutMs?: number;
+  /** Interval between idle sweeps when `idleTimeoutMs` is enabled. Defaults to 30 seconds. */
+  idleSweepIntervalMs?: number;
+  /** External work check (e.g. live PI Bash tasks) that blocks idle disposal for a thread. */
+  hasBackgroundWork?: (threadId: string) => boolean;
+}
+
+const DEFAULT_PI_IDLE_SWEEP_INTERVAL_MS = 30_000;
+
+function threadIdFromPiSessionKey(key: string): string {
+  const marker = key.indexOf("::sub::");
+  return marker >= 0 ? key.slice(0, marker) : key;
+}
+
 /**
  * Process-scoped PI sessions. Parent key = threadId; child key = threadId::sub::agentId.
  */
 export class PiSessionRegistry {
   private readonly sessions = new Map<string, PiSessionHandle>();
   private readonly closing = new Map<string, Promise<void>>();
+  private readonly lastActivityByThread = new Map<string, number>();
+  private readonly activeRunsByThread = new Map<string, number>();
+  private idleTimeoutMs: number | undefined;
+  private idleSweepIntervalMs: number | undefined;
+  private hasBackgroundWork: ((threadId: string) => boolean) | undefined;
+  private idleTimer: ReturnType<typeof setTimeout> | undefined;
+  private idleSweep: Promise<number> | undefined;
+
+  constructor(options: PiSessionRegistryOptions = {}) {
+    this.idleTimeoutMs = options.idleTimeoutMs;
+    this.idleSweepIntervalMs = options.idleSweepIntervalMs;
+    this.hasBackgroundWork = options.hasBackgroundWork;
+  }
+
+  configureIdleReap(options: PiSessionRegistryOptions): void {
+    this.idleTimeoutMs = options.idleTimeoutMs;
+    this.idleSweepIntervalMs = options.idleSweepIntervalMs;
+    this.hasBackgroundWork = options.hasBackgroundWork;
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = undefined;
+    }
+    this.scheduleIdleSweep();
+  }
 
   get(key: string): PiSessionHandle | undefined {
     return this.sessions.get(key);
@@ -363,12 +404,61 @@ export class PiSessionRegistry {
 
   set(key: string, session: PiSessionHandle): void {
     this.sessions.set(key, session);
+    this.touch(threadIdFromPiSessionKey(key));
+    this.scheduleIdleSweep();
+  }
+
+  touch(threadId: string, now = Date.now()): void {
+    this.lastActivityByThread.set(piParentSessionKey(threadId), now);
+  }
+
+  /** Hold a thread's PI session across preparation, rebind, and prompt execution. */
+  retain(threadId: string): () => void {
+    const parent = piParentSessionKey(threadId);
+    this.touch(parent);
+    this.activeRunsByThread.set(parent, (this.activeRunsByThread.get(parent) ?? 0) + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const remaining = (this.activeRunsByThread.get(parent) ?? 1) - 1;
+      if (remaining > 0) this.activeRunsByThread.set(parent, remaining);
+      else this.activeRunsByThread.delete(parent);
+      this.touch(parent);
+      this.scheduleIdleSweep();
+    };
+  }
+
+  /** Dispose idle parent PI sessions (and any attached stdio MCP servers) past `idleTimeoutMs`. */
+  async reapIdle(now = Date.now(), idleTimeoutMs = this.idleTimeoutMs): Promise<number> {
+    if (idleTimeoutMs === undefined || idleTimeoutMs <= 0) return 0;
+    let disposed = 0;
+    for (const [key, session] of [...this.sessions.entries()]) {
+      if (key.includes("::sub::")) continue;
+      if (this.isThreadBusy(key, session)) continue;
+      const lastActivityAt = this.lastActivityByThread.get(key) ?? 0;
+      if (now - lastActivityAt < idleTimeoutMs) continue;
+      try {
+        await this.deleteThread(key);
+        disposed += 1;
+      } catch (error) {
+        console.error(
+          `[eco-pi] idle session cleanup failed for ${key}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
+    return disposed;
   }
 
   /** Delete one session key (parent or child). */
   delete(key: string): Promise<void> {
     const existing = this.sessions.get(key);
     this.sessions.delete(key);
+    const parent = threadIdFromPiSessionKey(key);
+    if (!this.hasRemainingSessionsForThread(parent)) {
+      this.lastActivityByThread.delete(parent);
+    }
+    this.clearIdleTimerIfEmpty();
     if (!existing) return this.closing.get(key) ?? Promise.resolve();
     let disposed: void | Promise<void>;
     try {
@@ -398,8 +488,13 @@ export class PiSessionRegistry {
 
   /** Close idle sessions as well as active ones before application exit. */
   async deleteAll(): Promise<void> {
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = undefined;
+    }
     const keys = [...new Set([...this.sessions.keys(), ...this.closing.keys()])];
     const results = await Promise.allSettled(keys.map((key) => this.delete(key)));
+    this.lastActivityByThread.clear();
     const errors = results.filter((result): result is PromiseRejectedResult => result.status === "rejected");
     if (errors.length > 0)
       throw new AggregateError(
@@ -418,6 +513,54 @@ export class PiSessionRegistry {
         await existing.abort();
       }),
     );
+  }
+
+  private isThreadBusy(parentKey: string, session: PiSessionHandle): boolean {
+    if ((this.activeRunsByThread.get(parentKey) ?? 0) > 0) return true;
+    if (session.isStreaming()) return true;
+    const childPrefix = `${parentKey}::sub::`;
+    for (const key of this.sessions.keys()) {
+      if (key.startsWith(childPrefix)) return true;
+    }
+    for (const key of this.closing.keys()) {
+      if (key === parentKey || key.startsWith(childPrefix)) return true;
+    }
+    if (this.hasBackgroundWork?.(parentKey)) return true;
+    return false;
+  }
+
+  private hasRemainingSessionsForThread(parentKey: string): boolean {
+    const childPrefix = `${parentKey}::sub::`;
+    for (const key of this.sessions.keys()) {
+      if (key === parentKey || key.startsWith(childPrefix)) return true;
+    }
+    return false;
+  }
+
+  private scheduleIdleSweep(): void {
+    const idleTimeoutMs = this.idleTimeoutMs;
+    if (idleTimeoutMs === undefined || idleTimeoutMs <= 0 || this.idleTimer || this.idleSweep || this.sessions.size === 0) {
+      return;
+    }
+    const intervalMs = Math.max(
+      10,
+      Math.min(this.idleSweepIntervalMs ?? DEFAULT_PI_IDLE_SWEEP_INTERVAL_MS, idleTimeoutMs),
+    );
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = undefined;
+      this.idleSweep = this.reapIdle().finally(() => {
+        this.idleSweep = undefined;
+        this.scheduleIdleSweep();
+      });
+    }, intervalMs);
+    this.idleTimer.unref();
+  }
+
+  private clearIdleTimerIfEmpty(): void {
+    if (this.sessions.size === 0 && this.idleTimer) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = undefined;
+    }
   }
 
   private keysForThread(threadId: string): string[] {
@@ -481,7 +624,23 @@ export class PiCodingAgentDriver implements AgentRuntimeDriver {
     });
   }
 
+  async *compactSession(input: AgentRuntimeRunInput): AsyncIterable<AgentEvent> {
+    yield* this.run({ ...input, prompt: "/compact" });
+  }
+
   async *run(input: AgentRuntimeRunInput): AsyncIterable<AgentEvent> {
+    if (isCompactCommand(input.prompt) && !this.registry.get(piParentSessionKey(input.threadId)) && !input.piSession?.sessionFile) {
+      throw new Error("/compact 需要已有的 Pi 会话。");
+    }
+    const releaseSession = this.registry.retain(input.threadId);
+    try {
+      yield* this.runRetained(input);
+    } finally {
+      releaseSession();
+    }
+  }
+
+  private async *runRetained(input: AgentRuntimeRunInput): AsyncIterable<AgentEvent> {
     const sessionMode: CoreSessionMode = input.piSession?.sessionMode ?? "agent";
     const cwd = input.worktreePath?.trim() || input.workspacePath;
     const planner = resolvePiPlannerRoute(input.routes);
@@ -585,7 +744,7 @@ export class PiCodingAgentDriver implements AgentRuntimeDriver {
     const hasMcpServers = Boolean(mcpServers && Object.keys(mcpServers).length > 0);
     const includeWebSearch = webSearchBackend !== "none";
     const toolsAllowlist = piToolsForSessionMode(sessionMode, {
-      hasMcpServers: sessionMode === "agent" && hasMcpServers,
+      hasMcpServers: sessionMode !== "ask" && hasMcpServers,
       includeFinalizePlan: sessionMode === "plan",
       includeWebSearch,
     });
@@ -692,9 +851,7 @@ export class PiCodingAgentDriver implements AgentRuntimeDriver {
         toolsAllowlist: [
           ...new Set([...sessionToolsAllowlist, ...(wantsAgentTool ? [PI_AGENT_TOOL_NAME] : [])]),
         ],
-        ...(mcpServers && Object.keys(mcpServers).length > 0 && sessionMode === "agent"
-          ? { mcpServers }
-          : {}),
+        ...(mcpServers && Object.keys(mcpServers).length > 0 && sessionMode !== "ask" ? { mcpServers } : {}),
         ...(appendSystemPrompt.length > 0 ? { appendSystemPrompt } : {}),
         ...(openExistingJsonl ? { sessionFile: resumeFile } : {}),
         sideEventBus,
@@ -898,6 +1055,13 @@ async function createDefaultPiSession(input: PiSessionFactoryInput): Promise<PiS
       factory: mcpFactory as never,
     });
   }
+  extensionFactories.push({
+    name: "eco-pi-bash-tasks",
+    factory: createPiBashTaskExtensionFactory({
+      threadId: input.threadId,
+      bashTool: pi.createBashToolDefinition(input.cwd),
+    }) as never,
+  });
   // Registered for every mode; the tool only activates when the session's
   // allowlist names it (Agent), so Ask/Plan never see a script sandbox.
   extensionFactories.push({
@@ -940,7 +1104,7 @@ async function createDefaultPiSession(input: PiSessionFactoryInput): Promise<PiS
   const allowSelectedMcpTools = PI_MCP_HUB_TOOL_NAMES.some((name) => allowedTools.has(name));
   const nonHubServers = Object.keys(input.mcpServers ?? {})
     .map((name) => name.trim())
-    .filter((name) => name !== "eco_mcp");
+    .filter((name) => name !== PI_MCP_HUB_SERVER_NAME);
   // MCP names are only known after native registration (including sanitized/hash
   // suffixes). Filter registrations instead of freezing those names in SDK tools.
   const scopedFactory =
@@ -1010,7 +1174,7 @@ async function createDefaultPiSession(input: PiSessionFactoryInput): Promise<PiS
   // whenever eco-pi-agent is loaded, or the model only sees mcp/browser and never Agent.
   const toolsAllowlist = [...allowedTools];
 
-  const { session } = await createAgentSession({
+  const { session, extensionsResult, modelFallbackMessage } = await createAgentSession({
     cwd: input.cwd,
     agentDir: input.agentDir,
     model: input.model as never,
@@ -1028,6 +1192,12 @@ async function createDefaultPiSession(input: PiSessionFactoryInput): Promise<PiS
     sessionManager,
     settingsManager,
   });
+
+  const pendingDiagnostics = new Set([
+    ...extensionsResult.errors.map(({ path, error }) => `PI 扩展 ${path}：${error}`),
+    ...(extensionsResult.warnings ?? []).map(({ path, warning }) => `PI 扩展 ${path}：${warning}`),
+    ...(modelFallbackMessage ? [modelFallbackMessage] : []),
+  ]);
 
   // PI CLI modes call bindExtensions (emits session_start → MCP init). Eco creates
   // sessions headlessly and must do the same; otherwise mcp() stays "MCP not initialized".
@@ -1053,7 +1223,7 @@ async function createDefaultPiSession(input: PiSessionFactoryInput): Promise<PiS
       mode: "rpc",
       onError: (err: { extensionPath?: string; error?: string }) => {
         if (err.extensionPath?.includes("eco-pi-mcp")) mcpStartupError = err.error ?? "MCP extension failed";
-        console.error(`PI extension error (${err.extensionPath ?? "?"}): ${err.error ?? "unknown"}`);
+        pendingDiagnostics.add(`PI 扩展 ${err.extensionPath ?? "?"}：${err.error ?? "未知错误"}`);
       },
     });
   } catch (error) {
@@ -1135,7 +1305,9 @@ async function createDefaultPiSession(input: PiSessionFactoryInput): Promise<PiS
       signal?: AbortSignal,
       promptActivityLineId?: string,
     ): AsyncIterable<AgentEvent> {
+      const manualCompact = isCompactCommand(text);
       let sawSettled = false;
+      let sawCompacted = false;
       let settledAborted = false;
       let assistantError: string | undefined;
       let promptBound = false;
@@ -1152,6 +1324,24 @@ async function createDefaultPiSession(input: PiSessionFactoryInput): Promise<PiS
           return seq;
         },
       };
+
+      for (const content of pendingDiagnostics) {
+        pendingDiagnostics.delete(content);
+        yield createAgentEvent({
+          id: `${sessionId}:pi-diagnostic:${mapCtx.nextSeq()}`,
+          threadId: input.threadId,
+          agentId: eventAgentId,
+          role: eventRole,
+          type: "agent.started",
+          payload: {
+            type: "system",
+            subtype: "informational",
+            level: "warning",
+            tag: "pi_session_diagnostic",
+            content,
+          },
+        });
+      }
 
       try {
         const { done, runError } = yield* streamPiPromptEvents<AgentEvent>({
@@ -1192,6 +1382,10 @@ async function createDefaultPiSession(input: PiSessionFactoryInput): Promise<PiS
                 sawSettled = true;
                 settledAborted ||= event.aborted;
               }
+              if (manualCompact && event.type === "compaction_end" && event.reason === "manual") {
+                sawCompacted = Boolean(event.result) && !event.aborted;
+                settledAborted ||= event.aborted;
+              }
               assistantError = applyPiAssistantErrorTracker(event as PiSessionEventLike, assistantError);
             });
             const unsubscribeSide = sideEventBus?.subscribe((event) => push([event]));
@@ -1200,7 +1394,10 @@ async function createDefaultPiSession(input: PiSessionFactoryInput): Promise<PiS
               unsubscribeSide?.();
             };
           },
-          run: () => session.prompt(text, { source: "rpc" }),
+          run: async () => {
+            if (manualCompact) await session.compact();
+            else await session.prompt(text, { source: "rpc" });
+          },
           abort: abortSession,
         });
         if (runError) {
@@ -1214,9 +1411,10 @@ async function createDefaultPiSession(input: PiSessionFactoryInput): Promise<PiS
             payload: { message },
           });
         }
-        // Only real agent_settled may complete. prompt promise done alone is not settle.
+        // A manual compact ends at native compaction_end; it never starts an agent turn.
         const terminal = decidePiPromptRunTerminal({
           sawAgentSettled: sawSettled,
+          sawManualCompactionEnd: sawCompacted,
           aborted: settledAborted || Boolean(signal?.aborted),
           ...(runError
             ? {
@@ -1248,11 +1446,12 @@ async function createDefaultPiSession(input: PiSessionFactoryInput): Promise<PiS
 export { createDefaultPiSession };
 
 /**
- * Decide upward run.terminal after a PI prompt attempt.
- * `promptReturned` (promise done) is NOT settle — only `sawAgentSettled` may complete.
+ * Decide upward run.terminal after a PI operation.
+ * Promise completion alone is not terminal; require agent_settled or a successful manual compaction_end.
  */
 export function decidePiPromptRunTerminal(input: {
   sawAgentSettled: boolean;
+  sawManualCompactionEnd?: boolean;
   aborted: boolean;
   errorMessage?: string;
   /** Prompt promise fulfilled without throw/abort — still not a settle signal. */
@@ -1269,7 +1468,7 @@ export function decidePiPromptRunTerminal(input: {
   if (input.errorMessage) {
     return { status: "failed", error: input.errorMessage };
   }
-  if (input.sawAgentSettled) {
+  if (input.sawAgentSettled || input.sawManualCompactionEnd) {
     return { status: "completed" };
   }
   if (input.promptReturned) {

@@ -261,7 +261,7 @@ export class DesktopEventCenter {
       return shouldRespond
         ? buildEventCenterJsonRpcSuccess<EventCenterInvokeResult>(id, {
             channel: request.value.params.channel,
-            result: transformed,
+            result: transformed === undefined ? null : transformed,
           })
         : undefined;
     } catch (error) {
@@ -374,7 +374,11 @@ export function createElectronEventSink(
           send(IPC_CHANNELS.threadEventsSubscribe, envelope.payload);
           return;
         case "openai-accounts.changed":
+        case "antigravity-quota.changed":
           // Local windows receive the service's richer IPC notification directly.
+          return;
+        case "antigravity-models.refreshed":
+          send(IPC_CHANNELS.antigravityModelsRefreshed, envelope.payload);
           return;
         default:
           send(IPC_CHANNELS.threadEventsSubscribe, envelope.payload);

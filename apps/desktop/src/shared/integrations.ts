@@ -1,8 +1,15 @@
-export const INTEGRATION_IDS = ["browser", "imageGeneration", "computerUse", "tts"] as const;
+export const INTEGRATION_IDS = ["browser", "imageGeneration", "computerUse", "tts", "asr"] as const;
 
 export type IntegrationId = (typeof INTEGRATION_IDS)[number];
 
 export type IntegrationsEnabledSettings = Partial<Record<IntegrationId, boolean>>;
+
+export function withDefaultBrowserIntegration(
+  settings: IntegrationsEnabledSettings | undefined,
+  browserEnabled = true,
+): IntegrationsEnabledSettings {
+  return { ...settings, browser: settings?.browser ?? browserEnabled };
+}
 
 export interface IntegrationAvailabilityItem {
   id: IntegrationId;

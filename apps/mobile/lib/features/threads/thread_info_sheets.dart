@@ -12,6 +12,7 @@ import '../../core/widgets/eco_grouped_list.dart';
 import '../../core/utils/model_id.dart';
 import '../../core/utils/thread_usage_display.dart';
 import '../../l10n/generated/app_localizations.dart';
+import 'antigravity_quota_page.dart';
 import 'codex_quota_page.dart';
 
 Future<void> showThreadContextSheet({
@@ -25,6 +26,10 @@ Future<void> showThreadContextSheet({
   bool showContextUsage = true,
   bool showBilling = true,
   bool showCodexQuota = false,
+  bool showAntigravityQuota = false,
+  String? antigravityAccountId,
+  String? antigravityLoginGeneration,
+  String? antigravityModelDisplayName,
 }) {
   return showEcoActionSheet<void>(
     context: context,
@@ -42,6 +47,10 @@ Future<void> showThreadContextSheet({
           showContextUsage: showContextUsage,
           showBilling: showBilling,
           showCodexQuota: showCodexQuota,
+          showAntigravityQuota: showAntigravityQuota,
+          antigravityAccountId: antigravityAccountId,
+          antigravityLoginGeneration: antigravityLoginGeneration,
+          antigravityModelDisplayName: antigravityModelDisplayName,
         ),
       );
     },
@@ -59,6 +68,10 @@ class _ContextBillingTabs extends StatefulWidget {
     this.showContextUsage = true,
     this.showBilling = true,
     this.showCodexQuota = false,
+    this.showAntigravityQuota = false,
+    this.antigravityAccountId,
+    this.antigravityLoginGeneration,
+    this.antigravityModelDisplayName,
   });
 
   final ThreadContextSnapshot? contextSnapshot;
@@ -70,6 +83,10 @@ class _ContextBillingTabs extends StatefulWidget {
   final bool showContextUsage;
   final bool showBilling;
   final bool showCodexQuota;
+  final bool showAntigravityQuota;
+  final String? antigravityAccountId;
+  final String? antigravityLoginGeneration;
+  final String? antigravityModelDisplayName;
 
   @override
   State<_ContextBillingTabs> createState() => _ContextBillingTabsState();
@@ -79,10 +96,14 @@ class _ContextBillingTabsState extends State<_ContextBillingTabs> {
   late final PageController _pageController;
   var _page = 0;
 
+  bool get _hasAntigravityQuota =>
+      widget.showAntigravityQuota &&
+      (widget.antigravityAccountId?.trim().isNotEmpty ?? false);
+
   @override
   void initState() {
     super.initState();
-    _page = widget.showCodexQuota
+    _page = widget.showCodexQuota || _hasAntigravityQuota
         ? (widget.showContextUsage ? 1 : 0) + (widget.showBilling ? 1 : 0)
         : 0;
     _pageController = PageController(initialPage: _page);
@@ -133,6 +154,16 @@ class _ContextBillingTabsState extends State<_ContextBillingTabs> {
     if (widget.showCodexQuota) {
       labels.add(context.l10n.codexQuotaTab);
       pages.add(const CodexQuotaPage());
+    } else if (_hasAntigravityQuota) {
+      labels.add(context.l10n.codexQuotaTab);
+      pages.add(
+        AntigravityQuotaPage(
+          accountId: widget.antigravityAccountId!.trim(),
+          loginGeneration: widget.antigravityLoginGeneration,
+          modelId: widget.currentMainModelId,
+          modelDisplayName: widget.antigravityModelDisplayName,
+        ),
+      );
     }
 
     return Column(
@@ -250,6 +281,19 @@ class _ContextPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final planner = snapshot == null ? null : resolvePlannerContext(snapshot!);
+    if (snapshot?.error case final error?) {
+      return ListView(
+        padding: const EdgeInsets.all(24),
+        children: [
+          Icon(Icons.error_outline, color: ecoColors(context).danger),
+          const SizedBox(height: 12),
+          SelectableText(
+            error,
+            style: TextStyle(color: ecoColors(context).danger),
+          ),
+        ],
+      );
+    }
     return ListView(
       padding: const EdgeInsets.only(bottom: 8),
       children: [
@@ -271,11 +315,13 @@ class _ContextPage extends StatelessWidget {
             mainAgentConfigName: mainAgentConfigName,
             currentMainModelId: currentMainModelId,
           ),
-          EcoGroupedSection(
-            label: context.l10n.billingComposition,
-            topSpacing: 20,
-            child: _ContextSegmentList(role: planner),
-          ),
+          if (snapshot?.source != 'antigravity' ||
+              planner.segments.any((segment) => segment.tokens > 0))
+            EcoGroupedSection(
+              label: context.l10n.billingComposition,
+              topSpacing: 20,
+              child: _ContextSegmentList(role: planner),
+            ),
           ..._buildSubagentSections(
             snapshot!,
             themeSource: themeSource,

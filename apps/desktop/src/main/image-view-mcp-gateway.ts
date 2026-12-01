@@ -8,13 +8,14 @@ import {
   ECO_IMAGE_VIEW_TOOL,
   isEcoImageViewToolName,
 } from "@eco/runtime";
-import { buildImageViewPromptAppend } from "../shared/image-view-tool";
+import { buildImageViewPromptAppend, IMAGE_VIEW_MCP_TOOL_TIMEOUT_MS } from "../shared/image-view-tool";
 import type { McpSdkConfig } from "../shared/mcp";
 import { BrowserMcpAuthRegistry, createBrowserMcpControlSecret } from "./browser-mcp-auth";
 import { BrowserMcpToolClaimRouter } from "./browser-mcp-router";
 import { ImageViewReadError, type ImageViewReadFailureCode, readImageViewFile } from "./image-view-reader";
 import { buildEcoHttpCodexServer, buildEcoHttpInjection } from "./mcp-http-descriptor";
 import { handleMcpStreamableHttpRequest, type McpToolDefinition } from "./mcp-streamable-http";
+import { ImageViewNativeRequiredError } from "./image-view-errors";
 
 const CONTROL_SECRET_HEADER = "X-Eco-Image-View-Control-Secret";
 
@@ -73,6 +74,7 @@ export class ImageViewMcpGateway {
       controlSecretHeader: CONTROL_SECRET_HEADER,
       controlSecret: this.controlSecret,
       enabledTools: [ECO_IMAGE_VIEW_TOOL],
+      toolTimeoutSec: IMAGE_VIEW_MCP_TOOL_TIMEOUT_MS / 1_000,
     });
   }
 
@@ -86,11 +88,16 @@ export class ImageViewMcpGateway {
       controlSecret: this.controlSecret,
       authToken: auth.token,
       enabledTools: [ECO_IMAGE_VIEW_TOOL],
+      toolTimeoutSec: IMAGE_VIEW_MCP_TOOL_TIMEOUT_MS / 1_000,
     });
     return {
       enabled: true,
       serverName: ECO_IMAGE_VIEW_MCP_SERVER,
-      sdkEntry: http.sdkEntry,
+      sdkEntry: {
+        ...http.sdkEntry,
+        timeout: IMAGE_VIEW_MCP_TOOL_TIMEOUT_MS,
+        requestTimeoutMs: IMAGE_VIEW_MCP_TOOL_TIMEOUT_MS,
+      },
       codexServer: http.codexServer,
       promptAppend: buildImageViewPromptAppend(),
     };
@@ -273,9 +280,20 @@ export class ImageViewMcpGateway {
       ...(claim.toolUseId && { toolUseId: claim.toolUseId }),
       ...(signal ? { signal } : {}),
     };
-    const resultText = await this.deps.analyze({
-      ...analyzeInput,
-    });
+    let resultText: string;
+    try {
+      resultText = await this.deps.analyze(analyzeInput);
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (error instanceof ImageViewNativeRequiredError) {
+        const nativePath = error.imagePath || imagePath;
+        return mcpErrorResult(error.message, error.code, {
+          nativeTool: "view_image",
+          ...(nativePath ? { path: nativePath } : {}),
+        });
+      }
+      return mcpErrorResult(error instanceof Error ? error.message : String(error), "analyze_failed");
+    }
     const { maybeSpillMcpTextContent } = await import("./mcp-tool-result-spill.js");
     const spilled = await maybeSpillMcpTextContent({
       text: resultText,
@@ -287,9 +305,13 @@ export class ImageViewMcpGateway {
   }
 }
 
-function mcpErrorResult(message: string, code: string): Record<string, unknown> {
+function mcpErrorResult(
+  message: string,
+  code: string,
+  details?: { nativeTool: string; path?: string },
+): Record<string, unknown> {
   return {
-    content: [{ type: "text", text: JSON.stringify({ status: "failed", code, message }) }],
+    content: [{ type: "text", text: JSON.stringify({ status: "failed", code, message, ...details }) }],
     isError: true,
   };
 }
@@ -298,7 +320,7 @@ function imageViewToolDefinition(): McpToolDefinition {
   return {
     name: ECO_IMAGE_VIEW_TOOL,
     description:
-      "Inspect an image with Mori's vision model using a caller-provided prompt. Provide either an absolute local path or a durable ref. The returned text is passed through without a prescribed response format. Keep image bytes out of the main prompt.",
+      "Inspect an image using Mori's current vision model configuration and a caller-provided prompt. Provide either an absolute local path or a durable ref. For Codex Login without an independent vision model, returns vision_model_unconfigured with a local path for Codex's native view_image tool. Other model or provider failures are reported without switching models. Keep image bytes out of the main prompt.",
     inputSchema: {
       type: "object",
       additionalProperties: false,

@@ -98,6 +98,42 @@ abstract class AppLocalizations {
     Locale('zh'),
   ];
 
+  /// No description provided for @composerFastHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Faster responses with higher account usage. Changes apply from the next turn.'**
+  String get composerFastHint;
+
+  /// No description provided for @composerFastUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Fast support is not confirmed by the catalog. Refresh models in ChatGPT Login settings.'**
+  String get composerFastUnavailable;
+
+  /// No description provided for @activityNamedShowMediaToUser.
+  ///
+  /// In en, this message translates to:
+  /// **'Show media to user'**
+  String get activityNamedShowMediaToUser;
+
+  /// No description provided for @mediaPlay.
+  ///
+  /// In en, this message translates to:
+  /// **'Play'**
+  String get mediaPlay;
+
+  /// No description provided for @mediaPause.
+  ///
+  /// In en, this message translates to:
+  /// **'Pause'**
+  String get mediaPause;
+
+  /// No description provided for @mediaPlaybackFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Unable to play this media. The file may be damaged or its codec unsupported on this device.'**
+  String get mediaPlaybackFailed;
+
   /// No description provided for @readAloudTitle.
   ///
   /// In en, this message translates to:
@@ -416,6 +452,18 @@ abstract class AppLocalizations {
   /// **'Session defaults'**
   String get settingsSessionDefaults;
 
+  /// No description provided for @settingsAutoConnectDesktop.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto-connect to last PC on launch'**
+  String get settingsAutoConnectDesktop;
+
+  /// No description provided for @settingsAutoConnectDesktopSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect to your last PC and show the session list, or turn off to show the PC list'**
+  String get settingsAutoConnectDesktopSubtitle;
+
   /// No description provided for @settingsRuntimeConfig.
   ///
   /// In en, this message translates to:
@@ -715,6 +763,72 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Loading...'**
   String get commonLoading;
+
+  /// No description provided for @filePreviewUnsupported.
+  ///
+  /// In en, this message translates to:
+  /// **'Preview not supported'**
+  String get filePreviewUnsupported;
+
+  /// No description provided for @filePreviewLoadFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Failed to load file'**
+  String get filePreviewLoadFailed;
+
+  /// No description provided for @filePreviewResourceFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Failed to load linked resource'**
+  String get filePreviewResourceFailed;
+
+  /// No description provided for @filePreviewTooLarge.
+  ///
+  /// In en, this message translates to:
+  /// **'File is too large to preview'**
+  String get filePreviewTooLarge;
+
+  /// No description provided for @filePreviewTextTooLarge.
+  ///
+  /// In en, this message translates to:
+  /// **'Text file is too large to preview'**
+  String get filePreviewTextTooLarge;
+
+  /// No description provided for @filePreviewEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'File is empty'**
+  String get filePreviewEmpty;
+
+  /// No description provided for @filePreviewDecodeFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'The file could not be decoded'**
+  String get filePreviewDecodeFailed;
+
+  /// No description provided for @filePreviewSource.
+  ///
+  /// In en, this message translates to:
+  /// **'Source'**
+  String get filePreviewSource;
+
+  /// No description provided for @filePreviewRendered.
+  ///
+  /// In en, this message translates to:
+  /// **'Preview'**
+  String get filePreviewRendered;
+
+  /// No description provided for @filePreviewNoContext.
+  ///
+  /// In en, this message translates to:
+  /// **'This conversation has no file directory'**
+  String get filePreviewNoContext;
+
+  /// No description provided for @filePreviewDirectoryEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'Folder is empty'**
+  String get filePreviewDirectoryEmpty;
 
   /// No description provided for @commonOnline.
   ///
@@ -1046,6 +1160,24 @@ abstract class AppLocalizations {
   /// **'Confirm'**
   String get approvalClarificationCompleteSelection;
 
+  /// No description provided for @approvalClarificationRequired.
+  ///
+  /// In en, this message translates to:
+  /// **' (Required)'**
+  String get approvalClarificationRequired;
+
+  /// No description provided for @approvalClarificationEmptySelection.
+  ///
+  /// In en, this message translates to:
+  /// **'Submit empty list'**
+  String get approvalClarificationEmptySelection;
+
+  /// No description provided for @approvalClarificationSupplementalDetails.
+  ///
+  /// In en, this message translates to:
+  /// **'Other'**
+  String get approvalClarificationSupplementalDetails;
+
   /// No description provided for @approvalSeverityCritical.
   ///
   /// In en, this message translates to:
@@ -1160,6 +1292,12 @@ abstract class AppLocalizations {
   /// **'Image'**
   String get composerImage;
 
+  /// No description provided for @composerFile.
+  ///
+  /// In en, this message translates to:
+  /// **'File'**
+  String get composerFile;
+
   /// No description provided for @composerPlusModeSection.
   ///
   /// In en, this message translates to:
@@ -1195,6 +1333,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Attach designs, screenshots or local images'**
   String get composerPlusImageHint;
+
+  /// No description provided for @composerPlusFileHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Upload a file from this device or a cloud drive'**
+  String get composerPlusFileHint;
 
   /// No description provided for @composerPlusScheduleHint.
   ///
@@ -1279,6 +1423,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'MCP Servers'**
   String get composerMcpServers;
+
+  /// No description provided for @composerSpeechRecognition.
+  ///
+  /// In en, this message translates to:
+  /// **'Speech recognition'**
+  String get composerSpeechRecognition;
 
   /// No description provided for @composerVoiceInput.
   ///
@@ -1963,6 +2113,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Images must be 20 MB or smaller'**
   String get composerImageTooLarge;
+
+  /// No description provided for @composerFilePickFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'File selection or upload failed: {error}'**
+  String composerFilePickFailed(String error);
 
   /// No description provided for @composerOrchestrationSelection.
   ///
@@ -2687,19 +2843,19 @@ abstract class AppLocalizations {
   /// No description provided for @activityImageDisplayViewing.
   ///
   /// In en, this message translates to:
-  /// **'Displaying 1 image'**
+  /// **'Showing media to you'**
   String get activityImageDisplayViewing;
 
   /// No description provided for @activityImageDisplayViewed.
   ///
   /// In en, this message translates to:
-  /// **'Displayed 1 image'**
+  /// **'Shared media with you'**
   String get activityImageDisplayViewed;
 
   /// No description provided for @activityImageDisplayErrorReadFailed.
   ///
   /// In en, this message translates to:
-  /// **'Failed to load the displayed image.'**
+  /// **'Failed to load the displayed media.'**
   String get activityImageDisplayErrorReadFailed;
 
   /// No description provided for @activityImageDisplayTapToRetry.
@@ -2717,7 +2873,7 @@ abstract class AppLocalizations {
   /// No description provided for @taskImageDisplayHistory.
   ///
   /// In en, this message translates to:
-  /// **'Displayed images'**
+  /// **'Displayed media'**
   String get taskImageDisplayHistory;
 
   /// No description provided for @taskImageGenerationHistory.
@@ -4172,6 +4328,36 @@ abstract class AppLocalizations {
   /// **'Cursor default'**
   String get composerAcpModelDefault;
 
+  /// No description provided for @composerAntigravityModelDefault.
+  ///
+  /// In en, this message translates to:
+  /// **'Antigravity default'**
+  String get composerAntigravityModelDefault;
+
+  /// No description provided for @composerAntigravityAccountLocked.
+  ///
+  /// In en, this message translates to:
+  /// **'Account is locked for this session'**
+  String get composerAntigravityAccountLocked;
+
+  /// No description provided for @composerAntigravityAccountDisconnected.
+  ///
+  /// In en, this message translates to:
+  /// **'Not signed in'**
+  String get composerAntigravityAccountDisconnected;
+
+  /// No description provided for @composerAntigravityAccountUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Unavailable account'**
+  String get composerAntigravityAccountUnavailable;
+
+  /// No description provided for @composerRefreshModels.
+  ///
+  /// In en, this message translates to:
+  /// **'Refresh models'**
+  String get composerRefreshModels;
+
   /// No description provided for @composerAcpModelDefaultHint.
   ///
   /// In en, this message translates to:
@@ -5030,6 +5216,54 @@ abstract class AppLocalizations {
   /// **'Search provider or model…'**
   String get modelCascadeSearchHint;
 
+  /// No description provided for @composerMainModelPickerTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Select main model'**
+  String get composerMainModelPickerTitle;
+
+  /// No description provided for @composerMainModelPickerProvider.
+  ///
+  /// In en, this message translates to:
+  /// **'Provider'**
+  String get composerMainModelPickerProvider;
+
+  /// No description provided for @composerMainModelPickerSelectAccount.
+  ///
+  /// In en, this message translates to:
+  /// **'Select an account first'**
+  String get composerMainModelPickerSelectAccount;
+
+  /// No description provided for @composerMainModelPickerNoAccounts.
+  ///
+  /// In en, this message translates to:
+  /// **'No available accounts'**
+  String get composerMainModelPickerNoAccounts;
+
+  /// No description provided for @composerMainModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Main model'**
+  String get composerMainModel;
+
+  /// No description provided for @composerSelectModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Select model'**
+  String get composerSelectModel;
+
+  /// No description provided for @composerThinkingEffort.
+  ///
+  /// In en, this message translates to:
+  /// **'Reasoning'**
+  String get composerThinkingEffort;
+
+  /// No description provided for @composerSelectThinkingEffort.
+  ///
+  /// In en, this message translates to:
+  /// **'Select reasoning level'**
+  String get composerSelectThinkingEffort;
+
   /// No description provided for @modelCascadeNoMatch.
   ///
   /// In en, this message translates to:
@@ -5552,6 +5786,18 @@ abstract class AppLocalizations {
   /// **'To do'**
   String get todosPending;
 
+  /// No description provided for @todosNotStarted.
+  ///
+  /// In en, this message translates to:
+  /// **'Not started'**
+  String get todosNotStarted;
+
+  /// No description provided for @todosInProgress.
+  ///
+  /// In en, this message translates to:
+  /// **'In progress'**
+  String get todosInProgress;
+
   /// No description provided for @todosCompleted.
   ///
   /// In en, this message translates to:
@@ -5765,7 +6011,7 @@ abstract class AppLocalizations {
   /// No description provided for @codexQuotaCurrentAccount.
   ///
   /// In en, this message translates to:
-  /// **'Current account: {name}'**
+  /// **'Session account: {name}'**
   String codexQuotaCurrentAccount(String name);
 
   /// No description provided for @codexQuotaRemaining.
@@ -5797,6 +6043,30 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Available resets: {count}'**
   String codexQuotaResetCount(String count);
+
+  /// No description provided for @codexQuotaResetExpiresAt.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 reset} other{{count} resets}} · Expires {time}'**
+  String codexQuotaResetExpiresAt(int count, String time);
+
+  /// No description provided for @codexQuotaResetNeverExpires.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 reset · Does not expire} other{{count} resets · Do not expire}}'**
+  String codexQuotaResetNeverExpires(int count);
+
+  /// No description provided for @codexQuotaResetExpiryUnknown.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 reset} other{{count} resets}} · Expiry unknown'**
+  String codexQuotaResetExpiryUnknown(int count);
+
+  /// No description provided for @codexQuotaResetCreditsUnknown.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset credit count unavailable'**
+  String get codexQuotaResetCreditsUnknown;
 
   /// No description provided for @codexQuotaNoCredit.
   ///
@@ -5999,7 +6269,7 @@ abstract class AppLocalizations {
   /// No description provided for @imageGalleryTitle.
   ///
   /// In en, this message translates to:
-  /// **'Image gallery'**
+  /// **'Media library'**
   String get imageGalleryTitle;
 
   /// No description provided for @imageSaveToPhotos.
@@ -6181,6 +6451,774 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Answer a question'**
   String get approvalClarificationTitle;
+
+  /// No description provided for @approvalPlanExecutionOptions.
+  ///
+  /// In en, this message translates to:
+  /// **'More plan execution options'**
+  String get approvalPlanExecutionOptions;
+
+  /// No description provided for @approvalPlanScheduleExecution.
+  ///
+  /// In en, this message translates to:
+  /// **'Schedule execution'**
+  String get approvalPlanScheduleExecution;
+
+  /// No description provided for @approvalPlanExecuteInNewSession.
+  ///
+  /// In en, this message translates to:
+  /// **'Add to new conversation'**
+  String get approvalPlanExecuteInNewSession;
+
+  /// No description provided for @approvalPlanDelegateTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Execute with a subagent'**
+  String get approvalPlanDelegateTitle;
+
+  /// No description provided for @approvalPlanDelegateReadOnly.
+  ///
+  /// In en, this message translates to:
+  /// **'Read-only subagent; cannot execute plans'**
+  String get approvalPlanDelegateReadOnly;
+
+  /// No description provided for @approvalPlanDelegateMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Additional instructions for the subagent (optional)'**
+  String get approvalPlanDelegateMessage;
+
+  /// No description provided for @approvalPlanDelegateMessageHint.
+  ///
+  /// In en, this message translates to:
+  /// **'For example: add tests first, then implement the API…'**
+  String get approvalPlanDelegateMessageHint;
+
+  /// No description provided for @approvalPlanScheduleHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Execute this plan in the current conversation at the chosen time. Edit or cancel it in scheduled messages. If the plan or conversation changes, schedule it again.'**
+  String get approvalPlanScheduleHint;
+
+  /// No description provided for @approvalPlanChanged.
+  ///
+  /// In en, this message translates to:
+  /// **'The plan changed or was already handled. Open the current plan again.'**
+  String get approvalPlanChanged;
+
+  /// No description provided for @approvalPlanWorkLocationRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose an available work location for the source conversation first.'**
+  String get approvalPlanWorkLocationRequired;
+
+  /// No description provided for @approvalPlanReferenceLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Plan v{version}'**
+  String approvalPlanReferenceLabel(int version);
+
+  /// No description provided for @conversationShare.
+  ///
+  /// In en, this message translates to:
+  /// **'Share conversation'**
+  String get conversationShare;
+
+  /// No description provided for @conversationShareHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Publish a snapshot of messages and media copies. Anyone with the link can view it. Check the content before sharing.'**
+  String get conversationShareHint;
+
+  /// No description provided for @conversationShareCreate.
+  ///
+  /// In en, this message translates to:
+  /// **'Create share link'**
+  String get conversationShareCreate;
+
+  /// No description provided for @conversationShareExpires.
+  ///
+  /// In en, this message translates to:
+  /// **'Expires'**
+  String get conversationShareExpires;
+
+  /// No description provided for @conversationShareCopy.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy link'**
+  String get conversationShareCopy;
+
+  /// No description provided for @conversationSharePreview.
+  ///
+  /// In en, this message translates to:
+  /// **'Preview share'**
+  String get conversationSharePreview;
+
+  /// No description provided for @conversationFork.
+  ///
+  /// In en, this message translates to:
+  /// **'Fork conversation'**
+  String get conversationFork;
+
+  /// No description provided for @conversationForkHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Create an independent conversation with this message’s text and images in its draft. The working directory is shared; files are not rolled back.'**
+  String get conversationForkHint;
+
+  /// No description provided for @conversationOpen.
+  ///
+  /// In en, this message translates to:
+  /// **'Open conversation'**
+  String get conversationOpen;
+
+  /// No description provided for @conversationMissing.
+  ///
+  /// In en, this message translates to:
+  /// **'Conversation was deleted or is unavailable'**
+  String get conversationMissing;
+
+  /// No description provided for @conversationMessageMissing.
+  ///
+  /// In en, this message translates to:
+  /// **'The original message was deleted or is no longer in the conversation history'**
+  String get conversationMessageMissing;
+
+  /// No description provided for @conversationMediaDelete.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete media record'**
+  String get conversationMediaDelete;
+
+  /// No description provided for @conversationMediaDeleteHint.
+  ///
+  /// In en, this message translates to:
+  /// **'This media will be removed from the conversation artifacts.'**
+  String get conversationMediaDeleteHint;
+
+  /// No description provided for @conversationPlanLinks.
+  ///
+  /// In en, this message translates to:
+  /// **'Plan and execution conversations'**
+  String get conversationPlanLinks;
+
+  /// No description provided for @conversationPlanSource.
+  ///
+  /// In en, this message translates to:
+  /// **'Source plan'**
+  String get conversationPlanSource;
+
+  /// No description provided for @conversationPlanExecution.
+  ///
+  /// In en, this message translates to:
+  /// **'Execution conversation'**
+  String get conversationPlanExecution;
+
+  /// No description provided for @conversationTodoHistory.
+  ///
+  /// In en, this message translates to:
+  /// **'Transfer history'**
+  String get conversationTodoHistory;
+
+  /// No description provided for @conversationOpenDraft.
+  ///
+  /// In en, this message translates to:
+  /// **'Open draft'**
+  String get conversationOpenDraft;
+
+  /// No description provided for @conversationHistoryError.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not load artifact history'**
+  String get conversationHistoryError;
+
+  /// No description provided for @conversationWechat.
+  ///
+  /// In en, this message translates to:
+  /// **'WeChat completion notification'**
+  String get conversationWechat;
+
+  /// No description provided for @conversationWechatHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Notify your linked WeChat when this conversation completes. Connect WeChat on the desktop and send Mori a message first.'**
+  String get conversationWechatHint;
+
+  /// No description provided for @usageTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Usage and costs'**
+  String get usageTitle;
+
+  /// No description provided for @usageOverview.
+  ///
+  /// In en, this message translates to:
+  /// **'Overview'**
+  String get usageOverview;
+
+  /// No description provided for @usageAccountHistory.
+  ///
+  /// In en, this message translates to:
+  /// **'Account history'**
+  String get usageAccountHistory;
+
+  /// No description provided for @usagePeriod5h.
+  ///
+  /// In en, this message translates to:
+  /// **'5 hours'**
+  String get usagePeriod5h;
+
+  /// No description provided for @usagePeriodDay.
+  ///
+  /// In en, this message translates to:
+  /// **'Day'**
+  String get usagePeriodDay;
+
+  /// No description provided for @usagePeriodWeek.
+  ///
+  /// In en, this message translates to:
+  /// **'Week'**
+  String get usagePeriodWeek;
+
+  /// No description provided for @usagePeriodMonth.
+  ///
+  /// In en, this message translates to:
+  /// **'Month'**
+  String get usagePeriodMonth;
+
+  /// No description provided for @usagePeriodAll.
+  ///
+  /// In en, this message translates to:
+  /// **'All time'**
+  String get usagePeriodAll;
+
+  /// No description provided for @usageEstimatedCost.
+  ///
+  /// In en, this message translates to:
+  /// **'Est. cost (USD)'**
+  String get usageEstimatedCost;
+
+  /// No description provided for @usageUnpriced.
+  ///
+  /// In en, this message translates to:
+  /// **'Unpriced records'**
+  String get usageUnpriced;
+
+  /// No description provided for @usageRecordingFailures.
+  ///
+  /// In en, this message translates to:
+  /// **'Recording failures'**
+  String get usageRecordingFailures;
+
+  /// No description provided for @usageTokenDetails.
+  ///
+  /// In en, this message translates to:
+  /// **'Token details'**
+  String get usageTokenDetails;
+
+  /// No description provided for @usageTotalTokens.
+  ///
+  /// In en, this message translates to:
+  /// **'Total tokens'**
+  String get usageTotalTokens;
+
+  /// No description provided for @usageRecords.
+  ///
+  /// In en, this message translates to:
+  /// **'Request records'**
+  String get usageRecords;
+
+  /// No description provided for @usageInput.
+  ///
+  /// In en, this message translates to:
+  /// **'Input tokens'**
+  String get usageInput;
+
+  /// No description provided for @usageOutput.
+  ///
+  /// In en, this message translates to:
+  /// **'Output tokens'**
+  String get usageOutput;
+
+  /// No description provided for @usageCacheRead.
+  ///
+  /// In en, this message translates to:
+  /// **'Cache reads'**
+  String get usageCacheRead;
+
+  /// No description provided for @usageCacheWrite.
+  ///
+  /// In en, this message translates to:
+  /// **'Cache writes'**
+  String get usageCacheWrite;
+
+  /// No description provided for @usageReasoning.
+  ///
+  /// In en, this message translates to:
+  /// **'Reasoning tokens (included in output)'**
+  String get usageReasoning;
+
+  /// No description provided for @usageTrackingSince.
+  ///
+  /// In en, this message translates to:
+  /// **'Tracking since'**
+  String get usageTrackingSince;
+
+  /// No description provided for @usageTimeZone.
+  ///
+  /// In en, this message translates to:
+  /// **'Reporting time zone'**
+  String get usageTimeZone;
+
+  /// No description provided for @usageEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'No usage recorded in this time range'**
+  String get usageEmpty;
+
+  /// No description provided for @usageOlder.
+  ///
+  /// In en, this message translates to:
+  /// **'Load older records'**
+  String get usageOlder;
+
+  /// No description provided for @usagePrevious.
+  ///
+  /// In en, this message translates to:
+  /// **'Previous period'**
+  String get usagePrevious;
+
+  /// No description provided for @usageNext.
+  ///
+  /// In en, this message translates to:
+  /// **'Next period'**
+  String get usageNext;
+
+  /// No description provided for @usageAccount.
+  ///
+  /// In en, this message translates to:
+  /// **'Account or provider'**
+  String get usageAccount;
+
+  /// No description provided for @usageAllProviders.
+  ///
+  /// In en, this message translates to:
+  /// **'All providers'**
+  String get usageAllProviders;
+
+  /// No description provided for @usageAllModels.
+  ///
+  /// In en, this message translates to:
+  /// **'All models'**
+  String get usageAllModels;
+
+  /// No description provided for @usageChatgptLogin.
+  ///
+  /// In en, this message translates to:
+  /// **'ChatGPT Login'**
+  String get usageChatgptLogin;
+
+  /// No description provided for @usageChatgptOauth.
+  ///
+  /// In en, this message translates to:
+  /// **'ChatGPT OAuth'**
+  String get usageChatgptOauth;
+
+  /// No description provided for @usageCustomProvider.
+  ///
+  /// In en, this message translates to:
+  /// **'Custom provider'**
+  String get usageCustomProvider;
+
+  /// No description provided for @usageUnknownAccount.
+  ///
+  /// In en, this message translates to:
+  /// **'No accounts available'**
+  String get usageUnknownAccount;
+
+  /// No description provided for @conversationSearchLoadingError.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not load search data'**
+  String get conversationSearchLoadingError;
+
+  /// No description provided for @schedulingInterrupted.
+  ///
+  /// In en, this message translates to:
+  /// **'Interrupted'**
+  String get schedulingInterrupted;
+
+  /// No description provided for @conversationDraftMissing.
+  ///
+  /// In en, this message translates to:
+  /// **'The original draft was sent, cleared, or deleted'**
+  String get conversationDraftMissing;
+
+  /// No description provided for @multiAgentsTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Multi-Agents'**
+  String get multiAgentsTitle;
+
+  /// No description provided for @multiAgentsFlowTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Multi-Agents workflow'**
+  String get multiAgentsFlowTitle;
+
+  /// No description provided for @multiAgentsNeedsAttention.
+  ///
+  /// In en, this message translates to:
+  /// **'Needs attention'**
+  String get multiAgentsNeedsAttention;
+
+  /// No description provided for @multiAgentsExecutionSessionsCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} execution sessions'**
+  String multiAgentsExecutionSessionsCount(int count);
+
+  /// No description provided for @multiAgentsStatusPlanning.
+  ///
+  /// In en, this message translates to:
+  /// **'Planning'**
+  String get multiAgentsStatusPlanning;
+
+  /// No description provided for @multiAgentsStatusRunning.
+  ///
+  /// In en, this message translates to:
+  /// **'Running'**
+  String get multiAgentsStatusRunning;
+
+  /// No description provided for @multiAgentsStatusAwaitingReview.
+  ///
+  /// In en, this message translates to:
+  /// **'Awaiting review'**
+  String get multiAgentsStatusAwaitingReview;
+
+  /// No description provided for @multiAgentsStatusCompleted.
+  ///
+  /// In en, this message translates to:
+  /// **'Accepted'**
+  String get multiAgentsStatusCompleted;
+
+  /// No description provided for @multiAgentsStatusPaused.
+  ///
+  /// In en, this message translates to:
+  /// **'Paused'**
+  String get multiAgentsStatusPaused;
+
+  /// No description provided for @multiAgentsStatusStopping.
+  ///
+  /// In en, this message translates to:
+  /// **'Stopping'**
+  String get multiAgentsStatusStopping;
+
+  /// No description provided for @multiAgentsStatusCancelled.
+  ///
+  /// In en, this message translates to:
+  /// **'Stopped'**
+  String get multiAgentsStatusCancelled;
+
+  /// No description provided for @multiAgentsStatusInterrupted.
+  ///
+  /// In en, this message translates to:
+  /// **'Interrupted'**
+  String get multiAgentsStatusInterrupted;
+
+  /// No description provided for @multiAgentsStatusQueued.
+  ///
+  /// In en, this message translates to:
+  /// **'Queued'**
+  String get multiAgentsStatusQueued;
+
+  /// No description provided for @multiAgentsStatusSucceeded.
+  ///
+  /// In en, this message translates to:
+  /// **'Done'**
+  String get multiAgentsStatusSucceeded;
+
+  /// No description provided for @multiAgentsStatusFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Failed'**
+  String get multiAgentsStatusFailed;
+
+  /// No description provided for @multiAgentsStatusBlocked.
+  ///
+  /// In en, this message translates to:
+  /// **'Blocked'**
+  String get multiAgentsStatusBlocked;
+
+  /// No description provided for @multiAgentsPlanVersion.
+  ///
+  /// In en, this message translates to:
+  /// **'Plan v{version}'**
+  String multiAgentsPlanVersion(int version);
+
+  /// No description provided for @multiAgentsAgentRequest.
+  ///
+  /// In en, this message translates to:
+  /// **'Agent request'**
+  String get multiAgentsAgentRequest;
+
+  /// No description provided for @multiAgentsCompletedProgress.
+  ///
+  /// In en, this message translates to:
+  /// **'Completed {completed} / {total}'**
+  String multiAgentsCompletedProgress(int completed, int total);
+
+  /// No description provided for @multiAgentsFilterAll.
+  ///
+  /// In en, this message translates to:
+  /// **'All ({count})'**
+  String multiAgentsFilterAll(int count);
+
+  /// No description provided for @multiAgentsFilterActive.
+  ///
+  /// In en, this message translates to:
+  /// **'Active ({count})'**
+  String multiAgentsFilterActive(int count);
+
+  /// No description provided for @multiAgentsFilterIssues.
+  ///
+  /// In en, this message translates to:
+  /// **'Issues ({count})'**
+  String multiAgentsFilterIssues(int count);
+
+  /// No description provided for @multiAgentsFilterDone.
+  ///
+  /// In en, this message translates to:
+  /// **'Done ({count})'**
+  String multiAgentsFilterDone(int count);
+
+  /// No description provided for @multiAgentsOpenSession.
+  ///
+  /// In en, this message translates to:
+  /// **'Session'**
+  String get multiAgentsOpenSession;
+
+  /// No description provided for @multiAgentsCurrentSession.
+  ///
+  /// In en, this message translates to:
+  /// **'Current'**
+  String get multiAgentsCurrentSession;
+
+  /// No description provided for @multiAgentsBackToParent.
+  ///
+  /// In en, this message translates to:
+  /// **'Main session'**
+  String get multiAgentsBackToParent;
+
+  /// No description provided for @multiAgentsMembersBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'Members {current}/{total}'**
+  String multiAgentsMembersBadge(int current, int total);
+
+  /// No description provided for @multiAgentsAttemptCount.
+  ///
+  /// In en, this message translates to:
+  /// **'Attempt {attempt}'**
+  String multiAgentsAttemptCount(int attempt);
+
+  /// No description provided for @multiAgentsIntegrated.
+  ///
+  /// In en, this message translates to:
+  /// **'Integrated'**
+  String get multiAgentsIntegrated;
+
+  /// No description provided for @multiAgentsManuallyIntegrated.
+  ///
+  /// In en, this message translates to:
+  /// **'Manually integrated'**
+  String get multiAgentsManuallyIntegrated;
+
+  /// No description provided for @multiAgentsDependencies.
+  ///
+  /// In en, this message translates to:
+  /// **'Depends on'**
+  String get multiAgentsDependencies;
+
+  /// No description provided for @multiAgentsTaskCriteria.
+  ///
+  /// In en, this message translates to:
+  /// **'Task & acceptance criteria'**
+  String get multiAgentsTaskCriteria;
+
+  /// No description provided for @multiAgentsExecutionResult.
+  ///
+  /// In en, this message translates to:
+  /// **'Execution result'**
+  String get multiAgentsExecutionResult;
+
+  /// No description provided for @multiAgentsPreviousAttempts.
+  ///
+  /// In en, this message translates to:
+  /// **'Previous attempts ({count})'**
+  String multiAgentsPreviousAttempts(int count);
+
+  /// No description provided for @multiAgentsScopeLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Scope: '**
+  String get multiAgentsScopeLabel;
+
+  /// No description provided for @multiAgentsAcceptanceLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Acceptance: '**
+  String get multiAgentsAcceptanceLabel;
+
+  /// No description provided for @multiAgentsReviewLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Review: '**
+  String get multiAgentsReviewLabel;
+
+  /// No description provided for @multiAgentsIntegrationConflict.
+  ///
+  /// In en, this message translates to:
+  /// **'Integration conflict: '**
+  String get multiAgentsIntegrationConflict;
+
+  /// No description provided for @multiAgentsManualIntegration.
+  ///
+  /// In en, this message translates to:
+  /// **'Manual integration: '**
+  String get multiAgentsManualIntegration;
+
+  /// No description provided for @multiAgentsWaitingForTasks.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting for main agent to split and dispatch tasks…'**
+  String get multiAgentsWaitingForTasks;
+
+  /// No description provided for @multiAgentsNativeProgress.
+  ///
+  /// In en, this message translates to:
+  /// **'Native subagents: {members}'**
+  String multiAgentsNativeProgress(String members);
+
+  /// No description provided for @multiAgentsPauseDispatch.
+  ///
+  /// In en, this message translates to:
+  /// **'Pause dispatch'**
+  String get multiAgentsPauseDispatch;
+
+  /// No description provided for @multiAgentsResumeScheduling.
+  ///
+  /// In en, this message translates to:
+  /// **'Resume'**
+  String get multiAgentsResumeScheduling;
+
+  /// No description provided for @multiAgentsStopAll.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop all'**
+  String get multiAgentsStopAll;
+
+  /// No description provided for @multiAgentsRetryStop.
+  ///
+  /// In en, this message translates to:
+  /// **'Retry stop'**
+  String get multiAgentsRetryStop;
+
+  /// No description provided for @multiAgentsStopConfirmTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop Multi-Agents workflow?'**
+  String get multiAgentsStopConfirmTitle;
+
+  /// No description provided for @multiAgentsStopConfirmBody.
+  ///
+  /// In en, this message translates to:
+  /// **'This stops all active member sessions and cancels queued tasks.'**
+  String get multiAgentsStopConfirmBody;
+
+  /// No description provided for @multiAgentsTaskPromptTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Multi-Agents task'**
+  String get multiAgentsTaskPromptTitle;
+
+  /// No description provided for @multiAgentsTaskPromptShow.
+  ///
+  /// In en, this message translates to:
+  /// **'Show full dispatch instructions'**
+  String get multiAgentsTaskPromptShow;
+
+  /// No description provided for @multiAgentsTaskPromptHide.
+  ///
+  /// In en, this message translates to:
+  /// **'Hide full dispatch instructions'**
+  String get multiAgentsTaskPromptHide;
+
+  /// No description provided for @multiAgentsPlanExecuteAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Run with Multi-Agents'**
+  String get multiAgentsPlanExecuteAction;
+
+  /// No description provided for @multiAgentsPlanPickerTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose Multi-Agents team'**
+  String get multiAgentsPlanPickerTitle;
+
+  /// No description provided for @multiAgentsPlanPickerEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'No Multi-Agents configurations yet. Create one on Desktop first.'**
+  String get multiAgentsPlanPickerEmpty;
+
+  /// No description provided for @multiAgentsSessionSummary.
+  ///
+  /// In en, this message translates to:
+  /// **'Independent sessions · {members} members · max {limit} concurrent'**
+  String multiAgentsSessionSummary(int members, int limit);
+
+  /// No description provided for @multiAgentsNativeSummary.
+  ///
+  /// In en, this message translates to:
+  /// **'Native subagents · {members} roles'**
+  String multiAgentsNativeSummary(int members);
+
+  /// No description provided for @multiAgentsMembersUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Some native subagents are unavailable in this session'**
+  String get multiAgentsMembersUnavailable;
+
+  /// No description provided for @multiAgentsLoadFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Unable to load Multi-Agents status'**
+  String get multiAgentsLoadFailed;
+
+  /// No description provided for @antigravityQuotaTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Antigravity account quota'**
+  String get antigravityQuotaTitle;
+
+  /// No description provided for @antigravityQuotaWeekly.
+  ///
+  /// In en, this message translates to:
+  /// **'Weekly quota'**
+  String get antigravityQuotaWeekly;
+
+  /// No description provided for @antigravityQuotaModelUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'No quota bucket for the current model'**
+  String get antigravityQuotaModelUnavailable;
+
+  /// No description provided for @antigravityQuotaOtherModels.
+  ///
+  /// In en, this message translates to:
+  /// **'Other model groups'**
+  String get antigravityQuotaOtherModels;
 }
 
 class _AppLocalizationsDelegate

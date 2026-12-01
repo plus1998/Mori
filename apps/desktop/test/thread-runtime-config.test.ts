@@ -631,6 +631,64 @@ test("a subagent selection does not import a new global main model", () => {
   expect(saved.resolvedOrchestrationSnapshot?.agents.length).toBeGreaterThan(0);
 });
 
+test("a main model switch preserves the saved subagents and their pinned endpoints", () => {
+  const old = buildThreadRuntimeConfigFromDefaults({
+    settings,
+    workflowDefaults: { sessionMode: "agent", defaultOrchestrationSelection: presetBundle.selection },
+  });
+  old.resolvedOrchestrationSnapshot!.agents[0]!.modelRef = {
+    providerId: "saved-provider", modelId: "saved-model", baseUrl: "https://saved.example", apiCompat: "anthropic",
+  };
+  const changedSettings = structuredClone(settings);
+  changedSettings.subagentOrchestrations[0]!.agents[0]!.modelRef.modelId = "changed-globally";
+  const saved = resolveThreadRuntimeConfigUpdate(changedSettings, old, {
+    ...old,
+    orchestrationSelection: {
+      ...presetBundle.selection,
+      mainModel: { providerId: "p2", modelId: "new-main" },
+    },
+  });
+  expect(saved.resolvedOrchestrationSnapshot?.mainAgent.modelRef.modelId).toBe("new-main");
+  expect(saved.resolvedOrchestrationSnapshot?.agents).toEqual(old.resolvedOrchestrationSnapshot?.agents);
+  expect(saved.resolvedOrchestrationSnapshot?.agents).not.toBe(old.resolvedOrchestrationSnapshot?.agents);
+  const refreshed = resolveThreadRuntimeConfigUpdate(changedSettings, old, saved, { refreshSnapshot: true });
+  expect(refreshed.resolvedOrchestrationSnapshot?.agents[0]?.modelRef.modelId).toBe("changed-globally");
+});
+
+test("rebinding a Codex Login account preserves the saved main agent and roster", () => {
+  const loginSettings = structuredClone(settings);
+  const template = loginSettings.mainAgentConfigs[0]!;
+  template.modelRef = {
+    providerId: "openai", modelId: "saved-model", accountId: "oa_old",
+    thinkingEffort: "high", serviceTier: "ultrafast",
+  };
+  template.skills = ["saved-skill"];
+  const old = buildThreadRuntimeConfigFromDefaults({
+    settings: loginSettings,
+    workflowDefaults: { sessionMode: "agent", defaultOrchestrationSelection: presetBundle.selection },
+  });
+  template.skills = ["edited-skill"];
+  template.modelRef.modelId = "edited-model";
+  const saved = resolveThreadRuntimeConfigUpdate(loginSettings, old, {
+    ...old,
+    orchestrationSelection: {
+      ...presetBundle.selection,
+      mainModel: { providerId: "openai", modelId: "saved-model", accountId: "oa_new",
+        thinkingEffort: "high", serviceTier: "default" },
+    },
+  });
+  expect(saved.orchestrationSelection?.mainModel?.accountId).toBe("oa_new");
+  expect(saved.resolvedOrchestrationSnapshot?.mainAgent).toMatchObject({
+    skills: ["saved-skill"],
+    modelRef: {
+      providerId: "openai", modelId: "saved-model", accountId: "oa_new",
+      thinkingEffort: "high", serviceTier: "default",
+    },
+  });
+  expect(saved.resolvedOrchestrationSnapshot?.agents).toEqual(old.resolvedOrchestrationSnapshot?.agents);
+  expect(old.resolvedOrchestrationSnapshot?.mainAgent.modelRef.accountId).toBe("oa_old");
+});
+
 test("an explicit main configuration switch or global reset can adopt another model", () => {
   const old = buildThreadRuntimeConfigFromDefaults({
     settings,
@@ -790,4 +848,20 @@ test("resolveThreadRuntimeMcpServerKeys returns empty without snapshot", () => {
       },
     }),
   ).toEqual([]);
+});
+
+
+test.each(["fast", "ultrafast"] as const)("Login %s survives model selection, snapshot materialization and serialized thread restore", (tier) => {
+  const config = normalizeThreadRuntimeConfig({
+    orchestrationSelection: {
+      mainModel: { providerId: "openai", modelId: "gpt-6.1-sol", accountId: "account", serviceTier: tier },
+      mainPrompt: { mode: "builtin" }, subagents: { mode: "none" },
+    },
+    subagentEnabled: {}, sessionMode: "agent", bashReviewMode: "always",
+  });
+  const materialized = { ...config, ...materializeThreadOrchestrationSnapshot(settings, config.orchestrationSelection!) };
+  const restored = parseThreadRuntimeConfigJson(serializeThreadRuntimeConfig(materialized));
+  expect(restored?.orchestrationSelection?.mainModel?.serviceTier).toBe(tier);
+  expect(restored?.resolvedOrchestrationSnapshot?.mainAgent.modelRef.serviceTier).toBe(tier);
+  expect(runtimeRoleRoutesFromOrchestrationSnapshot(restored!.resolvedOrchestrationSnapshot!)[0]?.serviceTier).toBe(tier);
 });

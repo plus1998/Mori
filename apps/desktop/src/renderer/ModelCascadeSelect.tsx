@@ -37,6 +37,9 @@ export interface ModelCascadeOption {
   label: string;
   /** Optional secondary line (model id, etc.). */
   description?: string | undefined;
+  /** Rich metadata below the primary label. */
+  details?: ReactNode;
+  tooltip?: string | undefined;
 }
 
 export interface ModelCascadeSelection {
@@ -57,6 +60,8 @@ interface ModelCascadeSelectProps {
   loading?: boolean | undefined;
   error?: string | undefined;
   disabled?: boolean | undefined;
+  /** Allow browsing without changing the selection. */
+  readOnly?: boolean | undefined;
   /** Show a "clear" row (auto / restore default). */
   clearable?: boolean | undefined;
   /**
@@ -71,6 +76,7 @@ interface ModelCascadeSelectProps {
   renderExtra?: ((option: ModelCascadeOption) => ReactNode) | undefined;
   /** Node rendered below the trigger (status hints, etc.). */
   footer?: ReactNode;
+  panelFooter?: ReactNode;
   /** Stacking context for the portaled panel (e.g. inside modal dialogs). */
   panelZIndex?: number | undefined;
   /** Extra class for the trigger button (e.g. composer sizing). */
@@ -210,12 +216,14 @@ export function ModelCascadeSelect({
   loading,
   error,
   disabled,
+  readOnly = false,
   clearable,
   clearLabel,
   placeholder,
   hint,
   renderExtra,
   footer,
+  panelFooter,
   panelZIndex,
   triggerClassName,
   onOpen,
@@ -467,6 +475,7 @@ export function ModelCascadeSelect({
   }
 
   function commitModel(option: ModelCascadeOption) {
+    if (readOnly) return;
     onChange({ key: option.key, providerId: option.providerId, modelId: option.modelId });
     if (!inline) {
       closePanel(true);
@@ -474,6 +483,7 @@ export function ModelCascadeSelect({
   }
 
   function clearSelection() {
+    if (readOnly) return;
     onChange(undefined);
     if (!inline) {
       closePanel(true);
@@ -593,7 +603,7 @@ export function ModelCascadeSelect({
         <button
           type="button"
           className={`model-cascade-clear${!value ? " is-active" : ""}`}
-          disabled={disabled}
+          disabled={disabled || readOnly}
           onClick={clearSelection}
         >
           <span className="model-cascade-clear-label">{clearText}</span>
@@ -665,12 +675,10 @@ export function ModelCascadeSelect({
                         modelButtonRefs.current[index] = node;
                       }}
                       type="button"
-                      className={
-                        selected ? "model-cascade-model-item is-selected" : "model-cascade-model-item"
-                      }
+                      className={`model-cascade-model-item${selected ? " is-selected" : ""}${option.details ? " has-details" : ""}`}
                       tabIndex={focusedModelIndex === index ? 0 : -1}
-                      title={`${option.providerName} · ${option.modelId}`}
-                      disabled={disabled}
+                      title={option.tooltip ?? `${option.providerName} · ${option.modelId}`}
+                      disabled={disabled || readOnly}
                       onKeyDown={(event) => handleModelKeyDown(event, index)}
                       onClick={() => commitModel(option)}
                     >
@@ -679,6 +687,7 @@ export function ModelCascadeSelect({
                         {option.description ? (
                           <span className="model-cascade-model-desc">{option.description}</span>
                         ) : null}
+                        {option.details}
                       </span>
                       {renderExtra?.(option)}
                       {selected ? (
@@ -695,6 +704,7 @@ export function ModelCascadeSelect({
         </div>
       </div>
       {statusNode}
+      {panelFooter}
     </div>
   );
 

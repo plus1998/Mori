@@ -1,4 +1,6 @@
-import { app, BrowserWindow, globalShortcut, Menu, type NativeImage, screen, Tray } from "electron";
+import {
+  app, BrowserWindow, globalShortcut, Menu, type NativeImage, powerMonitor, screen, Tray,
+} from "electron";
 import {
   MORI_ASSISTANT_CHANNELS,
   MORI_PET_SIZE_MAX,
@@ -13,6 +15,7 @@ import {
   resizeMoriPetBounds,
 } from "../shared/mori-pet";
 import type { MoriAssistantStore } from "./mori-assistant-store";
+import { GlobalShortcutBinding } from "./global-shortcut-binding";
 
 type MoriNotice = { title: string; body: string; threadId: string };
 
@@ -24,17 +27,23 @@ export function isMoriAssistantWindow(window: BrowserWindow): boolean {
 export class MoriAssistantWindows {
   private ball: BrowserWindow | undefined;
   private panel: BrowserWindow | undefined;
+  private panelCreation: Promise<BrowserWindow> | undefined;
   private noticeWindow: BrowserWindow | undefined;
   private noticeQueue: MoriNotice[] = [];
   private notice: MoriNotice | undefined;
   private noticeTimer: ReturnType<typeof setTimeout> | undefined;
   private noticeCreation: Promise<void> | undefined;
   private tray: Tray | undefined;
-  private shortcut: string | undefined;
+  private readonly shortcut = new GlobalShortcutBinding(globalShortcut, () => {
+    void this.showPanel().catch(this.options.reportError);
+  });
   private shortcutSuspended = false;
   private moveTimer: ReturnType<typeof setTimeout> | undefined;
-  private lookTimer: ReturnType<typeof setInterval> | undefined;
-  private hitTimer: ReturnType<typeof setInterval> | undefined;
+  private petTimer: ReturnType<typeof setTimeout> | undefined;
+  private stopPetMonitoring: (() => void) | undefined;
+  private petBounds: { x: number; y: number; width: number; height: number } | undefined;
+  private petPaused = false;
+  private petDirection: number | null | undefined;
   private petHitMap: MoriPetHitMap | undefined;
   private petDragging = false;
   private petIgnoresMouse = false;
@@ -49,31 +58,19 @@ export class MoriAssistantWindows {
     },
   ) {}
 
-  async setShortcutSuspended(suspended: boolean, settings: MoriAssistantSettings): Promise<void> {
+  async setShortcutSuspended(suspended: boolean, settings: MoriAssistantSettings): Promise<string | undefined> {
     this.shortcutSuspended = suspended;
-    await this.apply(settings);
+    return this.apply(settings);
   }
 
-  async apply(settings: MoriAssistantSettings): Promise<void> {
+  async apply(settings: MoriAssistantSettings): Promise<string | undefined> {
     const shortcut = !this.shortcutSuspended && settings.enabled ? settings.shortcut : "";
-    if (shortcut && shortcut !== this.shortcut) {
-      if (
-        !globalShortcut.register(shortcut, () => {
-          void this.showPanel().catch(this.options.reportError);
-        })
-      )
-        throw new Error("助手快捷键不可用或已被占用，请更换快捷键。");
-    }
-    if (this.shortcut && this.shortcut !== shortcut) globalShortcut.unregister(this.shortcut);
-    this.shortcut = shortcut || undefined;
+    const conflict = this.shortcut.set(shortcut) ? undefined : shortcut;
     if (settings.enabled && settings.floatingEnabled) await this.showBall(moriPetSize(settings));
     else {
       this.ball?.destroy();
       this.ball = undefined;
-      if (this.lookTimer) clearInterval(this.lookTimer);
-      this.lookTimer = undefined;
-      if (this.hitTimer) clearInterval(this.hitTimer);
-      this.hitTimer = undefined;
+      this.stopPetMonitoring?.();
       this.petHitMap = undefined;
       this.petDragging = false;
       this.clearNotices();
@@ -111,6 +108,7 @@ export class MoriAssistantWindows {
       this.panel?.destroy();
       this.panel = undefined;
     }
+    return conflict;
   }
 
   private async create(mode: "ball" | "panel" | "notice", ballSize = 64): Promise<BrowserWindow> {
@@ -119,6 +117,7 @@ export class MoriAssistantWindows {
       height: mode === "ball" ? ballSize : mode === "notice" ? 96 : 640,
       frame: false,
       transparent: mode !== "panel",
+      ...(mode !== "panel" ? { backgroundColor: "#00000000" } : {}),
       hasShadow: mode === "panel",
       alwaysOnTop: true,
       skipTaskbar: true,
@@ -138,6 +137,10 @@ export class MoriAssistantWindows {
     });
     assistantWindows.add(window);
     if (mode === "ball") {
+      if (process.platform === "darwin") {
+        // skipTaskbar does not exclude the pet from the macOS Dock's window list.
+        window.excludedFromShownWindowsMenu = true;
+      }
       this.ball = window;
       this.petHitMap = undefined;
       this.petDragging = false;
@@ -151,15 +154,13 @@ export class MoriAssistantWindows {
       window.webContents.on("render-process-gone", resetInput);
       window.on("closed", () => {
         if (this.ball !== window) return;
-        if (this.hitTimer) clearInterval(this.hitTimer);
-        if (this.lookTimer) clearInterval(this.lookTimer);
-        this.hitTimer = this.lookTimer = undefined;
+        this.stopPetMonitoring?.();
+        this.petBounds = undefined;
         this.ball = undefined;
         this.petHitMap = undefined;
         this.petDragging = false;
       });
-      this.updatePetInput();
-      this.hitTimer = setInterval(() => this.updatePetInput(), 16);
+      this.monitorPet(window);
     }
     window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     window.webContents.on("will-navigate", (event) => event.preventDefault());
@@ -223,37 +224,116 @@ export class MoriAssistantWindows {
         }, 200);
       });
       ball.showInactive();
-      let lastDirection: number | null | undefined;
-      this.lookTimer = setInterval(() => {
-        if (ball.isDestroyed()) {
-          if (this.lookTimer) clearInterval(this.lookTimer);
-          this.lookTimer = undefined;
-          return;
-        }
-        if (!ball.isVisible()) return;
-        const bounds = ball.getBounds();
-        const cursor = screen.getCursorScreenPoint();
-        const dx = cursor.x - (bounds.x + bounds.width / 2);
-        const dy = cursor.y - (bounds.y + bounds.height / 2);
-        const distance = Math.hypot(dx, dy);
-        // Keep looking through transparent padding up to actual body contact.
-        // The renderer gives the pixel-accurate greeting priority over gaze.
-        const direction =
-          distance >= Math.max(320, bounds.width * 2.5)
-            ? null
-            : distance === 0
-              ? (lastDirection ?? 0)
-              : moriPetLookDirection(dx, dy);
-        if (direction === lastDirection) return;
-        lastDirection = direction;
-        ball.webContents.send(MORI_ASSISTANT_CHANNELS.petLook, direction);
-      }, 120);
     })();
     try {
       await this.creation;
     } finally {
       this.creation = undefined;
     }
+  }
+
+  private monitorPet(ball: BrowserWindow): void {
+    this.stopPetMonitoring?.();
+    let suspended = false;
+    let locked = false;
+    let idleSeconds = 0;
+    let nextIdleCheck = 0;
+    this.petDirection = undefined;
+    const boundsChanged = () => {
+      this.petBounds = ball.getBounds();
+      this.updatePetInput();
+    };
+    const pause = (value: boolean, force = false) => {
+      if (!force && this.petPaused === value) return;
+      this.petPaused = value;
+      ball.webContents.send(MORI_ASSISTANT_CHANNELS.petPaused, value);
+    };
+    const stopTimer = () => {
+      clearTimeout(this.petTimer);
+      this.petTimer = undefined;
+    };
+    const tick = () => {
+      stopTimer();
+      if (ball.isDestroyed()) return;
+      if (suspended || locked || !ball.isVisible()) {
+        pause(true);
+        return;
+      }
+      const now = performance.now();
+      if (now >= nextIdleCheck) {
+        idleSeconds = powerMonitor.getSystemIdleTime();
+        nextIdleCheck = now + 1000;
+      }
+      pause(idleSeconds >= 60 && !this.petDragging);
+      const cursor = screen.getCursorScreenPoint();
+      const bounds = this.petBounds!;
+      this.updatePetInput(cursor);
+      const dx = cursor.x - (bounds.x + bounds.width / 2);
+      const dy = cursor.y - (bounds.y + bounds.height / 2);
+      const distance = Math.hypot(dx, dy);
+      const direction =
+        this.petPaused || distance >= Math.max(320, bounds.width * 2.5)
+          ? null
+          : distance === 0
+            ? (this.petDirection ?? 0)
+            : moriPetLookDirection(dx, dy);
+      if (direction !== this.petDirection) {
+        this.petDirection = direction;
+        ball.webContents.send(MORI_ASSISTANT_CHANNELS.petLook, direction);
+      }
+      // Pixel hit testing stays fast near the pet; distant and idle cursors need fewer native reads.
+      const near = distance < Math.max(bounds.width, bounds.height);
+      this.petTimer = setTimeout(tick, this.petPaused ? 250 : this.petDragging || near ? 16 : 120);
+      this.petTimer.unref();
+    };
+    const restart = () => {
+      nextIdleCheck = 0;
+      tick();
+    };
+    const suspend = () => {
+      suspended = true;
+      tick();
+    };
+    const resume = () => {
+      suspended = false;
+      restart();
+    };
+    const lock = () => {
+      locked = true;
+      tick();
+    };
+    const unlock = () => {
+      locked = false;
+      restart();
+    };
+    const loaded = () => {
+      pause(this.petPaused, true);
+      restart();
+    };
+    boundsChanged();
+    ball.on("move", boundsChanged);
+    ball.on("resize", boundsChanged);
+    ball.on("show", restart);
+    ball.on("hide", tick);
+    ball.webContents.on("did-finish-load", loaded);
+    powerMonitor.on("suspend", suspend);
+    powerMonitor.on("resume", resume);
+    powerMonitor.on("lock-screen", lock);
+    powerMonitor.on("unlock-screen", unlock);
+    this.stopPetMonitoring = () => {
+      stopTimer();
+      ball.removeListener("move", boundsChanged);
+      ball.removeListener("resize", boundsChanged);
+      ball.removeListener("show", restart);
+      ball.removeListener("hide", tick);
+      if (!ball.isDestroyed()) ball.webContents.removeListener("did-finish-load", loaded);
+      powerMonitor.removeListener("suspend", suspend);
+      powerMonitor.removeListener("resume", resume);
+      powerMonitor.removeListener("lock-screen", lock);
+      powerMonitor.removeListener("unlock-screen", unlock);
+      this.stopPetMonitoring = undefined;
+    };
+    tick();
   }
 
   isPetSender(webContentsId: number): boolean {
@@ -283,10 +363,9 @@ export class MoriAssistantWindows {
     this.updatePetInput();
   }
 
-  private updatePetInput(): void {
-    if (!this.ball || this.ball.isDestroyed()) return;
-    const bounds = this.ball.getBounds();
-    const cursor = screen.getCursorScreenPoint();
+  private updatePetInput(cursor = screen.getCursorScreenPoint()): void {
+    if (!this.ball || this.ball.isDestroyed() || !this.petBounds) return;
+    const bounds = this.petBounds;
     const hit =
       this.petDragging ||
       (this.petHitMap &&
@@ -316,7 +395,6 @@ export class MoriAssistantWindows {
     this.positionNotice();
   }
 
-  private panelCreation: Promise<BrowserWindow> | undefined;
   async showPanel(): Promise<void> {
     if (!this.panel || this.panel.isDestroyed()) {
       this.panelCreation ??= this.create("panel");
@@ -358,6 +436,7 @@ export class MoriAssistantWindows {
       await this.showPanel();
     }
   }
+
   get currentNotice(): MoriNotice | undefined {
     return this.notice;
   }
@@ -454,10 +533,9 @@ export class MoriAssistantWindows {
   }
 
   close(): void {
-    if (this.shortcut) globalShortcut.unregister(this.shortcut);
+    this.shortcut.set("");
     if (this.moveTimer) clearTimeout(this.moveTimer);
-    if (this.lookTimer) clearInterval(this.lookTimer);
-    if (this.hitTimer) clearInterval(this.hitTimer);
+    this.stopPetMonitoring?.();
     this.tray?.destroy();
     this.panel?.destroy();
     this.ball?.destroy();

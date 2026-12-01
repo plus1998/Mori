@@ -6,7 +6,9 @@ import {
 } from "@eco/runtime/agent-mission";
 import { isSkillActivityLabel } from "@eco/runtime/skill-display";
 import { isReadToolName } from "@eco/runtime/tool-target";
-import { isAcpSubagentAgentId } from "../shared/acp-subagent";
+import { isAcpSubagentAgentId, parseAcpSubagentForwardedToolCallId } from "../shared/acp-subagent";
+import { isClarificationAnswerSummary, parseClarificationAnswersSummary, type ClarificationHistoryRow } from "./clarification-history";
+import { buildCodexAsyncQuestionItemId, parseCodexAsyncQuestionReplyText } from "../shared/codex-async-questions";
 import {
   bashApprovalPhaseToLifecycle,
   clampActivityPreviewLine,
@@ -56,7 +58,7 @@ import {
   isThreadFollowUpActivityMessage,
   isThreadFollowUpLiveEvent,
 } from "../shared/thread-follow-up-events";
-import { isContextCompactionEventType, parseThreadRunCodemodeMetadata, parseThreadRunImageViewMetadata } from "../shared/thread-run-events";
+import { isContextCompactionEventType, parseThreadRunCodemodeMetadata, parseThreadRunImageGenerationMetadata, parseThreadRunImageViewMetadata } from "../shared/thread-run-events";
 import {
   formatThreadRunToolDetailLabel,
   parseThreadRunGrepToolTarget,
@@ -70,7 +72,7 @@ import {
   reasoningSummaryLabel,
   resolveSubagentRunDisplayTitle,
 } from "./activity-log";
-import { i18n } from "./i18n";
+import { getRendererTranslationRevision, i18n } from "./i18n";
 import type { RuntimeAgentDisplayNames } from "./runtime-agent-display";
 import { type ThinkingDisplayMode, thinkingModeUsesEphemeralTip } from "./thinking-display-preferences";
 
@@ -529,7 +531,7 @@ function isGroupableToolFeedEntry(
   }
   const block = projectionItemToDetailBlock(entry.item);
   return (
-    (block?.kind === "action" && !block.imageView && !block.imageDisplay && !block.htmlHost) ||
+    (block?.kind === "action" && !block.imageDisplay && !block.htmlHost) ||
     block?.kind === "tool-failed"
   );
 }
@@ -887,6 +889,10 @@ function isThinkingTimelineItem(item: ThreadRunProjectionTimelineItem): boolean 
   return item.eventType === "thinking.delta" || item.eventType === "thinking.final";
 }
 
+export function isInterruptedProjectionOutput(item: ThreadRunProjectionTimelineItem): boolean {
+  return item.metadata?.conversationV2Status === "cancelled" || item.metadata?.codexOutputInterrupted === true;
+}
+
 function canJoinConsecutiveThinkingItems(
   previous: ThreadRunProjectionTimelineItem,
   next: ThreadRunProjectionTimelineItem,
@@ -894,6 +900,7 @@ function canJoinConsecutiveThinkingItems(
   if (
     !isThinkingTimelineItem(previous) ||
     !isThinkingTimelineItem(next) ||
+    isInterruptedProjectionOutput(previous) !== isInterruptedProjectionOutput(next) ||
     normalizeThinkingContext(previous.agentId) !== normalizeThinkingContext(next.agentId) ||
     normalizeThinkingContext(previous.runAttemptId) !== normalizeThinkingContext(next.runAttemptId) ||
     normalizeThinkingContext(previous.requestId) !== normalizeThinkingContext(next.requestId)
@@ -990,7 +997,7 @@ function isReasoningSummaryItem(item: ThreadRunProjectionTimelineItem): boolean 
   if (item.eventType !== "thinking.delta" && item.eventType !== "thinking.final") {
     return false;
   }
-  if (item.text.trim().length === 0) {
+  if (item.text.trim().length === 0 || isInterruptedProjectionOutput(item)) {
     return false;
   }
   if (readReasoningDisplay(item.metadata) === "summary") {
@@ -1362,6 +1369,20 @@ function isMainTimelineNoiseItem(
   if (isSpuriousClarificationAnsweredItem(item)) {
     return true;
   }
+  // Async questions also persist a normal user reply. Keep that bubble as the
+  // answer's owner instead of repeating the resolution receipt in the process.
+  // Match the upstream question address, never just the displayed question text.
+  const clarificationType = projectionLiveType(item);
+  if (clarificationType === "clarification.answered" || clarificationType === "clarification.requested") {
+    const toolUseId = readProjectionToolMetadata(item)?.toolUseId;
+    const rows = (item.metadata?.clarificationRows as ClarificationHistoryRow[] | undefined)
+      ?? parseClarificationAnswersSummary(item.text);
+    const answered = toolUseId ? asyncAnswerToolIds(timeline).get(toolUseId) : undefined;
+    if (rows?.length && rows.every((row, index) => {
+      const reply = answered?.get(index);
+      return reply?.question === row.question && (row.answer === undefined || reply.answer === row.answer);
+    })) return true;
+  }
   const clarificationToolUseId = projectionLiveType(item) === "clarification.requested"
     ? readProjectionToolMetadata(item)?.toolUseId : undefined;
   if (clarificationToolUseId && timeline.some(candidate =>
@@ -1415,6 +1436,41 @@ function isMainTimelineNoiseItem(
   return (
     !text || text === "状态已更新" || isProjectionLifecycleText(text) || isProjectionUsageNoiseText(text)
   );
+}
+
+type AsyncAnswerIndex = Map<string, Map<number, { question: string; answer: string }>>;
+const asyncAnswerToolsByTimeline = new WeakMap<readonly ThreadRunProjectionTimelineItem[], AsyncAnswerIndex>();
+
+function asyncAnswerToolIds(timeline: readonly ThreadRunProjectionTimelineItem[]): AsyncAnswerIndex {
+  const cached = asyncAnswerToolsByTimeline.get(timeline);
+  if (cached) return cached;
+  const toolIds: AsyncAnswerIndex = new Map();
+  for (const item of timeline) {
+    if (!isProjectionUserPromptItem(item)) continue;
+    const status = item.metadata?.conversationV2Status;
+    if (status === "queued" || status === "failed" || status === "cancelled") continue;
+    const replies = parseCodexAsyncQuestionReplyText(item.text);
+    for (const reply of replies ?? []) {
+      let address: unknown;
+      try {
+        address = JSON.parse(reply.questionItemId);
+      } catch {
+        continue;
+      }
+      if (
+        Array.isArray(address) && address.length === 3 &&
+        typeof address[1] === "string" && address[1].trim() &&
+        Number.isSafeInteger(address[2]) && address[2] >= 0 &&
+        reply.questionItemId === buildCodexAsyncQuestionItemId(address[1], address[2])
+      ) {
+        const answers = toolIds.get(address[1]) ?? new Map();
+        answers.set(address[2], reply);
+        toolIds.set(address[1], answers);
+      }
+    }
+  }
+  asyncAnswerToolsByTimeline.set(timeline, toolIds);
+  return toolIds;
 }
 
 function isSpuriousClarificationAnsweredItem(item: ThreadRunProjectionTimelineItem): boolean {
@@ -1474,6 +1530,12 @@ function isRequestFailureFeedNoiseItem(item: ThreadRunProjectionTimelineItem): b
     return true;
   }
   const origin = resolveThreadActivityOrigin(item);
+  // A V2 system notice already holds the durable failure reason. Legacy summary
+  // rows lack this channel and still follow the duplicate-status filter below.
+  if (origin === "eco.thread_failed" && item.metadata?.conversationV2Channel === "system" &&
+      isProjectionThreadFailure(item)) {
+    return false;
+  }
   if (isRequestFailureFeedNoiseOrigin(origin)) {
     return true;
   }
@@ -1642,7 +1704,7 @@ export function buildProjectionDisplayTimelineItems(
     if (isDuplicateTaskNotificationSummaryEcho(displayItem, timeline)) {
       continue;
     }
-    const settled = settleTerminalStreamDisplayItem(displayItem, requestSpansById);
+    const settled = settleTerminalStreamDisplayItem(displayItem, requestSpansById, timeline);
     if (settled && !isEmptyTerminalThinkingItem(settled)) {
       displayItems.push(settled);
     }
@@ -1764,6 +1826,7 @@ function hasToolBoundaryBetween(
 const timelineLookups = new WeakMap<readonly ThreadRunProjectionTimelineItem[], TimelineLookup>();
 interface TimelineLookup {
   positions: Map<string, number>;
+  requestStartedById: Map<string, ThreadRunProjectionTimelineItem>;
   userCounts: Uint32Array;
   toolCounts: Uint32Array;
   thinkingBoundaryCounts: Uint32Array;
@@ -1778,6 +1841,7 @@ function timelineLookup(timeline: readonly ThreadRunProjectionTimelineItem[]): T
   if (cached) return cached;
   const lookup: TimelineLookup = {
     positions: new Map(),
+    requestStartedById: new Map(),
     userCounts: new Uint32Array(timeline.length + 1),
     toolCounts: new Uint32Array(timeline.length + 1),
     thinkingBoundaryCounts: new Uint32Array(timeline.length + 1),
@@ -1791,6 +1855,12 @@ function timelineLookup(timeline: readonly ThreadRunProjectionTimelineItem[]): T
   for (const [index, item] of timeline.entries()) {
     // Match findIndex semantics if a caller supplies repeated ids.
     if (!lookup.positions.has(item.id)) lookup.positions.set(item.id, index);
+    if (item.eventType === "request.started" && item.requestId?.trim()) {
+      const requestId = item.requestId.trim();
+      if (!lookup.requestStartedById.has(requestId)) {
+        lookup.requestStartedById.set(requestId, item);
+      }
+    }
     lookup.userBoundaryBefore[index] = userBoundary;
     lookup.turnBoundaryBefore[index] = turnBoundary;
     const user = isProjectionUserPromptItem(item);
@@ -2033,6 +2103,7 @@ function appendStreamScopeSuffix(
   item: ThreadRunProjectionTimelineItem,
   effectiveRequestId?: string,
   timeline: readonly ThreadRunProjectionTimelineItem[] = [],
+  forceMidTurnBoundary = false,
 ): string {
   const isStream =
     item.eventType === "thinking.delta" ||
@@ -2045,10 +2116,17 @@ function appendStreamScopeSuffix(
   let scoped = key;
   const requestId = effectiveRequestId?.trim() || item.requestId?.trim();
   if (requestId) {
-    // Request-scoped streams are already turn-isolated for PI/Claude; do not also
-    // stamp afterUser (keeps display keys stable when requestId is present).
     if (!scoped.includes(`:req:${requestId}`) && !scoped.includes(`:request:${requestId}`)) {
       scoped = `${scoped}:req:${requestId}`;
+    }
+    // A Codex turn/steer can continue the same provider request. In that case
+    // the request id alone is not a turn boundary: keep the pre-steer stream
+    // mounted separately from output after the inserted user prompt.
+    if (forceMidTurnBoundary) {
+      const afterUser = resolvePrecedingUserPromptSequence(item, timeline);
+      if (afterUser > 0) {
+        scoped = `${scoped}:afterUser:${afterUser}`;
+      }
     }
     return scoped;
   }
@@ -2087,6 +2165,30 @@ function resolvePrecedingUserPromptSequence(
     else high = mid;
   }
   return low > 0 ? prompts[low - 1]!.sequence : 0;
+}
+
+function hasMidTurnPromptBeforeStream(
+  item: ThreadRunProjectionTimelineItem,
+  timeline: readonly ThreadRunProjectionTimelineItem[],
+  requestStartedAt: string,
+): boolean {
+  const boundarySequence = resolvePrecedingUserPromptSequence(item, timeline);
+  if (boundarySequence <= 0) {
+    return false;
+  }
+  const boundary = timeline.find(
+    (candidate) => isProjectionUserPromptItem(candidate) && candidate.sequence === boundarySequence,
+  );
+  const requestId = item.requestId?.trim();
+  const requestStarted = requestId ? timelineLookup(timeline).requestStartedById.get(requestId) : undefined;
+  // A normal first prompt precedes request.started. A prompt accepted while the
+  // request is already running has a timestamp at or after that request's start.
+  return Boolean(
+    boundary &&
+      (requestStarted && compareTimelineItems(requestStarted, item) <= 0
+        ? compareTimelineItems(requestStarted, boundary) <= 0
+        : requestStartedAt.localeCompare(boundary.at) <= 0),
+  );
 }
 
 function hasUserPromptBetween(
@@ -2193,6 +2295,19 @@ function mergeStreamDisplayTimelineItem(
 ): ThreadRunProjectionTimelineItem {
   if (!current || compareTimelineItems(current, item) > 0) {
     return item;
+  }
+  // Empty terminal/placeholder rows are lifecycle updates, not a new display
+  // value. Preserve the accumulated text and keep a prior terminal state from
+  // being reopened as streaming.
+  if (!item.text.trim() && current.text.trim()) {
+    return {
+      ...item,
+      text: current.text,
+      eventType:
+        current.eventType === "message.final" || current.eventType === "thinking.final"
+          ? current.eventType
+          : item.eventType,
+    };
   }
   const isThinkingStream = item.eventType === "thinking.delta" || item.eventType === "thinking.final";
   if (!isThinkingStream) {
@@ -2344,6 +2459,7 @@ function shouldSuppressFilesystemToolPlaceholder(
 function settleTerminalStreamDisplayItem(
   item: ThreadRunProjectionTimelineItem,
   requestSpansById: ReadonlyMap<string, ThreadRunProjectionSnapshot["requestSpans"][number]>,
+  timeline: readonly ThreadRunProjectionTimelineItem[],
 ): ThreadRunProjectionTimelineItem | undefined {
   if (item.eventType !== "message.delta" && item.eventType !== "thinking.delta") {
     return item;
@@ -2352,13 +2468,22 @@ function settleTerminalStreamDisplayItem(
     return undefined;
   }
   const span = projectionRequestSpan(item, requestSpansById);
-  if (!span || isProjectionRequestActive(span)) {
+  if (!span || (isProjectionRequestActive(span) && !hasUserPromptAfterTimelineItem(timeline, item))) {
     return item;
   }
   return {
     ...item,
     eventType: item.eventType === "thinking.delta" ? "thinking.final" : "message.final",
   };
+}
+
+function hasUserPromptAfterTimelineItem(
+  timeline: readonly ThreadRunProjectionTimelineItem[],
+  item: ThreadRunProjectionTimelineItem,
+): boolean {
+  return timeline.some(
+    (candidate) => isProjectionUserPromptItem(candidate) && compareTimelineItems(item, candidate) < 0,
+  );
 }
 
 function withContextCompactionTimings(
@@ -2800,7 +2925,7 @@ function projectionStreamDisplayKey(
   if (
     liveType === "clarification.answered" ||
     liveType === "clarification.requested" ||
-    item.text.trim().startsWith("澄清回答：")
+    isClarificationAnswerSummary(item.text)
   ) {
     return undefined;
   }
@@ -2815,42 +2940,74 @@ function projectionStreamDisplayKey(
   }
   const channel =
     item.eventType === "thinking.delta" || item.eventType === "thinking.final" ? "thinking" : "message";
+  // V2 already materializes each logical stream into a unique durable message.
+  // Its identity must survive loading/evicting the preceding user prompt.
+  const messageId = item.metadata?.conversationV2MessageId;
+  if (typeof messageId === "string" && messageId.trim()) return `${channel}:entity:${messageId}`;
   const requestId = resolveEffectiveStreamRequestId(item, timeline, requestSpansById);
+  const requestSpan = requestId ? requestSpansById?.get(requestId) : undefined;
+  const forceMidTurnBoundary = Boolean(
+    requestSpan && hasMidTurnPromptBeforeStream(item, timeline, requestSpan.startedAt),
+  );
   const streamKey = item.streamKey?.trim();
   const hasExplicitStreamBlockKey = Boolean(streamKey?.includes(":block:"));
   const hasExplicitLogicalItemKey = Boolean(
     streamKey && (item.metadata?.logicalEntityId === streamKey || item.metadata?.itemId === streamKey),
   );
   if (streamKey && (hasExplicitStreamBlockKey || hasExplicitLogicalItemKey)) {
-    return appendStreamScopeSuffix(`${channel}:sk:${streamKey}`, item, requestId, timeline);
+    return appendStreamScopeSuffix(
+      `${channel}:sk:${streamKey}`,
+      item,
+      requestId,
+      timeline,
+      forceMidTurnBoundary,
+    );
   }
   // Agent detail history often omits streamKeys between speech acts. Main-feed
   // owner/request collapse is for live planner streaming; without an explicit
   // stream identity, keep agent rows discrete (matches prior detail-only collapse).
   if (item.scope === "agent") {
     if (streamKey) {
-      return appendStreamScopeSuffix(`${channel}:sk:${streamKey}`, item, requestId, timeline);
+      return appendStreamScopeSuffix(
+        `${channel}:sk:${streamKey}`,
+        item,
+        requestId,
+        timeline,
+        forceMidTurnBoundary,
+      );
     }
     return undefined;
   }
   if (requestId && requestSpansById) {
     const span = requestSpansById.get(requestId);
     if (span && !isProjectionRequestActive(span)) {
-      return appendStreamScopeSuffix(`${channel}:request:${requestId}`, item, requestId, timeline);
+      return appendStreamScopeSuffix(
+        `${channel}:request:${requestId}`,
+        item,
+        requestId,
+        timeline,
+        forceMidTurnBoundary,
+      );
     }
   }
   if (streamKey) {
-    return appendStreamScopeSuffix(`${channel}:sk:${streamKey}`, item, requestId, timeline);
+    return appendStreamScopeSuffix(
+      `${channel}:sk:${streamKey}`,
+      item,
+      requestId,
+      timeline,
+      forceMidTurnBoundary,
+    );
   }
   const ownerKey = projectionOwnerKey(item);
   if (ownerKey) {
-    return appendStreamScopeSuffix(`${channel}:${ownerKey}`, item, requestId, timeline);
+    return appendStreamScopeSuffix(`${channel}:${ownerKey}`, item, requestId, timeline, forceMidTurnBoundary);
   }
   const requestKey = projectionRequestKey(item);
   if (requestKey) {
-    return appendStreamScopeSuffix(`${channel}:${requestKey}`, item, requestId, timeline);
+    return appendStreamScopeSuffix(`${channel}:${requestKey}`, item, requestId, timeline, forceMidTurnBoundary);
   }
-  return appendStreamScopeSuffix(`${channel}:${item.id}`, item, requestId, timeline);
+  return appendStreamScopeSuffix(`${channel}:${item.id}`, item, requestId, timeline, forceMidTurnBoundary);
 }
 
 const FEED_SORT_LANE_NORMAL = 0;
@@ -3160,6 +3317,9 @@ function buildProjectionToolActionBlock(
 ): ActivityDetailBlock {
   const subagent = resolveProjectionSubagent(item);
   const metadataTool = readProjectionToolMetadata(item);
+  const subagentConversationId =
+    metadataTool?.subagentConversationId?.trim() ||
+    parseAcpSubagentForwardedToolCallId(metadataTool?.toolUseId)?.subagentConversationId;
   const bashApproval = readProjectionBashApprovalMetadata(item);
   const description = input.description ?? metadataTool?.description ?? bashApproval?.description;
   const command = metadataTool?.detail?.trim() || bashApproval?.detail?.trim();
@@ -3192,6 +3352,7 @@ function buildProjectionToolActionBlock(
         artifactId,
         eventId: item.id,
         ...(metadataTool?.imageDisplay?.title ? { title: metadataTool.imageDisplay.title } : {}),
+        ...(metadataTool?.imageDisplay?.mimeType ? { mimeType: metadataTool.imageDisplay.mimeType } : {}),
       }
     : undefined;
   const htmlHostMeta = metadataTool?.htmlHost;
@@ -3234,10 +3395,40 @@ function buildProjectionToolActionBlock(
     ...(toolOutput && { toolOutput }),
     ...(subagent && { subagent }),
     ...(item.agentId && { agentId: item.agentId }),
+    ...(subagentConversationId && { subagentConversationId }),
   };
 }
 
+// Projection reducers replace changed items and metadata. Reuse tool details
+// across grouping, lifecycle checks and rendering; consumers treat them as immutable.
+// Weak keys let unloaded history go, and the revision keeps translated labels fresh.
+const toolDetailBlocks = new WeakMap<
+  ThreadRunProjectionTimelineItem,
+  {
+    revision: number;
+    block: ActivityDetailBlock | undefined;
+  }
+>();
+
 export function projectionItemToDetailBlock(
+  item: ThreadRunProjectionTimelineItem,
+): ActivityDetailBlock | undefined {
+  if (
+    item.eventType !== "tool.started" &&
+    item.eventType !== "tool.completed" &&
+    item.eventType !== "tool.failed"
+  ) {
+    return buildProjectionItemDetailBlock(item);
+  }
+  const revision = getRendererTranslationRevision();
+  const cached = toolDetailBlocks.get(item);
+  if (cached?.revision === revision) return cached.block;
+  const block = buildProjectionItemDetailBlock(item);
+  toolDetailBlocks.set(item, { revision, block });
+  return block;
+}
+
+function buildProjectionItemDetailBlock(
   item: ThreadRunProjectionTimelineItem,
 ): ActivityDetailBlock | undefined {
   const text = item.text.trim();
@@ -3364,7 +3555,8 @@ export function projectionItemToDetailBlock(
       return undefined;
     }
     const streaming = item.eventType === "thinking.delta";
-    const asSummary = readReasoningDisplay(item.metadata) === "summary" || isReasoningSummaryItem(item);
+    const asSummary = !isInterruptedProjectionOutput(item) &&
+      (readReasoningDisplay(item.metadata) === "summary" || isReasoningSummaryItem(item));
     if (asSummary) {
       // Tip status (ephemeral): shimmer while this row is on the Feed tip.
       // Visibility of finals is decided by collapseEphemeralReasoningSummaryTimeline.
@@ -3428,6 +3620,9 @@ export function projectionItemToDetailBlock(
     const subagent = resolveProjectionSubagent(item);
     const tool = resolveProjectionToolName(item);
     const metadataTool = readProjectionToolMetadata(item);
+    const subagentConversationId =
+      metadataTool?.subagentConversationId?.trim() ||
+      parseAcpSubagentForwardedToolCallId(metadataTool?.toolUseId)?.subagentConversationId;
     const command = tool === "Bash" ? metadataTool?.detail?.trim() : undefined;
     const output = metadataTool?.outputPreview?.trim();
     const recoveredResult = resolvePatchAppliedNegativeSearchResult({
@@ -3462,6 +3657,7 @@ export function projectionItemToDetailBlock(
       ...(recoveredResult && { recoveredResult }),
       ...(subagent && { subagent }),
       ...(item.agentId && { agentId: item.agentId }),
+      ...(subagentConversationId && { subagentConversationId }),
     };
   }
 
@@ -3521,7 +3717,11 @@ export function projectionItemToDetailBlock(
         steps: step ? [step] : [],
       };
     }
-    return { kind: "phase", label: phaseLabel };
+    return {
+      kind: "phase",
+      label: phaseLabel,
+      ...(typeof item.metadata?.retryAt === "string" ? { retryAt: item.metadata.retryAt } : {}),
+    };
   }
   return undefined;
 }
@@ -3842,6 +4042,7 @@ function parseProjectionToolMetadata(record: Record<string, unknown>): ThreadRun
   const readTarget = parseThreadRunReadToolTarget(record.readTarget);
   const grepTarget = parseThreadRunGrepToolTarget(record.grepTarget);
   const imageView = parseThreadRunImageViewMetadata(record.imageView);
+  const imageGeneration = parseThreadRunImageGenerationMetadata(record.imageGeneration);
   const rawImageDisplay = record.imageDisplay;
   const imageDisplayArtifactId =
     rawImageDisplay && typeof rawImageDisplay === "object"
@@ -3855,6 +4056,8 @@ function parseProjectionToolMetadata(record: Record<string, unknown>): ThreadRun
     typeof imageDisplayArtifactId === "string" && imageDisplayArtifactId.trim()
       ? {
           artifactId: imageDisplayArtifactId.trim(),
+          ...(typeof (rawImageDisplay as Record<string, unknown>).mimeType === "string"
+            ? { mimeType: (rawImageDisplay as Record<string, unknown>).mimeType as string } : {}),
           ...(typeof imageDisplayTitle === "string" && imageDisplayTitle.trim()
             ? { title: imageDisplayTitle.trim() }
             : {}),
@@ -3909,6 +4112,7 @@ function parseProjectionToolMetadata(record: Record<string, unknown>): ThreadRun
     ...(grepTarget && { grepTarget }),
     ...(webSearch && { webSearch }),
     ...(imageView && { imageView }),
+    ...(imageGeneration && { imageGeneration }),
     ...(imageDisplay && { imageDisplay }),
     ...(htmlHost && { htmlHost }),
     ...(mcpDiscovery && { mcpDiscovery }),

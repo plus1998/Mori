@@ -1,5 +1,6 @@
 import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { createInterface, type Interface as ReadlineInterface } from "node:readline";
 import { type AgentEvent, createAgentEvent } from "../../shared/src";
 import { AcpClient } from "./acp-client.js";
@@ -27,20 +28,29 @@ import {
 } from "./acp-prompt.js";
 import { isAcpUnstartedProviderFailure } from "./acp-provider-exhaustion.js";
 import {
+  type AcpAvailableModel,
   isAcpSessionModeId,
   parseAcpAvailableModels,
+  parseAcpModeConfig,
+  parseAcpModelConfig,
+  parseAcpThoughtLevelConfig,
   resolveAcpWireModelId,
-  type AcpAvailableModel,
+  resolveAntigravityAcpModeValue,
 } from "./acp-session-config.js";
 import type {
   AcpAskQuestionHandler,
   AcpCreatePlanHandler,
   AcpCreatePlanRequest,
+  AcpElicitationHandler,
+  AcpElicitationOutcome,
+  AcpElicitationRequest,
   AcpInitializeResult,
   AcpPermissionHandler,
   AcpSessionModeId,
 } from "./acp-types.js";
+import { parseAntigravityPromptUsage } from "./antigravity-usage.js";
 import type { AcpAgentId } from "./core-runtime.js";
+import { spawnManagedProcess } from "./managed-process.js";
 
 /**
  * After cursor/create_plan is accepted, Cursor often ends the planning turn without
@@ -49,36 +59,104 @@ import type { AcpAgentId } from "./core-runtime.js";
 export const ACP_PLAN_CONTINUE_PROMPT =
   "The user approved the plan. Implement it now with full Agent tools. Follow the approved plan toward the original request.";
 
+export interface AcpProcessLaunch {
+  executable: string;
+  args: string[];
+  env: NodeJS.ProcessEnv;
+  verifyStorage: (peer: AcpJsonRpcPeer) => Promise<void>;
+}
+
 export type AcpAgentRunInput = {
   threadId: string;
   prompt: string;
   workspacePath: string;
   signal?: AbortSignal;
   acpAgentId: AcpAgentId;
+  /** Bound account ID for Antigravity or Cursor, used for process display and invalidation. */
+  accountId?: string;
   resumeSessionId?: string;
+  prepareAntigravity?: () => Promise<AcpProcessLaunch>;
   model?: string;
+  thinkingLevel?: string;
   sessionMode?: AcpSessionModeId;
   executable?: string;
   /** Extra env for the child (e.g. `{ CURSOR_API_KEY }`); merged over driver options env. */
   env?: NodeJS.ProcessEnv;
+  /**
+   * Upstream proxy this child's traffic really traverses (scheme + host + port, never
+   * credentials). The child env may hold Mori's loopback forwarder instead, so the caller
+   * passes the resolved route explicitly and `listProcesses()` reports it verbatim.
+   */
+  proxyEndpoint?: string;
   attachments?: readonly AcpPromptImageAttachment[];
   /** Eco MCP servers mapped to ACP `session/new` / `session/load` `mcpServers`. */
   mcpServers?: readonly AcpMcpServer[];
   /** Plan mode: park cursor/create_plan until Eco plan approval resolves. */
   onCreatePlan?: AcpCreatePlanHandler;
   onAskQuestion?: AcpAskQuestionHandler;
+  /** Runtime-only AGY form elicitation bridge; Cursor and account probes do not advertise it. */
+  onElicitation?: AcpElicitationHandler;
   /** Eco host takes over session/request_permission (Zed/ACP: client decides). */
   onRequestPermission?: AcpPermissionHandler;
   /** User prompt context for plan.ready payload. */
   userPromptForPlan?: string;
   /** Override plan→execute continue text (defaults to ACP_PLAN_CONTINUE_PROMPT). */
   planContinuePrompt?: string;
+  resolvePlanContinuePrompt?: () => string | undefined;
+  /** Called once Antigravity's initial `session/prompt` is in flight and accepts mid-turn steering. */
+  onMidTurnReady?: () => void;
 };
+
+export type AcpMidTurnSteerResult =
+  | { ok: true }
+  | { ok: false; reason: string; retriable: boolean; deliveryUnknown: boolean };
+
+export interface AcpDriverProcessSnapshot {
+  pid: number;
+  threadId: string;
+  acpAgentId: AcpAgentId;
+  executable: string;
+  workspacePath: string;
+  busy: boolean;
+  lastActivityAt: number;
+  accountId?: string;
+  /** Sanitized proxy endpoint (scheme + host + port only; never credentials). */
+  proxyEndpoint?: string;
+}
+
+export type AcpStopProcessResult = "stopped" | "busy" | "not_found";
 
 export type AcpAgentDriverOptions = {
   executable?: string;
   env?: NodeJS.ProcessEnv;
   spawnFn?: (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess;
+  /** When positive, idle ACP connections are disposed automatically after this many milliseconds. */
+  idleTimeoutMs?: number;
+  /** Interval between idle sweeps when `idleTimeoutMs` is enabled. Defaults to 30 seconds. */
+  idleSweepIntervalMs?: number;
+};
+
+type AcpPromptTiming = {
+  startedAt: number;
+  firstTokenAt?: number;
+  sawTool: boolean;
+};
+
+type AcpPromptSteerHandoff = {
+  next: AcpPromptSegment;
+  outcome: Promise<"accepted" | "rejected">;
+  resolve: (decision: "accepted" | "rejected") => void;
+};
+
+type AcpPromptSegment = {
+  segmentIndex: number;
+  promise: Promise<unknown>;
+  modelBeforePrompt?: string;
+  timing: AcpPromptTiming;
+  settled: boolean;
+  resolved?: { value: unknown };
+  rejected?: { error: unknown };
+  handoff?: AcpPromptSteerHandoff | undefined;
 };
 
 /** Per-turn hooks bound while `run()` is in flight; cleared when the turn ends. */
@@ -89,22 +167,39 @@ type AcpLiveTurn = {
   enqueue: (events: AgentEvent[]) => void;
   openToolCalls: number;
   suppressSessionUpdates: boolean;
+  pendingContextUpdate?: { sessionId: string; events: AgentEvent[] };
   planAcceptedThisRun: boolean;
+  acceptingMidTurn: boolean;
+  abortController: AbortController;
+  activeSegment: AcpPromptSegment | null;
+  steerChain: Promise<void>;
+  promptTiming?: AcpPromptTiming;
 };
 
 type AcpConnection = {
+  threadId: string;
+  acpAgentId: AcpAgentId;
+  executable: string;
+  accountId?: string;
+  proxyEndpoint?: string;
   child: ChildProcess;
   peer: AcpJsonRpcPeer;
   client: AcpClient;
   rl: ReadlineInterface;
   workspacePath: string;
+  processKey: string;
   envFingerprint: string;
   mcpFingerprint: string;
+  elicitationEnabled: boolean;
   initializeResult?: AcpInitializeResult;
   availableModels: readonly AcpAvailableModel[];
+  sessionConfig?: unknown;
   sessionId?: string;
+  initializing: boolean;
   busy: boolean;
   cancelRequested: boolean;
+  retireWhenIdle: boolean;
+  lastActivityAt: number;
   turn: AcpLiveTurn | null;
   disposing: boolean;
 };
@@ -127,12 +222,16 @@ function acpStageError(
     | "session/new"
     | "session/load"
     | "session/set_model"
+    | "session/set_config_option"
     | "session/set_mode"
     | "session/prompt",
   error: unknown,
+  agent: AcpAgentId = "cursor",
 ): Error {
   const message = error instanceof Error ? error.message : String(error);
-  return new Error(`Cursor ACP ${stage} failed: ${message}`, { cause: error });
+  return new Error(`${agent === "antigravity" ? "Antigravity" : "Cursor"} ACP ${stage} failed: ${message}`, {
+    cause: error,
+  });
 }
 
 function withCursorProcessDiagnostics(error: unknown, child: ChildProcess): string {
@@ -169,17 +268,139 @@ function childIsAlive(child: ChildProcess): boolean {
   return !child.killed && child.exitCode == null && child.signalCode == null;
 }
 
+const DEFAULT_IDLE_SWEEP_INTERVAL_MS = 30_000;
+
+function extractProxyEndpoint(env: NodeJS.ProcessEnv | undefined): string | undefined {
+  if (!env) return undefined;
+  const raw =
+    env.HTTPS_PROXY?.trim() ||
+    env.https_proxy?.trim() ||
+    env.HTTP_PROXY?.trim() ||
+    env.http_proxy?.trim() ||
+    env.ALL_PROXY?.trim() ||
+    env.all_proxy?.trim();
+  if (!raw) return undefined;
+  try {
+    const parsed = new URL(raw);
+    if (!parsed.hostname) return undefined;
+    return `${parsed.protocol}//${parsed.hostname}${parsed.port ? `:${parsed.port}` : ""}`;
+  } catch {
+    return undefined;
+  }
+}
+
+function connectionIsBusy(connection: AcpConnection): boolean {
+  return connection.initializing || connection.busy;
+}
+
+function linkAbortSignals(signals: readonly AbortSignal[]): {
+  signal: AbortSignal;
+  dispose: () => void;
+} {
+  const controller = new AbortController();
+  const listeners: Array<{ signal: AbortSignal; listener: () => void }> = [];
+  const dispose = () => {
+    for (const { signal, listener } of listeners) signal.removeEventListener("abort", listener);
+    listeners.length = 0;
+  };
+  for (const signal of signals) {
+    if (signal.aborted) {
+      controller.abort(signal.reason);
+      dispose();
+      break;
+    }
+    const listener = () => {
+      if (!controller.signal.aborted) controller.abort(signal.reason);
+      dispose();
+    };
+    signal.addEventListener("abort", listener, { once: true });
+    listeners.push({ signal, listener });
+  }
+  return { signal: controller.signal, dispose };
+}
+
+async function runAcpElicitationHandler(
+  handler: AcpElicitationHandler,
+  request: AcpElicitationRequest,
+  turnSignal: AbortSignal,
+): Promise<AcpElicitationOutcome> {
+  const linked = linkAbortSignals([request.signal, turnSignal]);
+  if (linked.signal.aborted) {
+    linked.dispose();
+    return { action: "cancel" };
+  }
+  let removeAbortListener = () => {};
+  const aborted = new Promise<AcpElicitationOutcome>((resolve) => {
+    const onAbort = () => resolve({ action: "cancel" });
+    linked.signal.addEventListener("abort", onAbort, { once: true });
+    removeAbortListener = () => linked.signal.removeEventListener("abort", onAbort);
+    if (linked.signal.aborted) onAbort();
+  });
+  const handlerPromise = Promise.resolve().then(() => handler({ ...request, signal: linked.signal }));
+  // Prevent unhandled rejection if abort wins the race and the handler rejects later.
+  handlerPromise.catch(() => {});
+  try {
+    return await Promise.race([handlerPromise, aborted]);
+  } finally {
+    removeAbortListener();
+    linked.dispose();
+  }
+}
+
+function createAcpPromptSegment(input: {
+  segmentIndex: number;
+  promise: Promise<unknown>;
+  modelBeforePrompt?: string;
+  timing: AcpPromptTiming;
+}): AcpPromptSegment {
+  const segment: AcpPromptSegment = {
+    segmentIndex: input.segmentIndex,
+    promise: input.promise,
+    ...(input.modelBeforePrompt ? { modelBeforePrompt: input.modelBeforePrompt } : {}),
+    timing: input.timing,
+    settled: false,
+  };
+  input.promise.then(
+    (value) => {
+      segment.settled = true;
+      segment.resolved = { value };
+    },
+    (error: unknown) => {
+      segment.settled = true;
+      segment.rejected = { error };
+    },
+  );
+  return segment;
+}
+
+function isAcpSessionPromptRpcError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const rpcError = error as Error & { code?: unknown; rpcMethod?: unknown };
+  return (
+    typeof rpcError.code === "number" &&
+    Number.isFinite(rpcError.code) &&
+    rpcError.rpcMethod === "session/prompt"
+  );
+}
+
+function readAcpStopReason(value: unknown): string | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const stopReason = (value as { stopReason?: unknown }).stopReason;
+  return typeof stopReason === "string" ? stopReason : undefined;
+}
+
 /**
- * Spawns Cursor `agent acp`, drives AcpClient over stdio, maps to AgentEvent.
+ * Spawns Cursor `agent acp` or Antigravity `agy acp`, drives AcpClient over stdio, maps to AgentEvent.
  * Keeps one long-lived process per thread (Zed-style); cancel is soft (session/cancel only).
  */
 export class AcpAgentDriver {
   private readonly connections = new Map<string, AcpConnection>();
+  private idleTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(private readonly options: AcpAgentDriverOptions = {}) {}
 
   async *run(input: AcpAgentRunInput): AsyncGenerator<AgentEvent> {
-    if (input.acpAgentId !== "cursor") {
+    if (input.acpAgentId !== "cursor" && input.acpAgentId !== "antigravity") {
       yield createAgentEvent({
         id: `${input.threadId}:acp:unsupported`,
         threadId: input.threadId,
@@ -234,12 +455,13 @@ export class AcpAgentDriver {
 
     try {
       const requestedModel = input.model?.trim() || undefined;
-      const executable = resolveCursorAgentExecutable(
-        input.executable?.trim() || this.options.executable?.trim(),
-        {
-          env: { ...process.env, ...(this.options.env ?? {}), ...(input.env ?? {}) },
-        },
-      );
+      const thinkingLevel = input.thinkingLevel?.trim() || undefined;
+      const executable =
+        input.acpAgentId === "antigravity"
+          ? "agy"
+          : resolveCursorAgentExecutable(input.executable?.trim() || this.options.executable?.trim(), {
+              env: { ...process.env, ...(this.options.env ?? {}), ...(input.env ?? {}) },
+            });
 
       yield createAgentEvent({
         id: `${input.threadId}:acp:${sessionRunId}:agent_start`,
@@ -261,12 +483,16 @@ export class AcpAgentDriver {
         throw new Error("ACP connection already has an in-flight prompt for this thread");
       }
       connection.busy = true;
+      connection.initializing = false;
       connection.cancelRequested = false;
+      connection.lastActivityAt = Date.now();
 
       mapCtx = {
         threadId: input.threadId,
         agentId: sessionRunId,
         sessionRunId,
+        acpAgentId: input.acpAgentId,
+        userPromptForPlan: (input.userPromptForPlan ?? input.prompt).trim() || input.prompt,
         tools: new Map<string, { tool_name: string; input: Record<string, unknown> }>(),
         agentMessageText: { value: "" },
         turnProgress: { tools: false, thoughts: false },
@@ -280,9 +506,20 @@ export class AcpAgentDriver {
         openToolCalls: 0,
         suppressSessionUpdates: false,
         planAcceptedThisRun: false,
+        acceptingMidTurn: false,
+        abortController: new AbortController(),
+        activeSegment: null,
+        steerChain: Promise.resolve(),
       };
+      if (input.signal?.aborted) {
+        this.cancel(input.threadId);
+        throw new Error("ACP turn cancelled");
+      }
 
       const sessionId = await this.ensureSession(connection, input);
+      const pendingContext = connection.turn.pendingContextUpdate;
+      delete connection.turn.pendingContextUpdate;
+      if (pendingContext?.sessionId === sessionId) enqueue(pendingContext.events);
       const availableModels = connection.availableModels;
 
       yield createAgentEvent({
@@ -299,7 +536,7 @@ export class AcpAgentDriver {
         },
       });
 
-      if (requestedModel) {
+      if (requestedModel && input.acpAgentId === "cursor") {
         try {
           const wireModelId = resolveAcpWireModelId(requestedModel, availableModels);
           await connection.client.setModel({ sessionId, modelId: wireModelId });
@@ -307,32 +544,175 @@ export class AcpAgentDriver {
           throw acpStageError("session/set_model", error);
         }
       }
-      try {
-        await connection.client.setMode({ sessionId, modeId: sessionMode });
-      } catch (error) {
-        throw acpStageError("session/set_mode", error);
+      if (input.acpAgentId === "antigravity") {
+        try {
+          const targetMode = resolveAntigravityAcpModeValue(sessionMode);
+          const modeConfig = parseAcpModeConfig(connection.sessionConfig);
+          if (modeConfig) {
+            if (!modeConfig.options.some((option) => option.value === targetMode)) {
+              throw new Error(`Antigravity does not offer mode "${targetMode}" for this session.`);
+            }
+            if (modeConfig.currentValue !== targetMode) {
+              connection.sessionConfig = await connection.client.setConfigOption({
+                sessionId,
+                configId: modeConfig.configId,
+                value: targetMode,
+              });
+              if (parseAcpModeConfig(connection.sessionConfig)?.currentValue !== targetMode) {
+                throw new Error(`Antigravity did not apply mode "${targetMode}".`);
+              }
+            }
+          } else if (sessionMode === "plan") {
+            throw new Error("The Antigravity session did not expose a mode selector for Plan mode.");
+          }
+          if (requestedModel) {
+            const config = parseAcpModelConfig(connection.sessionConfig);
+            if (!config) throw new Error("The Antigravity session did not expose a model selector.");
+            if (config.currentModelId !== requestedModel) {
+              connection.sessionConfig = await connection.client.setConfigOption({
+                sessionId,
+                configId: config.configId,
+                value: requestedModel,
+              });
+              if (parseAcpModelConfig(connection.sessionConfig)?.currentModelId !== requestedModel) {
+                throw new Error(`Antigravity did not apply model "${requestedModel}".`);
+              }
+            }
+          }
+          if (thinkingLevel) {
+            const config = parseAcpThoughtLevelConfig(connection.sessionConfig);
+            if (!config?.options.some((option) => option.value === thinkingLevel)) {
+              throw new Error(`Antigravity does not offer thinking level "${thinkingLevel}" for this model.`);
+            }
+            if (config.currentValue !== thinkingLevel) {
+              connection.sessionConfig = await connection.client.setConfigOption({
+                sessionId,
+                configId: config.configId,
+                value: thinkingLevel,
+              });
+              if (parseAcpThoughtLevelConfig(connection.sessionConfig)?.currentValue !== thinkingLevel) {
+                throw new Error(`Antigravity did not apply thinking level "${thinkingLevel}".`);
+              }
+            }
+          }
+        } catch (error) {
+          throw acpStageError("session/set_config_option", error, input.acpAgentId);
+        }
+      }
+      if (input.acpAgentId === "cursor") {
+        try {
+          await connection.client.setMode({ sessionId, modeId: sessionMode });
+        } catch (error) {
+          throw acpStageError("session/set_mode", error);
+        }
       }
 
       const promptWork = (async () => {
         const active = connection!;
         const turn = active.turn!;
+        const recordSegmentUsage = (segment: AcpPromptSegment, result: unknown, finishedAt: number): void => {
+          if (input.acpAgentId !== "antigravity" || !result || typeof result !== "object") return;
+          const usage = parseAntigravityPromptUsage((result as { usage?: unknown }).usage);
+          if (!usage) return;
+          const modelAfterPrompt = parseAcpModelConfig(active.sessionConfig)?.currentModelId;
+          const ttftMs =
+            segment.timing.firstTokenAt !== undefined &&
+            segment.timing.firstTokenAt >= segment.timing.startedAt
+              ? Math.round(segment.timing.firstTokenAt - segment.timing.startedAt)
+              : undefined;
+          const sawTool = segment.timing.sawTool || Boolean(turn.mapCtx.turnProgress?.tools);
+          const generationMs =
+            !sawTool && segment.timing.firstTokenAt !== undefined && finishedAt >= segment.timing.firstTokenAt
+              ? Math.round(finishedAt - segment.timing.firstTokenAt)
+              : undefined;
+          const usageEventId =
+            segment.segmentIndex === 0
+              ? `${input.threadId}:acp:${sessionRunId}:usage`
+              : `${input.threadId}:acp:${sessionRunId}:usage:${segment.segmentIndex}`;
+          enqueue([
+            createAgentEvent({
+              id: usageEventId,
+              threadId: input.threadId,
+              agentId: sessionRunId,
+              role: "main",
+              type: "usage.recorded",
+              payload: {
+                source: "antigravity",
+                usage,
+                ...(segment.modelBeforePrompt && segment.modelBeforePrompt === modelAfterPrompt
+                  ? { modelId: segment.modelBeforePrompt }
+                  : {}),
+                ...(ttftMs !== undefined && ttftMs > 0 ? { ttftMs } : {}),
+                ...(generationMs !== undefined && generationMs > 0 ? { generationMs } : {}),
+              },
+            }),
+          ]);
+        };
         try {
           const prompt = buildAcpPromptBlocks({
             prompt: input.prompt,
             imageSupported: agentSupportsImagePrompt(active.initializeResult ?? {}),
             ...(input.attachments?.length ? { attachments: input.attachments } : {}),
           });
-          const result = await active.client.prompt({
+          const modelBeforePrompt =
+            input.acpAgentId === "antigravity"
+              ? parseAcpModelConfig(active.sessionConfig)?.currentModelId
+              : undefined;
+          const initialTiming: AcpPromptTiming = { startedAt: Date.now(), sawTool: false };
+          const initialPromise = active.client.prompt({
             sessionId,
             prompt,
           });
-          enqueue(mapAcpSessionUpdate(result, turn.mapCtx));
+          let current = createAcpPromptSegment({
+            segmentIndex: 0,
+            promise: initialPromise,
+            ...(modelBeforePrompt ? { modelBeforePrompt } : {}),
+            timing: initialTiming,
+          });
+          turn.activeSegment = current;
+          turn.promptTiming = initialTiming;
+          if (input.acpAgentId === "antigravity" && !isCancelled()) {
+            turn.acceptingMidTurn = true;
+            try {
+              input.onMidTurnReady?.();
+            } catch {
+              // Caller readiness notification must not abort the active prompt turn.
+            }
+          }
+
+          let finalResult: unknown;
+          for (;;) {
+            let segmentResult: unknown;
+            try {
+              segmentResult = await current.promise;
+            } catch (error) {
+              turn.acceptingMidTurn = false;
+              throw error;
+            }
+            recordSegmentUsage(current, segmentResult, Date.now());
+            const handoff = current.handoff;
+            if (handoff) {
+              const decision = await handoff.outcome;
+              if (decision === "accepted") {
+                current = handoff.next;
+                continue;
+              }
+            }
+            turn.acceptingMidTurn = false;
+            finalResult = segmentResult;
+            break;
+          }
+
+          enqueue(mapAcpSessionUpdate(finalResult, turn.mapCtx));
 
           // Cursor ACP: accept alone often ends the planning turn with no execution (HAPI #1097).
           // Same-session continue is the standard client handoff — not a Pi/Codex-style new run.
           if (turn.planAcceptedThisRun && !isCancelled()) {
             turn.planAcceptedThisRun = false;
-            const continueText = input.planContinuePrompt?.trim() || ACP_PLAN_CONTINUE_PROMPT;
+            const continueText =
+              input.resolvePlanContinuePrompt?.()?.trim() ||
+              input.planContinuePrompt?.trim() ||
+              ACP_PLAN_CONTINUE_PROMPT;
             enqueue([
               createAgentEvent({
                 id: `${input.threadId}:acp:${sessionRunId}:plan_continue`,
@@ -402,7 +782,7 @@ export class AcpAgentDriver {
             const promptError =
               error instanceof Error && error.message.startsWith("Cursor ACP ")
                 ? error
-                : acpStageError("session/prompt", error);
+                : acpStageError("session/prompt", error, input.acpAgentId);
             enqueue([
               createAgentEvent({
                 id: `${input.threadId}:acp:${sessionRunId}:terminal`,
@@ -464,9 +844,114 @@ export class AcpAgentDriver {
     } finally {
       input.signal?.removeEventListener("abort", abort);
       if (connection && this.connections.get(input.threadId) === connection) {
+        connection.turn?.abortController.abort(new Error("ACP turn ended"));
         connection.turn = null;
         connection.busy = false;
+        connection.initializing = false;
+        connection.lastActivityAt = Date.now();
+        if (connection.retireWhenIdle) {
+          this.dispose(input.threadId);
+        } else {
+          this.scheduleIdleSweep();
+        }
       }
+    }
+  }
+
+  /** Snapshot every live ACP child process currently tracked by this driver. */
+  listProcesses(): AcpDriverProcessSnapshot[] {
+    const snapshots: AcpDriverProcessSnapshot[] = [];
+    for (const connection of this.connections.values()) {
+      if (connection.disposing || !childIsAlive(connection.child)) continue;
+      const pid = connection.child.pid;
+      if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0) continue;
+      snapshots.push({
+        pid,
+        threadId: connection.threadId,
+        acpAgentId: connection.acpAgentId,
+        executable: connection.executable,
+        workspacePath: connection.workspacePath,
+        busy: connectionIsBusy(connection),
+        lastActivityAt: connection.lastActivityAt,
+        ...(connection.accountId ? { accountId: connection.accountId } : {}),
+        ...(connection.proxyEndpoint ? { proxyEndpoint: connection.proxyEndpoint } : {}),
+      });
+    }
+    return snapshots.sort((left, right) => left.pid - right.pid);
+  }
+
+  /** Stop an idle tracked ACP process by OS PID; refuse to kill an active turn. */
+  stopProcess(pid: number): AcpStopProcessResult {
+    if (!Number.isSafeInteger(pid) || pid <= 0) return "not_found";
+    for (const connection of this.connections.values()) {
+      if (connection.disposing || !childIsAlive(connection.child)) continue;
+      if (connection.child.pid !== pid) continue;
+      if (connectionIsBusy(connection)) return "busy";
+      this.dispose(connection.threadId);
+      return "stopped";
+    }
+    return "not_found";
+  }
+
+  /**
+   * Dispose idle processes bound to an account (e.g. after proxy config changes).
+   * Busy processes finish their active turn and are disposed immediately afterward.
+   */
+  invalidateAccount(acpAgentId: AcpAgentId, accountId: string): number {
+    const trimmed = accountId.trim();
+    if (!trimmed) return 0;
+    let disposed = 0;
+    for (const [threadId, connection] of [...this.connections.entries()]) {
+      if (connection.disposing || connection.acpAgentId !== acpAgentId || connection.accountId !== trimmed) {
+        continue;
+      }
+      if (connectionIsBusy(connection)) {
+        connection.retireWhenIdle = true;
+      } else if (this.dispose(threadId)) {
+        disposed += 1;
+      }
+    }
+    return disposed;
+  }
+
+  /** Dispose tracked ACP connections that have been idle for at least `idleTimeoutMs`. */
+  reapIdle(now = Date.now(), idleTimeoutMs = this.options.idleTimeoutMs): number {
+    if (idleTimeoutMs === undefined || idleTimeoutMs <= 0) return 0;
+    let disposed = 0;
+    for (const [threadId, connection] of [...this.connections.entries()]) {
+      if (connection.disposing || connectionIsBusy(connection)) continue;
+      if (!childIsAlive(connection.child)) {
+        this.dispose(threadId);
+        continue;
+      }
+      if (now - connection.lastActivityAt >= idleTimeoutMs) {
+        if (this.dispose(threadId)) disposed += 1;
+      }
+    }
+    return disposed;
+  }
+
+  private scheduleIdleSweep(): void {
+    const idleTimeoutMs = this.options.idleTimeoutMs;
+    if (idleTimeoutMs === undefined || idleTimeoutMs <= 0 || this.idleTimer || this.connections.size === 0) {
+      return;
+    }
+    const intervalMs = Math.max(
+      10,
+      Math.min(this.options.idleSweepIntervalMs ?? DEFAULT_IDLE_SWEEP_INTERVAL_MS, idleTimeoutMs),
+    );
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = undefined;
+      this.reapIdle();
+      this.scheduleIdleSweep();
+    }, intervalMs);
+    this.idleTimer.unref();
+  }
+
+  private clearIdleTimerIfEmpty(): void {
+    if (this.connections.size === 0 && this.idleTimer) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = undefined;
     }
   }
 
@@ -474,6 +959,234 @@ export class AcpAgentDriver {
   hasInFlightTurn(threadId: string): boolean {
     const connection = this.connections.get(threadId);
     return Boolean(connection?.busy && connection.turn);
+  }
+
+  /**
+   * True while an Antigravity `agy acp` prompt turn is in flight and accepts mid-turn steering
+   * by sending another concurrent `session/prompt`.
+   */
+  isMidTurnAccepting(threadId: string): boolean {
+    const connection = this.connections.get(threadId);
+    if (
+      !connection ||
+      connection.disposing ||
+      connection.cancelRequested ||
+      !connection.busy ||
+      connection.acpAgentId !== "antigravity" ||
+      !connection.sessionId ||
+      !connection.turn?.acceptingMidTurn ||
+      !connection.turn.activeSegment
+    ) {
+      return false;
+    }
+    return childIsAlive(connection.child);
+  }
+
+  /**
+   * Inject mid-turn user input into a live Antigravity `agy acp` turn via a concurrent
+   * `session/prompt`. On server acceptance, `agy acp` hands turn ownership to the new prompt
+   * and immediately resolves the previous prompt with `stopReason: "end_turn"`; this driver
+   * keeps the active run open and streams updates from the new owner until the final prompt
+   * completes.
+   */
+  async steer(
+    threadId: string,
+    prompt: string,
+    options?: { attachments?: readonly AcpPromptImageAttachment[] },
+  ): Promise<AcpMidTurnSteerResult> {
+    const trimmed = prompt.trim();
+    const attachments = options?.attachments;
+    if (!trimmed && !attachments?.length) {
+      return {
+        ok: false,
+        reason: "Mid-turn steer requires non-empty text or attachments.",
+        retriable: false,
+        deliveryUnknown: false,
+      };
+    }
+
+    const connection = this.connections.get(threadId);
+    if (!connection || connection.disposing || !childIsAlive(connection.child)) {
+      return {
+        ok: false,
+        reason: "No live Antigravity ACP turn is accepting mid-turn input.",
+        retriable: true,
+        deliveryUnknown: false,
+      };
+    }
+    if (connection.acpAgentId !== "antigravity") {
+      return {
+        ok: false,
+        reason: `ACP agent "${connection.acpAgentId}" does not support native mid-turn steering.`,
+        retriable: false,
+        deliveryUnknown: false,
+      };
+    }
+    const turn = connection.turn;
+    if (
+      !connection.busy ||
+      !turn ||
+      !turn.acceptingMidTurn ||
+      connection.cancelRequested ||
+      !connection.sessionId
+    ) {
+      return {
+        ok: false,
+        reason: "No live Antigravity ACP turn is accepting mid-turn input.",
+        retriable: true,
+        deliveryUnknown: false,
+      };
+    }
+
+    const runSteer = async (): Promise<AcpMidTurnSteerResult> => {
+      const currentConnection = this.connections.get(threadId);
+      const currentTurn = currentConnection?.turn;
+      const prev = currentTurn?.activeSegment;
+      if (
+        currentConnection !== connection ||
+        currentTurn !== turn ||
+        connection.disposing ||
+        connection.cancelRequested ||
+        !connection.busy ||
+        !connection.sessionId ||
+        !childIsAlive(connection.child) ||
+        !turn.acceptingMidTurn ||
+        !prev ||
+        prev.settled ||
+        prev.handoff
+      ) {
+        return {
+          ok: false,
+          reason: "Antigravity ACP turn is no longer accepting mid-turn input.",
+          retriable: true,
+          deliveryUnknown: false,
+        };
+      }
+
+      const promptBlocks = buildAcpPromptBlocks({
+        prompt,
+        imageSupported: agentSupportsImagePrompt(connection.initializeResult ?? {}),
+        ...(attachments?.length ? { attachments } : {}),
+      });
+      const modelBeforePrompt = parseAcpModelConfig(connection.sessionConfig)?.currentModelId;
+      const nextTiming: AcpPromptTiming = { startedAt: Date.now(), sawTool: false };
+      let nextPromise: Promise<unknown>;
+      try {
+        nextPromise = connection.client.prompt({
+          sessionId: connection.sessionId,
+          prompt: promptBlocks,
+        });
+      } catch (error) {
+        return {
+          ok: false,
+          reason: error instanceof Error ? error.message : String(error),
+          retriable: true,
+          deliveryUnknown: false,
+        };
+      }
+
+      const next = createAcpPromptSegment({
+        segmentIndex: prev.segmentIndex + 1,
+        promise: nextPromise,
+        ...(modelBeforePrompt ? { modelBeforePrompt } : {}),
+        timing: nextTiming,
+      });
+
+      let resolveHandoff!: (decision: "accepted" | "rejected") => void;
+      const handoffOutcome = new Promise<"accepted" | "rejected">((resolve) => {
+        resolveHandoff = resolve;
+      });
+      const handoff: AcpPromptSteerHandoff = {
+        next,
+        outcome: handoffOutcome,
+        resolve: resolveHandoff,
+      };
+      prev.handoff = handoff;
+
+      const raceWinner = await Promise.race([
+        prev.promise.then(
+          () => "prev_resolved" as const,
+          () => "prev_rejected" as const,
+        ),
+        next.promise.then(
+          () => "next_resolved" as const,
+          () => "next_rejected" as const,
+        ),
+      ]);
+
+      if (raceWinner === "prev_resolved") {
+        if (next.rejected) {
+          prev.handoff = undefined;
+          handoff.resolve("rejected");
+          const error = next.rejected.error;
+          const reason = error instanceof Error ? error.message : String(error);
+          const explicitRpcError = isAcpSessionPromptRpcError(error);
+          return {
+            ok: false,
+            reason,
+            retriable: explicitRpcError,
+            deliveryUnknown: !explicitRpcError,
+          };
+        }
+        turn.activeSegment = next;
+        turn.promptTiming = next.timing;
+        handoff.resolve("accepted");
+        return { ok: true };
+      }
+
+      if (raceWinner === "next_resolved") {
+        const stopReason = readAcpStopReason(next.resolved?.value);
+        if (stopReason === "cancelled" && (connection.cancelRequested || connection.disposing)) {
+          prev.handoff = undefined;
+          handoff.resolve("rejected");
+          return {
+            ok: false,
+            reason: "Antigravity ACP turn was cancelled before steer completed.",
+            retriable: false,
+            deliveryUnknown: true,
+          };
+        }
+        turn.activeSegment = next;
+        turn.promptTiming = next.timing;
+        handoff.resolve("accepted");
+        return { ok: true };
+      }
+
+      if (raceWinner === "next_rejected") {
+        prev.handoff = undefined;
+        handoff.resolve("rejected");
+        const error = next.rejected?.error;
+        const reason = error instanceof Error ? error.message : String(error);
+        const explicitRpcError = isAcpSessionPromptRpcError(error);
+        return {
+          ok: false,
+          reason,
+          retriable: explicitRpcError,
+          deliveryUnknown: !explicitRpcError,
+        };
+      }
+
+      // `prev_rejected`: the previous turn failed/cancelled while our steer was in flight.
+      prev.handoff = undefined;
+      handoff.resolve("rejected");
+      const error = next.rejected?.error ?? prev.rejected?.error;
+      const reason =
+        error instanceof Error ? error.message : String(error ?? "ACP prompt failed during steer");
+      const explicitRpcError = Boolean(next.rejected && isAcpSessionPromptRpcError(next.rejected.error));
+      return {
+        ok: false,
+        reason,
+        retriable: explicitRpcError,
+        deliveryUnknown: !explicitRpcError,
+      };
+    };
+
+    const resultPromise = turn.steerChain.then(runSteer, runSteer);
+    turn.steerChain = resultPromise.then(
+      () => undefined,
+      () => undefined,
+    );
+    return resultPromise;
   }
 
   /**
@@ -485,6 +1198,10 @@ export class AcpAgentDriver {
     const connection = this.connections.get(threadId);
     if (!connection) return false;
     connection.cancelRequested = true;
+    if (connection.turn) {
+      connection.turn.acceptingMidTurn = false;
+      connection.turn.abortController.abort(new Error("ACP turn cancelled"));
+    }
     if (connection.sessionId) {
       try {
         void connection.client.cancel({ sessionId: connection.sessionId });
@@ -517,6 +1234,10 @@ export class AcpAgentDriver {
     if (!connection) return false;
     connection.disposing = true;
     connection.cancelRequested = true;
+    if (connection.turn) {
+      connection.turn.acceptingMidTurn = false;
+      connection.turn.abortController.abort(new Error("ACP connection disposed"));
+    }
     connection.turn = null;
     connection.busy = false;
     try {
@@ -535,6 +1256,7 @@ export class AcpAgentDriver {
       // best-effort
     }
     this.connections.delete(threadId);
+    this.clearIdleTimerIfEmpty();
     return true;
   }
 
@@ -547,34 +1269,56 @@ export class AcpAgentDriver {
         disposed += 1;
       }
     }
+    this.clearIdleTimerIfEmpty();
     return disposed;
   }
 
   private async ensureConnection(input: AcpAgentRunInput, executable: string): Promise<AcpConnection> {
     const env = { ...this.options.env, ...input.env };
     const envFingerprint = fingerprintEnv(env);
+    const processKey = `${input.acpAgentId}:${executable}`;
     const mcpFingerprint = fingerprintMcp(input.mcpServers);
+    const elicitationEnabled = input.acpAgentId === "antigravity" && input.onElicitation !== undefined;
     const existing = this.connections.get(input.threadId);
     if (
       existing &&
       !existing.disposing &&
+      !existing.retireWhenIdle &&
       childIsAlive(existing.child) &&
       existing.workspacePath === input.workspacePath &&
+      existing.processKey === processKey &&
       existing.envFingerprint === envFingerprint &&
-      existing.mcpFingerprint === mcpFingerprint
+      existing.mcpFingerprint === mcpFingerprint &&
+      existing.elicitationEnabled === elicitationEnabled
     ) {
+      if (input.accountId?.trim()) {
+        existing.accountId = input.accountId.trim();
+      }
       return existing;
     }
     if (existing) {
       this.dispose(input.threadId);
     }
 
-    const child = spawnCursorAcpProcess({
-      executable,
-      cwd: input.workspacePath,
-      ...(Object.keys(env).length > 0 ? { env } : {}),
-      ...(this.options.spawnFn ? { spawnFn: this.options.spawnFn } : {}),
-    });
+    const launch = await input.prepareAntigravity?.();
+    if (input.acpAgentId === "antigravity" && !launch) throw new Error("Antigravity account is required.");
+    input.signal?.throwIfAborted();
+    const child = launch
+      ? spawnManagedProcess({
+          command: launch.executable,
+          args: launch.args,
+          cwd: input.workspacePath,
+          env: launch.env,
+          stdio: ["pipe", "pipe", "pipe"],
+          ...(this.options.spawnFn ? { spawnFn: this.options.spawnFn } : {}),
+        }).child
+      : spawnCursorAcpProcess({
+          executable,
+          cwd: input.workspacePath,
+          ...(Object.keys(env).length > 0 ? { env } : {}),
+          ...(this.options.spawnFn ? { spawnFn: this.options.spawnFn } : {}),
+        });
+    if (launch) child.stderr?.resume();
     const spawnFailure = cursorAcpSpawnError(child);
     if (!child.stdin || !child.stdout) {
       killChildProcessTree(child);
@@ -661,11 +1405,41 @@ export class AcpAgentDriver {
         }
         return turn.input.onAskQuestion(request);
       },
+      ...(elicitationEnabled
+        ? {
+            onElicitation: async (request: AcpElicitationRequest): Promise<AcpElicitationOutcome> => {
+              const conn = connectionHolder.current;
+              const turn = conn?.turn;
+              if (
+                !conn ||
+                conn.acpAgentId !== "antigravity" ||
+                !turn?.input.onElicitation ||
+                conn.sessionId !== request.sessionId
+              ) {
+                return { action: "cancel" };
+              }
+              const outcome = await runAcpElicitationHandler(
+                turn.input.onElicitation,
+                request,
+                turn.abortController.signal,
+              );
+              if (
+                connectionHolder.current !== conn ||
+                conn.turn !== turn ||
+                conn.sessionId !== request.sessionId
+              ) {
+                return { action: "cancel" };
+              }
+              return outcome;
+            },
+          }
+        : {}),
       onRequestPermission: async (request) => {
         const turn = connectionHolder.current?.turn;
         if (turn?.input.onRequestPermission) {
           return turn.input.onRequestPermission(request);
         }
+        if (input.acpAgentId === "antigravity") return { outcome: { outcome: "cancelled" } };
         const selected = resolveAcpPermissionSelection(request.options, "allow");
         if (selected) return selected;
         throw new Error("ACP session/request_permission had no selectable option");
@@ -728,23 +1502,75 @@ export class AcpAgentDriver {
     peer.setToolActiveSignal(() => (connectionHolder.current?.turn?.openToolCalls ?? 0) > 0);
 
     client.onSessionUpdate((params) => {
-      const turn = connectionHolder.current?.turn;
+      const connection = connectionHolder.current;
+      if (connection) {
+        connection.lastActivityAt = Date.now();
+      }
+      if (connection && input.acpAgentId === "antigravity" && params && typeof params === "object") {
+        const { sessionId, update } = params as { sessionId?: unknown; update?: { sessionUpdate?: unknown } };
+        if (sessionId === connection.sessionId && update?.sessionUpdate === "config_option_update") {
+          connection.sessionConfig = update;
+          return;
+        }
+        if (update?.sessionUpdate === "usage_update") {
+          const turn = connection.turn;
+          if (!turn || typeof sessionId !== "string") return;
+          const events = mapAcpSessionUpdate(params, turn.mapCtx);
+          if (events.length === 0) return;
+          if (!turn.suppressSessionUpdates && connection.sessionId === sessionId) {
+            turn.enqueue(events);
+          } else if (
+            turn.input.resumeSessionId?.trim() === sessionId ||
+            (!turn.input.resumeSessionId && !connection.sessionId)
+          ) {
+            turn.pendingContextUpdate = { sessionId, events };
+          }
+          return;
+        }
+      }
+      const turn = connection?.turn;
       if (!turn || turn.suppressSessionUpdates) return;
-      turn.enqueue(mapAcpSessionUpdate(params, turn.mapCtx));
+      const mapped = hydrateAntigravityPlanReadyEvents(
+        mapAcpSessionUpdate(params, turn.mapCtx),
+        input.acpAgentId,
+      );
+      if (turn.promptTiming) {
+        for (const event of mapped) {
+          if (event.type === "message.delta" && turn.promptTiming.firstTokenAt === undefined) {
+            turn.promptTiming.firstTokenAt = Date.now();
+          } else if (event.type === "tool.started") {
+            turn.promptTiming.sawTool = true;
+          }
+        }
+      }
+      turn.enqueue(mapped);
     });
 
     // Register before handshake so cancel/abort during initialize can soft-cancel.
+    const accountId = input.accountId?.trim() || undefined;
+    // Prefer the route the host resolved; env only knows the loopback forwarder when SOCKS is bridged.
+    const proxyEndpoint = input.proxyEndpoint?.trim() || extractProxyEndpoint(launch ? launch.env : env);
     const connection: AcpConnection = {
+      threadId: input.threadId,
+      acpAgentId: input.acpAgentId,
+      executable: launch ? launch.executable : executable,
+      ...(accountId ? { accountId } : {}),
+      ...(proxyEndpoint ? { proxyEndpoint } : {}),
       child,
       peer,
       client,
       rl,
       workspacePath: input.workspacePath,
+      processKey,
       envFingerprint,
       mcpFingerprint,
+      elicitationEnabled,
       availableModels: parseAcpAvailableModels(undefined),
+      initializing: true,
       busy: false,
       cancelRequested: false,
+      retireWhenIdle: false,
+      lastActivityAt: Date.now(),
       turn: null,
       disposing: false,
     };
@@ -765,6 +1591,7 @@ export class AcpAgentDriver {
       }
       if (this.connections.get(input.threadId) === connection) {
         this.connections.delete(input.threadId);
+        this.clearIdleTimerIfEmpty();
       }
     });
 
@@ -772,15 +1599,28 @@ export class AcpAgentDriver {
     const handshake = (async () => {
       try {
         initializeResult = await client.initialize();
-        client.confInitialized();
+        if (
+          input.acpAgentId === "antigravity" &&
+          input.mcpServers?.some((server) => server.type === "http") &&
+          initializeResult.agentCapabilities?.mcpCapabilities?.http !== true
+        ) {
+          throw new Error(
+            "Antigravity CLI did not advertise HTTP MCP support. Update agy to use the Mori MCP Hub.",
+          );
+        }
+        if (launch) await launch.verifyStorage(peer);
+        else client.confInitialized();
       } catch (error) {
-        throw acpStageError("initialize", error);
+        throw acpStageError("initialize", error, input.acpAgentId);
       }
     })();
     try {
       await Promise.race([handshake, spawnFailure]);
     } catch (error) {
       if (connection.cancelRequested || input.signal?.aborted) {
+        connection.initializing = false;
+        connection.lastActivityAt = Date.now();
+        this.scheduleIdleSweep();
         throw error;
       }
       this.dispose(input.threadId);
@@ -788,13 +1628,19 @@ export class AcpAgentDriver {
     }
     if (!initializeResult) {
       if (connection.cancelRequested || input.signal?.aborted) {
+        connection.initializing = false;
+        connection.lastActivityAt = Date.now();
+        this.scheduleIdleSweep();
         throw new Error("ACP turn cancelled");
       }
       this.dispose(input.threadId);
-      throw acpStageError("initialize", "returned no result");
+      throw acpStageError("initialize", "returned no result", input.acpAgentId);
     }
     if (connection.cancelRequested || input.signal?.aborted) {
       // Soft-cancel during handshake: keep process for reuse, surface cancelled to run().
+      connection.initializing = false;
+      connection.lastActivityAt = Date.now();
+      this.scheduleIdleSweep();
       throw new Error("ACP turn cancelled");
     }
     connection.initializeResult = initializeResult;
@@ -820,10 +1666,11 @@ export class AcpAgentDriver {
           mcpServers,
         });
         connection.availableModels = parseAcpAvailableModels(loaded);
+        connection.sessionConfig = loaded;
         connection.sessionId = resumeId;
         return resumeId;
       } catch (error) {
-        throw acpStageError("session/load", error);
+        throw acpStageError("session/load", error, input.acpAgentId);
       } finally {
         if (turn) turn.suppressSessionUpdates = false;
       }
@@ -835,12 +1682,55 @@ export class AcpAgentDriver {
         mcpServers,
       });
       connection.availableModels = parseAcpAvailableModels(created);
+      connection.sessionConfig = created;
       connection.sessionId = created.sessionId;
       return created.sessionId;
     } catch (error) {
-      throw acpStageError("session/new", error);
+      throw acpStageError("session/new", error, input.acpAgentId);
     }
   }
+}
+
+function hydrateAntigravityPlanReadyEvents(
+  events: AgentEvent[],
+  acpAgentId: AcpAgentId,
+): AgentEvent[] {
+  if (acpAgentId !== "antigravity" || !events.some((event) => event.type === "plan.ready")) {
+    return events;
+  }
+  const hydrated: AgentEvent[] = [];
+  for (const event of events) {
+    if (event.type !== "plan.ready" || !event.payload || typeof event.payload !== "object") {
+      hydrated.push(event);
+      continue;
+    }
+    const payload = { ...(event.payload as Record<string, unknown>) };
+    const needsFileContent = payload.needsFileContent === true;
+    delete payload.needsFileContent;
+    let plan = typeof payload.plan === "string" ? payload.plan : "";
+    const planFilePath = typeof payload.planFilePath === "string" ? payload.planFilePath.trim() : "";
+    if ((needsFileContent || !plan.trim()) && planFilePath) {
+      try {
+        const diskContent = readFileSync(planFilePath, "utf8");
+        if (diskContent.trim()) {
+          plan = diskContent;
+        }
+      } catch {
+        // Keep extracted diff/content if the artifact file cannot be read directly.
+      }
+    }
+    if (!plan.trim()) {
+      continue;
+    }
+    hydrated.push({
+      ...event,
+      payload: {
+        ...payload,
+        plan,
+      },
+    });
+  }
+  return hydrated;
 }
 
 function buildAcpPlanReadyPayload(

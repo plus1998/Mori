@@ -7,6 +7,7 @@ import '../../core/providers/activity_feed_auto_read_provider.dart';
 import '../../core/models/git_models.dart';
 import '../../core/models/html_host_models.dart';
 import '../../core/models/image_generation_models.dart';
+import '../../core/models/multi_agents_models.dart';
 import '../../core/models/thread_models.dart';
 import '../../core/models/thread_runtime_config.dart';
 import '../../core/theme/eco_adaptive_icons.dart';
@@ -16,6 +17,8 @@ import '../../core/widgets/adaptive_toolbar_icon.dart'
 import '../../l10n/generated/app_localizations.dart';
 import '../composer/commit_push_sheet.dart';
 import 'thread_menu_sheets.dart';
+import 'conversation_action_sheets.dart';
+import 'multi_agents_ui.dart';
 import 'thread_providers.dart';
 import 'thread_session_menu_cards.dart';
 import 'image_display_provider.dart';
@@ -44,6 +47,7 @@ class ThreadSessionMenuVisibility {
     this.showImageDisplay = false,
     this.showImageGeneration = false,
     this.showHtmlHost = false,
+    this.showMultiAgents = false,
   });
 
   final bool showProgress;
@@ -51,6 +55,7 @@ class ThreadSessionMenuVisibility {
   final bool showImageDisplay;
   final bool showImageGeneration;
   final bool showHtmlHost;
+  final bool showMultiAgents;
 
   static const none = ThreadSessionMenuVisibility();
 }
@@ -71,6 +76,31 @@ List<ThreadSessionMenuEntry> buildThreadSessionMenuEntries(
       gitStatus.hasUpstream;
 
   return [
+    ThreadSessionMenuEntry(
+      value: 'share',
+      icon: Icons.share_outlined,
+      label: l10n.conversationShare,
+      enabled: hasThread,
+    ),
+    ThreadSessionMenuEntry(
+      value: 'plan_links',
+      icon: Icons.account_tree_outlined,
+      label: l10n.conversationPlanLinks,
+      enabled: hasThread,
+    ),
+    if (visibility.showMultiAgents)
+      ThreadSessionMenuEntry(
+        value: 'multi_agents',
+        icon: EcoIcons.subagents,
+        label: l10n.multiAgentsTitle,
+        enabled: hasThread,
+      ),
+    ThreadSessionMenuEntry(
+      value: 'wechat',
+      icon: Icons.notifications_outlined,
+      label: l10n.conversationWechat,
+      enabled: hasThread,
+    ),
     ThreadSessionMenuEntry(
       value: 'scheduled_messages',
       icon: EcoIcons.schedule,
@@ -169,18 +199,34 @@ class ThreadSessionMenuButton extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final autoReadEnabled = ref.watch(activityFeedAutoReadProvider);
-    final cards = _hasThread
-        ? ref.watch(threadSessionMenuCardsProvider(threadId!)).valueOrNull
+    final cardsState = _hasThread
+        ? ref.watch(threadSessionMenuCardsProvider(threadId!))
         : null;
-    final imageDisplay = _hasThread
-        ? ref.watch(threadImageDisplayArtifactsProvider(threadId!)).valueOrNull
+    final cards = cardsState?.valueOrNull;
+    final imageState = _hasThread
+        ? ref.watch(threadImageDisplayArtifactsProvider(threadId!))
         : null;
+    final historyFailed =
+        (cardsState?.hasError ?? false) || (imageState?.hasError ?? false);
+    final imageDisplay = imageState?.valueOrNull;
+    final multiAgentsSnapshot = _hasThread
+        ? ref.watch(multiAgentsSnapshotProvider).valueOrNull
+        : null;
+    final hasMultiAgents =
+        _hasThread &&
+        multiAgentsSnapshot != null &&
+        (multiAgentsSnapshot.runsForSourceThread(threadId!).isNotEmpty ||
+            multiAgentsSnapshot.memberContextForThread(threadId!) != null);
     final visibility = ThreadSessionMenuVisibility(
       showProgress: cards?.showProgress ?? false,
-      showPlan: cards?.showPlan ?? false,
-      showImageDisplay: imageDisplay?.isNotEmpty ?? false,
-      showImageGeneration: cards?.showImageGeneration ?? false,
-      showHtmlHost: cards?.showHtmlHost ?? false,
+      showPlan: historyFailed || (cards?.showPlan ?? false),
+      showImageDisplay:
+          (imageState?.hasError ?? false) ||
+          (imageDisplay?.isNotEmpty ?? false),
+      showImageGeneration:
+          historyFailed || (cards?.showImageGeneration ?? false),
+      showHtmlHost: historyFailed || (cards?.showHtmlHost ?? false),
+      showMultiAgents: hasMultiAgents,
     );
     final entries = buildThreadSessionMenuEntries(
       context.l10n,
@@ -192,6 +238,12 @@ class ThreadSessionMenuButton extends ConsumerWidget {
       visibility: visibility,
     );
     final menuItems = [
+      if (historyFailed)
+        AdaptivePopupMenuItem<String>(
+          label: context.l10n.conversationHistoryError,
+          icon: adaptivePlatformIcon(Icons.error_outline),
+          value: 'history_retry',
+        ),
       for (final entry in entries)
         AdaptivePopupMenuItem<String>(
           label: entry.label,
@@ -263,10 +315,55 @@ Future<void> handleThreadSessionMenuAction({
   List<HtmlHostArtifact> htmlHostArtifacts = const [],
 }) async {
   final rpc = ref.read(desktopRpcProvider);
-  if (rpc == null) return;
+  if (rpc == null) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(context.l10n.conversationHistoryError)),
+    );
+    return;
+  }
 
   try {
     switch (value) {
+      case 'history_retry':
+        if (threadId == null) return;
+        final failure = ref
+            .read(threadSessionMenuCardsProvider(threadId))
+            .error;
+        if (failure != null) {
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(SnackBar(content: Text(failure.toString())));
+        }
+        ref.invalidate(threadSessionMenuCardsProvider(threadId));
+        ref.invalidate(threadImageDisplayArtifactsProvider(threadId));
+        return;
+      case 'share':
+        if (threadId != null) await showConversationShare(context, threadId);
+        return;
+      case 'plan_links':
+        if (threadId != null) await showPlanExecutionLinks(context, threadId);
+        return;
+      case 'multi_agents':
+        if (threadId == null || threadId.isEmpty) return;
+        final snapshot =
+            ref.read(multiAgentsSnapshotProvider).valueOrNull ??
+            MultiAgentsSnapshot.empty;
+        final memberCtx = snapshot.memberContextForThread(threadId);
+        final sourceId = memberCtx?.run.sourceThreadId ?? threadId;
+        await showMultiAgentsFlowSheet(
+          context,
+          sourceThreadId: sourceId,
+          currentThreadId: threadId,
+          initialRunId: memberCtx?.run.id,
+          onNavigateThread: (targetId) =>
+              openExistingConversation(context, ref, targetId),
+        );
+        return;
+      case 'wechat':
+        if (threadId != null) {
+          await showWechatCompletionSettings(context, threadId);
+        }
+        return;
       case 'scheduled_messages':
         if (threadId == null || threadId.isEmpty) return;
         await showSchedulingScreen(context, threadId: threadId);
@@ -297,6 +394,10 @@ Future<void> handleThreadSessionMenuAction({
         );
       case 'image_display':
         if (threadId == null || threadId.isEmpty) return;
+        final mediaError = ref
+            .read(threadImageDisplayArtifactsProvider(threadId))
+            .error;
+        if (mediaError != null) throw mediaError;
         onRevealImageDisplay?.call();
       case 'image_generation':
         if (threadId == null || threadId.isEmpty) return;
@@ -424,7 +525,7 @@ Future<void> openCommitPushFromMenu({
       ref: ref,
       workspacePath: workspacePath,
       mainAgentConfigId: resolveCommitMainAgentConfigId(runtimeConfig),
-      defaultCandidateModelId: runtimeConfig.auxiliaryModel?.candidateModelId,
+      defaultModelSelection: runtimeConfig.auxiliaryModel,
       diff: results[1] as WorkspaceDiffResult,
       gitStatus: results[0] as GitWorkingTreeStatus,
     );

@@ -1,14 +1,29 @@
+import type { ConversationFeedWindowRequest } from "../shared/conversation-feed-window";
+import { shouldDeliverFeedEvent } from "./renderer-feed-subscription";
+import { AsrMcpGateway } from "./asr-mcp-gateway";
+import { ECO_ASR_MCP_SERVER, buildAsrPromptAppend } from "../shared/asr-tool";
+import { isCompactCommand } from "@eco/shared";
+import { resolveCandidateModelRequestRouteWithLimits } from "./candidate-model-request-route";
+import { buildThreadWorkLocationPrompt } from "./thread-work-location-context";
+import { ThreadWorktreeService } from "./thread-worktree-service";
+import { createWorktreeSettingsStore, type WorktreeSettingsStore } from "./worktree-settings-store";
+import type { ThreadWorktreeActionRequest, ThreadWorkLocationRequest } from "../shared/thread-worktree";
 import { APP_MENU_COMMANDS } from "../shared/ipc";
 import { KeyboardShortcutsStore } from "./keyboard-shortcuts-store";
+import { checkGlobalShortcutConflicts } from "./global-shortcut-binding";
 import { matchesShortcut, validateShortcutBindings, type ShortcutBindings } from "../shared/keyboard-shortcuts";
 import { MoriComputerUse } from "./mori-computer-use";
+import { MoriAssistantMcp } from "./mori-assistant-mcp";
 import { recordProviderUsage } from "./provider-usage-recorder";
 import { APP_LINK_SCHEMES, isAppDeepLink } from "../shared/center-server";
 import { resolveGenerationToolContext } from "./generation-tool-context";
 import type { ImageGenerationToolInput } from "../shared/image-generation";
 import type { TtsToolInput } from "../shared/tts";
-import { isCodexAuthThread } from "../shared/codex-auth-thread";
+import { codexAccountIdForThread } from "../shared/codex-auth-thread";
+import { isOrchestrationHarness, resolveHarnessOrchestrationSelection } from "../shared/project-orchestration-settings";
+import { assertCodexLoginSubagentPolicy, isCodexLoginProvider } from "../shared/codex-login-subagent-policy";
 import { createAccountUsagePricingLookup } from "./account-usage-pricing";
+import { resolveAntigravityApiRates } from "./antigravity-api-pricing";
 import { ChatGptModelCatalogService, resolveChatGptModelCatalogCachePath } from "./chatgpt-model-catalog";
 import { ProjectTodoStore } from "./project-todo-store";
 import { moveQueuedFollowUpToTodo } from "./thread-follow-up-todo";
@@ -28,6 +43,7 @@ import { promisify } from "node:util";
 import { buildComposerCapabilityReferences } from "../shared/composer-capability-references";
 import {
   CONTEXT_MCP_SERVER,
+  isBuiltinHubServerName,
   CONTEXT_REFERENCE_PROMPT,
   type ComposerReferenceSearchRequest,
 } from "../shared/composer-references";
@@ -56,7 +72,7 @@ import { ModelManagementMcpGateway } from "./model-management-mcp-gateway";
 import { ModelManagementService } from "./model-management-service";
 import { MODEL_MANAGEMENT_MCP_SERVER, MODEL_MANAGEMENT_PROMPT } from "../shared/model-management";
 import { ConversationRecoveryGate } from "./conversation-recovery-gate";
-import { finalizeAcceptedConversationV2Messages } from "./conversation-v2-accepted-finalization";
+import { prepareAcceptedConversationV2MessageFinalization } from "./conversation-v2-accepted-finalization";
 import { createMcpHubNestedToolPermissionHandler } from "./mcp-hub-permission";
 import { previewSchedule } from "./schedule-time";
 import { inspectScheduledRun } from "./scheduling-inspection";
@@ -71,6 +87,10 @@ import { canDispatchScheduledMessage } from "./scheduling-dispatch-policy";
 import { SchedulingStore } from "./scheduling-store";
 import { TtsMcpGateway } from "./tts-mcp-gateway";
 import { createTtsStore, type TtsStore } from "./tts-store";
+import { prepareAccountLoginBrowser } from "./account-login-locale";
+import { ClaudeLoginService } from "./claude-login";
+import { openClaudeSessionKeyNetwork } from "./claude-session-key-transport";
+import { isClaudeLoginAccountId, type ClaudeLoginAction, type ClaudeLoginResult } from "../shared/claude-login";
 import { WebChatProxyController } from "./web-chat-proxy";
 import { isDevFeedReplayFrameUrl } from "../shared/dev-feed-replay";
 import { createImageDisplayThumbnail } from "./image-display-thumbnail";
@@ -81,6 +101,8 @@ import type { ResolvedModelRoute } from "@eco/model-router";
 import {
   type AgentEvent,
   acpSessionIdToDelete,
+  ANTIGRAVITY_MCP_HUB_CALL_TOOL,
+  ANTIGRAVITY_MCP_HUB_SEARCH_TOOL,
   type CodexAsyncQuestionsInput,
   type CodexGatewayCatalogRoute,
   type CodexMcpServerForConfigSync,
@@ -89,6 +111,7 @@ import {
   createAskUserQuestionHandler,
   defaultSubagentAvailability,
   deleteCursorAcpSession,
+  removeCursorAcpSessionDir,
   type EcoAgentRuntimeConfig,
   type EcoPlanningContext,
   type EcoSdkResumeOptions,
@@ -98,6 +121,7 @@ import {
   evaluateFilesystemWriteConfirmation,
   isAcpProviderExhaustionMessage,
   isCoreKind,
+  isCodexZeroTurnRolloutMissingError,
   isCodexTurnInterruptFailed,
   isPiThreadMidTurnAccepting,
   isReadFilesystemTool,
@@ -112,7 +136,8 @@ import {
   readFilesystemPath,
   resolveAcpHostUiFeatures,
   resolveCodexHomeDir,
-  resolveCursorAgentExecutable,
+  buildCodexGatewayModelAlias,
+  buildCodexModelProviderSlug,
   resolveEffectiveContextLimit,
   requireCodexAccountContextWindow,
   sanitizeCodexRoleId,
@@ -128,7 +153,6 @@ import {
   toAcpMcpServers,
 } from "@eco/runtime";
 import { steerCodexTurn } from "@eco/runtime/codex-turn-steer";
-import { listCursorAgentModels } from "@eco/runtime/cursor-agent-models";
 import type { PlanExecutionTarget } from "@eco/runtime/forced-plan-delegation";
 import {
   buildForcedPlanDelegationContract,
@@ -150,6 +174,7 @@ import {
   definedProps,
   ecoMcpHubServerName,
   isRemoteCommandChannel,
+  MORI_MCP_HUB_SERVER,
   stableHash,
 } from "@eco/shared";
 import {
@@ -205,7 +230,7 @@ import {
   requiredConversationV2Integer,
   requiredConversationV2String,
 } from "./conversation-v2-request";
-import { getClaudeVersion, getCodexVersion, getCursorVersion } from "./core-version";
+import { getAntigravityVersionAsync, getClaudeVersionAsync, getCursorVersionAsync } from "./core-version";
 import { applyDesktopDisplayName, configureDesktopIdentity } from "./desktop-app-identity";
 import { ensureDesktopPath } from "./fix-desktop-path";
 import { ImageViewReadError, readImageViewFile } from "./image-view-reader";
@@ -214,6 +239,7 @@ import { isReloadShortcutInput } from "./packaged-window-shortcuts";
 import {
   readElectronResourcesPath,
   resolvePackagedClaudeExecutableCandidate,
+  resolveDevClaudeExecutable,
 } from "./packaged-runtime-executables";
 import { assertSdkSessionRetainedOnRunFailure } from "./sdk-session-run-failure";
 import { isAllowedSessionPermission, isLocalRendererUrl } from "./session-permissions";
@@ -246,8 +272,9 @@ import {
   type BrowserSetVisibleRequest,
   type BrowserViewState,
   ECO_AGENT_BROWSER_MCP_SERVER,
-  ECO_AGENT_BROWSER_SKILL_NAME,
+  MORI_CLAUDE_BROWSER_SKILL_NAME,
   extractUrlFromBrowserOpenToolPayload,
+  isBuiltinAgentBrowserSkillName,
   isEcoAgentBrowserOpenToolName,
   requiresBrowserOpenApproval,
   resolveToolNameFromActivityPayload,
@@ -302,7 +329,7 @@ import {
   isEcoWebSearchToolName,
   isWebSearchApprovalToolName,
 } from "../shared/integrated-web-search";
-import { integrationEnabled } from "../shared/integrations";
+import { integrationEnabled, withDefaultBrowserIntegration } from "../shared/integrations";
 import type { ThreadForkFromMessageRequest } from "../shared/ipc";
 import {
   type AddCodexCatalogModelRequest,
@@ -336,8 +363,12 @@ import {
   isBackgroundTerminalOpenRequest,
   isBackgroundTerminalStartRequest,
   isBackgroundTerminalStopRequest,
+  isStartupScriptChooseDirectoryRequest,
+  isStartupScriptIdRequest,
+  isStartupScriptSaveInput,
   isBusyMutableOnlyRuntimeConfigUpdate,
   isCodexBackgroundTerminalTerminateRequest,
+  isPiBashTaskStopRequest,
   isClaudeBackgroundTaskStopRequest,
   isGitCommitRequest,
   isGitFetchRequest,
@@ -360,7 +391,6 @@ import {
   isThreadRuntimeConfig,
   type ListUpstreamModelsRequest,
   MAX_CLIPBOARD_IMAGE_BASE64_CHARS,
-  type MainAgentConfigResource,
   type MainAgentPromptResource,
   type McpServerConfigInput,
   type ModelSettingsSnapshot,
@@ -423,18 +453,19 @@ import {
   type ThreadStartResult,
   type ThreadStatus,
   type ThreadSummary,
+  type ThreadWechatFollowRequest,
   type ThreadUpdateRuntimeConfigRequest,
   type ThreadUsageSnapshot,
   type ThreadUserMessageEditGetRequest,
   type ThreadUserMessageEditGetResult,
   type ToolWritingActivity,
   type WorkspaceInfo,
-  type WorktreeApplyResult,
   type WorktreeCancelDisposition,
   type WorktreeStatusResult,
   withAgentSessionMode,
 } from "../shared/ipc";
-import { resolveThreadRuntimeConfigUpdate } from "../shared/thread-runtime-config";
+import { materializeThreadOrchestrationSnapshot, resolveThreadRuntimeConfigUpdate } from "../shared/thread-runtime-config";
+import { pruneThreadRuntimeConfigReferences, resolveThreadRuntimeConfigEdit } from "../shared/thread-runtime-config-references";
 import {
   type AppLocale,
   type AppLocalePreference,
@@ -442,12 +473,18 @@ import {
   resolveAppLocale,
 } from "../shared/locale";
 import { filterMcpSdkConfigByAssignedServers } from "../shared/mcp";
-import { rewriteEcoMcpHubPromptForCodexServer } from "../shared/mcp-hub-tool-usage";
+import {
+  ECO_MCP_HUB_CALL_FULL_TOOL,
+  ECO_MCP_HUB_SEARCH_FULL_TOOL,
+  rewriteEcoMcpHubPromptForCodexServer,
+} from "../shared/mcp-hub-tool-usage";
 import { evaluateDesktopNotificationPolicy } from "./desktop-notification-policy";
-import type {
-  OpenAIAccountAssistantAction,
-  OpenAIAccountCreateInput,
-  OpenAIAccountUpdateInput,
+import {
+  isOpenAIAccountAssistantTarget,
+  type OpenAIAccountAssistantAction,
+  type OpenAIAccountAssistantTarget,
+  type OpenAIAccountCreateInput,
+  type OpenAIAccountUpdateInput,
 } from "../shared/openai-account";
 import { parseThreadApprovePlanPayload, parseThreadDismissPlanPayload } from "../shared/plan-approval";
 import {
@@ -459,7 +496,8 @@ import {
   resolvePromptCacheRuntimeSignature,
 } from "../shared/prompt-cache-config";
 import { PROMPT_IMAGE_PREVIEWS_METADATA_KEY, type PromptImagePreview } from "../shared/prompt-image-metadata";
-import { buildPromptWithImageReferences } from "../shared/prompt-image-reference";
+import { buildPromptWithImageReferences, resolveCodexAsyncAnswerPrompt } from "../shared/prompt-image-reference";
+import { usesChatGptLogin, usesCodexNativeTitle } from "../shared/codex-native-capabilities";
 import { BUILTIN_VISION_AGENT_ROLE } from "../shared/prompt-image-vision";
 import { computeRouteFingerprint, routesMatchFingerprint } from "../shared/route-fingerprint";
 import { resolveImplicitSkillReadRoots } from "../shared/skill-paths";
@@ -484,7 +522,7 @@ import {
 import {
   activityLinesBeforeRewindTarget,
   buildAgentPromptWithContext,
-  buildThreadTurnPrompt,
+  buildCodexThreadTurnPrompt,
   resolveCodexContinueStrategy,
   resolveThreadContinueAction,
   type ThreadContinueAction,
@@ -525,12 +563,10 @@ import {
   serializeWorktreeMergeMessage,
 } from "../shared/worktree-merge";
 import { createAcpAskQuestionHandler } from "./acp-ask-question-bridge";
+import { createAcpElicitationHandler } from "./acp-elicitation-bridge";
 import {
-  type AcpCursorProbeResult,
-  assertAcpCursorRunnable,
-  handshakeAcpCursor,
-  probeAcpCursorAvailability,
-  reconcileAcpCursorEnabled,
+  intersectCursorAcpModelLists,
+  listCursorAcpModels,
 } from "./acp-cursor-availability";
 import { createAcpPermissionHandler } from "./acp-permission-bridge";
 import {
@@ -543,8 +579,13 @@ import {
   acpThreadHasInFlightTurn,
   cancelAcpThread,
   disposeAcpThread,
+  getAcpRuntimeProcesses,
+  invalidateAcpAccountProcesses,
+  isAntigravityAcpMidTurnAccepting,
   resolveAcpRunPrompt,
   startAcpThreadRun,
+  steerAntigravityAcpMidTurn,
+  stopAcpRuntimeProcess,
   stopAllAcpRuntimes,
   toAcpThreadStartRunInput,
 } from "./acp-runtime-run";
@@ -552,6 +593,9 @@ import { ActiveRunBillingStateStore } from "./active-run-billing-state";
 import { type ActiveRunRuntimeStateInput, ActiveRunRuntimeStateStore } from "./active-run-runtime-state";
 import { AgentLifecycleService } from "./agent-lifecycle-service";
 import { type AgentOrchestrationStore, createAgentOrchestrationStore } from "./agent-orchestration-store";
+import { MultiAgentsService } from "./multi-agents-service";
+import { MultiAgentsWorkspace } from "./multi-agents-workspace";
+import { MULTI_AGENTS_CHANGED } from "../shared/multi-agents";
 import { mergeAgentRegistrySettings } from "./agent-registry-settings";
 import {
   type AnthropicProxyRoute,
@@ -578,8 +622,11 @@ import { transcribeAsr } from "./asr-client";
 import { type AsrSecretCodec, type AsrSettingsStore, createAsrSettingsStore } from "./asr-settings-store";
 import { resolveAuxiliaryModelRoute } from "./auxiliary-model-route";
 import { BackgroundTerminalTaskRegistry } from "./background-terminal-tasks";
+import { createStartupScriptStore, type StartupScriptStore } from "./startup-script-store";
+import { StartupScriptService } from "./startup-script-service";
 import { resolveBashApprovalAgentId } from "./bash-approval-agent-id.js";
 import { CodexBackgroundTerminalService } from "./codex-background-terminals";
+import { globalPiBashTaskRegistry } from "@eco/runtime";
 import { ClaudeBackgroundTaskRegistry } from "./claude-background-tasks";
 import {
   approveAllPendingBashApprovalsForThread,
@@ -588,6 +635,7 @@ import {
   cancelBashApprovalsForThread,
   getPendingBashApprovalByToolUseId,
   getPendingBashApprovalForThread,
+  listPendingBashApprovalsForThread,
   registerPendingBashApproval,
   resolvePendingBashApproval,
 } from "./bash-approval-bridge";
@@ -608,6 +656,8 @@ import {
 } from "./billing-runtime-environment";
 import { installBrowserGuestBridge } from "./browser-guest-bridge";
 import { appendBrowserPrompt, BrowserHost } from "./browser-host";
+import { BrowserWindows, isBrowserWindow } from "./browser-windows";
+import { BROWSER_WINDOW_TOOLS, type BrowserWindowAction } from "../shared/browser-window";
 import {
   type BrowserSettingsStore,
   createBrowserSettingsStore,
@@ -629,6 +679,7 @@ import {
   createChatGptSubscriptionFetchForProxy,
 } from "./chatgpt-subscription-fetch";
 import type { ChatGptSubscriptionService } from "./chatgpt-subscription-service";
+import { resolveChatGptGatewayAccountId } from "./chatgpt-gateway-account";
 import {
   buildAskUserQuestionUpdatedInput,
   buildClarificationToolMetadata,
@@ -640,6 +691,7 @@ import {
   hasPendingBlockingClarificationForThread,
   registerPendingClarification,
   submitClarification,
+  validatePendingClarification,
 } from "./clarification-bridge";
 import { globalClaudeBridgeBindingRegistry } from "./claude-bridge-binding";
 import {
@@ -653,18 +705,23 @@ import {
 } from "./codex-async-question-bridge";
 import { normalizeCodexAppServerUsage } from "./codex-app-server-usage-billing";
 import { CodexLiveUsageBilling, type CodexLiveUsageInput } from "./codex-live-usage-billing";
-import { isCodexAuthCompletionPageText } from "./codex-browser-login";
 import {
   CodexGatewayUsageDeduplicator,
   resolveCodexGatewayUsageBilling,
 } from "./codex-gateway-usage-billing";
 import { CodexGatewayUsagePendingBuffer } from "./codex-gateway-usage-pending";
 import { MoriAssistantHost } from "./mori-assistant-host";
+import { ECO_WECHAT_MCP_SERVER, WechatMcpGateway } from "./wechat-mcp-gateway";
+import { explicitlyRequestsWechat } from "./mori-assistant-service";
 import { isMoriAssistantWindow } from "./mori-assistant-windows";
 import { MORI_ASSISTANT_CHANNELS } from "../shared/mori-assistant";
 import { MoriNotificationUncertainError } from "../shared/mori-scheduled-action";
-import { buildThreadRuntimeConfigFromDefaults } from "../shared/thread-runtime-config";
+import { buildAcpThreadRuntimeConfig, buildThreadRuntimeConfigFromDefaults } from "../shared/thread-runtime-config";
+import { DEFAULT_CORE_KIND } from "../shared/default-core-kind";
 import { connectCodexImageAccount, disposeCodexImageConnections } from "./codex-image-electron-transport";
+import { ChatGptWebImageModelCatalogService } from "./chatgpt-web-image-model-catalog";
+import { ChatGptWebSessionError, webAuthJson } from "./chatgpt-web-session";
+import { ChatGptWebAccountCredentials } from "./chatgpt-web-account-credentials";
 import { CodexImageService } from "./codex-image-service";
 import { consumeCodexQuotaReset } from "./codex-quota-reset";
 import {
@@ -672,9 +729,14 @@ import {
   resolveCodexModelCatalogCachePath,
 } from "./codex-model-catalog-remote";
 import {
-  getGlobalCodexRuntimeLifecycle,
+  invalidateCodexAccountRuntimeLifecycle,
+  revokeCodexAccountRuntimeLifecycle,
+  getCodexRuntimeProcesses,
+  stopCodexRuntimeProcess,
   getCodexRuntimeClientForThread,
+  getOwnedCodexRuntimeClientForThread,
   getCodexRuntimeClients,
+  setCodexRuntimeBackgroundTerminalWork,
   parseElectronProxyResolution,
   setCodexAccountProxyConfigGetter,
   setCodexExternalAuthProvider,
@@ -687,12 +749,11 @@ import {
   configureCodexRuntimeRun,
   createCodexRuntimeDriver,
   ensureCodexControlPlaneClient,
-  getCodexRuntimeClientForEcoThread,
   forkCodexThreadForEcoThread,
   isCodexThreadForkPrepared,
   getCodexTurnRouteRegistry,
-  requestCodexAccountRuntimeRestart,
   isCodexCliAvailable,
+  probeCodexCliAsync,
   queryCodexThreadStatusForEcoThread,
   registerResolvedCodexGatewayTurnRoute,
   resolveCodexExecutable,
@@ -715,6 +776,7 @@ import {
 import { type ContextLifecycleService, createContextLifecycleService } from "./context-lifecycle-service";
 import { logContextSnapshot } from "./context-snapshot-log";
 import { ContextSnapshotScheduler } from "./context-snapshot-scheduler";
+import { applyCodexContextUpdate } from "./codex-context-update";
 import { ContextWindowMonitor } from "./context-window-monitor";
 import { executeThreadCancelCommand, failInterruptedCancelCommands } from "./conversation-cancel-command";
 import {
@@ -747,6 +809,7 @@ import {
   resolveNonRewindRetryUserMessage,
 } from "./conversation-nonrewind-retry-command";
 import { executePlanResolutionCommand, recoverInterruptedPlanCommands } from "./conversation-plan-command";
+import { PLAN_EXECUTION_CHANGED } from "../shared/plan-execution";
 import { executeConversationRewriteCommand } from "./conversation-rewrite-command";
 import {
   executeRuntimeConfigMutationCommand,
@@ -761,10 +824,12 @@ import {
 } from "./conversation-store";
 import { ConversationStoreCodexThreadMap } from "./conversation-store-codex-thread-map";
 import { createThreadDeleteCommandCoordinator } from "./conversation-thread-delete-command";
+import { listDiscoveredAntigravityAgents } from "./antigravity-agents-discovery";
 import { listDiscoveredCursorAgents } from "./cursor-agents-discovery";
 import { DesktopNotificationRetainer } from "./desktop-notification-retainer";
 import { presentDesktopWindow } from "./desktop-single-instance";
 import { DesktopUpdateService } from "./desktop-update-service";
+import { DesktopUpdateInstallMonitor } from "./desktop-update-install-monitor";
 import { resolveStartupWindowSizing } from "./desktop-window-placement";
 import {
   createDesktopWindowStateStore,
@@ -779,11 +844,11 @@ import {
   toSpoolStageAttachments,
 } from "./discard-unstarted-composer-restore";
 import {
-  buildEcoAgentBrowserCodexSkillInfo,
-  ensureClaudeUserEcoAgentBrowserSkill,
-  removeClaudeUserEcoAgentBrowserSkill,
-  resolveEcoAgentBrowserSkillFileForCodex,
-} from "./eco-agent-browser-skill";
+  buildMoriAgentBrowserCodexSkillInfo,
+  cleanupLegacyClaudeBrowserSkills,
+  resolveClaudeBrowserPlugin,
+  resolveMoriAgentBrowserSkillFile,
+} from "./mori-agent-browser-skill";
 import { type ApprovalHostEvidence, collectApprovalHostEvidence } from "./eco-approval-local-evidence";
 import {
   buildThreadApprovalEnvelope,
@@ -838,8 +903,11 @@ import {
 import { ensureHomeProject, getHomeProjectPath } from "./home-project-bootstrap";
 import { HtmlHostMcpGateway } from "./html-host-mcp-gateway";
 import { HtmlHostStore } from "./html-host-store";
+import { publishConversationShare } from "./conversation-share";
 import { ImageDisplayMcpGateway } from "./image-display-mcp-gateway";
 import { createImageDisplayStore, ImageDisplayError, type ImageDisplayStore } from "./image-display-store";
+import { createImageLibraryStore, type ImageLibraryStore } from "./image-library-store";
+import { registerImageLibraryCommands, notifyImageLibraryChanged } from "./image-library-ipc";
 import { imageGenerationAvailability } from "./image-generation-availability";
 import { ImageGenerationMcpGateway } from "./image-generation-mcp-gateway";
 import {
@@ -869,6 +937,9 @@ import {
   normalizeNotificationSettingsSnapshot,
 } from "./notification-settings-store";
 import { OpenAIAccountAssistant } from "./openai-account-assistant";
+import { OpenAIAccountBrowser, isOpenAIAccountBackgroundWindow } from "./openai-account-browser";
+import { AccountBrowserStorage } from "./account-browser-storage";
+import { installCodexAuthCompletionGuard } from "./codex-auth-completion-guard";
 import type { OpenAIAccount, OpenAIAccountService } from "./openai-account-service";
 import { resolveOrchestrationGuardrails } from "./orchestration-run-budget";
 import { PackageJsonWatcher } from "./package-json-watcher";
@@ -935,8 +1006,9 @@ import {
   isPromptImageContentRef,
   PromptImageFileStore,
 } from "./prompt-image-file-store";
+import { ComposerFileStore } from "./composer-file-store";
 import { collectProviderDeleteReferences, partitionProviderDeleteReferences } from "./provider-deletion";
-import { listProviderUpstreamModels, testProviderConnection, testRoleRoutes } from "./provider-models";
+import { listProviderUpstreamModels, testProviderConnection, testRoleRoutes, withUpstreamProxyFetch } from "./provider-models";
 import { createProviderStore, type ProviderStore } from "./provider-store";
 import { reconcileProxyAttributionContexts } from "./proxy-attribution-context-reconciliation";
 import { ProxyBillingStampRegistry } from "./proxy-billing-stamp";
@@ -952,6 +1024,7 @@ import {
 import { resolveProxyUsageBilling } from "./proxy-usage-billing";
 import { REMOTE_THREAD_LIST_INITIAL_LIMIT_PER_WORKSPACE } from "./remote-thread-list";
 import { sendToLiveRenderer } from "./renderer-send";
+import { attachRendererCrashRecovery } from "./renderer-crash-recovery";
 import { formatUserFacingRequestError, type RequestAttemptResult } from "./request-retry";
 import { resolveCommandExecutable } from "./resolve-command-executable";
 import { resolveCodexThreadWebSearchPlan, resolveThreadWebSearchPlan } from "./resolve-thread-web-search";
@@ -988,7 +1061,7 @@ import { linkAgentsSkillsToClaude } from "./skills-symlink";
 import { uninstallDiscoveredSkill } from "./skills-uninstall";
 import { createSshBookmarkStore, type SshBookmarkStore } from "./ssh-bookmark-store";
 import { connectSshBookmark, type SshConnectSecrets } from "./ssh-connect";
-import { runStorageCleanup } from "./storage-cleanup";
+import { createStorageCleanupService } from "./storage-cleanup-service";
 import { buildStorageUsageSnapshot } from "./storage-inventory";
 import { SubagentConcurrencyGate } from "./subagent-concurrency-gate";
 import {
@@ -1002,6 +1075,7 @@ import { reconcileSubagentTerminalTranscript } from "./subagent-terminal-reconci
 import { SupabaseCenterDesktopClient } from "./supabase-center-client";
 import { SupabaseCloudDeployment } from "./supabase-cloud-deployment";
 import { readSupabaseDeploymentBundle } from "./supabase-deployment-bundle";
+import { readSupabaseSelfHostDeploymentContext } from "./supabase-self-host-context";
 import { createDesktopSettingsSyncHooks } from "./supabase-settings-sync-hooks";
 import { SystemSleepBlocker } from "./system-sleep-blocker";
 import { DisplayControl } from "./display-control";
@@ -1093,6 +1167,12 @@ import {
   runAttemptPhaseFromThreadMode,
 } from "./thread-run-outcome";
 import { ThreadRunPreparationCancelled, ThreadRunPreparationRegistry } from "./thread-run-preparation";
+import {
+  chatGptCatalogCandidateId,
+  codexCatalogCandidateId,
+  resolveCandidateModelRouteDefaults,
+  isCandidateModelReferenceAvailable,
+} from "./candidate-model-defaults";
 import { ThreadRuntimeCoordinator } from "./thread-runtime-coordinator";
 import {
   runThreadRequestWithRuntimeProxy,
@@ -1107,6 +1187,23 @@ import {
   roleRoutesFromRuntime,
 } from "./thread-runtime-routes";
 import { createThreadSdkTaskRuntime } from "./thread-sdk-task-runtime";
+import { createCursorApiKeyStore, type CursorApiKeyStore, type CursorCredential } from "./cursor-api-key-store";
+import {
+  AntigravityAccounts,
+  findAntigravityExecutableAsync,
+  isAntigravityAccountId,
+} from "./antigravity-accounts";
+import {
+  launchAntigravityExternalTerminal,
+  prepareAntigravityTerminalCommand,
+} from "./antigravity-terminal";
+import { CodexTerminalSessions } from "./codex-terminal";
+import { assertValidWorkspaceDirectory, isExternalTerminalId, launchMacExternalTerminal, listInstalledExternalTerminals } from "./external-terminal";
+import { loginCursorInBrowser, runCursorBrowserLogin } from "./cursor-browser-login";
+import { CursorOAuthCredentials, renewCursorOAuthToken } from "./cursor-oauth-credentials";
+import { type AccountProxyRoute, CursorAccountProxy } from "./cursor-account-proxy";
+import { queryCursorAccountQuota } from "./cursor-account-quota";
+import type { OpenAIAccountProxyConfig } from "../shared/openai-account";
 import { buildThreadSessionBootstrap } from "./thread-session-bootstrap";
 import {
   canRegenerateThreadTitle,
@@ -1133,6 +1230,8 @@ import type { RunAttemptCommandDispatch, RunAttemptPhase, RunAttemptStatus } fro
 import { UsageLedgerCoordinator } from "./usage-ledger-coordinator";
 import { type ImageViewHost, runImageView } from "./vision-analysis";
 import { resolveThreadVisionAnalysisRoute, resolveVisionModelRoute } from "./vision-model-route";
+import { runVisionModelTest } from "./vision-model-test";
+import type { VisionModelTestRequest } from "../shared/vision-model-test";
 import {
   createWebChatListStore,
   isWebChatListSnapshot,
@@ -1147,12 +1246,14 @@ import {
   type WorkflowSettingsStore,
 } from "./workflow-settings-store";
 import {
+  inspectWorkspacePath,
   listWorkspaceEntries,
   readWorkspaceFile,
   workspaceFileStreams,
   writeWorkspaceFile,
 } from "./workspace-file-browser";
 import { prepareWorkspaceGit } from "./workspace-git-setup";
+import { listThreadDirectory, readThreadFilePreview } from "./thread-file-preview";
 import { WorkspaceGitStatusPublisher } from "./workspace-git-status-publisher";
 import { inspectWorkspace, resolveGitExecutable } from "./workspace-inspect";
 import { WorkspaceReviewService } from "./workspace-review-service";
@@ -1209,10 +1310,22 @@ function broadcastDesktopUpdateState(state: DesktopUpdateState): void {
   });
 }
 
+const desktopUpdateInstallMonitor = new DesktopUpdateInstallMonitor({
+  userDataPath: () => app.getPath("userData"),
+  locale: currentAppLocale,
+});
+app.on("will-quit", () => {
+  try {
+    desktopUpdateInstallMonitor.installing();
+  } catch (error) {
+    process.stderr.write(`[eco-updater] Could not notify update monitor: ${errorMessage(error)}\n`);
+  }
+});
 const desktopUpdateService = new DesktopUpdateService({
   manifestPath: path.join(__dirname, "../release-manifest.json"),
   onStateChange: broadcastDesktopUpdateState,
   getOutboundProxyUrl: () => resolveOutboundProxyUrl(proxyBridgeSettingsStore.get()),
+  installMonitor: desktopUpdateInstallMonitor,
 });
 
 configureDesktopIdentity();
@@ -1234,6 +1347,7 @@ let pendingEcoDeepLink: string | undefined;
 // True once the renderer reports ready (it then subscribes to deep-link events).
 let desktopRendererReady = false;
 let moriAssistantHost: MoriAssistantHost | undefined;
+let wechatMcpGateway: WechatMcpGateway | undefined;
 let moriAssistantReady = false;
 const startupSplashWindows = new WeakSet<BrowserWindow>();
 let resolveInitialDesktopRendererReady: (() => void) | undefined;
@@ -1243,7 +1357,7 @@ const initialDesktopRendererReady = new Promise<void>((resolve) => {
 
 function getMainWindow(): BrowserWindow | undefined {
   return BrowserWindow.getAllWindows().find(
-    (window) => !window.isDestroyed() && !startupSplashWindows.has(window) && !isMoriAssistantWindow(window),
+    (window) => !window.isDestroyed() && !startupSplashWindows.has(window) && !isMoriAssistantWindow(window) && !isBrowserWindow(window) && !isOpenAIAccountBackgroundWindow(window),
   );
 }
 
@@ -1255,7 +1369,7 @@ function getMainWindow(): BrowserWindow | undefined {
  * normal child window on that platform; otherwise users have no way to cancel
  * an in-progress login.
  */
-function createOAuthAuthWindow(parent?: BrowserWindow, partition = "oauth-auth-session"): BrowserWindow {
+function createOAuthAuthWindow(parent?: BrowserWindow, partition: string | Electron.Session = "oauth-auth-session"): BrowserWindow {
   const isMac = process.platform === "darwin";
   return new BrowserWindow({
     width: 900,
@@ -1268,88 +1382,11 @@ function createOAuthAuthWindow(parent?: BrowserWindow, partition = "oauth-auth-s
     ...(isMac ? { titleBarStyle: "default" as const } : {}),
     autoHideMenuBar: true,
     webPreferences: {
-      partition,
+      ...(typeof partition === "string" ? { partition } : { session: partition }),
       nodeIntegration: false,
       contextIsolation: true,
     },
   });
-}
-
-/** Watch for the provider's success page while the local app-server callback is still in flight. */
-function watchCodexAuthCompletionPage(authWindow: BrowserWindow, onDetected: () => void): () => void {
-  let stopped = false;
-  let checking = false;
-  let timer: ReturnType<typeof setInterval> | undefined;
-
-  function stop(): void {
-    if (stopped) return;
-    stopped = true;
-    if (timer) clearInterval(timer);
-    authWindow.webContents.removeListener("dom-ready", check);
-    authWindow.webContents.removeListener("did-finish-load", check);
-    authWindow.webContents.removeListener("did-navigate", check);
-    authWindow.webContents.removeListener("did-navigate-in-page", check);
-  }
-
-  function check(): void {
-    if (stopped || checking || authWindow.isDestroyed()) return;
-    checking = true;
-    void authWindow.webContents
-      .executeJavaScript("document.body?.innerText ?? ''", true)
-      .then((bodyText) => {
-        if (typeof bodyText !== "string" || !isCodexAuthCompletionPageText(bodyText)) return;
-        stop();
-        onDetected();
-      })
-      .catch(() => {
-        // The document can be replaced while OAuth navigates. The next load event retries.
-      })
-      .finally(() => {
-        checking = false;
-      });
-  }
-
-  authWindow.webContents.on("dom-ready", check);
-  authWindow.webContents.on("did-finish-load", check);
-  authWindow.webContents.on("did-navigate", check);
-  authWindow.webContents.on("did-navigate-in-page", check);
-  timer = setInterval(check, 1_000);
-  check();
-  return stop;
-}
-
-/** Keep the OAuth window open after provider-side success until app-server confirms the callback. */
-function installCodexAuthCompletionGuard(
-  authWindow: BrowserWindow,
-  cancelLogin: () => void,
-): {
-  allowClose: () => void;
-  dispose: () => void;
-} {
-  let awaitingCallback = false;
-  const stopWatching = watchCodexAuthCompletionPage(authWindow, () => {
-    if (awaitingCallback || authWindow.isDestroyed()) return;
-    awaitingCallback = true;
-    authWindow.setClosable(false);
-    process.stderr.write("[codex-oauth] provider authorization succeeded; waiting for local callback\n");
-  });
-
-  authWindow.on("close", (event) => {
-    if (awaitingCallback && !isApplicationQuitting()) {
-      event.preventDefault();
-      return;
-    }
-    cancelLogin();
-  });
-
-  return {
-    allowClose: () => {
-      awaitingCallback = false;
-      stopWatching();
-      if (!authWindow.isDestroyed()) authWindow.setClosable(true);
-    },
-    dispose: stopWatching,
-  };
 }
 
 /** Configure the shared embedded OAuth session with the desktop outbound proxy. */
@@ -1394,6 +1431,7 @@ async function configureChatGptOAuthSessionProxy(
       const proxyHostname = parsed.hostname.toLowerCase();
       const proxyPort = parsed.port ? Number(parsed.port) : undefined;
       proxyAuthListener = (_event, _webContents, _request, authInfo, callback) => {
+        if (_webContents?.session !== authSession) return;
         if (!authInfo.isProxy || authInfo.host.toLowerCase() !== proxyHostname) return;
         if (proxyPort !== undefined && authInfo.port !== proxyPort) return;
         callback(username, password);
@@ -1482,9 +1520,12 @@ const gitRunner: CommandRunner = {
   run: runGitCommand,
 };
 const desktopEventCenter = new DesktopEventCenter();
+const rendererFeedSubscriptions = new Map<number, string>();
 desktopEventCenter.subscribe(
   createElectronEventSink((channel, payload) => {
     BrowserWindow.getAllWindows().forEach((window) => {
+      if (channel === IPC_CHANNELS.threadEventsSubscribe &&
+          !shouldDeliverFeedEvent(rendererFeedSubscriptions.get(window.webContents.id), payload)) return;
       sendToLiveRenderer(window, channel, payload);
     });
   }),
@@ -1516,6 +1557,14 @@ let keyboardShortcutsStore: KeyboardShortcutsStore;
 let shortcutRecordingWindow: BrowserWindow | undefined;
 let currentShortcutBindings: ShortcutBindings | undefined;
 let registeredDisplayRestoreShortcut: string | undefined;
+function broadcastKeyboardShortcuts(): void {
+  const snapshot = keyboardShortcutsStore.snapshot();
+  for (const window of BrowserWindow.getAllWindows())
+    sendToLiveRenderer(window, IPC_CHANNELS.keyboardShortcutsChanged, snapshot);
+}
+function recordKeyboardShortcutConflict(id: string, accelerator: string): void {
+  if (keyboardShortcutsStore.clearConflictingBinding(id, accelerator)) broadcastKeyboardShortcuts();
+}
 function applyApplicationShortcuts(bindings: ShortcutBindings): void {
   Menu.setApplicationMenu(
     Menu.buildFromTemplate(
@@ -1528,6 +1577,7 @@ function applyApplicationShortcuts(bindings: ShortcutBindings): void {
             sendToLiveRenderer(window, IPC_CHANNELS.appMenuCommand, command);
         },
         bindings,
+        getMainWindow,
       ),
     ),
   );
@@ -1547,7 +1597,10 @@ const displayControl: DisplayControl = new DisplayControl(
         void displayControl.set({ control: "dimmed", enabled: false }).catch((error) => {
           process.stderr.write(`[eco] display restoration failed: ${String(error)}\n`);
         });
-      })) throw new Error("恢复屏幕亮度的快捷键已被占用，请在键盘快捷键设置中更换。");
+      })) {
+        recordKeyboardShortcutConflict("restore-display", accelerator);
+        throw new Error("恢复屏幕亮度的快捷键冲突，已清空，请在键盘快捷键设置中更换。");
+      }
       registeredDisplayRestoreShortcut = accelerator;
     },
     unregister: () => {
@@ -1593,9 +1646,9 @@ backgroundTerminalTaskRegistry = new BackgroundTerminalTaskRegistry(
 
 function getCodexBackgroundTerminalService(): CodexBackgroundTerminalService {
   return (codexBackgroundTerminalService ??= new CodexBackgroundTerminalService({
-    getClient: () => getGlobalCodexRuntimeLifecycle()?.getClient(),
     getClients: getCodexRuntimeClients,
-    getClientForThread: getCodexRuntimeClientForThread,
+    setClientBackgroundTerminalWork: (client, hasWork) =>
+      setCodexRuntimeBackgroundTerminalWork(client as Parameters<typeof setCodexRuntimeBackgroundTerminalWork>[0], hasWork),
     resolveEcoThreadId: (codexThreadId) => {
       const mapped = codexThreadMap?.getEcoThreadId(codexThreadId);
       if (mapped) {
@@ -1633,11 +1686,21 @@ const workspaceGitStatusPublisher = new WorkspaceGitStatusPublisher(
 let gitAutoFetcher: GitAutoFetcher | undefined;
 let activeGitOperations = 0;
 const gitWorktrees = new GitWorktreeService(gitRunner);
+const threadWorktrees = new ThreadWorktreeService({
+  getThread: (id) => conversationStore.getThread(id),
+  saveThreadWorkLocation: (id, location) => conversationStore.saveThreadWorkLocation(id, location),
+  getWorktree: (id) => conversationStore.getWorktree(id),
+  listWorktrees: () => conversationStore.listWorktrees(),
+  saveWorktree: (record) => conversationStore.saveWorktree(record),
+  listWorktreeThreads: (id) => conversationStore.listWorktreeThreads(id),
+}, gitRunner, { rootPath: () => worktreeSettingsStore.resolvedRootPath() });
+let worktreeSettingsStore: WorktreeSettingsStore;
 let currentWorkspace: WorkspaceInfo | undefined;
 let providerStore: ProviderStore;
 let chatgptSubscriptionService: ChatGptSubscriptionService | undefined;
 let chatgptSubscriptionServicePromise: Promise<ChatGptSubscriptionService> | undefined;
 let agentOrchestrationStore: AgentOrchestrationStore;
+let multiAgentsService: MultiAgentsService;
 let mcpStore: McpStore;
 let mcpHubGateway: McpHubGateway;
 let conversationStore: ConversationStore;
@@ -1668,6 +1731,30 @@ function getConversationForkCommands(): ConversationForkCommands {
       const binding = conversationStore.getThreadCoreSession(thread.id);
       if (!binding || !["claude", "codex", "pi"].includes(binding.coreKind))
         throw new Error("源会话缺少可恢复的原生绑定。");
+      let codexModelProvider: string | undefined;
+      let codexModel: string | undefined;
+      if (binding.coreKind === "codex" && thread.runtimeConfig) {
+        const mainRoute = roleRoutesForThreadConfig(getModelSettingsSnapshot(), thread.runtimeConfig).find(
+          (route) => route.role === "main",
+        );
+        if (mainRoute) {
+          codexModelProvider =
+            mainRoute.providerId === "openai" ? "openai" : buildCodexModelProviderSlug(mainRoute.providerId);
+          codexModel =
+            mainRoute.providerId === "openai"
+              ? mainRoute.modelId
+              : buildCodexGatewayModelAlias(
+                  mainRoute.providerId,
+                  mainRoute.modelId,
+                  mainRoute.apiCompat === "anthropic" ||
+                    mainRoute.apiCompat === "openai_responses" ||
+                    mainRoute.apiCompat === "openai_chat_completions"
+                    ? mainRoute.apiCompat
+                    : undefined,
+                  mainRoute.candidateModelId,
+                );
+        }
+      }
       return forkNativeConversation({
         history,
         childThreadId,
@@ -1681,6 +1768,8 @@ function getConversationForkCommands(): ConversationForkCommands {
         recoveryTitle: `eco-fork:${childThreadId}`,
         ...(resolveCodexExecutable() ? { codexExecutable: resolveCodexExecutable()! } : {}),
         codexHome: resolveCodexHomeDir(app.getPath("userData")),
+        ...(codexModelProvider ? { codexModelProvider } : {}),
+        ...(codexModel ? { codexModel } : {}),
         resolveClaudeUserId: (activityLineId) => resolveCurrentClaudeUserMessageId(thread.id, activityLineId),
         onCreated,
       });
@@ -1703,11 +1792,35 @@ function getConversationForkCommands(): ConversationForkCommands {
 let executeThreadDeleteCommand: ReturnType<typeof createThreadDeleteCommandCoordinator>;
 let codexThreadMap: CodexThreadMap;
 let workflowSettingsStore: WorkflowSettingsStore;
+const antigravityAccounts = new AntigravityAccounts(
+  path.join(app.getPath("userData"), "antigravity-accounts"),
+  antigravityProxyRoute,
+  (id, allowNavigation) => {
+    const browser = openaiAccountBrowser;
+    if (!browser) throw new Error("账号浏览器尚未就绪。");
+    return browser.run(id, () => browser.createPage(id, true, allowNavigation));
+  },
+  event => {
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (!window.isDestroyed()) window.webContents.send(IPC_CHANNELS.antigravityQuotaChanged, event);
+    }
+    desktopEventCenter.publish({
+      kind: "antigravity-quota.changed",
+      payload: { accountId: event.accountId },
+      aggregateKey: "antigravity-accounts",
+    });
+  },
+);
+app.on("will-quit", () => antigravityAccounts.cancel());
+
+let cursorApiKeyStore: CursorApiKeyStore;
 let projectMcpSettingsStore: ProjectMcpSettingsStore;
 let projectIntegrationsSettingsStore: ProjectIntegrationsSettingsStore;
 let projectOrchestrationSettingsStore: ProjectOrchestrationSettingsStore;
 let projectSkillsSettingsStore: ProjectSkillsSettingsStore;
 let projectTerminalSettingsStore: ProjectTerminalSettingsStore;
+let startupScriptStore: StartupScriptStore;
+let startupScriptService: StartupScriptService;
 let gitSettingsStore: GitSettingsStore;
 let personalizationSettingsStore: PersonalizationSettingsStore;
 let browserSettingsStore: BrowserSettingsStore;
@@ -1729,8 +1842,10 @@ let notificationSettingsStore: NotificationSettingsStore;
 let browserHost: BrowserHost | undefined;
 let ttsStore: TtsStore;
 let ttsGateway: TtsMcpGateway;
+let asrGateway: AsrMcpGateway;
 let ttsReadAloud: TtsReadAloudService;
 let imageGenerationStore: ImageGenerationStore;
+let imageLibraryStore: ImageLibraryStore;
 let imageGenerationGateway: ImageGenerationMcpGateway;
 let codexImages: CodexImageService;
 let imageViewGateway: ImageViewMcpGateway;
@@ -1747,6 +1862,7 @@ let modelManagementGateway: ModelManagementMcpGateway;
 let modelManagementService: ModelManagementService;
 let integratedWebSearchGateway: IntegratedWebSearchMcpGateway;
 let promptImageFileStore: PromptImageFileStore;
+let composerFileStore: ComposerFileStore;
 
 function requireBrowserHost(): BrowserHost {
   if (!browserHost) {
@@ -1766,7 +1882,7 @@ async function resolveCodexGlobalMcpServers(): Promise<CodexMcpServerForConfigSy
 }
 
 function codexHubServerName(threadId: string): string {
-  // Single source of truth lives in @eco/shared (packages/shared/src/eco-mcp-hub.ts);
+  // Single source of truth lives in @eco/shared (packages/shared/src/mori-mcp-hub.ts);
   // the gateway derives the same name for Hub namespace repair.
   return ecoMcpHubServerName(threadId);
 }
@@ -1902,10 +2018,38 @@ const codexGatewayUsagePending = new CodexGatewayUsagePendingBuffer({
 });
 let agentLifecycle: AgentLifecycleService;
 let openaiAccountService: OpenAIAccountService | undefined;
+let codexAccountSharing: import("./codex-account-sharing").CodexAccountSharing | undefined;
+let openaiAccountServicePromise: Promise<OpenAIAccountService> | undefined;
+const resolveSystemProxyResolution = () =>
+  session.defaultSession.resolveProxy("https://chatgpt.com");
+const resolveSystemProxyUrl = async () =>
+  parseElectronProxyResolution(await resolveSystemProxyResolution());
+const getOpenAIAccountService = async () => {
+  if (openaiAccountService) return openaiAccountService;
+  if (!openaiAccountServicePromise) {
+    openaiAccountServicePromise = (async () => {
+      const { OpenAIAccountService } = await import("./openai-account-service");
+      const service = new OpenAIAccountService(app.getPath("userData"), resolveCodexExecutable, () => {
+        desktopEventCenter.publish({ kind: "openai-accounts.changed", payload: {}, aggregateKey: "openai-accounts" });
+        for (const window of BrowserWindow.getAllWindows()) {
+          if (!window.isDestroyed()) window.webContents.send(IPC_CHANNELS.openAIAccountsChanged, {});
+        }
+      }, resolveSystemProxyUrl,recordAccountUsage);
+      await service.initialize({ startBackground: false });
+      openaiAccountService = service;
+      return service;
+    })().finally(() => {
+      openaiAccountServicePromise = undefined;
+    });
+  }
+  return openaiAccountServicePromise;
+};
+
 let accountUsageStore: AccountUsageStore;
 const codexAccountUsageTracker = new CodexAccountUsageTracker();
 const codexLiveUsageBilling = new CodexLiveUsageBilling();
 let openaiAccountAssistant: OpenAIAccountAssistant | undefined;
+let openaiAccountBrowser: OpenAIAccountBrowser | undefined;
 let usageLedgerCoordinator: UsageLedgerCoordinator;
 let subagentMetricsRegistry: SubagentMetricsRegistry;
 const persistMetricsTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -1977,7 +2121,7 @@ threadRuntimeCoordinator.register({
 threadRuntimeCoordinator.register({
   kind: "acp",
   start: (input) =>
-    void startAcpThreadRun(
+    startAcpThreadRun(
       toAcpThreadStartRunInput({
         thread: input.thread,
         workspace: input.workspace,
@@ -2084,8 +2228,18 @@ function emitRequestTerminalEvent(
 }
 
 function startActiveRun(threadId: string, run: ActiveRunRuntimeStateInput): void {
+  const location = conversationStore.getThread(threadId)?.workLocation;
+  if (threadWorkLocationMutations.has(threadId) ||
+    (location?.worktree && threadWorkLocationMutations.has(location.worktree.threadId)))
+    throw new Error("工作位置正在改变，请稍后重试。");
+  const record = location?.mode === "isolated" && location.worktree
+    ? conversationStore.getWorktree(location.worktree.id) : undefined;
+  if (location?.mode === "isolated" && !record) throw new Error("隔离工作树缺少管理记录。");
+  activeRunRuntimeState.startRun(threadId, record ? { ...run, exclusiveWorkspace: true, worktreePlan: {
+    workspacePath: record.workspacePath, worktreePath: record.worktreePath,
+    branchName: record.checkoutBranch ?? record.branchName,
+  } } : run);
   clearRequestStartedPersisted(threadId);
-  activeRunRuntimeState.startRun(threadId, run);
   activeRunBillingState.startRun(threadId);
   getThreadSubagentConcurrencyGate(threadId).clear();
   syncSystemSleepBlocker();
@@ -2124,6 +2278,7 @@ function resolveAbortedRunReason(signal: AbortSignal, error?: unknown): string {
 }
 
 function finishActiveRun(threadId: string): void {
+  wechatMcpGateway?.revokeThread(threadId);
   threadFollowUpQueueControl.finished(threadId);
   clearThreadCancelling(threadId);
   // Agent stopped operating this thread — drop the browser presence overlay now.
@@ -2260,7 +2415,8 @@ function resolveWindowChromeTheme(): keyof typeof WINDOW_CHROME_BY_THEME {
 }
 
 function applyWindowControlsOverlay(window: BrowserWindow): void {
-  if (!usesWindowControlsOverlay() || window.isDestroyed()) {
+  // Frameless assistant windows must keep their own backgrounds instead of the main window's color/Mica.
+  if (!usesWindowControlsOverlay() || window.isDestroyed() || isMoriAssistantWindow(window)) {
     return;
   }
   const chrome = WINDOW_CHROME_BY_THEME[resolveWindowChromeTheme()];
@@ -2504,6 +2660,8 @@ async function createMainWindow(
     },
   };
   const window = new BrowserWindow(windowOptions);
+  const rendererId = window.webContents.id;
+  window.webContents.once("destroyed", () => rendererFeedSubscriptions.delete(rendererId));
   // Workspace HTML is a static, sandboxed preview. Block frame redirects to external sites too.
   window.webContents.on("will-frame-navigate", (event) => {
     if (
@@ -2516,12 +2674,28 @@ async function createMainWindow(
     }
   });
   window.webContents.on("render-process-gone", (_event, details) => {
+    rendererFeedSubscriptions.delete(window.webContents.id);
     logUpstream("desktop.render-process-gone", {
       webContentsId: window.webContents.id,
       reason: details.reason,
       exitCode: details.exitCode,
     });
   });
+  if (app.isPackaged && !isStartupSplash) {
+    attachRendererCrashRecovery(window, {
+      canRecover: () => !isApplicationQuitting(),
+      log: logUpstream,
+      onFailure: () => {
+        void dialog.showMessageBox(window, {
+          type: "error",
+          title: mainText("native.rendererRecoveryFailedTitle"),
+          message: mainText("native.rendererRecoveryFailedMessage"),
+        }).catch((error: unknown) => {
+          logUpstream("desktop.renderer-recovery.dialog-failed", { message: errorMessage(error) });
+        });
+      },
+    });
+  }
   if (isStartupSplash) {
     startupSplashWindows.add(window);
     // On screen right away, but ordered front without activating the app.
@@ -2708,6 +2882,8 @@ app
     }
     keyboardShortcutsStore = new KeyboardShortcutsStore(path.join(app.getPath("userData"), "keyboard-shortcuts.json"), process.platform);
     keyboardShortcutsStore.load();
+    const checkedShortcuts = checkGlobalShortcutConflicts(keyboardShortcutsStore.snapshot(), globalShortcut);
+    keyboardShortcutsStore.save(checkedShortcuts.bindings, checkedShortcuts.conflicts);
     applyApplicationShortcuts(keyboardShortcutsStore.get());
     const isLocalRendererWebContents = (webContents: Electron.WebContents | null): boolean => {
       if (!webContents) {
@@ -2741,12 +2917,15 @@ app
     app.once("will-quit", () => projectTodoStore.close());
     providerStore = await createProviderStore(dbPath);
     agentOrchestrationStore = await createAgentOrchestrationStore(dbPath);
+    // Bind legacy accounts before loading settings, sessions or scheduled work.
+    await getOpenAIAccountService();
     mcpStore = await createMcpStore(dbPath);
     mcpHubGateway = new McpHubGateway();
     // The image store must be available before ConversationStore.initialize():
     // opening a legacy thread may need to materialize an attachment during its
     // lazy V2 migration.
     promptImageFileStore = new PromptImageFileStore(app.getPath("userData"));
+    composerFileStore = new ComposerFileStore(app.getPath("userData"));
     conversationStore = await createConversationStore(dbPath, {
       freshStorageMode: "v2_only",
       requiredStorageMode: null,
@@ -2786,6 +2965,16 @@ app
       onDeleted: ({ threadId, workspacePath }) => {
         schedulingService?.threadDeleted(threadId);
         clearThreadRuntimeMemory(threadId);
+        // The thread's V2 records (and therefore its image content references)
+        // have been deleted by the coordinator. Reclaim unreferenced shared
+        // image objects now instead of waiting for the next app launch.
+        void promptImageFileStore
+          .sweepUnreferencedContentObjects({
+            resolveReferencedContentRefs: () => conversationStore.listReferencedPromptImageContentRefs(),
+          })
+          .catch((error) => {
+            process.stderr.write(`[eco] prompt image cleanup after thread deletion failed: ${errorMessage(error)}\n`);
+          });
         void requireBrowserHost().disposeThreadScope(threadId).catch((error) => {
           console.error("[browser] Deleted conversation cleanup failed", error);
         });
@@ -2794,6 +2983,17 @@ app
         });
       },
     });
+    const recordTodoMessage = (message: import("@eco/shared").ConversationMessage) => {
+      if (message.role !== "user" || message.isDeleted || !message.occurredAt) return false;
+      const thread = conversationStore.getThread(message.conversationId);
+      return thread ? projectTodoStore.recordMessage({
+        threadId: thread.id, messageId: message.messageId, body: message.body,
+        occurredAt: message.occurredAt, projectPath: thread.workspacePath,
+        isInitialMessage: thread.prompt === message.body,
+      }) : false;
+    };
+    // Rebuild missing links after an interrupted run, including older referenced messages.
+    for (const message of conversationStore.conversationV2().listTodoReferenceMessages()) recordTodoMessage(message);
     conversationStore.conversationV2().onCommitted(({ event, effect }) => {
       desktopEventCenter.publish({
         kind: "conversation.sync_effect",
@@ -2805,6 +3005,9 @@ app
           effect,
         },
       });
+      if (effect.effect.type === "message.create" && recordTodoMessage(effect.effect.message)) {
+        desktopEventCenter.publish({ kind: "project-todo.changed", payload: {}, aggregateKey: "project-todos:global" });
+      }
     });
     conversationStore.setPromptImageFileStore(promptImageFileStore);
     if (conversationStore.getConversationStorageMode() === "v2_only") {
@@ -2854,13 +3057,28 @@ app
       },
     });
     workflowSettingsStore = await createWorkflowSettingsStore(dbPath);
+    cursorApiKeyStore = await createCursorApiKeyStore(dbPath);
+    const migratedCursorProvider = providerStore.getProviderWithSecret("cursor");
+    if (migratedCursorProvider?.baseUrl === "https://api.cursor.com") {
+      cursorApiKeyStore.migrateLegacy(migratedCursorProvider.apiKey);
+      providerStore.deleteProvider("cursor");
+    }
+    const legacyCursorApiKey = workflowSettingsStore.get().acpCursorApiKey?.trim();
+    if (legacyCursorApiKey) {
+      cursorApiKeyStore.migrateLegacy(legacyCursorApiKey);
+      workflowSettingsStore.save({ ...workflowSettingsStore.get(), acpCursorApiKey: "" });
+    }
     logStartupStage("initial-settings.loaded");
     projectMcpSettingsStore = await createProjectMcpSettingsStore(dbPath);
     projectIntegrationsSettingsStore = await createProjectIntegrationsSettingsStore(dbPath);
     projectOrchestrationSettingsStore = await createProjectOrchestrationSettingsStore(dbPath);
     projectSkillsSettingsStore = await createProjectSkillsSettingsStore(dbPath);
     projectTerminalSettingsStore = await createProjectTerminalSettingsStore(dbPath);
+    startupScriptStore = await createStartupScriptStore(dbPath);
+    startupScriptService = new StartupScriptService(startupScriptStore, backgroundTerminalTaskRegistry);
+    app.once("will-quit", () => startupScriptStore.close());
     gitSettingsStore = await createGitSettingsStore(dbPath);
+    worktreeSettingsStore = await createWorktreeSettingsStore(dbPath, path.join(app.getPath("userData"), "worktrees"));
     personalizationSettingsStore = await createPersonalizationSettingsStore(dbPath);
     browserSettingsStore = await createBrowserSettingsStore(dbPath);
     computerUseSettingsStore = await createComputerUseSettingsStore(dbPath);
@@ -2879,10 +3097,28 @@ app
     });
     app.once("before-quit", () => {
       for (const controller of webChatProxyControllers.values()) controller.dispose();
+      cursorAccountProxy.dispose();
     });
     sshBookmarkStore = await createSshBookmarkStore(dbPath, createLocalSecretCodec());
     notificationSettingsStore = await createNotificationSettingsStore(dbPath);
+    const browserWindows = new BrowserWindows({
+      host: requireBrowserHost,
+      preloadPath: path.join(__dirname, "../preload/index.cjs"),
+      reportError: error => console.error("[browser-window]", error),
+      loadRenderer: async (window, browserId) => {
+        const devUrl = process.env.VITE_DEV_SERVER_URL;
+        if (devUrl) {
+          const url = new URL("browser.html", devUrl);
+          url.searchParams.set("browserId", browserId);
+          await window.loadURL(url.href);
+        } else await window.loadFile(path.join(__dirname, "../renderer/browser.html"), { query: { browserId } });
+      },
+    });
     browserHost = new BrowserHost({
+      openBrowserWindow: id => browserWindows.open(id),
+      focusBrowserWindow: id => browserWindows.focus(id),
+      closeBrowserWindow: id => browserWindows.close(id),
+      getBrowserWindow: id => browserWindows.get(id),
       getMainWindow,
       getSettings: () => browserSettingsStore,
       broadcast: (state: BrowserViewState) => {
@@ -2932,15 +3168,23 @@ app
       },
     };
     imageGenerationStore = await createImageGenerationStore(dbPath, imageSecretCodec);
+    imageLibraryStore = await createImageLibraryStore(dbPath, path.join(app.getPath("userData"), "image-library"), bytes => {
+      const image = nativeImage.createFromBuffer(bytes);
+      if (image.isEmpty()) throw new Error("无法解码生成图片。");
+      return image.getSize();
+    });
+    app.once("will-quit", () => imageLibraryStore.close());
     imageGenerationGateway = new ImageGenerationMcpGateway({
       store: imageGenerationStore,
-      generateCodex: (input, images, signal, route) => codexImages.generate(input, images, signal, route),
+      library: imageLibraryStore,
+      generateCodex: (input, images, options) => codexImages.generate(input, images, options),
       resolveWorkspacePath: (threadId) => conversationStore.getThread(threadId)?.workspacePath,
       resolveGenerationRoot: (threadId) =>
         activeRunRuntimeState.worktreePlan(threadId)?.worktreePath ??
         conversationStore.getThread(threadId)?.sdkCwd ??
         conversationStore.getThread(threadId)?.workspacePath,
       onArtifactChanged: (artifact) => {
+        if (artifact.images.some(image => image.libraryImageId)) notifyImageLibraryChanged();
         BrowserWindow.getAllWindows().forEach((window) => {
           if (!window.isDestroyed())
             window.webContents.send(IPC_CHANNELS.imageGenerationArtifactChanged, artifact);
@@ -2982,6 +3226,7 @@ app
                 throw new Error("图片 ref 未授权给当前线程。");
               }
               return promptImageFileStore.readContentRefAttachment(ref).then((resolved) => ({
+                path: resolved.path,
                 mimeType: resolved.mediaType,
                 dataBase64: resolved.dataBase64,
               }));
@@ -2993,7 +3238,7 @@ app
           throw new Error(`Unsupported image media type: ${resolvedFile.mimeType}`);
         }
         const attachments: PromptImageAttachment[] = [
-          { mediaType: resolvedFile.mimeType, data: resolvedFile.dataBase64 },
+          { mediaType: resolvedFile.mimeType, data: resolvedFile.dataBase64, path: resolvedFile.path },
         ];
         const agentId = `image_view:${threadId}:${randomUUID()}`;
         const runAttemptId = agentLifecycle.currentRunAttemptId(threadId);
@@ -3051,6 +3296,12 @@ app
       },
     };
     asrSettingsStore = await createAsrSettingsStore(dbPath, asrSecretCodec);
+    asrGateway = new AsrMcpGateway({
+      store: asrSettingsStore,
+      fetchImpl: net.fetch.bind(net) as typeof fetch,
+      resolveWorkspacePath: (threadId) => activeRunRuntimeState.worktreePlan(threadId)?.worktreePath ?? conversationStore.getThread(threadId)?.sdkCwd ?? conversationStore.getThread(threadId)?.workspacePath,
+      isSessionEnabled: (threadId) => integrationEnabled(conversationStore.getThread(threadId)?.runtimeConfig?.integrationsEnabled, "asr"),
+    });
     packageScriptArgsStore = createPackageScriptArgsStore(
       path.join(app.getPath("userData"), "package-script-args.json"),
     );
@@ -3083,9 +3334,36 @@ app
       log: (message) => process.stderr.write(message),
       onStatusChange: emitCenterServerStatus,
     });
+    const { CodexAccountSharing } = await import("./codex-account-sharing");
+    codexAccountSharing = new CodexAccountSharing({
+      localAccounts: async () => (await getOpenAIAccountService()).listLocalAccounts(),
+      accountIdentity: async (accountId) => {
+        const raw = await (await getOpenAIAccountService()).getAuthJsonContent(accountId);
+        if (!raw) throw new Error("请先在本机登录 Codex，再共享给其他设备。");
+        const auth = JSON.parse(raw);
+        const identity = auth.tokens?.account_id ?? auth.account_id;
+        if (typeof identity !== "string" || !identity) throw new Error("登录凭据缺少账号身份，请重新登录。");
+        return identity;
+      },
+      tokens: async (accountId, knownVersion) => (await getOpenAIAccountService()).getShareableTokens(accountId, knownVersion),
+      quota: async accountId => (await getOpenAIAccountService()).queryQuota(accountId),
+      changed: () => {
+        for (const window of BrowserWindow.getAllWindows()) {
+          if (!window.isDestroyed()) window.webContents.send(IPC_CHANNELS.openAIAccountsChanged, {});
+        }
+      },
+      invalidated: accountId => {
+        void Promise.all([revokeCodexAccountRuntimeLifecycle(accountId), codexTerminalSessions.close(accountId)]).catch(error => {
+          logEcoDiag("codex-sharing.runtime-stop.failed", { accountId, error: errorMessage(error) });
+        });
+      },
+    });
+    centerServerClient.setCodexAccountSharing(codexAccountSharing);
+    (await getOpenAIAccountService()).setSharedAccountProvider(codexAccountSharing);
     centerServerClient.setSettingsSyncHooks(
       createDesktopSettingsSyncHooks({
         providerStore,
+        cursorApiKeyStore,
         asrSettingsStore,
         imageGenerationStore,
         workflowSettingsStore,
@@ -3101,6 +3379,7 @@ app
     );
     // Warm the account catalog from disk before building synchronous agent settings.
     await getChatGptModelCatalogService().listModels();
+    providerStore.setChatGptModelCatalog(() => getChatGptModelCatalogService().getLoadedModels());
     agentLifecycle = new AgentLifecycleService(conversationStore);
     codexThreadMap = new ConversationStoreCodexThreadMap(conversationStore);
     const defaultUpstreamUserAgent = buildDefaultUpstreamUserAgent({
@@ -3112,7 +3391,19 @@ app
     // Provider probes / model lists run outside the gateway: give them the same fallback.
     setDefaultUpstreamUserAgent(defaultUpstreamUserAgent);
     configureEcoGatewayLifecycle({
+      resolveLegacyCandidateId: (providerId, modelId) => {
+        const provider = providerStore.getProviderWithSecret(providerId);
+        if (!provider) throw new Error(`供应商 ${providerId} 已不存在。`);
+        if (provider.authMethod === "chatgpt_subscription") return undefined;
+        const candidate = providerStore.listCandidateModels(providerId).find((model) => model.modelId === modelId);
+        if (!candidate) throw new Error(`候选模型 ${providerId}/${modelId} 已不存在，请重新选择。`);
+        return candidate.id;
+      },
       ecoDataDir: app.getPath("userData"),
+      resolveCandidateModel: (id) => resolveCandidateModelRequestRouteWithLimits(providerStore, id, {
+        pricingCache,
+        ...workflowSettingsStore.get(),
+      }),
       listProviders: async () => {
         // The built-in ChatGPT provider may have been persisted by an older
         // version. Migrate it before every Gateway sync so stale auth metadata
@@ -3129,23 +3420,25 @@ app
         return Promise.all(
           providerStore
             .listProvidersWithSecrets()
-            .filter((provider) => provider.apiCompat !== "system_one")
+            .filter((provider) => provider.apiCompat !== "system_one" || providerStore.listCandidateModels(provider.id).some((model) => model.apiCompat !== "system_one"))
             .map(async (provider) => {
-              const candidates = provider.authMethod === "chatgpt_subscription"
-                ? (await getChatGptModelCatalogService().listModels()).map((model) => ({ modelId: model.modelId, manualSpec: undefined, modelsDevMapping: undefined }))
+              const candidates: Array<Pick<CandidateModelView, "modelId"> & Partial<CandidateModelView>> = provider.authMethod === "chatgpt_subscription"
+                ? (await getChatGptModelCatalogService().listModels()).map((model) => ({ modelId: model.modelId }))
                 : providerStore.listCandidateModels(provider.id);
+              const gatewayCandidates = candidates.filter((model) => model.apiCompat !== "system_one");
+              const gatewayDefault = provider.apiCompat === "system_one" ? gatewayCandidates[0] : undefined;
               const modelIds = [
                 ...new Set([
-                  provider.defaultModel,
-                  ...candidates.map((model) => model.modelId),
-                  ...(routeModels.get(provider.id) ?? []),
+                  ...(provider.apiCompat !== "system_one" ? [provider.defaultModel] : []),
+                  ...gatewayCandidates.map((model) => model.modelId),
+                  ...(provider.apiCompat !== "system_one" ? routeModels.get(provider.id) ?? [] : []),
                 ]),
               ].filter(Boolean);
               const models = await Promise.all(
                 modelIds.map(async (modelId) => {
-                  const candidate = candidates.find((model) => model.modelId === modelId);
+                  const candidate = gatewayCandidates.find((model) => model.modelId === modelId);
                   const resolved = await pricingCache.resolveContextLimit(
-                    provider.baseUrl,
+                    candidate?.baseUrl ?? provider.baseUrl,
                     modelId,
                     candidate?.modelsDevMapping,
                     candidate?.manualSpec?.contextTokens,
@@ -3153,6 +3446,11 @@ app
                   );
                   return {
                     modelId,
+                    ...(candidate?.baseUrl ? { baseUrl: candidate.baseUrl } : {}),
+                    ...(candidate?.requestPath !== undefined ? { requestPath: candidate.requestPath } : {}),
+                    ...(candidate?.version ? { version: candidate.version } : {}),
+                    ...(candidate?.apiCompat ? { apiCompat: candidate.apiCompat } : {}),
+                    ...(candidate?.tokenCountMode ? { tokenCountMode: candidate.tokenCountMode } : {}),
                     ...(candidate?.manualSpec?.supportsImageInput !== undefined && {
                       supportsImageInput: candidate.manualSpec.supportsImageInput,
                     }),
@@ -3170,16 +3468,16 @@ app
                 id: provider.id,
                 name: provider.name,
                 enabled: provider.enabled,
-                baseUrl: provider.baseUrl,
-                requestPath: provider.requestPath,
-                version: provider.version,
+                baseUrl: gatewayDefault?.baseUrl ?? provider.baseUrl,
+                requestPath: gatewayDefault?.requestPath ?? provider.requestPath,
+                version: gatewayDefault?.version ?? provider.version,
                 apiKey: provider.apiKey,
                 ...(provider.authMethod ? { authMethod: provider.authMethod } : {}),
                 ...(provider.credentialPoolId ? { credentialPoolId: provider.credentialPoolId } : {}),
                 ...(provider.upstreamProxyUrl ? { upstreamProxyUrl: provider.upstreamProxyUrl } : {}),
-                apiCompat: resolveUpstreamApiCompat(undefined, provider.apiCompat),
+                apiCompat: resolveUpstreamApiCompat(undefined, gatewayDefault?.apiCompat ?? provider.apiCompat),
                 ...(provider.tokenCountMode && { tokenCountMode: provider.tokenCountMode }),
-                defaultModel: provider.defaultModel,
+                defaultModel: gatewayDefault?.modelId ?? provider.defaultModel,
                 models,
                 modelIds: routeModels.get(provider.id) ?? [],
               };
@@ -3192,9 +3490,14 @@ app
       getUpstreamProxyUrl: () => resolveOutboundProxyUrl(proxyBridgeSettingsStore.get()),
       getGatewayCredentialResolver:
         () =>
-        async ({ provider }) => {
+        async ({ provider, request }) => {
+          const accountId = resolveChatGptGatewayAccountId(
+            request?.headers,
+            (threadId) => conversationStore.getThread(threadId),
+            (codexThreadId) => resolveCodexThreadAttribution(codexThreadMap, codexThreadId),
+          );
           const service = await getChatGptSubscriptionService();
-          return service.resolveCredential(provider);
+          return service.resolveCredential(provider, accountId);
         },
       getGatewayCredentialReporter:
         () =>
@@ -3209,13 +3512,14 @@ app
       onToolWriteStarted: (observation) => {
         emitCodexToolWriteActivity(observation);
       },
-      prepareClaudeMessages: async ({ path, body, model, headers }) => {
+      prepareClaudeMessages: async ({ path, body, model, headers, candidateRoute }) => {
         const { prepareClaudeBridgeMessagesRequest } = await import("./anthropic-proxy");
         return prepareClaudeBridgeMessagesRequest({
           path,
           body,
           requestedModel: model,
           headers,
+          candidateRoute,
         });
       },
       resolveMessagesRoute: ({ model, headers }) => {
@@ -3323,7 +3627,21 @@ app
           );
           return;
         }
-        await handleCodexGatewayUsage(event);
+        try {
+          await handleCodexGatewayUsage(event);
+        } catch (error) {
+          // Gateway observers report failures to stderr, which packaged launches
+          // may discard. Retain the exact request identity in the daily log too.
+          logUpstream("codex-gateway-usage-billing-failed", {
+            codexThreadId: event.codexTurnMetadata?.threadId,
+            turnId: event.codexTurnMetadata?.turnId,
+            providerId: event.providerId,
+            requestedModel: event.requestedModel,
+            sourceEventId: event.sourceEventId,
+            error: errorMessage(error),
+          });
+          throw error;
+        }
       },
       onRequestLifecycle: (event) => {
         const lifecycleEvent = event.threadId
@@ -3389,21 +3707,36 @@ app
       onStderr: (chunk) => process.stderr.write(chunk.endsWith("\n") ? chunk : `${chunk}\n`),
     });
     configureCodexRuntimeRun({
+      resolveCandidateModel: (id) => {
+        const candidate = providerStore.getCandidateModel(id);
+        if (!candidate || !candidate.apiCompat || candidate.apiCompat === "system_one") return undefined;
+        return { providerId: candidate.providerId, upstreamModelId: candidate.modelId, apiCompat: candidate.apiCompat };
+      },
+      onImageGenerationResult: async ({ codexThreadId, itemId, item }) => {
+        const threadId = codexThreadMap.getEcoThreadId(codexThreadId) ?? codexThreadId;
+        try {
+          await imageGenerationGateway?.importCodexResult({ threadId, toolUseId: itemId, item });
+        } catch (error) {
+          process.stderr.write(`[eco] native image import failed: ${String(error)}\n`);
+        }
+      },
       ecoDataDir: app.getPath("userData"),
-      ensureAccountReady: async () => {
+      ensureAccountReady: async (accountId) => {
         if (!openaiAccountService) throw new Error("ChatGPT Login 账号服务尚未初始化，请稍后重试。");
-        const accountId = await openaiAccountService.getActiveAccountId();
         if (!accountId) throw new Error("未选择 ChatGPT Login 账号。");
         await openaiAccountService.getExternalChatGptTokens(accountId);
       },
       getGlobalUserRules: () => personalizationSettingsStore.get().globalRules,
       getGlobalContextWindowLimit: () => workflowSettingsStore.get().contextWindowLimitTokens,
       listAccountModels: () => getCodexModelCatalogService().listRuntimeModels(),
+      listAccountUltrafastModels: async (accountId) => (await getOpenAIAccountService()).listUltrafastModels(accountId),
       enrichCatalogRoutes: async (routes) => {
         const providers = providerStore.listProviders();
         const byId = new Map(providers.map((provider) => [provider.id, provider]));
         const enriched: CodexGatewayCatalogRoute[] = [];
-        for (const route of routes) {
+        for (const originalRoute of routes) {
+          const candidateIdentity = providerStore.listCandidateModels(originalRoute.providerId).find((model) => originalRoute.candidateModelId ? model.id === originalRoute.candidateModelId : model.modelId === originalRoute.modelId);
+          const route = candidateIdentity ? { ...originalRoute, candidateModelId: candidateIdentity.id } : originalRoute;
           if (typeof route.manualSpec?.contextTokens === "number" && route.manualSpec.contextTokens > 0) {
             enriched.push(route);
             continue;
@@ -3454,7 +3787,9 @@ app
             enabled: provider.enabled,
             apiCompat: resolveUpstreamApiCompat(undefined, provider.apiCompat),
             defaultModel: provider.defaultModel,
-            models: providerStore.listCandidateModels(provider.id).map((model) => ({
+            models: providerStore.listCandidateModels(provider.id).filter((model) => model.apiCompat !== "system_one").map((model) => ({
+              candidateModelId: model.id,
+              ...(model.apiCompat ? { apiCompat: resolveUpstreamApiCompat(undefined, model.apiCompat) } : {}),
               modelId: model.modelId,
               ...(model.displayName ? { displayName: model.displayName } : {}),
               ...(model.manualSpec
@@ -3521,6 +3856,13 @@ app
       resolveRunAttemptId: (threadId) => agentLifecycle.currentRunAttemptId(threadId),
       resolvePersistedRunAttemptId: (threadId, requestId) =>
         conversationStore.conversationV2().resolveRuntimeRunAttemptId(threadId, requestId),
+      resolveTurnContextIdentity: (codexThreadId, turnId) => {
+        const threadId = codexThreadMap.getEcoThreadId(codexThreadId)
+          ?? resolveCodexThreadAttribution(codexThreadMap, codexThreadId)?.ecoThreadId;
+        return threadId
+          ? conversationStore.conversationV2().resolveCodexTurnContextIdentity(threadId, codexThreadId, turnId)
+          : undefined;
+      },
       appendConversationRuntimeEvent: (event) => {
         try {
           if (!conversationStore.getThread(event.threadId)) {
@@ -3595,11 +3937,14 @@ app
           });
         }
       },
-      bindLatestUserPromptToCodexItem: (threadId, itemId, turnId, clientUserMessageId) => {
+      bindLatestUserPromptToCodexItem: (threadId, itemId, turnId, clientUserMessageId, observedAt) => {
         const bound = Boolean(
           conversationStore.bindLatestUserRunEventToSdkMessage(threadId, itemId, clientUserMessageId),
         );
         if (bound && turnId) conversationStore.bindCodexForkTurn(threadId, itemId, turnId);
+        if (bound && turnId && clientUserMessageId) {
+          codexMidTurnPorts.confirmUserMessage(threadId, turnId, clientUserMessageId, observedAt);
+        }
         return bound;
       },
       resolveCodexForkTurnIndex: (threadId, itemId) =>
@@ -3611,13 +3956,22 @@ app
       },
       scheduleThreadRunProjectionUpdated,
       onCodexThreadMapped: flushPendingCodexGatewayUsage,
+      onCodexThreadName: (threadId, name) => {
+        const thread = conversationStore.getThread(threadId);
+        if (!thread || !usesCodexNativeTitle(ensureThreadRuntimeConfig(thread))) return;
+        applyCoreSessionTitle(threadId, name);
+      },
       onCodexThreadAttributionRecorded: flushPendingCodexGatewayUsage,
+      onAccountRateLimitsUpdated: (accountId, chatgptAccountId, params) => {
+        openaiAccountService?.observeQuotaUpdate(accountId, chatgptAccountId, params);
+      },
       accountUsageObserver: {
         onTurnStarted: ({ codexThreadId, turnId }) => {
-          const accountId = openaiAccountService?.getUsageAccountId();
+          const attribution = resolveCodexThreadAttribution(codexThreadMap, codexThreadId);
+          const thread = attribution ? conversationStore.getThread(attribution.ecoThreadId) : undefined;
+          const accountId = thread ? codexAccountIdForThread(thread) : undefined;
           if (!accountId) return;
           try {
-            const attribution = resolveCodexThreadAttribution(codexThreadMap, codexThreadId);
             if (!attribution || !conversationStore.getThread(attribution.ecoThreadId)) return;
             const role = normalizeTelemetryBillingRole(attribution.billingRole);
             const route = resolveRoleRoutesForThread(attribution.ecoThreadId).find(
@@ -3648,32 +4002,44 @@ app
         );
       },
       onCodexContextUpdated: (resolution) => {
-        void (async () => {
-          const modelId = resolution.context.modelId;
-          const catalogLimit =
-            resolution.providerId === "openai" && modelId
-              ? requireCodexAccountContextWindow(
-                  await getCodexModelCatalogService().listRuntimeModels(),
-                  modelId,
-                )
-              : undefined;
-          return contextMonitor.updateOccupied(
-            resolution.ecoThreadId,
-            resolution.billingRole,
-            resolution.contextOccupied,
-            {
-              limit: resolution.context.limit,
-              ...(modelId ? { modelId } : {}),
-              ...(catalogLimit !== undefined ? { catalogLimit } : {}),
-            },
-          );
-        })()
-          .then(() => contextScheduler.emitLiveFromMonitor(resolution.ecoThreadId))
-          .catch((error) => {
-            process.stderr.write(
-              `[eco-codex] context update failed thread=${resolution.ecoThreadId}: ${errorMessage(error)}\n`,
+        void applyCodexContextUpdate(resolution, {
+          monitor: contextMonitor,
+          scheduler: contextScheduler,
+          resolveModelLimit: async ({ threadId, role, providerId, modelId }) => {
+            if (providerId === "openai") {
+              return requireCodexAccountContextWindow(
+                await getCodexModelCatalogService().listRuntimeModels(),
+                modelId,
+              );
+            }
+            const routes = resolveCandidateModelDefaults(resolveRoleRoutesForThread(threadId)).filter(
+              (route) =>
+                route.providerId === providerId && route.modelId === modelId &&
+                normalizeTelemetryBillingRole(route.role) === role,
             );
-          });
+            if (routes.length !== 1) {
+              throw new Error(`无法唯一确定模型 ${providerId}/${modelId} 的上下文路由。`);
+            }
+            const route = routes[0]!;
+            const provider = providerStore.getProviderWithSecret(providerId);
+            if (!provider) throw new Error(`上下文统计所需的供应商 ${providerId} 已不存在。`);
+            const resolved = await pricingCache.resolveContextLimit(
+              route.baseUrl ?? provider.baseUrl,
+              modelId,
+              route.modelsDevMapping,
+              route.manualSpec?.contextTokens,
+              route.manualSpec?.maxOutputTokens,
+            );
+            if (!resolved.limitsResolved) {
+              throw new Error(`模型 ${providerId}/${modelId} 缺少已确认的上下文窗口配置。`);
+            }
+            return resolved.limit;
+          },
+        }).catch((error) => {
+          process.stderr.write(
+            `[eco-codex] context update failed thread=${resolution.ecoThreadId}: ${errorMessage(error)}\n`,
+          );
+        });
       },
       onCodexTurnPlanUpdated: ({ ecoThreadId, plan }) => {
         if (!conversationStore.getThread(ecoThreadId)) {
@@ -3759,6 +4125,7 @@ app
       noteUpcomingImageGenerationTool: (threadId, toolName, toolUseId) => {
         imageGenerationGateway.noteUpcomingTool(threadId, toolName, toolUseId);
         ttsGateway.noteUpcomingTool(threadId, toolName, toolUseId);
+        asrGateway.noteUpcomingTool(threadId, toolName, toolUseId);
       },
       reviewApproval: (threadId, request, tool) => reviewThreadToolApproval(threadId, request, tool, "codex"),
       injectCodexApprovalFeedback: async ({ ecoThreadId, codexThreadId, turnId, toolUseId, text }) => {
@@ -3775,9 +4142,9 @@ app
         if (phase === "closing" || phase === "closed") {
           throw new Error(`Codex approval feedback arrived after turn ingress closed (${phase}).`);
         }
-        const client = getCodexRuntimeClientForThread(codexThreadId);
+        const client = getOwnedCodexRuntimeClientForThread(codexThreadId);
         if (!client) {
-          throw new Error("Codex approval feedback cannot be delivered because Codex is not running.");
+          throw new Error("Codex approval feedback cannot be delivered because the active thread has no live runtime owner.");
         }
         await steerCodexTurn(client, {
           threadId: codexThreadId,
@@ -3896,6 +4263,11 @@ app
         },
       },
       emitLiveContext: (threadId) => contextScheduler.emitLiveFromMonitor(threadId),
+      onCompactionCompleted: (threadId) => {
+        void drainQueuedThreadFollowUpsAfterRun(threadId).catch((error) => {
+          process.stderr.write(`[eco] failed to drain follow-ups after compaction (${threadId}): ${errorMessage(error)}\n`);
+        });
+      },
       applySdkContextUsageBreakdown: (threadId, payload) => {
         contextScheduler.applySdkContextUsageBreakdown(threadId, payload);
       },
@@ -3903,7 +4275,7 @@ app
         const postTokens = extractCompactPostTokens(payload);
         emitContextCompactionStatus(threadId, {
           stage: "completed",
-          trigger: "auto",
+          trigger: isRecord(payload.compact_metadata) && payload.compact_metadata.trigger === "manual" ? "manual" : "auto",
           ...(postTokens !== undefined && { postTokens }),
         });
       },
@@ -3926,8 +4298,14 @@ app
       getTarget: id => requireBrowserHost().getSelectionTarget(id),
     });
     composerReferenceService = new ComposerReferenceService({
+      multiAgents: {
+        references: () => multiAgentsService.references(),
+        resolveReference: (threadId, configId, prompt) => multiAgentsService.resolveReference(threadId, configId, prompt),
+        disposeThread: threadId => multiAgentsService.disposeThread(threadId),
+      },
       todos: new ProjectTodoAgentService({
         store: projectTodoStore,
+        imageDirectory: path.join(app.getPath("userData"), "project-todo-images"),
         workspacePath: threadId => {
           const thread = conversationStore.getThread(threadId);
           if (!thread) throw new Error("待办工具的会话不存在或已删除。");
@@ -3938,6 +4316,8 @@ app
       selections: browserSelectionService,
       listThreads: (query, limit) => conversationStore.searchThreadReferences(query, limit),
       getThread: (id) => conversationStore.getThread(id),
+      listPlans: (query, limit) => conversationStore.searchPlanReferences(query, limit),
+      readPlan: (id) => conversationStore.getPlanReference(id),
       listSsh: () => sshBookmarkStore.list(),
       listBrowsers: () => requireBrowserHost().getState().allInstances,
       listCapabilities: resolveComposerCapabilitiesForThread,
@@ -3949,7 +4329,88 @@ app
       browserTool: (id, action, args, signal) =>
         requireBrowserHost().invokeReferencedBrowserTool(id, action, args, signal),
     });
-    contextReferenceGateway = new ContextReferenceMcpGateway(composerReferenceService);
+    multiAgentsService = new MultiAgentsService(new todoSqlite.DatabaseSync(dbPath), {
+      nativeAgentKeys: threadId => {
+        const thread = conversationStore.getThread(threadId);
+        const config = thread && ensureThreadRuntimeConfig(thread).runtimeConfig;
+        const snapshot = config ? resolveThreadOrchestrationSnapshot(getModelSettingsSnapshot(), config) : undefined;
+        return listPlanDelegationAgents(snapshot).map(agent => agent.agentKey);
+      },
+      thread: id => conversationStore.getThread(id),
+      busy: id => activeRunRuntimeState.hasRun(id) || threadRunPreparations.has(id),
+      latestAttempt: id => conversationStore.listRunAttempts(id).at(-1),
+      start: (request, threadId, title, baseline) => startNewThread(request, { threadId, title, multiAgentsBaseline: baseline }),
+      resume: async (conversationId, text, clientCommandId) => {
+        const memberRun = multiAgentsService.forThread(conversationId).find(run => run.tasks.some(task => task.threadId === conversationId));
+        if (memberRun) {
+          if (activeRunRuntimeState.hasRun(conversationId) || threadRunPreparations.has(conversationId)) throw new Error("成员仍在运行，请等待本次执行结束再返工。");
+          const thread = conversationStore.getThread(conversationId);
+          if (thread?.status === "awaiting_plan") throw new Error("成员有待批准计划，请先打开成员会话处理。");
+          const hasBinding = thread?.coreKind === "claude" ? Boolean(conversationStore.getSdkSession(conversationId)?.sessionId) : Boolean(conversationStore.getThreadCoreSession(conversationId)?.externalSessionId);
+          if (!hasBinding) throw new Error("成员的 Harness 会话绑定缺失，无法确认在原会话返工。请打开成员会话检查。");
+          const memberTask = memberRun.tasks.find(task => task.threadId === conversationId)!;
+          const member = memberRun.config.members.find(member => member.id === memberTask.memberId)!;
+          const accepted = conversationStore.conversationV2().sendMessage({ principalId: "eco-multi-agents", conversationId, clientCommandId, text });
+          return startThreadContinuation({ threadId: conversationId, prompt: text, runtimeConfigInput: member.runtimeConfig, v2AcceptedMessageIds: [accepted.messageId], allowWhileQueuePaused: true, requireResumeForInterrupted: true });
+        }
+        const accepted = conversationStore.conversationV2().sendMessage({ principalId: "eco-multi-agents", conversationId, clientCommandId, text });
+        const delivery = await scheduleAcceptedConversationMessage({ ...accepted, text });
+        if (delivery.state === "unknown") throw new Error(delivery.message || "主代理消息投递未确认，请检查会话后手动恢复。");
+        return accepted;
+      },
+      cancel: async id => {
+        const thread = conversationStore.getThread(id);
+        if (!thread) return;
+        threadFollowUpQueueControl.stopped(id);
+        threadRunPreparations.cancel(id);
+        activeRunRuntimeState.abortRun(id, "Multi-Agents stopped by user");
+        if (thread.coreKind) await threadRuntimeCoordinator.cancel(thread.coreKind, id);
+        cancelPlanApprovalsForThreadKeepPending(id, "Multi-Agents stopped by user");
+      },
+      cancelNotifications: (threadId, runId) => {
+        if (!conversationStore.getThread(threadId)) return;
+        const queued = conversationStore.listThreadFollowUps(threadId, { statuses: ["queued"] });
+        if (!queued.length) return;
+        const v2 = conversationStore.conversationV2();
+        const messageIds = new Set([
+          ...v2.listMessageIdsByCommandPrefix(threadId, "eco-multi-agents", `${runId}:results:`),
+          ...v2.listMessageIdsByCommandPrefix(threadId, "eco-multi-agents", `${runId}:resume:`),
+        ]);
+        for (const row of queued) {
+          if (!row.conversationMessageId || !messageIds.has(row.conversationMessageId)) continue;
+          const cancelled = conversationStore.cancelThreadFollowUp(threadId, row.id);
+          if (!cancelled) continue;
+          if (editingThreadFollowUpByThread.get(threadId) === row.id) editingThreadFollowUpByThread.delete(threadId);
+          emitThreadFollowUpEvent(cancelled, "thread.follow_up.cancelled", "协作已停止，取消排队的协作消息。");
+        }
+        releaseFollowUpQueuePauseWhenEmpty(threadId);
+      },
+      changed: threadId => desktopEventCenter.publishThreadLiveEvent({ threadId, type: MULTI_AGENTS_CHANGED, message: "", role: "system", stream: false }),
+      validateMember: config => {
+        if (config.mode !== "sessions") return;
+        const settings = getModelSettingsSnapshot();
+        for (const member of config.members) {
+          if (member.coreKind === "acp") {
+            if (member.runtimeConfig.antigravityAccountId) throw new Error("Antigravity Google sign-in requires an interactive conversation.");
+            if (!member.runtimeConfig.cursorModelId?.trim()) throw new Error(`${member.name}: 请选择 Cursor 模型。`);
+            continue;
+          }
+          member.runtimeConfig = materializeThreadRuntimeConfig(settings, member.runtimeConfig);
+          const mainModel = member.runtimeConfig.resolvedOrchestrationSnapshot?.mainAgent.modelRef;
+          if (mainModel && isCodexLoginProvider(mainModel.providerId, settings.providers)) {
+            if (member.coreKind !== "codex") throw new Error(`${member.name}: ChatGPT Login 需要使用 Codex Harness。`);
+            if (!mainModel.accountId) throw new Error(`${member.name}: 必须选择具体的 ChatGPT Login 账号。`);
+          }
+          assertThreadCodexLoginSubagents(member.coreKind, settings, member.runtimeConfig);
+          const routes = roleRoutesForThreadConfig(settings, member.runtimeConfig);
+          const available = resolveRuntimeConfigForThreadConfig(settings, member.runtimeConfig, routes);
+          if (!available.ok) throw new Error(`${member.name}: ${available.reason}`);
+        }
+      },
+    });
+    multiAgentsService.start();
+    app.once("will-quit", () => multiAgentsService.close());
+    contextReferenceGateway = new ContextReferenceMcpGateway(composerReferenceService, multiAgentsService);
     modelManagementService = new ModelManagementService({
       listProviders: () => getModelSettingsSnapshot().providers,
       modelSource: id => isBuiltInCodexCatalogProvider(id) ? "codex_catalog" : id === "eco-coding-chatgpt" ? "chatgpt_catalog" : "provider",
@@ -3988,7 +4449,7 @@ app
       },
     });
     modelManagementGateway = new ModelManagementMcpGateway(modelManagementService);
-    registerIpcHandlers();
+    await registerIpcHandlers();
     schedulingService.start();
     if (centerServerClient.getSnapshot().settings.enabled) {
       void centerServerClient.start();
@@ -4013,24 +4474,21 @@ app
       await createMainWindow();
     }
     logStartupStage("main-window.ready");
-    // The Cursor ACP probe spawns `agent acp` and runs a JSON-RPC handshake with it
-    // (~1.4s of subprocess + main-process work). It only repairs a stale "Cursor ACP
-    // enabled" setting, and the use-time path re-probes through
-    // assertAcpCursorRunnableForMain, so it runs after the window is up: measuring
-    // showed that overlapping it with startup only moved the cost downstream.
-    void reconcileAcpCursorAgainstProbe().catch((error: unknown) => {
-      logEcoDiag("acp-cursor.startup-reconcile-failed", { error: errorMessage(error) });
-    });
     desktopUpdateService.start();
-    // Skill materials only when capability is ON (no CDP / no session inject at boot).
-    if (browserSettingsStore.get().agentIntegrationEnabled) {
-      void ensureClaudeUserEcoAgentBrowserSkill().catch((error) => {
-        process.stderr.write(
-          `[eco-browser] skill ensure failed: ${error instanceof Error ? error.message : String(error)}\n`,
-        );
-      });
-    }
+    // Browser skills now load from the packaged plugin; remove only historical managed copies.
+    void cleanupLegacyClaudeBrowserSkills().catch((error) => {
+      process.stderr.write(
+        `[eco-browser] legacy skill cleanup failed: ${error instanceof Error ? error.message : String(error)}\n`,
+      );
+    });
     desktopInitializationComplete = true;
+    void initialDesktopRendererReady.then(() => {
+      try {
+        desktopUpdateInstallMonitor.complete(app.getVersion());
+      } catch (error) {
+        process.stderr.write(`[eco-updater] Could not notify update monitor: ${errorMessage(error)}\n`);
+      }
+    });
 
     // On Windows/Linux a deep link that cold-started the app arrives via argv
     // (the "open-url" event only fires for an already-running instance). Seed
@@ -4130,8 +4588,8 @@ installApplicationShutdownHook(
       }
       emitThreadEvent(threadId, type, message, "system");
     },
-    stopAllBackgroundTasks: () => {
-      backgroundTerminalTaskRegistry.stopAllRunning();
+    stopAllBackgroundTasks: async () => {
+      await backgroundTerminalTaskRegistry.stopAllRunning();
     },
     killAllInteractiveTerminals: () => {
       interactiveTerminalManager.killAll();
@@ -4146,6 +4604,7 @@ installApplicationShutdownHook(
       ttsReadAloud?.close();
       await imageGenerationGateway?.close();
       await ttsGateway?.close();
+      await asrGateway?.close();
     },
     closeImageViewGateway: async () => {
       await imageViewGateway?.close();
@@ -4171,8 +4630,13 @@ installApplicationShutdownHook(
     closeOpenAIAccountService: async () => {
       await moriAssistantHost?.close();
       moriAssistantHost = undefined;
+      await wechatMcpGateway?.close();
+      wechatMcpGateway = undefined;
       openaiAccountAssistant?.dispose();
       openaiAccountAssistant = undefined;
+      await openaiAccountBrowser?.dispose();
+      openaiAccountBrowser = undefined;
+      await codexTerminalSessions.dispose();
       await openaiAccountService?.dispose();
       openaiAccountService = undefined;
     },
@@ -4218,22 +4682,8 @@ installApplicationShutdownHook(
 );
 
 function getModelSettingsSnapshot(): ModelSettingsSnapshot {
-  // Check if OpenAI auth.json exists in CODEX_HOME (synchronous check)
-  let openAiAccountActive = false;
-  try {
-    const authJsonPath = path.join(app.getPath("userData"), "codex", "auth.json");
-    openAiAccountActive = existsSync(authJsonPath);
-  } catch {
-    /* app not ready yet */
-  }
-  const chatGptSubscriptionModelId = getChatGptModelCatalogService().getLoadedDefaultModelId();
-  const codexAuthModel = workflowSettingsStore.getCodexAuthModel();
   return {
-    ...mergeAgentRegistrySettings(providerStore.getSettings(), agentOrchestrationStore, {
-      openAiAccountActive,
-      ...(chatGptSubscriptionModelId ? { chatGptSubscriptionModelId } : {}),
-      ...(codexAuthModel ? { codexAuthModel } : {}),
-    }),
+    ...mergeAgentRegistrySettings(providerStore.getSettings(), agentOrchestrationStore),
     mcpSettings: mcpStore.getSettings(),
   };
 }
@@ -4333,7 +4783,7 @@ function getCodexModelCatalogService(): CodexRemoteModelCatalogService {
   if (!codexModelCatalogService) {
     codexModelCatalogService = new CodexRemoteModelCatalogService({
       cachePath: resolveCodexModelCatalogCachePath(app.getPath("userData")),
-      onContextWindowsChanged: () => scheduleCodexGlobalRuntimeRefresh(),
+      onContextWindowsChanged: () => scheduleCodexGlobalRuntimeRefresh("codex_catalog_context_windows_changed"),
       // Chromium net stack honors OS system proxy (Clash / PAC / etc.); Node fetch does not.
       fetchImpl: net.fetch.bind(net) as typeof fetch,
     });
@@ -4344,10 +4794,7 @@ function getCodexModelCatalogService(): CodexRemoteModelCatalogService {
 function codexCatalogCandidateViews(models: readonly CodexCatalogModelView[]): CandidateModelView[] {
   const timestamps = new Date().toISOString();
   return models.map((model, index) => ({
-    id: `cand-openai-${model.modelId
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/(^-|-$)/g, "")}`,
+    id: codexCatalogCandidateId(model.modelId),
     providerId: "openai",
     modelId: model.modelId,
     displayName: model.displayName,
@@ -4365,14 +4812,7 @@ function codexCatalogCandidateViews(models: readonly CodexCatalogModelView[]): C
 
 /** True when the provider id is the virtual Codex Auth provider rather than a user-created OpenAI provider. */
 function isBuiltInCodexCatalogProvider(providerId: string): boolean {
-  if (providerId !== "openai") {
-    return false;
-  }
-  const stored = providerStore.listProviders().find((provider) => provider.id === providerId);
-  if (!stored) {
-    return true;
-  }
-  return stored.authMethod === "auth_json" && !stored.hasApiKey;
+  return isCodexLoginProvider(providerId, providerStore.listProviders());
 }
 
 async function codexModelCatalogSnapshot(): Promise<CodexModelCatalogSnapshot> {
@@ -4383,8 +4823,10 @@ async function codexModelCatalogSnapshot(): Promise<CodexModelCatalogSnapshot> {
 
 function listCodexCatalogRoutesFromSettings(): CodexGatewayCatalogRoute[] {
   const settings = getModelSettingsSnapshot();
+  const workflow = workflowSettingsStore.get();
   const refs = [
-    ...settings.mainAgentConfigs.map((config) => config.modelRef),
+    ...[workflow.defaultOrchestrationSelection, ...Object.values(workflow.harnessSelections ?? {})]
+      .flatMap((selection) => selection?.mainModel ? [selection.mainModel] : []),
     ...settings.subagentOrchestrations.flatMap((orchestration) =>
       orchestration.agents.map((agent) => agent.modelRef),
     ),
@@ -4432,9 +4874,9 @@ function collectCodexCatalogRoutesFromModelRefs(
   const providerById = new Map(providers.map((provider) => [provider.id, provider]));
   return refs.flatMap((ref) => {
     const providerId = ref.providerId.trim();
-    const candidate = ref.candidateModelId
-      ? providerStore.listCandidateModels(providerId).find((model) => model.id === ref.candidateModelId)
-      : undefined;
+    const candidate = providerStore.listCandidateModels(providerId).find((model) =>
+      ref.candidateModelId ? model.id === ref.candidateModelId : model.modelId === ref.modelId);
+    if (ref.candidateModelId && !candidate && !isBuiltInCodexCatalogProvider(providerId) && providerId !== "eco-coding-chatgpt") return [];
     const modelId = (candidate?.modelId || ref.modelId).trim();
     const manualSpec = mergeRouteManualSpec(candidate?.manualSpec, ref.manualSpec);
     const provider = providerById.get(providerId);
@@ -4445,7 +4887,8 @@ function collectCodexCatalogRoutesFromModelRefs(
       {
         providerId,
         modelId,
-        apiCompat: resolveUpstreamApiCompat(ref.apiCompat, provider.apiCompat),
+        ...(candidate ? { candidateModelId: candidate.id } : {}),
+        apiCompat: resolveUpstreamApiCompat(candidate?.apiCompat ?? ref.apiCompat, provider.apiCompat),
         displayName: `${provider.name} / ${modelId}`,
         ...(manualSpec
           ? {
@@ -4533,6 +4976,67 @@ function ensureThreadRuntimeConfig(thread: ThreadSummary): ThreadSummary {
   return thread;
 }
 
+function threadModelReferenceIsAvailable(model: import("../shared/agent-orchestration").ModelRef): boolean {
+  const source = candidateModelRouteSource();
+  const provider = providerStore.listProviders().find((entry) => entry.id === model.providerId);
+  if (!source.isBuiltInCodexProvider(model.providerId) && (!provider || !provider.enabled)) {
+    return false;
+  }
+  if (
+    provider?.authMethod === "chatgpt_subscription" &&
+    model.accountId &&
+    chatgptSubscriptionService &&
+    !chatgptSubscriptionService.listAccounts().some((account) => account.accountId === model.accountId)
+  ) {
+    return false;
+  }
+  const candidateModelId = model.candidateModelId?.trim();
+  const catalogSelection =
+    (source.isBuiltInCodexProvider(model.providerId) && candidateModelId === codexCatalogCandidateId(model.modelId)) ||
+    (source.isChatGptSubscriptionProvider(model.providerId) && (
+      candidateModelId === chatGptCatalogCandidateId(model.modelId) ||
+      candidateModelId === `account:${encodeURIComponent(model.providerId)}:${encodeURIComponent(model.modelId)}`
+    ));
+  if (candidateModelId && !catalogSelection) {
+    const candidate = providerStore.listCandidateModels(model.providerId).find((entry) => entry.id === candidateModelId);
+    if (!candidate || candidate.modelId.trim() !== model.modelId.trim()) {
+      return false;
+    }
+  }
+  return isCandidateModelReferenceAvailable(model, source);
+}
+
+function repairThreadRuntimeConfigReferences(thread: ThreadSummary): ThreadSummary {
+  const config = thread.runtimeConfig;
+  if (!config || thread.status === "running" || thread.status === "queued") {
+    return thread;
+  }
+  const settings = getModelSettingsSnapshot();
+  const workflow = workflowDefaultsForThreadHarness(settings, thread.coreKind);
+  const repaired = pruneThreadRuntimeConfigReferences(
+    settings,
+    config,
+    threadModelReferenceIsAvailable,
+    workflow,
+  );
+  if (JSON.stringify(normalizeThreadRuntimeConfig(config)) === JSON.stringify(repaired)) {
+    return thread;
+  }
+  conversationStore.saveThreadRuntimeConfig(thread.id, repaired, { touchUpdatedAt: false });
+  return { ...thread, runtimeConfig: repaired };
+}
+
+async function repairThreadRuntimeConfigReferencesForDisplay(thread: ThreadSummary): Promise<ThreadSummary> {
+  if (thread.runtimeConfig && !chatgptSubscriptionService && JSON.stringify(thread.runtimeConfig).includes('"providerId":"eco-coding-chatgpt"')) {
+    try {
+      await getChatGptSubscriptionService();
+    } catch {
+      // The provider's local account state is optional for non-OAuth routes.
+    }
+  }
+  return repairThreadRuntimeConfigReferences(thread);
+}
+
 function parseThreadRuntimeConfigInput(value: unknown): ThreadRuntimeConfig {
   if (!isThreadRuntimeConfig(value)) {
     throw new Error("Invalid thread runtime configuration.");
@@ -4540,15 +5044,56 @@ function parseThreadRuntimeConfigInput(value: unknown): ThreadRuntimeConfig {
   return normalizeThreadRuntimeConfig(value);
 }
 
+function workflowDefaultsForThreadHarness(
+  settings: ModelSettingsSnapshot,
+  coreKind: string | undefined,
+) {
+  const { defaultOrchestrationSelection, harnessSelections, ...defaults } = workflowSettingsStore.get();
+  if (!coreKind) return { ...defaults, ...(defaultOrchestrationSelection ? { defaultOrchestrationSelection } : {}) };
+  const selection = resolveHarnessOrchestrationSelection(coreKind, settings, {
+    harnessSelections,
+    orchestrationSelection: defaultOrchestrationSelection,
+  });
+  return { ...defaults, ...(selection ? { defaultOrchestrationSelection: selection } : {}) };
+}
+
+function buildTaskRuntimeDefaults(
+  coreKind: import("@eco/runtime/core-runtime").CoreKind,
+  workspacePath?: string,
+): ThreadRuntimeConfig {
+  const settings = getModelSettingsSnapshot();
+  const workflow = workflowDefaultsForThreadHarness(settings, coreKind);
+  const project = workspacePath ? projectOrchestrationSettingsStore.get(workspacePath) : undefined;
+  if (coreKind === "acp") {
+    const rawWorkflow = workflowSettingsStore.get();
+    const useAntigravity = rawWorkflow.defaultAcpAgentId === "antigravity" && Boolean(rawWorkflow.defaultAntigravityAccountId);
+    const cursorModelId = project?.cursorModelId === undefined ? workflow.acpCursorModelId : project.cursorModelId;
+    return buildAcpThreadRuntimeConfig({
+      ...(useAntigravity
+        ? { antigravityAccountId: rawWorkflow.defaultAntigravityAccountId! }
+        : cursorModelId ? { cursorModelId } : {}),
+      ...(workflow.defaultBashReviewMode ? { bashReviewMode: workflow.defaultBashReviewMode } : {}),
+      ...(workflow.defaultAuxiliaryModel ? { auxiliaryModel: workflow.defaultAuxiliaryModel } : {}),
+      ...(workflow.defaultApprovalModel ? { approvalModel: workflow.defaultApprovalModel } : {}),
+      ...(workflow.defaultVisionModel ? { visionModel: workflow.defaultVisionModel } : {}),
+      ...(workflow.mcpServersEnabled ? { mcpServersEnabled: workflow.mcpServersEnabled } : {}),
+      ...(workflow.integrationsEnabled ? { integrationsEnabled: workflow.integrationsEnabled } : {}),
+    });
+  }
+  const selection = project && resolveHarnessOrchestrationSelection(coreKind, settings, project);
+  return buildThreadRuntimeConfigFromDefaults({
+    settings,
+    workflowDefaults: { ...workflow, sessionMode: "agent" },
+    ...(selection ? { orchestrationSelection: selection } : {}),
+    mcpServers: mcpStore.listServers(),
+  });
+}
+
 /**
  * Materialize component selection + resolved snapshot for persistence.
  * Callers that only change bashReviewMode while a snapshot already exists should
  * keep the existing snapshot instead of re-resolving.
  */
-function getDefaultOrchestrationSelection(): OrchestrationSelection | undefined {
-  return workflowSettingsStore.get().defaultOrchestrationSelection;
-}
-
 function materializeThreadRuntimeConfig(
   settings: ModelSettingsSnapshot,
   config: ThreadRuntimeConfig,
@@ -4560,11 +5105,57 @@ function resolveContinueThreadRuntimeConfig(
   settings: ModelSettingsSnapshot,
   existing: ThreadRuntimeConfig | undefined,
   incoming: ThreadRuntimeConfig,
+  coreKind: string | undefined,
 ): ThreadRuntimeConfig {
-  return resolveThreadRuntimeConfigUpdate(settings, existing, incoming);
+  const fallbacks = workflowDefaultsForThreadHarness(settings, coreKind);
+  const cleaned = pruneThreadRuntimeConfigReferences(
+    settings,
+    incoming,
+    threadModelReferenceIsAvailable,
+    fallbacks,
+  );
+  const config = resolveThreadRuntimeConfigUpdate(settings, existing, cleaned);
+  assertThreadCodexLoginSubagents(coreKind, settings, config);
+  return pruneThreadRuntimeConfigReferences(settings, config, threadModelReferenceIsAvailable, fallbacks);
+}
+
+function assertHarnessOrchestrationSelection(
+  coreKind: string,
+  settings: ModelSettingsSnapshot,
+  selection: OrchestrationSelection,
+): void {
+  const { resolvedOrchestrationSnapshot: snapshot } = materializeThreadOrchestrationSnapshot(settings, selection);
+  assertCodexLoginSubagentPolicy({
+    coreKind,
+    snapshot,
+    routes: runtimeRoleRoutesFromOrchestrationSnapshot(snapshot),
+    isCodexLoginProvider: isBuiltInCodexCatalogProvider,
+  });
+}
+
+function assertThreadCodexLoginSubagents(
+  coreKind: string | undefined,
+  settings: ModelSettingsSnapshot,
+  config: ThreadRuntimeConfig,
+): void {
+  const snapshot = resolveThreadOrchestrationSnapshot(settings, config);
+  if (!snapshot) throw new Error("找不到线程编排快照，请重新选择完整组合。");
+  assertCodexLoginSubagentPolicy({
+    coreKind,
+    snapshot,
+    routes: runtimeRoleRoutesFromOrchestrationSnapshot(snapshot, config.mainAgentModelOverride),
+    isCodexLoginProvider: isBuiltInCodexCatalogProvider,
+  });
 }
 
 function roleRoutesForThreadConfig(
+  settings: ModelSettingsSnapshot,
+  config: ThreadRuntimeConfig,
+): RuntimeRoleRouteConfig[] {
+  return resolveCandidateModelDefaults(rawRoleRoutesForThreadConfig(settings, config));
+}
+
+function rawRoleRoutesForThreadConfig(
   settings: ModelSettingsSnapshot,
   config: ThreadRuntimeConfig,
 ): RuntimeRoleRouteConfig[] {
@@ -4572,34 +5163,23 @@ function roleRoutesForThreadConfig(
   if (!snapshot) {
     throw new Error("找不到线程编排快照，请重新选择完整组合。");
   }
-  return resolveCandidateModelDefaults(
-    runtimeRoleRoutesFromOrchestrationSnapshot(snapshot, config.mainAgentModelOverride),
-  );
+  return runtimeRoleRoutesFromOrchestrationSnapshot(snapshot, config.mainAgentModelOverride);
 }
 
 function resolveCandidateModelDefaults(routes: readonly RuntimeRoleRouteConfig[]): RuntimeRoleRouteConfig[] {
-  return routes.map((route) => {
-    if (!route.candidateModelId) {
-      return route;
-    }
-    const candidate = providerStore
-      .listCandidateModels(route.providerId)
-      .find((entry) => entry.id === route.candidateModelId);
-    if (!candidate) {
-      return route;
-    }
-    const manualSpec = mergeRouteManualSpec(candidate.manualSpec, route.manualSpec);
-    return {
-      ...route,
-      modelId: candidate.modelId || route.modelId,
-      ...(route.modelsDevMapping
-        ? { modelsDevMapping: route.modelsDevMapping }
-        : candidate.modelsDevMapping
-          ? { modelsDevMapping: candidate.modelsDevMapping }
-          : {}),
-      ...(manualSpec ? { manualSpec } : {}),
-    };
-  });
+  return resolveCandidateModelRouteDefaults(routes, candidateModelRouteSource());
+}
+
+function candidateModelRouteSource() {
+  return {
+    isBuiltInCodexProvider: isBuiltInCodexCatalogProvider,
+    isChatGptSubscriptionProvider: (providerId: string) =>
+      providerId === "eco-coding-chatgpt" &&
+      providerStore
+        .listProviders()
+        .some((provider) => provider.id === providerId && provider.authMethod === "chatgpt_subscription"),
+    listCandidateModels: (providerId: string) => providerStore.listCandidateModels(providerId),
+  };
 }
 
 function mergeRouteManualSpec(
@@ -4644,7 +5224,8 @@ function resolveRuntimeConfigForThreadId(
   optionsOverride?: { requireCompleteCodingRoutes?: boolean },
 ): RuntimeConfigResolution {
   const settings = getModelSettingsSnapshot();
-  const thread = conversationStore.getThread(threadId);
+  const storedThread = conversationStore.getThread(threadId);
+  const thread = storedThread ? repairThreadRuntimeConfigReferences(storedThread) : undefined;
   if (!thread) {
     throw new Error("Thread was not found.");
   }
@@ -4652,6 +5233,7 @@ function resolveRuntimeConfigForThreadId(
   if (!config) {
     throw new Error("Thread runtime configuration is missing.");
   }
+  assertThreadCodexLoginSubagents(thread.coreKind, settings, config);
   return resolveThreadRuntimeConfig(
     settings,
     providerStore.listProvidersWithSecrets(),
@@ -4730,8 +5312,22 @@ function resolveAgentRuntimeConfigForThread(thread: ThreadSummary): EcoAgentRunt
   if (!snapshot) {
     return undefined;
   }
+  assertThreadCodexLoginSubagents(thread.coreKind, settings, runtimeConfig);
   const systemPromptPreset = resolveMainAgentSystemPromptPreset(snapshot, runtimeConfig);
-  const config = orchestrationConfigFromSnapshot(snapshot);
+  const savedConfig = orchestrationConfigFromSnapshot(snapshot);
+  const resolveModelRef = (modelRef: import("../shared/agent-orchestration").ModelRef, role: RuntimeAgentRole): import("../shared/agent-orchestration").ModelRef => {
+    const route = resolveCandidateModelDefaults([{ ...modelRef, role }])[0]!;
+    const { candidateModelId: _savedCandidateId, ...ref } = modelRef;
+    return { ...ref, modelId: route.modelId,
+      ...(route.candidateModelId ? { candidateModelId: route.candidateModelId } : {}),
+      ...(route.apiCompat ? { apiCompat: route.apiCompat } : {}),
+    };
+  };
+  const config = {
+    ...savedConfig,
+    mainAgent: { ...savedConfig.mainAgent, modelRef: resolveModelRef(savedConfig.mainAgent.modelRef, "main") },
+    agents: savedConfig.agents.map((agent) => ({ ...agent, modelRef: resolveModelRef(agent.modelRef, agent.agentKey) })),
+  };
   const resolved: EcoAgentRuntimeConfig = {
     templates: settings.agentTemplates,
     orchestration:
@@ -4832,6 +5428,13 @@ function assertPlanResolutionContextCurrent(threadId: string, frozenContext: Rec
   }
 }
 
+function readConversationFeedRequestIds(value: unknown): string[] {
+  if (!Array.isArray(value) || value.length > 256 || value.some(id => typeof id !== "string" || id.length > 512)) {
+    throw new Error("Invalid Feed request scope.");
+  }
+  return value as string[];
+}
+
 function registerDesktopCommand<Args extends unknown[], Result>(
   channel: IpcChannel,
   handler: (...args: Args) => Result | Promise<Result>,
@@ -4880,6 +5483,7 @@ function resolveImageGenerationArtifactImage(payload: unknown): {
   const artifact = imageGenerationStore.getArtifact(payload.artifactId);
   const image = artifact.images[payload.imageIndex as number];
   if (!image) throw new Error("图片产物索引不存在。");
+  if (image.libraryImageId) return { image, resolvedPath: imageLibraryStore.resolveOriginal(image.libraryImageId) };
   const candidates = [image.absolutePath, path.resolve(artifact.workspacePath, image.relativePath)];
   const resolvedPath = candidates.find((candidate) => existsSync(candidate));
   if (!resolvedPath) throw new Error("图片文件已不存在。");
@@ -4912,74 +5516,87 @@ function mainText(
   return translateCatalog(currentAppLocale(), key, variables);
 }
 
-/**
- * Env for the Cursor ACP child. When the user configured a Cursor API key
- * (headless / no browser login), inject CURSOR_API_KEY; merged over
- * process.env so HOME/PATH-based executable resolution still works.
- */
-function acpCursorSpawnEnv(): NodeJS.ProcessEnv | undefined {
-  const apiKey = workflowSettingsStore.get().acpCursorApiKey?.trim();
-  if (!apiKey) return undefined;
-  return { ...process.env, CURSOR_API_KEY: apiKey };
+function isCursorOAuthAccountId(id: string): boolean {
+  return /^cursor-oauth-[a-f0-9-]{36}$/u.test(id);
 }
 
-async function probeAcpCursorForMain(): Promise<AcpCursorProbeResult> {
-  const env = acpCursorSpawnEnv();
-  return probeAcpCursorAvailability({
-    resolveExecutable: () => resolveCursorAgentExecutable(),
-    executableExists: (candidate) => existsSync(candidate),
-    handshake: () => handshakeAcpCursor(env ? { env } : {}),
+function cursorBrowserAccountId(id: string): string {
+  return isCursorOAuthAccountId(id) ? id : `cursor-web:${encodeURIComponent(id)}`;
+}
+
+const cursorAccountProxy = new CursorAccountProxy();
+
+const codexTerminalSessions = new CodexTerminalSessions({
+  dataDir: () => app.getPath("userData"),
+  executable: resolveCodexExecutable,
+  accountTokens: async (id, previousToken) =>
+    (await getOpenAIAccountService()).getExternalChatGptTokens(id, previousToken),
+  proxyRoute: async (id) => cursorAccountProxy.route(
+    await (await getOpenAIAccountService()).getAccountProxyConfig(id),
+    resolveSystemProxyResolution,
+  ),
+});
+
+function closeCodexTerminalAfterLogin(accountId: string): void {
+  void codexTerminalSessions.close(accountId).catch(error => {
+    console.error("[codex-terminal] Failed to stop the previous login session", error);
   });
 }
 
-function acpCursorUnavailableMessage(probe: AcpCursorProbeResult): string {
-  if (probe.available) {
-    return mainText("native.cursorUnavailable");
-  }
-  if (probe.reasonKey === "handshakeFailed") {
-    const detail = probe.detail?.trim() ? `: ${probe.detail.trim()}` : "";
-    return mainText("native.cursorModelsUnavailable", { detail });
-  }
-  return mainText("native.cursorUnavailable");
+function cursorProxyRoute(proxy: OpenAIAccountProxyConfig = { mode: "system" }): Promise<AccountProxyRoute> {
+  return cursorAccountProxy.route(proxy, () => session.defaultSession.resolveProxy("https://api2.cursor.sh"));
 }
 
-async function assertAcpCursorRunnableForMain(): Promise<void> {
-  const probe = await probeAcpCursorForMain();
-  assertAcpCursorRunnable({
-    probe,
-    unavailableMessage: acpCursorUnavailableMessage(probe),
-  });
+function cursorProxyEnv(proxy: OpenAIAccountProxyConfig = { mode: "system" }): Promise<NodeJS.ProcessEnv> {
+  return cursorProxyRoute(proxy).then((route) => route.env);
 }
 
-async function reconcileAcpCursorAgainstProbe(probe?: AcpCursorProbeResult): Promise<void> {
-  const current = workflowSettingsStore.get();
-  const resolved = probe ?? (await probeAcpCursorForMain());
-  if (resolved.available) {
-    return;
-  }
-  const shouldClear = current.acpAgentsEnabled?.cursor === true || current.defaultCoreKind === "acp";
-  if (!shouldClear) {
-    return;
-  }
-  const patch = reconcileAcpCursorEnabled(
-    definedProps({
-      acpCursorEnabled: true,
-      defaultCoreKind: current.defaultCoreKind,
-      probe: resolved,
-    }),
+function antigravityProxyRoute(
+  profile: import("../shared/ipc").AntigravityAccountInput,
+): Promise<AccountProxyRoute> {
+  return cursorAccountProxy.route(
+    { mode: profile.proxyMode, ...(profile.proxyUrl ? { proxyUrl: profile.proxyUrl } : {}) },
+    () => session.defaultSession.resolveProxy("https://daily-cloudcode-pa.googleapis.com/"),
   );
-  if (!patch) {
-    return;
+}
+
+const cursorOAuthCredentials = new CursorOAuthCredentials({
+  read: (id) => {
+    const credential = cursorApiKeyStore.credentialForAccount(id);
+    if (credential.kind !== "oauth") throw new Error("该 Cursor 账号使用 API Key。");
+    return credential;
+  },
+  decode: (encrypted) => safeStorage.decryptString(Buffer.from(encrypted, "base64")),
+  encode: (raw) => safeStorage.encryptString(raw).toString("base64"),
+  renew: async (credential, refreshToken) => {
+    const env = await cursorProxyEnv(credential.proxy);
+    return withUpstreamProxyFetch(env.HTTPS_PROXY, fetch, (fetcher) => renewCursorOAuthToken(fetcher, refreshToken));
+  },
+  replace: (current, encrypted, expiry) => cursorApiKeyStore.replaceOAuthCredential(current, encrypted, expiry),
+});
+
+async function cursorCredentialRoute(credential: CursorCredential | undefined): Promise<AccountProxyRoute | undefined> {
+  if (!credential) return undefined;
+  const route = await cursorProxyRoute(credential.proxy);
+  if (credential.kind === "apiKey") {
+    return {
+      ...route,
+      env: { ...route.env, CURSOR_API_KEY: credential.value, CURSOR_AUTH_TOKEN: undefined, AGENT_CLI_CREDENTIAL_STORE: "memory" },
+    };
   }
-  const next: typeof current = {
-    ...current,
-    ...(patch.defaultCoreKind !== undefined ? { defaultCoreKind: patch.defaultCoreKind } : {}),
+  return {
+    ...route,
+    env: {
+      ...route.env,
+      CURSOR_API_KEY: undefined,
+      CURSOR_AUTH_TOKEN: await cursorOAuthCredentials.accessToken(credential.accountId),
+      AGENT_CLI_CREDENTIAL_STORE: "memory",
+    },
   };
-  delete next.acpAgentsEnabled;
-  if (patch.defaultCoreKind === "claude") {
-    delete next.defaultAcpAgentId;
-  }
-  workflowSettingsStore.save(next);
+}
+
+async function cursorCredentialEnv(credential: CursorCredential | undefined): Promise<NodeJS.ProcessEnv> {
+  return (await cursorCredentialRoute(credential))?.env ?? {};
 }
 
 function localizeExpectedIpcError(error: unknown): unknown {
@@ -5086,6 +5703,7 @@ async function approveThreadPlan(payload: unknown) {
   const request = parseThreadApprovePlanPayload(payload);
   const { threadId } = request;
   requireConversationV2Thread(threadId);
+  conversationStore.assertPlanApprovalNotHandedOff(threadId);
   return executePlanResolutionCommand(
     {
       principalId: request.principalId,
@@ -5104,7 +5722,10 @@ async function approveThreadPlan(payload: unknown) {
       freezeContext: () => buildPlanResolutionFrozenContext(threadId),
       execute: async (frozenContext, checkpoint) => {
         assertPlanResolutionContextCurrent(threadId, frozenContext);
-        const approvalThread = conversationStore.getThread(threadId);
+        const storedApprovalThread = conversationStore.getThread(threadId);
+        const approvalThread = storedApprovalThread
+          ? await repairThreadRuntimeConfigReferencesForDisplay(storedApprovalThread)
+          : undefined;
         if (!approvalThread) {
           throw new Error("Thread was not found.");
         }
@@ -5118,6 +5739,21 @@ async function approveThreadPlan(payload: unknown) {
             : undefined;
         })();
         const delegationAgents = listPlanDelegationAgents(approvalSnapshot);
+        if (request.executionTarget?.kind === "multi_agents") {
+          const multiTarget = request.executionTarget;
+          const pendingPlan = conversationStore.getPendingPlan(threadId);
+          if (!pendingPlan || approvalThread.status !== "awaiting_plan") throw new Error("当前会话没有待批准计划。");
+          const selected = multiAgentsService.configs().find(config => config.id === multiTarget.configId);
+          if (!selected) throw new Error("Multi-Agents 配置已删除。");
+          if (selected.mode === "subagents") {
+            if (!["claude", "codex", "pi"].includes(approvalThread.coreKind ?? "")) throw new Error("当前主会话 Harness 不支持原生子代理，请选择独立会话配置。");
+            for (const key of selected.agentKeys) {
+              if (!delegationAgents.some(agent => agent.agentKey === key)) throw new Error(`原生子代理「${key}」不在当前会话锁定的编排中。`);
+            }
+          }
+          await multiAgentsService.prepare(`multi_${request.clientCommandId}`, threadId, selected.id, pendingPlan,
+            resolveThreadWorktreePath(threadId) || approvalThread.workspacePath, request.executionTarget.additionalMessage);
+        }
         let forcedTarget: Extract<PlanExecutionTarget, { kind: "subagent" }> | undefined;
         if (request.executionTarget && request.executionTarget.kind === "subagent") {
           const validation = validatePlanExecutionTarget({
@@ -5316,7 +5952,7 @@ async function approveThreadPlan(payload: unknown) {
         const pendingRuntimeConfig = request.runtimeConfig
           ? parseThreadRuntimeConfigInput(request.runtimeConfig)
           : undefined;
-        if (pendingRuntimeConfig) {
+        if (pendingRuntimeConfig && approvalThread.coreKind !== "acp") {
           roleRoutesForThreadConfig(getModelSettingsSnapshot(), pendingRuntimeConfig);
         }
 
@@ -5600,7 +6236,7 @@ async function deleteModelProvider(providerId: unknown) {
     getModelSettingsSnapshot(),
     conversationStore.listThreads(),
   );
-  const { blocking, cascadeMainAgentConfigs, cascadeSubagentOrchestrations } =
+  const { blocking, cascadeSubagentOrchestrations } =
     partitionProviderDeleteReferences(references);
   if (blocking.length > 0) {
     return {
@@ -5610,11 +6246,8 @@ async function deleteModelProvider(providerId: unknown) {
     };
   }
 
-  for (const reference of cascadeMainAgentConfigs) {
-    workflowSettingsStore.clearDefaultMainAgentConfigReference(reference.id);
-    projectOrchestrationSettingsStore.clearMainAgentConfigReference(reference.id);
-    agentOrchestrationStore.deleteMainAgentConfig(reference.id);
-  }
+  workflowSettingsStore.clearDefaultMainModelProviderReference(trimmedProviderId);
+  projectOrchestrationSettingsStore.clearMainModelProviderReference(trimmedProviderId);
   for (const reference of cascadeSubagentOrchestrations) {
     workflowSettingsStore.clearDefaultSubagentOrchestrationReference(reference.id);
     projectOrchestrationSettingsStore.clearSubagentOrchestrationReference(reference.id);
@@ -5666,7 +6299,7 @@ async function listModelProviderUpstreamModels(payload: ListUpstreamModelsReques
     providerStore,
     payload,
     resolveUpstreamUserAgentOverride(proxyBridgeSettingsStore.get()),
-    proxyBridgeSettingsStore.get().upstreamProxyUrl,
+    resolveOutboundProxyUrl(proxyBridgeSettingsStore.get()),
   );
 }
 
@@ -5679,7 +6312,7 @@ async function testModelProvider(payload: TestProviderConnectionRequest) {
     payload,
     fetch,
     resolveUpstreamUserAgentOverride(proxyBridgeSettingsStore.get()),
-    proxyBridgeSettingsStore.get().upstreamProxyUrl,
+    resolveOutboundProxyUrl(proxyBridgeSettingsStore.get()),
   );
 }
 
@@ -5700,7 +6333,7 @@ async function listManagedCandidateModels(providerId: unknown) {
       displayName: model.displayName,
       createdAt: timestamps,
       updatedAt: timestamps,
-      id: `cand-chatgpt-${model.modelId}`,
+      id: chatGptCatalogCandidateId(model.modelId),
       providerId: trimmedProviderId,
       sortOrder: index,
       ...(model.apiPricing ? {
@@ -5740,7 +6373,7 @@ async function deleteManagedCandidateModel(id: unknown) {
   return { ok: true as const };
 }
 
-function registerIpcHandlers(): void {
+async function registerIpcHandlers(): Promise<void> {
   registerDesktopCommand(IPC_CHANNELS.displayControlGet, () => displayControl.getState());
   registerDesktopCommand(IPC_CHANNELS.displayControlSet, (input: import("../shared/display-control").DisplayControlChange) => displayControl.set(input));
   registerDesktopCommand(IPC_CHANNELS.projectTodoList, () => projectTodoStore.list());
@@ -5850,22 +6483,234 @@ function registerIpcHandlers(): void {
     return true;
   });
 
-  registerDesktopCommand(IPC_CHANNELS.cursorModelsList, async () => {
-    const apiKey = workflowSettingsStore.get().acpCursorApiKey?.trim();
-    return listCursorAgentModels(apiKey ? { env: { CURSOR_API_KEY: apiKey } } : {});
+  const listAntigravityCatalog = async (accountId: unknown, modelId?: unknown, refresh = false) => {
+    const catalog = await antigravityAccounts.listModels(accountId, modelId, refresh);
+    if (refresh && modelId === undefined && isAntigravityAccountId(accountId)) {
+      desktopEventCenter.publish({
+        kind: "antigravity-models.refreshed",
+        payload: { accountId },
+        aggregateKey: `antigravity-models:${accountId}`,
+      });
+    }
+    return catalog;
+  };
+  registerDesktopCommand(
+    IPC_CHANNELS.antigravityModelsList,
+    (id: unknown, modelId?: unknown, force?: unknown) =>
+      listAntigravityCatalog(id, modelId, force === true),
+    (id: unknown, modelId?: unknown) => listAntigravityCatalog(id, modelId, false),
+  );
+  registerDesktopCommand(IPC_CHANNELS.antigravityModelsRefresh, async (id: unknown) => {
+    await listAntigravityCatalog(id, undefined, true);
+    return true;
+  });
+  const getAntigravityThreadModelCatalog = async (threadId: unknown, modelId?: unknown, refresh = false) => {
+    const thread = typeof threadId === "string" ? conversationStore.getThread(threadId.trim()) : undefined;
+    const accountId = thread?.runtimeConfig?.antigravityAccountId;
+    if (thread?.acpAgentId !== "antigravity" || !accountId) {
+      throw new Error("Antigravity conversation was not found.");
+    }
+    const generation = thread.runtimeConfig?.antigravityLoginGeneration;
+    await antigravityAccounts.assertThreadReady(accountId, generation);
+    const catalog = await listAntigravityCatalog(accountId, modelId, refresh);
+    await antigravityAccounts.assertThreadReady(accountId, generation);
+    return catalog;
+  };
+  registerDesktopCommand(IPC_CHANNELS.antigravityThreadModelsList, async (threadId: unknown) => {
+    const catalog = await getAntigravityThreadModelCatalog(threadId);
+    return catalog.models.map(model => ({
+      ...model,
+      current: model.id === catalog.modelId,
+    }));
+  });
+  registerDesktopCommand(IPC_CHANNELS.antigravityThreadModelsRefresh, async (threadId: unknown) => {
+    await getAntigravityThreadModelCatalog(threadId, undefined, true);
+    return true;
+  });
+  registerDesktopCommand(IPC_CHANNELS.antigravityThreadThinkingLevels, async (threadId: unknown, modelId?: unknown) => {
+    const catalog = await getAntigravityThreadModelCatalog(threadId, modelId);
+    return {
+      modelId: catalog.modelId,
+      thinkingLevels: catalog.thinkingLevels,
+      currentThinkingLevel: catalog.currentThinkingLevel,
+    };
+  });
+  ipcMain.handle(IPC_CHANNELS.antigravityAgentsList, (_event, accountId: unknown, workspacePath: unknown) => {
+    const validAccountId = isAntigravityAccountId(accountId) ? accountId : undefined;
+    const accountDir = validAccountId ? antigravityAccounts.resolveAccountDir(validAccountId) : undefined;
+    const pathToScan =
+      typeof workspacePath === "string" && workspacePath.trim()
+        ? workspacePath.trim()
+        : currentWorkspace?.path;
+    return listDiscoveredAntigravityAgents({
+      ...(validAccountId ? { accountId: validAccountId } : {}),
+      ...(accountDir ? { accountDir } : {}),
+      ...(pathToScan ? { workspacePath: pathToScan } : {}),
+    });
+  });
+  registerDesktopCommand(
+    IPC_CHANNELS.antigravityQuotaQuery,
+    (id: unknown, force?: unknown, generation?: unknown) =>
+      antigravityAccounts.queryQuota(id, force !== false, typeof generation === "string" ? generation : undefined),
+  );
+  ipcMain.handle(IPC_CHANNELS.antigravityLoginStart, (_event, id: unknown, mode: unknown, refreshToken: unknown) =>
+    antigravityAccounts.start(id, mode, refreshToken));
+  ipcMain.handle(IPC_CHANNELS.antigravityLoginStatus, (_event, id: unknown) => antigravityAccounts.status(id));
+  ipcMain.handle(IPC_CHANNELS.antigravityLoginSubmit, (_event, id: unknown, code: unknown) => antigravityAccounts.submit(id, code));
+  ipcMain.handle(IPC_CHANNELS.antigravityLoginCancel, (_event, id: unknown) => {
+    if (typeof id === "string") antigravityAccounts.cancel(id);
+  });
+  const stopAntigravityAccountRuns = (accountId: string, reason: string) => {
+    for (const thread of conversationStore.listThreads()) {
+      if (thread.acpAgentId !== "antigravity" || thread.runtimeConfig?.antigravityAccountId !== accountId) continue;
+      activeRunRuntimeState.abortRun(thread.id, reason);
+      cancelBashApprovalsForThread(thread.id, reason);
+      disposeAcpThread(thread.id);
+    }
+  };
+  ipcMain.handle(IPC_CHANNELS.antigravityLogout, (_event, id: unknown) =>
+    antigravityAccounts.logout(id, accountId => stopAntigravityAccountRuns(accountId, "Antigravity signed out")),
+  );
+  const resolveAntigravityTerminalLaunchContext = async (accountId: unknown) => {
+    if (!isAntigravityAccountId(accountId)) {
+      throw new Error("Antigravity account ID is invalid.");
+    }
+    await antigravityAccounts.assertReady(accountId);
+    const executable = await findAntigravityExecutableAsync();
+    if (!executable) {
+      throw new Error("Install the Antigravity CLI (agy) on macOS.");
+    }
+    const accountDir = antigravityAccounts.resolveAccountDir(accountId);
+    if (!accountDir) {
+      throw new Error("Antigravity account ID is invalid.");
+    }
+    const profile = await antigravityAccounts.profile(accountId);
+    // The route also tells whether Mori had to forward a SOCKS proxy for this account.
+    const proxyRoute = await antigravityProxyRoute(profile);
+    if (profile.proxyMode === "manual" && !proxyRoute.env.HTTPS_PROXY) {
+      throw new Error("Could not configure this Antigravity account’s manual proxy.");
+    }
+    return {
+      executable,
+      accountDir,
+      proxyEnv: proxyRoute.env,
+      usesMoriProxyBridge: proxyRoute.bridgeEndpoint !== undefined,
+    };
+  };
+  ipcMain.handle(IPC_CHANNELS.antigravityTerminalsList, () => listInstalledExternalTerminals());
+  ipcMain.handle(IPC_CHANNELS.antigravityOpenTerminal, async (_event, payload: unknown) => {
+    if (!isRecord(payload)) {
+      throw new Error("Invalid Antigravity terminal launch request.");
+    }
+    if (!isExternalTerminalId(payload.terminalId)) {
+      throw new Error("Select a supported terminal app.");
+    }
+    const ctx = await resolveAntigravityTerminalLaunchContext(payload.accountId);
+    return launchAntigravityExternalTerminal({
+      terminalId: payload.terminalId,
+      executable: ctx.executable,
+      accountDir: ctx.accountDir,
+      workspacePath: typeof payload.workspacePath === "string" ? payload.workspacePath : "",
+      proxyEnv: ctx.proxyEnv,
+      usesMoriProxyBridge: ctx.usesMoriProxyBridge,
+    });
+  });
+  ipcMain.handle(
+    IPC_CHANNELS.antigravityBuildTerminalCommand,
+    async (_event, accountId: unknown, workspacePath: unknown) => {
+      const ctx = await resolveAntigravityTerminalLaunchContext(accountId);
+      return prepareAntigravityTerminalCommand({
+        executable: ctx.executable,
+        accountDir: ctx.accountDir,
+        workspacePath: typeof workspacePath === "string" ? workspacePath : "",
+        proxyEnv: ctx.proxyEnv,
+        usesMoriProxyBridge: ctx.usesMoriProxyBridge,
+      });
+    },
+  );
+
+  registerDesktopCommand(IPC_CHANNELS.cursorModelsList, async (accountId?: unknown, threadId?: unknown) => {
+    if (accountId !== undefined && (typeof accountId !== "string" || !accountId.trim())) {
+      throw new Error("Cursor 账号 ID 无效。");
+    }
+    if (threadId !== undefined && (typeof threadId !== "string" || !threadId.trim())) {
+      throw new Error("Cursor 会话 ID 无效。");
+    }
+    const credentials = typeof accountId === "string"
+      ? [cursorApiKeyStore.credentialForAccount(accountId)]
+      : cursorApiKeyStore.credentialsForModelCatalog(typeof threadId === "string" ? threadId : undefined);
+    if (!credentials.length) return listCursorAcpModels();
+    const catalogs = await Promise.all(credentials.map(async credential =>
+      listCursorAcpModels({ env: await cursorCredentialEnv(credential) }),
+    ));
+    return intersectCursorAcpModelLists(catalogs);
+  });
+  registerDesktopCommand(IPC_CHANNELS.cursorApiKeysList, () => cursorApiKeyStore.list());
+  registerDesktopCommand(IPC_CHANNELS.cursorApiKeySave, async (payload: unknown) => {
+    if (!isRecord(payload) || typeof payload.name !== "string"
+      || (payload.id !== undefined && (typeof payload.id !== "string" || !payload.id.trim()))
+      || (payload.apiKey !== undefined && typeof payload.apiKey !== "string")
+      || (payload.proxyMode !== undefined && payload.proxyMode !== "system" && payload.proxyMode !== "direct" && payload.proxyMode !== "manual")
+      || (payload.proxyUrl !== undefined && typeof payload.proxyUrl !== "string")
+      || (payload.authKind !== undefined && payload.authKind !== "oauth")
+      || (payload.authKind === "oauth" && payload.apiKey !== undefined)
+      || (payload.enabled !== undefined && typeof payload.enabled !== "boolean")) {
+      throw new Error("Cursor API Key 参数无效。");
+    }
+    const input: import("../shared/ipc").CursorApiKeyInput = {
+      ...(typeof payload.id === "string" ? { id: payload.id } : {}),
+      name: payload.name,
+      ...(payload.proxyMode !== undefined ? { proxyMode: payload.proxyMode } : {}),
+      ...(typeof payload.proxyUrl === "string" ? { proxyUrl: payload.proxyUrl } : {}),
+      ...(payload.authKind === "oauth" ? { authKind: "oauth" } : {}),
+      ...(typeof payload.apiKey === "string" ? { apiKey: payload.apiKey } : {}),
+      ...(typeof payload.enabled === "boolean" ? { enabled: payload.enabled } : {}),
+    };
+    if (!input.id) return cursorApiKeyStore.save(input);
+    const browserId = cursorBrowserAccountId(input.id);
+    return accountBrowser.run(browserId, async () => {
+      const account = cursorApiKeyStore.save(input);
+      await accountBrowser.refreshProxy(browserId);
+      invalidateAcpAccountProcesses("cursor", account.id);
+      return account;
+    });
+  });
+  registerDesktopCommand(IPC_CHANNELS.cursorApiKeyDelete, async (payload: unknown) => {
+    if (typeof payload !== "string" || !payload.trim()) throw new Error("Cursor API Key ID 无效。");
+    const browserId = cursorBrowserAccountId(payload);
+    await accountBrowser.run(browserId, async () => {
+      await accountBrowser.remove(browserId);
+      cursorApiKeyStore.remove(payload);
+      invalidateAcpAccountProcesses("cursor", payload);
+    });
+    return { ok: true as const };
+  });
+  registerDesktopCommand(IPC_CHANNELS.cursorApiKeySetEnabled, (payload: unknown) => {
+    if (!isRecord(payload) || typeof payload.id !== "string" || typeof payload.enabled !== "boolean") {
+      throw new Error("Cursor API Key 状态参数无效。");
+    }
+    const updated = cursorApiKeyStore.setEnabled(payload.id, payload.enabled);
+    if (!payload.enabled) {
+      invalidateAcpAccountProcesses("cursor", payload.id);
+    }
+    return updated;
+  });
+  registerDesktopCommand(IPC_CHANNELS.cursorApiKeysImport, (payload: unknown) => {
+    if (typeof payload !== "string") throw new Error("Cursor API Key 导入内容无效。");
+    return cursorApiKeyStore.importText(payload);
   });
 
-  registerDesktopCommand(IPC_CHANNELS.coreAvailabilityGet, async () => {
-    const codexAvailable = isCodexCliAvailable();
-    const pi = await probePiCoreAvailability();
-    const cursorProbe = await probeAcpCursorForMain();
-    if (!cursorProbe.available) {
-      await reconcileAcpCursorAgainstProbe(cursorProbe);
-    }
-    const [codexVersion, claudeVersion, cursorVersion] = await Promise.all([
-      getCodexVersion(),
-      getClaudeVersion(),
-      getCursorVersion(),
+  const resolveCoreAvailability = async () => {
+    const agy = await findAntigravityExecutableAsync();
+    const claude = app.isPackaged
+      ? resolvePackagedClaudeExecutableCandidate({ resourcesPath: readElectronResourcesPath() })
+      : resolveDevClaudeExecutable(app.getAppPath());
+    const [pi, codex, claudeVersion, cursorVersion, antigravityVersion] = await Promise.all([
+      probePiCoreAvailability(),
+      probeCodexCliAsync(),
+      getClaudeVersionAsync(claude),
+      getCursorVersionAsync(),
+      getAntigravityVersionAsync(agy),
     ]);
     return {
       claude: {
@@ -5873,11 +6718,11 @@ function registerIpcHandlers(): void {
         ...(claudeVersion && { version: claudeVersion }),
       },
       codex: {
-        available: codexAvailable,
-        ...(!codexAvailable && {
+        available: codex.available,
+        ...(!codex.available && {
           reason: mainText("native.codexUnavailable"),
         }),
-        ...(codexVersion && { version: codexVersion }),
+        ...(codex.version && { version: codex.version }),
       },
       pi: {
         available: pi.available,
@@ -5888,14 +6733,23 @@ function registerIpcHandlers(): void {
             : {}),
         ...(pi.version && { version: pi.version }),
       },
+      antigravity: {
+        available: Boolean(agy),
+        ...(antigravityVersion ? { version: antigravityVersion } : {}),
+      },
       cursor: {
-        available: cursorProbe.available,
-        ...(!cursorProbe.available && {
-          reason: acpCursorUnavailableMessage(cursorProbe),
-        }),
+        available: Boolean(cursorVersion),
+        ...(!cursorVersion && { reason: mainText("native.cursorUnavailable") }),
         ...(cursorVersion && { version: cursorVersion }),
       },
     };
+  };
+  let coreAvailabilityInFlight: ReturnType<typeof resolveCoreAvailability> | undefined;
+  registerDesktopCommand(IPC_CHANNELS.coreAvailabilityGet, async () => {
+    coreAvailabilityInFlight ??= resolveCoreAvailability().finally(() => {
+      coreAvailabilityInFlight = undefined;
+    });
+    return coreAvailabilityInFlight;
   });
 
   ipcMain.handle(IPC_CHANNELS.appRendererReady, async (event) => {
@@ -5921,11 +6775,13 @@ function registerIpcHandlers(): void {
     shortcutRecordingCleanup?.();
     shortcutRecordingCleanup = undefined;
     if (owner && !owner.webContents.isDestroyed()) owner.webContents.setIgnoreMenuShortcuts(false);
-    if (moriAssistantHost)
-      await moriAssistantHost.windows.setShortcutSuspended(false, {
+    if (moriAssistantHost) {
+      const conflict = await moriAssistantHost.windows.setShortcutSuspended(false, {
         ...moriAssistantHost.service.settings,
         shortcut: keyboardShortcutsStore.get()["mori-floating"]?.[0] ?? "",
       });
+      if (conflict) recordKeyboardShortcutConflict("mori-floating", conflict);
+    }
   };
   ipcMain.handle(IPC_CHANNELS.keyboardShortcutsRecording, async (event, active: unknown) => {
     const owner = BrowserWindow.fromWebContents(event.sender);
@@ -5962,50 +6818,43 @@ function registerIpcHandlers(): void {
     }
   });
 
-  registerDesktopCommand(IPC_CHANNELS.keyboardShortcutsGet, async () => ({
-    bindings: keyboardShortcutsStore.get(),
-  }));
+  registerDesktopCommand(IPC_CHANNELS.keyboardShortcutsGet, async () => keyboardShortcutsStore.snapshot());
   let shortcutSettingsWrite: Promise<unknown> = Promise.resolve();
   registerDesktopCommand(IPC_CHANNELS.keyboardShortcutsSave, (value: unknown) => {
     const operation = shortcutSettingsWrite.then(async () => {
-      const next = validateShortcutBindings(value, process.platform);
-      const previous = keyboardShortcutsStore.get();
+      const requested = validateShortcutBindings(value, process.platform);
+      const previous = keyboardShortcutsStore.snapshot();
       if (
         registeredDisplayRestoreShortcut &&
-        JSON.stringify(next["restore-display"]) !== JSON.stringify(previous["restore-display"])
+        JSON.stringify(requested["restore-display"]) !== JSON.stringify(previous.bindings["restore-display"])
       )
         throw new Error("请先恢复屏幕亮度，再修改恢复屏幕的快捷键。");
-      const moriKey = next["mori-floating"]?.[0];
-      if (
-        shortcutRecordingWindow &&
-        moriAssistantHost?.service.settings.enabled &&
-        moriKey &&
-        JSON.stringify(next["mori-floating"]) !== JSON.stringify(previous["mori-floating"])
-      ) {
-        if (!globalShortcut.register(moriKey, () => {}))
-          throw new Error("Mori 呼出快捷键已被系统或其他应用占用，请更换组合键。");
-        globalShortcut.unregister(moriKey);
-      }
+      const checked = checkGlobalShortcutConflicts({ ...previous, bindings: requested }, globalShortcut);
+      const next = checked.bindings;
+      const conflicts = { ...checked.conflicts };
       const applyMori = async (bindings: ShortcutBindings) => {
         if (moriAssistantHost)
-          await moriAssistantHost.windows.apply({
+          return moriAssistantHost.windows.apply({
             ...moriAssistantHost.service.settings,
             shortcut: bindings["mori-floating"]?.[0] ?? "",
           });
       };
       try {
-        await applyMori(next);
+        const conflict = await applyMori(next);
+        if (conflict) {
+          next["mori-floating"] = [];
+          conflicts["mori-floating"] = conflict;
+        }
         applyApplicationShortcuts(next);
-        keyboardShortcutsStore.save(next);
+        keyboardShortcutsStore.save(next, conflicts);
       } catch (error) {
-        await applyMori(previous);
-        applyApplicationShortcuts(previous);
+        const conflict = await applyMori(previous.bindings);
+        if (conflict) recordKeyboardShortcutConflict("mori-floating", conflict);
+        applyApplicationShortcuts(keyboardShortcutsStore.get());
         throw error;
       }
-      const snapshot = { bindings: keyboardShortcutsStore.get() };
-      for (const window of BrowserWindow.getAllWindows())
-        sendToLiveRenderer(window, IPC_CHANNELS.keyboardShortcutsChanged, snapshot);
-      return snapshot;
+      broadcastKeyboardShortcuts();
+      return keyboardShortcutsStore.snapshot();
     });
     shortcutSettingsWrite = operation.catch(() => {});
     return operation;
@@ -6232,6 +7081,13 @@ function registerIpcHandlers(): void {
     };
   });
 
+  registerDesktopCommand(IPC_CHANNELS.workspaceInspectPath, async (payload: unknown) => {
+    if (!payload || typeof payload !== "object" || !("path" in payload) || typeof payload.path !== "string") {
+      throw new Error("Path is required.");
+    }
+    return inspectWorkspacePath({ path: payload.path });
+  });
+
   registerDesktopCommand(IPC_CHANNELS.workspaceListEntries, async (payload: unknown) => {
     if (!payload || typeof payload !== "object") {
       throw new Error("Invalid workspace list entries request.");
@@ -6274,6 +7130,48 @@ function registerIpcHandlers(): void {
       ...(request.offset === undefined ? {} : { offset: request.offset }),
       ...(request.revision === undefined ? {} : { revision: request.revision }),
     });
+  });
+
+  registerDesktopCommand(IPC_CHANNELS.threadReadFile, async (payload: unknown) => {
+    const request = payload as import("../shared/ipc").ThreadFileReadRequest | null;
+    if (!request || typeof request.threadId !== "string" || !request.threadId.trim()) {
+      throw new Error("A conversation is required to read the file.");
+    }
+    const thread = conversationStore.getThread(request.threadId);
+    if (!thread) throw new Error("Conversation not found.");
+    return readThreadFilePreview(request, {
+      workspacePath: thread.workspacePath,
+      ...resolveWorktreeContextForThread(request.threadId),
+    });
+  });
+
+  registerDesktopCommand(IPC_CHANNELS.threadListDirectory, async (payload: unknown) => {
+    const request = payload as {
+      threadId?: unknown;
+      filePath?: unknown;
+      relativeTo?: unknown;
+    } | null;
+    if (!request || typeof request.threadId !== "string" || !request.threadId.trim()) {
+      throw new Error("A conversation is required to list the directory.");
+    }
+    if (typeof request.filePath !== "string" || !request.filePath.trim()) {
+      throw new Error("A directory path is required.");
+    }
+    if (request.relativeTo !== undefined && typeof request.relativeTo !== "string") {
+      throw new Error("The source file path must be absolute.");
+    }
+    const thread = conversationStore.getThread(request.threadId);
+    if (!thread) throw new Error("Conversation not found.");
+    return listThreadDirectory(
+      {
+        filePath: request.filePath,
+        ...(request.relativeTo === undefined ? {} : { relativeTo: request.relativeTo }),
+      },
+      {
+        workspacePath: thread.workspacePath,
+        ...resolveWorktreeContextForThread(request.threadId),
+      },
+    );
   });
 
   async function openFileWithAppWindows(bundleId: string, filePath: string): Promise<void> {
@@ -6423,19 +7321,65 @@ function registerIpcHandlers(): void {
     }
     const cleanPath = filePath.trim().replace(/[\\/]+$/, "");
     const resolvedPath = path.resolve(cleanPath);
-    let fileStat: Awaited<ReturnType<typeof fs.stat>>;
     try {
-      fileStat = await fs.stat(resolvedPath);
+      await fs.stat(resolvedPath);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") {
         throw new Error("找不到该文件。");
       }
       throw error;
     }
-    if (!fileStat.isFile()) {
-      throw new Error("请选择一个文件。");
-    }
     shell.showItemInFolder(resolvedPath);
+  });
+
+  registerDesktopCommand(IPC_CHANNELS.workspaceDeletePath, async (payload: unknown) => {
+    if (!payload || typeof payload !== "object") {
+      throw new Error("Invalid workspace delete path request.");
+    }
+    const record = payload as Record<string, unknown>;
+    if (typeof record.workspacePath !== "string" || !record.workspacePath.trim()) {
+      throw new Error("Workspace path is required.");
+    }
+    if (typeof record.path !== "string" || !record.path.trim()) {
+      throw new Error("File path is required.");
+    }
+
+    const workspacePath = path.resolve(record.workspacePath.trim());
+    const resolvedPath = path.resolve(workspacePath, record.path.trim());
+    const relativePath = path.relative(workspacePath, resolvedPath);
+    if (
+      !relativePath ||
+      relativePath === ".." ||
+      relativePath.startsWith(`..${path.sep}`) ||
+      path.isAbsolute(relativePath)
+    ) {
+      throw new Error("File path must be inside the workspace.");
+    }
+
+    let workspaceRealPath: string;
+    let targetRealPath: string;
+    let fileStat: Awaited<ReturnType<typeof fs.lstat>>;
+    try {
+      workspaceRealPath = await fs.realpath(workspacePath);
+      targetRealPath = await fs.realpath(resolvedPath);
+      fileStat = await fs.lstat(resolvedPath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        throw new Error("找不到要删除的文件。");
+      }
+      throw error;
+    }
+    const realRelativePath = path.relative(workspaceRealPath, targetRealPath);
+    if (
+      !realRelativePath ||
+      realRelativePath === ".." ||
+      realRelativePath.startsWith(`..${path.sep}`) ||
+      path.isAbsolute(realRelativePath)
+    ) {
+      throw new Error("File path must be inside the workspace.");
+    }
+    await fs.rm(resolvedPath, { recursive: fileStat.isDirectory(), force: false });
+    scheduleWorkspaceGitStatusPublish(workspacePath);
   });
 
   registerDesktopCommand(IPC_CHANNELS.workspaceGetAssociatedApps, async (filePath: unknown) => {
@@ -6546,8 +7490,14 @@ function registerIpcHandlers(): void {
     if (!isRunPackageScriptRequest(payload)) {
       throw new Error("Invalid start package script request.");
     }
-    const saved = await packageScriptArgsStore.getWorkspaceOverrides(payload.workspacePath);
-    const prepared = await preparePackageScriptRun(payload, saved);
+    const selectedWorkspacePath = payload.threadId?.trim()
+      ? (await threadWorktrees.resolve(payload.threadId.trim())).cwd
+      : payload.workspacePath;
+    const request = selectedWorkspacePath === payload.workspacePath
+      ? payload
+      : { ...payload, workspacePath: selectedWorkspacePath };
+    const saved = await packageScriptArgsStore.getWorkspaceOverrides(request.workspacePath);
+    const prepared = await preparePackageScriptRun(request, saved);
     const launched = runPreparedPackageScriptAsBackgroundTask(backgroundTerminalTaskRegistry, prepared, {
       ...(payload.threadId?.trim() && {
         threadId: payload.threadId.trim(),
@@ -6605,8 +7555,117 @@ function registerIpcHandlers(): void {
     return backgroundTerminalTaskRegistry.stop(payload.taskId);
   });
 
+  registerDesktopCommand(IPC_CHANNELS.startupScriptList, async () => startupScriptService.list());
+
+  registerDesktopCommand(IPC_CHANNELS.startupScriptSave, async (payload: unknown) => {
+    if (!isStartupScriptSaveInput(payload)) {
+      throw new Error("Invalid startup script input.");
+    }
+    return startupScriptService.save(payload);
+  });
+
+  registerDesktopCommand(IPC_CHANNELS.startupScriptDelete, async (payload: unknown) => {
+    if (!isStartupScriptIdRequest(payload)) {
+      throw new Error("Invalid startup script id.");
+    }
+    return startupScriptService.delete(payload.id.trim());
+  });
+
+  registerDesktopCommand(IPC_CHANNELS.startupScriptStart, async (payload: unknown) => {
+    if (!isStartupScriptIdRequest(payload)) {
+      throw new Error("Invalid startup script id.");
+    }
+    return startupScriptService.start(payload.id.trim());
+  });
+
+  registerDesktopCommand(IPC_CHANNELS.startupScriptChooseDirectory, async (payload: unknown) => {
+    if (!isStartupScriptChooseDirectoryRequest(payload)) {
+      throw new Error("Invalid startup script directory picker request.");
+    }
+    const requestedPath = payload?.defaultPath?.trim();
+    const defaultPath = requestedPath && await fs.stat(requestedPath).then((stat) => stat.isDirectory()).catch(() => false)
+      ? requestedPath
+      : undefined;
+    const result = await dialog.showOpenDialog({
+      title: mainText("native.openProject"),
+      properties: ["openDirectory"],
+      ...(defaultPath ? { defaultPath } : {}),
+    });
+    return result.canceled ? null : result.filePaths[0] ?? null;
+  });
+
   registerDesktopCommand(IPC_CHANNELS.codexBackgroundTerminalList, async () => {
     return getCodexBackgroundTerminalService().list();
+  });
+
+  registerDesktopCommand(IPC_CHANNELS.codexAppServerProcessList, async () => {
+    const processes = getCodexRuntimeProcesses();
+    if (!processes.some((process) => process.account)) return processes;
+    const accounts = await (await getOpenAIAccountService()).listAccounts();
+    return processes.map((process) => {
+      if (!process.account) return process;
+      const account = accounts.find((account) => account.id === process.account?.id);
+      return {
+        ...process,
+        account: {
+          ...process.account,
+          ...(account?.name ? { name: account.name } : {}),
+          ...(account?.email ? { email: account.email } : {}),
+        },
+      };
+    });
+  });
+
+  registerDesktopCommand(IPC_CHANNELS.codexAppServerProcessStop, async (payload: unknown) => {
+    if (!payload || typeof payload !== "object" || !("pid" in payload) || typeof payload.pid !== "number") {
+      throw new Error("Invalid Codex app-server process stop request.");
+    }
+    await stopCodexRuntimeProcess(payload.pid);
+  });
+
+  registerDesktopCommand(IPC_CHANNELS.acpProcessList, async () => {
+    const processes = getAcpRuntimeProcesses();
+    if (processes.length === 0) return [];
+    const needAntigravity = processes.some((item) => item.acpAgentId === "antigravity" && item.accountId);
+    const antigravityList = needAntigravity ? await antigravityAccounts.list() : [];
+    const cursorList = processes.some((item) => item.acpAgentId === "cursor" && item.accountId)
+      ? cursorApiKeyStore.list()
+      : [];
+    return processes.map((item): import("../shared/ipc").AcpProcessView => {
+      const account = item.accountId
+        ? item.acpAgentId === "antigravity"
+          ? antigravityList.find((entry) => entry.id === item.accountId)
+          : cursorList.find((entry) => entry.id === item.accountId)
+        : undefined;
+      const proxyMode = account?.proxyMode;
+      return {
+        pid: item.pid,
+        threadId: item.threadId,
+        acpAgentId: item.acpAgentId,
+        executable: item.executable,
+        workspacePath: item.workspacePath,
+        busy: item.busy,
+        account: item.accountId
+          ? { id: item.accountId, ...(account?.name ? { name: account.name } : {}) }
+          : null,
+        // endpoint is the account's upstream (credentials stripped), not the loopback hop the
+        // child env holds when Mori forwards a SOCKS proxy.
+        proxy:
+          item.proxyEndpoint || proxyMode
+            ? {
+                ...(proxyMode ? { mode: proxyMode } : {}),
+                ...(item.proxyEndpoint ? { endpoint: item.proxyEndpoint } : {}),
+              }
+            : null,
+      };
+    });
+  });
+
+  registerDesktopCommand(IPC_CHANNELS.acpProcessStop, async (payload: unknown) => {
+    if (!payload || typeof payload !== "object" || !("pid" in payload) || typeof payload.pid !== "number") {
+      throw new Error("Invalid ACP process stop request.");
+    }
+    stopAcpRuntimeProcess(payload.pid);
   });
 
   registerDesktopCommand(IPC_CHANNELS.codexBackgroundTerminalTerminate, async (payload: unknown) => {
@@ -6614,6 +7673,12 @@ function registerIpcHandlers(): void {
       throw new Error("Invalid Codex background terminal termination request.");
     }
     return getCodexBackgroundTerminalService().terminate(payload);
+  });
+
+  registerDesktopCommand(IPC_CHANNELS.piBashTaskList, async () => globalPiBashTaskRegistry.list());
+  registerDesktopCommand(IPC_CHANNELS.piBashTaskStop, async (payload: unknown) => {
+    if (!isPiBashTaskStopRequest(payload)) throw new Error("Invalid PI Bash task stop request.");
+    return globalPiBashTaskRegistry.stop(payload.threadId, payload.taskId);
   });
 
   registerDesktopCommand(IPC_CHANNELS.claudeBackgroundTaskList, async () => {
@@ -6697,7 +7762,8 @@ function registerIpcHandlers(): void {
     if (!isTerminalKillRequest(payload)) {
       throw new Error("Invalid terminal kill request.");
     }
-    return { killed: interactiveTerminalManager.kill(payload.sessionId) };
+    const stopTask = backgroundTerminalTaskRegistry.stopForSession(payload.sessionId);
+    return { killed: stopTask ? (await stopTask).stopped : interactiveTerminalManager.kill(payload.sessionId) };
   });
 
   registerDesktopCommand(IPC_CHANNELS.workspacePrepareGit, async (payload: unknown) => {
@@ -6720,15 +7786,26 @@ function registerIpcHandlers(): void {
     IPC_CHANNELS.composerReferencesSearch,
     async (request: ComposerReferenceSearchRequest) => composerReferenceService.search(request),
   );
-  registerDesktopCommand(IPC_CHANNELS.threadList, async () =>
-    attachThreadListCancelling(conversationStore.listThreads().filter(thread => path.resolve(thread.workspacePath) !== path.join(app.getPath("userData"), "mori-assistant", "workspace"))),
-  );
+  registerDesktopCommand(IPC_CHANNELS.threadList, async () => {
+    const threads = await Promise.all(
+      conversationStore
+        .listThreads()
+        .filter(thread => path.resolve(thread.workspacePath) !== path.join(app.getPath("userData"), "mori-assistant", "workspace"))
+        .map((thread) => repairThreadRuntimeConfigReferencesForDisplay(thread)),
+    );
+    return attachThreadListCancelling(threads);
+  });
 
   registerDesktopCommand(IPC_CHANNELS.threadListInitial, async () => {
     const result = conversationStore.listInitialThreads(REMOTE_THREAD_LIST_INITIAL_LIMIT_PER_WORKSPACE);
+    const threads = await Promise.all(
+      result.threads
+        .filter(thread => path.resolve(thread.workspacePath) !== path.join(app.getPath("userData"), "mori-assistant", "workspace"))
+        .map((thread) => repairThreadRuntimeConfigReferencesForDisplay(thread)),
+    );
     return {
       ...result,
-      threads: attachThreadListCancelling(result.threads.filter(thread => path.resolve(thread.workspacePath) !== path.join(app.getPath("userData"), "mori-assistant", "workspace"))),
+      threads: attachThreadListCancelling(threads),
       pages: Object.fromEntries(Object.entries(result.pages).filter(([workspace]) => path.resolve(workspace) !== path.join(app.getPath("userData"), "mori-assistant", "workspace"))),
     };
   });
@@ -6756,7 +7833,8 @@ function registerIpcHandlers(): void {
       } satisfies ThreadListCursor,
       limit,
     );
-    return { ...page, threads: attachThreadListCancelling(page.threads) };
+    const threads = await Promise.all(page.threads.map((thread) => repairThreadRuntimeConfigReferencesForDisplay(thread)));
+    return { ...page, threads: attachThreadListCancelling(threads) };
   });
 
   registerDesktopCommand(IPC_CHANNELS.threadGet, async (threadId: unknown) => {
@@ -6768,11 +7846,34 @@ function registerIpcHandlers(): void {
     if (!thread) {
       return undefined;
     }
-    const enriched = attachThreadCancelling(ensureThreadRuntimeConfig(thread));
+    const repaired = await repairThreadRuntimeConfigReferencesForDisplay(thread);
+    const enriched = attachThreadCancelling(ensureThreadRuntimeConfig(repaired));
     if (titleGeneratingThreadIds.has(id)) {
       return { ...enriched, titleGenerating: true } satisfies ThreadSummary;
     }
     return enriched;
+  });
+
+  registerDesktopCommand(IPC_CHANNELS.threadWechatFollow, async (payload: unknown) => {
+    if (!isRecord(payload) || typeof payload.threadId !== "string" || typeof payload.enabled !== "boolean") {
+      throw new Error("微信关注参数无效。");
+    }
+    const request = payload as unknown as ThreadWechatFollowRequest;
+    if (request.enabled && !moriAssistantHost?.service.canNotifyWechat?.()) {
+      throw new Error("微信通知不可用，请先连接微信并向 Mori 发一条消息。");
+    }
+    const thread = conversationStore.setThreadWechatFollow(request.threadId.trim(), request.enabled);
+    if (!thread) throw new Error("会话不存在或已删除。");
+    if (!request.enabled) await moriAssistantHost?.wechat.cancelFollowNotifications(thread.id);
+    if (request.enabled && thread.status === "completed" && moriAssistantHost) {
+      void moriAssistantHost.service.taskChanged(thread.id).catch((error) => logEcoDiag("mori.wechat-follow.failed", { error: errorMessage(error) }));
+    }
+    desktopEventCenter.publishThreadLiveEvent({
+      threadId: thread.id,
+      type: "thread.wechat_follow_updated",
+      message: request.enabled ? "enabled" : "disabled",
+    });
+    return attachThreadCancelling(ensureThreadRuntimeConfig(thread));
   });
 
   registerDesktopCommand(IPC_CHANNELS.composerDraftGet, async (contextKey: unknown) => {
@@ -6812,6 +7913,7 @@ function registerIpcHandlers(): void {
       prompt?: unknown;
       attachments?: unknown;
       recoveryReason?: unknown;
+      managedWorktreeId?: unknown;
     };
     if (typeof record.prompt !== "string") {
       throw new Error("Composer draft prompt must be a string.");
@@ -6826,6 +7928,7 @@ function registerIpcHandlers(): void {
       record.prompt,
       attachments,
       typeof record.recoveryReason === "string" ? record.recoveryReason : undefined,
+      record.managedWorktreeId === null ? null : typeof record.managedWorktreeId === "string" ? record.managedWorktreeId : undefined,
     );
   });
 
@@ -6983,6 +8086,77 @@ function registerIpcHandlers(): void {
     });
   });
 
+  registerDesktopCommand(IPC_CHANNELS.composerFileUploadBegin, async (payload: unknown) => {
+    if (!payload || typeof payload !== "object") {
+      throw new Error("Invalid Composer file upload begin request.");
+    }
+    const record = payload as {
+      uploadId?: unknown;
+      fileName?: unknown;
+      totalBytes?: unknown;
+    };
+    if (typeof record.uploadId !== "string" || typeof record.fileName !== "string") {
+      throw new Error("Composer file upload id and file name are required.");
+    }
+    if (typeof record.totalBytes !== "number" || !Number.isFinite(record.totalBytes)) {
+      throw new Error("Composer file upload totalBytes is required.");
+    }
+    return composerFileStore.beginUpload({
+      uploadId: record.uploadId,
+      fileName: record.fileName,
+      totalBytes: record.totalBytes,
+    });
+  });
+
+  registerDesktopCommand(IPC_CHANNELS.composerFileUploadChunk, async (payload: unknown) => {
+    if (!payload || typeof payload !== "object") {
+      throw new Error("Invalid Composer file upload chunk request.");
+    }
+    const record = payload as {
+      uploadId?: unknown;
+      fileName?: unknown;
+      offset?: unknown;
+      data?: unknown;
+    };
+    if (typeof record.uploadId !== "string" || typeof record.fileName !== "string") {
+      throw new Error("Composer file upload id and file name are required.");
+    }
+    if (typeof record.offset !== "number" || !Number.isFinite(record.offset)) {
+      throw new Error("Composer file upload offset is required.");
+    }
+    if (typeof record.data !== "string" || record.data.trim().length === 0) {
+      throw new Error("Composer file upload chunk data is required.");
+    }
+    return composerFileStore.writeChunk({
+      uploadId: record.uploadId,
+      fileName: record.fileName,
+      offset: record.offset,
+      dataBase64: record.data,
+    });
+  });
+
+  registerDesktopCommand(IPC_CHANNELS.composerFileUploadFinish, async (payload: unknown) => {
+    if (!payload || typeof payload !== "object") {
+      throw new Error("Invalid Composer file upload finish request.");
+    }
+    const record = payload as {
+      uploadId?: unknown;
+      fileName?: unknown;
+      totalBytes?: unknown;
+    };
+    if (typeof record.uploadId !== "string" || typeof record.fileName !== "string") {
+      throw new Error("Composer file upload id and file name are required.");
+    }
+    if (typeof record.totalBytes !== "number" || !Number.isFinite(record.totalBytes)) {
+      throw new Error("Composer file upload totalBytes is required.");
+    }
+    return composerFileStore.finishUpload({
+      uploadId: record.uploadId,
+      fileName: record.fileName,
+      totalBytes: record.totalBytes,
+    });
+  });
+
   registerDesktopCommand(IPC_CHANNELS.promptImageReadChunk, async (payload: unknown) => {
     if (!payload || typeof payload !== "object") {
       throw new Error("Invalid prompt image read request.");
@@ -7045,6 +8219,7 @@ function registerIpcHandlers(): void {
       listFollowUps: (targetId) => conversationStore.listThreadFollowUps(targetId),
       getPendingPlan: (targetId) => conversationStore.getPendingPlan(targetId),
       getPendingBashApproval: (targetId) => getPendingBashApprovalForThread(targetId),
+      listPendingBashApprovals: (targetId) => listPendingBashApprovalsForThread(targetId),
       getPendingClarification: (targetId) => getPendingClarificationForThread(targetId),
     });
     if (id && result.thread && titleGeneratingThreadIds.has(id)) {
@@ -7059,6 +8234,33 @@ function registerIpcHandlers(): void {
   // Conversation storage/sync V2. These handlers expose the durable event
   // range and read models directly; retired projection commands are kept only
   // in internal migration/replay helpers and are not exposed to clients.
+  ipcMain.on(IPC_CHANNELS.conversationFeedSubscribe, (event, conversationId: unknown) => {
+    const sender = event.sender;
+    if (!BrowserWindow.fromWebContents(sender)) return;
+    rendererFeedSubscriptions.delete(sender.id);
+    if (typeof conversationId === "string" && conversationId.trim()) {
+      rendererFeedSubscriptions.set(sender.id, conversationId);
+    }
+  });
+
+  registerDesktopCommand(IPC_CHANNELS.conversationFeedWindow, async (payload: unknown) => {
+    const request = parseConversationV2Request(payload, ["conversationId"]);
+    requireConversationV2Thread(request.conversationId);
+    conversationStore.reconcileConversationV2Runs(request.conversationId);
+    const query: ConversationFeedWindowRequest = { conversationId: request.conversationId };
+    for (const key of ["beforeCursor", "toolRunId", "toolCursor", "beforeFeedCursor", "afterFeedCursor"] as const) {
+      const value = readOptionalConversationV2String(request[key], key);
+      if (value !== undefined) query[key] = value;
+    }
+    if (request.skeleton !== undefined && typeof request.skeleton !== "boolean") {
+      throw new Error("Invalid Feed skeleton mode.");
+    }
+    if (request.skeleton === true) query.skeleton = true;
+    if (request.timeline !== undefined && typeof request.timeline !== "boolean") throw new Error("Invalid Feed timeline mode.");
+    if (request.timeline === true) query.timeline = true;
+    return conversationStore.conversationV2().feedWindow(query);
+  });
+
   registerDesktopCommand(IPC_CHANNELS.conversationCapabilities, async () =>
     conversationStore.conversationV2().capabilities(),
   );
@@ -7080,7 +8282,8 @@ function registerIpcHandlers(): void {
     const request = parseConversationV2Request(payload, ["conversationId"]);
     requireConversationV2Thread(request.conversationId);
     return (
-      conversationStore.getConversationV2ProjectionExtras(request.conversationId) ?? {
+      conversationStore.getConversationV2ProjectionExtras(request.conversationId,
+        request.requestIds === undefined ? undefined : readConversationFeedRequestIds(request.requestIds)) ?? {
         requestSpans: [],
       }
     );
@@ -7257,9 +8460,23 @@ function registerIpcHandlers(): void {
             throw new Error("Thread was not found.");
           }
           const threadId = request.threadId;
-          const incoming = request.runtimeConfig;
-          const existing = ensureThreadRuntimeConfig(thread).runtimeConfig;
           const settings = getModelSettingsSnapshot();
+          const busyThread = thread.status === "running" || thread.status === "queued";
+          const workflow = workflowDefaultsForThreadHarness(settings, thread.coreKind);
+          const isModelAvailable = threadModelReferenceIsAvailable;
+          const stored = ensureThreadRuntimeConfig(thread).runtimeConfig;
+          const clean = (config: ThreadRuntimeConfig) => busyThread
+            ? config : pruneThreadRuntimeConfigReferences(settings, config, isModelAvailable, workflow);
+          const incoming = clean(request.runtimeConfig);
+          if (thread.acpAgentId === "antigravity" && stored?.antigravityAccountId) {
+            if (incoming.sessionMode === "ask") {
+              throw new Error("Antigravity 不支持 Ask 模式。");
+            }
+            incoming.antigravityAccountId = stored.antigravityAccountId;
+            if (stored.antigravityLoginGeneration) incoming.antigravityLoginGeneration = stored.antigravityLoginGeneration;
+            else delete incoming.antigravityLoginGeneration;
+          }
+          const existing = stored ? clean(stored) : undefined;
           let runtimeConfig = incoming;
           if (thread.status === "running" || thread.status === "queued") {
             if (request.refreshOrchestrationSnapshot) {
@@ -7285,9 +8502,9 @@ function registerIpcHandlers(): void {
             // role selections): keep the locked session snapshot, patch those fields.
             runtimeConfig = applyBusyMutableRuntimeConfigFields(existing, incoming);
           } else {
-            runtimeConfig = resolveThreadRuntimeConfigUpdate(settings, existing, incoming, {
+            runtimeConfig = resolveThreadRuntimeConfigEdit(settings, existing, incoming, isModelAvailable, {
               refreshSnapshot: request.refreshOrchestrationSnapshot === true,
-            });
+            }, workflow);
           }
           if (thread.coreKind === "codex") {
             await assertCodexSkillsConfigReloadAllowed(
@@ -7320,13 +8537,16 @@ function registerIpcHandlers(): void {
             }
             return { thread: updatedThread };
           }
-          const roleRoutes = roleRoutesForThreadConfig(settings, runtimeConfig);
+          const snapshot = resolveThreadOrchestrationSnapshot(settings, runtimeConfig);
+          if (snapshot) assertThreadCodexLoginSubagents(thread.coreKind, settings, runtimeConfig);
+          const rawRoutes = snapshot ? runtimeRoleRoutesFromOrchestrationSnapshot(snapshot, runtimeConfig.mainAgentModelOverride) : [];
+          const roleRoutes = busyThread ? rawRoutes : resolveCandidateModelDefaults(rawRoutes);
           const configChanged =
-            !existing ||
-            JSON.stringify(normalizeThreadRuntimeConfig(existing)) !==
+            !stored ||
+            JSON.stringify(normalizeThreadRuntimeConfig(stored)) !==
               JSON.stringify(normalizeThreadRuntimeConfig(runtimeConfig));
           conversationStore.saveThreadRuntimeConfig(threadId, runtimeConfig);
-          if (!existing || !isBusyMutableOnlyRuntimeConfigUpdate(existing, runtimeConfig)) {
+          if (roleRoutes.length > 0 && (!existing || !isBusyMutableOnlyRuntimeConfigUpdate(existing, runtimeConfig))) {
             noteSdkSessionRouteChange(threadId, roleRoutes);
           }
           const updatedThread = ensureThreadRuntimeConfig(conversationStore.getThread(threadId) ?? thread);
@@ -7395,6 +8615,9 @@ function registerIpcHandlers(): void {
         request.expectedHistoryRevision,
         "expectedHistoryRevision",
       ),
+      ...(request.runtimeConfig
+        ? { runtimeConfig: parseThreadRuntimeConfigInput(request.runtimeConfig) }
+        : {}),
     };
     requireConversationV2Thread(input.threadId);
     const result = await getConversationForkCommands().execute(input);
@@ -7507,6 +8730,47 @@ function registerIpcHandlers(): void {
 
   registerDesktopCommand(IPC_CHANNELS.modelProviderTest, testModelProvider);
 
+  const visionModelTests = new Map<string, AbortController>();
+  registerDesktopCommand(IPC_CHANNELS.visionModelTest, async (request: VisionModelTestRequest) => {
+    if (!request || typeof request.requestId !== "string" || !request.requestId.trim())
+      throw new Error("Invalid vision model test request.");
+    if (visionModelTests.has(request.requestId)) throw new Error("Vision model test is already running.");
+    const controller = new AbortController();
+    visionModelTests.set(request.requestId, controller);
+    try {
+      return await runVisionModelTest(
+        request,
+        {
+          resolveRoute: () => resolveVisionModelRoute(request.selection, providerStore),
+          async startProxy(route, attachments) {
+            // Settings tests have no conversation. Keep the standard route/proxy and account usage
+            // recording, without emitting activity or conversation billing for a synthetic thread.
+            const proxy = await startRuntimeProxy([route], [...attachments]);
+            const alias = proxy.routes[0];
+            if (!alias) {
+              await proxy.close();
+              throw new Error("Vision model test has no callable model alias.");
+            }
+            return {
+              baseUrl: proxy.baseUrl,
+              apiKey: proxy.apiKey,
+              aliasModelId: alias.aliasModelId,
+              close: () => proxy.close(),
+            };
+          },
+          registerBilling() {},
+          unregisterBilling() {},
+        },
+        controller.signal,
+      );
+    } finally {
+      visionModelTests.delete(request.requestId);
+    }
+  });
+  registerDesktopCommand(IPC_CHANNELS.visionModelTestCancel, (requestId: string) => {
+    if (typeof requestId === "string") visionModelTests.get(requestId)?.abort();
+  });
+
   registerDesktopCommand(IPC_CHANNELS.chatGptModelCatalogGet, chatGptModelCatalogSnapshot);
   registerDesktopCommand(IPC_CHANNELS.chatGptModelCatalogRefresh, async (accountId?: string) => {
     if (accountId !== undefined && typeof accountId !== "string") throw new Error("Invalid account id.");
@@ -7533,8 +8797,32 @@ function registerIpcHandlers(): void {
     const service = await getChatGptSubscriptionService();
     return service.listAccounts();
   });
+  registerDesktopCommand(
+    IPC_CHANNELS.chatGptSubscriptionAccountModelsList,
+    async (accountId: unknown, force?: unknown) => {
+      if (typeof accountId !== "string" || !accountId.trim()) throw new Error("请先选择 ChatGPT OAuth 账号。");
+      const { models, refreshed } = await getChatGptModelCatalogService().listAccountModels(
+        accountId.trim(),
+        { force: force === true },
+      );
+      if (refreshed) emitSettingsUpdated();
+      return models.map((model) => ({ id: model.modelId, displayName: model.displayName }));
+    },
+  );
 
   registerDesktopCommand(IPC_CHANNELS.accountUsageHistory, (query: AccountUsageQuery) => accountUsageStore.history(query));
+  registerDesktopCommand(IPC_CHANNELS.projectSearchTerms, async (payload: unknown) => {
+    if (!isRecord(payload) || !Array.isArray(payload.projects) || payload.projects.length > 1000) {
+      throw new Error("Invalid project search terms request.");
+    }
+    const { buildProjectSearchTerms } = await import("../shared/project-pinyin");
+    return payload.projects.map((project: unknown) => {
+      if (!isRecord(project) || typeof project.path !== "string" || typeof project.name !== "string" || project.name.length > 1024) {
+        throw new Error("Invalid project search name.");
+      }
+      return { path: project.path, name: project.name, terms: buildProjectSearchTerms(project.name) };
+    });
+  });
   registerDesktopCommand(IPC_CHANNELS.usageOverview, (query: import("../shared/account-usage").UsageOverviewQuery) => accountUsageStore.overview(query));
 
   registerDesktopCommand(
@@ -7571,6 +8859,8 @@ function registerIpcHandlers(): void {
     async (payload: { accountId: string }) => {
       const service = await getChatGptSubscriptionService();
       await service.deleteAccount(payload.accountId);
+      await getChatGptModelCatalogService().clearAccountModels(payload.accountId).catch(() => {});
+      emitSettingsUpdated();
       return { success: true };
     },
   );
@@ -7596,6 +8886,7 @@ function registerIpcHandlers(): void {
   ): void => {
     void login.result
       .then((account) => {
+        void getChatGptModelCatalogService().clearAccountModels(account.accountId).catch(() => {});
         BrowserWindow.getAllWindows().forEach((win) => {
           if (!win.isDestroyed()) {
             win.webContents.send("chatgpt-subscription:login-result", { success: true, account });
@@ -7695,6 +8986,7 @@ function registerIpcHandlers(): void {
           loginSettled = true;
           closeProxy();
           if (authWindow && !authWindow.isDestroyed()) authWindow.close();
+          void getChatGptModelCatalogService().clearAccountModels(account.accountId).catch(() => {});
           BrowserWindow.getAllWindows().forEach((win) => {
             if (!win.isDestroyed())
               win.webContents.send("chatgpt-subscription:login-result", { success: true, account });
@@ -7719,259 +9011,55 @@ function registerIpcHandlers(): void {
     },
   );
 
-  // ─── Codex OAuth Login ──────────────────────────────────────────────────────
-
-  registerDesktopCommand(IPC_CHANNELS.codexOAuthGetStatus, async () => {
-    const codexHomeDir = resolveCodexHomeDir(app.getPath("userData"));
-    const { CodexOAuthLoginService } = await import("./codex-oauth-login");
-    const codexExecutable = resolveCodexExecutable();
-    if (!codexExecutable) {
-      return { isLoggedIn: false, message: "Codex CLI not found" };
-    }
-    const service = new CodexOAuthLoginService(codexHomeDir, codexExecutable);
-    return service.getStatus();
-  });
-
-  registerDesktopCommand(
-    IPC_CHANNELS.codexOAuthStartLogin,
-    async (payload: { upstreamProxyUrl?: string }) => {
-      const codexHomeDir = resolveCodexHomeDir(app.getPath("userData"));
-      const { CodexOAuthLoginService } = await import("./codex-oauth-login");
-      const codexExecutable = resolveCodexExecutable();
-      if (!codexExecutable) {
-        return { success: false, message: "Codex CLI not found" };
-      }
-
-      // Use the proxy URL passed from the form, or fall back to provider settings
-      let upstreamProxyUrl = payload?.upstreamProxyUrl?.trim() || undefined;
-      process.stderr.write(
-        `[codex-oauth] payload.upstreamProxyUrl: ${JSON.stringify(payload?.upstreamProxyUrl)}\n`,
-      );
-      if (!upstreamProxyUrl) {
-        try {
-          const providers = providerStore.listProvidersWithSecrets();
-          const openaiProvider = providers.find((p) => p.id === "openai");
-          upstreamProxyUrl = openaiProvider?.upstreamProxyUrl?.trim() || undefined;
-          process.stderr.write(`[codex-oauth] stored provider proxy: ${JSON.stringify(upstreamProxyUrl)}\n`);
-        } catch {
-          // ignore
-        }
-      }
-      if (!upstreamProxyUrl) {
-        upstreamProxyUrl = proxyBridgeSettingsStore.get().upstreamProxyUrl?.trim() || undefined;
-        process.stderr.write(`[codex-oauth] global proxy: ${JSON.stringify(upstreamProxyUrl)}\n`);
-      }
-      process.stderr.write(`[codex-oauth] final upstreamProxyUrl: ${JSON.stringify(upstreamProxyUrl)}\n`);
-
-      const service = new CodexOAuthLoginService(codexHomeDir, codexExecutable, upstreamProxyUrl);
-      const authInfo = await service.startLogin();
-
-      if (!authInfo) {
-        return { success: false, message: "Failed to start login" };
-      }
-
-      // Log for debugging
-      process.stderr.write(`[codex-oauth] authUrl: ${authInfo.authUrl}\n`);
-
-      // Create a custom session with proxy for the auth window
-      const { session: electronSession } = await import("electron");
-      const mainWin = getMainWindow();
-
-      const authSession = electronSession.fromPartition("oauth-auth-session");
-
-      if (upstreamProxyUrl) {
-        try {
-          const parsed = new URL(upstreamProxyUrl);
-          const protocol = parsed.protocol.replace(":", "");
-
-          if (protocol.startsWith("socks")) {
-            process.stderr.write(`[codex-oauth] SOCKS5 proxy not supported by Chromium\n`);
-          } else {
-            const pacContent = `function FindProxyForURL(url, host) {
-            return "PROXY ${parsed.host}";
-          }`;
-            const pacDataUri =
-              "data:application/x-ns-proxy-autoconfig;base64," +
-              Buffer.from(pacContent, "utf8").toString("base64");
-            await authSession.setProxy({
-              mode: "pac_script",
-              pacScript: pacDataUri,
-            });
-          }
-        } catch (error) {
-          process.stderr.write(`[codex-oauth] failed to set proxy: ${error}\n`);
-        }
-      }
-
-      const authWindow = createOAuthAuthWindow(mainWin);
-      let loginCancelled = false;
-
-      const cancelLogin = () => {
-        if (loginCancelled) return;
-        loginCancelled = true;
-        authInfo.cancel();
-        process.stderr.write(`[codex-oauth] auth window closed\n`);
-        // Notify UI that login was cancelled.
-        BrowserWindow.getAllWindows().forEach((win) => {
-          if (!win.isDestroyed()) {
-            win.webContents.send("codex-oauth:login-result", {
-              success: false,
-              message: "登录已取消",
-            });
-          }
-        });
-      };
-
-      // Register before loadURL: the user can close the native window while the
-      // OAuth page is still loading.
-      const completionGuard = installCodexAuthCompletionGuard(authWindow, cancelLogin);
-      authWindow.on("closed", () => {
-        completionGuard.dispose();
-        // `destroy()` and application shutdown may skip the `close` event.
-        cancelLogin();
-      });
-
-      // Prevent WebRTC IP leak (bypasses HTTP proxy)
-      authWindow.webContents.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
-      process.stderr.write(`[codex-oauth] WebRTC IP handling: disable_non_proxied_udp\n`);
-
-      // Load the URL
-      process.stderr.write(`[codex-oauth] loading URL: ${authInfo.authUrl}\n`);
-      try {
-        await authWindow.loadURL(authInfo.authUrl);
-      } catch (error) {
-        completionGuard.allowClose();
-        cancelLogin();
-        if (!authWindow.isDestroyed()) authWindow.destroy();
-        return {
-          success: false,
-          message: `打开登录页面失败: ${error instanceof Error ? error.message : String(error)}`,
-        };
-      }
-
-      // Store the pending login result so we can notify when it completes
-      void authInfo.result
-        .then((res) => {
-          if (loginCancelled) return;
-          // Mark the flow as settled before closing so the close listener does not
-          // report a successful login as a cancellation.
-          loginCancelled = true;
-          completionGuard.allowClose();
-          if (!authWindow.isDestroyed()) authWindow.close();
-          process.stderr.write(`[codex-oauth] login result: ${JSON.stringify(res)}\n`);
-          if (res.success) {
-            // This flow logs straight into CODEX_HOME/auth.json, which gates the virtual
-            // Codex Auth provider/model in the settings snapshot.
-            emitSettingsUpdated();
-          }
-          BrowserWindow.getAllWindows().forEach((win) => {
-            if (!win.isDestroyed()) {
-              win.webContents.send("codex-oauth:login-result", res);
-            }
-          });
-        })
-        .catch((error) => {
-          if (loginCancelled) return;
-          loginCancelled = true;
-          authInfo.cancel();
-          completionGuard.allowClose();
-          if (!authWindow.isDestroyed()) authWindow.close();
-          process.stderr.write(`[codex-oauth] login error: ${error}\n`);
-          BrowserWindow.getAllWindows().forEach((win) => {
-            if (!win.isDestroyed()) {
-              win.webContents.send("codex-oauth:login-result", {
-                success: false,
-                message: `登录失败: ${error instanceof Error ? error.message : String(error)}`,
-              });
-            }
-          });
-        });
-
-      return { success: true, message: "Login started" };
-    },
-  );
-
-  registerDesktopCommand(IPC_CHANNELS.codexOAuthLogout, async () => {
-    const codexHomeDir = resolveCodexHomeDir(app.getPath("userData"));
-    const { CodexOAuthLoginService } = await import("./codex-oauth-login");
-    const codexExecutable = resolveCodexExecutable();
-    if (!codexExecutable) {
-      return { success: false, message: "Codex CLI not found" };
-    }
-    const service = new CodexOAuthLoginService(codexHomeDir, codexExecutable);
-    const result = await service.logout();
-    // Logout removes CODEX_HOME/auth.json, which gates the virtual Codex Auth
-    // provider/model in the settings snapshot.
-    emitSettingsUpdated();
-    return result;
-  });
-
   // ─── OpenAI Account Management ─────────────────────────────────────────────
 
-  let openaiAccountServicePromise: Promise<OpenAIAccountService> | undefined;
-  const resolveSystemProxyResolution = () =>
-    session.defaultSession.resolveProxy("https://chatgpt.com");
-  const resolveSystemProxyUrl = async () =>
-    parseElectronProxyResolution(await resolveSystemProxyResolution());
   setCodexSystemProxyResolver(resolveSystemProxyResolution);
-  const getOpenAIAccountService = async () => {
-    if (openaiAccountService) return openaiAccountService;
-    if (!openaiAccountServicePromise) {
-      openaiAccountServicePromise = (async () => {
-        const { OpenAIAccountService } = await import("./openai-account-service");
-        const service = new OpenAIAccountService(app.getPath("userData"), resolveCodexExecutable, (state) => {
-          desktopEventCenter.publish({ kind: "openai-accounts.changed", payload: {}, aggregateKey: "openai-accounts" });
-          for (const window of BrowserWindow.getAllWindows()) {
-            if (!window.isDestroyed()) window.webContents.send(IPC_CHANNELS.openAIAccountsChanged, state);
-          }
-        }, undefined, resolveSystemProxyUrl,recordAccountUsage);
-        await service.initialize();
-        openaiAccountService = service;
-        for (const thread of conversationStore.listThreads()) {
-          if (thread.status === "running" && activeRunRuntimeState.hasRun(thread.id) && isCodexAuthThread(thread)) service.setQuotaUsage(thread.id, true);
-        }
-        return service;
-      })().finally(() => {
-        openaiAccountServicePromise = undefined;
-      });
-    }
-    return openaiAccountServicePromise;
-  };
 
   setCodexExternalAuthProvider(async (accountId, previousAccessToken) => {
     const service = await getOpenAIAccountService();
-    const selectedId = accountId ?? await service.getActiveAccountId();
+    const selectedId = accountId;
     if (!selectedId) return undefined;
     return { accountId: selectedId, ...await service.getExternalChatGptTokens(selectedId, previousAccessToken) };
   });
 
+  let desktopProjects: { path: string; name: string }[] | undefined;
+  ipcMain.on(IPC_CHANNELS.workspaceSyncProjectList, (event, value: unknown) => {
+    if (event.sender !== getMainWindow()?.webContents || !Array.isArray(value)) return;
+    desktopProjects = value.flatMap((project: unknown) => {
+      if (!project || typeof project !== "object" ||
+          !("path" in project) || typeof project.path !== "string" || !path.isAbsolute(project.path) ||
+          !("name" in project) || typeof project.name !== "string") return [];
+      return [{ path: path.resolve(project.path), name: project.name }];
+    });
+  });
   moriAssistantHost = new MoriAssistantHost({
     schedules: schedulingService.store,
     notifyScheduled: notifyMoriSchedule,
     moriShortcut: () => keyboardShortcutsStore.get()["mori-floating"]?.[0] ?? "",
+    moriShortcutConflict: (accelerator) => recordKeyboardShortcutConflict("mori-floating", accelerator),
     dataDir: app.getPath("userData"), conversations: conversationStore,
     accounts: getOpenAIAccountService, executable: resolveCodexExecutable, onUsage: recordAccountUsage,
-    globalAccountChanged: () => {
-      requestCodexAccountRuntimeRestart("account");
-      scheduleCodexGlobalRuntimeRefresh();
-      emitSettingsUpdated();
-    },
     resolveSystemProxy: resolveSystemProxyResolution,
     preload: path.join(__dirname, "../preload/index.cjs"), renderer: path.join(__dirname, "../renderer/index.html"),
     ...(appIcon ? { icon: appIcon } : {}),
     currentProject: () => currentWorkspace?.path,
+    desktopProjects: () => desktopProjects,
+    skills: { discover: (workspacePath) => listDiscoveredSkills(workspacePath) },
     computerUse: new MoriComputerUse({ gateway: computerUseGateway, settings: () => computerUseSettingsStore.get(), imageView: imageViewGateway }),
-    defaultRuntimeConfig: () => buildThreadRuntimeConfigFromDefaults({ settings: getModelSettingsSnapshot(), workflowDefaults: { ...workflowSettingsStore.get(), sessionMode: "agent" }, mcpServers: mcpStore.listServers() }),
+    mcp: new MoriAssistantMcp(mcpStore, new McpHubGateway()),
+    browserSettings: () => browserSettingsStore.get(),
+    callBrowserTool: (name, args, signal, runSignal) => requireBrowserHost().callMoriBrowserTool(name, args, signal, runSignal),
+    defaultRuntimeConfig: (coreKind = "codex", workspacePath) => buildTaskRuntimeDefaults(coreKind, workspacePath),
     manageModels: (name, args) => modelManagementService.invoke(name, args),
-    defaultScheduleProfile: () => ({
-      coreKind: workflowSettingsStore.get().defaultCoreKind ?? "claude",
-      runtimeConfig: buildThreadRuntimeConfigFromDefaults({ settings: getModelSettingsSnapshot(), workflowDefaults: { ...workflowSettingsStore.get(), sessionMode: "agent" }, mcpServers: mcpStore.listServers() }),
-    }),
+    defaultScheduleProfile: (requestedCoreKind, workspacePath) => {
+      const workflow = workflowSettingsStore.get();
+      const coreKind = requestedCoreKind ?? workflow.defaultCoreKind ?? DEFAULT_CORE_KIND;
+      return { coreKind, runtimeConfig: buildTaskRuntimeDefaults(coreKind, workspacePath) };
+    },
     modelSettings: () => {
       const settings = getModelSettingsSnapshot();
       return {
         providers: settings.providers.map(provider => ({ id: provider.id, name: provider.name, defaultModel: provider.defaultModel, enabled: provider.enabled })),
-        mainAgentConfigs: settings.mainAgentConfigs.map(config => ({ id: config.id, name: config.name })),
         routeProfiles: settings.routeProfiles,
       };
     },
@@ -7995,7 +9083,9 @@ function registerIpcHandlers(): void {
       if (!provider?.enabled || provider.apiCompat === "system_one" || providerId === "openai")
         throw new Error("选择的自定义模型服务商已删除、禁用或不支持对话，请重新选择。");
       await ensureGlobalEcoGateway({ requiredProviderIds: [providerId] });
-      return { providerId, apiCompat: provider.apiCompat, gatewayBaseUrl: `${getGlobalEcoBridgeBaseUrl()}/v1` };
+      return { providerId, apiCompat: provider.apiCompat, gatewayBaseUrl: `${getGlobalEcoBridgeBaseUrl()}/v1`,
+        ...(provider.authMethod !== "chatgpt_subscription" ? { candidateModelIds: Object.fromEntries(providerStore.listCandidateModels(providerId).map((model) => [model.modelId, model.id])) } : {}),
+      };
     },
     invoke: async (channel, args) => {
       const response = await desktopEventCenter.handleJsonRpcMessage({ jsonrpc: "2.0", id: randomUUID(), method: "eco.invoke", params: { channel, args } });
@@ -8025,22 +9115,87 @@ function registerIpcHandlers(): void {
     subscribeTasks: callback => desktopEventCenter.subscribe({ publish: envelope => { if (envelope.threadId) callback(envelope.threadId); } }),
     reportError: error => logEcoDiag("mori-assistant.error", { error: errorMessage(error) }),
   });
+  wechatMcpGateway = new WechatMcpGateway({
+    send: async (threadId, notification, notificationId, signal, scopeId) => {
+      if (!moriAssistantHost) throw new Error("Mori 微信通道尚未就绪。");
+      await moriAssistantHost.sendWechatNotification(notification, notificationId, signal);
+      await moriAssistantHost.service.recordWechatCompletionNotification(threadId, scopeId);
+    },
+  });
   void moriAssistantHost.initialize().then(() => { moriAssistantReady = true; }, error => logEcoDiag("mori-assistant.initialize.failed", { error: errorMessage(error) }));
 
+  const geminiWebUrl = "https://gemini.google.com/app";
+  const antigravityWebPartition = (id: string) => `persist:mori-gemini-web-${id}`;
+  const claudeBrowserPartition = (id: string) => `persist:mori-${id}`;
+  const accountBrowserStorage = new AccountBrowserStorage(app.getPath("userData"), app.getPath("sessionData"));
+  const reportBrowserStorageError = (error: unknown) => logEcoDiag("account-browser-storage.cleanup.failed", { error: errorMessage(error) });
+  await accountBrowserStorage.cleanRetiredProfiles(reportBrowserStorageError).catch(reportBrowserStorageError);
+  const claudeLogin: ClaudeLoginService = new ClaudeLoginService(
+    path.join(app.getPath("userData"), "claude-login"),
+    () => {
+      const executable = app.isPackaged
+        ? resolvePackagedClaudeExecutableCandidate({ resourcesPath: readElectronResourcesPath() })
+        : resolveDevClaudeExecutable(app.getAppPath());
+      if (!executable || !existsSync(executable)) throw new Error("未找到 Mori 随附的 Claude Code。");
+      return executable;
+    },
+    () => session.defaultSession.resolveProxy("https://platform.claude.com/"),
+    {
+      open: (id, allowNavigation) => accountBrowser.run(id, () => accountBrowser.createPage(id, true, allowNavigation)),
+      attachAssistant: async (id, page, expiresAt) => {
+        const assistant = requireAccountAssistant();
+        assistant.attachLogin(id, "claude", page, expiresAt);
+        await assistant.open(id, "claude");
+      },
+      clear: id => accountBrowser.run(id, async () => {
+        await accountBrowser.remove(id);
+        requireAccountAssistant().closeAccount(id);
+      }),
+    },
+    openClaudeSessionKeyNetwork,
+    {
+      open: id => accountBrowser.open(id, "https://claude.ai/", prepareAccountLoginBrowser),
+      hasSession: async id => {
+        const cookies = await accountBrowser.readCookies(id, { name: "sessionKey" });
+        return cookies.some(cookie => cookie.value && /^\.?claude\.(?:ai|com)$/u.test(cookie.domain ?? ""));
+      },
+      clear: (id, replace) => accountBrowser.run(id, async () => {
+        if (replace) {
+          await accountBrowser.replace(id, () => requireAccountAssistant().closeAccount(id));
+        } else {
+          await accountBrowser.clear(id);
+        }
+      }),
+    },
+  );
   openaiAccountAssistant = new OpenAIAccountAssistant({
-    getDetails: async (accountId) => (await getOpenAIAccountService()).getAccountDetails(accountId),
+    getClaudeBrowserSession: async (accountId) => {
+      if (!isClaudeLoginAccountId(accountId)) throw new Error("Claude 账号 ID 无效。");
+      return accountBrowser.getSession(accountId);
+    },
+    getDetails: async (accountId, target) => {
+      if (!isOpenAIAccountAssistantTarget(target) || (target === "claude") !== isClaudeLoginAccountId(accountId)) {
+        throw new Error(mainText("assistant.invalidTarget"));
+      }
+      if (isClaudeLoginAccountId(accountId)) {
+        const account = await claudeLogin.read(accountId);
+        return { ...account.signInProfile, name: account.name, provider: "claude" as const };
+      }
+      return (await getOpenAIAccountService()).getAccountDetails(accountId);
+    },
     preloadPath: path.join(__dirname, "../preload/index.cjs"),
     parent: getMainWindow,
     text: mainText,
-    loadRenderer: async (window, accountId) => {
+    loadRenderer: async (window, accountId, target) => {
       const devUrl = process.env.VITE_DEV_SERVER_URL;
       if (devUrl) {
         const url = new URL("codex-account-assistant.html", devUrl);
         url.searchParams.set("accountId", accountId);
+        url.searchParams.set("target", target);
         await window.loadURL(url.href);
       } else {
         await window.loadFile(path.join(__dirname, "../renderer/codex-account-assistant.html"), {
-          query: { accountId },
+          query: { accountId, target },
         });
       }
     },
@@ -8049,48 +9204,356 @@ function registerIpcHandlers(): void {
     if (!openaiAccountAssistant) throw new Error(mainText("assistant.notInitialized"));
     return openaiAccountAssistant;
   };
-  registerDesktopCommand(IPC_CHANNELS.openAIAccountsOpenAssistant, async (payload: { accountId: string }) => {
-    await requireAccountAssistant().open(payload.accountId);
+  const accountBrowser = new OpenAIAccountBrowser({
+    storage: accountBrowserStorage,
+    getProfile: async accountId => {
+      if (isAntigravityAccountId(accountId)) {
+        const { name, proxyMode, proxyUrl } = await antigravityAccounts.profile(accountId);
+        return {
+          partition: antigravityWebPartition(accountId),
+          name,
+          siteTitle: "Gemini",
+          proxyMode,
+          ...(proxyUrl ? { proxyUrl } : {}),
+        };
+      }
+      if (isCursorOAuthAccountId(accountId) || accountId.startsWith("cursor-web:")) {
+        const id = isCursorOAuthAccountId(accountId) ? accountId : decodeURIComponent(accountId.slice("cursor-web:".length));
+        const account = cursorApiKeyStore.list().find((item) => item.id === id);
+        if (!account) throw new Error("找不到 Cursor 账号。");
+        return {
+          partition: `persist:${accountId}`,
+          name: account.name,
+          siteTitle: "Cursor",
+          proxyMode: account.proxyMode ?? "system",
+          ...(account.proxyUrl ? { proxyUrl: account.proxyUrl } : {}),
+        };
+      }
+      if (isClaudeLoginAccountId(accountId)) {
+        const { name, proxy } = await claudeLogin.read(accountId);
+        return {
+          partition: claudeBrowserPartition(accountId), name, siteTitle: "Claude",
+          proxyMode: proxy === "direct" ? "direct" : proxy ? "manual" : "system",
+          ...(proxy && proxy !== "direct" ? { proxyUrl: proxy } : {}),
+        };
+      }
+      const svc = await getOpenAIAccountService();
+      const account = await svc.getAccountDetails(accountId);
+      return { path: await svc.getBrowserDataPath(accountId), name: account.name,
+        proxyMode: account.proxyMode, ...(account.proxyUrl ? { proxyUrl: account.proxyUrl } : {}) };
+    },
+    configureProxy: async (ses, mode, proxyUrl) => {
+      if (mode === "manual" && !proxyUrl?.trim()) throw new Error("手动代理模式需要填写代理地址。");
+      const proxy = mode === "system" ? undefined : mode === "direct" ? "direct" : proxyUrl?.replace(/^socks:/u, "socks5:");
+      const controller = new WebChatProxyController(ses);
+      webChatProxyControllers.set(ses, controller);
+      try {
+        await controller.apply(proxy);
+      } catch (error) {
+        webChatProxyControllers.delete(ses);
+        controller.dispose();
+        throw error;
+      }
+      return () => {
+        if (webChatProxyControllers.get(ses) === controller) webChatProxyControllers.delete(ses);
+        controller.dispose();
+      };
+    },
+    openPage: input => requireBrowserHost().openAccountPage(input),
+    closePages: accountId => requireBrowserHost().closeAccountPages(accountId),
+    reportError: error => logEcoDiag("openai-account-browser.flush.failed", { error: errorMessage(error) }),
+  });
+  registerDesktopCommand(
+    IPC_CHANNELS.antigravityAccountsList,
+    async () => {
+      const accounts = await antigravityAccounts.list();
+      return Promise.all(accounts.map(async account => {
+        const cookies = await accountBrowser.readCookies(account.id, { url: geminiWebUrl });
+        const webHasSession = cookies.some(cookie => Boolean(cookie.value) && /^\.?google\.com$/u.test(cookie.domain ?? "") &&
+          ["SID", "__Secure-1PSID", "__Secure-3PSID"].includes(cookie.name));
+        return { ...account, webHasSession };
+      }));
+    },
+    async () => {
+      const accounts = await antigravityAccounts.list();
+      // Keep the account summary contract for remote clients without proxy URLs or browser cookies.
+      return accounts.map(({ id, name, connected, loginGeneration, quota }) => ({
+        id,
+        name,
+        connected,
+        ...(loginGeneration === undefined ? {} : { loginGeneration }),
+        ...(quota === undefined ? {} : { quota }),
+      }));
+    },
+  );
+  ipcMain.handle(IPC_CHANNELS.antigravityAccountSave, (_event, input: unknown) => {
+    const id = isRecord(input) && isAntigravityAccountId(input.id) ? input.id : undefined;
+    if (!id) return antigravityAccounts.save(input);
+    return accountBrowser.run(id, async () => {
+      const saved = await antigravityAccounts.save(input);
+      await accountBrowser.refreshProxy(id);
+      invalidateAcpAccountProcesses("antigravity", id);
+      return saved;
+    });
+  });
+  ipcMain.handle(IPC_CHANNELS.antigravityAccountDelete, async (_event, id: unknown) => {
+    if (!isAntigravityAccountId(id)) throw new Error("Antigravity account ID is invalid.");
+    await accountBrowser.run(id, () => antigravityAccounts.deleteAccount(id, async () => {
+      stopAntigravityAccountRuns(id, "Antigravity account deleted");
+      await accountBrowser.remove(id);
+    }));
+  });
+  ipcMain.handle(IPC_CHANNELS.antigravityOpenWeb, async (_event, id: unknown) => {
+    if (!isAntigravityAccountId(id)) throw new Error("Antigravity account ID is invalid.");
+    await accountBrowser.open(id, geminiWebUrl, prepareAccountLoginBrowser);
+  });
+  ipcMain.handle(IPC_CHANNELS.antigravityClearWeb, async (_event, id: unknown) => {
+    if (!isAntigravityAccountId(id)) throw new Error("Antigravity account ID is invalid.");
+    await accountBrowser.run(id, () => accountBrowser.clear(id));
+  });
+  registerDesktopCommand(IPC_CHANNELS.accountBrowserClearCache, async (provider: unknown, id: unknown) => {
+    if (typeof id !== "string" || !id.trim()) throw new Error("账号 ID 无效。");
+    switch (provider) {
+      case "claude":
+        return claudeLogin.logoutWeb(id, true);
+      case "cursor": {
+        const browserId = cursorBrowserAccountId(id);
+        return accountBrowser.run(browserId, () => accountBrowser.replace(browserId));
+      }
+      case "antigravity":
+        if (!isAntigravityAccountId(id)) throw new Error("Antigravity account ID is invalid.");
+        return accountBrowser.run(id, () => accountBrowser.replace(id));
+      case "codex": {
+        const svc = await getOpenAIAccountService();
+        return accountBrowser.run(id, async () => {
+          await svc.getBrowserDataPath(id);
+          await accountBrowser.replace(id, () => {
+            requireAccountAssistant().closeAccount(id);
+            svc.saveWebAuth(id, undefined);
+          });
+        });
+      }
+      default:
+        throw new Error("无效的账号浏览器类型。");
+    }
+  });
+  registerDesktopCommand(IPC_CHANNELS.cursorAccountQueryQuota, async (id: unknown) => {
+    if (typeof id !== "string" || !id.trim()) throw new Error("Cursor 账号 ID 无效。");
+    const browserId = cursorBrowserAccountId(id);
+    return accountBrowser.run(browserId, async () => {
+      const ses = await accountBrowser.getSession(browserId);
+      return queryCursorAccountQuota(options => net.request(options), ses, info => webChatProxyControllers.get(ses)?.credentials(info));
+    });
+  });
+  registerDesktopCommand(IPC_CHANNELS.cursorAccountOpenWeb, async (id: unknown) => {
+    if (typeof id !== "string" || !id.trim()) throw new Error("Cursor 账号 ID 无效。");
+    await accountBrowser.open(cursorBrowserAccountId(id), "https://cursor.com/dashboard", prepareAccountLoginBrowser);
+  });
+  const cursorExternalLogins = new Map<string, {
+    attemptId: string;
+    controller: AbortController;
+    status: import("../shared/ipc").CursorExternalLoginStatus;
+  }>();
+
+  function assertCursorOAuthLoginAvailable(id: unknown): asserts id is string {
+    if (typeof id !== "string" || !isCursorOAuthAccountId(id)) throw new Error("Cursor OAuth 账号 ID 无效。");
+    if (!safeStorage.isEncryptionAvailable()
+      || (process.platform === "linux" && safeStorage.getSelectedStorageBackend() === "basic_text")) {
+      throw new Error("系统凭证加密不可用，无法保存 Cursor 登录。");
+    }
+  }
+
+  function readCursorOAuthAccount(id: string) {
+    const account = cursorApiKeyStore.list().find(item => item.id === id && item.oauthExpiresAt !== undefined);
+    if (!account) throw new Error("找不到 Cursor OAuth 账号。");
+    return account;
+  }
+
+  async function resolveCursorOAuthProxy(id: string) {
+    const account = readCursorOAuthAccount(id);
+    return cursorProxyEnv({ mode: account.proxyMode ?? "system", ...(account.proxyUrl ? { proxyUrl: account.proxyUrl } : {}) });
+  }
+
+  function saveCursorOAuthLogin(id: string, result: Awaited<ReturnType<typeof runCursorBrowserLogin>>) {
+    const account = readCursorOAuthAccount(id);
+    return cursorApiKeyStore.saveOAuth(id, account.name, safeStorage.encryptString(JSON.stringify(result.tokens)).toString("base64"), result.expiresAt);
+  }
+
+  ipcMain.handle(IPC_CHANNELS.cursorExternalLoginStart, (_event, id: unknown) => {
+    assertCursorOAuthLoginAvailable(id);
+    readCursorOAuthAccount(id);
+    cursorExternalLogins.get(id)?.controller.abort();
+    const attemptId = randomUUID();
+    const controller = new AbortController();
+    const attempt: NonNullable<ReturnType<typeof cursorExternalLogins.get>> = {
+      attemptId, controller, status: { state: "pending" },
+    };
+    cursorExternalLogins.set(id, attempt);
+    void accountBrowser.run(id, async () => {
+      const proxyEnv = await resolveCursorOAuthProxy(id);
+      const result = await runCursorBrowserLogin(proxyEnv, controller.signal, url => {
+        attempt.status = { state: "pending", url };
+      });
+      controller.signal.throwIfAborted();
+      attempt.status = { state: "connected", account: saveCursorOAuthLogin(id, result) };
+    }).catch(error => {
+      attempt.status = controller.signal.aborted
+        ? { state: "cancelled" }
+        : { state: "failed", message: errorMessage(error) };
+    }).finally(() => {
+      const expiry = setTimeout(() => {
+        if (cursorExternalLogins.get(id) === attempt) cursorExternalLogins.delete(id);
+      }, 60_000);
+      expiry.unref();
+    });
+    return attemptId;
+  });
+  ipcMain.handle(IPC_CHANNELS.cursorExternalLoginStatus, (_event, id: unknown, attemptId: unknown) => {
+    const attempt = typeof id === "string" ? cursorExternalLogins.get(id) : undefined;
+    return attempt && attempt.attemptId === attemptId ? attempt.status : { state: "cancelled" };
+  });
+  ipcMain.handle(IPC_CHANNELS.cursorExternalLoginCancel, (_event, id: unknown, attemptId: unknown) => {
+    const attempt = typeof id === "string" ? cursorExternalLogins.get(id) : undefined;
+    if (attempt && attempt.attemptId === attemptId) attempt.controller.abort();
+  });
+  app.once("will-quit", () => { for (const attempt of cursorExternalLogins.values()) attempt.controller.abort(); });
+
+  registerDesktopCommand(IPC_CHANNELS.cursorOAuthLogin, async (id: unknown) => {
+    assertCursorOAuthLoginAvailable(id);
+    cursorExternalLogins.get(id)?.controller.abort();
+    return accountBrowser.run(id, async () => {
+      const proxyEnv = await resolveCursorOAuthProxy(id);
+      const page = await accountBrowser.createPage(id, true);
+      try {
+        await prepareAccountLoginBrowser(page);
+        return saveCursorOAuthLogin(id, await loginCursorInBrowser(page, proxyEnv));
+      } finally {
+        await page.close();
+      }
+    });
+  });
+  openaiAccountBrowser = accountBrowser;
+  const webAccountCredentials = new ChatGptWebAccountCredentials({
+    run: (id, action) => accountBrowser.run(id, action),
+    getAccount: async id => (await getOpenAIAccountService()).getAccountDetails(id),
+    readSession: (id, email) => accountBrowser.readWebSession(id, email),
+    saveSession: async (id, auth, error) => (await getOpenAIAccountService()).saveWebAuth(id, auth, error),
+    ensureCodex: async id => (await getOpenAIAccountService()).ensureAccountCredentials(id),
+  });
+  registerDesktopCommand(IPC_CHANNELS.openAIAccountsOpenChatGPT, async (payload: { accountId: string }) => {
+    const { accountId } = payload;
+    await accountBrowser.open(accountId, "https://chatgpt.com/", async page => {
+      await prepareAccountLoginBrowser(page);
+      const contents = page.webContents;
+      let checking = false;
+      let pending = false;
+      async function check() {
+        pending = true;
+        if (checking) return;
+        checking = true;
+        try {
+          while (pending && !page.isDestroyed()) {
+            pending = false;
+            if (!contents.getURL().startsWith("https://chatgpt.com/")) continue;
+            try {
+              const svc = await getOpenAIAccountService();
+              const account = await svc.getAccountDetails(accountId);
+              if (pending || page.isDestroyed()) continue;
+              const auth = await accountBrowser.readWebSession(accountId, account.email, contents);
+              if (!pending && !page.isDestroyed() && contents.getURL().startsWith("https://chatgpt.com/")) {
+                svc.saveWebAuth(accountId, auth);
+              }
+            } catch (error) {
+              if (!pending && !page.isDestroyed()
+                && !(error instanceof ChatGptWebSessionError && error.waitingForLogin)) {
+                logEcoDiag("openai-accounts.web-session-probe.failed", { error: errorMessage(error) });
+              }
+            }
+          }
+        } finally {
+          checking = false;
+        }
+      }
+      contents.on("did-finish-load", () => void check());
+      contents.on("did-navigate-in-page", (_event, _url, isMainFrame) => {
+        if (isMainFrame) void check();
+      });
+    });
+  });
+  registerDesktopCommand(IPC_CHANNELS.openAIAccountsOpenAssistant, async (payload: { accountId: string; target: OpenAIAccountAssistantTarget }) => {
+    await accountBrowser.run(payload.accountId, () => requireAccountAssistant().open(payload.accountId, payload.target));
   });
   registerDesktopCommand(
     IPC_CHANNELS.openAIAccountsAssistantState,
-    async (payload: { accountId: string }) => {
-      return requireAccountAssistant().state(payload.accountId);
+    async (payload: { accountId: string; target: OpenAIAccountAssistantTarget }) => {
+      return requireAccountAssistant().state(payload.accountId, payload.target);
     },
   );
   registerDesktopCommand(
     IPC_CHANNELS.openAIAccountsAssistantAction,
-    async (payload: { accountId: string; action: OpenAIAccountAssistantAction }) => {
-      return requireAccountAssistant().action(payload.accountId, payload.action);
+    async (payload: { accountId: string; target: OpenAIAccountAssistantTarget; action: OpenAIAccountAssistantAction }) => {
+      return accountBrowser.run(payload.accountId, () => requireAccountAssistant().action(payload.accountId, payload.target, payload.action));
     },
   );
 
-  const scheduleOpenAIAccountTransition = (service: OpenAIAccountService) => {
-    requestCodexAccountRuntimeRestart("account");
-    scheduleCodexGlobalRuntimeRefresh({
-      beforePrepare: async () => {
+  setCodexAccountProxyConfigGetter(async (accountId) => (await getOpenAIAccountService()).getAccountProxyConfig(accountId));
+  // Credentials were migrated before settings loaded; start scheduled work only
+  // after the remaining application services are ready.
+  openaiAccountService!.wakeBatches.start();
+
+  registerDesktopCommand(IPC_CHANNELS.openAIAccountsSharingGet, async () => {
+    if (!codexAccountSharing) throw new Error("账号共享服务尚未初始化。");
+    await codexAccountSharing.refresh();
+    return codexAccountSharing.snapshot();
+  });
+  registerDesktopCommand(IPC_CHANNELS.openAIAccountsSharingConnect, async (payload: { accountId: string }) => {
+    if (!payload || typeof payload.accountId !== "string" || !/^oa_shared_[0-9a-f]{32}$/.test(payload.accountId)) throw new Error("共享账号无效。");
+    await (await getOpenAIAccountService()).ensureAccountCredentials(payload.accountId);
+  });
+  registerDesktopCommand(IPC_CHANNELS.openAIAccountsSharingSave, async (payload: { accountId: string; deviceIds: string[] }) => {
+    if (!payload || typeof payload.accountId !== "string" || !Array.isArray(payload.deviceIds)
+      || payload.deviceIds.length > 100 || payload.deviceIds.some(id => typeof id !== "string")) throw new Error("账号共享参数无效。");
+    if (!codexAccountSharing) throw new Error("账号共享服务尚未初始化。");
+    return codexAccountSharing.save(payload.accountId, payload.deviceIds);
+  });
+  app.once("before-quit", () => claudeLogin.dispose());
+  registerDesktopCommand(IPC_CHANNELS.claudeLoginList, () => claudeLogin.list());
+  registerDesktopCommand(IPC_CHANNELS.claudeLoginDetails, (id: string) => claudeLogin.read(id));
+  const sendClaudeLoginResult = (result: ClaudeLoginResult) => {
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (!window.isDestroyed()) window.webContents.send(IPC_CHANNELS.claudeLoginResult, result);
+    }
+  };
+  registerDesktopCommand(IPC_CHANNELS.claudeLoginAction, async (action: ClaudeLoginAction): Promise<string | void> => {
+    switch (action?.kind) {
+      case "save": {
+        const id = await claudeLogin.save(action.profile, action.id);
+        await accountBrowser.run(id, () => accountBrowser.refreshProxy(id));
+        return id;
+      }
+      case "login":
+      case "loginWithSessionKey": {
         try {
-          if (service.getPendingAccountId() === undefined) return;
-          // Account switching is explicit: publish immediately. Existing login
-          // requests may fail authentication; gateway turns keep running.
-          await service.flushFinalAuthWriteback();
-          await service.applyPendingTransition();
-          if (service.getPendingAccountId() === undefined) emitSettingsUpdated();
+          const success = action.kind === "loginWithSessionKey"
+            ? await claudeLogin.loginWithSessionKey(action.id, action.sessionKey)
+            : await claudeLogin.login(action.id);
+          sendClaudeLoginResult({
+            accountId: action.id, success,
+            message: mainText(success ? "settings.claudeLogin.loginSucceeded" : "settings.claudeLogin.loginCanceled"),
+          });
         } catch (error) {
-          service.reportSyncError(error);
+          sendClaudeLoginResult({ accountId: action.id, success: false, message: errorMessage(error) });
           throw error;
         }
-      },
-    });
-  };
-
-  // Register before any composer request can start Codex. The getter itself awaits
-  // initialization, so a cold start cannot silently omit the active account proxy.
-  setCodexAccountProxyConfigGetter(async () => (await getOpenAIAccountService()).getActiveProxyConfig());
-  void getOpenAIAccountService().catch((error) => {
-    console.error(
-      `[openai-accounts] Initialization failed: ${error instanceof Error ? error.message : String(error)}`,
-    );
+        return;
+      }
+      case "cancel": return claudeLogin.cancel(action.id);
+      case "logout": return claudeLogin.logout(action.id);
+      case "openWeb": return claudeLogin.openWeb(action.id);
+      case "logoutWeb": return claudeLogin.logoutWeb(action.id);
+      case "remove": return claudeLogin.logout(action.id, true);
+      default: throw new Error("无效的 Claude 登录操作。");
+    }
   });
 
   registerDesktopCommand(IPC_CHANNELS.openAIAccountsList, async () => {
@@ -8099,12 +9562,39 @@ function registerIpcHandlers(): void {
   }, async () => {
     const accounts = await (await getOpenAIAccountService()).listAccounts();
     // Keep the account contract, without proxy URLs or private profile data.
-    return accounts.map(({ id, name, email, isLoggedIn, authState, quota, quotaRefresh, proxyMode, createdAt, hasProfileData }) => ({
+    return accounts.map(({ id, name, email, isLoggedIn, authState, webAuthState, webAuthError, quota, quotaRefresh, proxyMode, createdAt, hasProfileData }) => ({
       id, name, isLoggedIn, authState, proxyMode, createdAt, hasProfileData,
+      ...(webAuthState === undefined ? {} : { webAuthState }),
+      ...(webAuthError === undefined ? {} : { webAuthError }),
       ...(email === undefined ? {} : { email }),
       ...(quota === undefined ? {} : { quota }),
       ...(quotaRefresh === undefined ? {} : { quotaRefresh }),
     }));
+  });
+
+  ipcMain.handle(IPC_CHANNELS.codexBuildTerminalCommand, async (_event, accountId: unknown, directory: unknown) => {
+    if (typeof accountId !== "string" || !accountId.trim()) {
+      throw new Error("Select a Codex account.");
+    }
+    const workspacePath = await assertValidWorkspaceDirectory(directory);
+    return codexTerminalSessions.command(accountId, workspacePath);
+  });
+  ipcMain.handle(IPC_CHANNELS.codexOpenTerminal, async (_event, payload: unknown) => {
+    if (process.platform !== "darwin") {
+      throw new Error("Opening a Codex terminal app is supported on macOS.");
+    }
+    if (!isRecord(payload) || typeof payload.accountId !== "string" || !payload.accountId.trim()
+      || !isExternalTerminalId(payload.terminalId)) {
+      throw new Error("Select a Codex account and a supported terminal app.");
+    }
+    const workspacePath = await assertValidWorkspaceDirectory(payload.workspacePath);
+    const command = await codexTerminalSessions.command(payload.accountId, workspacePath);
+    await launchMacExternalTerminal({
+      terminalId: payload.terminalId,
+      workspacePath,
+      scriptContent: `#!/bin/sh\nrm -f "$0"\n${command}\n`,
+      scriptDirectory: "mori-codex-terminal-launch",
+    });
   });
 
   registerDesktopCommand(IPC_CHANNELS.openAIAccountsCreate, async (payload: OpenAIAccountCreateInput) => {
@@ -8114,15 +9604,14 @@ function registerIpcHandlers(): void {
 
   registerDesktopCommand(IPC_CHANNELS.openAIAccountsDelete, async (payload: { accountId: string }) => {
     const svc = await getOpenAIAccountService();
-    const prevActiveId = await svc.getActiveAccountId();
-    const prevPendingAccountId = svc.getPendingAccountId();
-    await svc.deleteAccount(payload.accountId);
-    if (prevActiveId === payload.accountId) {
-      scheduleOpenAIAccountTransition(svc);
-    } else if (prevPendingAccountId === payload.accountId) {
-      scheduleOpenAIAccountTransition(svc);
-    }
-    return { success: true, pending: prevActiveId === payload.accountId };
+    await codexAccountSharing?.revokeAccount(payload.accountId);
+    await accountBrowser.run(payload.accountId, async () => {
+      await accountBrowser.remove(payload.accountId);
+      requireAccountAssistant().closeAccount(payload.accountId);
+      await svc.deleteAccount(payload.accountId);
+      await codexTerminalSessions.close(payload.accountId);
+    });
+    return { success: true };
   });
 
   registerDesktopCommand(IPC_CHANNELS.openAIAccountsSubmitLoginCallback, async (payload: { accountId: string; loginId: string; callbackUrl: string }) => {
@@ -8132,22 +9621,70 @@ function registerIpcHandlers(): void {
     (await getOpenAIAccountService()).cancelLogin(payload.accountId, payload.loginId);
   });
 
-  registerDesktopCommand(IPC_CHANNELS.openAIAccountsStartLogin, async (payload: { accountId: string; mode?: "external" }) => {
+  registerDesktopCommand(IPC_CHANNELS.openAIAccountsStartLogin, async (payload: { accountId: string; mode?: "codex" | "external" | "web" }) => accountBrowser.run(payload.accountId, async () => {
+    if (payload.mode !== undefined && payload.mode !== "codex" && payload.mode !== "external" && payload.mode !== "web") throw new Error("登录方式无效。");
     const svc = await getOpenAIAccountService();
-    const accounts = await svc.listAccounts();
-    const account = accounts.find((a) => a.id === payload.accountId);
+    if (payload.mode === "web") {
+      const page = await accountBrowser.createPage(payload.accountId, true);
+      const account = await svc.getAccountDetails(payload.accountId);
+      const contents = page.webContents;
+      const expiresAt = Date.now() + 10 * 60_000;
+      requireAccountAssistant().attachLogin(payload.accountId, "web", page, expiresAt);
+      let done = false;
+      let checking = false;
+      let timer: ReturnType<typeof setInterval> | undefined;
+      const finish = (success: boolean, message: string) => {
+        if (done) return;
+        done = true;
+        if (timer) clearInterval(timer);
+        contents.removeListener("did-finish-load", check);
+        for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) {
+          win.webContents.send(IPC_CHANNELS.openAIAccountsWebLoginResult, { accountId: payload.accountId, success, message });
+        }
+      };
+      const check = () => {
+        if (done || checking || page.isDestroyed()) return;
+        if (Date.now() >= expiresAt) { finish(false, "Web 登录超时，请重试。"); return; }
+        if (!page.webContents.getURL().startsWith("https://chatgpt.com/")) return;
+        checking = true;
+        void accountBrowser.readWebSession(payload.accountId, account.email, contents).then(async auth => {
+          if (done) return;
+          svc.saveWebAuth(payload.accountId, auth);
+          finish(true, "Web 已登录，可用于 Web 生图。Codex 需单独授权。");
+          await page.close();
+        }, error => {
+          // Missing cookies are expected while the user is signing in. Surface all
+          // other failures instead of declaring the Web session authenticated.
+          if (!(error instanceof ChatGptWebSessionError && error.waitingForLogin)) {
+            finish(false, errorMessage(error));
+          }
+        }).catch(error => finish(false, errorMessage(error))).finally(() => { checking = false; });
+      };
+      page.onClosed(() => finish(false, "Web 登录已取消。"));
+      page.webContents.on("did-finish-load", check);
+      timer = setInterval(check, 2_000);
+      try {
+        await prepareAccountLoginBrowser(page);
+        await requireAccountAssistant().open(payload.accountId, "web");
+        await page.webContents.loadURL("https://chatgpt.com/");
+        check();
+      } catch (error) {
+        finish(false, errorMessage(error));
+        await page.close();
+        return { success: false, message: errorMessage(error) };
+      }
+      return { success: true, message: "Web 登录已开始", expiresAt };
+    }
     const authInfo = await svc.startLogin(payload.accountId);
     if (!authInfo) {
       return { success: false, message: "Failed to start login" };
     }
 
     if (payload.mode === "external") {
-      void authInfo.result.then(async (result) => {
-        if (result.success && payload.accountId === await svc.getActiveAccountId()) scheduleOpenAIAccountTransition(svc);
-        return result;
-      }).catch((error: unknown) => ({
+      void authInfo.result.catch((error: unknown) => ({
         success: false, message: `登录结果保存失败：${error instanceof Error ? error.message : String(error)}`,
       })).then((result) => {
+        if (result.success) closeCodexTerminalAfterLogin(payload.accountId);
         for (const win of BrowserWindow.getAllWindows()) {
           if (!win.isDestroyed()) win.webContents.send("codex-oauth:login-result", {
             ...result, accountId: payload.accountId, loginId: authInfo.loginId,
@@ -8157,30 +9694,18 @@ function registerIpcHandlers(): void {
       return { success: true, message: "授权链接已生成", authUrl: authInfo.authUrl, loginId: authInfo.loginId, expiresAt: authInfo.expiresAt };
     }
 
-    const partition = `openai-account-auth-${payload.accountId}-${Date.now()}`;
-    const authSession = session.fromPartition(partition);
-    let releaseProxy: () => void;
+    let authPage: import("./account-browser-page").AccountBrowserPage;
     try {
-      releaseProxy = await configureChatGptOAuthSessionProxy(authSession, account?.proxyUrl);
+      authPage = await accountBrowser.createPage(payload.accountId, true);
     } catch (error) {
       authInfo.cancel();
       return {
         success: false,
-        message: `登录代理配置失败：${error instanceof Error ? error.message : String(error)}`,
+        message: `打开账号浏览器失败：${error instanceof Error ? error.message : String(error)}`,
       };
     }
-    // Keep the OAuth page independent from the main window so it can move
-    // across displays without being constrained by the main window's window group.
-    const authWindow = createOAuthAuthWindow(undefined, partition);
-    authWindow.setTitle(`ChatGPT Login · ${account?.name ?? "账号"}`);
-    requireAccountAssistant().attachLogin(payload.accountId, authWindow, authInfo.expiresAt);
+    requireAccountAssistant().attachLogin(payload.accountId, "codex", authPage, authInfo.expiresAt);
     let loginCancelled = false;
-    let proxyReleased = false;
-    const closeSocksBridge = () => {
-      if (proxyReleased) return;
-      proxyReleased = true;
-      releaseProxy();
-    };
 
     const cancelLogin = () => {
       if (loginCancelled) return;
@@ -8197,24 +9722,16 @@ function registerIpcHandlers(): void {
       });
     };
 
-    // Register before loadURL so closing while the OAuth page is loading still
-    // cancels the CLI process and releases the proxy bridge.
-    const completionGuard = installCodexAuthCompletionGuard(authWindow, cancelLogin);
-    authWindow.on("closed", () => {
-      completionGuard.dispose();
-      closeSocksBridge();
-      // `destroy()` and application shutdown may skip the `close` event.
-      cancelLogin();
-    });
-    authWindow.webContents.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
+    const completionGuard = installCodexAuthCompletionGuard(authPage, cancelLogin);
+    authPage.onClosed(() => { completionGuard.dispose(); cancelLogin(); });
     try {
-      await requireAccountAssistant().open(payload.accountId);
-      await authWindow.loadURL(authInfo.authUrl);
+      await prepareAccountLoginBrowser(authPage);
+      await requireAccountAssistant().open(payload.accountId, "codex");
+      await authPage.webContents.loadURL(authInfo.authUrl);
     } catch (error) {
       completionGuard.allowClose();
       cancelLogin();
-      closeSocksBridge();
-      if (!authWindow.isDestroyed()) authWindow.destroy();
+      await authPage.close();
       return {
         success: false,
         message: `打开登录页面失败: ${error instanceof Error ? error.message : String(error)}`,
@@ -8224,37 +9741,24 @@ function registerIpcHandlers(): void {
     void authInfo.result
       .then(async (res) => {
         if (loginCancelled) return;
+        if (res.success) closeCodexTerminalAfterLogin(payload.accountId);
         // Settle before closing so the close listener does not turn a completed
         // login into a cancellation notification.
         loginCancelled = true;
         completionGuard.allowClose();
-        closeSocksBridge();
-        if (!authWindow.isDestroyed()) authWindow.close();
-        // `codex login` only writes the account's own CODEX_HOME. When this account is
-        // already active, its fresh credentials are staged in SQLite and then applied
-        // by the idle transition scheduler without replacing a newer switch request.
-        if (res.success && payload.accountId === (await svc.getActiveAccountId())) {
-          try {
-            scheduleOpenAIAccountTransition(svc);
-          } catch (error) {
-            console.error(
-              `[openai-accounts] Failed to sync fresh auth.json to CODEX_HOME: ${error instanceof Error ? error.message : String(error)}`,
-            );
-          }
-        }
+        await authPage.close();
         BrowserWindow.getAllWindows().forEach((win) => {
           if (!win.isDestroyed()) {
             win.webContents.send("codex-oauth:login-result", { ...res, accountId: payload.accountId });
           }
         });
       })
-      .catch((error) => {
+      .catch(async (error) => {
         if (loginCancelled) return;
         loginCancelled = true;
         authInfo.cancel();
         completionGuard.allowClose();
-        closeSocksBridge();
-        if (!authWindow.isDestroyed()) authWindow.close();
+        await authPage.close();
         console.error(
           `[openai-accounts] Login failed: ${error instanceof Error ? error.message : String(error)}`,
         );
@@ -8269,55 +9773,52 @@ function registerIpcHandlers(): void {
         });
       });
 
-    return { success: true, message: "Login started" };
-  });
-
-  registerDesktopCommand(
-    IPC_CHANNELS.openAIAccountsSetActive,
-    async (payload: { accountId: string | null }) => {
-      const svc = await getOpenAIAccountService();
-      const prevPendingAccountId = svc.getPendingAccountId();
-      if (payload.accountId) await svc.ensureAccountCredentials(payload.accountId);
-      await svc.setActiveAccount(payload.accountId);
-      const pending = svc.getPendingAccountId() !== undefined;
-      if (pending || prevPendingAccountId !== undefined) scheduleOpenAIAccountTransition(svc);
-      return { success: true, pending };
-    },
-  );
-
-  registerDesktopCommand(IPC_CHANNELS.openAIAccountsGetActive, async () => {
-    const svc = await getOpenAIAccountService();
-    const activeId = await svc.getActiveAccountId();
-    const status = await svc.getActiveStatus();
-    const pendingAccountId = svc.getPendingAccountId();
-    return {
-      activeAccountId: activeId,
-      ...(pendingAccountId !== undefined ? { pendingAccountId } : {}),
-      syncStatus: svc.getSyncStatus(),
-      ...status,
-    };
-  });
+    return { success: true, message: "Login started", loginId: authInfo.loginId, expiresAt: authInfo.expiresAt };
+  }));
 
   registerDesktopCommand(
     IPC_CHANNELS.openAIAccountsSetAuthJson,
     async (payload: { accountId: string; content: string }) => {
-      const svc = await getOpenAIAccountService();
-      const result = await svc.setAuthJson(payload.accountId, payload.content);
-      if (result.success && svc.getPendingAccountId() !== undefined) {
-        scheduleOpenAIAccountTransition(svc);
-      }
+      const result = await (await getOpenAIAccountService()).setAuthJson(payload.accountId, payload.content);
+      if (result.success) await codexTerminalSessions.close(payload.accountId);
       return result;
     },
   );
 
-  registerDesktopCommand(IPC_CHANNELS.openAIAccountsQueryQuota, async (payload: { accountId: string; reason?: "manual" | "switch" | "reset" }) => {
+  registerDesktopCommand(IPC_CHANNELS.openAIAccountsUltrafastModels, async (payload: unknown) => {
+    if (!isRecord(payload) || typeof payload.accountId !== "string" || !payload.accountId.trim()) {
+      throw new Error("超快模式查询缺少账号。");
+    }
+    return (await getOpenAIAccountService()).listUltrafastModels(payload.accountId.trim());
+  });
+
+  registerDesktopCommand(IPC_CHANNELS.openAIAccountsQueryQuota, async (payload: { accountId: string; reason?: "manual" | "view" | "switch" | "reset" }) => {
     if (!payload || typeof payload.accountId !== "string" || !payload.accountId.trim() ||
-      (payload.reason !== undefined && !["manual", "switch", "reset"].includes(payload.reason))) {
+      (payload.reason !== undefined && !["manual", "view", "switch", "reset"].includes(payload.reason))) {
       throw new Error("额度查询参数无效。");
     }
-    const svc = await getOpenAIAccountService();
-    const quota = await svc.queryQuota(payload.accountId, payload.reason ?? "manual");
-    return quota;
+    return (await getOpenAIAccountService()).queryQuota(payload.accountId, payload.reason ?? "manual");
+  });
+
+  registerDesktopCommand(IPC_CHANNELS.openAIAccountsRefreshMetadata, async (payload: unknown) => {
+    if (!isRecord(payload) || typeof payload.accountId !== "string" || !payload.accountId.trim() ||
+        (payload.kind !== "resetCredits" && payload.kind !== "subscription")) {
+      throw new Error("账号查询参数无效。");
+    }
+    const { accountId, kind } = payload;
+    return (await getOpenAIAccountService()).refreshAccountMetadata(accountId, async (account, accessToken, chatgptAccountId) => {
+      const connection = await connectCodexImageAccount(account);
+      try {
+        if (kind === "resetCredits") {
+          const { readCodexAccountResetCredits } = await import("./codex-account-reset-credits");
+          return { resetCredits: await readCodexAccountResetCredits(connection.fetch, accessToken, chatgptAccountId) };
+        }
+        const { readCodexAccountSubscription } = await import("./codex-account-subscription");
+        return { subscription: await readCodexAccountSubscription(connection.fetch, accessToken, chatgptAccountId) };
+      } finally {
+        connection.close();
+      }
+    });
   });
 
   registerDesktopCommand(IPC_CHANNELS.openAIAccountsWake, async (payload: unknown) => {
@@ -8326,6 +9827,20 @@ function registerIpcHandlers(): void {
     }
     return (await getOpenAIAccountService()).wakeAccount(payload.accountId);
   });
+
+  registerDesktopCommand(IPC_CHANNELS.openAIAccountsWakeBatchesList, async () =>
+    (await getOpenAIAccountService()).wakeBatches.snapshot());
+  registerDesktopCommand(IPC_CHANNELS.openAIAccountsWakeBatchesSave, async (payload: unknown) =>
+    (await getOpenAIAccountService()).wakeBatches.save(payload as import("../shared/account-wake-batch").AccountWakeBatchInput));
+  registerDesktopCommand(IPC_CHANNELS.openAIAccountsWakeBatchesRemove, async (payload: unknown) => {
+    if (!isRecord(payload) || typeof payload.id !== "string" || !Number.isSafeInteger(payload.expectedRevision)) throw new Error("唤醒批次参数无效。");
+    return (await getOpenAIAccountService()).wakeBatches.remove(payload.id, payload.expectedRevision as number);
+  });
+  registerDesktopCommand(IPC_CHANNELS.openAIAccountsWakeBatchesRun, async (payload: unknown) => {
+    if (!isRecord(payload) || typeof payload.id !== "string" || typeof payload.retry !== "boolean") throw new Error("唤醒批次参数无效。");
+    return (await getOpenAIAccountService()).wakeBatches.run(payload.id, payload.retry);
+  });
+  // Restore account wake schedules even when the account settings page is never opened.
 
   registerDesktopCommand(IPC_CHANNELS.openAIAccountsGetWakeModel, async () =>
     (await getOpenAIAccountService()).getWakeModel(),
@@ -8353,14 +9868,27 @@ function registerIpcHandlers(): void {
       listAccounts: async () => (await getOpenAIAccountService()).listAccounts(),
       getAccountDetails: async (id) => (await getOpenAIAccountService()).getAccountDetails(id),
       ensureAccountCredentials: async (id) => (await getOpenAIAccountService()).ensureAccountCredentials(id),
+      getWebAccount: id => webAccountCredentials.forImages(id),
       saveImageQuota: async (id, authJson, quota) =>
         (await getOpenAIAccountService()).saveImageQuota(id, authJson, quota),
     },
-    connectCodexImageAccount,
+    async account => connectCodexImageAccount(account,
+      account.webAuth && account.authJson === webAuthJson(account.webAuth)
+        ? await accountBrowser.run(account.id, () => accountBrowser.getSession(account.id)) : undefined),
   );
   app.once("before-quit", () => {
     void disposeCodexImageConnections();
   });
+  const webImageModelCatalog = new ChatGptWebImageModelCatalogService({
+    cachePath: path.join(app.getPath("userData"), "chatgpt-web-image-model-catalog.json"),
+    accounts: {
+      listAccounts: async () => (await getOpenAIAccountService()).listAccounts(),
+      getAccountDetails: async (id) => (await getOpenAIAccountService()).getAccountDetails(id),
+    },
+    fetchModels: (id, signal) => codexImages.queryWebModels(id, signal),
+  });
+  registerDesktopCommand(IPC_CHANNELS.imageGenerationWebModelsGet, () => webImageModelCatalog.get());
+  registerDesktopCommand(IPC_CHANNELS.imageGenerationWebModelsRefresh, () => webImageModelCatalog.get(true));
 
   registerDesktopCommand(
     IPC_CHANNELS.openAIAccountsImageEnabled,
@@ -8373,7 +9901,7 @@ function registerIpcHandlers(): void {
     return codexImages.queryQuota(payload.accountId);
   });
 
-  registerDesktopCommand(IPC_CHANNELS.openAIAccountsUpdate, async (payload: OpenAIAccountUpdateInput) => {
+  registerDesktopCommand(IPC_CHANNELS.openAIAccountsUpdate, async (payload: OpenAIAccountUpdateInput) => accountBrowser.run(payload.accountId, async () => {
     const svc = await getOpenAIAccountService();
     const prevAccount = (await svc.listAccounts()).find((a: OpenAIAccount) => a.id === payload.accountId);
     const result = await svc.updateAccount(payload);
@@ -8388,15 +9916,17 @@ function registerIpcHandlers(): void {
       (
         prevAccount.proxyMode !== nextProxyMode ||
         (prevAccount.proxyUrl?.trim() ?? "") !== nextProxyUrl
-      ) &&
-      payload.accountId === (await svc.getActiveAccountId())
+      )
     ) {
       // Proxy env vars are baked into the app-server at spawn time.
-      requestCodexAccountRuntimeRestart("account_proxy");
-      scheduleCodexGlobalRuntimeRefresh();
+      await Promise.all([
+        invalidateCodexAccountRuntimeLifecycle(payload.accountId),
+        codexTerminalSessions.close(payload.accountId),
+      ]);
     }
+    await accountBrowser.refreshProxy(payload.accountId);
     return result;
-  });
+  }));
 
   registerDesktopCommand(IPC_CHANNELS.openAIAccountsGetAuthJson, async (payload: { accountId: string }) => {
     const svc = await getOpenAIAccountService();
@@ -8414,14 +9944,6 @@ function registerIpcHandlers(): void {
     return svc.importAccounts(payload.text);
   });
 
-  registerDesktopCommand(IPC_CHANNELS.openAIAccountsCancelSwitch, async () => {
-    const svc = await getOpenAIAccountService();
-    const hadPendingTransition = svc.getPendingAccountId() !== undefined;
-    const result = await svc.cancelPendingAccountSwitch();
-    if (hadPendingTransition) scheduleOpenAIAccountTransition(svc);
-    return result;
-  });
-
   registerDesktopCommand(IPC_CHANNELS.modelRouteProfileTest, async (payload: TestRoleRoutesRequest) => {
     if (!payload || typeof payload !== "object" || !Array.isArray(payload.routes)) {
       return { results: [], passed: 0, failed: 0 };
@@ -8431,7 +9953,7 @@ function registerIpcHandlers(): void {
       payload,
       fetch,
       resolveUpstreamUserAgentOverride(proxyBridgeSettingsStore.get()),
-      proxyBridgeSettingsStore.get().upstreamProxyUrl,
+      resolveOutboundProxyUrl(proxyBridgeSettingsStore.get()),
     );
   });
 
@@ -8627,39 +10149,6 @@ function registerIpcHandlers(): void {
     };
   });
 
-  registerDesktopCommand(IPC_CHANNELS.mainAgentConfigSave, async (payload: unknown) => {
-    if (!payload || typeof payload !== "object") {
-      throw new Error("主 Agent 配置不能为空。");
-    }
-    const config = payload as MainAgentConfigResource;
-    if (typeof config.id !== "string" || !config.id.trim()) {
-      throw new Error("主 Agent 配置 id 不能为空。");
-    }
-    if (config.modelRef) {
-      resolveUpstreamApiCompat(
-        config.modelRef.apiCompat,
-        providerStore.getProviderWithSecret(config.modelRef.providerId)?.apiCompat,
-      );
-    }
-    const saved = agentOrchestrationStore.saveMainAgentConfig(config);
-    emitSettingsUpdated();
-    return saved;
-  });
-
-  registerDesktopCommand(IPC_CHANNELS.mainAgentConfigDelete, async (configId: unknown) => {
-    if (typeof configId !== "string" || !configId.trim()) {
-      throw new Error("主 Agent 配置 id 不能为空。");
-    }
-    const trimmed = configId.trim();
-    // Match subagent-delete behavior: clear dependents, then remove the resource.
-    // Projects that pointed at this config fall back to the global default.
-    workflowSettingsStore.clearDefaultMainAgentConfigReference(trimmed);
-    projectOrchestrationSettingsStore.clearMainAgentConfigReference(trimmed);
-    agentOrchestrationStore.deleteMainAgentConfig(trimmed);
-    emitSettingsUpdated();
-    return { ok: true as const };
-  });
-
   registerDesktopCommand(IPC_CHANNELS.mainAgentPromptSave, async (payload: unknown) => {
     if (!payload || typeof payload !== "object") {
       throw new Error("主 Agent 提示词不能为空。");
@@ -8694,6 +10183,11 @@ function registerIpcHandlers(): void {
       throw new Error("子代理编排 id 不能为空。");
     }
     for (const agent of orchestration.agents ?? []) {
+      if (agent.enabled &&
+        providerStore.getProviderWithSecret(agent.modelRef.providerId)?.authMethod === "chatgpt_subscription" &&
+        !agent.modelRef.accountId?.trim()) {
+        throw new Error(`${agent.displayName || agent.agentKey} 的 ChatGPT OAuth 模型尚未选择账号，请先选择账号和模型。`);
+      }
       resolveUpstreamApiCompat(
         agent.modelRef.apiCompat,
         providerStore.getProviderWithSecret(agent.modelRef.providerId)?.apiCompat,
@@ -8915,17 +10409,27 @@ function registerIpcHandlers(): void {
   });
 
   registerDesktopCommand(IPC_CHANNELS.projectOrchestrationSettingsSave, async (payload: unknown) => {
-    if (
-      !isRecord(payload) ||
-      typeof payload.workspacePath !== "string" ||
-      !isOrchestrationSelection(payload.orchestrationSelection)
-    ) {
+    if (!isRecord(payload) || typeof payload.workspacePath !== "string" || !payload.workspacePath.trim()) {
       throw new Error("Invalid project orchestration settings.");
     }
-    return projectOrchestrationSettingsStore.save({
-      workspacePath: payload.workspacePath,
-      orchestrationSelection: payload.orchestrationSelection,
-    });
+    const { workspacePath, coreKind } = payload;
+    if (coreKind === "acp") {
+      const cursorModelId = payload.cursorModelId;
+      if (cursorModelId !== null && (typeof cursorModelId !== "string" || !cursorModelId.trim() || cursorModelId.trim().length > 256)) {
+        throw new Error("Invalid project Cursor model.");
+      }
+      return projectOrchestrationSettingsStore.save({ workspacePath, coreKind, cursorModelId: cursorModelId?.trim() ?? null });
+    }
+    if ((coreKind !== undefined && !isOrchestrationHarness(coreKind)) ||
+        !isOrchestrationSelection(payload.orchestrationSelection)) {
+      throw new Error("Invalid project orchestration settings.");
+    }
+    const orchestrationSelection = payload.orchestrationSelection;
+    if (coreKind) {
+      const settings = getModelSettingsSnapshot();
+      assertHarnessOrchestrationSelection(coreKind, settings, orchestrationSelection);
+    }
+    return projectOrchestrationSettingsStore.save({ workspacePath, ...(coreKind ? { coreKind } : {}), orchestrationSelection });
   });
 
   registerDesktopCommand(IPC_CHANNELS.workflowSettingsGet, async () => workflowSettingsStore.get());
@@ -8946,6 +10450,14 @@ function registerIpcHandlers(): void {
     // Legacy acpAgentsEnabled.cursor is no longer a user-facing gate; Cursor ACP
     // is allowed whenever the CLI probe succeeds (checked below for default=acp).
     const gated: typeof normalized = { ...normalized };
+    if (normalized.harnessSelections) {
+      const settings = getModelSettingsSnapshot();
+      for (const coreKind of ["codex", "claude", "pi"] as const) {
+        const selection = normalized.harnessSelections[coreKind];
+        if (!selection || JSON.stringify(selection) === JSON.stringify(previous.harnessSelections?.[coreKind])) continue;
+        assertHarnessOrchestrationSelection(coreKind, settings, selection);
+      }
+    }
     // Older clients omit this device preference when saving other workflow settings.
     if (!("codexAuthModel" in payload) && previous.codexAuthModel) {
       gated.codexAuthModel = previous.codexAuthModel;
@@ -8962,18 +10474,28 @@ function registerIpcHandlers(): void {
     }
 
     if (gated.defaultCoreKind === "acp") {
-      const probe = await probeAcpCursorForMain();
-      if (!probe.available) {
-        throw new Error(acpCursorUnavailableMessage(probe));
+      if (!("defaultAcpAgentId" in payload) && previous.defaultCoreKind === "acp") {
+        gated.defaultAcpAgentId = previous.defaultAcpAgentId ?? "cursor";
       }
-      gated.defaultAcpAgentId = gated.defaultAcpAgentId ?? "cursor";
+      if (gated.defaultAcpAgentId === "antigravity") {
+        const accountId = gated.defaultAntigravityAccountId ?? previous.defaultAntigravityAccountId;
+        if (!isAntigravityAccountId(accountId)) throw new Error("Select a signed-in Antigravity account.");
+        if (previous.defaultAcpAgentId !== "antigravity" || accountId !== previous.defaultAntigravityAccountId) {
+          await antigravityAccounts.assertReady(accountId);
+        }
+        gated.defaultAntigravityAccountId = accountId;
+      } else {
+        const wasCursorDefault = previous.defaultCoreKind === "acp" && previous.defaultAcpAgentId !== "antigravity";
+        if (!wasCursorDefault && !(await getCursorVersionAsync())) throw new Error(mainText("native.cursorUnavailable"));
+        gated.defaultAcpAgentId = "cursor";
+      }
     } else {
       delete gated.defaultAcpAgentId;
     }
 
     const saved = workflowSettingsStore.save(gated);
     if (saved.contextWindowLimitTokens !== previous.contextWindowLimitTokens) {
-      scheduleCodexGlobalRuntimeRefresh();
+      scheduleCodexGlobalRuntimeRefresh("workflow_context_window_changed");
     }
     if (
       saved.maxOutputLimitTokens !== previous.maxOutputLimitTokens ||
@@ -9091,6 +10613,16 @@ function registerIpcHandlers(): void {
     const saved = imageGenerationStore.saveProfile(payload as unknown as ImageGenerationProfileSaveInput);
     return saved;
   });
+  registerDesktopCommand(IPC_CHANNELS.imageGenerationSourceSelect, async (payload: unknown) => {
+    if (!isRecord(payload) || (payload.source !== "api" && payload.source !== "chatgpt_login") ||
+      (payload.route !== undefined && payload.route !== "chatgpt_web" && payload.route !== "codex")) {
+      throw new Error("创意绘画来源无效。");
+    }
+    return imageGenerationStore.selectSource({
+      source: payload.source,
+      ...(payload.route !== undefined ? { route: payload.route } : {}),
+    });
+  });
   registerDesktopCommand(IPC_CHANNELS.imageGenerationProfileDelete, async (payload: unknown) => {
     if (!isRecord(payload) || typeof payload.id !== "string") throw new Error("创意绘画 Profile ID 无效。");
     const saved = imageGenerationStore.deleteProfile(payload.id);
@@ -9136,6 +10668,7 @@ function registerIpcHandlers(): void {
     });
     return result.canceled ? [] : result.filePaths;
   });
+  registerImageLibraryCommands(registerDesktopCommand, imageLibraryStore, id => conversationStore.getThread(id));
   registerDesktopCommand(IPC_CHANNELS.imageGenerationArtifactsList, async (payload: unknown) => {
     if (!isRecord(payload) || typeof payload.threadId !== "string") throw new Error("threadId 无效。");
     return imageGenerationStore.listArtifacts(payload.threadId);
@@ -9247,6 +10780,48 @@ function registerIpcHandlers(): void {
     }
     return imageDisplayStore.listArtifacts(payload.threadId);
   });
+  registerDesktopCommand(IPC_CHANNELS.imageDisplayArtifactDelete, async (payload: unknown) => {
+    if (!isRecord(payload) || typeof payload.artifactId !== "string" || !payload.artifactId.trim()) {
+      throw new Error("Invalid media display delete request.");
+    }
+    const artifact = await imageDisplayStore.deleteArtifact(payload.artifactId);
+    desktopEventCenter.publishThreadLiveEvent({
+      threadId: artifact.threadId,
+      type: "thread.media_deleted",
+      message: artifact.id,
+    });
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (!window.isDestroyed()) {
+        window.webContents.send(IPC_CHANNELS.imageDisplayArtifactDeleted, {
+          artifactId: artifact.id,
+          threadId: artifact.threadId,
+        });
+      }
+    }
+  });
+  registerDesktopCommand(IPC_CHANNELS.conversationShare, async (payload: unknown) => {
+    if (!isRecord(payload) || typeof payload.threadId !== "string") throw new Error("分享会话参数无效。");
+    const threadId = payload.threadId.trim();
+    requireConversationV2Thread(threadId);
+    const thread = conversationStore.getThread(threadId)!;
+    const capability = await centerServerClient.refreshHtmlHostingCapability();
+    if (!capability.available || capability.renderRisk) {
+      throw new Error(capability.renderRisk
+        ? "当前 Supabase 域名会将 HTML 改为纯文本，请配置可渲染 HTML 的域名后再分享。"
+        : capability.detail ?? "请先连接支持 HTML 发布的 Supabase 服务。");
+    }
+    return publishConversationShare({
+      title: thread.title, threadId,
+      messages: conversationStore.conversationV2().snapshotForSharing(threadId),
+      artifacts: imageDisplayStore.listArtifacts(threadId),
+      api: {
+        uploadMedia: (...args) => centerServerClient.uploadConversationShareMedia(...args),
+        removeMedia: paths => centerServerClient.removeConversationShareMedia(paths),
+        publish: input => centerServerClient.publishHtmlPage(input),
+      },
+    });
+  });
+
   registerDesktopCommand(IPC_CHANNELS.htmlHostArtifactsList, async (payload: unknown) => {
     if (!isRecord(payload) || typeof payload.threadId !== "string") {
       throw new Error("Invalid html host list request.");
@@ -9371,13 +10946,7 @@ function registerIpcHandlers(): void {
     }
     const next = normalizeBrowserSettingsSnapshot(payload);
     if (next.agentIntegrationEnabled) {
-      const ensured = await ensureClaudeUserEcoAgentBrowserSkill();
-      if (!ensured.ok) {
-        throw new Error(`无法安装内置浏览器 skill：${ensured.reason}`);
-      }
-      if (!resolveEcoAgentBrowserSkillFileForCodex()) {
-        throw new Error("未找到打包的 eco-agent-browser skill 文件。");
-      }
+      resolveClaudeBrowserPlugin(true);
       // Persist so isFeatureAvailable sees the capability flag, then check binary only.
       const saved = browserSettingsStore.save(next);
       const feature = requireBrowserHost().isFeatureAvailable();
@@ -9390,7 +10959,7 @@ function registerIpcHandlers(): void {
       }
       return saved;
     }
-    await removeClaudeUserEcoAgentBrowserSkill();
+    await cleanupLegacyClaudeBrowserSkills();
     const saved = browserSettingsStore.save(next);
     return saved;
   });
@@ -9426,7 +10995,7 @@ function registerIpcHandlers(): void {
   registerDesktopCommand(IPC_CHANNELS.browserGetState, async () => requireBrowserHost().getState());
 
   registerDesktopCommand(IPC_CHANNELS.browserAgentProcessesList, async () =>
-    requireBrowserHost().getAgentBrowserProcesses(conversationStore.listThreads().map((thread) => thread.id)),
+    requireBrowserHost().getAgentBrowserProcesses(conversationStore.listThreadIds()),
   );
   registerDesktopCommand(IPC_CHANNELS.browserAgentProcessStop, async (payload: unknown) => {
     const request = payload as { id?: unknown };
@@ -9503,18 +11072,26 @@ function registerIpcHandlers(): void {
     );
   });
 
-  registerDesktopCommand(IPC_CHANNELS.browserRegisterGuest, async (payload: unknown) => {
-    const request = payload as BrowserRegisterGuestRequest;
-    if (
-      !request ||
-      typeof request.browserId !== "string" ||
-      !request.browserId.trim() ||
-      typeof request.webContentsId !== "number" ||
-      !Number.isFinite(request.webContentsId)
-    ) {
-      throw new Error("Invalid browser guest registration payload.");
+  ipcMain.handle(IPC_CHANNELS.browserRegisterGuest, async (event, payload: unknown) => {
+    try {
+      const request = payload as BrowserRegisterGuestRequest;
+      if (
+        !request ||
+        typeof request.browserId !== "string" ||
+        !request.browserId.trim() ||
+        typeof request.webContentsId !== "number" ||
+        !Number.isFinite(request.webContentsId)
+      ) {
+        throw new Error("Invalid browser guest registration payload.");
+      }
+      return requireBrowserHost().registerGuestByWebContentsId(
+        request.browserId.trim(),
+        request.webContentsId,
+        BrowserWindow.fromWebContents(event.sender)?.webContents,
+      );
+    } catch (error) {
+      throw localizeExpectedIpcError(error);
     }
-    return requireBrowserHost().registerGuestByWebContentsId(request.browserId.trim(), request.webContentsId);
   });
 
   registerDesktopCommand(IPC_CHANNELS.browserNavigate, async (payload: unknown) => {
@@ -9522,11 +11099,13 @@ function registerIpcHandlers(): void {
     if (!request || typeof request.url !== "string") {
       throw new Error("Invalid browser navigate payload.");
     }
+    const windowPage = requireBrowserHost().getState().allInstances.find(instance => instance.id === request.browserId && instance.windowed);
     return requireBrowserHost().openSharedSession({
       url: request.url,
+      ...(windowPage ? { updateUiScope: false, updateUiFocus: false } : {}),
       revealUi: request.reveal !== false,
       ...(typeof request.browserId === "string" ? { browserId: request.browserId } : {}),
-      ...(typeof request.threadId === "string" ? { threadId: request.threadId } : {}),
+      ...(windowPage ? { threadId: windowPage.threadId } : typeof request.threadId === "string" ? { threadId: request.threadId } : {}),
       ...(typeof request.workspacePath === "string" && request.workspacePath.trim()
         ? { workspacePath: request.workspacePath.trim() }
         : {}),
@@ -9575,6 +11154,24 @@ function registerIpcHandlers(): void {
       throw new Error("Invalid browser close payload.");
     }
     return requireBrowserHost().closeBrowser(request.browserId);
+  });
+
+  registerDesktopCommand(IPC_CHANNELS.browserSetWindowed, async (payload: unknown) => {
+    const request = payload as { browserId?: unknown; windowed?: unknown };
+    if (typeof request?.browserId !== "string" || typeof request.windowed !== "boolean") throw new Error("无效的浏览器窗口参数。");
+    return requireBrowserHost().setWindowed(request.browserId, request.windowed);
+  });
+
+  ipcMain.handle(IPC_CHANNELS.browserWindowAction, (event, action: BrowserWindowAction) => {
+    const owner = BrowserWindow.fromWebContents(event.sender);
+    if (!owner || !isBrowserWindow(owner)) throw new Error("浏览器窗口来源无效。");
+    if (!action || !["selection", "screenshot", "tool"].includes(action.kind)) throw new Error("浏览器窗口操作无效。");
+    if (action.kind === "tool" && !BROWSER_WINDOW_TOOLS.includes(action.tool)) throw new Error("浏览器工具无效。");
+    const main = getMainWindow();
+    if (!main) throw new Error("主窗口不可用。");
+    main.webContents.send(IPC_CHANNELS.browserWindowAction, action);
+    main.show();
+    main.focus();
   });
 
   registerDesktopCommand(IPC_CHANNELS.browserSetUiScope, async (payload: unknown) => {
@@ -9761,12 +11358,18 @@ function registerIpcHandlers(): void {
     });
   });
 
+  const storageCleanupService = createStorageCleanupService((progress) => {
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (!window.isDestroyed()) window.webContents.send(IPC_CHANNELS.storageCleanupProgress, progress);
+    }
+  });
+  registerDesktopCommand(IPC_CHANNELS.storageGetCleanupProgress, () => storageCleanupService.getProgress());
   registerDesktopCommand(IPC_CHANNELS.storageCleanup, async (payload: unknown) => {
     if (!isStorageCleanupRequest(payload)) {
       throw new Error("Invalid storage cleanup request.");
     }
     const userDataDir = app.getPath("userData");
-    return runStorageCleanup(
+    return storageCleanupService.run(
       {
         userDataDir,
         databasePath: path.join(userDataDir, "eco-coding.sqlite"),
@@ -9796,8 +11399,15 @@ function registerIpcHandlers(): void {
               });
               return;
             }
+            const thread = conversationStore.getThread(threadId);
             await cleanupThreadExternalState(threadId);
             conversationStore.deleteThread(threadId);
+            schedulingService?.threadDeleted(threadId);
+            clearThreadRuntimeMemory(threadId);
+            emitThreadEvent(
+              threadId, "thread.deleted", "对话已删除。", "system", false,
+              thread ? { workspacePath: thread.workspacePath } : undefined,
+            );
             return;
           }
           const head = conversationStore.conversationV2().head(threadId);
@@ -9811,10 +11421,6 @@ function registerIpcHandlers(): void {
             expectedHistoryRevision: head.historyRevision,
           });
         },
-        hasActiveThreadRuns: () =>
-          conversationStore
-            .listThreads()
-            .some((thread) => thread.status === "running" || thread.status === "queued"),
       },
       payload,
     );
@@ -10054,15 +11660,76 @@ function registerIpcHandlers(): void {
     return getWorkspaceChangeStatus(threadId);
   });
 
-  registerDesktopCommand(IPC_CHANNELS.worktreeApply, async (threadId: unknown) => {
-    if (typeof threadId !== "string" || !threadId.trim()) {
-      throw new Error("Thread id is required.");
-    }
-    return {
-      ok: true,
-      files: [],
-      message: "变更已在项目目录中，无需合并。",
-    } satisfies WorktreeApplyResult;
+  registerDesktopCommand(IPC_CHANNELS.worktreeSettingsGet, async () => worktreeSettingsStore.get());
+  registerDesktopCommand(IPC_CHANNELS.worktreeSettingsSave, async (payload: unknown) => worktreeSettingsStore.save(payload));
+  registerDesktopCommand(IPC_CHANNELS.worktreeManagedList, async () => {
+    const items = await threadWorktrees.listManaged();
+    const codexTerminals = items.length ? await getCodexBackgroundTerminalService().list() : [];
+    return items.map(item => {
+      const occupancy = worktreeOccupancyReasons(item.record.worktreePath, codexTerminals);
+      return { ...item, canClean: item.canClean && occupancy.length === 0,
+        blockingReasons: [...(item.blockingReasons ?? []), ...occupancy],
+        busy: item.busy || occupancy.length > 0 || threadWorkLocationMutations.has(item.record.threadId) ||
+          conversationStore.listWorktreeThreads(item.record.id).some(thread =>
+            activeRunRuntimeState.hasRun(thread.id) || threadRunPreparations.has(thread.id) ||
+            contextMonitor.isCompactInFlight(thread.id)) };
+    });
+  });
+  for (const [channel, action] of [
+    [IPC_CHANNELS.worktreeManagedCleanup, "cleanup"],
+    [IPC_CHANNELS.worktreeManagedForget, "forget"],
+    [IPC_CHANNELS.worktreeManagedConfirmMerged, "confirm"],
+  ] as const) {
+    registerDesktopCommand(channel, async (payload: unknown) => {
+      const request = parseWorktreeActionRequest(payload);
+      return withThreadWorkLocationMutation(request.threadId, async () => {
+        await assertWorktreeIdle(request.worktreeId);
+        try {
+          return action === "cleanup" ? await threadWorktrees.cleanupManaged(request)
+            : action === "forget" ? await threadWorktrees.forgetManaged(request)
+            : await threadWorktrees.confirmManagedMerged(request);
+        } finally {
+          if (action !== "confirm") await resetCleanedWorktreeRuntimes(request.worktreeId);
+        }
+      });
+    });
+  }
+
+  registerDesktopCommand(IPC_CHANNELS.worktreeApply, async () => {
+    throw new Error("Mori 不代替 Agent 合并工作树。请让 Agent 提交并合并，再核验状态或确认已并入。");
+  });
+  registerDesktopCommand(IPC_CHANNELS.worktreeConfirmMerged, async (payload: unknown) => {
+    const request = parseWorktreeActionRequest(payload);
+    assertThreadWorkLocationIdle(request.threadId);
+    await assertWorktreeIdle(request.worktreeId);
+    return threadWorktrees.confirmMerged(request);
+  });
+  registerDesktopCommand(IPC_CHANNELS.worktreeCleanup, async (payload: unknown) => {
+    const request = parseWorktreeActionRequest(payload);
+    const record = conversationStore.getWorktree(request.worktreeId);
+    if (!record) throw new Error("找不到工作树管理记录。");
+    return withThreadWorkLocationMutation(record.threadId, async () => {
+      assertThreadWorkLocationIdle(request.threadId);
+      await assertWorktreeIdle(request.worktreeId);
+      try { return await threadWorktrees.cleanup(request); }
+      finally {
+        await resetCleanedWorktreeRuntimes(request.worktreeId);
+      }
+    });
+  });
+  registerDesktopCommand(IPC_CHANNELS.worktreeSelectLocation, async (payload: unknown) => {
+    if (!isRecord(payload) || !["project", "new_worktree", "reattach"].includes(String(payload.choice))) throw new Error("无效的工作位置请求。");
+    const request: ThreadWorkLocationRequest = {
+      threadId: readRequiredString(payload.threadId, "Thread id is required."),
+      choice: payload.choice as ThreadWorkLocationRequest["choice"],
+      ...(typeof payload.worktreeId === "string" ? { worktreeId: payload.worktreeId } : {}),
+    };
+    return withThreadWorkLocationMutation(request.threadId, async () => {
+      assertThreadWorkLocationIdle(request.threadId);
+      const result = await threadWorktrees.selectLocation(request);
+      await resetThreadRuntimeForWorkLocation(request.threadId);
+      return result;
+    });
   });
 
   registerDesktopCommand(IPC_CHANNELS.mcpServerDelete, async (serverId: unknown) => {
@@ -10089,6 +11756,12 @@ function registerIpcHandlers(): void {
     },
   });
   registerDesktopCommand(IPC_CHANNELS.supabaseDeploymentGet, async () => supabaseDeployment.getSnapshot());
+  registerDesktopCommand(IPC_CHANNELS.supabaseSelfHostContext, async () =>
+    readSupabaseSelfHostDeploymentContext(
+      app.isPackaged ? process.resourcesPath : path.resolve(app.getAppPath(), "../.."),
+      app.getVersion(),
+    ),
+  );
   registerDesktopCommand(IPC_CHANNELS.supabaseDeploymentAuthorize, async (token: unknown) =>
     supabaseDeployment.authorize(token),
   );
@@ -10305,6 +11978,32 @@ function registerIpcHandlers(): void {
       throw new Error("Invalid clarification payload.");
     }
     requireConversationV2Thread(payload.threadId);
+    const attachments = parsePromptImageAttachments(payload.attachments);
+    let replyAttachments: PromptImageAttachment[] | undefined;
+    if (attachments.length) {
+      const pending = getPendingClarificationByToolUseId(payload.toolUseId);
+      const existing = conversationStore.conversationV2().getCommandJob(
+        payload.principalId, payload.threadId, payload.clientCommandId,
+      );
+      if (
+        !(pending?.threadId === payload.threadId && pending.delivery === "async") &&
+        !(existing?.commandType === "clarification.resolve" && existing.request.toolUseId === payload.toolUseId &&
+          typeof existing.request.asyncReplyText === "string")
+      ) {
+        throw new Error("Only async clarification answers support images.");
+      }
+      const persisted = await promptImageFileStore.persistMessageAttachments(
+        payload.threadId,
+        `clarification:${stableHash([payload.principalId, payload.clientCommandId])}`,
+        attachments.map(({ path, ...attachment }) =>
+          attachment.contentRef || !path ? attachment : { ...attachment, path },
+        ),
+      );
+      replyAttachments = persisted.map(({ mediaType, contentRef, byteLength }) => {
+        if (!contentRef || byteLength === undefined) throw new Error("Missing persisted clarification image.");
+        return { mediaType, contentRef, byteLength };
+      });
+    }
     const resolution = executeClarificationResolutionCommand(
       {
         principalId: payload.principalId,
@@ -10317,6 +12016,7 @@ function registerIpcHandlers(): void {
           selections: payload.selections,
           ...(payload.customInputIndices ? { customInputIndices: payload.customInputIndices } : {}),
         },
+        ...(replyAttachments ? { attachments: replyAttachments } : {}),
         expectedHistoryRevision: payload.expectedHistoryRevision,
       },
       {
@@ -10324,6 +12024,7 @@ function registerIpcHandlers(): void {
         getPending: getPendingClarificationByToolUseId,
         buildDismissAnswers: buildIgnoredClarificationAnswers,
         buildAsyncReplyText: prepareAsyncClarificationReply,
+        validatePending: validatePendingClarification,
         errorMessage,
       },
     );
@@ -10352,6 +12053,13 @@ function registerIpcHandlers(): void {
       return undefined;
     }
     return getPendingBashApprovalForThread(threadId);
+  });
+
+  registerDesktopCommand(IPC_CHANNELS.bashApprovalListPending, async (threadId: unknown) => {
+    if (typeof threadId !== "string" || !threadId.trim()) {
+      return [];
+    }
+    return listPendingBashApprovalsForThread(threadId);
   });
 
   registerDesktopCommand(IPC_CHANNELS.bashApprovalResolve, async (payload: unknown) => {
@@ -10393,6 +12101,7 @@ function registerIpcHandlers(): void {
       stream: false,
       bashApproval: outcome.request,
     });
+    retryGuidedThreadFollowUp(outcome.request.threadId);
     return { ok: true as const, alreadyResolved: false as const };
   });
 
@@ -10411,6 +12120,15 @@ function registerIpcHandlers(): void {
   });
 
   registerDesktopCommand(IPC_CHANNELS.threadApprovePlan, approveThreadPlan);
+  registerDesktopCommand(IPC_CHANNELS.multiAgentsSnapshot, () => multiAgentsService.snapshot());
+  registerDesktopCommand(IPC_CHANNELS.multiAgentsSave, (config: import("../shared/multi-agents").MultiAgentsConfig) => multiAgentsService.saveConfig(config));
+  registerDesktopCommand(IPC_CHANNELS.multiAgentsDelete, (id: string) => multiAgentsService.deleteConfig(id));
+  registerDesktopCommand(IPC_CHANNELS.multiAgentsControl, (input: { id: string; action: "pause" | "resume" | "stop" }) => multiAgentsService.control(input.id, input.action));
+  registerDesktopCommand(IPC_CHANNELS.threadPlanExecutions, (threadId: unknown) => {
+    if (typeof threadId !== "string" || !threadId.trim()) throw new Error("会话 ID 不能为空。");
+    requireConversationV2Thread(threadId);
+    return conversationStore.listPlanExecutions(threadId);
+  });
 
   registerDesktopCommand(IPC_CHANNELS.threadDismissPlan, async (payload: unknown) => {
     const request = parseThreadDismissPlanPayload(payload);
@@ -10518,9 +12236,6 @@ function enqueueThreadFollowUpCommand(
         if (!threadAcceptsLiveFollowUp(thread.id, thread.status)) {
           throw new Error("Thread is not accepting queued follow-up messages.");
         }
-        if (contextMonitor.isCompactInFlight(thread.id)) {
-          throw new Error("上下文正在压缩中，请稍候。");
-        }
         const followUpPendingActivityLineId = `follow-up:${randomUUID()}`;
         const persistedAttachments = request.attachments?.length
           ? await promptImageFileStore.persistMessageAttachments(
@@ -10549,12 +12264,13 @@ function enqueueThreadFollowUpCommand(
           request.followUpDeliveryMode ?? workflowSettingsStore.get().followUpDeliveryMode ?? "steer";
         const metadata = resolveThreadFollowUpEnqueueMetadata(thread.id);
         const queuePaused = Boolean(thread.followUpQueuePaused);
-        // ACP has no mid-turn: steer means interrupt + resume. Other cores inject or wait.
+        // Cursor ACP has no mid-turn: steer means interrupt + resume. Claude/Codex/PI/Antigravity ACP inject natively.
         // Ordinary messages wait for Resume; submitted question answers use their own delivery lane.
         const preferEscalate =
           !queuePaused &&
+          !contextMonitor.isCompactInFlight(thread.id) &&
           (request.priority === "escalated" ||
-            (coreUsesInterruptForSteer(thread.coreKind) && deliveryMode === "steer"));
+            (coreUsesInterruptForSteer(thread.coreKind, thread.acpAgentId) && deliveryMode === "steer"));
         const followUp = conversationStore.enqueueThreadFollowUp({
           threadId: thread.id,
           prompt: request.prompt,
@@ -10566,12 +12282,14 @@ function enqueueThreadFollowUpCommand(
               ? { priority: request.priority }
               : {}),
           deliveryMode:
-            preferEscalate && coreUsesInterruptForSteer(thread.coreKind) ? "interrupt_resume" : "queued",
+            preferEscalate && coreUsesInterruptForSteer(thread.coreKind, thread.acpAgentId)
+              ? "interrupt_resume"
+              : "queued",
           ...metadata,
         });
 
-        if ((queuePaused && !isAsyncAnswer) || deliveryMode === "queue") {
-          // Keep queued while paused or when the user chose queue delivery.
+        if (contextMonitor.isCompactInFlight(thread.id) || (queuePaused && !isAsyncAnswer) || deliveryMode === "queue") {
+          // Compaction accepts messages, but delivery waits for a safe boundary.
           emitThreadFollowUpEvent(followUp, "thread.follow_up.queued", formatFollowUpQueuedMessage(followUp));
           return buildThreadFollowUpMutationResult(
             conversationStore.getThreadFollowUp(thread.id, followUp.id) ?? followUp,
@@ -10627,9 +12345,6 @@ function registerRemainingDesktopCommands(): void {
           if (!threadAcceptsLiveFollowUp(thread.id, thread.status)) {
             throw new Error("Thread is not accepting queued follow-up messages.");
           }
-          if (contextMonitor.isCompactInFlight(thread.id)) {
-            throw new Error("上下文正在压缩中，请稍候。");
-          }
           const base = request.followUpId
             ? conversationStore.escalateThreadFollowUp(thread.id, request.followUpId)
             : conversationStore.enqueueThreadFollowUp({
@@ -10637,7 +12352,9 @@ function registerRemainingDesktopCommands(): void {
                 prompt: request.prompt ?? "",
                 ...(request.attachments?.length ? { attachments: request.attachments } : {}),
                 priority: "escalated",
-                deliveryMode: coreUsesInterruptForSteer(thread.coreKind) ? "interrupt_resume" : "queued",
+                deliveryMode: coreUsesInterruptForSteer(thread.coreKind, thread.acpAgentId)
+                  ? "interrupt_resume"
+                  : "queued",
                 ...resolveThreadFollowUpEnqueueMetadata(thread.id),
               });
           if (!base) {
@@ -10869,9 +12586,6 @@ function registerRemainingDesktopCommands(): void {
           if (!thread) {
             throw new Error("Thread was not found.");
           }
-          if (contextMonitor.isCompactInFlight(thread.id)) {
-            throw new Error("上下文正在压缩中，请稍候。");
-          }
           const persistedAttachments = request.attachments?.length
             ? await promptImageFileStore.persistMessageAttachments(
                 thread.id,
@@ -10909,6 +12623,8 @@ function registerRemainingDesktopCommands(): void {
       v2: conversationStore.conversationV2(),
       errorMessage,
       cancel: async ({ threadId, worktreeDisposition }) => {
+        const multiRun = multiAgentsService.forThread(threadId).find(run => run.sourceThreadId === threadId && !["completed", "cancelled"].includes(run.status));
+        if (multiRun) await multiAgentsService.control(multiRun.id, "stop");
         schedulingGateway.disposeThread(threadId);
         contextReferenceGateway.revokeThread(threadId);
         modelManagementGateway.disposeThread(threadId);
@@ -10997,6 +12713,74 @@ async function ensureWorkspace(workspacePath: string): Promise<WorkspaceInfo> {
   return workspace;
 }
 
+const threadWorkLocationMutations = new ThreadRunPreparationRegistry();
+
+async function withThreadWorkLocationMutation<T>(threadId: string, operation: () => Promise<T>): Promise<T> {
+  if (threadWorkLocationMutations.has(threadId)) throw new Error("工作位置正在改变，请稍后重试。");
+  return threadWorkLocationMutations.prepare(threadId, operation);
+}
+
+function parseWorktreeActionRequest(payload: unknown): ThreadWorktreeActionRequest {
+  if (!isRecord(payload)) throw new Error("无效的工作树请求。");
+  return {
+    threadId: readRequiredString(payload.threadId, "Thread id is required."),
+    worktreeId: readRequiredString(payload.worktreeId, "Worktree id is required."),
+    ...(typeof payload.expectedBranchCommit === "string" ? { expectedBranchCommit: payload.expectedBranchCommit } : {}),
+    ...(typeof payload.expectedTargetCommit === "string" ? { expectedTargetCommit: payload.expectedTargetCommit } : {}),
+  };
+}
+function assertThreadWorkLocationIdle(threadId: string, allowDeleted = false): void {
+  const thread = conversationStore.getThread(threadId);
+  if (!thread && !allowDeleted) throw new Error("找不到该对话。");
+  if (activeRunRuntimeState.hasRun(threadId) || threadRunPreparations.has(threadId) ||
+    (thread && ["running", "queued", "awaiting_plan"].includes(thread.status)) || contextMonitor.isCompactInFlight(threadId)) {
+    throw new Error("请先结束当前运行或待批准的计划，再操作工作树。");
+  }
+}
+async function resetThreadRuntimeForWorkLocation(threadId: string): Promise<void> {
+  disposeAcpThread(threadId);
+  await disposePiThreadSession(threadId);
+  conversationStore.resetThreadRuntimeForWorkLocation(threadId);
+  pendingClaudeForksByThread.delete(threadId);
+  resetSubagentContextWindows(threadId);
+}
+
+function worktreeOccupancyReasons(worktreePath: string, codexTerminals: readonly { workspacePath: string; processId: string }[]): string[] {
+  const reasons: string[] = [];
+  const terminals = interactiveTerminalManager.list().filter(session =>
+    isInsideWorktree(worktreePath, session.workspacePath));
+  if (terminals.length) reasons.push(`工作树仍有打开的终端：${terminals.map(item => item.sessionId).join("、")}，请先关闭。`);
+  const tasks = backgroundTerminalTaskRegistry.list()
+    .filter(task => isInsideWorktree(worktreePath, task.workspacePath) && (task.status === "starting" || task.status === "running"));
+  if (tasks.length) reasons.push(`工作树仍有后台任务：${tasks.map(item => item.taskId).join("、")}，请先停止。`);
+  const claudeTasks = claudeBackgroundTaskRegistry.list().filter(task => isInsideWorktree(worktreePath, task.workspacePath));
+  if (claudeTasks.length) reasons.push(`工作树仍有 Claude Bash：${claudeTasks.map(item => item.taskId).join("、")}，请先停止。`);
+  const piTasks = globalPiBashTaskRegistry.list().filter(task => isInsideWorktree(worktreePath, task.workspacePath));
+  if (piTasks.length) reasons.push(`工作树仍有 PI Bash：${piTasks.map(item => item.taskId).join("、")}，请先停止。`);
+  const nativeTerminals = codexTerminals.filter(item => isInsideWorktree(worktreePath, item.workspacePath));
+  if (nativeTerminals.length) reasons.push(`工作树仍有 Codex 后台进程：${nativeTerminals.map(item => item.processId).join("、")}，请先停止。`);
+  return reasons;
+}
+
+function isInsideWorktree(root: string, cwd: string): boolean {
+  const relative = path.relative(path.resolve(root), path.resolve(cwd));
+  return relative === "" || (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
+}
+
+async function assertWorktreeIdle(worktreeId: string): Promise<void> {
+  const record = conversationStore.getWorktree(worktreeId);
+  if (!record) throw new Error("找不到工作树管理记录。");
+  const reasons = worktreeOccupancyReasons(record.worktreePath, await getCodexBackgroundTerminalService().list());
+  if (reasons.length) throw new Error(reasons.join("\n"));
+  for (const thread of conversationStore.listWorktreeThreads(worktreeId))
+    assertThreadWorkLocationIdle(thread.id);
+}
+
+async function resetCleanedWorktreeRuntimes(worktreeId: string): Promise<void> {
+  for (const thread of conversationStore.listWorktreeThreads(worktreeId))
+    if (thread.workLocation?.mode === "needs_choice") await resetThreadRuntimeForWorkLocation(thread.id);
+}
+
 interface ThreadWorktreeResolution {
   worktreePlan: WorktreePlan;
   cwd: string;
@@ -11008,27 +12792,15 @@ async function resolveThreadWorktree(
   threadId: string,
   existingWorktreePlan?: WorktreePlan,
 ): Promise<ThreadWorktreeResolution> {
-  const worktreePlan = existingWorktreePlan ?? createSessionPlan(workspace.path, threadId);
-  return { worktreePlan, cwd: workspace.path, isolated: false };
+  return threadWorktrees.resolve(threadId);
 }
 
-function isIsolatedWorktreePlan(_plan: Pick<WorktreePlan, "workspacePath" | "worktreePath">): boolean {
-  return false;
+function isIsolatedWorktreePlan(plan: Pick<WorktreePlan, "workspacePath" | "worktreePath">): boolean {
+  return !isDirectWorkspacePlan(plan);
 }
 
 function normalizeSessionCwd(workspacePath: string, sessionCwd?: string): string {
-  const workspace = path.resolve(workspacePath);
-  const cwd = sessionCwd?.trim();
-  if (!cwd) {
-    return workspace;
-  }
-  if (path.resolve(cwd) === workspace) {
-    return workspace;
-  }
-  if (cwd.includes(`${path.sep}.eco${path.sep}worktrees${path.sep}`)) {
-    return workspace;
-  }
-  return cwd;
+  return path.resolve(sessionCwd?.trim() || workspacePath);
 }
 
 async function fileExists(filePath: string): Promise<boolean> {
@@ -11050,8 +12822,8 @@ function applyThreadTitleSummary(threadId: string, title: string): void {
   emitThreadEvent(threadId, "thread.title_updated", "标题已更新", "system", false, { title });
 }
 
-/** ACP owns the sidebar title via session_info_update — do not require a placeholder. */
-function applyAcpSessionTitle(threadId: string, rawTitle: string): void {
+/** Native session names may change after the initial placeholder has been replaced. */
+function applyCoreSessionTitle(threadId: string, rawTitle: string): void {
   const title = normalizeAcpSessionTitle(rawTitle);
   if (!title) {
     return;
@@ -11092,11 +12864,11 @@ async function resolveSelectedModelOutputOptions(
     .listProvidersWithSecrets()
     .find((entry) => entry.id === selection.providerId);
   const candidate = providerStore
-    .listCandidateModels(selection.providerId)
+    .listStatelessModelCandidates(selection.providerId)
     .find((entry) => entry.id === selection.candidateModelId);
-  if (!provider || !candidate || provider.apiCompat === "system_one") return baseOptions;
+  if (!provider || !candidate || candidate.apiCompat === "system_one") return baseOptions;
   const resolved = await pricingCache.resolveContextLimit(
-    provider.baseUrl,
+    candidate.baseUrl ?? provider.baseUrl,
     candidate.modelId,
     candidate.modelsDevMapping,
     candidate.manualSpec?.contextTokens,
@@ -11113,6 +12885,7 @@ function scheduleThreadTitleSummary(threadId: string): boolean {
   const thread = conversationStore.getThread(threadId);
   if (
     !thread ||
+    !thread.runtimeConfig?.auxiliaryModel ||
     !canRegenerateThreadTitle(thread.title, titleGeneratingThreadIds.has(threadId), thread.coreKind)
   ) {
     return false;
@@ -11123,13 +12896,6 @@ function scheduleThreadTitleSummary(threadId: string): boolean {
   emitThreadEvent(threadId, "thread.title_generating", "", "system", false, {
     titleGenerating: true,
   });
-  if (!thread.runtimeConfig?.auxiliaryModel) {
-    titleGeneratingThreadIds.delete(threadId);
-    emitThreadEvent(threadId, "thread.title_generating", "", "system", false, {
-      titleGenerating: false,
-    });
-    return true;
-  }
   // Keep the placeholder until the generated title passes parsing and sanitization.
   void (async () => {
     const outputOptions = await resolveSelectedModelOutputOptions(thread.runtimeConfig?.auxiliaryModel);
@@ -11228,10 +12994,21 @@ function runThreadRequestOnce(
   retryIndex = 0,
   runtimeDispatch?: PreparedHistoryRuntimeDispatch,
 ): Promise<RequestAttemptResult> {
+  let planAttemptId: string | undefined;
   return runThreadRequestWithLifecycle({
     threadId,
     phase,
-    runOnce,
+    runOnce: (context) => {
+      planAttemptId = context.runAttemptId;
+      // Member turns launched from their own conversation use this same lifecycle.
+      // The observer shares the dispatch lock, so do not await it from a host start.
+      void multiAgentsService?.memberAttemptStarted(threadId, context.runAttemptId).catch((error) => {
+        console.error("[multi-agents] failed to sync member attempt", error);
+      });
+      conversationStore.startPlanExecution(threadId, context.runAttemptId);
+      publishPlanExecutionChanges(threadId);
+      return runOnce(context);
+    },
     lifecycle: agentLifecycle,
     settlements: usageLedgerCoordinator,
     retryIndex,
@@ -11245,6 +13022,14 @@ function runThreadRequestOnce(
         }
       : {}),
     ...(signal && { signal }),
+  }).then((outcome) => {
+    if (planAttemptId) conversationStore.settlePlanExecution(threadId, planAttemptId, outcome.ok ? "" : outcome.reason);
+    publishPlanExecutionChanges(threadId);
+    return outcome;
+  }, (error: unknown) => {
+    if (planAttemptId) conversationStore.settlePlanExecution(threadId, planAttemptId, errorMessage(error));
+    publishPlanExecutionChanges(threadId);
+    throw error;
   }).finally(() => {
     // finishRunAttempt writes the authoritative V2 attempt state. The durable
     // writer publishes the corresponding sync effect; there is no legacy Feed
@@ -11253,10 +13038,18 @@ function runThreadRequestOnce(
   });
 }
 
-/**
- * Cancel in-memory plan-approval bridges only.
- * Never clear persisted pending plans — users must be able to approve after quit/restart.
- */
+function publishPlanExecutionChanges(threadId: string): void {
+  const related = new Set<string>();
+  for (const link of conversationStore.listPlanExecutions(threadId)) {
+    if (!link.sourceDeleted) related.add(link.sourceThreadId);
+    if (!link.executionDeleted) related.add(link.executionThreadId);
+  }
+  for (const id of related) {
+    desktopEventCenter.publishThreadLiveEvent({ threadId: id, type: PLAN_EXECUTION_CHANGED, message: "", role: "system", stream: false });
+  }
+}
+
+/** Cancel in-memory bridges while retaining plans for approval after restart. */
 function cancelPlanApprovalsForThreadKeepPending(threadId: string, reason: string): void {
   cancelPlanApprovalsForThread(threadId, reason);
 }
@@ -11361,28 +13154,37 @@ async function deliverEscalatedThreadFollowUp(
   thread: ThreadSummary,
   followUp: ThreadPendingFollowUp,
 ): Promise<ThreadPendingFollowUp> {
-  if (coreSupportsMidTurnFollowUp(thread.coreKind)) {
+  if (coreSupportsMidTurnFollowUp(thread.coreKind, thread.acpAgentId)) {
     pendingMidTurnFollowUpGuides.set(thread.id, followUp.id);
   }
-  const current = await deliverThreadFollowUpGuide(thread.coreKind, followUp, {
-    push: () => tryDeliverFollowUpViaMidTurn(thread, followUp),
-    current: () => conversationStore.getThreadFollowUp(thread.id, followUp.id) ?? followUp,
-    wait: () => {
-      if (!activeRunRuntimeState.hasRun(thread.id)) retryGuidedThreadFollowUp(thread.id);
+  if (contextMonitor.isCompactInFlight(thread.id)) {
+    if (coreUsesInterruptForSteer(thread.coreKind, thread.acpAgentId)) pendingEscalatedFollowUpDrain.add(thread.id);
+    return conversationStore.getThreadFollowUp(thread.id, followUp.id) ?? followUp;
+  }
+  const current = await deliverThreadFollowUpGuide(
+    thread.coreKind,
+    followUp,
+    {
+      push: () => tryDeliverFollowUpViaMidTurn(thread, followUp),
+      current: () => conversationStore.getThreadFollowUp(thread.id, followUp.id) ?? followUp,
+      wait: () => {
+        if (!activeRunRuntimeState.hasRun(thread.id)) retryGuidedThreadFollowUp(thread.id);
+      },
+      interrupt: async () => {
+        const progressThread = conversationStore.getThread(thread.id);
+        if (!progressThread) throw new Error("Thread was not found.");
+        if (!canEscalatedFollowUpProgressNow({
+          hasActiveRun: activeRunRuntimeState.hasRun(thread.id),
+          status: progressThread.status,
+        })) {
+          pendingEscalatedFollowUpDrain.add(thread.id);
+          return conversationStore.getThreadFollowUp(thread.id, followUp.id) ?? followUp;
+        }
+        return requestEscalatedFollowUpInterrupt(progressThread, followUp);
+      },
     },
-    interrupt: async () => {
-      const progressThread = conversationStore.getThread(thread.id);
-      if (!progressThread) throw new Error("Thread was not found.");
-      if (!canEscalatedFollowUpProgressNow({
-        hasActiveRun: activeRunRuntimeState.hasRun(thread.id),
-        status: progressThread.status,
-      })) {
-        pendingEscalatedFollowUpDrain.add(thread.id);
-        return conversationStore.getThreadFollowUp(thread.id, followUp.id) ?? followUp;
-      }
-      return requestEscalatedFollowUpInterrupt(progressThread, followUp);
-    },
-  });
+    thread.acpAgentId,
+  );
   if (current.status !== "queued" && pendingMidTurnFollowUpGuides.get(thread.id) === followUp.id) {
     pendingMidTurnFollowUpGuides.delete(thread.id);
   }
@@ -11449,6 +13251,7 @@ async function requestEscalatedFollowUpInterrupt(
 
 async function drainQueuedThreadFollowUpsAfterRun(threadId: string): Promise<void> {
   await threadFollowUpDrainScheduler.drain(threadId, async () => {
+    if (contextMonitor.isCompactInFlight(threadId)) return;
     const guideId = pendingMidTurnFollowUpGuides.get(threadId);
     if (guideId) {
       const guide = conversationStore.getThreadFollowUp(threadId, guideId);
@@ -11503,6 +13306,7 @@ async function drainPreparedNextQueuedThreadFollowUp(
     // An explicit Guide owns one delivery while the other queued rows remain paused.
     if (
       shouldBlockThreadFollowUpDrain({
+        contextCompactionInFlight: contextMonitor.isCompactInFlight(threadId),
         hasPendingBridgeApproval: Boolean(getPendingPlanApprovalForThread(threadId)),
         // Non-blocking questions must not stall the queue: the run finished, and the user
         // may answer the question much later (or never).
@@ -11681,7 +13485,6 @@ async function discardUnstartedAcpTurn(input: {
   if (scheduledMessage) {
     const failureMessage = formatUserFacingRequestError(input.reason);
     updateThread(input.threadId, { status: "failed", message: failureMessage });
-    emitThreadEvent(input.threadId, "thread.failed", failureMessage, "system", false);
     return;
   }
   const stored = conversationStore.getConversationUserMessageRecord(input.threadId, activityLineId);
@@ -11805,6 +13608,12 @@ async function startPiThreadRunFromCoordinator(input: ThreadCoreStartRunInput): 
     );
   } catch (error) {
     if (!(error instanceof ThreadRunPreparationCancelled)) throw error;
+    // No Pi run reached its runtime cleanup when preparation was cancelled.
+    if (!activeRunRuntimeState.hasRun(input.thread.id) && !threadRunPreparations.has(input.thread.id) &&
+        conversationStore.getThread(input.thread.id)?.status === "running") {
+      autoPauseFollowUpQueueWhenQueuedRemain(input.thread.id);
+      updateThread(input.thread.id, { status: "idle", message: "" });
+    }
   }
 }
 
@@ -11813,7 +13622,11 @@ async function startPreparedPiThreadRunFromCoordinator(
   signal: AbortSignal,
 ): Promise<void> {
   imageViewGateway.noteThreadPrompt(input.thread.id, input.prompt);
-  const prepared = await resolvePiSessionResourcesForThread(input.thread.id, input.workspace.path);
+  const prepared = await resolvePiSessionResourcesForThread(
+    input.thread.id,
+    (await resolveThreadWorktree(input.workspace, input.thread.id)).cwd,
+    input.prompt,
+  );
   const agentRegistry = resolveAgentRuntimeConfigForThread(input.thread);
   signal.throwIfAborted();
   await startPiThreadRun(
@@ -11849,11 +13662,13 @@ async function startPiThreadContinuation(input: StartThreadContinuationInput): P
   }
 
   const settings = getModelSettingsSnapshot();
+  if (!input.runtimeConfigInput && thread.runtimeConfig) assertThreadCodexLoginSubagents(thread.coreKind, settings, thread.runtimeConfig);
   if (input.runtimeConfigInput) {
     const next = resolveContinueThreadRuntimeConfig(
       settings,
       thread.runtimeConfig,
       parseThreadRuntimeConfigInput(input.runtimeConfigInput),
+      thread.coreKind,
     );
     roleRoutesForThreadConfig(settings, next);
     conversationStore.saveThreadRuntimeConfig(thread.id, next);
@@ -11888,7 +13703,11 @@ async function startPiThreadContinuation(input: StartThreadContinuationInput): P
   }
   imageViewGateway.noteThreadPrompt(thread.id, prompt);
   const updated = ensureThreadRuntimeConfig(conversationStore.getThread(thread.id) ?? activeThread);
-  const prepared = await resolvePiSessionResourcesForThread(updated.id, workspace.path);
+  const prepared = await resolvePiSessionResourcesForThread(
+    updated.id,
+    (await resolveThreadWorktree(workspace, updated.id)).cwd,
+    prompt,
+  );
   const agentRegistry = resolveAgentRuntimeConfigForThread(updated);
   input.preparationSignal?.throwIfAborted();
   await finalizeAcceptedV2Messages(input.threadId, input.v2AcceptedMessageIds ?? [], input.preparationSignal);
@@ -11950,7 +13769,9 @@ async function startAcpThreadContinuation(
     throw new Error("Thread was not found.");
   }
   requireThreadCore(thread, "acp", "continue with ACP");
-  await assertAcpCursorRunnableForMain();
+  if (thread.acpAgentId === "antigravity") {
+    await antigravityAccounts.assertThreadReady(thread.runtimeConfig?.antigravityAccountId ?? "", thread.runtimeConfig?.antigravityLoginGeneration);
+  }
   if (thread.status === "running" || thread.status === "queued") {
     throw new Error("Wait for the current run to finish.");
   }
@@ -11976,6 +13797,14 @@ async function startAcpThreadContinuation(
   const updated = conversationStore.getThread(thread.id) ?? thread;
   if (input.runtimeConfigInput) {
     const next = normalizeThreadRuntimeConfig(parseThreadRuntimeConfigInput(input.runtimeConfigInput));
+    if (thread.acpAgentId === "antigravity") {
+      if (next.sessionMode === "ask") {
+        throw new Error("Antigravity 不支持 Ask 模式。");
+      }
+      if (thread.runtimeConfig?.antigravityAccountId) next.antigravityAccountId = thread.runtimeConfig.antigravityAccountId;
+      if (thread.runtimeConfig?.antigravityLoginGeneration) next.antigravityLoginGeneration = thread.runtimeConfig.antigravityLoginGeneration;
+      else delete next.antigravityLoginGeneration;
+    }
     conversationStore.saveThreadRuntimeConfig(thread.id, next);
   }
   const activeThread = conversationStore.getThread(thread.id) ?? updated;
@@ -12035,7 +13864,8 @@ function acpRuntimeOrchestrationDeps(): import("./acp-runtime-run").AcpRuntimeOr
     requireThreadCore,
     resolveSessionMode,
     startActiveRun,
-    createSessionPlan,
+    resolveThreadWorktree,
+    onMidTurnReady: (threadId) => retryGuidedThreadFollowUp(threadId),
     runThreadRequestOnce: (threadId, phase, signal, run, retryIndex, runtimeDispatch) =>
       runThreadRequestOnce(threadId, phase, signal, () => run(), retryIndex, runtimeDispatch),
     notifyAcprAutoRetry: ({ threadId, attempt, maxAttempts }) => {
@@ -12059,7 +13889,7 @@ function acpRuntimeOrchestrationDeps(): import("./acp-runtime-run").AcpRuntimeOr
         threadId,
         worktreePath,
         signal,
-        onUsageRecorded: () => {},
+        onUsageRecorded: onAntigravityUsageRecordedEvent,
         captureSession: async (id, event, cwd) => {
           if (event.type !== "session.captured" || !isRecord(event.payload)) return;
           const sessionId = typeof event.payload.sessionId === "string" ? event.payload.sessionId.trim() : "";
@@ -12068,6 +13898,32 @@ function acpRuntimeOrchestrationDeps(): import("./acp-runtime-run").AcpRuntimeOr
           }
         },
         onEvent: async (event) => {
+          if (event.type === "plan.ready" && isPlanReadyPayload(event.payload)) {
+            const currentThread = conversationStore.getThread(threadId);
+            if (
+              currentThread?.acpAgentId === "antigravity" &&
+              !getPendingPlanApprovalForThread(threadId) &&
+              event.payload.plan.trim()
+            ) {
+              captureThreadPlanReady({
+                threadId,
+                workspacePath: currentThread.workspacePath,
+                worktreePath,
+                routesJson: "[]",
+                awaitingPlanMessage: "",
+                payload: {
+                  ...event.payload,
+                  userPrompt: event.payload.userPrompt.trim() || currentThread.prompt,
+                },
+              });
+            }
+            return;
+          }
+          if (event.type === "context.usage.updated") {
+            const { used, size } = event.payload as { used: number; size: number };
+            contextScheduler.applyAntigravityContextUsage(threadId, used, size);
+            return;
+          }
           if (event.type === "todo.updated" && isAcpPlanTodoPayload(event.payload)) {
             applyAcpPlanProgress({
               threadId,
@@ -12095,7 +13951,7 @@ function acpRuntimeOrchestrationDeps(): import("./acp-runtime-run").AcpRuntimeOr
           }
           if (event.type !== "session.title" || !isRecord(event.payload)) return;
           const title = typeof event.payload.title === "string" ? event.payload.title : "";
-          applyAcpSessionTitle(threadId, title);
+          applyCoreSessionTitle(threadId, title);
         },
         emitActivity: emitSdkStreamActivity,
       }),
@@ -12110,16 +13966,37 @@ function acpRuntimeOrchestrationDeps(): import("./acp-runtime-run").AcpRuntimeOr
     },
     captureSession,
     getThreadCoreSession: (threadId) => conversationStore.getThreadCoreSession(threadId),
-    resolveAcpCursorEnv: () => {
-      const apiKey = workflowSettingsStore.get().acpCursorApiKey?.trim();
-      return apiKey ? { CURSOR_API_KEY: apiKey } : {};
+    resolveAntigravityProxy: id => antigravityAccounts.proxyRoute(id),
+    prepareAntigravity: (id, proxyEnv, generation) =>
+      antigravityAccounts.runtime(id, proxyEnv, generation, { processPerSession: true }),
+    resolveAcpCursorProxy: (threadId, accountId) =>
+      cursorCredentialRoute(accountId ? cursorApiKeyStore.credentialForAccount(accountId) : cursorApiKeyStore.credentialForThread(threadId)),
+    resolveAcpMcpResources: async ({ acpAgentId, threadId, workspacePath, prompt }) => {
+      const isAntigravity = acpAgentId === "antigravity";
+      const prepared = await resolvePiSessionResourcesForThread(
+        threadId, workspacePath, isAntigravity ? prompt : undefined,
+        { includeIntegratedWebSearch: isAntigravity, includeSkills: false },
+      );
+      if (isAntigravity) {
+        const hub = prepared.mcpServers[MORI_MCP_HUB_SERVER];
+        if (!hub) throw new Error("Antigravity 会话缺少 Mori MCP Hub 配置。");
+        const promptAppend = prepared.appendSystemPrompt.join("\n\n")
+          .replaceAll(ECO_MCP_HUB_SEARCH_FULL_TOOL, ANTIGRAVITY_MCP_HUB_SEARCH_TOOL)
+          .replaceAll(ECO_MCP_HUB_CALL_FULL_TOOL, ANTIGRAVITY_MCP_HUB_CALL_TOOL);
+        return definedProps({
+          mcpServers: toAcpMcpServers({ [MORI_MCP_HUB_SERVER]: hub }),
+          promptAppend: appendBrowserPrompt(
+            promptAppend,
+            prepared.browserSkillPath ? `Mori's bundled browser skill is at ${JSON.stringify(prepared.browserSkillPath)}.` : undefined,
+          ),
+        });
+      }
+      return definedProps({
+        mcpServers: toAcpMcpServers(prepared.mcpServers),
+        promptAppend: appendBrowserPrompt(appendBrowserPrompt(mcpHubGateway.getThreadPromptAppend(threadId), CONTEXT_REFERENCE_PROMPT + multiAgentsService.prompt(threadId)), MODEL_MANAGEMENT_PROMPT),
+      });
     },
-    resolveAcpMcpServers: async ({ threadId, workspacePath }) => {
-      const prepared = await resolvePiSessionResourcesForThread(threadId, workspacePath);
-      return toAcpMcpServers(prepared.mcpServers);
-    },
-    resolveAcpSystemPromptAppend: ({ threadId }) =>
-      appendBrowserPrompt(appendBrowserPrompt(mcpHubGateway.getThreadPromptAppend(threadId), CONTEXT_REFERENCE_PROMPT), MODEL_MANAGEMENT_PROMPT),
+    resolveAcpPlanContinuePrompt: ({ threadId }) => multiAgentsService.prompt(threadId),
     resolvePromptImagesForMainContext,
     resolveAcpCreatePlanHandler: ({ threadId, workspacePath, userPrompt }) => {
       return async (request) => {
@@ -12146,7 +14023,7 @@ function acpRuntimeOrchestrationDeps(): import("./acp-runtime-run").AcpRuntimeOr
         const decisionPromise = registerPendingPlanApproval(threadId, approvalRequest);
         captureThreadPlanReady({
           threadId,
-          workspacePath,
+          workspacePath: conversationStore.getThread(threadId)!.workspacePath,
           worktreePath: workspacePath,
           routesJson: "[]",
           awaitingPlanMessage: "",
@@ -12184,12 +14061,28 @@ function acpRuntimeOrchestrationDeps(): import("./acp-runtime-run").AcpRuntimeOr
         },
       });
     },
-    resolveAcpPermissionHandler: ({ threadId, workspacePath }) => {
+    resolveAcpElicitationHandler: ({ threadId }) =>
+      createAcpElicitationHandler(threadId, {
+        updateThreadRunning: () => updateThread(threadId, { status: "running", message: "" }),
+        emit: (type, message, clarification, toolStatus) => emitThreadEvent(threadId, type, message, "main", false, {
+          ...(type === "clarification.requested" ? { clarification } : {}),
+          tool: buildClarificationToolMetadata(clarification.toolUseId, toolStatus),
+        }),
+      }),
+    resolveAcpPermissionHandler: ({ threadId, workspacePath, signal }) => {
+      const isAntigravity = conversationStore.getThread(threadId)?.acpAgentId === "antigravity";
+      const reviewIntegration = isAntigravity
+        ? createThreadToolPermissionHandler(threadId, "execution", true)
+        : undefined;
       return createAcpPermissionHandler(threadId, {
+        agentName: isAntigravity ? "Antigravity" : "Cursor",
         getBashReviewMode: () => {
           const thread = conversationStore.getThread(threadId);
-          if (!thread) return "always";
-          return ensureThreadRuntimeConfig(thread).runtimeConfig?.bashReviewMode ?? "always";
+          return thread ? ensureThreadRuntimeConfig(thread).runtimeConfig?.bashReviewMode ?? "always" : "always";
+        },
+        getSessionMode: () => {
+          const thread = conversationStore.getThread(threadId);
+          return thread ? resolveSessionMode(ensureThreadRuntimeConfig(thread).runtimeConfig) : "agent";
         },
         getBrowserOpenApprovalMode: () => browserSettingsStore.get().openApprovalMode,
         getComputerUseActionApprovalMode: () => computerUseSettingsStore.get().actionApprovalMode,
@@ -12204,6 +14097,7 @@ function acpRuntimeOrchestrationDeps(): import("./acp-runtime-run").AcpRuntimeOr
         getRememberPrefixes: () => activeRunRuntimeState.bashRememberPrefixes(threadId),
         evaluateConfirmation: evaluateThreadToolConfirmation,
         reviewApproval: (request, tool) => reviewThreadToolApproval(threadId, request, tool, "acp"),
+        ...(reviewIntegration ? { reviewMcpIntegration: request => reviewIntegration({ ...request, signal }) } : {}),
         log: (phase, payload) => logUpstream(phase, payload),
         registerPending: registerPendingBashApproval,
         rememberPrefix: (tid, command) =>
@@ -12260,15 +14154,7 @@ function piRuntimeOrchestrationDeps(): import("./pi-runtime-run").PiRuntimeOrche
     resolveSessionMode,
     startActiveRun,
     createSessionPlan,
-    resolveThreadWorktree: async (workspace: WorkspaceInfo, threadId: string) => {
-      if (resolveSessionMode(conversationStore.getThread(threadId)?.runtimeConfig) === "ask") {
-        return {
-          worktreePlan: createSessionPlan(workspace.path, threadId),
-          cwd: workspace.path,
-        };
-      }
-      return resolveThreadWorktree(workspace, threadId);
-    },
+    resolveThreadWorktree,
     runThreadRequestOnce: (
       threadId: string,
       phase: "execution" | "ask" | "planning" | "continuation",
@@ -12316,13 +14202,14 @@ function piRuntimeOrchestrationDeps(): import("./pi-runtime-run").PiRuntimeOrche
       decision: RequestAttemptResult;
       mode: "agent" | "plan" | "ask";
       hasPendingPlan: boolean;
+      manualCompact?: boolean;
     }) => {
-      const forcedActive = Boolean(forcedPlanDelegationStore.get(input.threadId));
+      const forcedActive = !input.manualCompact && Boolean(forcedPlanDelegationStore.get(input.threadId));
       // A forced delegation intentionally keeps the pending plan until it settles, so the
       // outcome resolver must not mistake that retained plan for a fresh plan capture.
       const pendingPlanForOutcome = forcedActive ? false : input.hasPendingPlan;
       const decision =
-        input.mode === "ask"
+        input.mode === "ask" || input.manualCompact
           ? resolveAskRunOutcome(input.decision)
           : input.mode === "plan"
             ? resolvePlanningRunOutcome(input.decision, {
@@ -12356,6 +14243,13 @@ function piRuntimeOrchestrationDeps(): import("./pi-runtime-run").PiRuntimeOrche
           markThreadInterrupted(input.threadId, reason);
         },
         onCompleted: () => {
+          if (input.manualCompact) {
+            updateThread(input.threadId, {
+              status: input.hasPendingPlan ? "awaiting_plan" : "completed",
+              message: "",
+            });
+            return;
+          }
           if (forcedActive) {
             const settled = settleForcedPlanDelegation(input.threadId, {
               ok: true,
@@ -12448,6 +14342,53 @@ function piRuntimeOrchestrationDeps(): import("./pi-runtime-run").PiRuntimeOrche
       return apiKey ? { settings, apiKey } : { settings };
     },
   };
+}
+
+function onAntigravityUsageRecordedEvent(threadId: string, event: AgentEventLike): void {
+  const payload = event.payload;
+  if (!isRecord(payload) || payload.source !== "antigravity" || !isRecord(payload.usage)) return;
+  const usage = payload.usage as unknown as ParsedUsage; // Normalized by the ACP driver.
+  const modelId = typeof payload.modelId === "string" ? payload.modelId : undefined;
+  const ttftMs =
+    typeof payload.ttftMs === "number" && Number.isFinite(payload.ttftMs) && payload.ttftMs > 0
+      ? payload.ttftMs
+      : undefined;
+  const generationMs =
+    typeof payload.generationMs === "number" && Number.isFinite(payload.generationMs) && payload.generationMs > 0
+      ? payload.generationMs
+      : undefined;
+  const observedAt = Date.parse(event.timestamp);
+  const config = conversationStore.getThread(threadId)?.runtimeConfig;
+  const accountId = config?.antigravityAccountId;
+  if (accountId) {
+    recordAccountUsage({
+      ...usage,
+      kind: "antigravity_login",
+      accountId,
+      eventId: event.id,
+      modelId: modelId ?? "unknown",
+      observedAt,
+    });
+  }
+  const runAttemptId = agentLifecycle.usageRunAttemptId(threadId);
+  const plannerAgentId = agentLifecycle.usagePlannerAgentId(threadId);
+  usageLedgerCoordinator.trackUsageUpdate(threadId, processUsageBilling({
+    threadId,
+    role: "main",
+    source: "antigravity",
+    usage,
+    observedAt,
+    updateContext: false,
+    sourceEventId: event.id,
+    requestKey: event.id,
+    ...(modelId && { modelId }),
+    ...(ttftMs !== undefined && { ttftMs }),
+    ...(generationMs !== undefined && { generationMs }),
+    ...(runAttemptId && { runAttemptId }),
+    ...(plannerAgentId && { plannerAgentId }),
+  }).then(() => undefined, error => {
+    process.stderr.write(`[eco] Antigravity usage billing failed: ${errorMessage(error)}\n`);
+  }));
 }
 
 function onPiUsageRecordedEvent(threadId: string, event: AgentEventLike & { id: string }): void {
@@ -12562,11 +14503,13 @@ async function startCodexThreadContinuation(
     );
   }
   const settings = getModelSettingsSnapshot();
+  if (!input.runtimeConfigInput && thread.runtimeConfig) assertThreadCodexLoginSubagents(thread.coreKind, settings, thread.runtimeConfig);
   if (input.runtimeConfigInput) {
     const next = resolveContinueThreadRuntimeConfig(
       settings,
       thread.runtimeConfig,
       parseThreadRuntimeConfigInput(input.runtimeConfigInput),
+      thread.coreKind,
     );
     roleRoutesForThreadConfig(settings, next);
     conversationStore.saveThreadRuntimeConfig(thread.id, next);
@@ -12586,7 +14529,7 @@ async function startCodexThreadContinuation(
   const runPrompt = input.codexEmptyInput
     ? ""
     : strategy.kind === "cold_start"
-      ? buildThreadTurnPrompt(activeThread.prompt, prompt)
+      ? buildCodexThreadTurnPrompt(activeThread.prompt, prompt)
       : prompt;
 
   input.preparationSignal?.throwIfAborted();
@@ -12720,15 +14663,21 @@ async function startCodexThreadRun(
   requireThreadCore(input.thread, "codex", input.continuation ? "continue with Codex" : "start Codex");
   const mode = resolveSessionMode(input.thread.runtimeConfig);
   const controller = new AbortController();
-  startActiveRun(input.thread.id, {
-    controller,
-    worktreePlan: createSessionPlan(input.workspace.path, input.thread.id),
-  });
+  // `thread/start` creates a native thread before `turn/start` creates a durable
+  // rollout.  If the user stops in that gap, the native id is unusable for resume
+  // and must not become the next turn's continuation binding.
+  const hadCodexBinding = Boolean(codexThreadMap.getCodexThreadId(input.thread.id));
+  let shouldDropUnstartedCodexBinding = !hadCodexBinding;
+  let codexTurnStarted = false;
 
   let worktreePlan = createSessionPlan(input.workspace.path, input.thread.id);
   let cwd = input.workspace.path;
   try {
-    if (mode !== "ask") {
+    startActiveRun(input.thread.id, {
+      controller,
+      worktreePlan: createSessionPlan(input.workspace.path, input.thread.id),
+    });
+    {
       const resolved = await resolveThreadWorktree(input.workspace, input.thread.id);
       worktreePlan = resolved.worktreePlan;
       cwd = resolved.cwd;
@@ -12748,6 +14697,7 @@ async function startCodexThreadRun(
     const sessionImageGenerationEnabled =
       imageGenerationStore.getSettings().enabled &&
       integrationEnabled(threadRuntimeForIntegrations?.integrationsEnabled, "imageGeneration");
+    const sessionAsrEnabled = integrationEnabled(threadRuntimeForIntegrations?.integrationsEnabled, "asr");
     const sessionTtsEnabled =
       ttsStore.getSettings().enabled &&
       integrationEnabled(threadRuntimeForIntegrations?.integrationsEnabled, "tts");
@@ -12770,10 +14720,10 @@ async function startCodexThreadRun(
     });
     const sessionIntegratedWebSearchEnabled = codexWebSearchPlan.backend === "integrated";
     const ecoBrowserSkillFile = sessionEcoBrowserEnabled
-      ? resolveEcoAgentBrowserSkillFileForCodex()
+      ? resolveMoriAgentBrowserSkillFile()
       : undefined;
     if (sessionEcoBrowserEnabled && !ecoBrowserSkillFile) {
-      throw new Error("本会话已开启内置浏览器，但未找到打包的 eco-agent-browser skill 文件。");
+      throw new Error("本会话已开启内置浏览器，但未找到打包的 mori-agent-browser skill 文件。");
     }
     const outcome = await runThreadRequestOnce(
       input.thread.id,
@@ -12789,6 +14739,8 @@ async function startCodexThreadRun(
         });
         return runCodexThreadRequest({
           threadId: input.thread.id,
+          resolveAccountId: () => conversationStore.getThread(input.thread.id)?.runtimeConfig
+            ?.orchestrationSelection?.mainModel?.accountId,
           signal: controller.signal,
           resolveRuntimeConfig: () => resolveRuntimeConfigForThreadId(input.thread.id, input.roleRoutes),
           resolveAgentRegistry: () => resolveAgentRuntimeConfigForThreadId(input.thread.id),
@@ -12803,16 +14755,21 @@ async function startCodexThreadRun(
                 buildImageGenerationPromptAppend(imageGenerationStore.getActiveClientConfig()),
               );
             }
+            if (sessionAsrEnabled) append = appendBrowserPrompt(append, buildAsrPromptAppend());
             if (sessionTtsEnabled) {
               append = appendBrowserPrompt(append, buildTtsPromptAppend(ttsStore.getActiveClientConfig()));
             }
             append = appendBrowserPrompt(append, SCHEDULING_PROMPT);
-            append = appendBrowserPrompt(append, CONTEXT_REFERENCE_PROMPT);
+            append = appendBrowserPrompt(append, CONTEXT_REFERENCE_PROMPT + multiAgentsService.prompt(input.thread.id));
             append = appendBrowserPrompt(append, MODEL_MANAGEMENT_PROMPT);
             append = appendBrowserPrompt(append, buildImageViewPromptAppend());
             append = appendBrowserPrompt(append, buildImageDisplayPromptAppend());
             if (centerServerClient.getHtmlHostingCapability().available) {
               append = appendBrowserPrompt(append, buildHtmlHostPromptAppend());
+            }
+            if (wechatMcpGateway && explicitlyRequestsWechat(input.prompt)) {
+              const wechatPrompt = "用户已明确要求微信通知；本轮可调用 send_wechat_message 发送文字或图片，只有调用成功后才能确认已发送。";
+              append = appendBrowserPrompt(append, wechatPrompt);
             }
             if (sessionIntegratedWebSearchEnabled) {
               append = appendBrowserPrompt(
@@ -12825,7 +14782,7 @@ async function startCodexThreadRun(
             append = appendBrowserPrompt(append, mcpHubGateway.getThreadPromptAppend(input.thread.id));
             // Codex registers this thread's Hub under a per-thread server
             // name (shared app-server global pool + per-thread bearer token),
-            // so rewrite the fixed `mcp__eco_mcp__*` names emitted by the Hub
+            // so rewrite the fixed `mcp__mori_mcp__*` names emitted by the Hub
             // usage builders to the exact names Codex will register.
             return rewriteEcoMcpHubPromptForCodexServer(append, codexHubServerName(input.thread.id));
           },
@@ -12841,7 +14798,7 @@ async function startCodexThreadRun(
             const configuredMcp = mcpStore.buildSdkConfig();
             const threadMcpKeys = resolveCodexThreadMcpServerKeys(input.thread.id);
             const hubMcpKeys = threadMcpKeys.filter(
-              (key) => Object.hasOwn(configuredMcp.mcpServers, key) && !key.startsWith("eco_"),
+              (key) => Object.hasOwn(configuredMcp.mcpServers, key) && !isBuiltinHubServerName(key),
             );
             const codexHubName = codexHubServerName(input.thread.id);
             const builtinHubServers: string[] = [];
@@ -12877,6 +14834,11 @@ async function startCodexThreadRun(
                 );
               }
               registerBuiltin(ECO_IMAGE_GENERATION_MCP_SERVER, imageInject.sdkEntry);
+            }
+            if (sessionAsrEnabled) {
+              const asrInject = await asrGateway.resolveInjection({ threadId: input.thread.id, sessionEnabled: true });
+              if (!asrInject.enabled || !asrInject.sdkEntry) throw new Error(`本会话已开启语音识别，但不可用：${asrInject.unavailableReason}`);
+              registerBuiltin(ECO_ASR_MCP_SERVER, asrInject.sdkEntry);
             }
             if (sessionTtsEnabled) {
               const ttsInject = await ttsGateway.resolveInjection({
@@ -12929,6 +14891,14 @@ async function startCodexThreadRun(
             registerBuiltin(ECO_IMAGE_VIEW_MCP_SERVER, imageViewInject.sdkEntry);
             const imageDisplayInject = await imageDisplayGateway.resolveInjection(input.thread.id);
             registerBuiltin(ECO_IMAGE_DISPLAY_MCP_SERVER, imageDisplayInject.sdkEntry);
+            if (wechatMcpGateway) {
+              const wechatInject = await resolveThreadWechatInjection(
+                input.thread.id,
+                input.prompt,
+              );
+              if (wechatInject.enabled && wechatInject.sdkEntry)
+                registerBuiltin(ECO_WECHAT_MCP_SERVER, wechatInject.sdkEntry);
+            }
             const htmlCap = await centerServerClient.refreshHtmlHostingCapability();
             if (htmlCap.available) {
               const htmlHostInject = await htmlHostGateway.resolveInjection(input.thread.id);
@@ -12954,7 +14924,7 @@ async function startCodexThreadRun(
             if (hasCodexHub && !keys.includes(codexHubName)) {
               keys.push(codexHubName);
             }
-            return keys.filter((key) => !key.startsWith("eco_") || key === codexHubName);
+            return keys.filter((key) => !isBuiltinHubServerName(key) || key === codexHubName);
           },
           resolveSkillConfig: () => {
             const base = codexSkills.map(({ skill, enabled }) => ({
@@ -12966,7 +14936,7 @@ async function startCodexThreadRun(
             }
             const withoutDup = base.filter(
               (entry) =>
-                path.basename(path.dirname(entry.path)) !== ECO_AGENT_BROWSER_SKILL_NAME &&
+                !isBuiltinAgentBrowserSkillName(path.basename(path.dirname(entry.path))) &&
                 entry.path !== ecoBrowserSkillFile,
             );
             return [...withoutDup, { path: ecoBrowserSkillFile, enabled: true }];
@@ -13013,33 +14983,32 @@ async function startCodexThreadRun(
             });
           },
           run: async ({ routes }) => {
-            const driver = createCodexRuntimeDriver(input.thread.id, mode, {
-              enableMidTurnPort: true,
-              onTurnBound: ({ ecoThreadId, codexThreadId, turnId }) => {
-                if (!activeRunRuntimeState.bindCodexTurn(ecoThreadId, controller, turnId)) {
-                  return;
-                }
-                const client = getCodexRuntimeClientForEcoThread(ecoThreadId);
-                if (!client) {
-                  return;
-                }
-                codexMidTurnPorts.open(ecoThreadId, {
-                  client,
-                  codexThreadId,
-                  turnId,
-                });
-                retryGuidedThreadFollowUp(ecoThreadId);
-              },
-              onTurnClosing: async ({ ecoThreadId }) => {
-                await codexMidTurnPorts.closeIngress(ecoThreadId);
-              },
-              onTurnClosed: ({ ecoThreadId, turnId }) => {
-                if (turnId) {
-                  activeRunRuntimeState.clearCodexTurn(ecoThreadId, controller, turnId);
-                }
-                codexMidTurnPorts.close(ecoThreadId);
-              },
-            });
+            const createDriver = () =>
+              createCodexRuntimeDriver(input.thread.id, mode, {
+                enableMidTurnPort: true,
+                onTurnBound: ({ ecoThreadId, codexThreadId, turnId, client }) => {
+                  codexTurnStarted = true;
+                  if (!activeRunRuntimeState.bindCodexTurn(ecoThreadId, controller, turnId)) {
+                    return;
+                  }
+                  codexMidTurnPorts.open(ecoThreadId, {
+                    client,
+                    codexThreadId,
+                    turnId,
+                  });
+                  retryGuidedThreadFollowUp(ecoThreadId);
+                },
+                onTurnClosing: async ({ ecoThreadId, turnId }) => {
+                  if (turnId) await codexMidTurnPorts.closeIngress(ecoThreadId, turnId);
+                },
+                onTurnClosed: ({ ecoThreadId, turnId }) => {
+                  if (turnId) {
+                    activeRunRuntimeState.clearCodexTurn(ecoThreadId, controller, turnId);
+                    codexMidTurnPorts.close(ecoThreadId, turnId);
+                  }
+                },
+              });
+            let driver = createDriver();
             try {
               const agentRegistry = resolveAgentRuntimeConfigForThreadId(input.thread.id);
               const runInput = {
@@ -13054,20 +15023,58 @@ async function startCodexThreadRun(
                 },
                 ...(agentRegistry ? { agentRegistry } : {}),
               };
-              const events =
-                input.continuation && driver.runContinuation
-                  ? driver.runContinuation(
-                      runInput,
-                      mode === "plan" ? "planning" : mode === "ask" ? "ask" : "execution",
-                    )
-                  : mode === "plan" && driver.runPlan
-                    ? driver.runPlan(runInput)
-                    : mode === "ask" && driver.runAsk
-                      ? driver.runAsk(runInput)
-                      : driver.run(runInput);
-              for await (const event of events) {
-                if (event.type === "agent.started" || event.type === "agent.completed") {
-                  process.stderr.write(`[eco-codex] ${event.type} thread=${input.thread.id}\n`);
+              const consume = async (
+                activeDriver: ReturnType<typeof createCodexRuntimeDriver>,
+                activeInput: typeof runInput,
+                continuation: boolean,
+              ): Promise<void> => {
+                const events =
+                  continuation && activeDriver.runContinuation
+                    ? activeDriver.runContinuation(
+                        activeInput,
+                        mode === "plan" ? "planning" : mode === "ask" ? "ask" : "execution",
+                      )
+                    : mode === "plan" && activeDriver.runPlan
+                      ? activeDriver.runPlan(activeInput)
+                      : mode === "ask" && activeDriver.runAsk
+                        ? activeDriver.runAsk(activeInput)
+                        : activeDriver.run(activeInput);
+                for await (const event of events) {
+                  if (event.type === "agent.started" || event.type === "agent.completed") {
+                    process.stderr.write(`[eco-codex] ${event.type} thread=${input.thread.id}\n`);
+                  }
+                }
+              };
+              try {
+                await consume(driver, runInput, input.continuation);
+              } catch (error) {
+                // A Codex thread created immediately before Stop has no rollout.
+                // Resume cannot make that thread usable; clear only this known
+                // zero-turn condition and replay the local task on a fresh thread.
+                if (
+                  input.continuation &&
+                  !input.rewindTarget &&
+                  !isCompactCommand(input.prompt) &&
+                  !controller.signal.aborted &&
+                  isCodexZeroTurnRolloutMissingError(error)
+                ) {
+                  process.stderr.write(
+                    `[eco-codex] clearing zero-turn Codex binding before fresh continuation thread=${input.thread.id}\n`,
+                  );
+                  codexThreadMap.deleteMapping(input.thread.id);
+                  shouldDropUnstartedCodexBinding = true;
+                  driver.dispose();
+                  driver = createDriver();
+                  await consume(
+                    driver,
+                    {
+                      ...runInput,
+                      prompt: buildCodexThreadTurnPrompt(input.thread.prompt, runInput.prompt),
+                    },
+                    false,
+                  );
+                } else {
+                  throw error;
                 }
               }
               return controller.signal.aborted
@@ -13093,8 +15100,20 @@ async function startCodexThreadRun(
       input.runtimeDispatch,
     );
 
-    const forcedDelegationActive = Boolean(forcedPlanDelegationStore.get(input.thread.id));
+    if (!outcome.ok && shouldDropUnstartedCodexBinding && !codexTurnStarted) {
+      // No durable Codex turn was ever created.  Do not leave the id returned by
+      // thread/start behind as a binding that every later continuation must resume.
+      codexThreadMap.deleteMapping(input.thread.id);
+      process.stderr.write(
+        `[eco-codex] dropped unstarted Codex binding after terminal run thread=${input.thread.id}\n`,
+      );
+    }
+
+    const forcedDelegationActive = !isCompactCommand(input.prompt) && Boolean(forcedPlanDelegationStore.get(input.thread.id));
     if (!outcome.ok) {
+      if (isCompactCommand(input.prompt)) {
+        emitContextCompactionStatus(input.thread.id, { stage: "failed", trigger: "manual", detail: outcome.reason });
+      }
       if (forcedDelegationActive) {
         settleForcedPlanDelegation(input.thread.id, {
           ok: false,
@@ -13118,6 +15137,14 @@ async function startCodexThreadRun(
       } else {
         markThreadInterrupted(input.thread.id, outcome.reason);
       }
+      return;
+    }
+
+    if (isCompactCommand(input.prompt)) {
+      updateThread(input.thread.id, {
+        status: conversationStore.getPendingPlan(input.thread.id) ? "awaiting_plan" : "completed",
+        message: "",
+      });
       return;
     }
 
@@ -13177,14 +15204,14 @@ async function resolveCodexThreadSkills(
       (skill) =>
         (skill.layout === "agents" || skill.layout === "codex") &&
         !/[/\\]\.codex[/\\]skills[/\\]\.system[/\\]/.test(skill.skillFilePath) &&
-        skill.name !== ECO_AGENT_BROWSER_SKILL_NAME,
+        !isBuiltinAgentBrowserSkillName(skill.name),
     )
     .map((skill) => ({
       skill,
       enabled: settings?.[skill.settingsKey ?? skill.skillFilePath] ?? skill.source === "project",
     }));
   if (browserSettingsStore.get().agentIntegrationEnabled) {
-    const skillFile = resolveEcoAgentBrowserSkillFileForCodex();
+    const skillFile = resolveMoriAgentBrowserSkillFile();
     if (skillFile) {
       const thread = conversationStore.getThread(threadId);
       const sessionEnabled = integrationEnabled(
@@ -13192,7 +15219,7 @@ async function resolveCodexThreadSkills(
         "browser",
       );
       entries.push({
-        skill: buildEcoAgentBrowserCodexSkillInfo(skillFile),
+        skill: buildMoriAgentBrowserCodexSkillInfo(skillFile),
         enabled: sessionEnabled,
       });
     }
@@ -13210,18 +15237,26 @@ async function resolvePiSkillPathsForThread(threadId: string, workspacePath: str
   return piSkillDirectoriesForSession(entries);
 }
 
-/**
- * Resolve PI skill paths + isolated MCP/integration injection for one thread run.
- */
+async function resolveThreadWechatInjection(threadId: string, prompt: string) {
+  if (!wechatMcpGateway) return { enabled: false };
+  const authorized = explicitlyRequestsWechat(prompt);
+  const scopeId = authorized ? conversationStore.conversationV2().latestUserMessageId(threadId) : "";
+  if (authorized && !scopeId) throw new Error("微信通知缺少已记录的用户请求，无法授权发送。");
+  return wechatMcpGateway.resolveInjection(threadId, authorized, scopeId ?? "");
+}
+
+/** Resolve PI skill paths + isolated MCP/integration injection for one thread run. */
 async function resolvePiSessionResourcesForThread(
   threadId: string,
   workspacePath: string,
+  prompt?: string,
+  { includeIntegratedWebSearch = false, includeSkills = true } = {},
 ): Promise<{
   skillPaths: string[];
+  browserSkillPath?: string;
   mcpServers: Record<string, unknown>;
   appendSystemPrompt: string[];
 }> {
-  const skillPaths = await resolvePiSkillPathsForThread(threadId, workspacePath);
   const thread = conversationStore.getThread(threadId);
   const hydrated = thread ? ensureThreadRuntimeConfig(thread) : undefined;
   const settings = getModelSettingsSnapshot();
@@ -13241,56 +15276,82 @@ async function resolvePiSessionResourcesForThread(
   const sessionImageGenerationEnabled =
     imageGenerationStore.getSettings().enabled &&
     integrationEnabled(hydrated?.runtimeConfig?.integrationsEnabled, "imageGeneration");
+  const sessionAsrEnabled = integrationEnabled(hydrated?.runtimeConfig?.integrationsEnabled, "asr");
   const sessionTtsEnabled =
     ttsStore.getSettings().enabled && integrationEnabled(hydrated?.runtimeConfig?.integrationsEnabled, "tts");
+  const shouldInjectIntegratedWebSearch =
+    includeIntegratedWebSearch && integratedWebSearchSettingsStore.get().enabled;
 
-  const browserInject = await requireBrowserHost().resolveAgentBrowserMcpInjection({
-    threadId,
-    sessionEnabled: sessionEcoBrowserEnabled,
-  });
+  const [
+    skillPaths,
+    browserInject,
+    computerUseInject,
+    imageInject,
+    asrInject,
+    ttsInject,
+    imageViewInject,
+    imageDisplayInject,
+    htmlHostInject,
+    wechatInject,
+    schedulingInject,
+    webSearchInject,
+    contextReferenceInject,
+    modelManagementInject,
+  ] = await Promise.all([
+    includeSkills ? resolvePiSkillPathsForThread(threadId, workspacePath) : Promise.resolve<string[]>([]),
+    requireBrowserHost().resolveAgentBrowserMcpInjection({
+      threadId,
+      sessionEnabled: sessionEcoBrowserEnabled,
+    }),
+    computerUseGateway.resolveInjection({
+      threadId,
+      sessionEnabled: sessionComputerUseEnabled,
+    }),
+    imageGenerationGateway.resolveInjection({
+      threadId,
+      sessionEnabled: sessionImageGenerationEnabled,
+    }),
+    asrGateway.resolveInjection({ threadId, sessionEnabled: sessionAsrEnabled }),
+    ttsGateway.resolveInjection({
+      threadId,
+      sessionEnabled: sessionTtsEnabled,
+    }),
+    imageViewGateway.resolveInjection(threadId),
+    imageDisplayGateway.resolveInjection(threadId),
+    centerServerClient
+      .refreshHtmlHostingCapability()
+      .then((capability) => (capability.available ? htmlHostGateway.resolveInjection(threadId) : undefined)),
+    resolveThreadWechatInjection(threadId, prompt ?? ""),
+    schedulingGateway.resolveInjection(threadId),
+    shouldInjectIntegratedWebSearch
+      ? integratedWebSearchGateway.resolveInjection({ threadId, sessionEnabled: true })
+      : Promise.resolve(undefined),
+    contextReferenceGateway.resolveInjection(threadId),
+    modelManagementGateway.resolveInjection(threadId),
+  ]);
+
   if (sessionEcoBrowserEnabled && !browserInject.enabled) {
     throw new Error(`本会话已开启内置浏览器，但不可用：${browserInject.unavailableReason ?? "未知原因"}`);
   }
-  const computerUseInject = await computerUseGateway.resolveInjection({
-    threadId,
-    sessionEnabled: sessionComputerUseEnabled,
-  });
   if (sessionComputerUseEnabled && !computerUseInject.enabled) {
     throw new Error(`本会话已开启电脑操控，但不可用：${computerUseInject.unavailableReason ?? "未知原因"}`);
   }
-  const imageInject = await imageGenerationGateway.resolveInjection({
-    threadId,
-    sessionEnabled: sessionImageGenerationEnabled,
-  });
   if (sessionImageGenerationEnabled && !imageInject.enabled) {
     throw new Error(`本会话已开启创意绘画，但不可用：${imageInject.unavailableReason ?? "未知原因"}`);
   }
-  const ttsInject = await ttsGateway.resolveInjection({
-    threadId,
-    sessionEnabled: sessionTtsEnabled,
-  });
+  if (sessionAsrEnabled && !asrInject.enabled) throw new Error(`本会话已开启语音识别，但不可用：${asrInject.unavailableReason}`);
   if (sessionTtsEnabled && !ttsInject.enabled) {
     throw new Error(`本会话已开启语音生成，但不可用：${ttsInject.unavailableReason ?? "未知原因"}`);
   }
-  const imageViewInject = await imageViewGateway.resolveInjection(threadId);
-  const imageDisplayInject = await imageDisplayGateway.resolveInjection(threadId);
-  const htmlHostingCapability = await centerServerClient.refreshHtmlHostingCapability();
-  const htmlHostInject = htmlHostingCapability.available
-    ? await htmlHostGateway.resolveInjection(threadId)
-    : undefined;
 
-  let browserSkillDirectory: string | undefined;
-  if (browserInject.enabled) {
-    const skillFile = resolveEcoAgentBrowserSkillFileForCodex();
-    if (!skillFile) {
-      throw new Error("本会话已开启内置浏览器，但未找到打包的 eco-agent-browser skill 文件。");
-    }
-    browserSkillDirectory = path.dirname(skillFile);
+  const browserSkillPath = browserInject.enabled ? resolveMoriAgentBrowserSkillFile() : undefined;
+  if (browserInject.enabled && !browserSkillPath) {
+    throw new Error("本会话已开启内置浏览器，但未找到打包的 mori-agent-browser skill 文件。");
   }
 
-  const schedulingInject = await schedulingGateway.resolveInjection(threadId);
+  const globalMcpConfig = mcpStore.buildSdkConfig();
   const mcpSession = buildPiMcpSessionConfig({
-    globalSdkConfig: mcpStore.buildSdkConfig(),
+    globalSdkConfig: globalMcpConfig,
     enabledMcpServerKeys: enabledMcpServers,
     browserInject: {
       enabled: browserInject.enabled,
@@ -13307,6 +15368,7 @@ async function resolvePiSessionResourcesForThread(
       ...(imageInject.sdkEntry ? { sdkEntry: imageInject.sdkEntry } : {}),
       ...(imageInject.promptAppend ? { promptAppend: imageInject.promptAppend } : {}),
     },
+    asrInject,
     ttsInject: {
       enabled: ttsInject.enabled,
       ...(ttsInject.sdkEntry ? { sdkEntry: ttsInject.sdkEntry } : {}),
@@ -13331,23 +15393,31 @@ async function resolvePiSessionResourcesForThread(
           },
         }
       : {}),
-    ...(browserSkillDirectory ? { browserSkillDirectory } : {}),
+    ...(browserSkillPath ? { browserSkillDirectory: path.dirname(browserSkillPath) } : {}),
   });
+  if (wechatInject.enabled && wechatInject.sdkEntry) {
+    mcpSession.mcpServers[ECO_WECHAT_MCP_SERVER] = wechatInject.sdkEntry;
+    if (wechatInject.promptAppend) mcpSession.appendSystemPrompt.push(wechatInject.promptAppend);
+  }
+  if (shouldInjectIntegratedWebSearch) {
+    if (!webSearchInject?.enabled || !webSearchInject.sdkEntry) {
+      throw new Error(`本会话已开启集成网络搜索，但不可用：${webSearchInject?.unavailableReason ?? "未知原因"}`);
+    }
+    mcpSession.mcpServers[ECO_WEB_SEARCH_MCP_SERVER] = webSearchInject.sdkEntry;
+    if (webSearchInject.promptAppend) mcpSession.appendSystemPrompt.push(webSearchInject.promptAppend);
+  }
 
-  mcpSession.mcpServers[CONTEXT_MCP_SERVER] = (
-    await contextReferenceGateway.resolveInjection(threadId)
-  ).sdkEntry;
-  mcpSession.appendSystemPrompt.push(CONTEXT_REFERENCE_PROMPT);
-  mcpSession.mcpServers[MODEL_MANAGEMENT_MCP_SERVER] = (await modelManagementGateway.resolveInjection(threadId)).sdkEntry;
+  mcpSession.mcpServers[CONTEXT_MCP_SERVER] = contextReferenceInject.sdkEntry;
+  mcpSession.appendSystemPrompt.push(CONTEXT_REFERENCE_PROMPT + multiAgentsService.prompt(threadId));
+  mcpSession.mcpServers[MODEL_MANAGEMENT_MCP_SERVER] = modelManagementInject.sdkEntry;
   mcpSession.appendSystemPrompt.push(MODEL_MANAGEMENT_PROMPT);
   mcpSession.mcpServers[SCHEDULING_MCP_SERVER] = schedulingInject.sdkEntry;
   mcpSession.appendSystemPrompt.push(SCHEDULING_PROMPT);
-  const globalMcpConfig = mcpStore.buildSdkConfig();
   const hubServerKeys = enabledMcpServers.filter(
-    (key) => Object.hasOwn(globalMcpConfig.mcpServers, key) && !key.startsWith("eco_"),
+    (key) => Object.hasOwn(globalMcpConfig.mcpServers, key) && !isBuiltinHubServerName(key),
   );
   const hubBuiltinKeys = Object.keys(mcpSession.mcpServers).filter(
-    (key) => key.startsWith("eco_") && key !== "eco_mcp",
+    (key) => isBuiltinHubServerName(key) && key !== MORI_MCP_HUB_SERVER,
   );
   for (const key of hubBuiltinKeys) {
     const entry = mcpSession.mcpServers[key];
@@ -13364,13 +15434,14 @@ async function resolvePiSessionResourcesForThread(
   const resolvedMcpServers = { ...mcpSession.mcpServers };
   for (const key of hubServerKeys) delete resolvedMcpServers[key];
   for (const key of hubBuiltinKeys) delete resolvedMcpServers[key];
-  if (hubInjection) resolvedMcpServers.eco_mcp = hubInjection.sdkEntry;
+  if (hubInjection) resolvedMcpServers[MORI_MCP_HUB_SERVER] = hubInjection.sdkEntry;
 
   return {
     skillPaths: [
       ...new Set([...skillPaths, ...mcpSession.extraSkillDirectories].map((entry) => path.resolve(entry))),
     ].sort((a, b) => a.localeCompare(b)),
     mcpServers: resolvedMcpServers,
+    ...(browserSkillPath ? { browserSkillPath } : {}),
     appendSystemPrompt: mergePiAppendSystemPrompt(
       definedProps({
         globalUserRules: personalizationSettingsStore.get().globalRules,
@@ -13424,14 +15495,18 @@ async function runAskThread(
   runtimeDispatch?: PreparedHistoryRuntimeDispatch,
 ): Promise<void> {
   const controller = new AbortController();
-  const cwd = worktreePath?.trim() || workspace.path;
-  startActiveRun(thread.id, {
-    controller,
-    worktreePlan: createSessionPlan(workspace.path, thread.id),
-  });
+  let cwd = workspace.path;
+
   resetSubagentContextWindows(thread.id);
 
   try {
+    startActiveRun(thread.id, {
+      controller,
+      worktreePlan: resolveWorktreePlan(workspace.path, thread.id),
+    });
+    const selected = await resolveThreadWorktree(workspace, thread.id);
+    cwd = selected.cwd;
+    activeRunRuntimeState.setWorktreePlan(thread.id, selected.worktreePlan);
     const outcome = await runThreadRequestOnce(
       thread.id,
       "ask",
@@ -13475,7 +15550,7 @@ async function runAskThread(
                     worktreePath: cwd,
                     routes,
                     signal: controller.signal,
-                    sdkSession: await buildSdkSessionOptions(thread.id, mainPrompt),
+                    sdkSession: await buildSdkSessionOptions(thread.id, mainPrompt, { wechatAuthorizationPrompt: prompt }),
                     agentRegistry: resolveAgentRuntimeConfigForThread(thread),
                     ...(resumeOpts ? { resume: resumeOpts } : {}),
                   }),
@@ -13547,10 +15622,7 @@ async function runPlanThread(
 ): Promise<void> {
   const controller = new AbortController();
   const cwd = worktreePath?.trim() || workspace.path;
-  startActiveRun(thread.id, {
-    controller,
-    worktreePlan: createSessionPlan(workspace.path, thread.id),
-  });
+
   resetSubagentContextWindows(thread.id);
 
   let worktreePlan = createSessionPlan(workspace.path, thread.id);
@@ -13566,13 +15638,17 @@ async function runPlanThread(
   const taskRunHooks = taskRuntime.taskRunHooks;
 
   try {
+    startActiveRun(thread.id, {
+      controller,
+      worktreePlan: createSessionPlan(workspace.path, thread.id),
+    });
     const { worktreePlan: resolvedPlan, cwd: resolvedCwd } = await resolveThreadWorktree(
       workspace,
       thread.id,
       worktreePlan,
     );
     worktreePlan = resolvedPlan;
-    const effectiveCwd = worktreePath?.trim() || resolvedCwd;
+    const effectiveCwd = resolvedCwd;
     activeRunRuntimeState.setWorktreePlan(thread.id, worktreePlan);
 
     const outcome = await runThreadRequestOnce(
@@ -13625,6 +15701,7 @@ async function runPlanThread(
                     signal: controller.signal,
                     sdkSession: await buildSdkSessionOptions(thread.id, mainPrompt, {
                       skillsScope: "planning",
+                      wechatAuthorizationPrompt: prompt,
                     }),
                     agentRegistry: resolveAgentRuntimeConfigForThread(thread),
                     ...(resumeOpts ? { resume: resumeOpts } : {}),
@@ -13742,29 +15819,8 @@ async function runPlanThread(
   }
 }
 
-async function completeCodingThreadRun(threadId: string, worktreePlan: WorktreePlan): Promise<void> {
-  if (isDirectWorkspacePlan(worktreePlan)) {
-    updateThread(threadId, { status: "completed", message: "" });
-    return;
-  }
-
-  try {
-    const { files, diff } = await gitWorktrees.collectWorktreeChanges(worktreePlan);
-    if (files.length > 0) {
-      conversationStore.saveAppliedDiff(threadId, worktreePlan.workspacePath, diff, files);
-      const summary = buildWorktreeMergeSummary(diff, files);
-      emitThreadEvent(threadId, "workspace.changes", serializeWorktreeMergeMessage(summary), "system");
-      updateThread(threadId, { status: "completed", message: "" });
-      return;
-    }
-    updateThread(threadId, {
-      status: "completed",
-      message: "",
-    });
-  } catch (error) {
-    process.stderr.write(`[eco] workspace diff snapshot failed: ${errorMessage(error)}\n`);
-    updateThread(threadId, { status: "completed", message: "" });
-  }
+async function completeCodingThreadRun(threadId: string, _worktreePlan: WorktreePlan): Promise<void> {
+  updateThread(threadId, { status: "completed", message: "" });
 }
 
 async function runCodingThreadAutonomous(
@@ -13779,10 +15835,7 @@ async function runCodingThreadAutonomous(
   runtimeDispatch?: PreparedHistoryRuntimeDispatch,
 ): Promise<void> {
   const controller = new AbortController();
-  startActiveRun(thread.id, {
-    controller,
-    worktreePlan: existingWorktreePlan ?? createSessionPlan(workspace.path, thread.id),
-  });
+
   resetSubagentContextWindows(thread.id);
 
   let worktreePlan = existingWorktreePlan ?? createSessionPlan(workspace.path, thread.id);
@@ -13797,6 +15850,10 @@ async function runCodingThreadAutonomous(
   const taskRunHooks = taskRuntime.taskRunHooks;
 
   try {
+    startActiveRun(thread.id, {
+      controller,
+      worktreePlan: existingWorktreePlan ?? createSessionPlan(workspace.path, thread.id),
+    });
     const {
       worktreePlan: resolvedPlan,
       cwd,
@@ -13857,7 +15914,7 @@ async function runCodingThreadAutonomous(
                     worktreePath: cwd,
                     routes,
                     signal: controller.signal,
-                    sdkSession: await buildSdkSessionOptions(thread.id, mainPrompt),
+                    sdkSession: await buildSdkSessionOptions(thread.id, mainPrompt, { wechatAuthorizationPrompt: prompt }),
                     agentRegistry: resolveAgentRuntimeConfigForThread(thread),
                     ...(resumeOptsForRun ? { resume: resumeOptsForRun } : {}),
                   }),
@@ -13987,14 +16044,6 @@ async function runCodingThreadExecution(
 
   let worktreePlan = resolveWorktreePlan(pending.workspacePath, threadId, pending.worktreePath);
   const controller = new AbortController();
-  startActiveRun(threadId, { controller, worktreePlan });
-  resetSubagentContextWindows(threadId);
-
-  const workspace = await ensureWorkspace(pending.workspacePath);
-  const resolved = await resolveThreadWorktree(workspace, threadId, worktreePlan);
-  worktreePlan = resolved.worktreePlan;
-  const executionCwd = resolved.cwd;
-  activeRunRuntimeState.setWorktreePlan(threadId, worktreePlan);
 
   const taskRuntime = createThreadSdkTaskRuntime({
     threadId,
@@ -14008,6 +16057,14 @@ async function runCodingThreadExecution(
   const executionPlan = buildExecutionFailureRestorePendingPlan(pending);
 
   try {
+    startActiveRun(threadId, { controller, worktreePlan });
+    resetSubagentContextWindows(threadId);
+
+    const workspace = await ensureWorkspace(pending.workspacePath);
+    const resolved = await resolveThreadWorktree(workspace, threadId, worktreePlan);
+    worktreePlan = resolved.worktreePlan;
+    const executionCwd = resolved.cwd;
+    activeRunRuntimeState.setWorktreePlan(threadId, worktreePlan);
     const executionOutcome = await runThreadRequestOnce(
       threadId,
       "execution",
@@ -14066,7 +16123,7 @@ async function runCodingThreadExecution(
                     worktreePath: executionCwd,
                     routes: attemptRoutes,
                     signal: controller.signal,
-                    sdkSession: await buildSdkSessionOptions(threadId, mainPrompt),
+                    sdkSession: await buildSdkSessionOptions(threadId, mainPrompt, { wechatAuthorizationPrompt: runPrompt }),
                     agentRegistry: resolveAgentRuntimeConfigForThreadId(threadId),
                     ...(resume ? { resume } : {}),
                     ...(resume && {
@@ -14243,6 +16300,7 @@ async function scheduleAcceptedConversationMessage(
   }
 
   const queueIt =
+    contextMonitor.isCompactInFlight(thread.id) ||
     thread.status === "running" ||
     thread.status === "queued" ||
     thread.status === "awaiting_plan" ||
@@ -14334,12 +16392,21 @@ function markAcceptedConversationMessageFailed(
 
 function pinSchedulingProfile(profile: ScheduleExecutionProfile): ScheduleExecutionProfile {
   const settings = getModelSettingsSnapshot();
-  return freezeSchedulingProfile(profile, settings, (config) => roleRoutesForThreadConfig(settings, config));
+  const source = candidateModelRouteSource();
+  return freezeSchedulingProfile(profile, settings, (config) => roleRoutesForThreadConfig(settings, config),
+    (model) => (settings.providers.some(provider => provider.id === model.providerId) || source.isBuiltInCodexProvider(model.providerId))
+      && isCandidateModelReferenceAvailable(model, source));
 }
 
 function validateSchedulingProfile(profile: ScheduleExecutionProfile): void {
   if (!profile || !isCoreKind(profile.coreKind)) throw new Error("Harness 不可用。");
   if (profile.coreKind === "acp") {
+    if (profile.runtimeConfig.antigravityAccountId) {
+      if (!antigravityAccounts.resolveAccountDir(profile.runtimeConfig.antigravityAccountId)) {
+        throw new Error("Antigravity 定时任务缺少有效的账号。");
+      }
+      return;
+    }
     if (!profile.runtimeConfig.cursorModelId?.trim()) throw new Error("Cursor 任务缺少固定模型。");
     return;
   }
@@ -14519,10 +16586,15 @@ function createSchedulingService(dbPath: string): SchedulingService {
 
 async function startNewThread(
   payload: ThreadStartRequest,
-  options: { scheduled?: boolean; threadId?: string; title?: string; occurrenceId?: string } = {},
+  options: { scheduled?: boolean; threadId?: string; title?: string; occurrenceId?: string; multiAgentsBaseline?: string } = {},
 ): Promise<ThreadStartResult> {
+  if (payload.developmentMode !== undefined && payload.developmentMode !== "direct" && payload.developmentMode !== "isolated") throw new Error("无效的开发方式。");
+  if (payload.managedWorktreeId !== undefined &&
+    (typeof payload.managedWorktreeId !== "string" || !payload.managedWorktreeId.trim() || payload.developmentMode === "isolated"))
+    throw new Error("无效的已有工作树选择。");
   const attachments = parsePromptImageAttachments(payload.attachments);
   const prompt = resolveThreadMessagePrompt(payload.prompt);
+  if (isCompactCommand(prompt)) throw new Error("/compact 需要已有的 SDK 会话，请在现有会话中发送。");
   if (!prompt && attachments.length === 0) {
     throw new Error("Task prompt is required.");
   }
@@ -14533,7 +16605,7 @@ async function startNewThread(
   if (!isCoreKind(coreKind)) {
     throw new Error(`Unsupported Harness: ${String(payload.coreKind)}`);
   }
-  if (coreKind === "codex" && !isCodexCliAvailable()) {
+  if (coreKind === "codex" && !(await probeCodexCliAsync()).available) {
     throw new Error("Codex Harness 不可用：未找到可执行的 Codex CLI。请安装工作区依赖或设置 CODEX_EXECUTABLE。");
   }
   if (coreKind === "pi") {
@@ -14542,19 +16614,38 @@ async function startNewThread(
       throw new Error(pi.reason ?? "PI Harness 不可用。");
     }
   }
-  if (coreKind === "acp") {
-    await assertAcpCursorRunnableForMain();
+  const parsedRuntimeConfig = parseThreadRuntimeConfigInput(payload.runtimeConfig);
+  const antigravityAccountId = coreKind === "acp" ? parsedRuntimeConfig.antigravityAccountId : undefined;
+  if (antigravityAccountId) {
+    if (options.multiAgentsBaseline) throw new Error("Antigravity Google sign-in requires an interactive conversation.");
+    if (parsedRuntimeConfig.sessionMode === "ask") throw new Error("Antigravity 不支持 Ask 模式。");
+    const generation = await antigravityAccounts.assertReady(antigravityAccountId);
+    if (generation) parsedRuntimeConfig.antigravityLoginGeneration = generation;
+    else delete parsedRuntimeConfig.antigravityLoginGeneration;
   }
 
+  if (payload.planExecutionId !== undefined &&
+    (typeof payload.planExecutionId !== "string" || !payload.planExecutionId.trim())) {
+    throw new Error("计划执行 ID 不能为空。");
+  }
   const workspace = options.scheduled
     ? await inspectWorkspace(path.resolve(payload.workspacePath))
     : await ensureWorkspace(payload.workspacePath);
   const settings = getModelSettingsSnapshot();
-  const parsedRuntimeConfig = parseThreadRuntimeConfigInput(payload.runtimeConfig);
+  if (parsedRuntimeConfig.integrationsEnabled?.browser === undefined) {
+    const rememberedBrowser = options.scheduled
+      ? workflowSettingsStore.get().integrationsEnabled?.browser
+      : projectIntegrationsSettingsStore.get(workspace.path).enabled.browser;
+    parsedRuntimeConfig.integrationsEnabled = withDefaultBrowserIntegration(
+      parsedRuntimeConfig.integrationsEnabled,
+      rememberedBrowser,
+    );
+  }
   const threadRuntime =
     coreKind === "acp" || options.scheduled
       ? normalizeThreadRuntimeConfig(parsedRuntimeConfig)
       : materializeThreadRuntimeConfig(settings, parsedRuntimeConfig);
+  if (coreKind !== "acp") assertThreadCodexLoginSubagents(coreKind, settings, threadRuntime);
   const roleRoutes = coreKind === "acp" ? [] : roleRoutesForThreadConfig(settings, threadRuntime);
   const resolvedRuntimeConfig =
     coreKind === "acp"
@@ -14563,7 +16654,7 @@ async function startNewThread(
   if (options.scheduled && !resolvedRuntimeConfig.ok) throw new Error(resolvedRuntimeConfig.reason);
   const status: ThreadSummary["status"] = resolvedRuntimeConfig.ok ? "running" : "blocked";
   const now = new Date().toISOString();
-  const acpAgentId = coreKind === "acp" ? ("cursor" as const) : undefined;
+  const acpAgentId = coreKind === "acp" ? (antigravityAccountId ? "antigravity" as const : "cursor" as const) : undefined;
   const thread: ThreadSummary = {
     id: options.threadId ?? `thr_${randomUUID()}`,
     title: options.title ?? resolvePendingThreadTitle(currentAppLocale()),
@@ -14583,56 +16674,93 @@ async function startNewThread(
     runtimeConfig: threadRuntime,
   };
 
-  conversationStore.saveThread(thread);
-  const scheduledAccepted = options.occurrenceId
-    ? conversationStore.conversationV2().sendMessage({
-        principalId: "eco-scheduler",
-        conversationId: thread.id,
-        clientCommandId: options.occurrenceId,
-        messageId: `message_${options.occurrenceId}`,
-        text: prompt,
-      })
-    : undefined;
-  const recorded = await recordUserPrompt(
-    thread.id,
-    prompt,
-    attachmentsForHandOff,
-    scheduledAccepted ? [scheduledAccepted.messageId] : undefined,
-  );
-  const attachmentsForRuntime = await loadPromptAttachmentsForRuntime(
-    recorded.storedAttachments ?? attachmentsForHandOff,
-  );
-  emitThreadEvent(thread.id, status === "blocked" ? "thread.blocked" : "thread.started", thread.message);
-
-  // Landing browsers opened before the first message must move onto this thread
-  // before the renderer setUiScope effect runs (otherwise pages look "left behind").
+  // Persist the new conversation and its plan link atomically, before preparation can fail.
+  conversationStore.saveThread(thread, () => {
+    if (payload.planExecutionId) conversationStore.reservePlanExecution(payload.planExecutionId, thread.id);
+  });
+  publishPlanExecutionChanges(thread.id);
   try {
-    if (!options.scheduled) await requireBrowserHost().adoptPersonalScopeToThread(thread.id);
-  } catch (error) {
-    console.warn(
-      `[eco-browser] adoptPersonalScopeToThread failed: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
-    );
-  }
-
-  if (resolvedRuntimeConfig.ok) {
-    if (coreKind !== "acp" && !options.scheduled) {
-      scheduleThreadTitleSummary(thread.id);
+    let worktreeCreationFailed = false;
+    if (payload.developmentMode === "isolated" || payload.managedWorktreeId) {
+      if (payload.managedWorktreeId) conversationStore.saveThreadWorkLocation(thread.id, { mode: "needs_choice" });
+      const result = payload.managedWorktreeId
+        ? await threadWorktrees.attach(thread.id, payload.managedWorktreeId)
+        : await threadWorktrees.create(thread.id);
+      thread.workLocation = result.location!;
+      if (result.location?.mode !== "isolated" || !result.exists || result.error) {
+        worktreeCreationFailed = true;
+        thread.status = "blocked";
+        thread.message = result.error || result.location?.worktree?.error || "隔离工作树创建失败，请检查工作位置。";
+        updateThread(thread.id, { status: "blocked", message: thread.message });
+      }
     }
-    void threadRuntimeCoordinator
-      .start(coreKind, {
-        thread,
-        workspace,
-        runtimeConfig: { routes: resolvedRuntimeConfig.routes },
-        prompt,
-        ...(attachmentsForRuntime?.length ? { attachments: attachmentsForRuntime } : {}),
-        roleRoutes,
-      })
-      .catch((error) => updateThread(thread.id, { status: "failed", message: errorMessage(error) }));
-  }
+    if (options.multiAgentsBaseline && !worktreeCreationFailed) {
+      if (thread.workLocation?.mode !== "isolated" || !thread.workLocation.worktree) throw new Error("Multi-Agents 成员缺少隔离工作树。");
+      await new MultiAgentsWorkspace().seed(thread.workLocation.worktree.worktreePath, options.multiAgentsBaseline);
+    }
+    const scheduledAccepted = options.occurrenceId
+      ? conversationStore.conversationV2().sendMessage({
+          principalId: "eco-scheduler",
+          conversationId: thread.id,
+          clientCommandId: options.occurrenceId,
+          messageId: `message_${options.occurrenceId}`,
+          text: prompt,
+        })
+      : undefined;
+    const recorded = await recordUserPrompt(
+      thread.id,
+      prompt,
+      attachmentsForHandOff,
+      scheduledAccepted ? [scheduledAccepted.messageId] : undefined,
+    );
+    const attachmentsForRuntime = await loadPromptAttachmentsForRuntime(
+      recorded.storedAttachments ?? attachmentsForHandOff,
+    );
+    if (thread.status === "blocked") {
+      conversationStore.failQueuedPlanExecution(thread.id, thread.message);
+      publishPlanExecutionChanges(thread.id);
+    }
+    emitThreadEvent(thread.id, thread.status === "blocked" ? "thread.blocked" : "thread.started", thread.message);
 
-  return { thread };
+    // Landing browsers opened before the first message must move onto this thread
+    // before the renderer setUiScope effect runs (otherwise pages look "left behind").
+    try {
+      if (!options.scheduled) await requireBrowserHost().adoptPersonalScopeToThread(thread.id);
+    } catch (error) {
+      console.warn(
+        `[eco-browser] adoptPersonalScopeToThread failed: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+
+    if (resolvedRuntimeConfig.ok && !worktreeCreationFailed) {
+      if (coreKind !== "acp" && !options.scheduled) {
+        scheduleThreadTitleSummary(thread.id);
+      }
+      void threadRuntimeCoordinator
+        .start(coreKind, {
+          thread,
+          workspace,
+          runtimeConfig: { routes: resolvedRuntimeConfig.routes },
+          prompt,
+          ...(attachmentsForRuntime?.length ? { attachments: attachmentsForRuntime } : {}),
+          roleRoutes,
+        })
+        .catch((error) => {
+          conversationStore.failQueuedPlanExecution(thread.id, errorMessage(error));
+          updateThread(thread.id, { status: "failed", message: errorMessage(error) });
+          publishPlanExecutionChanges(thread.id);
+        });
+    }
+
+    return { thread };
+  } catch (error) {
+    conversationStore.failQueuedPlanExecution(thread.id, errorMessage(error));
+    updateThread(thread.id, { status: "failed", message: errorMessage(error) });
+    publishPlanExecutionChanges(thread.id);
+    throw error;
+  }
 }
 
 interface StartThreadContinuationInput {
@@ -14679,13 +16807,41 @@ async function startPreparedThreadContinuation(
   input: StartThreadContinuationInput,
 ): Promise<ThreadContinueResult> {
   input.preparationSignal?.throwIfAborted();
+  const locationOwner = conversationStore.getThread(input.threadId)?.workLocation?.worktree?.threadId;
+  if (threadWorkLocationMutations.has(input.threadId) || (locationOwner && threadWorkLocationMutations.has(locationOwner)))
+    throw new Error("工作位置正在改变，请稍后重试。");
+  const selectedLocation = await threadWorktrees.resolve(input.threadId);
+  activeRunRuntimeState.assertWorkspaceAvailable(input.threadId, selectedLocation.worktreePlan, selectedLocation.isolated);
+  const priorThread = conversationStore.getThread(input.threadId);
+  const priorBinding = conversationStore.getThreadCoreSession(input.threadId);
+  const priorCwd = priorBinding?.cwd ?? conversationStore.getSdkSession(input.threadId)?.cwd;
+  if (priorCwd && (priorThread?.workLocation?.contextResetPending || path.resolve(priorCwd) !== path.resolve(selectedLocation.cwd))) {
+    conversationStore.saveThreadWorkLocation(input.threadId, {
+      ...(priorThread?.workLocation ?? { mode: "direct" }), contextResetPending: true,
+    });
+    await resetThreadRuntimeForWorkLocation(input.threadId);
+  }
+  if (conversationStore.getThread(input.threadId)?.workLocation?.contextResetPending && input.preparedResumeOverride) {
+    const { preparedResumeOverride: _oldResume, ...nextInput } = input;
+    input = nextInput;
+  }
   healOrphanedThreadBeforeContinuation(input.threadId);
-  const thread = conversationStore.getThread(input.threadId);
+  const storedThread = conversationStore.getThread(input.threadId);
+  const thread = storedThread
+    ? await repairThreadRuntimeConfigReferencesForDisplay(storedThread)
+    : undefined;
   if (!thread) {
     throw new Error("Thread was not found.");
   }
   if (!thread.coreKind) {
     throw new Error(`Thread ${thread.id} has unknown Harness ownership.`);
+  }
+  if (isCompactCommand(input.prompt)) {
+    if (thread.coreKind === "acp") throw new Error("当前 ACP Harness 不支持手动压缩上下文。");
+    if (input.attachments?.length) throw new Error("/compact 不能附带图片，请单独发送命令。");
+    if (!conversationStore.getThreadCoreSession(thread.id)?.externalSessionId) {
+      throw new Error("/compact 需要已有的 SDK 会话。");
+    }
   }
   // Pause means new prompts join the queue; do not start a run ahead of it.
   // Rewind is allowed (explicit edit of history) and still must not drain while paused.
@@ -14744,7 +16900,9 @@ async function startClaudeThreadContinuation(
       settings,
       thread.runtimeConfig,
       parseThreadRuntimeConfigInput(input.runtimeConfigInput),
+      thread.coreKind,
     );
+    assertThreadCodexLoginSubagents(thread.coreKind, settings, nextConfig);
     roleRoutesForThreadConfig(settings, nextConfig);
     conversationStore.saveThreadRuntimeConfig(input.threadId, nextConfig);
   }
@@ -14753,6 +16911,7 @@ async function startClaudeThreadContinuation(
   if (!activeRuntimeConfig) {
     throw new Error("Thread runtime configuration is missing.");
   }
+  assertThreadCodexLoginSubagents(thread.coreKind, settings, activeRuntimeConfig);
   const roleRoutes = roleRoutesForThreadConfig(settings, activeRuntimeConfig);
   noteSdkSessionRouteChange(input.threadId, roleRoutes);
 
@@ -14785,9 +16944,9 @@ async function startClaudeThreadContinuation(
     ? activityLinesBeforeRewindTarget(activityLinesBeforeRewind ?? [], input.rewindTarget)
     : await listThreadActivityFromSdkSession(input.threadId);
   const sdkSession = conversationStore.getSdkSession(input.threadId);
-  const cwd = normalizeSessionCwd(workspace.path, sdkSession?.cwd);
+  const { cwd, worktreePlan: existingWorktreePlan } = await resolveThreadWorktree(workspace, input.threadId);
   const canResume = Boolean(
-    rewindResume?.resumeSessionId || (sdkSession?.sessionId && existsSync(cwd) && cwd === workspace.path),
+    rewindResume?.resumeSessionId || (sdkSession?.sessionId && existsSync(cwd) && path.resolve(sdkSession.cwd) === path.resolve(cwd)),
   );
   if (
     input.requireResumeForInterrupted &&
@@ -14796,12 +16955,11 @@ async function startClaudeThreadContinuation(
   ) {
     throw new Error("当前对话没有可恢复的 SDK 会话，无法自动处理排队的后续消息。");
   }
-  const existingWorktreePlan = createSessionPlan(workspace.path, input.threadId);
 
   const hasPendingPlan = Boolean(conversationStore.getPendingPlan(input.threadId));
   const claudePlanPath = conversationStore.getThreadClaudePlanFilePath(input.threadId);
   const hasApprovedPlanOnDisk = claudePlanPath
-    ? await claudePlanFileExists(workspace.path, claudePlanPath)
+    ? await claudePlanFileExists(cwd, claudePlanPath)
     : false;
   const hasCoderTodos = conversationStore.listCoderTodos(input.threadId).length > 0;
   const hasAppliedDiff = Boolean(conversationStore.getAppliedDiff(input.threadId));
@@ -15175,6 +17333,7 @@ function threadAcceptsLiveFollowUp(
 ): boolean {
   return threadAcceptsQueuedFollowUp({
     status,
+    contextCompactionInFlight: contextMonitor.isCompactInFlight(threadId),
     isAsyncClarificationAnswer,
     hasEditingFollowUp: editingThreadFollowUpByThread.has(threadId),
     followUpQueuePaused: Boolean(conversationStore.getThread(threadId)?.followUpQueuePaused),
@@ -15198,26 +17357,35 @@ function isAsyncClarificationAnswerFollowUp(followUp: ThreadPendingFollowUp): bo
 }
 
 /**
- * Mid-turn delivery for Claude (streamInput), Codex (turn/steer) and PI (AgentSession.steer).
+ * Mid-turn delivery for Claude (streamInput), Codex (turn/steer), PI (AgentSession.steer),
+ * and Antigravity ACP (concurrent `session/prompt` steer).
  * Uses the same image references as a normal send. Blocked approvals / no accepting port stay queued.
  * Returns a handled row (applied, failed, or concurrently finalized); undefined
  * only when the row is safely queued for a later delivery opportunity.
  *
- * The queue row remains the only visible representation until the provider
- * confirms the push. The user bubble is written after that confirmation so a
- * failed or unknown delivery cannot look like a sent prompt.
+ * The queue row remains visible until the provider confirms delivery. Codex
+ * acknowledges enqueue separately from the user item entering the model context.
  */
 async function tryDeliverFollowUpViaMidTurn(
   thread: ThreadSummary,
   followUp: ThreadPendingFollowUp,
 ): Promise<ThreadPendingFollowUp | undefined> {
-  if (!coreSupportsMidTurnFollowUp(thread.coreKind)) {
+  if (!coreSupportsMidTurnFollowUp(thread.coreKind, thread.acpAgentId)) {
     return undefined;
   }
   const isCodex = thread.coreKind === "codex";
   const isPi = thread.coreKind === "pi";
-  const midTurnLabel = isCodex ? "Codex turn/steer" : isPi ? "PI steer" : "Claude streamInput";
+  const isAntigravityAcp = thread.coreKind === "acp" && thread.acpAgentId === "antigravity";
+  const midTurnLabel = isCodex
+    ? "Codex turn/steer"
+    : isPi
+      ? "PI steer"
+      : isAntigravityAcp
+        ? "Antigravity ACP steer"
+        : "Claude streamInput";
   let runtimePrompt = "";
+  let codexTurnId: string | undefined;
+  let finalizeCodexPrompt: ((occurredAt?: string) => void) | undefined;
   const claimed = await withThreadFollowUpLock(thread.id, async () => {
     const currentThread = conversationStore.getThread(thread.id);
     if (!currentThread) throw new Error("Thread was not found.");
@@ -15227,9 +17395,12 @@ async function tryDeliverFollowUpViaMidTurn(
     }
     if (
       shouldBlockThreadFollowUpDrain({
+        contextCompactionInFlight: contextMonitor.isCompactInFlight(thread.id),
         hasPendingBridgeApproval: Boolean(getPendingPlanApprovalForThread(thread.id)),
         // An async question must not block mid-turn delivery of an unrelated follow-up.
         hasPendingClarification: hasPendingBlockingClarificationForThread(thread.id),
+        // Antigravity ACP withdraws open permission prompts when a steering prompt takes over.
+        ...(isAntigravityAcp ? { hasPendingBashApproval: Boolean(getPendingBashApprovalForThread(thread.id)) } : {}),
         hasEditingFollowUp: editingThreadFollowUpByThread.has(thread.id),
         hasFollowUpQueuePaused: Boolean(currentThread.followUpQueuePaused) &&
           pendingMidTurnFollowUpGuides.get(thread.id) !== currentFollowUp.id,
@@ -15245,12 +17416,17 @@ async function tryDeliverFollowUpViaMidTurn(
     }
 
     if (isCodex) {
-      if (!codexMidTurnPorts.isAccepting(thread.id)) {
+      codexTurnId = codexMidTurnPorts.acceptingTurnId(thread.id);
+      if (!codexTurnId) {
         return undefined;
       }
     } else if (isPi) {
       // PI steer needs a live AgentSession run; an idle session keeps the row queued.
       if (!isPiThreadMidTurnAccepting(thread.id)) {
+        return undefined;
+      }
+    } else if (isAntigravityAcp) {
+      if (!isAntigravityAcpMidTurnAccepting(thread.id)) {
         return undefined;
       }
     } else if (!claudeMidTurnPorts.isAccepting(thread.id)) {
@@ -15259,9 +17435,17 @@ async function tryDeliverFollowUpViaMidTurn(
 
     const excludeFollowUpId = editingFollowUpClaimExclusion(thread.id);
     const explicitlyGuided = pendingMidTurnFollowUpGuides.get(thread.id) === currentFollowUp.id;
-    const resolved = await resolveThreadFollowUpMidTurnPrompt(currentFollowUp, resolvePromptImagesForMainContext);
+    const resolved = await resolveThreadFollowUpMidTurnPrompt(currentFollowUp, {
+      resolveAttachments: (attachments) => promptImageFileStore.resolveAttachmentsForRuntime(attachments),
+      resolvePrompt: resolvePromptImagesForMainContext,
+    });
     if (resolved === undefined) return undefined;
     runtimePrompt = resolved;
+    if (isCodex && currentFollowUp.conversationMessageId) {
+      finalizeCodexPrompt = await prepareAcceptedV2Messages(thread.id, [currentFollowUp.conversationMessageId]);
+    }
+    if (contextMonitor.isCompactInFlight(thread.id)) return undefined;
+    if (codexTurnId && !activeRunRuntimeState.ownsRequest(thread.id, { turnId: codexTurnId })) return undefined;
     // Stop or a newer Guide can revoke this selection while references are resolving.
     if (explicitlyGuided && pendingMidTurnFollowUpGuides.get(thread.id) !== currentFollowUp.id) return undefined;
     return conversationStore.claimThreadFollowUpStreamingPush(thread.id, followUp.id, {
@@ -15274,7 +17458,9 @@ async function tryDeliverFollowUpViaMidTurn(
         ? "follow_up.turn_steer_claim_miss"
         : isPi
           ? "follow_up.pi_steer_claim_miss"
-          : "follow_up.stream_input_claim_miss",
+          : isAntigravityAcp
+            ? "follow_up.acp_steer_claim_miss"
+            : "follow_up.stream_input_claim_miss",
       {
         threadId: shortThreadId(thread.id),
         followUpId: followUp.id,
@@ -15283,41 +17469,46 @@ async function tryDeliverFollowUpViaMidTurn(
     return conversationStore.getThreadFollowUp(thread.id, followUp.id);
   }
 
+  const finalizeWhenConsumed = finalizeCodexPrompt;
   const push = isCodex
     ? await codexMidTurnPorts.tryPushUserText(thread.id, runtimePrompt, {
         clientUserMessageId: followUp.id,
+        ...(codexTurnId ? { expectedTurnId: codexTurnId } : {}),
+        ...(finalizeWhenConsumed ? {
+          consumption: {
+            onConsumed: (observedAt) => {
+              try {
+                finalizeWhenConsumed(observedAt);
+                const applied = conversationStore.markThreadFollowUpStreamingPushApplied(thread.id, claimed.id);
+                if (!applied) throw new Error("Codex user item could not be committed to the follow-up.");
+                emitThreadFollowUpEvent(applied, "thread.follow_up.applied", "已注入当前 Codex 回合。");
+                releaseFollowUpQueuePauseWhenEmpty(thread.id);
+              } catch (error) {
+                markMidTurnFollowUpDeliveryUnknown(claimed, errorMessage(error), midTurnLabel);
+              }
+            },
+            onUnconfirmed: () => markMidTurnFollowUpDeliveryUnknown(
+              claimed, "Codex turn closed without a matching user item.", midTurnLabel,
+            ),
+          },
+        } : {}),
       })
     : isPi
       ? await pushPiMidTurnSteer(thread.id, runtimePrompt)
-      : await claudeMidTurnPorts.tryPushUserText(thread.id, runtimePrompt, {
-          uuid: followUp.id,
-        });
+      : isAntigravityAcp
+        ? await steerAntigravityAcpMidTurn(thread.id, runtimePrompt)
+        : await claudeMidTurnPorts.tryPushUserText(thread.id, runtimePrompt, {
+            uuid: followUp.id,
+          });
+
+  if (finalizeWhenConsumed) {
+    const current = conversationStore.getThreadFollowUp(thread.id, claimed.id) ?? claimed;
+    if (push.ok || push.deliveryUnknown || current.status !== "delivered") return current;
+  }
 
   if (!push.ok) {
     if (push.deliveryUnknown) {
-      midTurnLocalUserPromptFollowUpIds.delete(claimed.id);
-      const failed =
-        conversationStore.markThreadFollowUpDeliveryUnknown(
-          thread.id,
-          claimed.id,
-          `${midTurnLabel} delivery is unknown: ${push.reason}`,
-        ) ?? claimed;
-      if (followUp.conversationMessageId) {
-        failAcceptedV2Messages(thread.id, [followUp.conversationMessageId], push.reason);
-      }
-      emitThreadEvent(
-        thread.id,
-        "thread.follow_up.delivery_unknown",
-        isCodex
-          ? "Codex mid-turn 注入结果未知；为避免重复执行，不会自动重发。"
-          : isPi
-            ? "PI mid-turn 注入结果未知；为避免重复执行，不会自动重发。"
-            : "Claude mid-turn 注入结果未知；为避免重复执行，不会自动重发。",
-        "system",
-        false,
-        { followUp: failed },
-      );
-      return failed;
+      return markMidTurnFollowUpDeliveryUnknown(claimed, push.reason, midTurnLabel);
     }
     const requeued =
       conversationStore.requeueThreadFollowUpStreamingPush(thread.id, claimed.id, {
@@ -15339,7 +17530,9 @@ async function tryDeliverFollowUpViaMidTurn(
         ? "follow_up.turn_steer_failed"
         : isPi
           ? "follow_up.pi_steer_failed"
-          : "follow_up.stream_input_failed",
+          : isAntigravityAcp
+            ? "follow_up.acp_steer_failed"
+            : "follow_up.stream_input_failed",
       {
         threadId: shortThreadId(thread.id),
         followUpId: followUp.id,
@@ -15349,7 +17542,7 @@ async function tryDeliverFollowUpViaMidTurn(
     return undefined;
   }
 
-  if (!isCodex && !isPi) {
+  if (!isCodex && !isPi && !isAntigravityAcp) {
     const known = recentStreamingPushFollowUpIds.get(thread.id) ?? new Set<string>();
     known.add(claimed.id);
     recentStreamingPushFollowUpIds.set(thread.id, known);
@@ -15366,7 +17559,9 @@ async function tryDeliverFollowUpViaMidTurn(
           ? "Codex accepted turn/steer, but Mori could not commit the applied state."
           : isPi
             ? "PI accepted steer, but Mori could not commit the applied state."
-            : "Claude accepted streamInput, but Mori could not commit the applied state.",
+            : isAntigravityAcp
+              ? "Antigravity ACP accepted steer, but Mori could not commit the applied state."
+              : "Claude accepted streamInput, but Mori could not commit the applied state.",
       ) ?? claimed;
     if (followUp.conversationMessageId) {
       failAcceptedV2Messages(
@@ -15380,7 +17575,9 @@ async function tryDeliverFollowUpViaMidTurn(
         ? "follow_up.turn_steer_commit_miss"
         : isPi
           ? "follow_up.pi_steer_commit_miss"
-          : "follow_up.stream_input_commit_miss",
+          : isAntigravityAcp
+            ? "follow_up.acp_steer_commit_miss"
+            : "follow_up.stream_input_commit_miss",
       {
         threadId: shortThreadId(thread.id),
         followUpId: followUp.id,
@@ -15423,13 +17620,34 @@ async function tryDeliverFollowUpViaMidTurn(
       ? "已注入当前 Codex 回合（streaming_push / turn/steer）。"
       : isPi
         ? "已引导当前 PI 回合（mid-turn steer）。"
-        : "已注入当前 Claude 回合（streaming_push）。",
+        : isAntigravityAcp
+          ? "已注入当前 Antigravity 回合（mid-turn steer）。"
+          : "已注入当前 Claude 回合（streaming_push）。",
     "user",
     false,
     { followUp: applied },
   );
   releaseFollowUpQueuePauseWhenEmpty(thread.id);
   return applied;
+}
+
+function markMidTurnFollowUpDeliveryUnknown(
+  followUp: ThreadPendingFollowUp,
+  reason: string,
+  providerLabel: string,
+): ThreadPendingFollowUp {
+  const { threadId, id, conversationMessageId } = followUp;
+  midTurnLocalUserPromptFollowUpIds.delete(id);
+  const failed = conversationStore.markThreadFollowUpDeliveryUnknown(
+    threadId, id, `${providerLabel} delivery is unknown: ${reason}`,
+  ) ?? followUp;
+  if (conversationMessageId) failAcceptedV2Messages(threadId, [conversationMessageId], reason);
+  emitThreadEvent(
+    threadId, "thread.follow_up.delivery_unknown",
+    `${providerLabel} 注入结果未知；为避免重复执行，不会自动重发。`,
+    "system", false, { followUp: failed },
+  );
+  return failed;
 }
 
 /**
@@ -15673,6 +17891,7 @@ function healOrphanedThreadBeforeContinuation(threadId: string): void {
 
 /** After a crash, SQLite may still say running while no runtime run is active. */
 function recoverOrphanedRunningThreads(logStartupStage?: (stage: string) => void): void {
+  conversationStore.recoverPlanExecutions();
   getConversationForkCommands().recover();
   logStartupStage?.("recovery-gate.start");
   const threads = conversationStore.listThreads();
@@ -15906,6 +18125,16 @@ function settleRecoveredStreamingPushFollowUps(threadId: string): void {
     .listThreadFollowUps(threadId, { statuses: ["delivered"] })
     .filter((followUp) => followUp.deliveryMode === "streaming_push");
   for (const followUp of orphaned) {
+    const message = followUp.conversationMessageId
+      ? conversationStore.conversationV2().getMessage(threadId, followUp.conversationMessageId)
+      : undefined;
+    // A crash after the Codex receipt was committed can leave only the queue
+    // status unfinished. Do not report unknown for a durable, bound prompt.
+    if (message?.status === "final" && message.historyTarget?.userMessageId &&
+        conversationStore.getThread(threadId)?.coreKind === "codex") {
+      conversationStore.markThreadFollowUpStreamingPushApplied(threadId, followUp.id);
+      continue;
+    }
     const failed = conversationStore.markThreadFollowUpDeliveryUnknown(
       threadId,
       followUp.id,
@@ -15990,14 +18219,6 @@ async function restoreAfterExecutionFailure(
   reason: string,
   pendingPlan?: ThreadPendingPlan & { routesJson: string },
 ): Promise<void> {
-  if (!isDirectWorkspacePlan(worktreePlan)) {
-    try {
-      await gitWorktrees.discardWorktreeChanges(worktreePlan);
-      emitThreadEvent(threadId, "worktree.restored", "已回退隔离工作树中的未批准更改。", "system");
-    } catch (error) {
-      console.error("Failed to restore worktree after execution failure:", error);
-    }
-  }
 
   if (pendingPlan) {
     conversationStore.savePendingPlan(pendingPlan);
@@ -16040,42 +18261,19 @@ async function dismissPendingPlan(threadId: string, message: string): Promise<vo
 }
 
 function resolveWorktreePlan(workspacePath: string, threadId: string, _worktreePath?: string): WorktreePlan {
+  const location = conversationStore.getThread(threadId)?.workLocation;
+  if (location?.mode === "isolated" && location.worktree) return {
+    workspacePath, worktreePath: location.worktree.worktreePath, branchName: location.worktree.branchName,
+  };
   return createSessionPlan(workspacePath, threadId);
 }
 
-function resolveWorktreeContextForThread(threadId: string): {
-  workspacePath?: string;
-  worktreePathHint?: string;
-} {
+function resolveWorktreeContextForThread(threadId: string): { workspacePath?: string; worktreePathHint?: string } {
   const thread = conversationStore.getThread(threadId);
-  const pending = conversationStore.getPendingPlan(threadId);
-  const workspacePath = pending?.workspacePath ?? thread?.workspacePath;
-  if (!workspacePath) {
-    return {};
-  }
-  const hintInput: Parameters<typeof resolveWorktreePathHint>[0] = {
-    threadId,
-    workspacePath,
-  };
-  const activePath = activeRunRuntimeState.worktreePlan(threadId)?.worktreePath;
-  if (activePath?.trim()) {
-    hintInput.activeWorktreePath = activePath.trim();
-  }
-  if (pending?.worktreePath?.trim()) {
-    hintInput.pendingWorktreePath = pending.worktreePath.trim();
-  }
-  const sessionCwd = conversationStore.getSdkSession(threadId)?.cwd;
-  if (sessionCwd?.trim()) {
-    hintInput.sdkSessionCwd = sessionCwd.trim();
-  }
-  const coreSessionCwd = conversationStore.getThreadCoreSession(threadId)?.cwd;
-  if (coreSessionCwd?.trim()) {
-    hintInput.coreSessionCwd = coreSessionCwd.trim();
-  }
-  return {
-    workspacePath,
-    worktreePathHint: resolveWorktreePathHint(hintInput),
-  };
+  if (!thread) return {};
+  if (thread.workLocation?.mode === "needs_choice") return { workspacePath: thread.workspacePath };
+  return { workspacePath: thread.workspacePath,
+    worktreePathHint: resolveWorktreePlan(thread.workspacePath, threadId).worktreePath };
 }
 
 async function getThreadUserMessageEdit(
@@ -16446,93 +18644,7 @@ async function retryThreadFromFailedRequest(input: {
 }
 
 async function getWorkspaceChangeStatus(threadId: string): Promise<WorktreeStatusResult> {
-  const thread = conversationStore.getThread(threadId);
-  const workspacePath = thread?.workspacePath;
-  if (!workspacePath) {
-    return {
-      exists: false,
-      worktreePath: "",
-      workspacePath: "",
-      changedFiles: [],
-    };
-  }
-  const plan = createSessionPlan(workspacePath, threadId);
-  if (isDirectWorkspacePlan(plan)) {
-    return {
-      exists: false,
-      worktreePath: workspacePath,
-      workspacePath,
-      changedFiles: [],
-    };
-  }
-
-  try {
-    const changedFiles = await gitWorktrees.changedFiles(plan);
-    return {
-      exists: changedFiles.length > 0,
-      worktreePath: workspacePath,
-      workspacePath,
-      changedFiles,
-    };
-  } catch (error) {
-    console.error("Failed to read workspace change status:", error);
-    return {
-      exists: false,
-      worktreePath: workspacePath,
-      workspacePath,
-      changedFiles: [],
-    };
-  }
-}
-
-async function applyWorktreeChanges(plan: WorktreePlan): Promise<{
-  files: string[];
-  diff: string;
-  threadMessage: string;
-  activityMessage: string;
-}> {
-  if (isDirectWorkspacePlan(plan)) {
-    throw new Error("该对话没有可合并的隔离工作树。");
-  }
-
-  if (!(await fileExists(plan.worktreePath))) {
-    throw new Error(`找不到隔离工作树：${plan.worktreePath}`);
-  }
-
-  const { files, diff } = await gitWorktrees.collectWorktreeChanges(plan);
-  if (files.length === 0) {
-    const emptyMessage = "执行完成，工作树内无相对基线的文件变更。";
-    return {
-      files: [],
-      diff: "",
-      threadMessage: emptyMessage,
-      activityMessage: emptyMessage,
-    };
-  }
-
-  await gitWorktrees.applyWorktreeDiff(plan, diff, files);
-  const summary = buildWorktreeMergeSummary(diff, files);
-  return {
-    files,
-    diff,
-    threadMessage: formatWorktreeMergeThreadMessage(files.length),
-    activityMessage: serializeWorktreeMergeMessage(summary),
-  };
-}
-
-async function applyWorktreeForThread(threadId: string): Promise<WorktreeApplyResult> {
-  const status = await getWorkspaceChangeStatus(threadId);
-  if (!status.exists) {
-    throw new Error("该对话没有可合并的隔离工作树。");
-  }
-
-  const plan = resolveWorktreePlan(status.workspacePath, threadId, status.worktreePath);
-  const { files, diff, threadMessage, activityMessage } = await applyWorktreeChanges(plan);
-  conversationStore.saveAppliedDiff(threadId, plan.workspacePath, diff, files);
-  await cleanupWorktreeForThread(threadId);
-  updateThread(threadId, { status: "completed", message: "" });
-  emitThreadEvent(threadId, "worktree.applied", activityMessage, "system");
-  return { ok: true, files, message: threadMessage };
+  return threadWorktrees.status(threadId);
 }
 
 async function rollbackWorkspaceToThread(threadId: string): Promise<ThreadRollbackResult> {
@@ -16634,17 +18746,6 @@ async function revertThreadAppliedDiff(threadId: string): Promise<ThreadRevertAp
   return { ok: true, files: record.files, message };
 }
 
-async function cleanupWorktreeForThread(threadId: string): Promise<void> {
-  const { workspacePath, worktreePathHint } = resolveWorktreeContextForThread(threadId);
-  if (!workspacePath || !worktreePathHint) {
-    return;
-  }
-  const plan = resolveWorktreePlan(workspacePath, threadId, worktreePathHint);
-  if (!isIsolatedWorktreePlan(plan)) {
-    return;
-  }
-  await removeIsolatedWorktree(plan, threadId);
-}
 
 function createFinalizeCancelledRunDeps(): FinalizeCancelledRunDeps {
   return {
@@ -16812,7 +18913,19 @@ function buildSdkHookContextExtras(
   return {
     ...rest,
     subagentSessions,
-    subagentLaunchGate,
+    subagentLaunchGate: {
+      tryReserveLaunch(input) {
+        try {
+          const thread = conversationStore.getThread(threadId);
+          if (!thread?.runtimeConfig) throw new Error("Thread runtime configuration is missing.");
+          assertThreadCodexLoginSubagents(thread.coreKind, getModelSettingsSnapshot(), thread.runtimeConfig);
+        } catch (error) {
+          return { ok: false as const, reason: error instanceof Error ? error.message : String(error) };
+        }
+        return subagentLaunchGate.tryReserveLaunch(input);
+      },
+      releaseLaunch: (input) => subagentLaunchGate.releaseLaunch?.(input),
+    },
     subagentMaxRuntimeMs: orchestrationGuardrails.maxSubagentRuntimeMs,
     subagentAttribution,
     subagentLaunchRegistry,
@@ -16896,7 +19009,7 @@ function buildDesktopSdkRunInput(
   }
   let globalUserRules = appendBrowserPrompt(
     personalizationSettingsStore.get().globalRules,
-    requireBrowserHost().getAgentPromptAppend(sessionEco, threadId),
+    requireBrowserHost().getAgentPromptAppend(sessionEco, threadId, MORI_CLAUDE_BROWSER_SKILL_NAME),
   );
   if (sessionComputerUse) {
     globalUserRules = appendBrowserPrompt(globalUserRules, computerUseGateway.getAgentPromptAppend(true));
@@ -16909,8 +19022,11 @@ function buildDesktopSdkRunInput(
     const config = ttsStore.getActiveClientConfig();
     globalUserRules = appendBrowserPrompt(globalUserRules, buildTtsPromptAppend(config));
   }
+  if (threadId && integrationEnabled(conversationStore.getThread(threadId)?.runtimeConfig?.integrationsEnabled, "asr")) {
+    globalUserRules = appendBrowserPrompt(globalUserRules, buildAsrPromptAppend());
+  }
   globalUserRules = appendBrowserPrompt(globalUserRules, SCHEDULING_PROMPT);
-  globalUserRules = appendBrowserPrompt(globalUserRules, CONTEXT_REFERENCE_PROMPT);
+  globalUserRules = appendBrowserPrompt(globalUserRules, CONTEXT_REFERENCE_PROMPT + (threadId ? multiAgentsService.prompt(threadId) : ""));
   globalUserRules = appendBrowserPrompt(globalUserRules, MODEL_MANAGEMENT_PROMPT);
   globalUserRules = appendBrowserPrompt(globalUserRules, buildImageViewPromptAppend());
   globalUserRules = appendBrowserPrompt(globalUserRules, buildImageDisplayPromptAppend());
@@ -17035,15 +19151,9 @@ function createSdkDriver(
         tasks,
         stopTask: async (taskId) => {
           if (typeof query.stopTask !== "function") {
-            throw new Error("Claude Agent SDK cannot stop this background task: stopTask is unavailable.");
+            throw new Error("Claude Agent SDK cannot stop this Bash task: stopTask is unavailable.");
           }
           await query.stopTask(taskId);
-        },
-        forceClose: () => {
-          if (typeof query.close !== "function") {
-            throw new Error("Claude Agent SDK cannot close the Query owning this background task.");
-          }
-          query.close();
         },
       });
     },
@@ -17180,6 +19290,7 @@ async function cleanupThreadExternalState(threadId: string): Promise<void> {
   await removePiThreadAgentDir(app.getPath("userData"), threadId);
   imageGenerationGateway.disposeThread(threadId);
   ttsGateway.disposeThread(threadId);
+  asrGateway.disposeThread(threadId);
   imageViewGateway.disposeThread(threadId);
   imageDisplayGateway.disposeThread(threadId);
   htmlHostGateway.disposeThread(threadId);
@@ -17190,12 +19301,16 @@ async function cleanupThreadExternalState(threadId: string): Promise<void> {
   integratedWebSearchGateway.disposeThread(threadId);
   disposeAcpThread(threadId);
   const acpSessionId = acpSessionIdToDelete(conversationStore.getThreadCoreSession(threadId));
-  if (acpSessionId) {
-    const env = acpCursorSpawnEnv();
-    await deleteCursorAcpSession({
-      sessionId: acpSessionId,
-      ...(env ? { env } : {}),
-    });
+  if (acpSessionId && conversationStore.getThread(threadId)?.acpAgentId !== "antigravity") {
+    const credential = cursorApiKeyStore.credentialForThread(threadId, false);
+    if (credential?.kind === "oauth" && credential.expiresAt <= Date.now()) {
+      await removeCursorAcpSessionDir(acpSessionId);
+    } else {
+      await deleteCursorAcpSession({
+        sessionId: acpSessionId,
+        env: { ...process.env, ...await cursorCredentialEnv(credential) },
+      });
+    }
   }
   if (!conversationStore.hasForkImageDependents(threadId))
     await promptImageFileStore.deleteThreadMessages(threadId);
@@ -17601,7 +19716,7 @@ async function ensurePendingPlanForExecution(
   if (!planFilePath) {
     return false;
   }
-  const planText = await readClaudePlanFile(workspacePath, planFilePath);
+  const planText = await readClaudePlanFile(resolveWorktreePlan(workspacePath, threadId).worktreePath, planFilePath);
   if (!planText) {
     return false;
   }
@@ -17665,10 +19780,16 @@ async function buildThreadApprovedPlanView(threadId: string): Promise<ThreadPend
     return undefined;
   }
 
-  const worktreePath = createSessionPlan(thread.workspacePath, id).worktreePath;
+  const worktreePath = resolveWorktreePlan(thread.workspacePath, id).worktreePath;
+  const execution = conversationStore.listPlanExecutions(id).find(link => link.attemptId);
+  if (execution) {
+    const snapshot = conversationStore.getPlanReference(execution.planId);
+    return { threadId: id, userPrompt: snapshot.userPrompt, analysis: snapshot.analysis, plan: snapshot.plan,
+      workspacePath: thread.workspacePath, worktreePath, referenceId: snapshot.id, version: snapshot.version };
+  }
   const planFilePath = conversationStore.getThreadClaudePlanFilePath(id);
   if (planFilePath) {
-    const planText = await readClaudePlanFile(thread.workspacePath, planFilePath);
+    const planText = await readClaudePlanFile(worktreePath, planFilePath);
     if (planText) {
       return {
         threadId: id,
@@ -17717,7 +19838,7 @@ async function resolvePlanningContextForThread(
   if (!planFilePath) {
     return undefined;
   }
-  const planText = await readClaudePlanFile(workspacePath, planFilePath);
+  const planText = await readClaudePlanFile(resolveWorktreePlan(workspacePath, threadId).worktreePath, planFilePath);
   if (!planText) {
     return undefined;
   }
@@ -17817,10 +19938,10 @@ async function dispatchThreadContinueAction(input: {
   if (action.kind === "resume_sdk") {
     void (async () => {
       const planningContext =
-        action.phase === "execution"
+        action.phase === "execution" && !isCompactCommand(agentPrompt)
           ? await resolvePlanningContextForThread(threadId, workspace.path)
           : undefined;
-      if (action.phase === "execution") {
+      if (action.phase === "execution" && !isCompactCommand(agentPrompt)) {
         conversationStore.clearPendingPlan(threadId);
       }
       await runThreadContinuation(
@@ -17891,17 +20012,15 @@ async function runThreadContinuation(
   runtimeDispatch?: PreparedHistoryRuntimeDispatch,
 ): Promise<void> {
   const controller = new AbortController();
-  startActiveRun(thread.id, {
-    controller,
-    worktreePlan: existingWorktreePlan ?? createSessionPlan(workspace.path, thread.id),
-  });
+  const manualCompact = isCompactCommand(followUp);
+
   resetSubagentContextWindows(thread.id);
 
   let planningPlanCaptured = false;
   let worktreePlan = existingWorktreePlan ?? createSessionPlan(workspace.path, thread.id);
   let cwd = workspace.path;
   const taskRuntime =
-    mode === "execution"
+    mode === "execution" && !manualCompact
       ? createThreadSdkTaskRuntime({
           threadId: thread.id,
           store: {
@@ -17914,7 +20033,11 @@ async function runThreadContinuation(
   const taskRunHooks = taskRuntime?.taskRunHooks;
 
   try {
-    if (mode !== "ask") {
+    startActiveRun(thread.id, {
+      controller,
+      worktreePlan: existingWorktreePlan ?? createSessionPlan(workspace.path, thread.id),
+    });
+    {
       const resolved = await resolveThreadWorktree(workspace, thread.id, existingWorktreePlan);
       worktreePlan = resolved.worktreePlan;
       cwd = resolved.cwd;
@@ -17970,6 +20093,7 @@ async function runThreadContinuation(
                     signal: controller.signal,
                     sdkSession: await buildSdkSessionOptions(thread.id, mainPrompt, {
                       skillsScope: mode === "planning" ? "planning" : "default",
+                      wechatAuthorizationPrompt: followUp,
                     }),
                     agentRegistry: resolveAgentRuntimeConfigForThread(thread),
                     resume,
@@ -18016,9 +20140,14 @@ async function runThreadContinuation(
     );
 
     const continuationDecision = resolveContinuationRunOutcome(outcome, {
-      mode,
+      mode: manualCompact ? "ask" : mode,
       planningPlanCaptured,
     });
+
+    if (manualCompact && !outcome.ok) {
+      emitContextCompactionStatus(thread.id, { stage: "failed", trigger: "manual", detail: outcome.reason });
+      contextMonitor.markCompactFailed(thread.id);
+    }
 
     if (
       await applyMainThreadRunDecisionEffects({
@@ -18042,6 +20171,13 @@ async function runThreadContinuation(
           markThreadInterrupted(thread.id, reason);
         },
         onCompleted: async () => {
+          if (manualCompact) {
+            updateThread(thread.id, {
+              status: conversationStore.getPendingPlan(thread.id) ? "awaiting_plan" : "completed",
+              message: "",
+            });
+            return;
+          }
           if (mode === "execution") {
             taskRunHooks?.stopIfUnhandled("completed");
             await completeCodingThreadRun(thread.id, worktreePlan);
@@ -18064,6 +20200,10 @@ async function runThreadContinuation(
     updateThread(thread.id, { status: "idle", message: "" });
   } catch (error) {
     taskRunHooks?.stopIfUnhandled("blocked");
+    if (manualCompact) {
+      emitContextCompactionStatus(thread.id, { stage: "failed", trigger: "manual", detail: errorMessage(error) });
+      contextMonitor.markCompactFailed(thread.id);
+    }
     markThreadInterrupted(thread.id, errorMessage(error));
   } finally {
     const worktreePath = resolveThreadWorktreePath(thread.id);
@@ -18424,7 +20564,9 @@ async function handleCodexAppServerTurnUsage(
     (candidate) =>
       normalizeTelemetryBillingRole(candidate.role) === billingRole && candidate.providerId === "openai",
   );
-  if (!roleRoute) {
+  // Default native subagents have no named orchestration route. Their spawn
+  // notification supplies the actual provider/model identity used by the turn.
+  if (!roleRoute && !(input.providerId === "openai" && input.modelId?.trim())) {
     process.stderr.write(
       `[eco-codex] app-server turn usage skipped: no direct-openai role route role=${billingRole} thread=${threadId}\n`,
     );
@@ -18436,7 +20578,7 @@ async function handleCodexAppServerTurnUsage(
   if (storedOpenAi?.hasApiKey) {
     return;
   }
-  const modelId = input.modelId ?? roleRoute.modelId;
+  const modelId = input.modelId ?? roleRoute!.modelId;
   const usage: ParsedUsage = {
     ...normalizeCodexAppServerUsage(appServerTokenUsage),
     modelId,
@@ -18479,12 +20621,41 @@ async function handleCodexAppServerTurnUsage(
         ...(runAttemptId ? { runAttemptId } : {}),
         ...(plannerAgentId ? { plannerAgentId } : {}),
         ...(attribution.agentId ? { agentId: attribution.agentId } : {}),
+        ...(request.ttftMs !== undefined ? { ttftMs: request.ttftMs } : {}),
+        ...(request.generationMs !== undefined ? { generationMs: request.generationMs } : {}),
       },
       request.metadata,
     ),
+    updateTiming: ({ requestKey, ttftMs, generationMs }) => {
+      if (ttftMs === undefined && generationMs === undefined) return;
+      const timingEvents = conversationStore.listUsageLedgerEvents(threadId).filter(
+        (event) =>
+          event.source === "codex" &&
+          event.usageKind === "request_final" &&
+          (event.requestKey === requestKey || event.requestKey?.startsWith(`${requestKey}:`)),
+      );
+      for (const event of timingEvents) {
+        conversationStore.updateUsageLedgerEventAttribution(event.id, {
+          attribution: event.attribution,
+          ...(event.agentId ? { agentId: event.agentId } : {}),
+          role: event.role,
+          ...(event.parentToolUseId ? { parentToolUseId: event.parentToolUseId } : {}),
+          metadata: {
+            ...(event.metadata ?? {}),
+            ...(ttftMs !== undefined ? { ttftMs } : {}),
+            ...(generationMs !== undefined ? { generationMs } : {}),
+          },
+        });
+      }
+    },
   });
   usageLedgerCoordinator.trackUsageUpdate(threadId, billingTask);
   await billingTask;
+  if (input.ttftMs !== undefined || input.generationMs !== undefined) {
+    // The timing can arrive after the token checkpoint already exists; refresh
+    // the projection so the Feed consumes the metadata-only ledger update.
+    scheduleThreadRunProjectionUpdated(threadId, { streaming: false });
+  }
   logEcoDiag("codex.app_server_turn_usage", {
     threadId: shortThreadId(threadId),
     codexThreadId,
@@ -18608,8 +20779,10 @@ function recordAccountUsage(record: AccountUsageRecord, aggregate = false): void
   // stays explicitly unpriced instead of losing tokens or reporting a free request.
   const usage: ParsedUsage = { ...record, modelId: record.modelId };
   void Promise.resolve().then(async () => {
-    const catalog = record.kind === "chatgpt_login" ? getCodexModelCatalogService() : getChatGptModelCatalogService();
-    const rates = await catalog.resolveApiRates(record.modelId, usage, aggregate);
+    const rates = record.kind === "antigravity_login"
+      ? resolveAntigravityApiRates(record.modelId, usage, record.observedAt)
+      : await (record.kind === "chatgpt_login" ? getCodexModelCatalogService() : getChatGptModelCatalogService())
+        .resolveApiRates(record.modelId, usage, aggregate);
     if (rates) accountUsageStore.setEstimatedCost(record, estimateCostFromTokens(usage, rates));
   }).catch(error => {
     process.stderr.write(`[account-usage] price unresolved kind=${record.kind} model=${record.modelId}: ${errorMessage(error)}\n`);
@@ -18746,8 +20919,11 @@ async function processUsageBilling(
   input: SingleUsageBillingRequest,
   ledgerMetadata?: Record<string, unknown>,
 ): Promise<UpstreamProxyCallBilling | null> {
-  const billingRuntime = await resolveBillingRuntimeContext(billingRuntimeEnvironment, input.threadId);
-  const accountPlanner = resolveRoleRoutesForThread(input.threadId).find(
+  const isAntigravity = input.source === "antigravity";
+  const billingRuntime = isAntigravity
+    ? { runtimeRoutes: [], lookupPricing: lookupUsageBillingPricing }
+    : await resolveBillingRuntimeContext(billingRuntimeEnvironment, input.threadId);
+  const accountPlanner = isAntigravity ? undefined : resolveRoleRoutesForThread(input.threadId).find(
     (route) => route.role === "main" && isBuiltInCodexCatalogProvider(route.providerId),
   );
 
@@ -19264,6 +21440,7 @@ async function resolveIntegrationAvailability() {
   const browserFeature = requireBrowserHost().isFeatureAvailable();
   const computerUseSettings = computerUseSettingsStore.get();
   const computerUseFeature = computerUseGateway.isFeatureAvailableQuick();
+  const asrStatus = asrSettingsStore.getStatus();
   const ttsSettings = ttsStore.getSettings();
   const ttsProfile = ttsSettings.profiles.find((profile) => profile.id === ttsSettings.activeProfileId);
   const ttsReason = !ttsProfile?.hasApiKey
@@ -19296,6 +21473,13 @@ async function resolveIntegrationAvailability() {
         ...(computerUseFeature.reason ? { reason: computerUseFeature.reason } : {}),
       },
       {
+        id: "asr" as const,
+        enabled: true,
+        available: asrStatus.hasApiKey && asrStatus.apiKeyEncryptionAvailable,
+        activeProfileName: asrStatus.activeProfileName,
+        ...(!asrStatus.hasApiKey ? { reason: "当前语音识别 Profile 尚未配置 API Key。" } : !asrStatus.apiKeyEncryptionAvailable ? { reason: "系统加密不可用，无法读取语音识别 API Key。" } : {}),
+      },
+      {
         id: "tts" as const,
         enabled: ttsSettings.enabled,
         available: Boolean(ttsSettings.enabled && ttsProfile?.hasApiKey && !ttsReason),
@@ -19315,7 +21499,7 @@ async function resolveIntegrationAvailability() {
 async function buildSdkSessionOptions(
   threadId: string,
   prompt?: string,
-  options?: { skillsScope?: SdkSessionSkillsScope },
+  options?: { skillsScope?: SdkSessionSkillsScope; wechatAuthorizationPrompt?: string },
 ): Promise<EcoSdkSessionOptions> {
   const mcp = mcpStore.buildSdkConfig();
   const thread = conversationStore.getThread(threadId);
@@ -19336,6 +21520,7 @@ async function buildSdkSessionOptions(
   const sessionImageGenerationEnabled =
     imageGenerationStore.getSettings().enabled &&
     integrationEnabled(hydrated?.runtimeConfig?.integrationsEnabled, "imageGeneration");
+  const sessionAsrEnabled = integrationEnabled(hydrated?.runtimeConfig?.integrationsEnabled, "asr");
   const sessionTtsEnabled =
     ttsStore.getSettings().enabled && integrationEnabled(hydrated?.runtimeConfig?.integrationsEnabled, "tts");
   const browserInject = await requireBrowserHost().resolveAgentBrowserMcpInjection({
@@ -19359,6 +21544,8 @@ async function buildSdkSessionOptions(
   if (sessionImageGenerationEnabled && !imageInject.enabled) {
     throw new Error(`本会话已开启创意绘画，但不可用：${imageInject.unavailableReason ?? "未知原因"}`);
   }
+  const asrInject = await asrGateway.resolveInjection({ threadId, sessionEnabled: sessionAsrEnabled });
+  if (sessionAsrEnabled && !asrInject.enabled) throw new Error(`本会话已开启语音识别，但不可用：${asrInject.unavailableReason}`);
   const ttsInject = await ttsGateway.resolveInjection({
     threadId,
     sessionEnabled: sessionTtsEnabled,
@@ -19395,14 +21582,7 @@ async function buildSdkSessionOptions(
       `本会话需要 Integrated Web Search，但不可用：${webSearchInject.unavailableReason ?? "未知原因"}`,
     );
   }
-  let ecoBrowserSkillFilePath: string | undefined;
-  if (browserInject.enabled) {
-    const ensured = await ensureClaudeUserEcoAgentBrowserSkill();
-    if (!ensured.ok) {
-      throw new Error(`本会话已开启内置浏览器，但 skill 不可用：${ensured.reason}`);
-    }
-    ecoBrowserSkillFilePath = ensured.skillFilePath;
-  }
+  const browserPlugin = resolveClaudeBrowserPlugin(browserInject.enabled);
   const filteredMcp = filterMcpSdkConfigByAssignedServers(
     mcp,
     enabledMcpServers.filter(
@@ -19410,6 +21590,7 @@ async function buildSdkSessionOptions(
         key !== ECO_AGENT_BROWSER_MCP_SERVER &&
         !key.startsWith("eco_ab_") &&
         key !== ECO_COMPUTER_USE_MCP_SERVER &&
+        key !== ECO_ASR_MCP_SERVER &&
         key !== ECO_IMAGE_VIEW_MCP_SERVER &&
         key !== ECO_IMAGE_DISPLAY_MCP_SERVER &&
         key !== ECO_HTML_HOST_MCP_SERVER &&
@@ -19417,32 +21598,36 @@ async function buildSdkSessionOptions(
     ),
   );
   const hubServerKeys = enabledMcpServers.filter(
-    (key) => Object.hasOwn(mcp.mcpServers, key) && !key.startsWith("eco_"),
+    (key) => Object.hasOwn(mcp.mcpServers, key) && !isBuiltinHubServerName(key),
   );
   const withBrowserMcp = requireBrowserHost().mergeIntoSdkMcpConfig(filteredMcp, browserInject);
   const withComputerUseMcp = computerUseGateway.mergeIntoSdkConfig(withBrowserMcp, computerUseInject);
   const withImageMcp = imageGenerationGateway.mergeIntoSdkConfig(withComputerUseMcp, imageInject);
   const withTtsMcp = ttsGateway.mergeIntoSdkConfig(withImageMcp, ttsInject);
-  const withImageViewMcp = imageViewGateway.mergeIntoSdkConfig(withTtsMcp, imageViewInject);
+  const withImageViewMcp = imageViewGateway.mergeIntoSdkConfig(asrGateway.mergeIntoSdkConfig(withTtsMcp, asrInject), imageViewInject);
   const withImageDisplayMcp = imageDisplayGateway.mergeIntoSdkConfig(withImageViewMcp, imageDisplayInject);
   const withHtmlHostMcp = htmlHostInject
     ? htmlHostGateway.mergeIntoSdkConfig(withImageDisplayMcp, htmlHostInject)
     : withImageDisplayMcp;
   const withWebSearchMcp = integratedWebSearchGateway.mergeIntoSdkConfig(withHtmlHostMcp, webSearchInject);
-  withWebSearchMcp.mcpServers[SCHEDULING_MCP_SERVER] = (
+  const wechatInject = await resolveThreadWechatInjection(threadId, options?.wechatAuthorizationPrompt ?? "");
+  const withWechatMcp = wechatMcpGateway
+    ? wechatMcpGateway.mergeIntoSdkConfig(withWebSearchMcp, wechatInject)
+    : withWebSearchMcp;
+  withWechatMcp.mcpServers[SCHEDULING_MCP_SERVER] = (
     await schedulingGateway.resolveInjection(threadId)
   ).sdkEntry;
-  withWebSearchMcp.mcpServers[CONTEXT_MCP_SERVER] = (
+  withWechatMcp.mcpServers[CONTEXT_MCP_SERVER] = (
     await contextReferenceGateway.resolveInjection(threadId)
   ).sdkEntry;
-  withWebSearchMcp.mcpServers[MODEL_MANAGEMENT_MCP_SERVER] = (
+  withWechatMcp.mcpServers[MODEL_MANAGEMENT_MCP_SERVER] = (
     await modelManagementGateway.resolveInjection(threadId)
   ).sdkEntry;
-  const hubBuiltinKeys = Object.keys(withWebSearchMcp.mcpServers).filter(
-    (key) => key.startsWith("eco_") && key !== "eco_mcp",
+  const hubBuiltinKeys = Object.keys(withWechatMcp.mcpServers).filter(
+    (key) => isBuiltinHubServerName(key) && key !== MORI_MCP_HUB_SERVER,
   );
   for (const key of hubBuiltinKeys) {
-    const entry = withWebSearchMcp.mcpServers[key];
+    const entry = withWechatMcp.mcpServers[key];
     if (isRecord(entry)) {
       mcpHubGateway.registerThreadServerEntry({ name: key, threadId, sdkEntry: entry });
     }
@@ -19452,15 +21637,15 @@ async function buildSdkSessionOptions(
     config: mcp,
     allowedServers: [...hubServerKeys, ...hubBuiltinKeys],
   });
-  const hubRuntimeConfig: typeof withWebSearchMcp = {
-    mcpServers: { ...withWebSearchMcp.mcpServers },
-    allowedTools: hubInjection ? ["mcp__eco_mcp__search_tools", "mcp__eco_mcp__call_tool"] : [],
+  const hubRuntimeConfig: typeof withWechatMcp = {
+    mcpServers: { ...withWechatMcp.mcpServers },
+    allowedTools: hubInjection ? [ECO_MCP_HUB_SEARCH_FULL_TOOL, ECO_MCP_HUB_CALL_FULL_TOOL] : [],
   };
   for (const key of hubServerKeys) delete hubRuntimeConfig.mcpServers[key];
   for (const key of hubBuiltinKeys) delete hubRuntimeConfig.mcpServers[key];
-  if (hubInjection) hubRuntimeConfig.mcpServers.eco_mcp = hubInjection.sdkEntry;
+  if (hubInjection) hubRuntimeConfig.mcpServers[MORI_MCP_HUB_SERVER] = hubInjection.sdkEntry;
   const runtimeMcp = prepareMcpSdkConfigForRuntime(hubRuntimeConfig);
-  const runtimeMcpServers = [...(hubInjection ? ["eco_mcp"] : [])];
+  const runtimeMcpServers = [...(hubInjection ? [MORI_MCP_HUB_SERVER] : [])];
   const enabledSubagents = hydrated?.runtimeConfig?.subagentEnabled ?? defaultSubagentAvailability();
   const workspacePath =
     thread?.workspacePath ??
@@ -19469,41 +21654,27 @@ async function buildSdkSessionOptions(
   const skillsEnabled = hydrated?.runtimeConfig?.skillsEnabled;
   const enabledProjectSkills = listSdkReadyProjectSkills(discovered.projectSkills).filter(
     (skill) =>
-      skill.name !== ECO_AGENT_BROWSER_SKILL_NAME &&
+      !isBuiltinAgentBrowserSkillName(skill.name) &&
       (skillsEnabled?.[skill.settingsKey ?? skill.skillFilePath] ?? true),
   );
   const enabledUserSkills = discovered.userSkills.filter(
     (skill) =>
-      skill.name !== ECO_AGENT_BROWSER_SKILL_NAME &&
+      !isBuiltinAgentBrowserSkillName(skill.name) &&
       skill.sdkReady &&
       (skillsEnabled?.[skill.settingsKey ?? skill.skillFilePath] ?? false),
   );
   const projectNames = enabledProjectSkills.map((skill) => skill.name);
-  const enabledUserNames = [
-    ...enabledUserSkills.map((skill) => skill.name),
-    ...(ecoBrowserSkillFilePath ? [ECO_AGENT_BROWSER_SKILL_NAME] : []),
-  ];
+  const enabledUserNames = enabledUserSkills.map((skill) => skill.name);
   const implicitReadAllowRoots = resolveImplicitSkillReadRoots(os.homedir(), workspacePath, [
     ...enabledProjectSkills,
     ...enabledUserSkills,
-    ...(ecoBrowserSkillFilePath
-      ? [
-          {
-            name: ECO_AGENT_BROWSER_SKILL_NAME,
-            description: "Mori built-in browser skill",
-            source: "user" as const,
-            directory: path.dirname(ecoBrowserSkillFilePath),
-            skillFilePath: ecoBrowserSkillFilePath,
-            layout: "claude" as const,
-            sdkReady: true,
-          },
-        ]
-      : []),
+    ...(browserPlugin ? [{ directory: browserPlugin.skillDirectory }] : []),
   ]);
   const skillConfig = resolveSdkSessionSkillConfig(options?.skillsScope ?? "default", {
     projectNames,
     explicitUser: enabledUserNames,
   });
+  if (browserPlugin) skillConfig.skills.push(browserPlugin.skillName);
   const snapshot = hydrated?.runtimeConfig
     ? resolveThreadOrchestrationSnapshot(settings, hydrated.runtimeConfig)
     : undefined;
@@ -19531,6 +21702,7 @@ async function buildSdkSessionOptions(
   return {
     settingSources: skillConfig.settingSources,
     skills: skillConfig.skills,
+    plugins: browserPlugin?.plugins ?? [],
     ...(implicitReadAllowRoots.length > 0 ? { implicitReadAllowRoots } : {}),
     agentSkills,
     enabledSubagents,
@@ -19556,20 +21728,6 @@ function isPlanReadyPayload(payload: unknown): payload is PlanReadyPayload {
   );
 }
 
-async function removeIsolatedWorktree(plan: WorktreePlan, threadId: string): Promise<void> {
-  const session = conversationStore.getSdkSession(threadId);
-  const sessionCwd = session?.cwd;
-  try {
-    await gitWorktrees.removeWorktree(plan);
-    emitThreadEvent(threadId, "worktree.removed", "已清理隔离工作树。", "system");
-  } catch (error) {
-    console.error("Failed to remove worktree:", error);
-  } finally {
-    if (sessionCwd && path.resolve(sessionCwd) === path.resolve(plan.worktreePath)) {
-      conversationStore.clearSdkSession(threadId);
-    }
-  }
-}
 
 function initializeGitAutoFetcher(): void {
   gitAutoFetcher = new GitAutoFetcher({
@@ -19670,8 +21828,10 @@ function updateThread(threadId: string, patch: Pick<ThreadSummary, "message" | "
 
   const message = normalizeThreadMessage(patch.status, patch.message);
   conversationStore.updateThread(threadId, { ...patch, message });
-  const quotaThread = conversationStore.getThread(threadId);
-  openaiAccountService?.setQuotaUsage(threadId, patch.status === "running" && !!quotaThread && isCodexAuthThread(quotaThread));
+  if (patch.status === "failed" || patch.status === "blocked" || patch.status === "idle") {
+    conversationStore.failQueuedPlanExecution(threadId, message || "执行在启动前停止，来源计划仍待审批。");
+    publishPlanExecutionChanges(threadId);
+  }
   const followUpQueuePaused = autoPauseFollowUpQueueForErrorStatus(threadId, patch.status);
   const pendingPlan =
     patch.status === "awaiting_plan" ? conversationStore.getPendingPlan(threadId) : undefined;
@@ -19712,8 +21872,10 @@ function patchThreadSummary(threadId: string, patch: Pick<ThreadSummary, "messag
 
   const message = normalizeThreadMessage(patch.status, patch.message);
   conversationStore.updateThread(threadId, { ...patch, message });
-  const quotaThread = conversationStore.getThread(threadId);
-  openaiAccountService?.setQuotaUsage(threadId, patch.status === "running" && !!quotaThread && isCodexAuthThread(quotaThread));
+  if (patch.status === "failed" || patch.status === "blocked" || patch.status === "idle") {
+    conversationStore.failQueuedPlanExecution(threadId, message || "执行在启动前停止，来源计划仍待审批。");
+    publishPlanExecutionChanges(threadId);
+  }
   autoPauseFollowUpQueueForErrorStatus(threadId, patch.status);
   // Status can leave running/queued here (e.g. markThreadInterrupted → blocked)
   // without going through updateThread; keep the sleep blocker in sync.
@@ -19879,6 +22041,9 @@ function maybeRevealBrowserFromAgentTool(input: {
     ? resolveToolNameFromActivityPayload({ message: input.message })
     : undefined;
   const toolName = (input.toolName ?? fromPayload ?? fromMessage ?? "").trim();
+  if (input.threadId?.trim()) {
+    asrGateway.noteUpcomingTool(input.threadId.trim(), toolName, resolveToolUseIdFromActivityPayload(input.payload));
+  }
   if (toolName && isEcoTtsToolName(toolName)) {
     const threadId = input.threadId?.trim();
     if (threadId)
@@ -19915,7 +22080,7 @@ function maybeRevealBrowserFromAgentTool(input: {
   }
   if (
     toolName.includes("agent_browser") ||
-    toolName.includes("eco_agent_browser") ||
+    toolName.includes("mori_agent_browser") ||
     toolName.includes("eco_ab_")
   ) {
     requireBrowserHost().noteBrowserToolStarted(threadId, toolName);
@@ -19943,6 +22108,11 @@ function maybeRevealBrowserFromThreadRunEvent(event: {
     resolveToolNameFromActivityPayload(event.metadata) ??
     resolveToolNameFromActivityPayload({ message: event.message });
   const name = (toolName ?? "").trim();
+  asrGateway.noteUpcomingTool(
+    event.threadId,
+    name,
+    typeof metaTool?.toolUseId === "string" ? metaTool.toolUseId.trim() : undefined,
+  );
   if (name && isEcoTtsToolName(name)) {
     ttsGateway.noteUpcomingTool(
       event.threadId,
@@ -19973,7 +22143,7 @@ function maybeRevealBrowserFromThreadRunEvent(event: {
   if (!toolName || !isEcoAgentBrowserOpenToolName(toolName)) {
     if (
       name &&
-      (name.includes("agent_browser") || name.includes("eco_agent_browser") || name.includes("eco_ab_"))
+      (name.includes("agent_browser") || name.includes("mori_agent_browser") || name.includes("eco_ab_"))
     ) {
       requireBrowserHost().noteBrowserToolStarted(event.threadId, name);
     }
@@ -20254,7 +22424,7 @@ function projectEmitThreadEventExtras(
 
 /**
  * Feed preview is attached via store lookup (toolUseId / latest), not model-visible tool output.
- * display_image only returns `{ status: "ok" }` to the model.
+ * show_media_to_user only returns `{ status: "ok" }` to the model.
  */
 function enrichImageDisplayToolMetadata(
   threadId: string,
@@ -20280,6 +22450,7 @@ function enrichImageDisplayToolMetadata(
     ...tool,
     imageDisplay: {
       artifactId: artifact.id,
+      mimeType: artifact.mimeType,
       ...(artifact.title?.trim() ? { title: artifact.title.trim() } : {}),
     },
   };
@@ -20768,13 +22939,12 @@ async function recordUserPrompt(
   };
 }
 
-/** Finalize only after dispatch preparation or a mid-turn provider push succeeds. */
-function finalizeAcceptedV2Messages(
+function prepareAcceptedV2Messages(
   threadId: string,
   messageIds: readonly string[],
   signal?: AbortSignal,
-): Promise<void> {
-  return finalizeAcceptedConversationV2Messages({
+) {
+  return prepareAcceptedConversationV2MessageFinalization({
     store: conversationStore.conversationV2(),
     conversationId: threadId,
     messageIds,
@@ -20782,6 +22952,16 @@ function finalizeAcceptedV2Messages(
     createPreviews: createPromptImagePreviews,
     ...(signal ? { signal } : {}),
   });
+}
+
+/** Finalize only after dispatch preparation or a mid-turn provider push succeeds. */
+async function finalizeAcceptedV2Messages(
+  threadId: string,
+  messageIds: readonly string[],
+  signal?: AbortSignal,
+): Promise<void> {
+  const commit = await prepareAcceptedV2Messages(threadId, messageIds, signal);
+  commit();
 }
 
 function failAcceptedV2Messages(threadId: string, messageIds: readonly string[], reason: string): void {
@@ -20873,7 +23053,8 @@ function createThreadImageViewHost(runAttemptId?: string): ImageViewHost {
           if (!sourceRoute) {
             throw new Error("image_view 缺少可用的模型路由。");
           }
-          return sourceRoute;
+          const accountId = thread?.runtimeConfig?.orchestrationSelection?.mainModel?.accountId;
+          return { ...sourceRoute, ...(accountId ? { accountId } : {}) };
         },
       });
     },
@@ -20913,10 +23094,37 @@ async function resolvePromptImagesForMainContext(input: {
   routesOverride?: readonly RuntimeRoleRouteConfig[];
   signal?: AbortSignal;
 }): Promise<string> {
+  // Workspace context, references and image hints would turn a native command into model input.
+  if (isCompactCommand(input.prompt)) {
+    if (input.attachments?.length) throw new Error("/compact 不能附带图片，请单独发送命令。");
+    return "/compact";
+  }
   imageViewGateway.noteThreadPrompt(input.threadId, input.prompt);
+  const thread = conversationStore.getThread(input.threadId);
+  const loginImages = Boolean(thread && usesChatGptLogin(ensureThreadRuntimeConfig(thread)));
+  const attachments = loginImages && input.attachments?.length
+    ? await promptImageFileStore.resolveAttachmentsForRuntime(input.attachments)
+    : input.attachments;
+  if (loginImages && attachments?.some((attachment) => !attachment.path?.trim())) {
+    throw new Error("Codex 原生看图需要本地图片路径，请重新添加图片。");
+  }
+  function withWorkLocation(prompt: string): string {
+    if (!thread?.workLocation) return prompt;
+    const hasRuntimeSession = Boolean(conversationStore.getThreadCoreSession(input.threadId));
+    const rebuildContext = thread.workLocation.contextResetPending && !hasRuntimeSession;
+    const cwd = resolveWorktreePlan(thread.workspacePath, thread.id).worktreePath;
+    return buildThreadWorkLocationPrompt({
+      thread, prompt, cwd,
+      history: rebuildContext ? conversationStore.listActivityLines(input.threadId) : [],
+      hasRuntimeSession,
+    });
+  }
+  const resolveReferences = (prompt: string) => composerReferenceService.resolvePrompt(input.threadId, prompt);
+  const answerPrompt = await resolveCodexAsyncAnswerPrompt(input.prompt, resolveReferences, withWorkLocation, attachments);
+  if (answerPrompt !== undefined) return answerPrompt;
   return buildPromptWithImageReferences({
-    prompt: await composerReferenceService.resolvePrompt(input.threadId, input.prompt),
-    ...(input.attachments ? { attachments: input.attachments } : {}),
+    prompt: await resolveReferences(withWorkLocation(input.prompt)),
+    ...(attachments ? { attachments } : {}),
   });
 }
 
@@ -20961,6 +23169,7 @@ async function handleThreadAskUserQuestion(
 
 function createThreadHookContext(threadId: string): EcoHookContext {
   return {
+    resolveApprovedPlanExecutionContext: () => multiAgentsService.prompt(threadId),
     awaitPlanApproval: async (request) => {
       const existingWait = getPendingPlanApprovalWaitForThread(threadId);
       // canUseTool and PermissionRequest can report the same ExitPlanMode with
@@ -21662,13 +23871,14 @@ function createThreadBashAndFilesystemToolPermissionHandler(
 
       const worktreePlan = activeRunRuntimeState.worktreePlan(threadId);
       const cwd = request.cwd?.trim() || worktreePlan?.worktreePath || thread.sdkCwd || thread.workspacePath;
+      const permissionWorkspacePath = worktreePlan?.worktreePath || cwd;
       const runtimeConfig = ensureThreadRuntimeConfig(thread).runtimeConfig;
       const confirmationMode = runtimeConfig?.bashReviewMode ?? "always";
       const filesystemApproval = resolveFilesystemApprovalRequest({
         toolName: request.toolName,
         input: request.input,
         cwd: cwd ?? thread.workspacePath ?? ".",
-        workspacePath: thread.workspacePath,
+        workspacePath: permissionWorkspacePath,
         confirmationMode,
         ...(request.decisionReason ? { fallbackReason: request.decisionReason } : {}),
       });
@@ -21800,13 +24010,14 @@ function createThreadBashAndFilesystemToolPermissionHandler(
 
     const worktreePlan = activeRunRuntimeState.worktreePlan(threadId);
     const cwd = request.cwd?.trim() || worktreePlan?.worktreePath || thread.sdkCwd || thread.workspacePath;
+    const permissionWorkspacePath = worktreePlan?.worktreePath || cwd;
     const runtimeConfig = ensureThreadRuntimeConfig(thread).runtimeConfig;
     const agentRegistry = resolveAgentRuntimeConfigForThread(thread);
     const bashReviewMode = runtimeConfig?.bashReviewMode ?? "always";
     const confirmation = evaluateThreadToolConfirmation({
       command,
       cwd,
-      workspacePath: thread.workspacePath,
+      workspacePath: permissionWorkspacePath,
       confirmationMode: bashReviewMode,
       phaseAllowsExecution:
         runPhase !== "ask" && (runPhase !== "planning" || resolveSessionMode(runtimeConfig) === "agent"),
@@ -22000,11 +24211,12 @@ async function reviewThreadToolApproval(
     message: line.message,
   }));
   const worktreePath = activeRunRuntimeState.worktreePlan(threadId)?.worktreePath;
+  const permissionWorkspacePath = worktreePath ?? thread.workspacePath;
   const hostEvidence = await collectApprovalHostEvidence({
     toolName: tool.toolName,
     toolInput: tool.toolInput,
     cwd: request.cwd,
-    workspacePath: thread.workspacePath,
+    workspacePath: permissionWorkspacePath,
     ...(worktreePath ? { worktreePath } : {}),
     ...(tool.sdkHints ? { sdkHints: tool.sdkHints } : {}),
   });
@@ -22014,7 +24226,7 @@ async function reviewThreadToolApproval(
     toolName: tool.toolName,
     toolInput: tool.toolInput,
     cwd: request.cwd,
-    workspacePath: thread.workspacePath,
+    workspacePath: permissionWorkspacePath,
     reason: request.reason,
     riskScore: request.riskScore,
     riskLevel: request.riskLevel,
@@ -22035,14 +24247,13 @@ async function reviewThreadToolApproval(
       policyMatches: built.policyMatches,
     };
   }
+  const globalProxyUrl = resolveOutboundProxyUrl(proxyBridgeSettingsStore.get());
   const review = await reviewEcoApproval({
     route,
     envelope: built.envelope,
     serializedEnvelope: built.serialized,
     locale: currentAppLocale(),
-    ...(proxyBridgeSettingsStore.get().upstreamProxyUrl
-      ? { globalProxyUrl: proxyBridgeSettingsStore.get().upstreamProxyUrl! }
-      : {}),
+    ...(globalProxyUrl ? { globalProxyUrl } : {}),
   });
   logUpstream("eco-approval-review-result", {
     threadId,
@@ -22144,6 +24355,12 @@ function isClarificationSubmitPayload(value: unknown): value is ClarificationSub
     typeof payload.toolUseId === "string" &&
     payload.toolUseId.trim().length > 0 &&
     Array.isArray(payload.selections) &&
+    payload.selections.every((row) => Array.isArray(row) && row.every((item) => typeof item === "string")) &&
+    (payload.customInputIndices === undefined ||
+      (Array.isArray(payload.customInputIndices) &&
+        payload.customInputIndices.every((index) => Number.isSafeInteger(index) && index >= 0))) &&
+    (payload.attachments === undefined ||
+      (Array.isArray(payload.attachments) && payload.attachments.every(isPromptImageAttachmentRecord))) &&
     Number.isSafeInteger(payload.expectedHistoryRevision) &&
     payload.expectedHistoryRevision >= 0
   );
@@ -22225,6 +24442,7 @@ function isBashApprovalGranted(
 }
 
 function emitSettingsUpdated(): void {
+  moriAssistantHost?.service.capabilitiesChanged();
   const { digest } = computeGlobalSettingsDigest({
     modelSettings: getModelSettingsSnapshot(),
     workflowSettings: workflowSettingsStore.get(),
@@ -22235,7 +24453,7 @@ function emitSettingsUpdated(): void {
     message: "Model provider settings saved.",
     settingsDigest: digest,
   });
-  scheduleCodexGlobalRuntimeRefresh();
+  scheduleCodexGlobalRuntimeRefresh("settings_updated");
 }
 
 const lastConnectionErrorEmitByThread = new Map<string, { at: number; message: string }>();
@@ -22384,6 +24602,10 @@ function startRuntimeProxy(
     const threadId = context?.threadId?.trim();
     const runAttemptId = context?.runAttemptId?.trim() || proxyThreadOptions?.runAttemptId?.trim();
     const options: AnthropicProxyStartOptions = {
+      ...(threadId ? { resolveRequestRole: (headers: Headers) => {
+        const agentId = headers.get("x-claude-code-agent-id")?.trim() || headers.get("x-eco-agent-id")?.trim();
+        return agentId ? subagentMetricsRegistry.roleForAgentId(threadId, agentId) : undefined;
+      } } : {}),
       ...(threadId && { threadId }),
       ...(runAttemptId && { runAttemptId }),
       ...(upstreamUserAgent && { upstreamUserAgent }),

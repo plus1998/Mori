@@ -1,6 +1,8 @@
 import type { BillingUsageSource } from "../shared/ipc";
 import type { UsageLedgerSource } from "./usage-ledger";
 
+const ANTIGRAVITY_FIRST_SOURCE_PRIORITY = ["antigravity", "proxy", "sdk", "codex", "pi"] as const;
+
 export const DEFAULT_BILLING_SOURCE_PRIORITY: readonly BillingUsageSource[] = ["sdk", "proxy", "codex", "pi"];
 export const PROXY_FIRST_BILLING_SOURCE_PRIORITY: readonly BillingUsageSource[] = [
   "proxy",
@@ -39,6 +41,7 @@ export const PI_FIRST_LEDGER_SOURCE_PRIORITY: readonly UsageLedgerSource[] = ["p
 export function resolveBillingSourcePriority(
   sourceBreakdown: Partial<Record<BillingUsageSource, unknown>>,
 ): readonly BillingUsageSource[] {
+  if (sourceBreakdown.antigravity) return ANTIGRAVITY_FIRST_SOURCE_PRIORITY;
   return sourceBreakdown.pi
     ? PI_FIRST_BILLING_SOURCE_PRIORITY
     : sourceBreakdown.codex
@@ -51,6 +54,7 @@ export function resolveBillingSourcePriority(
 export function resolveLedgerSourcePriority(
   sourceBreakdown: Partial<Record<UsageLedgerSource, unknown>>,
 ): readonly UsageLedgerSource[] {
+  if (sourceBreakdown.antigravity) return ANTIGRAVITY_FIRST_SOURCE_PRIORITY;
   return sourceBreakdown.pi
     ? PI_FIRST_LEDGER_SOURCE_PRIORITY
     : sourceBreakdown.codex

@@ -1,5 +1,6 @@
+import { listCodexModelCatalog } from "./codex-model-list.js";
 import path from "node:path";
-import { type AgentEvent, createAgentEvent } from "../../shared/src";
+import { type AgentEvent, createAgentEvent, isCompactCommand } from "../../shared/src";
 import {
   type CodexAppServerClient,
   type CodexAppServerNotificationHandler,
@@ -74,6 +75,7 @@ export interface CodexThreadStartResult {
     id: string;
     ephemeral?: boolean;
     path?: string | null;
+    name?: string | null;
   };
 }
 
@@ -89,6 +91,7 @@ export interface CodexTurnStartParams {
   model: string;
   /** Top-level reasoning override; persists for subsequent turns on the thread. */
   effort?: CodexTurnReasoningEffort;
+  serviceTier?: "fast" | "ultrafast" | "default";
   /** Codex Settings.model is required whenever collaborationMode is sent. */
   collaborationMode: CodexCollaborationMode;
   sandboxPolicy: CodexAppServerSandboxPolicy;
@@ -114,11 +117,24 @@ export interface CodexAppServerDriverOptions {
   /** Reapplied on both thread/start and thread/resume. */
   threadConfig?: Record<string, unknown>;
   existingCodexThreadId?: string;
+  forkOnProviderChange?: boolean;
   /** Exact immutable role config is known to own the existing child on this client. */
   threadConfigAlreadyApplied?: boolean;
   onThreadMapped?: (ecoThreadId: string, codexThreadId: string) => void;
+  /** Reports the native rollout JSONL path for a started or resumed thread. */
+  onThreadRolloutPath?: (input: {
+    ecoThreadId: string;
+    codexThreadId: string;
+    rolloutPath: string;
+  }) => void;
+  onThreadName?: (ecoThreadId: string, codexThreadId: string, name: string) => void;
   /** Fires as soon as turn/start returns a turn id (before tools run). */
-  onTurnBound?: (input: { ecoThreadId: string; codexThreadId: string; turnId: string }) => void;
+  onTurnBound?: (input: {
+    ecoThreadId: string;
+    codexThreadId: string;
+    turnId: string;
+    client: CodexAppServerClient;
+  }) => void;
   /**
    * Mid-turn lifecycle: closeIngress should run before the driver drops the active turn
    * so in-flight turn/steer can finish; onTurnClosed clears product ports afterward.
@@ -182,10 +198,11 @@ export class CodexAppServerDriver implements AgentRuntimeDriver {
   private readonly threadConfig: Record<string, unknown> | undefined;
   private readonly existingCodexThreadId: string | undefined;
   private readonly threadConfigAlreadyApplied: boolean;
+  private readonly forkOnProviderChange: boolean;
   private readonly onThreadMapped: ((ecoThreadId: string, codexThreadId: string) => void) | undefined;
-  private readonly onTurnBound:
-    | ((input: { ecoThreadId: string; codexThreadId: string; turnId: string }) => void)
-    | undefined;
+  private readonly onThreadRolloutPath: CodexAppServerDriverOptions["onThreadRolloutPath"];
+  private readonly onThreadName: CodexAppServerDriverOptions["onThreadName"];
+  private readonly onTurnBound: CodexAppServerDriverOptions["onTurnBound"];
   private readonly onTurnClosing:
     | ((input: { ecoThreadId: string; codexThreadId: string; turnId?: string }) => void | Promise<void>)
     | undefined;
@@ -210,7 +227,10 @@ export class CodexAppServerDriver implements AgentRuntimeDriver {
     this.threadConfig = options.threadConfig;
     this.existingCodexThreadId = options.existingCodexThreadId;
     this.threadConfigAlreadyApplied = options.threadConfigAlreadyApplied ?? false;
+    this.forkOnProviderChange = options.forkOnProviderChange === true;
     this.onThreadMapped = options.onThreadMapped;
+    this.onThreadRolloutPath = options.onThreadRolloutPath;
+    this.onThreadName = options.onThreadName;
     this.onTurnBound = options.onTurnBound;
     this.onTurnClosing = options.onTurnClosing;
     this.onTurnClosed = options.onTurnClosed;
@@ -257,11 +277,19 @@ export class CodexAppServerDriver implements AgentRuntimeDriver {
     });
   }
 
+  async *compactSession(input: AgentRuntimeRunInput): AsyncIterable<AgentEvent> {
+    yield* this.executeTurn({ ...input, prompt: "/compact" });
+  }
+
   async *runContinuation(
     input: AgentRuntimeRunInput,
     mode: "planning" | "execution" | "ask",
     planning?: EcoPlanningContext,
   ): AsyncIterable<AgentEvent> {
+    if (isCompactCommand(input.prompt)) {
+      yield* this.compactSession(input);
+      return;
+    }
     if (mode === "execution" && planning) {
       const handoff = buildPlanHandoff(planning.handoffChoice ?? "same_thread", {
         planMarkdown: planning.plan,
@@ -333,17 +361,15 @@ export class CodexAppServerDriver implements AgentRuntimeDriver {
         "ResolvedModelRoute.upstreamModelId is required for Codex turn/start model (ThreadRuntimeConfig modelId; do not use primary.modelId eco alias).",
       );
     }
-    // Built-in OpenAI (auth.json) must be pinned explicitly: config.toml sets a
-    // global `model_provider = "eco_*"` default, so omitting modelProvider would
-    // send the official-subscription route into eco-gateway, which has no
-    // "openai" provider (route miss → 404).
+    // Pin the conversation route explicitly, matching the provider-bound app-server.
+    // Built-in OpenAI uses ChatGPT Login directly, never an eco-gateway alias.
     const isBuiltInOpenAi = ecoProviderId === CODEX_BUILT_IN_OPENAI_PROVIDER_ID;
     const modelProvider = isBuiltInOpenAi
       ? CODEX_BUILT_IN_OPENAI_PROVIDER_ID
       : buildCodexModelProviderSlug(ecoProviderId);
     const codexGatewayModel = isBuiltInOpenAi
       ? turnModel
-      : buildCodexGatewayModelAlias(ecoProviderId, turnModel, route.apiCompat);
+      : buildCodexGatewayModelAlias(ecoProviderId, turnModel, route.apiCompat, route.candidateModelId);
     const cwd = input.worktreePath || input.workspacePath;
     const turnOptions = overrides.turnOptions ?? this.materializeTurnOptions(this.sessionMode);
     const prompt = overrides.prompt?.trim() || input.prompt;
@@ -359,6 +385,19 @@ export class CodexAppServerDriver implements AgentRuntimeDriver {
       ? undefined
       : overrides.existingCodexThreadId?.trim() || this.existingCodexThreadId?.trim();
 
+    const manualCompact = isCompactCommand(input.prompt);
+    if (!manualCompact && route.serviceTier === "ultrafast") {
+      if (!isBuiltInOpenAi) throw new Error("超快模式仅支持 Codex Login。");
+      const models = await listCodexModelCatalog(this.client, { modelProvider: "openai" });
+      if (!models.some((entry) => entry.model === turnModel && entry.supportsUltrafast)) {
+        throw new Error(`当前 Codex Login 账号的模型目录未提供 ${turnModel} 超快模式，请选择标准或快速模式。`);
+      }
+      input.signal.throwIfAborted();
+    }
+    if (manualCompact && !codexThreadId) {
+      throw new Error("/compact 需要已有的 Codex 会话。");
+    }
+
     const turnStartTimeoutMs = resolveCodexTurnStartTimeoutMs();
     let needsContextRecovery = false;
 
@@ -367,6 +406,7 @@ export class CodexAppServerDriver implements AgentRuntimeDriver {
       const resumed = await resumeCodexThread(this.client, {
         threadId: codexThreadId,
         cwd,
+        forkOnProviderChange: this.forkOnProviderChange,
         model: codexGatewayModel,
         ...(modelProvider ? { modelProvider } : {}),
         ...(this.developerInstructions ? { developerInstructions: this.developerInstructions } : {}),
@@ -378,6 +418,14 @@ export class CodexAppServerDriver implements AgentRuntimeDriver {
         signal: input.signal,
       });
       codexThreadId = resumed.thread.id.trim() || codexThreadId;
+      const resumedRolloutPath = resumed.thread.path?.trim();
+      if (resumedRolloutPath) {
+        this.onThreadRolloutPath?.({
+          ecoThreadId: input.threadId,
+          codexThreadId,
+          rolloutPath: resumedRolloutPath,
+        });
+      }
       needsContextRecovery = codexThreadNeedsContextRecovery(resumed.thread);
       if (this.threadConfig) {
         recordAppliedCodexThreadConfig(this.client, codexThreadId, this.threadConfig);
@@ -385,6 +433,7 @@ export class CodexAppServerDriver implements AgentRuntimeDriver {
       // Keep eco↔codex mapping current (resume may refresh the id) and unblock
       // any child events buffered before the parent map was available.
       this.onThreadMapped?.(input.threadId, codexThreadId);
+      if (resumed.thread.name) this.onThreadName?.(input.threadId, codexThreadId, resumed.thread.name);
       yield createAgentEvent({
         id: `${input.threadId}:codex-thread-resumed`,
         threadId: input.threadId,
@@ -408,10 +457,19 @@ export class CodexAppServerDriver implements AgentRuntimeDriver {
         ),
       );
       codexThreadId = thread.thread.id;
+      const startedRolloutPath = thread.thread.path?.trim();
+      if (startedRolloutPath) {
+        this.onThreadRolloutPath?.({
+          ecoThreadId: input.threadId,
+          codexThreadId,
+          rolloutPath: startedRolloutPath,
+        });
+      }
       if (this.threadConfig) {
         recordAppliedCodexThreadConfig(this.client, codexThreadId, this.threadConfig);
       }
       this.onThreadMapped?.(input.threadId, codexThreadId);
+      if (thread.thread.name) this.onThreadName?.(input.threadId, codexThreadId, thread.thread.name);
       yield createAgentEvent({
         id: `${input.threadId}:codex-thread-started`,
         threadId: input.threadId,
@@ -433,6 +491,25 @@ export class CodexAppServerDriver implements AgentRuntimeDriver {
       upstreamModelId: turnModel,
       ...(route.apiCompat && { apiCompat: route.apiCompat }),
     };
+    if (manualCompact) {
+      await compactCodexThreadForRetry(this.client, {
+        threadId: codexThreadId,
+        signal: input.signal,
+        route: routeIdentity,
+        ...(this.turnRouteRegistry ? { registry: this.turnRouteRegistry } : {}),
+        timeoutMs: turnStartTimeoutMs,
+      });
+      input.signal.throwIfAborted();
+      yield createAgentEvent({
+        id: `${input.threadId}:codex-compact-completed`,
+        threadId: input.threadId,
+        agentId: "main",
+        role: "main",
+        type: "agent.completed",
+        payload: { codexThreadId, compacted: true },
+      });
+      return;
+    }
     if (needsContextRecovery) {
       process.stderr.write(
         `[eco-codex] context recovery thread=${codexThreadId} method=thread/compact/start\n`,
@@ -476,6 +553,7 @@ export class CodexAppServerDriver implements AgentRuntimeDriver {
           cwd,
           model: codexGatewayModel,
           ...(effort ? { effort } : {}),
+          ...(isBuiltInOpenAi ? { serviceTier: route.serviceTier ?? "default" } : {}),
           collaborationMode,
           sandboxPolicy: toCodexAppServerSandboxPolicy(turnOptions.sandboxPolicy, turnOptions.networkAccess),
           approvalPolicy: turnOptions.approvalPolicy,
@@ -499,6 +577,7 @@ export class CodexAppServerDriver implements AgentRuntimeDriver {
               ecoThreadId: input.threadId,
               codexThreadId,
               turnId,
+              client: this.client,
             });
           },
         },

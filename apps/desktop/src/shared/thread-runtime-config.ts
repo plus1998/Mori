@@ -7,6 +7,7 @@ import type { BashReviewMode } from "../../../../packages/bash-policy/src";
 import {
   type EcoOrchestrationConfig,
   isOrchestrationSelection,
+  isOrchestrationSelectionDraft,
   isResolvedOrchestrationSnapshot,
   type OrchestrationResourceLookup,
   type OrchestrationSelection,
@@ -26,6 +27,7 @@ import {
 } from "./auxiliary-model";
 import { normalizeBashReviewMode } from "./bash-review-ui";
 import { ECO_AGENT_BROWSER_MCP_SERVER } from "./browser";
+import { withCodexLoginAccount } from "./codex-auth-thread";
 import {
   deriveMcpServersEnabled,
   listEnabledGlobalMcpServerKeys,
@@ -69,6 +71,8 @@ export interface MainAgentModelOverride {
   providerId: string;
   modelId: string;
   thinkingEffort?: ThinkingEffort;
+  /** ChatGPT Login speed preference; standard explicitly clears a previous Fast turn. */
+  serviceTier?: "fast" | "ultrafast" | "default";
   candidateModelId?: string;
 }
 
@@ -81,6 +85,11 @@ export interface MainAgentModelOverride {
 export interface ThreadRuntimeConfig {
   /** Cursor Agent CLI model id; only used when coreKind is acp + acpAgentId cursor. */
   cursorModelId?: string;
+  cursorAccountId?: string;
+  antigravityAccountId?: string;
+  antigravityModelId?: string;
+  antigravityThinkingLevel?: string;
+  antigravityLoginGeneration?: string;
   orchestrationSelection?: OrchestrationSelection;
   resolvedOrchestrationSnapshot?: ResolvedOrchestrationSnapshot;
   mainAgentModelOverride?: MainAgentModelOverride;
@@ -122,7 +131,7 @@ export function hasCompleteOrchestrationSelection(
   if (!selection || !isOrchestrationSelection(selection)) {
     return false;
   }
-  if (!selection.mainAgentConfigId.trim()) {
+  if (!selection.mainAgentConfigId?.trim() && !selection.mainModel) {
     return false;
   }
   if (selection.mainPrompt.mode === "custom_append" && !selection.mainPrompt.promptId.trim()) {
@@ -197,9 +206,11 @@ export function applyMainAgentModelOverride(
       role: "main",
       providerId: applicableOverride.providerId,
       modelId: applicableOverride.modelId,
+      ...(route.accountId ? { accountId: route.accountId } : {}),
       ...(applicableOverride.thinkingEffort !== undefined
         ? { thinkingEffort: applicableOverride.thinkingEffort }
         : {}),
+      ...(applicableOverride.serviceTier ? { serviceTier: applicableOverride.serviceTier } : {}),
       ...(applicableOverride.candidateModelId
         ? { candidateModelId: applicableOverride.candidateModelId }
         : {}),
@@ -215,8 +226,15 @@ function routeFromModelRef(
     role,
     providerId: modelRef.providerId,
     modelId: modelRef.modelId,
+    ...(modelRef.accountId && (role === "main" || modelRef.providerId !== "openai")
+      ? { accountId: modelRef.accountId } : {}),
     ...(modelRef.apiCompat && { apiCompat: modelRef.apiCompat }),
+    ...(modelRef.baseUrl && { baseUrl: modelRef.baseUrl }),
+    ...(modelRef.requestPath !== undefined && { requestPath: modelRef.requestPath }),
+    ...(modelRef.version && { version: modelRef.version }),
+    ...(modelRef.tokenCountMode && { tokenCountMode: modelRef.tokenCountMode }),
     ...(modelRef.thinkingEffort && { thinkingEffort: modelRef.thinkingEffort }),
+    ...(modelRef.serviceTier ? { serviceTier: modelRef.serviceTier } : {}),
     ...(modelRef.modelsDevMapping && { modelsDevMapping: modelRef.modelsDevMapping }),
     ...(modelRef.manualSpec && { manualSpec: modelRef.manualSpec }),
     ...(modelRef.candidateModelId && { candidateModelId: modelRef.candidateModelId }),
@@ -262,13 +280,8 @@ export function isThreadRuntimeConfig(value: unknown): value is ThreadRuntimeCon
   if (!record.subagentEnabled || typeof record.subagentEnabled !== "object") {
     return false;
   }
-  if (
-    record.cursorModelId !== undefined &&
-    (typeof record.cursorModelId !== "string" ||
-      !record.cursorModelId.trim() ||
-      record.cursorModelId.trim().length > 256)
-  ) {
-    return false;
+  for (const id of [record.cursorModelId, record.cursorAccountId, record.antigravityAccountId, record.antigravityModelId, record.antigravityThinkingLevel, record.antigravityLoginGeneration]) {
+    if (id !== undefined && (typeof id !== "string" || !id.trim() || id.trim().length > 256)) return false;
   }
   if (
     record.mainAgentModelOverride !== undefined &&
@@ -293,7 +306,7 @@ export function isThreadRuntimeConfig(value: unknown): value is ThreadRuntimeCon
   }
   if (
     record.orchestrationSelection !== undefined &&
-    !isOrchestrationSelection(record.orchestrationSelection)
+    !isOrchestrationSelectionDraft(record.orchestrationSelection)
   ) {
     return false;
   }
@@ -410,10 +423,7 @@ export function lockThreadRuntimeConfigSnapshotOnContinue(
   );
 }
 
-/** Shared by configuration saves and continuation: global defaults seed new
- * sessions, while an existing session changes models only through its own
- * explicit model override or a different main-agent configuration selection.
- */
+/** Resolve a new selection while preserving an unchanged session snapshot. */
 export function resolveThreadRuntimeConfigUpdate(
   settings: ModelSettingsSnapshot,
   existing: ThreadRuntimeConfig | undefined,
@@ -431,14 +441,52 @@ export function resolveThreadRuntimeConfigUpdate(
   if (!hasCompleteOrchestrationSelection(normalized.orchestrationSelection)) {
     throw new Error("无法物化线程运行时配置：编排组合不完整。");
   }
+  const previous = existing?.resolvedOrchestrationSnapshot;
+  if (previous && !options.refreshSnapshot) {
+    const selection = normalized.orchestrationSelection;
+    const previousSelection = existing.orchestrationSelection ?? previous.selection;
+    const previousModel = previousSelection.mainModel ?? previous.mainAgent.modelRef;
+    const accountId = selection.mainModel?.accountId;
+    if (
+      accountId && previousModel.accountId !== accountId &&
+      previousModel.providerId === "openai" && previous.mainAgent.modelRef.providerId === "openai" &&
+      orchestrationSelectionsEquivalent(selection, { ...previousSelection, mainModel: withCodexLoginAccount(previousModel, accountId) })
+    ) {
+      // Account-only changes keep the frozen main prompt, tools and subagent roster.
+      return {
+        ...normalized,
+        resolvedOrchestrationSnapshot: {
+          ...previous,
+          selection,
+          mainAgent: { ...previous.mainAgent, modelRef: withCodexLoginAccount(previous.mainAgent.modelRef, accountId) },
+        },
+      };
+    }
+  }
   try {
     const materialized = materializeThreadOrchestrationSnapshot(settings, normalized.orchestrationSelection);
-    const previous = existing?.resolvedOrchestrationSnapshot;
+    if (
+      previous && !options.refreshSnapshot &&
+      JSON.stringify(existing?.orchestrationSelection?.subagents)
+        === JSON.stringify(normalized.orchestrationSelection.subagents)
+    ) {
+      // Switching the main model must keep the session's unchanged roster,
+      // including its frozen endpoints, instead of importing global edits.
+      materialized.resolvedOrchestrationSnapshot.agents = structuredClone(previous.agents);
+      materialized.resolvedOrchestrationSnapshot.strategy = structuredClone(previous.strategy);
+      if (previous.subagentOrchestrationDisplayName !== undefined) {
+        materialized.resolvedOrchestrationSnapshot.subagentOrchestrationDisplayName = previous.subagentOrchestrationDisplayName;
+      } else {
+        delete materialized.resolvedOrchestrationSnapshot.subagentOrchestrationDisplayName;
+      }
+    }
     if (
       previous &&
       !options.refreshSnapshot &&
-      existing?.orchestrationSelection?.mainAgentConfigId ===
-        normalized.orchestrationSelection.mainAgentConfigId
+      orchestrationSelectionsHaveSameMainModel(
+        existing?.orchestrationSelection,
+        normalized.orchestrationSelection,
+      )
     ) {
       // Selecting a prompt or subagent roster must not also import a newly
       // remembered global model from the unchanged main-agent template.
@@ -450,6 +498,17 @@ export function resolveThreadRuntimeConfigUpdate(
   } catch (error) {
     throw new Error(`无法物化线程运行时配置：${error instanceof Error ? error.message : String(error)}`);
   }
+}
+
+function orchestrationSelectionsHaveSameMainModel(
+  left: OrchestrationSelection | undefined,
+  right: OrchestrationSelection,
+): boolean {
+  if (left?.mainModel || right.mainModel) {
+    return Boolean(left?.mainModel && right.mainModel &&
+      JSON.stringify(left.mainModel) === JSON.stringify(right.mainModel));
+  }
+  return left?.mainAgentConfigId === right.mainAgentConfigId;
 }
 
 export function normalizeThreadRuntimeConfig(config: ThreadRuntimeConfig): ThreadRuntimeConfig {
@@ -469,10 +528,21 @@ export function normalizeThreadRuntimeConfig(config: ThreadRuntimeConfig): Threa
   const approvalModel = normalizeApprovalModelSelection(config.approvalModel);
   const visionModel = normalizeVisionModelSelection(config.visionModel);
   return {
+    ...(config.antigravityAccountId ? { antigravityAccountId: config.antigravityAccountId } : {}),
+    ...(typeof config.antigravityModelId === "string" && config.antigravityModelId.trim()
+      ? { antigravityModelId: config.antigravityModelId.trim().slice(0, 256) }
+      : {}),
+    ...(config.antigravityModelId && typeof config.antigravityThinkingLevel === "string" && config.antigravityThinkingLevel.trim()
+      ? { antigravityThinkingLevel: config.antigravityThinkingLevel.trim().slice(0, 256) }
+      : {}),
+    ...(config.antigravityLoginGeneration ? { antigravityLoginGeneration: config.antigravityLoginGeneration } : {}),
+    ...(typeof config.cursorAccountId === "string" && config.cursorAccountId.trim()
+      ? { cursorAccountId: config.cursorAccountId.trim().slice(0, 256) }
+      : {}),
     ...(typeof config.cursorModelId === "string" && config.cursorModelId.trim()
       ? { cursorModelId: config.cursorModelId.trim().slice(0, 256) }
       : {}),
-    ...(config.orchestrationSelection && isOrchestrationSelection(config.orchestrationSelection)
+    ...(config.orchestrationSelection && isOrchestrationSelectionDraft(config.orchestrationSelection)
       ? { orchestrationSelection: normalizeOrchestrationSelection(config.orchestrationSelection) }
       : {}),
     ...(config.resolvedOrchestrationSnapshot &&
@@ -535,6 +605,10 @@ export function resolveThreadRuntimeMcpServerKeys(input: {
 
 export function buildAcpThreadRuntimeConfig(input?: {
   cursorModelId?: string;
+  cursorAccountId?: string;
+  antigravityAccountId?: string;
+  antigravityModelId?: string;
+  antigravityThinkingLevel?: string;
   sessionMode?: SessionMode;
   bashReviewMode?: BashReviewMode;
   subagentEnabled?: SubagentEnabledSettings;
@@ -545,6 +619,7 @@ export function buildAcpThreadRuntimeConfig(input?: {
   integrationsEnabled?: IntegrationsEnabledSettings;
   skillsEnabled?: SkillsEnabledSettings;
 }): ThreadRuntimeConfig {
+  const cursorAccountId = input?.cursorAccountId?.trim().slice(0, 256);
   const cursorModelId =
     typeof input?.cursorModelId === "string" ? input.cursorModelId.trim().slice(0, 256) : "";
   const auxiliaryModel = normalizeAuxiliaryModelSelection(input?.auxiliaryModel);
@@ -555,6 +630,10 @@ export function buildAcpThreadRuntimeConfig(input?: {
   const skillsEnabled = normalizeSkillsEnabled(input?.skillsEnabled);
   return {
     ...(cursorModelId ? { cursorModelId } : {}),
+    ...(cursorAccountId ? { cursorAccountId } : {}),
+    ...(input?.antigravityAccountId ? { antigravityAccountId: input.antigravityAccountId } : {}),
+    ...(input?.antigravityModelId ? { antigravityModelId: input.antigravityModelId } : {}),
+    ...(input?.antigravityModelId && input.antigravityThinkingLevel ? { antigravityThinkingLevel: input.antigravityThinkingLevel } : {}),
     subagentEnabled: input?.subagentEnabled ?? defaultSubagentAvailability(),
     sessionMode: normalizeSessionMode(input?.sessionMode),
     bashReviewMode: input?.bashReviewMode ?? "always",
@@ -761,8 +840,9 @@ function normalizeOrchestrationSelection(selection: OrchestrationSelection): Orc
               : "",
         };
   return {
-    mainAgentConfigId:
-      typeof selection.mainAgentConfigId === "string" ? selection.mainAgentConfigId.trim() : "",
+    ...(selection.mainAgentConfigId?.trim()
+      ? { mainAgentConfigId: selection.mainAgentConfigId.trim() } : {}),
+    ...(selection.mainModel ? { mainModel: { ...selection.mainModel } } : {}),
     mainPrompt,
     subagents,
   };
@@ -782,6 +862,8 @@ export function isMainAgentModelOverride(value: unknown): value is MainAgentMode
     Boolean(record.providerId.trim()) &&
     typeof record.modelId === "string" &&
     Boolean(record.modelId.trim()) &&
+    (record.serviceTier === undefined || record.providerId === "openai" &&
+      (record.serviceTier === "fast" || record.serviceTier === "ultrafast" || record.serviceTier === "default")) &&
     (record.thinkingEffort === undefined ||
       (typeof record.thinkingEffort === "string" && isThinkingEffort(record.thinkingEffort))) &&
     (record.candidateModelId === undefined || typeof record.candidateModelId === "string")
@@ -794,6 +876,7 @@ export function normalizeMainAgentModelOverride(override: MainAgentModelOverride
     providerId: override.providerId.trim(),
     modelId: override.modelId.trim(),
     ...(override.thinkingEffort !== undefined ? { thinkingEffort: override.thinkingEffort } : {}),
+    ...(override.serviceTier ? { serviceTier: override.serviceTier } : {}),
     ...(candidateModelId ? { candidateModelId } : {}),
   };
 }

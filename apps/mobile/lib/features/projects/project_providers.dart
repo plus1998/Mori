@@ -166,6 +166,7 @@ Future<void> refreshProjectsAndThreads(WidgetRef ref) async {
   }
   ref.invalidate(projectWorkspaceContextProvider);
   ref.invalidate(threadAttentionProvider);
+  ref.invalidate(multiAgentsSnapshotProvider);
   ref.invalidate(modelSettingsProvider);
   ref.invalidate(workflowSettingsProvider);
   ref.invalidate(integrationAvailabilityProvider);
@@ -183,6 +184,7 @@ void resetDesktopScopedProviders(ProviderInvalidator invalidate) {
   invalidate(threadListPageMetadataProvider);
   invalidate(projectWorkspaceContextProvider);
   invalidate(threadAttentionProvider);
+  invalidate(multiAgentsSnapshotProvider);
   invalidate(modelSettingsProvider);
   invalidate(workflowSettingsProvider);
   invalidate(integrationAvailabilityProvider);

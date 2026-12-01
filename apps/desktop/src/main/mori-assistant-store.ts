@@ -8,6 +8,8 @@ import {
   type MoriAssistantSettings,
   type MoriAssistantState,
 } from "../shared/mori-assistant";
+import { MORI_PET_ANIMATIONS } from "../shared/mori-pet";
+import { DEFAULT_MORI_PET_ACTIONS } from "../shared/mori-pet-actions";
 
 export function parseAssistantSettings(value: unknown): MoriAssistantSettings {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("助手配置无效。");
@@ -35,6 +37,18 @@ export function parseAssistantSettings(value: unknown): MoriAssistantSettings {
     throw new Error("启用助手前请选择自定义模型服务商。");
   if (result.petKey && !/^(codex|codex-home|mori):[^/\\]+$/.test(result.petKey))
     throw new Error("宠物标识无效。");
+  if (result.avatar !== null) {
+    const avatar = result.avatar;
+    if (!avatar || typeof avatar !== "object" || Array.isArray(avatar) ||
+      typeof avatar.petKey !== "string" ||
+      (avatar.petKey !== "builtin:mori" && !/^(codex|codex-home|mori):[^/\\]+$/.test(avatar.petKey)) ||
+      typeof avatar.animation !== "string" || !Object.hasOwn(MORI_PET_ANIMATIONS, avatar.animation) ||
+      !Number.isInteger(avatar.frame) || avatar.frame < 0 ||
+      avatar.frame >= MORI_PET_ANIMATIONS[avatar.animation].durations.length ||
+      !Number.isFinite(avatar.zoom) || avatar.zoom < 1 || avatar.zoom > 2.5)
+      throw new Error("助手头像设置无效。");
+    result.avatar = { petKey: avatar.petKey, animation: avatar.animation, frame: avatar.frame, zoom: avatar.zoom };
+  }
   if (!result.petSizes || typeof result.petSizes !== "object" || Array.isArray(result.petSizes))
     throw new Error("宠物大小设置无效。");
   for (const [key, size] of Object.entries(result.petSizes)) {
@@ -46,6 +60,25 @@ export function parseAssistantSettings(value: unknown): MoriAssistantSettings {
     )
       throw new Error("宠物大小设置无效。");
   }
+  if (!result.petActions || typeof result.petActions !== "object" || Array.isArray(result.petActions))
+    throw new Error("宠物动作设置无效。");
+  for (const [key, actions] of Object.entries(result.petActions)) {
+    if (
+      (key !== "builtin:mori" && !/^(codex|codex-home|mori):[^/\\]+$/.test(key)) ||
+      !actions ||
+      typeof actions !== "object" ||
+      Array.isArray(actions)
+    )
+      throw new Error("宠物动作设置无效。");
+    for (const [state, action] of Object.entries(actions)) {
+      if (
+        !Object.hasOwn(DEFAULT_MORI_PET_ACTIONS, state) ||
+        typeof action !== "string" ||
+        !(Object.hasOwn(MORI_PET_ANIMATIONS, action) || (state === "looking" && action === "look"))
+      )
+        throw new Error("宠物动作设置无效。");
+    }
+  }
   if (result.instructions.length > 20_000) throw new Error("助手指令不能超过 20000 个字符。");
   if (!["low", "medium", "high"].includes(result.reasoningEffort)) throw new Error("助手思考强度无效。");
   if (
@@ -54,6 +87,21 @@ export function parseAssistantSettings(value: unknown): MoriAssistantSettings {
   )
     throw new Error("助手账号列表无效。");
   result.accountIds = [...new Set(result.accountIds)];
+  if (!Array.isArray(result.mcpServerIds) || result.mcpServerIds.some(id => typeof id !== "string" || !id.trim()))
+    throw new Error("助手 MCP 列表无效。");
+  result.mcpServerIds = [...new Set(result.mcpServerIds.map(id => id.trim()))];
+  if (!result.mcpApprovalModes || typeof result.mcpApprovalModes !== "object" || Array.isArray(result.mcpApprovalModes))
+    throw new Error("助手 MCP 调用权限无效。");
+  for (const [id, mode] of Object.entries(result.mcpApprovalModes)) {
+    if (!id.trim() || (mode !== "always_ask" && mode !== "always_allow"))
+      throw new Error("助手 MCP 调用权限无效。");
+  }
+  result.mcpApprovalModes = Object.fromEntries(
+    Object.entries(result.mcpApprovalModes).filter(([id]) => result.mcpServerIds.includes(id)),
+  );
+  if (!Array.isArray(result.skillKeys) || result.skillKeys.some(key => typeof key !== "string" || !key.trim()))
+    throw new Error("助手 Skills 列表无效。");
+  result.skillKeys = [...new Set(result.skillKeys.map(key => key.trim()))];
   // Return only known fields. Secrets and runtime state never enter exported settings.
   return Object.fromEntries(
     Object.keys(defaults).map((key) => [key, result[key as keyof MoriAssistantSettings]]),
@@ -64,7 +112,7 @@ export function parseAssistantSettings(value: unknown): MoriAssistantSettings {
 export class MoriAssistantStore {
   state: MoriAssistantState = {
     version: 1,
-    settings: { ...DEFAULT_MORI_ASSISTANT_SETTINGS, accountIds: [] },
+    settings: { ...DEFAULT_MORI_ASSISTANT_SETTINGS, accountIds: [], mcpServerIds: [], mcpApprovalModes: {}, skillKeys: [] },
     sessions: [],
     draft: "",
     taskIds: [],
@@ -90,6 +138,10 @@ export class MoriAssistantStore {
       !value.sourceByMessage
     )
       throw new Error("助手状态文件无效，原文件已保留。");
+    if (value.wechatCompletionReceipts !== undefined &&
+      (!value.wechatCompletionReceipts || typeof value.wechatCompletionReceipts !== "object" ||
+        Array.isArray(value.wechatCompletionReceipts) || Object.values(value.wechatCompletionReceipts).some(id => typeof id !== "string")))
+      throw new Error("微信完工通知回执无效，原文件已保留。");
     this.state = { ...value, settings: parseAssistantSettings(value.settings) };
     // Older versions exposed a task project preference. Mori's own workspace is managed locally.
     if (Object.hasOwn(value.settings, "defaultProject")) await this.save();

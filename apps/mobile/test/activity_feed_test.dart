@@ -1117,7 +1117,7 @@ void main() {
       final l10n = lookupAppLocalizations(const Locale('zh'));
       expect(
         formatToolDisplayLabel(
-          'mcp__eco_agent_browser__agent_browser_click',
+          'mcp__mori_agent_browser__agent_browser_click',
           null,
           l10n,
         ),
@@ -1125,7 +1125,7 @@ void main() {
       );
       expect(
         formatToolDisplayLabel(
-          'mcp__eco_image_generation__create_image',
+          'mcp__mori_image_generation__create_image',
           null,
           l10n,
         ),
@@ -1140,11 +1140,11 @@ void main() {
         '打开网页',
       );
       expect(
-        iconForToolName('mcp__eco_agent_browser__agent_browser_click'),
+        iconForToolName('mcp__mori_agent_browser__agent_browser_click'),
         ActivityActionIcon.browser,
       );
       expect(
-        iconForToolName('mcp__eco_image_generation__create_image'),
+        iconForToolName('mcp__mori_image_generation__create_image'),
         ActivityActionIcon.image,
       );
     },
@@ -2462,85 +2462,107 @@ void main() {
     expect(turn.finalOutput?.text, '全部完成。');
   });
 
-  test(
-    'mid-turn user prompt splits same attempt so steered output appears after the prompt',
-    () {
-      final feed = buildActivityFeed(
-        threadPrompt: '',
-        threadId: 't1',
-        runProjection: const ThreadRunProjectionSnapshot(
+  for (final interrupted in [false, true]) {
+    test(
+      interrupted
+          ? 'cancelled output stays before a steer with the same timestamp'
+          : 'mid-turn user prompt splits the attempt and places new output after the prompt',
+      () {
+        final feed = buildActivityFeed(
+          threadPrompt: '',
           threadId: 't1',
-          status: 'completed',
-          generatedAt: '2026-01-01T00:00:26.000Z',
-          sourceEventCount: 4,
-          agents: [],
-          attempts: [
-            ThreadRunProjectionAttempt(
-              attemptId: 'attempt-1',
-              phase: 'execution',
-              retryIndex: 0,
-              status: 'completed',
-              startedAt: '2026-01-01T00:00:01.000Z',
-              endedAt: '2026-01-01T00:00:26.000Z',
-            ),
-          ],
-          timeline: [
-            ThreadRunProjectionTimelineItem(
-              id: 'user-1',
-              sequence: 1,
-              eventType: 'thread.status',
-              scope: 'main',
-              role: 'user',
-              text: '你能用浏览器吗？',
-              at: '2026-01-01T00:00:00.500Z',
-              metadata: {'liveType': 'thread.user_prompt'},
-            ),
-            ThreadRunProjectionTimelineItem(
-              id: 'first-final',
-              sequence: 3,
-              eventType: 'message.final',
-              scope: 'main',
-              role: 'main',
-              runAttemptId: 'attempt-1',
-              text: '可以，内置浏览器能打开网页。',
-              at: '2026-01-01T00:00:05.000Z',
-            ),
-            ThreadRunProjectionTimelineItem(
-              id: 'user-mid',
-              sequence: 10,
-              eventType: 'thread.status',
-              scope: 'main',
-              role: 'user',
-              text: '可以打开Baidu.com吗',
-              at: '2026-01-01T00:00:20.000Z',
-              metadata: {'liveType': 'thread.user_prompt'},
-            ),
-            ThreadRunProjectionTimelineItem(
-              id: 'steer-final',
-              sequence: 12,
-              eventType: 'message.final',
-              scope: 'main',
-              role: 'main',
-              runAttemptId: 'attempt-1',
-              text: '好的，我来打开百度。',
-              at: '2026-01-01T00:00:25.000Z',
-            ),
-          ],
-        ),
-      );
+          runProjection: ThreadRunProjectionSnapshot(
+            threadId: 't1',
+            status: 'completed',
+            generatedAt: '2026-01-01T00:00:26.000Z',
+            sourceEventCount: 4,
+            agents: [],
+            attempts: const [
+              ThreadRunProjectionAttempt(
+                attemptId: 'attempt-1',
+                phase: 'execution',
+                retryIndex: 0,
+                status: 'completed',
+                startedAt: '2026-01-01T00:00:01.000Z',
+                endedAt: '2026-01-01T00:00:26.000Z',
+              ),
+            ],
+            timeline: [
+              ThreadRunProjectionTimelineItem(
+                id: 'user-1',
+                sequence: 1,
+                eventType: 'thread.status',
+                scope: 'main',
+                role: 'user',
+                text: '你能用浏览器吗？',
+                at: '2026-01-01T00:00:00.500Z',
+                metadata: {'liveType': 'thread.user_prompt'},
+              ),
+              ThreadRunProjectionTimelineItem(
+                id: 'first-final',
+                sequence: interrupted ? 11 : 3,
+                eventType: 'message.final',
+                scope: 'main',
+                role: 'main',
+                runAttemptId: 'attempt-1',
+                text: '可以，内置浏览器能打开网页。',
+                at: interrupted
+                    ? '2026-01-01T00:00:20.000Z'
+                    : '2026-01-01T00:00:05.000Z',
+                metadata: interrupted
+                    ? const {'v2': true, 'conversationV2Status': 'cancelled'}
+                    : null,
+              ),
+              ThreadRunProjectionTimelineItem(
+                id: 'user-mid',
+                sequence: 10,
+                eventType: 'thread.status',
+                scope: 'main',
+                role: 'user',
+                text: '可以打开Baidu.com吗',
+                at: '2026-01-01T00:00:20.000Z',
+                metadata: {
+                  'liveType': 'thread.user_prompt',
+                  if (interrupted) 'v2': true,
+                  if (interrupted) 'conversationV2VersionSeq': 12,
+                },
+              ),
+              ThreadRunProjectionTimelineItem(
+                id: 'steer-final',
+                sequence: 13,
+                eventType: 'message.final',
+                scope: 'main',
+                role: 'main',
+                runAttemptId: 'attempt-1',
+                text: '好的，我来打开百度。',
+                at: interrupted
+                    ? '2026-01-01T00:00:20.000Z'
+                    : '2026-01-01T00:00:25.000Z',
+              ),
+            ],
+          ),
+        );
 
-      expect(feed.map((entry) => entry.kind).toList(), [
-        ActivityFeedKind.user,
-        ActivityFeedKind.turn,
-        ActivityFeedKind.user,
-        ActivityFeedKind.turn,
-      ]);
-      expect(feed[0].text, '你能用浏览器吗？');
-      expect(feed[2].text, '可以打开Baidu.com吗');
-      expect(feed[1].finalOutput?.text, '可以，内置浏览器能打开网页。');
-      expect(feed[3].finalOutput?.text, '好的，我来打开百度。');
-    },
-  );
+        expect(feed.map((entry) => entry.kind).toList(), [
+          ActivityFeedKind.user,
+          ActivityFeedKind.turn,
+          ActivityFeedKind.user,
+          ActivityFeedKind.turn,
+        ]);
+        expect(feed[0].text, '你能用浏览器吗？');
+        expect(feed[2].text, '可以打开Baidu.com吗');
+        if (interrupted) {
+          expect(feed[1].finalOutput, isNull);
+          final oldOutput = feed[1].processEntries.single;
+          expect(oldOutput.text, '可以，内置浏览器能打开网页。');
+          expect(oldOutput.streaming, isFalse);
+        } else {
+          expect(feed[1].finalOutput?.text, '可以，内置浏览器能打开网页。');
+        }
+        expect(feed[3].finalOutput?.text, '好的，我来打开百度。');
+      },
+    );
+  }
 
   testWidgets(
     'mid-turn prompts show one running heading and keep subsequent output visible',
@@ -3616,7 +3638,7 @@ void main() {
     expect(grouped.single.id, 'action-group:read-1');
   });
 
-  test('projects imageView as an independent entry beside tool groups', () {
+  test('projects imageView alongside other tools in one group', () {
     final feed = buildActivityFeed(
       threadPrompt: '',
       threadId: 't1',
@@ -3664,12 +3686,16 @@ void main() {
       ),
     );
 
-    expect(feed, hasLength(2));
-    expect(feed.first.kind, ActivityFeedKind.imageView);
-    expect(feed.first.imageView?.path, '/tmp/preview.png');
-    expect(feed.first.imageView?.eventId, 'image-item');
-    expect(feed.last.kind, ActivityFeedKind.actionGroup);
-    expect(feed.last.actionChildren.single.toolName, 'Read');
+    expect(feed, hasLength(1));
+    expect(feed.single.kind, ActivityFeedKind.actionGroup);
+    expect(feed.single.actionChildren, hasLength(2));
+    expect(feed.single.actionChildren.first.kind, ActivityFeedKind.imageView);
+    expect(
+      feed.single.actionChildren.first.imageView?.path,
+      '/tmp/preview.png',
+    );
+    expect(feed.single.actionChildren.first.imageView?.eventId, 'image-item');
+    expect(feed.single.actionChildren.last.toolName, 'Read');
   });
 
   test('PI mcp search metadata classifies as mcpSearch', () {
@@ -3708,7 +3734,7 @@ void main() {
     expect(feed.single.text, isNot(contains('调用了 MCP 工具')));
   });
 
-  test('projects eco_image_view MCP imageView as an independent entry', () {
+  test('projects mori_image_view MCP imageView into the tool group', () {
     final feed = buildActivityFeed(
       threadPrompt: '',
       threadId: 't1',
@@ -3725,11 +3751,11 @@ void main() {
             sequence: 1,
             eventType: 'tool.completed',
             scope: 'main',
-            text: 'Tool: mcp__eco_image_view__view_image · /tmp/preview.png',
+            text: 'Tool: mcp__mori_image_view__view_image · /tmp/preview.png',
             at: '2026-01-01T00:00:01.000Z',
             metadata: {
               'tool': {
-                'name': 'mcp__eco_image_view__view_image',
+                'name': 'mcp__mori_image_view__view_image',
                 'toolUseId': 'eco-image-tool-1',
                 'status': 'completed',
                 'imageView': {'path': '/tmp/preview.png'},
@@ -3756,12 +3782,19 @@ void main() {
       ),
     );
 
-    expect(feed, hasLength(2));
-    expect(feed.first.kind, ActivityFeedKind.imageView);
-    expect(feed.first.imageView?.path, '/tmp/preview.png');
-    expect(feed.first.imageView?.eventId, 'eco-image-item');
-    expect(feed.last.kind, ActivityFeedKind.actionGroup);
-    expect(feed.last.actionChildren.single.toolName, 'Read');
+    expect(feed, hasLength(1));
+    expect(feed.single.kind, ActivityFeedKind.actionGroup);
+    expect(feed.single.actionChildren, hasLength(2));
+    expect(feed.single.actionChildren.first.kind, ActivityFeedKind.imageView);
+    expect(
+      feed.single.actionChildren.first.imageView?.path,
+      '/tmp/preview.png',
+    );
+    expect(
+      feed.single.actionChildren.first.imageView?.eventId,
+      'eco-image-item',
+    );
+    expect(feed.single.actionChildren.last.toolName, 'Read');
   });
 
   test('upgrades persisted unprojected imageView records', () {
@@ -3795,10 +3828,97 @@ void main() {
     );
 
     expect(feed, hasLength(1));
-    expect(feed.single.kind, ActivityFeedKind.imageView);
-    expect(feed.single.imageView?.path, '/tmp/legacy.png');
-    expect(feed.single.imageView?.eventId, 'legacy-image-item');
+    expect(feed.single.kind, ActivityFeedKind.actionGroup);
+    expect(feed.single.actionChildren.single.kind, ActivityFeedKind.imageView);
+    expect(
+      feed.single.actionChildren.single.imageView?.path,
+      '/tmp/legacy.png',
+    );
+    expect(
+      feed.single.actionChildren.single.imageView?.eventId,
+      'legacy-image-item',
+    );
   });
+
+  test('image views join adjacent tools and narrative ends the group', () {
+    final grouped = groupActivityFeedActionEntries(const [
+      _imageViewFeedEntry,
+      ActivityFeedEntry(
+        id: 'command-after-image',
+        kind: ActivityFeedKind.action,
+        toolName: 'Bash',
+        text: 'pwd',
+        lifecycle: ToolActionLifecycle.completed,
+      ),
+      ActivityFeedEntry(
+        id: 'message-after-tools',
+        kind: ActivityFeedKind.assistant,
+        text: '继续处理',
+      ),
+      _imageViewFeedEntry,
+    ]);
+    expect(grouped.map((entry) => entry.kind), [
+      ActivityFeedKind.actionGroup,
+      ActivityFeedKind.assistant,
+      ActivityFeedKind.actionGroup,
+    ]);
+    expect(grouped.first.text, contains('已处理 1 张图像'));
+    expect(grouped.first.text, contains('已运行 1 条命令'));
+    expect(
+      grouped.first.actionChildren.first.imageView?.path,
+      '/tmp/preview.png',
+    );
+  });
+
+  testWidgets(
+    'grouped image views keep lazy previews after expanding the group',
+    (tester) async {
+      final controller = ScrollController();
+      addTearDown(controller.dispose);
+      var loadCount = 0;
+      final grouped = groupActivityFeedActionEntries(const [
+        _imageViewFeedEntry,
+        ActivityFeedEntry(
+          id: 'command-after-image',
+          kind: ActivityFeedKind.action,
+          toolName: 'Bash',
+          text: 'pwd',
+          lifecycle: ToolActionLifecycle.completed,
+        ),
+      ]);
+      await tester.pumpWidget(
+        _localizedMaterialApp(
+          theme: buildEcoDarkTheme(),
+          home: Scaffold(
+            body: ActivityFeedList(
+              entries: grouped,
+              scrollController: controller,
+              shrinkWrap: true,
+              loadImageView: (entry) {
+                expect(entry.imageView?.path, '/tmp/preview.png');
+                loadCount++;
+                return Future.value(_imageViewData());
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(loadCount, 0);
+      expect(find.text('已查看 1 张图像'), findsNothing);
+      await tester.tap(find.text(grouped.single.text));
+      await tester.pump();
+      expect(loadCount, 0);
+      await tester.tap(find.text('已查看 1 张图像'));
+      await tester.pumpAndSettle();
+      expect(loadCount, 1);
+      expect(
+        find.byKey(const ValueKey('activity-image-view-preview-image-entry')),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('imageView stays collapsed without requesting the image', (
     tester,
@@ -5683,7 +5803,7 @@ void main() {
 
   test('parseClarificationAnswersSummary extracts question answer rows', () {
     final rows = parseClarificationAnswersSummary(
-      '澄清回答：是否自动分配？ → 自动启用；导出范围 → 已启用、备选',
+      '询问回答：是否自动分配？ → 自动启用；导出范围 → 已启用、备选',
     );
     expect(rows, isNotNull);
     expect(rows, hasLength(2));
@@ -5746,7 +5866,7 @@ void main() {
               eventType: 'message.final',
               scope: 'main',
               role: 'main',
-              text: '澄清回答：是否自动分配？ → 自动启用',
+              text: '询问回答：是否自动分配？ → 自动启用',
               at: '2026-01-01T00:00:01.000Z',
             ),
           ],
@@ -5972,7 +6092,7 @@ void main() {
                 ActivityFeedEntry(
                   id: 'clarification-answer',
                   kind: ActivityFeedKind.clarificationAnswer,
-                  text: '澄清回答：是否自动分配？ → 自动启用',
+                  text: '询问回答：是否自动分配？ → 自动启用',
                 ),
               ],
               scrollController: scrollController,

@@ -17,6 +17,7 @@ import type {
 import { truncateToolOutputForHistory } from "./codex-output-truncation.js";
 import { buildForcedPlanDelegationContract } from "./forced-plan-delegation.js";
 import { IMAGE_READ_DISABLED_REASON, isNativeImageFile } from "./native-image-read.js";
+import { containsImageInput } from "../../shared/src/image-input.js";
 import {
   readPlanFileContent,
   readPlanFromPhaseTranscript,
@@ -103,8 +104,8 @@ export function isEcoBrowserOpenApprovalToolName(toolName: string): boolean {
     return false;
   }
   const isEcoBrowser =
-    name.includes("eco_agent_browser") ||
-    name.includes("mcp__eco_agent_browser") ||
+    name.includes("mori_agent_browser") ||
+    name.includes("mcp__mori_agent_browser") ||
     name.includes("agent_browser_");
   if (!isEcoBrowser) {
     return false;
@@ -151,7 +152,7 @@ export function isEcoWebSearchApprovalToolName(toolName: string): boolean {
   if (name === "websearch" || name === "web_search") {
     return true;
   }
-  return name.includes("eco_web_search");
+  return name.includes("mori_web_search");
 }
 
 export function createWebSearchApprovalPreToolHook(
@@ -290,6 +291,7 @@ export function createForcedPlanDelegationSubagentStartHook(
 }
 
 export interface EcoHookContext {
+  resolveApprovedPlanExecutionContext?: () => string;
   resolveChangedFiles?: () => Promise<readonly string[]>;
   onExitPlanMode?: (request: SdkExitPlanModeRequest & { toolUseId: string }) => void | Promise<void>;
   /** Blocks until the user approves or denies ExitPlanMode (SDK canUseTool + PermissionRequest). */
@@ -732,7 +734,7 @@ export function createPlanModeBoundaryPreToolHook(
     if (
       toolName !== "EnterPlanMode" &&
       toolName !== "ExitPlanMode" &&
-      toolName !== "mcp__eco_plan__finalize_plan"
+      toolName !== "mcp__mori_plan__finalize_plan"
     ) {
       return {};
     }
@@ -1860,17 +1862,53 @@ export function createPreCompactHook(onPreCompact: EcoHookContext["onPreCompact"
 }
 
 /**
+ * Replace image-bearing tool outputs for vision-disabled actors before they enter the
+ * Claude transcript (where anthropic-proxy would reject the next request with HTTP 400).
+ */
+export function resolveDisallowedImageToolOutput(
+  post: PostToolUseHookInput,
+  resolveSupportsImageInput: EcoHookContext["resolveSupportsImageInput"],
+): string | undefined {
+  if (!resolveSupportsImageInput || !containsImageInput(post.tool_response)) {
+    return undefined;
+  }
+  let supportsImages: boolean | undefined;
+  try {
+    supportsImages = resolveSupportsImageInput({
+      ...(post.agent_id ? { agentId: post.agent_id } : {}),
+      ...(post.agent_type ? { agentType: post.agent_type } : {}),
+    });
+  } catch (error) {
+    return `无法确认 Agent 的模型视觉配置，已拦截图片输出：${error instanceof Error ? error.message : String(error)}`;
+  }
+  return supportsImages === false ? IMAGE_READ_DISABLED_REASON : undefined;
+}
+
+/**
  * Codex-aligned record-time tool output prune: replace oversized tool_response before
  * it is written into the SDK transcript / model context (TruncationPolicy ≈ 10k tokens × 1.2).
- * Also stamps a short `classifierContext` (tool name + brief outcome) for PostToolUse.
+ * Also blocks image-bearing tool outputs for vision-disabled actors and stamps a short
+ * `classifierContext` (tool name + brief outcome) for PostToolUse.
  */
-export function createToolOutputTruncationPostToolHook(): HookCallback {
+export function createToolOutputTruncationPostToolHook(options?: {
+  resolveSupportsImageInput?: EcoHookContext["resolveSupportsImageInput"];
+}): HookCallback {
   return async (input) => {
     if (input.hook_event_name !== "PostToolUse") {
       return {};
     }
     const post = input as PostToolUseHookInput;
     const classifierContext = buildPostToolClassifierContext(post);
+    const blockedImageReason = resolveDisallowedImageToolOutput(post, options?.resolveSupportsImageInput);
+    if (blockedImageReason) {
+      return {
+        hookSpecificOutput: {
+          hookEventName: "PostToolUse",
+          updatedToolOutput: blockedImageReason,
+          classifierContext,
+        },
+      } satisfies HookJSONOutput;
+    }
     const pruned = truncateToolOutputForHistory(post.tool_response);
     if (!pruned.truncated) {
       return {
@@ -1978,9 +2016,14 @@ function pushHook(
   if (!callback) {
     return;
   }
+  // Permission and tool-policy hooks are security boundaries. Claude SDK 0.3.317+
+  // can fail closed when one of these callbacks throws or times out; observer
+  // hooks keep the historical continue-on-failure behavior.
+  const onFailure = event === "PreToolUse" || event === "PermissionRequest" ? "block" : undefined;
   pushMatcher(hooks, event, {
     ...(matcher ? { matcher } : {}),
     hooks: [callback],
+    ...(onFailure ? { onFailure } : {}),
   });
 }
 
@@ -2003,7 +2046,7 @@ export function buildEcoSdkHooks(ctx: EcoHookContext): Partial<Record<HookEvent,
     hooks,
     "PreToolUse",
     createPlanModeBoundaryPreToolHook(planModeToolPolicy, ctx.approvedExitPlanToolUseId),
-    "EnterPlanMode|ExitPlanMode|mcp__eco_plan__finalize_plan",
+    "EnterPlanMode|ExitPlanMode|mcp__mori_plan__finalize_plan",
   );
   const exitPlanHookOptions = {
     ...(ctx.workspacePath ? { workspacePath: ctx.workspacePath } : {}),
@@ -2023,6 +2066,12 @@ export function buildEcoSdkHooks(ctx: EcoHookContext): Partial<Record<HookEvent,
     );
   }
   pushHook(hooks, "PreToolUse", createNormalizeSubagentPreToolHook(), "Agent|Task");
+  if (ctx.resolveApprovedPlanExecutionContext) {
+    pushHook(hooks, "PostToolUse", async () => {
+      const additionalContext = ctx.resolveApprovedPlanExecutionContext?.();
+      return additionalContext ? { hookSpecificOutput: { hookEventName: "PostToolUse" as const, additionalContext } } : {};
+    }, "ExitPlanMode");
+  }
   pushHook(hooks, "PreToolUse", createForcedPlanDelegationPreToolHook(ctx.resolveForcedPlanDelegation));
   pushHook(
     hooks,
@@ -2123,7 +2172,13 @@ export function buildEcoSdkHooks(ctx: EcoHookContext): Partial<Record<HookEvent,
 
   pushHook(hooks, "Notification", createNotificationHook(ctx.onNotification));
   pushHook(hooks, "PreCompact", createPreCompactHook(ctx.onPreCompact));
-  pushHook(hooks, "PostToolUse", createToolOutputTruncationPostToolHook());
+  pushHook(
+    hooks,
+    "PostToolUse",
+    createToolOutputTruncationPostToolHook({
+      ...(ctx.resolveSupportsImageInput && { resolveSupportsImageInput: ctx.resolveSupportsImageInput }),
+    }),
+  );
 
   return hooks;
 }

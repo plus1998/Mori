@@ -9,6 +9,7 @@ import { fileAttachmentToken, workspaceFileReferenceBasename } from "./workspace
 const SKILL_SELECTOR = "[data-skill]";
 const FILE_SELECTOR = "[data-file-path]";
 const REFERENCE_SELECTOR = "[data-reference-token]";
+const TRAILING_BREAK_ATTR = "data-composer-trailing-break";
 function isReferenceElement(node: ChildNode): boolean { return node instanceof HTMLElement && node.matches(REFERENCE_SELECTOR); }
 function isReferenceOrFileElement(node: ChildNode): node is HTMLElement { return isFileElement(node) || isReferenceElement(node); }
 
@@ -75,7 +76,11 @@ function fileTokenLength(node: HTMLElement): number {
 }
 
 function needsBlockSeparator(prev: ChildNode, next: ChildNode): boolean {
-  return isBlockElement(prev) || isBlockElement(next);
+  return (isBlockElement(prev) || isBlockElement(next)) && !isTrailingBreak(next) && !isTrailingBreak(prev);
+}
+
+function isTrailingBreak(node: ChildNode): boolean {
+  return node instanceof HTMLElement && node.tagName === "BR" && node.hasAttribute(TRAILING_BREAK_ATTR);
 }
 
 function serializeChildren(parent: Node): string {
@@ -113,7 +118,7 @@ function serializeNode(node: ChildNode): string {
     return "";
   }
   if (node.tagName === "BR") {
-    return "\n";
+    return isTrailingBreak(node) ? "" : "\n";
   }
   if (isReferenceElement(node)) return node.dataset.referenceToken ?? "";
   if (isSkillElement(node)) {
@@ -137,7 +142,7 @@ function serializedLength(node: ChildNode): number {
     return 0;
   }
   if (node.tagName === "BR") {
-    return 1;
+    return isTrailingBreak(node) ? 0 : 1;
   }
   if (isReferenceElement(node)) return (node.dataset.referenceToken ?? "").length;
   if (isSkillElement(node)) {
@@ -237,7 +242,15 @@ export function setSelectionAtPoint(root: HTMLElement, x: number, y: number): bo
     return false;
   }
   const range = document.createRange();
-  range.setStart(position.offsetNode, position.offset);
+  const element = position.offsetNode instanceof Element ? position.offsetNode : position.offsetNode.parentElement;
+  const chip = element?.closest<HTMLElement>(`${SKILL_SELECTOR}, ${FILE_SELECTOR}, ${REFERENCE_SELECTOR}`);
+  if (chip && root.contains(chip)) {
+    const rect = chip.getBoundingClientRect();
+    if (x < rect.left + rect.width / 2) range.setStartBefore(chip);
+    else range.setStartAfter(chip);
+  } else {
+    range.setStart(position.offsetNode, position.offset);
+  }
   range.collapse(true);
   selection.removeAllRanges();
   selection.addRange(range);
@@ -255,6 +268,40 @@ export function setSelectionOffsets(root: HTMLElement, start: number, end: numbe
     return;
   }
   selection.setBaseAndExtent(startPos.node, startPos.offset, endPos.node, endPos.offset);
+}
+
+export function scrollEditorCaretIntoView(root: HTMLElement): void {
+  const selection = window.getSelection();
+  const focus = selection?.focusNode;
+  if (!selection?.rangeCount || !selection.isCollapsed || !focus || !root.contains(focus) ||
+    root.scrollHeight <= root.clientHeight) return;
+
+  const range = selection.getRangeAt(0);
+  let { top, bottom, height } = range.getBoundingClientRect();
+  if (!height && focus instanceof HTMLElement && focus !== root && !focus.hasChildNodes()) {
+    // Large drafts render blank lines as empty blocks with an explicit line height.
+    ({ top, bottom, height } = focus.getBoundingClientRect());
+  }
+  if (!height && focus instanceof Text && selection.focusOffset === focus.length && focus.data.endsWith("\n")) {
+    // Chromium gives the end of a text node after a newline no range rectangle.
+    const next = focus.nextSibling;
+    if (next instanceof HTMLElement && isTrailingBreak(next)) {
+      ({ top, bottom, height } = next.getBoundingClientRect());
+    } else {
+      const newline = range.cloneRange();
+      newline.setStart(focus, focus.length - 1);
+      ({ top, bottom, height } = newline.getBoundingClientRect());
+      const lineHeight = Number.parseFloat(getComputedStyle(root).lineHeight);
+      top += lineHeight;
+      bottom += lineHeight;
+    }
+  }
+  if (!height) return;
+
+  const visibleTop = root.getBoundingClientRect().top + root.clientTop;
+  const visibleBottom = visibleTop + root.clientHeight;
+  if (top < visibleTop) root.scrollTop -= Math.ceil(visibleTop - top);
+  else if (bottom > visibleBottom) root.scrollTop += Math.ceil(bottom - visibleBottom);
 }
 
 export function handleFileChipDeletion(
@@ -407,11 +454,11 @@ function appendFileChip(root: HTMLElement, path: string): void {
   root.appendChild(span);
 }
 
-function appendReferenceChip(root: HTMLElement, reference: ComposerReference): void {
+function appendReferenceChip(root: HTMLElement, reference: ComposerReference, sourceToken?: string): void {
   const span = document.createElement("span");
   span.className = "composer-file-inline composer-reference-inline";
   span.contentEditable = "false";
-  span.dataset.referenceToken = composerReferenceToken(reference);
+  span.dataset.referenceToken = sourceToken ?? composerReferenceToken(reference);
   span.dataset.referenceKind = reference.kind;
   span.dataset.referenceId = reference.id;
   span.title = composerReferenceTitle(reference);
@@ -513,7 +560,16 @@ export function renderEditablePrompt(
       appendSkillChip(parent, segment.name, skillsByName);
       continue;
     }
-    if (segment.type === "reference") appendReferenceChip(parent, segment.reference);
+    if (segment.type === "reference") appendReferenceChip(parent, segment.reference, segment.sourceToken);
     else appendFileChip(parent, segment.path);
+  }
+  if (!useLines && text.endsWith("\n")) {
+    // Give Chromium a line box after the last newline so typing at the end stays there.
+    // The break only positions the caret; the newline in the text node owns serialization.
+    const trailingBreak = document.createElement("br");
+    trailingBreak.setAttribute(TRAILING_BREAK_ATTR, "");
+    const last = root.lastChild;
+    // Chunked text needs its last line box inside the final inline block.
+    (last instanceof HTMLSpanElement ? last : root).appendChild(trailingBreak);
   }
 }

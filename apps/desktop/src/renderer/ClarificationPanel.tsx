@@ -1,12 +1,25 @@
 import { ChevronLeft, ChevronRight, Info, Loader2, Pencil, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type KeyboardEvent as ReactKeyboardEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useTranslation } from "react-i18next";
 import {
   CLARIFICATION_CUSTOM_OPTION_LABEL,
   isClarificationQuestionReady,
   resolveClarificationQuestionAnswer,
 } from "../shared/clarification";
-import type { ClarificationAnswers, ClarificationRequest } from "../shared/ipc";
+import type {
+  ClarificationAnswers,
+  ClarificationQuestion,
+  ClarificationQuestionOption,
+  ClarificationRequest,
+} from "../shared/ipc";
+import { ClarificationFormPanel } from "./ClarificationFormPanel";
 
 interface ClarificationPanelProps {
   request: ClarificationRequest;
@@ -17,6 +30,21 @@ interface ClarificationPanelProps {
 }
 
 const RECOMMENDED_LABEL_SUFFIX = /\s*(?:\(Recommended\)|（Recommended）|（推荐）)$/i;
+// Fallback control labels for legacy multi-select payloads that predate `option.kind`.
+const LEGACY_EXCLUSIVE_MULTI_SELECT_LABELS = new Set(["跳过此项", "提交空列表"]);
+
+function isExclusiveMultiSelectOption(
+  label: string,
+  options?: readonly ClarificationQuestionOption[],
+): boolean {
+  if (options) {
+    const matched = options.find((option) => option.label === label);
+    if (matched) {
+      return matched.kind === "skip" || matched.kind === "empty";
+    }
+  }
+  return LEGACY_EXCLUSIVE_MULTI_SELECT_LABELS.has(label);
+}
 
 function isRecommendedOption(option: { label: string; recommended?: boolean }): boolean {
   return option.recommended === true || RECOMMENDED_LABEL_SUFFIX.test(option.label);
@@ -26,7 +54,70 @@ function formatOptionLabel(label: string): string {
   return label.replace(RECOMMENDED_LABEL_SUFFIX, "").trim();
 }
 
-export function ClarificationPanel({
+function isQuestionReady(question: ClarificationQuestion, selection: string[], customText: string): boolean {
+  const allowedSelection =
+    question.allowCustom === false
+      ? selection.filter((label) => label !== CLARIFICATION_CUSTOM_OPTION_LABEL)
+      : selection;
+  return isClarificationQuestionReady(
+    allowedSelection,
+    customText,
+    question.preserveCustomText === true,
+    question.allowCustom !== false,
+  );
+}
+
+export function buildClarificationAnswers(
+  request: ClarificationRequest,
+  selections: readonly (readonly string[])[],
+  customTexts: readonly string[],
+): ClarificationAnswers {
+  const customInputIndices: number[] = [];
+  const resolvedSelections = request.questions.map((question, index) => {
+    const selected = [...(selections[index] ?? [])];
+    const allowCustom = question.allowCustom !== false;
+    if (allowCustom && selected.includes(CLARIFICATION_CUSTOM_OPTION_LABEL)) {
+      customInputIndices.push(index);
+    }
+    const allowedSelection = allowCustom
+      ? selected
+      : selected.filter((label) => label !== CLARIFICATION_CUSTOM_OPTION_LABEL);
+    return resolveClarificationQuestionAnswer(
+      allowedSelection,
+      customTexts[index] ?? "",
+      question.preserveCustomText === true,
+      allowCustom,
+    );
+  });
+  return {
+    toolUseId: request.toolUseId,
+    selections: resolvedSelections,
+    ...(customInputIndices.length > 0 ? { customInputIndices } : {}),
+  };
+}
+
+export function nextClarificationMultiSelection(
+  selected: string[],
+  optionLabel: string,
+  options?: readonly ClarificationQuestionOption[],
+): string[] {
+  if (isExclusiveMultiSelectOption(optionLabel, options)) {
+    return selected.includes(optionLabel) ? selected.filter((label) => label !== optionLabel) : [optionLabel];
+  }
+  const regularSelections = selected.filter((label) => !isExclusiveMultiSelectOption(label, options));
+  return regularSelections.includes(optionLabel)
+    ? regularSelections.filter((label) => label !== optionLabel)
+    : [...regularSelections, optionLabel];
+}
+
+export function ClarificationPanel(props: ClarificationPanelProps) {
+  if (props.request.presentation === "form") {
+    return <ClarificationFormPanel {...props} />;
+  }
+  return <LegacyClarificationPanel {...props} />;
+}
+
+function LegacyClarificationPanel({
   request,
   busy,
   variant = "feed",
@@ -37,9 +128,17 @@ export function ClarificationPanel({
   const total = request.questions.length;
   const [questionIndex, setQuestionIndex] = useState(0);
   const [highlightIndex, setHighlightIndex] = useState(0);
-  const [selections, setSelections] = useState<string[][]>(() => request.questions.map(() => []));
+  const [selections, setSelections] = useState<string[][]>(() =>
+    request.questions.map((question) =>
+      question.allowCustom !== false &&
+      question.options.every((option) => option.label === CLARIFICATION_CUSTOM_OPTION_LABEL)
+        ? [CLARIFICATION_CUSTOM_OPTION_LABEL]
+        : [],
+    ),
+  );
   const [customTexts, setCustomTexts] = useState<string[]>(() => request.questions.map(() => ""));
   const customInputRef = useRef<HTMLTextAreaElement>(null);
+  const optionButtonRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const selectionsRef = useRef(selections);
   const customTextsRef = useRef(customTexts);
   selectionsRef.current = selections;
@@ -53,11 +152,15 @@ export function ClarificationPanel({
     const hasCustomRow = question.options.some(
       (option) => option.label === CLARIFICATION_CUSTOM_OPTION_LABEL,
     );
-    if (hasCustomRow) {
-      return question.options;
+    const options =
+      question.allowCustom === false
+        ? question.options.filter((option) => option.label !== CLARIFICATION_CUSTOM_OPTION_LABEL)
+        : question.options;
+    if (question.allowCustom === false || hasCustomRow) {
+      return options;
     }
     return [
-      ...question.options,
+      ...options,
       {
         label: CLARIFICATION_CUSTOM_OPTION_LABEL,
         description: t("approval.clarification.customDescription"),
@@ -66,6 +169,7 @@ export function ClarificationPanel({
   }, [question, t]);
 
   const optionCount = displayOptions.length;
+  const customInputOnly = optionCount === 1 && displayOptions[0]?.label === CLARIFICATION_CUSTOM_OPTION_LABEL;
 
   const recommendedIndex = useMemo(() => {
     if (!question) {
@@ -76,28 +180,30 @@ export function ClarificationPanel({
 
   const currentSelection = selections[questionIndex] ?? [];
   const currentCustomText = customTexts[questionIndex] ?? "";
-  const questionReady = isClarificationQuestionReady(currentSelection, currentCustomText);
-  const showCustomInput = currentSelection.includes(CLARIFICATION_CUSTOM_OPTION_LABEL);
+  const questionReady = question ? isQuestionReady(question, currentSelection, currentCustomText) : false;
+  const showCustomInput =
+    question?.allowCustom !== false && currentSelection.includes(CLARIFICATION_CUSTOM_OPTION_LABEL);
 
+  // Reset the highlighted option for each new question, even when the same index is recommended.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: The option set changes with questionIndex.
   useEffect(() => {
     setHighlightIndex(recommendedIndex >= 0 ? recommendedIndex : 0);
   }, [questionIndex, recommendedIndex]);
 
+  // A new question can replace the textarea while showCustomInput stays true.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Refocus the replacement textarea on question changes.
   useEffect(() => {
     if (!showCustomInput || busy) {
       return;
     }
     customInputRef.current?.focus();
-  }, [showCustomInput, busy]);
+  }, [showCustomInput, questionIndex, busy]);
 
   const submitAll = useCallback(
     (selectionRows: string[][] = selectionsRef.current, texts: string[] = customTextsRef.current) => {
-      const finalSelections = request.questions.map((_, index) =>
-        resolveClarificationQuestionAnswer(selectionRows[index] ?? [], texts[index] ?? ""),
-      );
-      onSubmit({ toolUseId: request.toolUseId, selections: finalSelections });
+      onSubmit(buildClarificationAnswers(request, selectionRows, texts));
     },
-    [onSubmit, request.questions, request.toolUseId],
+    [onSubmit, request],
   );
 
   /**
@@ -112,7 +218,7 @@ export function ClarificationPanel({
       return;
     }
     const customText = customTextsRef.current[questionIndex] ?? "";
-    if (!isClarificationQuestionReady(nextSelection, customText)) {
+    if (!isQuestionReady(question, nextSelection, customText)) {
       return;
     }
     if (questionIndex >= total - 1) {
@@ -136,9 +242,7 @@ export function ClarificationPanel({
             ? row.filter((item) => item !== optionLabel)
             : [...row.filter((item) => item !== CLARIFICATION_CUSTOM_OPTION_LABEL), optionLabel];
         } else {
-          next[questionIndex] = row.includes(optionLabel)
-            ? row.filter((item) => item !== optionLabel)
-            : [...row, optionLabel];
+          next[questionIndex] = nextClarificationMultiSelection(row, optionLabel, question.options);
         }
         nextSelection = next[questionIndex] ?? [];
       } else {
@@ -151,7 +255,7 @@ export function ClarificationPanel({
   }
 
   function completeCurrentQuestion() {
-    if (!question || !questionReady || busy) {
+    if (!questionReady || busy) {
       return;
     }
     if (questionIndex >= total - 1) {
@@ -170,7 +274,7 @@ export function ClarificationPanel({
     if (!selection.includes(CLARIFICATION_CUSTOM_OPTION_LABEL)) {
       return;
     }
-    if (!isClarificationQuestionReady(selection, customText)) {
+    if (!isQuestionReady(question, selection, customText)) {
       return;
     }
     if (questionIndex >= total - 1) {
@@ -186,72 +290,35 @@ export function ClarificationPanel({
   const showMultiSelectContinue = Boolean(question?.multiSelect && !isLastQuestion);
   const showBusyFooter = Boolean(busy && isLastQuestion && !question?.multiSelect);
 
-  useEffect(() => {
-    function onKeyDown(event: KeyboardEvent) {
-      if (busy || !question) {
-        return;
-      }
-      const target = event.target as HTMLElement | null;
-      const inCustomField = target?.tagName === "TEXTAREA";
-
-      if (event.key === "Escape") {
-        event.preventDefault();
-        onDismiss();
-        return;
-      }
-      if (inCustomField) {
-        // Custom free-form: Enter submits (or advances) when ready; Shift+Enter keeps newline.
-        if (event.key === "Enter" && !event.shiftKey) {
-          if (
-            !isClarificationQuestionReady(
-              selectionsRef.current[questionIndex] ?? [],
-              customTextsRef.current[questionIndex] ?? "",
-            )
-          ) {
-            return;
-          }
-          event.preventDefault();
-          submitCustomFromInput();
-        }
-        return;
-      }
-      if (event.key === "ArrowDown") {
-        event.preventDefault();
-        setHighlightIndex((index) => (index + 1) % Math.max(optionCount, 1));
-        return;
-      }
-      if (event.key === "ArrowUp") {
-        event.preventDefault();
-        setHighlightIndex((index) => (index - 1 + Math.max(optionCount, 1)) % Math.max(optionCount, 1));
-        return;
-      }
-      if (event.key === "Enter" && !event.shiftKey) {
-        event.preventDefault();
-        const option = displayOptions[highlightIndex];
-        if (!option) {
-          return;
-        }
-        if (option.label === CLARIFICATION_CUSTOM_OPTION_LABEL) {
-          selectOption(option.label);
-          return;
-        }
-        if (question.multiSelect) {
-          selectOption(option.label);
-          return;
-        }
-        setSelections((current) => {
-          const next = current.map((row) => [...row]);
-          next[questionIndex] = [option.label];
-          const nextSelection = next[questionIndex] ?? [];
-          queueMicrotask(() => commitSingleSelect(next, nextSelection));
-          return next;
-        });
-      }
+  function handlePanelKeyDown(event: ReactKeyboardEvent<HTMLElement>) {
+    if (event.key === "Escape" && !busy) {
+      event.preventDefault();
+      onDismiss();
     }
+  }
 
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [busy, question, highlightIndex, optionCount, questionIndex, total, onDismiss, displayOptions]);
+  function handleOptionsKeyDown(event: ReactKeyboardEvent<HTMLUListElement>) {
+    if (busy || optionCount === 0) {
+      return;
+    }
+    const focusedIndex = optionButtonRefs.current.indexOf(event.target as HTMLButtonElement);
+    const currentIndex = focusedIndex >= 0 ? focusedIndex : highlightIndex;
+    let nextIndex: number;
+    if (event.key === "ArrowDown") {
+      nextIndex = (currentIndex + 1) % optionCount;
+    } else if (event.key === "ArrowUp") {
+      nextIndex = (currentIndex - 1 + optionCount) % optionCount;
+    } else if (event.key === "Home") {
+      nextIndex = 0;
+    } else if (event.key === "End") {
+      nextIndex = optionCount - 1;
+    } else {
+      return;
+    }
+    event.preventDefault();
+    setHighlightIndex(nextIndex);
+    optionButtonRefs.current[nextIndex]?.focus();
+  }
 
   if (!question) {
     return null;
@@ -260,7 +327,7 @@ export function ClarificationPanel({
   const panelBody = (
     <>
       <header className="clarification-top">
-        <p className="clarification-title">{question.question}</p>
+        <h2 className="clarification-title">{question.question}</h2>
         <div className="clarification-header-actions">
           {total > 1 ? (
             <div className="clarification-pagination">
@@ -301,27 +368,37 @@ export function ClarificationPanel({
         </div>
       </header>
 
-      <ul className="clarification-option-list" aria-label={t("approval.clarification.options")}>
-        {displayOptions.map((option, optionIndex) => {
-          const selected = currentSelection.includes(option.label);
-          const highlighted = highlightIndex === optionIndex;
-          const recommended = isRecommendedOption(option);
-          return (
-            <li key={option.label}>
-              <button
-                type="button"
-                aria-pressed={selected}
-                className={[
-                  "clarification-option-row",
-                  selected ? "is-selected" : "",
-                  highlighted ? "is-highlighted" : "",
-                ]
-                  .filter(Boolean)
-                  .join(" ")}
-                disabled={busy}
-                onMouseEnter={() => setHighlightIndex(optionIndex)}
-                onClick={() => selectOption(option.label)}
-              >
+      {!customInputOnly ? (
+        <ul
+          className="clarification-option-list"
+          role={question.multiSelect ? "group" : "radiogroup"}
+          aria-label={t("approval.clarification.options")}
+          onKeyDown={handleOptionsKeyDown}
+        >
+          {displayOptions.map((option, optionIndex) => {
+            const selected = currentSelection.includes(option.label);
+            const highlighted = highlightIndex === optionIndex;
+            const recommended = isRecommendedOption(option);
+            const buttonProps = {
+              type: "button" as const,
+              tabIndex: question.multiSelect || highlighted ? undefined : -1,
+              className: [
+                "clarification-option-row",
+                selected ? "is-selected" : "",
+                highlighted ? "is-highlighted" : "",
+              ]
+                .filter(Boolean)
+                .join(" "),
+              disabled: busy,
+              onMouseEnter: () => setHighlightIndex(optionIndex),
+              onFocus: () => setHighlightIndex(optionIndex),
+              onClick: () => selectOption(option.label),
+              ref: (element: HTMLButtonElement | null) => {
+                optionButtonRefs.current[optionIndex] = element;
+              },
+            };
+            const optionContent = (
+              <>
                 <span className="clarification-option-index">
                   {option.label === CLARIFICATION_CUSTOM_OPTION_LABEL ? (
                     <Pencil size={14} strokeWidth={1.75} aria-hidden />
@@ -331,7 +408,9 @@ export function ClarificationPanel({
                 </span>
                 <span className="clarification-option-body">
                   <span className="clarification-option-label">
-                    {formatOptionLabel(option.label)}
+                    {option.label === CLARIFICATION_CUSTOM_OPTION_LABEL
+                      ? t("approval.clarification.customLabel")
+                      : formatOptionLabel(option.label)}
                     {recommended ? (
                       <span className="clarification-recommended">
                         {t("approval.clarification.recommended")}
@@ -350,17 +429,30 @@ export function ClarificationPanel({
                 {docked && selected && option.label !== CLARIFICATION_CUSTOM_OPTION_LABEL ? (
                   <ChevronRight className="clarification-option-arrow" size={18} aria-hidden />
                 ) : null}
-              </button>
-            </li>
-          );
-        })}
-      </ul>
+              </>
+            );
+            return (
+              <li key={option.label} role="presentation">
+                {question.multiSelect ? (
+                  <button {...buttonProps} role="checkbox" aria-checked={selected}>
+                    {optionContent}
+                  </button>
+                ) : (
+                  <button {...buttonProps} role="radio" aria-checked={selected}>
+                    {optionContent}
+                  </button>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
 
       {showCustomInput ? (
         <div className="clarification-custom">
           <label className="clarification-custom-label" htmlFor={`clarification-custom-${request.toolUseId}`}>
             {t("approval.clarification.customLabel")}
-            {!currentCustomText.trim() ? (
+            {(question.preserveCustomText ? currentCustomText.length === 0 : !currentCustomText.trim()) ? (
               <span className="clarification-custom-required">{t("approval.clarification.required")}</span>
             ) : null}
           </label>
@@ -382,10 +474,11 @@ export function ClarificationPanel({
             }}
             onKeyDown={(event) => {
               if (event.key === "Enter" && !event.shiftKey) {
-                if (!isClarificationQuestionReady(currentSelection, currentCustomText)) {
+                if (!isQuestionReady(question, currentSelection, currentCustomText)) {
                   return;
                 }
                 event.preventDefault();
+                event.stopPropagation();
                 submitCustomFromInput();
               }
             }}
@@ -470,6 +563,7 @@ export function ClarificationPanel({
         <section
           className="composer-primary clarification-dock-inner"
           aria-label={t("approval.clarification.label")}
+          onKeyDown={handlePanelKeyDown}
         >
           {panelBody}
         </section>
@@ -478,7 +572,11 @@ export function ClarificationPanel({
   }
 
   return (
-    <section className="clarification-panel codex-style" aria-label={t("approval.clarification.label")}>
+    <section
+      className="clarification-panel codex-style"
+      aria-label={t("approval.clarification.label")}
+      onKeyDown={handlePanelKeyDown}
+    >
       {panelBody}
     </section>
   );

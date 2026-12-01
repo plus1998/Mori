@@ -20,9 +20,11 @@ export type EcoSettingSource = "user" | "project" | "local";
 export interface EcoSdkSessionOptions {
   /** Loads CLAUDE.md, rules, skills, hooks, and project .mcp.json */
   settingSources?: EcoSettingSource[];
-  /** Main session (Planner) skill directories to preload */
+  /** Local plugins loaded for this query, including resumed sessions. */
+  plugins?: Array<{ type: "local"; path: string }>;
+  /** Main session (Planner) skill names, including plugin-qualified names. */
   skills?: string[];
-  /** Per-agent skill directories for subagent definitions. Keys may be built-in roles, orchestration agentKeys, or SDK eco_* keys. */
+  /** Per-agent skill names for subagent definitions. Keys may be built-in roles, orchestration agentKeys, or SDK eco_* keys. */
   agentSkills?: Partial<Record<RuntimeAgentRole, string[]>>;
   /** File read roots for project skills and explicitly referenced user skills in this SDK run. */
   implicitReadAllowRoots?: string[];
@@ -156,7 +158,7 @@ export interface AgentRuntimeDriver {
     mode: "planning" | "execution" | "ask",
     planning?: EcoPlanningContext,
   ): AsyncIterable<AgentEvent>;
-  /** Sends `/compact` on an existing session (requires resume). */
+  /** Runs native manual history compaction on an existing session. */
   compactSession?(input: AgentRuntimeRunInput): AsyncIterable<AgentEvent>;
 }
 
@@ -375,6 +377,7 @@ export * from "./codex-app-server-driver.js";
 export * from "./codex-config-sync.js";
 export * from "./codex-context-snapshot.js";
 export * from "./codex-event-adapter.js";
+export * from "./codex-retry-log.js";
 export * from "./codex-external-agent-config.js";
 export * from "./codex-fork.js";
 export * from "./codex-gated-models.js";
@@ -448,12 +451,12 @@ export {
   listCursorAgentModels,
   parseCursorAgentModelsOutput,
 } from "./cursor-agent-models";
-export * from "./eco-html-host-tool.js";
-export * from "./eco-image-display-tool.js";
-export * from "./eco-image-view-tool.js";
-export * from "./eco-mcp-hub-tool.js";
+export * from "./mori-html-host-tool.js";
+export * from "./mori-image-display-tool.js";
+export * from "./mori-image-view-tool.js";
+export * from "./mori-mcp-hub-tool.js";
 export * from "./eco-sdk-hooks";
-export * from "./eco-web-search-tool.js";
+export * from "./mori-web-search-tool.js";
 export * from "./filesystem-scope-policy.js";
 export * from "./forced-plan-delegation.js";
 export * from "./managed-process.js";
@@ -601,6 +604,6 @@ export {
   type SdkModelUsageBilling,
   shortenModelId,
 } from "./usage";
-export * from "./v4a-teaching.js";
-export * from "./v4a-teaching-flags.js";
 export * from "./windows-job-object.js";
+
+export { globalPiBashTaskRegistry, type PiBashTask } from "./pi-bash-tasks.js";

@@ -359,6 +359,12 @@
   background: var(--bg-main, transparent);
 }
 
+.workspace-file-viewer__directory {
+  flex: 1;
+  min-width: 0;
+  padding: 8px;
+}
+
 .workspace-file-viewer__navigator {
   position: absolute;
   top: 51px;
@@ -1164,6 +1170,33 @@
 .workspace-table-preview tbody th {
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
+}
+.workspace-spreadsheet-preview > .workspace-file-browser__status {
+  position: static;
+  flex: 0 0 auto;
+  padding: 6px 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.workspace-spreadsheet-preview__tabs {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 4px;
+  overflow-x: auto;
+  padding: 6px 8px;
+  border-top: 1px solid var(--border-subtle);
+}
+.workspace-spreadsheet-preview__tabs button {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.workspace-spreadsheet-preview tbody th {
+  position: sticky;
+  left: 0;
+  background: var(--bg-primary);
+}
+.workspace-spreadsheet-preview td {
+  min-width: 80px;
 }
 .workspace-file-browser__load-more {
   display: flex;

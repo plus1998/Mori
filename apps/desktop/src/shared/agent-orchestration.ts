@@ -5,6 +5,7 @@ import type {
   RoleRouteConfig,
   RouteManualSpec,
   RouteProfileView,
+  RuntimeRoleRouteConfig,
   SubagentEnabledSettings,
   ThinkingEffort,
 } from "./ipc";
@@ -14,27 +15,18 @@ export const CHATGPT_SUBSCRIPTION_MAIN_AGENT_CONFIG_ID = "__chatgpt_subscription
 
 export type AgentConfigSource = "built_in" | "user" | "project" | "derived";
 
-export function isV4aTeachingEnabled(
-  config: { v4aTeachingEnabled?: boolean; v4aCorrectionEnabled?: boolean } | undefined,
-): boolean {
-  return config?.v4aTeachingEnabled === true || config?.v4aCorrectionEnabled === true;
-}
-
-function v4aTeachingField(config: {
-  v4aTeachingEnabled?: boolean;
-  v4aCorrectionEnabled?: boolean;
-}): { v4aTeachingEnabled: true } | Record<string, never> {
-  return isV4aTeachingEnabled(config) ? { v4aTeachingEnabled: true } : {};
-}
-
-export interface ModelRef {
+export interface ModelRef extends Pick<RuntimeRoleRouteConfig, "baseUrl" | "requestPath" | "version" | "tokenCountMode"> {
   providerId: string;
   modelId: string;
+  /** Login main session or OAuth request account. Login subagents inherit the Codex process account. */
+  accountId?: string;
   apiCompat?: UpstreamApiCompat;
   thinkingEffort?: ThinkingEffort;
+  /** ChatGPT Login speed preference; standard explicitly clears a previous Fast turn. */
+  serviceTier?: "fast" | "ultrafast" | "default";
   modelsDevMapping?: ModelsDevMapping;
   manualSpec?: RouteManualSpec;
-  /** 引用 Provider 的候选模型 ID（软引用，不存在时降级为手动模式） */
+  /** 引用供应商候选模型的稳定 ID；不存在时必须重新选择 */
   candidateModelId?: string;
 }
 
@@ -103,10 +95,6 @@ export interface MainAgentConfig {
   modelRef: ModelRef;
   tools: ToolPolicy;
   skills: string[];
-  /** When true, Codex appends V4A apply_patch teaching to main-agent developer instructions. */
-  v4aTeachingEnabled?: boolean;
-  /** @deprecated Use v4aTeachingEnabled */
-  v4aCorrectionEnabled?: boolean;
 }
 
 /** Model + capability policy for the main agent. No prompt text. */
@@ -117,10 +105,6 @@ export interface MainAgentConfigResource {
   modelRef: ModelRef;
   tools: ToolPolicy;
   skills: string[];
-  /** When true, Codex appends V4A apply_patch teaching to main-agent developer instructions. */
-  v4aTeachingEnabled?: boolean;
-  /** @deprecated Use v4aTeachingEnabled */
-  v4aCorrectionEnabled?: boolean;
   updatedAt: string;
   source: AgentConfigSource;
 }
@@ -144,7 +128,9 @@ export type SubagentSelection = { mode: "none" } | { mode: "orchestration"; orch
 
 /** Live component references resolved when creating or switching a thread. */
 export interface OrchestrationSelection {
-  mainAgentConfigId: string;
+  /** Legacy persisted references are read only during migration. */
+  mainAgentConfigId?: string;
+  mainModel?: ModelRef;
   mainPrompt: MainAgentPromptSelection;
   subagents: SubagentSelection;
 }
@@ -206,10 +192,6 @@ export interface AgentInstanceConfig {
   mcpServers: string[];
   skills: string[];
   enabled: boolean;
-  /** When true, Codex appends V4A apply_patch teaching to this subagent's developer instructions. */
-  v4aTeachingEnabled?: boolean;
-  /** @deprecated Use v4aTeachingEnabled */
-  v4aCorrectionEnabled?: boolean;
 }
 
 export type OrchestrationStrategy = { kind: "autonomous"; guidancePrompt?: string };
@@ -494,8 +476,10 @@ function routeToModelRef(route: RoleRouteConfig): ModelRef {
   return {
     providerId: route.providerId,
     modelId: route.modelId,
+    ...(route.accountId ? { accountId: route.accountId } : {}),
     ...(route.apiCompat && { apiCompat: route.apiCompat }),
     ...(route.thinkingEffort && { thinkingEffort: route.thinkingEffort }),
+    ...(route.serviceTier ? { serviceTier: route.serviceTier } : {}),
     ...(route.modelsDevMapping && { modelsDevMapping: route.modelsDevMapping }),
     ...(route.manualSpec && { manualSpec: route.manualSpec }),
   };
@@ -514,17 +498,34 @@ function requireRoute(
 }
 
 export function isOrchestrationSelection(value: unknown): value is OrchestrationSelection {
+  return isOrchestrationSelectionDraft(value) && Boolean(value.mainAgentConfigId?.trim() || value.mainModel);
+}
+
+/** A saved editor draft may have its deleted main model cleared. */
+export function isOrchestrationSelectionDraft(value: unknown): value is OrchestrationSelection {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     return false;
   }
   const record = value as Record<string, unknown>;
-  if (typeof record.mainAgentConfigId !== "string" || !record.mainAgentConfigId.trim()) {
+  if (record.mainAgentConfigId !== undefined && typeof record.mainAgentConfigId !== "string") {
     return false;
   }
+  if (record.mainModel !== undefined && !isModelRef(record.mainModel)) return false;
   if (!isMainAgentPromptSelection(record.mainPrompt)) {
     return false;
   }
   return isSubagentSelection(record.subagents);
+}
+
+function isModelRef(value: unknown): value is ModelRef {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const model = value as Record<string, unknown>;
+  return typeof model.providerId === "string" && Boolean(model.providerId.trim()) &&
+    typeof model.modelId === "string" && Boolean(model.modelId.trim()) &&
+    (model.accountId === undefined || typeof model.accountId === "string") &&
+    (model.serviceTier === undefined || model.providerId === "openai" &&
+      (model.serviceTier === "fast" || model.serviceTier === "ultrafast" || model.serviceTier === "default")) &&
+    (model.candidateModelId === undefined || typeof model.candidateModelId === "string");
 }
 
 export function isSubagentSelection(value: unknown): value is SubagentSelection {
@@ -592,7 +593,6 @@ export function materializeMainAgentConfig(
   promptSelection: MainAgentPromptSelection,
   prompts: readonly MainAgentPromptResource[] = [],
 ): MainAgentConfig {
-  const v4aTeaching = v4aTeachingField(config);
   if (promptSelection.mode === "builtin") {
     return {
       agentKey: config.agentKey,
@@ -602,7 +602,6 @@ export function materializeMainAgentConfig(
       modelRef: cloneModelRef(config.modelRef),
       tools: cloneToolPolicy(config.tools),
       skills: [...config.skills],
-      ...v4aTeaching,
     };
   }
   const prompt = prompts.find((entry) => entry.id === promptSelection.promptId);
@@ -620,7 +619,6 @@ export function materializeMainAgentConfig(
     modelRef: cloneModelRef(config.modelRef),
     tools: cloneToolPolicy(config.tools),
     skills: [...config.skills],
-    ...v4aTeaching,
   };
 }
 
@@ -630,9 +628,18 @@ export function resolveOrchestrationSnapshot(
   lookup: OrchestrationResourceLookup,
 ): ResolvedOrchestrationSnapshot {
   const resolvedSelection = cloneOrchestrationSelection(selection);
-  const mainAgentConfig = lookup.mainAgentConfigs.find(
-    (entry) => entry.id === resolvedSelection.mainAgentConfigId,
-  );
+  const mainAgentConfig = resolvedSelection.mainModel
+    ? {
+        id: "",
+        name: resolvedSelection.mainModel.modelId,
+        agentKey: CODING_AGENT_KEYS.main,
+        modelRef: cloneModelRef(resolvedSelection.mainModel),
+        tools: cloneToolPolicy(MAIN_CODING_TOOLS),
+        skills: [],
+        updatedAt: "",
+        source: "derived" as const,
+      }
+    : lookup.mainAgentConfigs.find((entry) => entry.id === resolvedSelection.mainAgentConfigId);
   if (!mainAgentConfig) {
     throw new Error(`找不到主 Agent 配置：${resolvedSelection.mainAgentConfigId}`);
   }
@@ -691,7 +698,9 @@ export function orchestrationConfigFromSnapshot(
 
 function cloneOrchestrationSelection(selection: OrchestrationSelection): OrchestrationSelection {
   return {
-    mainAgentConfigId: selection.mainAgentConfigId.trim(),
+    ...(selection.mainAgentConfigId?.trim()
+      ? { mainAgentConfigId: selection.mainAgentConfigId.trim() } : {}),
+    ...(selection.mainModel ? { mainModel: cloneModelRef(selection.mainModel) } : {}),
     mainPrompt:
       selection.mainPrompt.mode === "builtin"
         ? { mode: "builtin" }
@@ -712,7 +721,6 @@ function cloneMainAgentConfig(config: MainAgentConfig): MainAgentConfig {
     modelRef: cloneModelRef(config.modelRef),
     tools: cloneToolPolicy(config.tools),
     skills: [...config.skills],
-    ...v4aTeachingField(config),
   };
 }
 
@@ -736,21 +744,33 @@ function cloneAgentInstance(agent: AgentInstanceConfig): AgentInstanceConfig {
     templateId: agent.templateId,
     ...(agent.displayName ? { displayName: agent.displayName } : {}),
     ...(agent.themeColor ? { themeColor: agent.themeColor } : {}),
-    modelRef: cloneModelRef(agent.modelRef),
+    modelRef: normalizeSubagentModelRef(agent.modelRef),
     tools: cloneToolPolicy(agent.tools),
     mcpServers: [...agent.mcpServers],
     skills: [...agent.skills],
     enabled: agent.enabled,
-    ...v4aTeachingField(agent),
   };
+}
+
+/** Native Login roles cannot own credentials independently of their Codex process. */
+export function normalizeSubagentModelRef(modelRef: ModelRef): ModelRef {
+  const normalized = cloneModelRef(modelRef);
+  if (normalized.providerId === "openai") delete normalized.accountId;
+  return normalized;
 }
 
 function cloneModelRef(modelRef: ModelRef): ModelRef {
   return {
     providerId: modelRef.providerId.trim(),
     modelId: modelRef.modelId.trim(),
+    ...(modelRef.accountId ? { accountId: modelRef.accountId.trim() } : {}),
     ...(modelRef.apiCompat && { apiCompat: modelRef.apiCompat }),
+    ...(modelRef.baseUrl && { baseUrl: modelRef.baseUrl }),
+    ...(modelRef.requestPath !== undefined && { requestPath: modelRef.requestPath }),
+    ...(modelRef.version && { version: modelRef.version }),
+    ...(modelRef.tokenCountMode && { tokenCountMode: modelRef.tokenCountMode }),
     ...(modelRef.thinkingEffort && { thinkingEffort: modelRef.thinkingEffort }),
+    ...(modelRef.serviceTier ? { serviceTier: modelRef.serviceTier } : {}),
     ...(modelRef.modelsDevMapping && { modelsDevMapping: { ...modelRef.modelsDevMapping } }),
     ...(modelRef.manualSpec && { manualSpec: { ...modelRef.manualSpec } }),
     ...(modelRef.candidateModelId && { candidateModelId: modelRef.candidateModelId }),

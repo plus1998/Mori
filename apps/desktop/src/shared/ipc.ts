@@ -1,8 +1,10 @@
+import { isAuxiliaryModelSelection, type AuxiliaryModelSelection } from "./auxiliary-model";
 import type {
   ThreadRunProjectionRequestSpan,
   ThreadRunProjectionSnapshot,
 } from "./conversation-v2-projection";
 import type {
+  ChatGptWebImageModelCatalogSnapshot,
   ImageGenerationArtifact,
   ImageGenerationArtifactListRequest,
   ImageGenerationArtifactReadRequest,
@@ -26,7 +28,15 @@ import type {
   TtsSettingsSnapshot,
 } from "./tts";
 
+export type AccountBrowserProvider = "codex" | "claude" | "cursor" | "antigravity";
+
 export const IPC_CHANNELS = {
+  imageLibraryList: "image-library:list",
+  imageLibraryGet: "image-library:get",
+  imageLibraryRead: "image-library:read",
+  imageLibraryChangeState: "image-library:change-state",
+  imageLibraryExport: "image-library:export",
+  imageLibraryChanged: "image-library:changed",
   schedulingList: "scheduling:list",
   schedulingCreate: "scheduling:create",
   schedulingUpdate: "scheduling:update",
@@ -65,17 +75,20 @@ export const IPC_CHANNELS = {
   cursorModelsList: "cursor:models-list",
   workspaceOpen: "workspace:open",
   workspaceOpenPath: "workspace:open-path",
+  workspaceSyncProjectList: "workspace:sync-project-list",
   workspaceGetCurrent: "workspace:get-current",
   workspaceGetHomePath: "workspace:get-home-path",
   workspaceGetUserHomePath: "workspace:get-user-home-path",
   workspaceListDirectories: "workspace:list-directories",
   workspaceListEntries: "workspace:list-entries",
+  workspaceInspectPath: "workspace:inspect-path",
   workspaceReadFile: "workspace:read-file",
   workspaceWriteFile: "workspace:write-file",
   workspaceInspect: "workspace:inspect",
   workspaceOpenInFileManager: "workspace:open-in-file-manager",
   workspaceOpenFileExternally: "workspace:open-file-externally",
   workspaceOpenContainingFolder: "workspace:open-containing-folder",
+  workspaceDeletePath: "workspace:delete-path",
   workspaceGetAssociatedApps: "workspace:get-associated-apps",
   workspaceOpenFileWithApp: "workspace:open-file-with-app",
   workspaceListPackageScripts: "workspace:list-package-scripts",
@@ -88,10 +101,21 @@ export const IPC_CHANNELS = {
   backgroundTerminalStart: "background-terminal:start",
   backgroundTerminalOpen: "background-terminal:open",
   backgroundTerminalStop: "background-terminal:stop",
+  startupScriptList: "startup-script:list",
+  startupScriptSave: "startup-script:save",
+  startupScriptDelete: "startup-script:delete",
+  startupScriptStart: "startup-script:start",
+  startupScriptChooseDirectory: "startup-script:choose-directory",
   codexBackgroundTerminalList: "codex-background-terminal:list",
   codexBackgroundTerminalTerminate: "codex-background-terminal:terminate",
+  codexAppServerProcessList: "codex-app-server:process-list",
+  codexAppServerProcessStop: "codex-app-server:process-stop",
+  acpProcessList: "acp:process-list",
+  acpProcessStop: "acp:process-stop",
   claudeBackgroundTaskList: "claude-background-task:list",
   claudeBackgroundTaskStop: "claude-background-task:stop",
+  piBashTaskList: "pi-bash-task:list",
+  piBashTaskStop: "pi-bash-task:stop",
   workspacePrepareGit: "workspace:prepare-git",
   modelSettingsGet: "model-settings:get",
   settingsDigest: "settings:digest",
@@ -99,8 +123,48 @@ export const IPC_CHANNELS = {
   modelProviderDelete: "model-provider:delete",
   modelProviderListModels: "model-provider:list-models",
   modelProviderTest: "model-provider:test",
+  visionModelTest: "vision-model:test",
+  visionModelTestCancel: "vision-model:test-cancel",
+  cursorApiKeysList: "cursor-api-keys:list",
+  cursorAccountQueryQuota: "cursor-account:query-quota",
+  cursorAccountOpenWeb: "cursor-account:open-web",
+  accountBrowserClearCache: "account-browser:clear-cache",
+  antigravityAccountsList: "antigravity:accounts-list",
+  antigravityModelsList: "antigravity:models-list",
+  antigravityModelsRefresh: "antigravity:models-refresh",
+  antigravityThreadModelsList: "antigravity:thread-models-list",
+  antigravityThreadModelsRefresh: "antigravity:thread-models-refresh",
+  antigravityModelsRefreshed: "antigravity:models-refreshed",
+  antigravityThreadThinkingLevels: "antigravity:thread-thinking-levels",
+  antigravityAgentsList: "antigravity:agents-list",
+  antigravityQuotaQuery: "antigravity:quota-query",
+  antigravityQuotaChanged: "antigravity:quota-changed",
+  antigravityAccountSave: "antigravity:account-save",
+  antigravityAccountDelete: "antigravity:account-delete",
+  antigravityOpenWeb: "antigravity:open-web",
+  antigravityClearWeb: "antigravity:clear-web",
+  antigravityLoginStart: "antigravity:login-start",
+  antigravityLoginStatus: "antigravity:login-status",
+  antigravityLoginSubmit: "antigravity:login-submit",
+  antigravityLoginCancel: "antigravity:login-cancel",
+  antigravityLogout: "antigravity:logout",
+  antigravityTerminalsList: "antigravity:terminals-list",
+  antigravityOpenTerminal: "antigravity:open-terminal",
+  antigravityBuildTerminalCommand: "antigravity:build-terminal-command",
+  codexOpenTerminal: "codex:open-terminal",
+  codexBuildTerminalCommand: "codex:build-terminal-command",
+  cursorOAuthLogin: "cursor-oauth:login",
+  cursorExternalLoginStart: "cursor-oauth:external-start",
+  cursorExternalLoginStatus: "cursor-oauth:external-status",
+  cursorExternalLoginCancel: "cursor-oauth:external-cancel",
+  cursorApiKeySave: "cursor-api-keys:save",
+  cursorApiKeyDelete: "cursor-api-keys:delete",
+  cursorApiKeySetEnabled: "cursor-api-keys:set-enabled",
+  cursorApiKeysImport: "cursor-api-keys:import",
   chatGptSubscriptionAccountsList: "chatgpt-subscription:accounts-list",
+  chatGptSubscriptionAccountModelsList: "chatgpt-subscription:account-models-list",
   accountUsageHistory: "account-usage:history",
+  projectSearchTerms: "workspace:project-search-terms",
   usageOverview: "usage:overview",
   chatGptSubscriptionAccountCreate: "chatgpt-subscription:account-create",
   chatGptSubscriptionAccountDelete: "chatgpt-subscription:account-delete",
@@ -114,20 +178,28 @@ export const IPC_CHANNELS = {
   chatGptModelCatalogRefresh: "chatgpt-model-catalog:refresh",
   chatGptModelCatalogAdd: "chatgpt-model-catalog:add",
   chatGptModelCatalogRemove: "chatgpt-model-catalog:remove",
-  codexOAuthGetStatus: "codex-oauth:get-status",
-  codexOAuthStartLogin: "codex-oauth:start-login",
-  codexOAuthLogout: "codex-oauth:logout",
+  claudeLoginList: "claude-login:list",
+  claudeLoginDetails: "claude-login:details",
+  claudeLoginResult: "claude-login:result",
+  claudeLoginAction: "claude-login:action",
   openAIAccountsList: "openai-accounts:list",
+  openAIAccountsSharingGet: "openai-accounts:sharing:get",
+  openAIAccountsSharingSave: "openai-accounts:sharing:save",
+  openAIAccountsSharingConnect: "openai-accounts:sharing:connect",
   openAIAccountsCreate: "openai-accounts:create",
   openAIAccountsDelete: "openai-accounts:delete",
   openAIAccountsStartLogin: "openai-accounts:start-login",
   openAIAccountsSubmitLoginCallback: "openai-accounts:submit-login-callback",
   openAIAccountsCancelLogin: "openai-accounts:cancel-login",
-  openAIAccountsSetActive: "openai-accounts:set-active",
-  openAIAccountsGetActive: "openai-accounts:get-active",
   openAIAccountsSetAuthJson: "openai-accounts:set-auth-json",
+  openAIAccountsUltrafastModels: "openai-accounts:ultrafast-models",
   openAIAccountsQueryQuota: "openai-accounts:query-quota",
+  openAIAccountsRefreshMetadata: "openai-accounts:refresh-metadata",
   openAIAccountsWake: "openai-accounts:wake",
+  openAIAccountsWakeBatchesList: "openai-accounts:wake-batches:list",
+  openAIAccountsWakeBatchesSave: "openai-accounts:wake-batches:save",
+  openAIAccountsWakeBatchesRemove: "openai-accounts:wake-batches:remove",
+  openAIAccountsWakeBatchesRun: "openai-accounts:wake-batches:run",
   openAIAccountsGetWakeModel: "openai-accounts:wake-model:get",
   openAIAccountsSetWakeModel: "openai-accounts:wake-model:set",
   openAIAccountsResetQuota: "openai-accounts:reset-quota",
@@ -137,11 +209,12 @@ export const IPC_CHANNELS = {
   openAIAccountsGetAuthJson: "openai-accounts:get-auth-json",
   openAIAccountsGetDetails: "openai-accounts:get-details",
   openAIAccountsImport: "openai-accounts:import",
-  openAIAccountsCancelSwitch: "openai-accounts:cancel-switch",
   openAIAccountsChanged: "openai-accounts:changed",
+  openAIAccountsOpenChatGPT: "openai-accounts:open-chatgpt",
   openAIAccountsOpenAssistant: "openai-accounts:open-assistant",
   openAIAccountsAssistantState: "openai-accounts:assistant-state",
   openAIAccountsAssistantAction: "openai-accounts:assistant-action",
+  openAIAccountsWebLoginResult: "openai-accounts:web-login-result",
   modelRouteProfileTest: "model-route-profile:test",
   modelRouteProfileSave: "model-route-profile:save",
   modelRouteProfileDelete: "model-route-profile:delete",
@@ -150,8 +223,6 @@ export const IPC_CHANNELS = {
   agentTemplateDelete: "agent-template:delete",
   agentTemplateExport: "agent-template:export",
   agentTemplateImport: "agent-template:import",
-  mainAgentConfigSave: "main-agent-config:save",
-  mainAgentConfigDelete: "main-agent-config:delete",
   mainAgentPromptSave: "main-agent-prompt:save",
   mainAgentPromptDelete: "main-agent-prompt:delete",
   subagentOrchestrationSave: "subagent-orchestration:save",
@@ -163,6 +234,9 @@ export const IPC_CHANNELS = {
   threadListInitial: "thread:list-initial",
   threadListMore: "thread:list-more",
   threadGet: "thread:get",
+  threadReadFile: "thread:read-file",
+  threadListDirectory: "thread:list-directory",
+  threadWechatFollow: "thread:wechat-follow",
   projectTodoList: "project-todo:list",
   projectTodoQuery: "project-todo:query",
   projectTodoGet: "project-todo:get",
@@ -180,7 +254,12 @@ export const IPC_CHANNELS = {
   promptImageUploadChunk: "prompt-image:upload-chunk",
   promptImageUploadFinish: "prompt-image:upload-finish",
   promptImageReadChunk: "prompt-image:read-chunk",
+  composerFileUploadBegin: "composer-file:upload-begin",
+  composerFileUploadChunk: "composer-file:upload-chunk",
+  composerFileUploadFinish: "composer-file:upload-finish",
   threadSessionBootstrap: "thread:session-bootstrap",
+  conversationFeedWindow: "conversation:feed-window",
+  conversationFeedSubscribe: "conversation:feed-subscribe",
   conversationCapabilities: "conversation:capabilities",
   conversationBootstrap: "conversation:bootstrap",
   conversationProjection: "conversation:projection",
@@ -204,7 +283,12 @@ export const IPC_CHANNELS = {
   threadGetAppliedDiff: "thread:get-applied-diff",
   threadRevertAppliedDiff: "thread:revert-applied-diff",
   threadApprovePlan: "thread:approve-plan",
+  multiAgentsSnapshot: "multi-agents:snapshot",
+  multiAgentsSave: "multi-agents:save",
+  multiAgentsDelete: "multi-agents:delete",
+  multiAgentsControl: "multi-agents:control",
   threadDismissPlan: "thread:dismiss-plan",
+  threadPlanExecutions: "thread:plan-executions",
   threadFollowUpEnqueue: "thread:follow-up-enqueue",
   threadFollowUpEscalate: "thread:follow-up-escalate",
   threadFollowUpEditing: "thread:follow-up-editing",
@@ -220,6 +304,7 @@ export const IPC_CHANNELS = {
   clarificationSubmit: "clarification:submit",
   clarificationDismiss: "clarification:dismiss",
   bashApprovalGetPending: "bash-approval:get-pending",
+  bashApprovalListPending: "bash-approval:list-pending",
   bashApprovalResolve: "bash-approval:resolve",
   threadEventsSubscribe: "thread-events:subscribe",
   approvalResolve: "approval:resolve",
@@ -228,6 +313,15 @@ export const IPC_CHANNELS = {
   conformanceRun: "conformance:run",
   worktreeApply: "worktree:apply",
   worktreeGetStatus: "worktree:get-status",
+  worktreeConfirmMerged: "worktree:confirm-merged",
+  worktreeCleanup: "worktree:cleanup",
+  worktreeSelectLocation: "worktree:select-location",
+  worktreeSettingsGet: "worktree:settings-get",
+  worktreeSettingsSave: "worktree:settings-save",
+  worktreeManagedList: "worktree:managed-list",
+  worktreeManagedCleanup: "worktree:managed-cleanup",
+  worktreeManagedForget: "worktree:managed-forget",
+  worktreeManagedConfirmMerged: "worktree:managed-confirm-merged",
   terminalList: "terminal:list",
   terminalSpawn: "terminal:spawn",
   projectTerminalSettingsGet: "project-terminal-settings:get",
@@ -264,6 +358,7 @@ export const IPC_CHANNELS = {
   integratedWebSearchTest: "integrated-web-search:test",
   centerServerSettingsGet: "center-server-settings:get",
   supabaseDeploymentGet: "supabase-deployment:get",
+  supabaseSelfHostContext: "supabase-deployment:self-host-context",
   supabaseDeploymentAuthorize: "supabase-deployment:authorize",
   supabaseDeploymentForget: "supabase-deployment:forget",
   supabaseDeploymentInspect: "supabase-deployment:inspect",
@@ -343,6 +438,8 @@ export const IPC_CHANNELS = {
   asrSettingsGetClientConfig: "asr-settings:get-client-config",
   storageGetUsage: "storage:get-usage",
   storageCleanup: "storage:cleanup",
+  storageCleanupProgress: "storage:cleanup-progress",
+  storageGetCleanupProgress: "storage:get-cleanup-progress",
   browserSettingsGet: "browser-settings:get",
   browserSettingsSave: "browser-settings:save",
   computerUseSettingsGet: "computer-use-settings:get",
@@ -362,6 +459,8 @@ export const IPC_CHANNELS = {
   browserNavigate: "browser:navigate",
   browserFocus: "browser:focus",
   browserClose: "browser:close",
+  browserSetWindowed: "browser:set-windowed",
+  browserWindowAction: "browser:window-action",
   browserSetUiScope: "browser:set-ui-scope",
   browserGoBack: "browser:go-back",
   browserGoForward: "browser:go-forward",
@@ -386,7 +485,10 @@ export const IPC_CHANNELS = {
   browserAgentPresence: "browser:agent-presence",
   integrationAvailabilityGet: "integration-availability:get",
   imageGenerationSettingsGet: "image-generation-settings:get",
+  imageGenerationWebModelsGet: "image-generation-web-models:get",
+  imageGenerationWebModelsRefresh: "image-generation-web-models:refresh",
   imageGenerationSettingsSave: "image-generation-settings:save",
+  imageGenerationSourceSelect: "image-generation-source:select",
   imageGenerationProfileSave: "image-generation-profile:save",
   imageGenerationProfileDelete: "image-generation-profile:delete",
   imageGenerationProfileActivate: "image-generation-profile:activate",
@@ -416,16 +518,19 @@ export const IPC_CHANNELS = {
   imageViewRead: "image-view:read",
   imageRevealInFolder: "image:reveal-in-folder",
   imageDisplayArtifactsList: "image-display-artifacts:list",
+  imageDisplayArtifactDelete: "image-display-artifact:delete",
+  imageDisplayArtifactDeleted: "image-display-artifact:deleted",
   imageDisplayRead: "image-display:read",
   imageDisplayArtifactChanged: "image-display-artifact:changed",
   htmlHostArtifactsList: "html-host-artifacts:list",
+  conversationShare: "conversation:share",
   htmlHostArtifactChanged: "html-host-artifact:changed",
   centerServerHtmlHostingRefresh: "center-server:html-hosting-refresh",
   appEcoDeepLinkOpen: "app:eco-deep-link-open",
 } as const;
 
 export const APP_MENU_COMMANDS = [
-  "open-mori", "open-scheduling", "open-todos", "open-search", "open-settings",
+  "open-mori", "open-scheduling", "open-image-library", "open-todos", "open-codex-quota-pool", "open-search", "open-settings",
   "new-chat", "open-folder", "check-for-updates", "toggle-sidebar", "toggle-bottom-panel",
   "toggle-work-panel", "toggle-review-panel", "toggle-file-tree", "toggle-browser",
 ] as const;
@@ -466,12 +571,72 @@ export type {
 
 export { parseEcoConnectDeepLink } from "./center-server";
 
+export interface AntigravityAccountInput {
+  id?: string;
+  name: string;
+  proxyMode: import("./openai-account").OpenAIAccountProxyMode;
+  proxyUrl?: string;
+}
+
+export interface AntigravityAccount extends AntigravityAccountInput {
+  id: string;
+  connected: boolean;
+  loginGeneration?: string;
+  quota?: AntigravityAccountQuota;
+}
+
+export interface AntigravityAccountView extends AntigravityAccount {
+  webHasSession: boolean;
+}
+
+export type AntigravityLoginMode = "browser" | "code" | "refresh-token";
+
+export type AntigravityLoginStatus =
+  | { state: "idle" | "connected" | "cancelled" }
+  | { state: "pending"; authorizationUrl?: string }
+  | { state: "failed"; message: string };
+
+export type ExternalTerminalId =
+  | "terminal"
+  | "iterm"
+  | "ghostty"
+  | "wezterm"
+  | "kitty"
+  | "alacritty";
+
+export interface ExternalTerminalApp {
+  id: ExternalTerminalId;
+  name: string;
+}
+
+export interface AccountTerminalLaunchRequest {
+  accountId: string;
+  workspacePath: string;
+  terminalId: ExternalTerminalId;
+}
+
+export interface AntigravityTerminalLaunchResult {
+  usesMoriProxyBridge: boolean;
+}
+
+export interface AntigravityTerminalCommandResult {
+  command: string;
+  usesMoriProxyBridge: boolean;
+}
+
 export interface CoreAvailabilitySnapshot {
+  antigravity?: { available: boolean; version?: string };
   claude: { available: true; version?: string };
   codex: { available: boolean; reason?: string; version?: string };
   pi: { available: boolean; reason?: string; version?: string };
   cursor: { available: boolean; reason?: string; version?: string };
 }
+
+export type CursorExternalLoginStatus =
+  | { state: "pending"; url?: string }
+  | { state: "connected"; account: CursorApiKeyView }
+  | { state: "failed"; message: string }
+  | { state: "cancelled" };
 
 export interface CursorModelOption {
   id: string;
@@ -479,6 +644,28 @@ export interface CursorModelOption {
   current: boolean;
   default: boolean;
 }
+
+export interface AntigravityModelCatalog {
+  models: import("./acp-model-vendor").AcpModelOption[];
+  modelId?: string;
+  thinkingLevels: { value: string; label: string }[];
+  currentThinkingLevel?: string;
+}
+
+export interface AntigravityAccountQuota {
+  fetchedAt: number;
+  windows: {
+    id: string;
+    group: string;
+    name: string;
+    window: string;
+    remainingFraction: number;
+    resetAt?: number;
+  }[];
+}
+
+export type AntigravityQuotaChange = { accountId: string; loginGeneration: string } &
+  ({ quota: AntigravityAccountQuota } | { error: string });
 export type {
   ThreadRunProjectionAgent,
   ThreadRunProjectionAgentKind,
@@ -499,6 +686,15 @@ export type {
   ThreadRunProjectionWritingTool,
   ToolWritingActivity,
 } from "./conversation-v2-projection";
+export type {
+  AntigravityAgentInfo,
+  AntigravityAgentSource,
+  AntigravityAgentsListResult,
+  AntigravityBuiltinSubagentType,
+} from "./antigravity-agents";
+export {
+  ANTIGRAVITY_BUILTIN_SUBAGENT_TYPES,
+} from "./antigravity-agents";
 export type {
   CursorAgentInfo,
   CursorAgentLayout,
@@ -583,6 +779,7 @@ export type {
   ThreadRunEventScope,
   ThreadRunEventStreamState,
   ThreadRunEventType,
+  ThreadRunImageGenerationMetadata,
   ThreadRunImageViewMetadata,
   ThreadRunToolMetadata,
   ThreadRunWebSearchMetadata,
@@ -593,6 +790,8 @@ export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS];
 /** V2-owned projection extras used by the desktop Feed panels. */
 export interface ConversationV2ProjectionExtras {
   requestSpans: ThreadRunProjectionRequestSpan[];
+  /** Provider request IDs indexed by durable assistant answer message ID. */
+  answerRequestIds?: Record<string, string>;
   billing?: ThreadBillingSnapshot;
   /** V2-owned per-request billing observations used by the events breakdown. */
   ledgerEvents?: ThreadUsageLedgerEventView[];
@@ -603,6 +802,7 @@ export interface ConversationV2ProjectionExtras {
 
 export type {
   ImageDisplayArtifact,
+  ImageDisplayArtifactDeleted,
   ImageDisplayArtifactReadRequest,
   ImageDisplayArtifactReadResult,
   ImageDisplayReadFailureCode,
@@ -807,12 +1007,36 @@ export interface WorkspaceFileEntry {
   size?: number;
 }
 
+export interface WorkspacePathInfo {
+  path: string;
+  kind: "file" | "directory" | "unsupported";
+}
+
 export interface WorkspaceFileReadRequest {
   workspacePath: string;
   filePath: string;
   /** UTF-8 byte boundary returned by the preceding chunk. */
   offset?: number;
   revision?: string;
+}
+
+export interface ThreadFileReadRequest {
+  threadId: string;
+  filePath: string;
+  relativeTo?: string;
+  offset?: number;
+  revision?: string;
+}
+
+export interface FilePreviewChunk {
+  path: string;
+  name: string;
+  size: number;
+  revision: string;
+  offset: number;
+  nextOffset: number;
+  data: string;
+  unsupportedReason?: "too_large";
 }
 
 export interface WorkspaceFileWriteRequest {
@@ -827,7 +1051,12 @@ export interface WorkspaceFileWriteResult {
   size: number;
 }
 
-export type WorkspaceFileKind = "text" | "image" | "audio" | "video" | "pdf" | "unsupported";
+export interface WorkspaceDeletePathRequest {
+  workspacePath: string;
+  path: string;
+}
+
+export type WorkspaceFileKind = "text" | "image" | "audio" | "video" | "pdf" | "spreadsheet" | "unsupported";
 
 export interface WorkspaceFileReadResult {
   path: string;
@@ -929,6 +1158,7 @@ export interface BackgroundTerminalTask {
   status: BackgroundTerminalTaskStatus;
   startedAt: string;
   threadId?: string;
+  startupScriptId?: string;
   exitCode?: number;
   signal?: number;
   endedAt?: string;
@@ -939,6 +1169,7 @@ export interface BackgroundTerminalTask {
 export interface BackgroundTerminalListRequest {
   workspacePath?: string;
   threadId?: string;
+  startupScriptId?: string;
 }
 
 export interface BackgroundTerminalStartRequest {
@@ -959,6 +1190,30 @@ export interface BackgroundTerminalStopRequest {
 export interface BackgroundTerminalStopResult {
   stopped: boolean;
   task?: BackgroundTerminalTask;
+}
+
+export interface StartupScript {
+  id: string;
+  name: string;
+  workspacePath: string;
+  command: string;
+  creationOrder: number;
+}
+
+export interface StartupScriptSaveInput {
+  /** Omit to create a script. IDs update the existing script. */
+  id?: string;
+  name: string;
+  workspacePath: string;
+  command: string;
+}
+
+export interface StartupScriptIdRequest {
+  id: string;
+}
+
+export interface StartupScriptChooseDirectoryRequest {
+  defaultPath?: string;
 }
 
 /**
@@ -986,14 +1241,71 @@ export interface CodexBackgroundTerminalTerminateResult {
   terminated: boolean;
 }
 
-/** A live Claude SDK background Bash task owned by an active Query. */
-export interface ClaudeBackgroundTask {
+/** Release unused Codex processes after ten minutes. */
+export const CODEX_APP_SERVER_IDLE_TIMEOUT_MS = 10 * 60_000;
+
+/** Release unused ACP processes (Antigravity / Cursor) after ten minutes. */
+export const ACP_PROCESS_IDLE_TIMEOUT_MS = 10 * 60_000;
+
+/** Release unused in-process PI sessions (and attached stdio MCP servers) after ten minutes. */
+export const PI_SESSION_IDLE_TIMEOUT_MS = 10 * 60_000;
+
+/** A live Codex app-server child process owned by the desktop main process. */
+export interface CodexAppServerProcessView {
+  pid: number;
+  busy: boolean;
+  account: {
+    id: string;
+    status: "binding" | "bound";
+    name?: string;
+    email?: string;
+  } | null;
+  /** The route resolved at spawn time; endpoints never contain credentials. */
+  proxy: {
+    mode: "system" | "direct" | "manual";
+    endpoint?: string;
+    bridgeEndpoint?: string;
+  };
+}
+
+/** A live ACP child process (Antigravity `agy acp` / Cursor `agent acp`) owned by the desktop main process. */
+export interface AcpProcessView {
+  pid: number;
+  threadId: string;
+  acpAgentId: "cursor" | "antigravity";
+  executable: string;
+  workspacePath: string;
+  busy: boolean;
+  account: {
+    id: string;
+    name?: string;
+  } | null;
+  /** The route resolved at spawn time; endpoints never contain credentials. */
+  proxy: {
+    mode?: "system" | "direct" | "manual";
+    /** The account's upstream proxy this process really traverses, not Mori's loopback hop. */
+    endpoint?: string;
+  } | null;
+}
+
+/** A live Bash execution owned by an agent runtime. */
+export interface AgentBashTask {
   threadId: string;
   taskId: string;
   workspacePath: string;
   label: string;
   status: "running";
   taskType: string;
+}
+
+export interface ClaudeBackgroundTask extends AgentBashTask {
+  isBackgrounded?: boolean;
+}
+
+export type PiBashTask = AgentBashTask;
+export type PiBashTaskStopRequest = ClaudeBackgroundTaskStopRequest;
+export interface PiBashTaskStopResult {
+  stopped: boolean;
 }
 
 export interface ClaudeBackgroundTaskStopRequest {
@@ -1003,7 +1315,7 @@ export interface ClaudeBackgroundTaskStopRequest {
 
 export interface ClaudeBackgroundTaskStopResult {
   stopped: boolean;
-  mode?: "task" | "query";
+  mode?: "task";
 }
 
 export interface TerminalSpawnRequest {
@@ -1110,8 +1422,9 @@ export interface WorkflowSettingsSnapshot {
   acpCursorModelId?: string;
   /** Cursor ACP API key (spawned as `CURSOR_API_KEY`); absent = use local Cursor login. */
   acpCursorApiKey?: string;
-  /** When defaultCoreKind is `"acp"`, which agent (MVP: `"cursor"`). */
-  defaultAcpAgentId?: "cursor";
+  /** Agent for new conversations when defaultCoreKind is `"acp"`. */
+  defaultAcpAgentId?: import("@eco/runtime/core-runtime").AcpAgentId;
+  defaultAntigravityAccountId?: string;
   /** Whether Composer shows billing usage. Defaults to true for older settings. */
   showBilling?: boolean;
   /** Default execution approval mode for new sessions. Absent → `"always"`. */
@@ -1123,6 +1436,7 @@ export interface WorkflowSettingsSnapshot {
    * `queue` only enqueues for post-turn drain. Escalated / "handle now" still tries mid-turn first.
    */
   followUpDeliveryMode: FollowUpDeliveryMode;
+  harnessSelections?: import("./project-orchestration-settings").HarnessSelections;
   defaultOrchestrationSelection?: import("./agent-orchestration").OrchestrationSelection;
   defaultAuxiliaryModel?: import("./auxiliary-model").AuxiliaryModelSelection;
   defaultApprovalModel?: import("./approval-model").ApprovalModelSelection;
@@ -1142,6 +1456,7 @@ export type {
   ImageGenerationProfileSnapshot,
   ImageGenerationSettingsSaveInput,
   ImageGenerationSettingsSnapshot,
+  ChatGptWebImageModelCatalogSnapshot,
   IntegrationAvailabilitySnapshot,
   TtsArtifact,
   TtsArtifactListRequest,
@@ -1275,8 +1590,8 @@ export interface GitListCommitsResult {
 }
 
 export interface GitGenerateCommitMessageRequest {
+  modelSelection?: AuxiliaryModelSelection;
   workspacePath: string;
-  mainAgentConfigId?: string;
   includeUnstaged: boolean;
   /** Correlates streaming deltas pushed on gitGenerateCommitMessageDelta. */
   requestId?: string;
@@ -1301,8 +1616,8 @@ export interface GitGenerateCommitMessageResult {
 }
 
 export interface GitCommitRequest {
+  modelSelection?: AuxiliaryModelSelection;
   workspacePath: string;
-  mainAgentConfigId?: string;
   includeUnstaged: boolean;
   message?: string;
   /** @deprecated Use candidateModelId */
@@ -1311,7 +1626,8 @@ export interface GitCommitRequest {
 }
 
 export interface GitListCommitModelOptionsRequest {
-  mainAgentConfigId?: string;
+  /** Model selectors only need local identities; omit pricing to avoid catalog network reads. */
+  includePricing?: boolean;
 }
 
 export interface GitListCommitModelOptionsResult {
@@ -1321,7 +1637,7 @@ export interface GitListCommitModelOptionsResult {
 
 export interface GitSaveCommitModelPreferenceRequest {
   candidateModelId: string;
-  mainAgentConfigId?: string;
+  accountId?: string;
 }
 
 export interface GitSaveCommitModelPreferenceResult {
@@ -1380,8 +1696,6 @@ export interface GitPullResult {
 }
 
 export interface GitSettingsSnapshot {
-  commitMessageRoleByMainAgentConfigId: Record<string, RuntimeAgentRole | "auto">;
-  commitMessageCandidateModelIdByMainAgentConfigId: Record<string, string | "auto">;
   /** 生成提交信息时附加给大模型的额外指令（格式、语言、长度等） */
   commitMessageInstructions?: string;
   /** 窗口聚焦且仓库空闲时周期性 git fetch，对齐 VS Code git.autofetch */
@@ -1491,10 +1805,63 @@ export type { ProjectMcpSettingsSnapshot } from "./composer-mcp";
 export type { ProjectSkillsSettingsSnapshot } from "./composer-skills-settings";
 export type { ProjectTerminalSettingsSnapshot } from "./project-terminal-settings";
 export type { ProjectIntegrationsSettingsSnapshot } from "./integrations";
-export type { ProjectOrchestrationSettingsSnapshot } from "./project-orchestration-settings";
+export type { ProjectOrchestrationSettingsSnapshot, ProjectOrchestrationSettingsUpdate } from "./project-orchestration-settings";
 export type { ProviderTokenCountMode, UpstreamApiCompat };
 
+export interface CursorAccountQuota {
+  planType: string;
+  fetchedAt: number;
+  resetAt?: number;
+  buckets: Array<{ kind: "total" | "auto" | "api"; usedPercent: number }>;
+}
+
+export type CursorAccountQuotaResult =
+  | { ok: true; quota: CursorAccountQuota }
+  | { ok: false; code: "quotaHttpError"; status: number }
+  | { ok: false; code: "quotaLoginRequired" | "quotaUnavailable" | "quotaInvalidResponse" | "quotaTimeout" | "quotaRequestFailed" };
+
+export interface CursorApiKeyView {
+  id: string;
+  name: string;
+  enabled: boolean;
+  apiKeyPreview: string;
+  oauthExpiresAt?: number;
+  proxyMode?: import("./openai-account").OpenAIAccountProxyMode;
+  proxyUrl?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CursorApiKeyInput {
+  authKind?: "oauth";
+  proxyMode?: import("./openai-account").OpenAIAccountProxyMode;
+  proxyUrl?: string;
+  id?: string;
+  name: string;
+  apiKey?: string;
+  enabled?: boolean;
+}
+
+export interface CursorApiKeyImportResult {
+  added: number;
+  updated: number;
+  skipped: number;
+  accounts: CursorApiKeyView[];
+}
+
+/** Additional supplier-owned endpoints. An omitted baseUrl follows the supplier address. */
+export interface ProviderEndpoint {
+  id: string;
+  name: string;
+  baseUrl?: string;
+  requestPath: string;
+  version: string;
+  apiCompat: UpstreamApiCompat;
+  tokenCountMode?: ProviderTokenCountMode;
+}
+
 export interface ProviderConfigInput {
+  endpoints?: ProviderEndpoint[];
   id?: string;
   name: string;
   baseUrl: string;
@@ -1526,6 +1893,7 @@ export interface ProviderConfigInput {
 }
 
 export interface ProviderConfigView {
+  endpoints?: ProviderEndpoint[];
   id: string;
   name: string;
   baseUrl: string;
@@ -1549,7 +1917,6 @@ export interface ProviderConfigView {
 
 export type ProviderDeleteReferenceKind =
   | "route_profile"
-  | "main_agent_config"
   | "subagent_orchestration"
   | "active_thread";
 
@@ -1599,9 +1966,17 @@ export interface RouteManualSpec {
 }
 
 export interface CandidateModelInput {
+  /** Supplier endpoint reference; "default" follows its default endpoint. */
+  endpointId?: string;
   id?: string;
   providerId: string;
   modelId: string;
+  /** Legacy import fields, normalized into a supplier endpoint. New writes use endpointId. */
+  baseUrl?: string;
+  requestPath?: string;
+  version?: string;
+  apiCompat?: UpstreamApiCompat;
+  tokenCountMode?: ProviderTokenCountMode;
   displayName?: string;
   modelsDevMapping?: ModelsDevMapping;
   manualSpec?: RouteManualSpec;
@@ -1609,9 +1984,16 @@ export interface CandidateModelInput {
 }
 
 export interface CandidateModelView {
+  endpointId?: string;
   id: string;
   providerId: string;
   modelId: string;
+  /** Derived from the referenced supplier endpoint; never stored as model address copies. Account catalogs leave them unset. */
+  baseUrl?: string;
+  requestPath?: string;
+  version?: string;
+  apiCompat?: UpstreamApiCompat;
+  tokenCountMode?: ProviderTokenCountMode;
   displayName?: string;
   modelsDevMapping?: ModelsDevMapping;
   manualSpec?: RouteManualSpec;
@@ -1638,9 +2020,18 @@ export interface RuntimeRoleRouteConfig {
   role: RuntimeAgentRole;
   providerId: string;
   modelId: string;
+  /** Exact OAuth account bound to this role, independent of the main role. */
+  accountId?: string;
   /** Overrides provider default when set. */
   apiCompat?: UpstreamApiCompat;
+  /** Concrete candidate endpoint; populated before runtime routing. */
+  baseUrl?: string;
+  requestPath?: string;
+  version?: string;
+  tokenCountMode?: ProviderTokenCountMode;
   thinkingEffort?: ThinkingEffort;
+  /** ChatGPT Login speed preference; standard explicitly clears a previous Fast turn. */
+  serviceTier?: "fast" | "ultrafast" | "default";
   modelsDevMapping?: ModelsDevMapping;
   manualSpec?: RouteManualSpec;
   candidateModelId?: string;
@@ -1795,6 +2186,40 @@ export interface PromptImageReadChunkResult {
   data: string;
 }
 
+export interface ComposerFileUploadBeginRequest {
+  uploadId: string;
+  fileName: string;
+  totalBytes: number;
+}
+
+export interface ComposerFileUploadBeginResult {
+  path: string;
+  receivedBytes: number;
+  complete: boolean;
+}
+
+export interface ComposerFileUploadChunkRequest {
+  uploadId: string;
+  fileName: string;
+  offset: number;
+  data: string;
+}
+
+export interface ComposerFileUploadChunkResult {
+  receivedBytes: number;
+}
+
+export interface ComposerFileUploadFinishRequest {
+  uploadId: string;
+  fileName: string;
+  totalBytes: number;
+}
+
+export interface ComposerFileUploadFinishResult {
+  path: string;
+  byteLength: number;
+}
+
 export interface ModelSettingsSnapshot {
   providers: ProviderConfigView[];
   routeProfiles: RouteProfileView[];
@@ -1834,6 +2259,8 @@ export type ThreadStatus =
   | "failed";
 
 export interface ThreadPendingPlan {
+  referenceId?: string;
+  version?: number;
   threadId: string;
   userPrompt: string;
   analysis: string;
@@ -1873,6 +2300,7 @@ export interface ThreadDismissPlanRequest {
 }
 
 export interface ThreadSummary {
+  workLocation?: import("./thread-worktree").ThreadWorkLocation;
   id: string;
   title: string;
   prompt: string;
@@ -1908,6 +2336,13 @@ export interface ThreadSummary {
    * Set by the user or automatically when the thread enters failed/blocked.
    */
   followUpQueuePaused?: boolean;
+  /** User explicitly follows this thread and wants a WeChat completion notice. */
+  wechatFollowEnabled?: boolean;
+}
+
+export interface ThreadWechatFollowRequest {
+  threadId: string;
+  enabled: boolean;
 }
 
 export interface ThreadCompletionNotificationRequest {
@@ -1964,6 +2399,10 @@ export interface ThreadClarificationNotificationResult {
 }
 
 export interface ThreadStartRequest {
+  /** Explicit new-session execution; ordinary plan references remain discussion context. */
+  planExecutionId?: string;
+  developmentMode?: import("./thread-worktree").ThreadDevelopmentMode;
+  managedWorktreeId?: string;
   workspacePath: string;
   prompt: string;
   coreKind?: import("@eco/runtime/core-runtime").CoreKind;
@@ -2045,6 +2484,8 @@ export interface ThreadForkFromMessageRequest {
   threadId: string;
   activityLineId: string;
   expectedHistoryRevision: number;
+  /** Optional child runtime configuration. When set, the fork uses this configuration. */
+  runtimeConfig?: ThreadRuntimeConfigInput;
 }
 
 export interface ThreadForkFromMessageResult {
@@ -2216,6 +2657,7 @@ export interface ThreadDeleteRequest {
 }
 
 export interface ComposerDraftRecord {
+  managedWorktreeId?: string;
   contextKey: string;
   prompt: string;
   attachments?: PromptImageAttachment[];
@@ -2227,6 +2669,8 @@ export interface ComposerDraftRecord {
 }
 
 export interface ComposerDraftSaveRequest {
+  /** Omit to preserve; null explicitly selects the project directory. */
+  managedWorktreeId?: string | null;
   contextKey: string;
   prompt: string;
   attachments?: PromptImageAttachment[];
@@ -2278,12 +2722,7 @@ export interface CoderTodoItem {
   updatedAt: string;
 }
 
-export interface WorktreeStatusResult {
-  exists: boolean;
-  worktreePath: string;
-  workspacePath: string;
-  changedFiles: string[];
-}
+export type WorktreeStatusResult = import("./thread-worktree").ThreadWorktreeStatus;
 
 export interface WorktreeApplyResult {
   ok: true;
@@ -2315,6 +2754,7 @@ export interface ThreadRevertAppliedDiffResult {
 export interface ClarificationQuestionOption {
   label: string;
   description?: string;
+  kind?: "skip" | "empty";
   /** Matches AskUserQuestion option hint; shown as （推荐） in UI */
   recommended?: boolean;
 }
@@ -2326,12 +2766,20 @@ export interface ClarificationQuestion {
   multiSelect?: boolean;
   allowCustom?: boolean;
   preserveCustomText?: boolean;
+  form?: {
+    required?: boolean;
+    minSelections?: number;
+    maxSelections?: number;
+    text?: { label?: string; required?: boolean; minLength?: number; maxLength?: number };
+  };
 }
 
 export interface ClarificationRequest {
   toolUseId: string;
   threadId: string;
   questions: ClarificationQuestion[];
+  presentation?: "form";
+  contextMessage?: string;
   /**
    * Codex 0.153+ async user input: turn continues while Eco shows the panel.
    * Omitted / "sync" = blocking `item/tool/requestUserInput`.
@@ -2339,11 +2787,12 @@ export interface ClarificationRequest {
   delivery?: "sync" | "async";
 }
 
-/** selections[i] = chosen option labels for question i */
+/** selections[i] contains labels, or form option values followed by any custom text. */
 export interface ClarificationAnswers {
   toolUseId: string;
   selections: string[][];
   customInputIndices?: number[];
+  dismissed?: true;
 }
 
 export interface ClarificationSubmitPayload {
@@ -2353,6 +2802,8 @@ export interface ClarificationSubmitPayload {
   toolUseId: string;
   selections: string[][];
   customInputIndices?: number[];
+  /** Only async clarifications are delivered as conversation messages with attachments. */
+  attachments?: PromptImageAttachment[];
   expectedHistoryRevision: number;
 }
 
@@ -2392,7 +2843,13 @@ export interface ClarificationSubmitResult {
   delivery?: ClarificationAsyncDelivery;
 }
 
-export type BashApprovalKind = "command" | "file_change" | "network" | "image_generation" | "mcp";
+export type BashApprovalKind =
+  | "command"
+  | "human_command"
+  | "file_change"
+  | "network"
+  | "image_generation"
+  | "mcp";
 
 export interface BashApprovalNetworkPolicyAmendment {
   host: string;
@@ -2413,10 +2870,17 @@ export interface BashApprovalRequest {
   riskLevel: "low" | "medium" | "high" | "critical";
   agentId: string;
   agentType?: string;
+  /**
+   * When set (e.g. Antigravity `agy acp` `<childConversationId>:<call_id>`),
+   * identifies the subagent conversation that originated this permission request.
+   */
+  subagentConversationId?: string;
   description?: string;
   /** Auxiliary-model explanation, kept separate from the original approval request. */
   reviewRationale?: string;
   kind?: BashApprovalKind;
+  /** Codex 0.167+ marks interactive commands as human-only approvals. */
+  humanCommand?: boolean;
   /** When set, this approval is for a filesystem tool outside the workspace. */
   filesystemTool?: string;
   filesystemPath?: string;
@@ -2504,6 +2968,9 @@ export interface ThreadContextInstanceSnapshot {
 }
 
 export interface ThreadContextSnapshot {
+  source?: "antigravity";
+  /** Context is unavailable; render this error instead of a window or percentage. */
+  error?: string;
   occupied: number;
   limit: number;
   occupancyPct: number;
@@ -2539,7 +3006,7 @@ export interface ThreadModelUsageEntry {
   costBasis?: "list" | "managed" | "unknown";
 }
 
-export type BillingUsageSource = "proxy" | "sdk" | "codex" | "pi";
+export type BillingUsageSource = "proxy" | "sdk" | "codex" | "pi" | "antigravity";
 
 export interface TokenCostBreakdown {
   inputUsd: number;
@@ -2674,6 +3141,7 @@ export interface ThreadSessionBootstrapResult {
   followUps: ThreadPendingFollowUp[];
   pendingPlan?: ThreadPendingPlan;
   pendingBash?: BashApprovalRequest;
+  pendingBashApprovals?: BashApprovalRequest[];
   pendingClarification?: ClarificationRequest;
 }
 
@@ -2908,28 +3376,25 @@ export function isGitGenerateCommitMessageRequest(value: unknown): value is GitG
   return (
     typeof record.workspacePath === "string" &&
     typeof record.includeUnstaged === "boolean" &&
-    (record.mainAgentConfigId === undefined || typeof record.mainAgentConfigId === "string")
+    (record.modelSelection === undefined || isAuxiliaryModelSelection(record.modelSelection))
   );
 }
 
 export function parseGitListCommitModelOptionsRequest(value: unknown): GitListCommitModelOptionsRequest {
-  if (!value || typeof value !== "object") {
+  if (!isGitListCommitModelOptionsRequest(value)) {
     throw new Error("Invalid git list commit model options request.");
   }
-  const record = value as Record<string, unknown>;
-  const mainAgentConfigId =
-    typeof record.mainAgentConfigId === "string" ? record.mainAgentConfigId.trim() : "";
-  return mainAgentConfigId ? { mainAgentConfigId } : {};
+  return value.includePricing === undefined ? {} : { includePricing: value.includePricing };
 }
 
 export function isGitListCommitModelOptionsRequest(
   value: unknown,
 ): value is GitListCommitModelOptionsRequest {
-  if (!value || typeof value !== "object") {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
     return false;
   }
-  const record = value as Record<string, unknown>;
-  return record.mainAgentConfigId === undefined || typeof record.mainAgentConfigId === "string";
+  const includePricing = (value as Record<string, unknown>).includePricing;
+  return includePricing === undefined || typeof includePricing === "boolean";
 }
 
 export function parseGitSaveCommitModelPreferenceRequest(
@@ -2943,9 +3408,10 @@ export function parseGitSaveCommitModelPreferenceRequest(
   if (!candidateModelId || candidateModelId === "auto") {
     throw new Error("Invalid git save commit model preference request.");
   }
-  const mainAgentConfigId =
-    typeof record.mainAgentConfigId === "string" ? record.mainAgentConfigId.trim() : "";
-  return mainAgentConfigId ? { candidateModelId, mainAgentConfigId } : { candidateModelId };
+  if (record.accountId !== undefined && (typeof record.accountId !== "string" || !record.accountId.trim())) {
+    throw new Error("Invalid Git commit model account.");
+  }
+  return { candidateModelId, ...(typeof record.accountId === "string" ? { accountId: record.accountId.trim() } : {}) };
 }
 
 export function isGitSaveCommitModelPreferenceRequest(
@@ -2958,7 +3424,7 @@ export function isGitSaveCommitModelPreferenceRequest(
   if (typeof record.candidateModelId !== "string" || !record.candidateModelId.trim()) {
     return false;
   }
-  return record.mainAgentConfigId === undefined || typeof record.mainAgentConfigId === "string";
+  return record.accountId === undefined || (typeof record.accountId === "string" && Boolean(record.accountId.trim()));
 }
 
 export function isGitListCommitsRequest(value: unknown): value is GitListCommitsRequest {
@@ -2984,7 +3450,7 @@ export function isGitCommitRequest(value: unknown): value is GitCommitRequest {
   return (
     typeof record.workspacePath === "string" &&
     typeof record.includeUnstaged === "boolean" &&
-    (record.mainAgentConfigId === undefined || typeof record.mainAgentConfigId === "string")
+    (record.modelSelection === undefined || isAuxiliaryModelSelection(record.modelSelection))
   );
 }
 
@@ -3064,7 +3530,41 @@ export function isBackgroundTerminalListRequest(value: unknown): value is Backgr
   const record = value as Record<string, unknown>;
   return (
     (record.workspacePath === undefined || typeof record.workspacePath === "string") &&
-    (record.threadId === undefined || typeof record.threadId === "string")
+    (record.threadId === undefined || typeof record.threadId === "string") &&
+    (record.startupScriptId === undefined || typeof record.startupScriptId === "string")
+  );
+}
+
+export function isStartupScriptSaveInput(value: unknown): value is StartupScriptSaveInput {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  return (
+    (record.id === undefined || (typeof record.id === "string" && Boolean(record.id.trim()))) &&
+    typeof record.name === "string" &&
+    typeof record.workspacePath === "string" &&
+    typeof record.command === "string"
+  );
+}
+
+export function isStartupScriptIdRequest(value: unknown): value is StartupScriptIdRequest {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  return (
+    Object.keys(record).length === 1 &&
+    typeof record.id === "string" &&
+    Boolean(record.id.trim())
+  );
+}
+
+export function isStartupScriptChooseDirectoryRequest(
+  value: unknown,
+): value is StartupScriptChooseDirectoryRequest {
+  if (value === undefined) return true;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  return (
+    Object.keys(record).every((key) => key === "defaultPath") &&
+    (record.defaultPath === undefined || typeof record.defaultPath === "string")
   );
 }
 
@@ -3113,6 +3613,8 @@ export function isCodexBackgroundTerminalTerminateRequest(
     Boolean(record.processId.trim())
   );
 }
+
+export const isPiBashTaskStopRequest = isClaudeBackgroundTaskStopRequest;
 
 export function isClaudeBackgroundTaskStopRequest(
   value: unknown,
@@ -3240,6 +3742,7 @@ export type {
   StorageCleanupOlderThanUnit,
   StorageCleanupRequest,
   StorageCleanupResult,
+  StorageCleanupProgress,
   StorageUnmeteredId,
   StorageUnmeteredItem,
   StorageUsageSnapshot,

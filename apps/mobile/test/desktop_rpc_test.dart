@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:eco_mobile/core/models/image_view_models.dart';
 import 'package:eco_mobile/core/models/project_orchestration_settings.dart';
 import 'package:eco_mobile/core/models/thread_models.dart';
+import 'package:eco_mobile/core/models/plan_execution.dart';
 import 'package:eco_mobile/core/network/desktop_rpc.dart';
 import 'package:eco_mobile/core/network/eco_center_client.dart';
 import 'package:eco_mobile/core/storage/credential_store.dart';
@@ -379,7 +380,62 @@ void main() {
         'expectedHistoryRevision': 12,
       },
     ]);
+
+    await rpc.approvePlan(
+      principalId: 'user_1',
+      clientCommandId: 'plan_subagent_1',
+      threadId: 'thread_1',
+      expectedHistoryRevision: 12,
+      executionTarget: const PlanExecutionTarget.subagent(
+        'coder',
+        additionalMessage: '  Keep all plan constraints.  ',
+      ),
+    );
+    expect(client.channel, 'thread:approve-plan');
+    expect(client.args!.single, {
+      'principalId': 'user_1',
+      'clientCommandId': 'plan_subagent_1',
+      'threadId': 'thread_1',
+      'expectedHistoryRevision': 12,
+      'executionTarget': {
+        'kind': 'subagent',
+        'agentKey': 'coder',
+        'additionalMessage': 'Keep all plan constraints.',
+      },
+    });
   });
+
+  test(
+    'linked plan execution forwards the immutable plan and inherited worktree',
+    () async {
+      final client = _RecordingEcoCenterClient();
+      final rpc = DesktopRpc(client, 'desktop_1');
+      const config = ThreadRuntimeConfig(
+        subagentEnabled: {},
+        sessionMode: 'agent',
+        bashReviewMode: 'always',
+      );
+      await rpc.startThread(
+        workspacePath: '/repo',
+        prompt: '@plan{reference}',
+        runtimeConfig: config,
+        coreKind: 'codex',
+        planExecutionId: 'plan_v2',
+        developmentMode: 'direct',
+        managedWorktreeId: 'worktree_original',
+      );
+      expect(client.channel, 'thread:start');
+      expect(client.args!.single, {
+        'workspacePath': '/repo',
+        'prompt': '@plan{reference}',
+        'runtimeConfig': config.toJson(),
+        'coreKind': 'codex',
+        'planExecutionId': 'plan_v2',
+        'developmentMode': 'direct',
+        'managedWorktreeId': 'worktree_original',
+      });
+    },
+  );
 
   test('startThread forwards the ACP Harness', () async {
     final client = _RecordingEcoCenterClient();
@@ -487,6 +543,121 @@ void main() {
     expect(models.last.id, 'gpt-5.3-codex');
     expect(models.last.displayName, 'Codex 5.3');
   });
+
+  test('listAntigravityModels requests a catalog by conversation id', () async {
+    final client = _RecordingEcoCenterClient();
+    final rpc = DesktopRpc(client, 'desktop_1');
+
+    final models = await rpc.listAntigravityModels('thr_1');
+
+    expect(client.channel, 'antigravity:thread-models-list');
+    expect(client.args, ['thr_1']);
+    expect(models.single.displayName, 'Gemini Pro');
+  });
+
+  test('requests Antigravity thinking levels for the selected model', () async {
+    final client = _RecordingEcoCenterClient();
+    final rpc = DesktopRpc(client, 'desktop_1');
+
+    final result = await rpc.getAntigravityThinkingOptions(
+      'thr_1',
+      modelId: 'gemini-pro',
+    );
+
+    expect(client.channel, 'antigravity:thread-thinking-levels');
+    expect(client.args, ['thr_1', 'gemini-pro']);
+    expect(result.modelId, 'gemini-pro');
+    expect(result.levels, {'high': 'High'});
+    expect(result.currentLevel, 'high');
+  });
+
+  test(
+    'lists Antigravity accounts and queries/refreshes account model catalogs',
+    () async {
+      final client = _RecordingEcoCenterClient();
+      final rpc = DesktopRpc(client, 'desktop_1');
+
+      final accounts = await rpc.listAntigravityAccounts();
+      expect(client.channel, 'antigravity:accounts-list');
+      expect(client.args, isEmpty);
+      expect(accounts, hasLength(2));
+      expect(accounts.first.id, 'agy_1');
+      expect(accounts.first.name, 'Work AGY');
+      expect(accounts.first.connected, isTrue);
+      expect(accounts.first.loginGeneration, 'gen_1');
+      expect(accounts.last.id, 'agy_2');
+      expect(accounts.last.connected, isFalse);
+
+      final catalog = await rpc.listAntigravityAccountCatalog('agy_1');
+      expect(client.channel, 'antigravity:models-list');
+      expect(client.args, ['agy_1']);
+      expect(catalog.models.single.id, 'gemini-pro');
+      expect(catalog.toThinkingOptions().levels, {'high': 'High'});
+
+      await rpc.listAntigravityAccountCatalog('agy_1', modelId: 'gemini-pro');
+      expect(client.channel, 'antigravity:models-list');
+      expect(client.args, ['agy_1', 'gemini-pro']);
+
+      await rpc.refreshAntigravityAccountModels('agy_1');
+      expect(client.channel, 'antigravity:models-refresh');
+      expect(client.args, ['agy_1']);
+
+      final quota = await rpc.queryAntigravityAccountQuota(
+        'agy_1',
+        force: true,
+        loginGeneration: 'gen_1',
+      );
+      expect(client.channel, 'antigravity:quota-query');
+      expect(client.args, ['agy_1', true, 'gen_1']);
+      expect(quota.fetchedAt, 1770000000000);
+      expect(quota.windows.single.remainingPercent, 85);
+    },
+  );
+
+  test(
+    'gets Multi-Agents snapshot and forwards control/plan approval targets',
+    () async {
+      final client = _RecordingEcoCenterClient();
+      final rpc = DesktopRpc(client, 'desktop_1');
+
+      final snapshot = await rpc.getMultiAgentsSnapshot();
+      expect(client.channel, 'multi-agents:snapshot');
+      expect(client.args, isEmpty);
+      expect(snapshot.configs.single.id, 'cfg_1');
+      expect(snapshot.runs.single.id, 'run_1');
+      expect(snapshot.groups.single.source.id, 'thr_parent');
+
+      final run = await rpc.controlMultiAgentsRun(id: 'run_1', action: 'pause');
+      expect(client.channel, 'multi-agents:control');
+      expect(client.args, [
+        {'id': 'run_1', 'action': 'pause'},
+      ]);
+      expect(run.status, 'paused');
+
+      await rpc.approvePlan(
+        principalId: 'user_1',
+        clientCommandId: 'plan_ma_1',
+        threadId: 'thr_parent',
+        expectedHistoryRevision: 3,
+        executionTarget: const PlanExecutionTarget.multiAgents(
+          'cfg_1',
+          additionalMessage: '  Run in parallel  ',
+        ),
+      );
+      expect(client.channel, 'thread:approve-plan');
+      expect(client.args!.single, {
+        'principalId': 'user_1',
+        'clientCommandId': 'plan_ma_1',
+        'threadId': 'thr_parent',
+        'expectedHistoryRevision': 3,
+        'executionTarget': {
+          'kind': 'multi_agents',
+          'configId': 'cfg_1',
+          'additionalMessage': 'Run in parallel',
+        },
+      });
+    },
+  );
 
   test(
     'loads a user message edit capability with the stable activity id',
@@ -655,6 +826,25 @@ void main() {
     expect(image.byteLength, 3);
     expect(image.width, 2);
     expect(image.height, 1);
+  });
+
+  test('requests a media thumbnail and rejects an original chunk', () async {
+    final client = _RecordingEcoCenterClient();
+    final rpc = DesktopRpc(client, 'desktop_1');
+
+    final thumbnail = await rpc.readImageDisplayThumbnail('artifact_1');
+
+    expect(client.channel, 'image-display:read');
+    expect(client.args, [
+      {'artifactId': 'artifact_1', 'thumbnail': true, 'offset': 0, 'length': 1},
+    ]);
+    expect(thumbnail.bytes, [1, 2, 3]);
+
+    client.imageViewResponse = {'ok': true, 'offset': 0, 'chunkBytes': 1};
+    await expectLater(
+      rpc.readImageDisplayThumbnail('artifact_1'),
+      throwsA(isA<ImageViewReadException>()),
+    );
   });
 
   test(
@@ -1218,6 +1408,145 @@ class _RecordingEcoCenterClient extends EcoCenterClient {
           ]
           as T;
     }
+    if (channel == 'antigravity:thread-models-list') {
+      return [
+            {'id': 'gemini-pro', 'displayName': 'Gemini Pro', 'current': true},
+          ]
+          as T;
+    }
+    if (channel == 'antigravity:thread-thinking-levels') {
+      return {
+            'modelId': 'gemini-pro',
+            'thinkingLevels': [
+              {'value': 'high', 'label': 'High'},
+            ],
+            'currentThinkingLevel': 'high',
+          }
+          as T;
+    }
+    if (channel == 'antigravity:accounts-list') {
+      return [
+            {
+              'id': 'agy_1',
+              'name': 'Work AGY',
+              'connected': true,
+              'loginGeneration': 'gen_1',
+              'quota': {
+                'fetchedAt': 1770000000000,
+                'windows': [
+                  {
+                    'id': 'gemini_5h',
+                    'group': 'gemini models',
+                    'name': 'Gemini 5h',
+                    'window': '5h',
+                    'remainingFraction': 0.85,
+                    'resetAt': 1770018000000,
+                  },
+                ],
+              },
+            },
+            {'id': 'agy_2', 'name': 'Personal AGY', 'connected': false},
+          ]
+          as T;
+    }
+    if (channel == 'antigravity:quota-query') {
+      return {
+            'fetchedAt': 1770000000000,
+            'windows': [
+              {
+                'id': 'gemini_5h',
+                'group': 'gemini models',
+                'name': 'Gemini 5h',
+                'window': '5h',
+                'remainingFraction': 0.85,
+                'resetAt': 1770018000000,
+              },
+            ],
+          }
+          as T;
+    }
+    if (channel == 'antigravity:models-list' ||
+        channel == 'antigravity:models-refresh') {
+      return {
+            'modelId': 'gemini-pro',
+            'models': [
+              {'id': 'gemini-pro', 'displayName': 'Gemini Pro', 'current': true},
+            ],
+            'thinkingLevels': [
+              {'value': 'high', 'label': 'High'},
+            ],
+            'currentThinkingLevel': 'high',
+          }
+          as T;
+    }
+    if (channel == 'multi-agents:snapshot') {
+      return {
+            'configs': [
+              {
+                'id': 'cfg_1',
+                'name': 'Team A',
+                'mode': 'sessions',
+                'members': [],
+                'agentKeys': [],
+                'maxConcurrency': 2,
+              },
+            ],
+            'runs': [
+              {
+                'id': 'run_1',
+                'sourceThreadId': 'thr_parent',
+                'workspacePath': '/repo',
+                'status': 'running',
+                'revision': 1,
+                'createdAt': '2026-12-01T00:00:00.000Z',
+                'config': {
+                  'id': 'cfg_1',
+                  'name': 'Team A',
+                  'mode': 'sessions',
+                  'members': [],
+                  'agentKeys': [],
+                  'maxConcurrency': 2,
+                },
+                'tasks': [],
+              },
+            ],
+            'groups': [
+              {
+                'source': {
+                  'id': 'thr_parent',
+                  'title': 'Parent',
+                  'prompt': '',
+                  'workspacePath': '/repo',
+                  'status': 'running',
+                  'createdAt': '2026-12-01T00:00:00.000Z',
+                  'updatedAt': '2026-12-01T00:00:00.000Z',
+                },
+                'children': [],
+              },
+            ],
+          }
+          as T;
+    }
+    if (channel == 'multi-agents:control') {
+      return {
+            'id': 'run_1',
+            'sourceThreadId': 'thr_parent',
+            'workspacePath': '/repo',
+            'status': 'paused',
+            'revision': 2,
+            'createdAt': '2026-12-01T00:00:00.000Z',
+            'config': {
+              'id': 'cfg_1',
+              'name': 'Team A',
+              'mode': 'sessions',
+              'members': [],
+              'agentKeys': [],
+              'maxConcurrency': 2,
+            },
+            'tasks': [],
+          }
+          as T;
+    }
     if (channel == 'thread:user-message-edit-get') {
       return {
             'threadId': 'thr_1',
@@ -1285,7 +1614,7 @@ class _RecordingEcoCenterClient extends EcoCenterClient {
     if (channel == 'asr:transcribe') {
       return {'text': ' hello '} as T;
     }
-    if (channel == 'image-view:read') {
+    if (channel == 'image-view:read' || channel == 'image-display:read') {
       return (imageViewResponse ??
               {
                 'ok': true,

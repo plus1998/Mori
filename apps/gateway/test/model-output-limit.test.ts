@@ -1,8 +1,73 @@
 import { expect, test } from "bun:test";
-import { InputTokenCountUnsupportedError } from "@eco/shared";
+import { InputTokenCountUnsupportedError, InputTokenCountUpstreamError } from "@eco/shared";
 import { withDynamicOutputBudget } from "../src/model-output-limit.js";
 import type { GatewayConfig, GatewayProvider } from "../src/types.js";
 import { createTestGatewayFetchHandler } from "./test-bridge-rewrite.js";
+
+for (const status of [401, 403, 429, 503]) {
+  test(`messages route continues generation after counting HTTP ${status}`, async () => {
+    const provider: GatewayProvider = {
+      id: "counter", name: "Counter", upstreamKind: "anthropic-messages", baseUrl: "https://counter.test",
+      apiKey: "secret", upstreamModelId: "model", models: ["model"], modelContextTokens: { model: 200_000 },
+    };
+    let generationCalls = 0;
+    const logs: string[] = [];
+    const handler = createTestGatewayFetchHandler({
+      host: "127.0.0.1", port: 0, providers: [provider],
+      countInputTokens: async () => {
+        throw new InputTokenCountUpstreamError(status, '{"error":{"message":"temporarily unavailable"}}',
+          new Headers({ "retry-after": "0", "request-id": "req-counter", "set-cookie": "private" }));
+      },
+    }, async (_url, init) => {
+      generationCalls++;
+      expect(JSON.parse(String(init?.body)).max_tokens).toBe(32_768);
+      return Response.json({ content: [{ type: "text", text: "OK" }] }, { headers: { "request-id": "req-generation" } });
+    }, message => logs.push(message));
+    const response = await handler(new Request("http://127.0.0.1/v1/messages", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "model", messages: [{ role: "user", content: "hi" }] }),
+    }));
+    expect(response.status).toBe(200);
+    expect(response.headers.get("retry-after")).toBeNull();
+    expect(response.headers.get("request-id")).toBe("req-generation");
+    expect(response.headers.get("set-cookie")).toBeNull();
+    const body = await response.json();
+    expect(body.content).toEqual([{ type: "text", text: "OK" }]);
+    expect(logs.some(message => message.includes(`token count 上游请求失败：HTTP ${status}`))).toBe(true);
+    expect(generationCalls).toBe(1);
+  });
+
+  test(`dynamic counting HTTP ${status} uses a fixed budget and preserves generation failures`, async () => {
+    const provider: GatewayProvider = {
+      id: "counter", name: "Counter", upstreamKind: "anthropic-messages", baseUrl: "https://counter.test",
+      apiKey: "secret", upstreamModelId: "model", models: ["model"], modelContextTokens: { model: 200_000 },
+    };
+    let generationCalls = 0;
+    const budgeted = withDynamicOutputBudget(async (_url, init) => {
+      generationCalls++;
+      expect(JSON.parse(String(init?.body)).max_tokens).toBe(32_768);
+      return Response.json({ error: { message: "generation rejected" } }, {
+        status: 403, headers: { "request-id": "req-generation" },
+      });
+    }, { provider, upstreamKind: "anthropic-messages", requestedModel: "model", upstreamModelId: "model" }, {
+      host: "127.0.0.1", port: 0, providers: [provider],
+      countInputTokens: async () => {
+        throw new InputTokenCountUpstreamError(status, '{"error":{"message":"temporarily unavailable","request_id":"req-counter"}}',
+          new Headers({ "retry-after": "7", "request-id": "req-counter", "set-cookie": "private", authorization: "private" }));
+      },
+    }, new AbortController().signal, () => {});
+    const response = await budgeted("https://counter.test/v1/messages", {
+      method: "POST", body: JSON.stringify({ model: "model", messages: [] }),
+    });
+    expect(response.status).toBe(403);
+    expect(response.headers.get("retry-after")).toBeNull();
+    expect(response.headers.get("request-id")).toBe("req-generation");
+    expect(response.headers.get("set-cookie")).toBeNull();
+    expect(response.headers.get("authorization")).toBeNull();
+    expect(await response.json()).toEqual({ error: { message: "generation rejected" } });
+    expect(generationCalls).toBe(1);
+  });
+}
 
 for (const [kind, field] of [
   ["responses", "max_output_tokens"],
@@ -15,7 +80,7 @@ for (const [kind, field] of [
     [8_192, undefined, 8_192],
     [131_072, 4_096, 4_096],
   ] as const) {
-    test(`unsupported dynamic ${kind}/${field} uses ${expected} with model=${modelCap} binding=${boundCap}`, async () => {
+    test(`failed dynamic ${kind}/${field} uses ${expected} with model=${modelCap} binding=${boundCap}`, async () => {
       const provider: GatewayProvider = {
         id: "p",
         name: "P",
@@ -51,7 +116,7 @@ for (const [kind, field] of [
           providers: [provider],
           resolveModelLimits: async () => (boundCap === undefined ? {} : { maxOutputTokens: boundCap }),
           countInputTokens: async () => {
-            throw new InputTokenCountUnsupportedError("count endpoint unsupported");
+            throw new InputTokenCountUpstreamError(403, "count endpoint forbidden");
           },
         },
         new AbortController().signal,
@@ -101,7 +166,7 @@ test("missing counter continues with fixed 32K, and abort never sends fallback g
   const init = { method: "POST", body: JSON.stringify({ model: "m", input: "hi" }) };
   expect((await budgeted("https://upstream.test/generate", init)).status).toBe(200);
   controller.abort(new Error("user stopped"));
-  expect((await budgeted("https://upstream.test/generate", init)).status).toBe(400);
+  await expect(budgeted("https://upstream.test/generate", init)).rejects.toBe(controller.signal.reason);
   expect(generated).toBe(1);
 });
 
@@ -323,7 +388,7 @@ test("dynamic uses fixed 32K instead of trusting heuristic space estimates", asy
   expect(generations).toBe(2);
 });
 
-test("dynamic rejects exhausted windows and counter failures without sending generation", async () => {
+test("dynamic rejects exhausted windows but continues after invalid or failed counts", async () => {
   const provider: GatewayProvider = {
     id: "d",
     name: "D",
@@ -336,8 +401,9 @@ test("dynamic rejects exhausted windows and counter failures without sending gen
   };
   const route = { provider, upstreamKind: "responses" as const, requestedModel: "m", upstreamModelId: "m" };
   let generations = 0;
-  const fetcher: typeof fetch = async () => {
+  const fetcher: typeof fetch = async (_url, init) => {
     generations++;
+    expect(JSON.parse(String(init?.body)).max_output_tokens).toBe(32_768);
     return Response.json({});
   };
   for (const tokens of [31_744, 32_767, 32_768, -1, NaN, 0.5]) {
@@ -357,11 +423,12 @@ test("dynamic rejects exhausted windows and counter failures without sending gen
       method: "POST",
       body: JSON.stringify({ model: "m", input: "hi" }),
     });
-    expect(response.status).toBe(400);
-    const error = await response.json();
-    expect(error.error.code).toBe(
-      tokens >= 31_744 ? "context_length_exceeded" : "dynamic_output_budget_error",
-    );
+    if (tokens >= 31_744) {
+      expect(response.status).toBe(400);
+      expect((await response.json()).error.code).toBe("context_length_exceeded");
+    } else {
+      expect(response.status).toBe(200);
+    }
   }
   for (const countInputTokens of [
     async () => {
@@ -384,12 +451,9 @@ test("dynamic rejects exhausted windows and counter failures without sending gen
       method: "POST",
       body: JSON.stringify({ model: "m", input: "hi" }),
     });
-    expect(response.status).toBe(400);
-    expect((await response.json()).error.message).toContain(
-      countInputTokens ? "HTTP 404" : "input token counter",
-    );
+    expect(response.status).toBe(200);
   }
-  expect(generations).toBe(0);
+  expect(generations).toBe(4);
 });
 
 test("dynamic recounts the rectified thinking payload before retry", async () => {

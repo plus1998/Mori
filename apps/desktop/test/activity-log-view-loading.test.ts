@@ -4,6 +4,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
   ActivityLogView,
+  ImageDisplayBlock,
   formatRunLogTurnHeading,
   isTailThinkingStreamingLive,
   ConversationV2ProjectionActivityLogView as ProjectionActivityLogView,
@@ -13,6 +14,7 @@ import {
   reconcileActivityProjectionThreadStatus,
   resolveActiveSubagentDurationMs,
   resolveToolGroupDisplayState,
+  resolveToolGroupRunningStartedAt,
   splitThinkingCarouselLines,
 } from "../src/renderer/ActivityLogView";
 import { formatDuration, iconForToolName, reasoningSummaryLabel } from "../src/renderer/activity-log";
@@ -37,6 +39,17 @@ import { renderLocalized } from "./i18n-test";
 
 const styles = readFileSync(new URL("../src/renderer/styles.css", import.meta.url), "utf8");
 const themes = readFileSync(new URL("../src/renderer/themes.css", import.meta.url), "utf8");
+
+test("video and audio feed cards stay collapsed until explicitly opened", () => {
+  for (const mimeType of ["video/mp4", "audio/wav"]) {
+    const html = renderToStaticMarkup(createElement(ImageDisplayBlock, {
+      imageDisplay: { artifactId: "media-1", eventId: "event-1", mimeType },
+    }));
+    expect(html).toContain('aria-expanded="false"');
+    expect(html).not.toContain("run-log-image-view-body");
+    expect(html).not.toContain("<img");
+  }
+});
 const feedStatusDividerStyles = readFileSync(
   new URL("../src/renderer/FeedStatusDivider.css", import.meta.url),
   "utf8",
@@ -334,6 +347,18 @@ test("StreamingMarkdownContent renders an incomplete code fence without a local 
   expect(html).not.toContain("等待代码块");
   expect(html).not.toContain("等待 Bash 代码块");
   expect(html).not.toContain("markdown-streaming-block-loading");
+});
+
+test("StreamingMarkdownContent renders partial table rows in the final table structure", () => {
+  const table = "正文\n\n| 名称 | 数值 |\n| --- | --- |\n| 第一行 | 100 |";
+  for (const suffix of ["", "\n| 第二行", "\n| 第二行 | 200", "\n| 第二行 | 200 | "]) {
+    const text = table + suffix;
+    const streamingHtml = renderToStaticMarkup(createElement(StreamingMarkdownContent, { text, streaming: true }));
+    const settledHtml = renderToStaticMarkup(createElement(StreamingMarkdownContent, { text, streaming: false }));
+    expect(streamingHtml).toContain('<table class="markdown-table">');
+    expect(streamingHtml).not.toContain("markdown-content--streaming-plain");
+    expect(streamingHtml).toBe(settledHtml);
+  }
 });
 
 test("StreamingMarkdownContent leaves held structured edit loading to the conversation tail", () => {
@@ -876,7 +901,7 @@ test("ActivityLogView replaces answered clarification waiting with its question 
             sequence: 2,
             eventType: "message.final",
             role: "main",
-            text: "澄清回答：应该使用哪种部署方式？ → 蓝绿部署",
+            text: "询问回答：应该使用哪种部署方式？ → 蓝绿部署",
             metadata: { liveType: "clarification.answered" },
           }),
         ],
@@ -1232,13 +1257,19 @@ test("ActivityLogView keeps block spacing between a completed turn and the next 
   );
 
   expect(html).toMatch(
-    /<div class="run-log-virtual-row" data-index="\d+"><section class="run-log-turn is-completed is-collapsed"[\s\S]*<\/section><\/div><div class="run-log-virtual-row" data-index="\d+"><div class="run-log-feed-entry"><article class="run-log-user-prompt"/,
+    /<div class="run-log-virtual-row" data-index="\d+"[^>]*><section class="run-log-turn is-completed is-collapsed"[\s\S]*<\/section><\/div><div class="run-log-virtual-row" data-index="\d+"[^>]*><div data-feed-entry-key="[^"]+"[^>]*><div class="run-log-feed-entry"><article class="run-log-user-prompt"/,
   );
   expect(styles).toMatch(
     /\.codex-main:not\(\.codex-main-landing\)\s+\.run-log\s*>\s*\.run-log-turn\s*\+\s*\.run-log-feed-entry:not\(:where\(\.run-log-active-tail\)\)\s*,/,
   );
   expect(styles).toMatch(
     /\.run-log\s*>\s*\.run-log-virtual-row:has\(>\s*\.run-log-turn\)\s*\+\s*\.run-log-virtual-row:has\(>\s*\.run-log-feed-entry\)\s*>\s*\.run-log-feed-entry[\s\S]*?margin-top:\s*var\(--codex-feed-gap-block\);/,
+  );
+  expect(styles).toMatch(
+    /\.run-log\s*>\s*\.run-log-virtual-row\[data-previous-section-kind="turn"\][\s\S]*?\.run-log-feed-entry:has\(\.run-log-user-prompt\):not\(:where\(\.run-log-active-tail\)\)[\s\S]*?margin-top:\s*var\(--codex-feed-gap-block\);/,
+  );
+  expect(styles).toMatch(
+    /\.run-log\s*>\s*\.run-log-virtual-row\[data-previous-section-kind="entry"\][\s\S]*?\.run-log-feed-entry:has\(\.run-log-user-prompt\):not\(:where\(\.run-log-active-tail\)\)[\s\S]*?margin-top:\s*var\(--codex-feed-gap-block\);/,
   );
 });
 
@@ -1315,7 +1346,7 @@ test("ActivityLogView keeps a running attempt process expanded without final out
   expect(html).not.toContain('class="run-log-turn-final"');
 });
 
-test("mid-turn prompts keep one running heading while every continuation remains expanded", () => {
+test("mid-turn prompts share one status heading and keep their tool history accessible", () => {
   for (const status of ["running", "completed", "cancelled", "failed"] as const) {
     const timeline = [
       item({
@@ -1345,8 +1376,17 @@ test("mid-turn prompts keep one running heading while every continuation remains
         metadata: { liveType: "thread.user_prompt" },
       }),
       item({
-        id: "output-mid",
+        id: "tool-mid",
         sequence: 5,
+        eventType: "tool.completed",
+        text: "Tool: Bash",
+        runAttemptId: "attempt-midturn",
+        at: "2026-01-01T00:00:03.500Z",
+        metadata: { tool: { name: "Bash", toolUseId: "bash-mid", status: "completed" } },
+      }),
+      item({
+        id: "output-mid",
+        sequence: 6,
         eventType: "message.final",
         text: "继续检查第一条要求。",
         runAttemptId: "attempt-midturn",
@@ -1355,7 +1395,7 @@ test("mid-turn prompts keep one running heading while every continuation remains
       item({
         id: "user-mid-2",
         eventType: "thread.status",
-        sequence: 6,
+        sequence: 7,
         role: "user",
         text: "补充第二条要求",
         at: "2026-01-01T00:00:05.000Z",
@@ -1363,7 +1403,7 @@ test("mid-turn prompts keep one running heading while every continuation remains
       }),
       item({
         id: "output-mid-2",
-        sequence: 7,
+        sequence: 8,
         eventType: "message.final",
         text: "继续检查第二条要求。",
         runAttemptId: "attempt-midturn",
@@ -1387,18 +1427,27 @@ test("mid-turn prompts keep one running heading while every continuation remains
       }),
     );
 
-    expect(html.match(/class="run-log-turn-toggle"/g)?.length).toBe(status === "running" ? 1 : 3);
     if (status === "running") {
+      expect(html.match(/class="run-log-turn-toggle"/g)?.length).toBe(1);
       expect(html.match(/run-log-turn-status">处理中/g)?.length).toBe(1);
       expect(html.match(/is-expanded is-continuation/g)?.length).toBe(2);
       expect(html).toContain("先检查代码。");
       expect(html).toContain("继续检查第一条要求。");
       expect(html).toContain("继续检查第二条要求。");
-      expect(html.indexOf("补充第一条要求")).toBeLessThan(html.indexOf("继续检查第一条要求。"));
-      expect(html.indexOf("补充第二条要求")).toBeLessThan(html.indexOf("继续检查第二条要求。"));
     } else {
-      expect(html).not.toContain("is-continuation");
+      expect(html.match(/class="run-log-turn-toggle"/g)?.length).toBe(2);
+      if (status === "completed") {
+        expect(html.match(/run-log-turn-status">已处理/g)?.length).toBe(1);
+      } else {
+        expect(html.match(/run-log-turn-status">.*?停止/g)?.length).toBe(1);
+      }
+      const continuationToggle = 'aria-expanded="false" aria-controls="turn-process-turn-attempt-midturn-after-4"';
+      expect(html).toContain(`${continuationToggle}><span class="run-log-turn-heading"><span class="run-log-turn-status">执行过程</span>`);
+      expect(html).not.toContain('aria-controls="turn-process-turn-attempt-midturn-after-7"');
+      expect(html.match(/aria-label="执行过程" aria-hidden="true"/g)?.length).toBe(3);
     }
+    expect(html.indexOf("补充第一条要求")).toBeLessThan(html.indexOf("继续检查第一条要求。"));
+    expect(html.indexOf("补充第二条要求")).toBeLessThan(html.indexOf("继续检查第二条要求。"));
   }
 });
 
@@ -1541,7 +1590,7 @@ test("ActivityLogView collapses completed thinking behind a deep-thinking summar
 
   expect(html).toContain('class="run-log-thinking');
   expect(html).toContain("run-log-thinking-trigger");
-  expect(html).toContain("run-log-thinking-icon");
+  expect(html).not.toContain("run-log-thinking-icon");
   expect(html).toContain("run-log-thinking-chevron");
   expect(html).toContain('aria-expanded="false"');
   expect(html).toContain("已思考");
@@ -1768,7 +1817,7 @@ test("ActivityLogView keeps loading in collapsed running tool groups without a s
   );
 
   expect(html).toContain("run-log-tool-group-trigger is-running");
-  expect(html).toContain("正在读取 config.ts");
+  expect(html).toContain("正在读取 1 个文件和正在写入 1 个文件");
   expect(html).not.toContain("已写入 1 个文件和已读取 1 个文件");
   expect(html).not.toContain("run-log-inline-loading");
   expect(html).not.toContain('aria-label="会话进行中"');
@@ -2084,7 +2133,7 @@ test("ActivityLogView keeps empty waiting and reasoning summary mutually exclusi
   expect(html.match(/run-log-thinking streaming empty/g)?.length).toBe(1);
   // Tip replaced empty「正在思考」in the same slot — do not keep both labels.
   expect(html).not.toContain("正在思考");
-  expect(html.match(/定位入口/g)?.length).toBe(1);
+  expect(html.match(/class="run-log-shimmer-text" aria-live="polite">定位入口/g)?.length).toBe(1);
 });
 
 function settledWriteTimeline() {
@@ -2745,10 +2794,10 @@ test("failed image analysis displays failure rather than a viewed image", () => 
   const failed = item({
     id: "image-view-failed",
     eventType: "tool.failed",
-    text: "Tool: mcp__eco_image_view__view_image · /tmp/feed-preview.png",
+    text: "Tool: mcp__mori_image_view__view_image · /tmp/feed-preview.png",
     metadata: {
       tool: {
-        name: "mcp__eco_image_view__view_image",
+        name: "mcp__mori_image_view__view_image",
         toolUseId: "image-view-failed",
         status: "failed",
         imageView: { path: "/tmp/feed-preview.png" },
@@ -2776,7 +2825,7 @@ test("failed image analysis displays failure rather than a viewed image", () => 
   });
 });
 
-test("ActivityLogView renders imageView as a standalone collapsed preview", () => {
+test("ActivityLogView renders imageView inside a collapsed tool group", () => {
   const html = renderToStaticMarkup(
     createElement(ProjectionActivityLogView, {
       projection: projection({
@@ -2802,8 +2851,8 @@ test("ActivityLogView renders imageView as a standalone collapsed preview", () =
     }),
   );
 
-  expect(html).toContain("run-log-image-view");
-  expect(html).toContain('class="run-log-tool-group-trigger run-log-image-view-summary"');
+  expect(html).toContain('class="run-log-tool-group"');
+  expect(html).not.toContain('class="run-log-image-view"');
   expect(html).toContain('class="run-log-action-icon-wrap"');
   expect(html).toContain('class="lucide lucide-images run-log-action-icon"');
   expect(html).not.toContain("run-log-tool-group-chevron open");
@@ -2812,7 +2861,6 @@ test("ActivityLogView renders imageView as a standalone collapsed preview", () =
   expect(html).not.toContain("feed-preview.png");
   expect(html).not.toContain("/tmp/feed-preview.png");
   expect(html).not.toContain("正在读取本地图片");
-  expect(html).not.toContain('class="run-log-tool-group"');
 });
 
 test("display_image cards keep collapse separate from opening the workspace panel", () => {
@@ -2824,11 +2872,11 @@ test("display_image cards keep collapse separate from opening the workspace pane
           item({
             id: "image-display-feed",
             eventType: "tool.completed",
-            text: "Tool: mcp__eco_image_display__display_image · art-feed-1",
+            text: "Tool: mcp__mori_image_display__display_image · art-feed-1",
             metadata: {
               itemType: "tool",
               tool: {
-                name: "mcp__eco_image_display__display_image",
+                name: "mcp__mori_image_display__display_image",
                 detail: "art-feed-1",
                 toolUseId: "toolu_display_image_feed",
                 status: "completed",
@@ -2842,7 +2890,7 @@ test("display_image cards keep collapse separate from opening the workspace pane
     }),
   );
 
-  expect(html).toContain("已展示 1 张图像");
+  expect(html).toContain("已向你展示媒体");
   // The chevron row is a pure collapse control: it never opens the task panel.
   expect(html).toContain('class="run-log-image-view-head"');
   expect(html).toContain('class="run-log-tool-group-trigger run-log-image-view-summary"');
@@ -2881,7 +2929,8 @@ test("ActivityLogView upgrades persisted imageView gaps instead of rendering unk
     }),
   );
 
-  expect(html).toContain("run-log-image-view");
+  expect(html).toContain('class="run-log-tool-group"');
+  expect(html).not.toContain('class="run-log-image-view"');
   expect(html).toContain("已查看 1 张图像");
   expect(html).not.toContain("run-log-unknown-item");
   expect(html).not.toContain("未知类型原始数据");
@@ -2910,12 +2959,12 @@ test("ActivityLogView shimmers a running imageView and hides waiting thinking", 
             sequence: 2,
             requestId: "req_image",
             eventType: "tool.started",
-            text: "Tool: mcp__eco_image_view__view_image · /tmp/feed-preview.png",
+            text: "Tool: mcp__mori_image_view__view_image · /tmp/feed-preview.png",
             metadata: {
               liveType: "tool.started",
               itemType: "mcpToolCall",
               tool: {
-                name: "mcp__eco_image_view__view_image",
+                name: "mcp__mori_image_view__view_image",
                 detail: "/tmp/feed-preview.png",
                 toolUseId: "item_mcp_view_running",
                 status: "started",
@@ -2928,7 +2977,8 @@ test("ActivityLogView shimmers a running imageView and hides waiting thinking", 
     }),
   );
 
-  expect(html).toContain("run-log-image-view");
+  expect(html).toContain('class="run-log-tool-group"');
+  expect(html).not.toContain('class="run-log-image-view"');
   expect(html).toContain("正在查看 1 张图像");
   expect(html).toContain("run-log-shimmer-text");
   expect(html).not.toContain('aria-label="会话进行中"');
@@ -2966,7 +3016,7 @@ test("ActivityLogView hides waiting thinking while context compaction is running
 
   expect(html).toContain("正在自动压缩上下文");
   expect(html).toContain("run-log-context-action");
-  expect(html).toContain('<span class="run-log-shimmer-text" aria-live="polite">正在自动压缩上下文</span>');
+  expect(html).toContain('<span class="run-log-shimmer-text" aria-live="polite">正在自动压缩上下文<span class="run-log-shimmer-sweep" aria-hidden="true"><span class="run-log-shimmer-highlight">正在自动压缩上下文</span></span></span>');
   expect(html).not.toContain("正在思考");
   expect(html).not.toContain("run-log-streaming-dots");
   expect(html).not.toContain('aria-label="会话进行中"');
@@ -2996,7 +3046,7 @@ test.each([
   );
 
   expect(html).toContain(
-    `<span class="run-log-shimmer-text" aria-live="polite">${label}</span><span class="run-log-action-elapsed run-log-action-elapsed--inline">10s</span>`,
+    `<span class="run-log-shimmer-text" aria-live="polite">${label}<span class="run-log-shimmer-sweep" aria-hidden="true"><span class="run-log-shimmer-highlight">${label}</span></span></span><span class="run-log-action-elapsed run-log-action-elapsed--inline">10s</span>`,
   );
   expect(html).not.toContain('class="run-log-action-meta run-log-action-elapsed"');
 });
@@ -3212,11 +3262,11 @@ test("ActivityLogView renders Eco MCP view_image as the image preview, not a web
           item({
             id: "eco-mcp-image-view-feed",
             eventType: "tool.completed",
-            text: "Tool: mcp__eco_image_view__view_image · /tmp/feed-preview.png",
+            text: "Tool: mcp__mori_image_view__view_image · /tmp/feed-preview.png",
             metadata: {
               itemType: "mcpToolCall",
               tool: {
-                name: "mcp__eco_image_view__view_image",
+                name: "mcp__mori_image_view__view_image",
                 detail: "/tmp/feed-preview.png",
                 toolUseId: "item_mcp_view_feed",
                 status: "completed",
@@ -3229,7 +3279,8 @@ test("ActivityLogView renders Eco MCP view_image as the image preview, not a web
     }),
   );
 
-  expect(html).toContain("run-log-image-view");
+  expect(html).toContain('class="run-log-tool-group"');
+  expect(html).not.toContain('class="run-log-image-view"');
   expect(html).toContain("已查看 1 张图像");
   expect(html).not.toContain("联网搜索");
   expect(html).not.toContain("调用了 MCP 工具");
@@ -3717,6 +3768,48 @@ test("failed Bash action uses the completed command style plus a status dot", ()
   expect(expandedFailedHtml.match(/run-log-tool-status-dot/g)?.length).toBe(1);
 });
 
+test("ActivityLogView aggregates native and MCP image views with other tools and retains preview children", () => {
+  const tools = [
+    { name: "ViewImage", imageView: { path: "/tmp/native.png" } },
+    { name: "mcp__mori_image_view__view_image", imageView: { path: "/tmp/mcp.png", prompt: "找报错" }, outputPreview: "分析结果" },
+    { name: "Bash", detail: "pwd" },
+    { name: "mcp__example__lookup" },
+    { name: "mcp__mori_tts__create_speech" },
+  ];
+  const mixed = projection({
+    status: "completed",
+    timeline: tools.map((tool, index) => item({
+      id: `mixed-${index}`,
+      sequence: index + 1,
+      eventType: "tool.completed",
+      text: `Tool: ${tool.name}`,
+      metadata: { tool: { ...tool, toolUseId: `mixed-${index}`, status: "completed" } },
+    })),
+  });
+  const view = buildThreadRunProjectionViewModel(mixed);
+  expect(view.mainFeedEntries).toHaveLength(1);
+  const entry = view.mainFeedEntries[0];
+  if (entry?.kind !== "tool-group") throw new Error("mixed tool group missing");
+  expect(entry.entries).toHaveLength(5);
+  expect(projectionItemToDetailBlock(entry.entries[1]!.item)).toMatchObject({
+    imageView: { path: "/tmp/mcp.png", prompt: "找报错" },
+    toolOutput: "分析结果",
+  });
+  const collapsed = renderToStaticMarkup(createElement(ProjectionActivityLogView, { projection: mixed }));
+  expect(collapsed).toContain("已处理 2 张图像");
+  expect(collapsed).toContain("已运行 1 条命令");
+  expect(collapsed).toContain("已调用 example 1 次");
+  expect(collapsed).toContain("1 次语音合成");
+  expect(collapsed).not.toContain('class="run-log-image-view"');
+  const expanded = renderToStaticMarkup(createElement(ProjectionToolGroupEntry, {
+    entry,
+    requestSpansById: new Map(),
+    defaultExpanded: true,
+  }));
+  expect(expanded.match(/class="run-log-image-view"/g)).toHaveLength(2);
+  expect(expanded.match(/已查看 1 张图像/g)).toHaveLength(2);
+});
+
 test("ActivityLogView aggregates a group that mixes commands with a failed image view", () => {
   const mixedProjection = projection({
     status: "completed",
@@ -3743,7 +3836,7 @@ test("ActivityLogView aggregates a group that mixes commands with a failed image
         metadata: {
           itemType: "mcpToolCall",
           tool: {
-            name: "mcp__eco_image_view__view_image",
+            name: "mcp__mori_image_view__view_image",
             detail: "Failed to call tool: Request timed out",
             toolUseId: "toolu_image_view_failed",
             status: "failed",
@@ -3811,7 +3904,7 @@ test("ActivityLogView keeps a lone failed tool's own copy as the group title", (
             metadata: {
               itemType: "mcpToolCall",
               tool: {
-                name: "mcp__eco_image_view__view_image",
+                name: "mcp__mori_image_view__view_image",
                 detail: "Failed to call tool: Request timed out",
                 toolUseId: "toolu_image_view_failed",
                 status: "failed",
@@ -3866,7 +3959,7 @@ test("SubagentTaskDrawer shows live running status text in subagent tabs", () =>
       onNavigateNewTab: async () => undefined,
       onSelectNewTab: () => undefined,
       onNewBrowserTab: () => undefined,
-      onSelectReviewPath: () => undefined,
+      onSelectReviewItem: () => undefined,
       onOpenTerminalTask: () => undefined,
       onStopTerminalTask: () => undefined,
     }),
@@ -4281,7 +4374,7 @@ test("SubagentTaskDrawer renders grouped subagent tool calls in its standalone p
       onNavigateNewTab: async () => undefined,
       onSelectNewTab: () => undefined,
       onNewBrowserTab: () => undefined,
-      onSelectReviewPath: () => undefined,
+      onSelectReviewItem: () => undefined,
       onOpenTerminalTask: () => undefined,
       onStopTerminalTask: () => undefined,
     }),
@@ -4434,11 +4527,11 @@ test("ActivityLogView does not leave inline loading on orphan running actions af
 });
 
 test("iconForToolName maps eco browser and image generation tools", () => {
-  expect(iconForToolName("mcp__eco_agent_browser__agent_browser_click")).toBe("browser");
-  expect(iconForToolName("mcp__eco_agent_browser__agent_browser_open")).toBe("browser");
-  expect(iconForToolName("mcp__eco_image_generation__create_image")).toBe("image");
+  expect(iconForToolName("mcp__mori_agent_browser__agent_browser_click")).toBe("browser");
+  expect(iconForToolName("mcp__mori_agent_browser__agent_browser_open")).toBe("browser");
+  expect(iconForToolName("mcp__mori_image_generation__create_image")).toBe("image");
   expect(iconForToolName("ViewImage")).toBe("images");
-  expect(iconForToolName("mcp__eco_image_view__view_image")).toBe("images");
+  expect(iconForToolName("mcp__mori_image_view__view_image")).toBe("images");
   expect(iconForToolName("WebSearch")).toBe("network");
   expect(iconForToolName("Read")).toBe("read");
   expect(iconForToolName("TotallyUnknown")).toBe("tool");
@@ -4754,7 +4847,7 @@ test("speech and web search cards stay behind the shared tool summary and appear
     ], createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:01.000Z",
   };
   for (const tool of [
-    { name: "mcp__eco_tts__create_speech", toolUseId: "speech-call", expected: "合成了音频" },
+    { name: "mcp__mori_tts__create_speech", toolUseId: "speech-call", expected: "合成了音频" },
     { name: "WebSearch", toolUseId: "search-call", detail: "测试搜索词", expected: "联网搜索了" },
   ]) {
     const view = buildThreadRunProjectionViewModel(projection({ status: "completed", timeline: [item({
@@ -4786,4 +4879,116 @@ test("speech and web search cards stay behind the shared tool summary and appear
       expect(expanded).toContain("检索结果标题");
     }
   }
+});
+
+test("concurrent running tool-group shows multi-running summary, anchors earliest timer, preserves running lifecycle over sibling failure, and badges subagent rows", () => {
+  const subAId = "61a69a8a-069b-4aba-890f-ea9917262d53";
+  const subBId = "bff59ba5-2722-45d0-be87-c61bf0a7e31a";
+  const earlierAt = "2026-11-30T11:26:25.181Z";
+  const laterAt = "2026-11-30T11:26:29.500Z";
+  const view = buildThreadRunProjectionViewModel(
+    projection({
+      status: "running",
+      timeline: [
+        item({
+          id: "tool-sub-a",
+          sequence: 1,
+          at: earlierAt,
+          eventType: "tool.started",
+          text: "Tool: Bash · echo subA_start && sleep 12 && echo subA_done",
+          metadata: {
+            tool: {
+              name: "Bash",
+              toolUseId: `${subAId}:call_6475510453276980935`,
+              detail: "echo subA_start && sleep 12 && echo subA_done",
+              subagentConversationId: subAId,
+              status: "started",
+            },
+          },
+        }),
+        item({
+          id: "tool-sub-b",
+          sequence: 2,
+          at: laterAt,
+          eventType: "tool.started",
+          text: "Tool: Bash · echo subB_start && sleep 8 && echo subB_done",
+          metadata: {
+            tool: {
+              name: "Bash",
+              toolUseId: `${subBId}:call_18127535547966939707`,
+              detail: "echo subB_start && sleep 8 && echo subB_done",
+              subagentConversationId: subBId,
+              status: "started",
+            },
+          },
+        }),
+      ],
+    }),
+  );
+
+  const group = view.mainFeedEntries[0];
+  if (group?.kind !== "tool-group") throw new Error("expected concurrent tool-group");
+
+  const display = resolveToolGroupDisplayState(group.entries, Date.parse("2026-11-30T11:26:32.000Z"));
+  expect(display.lifecycle).toBe("running");
+  expect(display.summary.label).toBe("正在运行 2 条命令");
+  expect(resolveToolGroupRunningStartedAt(group.entries, group.at)).toBe(earlierAt);
+
+  const expandedHtml = renderLocalized(
+    createElement(ProjectionToolGroupEntry, {
+      entry: group,
+      requestSpansById: new Map(),
+      defaultExpanded: true,
+    }),
+    "zh-CN",
+  );
+  expect(expandedHtml).toContain("正在运行 echo subA_start &amp;&amp; sleep 12 &amp;&amp; echo subA_done");
+  expect(expandedHtml).toContain("正在运行 echo subB_start &amp;&amp; sleep 8 &amp;&amp; echo subB_done");
+  expect(expandedHtml).not.toContain("运行了 echo subA_start");
+  expect(expandedHtml).toContain("子代理 · 61a69a");
+  expect(expandedHtml).toContain("子代理 · bff59b");
+
+  // Sibling failure must not suppress running lifecycle while another sibling is still active.
+  const mixedView = buildThreadRunProjectionViewModel(
+    projection({
+      status: "running",
+      timeline: [
+        item({
+          id: "tool-failed-1",
+          sequence: 1,
+          at: earlierAt,
+          eventType: "tool.completed",
+          text: "Tool: Bash · false",
+          metadata: {
+            tool: {
+              name: "Bash",
+              toolUseId: "call_failed_1",
+              detail: "false",
+              status: "failed",
+            },
+          },
+        }),
+        item({
+          id: "tool-running-2",
+          sequence: 2,
+          at: laterAt,
+          eventType: "tool.started",
+          text: "Tool: Bash · sleep 8",
+          metadata: {
+            tool: {
+              name: "Bash",
+              toolUseId: "call_running_2",
+              detail: "sleep 8",
+              status: "started",
+            },
+          },
+        }),
+      ],
+    }),
+  );
+  const mixedGroup = mixedView.mainFeedEntries[0];
+  if (mixedGroup?.kind !== "tool-group") throw new Error("expected mixed tool-group");
+  const mixedDisplay = resolveToolGroupDisplayState(mixedGroup.entries, Date.parse("2026-11-30T11:26:32.000Z"));
+  expect(mixedDisplay.lifecycle).toBe("running");
+  expect(mixedDisplay.summary.label).toBe("正在运行 sleep 8");
 });

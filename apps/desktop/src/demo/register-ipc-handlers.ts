@@ -5,28 +5,29 @@ import { defaultComputerUseSettings } from "../shared/computer-use";
 import type { DesktopUpdateState } from "../shared/desktop-update";
 import type { IntegrationAvailabilitySnapshot } from "../shared/integrations";
 import { IPC_CHANNELS } from "../shared/ipc";
+import { defaultShortcutBindings } from "../shared/keyboard-shortcuts";
 import { DEMO_THREAD_ID, DEMO_WORKSPACE_PATH } from "./constants";
-import {
-  getDemoFeedReplayState,
-} from "./feed-replay-bootstrap";
+import { getDemoFeedReplayState } from "./feed-replay-bootstrap";
 import {
   demoCandidateModels,
   demoCenterServerSettings,
   demoCoreAvailability,
   demoGitSettings,
   demoGitStatus,
+  demoIntegratedWebSearchSettings,
   demoMcpSettings,
   demoModelSettings,
   demoPersonalizationSettings,
   demoProvider,
   demoProxyBridgeSettings,
-  demoIntegratedWebSearchSettings,
   demoThreads,
   demoWorkflowSettings,
   demoWorkspace,
   demoWorkspaceInspect,
   resolveDemoThreadId,
 } from "./fixtures";
+import { createQueueDemoScene } from "./queue-scene";
+import { createStoryboardDemoScene } from "./storyboard-scene";
 
 export interface DemoRuntimeState {
   pendingThreadOpenId?: string;
@@ -36,7 +37,12 @@ export const demoRuntimeState: DemoRuntimeState = {
   pendingThreadOpenId: DEMO_THREAD_ID,
 };
 
+const queueScene = process.env.ECO_DEMO_SCENE === "queue" ? createQueueDemoScene() : undefined;
+const storyboardScene = process.env.ECO_DEMO_SCENE === "storyboard" ? createStoryboardDemoScene() : undefined;
+
 function effectiveDemoThreads() {
+  if (queueScene) return [queueScene.thread];
+  if (storyboardScene) return storyboardScene.threads;
   const replay = getDemoFeedReplayState();
   return replay.enabled && replay.threads.length > 0 ? replay.threads : demoThreads;
 }
@@ -49,7 +55,7 @@ function buildDemoSessionBootstrapForThread(threadId: string) {
   const thread = effectiveDemoThreads().find((entry) => entry.id === threadId);
   return {
     thread,
-    followUps: [],
+    followUps: queueScene?.followUps ?? [],
   };
 }
 
@@ -149,7 +155,7 @@ const demoIntegrationAvailability: IntegrationAvailabilitySnapshot = {
   integrations: [
     {
       id: "browser",
-      enabled: false,
+      enabled: defaultBrowserSettings().agentIntegrationEnabled,
       available: true,
     },
     {
@@ -179,7 +185,7 @@ const demoBrowserState: BrowserViewState = {
   canGoForward: false,
   isLoading: false,
   visible: false,
-  agentIntegrationEnabled: false,
+  agentIntegrationEnabled: defaultBrowserSettings().agentIntegrationEnabled,
   agentBrowserAvailable: true,
 };
 
@@ -204,6 +210,8 @@ const EVENT_CHANNELS = new Set<string>([
 ]);
 
 const handlers: Partial<Record<string, DemoHandler>> = {
+  [IPC_CHANNELS.keyboardShortcutsGet]: () => ({ bindings: defaultShortcutBindings(process.platform) }),
+  [IPC_CHANNELS.schedulingList]: () => ({ schedules: [], occurrences: [] }),
   [IPC_CHANNELS.appRendererReady]: (_payload, event) => {
     if (event?.sender) {
       demoUpdateTarget = event.sender;
@@ -355,13 +363,18 @@ const handlers: Partial<Record<string, DemoHandler>> = {
   [IPC_CHANNELS.threadFollowUpList]: () => ({ followUps: [] }),
   [IPC_CHANNELS.threadGetPendingPlan]: () => undefined,
   [IPC_CHANNELS.threadGetApprovedPlan]: () => undefined,
+  [IPC_CHANNELS.threadPlanExecutions]: () => [],
   [IPC_CHANNELS.clarificationGetPending]: () => undefined,
   [IPC_CHANNELS.bashApprovalGetPending]: () => undefined,
+  [IPC_CHANNELS.bashApprovalListPending]: () => [],
   [IPC_CHANNELS.composerDraftGet]: () => undefined,
   [IPC_CHANNELS.promptImageStage]: () => ({ path: "" }),
   [IPC_CHANNELS.promptImageUploadBegin]: () => ({ path: "", receivedBytes: 0, complete: false }),
   [IPC_CHANNELS.promptImageUploadChunk]: () => ({ receivedBytes: 0 }),
   [IPC_CHANNELS.promptImageUploadFinish]: () => ({ path: "" }),
+  [IPC_CHANNELS.composerFileUploadBegin]: () => ({ path: "", receivedBytes: 0, complete: false }),
+  [IPC_CHANNELS.composerFileUploadChunk]: () => ({ receivedBytes: 0 }),
+  [IPC_CHANNELS.composerFileUploadFinish]: () => ({ path: "", byteLength: 0 }),
   [IPC_CHANNELS.promptImageRelease]: () => ({ ok: true as const }),
   [IPC_CHANNELS.gitGetStatus]: () => demoGitStatus,
   [IPC_CHANNELS.gitGetWorkspaceDiff]: () => ({ files: [] }),
@@ -396,6 +409,9 @@ const handlers: Partial<Record<string, DemoHandler>> = {
   [IPC_CHANNELS.storageGetUsage]: () => ({ totalBytes: 0, categories: [], unmetered: [] }),
   [IPC_CHANNELS.terminalList]: () => [],
   [IPC_CHANNELS.backgroundTerminalList]: () => [],
+  [IPC_CHANNELS.codexAppServerProcessList]: () => [],
+  [IPC_CHANNELS.acpProcessList]: () => [],
+  [IPC_CHANNELS.browserAgentProcessesList]: () => [],
   [IPC_CHANNELS.browserGetState]: () => demoBrowserState,
   [IPC_CHANNELS.browserSetUiScope]: () => demoBrowserState,
   [IPC_CHANNELS.browserSetVisible]: () => demoBrowserState,
@@ -411,7 +427,7 @@ function defaultDemoHandler(channel: string, payload: unknown): unknown {
   if (channel.includes(":save") || channel.includes(":delete") || channel.includes(":resolve")) {
     return { ok: true };
   }
-  if (channel.includes(":list") || channel.endsWith(":list")) {
+  if (/(^|:)list|(^|-)list$/.test(channel)) {
     return [];
   }
   if (channel.includes(":get") || channel.startsWith("thread:")) {
@@ -428,12 +444,15 @@ let demoRendererReadyHook: ((webContents: WebContents) => void) | undefined;
 
 export function registerDemoIpcHandlers(options: RegisterDemoIpcHandlersOptions = {}): void {
   demoRendererReadyHook = options.onRendererReady;
+  ipcMain.on(IPC_CHANNELS.appScreenRecordingAppLabel, (event) => {
+    event.returnValue = "Mori Demo";
+  });
   for (const channel of Object.values(IPC_CHANNELS)) {
     if (EVENT_CHANNELS.has(channel)) {
       continue;
     }
     ipcMain.handle(channel, async (event, payload) => {
-      const handler = handlers[channel];
+      const handler = queueScene?.handlers[channel] ?? storyboardScene?.handlers[channel] ?? handlers[channel];
       if (handler) {
         return handler(payload, event);
       }

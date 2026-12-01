@@ -22,6 +22,12 @@ test("formatUserFacingRequestError maps Cursor RetriableError envelopes", () => 
   );
 });
 
+test("formatUserFacingRequestError preserves Antigravity INVALID_ARGUMENT 400 detail", () => {
+  expect(
+    formatUserFacingRequestError("INVALID_ARGUMENT (code 400): Request contains an invalid argument."),
+  ).toBe("INVALID_ARGUMENT (code 400): Request contains an invalid argument.");
+});
+
 test("formatUserFacingRequestError translates fetch failed", () => {
   expect(formatUserFacingRequestError("fetch failed")).toContain("上游模型 API");
 });

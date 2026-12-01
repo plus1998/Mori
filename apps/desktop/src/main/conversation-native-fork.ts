@@ -5,6 +5,7 @@ import path from "node:path";
 import { ensurePiSessionsDir, resolvePiAgentDir } from "@eco/runtime";
 import { CodexAppServerClient } from "@eco/runtime/codex-app-server-client";
 import { encodeClaudeProjectDirName, resolveClaudeProjectsDir } from "./claude-session-paths";
+import { moriCodexClientInfo } from "./codex-client-info";
 import type { ConversationForkHistory } from "./conversation-fork-history";
 
 export interface NativeConversationFork {
@@ -27,6 +28,9 @@ export interface NativeConversationForkInput {
   recoveryTitle: string;
   codexExecutable?: string;
   codexHome?: string;
+  /** Explicit Codex settings for a provider-switch fork. */
+  codexModelProvider?: string;
+  codexModel?: string;
   resolveClaudeUserId?: (activityLineId: string) => Promise<string>;
   /** Called synchronously when the provider returns its new identity. */
   onCreated: (result: NativeConversationFork) => void;
@@ -86,21 +90,20 @@ export async function forkNativeConversation(
       input.onCreated(result);
       return result;
     }
-    // A preserved assistant can precede compact_boundary physically, even when it is
-    // the user's parent in the logical chain. Forking at that assistant would drop
-    // the summary and resurrect pre-compaction context. Keep the last main-thread
-    // message physically before this user, including the compact summary.
+    // A retained assistant can precede compact_boundary on disk while following
+    // the summary in the model's effective history. Find both boundaries.
     const physicalTargetIndex = sourceRows.findLastIndex(
       (row) => row.uuid === nativeTarget && row.isSidechain !== true,
     );
-    let anchor = sourceRows
+    const physicalAnchor = sourceRows
       .slice(0, physicalTargetIndex)
       .findLast(
         (row) =>
           (row.type === "user" || row.type === "assistant") &&
           row.isSidechain !== true &&
           typeof row.uuid === "string",
-      )?.uuid;
+      );
+    let anchor = physicalAnchor?.uuid;
     if (afterAssistant) {
       const nextUserId = userRows[targetIndex + 1]?.uuid;
       const nextUserIndex = nextUserId
@@ -118,9 +121,17 @@ export async function forkNativeConversation(
     const effectiveTargetIndex = effectiveSource.findIndex(
       (message) => message.uuid === (afterAssistant ? anchor : nativeTarget),
     );
+    // Since SDK 0.3.323, a summary anchor deliberately omits retained messages
+    // after it. Fork through the boundary user so the SDK remaps the complete
+    // compacted chain, then remove that exact user from the new transcript.
+    const trimBoundaryUser =
+      !afterAssistant &&
+      physicalAnchor?.isCompactSummary === true &&
+      effectiveTargetIndex > 0 &&
+      effectiveSource[effectiveTargetIndex - 1]?.uuid !== anchor;
     const forked = await sdk.forkSession(input.sessionId, {
       dir: input.cwd,
-      upToMessageId: anchor,
+      upToMessageId: trimBoundaryUser ? nativeTarget : anchor,
       title: input.recoveryTitle,
     });
     if (!forked.sessionId || forked.sessionId === input.sessionId)
@@ -134,6 +145,10 @@ export async function forkNativeConversation(
       userIds: {},
     };
     input.onCreated(result);
+    const childFile = await claudeFile(forked.sessionId, input.cwd);
+    if (trimBoundaryUser) {
+      await removeClaudeForkBoundaryUser(childFile, input.sessionId, nativeTarget);
+    }
     if (effectiveTargetIndex >= 0) {
       const effectiveChild = await sdk.getSessionMessages(forked.sessionId, { dir: input.cwd });
       const content = (messages: typeof effectiveSource) =>
@@ -144,7 +159,7 @@ export async function forkNativeConversation(
       )
         throw new Error("Claude 分支的有效上下文与所选节点之前的历史不一致。");
     }
-    const childRows = uniqueUserRows(await readJsonl(await claudeFile(forked.sessionId, input.cwd)));
+    const childRows = uniqueUserRows(await readJsonl(childFile));
     if (childRows.length !== keptRows.length)
       throw new Error("Claude 分支包含了边界之后的历史或缺失保留消息。");
     const remapped = new Map<string, string>();
@@ -233,7 +248,7 @@ export async function forkNativeConversation(
   const client = CodexAppServerClient.attachToProcess(child, { timeoutMs: 30_000 });
   child.on("error", () => client.close());
   try {
-    await client.initialize();
+    await client.initialize({ clientInfo: moriCodexClientInfo(), capabilities: { experimentalApi: true } });
     type Turn = {
       id: string;
       status: string;
@@ -267,11 +282,17 @@ export async function forkNativeConversation(
       .slice(0, targetIndex + (afterAssistant ? 1 : 0))
       .flatMap((turn) => turn.items.filter((item) => item.type === "userMessage"));
     if (nativeUsers.length !== expected.length) throw new Error("Codex 原生历史与 Mori 分叉边界不一致。");
-    const fork = await client.request<{ thread: Thread }>(
+    const fork = await client.request<{
+      thread: Thread;
+      model?: string;
+      modelProvider?: string;
+    }>(
       "thread/fork",
       {
         threadId: input.sessionId,
         ...(afterAssistant ? { lastTurnId: target.id } : { beforeTurnId: target.id }),
+        ...(input.codexModelProvider ? { modelProvider: input.codexModelProvider } : {}),
+        ...(input.codexModel ? { model: input.codexModel } : {}),
         config: { mcp_servers: {} },
       },
       {
@@ -288,6 +309,16 @@ export async function forkNativeConversation(
         },
       },
     );
+    if (input.codexModelProvider && fork.modelProvider !== input.codexModelProvider) {
+      throw new Error(
+        `Codex 分支 provider 校验失败：请求 ${input.codexModelProvider}，返回 ${fork.modelProvider ?? "(missing)"}。`,
+      );
+    }
+    if (input.codexModel && fork.model !== input.codexModel) {
+      throw new Error(
+        `Codex 分支 model 校验失败：请求 ${input.codexModel}，返回 ${fork.model ?? "(missing)"}。`,
+      );
+    }
     const forkUsers = fork.thread.turns.flatMap((turn) =>
       turn.items.filter((item) => item.type === "userMessage"),
     );
@@ -363,6 +394,36 @@ async function readJsonl(file: string): Promise<Record<string, unknown>[]> {
     .filter((line) => line.trim())
     .map((line) => JSON.parse(line) as Record<string, unknown>);
 }
+/** Mutate only the unpublished SDK fork, and only at its verified final user node. */
+async function removeClaudeForkBoundaryUser(
+  file: string,
+  sourceSessionId: string,
+  sourceUserId: string,
+): Promise<void> {
+  const rows = await readJsonl(file);
+  const index = rows.findLastIndex((row) => row.type === "user" || row.type === "assistant");
+  const row = rows[index];
+  const origin = row?.forkedFrom as { sessionId?: unknown; messageUuid?: unknown } | undefined;
+  if (
+    row?.type !== "user" ||
+    row.isCompactSummary === true ||
+    row.isSidechain === true ||
+    origin?.sessionId !== sourceSessionId ||
+    origin.messageUuid !== sourceUserId ||
+    rows.slice(index + 1).some((later) => later.type !== "custom-title")
+  ) {
+    throw new Error("Claude 分支的末尾用户节点与所选边界不一致，未改写分支历史。");
+  }
+  const tmp = `${file}.${randomUUID()}.tmp`;
+  try {
+    const contents = rows.filter((_, i) => i !== index).map((entry) => JSON.stringify(entry)).join("\n");
+    await fs.writeFile(tmp, `${contents}\n`, { mode: 0o600, flag: "wx" });
+    await fs.rename(tmp, file);
+  } finally {
+    await fs.rm(tmp, { force: true });
+  }
+}
+
 function uniqueUserRows(rows: readonly Record<string, unknown>[]): Record<string, unknown>[] {
   const result = new Map<string, Record<string, unknown>>();
   for (const row of rows)

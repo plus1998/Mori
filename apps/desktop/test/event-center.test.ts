@@ -237,6 +237,22 @@ test("handles JSON-RPC invoke requests through registered desktop commands", asy
   });
 });
 
+test("absent approvals remain null after the invoke envelope is JSON encoded", async () => {
+  const center = new DesktopEventCenter({ now: fixedNow, idPrefix: "test_evt" });
+  center.registerCommand(IPC_CHANNELS.bashApprovalGetPending, () => undefined);
+  const response = await center.handleJsonRpcMessage({
+    jsonrpc: "2.0",
+    id: "approval_request",
+    method: EVENT_CENTER_JSON_RPC_METHODS.invoke,
+    params: { channel: IPC_CHANNELS.bashApprovalGetPending, args: ["thr_1"] },
+  });
+  expect(JSON.parse(JSON.stringify(response))).toEqual({
+    jsonrpc: "2.0",
+    id: "approval_request",
+    result: { channel: IPC_CHANNELS.bashApprovalGetPending, result: null },
+  });
+});
+
 test("rejects commands that are not remote-enabled", async () => {
   const center = new DesktopEventCenter({ now: fixedNow, idPrefix: "test_evt" });
 
@@ -364,6 +380,18 @@ test("schedule changes reach desktop and paired mobile through one event", () =>
   center.publish({ kind: "scheduling.changed", payload: {}, aggregateKey: "scheduling:global" });
   expect(sent).toEqual([{ channel: IPC_CHANNELS.schedulingChanged, payload: undefined }]);
   expect(remote).toMatchObject([{ params: { kind: "scheduling.changed", payload: {}, aggregateKey: "scheduling:global" } }]);
+});
+
+test("Antigravity model refresh invalidates the desktop and paired phone caches", () => {
+  const center = new DesktopEventCenter({ now: fixedNow });
+  const sent: { channel: string; payload: unknown }[] = [];
+  const remote: unknown[] = [];
+  center.subscribe(createElectronEventSink((channel, payload) => sent.push({ channel, payload })));
+  center.subscribe({ publish(_envelope, notification) { remote.push(notification); } });
+  const payload = { accountId: "agy_account" };
+  center.publish({ kind: "antigravity-models.refreshed", payload, aggregateKey: "antigravity-models:agy_account" });
+  expect(sent).toEqual([{ channel: IPC_CHANNELS.antigravityModelsRefreshed, payload }]);
+  expect(remote).toMatchObject([{ params: { kind: "antigravity-models.refreshed", payload } }]);
 });
 
 test("todo updates notify desktop panels and paired phones without entering thread streams", () => {

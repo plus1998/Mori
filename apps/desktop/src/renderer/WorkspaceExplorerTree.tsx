@@ -2,7 +2,9 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import {
   type CSSProperties,
+  type DragEvent,
   type KeyboardEvent,
+  type MouseEvent,
   type ReactNode,
   type RefObject,
   useCallback,
@@ -53,6 +55,8 @@ export interface WorkspaceExplorerTreeProps {
   onCollapseItem: (index: string) => void;
   onSelectItem: (index: string) => void;
   onFocusItem?: (index: string) => void;
+  onContextMenu?: (event: MouseEvent<HTMLDivElement>, item: ExplorerTreeItem) => void;
+  onDragFile?: (event: DragEvent<HTMLDivElement>, item: ExplorerTreeItem) => void;
   /** Opt in for large review lists with a known fixed row height and gap. */
   virtualScrollRef?: RefObject<HTMLDivElement | null>;
 }
@@ -110,6 +114,8 @@ export function WorkspaceExplorerTree({
   onCollapseItem,
   onSelectItem,
   onFocusItem,
+  onContextMenu,
+  onDragFile,
   virtualScrollRef,
 }: WorkspaceExplorerTreeProps) {
   const treeId = useId();
@@ -264,8 +270,11 @@ export function WorkspaceExplorerTree({
             aria-level={node.depth + 1}
             data-tree-index={node.index}
             tabIndex={-1}
+            draggable={!item.isFolder && Boolean(onDragFile)}
+            onDragStart={onDragFile && !item.isFolder ? (event) => onDragFile(event, item) : undefined}
             onClick={() => activateItem(node.index)}
             onFocus={() => onFocusItem?.(node.index)}
+            onContextMenu={onContextMenu ? (event) => onContextMenu(event, item) : undefined}
           >
             <span
               className="workspace-explorer-tree__indent"

@@ -9,16 +9,11 @@ import {
   Plus,
   Sparkles,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
-import {
-  findCommitModelOptionForCandidateId,
-  resolveInitialCommitModelOption,
-} from "../shared/commit-model-options";
-import type { CommitModelOptionView, GitWorkingTreeStatus } from "../shared/ipc";
-import { ModelCascadeSelect } from "./ModelCascadeSelect";
-import { createCommitModelPricingExtra, mapCommitModelOptions } from "./model-cascade-options";
+import type { AuxiliaryModelSelection, GitWorkingTreeStatus } from "../shared/ipc";
+import { StatelessModelControl } from "./StatelessModelControl";
 import {
   beginWorkspaceGitAction,
   clearWorkspaceGitAction,
@@ -32,15 +27,16 @@ export type CommitDialogAction = "commit" | "commit-push" | "push";
 interface GitCommitDialogProps {
   open: boolean;
   workspacePath: string;
-  mainAgentConfigId?: string;
-  defaultCandidateModelId?: string;
+  defaultModelSelection?: AuxiliaryModelSelection;
   gitStatus?: GitWorkingTreeStatus;
+  statusLoading?: boolean;
   busy?: boolean;
   disabled?: boolean;
   onCheckoutBranch?: (branch: string) => void | Promise<void>;
   onCreateBranch?: (branch: string) => void | Promise<void>;
   onClose: () => void;
-  onSaveModelPreference: (candidateModelId: string) => void | Promise<void>;
+  onManageModelAccounts?: (() => void) | undefined;
+  onSaveModelPreference: (selection: AuxiliaryModelSelection) => void | Promise<void>;
   onBeforeAction?: () => void | Promise<void>;
   onSuccess: () => void | Promise<void>;
   onPushSuccess?: () => void | Promise<void>;
@@ -49,15 +45,16 @@ interface GitCommitDialogProps {
 export function GitCommitDialog({
   open,
   workspacePath,
-  mainAgentConfigId,
-  defaultCandidateModelId,
+  defaultModelSelection,
   gitStatus,
+  statusLoading = false,
   busy,
   disabled,
   onCheckoutBranch,
   onCreateBranch,
   onClose,
   onSaveModelPreference,
+  onManageModelAccounts,
   onBeforeAction,
   onSuccess,
   onPushSuccess,
@@ -65,9 +62,7 @@ export function GitCommitDialog({
   const { t } = useTranslation();
   const [message, setMessage] = useState("");
   const [includeUnstaged, setIncludeUnstaged] = useState(true);
-  const [modelOptions, setModelOptions] = useState<CommitModelOptionView[]>([]);
-  const [selectedCandidateModelId, setSelectedCandidateModelId] = useState<string | undefined>();
-  const [modelOptionsLoading, setModelOptionsLoading] = useState(false);
+  const [selectedModel, setSelectedModel] = useState<AuxiliaryModelSelection | undefined>();
   const [branchMenuOpen, setBranchMenuOpen] = useState(false);
   const [branchCreateMode, setBranchCreateMode] = useState(false);
   const [newBranchName, setNewBranchName] = useState("");
@@ -81,17 +76,15 @@ export function GitCommitDialog({
   const submitting = activeAction !== null || actionPhase === "committing" || actionPhase === "pushing";
   const operationIdRef = useRef<number | null>(null);
 
-  const selectedOption = useMemo(
-    () => findCommitModelOptionForCandidateId(modelOptions, selectedCandidateModelId),
-    [modelOptions, selectedCandidateModelId],
-  );
-
-  const modelLabel =
-    selectedOption?.modelLabel ??
-    (modelOptionsLoading ? t("git.commit.loadingModels") : t("git.commit.noModel"));
-
-  const commitModelCascadeOptions = useMemo(() => mapCommitModelOptions(modelOptions), [modelOptions]);
-  const commitModelPricingExtra = useMemo(() => createCommitModelPricingExtra(modelOptions), [modelOptions]);
+  useEffect(() => {
+    if (!window.eco) {
+      return;
+    }
+    setMessage("");
+    setIncludeUnstaged(true);
+    setError(undefined);
+    setSelectedModel(defaultModelSelection);
+  }, [workspacePath]);
 
   useEffect(() => {
     if (!open || !window.eco) {
@@ -106,48 +99,24 @@ export function GitCommitDialog({
       }
       return;
     }
-    setMessage("");
-    setIncludeUnstaged(true);
-    setError(undefined);
     setActiveAction(null);
     setBranchMenuOpen(false);
     setBranchCreateMode(false);
     setNewBranchName("");
     setBranchError(undefined);
-    setModelOptionsLoading(true);
-    void window.eco
-      .listGitCommitModelOptions(mainAgentConfigId ? { mainAgentConfigId } : {})
-      .then((result) => {
-        setModelOptions(result.options);
-        const matched = resolveInitialCommitModelOption(
-          result.options,
-          result.savedCandidateModelId,
-          defaultCandidateModelId,
-        );
-        setSelectedCandidateModelId(matched?.candidateModelId);
-      })
-      .catch((caught) => {
-        setError(caught instanceof Error ? caught.message : String(caught));
-        setModelOptions([]);
-        setSelectedCandidateModelId(undefined);
-      })
-      .finally(() => {
-        setModelOptionsLoading(false);
-      });
-  }, [open, mainAgentConfigId, defaultCandidateModelId]);
+  }, [open]);
 
-  const handleSelectCandidateModel = useCallback(
-    async (candidateModelId: string) => {
-      setError(undefined);
-      try {
-        await onSaveModelPreference(candidateModelId);
-        setSelectedCandidateModelId(candidateModelId);
-      } catch (caught) {
-        setError(caught instanceof Error ? caught.message : String(caught));
-      }
-    },
-    [onSaveModelPreference],
-  );
+  const handleSelectModel = useCallback(async (selection: AuxiliaryModelSelection | undefined) => {
+    if (!selection) return;
+    setError(undefined);
+    try {
+      await onSaveModelPreference(selection);
+      setSelectedModel(selection);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+      throw caught;
+    }
+  }, [onSaveModelPreference]);
 
   const closeBranchMenu = useCallback(() => {
     setBranchMenuOpen(false);
@@ -195,7 +164,7 @@ export function GitCommitDialog({
     if (!window.eco || generatingMessage || submitting || busy || disabled || workspaceAction) {
       return;
     }
-    if (!selectedCandidateModelId) {
+    if (!selectedModel) {
       setError(t("git.commit.selectModel"));
       return;
     }
@@ -211,8 +180,7 @@ export function GitCommitDialog({
         {
           workspacePath,
           includeUnstaged,
-          candidateModelId: selectedCandidateModelId,
-          ...(mainAgentConfigId ? { mainAgentConfigId } : {}),
+          modelSelection: selectedModel,
         },
         {
           onDelta: (text) => {
@@ -236,19 +204,17 @@ export function GitCommitDialog({
     disabled,
     workspaceAction,
     workspacePath,
-    mainAgentConfigId,
     includeUnstaged,
-    selectedCandidateModelId,
+    selectedModel,
     t,
   ]);
 
   const runAction = useCallback(
     async (action: CommitDialogAction) => {
-      if (!window.eco || activeAction || disabled || workspaceAction) {
+      if (!window.eco || activeAction || disabled || workspaceAction || statusLoading) {
         return;
       }
 
-      await onBeforeAction?.();
       const operationWorkspacePath = workspacePath;
       let operationId: number | null = null;
       let committedSuccessfully = false;
@@ -263,6 +229,7 @@ export function GitCommitDialog({
       setError(undefined);
       let actionError: string | undefined;
       try {
+        await onBeforeAction?.();
         try {
           if (action === "push") {
             await window.eco.pushGitChanges({
@@ -273,15 +240,14 @@ export function GitCommitDialog({
             let commitMessage = trimmed;
 
             if (!trimmed) {
-              if (!selectedCandidateModelId) {
+              if (!selectedModel) {
                 throw new Error(t("git.commit.selectModel"));
               }
               const generated = await window.eco.generateGitCommitMessage(
                 {
                   workspacePath: operationWorkspacePath,
                   includeUnstaged,
-                  candidateModelId: selectedCandidateModelId,
-                  ...(mainAgentConfigId ? { mainAgentConfigId } : {}),
+                  modelSelection: selectedModel,
                 },
                 {
                   onDelta: (text) => {
@@ -303,7 +269,6 @@ export function GitCommitDialog({
               workspacePath: operationWorkspacePath,
               includeUnstaged,
               message: commitMessage,
-              ...(mainAgentConfigId ? { mainAgentConfigId } : {}),
             });
             committedSuccessfully = true;
             if (!trimmed && result.generated) {
@@ -356,6 +321,7 @@ export function GitCommitDialog({
         }
 
         if (settlement.shouldClose) {
+          setMessage("");
           onClose();
         }
       } finally {
@@ -370,10 +336,10 @@ export function GitCommitDialog({
       activeAction,
       disabled,
       workspaceAction,
-      selectedCandidateModelId,
+      statusLoading,
+      selectedModel,
       message,
       workspacePath,
-      mainAgentConfigId,
       includeUnstaged,
       gitStatus?.branch,
       onBeforeAction,
@@ -395,7 +361,7 @@ export function GitCommitDialog({
       if (event.key === "Escape") {
         // A portaled model cascade panel owns its own Escape handling.
         const target = event.target as HTMLElement | null;
-        if (target?.closest?.(".model-cascade-panel")) {
+        if (target?.closest?.(".model-cascade-panel, .composer-main-model-picker")) {
           return;
         }
         if (branchCreateMode) {
@@ -423,6 +389,9 @@ export function GitCommitDialog({
   const deletions = gitStatus?.deletions ?? 0;
   const canPush = Boolean(gitStatus?.isGitRepository);
   const canCommit = Boolean(gitStatus?.canCommit) && !disabled;
+  // Generation only needs the working-tree diff. Allow it while the richer
+  // status is still loading; commit/push actions remain gated by canCommit.
+  const canGenerate = (statusLoading || !gitStatus || gitStatus.canCommit) && !disabled;
   const canPushOnly = canPush && (gitStatus?.aheadCount ?? 0) > 0;
   const branchLabel = gitStatus?.branch ?? "detached";
   const branchPickerDisabled = submitting || busy || branchBusy || generatingMessage;
@@ -430,7 +399,7 @@ export function GitCommitDialog({
     gitStatus?.isGitRepository && gitStatus.branches.length > 0 && onCheckoutBranch,
   );
   const modelPickerDisabled =
-    submitting || busy || disabled || generatingMessage || modelOptionsLoading || modelOptions.length === 0;
+    submitting || busy || disabled || generatingMessage;
   const messageFieldDisabled = submitting || busy || disabled || generatingMessage;
   const showModelPicker = message.trim().length === 0;
 
@@ -577,35 +546,22 @@ export function GitCommitDialog({
             </div>
 
             <div className="git-commit-popover-stats" aria-label={t("git.commit.changedLines")}>
-              <span className="git-commit-stat-add">+{insertions}</span>
-              <span className="git-commit-stat-del">-{deletions}</span>
+            {statusLoading ? <Loader2 size={14} className="spinning" aria-label={t("workspaceGit.fetching")} /> : null}
+            <span className="git-commit-stat-add">+{insertions}</span>
+            <span className="git-commit-stat-del">-{deletions}</span>
             </div>
           </div>
 
           {showModelPicker ? (
             <div className="git-commit-popover-header-model">
-              <ModelCascadeSelect
-                value={
-                  selectedOption
-                    ? {
-                        key: selectedOption.candidateModelId,
-                        providerId: selectedOption.providerId,
-                        modelId: selectedOption.modelId,
-                      }
-                    : undefined
-                }
-                options={commitModelCascadeOptions}
-                loading={modelOptionsLoading}
+              <StatelessModelControl
+                value={selectedModel}
+                purpose="auxiliary"
+                allowClear={false}
                 disabled={modelPickerDisabled}
-                placeholder={modelLabel}
-                hint={t("git.commit.generationModel")}
-                renderExtra={commitModelPricingExtra}
                 panelZIndex={11500}
-                onChange={(selection) => {
-                  if (selection) {
-                    void handleSelectCandidateModel(selection.key ?? selection.modelId);
-                  }
-                }}
+                onManageAccounts={onManageModelAccounts ? () => { onClose(); onManageModelAccounts(); } : undefined}
+                onChange={handleSelectModel}
               />
             </div>
           ) : null}
@@ -630,7 +586,7 @@ export function GitCommitDialog({
               className="git-commit-popover-message-generate"
               aria-label={t("git.commit.generate")}
               title={t("git.commit.generate")}
-              disabled={messageFieldDisabled || !canCommit}
+              disabled={messageFieldDisabled || !canGenerate}
               onClick={() => void handleGenerateMessage()}
             >
               {generatingMessage ? (
@@ -659,7 +615,7 @@ export function GitCommitDialog({
             <button
               type="button"
               className="git-commit-popover-action"
-              disabled={!canCommit || submitting || busy || generatingMessage}
+              disabled={!canCommit || statusLoading || submitting || busy || generatingMessage}
               onClick={() => void runAction("commit")}
             >
               <GitCommitHorizontal size={16} strokeWidth={1.75} aria-hidden />
@@ -674,7 +630,7 @@ export function GitCommitDialog({
             <button
               type="button"
               className="git-commit-popover-action"
-              disabled={!canCommit || submitting || busy || generatingMessage}
+              disabled={!canCommit || statusLoading || submitting || busy || generatingMessage}
               onClick={() => void runAction("commit-push")}
             >
               <GitMerge size={16} strokeWidth={1.75} aria-hidden />
@@ -692,7 +648,7 @@ export function GitCommitDialog({
               <button
                 type="button"
                 className="git-commit-popover-action"
-                disabled={submitting || busy || generatingMessage}
+                disabled={statusLoading || submitting || busy || generatingMessage}
                 onClick={() => void runAction("push")}
               >
                 <GitCommitHorizontal size={16} strokeWidth={1.75} aria-hidden />

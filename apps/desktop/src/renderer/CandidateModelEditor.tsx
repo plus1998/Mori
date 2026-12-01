@@ -1,4 +1,3 @@
-import { shortcutMatches } from "./keyboard-shortcuts";
 import { X } from "lucide-react";
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -7,10 +6,12 @@ import type {
   CandidateModelView,
   ModelsDevMapping,
   ModelsDevModelOption,
+  ProviderEndpoint,
   RouteCapabilityHint,
   RoutePricingHint,
   RuntimeRoleRouteConfig,
 } from "../shared/ipc";
+import { resolveProviderBrandLogo } from "../shared/provider-brand-logo";
 import {
   isRateFormValueValid,
   isTokenFormValueValid,
@@ -19,6 +20,7 @@ import {
   prefillManualSpecFormFromHints,
   tryFormToManualSpec,
 } from "./agent-resource-manual-spec-form";
+import { shortcutMatches } from "./keyboard-shortcuts";
 import { ModelCascadeSelect } from "./ModelCascadeSelect";
 import { ModelManualSpecPanel } from "./ModelManualSpecPanel";
 
@@ -29,10 +31,12 @@ export interface CandidateModelEditorHandle {
 
 interface CandidateModelEditorProps {
   providerId: string;
+  endpoints: readonly ProviderEndpoint[];
   candidate: CandidateModelView;
   modelsDevOptions: readonly ModelsDevModelOption[];
   modelsDevLoading: boolean;
   busy?: boolean | undefined;
+  beforeSave: () => Promise<unknown>;
   onClose: () => void;
   onSaved: (candidateId: string) => void;
   onError: (message: string) => void;
@@ -67,11 +71,24 @@ async function lookupCandidateRouteHints(
  */
 export const CandidateModelEditor = forwardRef<CandidateModelEditorHandle, CandidateModelEditorProps>(
   function CandidateModelEditor(
-    { providerId, candidate, modelsDevOptions, modelsDevLoading, busy, onClose, onSaved, onError },
+    {
+      providerId,
+      endpoints,
+      candidate,
+      modelsDevOptions,
+      modelsDevLoading,
+      busy,
+      beforeSave,
+      onClose,
+      onSaved,
+      onError,
+    },
     ref,
   ) {
     const { t } = useTranslation();
     const [modelId, setModelId] = useState(candidate.modelId);
+    const [endpointId, setEndpointId] = useState(candidate.endpointId ?? "default");
+    const endpoint = endpoints.find((entry) => entry.id === endpointId);
     const [displayName, setDisplayName] = useState(candidate.displayName ?? "");
     const [mapping, setMapping] = useState<ModelsDevMapping | undefined>(candidate.modelsDevMapping);
     const [form, setForm] = useState<ManualSpecFormFields>(() =>
@@ -85,14 +102,21 @@ export const CandidateModelEditor = forwardRef<CandidateModelEditorHandle, Candi
 
     const cascadeOptions = useMemo(
       () =>
-        modelsDevOptions.map((option) => ({
-          key: `${option.providerKey}::${option.modelId}`,
-          providerId: option.providerKey,
-          providerName: option.providerKey,
-          modelId: option.modelId,
-          label: option.displayName,
-          description: option.modelId,
-        })),
+        modelsDevOptions.map((option) => {
+          const providerIcon = resolveProviderBrandLogo({
+            name: option.providerKey,
+            model: option.modelId,
+          })?.iconSrc;
+          return {
+            key: `${option.providerKey}::${option.modelId}`,
+            providerId: option.providerKey,
+            providerName: option.providerKey,
+            ...(providerIcon ? { providerIcon } : {}),
+            modelId: option.modelId,
+            label: option.displayName,
+            description: option.modelId,
+          };
+        }),
       [modelsDevOptions],
     );
 
@@ -140,6 +164,7 @@ export const CandidateModelEditor = forwardRef<CandidateModelEditorHandle, Candi
 
     const modelIdMissing = !modelId.trim();
     const hasInvalidField =
+      !endpoint ||
       !isTokenFormValueValid(form.contextTokens) ||
       !isTokenFormValueValid(form.maxOutputTokens) ||
       !isRateFormValueValid(form.inputPerM) ||
@@ -159,6 +184,7 @@ export const CandidateModelEditor = forwardRef<CandidateModelEditorHandle, Candi
         id: candidate.id,
         providerId,
         modelId: modelId.trim(),
+        endpointId,
         sortOrder: candidate.sortOrder,
       };
       const trimmedDisplayName = displayName.trim();
@@ -166,11 +192,14 @@ export const CandidateModelEditor = forwardRef<CandidateModelEditorHandle, Candi
       if (mapping) input.modelsDevMapping = mapping;
       const manualSpec = tryFormToManualSpec(form);
       if (manualSpec) input.manualSpec = manualSpec;
+      await beforeSave();
       await window.eco!.saveCandidateModel(input);
       onSaved(candidate.id);
     }, [
       candidate.id,
       candidate.sortOrder,
+      beforeSave,
+      endpointId,
       displayName,
       form,
       hasInvalidField,
@@ -263,38 +292,62 @@ export const CandidateModelEditor = forwardRef<CandidateModelEditorHandle, Candi
         </header>
 
         <div className="candidate-editor-body">
-          <section className="candidate-editor-section">
-            <h4 className="candidate-editor-section-title">{t("candidateModels.sectionIdentity")}</h4>
-            <div className="candidate-editor-grid candidate-editor-grid--2">
-              <label className={`candidate-editor-field${modelIdMissing ? " is-invalid" : ""}`}>
-                <span className="candidate-editor-field-label">
-                  Model ID
-                  <span className="candidate-editor-required" aria-hidden>
-                    *
-                  </span>
+          <section className="provider-form-section">
+            <h4 className="provider-form-section-title">{t("candidateModels.sectionIdentity")}</h4>
+            <label className="mcp-field">
+              <span className="mcp-field-label">
+                Model ID
+                <span className="candidate-editor-required" aria-hidden>
+                  *
                 </span>
-                <input
-                  className="candidate-editor-input is-mono"
-                  value={modelId}
-                  disabled={busy}
-                  onChange={(event) => setModelId(event.target.value)}
-                />
-                <span className="candidate-editor-caption">
-                  {modelIdMissing ? t("modelSpec.modelIdRequired") : t("candidateModels.upstreamModelIdHint")}
-                </span>
-              </label>
-              <label className="candidate-editor-field">
-                <span className="candidate-editor-field-label">{t("candidateModels.displayName")}</span>
-                <input
-                  className="candidate-editor-input"
-                  value={displayName}
-                  placeholder={modelId.trim() || candidate.modelId}
-                  disabled={busy}
-                  onChange={(event) => setDisplayName(event.target.value)}
-                />
-                <span className="candidate-editor-caption">{t("candidateModels.displayNameHint")}</span>
-              </label>
-            </div>
+              </span>
+              <input
+                className="mcp-field-input"
+                value={modelId}
+                disabled={busy}
+                onChange={(event) => setModelId(event.target.value)}
+              />
+              <span className="mcp-field-hint">
+                {modelIdMissing ? t("modelSpec.modelIdRequired") : t("candidateModels.upstreamModelIdHint")}
+              </span>
+            </label>
+            <label className="mcp-field">
+              <span className="mcp-field-label">{t("candidateModels.displayName")}</span>
+              <input
+                className="mcp-field-input"
+                value={displayName}
+                placeholder={modelId.trim() || candidate.modelId}
+                disabled={busy}
+                onChange={(event) => setDisplayName(event.target.value)}
+              />
+              <span className="mcp-field-hint">{t("candidateModels.displayNameHint")}</span>
+            </label>
+          </section>
+
+          <section className="provider-form-section">
+            <h4 className="provider-form-section-title">{t("candidateModels.sectionEndpoint")}</h4>
+            <label className="mcp-field">
+              <span className="mcp-field-label">{t("candidateModels.supplierEndpoint")}</span>
+              <select
+                className="mcp-field-input"
+                value={endpointId}
+                disabled={busy}
+                onChange={(event) => setEndpointId(event.target.value)}
+              >
+                {endpoints.map((entry) => (
+                  <option key={entry.id} value={entry.id}>
+                    {entry.name} · {entry.apiCompat}
+                  </option>
+                ))}
+              </select>
+              <span className="mcp-field-hint">{t("candidateModels.endpointReferenceHint")}</span>
+              {endpoint ? (
+                <code className="mcp-field-hint">
+                  {endpoint.baseUrl}
+                  {endpoint.requestPath}/{endpoint.version}
+                </code>
+              ) : null}
+            </label>
           </section>
 
           <section className="candidate-editor-section">
@@ -379,7 +432,7 @@ export const CandidateModelEditor = forwardRef<CandidateModelEditorHandle, Candi
             <button
               type="button"
               className="mcp-save-button candidate-editor-save"
-              disabled={busy || saving || modelIdMissing}
+              disabled={busy || saving || modelIdMissing || hasInvalidField}
               onClick={() => void handleSave()}
             >
               {t("common.save")}

@@ -2,7 +2,9 @@ import type { ComposerReference } from "../shared/composer-references";
 
 type IconNode = readonly ["path" | "rect" | "circle", Readonly<Record<string, string>>];
 const ICONS = {
+  project: [["path", { d: "M3 6a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" }]],
   todo: [["rect", { x: "4", y: "3", width: "16", height: "18", rx: "2" }], ["path", { d: "m8 12 3 3 5-6" }]],
+  plan: [["path", { d: "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M8 13h8M8 17h6" }]],
   ssh: [["path", { d: "m4 6 6 6-6 6M12 18h8" }]],
   web: [
     ["circle", { cx: "12", cy: "12", r: "9" }],
@@ -30,6 +32,7 @@ const ICONS = {
     ["circle", { cx: "8.5", cy: "8.5", r: "1.5" }],
     ["path", { d: "m21 15-5-5L5 21" }],
   ],
+  asr: [["path", { d: "M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3ZM5 10v2a7 7 0 0 0 14 0v-2M12 19v3" }]],
   tts: [["path", { d: "M2 10v4M6 6v12M10 3v18M14 8v8M18 5v14M22 10v4" }]],
   computerUse: [
     ["rect", { x: "2", y: "3", width: "20", height: "14", rx: "2" }],
@@ -39,6 +42,7 @@ const ICONS = {
 
 /** Shared SVG geometry keeps editor DOM chips and React menus visually identical. */
 export function composerReferenceIconNodes(reference: ComposerReference): readonly IconNode[] {
+  if (reference.kind === "multi_agents") return ICONS.subagent;
   if (reference.kind !== "integration") return ICONS[reference.kind];
   if (reference.id === "browser") return ICONS.web;
   if (reference.id === "imageGeneration") return ICONS.imageGeneration;

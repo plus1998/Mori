@@ -1,4 +1,6 @@
+import type { AuxiliaryModelSelection } from "../shared/auxiliary-model";
 import type { TtsArtifact } from "../shared/tts";
+import type { MultiAgentsRun } from "../shared/multi-agents";
 import { TtsArtifactPlayer } from "./TtsArtifactPlayer";
 import {
   Blocks,
@@ -7,21 +9,22 @@ import {
   ChevronDown,
   Clock3,
   Copy,
-  GitBranch,
   GitGraph,
   Globe,
   Image as ImageIcon,
   Lightbulb,
   ListTodo,
   Loader2,
+  MoreHorizontal,
   Square,
+  SquareTerminal,
   Sparkles,
   Terminal,
   Unplug,
   Users,
   X,
 } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { pathToName } from "../shared/home-project";
 import { countEnabledMcpServers } from "../shared/composer-mcp";
@@ -33,7 +36,11 @@ import type {
 } from "../shared/integrations";
 import type { HtmlHostArtifact } from "../shared/html-host";
 import type {
+  AntigravityAgentInfo,
+  AntigravityBuiltinSubagentType,
   CoderTodoItem,
+  AgentBashTask,
+  PiBashTask,
   ClaudeBackgroundTask,
   CodexBackgroundTerminal,
   CursorAgentInfo,
@@ -65,6 +72,7 @@ import { ComposerAgentModelsCardBody } from "./ComposerAgentModels";
 import { ComposerIntegrationsCardBody } from "./ComposerIntegrations";
 import { ComposerMcpCardBody } from "./ComposerMcpServers";
 import { ComposerSkillsCardBody } from "./ComposerSkillsControl";
+import { AntigravityAgentsRosterCardBody } from "./AntigravityAgentsRosterCardBody";
 import { CursorAgentsRosterCardBody } from "./CursorAgentsRosterCardBody";
 import type { ComposerAgentModelLabel } from "./composer-agent-model-labels";
 import { type RuntimeAgentDisplayNames, resolveRuntimeAgentName } from "./runtime-agent-display";
@@ -77,6 +85,9 @@ import { resolveWorkspacePlanTitle } from "./workspace-plan-title";
 import type { ScheduleDefinition, ScheduleOccurrence } from "../shared/scheduling";
 import { ScheduledMessagesCardBody } from "./ScheduledMessagesCardBody";
 import { ImageDisplayArtifactIcon } from "./ImageDisplayArtifactIcon";
+import { ImageDisplayDeleteButton } from "./ImageDisplayDeleteButton";
+import { OverflowFadeText } from "./OverflowFadeText";
+import { MultiAgentsRunPanel } from "./MultiAgentsPanel";
 
 export interface ThreadUsageSummary {
   billing?: ThreadBillingSnapshot;
@@ -86,19 +97,26 @@ export interface ThreadUsageSummary {
 }
 
 export interface WorkspaceFloatingCardsProps {
+  moriBrowser?: {
+    open: boolean;
+    onToggle: () => void;
+    sessionControlsRef: (element: HTMLDivElement | null) => void;
+  };
+  worktreeControl?: ReactNode;
   workspace?: WorkspaceInfo;
   workspacePath?: string;
   workspaceLabel?: string;
   gitStatus?: GitWorkingTreeStatus;
+  gitStatusLoading?: boolean;
   gitBusy?: boolean;
   commitDisabled?: boolean;
-  mainAgentConfigId?: string;
-  defaultCommitCandidateModelId?: string;
+  defaultCommitModelSelection?: AuxiliaryModelSelection;
   gitSettings?: GitSettingsSnapshot;
   onCheckoutGitBranch?: (branch: string) => void | Promise<void>;
   onCreateGitBranch?: (branch: string) => void | Promise<void>;
   onOpenGitSettings?: () => void;
-  onSaveCommitModelPreference?: (candidateModelId: string) => void | Promise<void>;
+  onManageModelAccounts?: () => void;
+  onSaveCommitModelPreference?: (selection: AuxiliaryModelSelection) => void | Promise<void>;
   onCommitSuccess?: () => void | Promise<void>;
   onPushSuccess?: () => void | Promise<void>;
   onOpenChangesReview?: () => void;
@@ -128,6 +146,11 @@ export interface WorkspaceFloatingCardsProps {
     agents: readonly CursorAgentInfo[];
     builtins: readonly CursorBuiltinSubagentType[];
   };
+  /** ACP Antigravity: read-only roster from `.agents/agents` and account `--gemini-dir`. */
+  antigravityAgentsRoster?: {
+    agents: readonly AntigravityAgentInfo[];
+    builtins: readonly AntigravityBuiltinSubagentType[];
+  };
   composerRuntimeConfig?: ThreadRuntimeConfig;
   subagentEnabled?: SubagentEnabledSettings;
   canEditComposerConfig?: boolean;
@@ -154,9 +177,13 @@ export interface WorkspaceFloatingCardsProps {
   onOpenImageArtifact?: (artifactId: string) => void;
   imageDisplayArtifacts?: readonly ImageDisplayArtifact[];
   onOpenImageDisplayArtifact?: (artifactId: string) => void;
+  onDeleteImageDisplayArtifact?: (artifactId: string) => Promise<void>;
   htmlHostArtifacts?: readonly HtmlHostArtifact[];
   onOpenHtmlHostArtifact?: (artifactId: string) => void;
   subagentRunCards?: readonly ThreadRunProjectionSubagentCard[];
+  multiAgentsRuns?: MultiAgentsRun[];
+  multiAgentsLoadError?: string;
+  onNavigateMultiAgentsThread?: (id: string) => void;
   selectedSubagentAgentId?: string;
   agentDisplayNames?: RuntimeAgentDisplayNames;
   agentThemes?: RuntimeAgentThemes;
@@ -167,11 +194,13 @@ export interface WorkspaceFloatingCardsProps {
     terminal: Pick<CodexBackgroundTerminal, "codexThreadId" | "processId">,
   ) => Promise<void>;
   onCodexBackgroundTerminalError?: (message: string) => void;
+  piBashTasks?: readonly PiBashTask[];
+  piBashTaskError?: string;
+  onStopPiBashTask?: (task: Pick<PiBashTask, "threadId" | "taskId">) => Promise<void>;
+  onPiBashTaskError?: (message: string) => void;
   claudeBackgroundTasks?: readonly ClaudeBackgroundTask[];
   claudeBackgroundTaskError?: string;
-  onStopClaudeBackgroundTask?: (
-    task: Pick<ClaudeBackgroundTask, "threadId" | "taskId">,
-  ) => Promise<void>;
+  onStopClaudeBackgroundTask?: (task: Pick<ClaudeBackgroundTask, "threadId" | "taskId">) => Promise<void>;
   onClaudeBackgroundTaskError?: (message: string) => void;
 }
 
@@ -214,28 +243,35 @@ function subagentRoleLabel(role: string, displayNames?: RuntimeAgentDisplayNames
   return resolveRuntimeAgentName(role, displayNames) ?? resolveSubagentRunDisplayTitle(role);
 }
 
-function WorkspacePanelSection({
+export function WorkspacePanelSection({
   id,
   title,
   summary,
+  headerAction,
+  collapsible = true,
   children,
   defaultExpanded = true,
   persistExpanded = true,
+  variant = "plain",
   maxBodyHeight = 360,
   onExpandedChange,
 }: {
   id: string;
   title: string;
   summary?: ReactNode;
+  headerAction?: ReactNode;
+  collapsible?: boolean;
   children: ReactNode;
   defaultExpanded?: boolean;
   persistExpanded?: boolean;
+  variant?: "plain" | "card";
   maxBodyHeight?: number;
   onExpandedChange?: (expanded: boolean) => void;
 }) {
-  const [expanded, setExpanded] = useState(() =>
+  const [expandedState, setExpanded] = useState(() =>
     persistExpanded ? readCardExpanded(id, defaultExpanded) : defaultExpanded,
   );
+  const expanded = !collapsible || expandedState;
   const bodyId = `${id}-body`;
 
   function toggleExpanded() {
@@ -250,27 +286,39 @@ function WorkspacePanelSection({
   }
 
   return (
-    <section className={`workspace-panel-section${expanded ? " is-expanded" : " is-collapsed"}`}>
+    <section
+      className={`workspace-panel-section${variant === "card" ? " workspace-panel-section--card" : ""}${expanded ? " is-expanded" : " is-collapsed"}`}
+    >
       <div className="workspace-panel-section-header">
-        <button
-          type="button"
-          className="workspace-panel-section-toggle"
-          onClick={toggleExpanded}
-          aria-expanded={expanded}
-          aria-controls={bodyId}
-        >
-          <span className="workspace-panel-section-title">{title}</span>
-        </button>
+        {collapsible ? (
+          <button
+            type="button"
+            className="workspace-panel-section-toggle"
+            onClick={toggleExpanded}
+            aria-expanded={expanded}
+            aria-controls={bodyId}
+          >
+            <OverflowFadeText className="workspace-panel-section-title">{title}</OverflowFadeText>
+          </button>
+        ) : (
+          <h3 className="workspace-panel-section-heading">
+            <OverflowFadeText className="workspace-panel-section-title">{title}</OverflowFadeText>
+          </h3>
+        )}
         {summary ? <span className="workspace-panel-section-summary">{summary}</span> : null}
-        <button
-          type="button"
-          className="workspace-panel-section-chevron-btn"
-          onClick={toggleExpanded}
-          aria-hidden="true"
-          tabIndex={-1}
-        >
-          <ChevronDown size={14} className="workspace-panel-section-chevron" aria-hidden />
-        </button>
+        {headerAction ? (
+          <div className="workspace-panel-section-action">{headerAction}</div>
+        ) : collapsible ? (
+          <button
+            type="button"
+            className="workspace-panel-section-chevron-btn"
+            onClick={toggleExpanded}
+            aria-hidden="true"
+            tabIndex={-1}
+          >
+            <ChevronDown size={14} className="workspace-panel-section-chevron" aria-hidden />
+          </button>
+        ) : null}
       </div>
       {expanded ? (
         <div
@@ -410,15 +458,13 @@ function CodexBackgroundTerminalsCardBody({
           <div
             key={key}
             className="workspace-resource-row workspace-agent-bash-card-trigger"
-            title={`${terminal.workspacePath}\nprocessId ${terminal.processId}\n${terminal.command}`}
+            title={`${terminal.workspacePath}\nprocessId ${terminal.processId}\n${terminal.command}\n${processMeta}`}
           >
             <span className="workspace-resource-row-icon workspace-agent-bash-icon" aria-hidden>
-              <Terminal size={16} strokeWidth={1.75} />
-              <span className="workspace-agent-bash-live-dot" />
+              <SquareTerminal size={16} strokeWidth={1.75} />
             </span>
             <span className="workspace-agent-bash-main">
-              <span className="workspace-resource-row-title">{command}</span>
-              <span className="workspace-agent-bash-meta">{processMeta}</span>
+              <OverflowFadeText className="workspace-resource-row-title">{command}</OverflowFadeText>
             </span>
             <button
               type="button"
@@ -441,19 +487,19 @@ function CodexBackgroundTerminalsCardBody({
   );
 }
 
-function ClaudeBackgroundTasksCardBody({
+function AgentBashTasksCardBody({
   tasks,
   onStop,
   onError,
 }: {
-  tasks: readonly ClaudeBackgroundTask[];
-  onStop?: (task: Pick<ClaudeBackgroundTask, "threadId" | "taskId">) => Promise<void>;
+  tasks: readonly AgentBashTask[];
+  onStop?: (task: Pick<AgentBashTask, "threadId" | "taskId">) => Promise<void>;
   onError?: (message: string) => void;
 }) {
   const { t } = useTranslation();
   const [stopping, setStopping] = useState<Set<string>>(() => new Set());
 
-  async function stopTask(task: ClaudeBackgroundTask) {
+  async function stopTask(task: AgentBashTask) {
     if (!onStop || stopping.has(task.taskId)) {
       return;
     }
@@ -479,17 +525,13 @@ function ClaudeBackgroundTasksCardBody({
           <div
             key={task.taskId}
             className="workspace-resource-row workspace-agent-bash-card-trigger"
-            title={`${task.workspacePath}\ntaskId ${task.taskId}\n${task.label}`}
+            title={`${task.workspacePath}\ntaskId ${task.taskId}\n${task.label}\n${task.taskType}`}
           >
             <span className="workspace-resource-row-icon workspace-agent-bash-icon" aria-hidden>
-              <Terminal size={16} strokeWidth={1.75} />
-              <span className="workspace-agent-bash-live-dot" />
+              <SquareTerminal size={16} strokeWidth={1.75} />
             </span>
             <span className="workspace-agent-bash-main">
-              <span className="workspace-resource-row-title">{task.label}</span>
-              <span className="workspace-agent-bash-meta">
-                taskId {task.taskId} · {task.taskType}
-              </span>
+              <OverflowFadeText className="workspace-resource-row-title">{task.label}</OverflowFadeText>
             </span>
             <button
               type="button"
@@ -549,7 +591,7 @@ function PlanWorkspaceCardBody({ plan, onOpenPlan }: { plan: ThreadPendingPlan; 
         <span className="workspace-resource-row-icon" aria-hidden>
           <Lightbulb size={16} strokeWidth={1.75} />
         </span>
-        <span className="workspace-resource-row-title">{title}</span>
+        <OverflowFadeText className="workspace-resource-row-title">{title}</OverflowFadeText>
       </button>
       <button
         type="button"
@@ -612,7 +654,7 @@ function BrowserWorkspaceCardBody({
                     title={title}
                   />
                 </span>
-                <span className="workspace-resource-row-title">{title}</span>
+                <OverflowFadeText className="workspace-resource-row-title">{title}</OverflowFadeText>
                 {showHost ? <span className="workspace-resource-row-meta">{host}</span> : null}
               </button>
               {onCloseBrowser ? (
@@ -664,7 +706,7 @@ function ImageGenerationWorkspaceCardBody({
             <span className="workspace-resource-row-icon" aria-hidden>
               <ImageIcon size={16} strokeWidth={1.75} />
             </span>
-            <span className="workspace-resource-row-title">{prompt}</span>
+            <OverflowFadeText className="workspace-resource-row-title">{prompt}</OverflowFadeText>
             <span className="workspace-resource-row-meta">{meta}</span>
           </button>
         );
@@ -676,9 +718,11 @@ function ImageGenerationWorkspaceCardBody({
 function ImageDisplayWorkspaceCardBody({
   artifacts,
   onOpenImageDisplayArtifact,
+  onDeleteImageDisplayArtifact,
 }: {
   artifacts: readonly ImageDisplayArtifact[];
   onOpenImageDisplayArtifact?: (artifactId: string) => void;
+  onDeleteImageDisplayArtifact?: (artifactId: string) => Promise<void>;
 }) {
   const { t } = useTranslation();
 
@@ -689,22 +733,26 @@ function ImageDisplayWorkspaceCardBody({
           artifact.title?.trim() ||
           artifact.sourceRef?.split(/[\\/]/u).at(-1) ||
           t("task.imageDisplay.emptyTitle");
-        const status = t(`task.imageDisplay.status.${artifact.status}`);
+        const status = artifact.status === "failed" ? t("task.imageDisplay.status.failed") : "";
         const source = t(`task.imageDisplay.source.${artifact.sourceKind}`);
         const meta = [status, source].filter(Boolean).join(" · ");
         return (
-          <button
-            key={artifact.id}
-            type="button"
-            className="workspace-resource-row workspace-image-artifact-trigger"
-            onClick={() => onOpenImageDisplayArtifact?.(artifact.id)}
-            disabled={!onOpenImageDisplayArtifact}
-            title={title}
-          >
-            <ImageDisplayArtifactIcon artifact={artifact} />
-            <span className="workspace-resource-row-title">{title}</span>
-            <span className="workspace-resource-row-meta">{meta}</span>
-          </button>
+          <div key={artifact.id} className="workspace-image-display-row">
+            <button
+              type="button"
+              className="workspace-resource-row workspace-image-artifact-trigger"
+              onClick={() => onOpenImageDisplayArtifact?.(artifact.id)}
+              disabled={!onOpenImageDisplayArtifact}
+              title={title}
+            >
+              <ImageDisplayArtifactIcon artifact={artifact} />
+              <OverflowFadeText className="workspace-resource-row-title">{title}</OverflowFadeText>
+              <span className="workspace-resource-row-meta">{meta}</span>
+            </button>
+            {onDeleteImageDisplayArtifact ? (
+              <ImageDisplayDeleteButton artifactId={artifact.id} title={title} onDelete={onDeleteImageDisplayArtifact} />
+            ) : null}
+          </div>
         );
       })}
     </div>
@@ -750,7 +798,7 @@ function HtmlHostWorkspaceCardBody({
                 draggable={false}
               />
             </span>
-            <span className="workspace-resource-row-title">{title}</span>
+            <OverflowFadeText className="workspace-resource-row-title">{title}</OverflowFadeText>
             <span className="workspace-resource-row-meta">{meta}</span>
           </button>
         );
@@ -760,19 +808,22 @@ function HtmlHostWorkspaceCardBody({
 }
 
 export function WorkspaceFloatingCards({
+  moriBrowser,
+  worktreeControl,
   workspace,
   workspacePath,
   workspaceLabel,
   gitStatus,
+  gitStatusLoading,
   gitBusy,
   commitDisabled,
-  mainAgentConfigId,
-  defaultCommitCandidateModelId,
+  defaultCommitModelSelection,
   gitSettings,
   onCheckoutGitBranch,
   onCreateGitBranch,
   onOpenGitSettings,
   onSaveCommitModelPreference,
+  onManageModelAccounts,
   onCommitSuccess,
   onPushSuccess,
   onOpenChangesReview,
@@ -797,6 +848,7 @@ export function WorkspaceFloatingCards({
   onScheduledMessageActionError,
   agentModelLabels = [],
   cursorAgentsRoster,
+  antigravityAgentsRoster,
   composerRuntimeConfig,
   subagentEnabled,
   canEditComposerConfig,
@@ -823,9 +875,13 @@ export function WorkspaceFloatingCards({
   onOpenImageArtifact,
   imageDisplayArtifacts = [],
   onOpenImageDisplayArtifact,
+  onDeleteImageDisplayArtifact,
   htmlHostArtifacts = [],
   onOpenHtmlHostArtifact,
   subagentRunCards = [],
+  multiAgentsRuns = [],
+  multiAgentsLoadError,
+  onNavigateMultiAgentsThread,
   selectedSubagentAgentId,
   agentDisplayNames,
   agentThemes,
@@ -834,6 +890,10 @@ export function WorkspaceFloatingCards({
   codexBackgroundTerminalError,
   onStopCodexBackgroundTerminal,
   onCodexBackgroundTerminalError,
+  piBashTasks = [],
+  piBashTaskError,
+  onStopPiBashTask,
+  onPiBashTaskError,
   claudeBackgroundTasks = [],
   claudeBackgroundTaskError,
   onStopClaudeBackgroundTask,
@@ -848,11 +908,16 @@ export function WorkspaceFloatingCards({
     workspace?.name ||
     t("workspaceCards.noProject");
   const showProgress = hasProgressInfo(todos);
+  const showEnvironment =
+    hasActiveThread ||
+    Boolean(onOpenScriptsDialog || worktreeControl) ||
+    gitStatus?.isGitRepository !== false;
   const [commitsRefreshKey, setCommitsRefreshKey] = useState(0);
+  const [gitActionsAnchor, setGitActionsAnchor] = useState<HTMLButtonElement | null>(null);
+  const closeGitActions = useCallback(() => setGitActionsAnchor(null), []);
+  useEffect(() => setGitActionsAnchor(null), [workspacePath]);
   const showCommitGraph = Boolean(workspacePath && gitStatus?.isGitRepository && gitStatus.hasGitCommits);
   const branchLabel = gitStatus?.branch ?? "—";
-  const insertions = gitStatus?.insertions ?? 0;
-  const deletions = gitStatus?.deletions ?? 0;
   const enabledMcpCount = composerMcpSettings ? countEnabledMcpServers(composerMcpSettings) : 0;
   const enabledMcpServers = mcpServers.filter((server) => server.enabled && server.name.trim());
   const integrationItems = integrationAvailability?.integrations ?? [];
@@ -866,6 +931,11 @@ export function WorkspaceFloatingCards({
   const cursorAgentsCount =
     (cursorAgentsRoster?.agents.length ?? 0) + (cursorAgentsRoster?.builtins.length ?? 0);
   const showCursorAgentsRoster = Boolean(hasActiveThread && cursorAgentsRoster && cursorAgentsCount > 0);
+  const antigravityAgentsCount =
+    (antigravityAgentsRoster?.agents.length ?? 0) + (antigravityAgentsRoster?.builtins.length ?? 0);
+  const showAntigravityAgentsRoster = Boolean(
+    hasActiveThread && antigravityAgentsRoster && antigravityAgentsCount > 0,
+  );
   const subagentSettings = composerRuntimeConfig?.subagentEnabled ?? subagentEnabled;
   const composerConfigEditableInWorkspace = Boolean(canEditComposerConfig);
   const enabledSubagents = subagentLabels.filter(
@@ -882,56 +952,87 @@ export function WorkspaceFloatingCards({
     await onPullSuccess?.();
   }
 
+  if (moriBrowser) {
+    const label = t("moriUi.moriAssistant.browser");
+    return (
+      <section className="workspace-floating-cards" aria-label={t("app.workspacePanel")}>
+        <div className="workspace-floating-cards-sections mori-cards-sections">
+          <div className="workspace-panel-section">
+            <button type="button" className="workspace-resource-row workspace-mori-card-action"
+              aria-expanded={moriBrowser.open}
+              aria-controls={moriBrowser.open ? "task-panel" : undefined}
+              onClick={moriBrowser.onToggle}>
+              <span className="workspace-resource-row-icon" aria-hidden><Globe size={16} /></span>
+              <OverflowFadeText className="workspace-resource-row-title">{label}</OverflowFadeText>
+            </button>
+          </div>
+          <div className="workspace-panel-section" ref={moriBrowser.sessionControlsRef} />
+        </div>
+      </section>
+    );
+  }
+
   return (
     <section
       className="workspace-floating-cards"
       aria-label={t("workspaceCards.workspacePanels", { project: projectLabel })}
     >
       <div className="workspace-floating-cards-sections">
-        <WorkspacePanelSection
-          id="workspace-env"
-          title={t("workspaceCards.environment")}
-          defaultExpanded
-          summary={
-            <>
-              <GitBranch size={14} aria-hidden />
-              <span>{branchLabel}</span>
-              <span className="floating-workspace-card-bubble-stats">
-                <span className="git-commit-stat-add">+{insertions}</span>
-                <span className="git-commit-stat-del">-{deletions}</span>
-              </span>
-            </>
-          }
-          onExpandedChange={() => void onRefreshGitStatus?.(false)}
-        >
-          <WorkspaceGitSection
-            {...(workspacePath && { workspacePath })}
-            workspaceLabel={projectLabel}
-            {...(gitStatus && { gitStatus })}
-            gitBusy={gitBusy ?? false}
-            commitDisabled={commitDisabled ?? false}
-            {...(mainAgentConfigId && { mainAgentConfigId })}
-            {...(defaultCommitCandidateModelId && { defaultCommitCandidateModelId })}
-            {...(gitSettings && { gitSettings })}
-            {...(onCheckoutGitBranch && { onCheckoutGitBranch })}
-            {...(onCreateGitBranch && { onCreateGitBranch })}
-            {...(onOpenGitSettings && { onOpenGitSettings })}
-            {...(onSaveCommitModelPreference && { onSaveCommitModelPreference })}
-            onCommitSuccess={() => void handleCommitSuccess()}
-            {...(onPushSuccess && { onPushSuccess })}
-            {...(onOpenChangesReview && { onOpenChangesReview })}
-            {...(onChangesDiffLoaded && { onChangesDiffLoaded })}
-            {...(onChangesDiffLoadingChange && { onChangesDiffLoadingChange })}
-            {...(onChangesDiffError && { onChangesDiffError })}
-            onPullSuccess={() => void handlePullSuccess()}
-            {...(onPullError && { onPullError })}
-            {...(onResolveConflictsWithAgent && { onResolveConflictsWithAgent })}
-            {...(onRefreshGitStatus && { onRefreshGitStatus })}
-            {...(scriptsDisabled !== undefined && { scriptsDisabled })}
-            {...(onOpenScriptsDialog && { onOpenScriptsDialog })}
-            {...(onCommitDialogOpenChange && { onCommitDialogOpenChange })}
-          />
-        </WorkspacePanelSection>
+        {showEnvironment ? (
+          <WorkspacePanelSection
+            id="workspace-env"
+            title={projectLabel}
+            collapsible={false}
+            headerAction={
+              <button
+                type="button"
+                className="workspace-panel-section-more"
+                aria-label={t("projectTree.actions", { name: projectLabel })}
+                aria-haspopup="dialog"
+                aria-expanded={Boolean(gitActionsAnchor)}
+                onClick={(event) => {
+                  const anchor = event.currentTarget;
+                  setGitActionsAnchor((current) => (current ? null : anchor));
+                }}
+              >
+                <MoreHorizontal size={16} strokeWidth={1.75} aria-hidden />
+              </button>
+            }
+          >
+            <WorkspaceGitSection
+              {...(worktreeControl && { worktreeControl })}
+              {...(workspacePath && { workspacePath })}
+              workspaceLabel={projectLabel}
+              summary
+              {...(gitActionsAnchor && { actionsAnchor: gitActionsAnchor })}
+              onActionsClose={closeGitActions}
+              {...(gitStatus && { gitStatus })}
+              {...(gitStatusLoading !== undefined && { gitStatusLoading })}
+              gitBusy={gitBusy ?? false}
+              commitDisabled={commitDisabled ?? false}
+              {...(defaultCommitModelSelection && { defaultCommitModelSelection })}
+              {...(gitSettings && { gitSettings })}
+              {...(onCheckoutGitBranch && { onCheckoutGitBranch })}
+              {...(onCreateGitBranch && { onCreateGitBranch })}
+              {...(onOpenGitSettings && { onOpenGitSettings })}
+              {...(onManageModelAccounts && { onManageModelAccounts })}
+              {...(onSaveCommitModelPreference && { onSaveCommitModelPreference })}
+              onCommitSuccess={() => void handleCommitSuccess()}
+              {...(onPushSuccess && { onPushSuccess })}
+              {...(onOpenChangesReview && { onOpenChangesReview })}
+              {...(onChangesDiffLoaded && { onChangesDiffLoaded })}
+              {...(onChangesDiffLoadingChange && { onChangesDiffLoadingChange })}
+              {...(onChangesDiffError && { onChangesDiffError })}
+              onPullSuccess={() => void handlePullSuccess()}
+              {...(onPullError && { onPullError })}
+              {...(onResolveConflictsWithAgent && { onResolveConflictsWithAgent })}
+              {...(onRefreshGitStatus && { onRefreshGitStatus })}
+              {...(scriptsDisabled !== undefined && { scriptsDisabled })}
+              {...(onOpenScriptsDialog && { onOpenScriptsDialog })}
+              {...(onCommitDialogOpenChange && { onCommitDialogOpenChange })}
+            />
+          </WorkspacePanelSection>
+        ) : null}
 
         {codexBackgroundTerminals.length > 0 || codexBackgroundTerminalError ? (
           <WorkspacePanelSection
@@ -981,13 +1082,42 @@ export function WorkspaceFloatingCards({
                 {t("app.running.loadFailed", { detail: claudeBackgroundTaskError })}
               </p>
             ) : null}
-            <ClaudeBackgroundTasksCardBody
+            <AgentBashTasksCardBody
               tasks={claudeBackgroundTasks}
               {...(onStopClaudeBackgroundTask && {
                 onStop: onStopClaudeBackgroundTask,
               })}
               {...(onClaudeBackgroundTaskError && {
                 onError: onClaudeBackgroundTaskError,
+              })}
+            />
+          </WorkspacePanelSection>
+        ) : null}
+        {piBashTasks.length > 0 || piBashTaskError ? (
+          <WorkspacePanelSection
+            id="workspace-pi-bash"
+            title={t("workspaceCards.piBash")}
+            defaultExpanded
+            summary={
+              <>
+                <Terminal size={14} aria-hidden />
+                <span>{piBashTasks.length}</span>
+              </>
+            }
+            maxBodyHeight={240}
+          >
+            {piBashTaskError ? (
+              <p className="workspace-agent-bash-error" role="alert">
+                {t("app.running.loadFailed", { detail: piBashTaskError })}
+              </p>
+            ) : null}
+            <AgentBashTasksCardBody
+              tasks={piBashTasks}
+              {...(onStopPiBashTask && {
+                onStop: onStopPiBashTask,
+              })}
+              {...(onPiBashTaskError && {
+                onError: onPiBashTaskError,
               })}
             />
           </WorkspacePanelSection>
@@ -1046,9 +1176,31 @@ export function WorkspaceFloatingCards({
           </WorkspacePanelSection>
         ) : null}
 
+        {multiAgentsRuns.length > 0 || multiAgentsLoadError ? (
+          <WorkspacePanelSection
+            id="workspace-multi-agents-runs"
+            title={t("multiAgents.runsTitle")}
+            defaultExpanded
+            summary={
+              <>
+                <Users size={14} aria-hidden />
+                <span>{multiAgentsRuns.length}</span>
+              </>
+            }
+            maxBodyHeight={360}
+          >
+            <MultiAgentsRunPanel
+              runs={multiAgentsRuns}
+              loadError={multiAgentsLoadError}
+              {...(onNavigateMultiAgentsThread ? { onNavigate: onNavigateMultiAgentsThread } : {})}
+            />
+          </WorkspacePanelSection>
+        ) : null}
+
         {approvedPlan ? (
           <WorkspacePanelSection
             id="workspace-approved-plan"
+            variant="card"
             title={t("workspaceCards.plan")}
             defaultExpanded
             maxBodyHeight={120}
@@ -1107,7 +1259,12 @@ export function WorkspaceFloatingCards({
         ) : null}
 
         {ttsArtifacts.length > 0 ? (
-          <WorkspacePanelSection id="workspace-tts-artifacts" title={t("task.tts.history")} defaultExpanded maxBodyHeight={360}>
+          <WorkspacePanelSection
+            id="workspace-tts-artifacts"
+            title={t("task.tts.history")}
+            defaultExpanded
+            maxBodyHeight={360}
+          >
             <div className="workspace-resource-list">
               {ttsArtifacts.map((artifact) => (
                 <TtsArtifactPlayer
@@ -1124,6 +1281,7 @@ export function WorkspaceFloatingCards({
         {imageArtifacts.length > 0 ? (
           <WorkspacePanelSection
             id="workspace-image-artifacts"
+            variant="card"
             title={t("task.image.history")}
             defaultExpanded
             summary={
@@ -1144,6 +1302,7 @@ export function WorkspaceFloatingCards({
         {imageDisplayArtifacts.length > 0 ? (
           <WorkspacePanelSection
             id="workspace-image-display-artifacts"
+            variant="card"
             title={t("task.imageDisplay.history")}
             defaultExpanded
             summary={
@@ -1157,6 +1316,7 @@ export function WorkspaceFloatingCards({
             <ImageDisplayWorkspaceCardBody
               artifacts={imageDisplayArtifacts}
               {...(onOpenImageDisplayArtifact && { onOpenImageDisplayArtifact })}
+              {...(onDeleteImageDisplayArtifact && { onDeleteImageDisplayArtifact })}
             />
           </WorkspacePanelSection>
         ) : null}
@@ -1164,6 +1324,7 @@ export function WorkspaceFloatingCards({
         {htmlHostArtifacts.length > 0 ? (
           <WorkspacePanelSection
             id="workspace-html-host-artifacts"
+            variant="card"
             title={t("task.htmlHost.history")}
             defaultExpanded
             summary={
@@ -1231,6 +1392,26 @@ export function WorkspaceFloatingCards({
             <CursorAgentsRosterCardBody
               agents={cursorAgentsRoster.agents}
               builtins={cursorAgentsRoster.builtins}
+            />
+          </WorkspacePanelSection>
+        ) : null}
+
+        {showAntigravityAgentsRoster && antigravityAgentsRoster ? (
+          <WorkspacePanelSection
+            id="workspace-antigravity-agents"
+            title={t("workspaceCards.orchestration")}
+            defaultExpanded={defaultConfigSectionExpanded(antigravityAgentsCount)}
+            summary={
+              <>
+                <Users size={14} aria-hidden />
+                <span>{antigravityAgentsCount}</span>
+              </>
+            }
+            maxBodyHeight={320}
+          >
+            <AntigravityAgentsRosterCardBody
+              agents={antigravityAgentsRoster.agents}
+              builtins={antigravityAgentsRoster.builtins}
             />
           </WorkspacePanelSection>
         ) : null}

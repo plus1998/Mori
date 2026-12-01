@@ -27,6 +27,21 @@ const RPC_INVOKE = ["rpc:invoke"] as const;
 const APPROVAL_DECIDE = ["rpc:invoke", "approval:decide"] as const;
 
 export const REMOTE_COMMAND_DEFINITIONS = [
+  command("thread:read-file", "Read original file bytes for conversation preview", "read", RPC_INVOKE, [objectArg(["threadId", "filePath"])]),
+  command("conversation:share", "Publish a conversation snapshot", "execute", RPC_INVOKE, [objectArg(["threadId"])]),
+  command("thread:plan-executions", "Read linked plan execution conversations", "read", RPC_INVOKE, [stringArg()]),
+  command("thread:wechat-follow", "Change conversation WeChat completion notifications", "write_safe", RPC_INVOKE, [objectArg(["threadId", "enabled"])]),
+  command("account-usage:history", "Read account usage history", "read", RPC_INVOKE, [objectArg(["kind", "accountId", "period"])]),
+  command("usage:overview", "Read usage and cost overview", "read", RPC_INVOKE, [objectArg(["period"])]),
+  command("workspace:project-search-terms", "Read pinyin search terms for project names", "read", RPC_INVOKE, [objectArg(["projects"])]),
+  command("image-generation-artifacts:list", "List generated images for a conversation", "read", RPC_INVOKE, [objectArg(["threadId"])]),
+  command("image-generation-artifact:read", "Read a generated image", "read", RPC_INVOKE, [objectArg(["artifactId", "imageIndex"])]),
+  command("html-host-artifacts:list", "List published HTML artifacts for a conversation", "read", RPC_INVOKE, [objectArg(["threadId"])]),
+  command("image-display-artifact:delete", "Remove a displayed media artifact", "write_safe", RPC_INVOKE, [objectArg(["artifactId"])]),
+  command("multi-agents:snapshot", "Read Multi-Agents configurations and runs", "read", RPC_INVOKE, []),
+  command("multi-agents:save", "Save Multi-Agents configuration", "write_safe", RPC_INVOKE, [objectArg(["id", "name", "mode", "members", "agentKeys", "maxConcurrency"])]),
+  command("multi-agents:delete", "Delete Multi-Agents configuration", "write_safe", RPC_INVOKE, [stringArg()]),
+  command("multi-agents:control", "Control Multi-Agents dispatch", "execute", RPC_INVOKE, [objectArg(["id", "action"])]),
   command("display-control:get", "Read desktop display and lock state", "read", RPC_INVOKE, []),
   command("display-control:set", "Change desktop display and lock controls", "write_safe", RPC_INVOKE, [objectArg(["control", "enabled"])]),
   command("composer-references:search", "Search composer references", "read", RPC_INVOKE, [objectArg(["query"])]),
@@ -73,6 +88,15 @@ export const REMOTE_COMMAND_DEFINITIONS = [
   ]),
   command("prompt-image:upload-finish", "Finish chunked prompt image upload", "write_safe", RPC_INVOKE, [
     objectArg(["contextKey", "imageId", "mediaType", "totalBytes"]),
+  ]),
+  command("composer-file:upload-begin", "Begin temporary Composer file upload", "write_safe", RPC_INVOKE, [
+    objectArg(["uploadId", "fileName", "totalBytes"]),
+  ]),
+  command("composer-file:upload-chunk", "Append temporary Composer file upload chunk", "write_safe", RPC_INVOKE, [
+    objectArg(["uploadId", "fileName", "offset", "data"]),
+  ]),
+  command("composer-file:upload-finish", "Finish temporary Composer file upload", "write_safe", RPC_INVOKE, [
+    objectArg(["uploadId", "fileName", "totalBytes"]),
   ]),
   command("prompt-image:read-chunk", "Read a durable prompt image chunk", "read", RPC_INVOKE, [
     objectArg(["contextKey", "contentRef", "mediaType", "offset"]),
@@ -232,13 +256,39 @@ export const REMOTE_COMMAND_DEFINITIONS = [
   ]),
 
   command("model-settings:get", "Get model settings", "read", RPC_INVOKE, []),
+  command("codex-model-catalog:get", "Read the Codex model catalog", "read", RPC_INVOKE, []),
   command("openai-accounts:list", "List Codex accounts and saved quotas", "read", RPC_INVOKE, []),
+  command(
+    "chatgpt-subscription:accounts-list",
+    "List ChatGPT OAuth account summaries",
+    "read",
+    RPC_INVOKE,
+    [],
+  ),
+  command(
+    "chatgpt-subscription:account-models-list",
+    "List models for a selected ChatGPT OAuth account",
+    "read",
+    RPC_INVOKE,
+    [stringArg()],
+  ),
   command("openai-accounts:get-active", "Get active Codex account", "read", RPC_INVOKE, []),
   command("openai-accounts:query-quota", "Refresh Codex account quota", "read", RPC_INVOKE, [objectArg(["accountId"])]),
   command("openai-accounts:set-active", "Switch Codex account", "write_safe", RPC_INVOKE, [objectArg(["accountId"])]),
   command("openai-accounts:reset-quota", "Use a Codex quota reset credit", "execute", RPC_INVOKE, [objectArg(["accountId", "idempotencyKey"])]),
   command("settings:digest", "Get global settings content digest", "read", RPC_INVOKE, []),
   command("cursor:models-list", "List Cursor Agent CLI models", "read", RPC_INVOKE, []),
+  command("antigravity:accounts-list", "List Antigravity accounts and saved quotas", "read", RPC_INVOKE, []),
+  command("antigravity:quota-query", "Refresh Antigravity account quota", "read", RPC_INVOKE, [
+    stringArg(),
+    { kind: "boolean", optional: true },
+    optionalStringArg(),
+  ]),
+  command("antigravity:models-list", "List models and thinking levels for an Antigravity account", "read", RPC_INVOKE, [stringArg(), optionalStringArg()]),
+  command("antigravity:models-refresh", "Refresh models for an Antigravity account", "write_safe", RPC_INVOKE, [stringArg()]),
+  command("antigravity:thread-models-list", "List models for an Antigravity conversation", "read", RPC_INVOKE, [stringArg()]),
+  command("antigravity:thread-models-refresh", "Refresh models for an Antigravity conversation", "write_safe", RPC_INVOKE, [stringArg()]),
+  command("antigravity:thread-thinking-levels", "List thinking levels for an Antigravity conversation", "read", RPC_INVOKE, [stringArg(), optionalStringArg()]),
   command("candidate-model:list", "List candidate models", "read", RPC_INVOKE, [stringArg()]),
   command("mcp-settings:get", "Get MCP settings", "read", RPC_INVOKE, []),
   command("tts-read-aloud:status", "Get reading status", "read", RPC_INVOKE, []),

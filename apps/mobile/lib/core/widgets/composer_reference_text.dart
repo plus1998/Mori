@@ -34,8 +34,8 @@ class ComposerReferenceTextLayout {
         maxLines: 1,
       )..layout();
       final iconSize = textScaler.scale(13);
-      final width = math.min(maxWidth, labelPainter.width + iconSize + 4 + 12);
-      final height = math.max(labelPainter.height, iconSize) + 4;
+      final width = math.min(maxWidth, labelPainter.width + iconSize + 4 + 14);
+      final height = math.max(labelPainter.height, iconSize) + 6;
       labelPainter.dispose();
       placeholders.add(
         PlaceholderDimensions(
@@ -58,7 +58,8 @@ class ComposerReferenceTextLayout {
               padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
               decoration: BoxDecoration(
                 color: eco.navHover,
-                borderRadius: BorderRadius.circular(6),
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(color: eco.borderSubtle),
               ),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
@@ -119,15 +120,18 @@ class ComposerReferenceTextLayout {
 
 IconData _referenceIcon(ComposerPromptSegment reference) =>
     switch (reference.kind) {
+      'project' => Icons.folder_outlined,
       'todo' => Icons.checklist_rounded,
+      'plan' => Icons.description_outlined,
       'ssh' => Icons.terminal_rounded,
       'web' => Icons.language_rounded,
       'web_selection' => Icons.select_all_rounded,
       'conversation' => Icons.chat_bubble_outline_rounded,
-      'subagent' => Icons.people_outline_rounded,
+      'subagent' || 'multi_agents' => Icons.people_outline_rounded,
       'integration' => switch (reference.id) {
         'browser' => Icons.language_rounded,
         'imageGeneration' => Icons.image_outlined,
+        'asr' => Icons.mic_none_rounded,
         'tts' => Icons.graphic_eq_rounded,
         'computerUse' => Icons.desktop_mac_outlined,
         _ => Icons.apps_rounded,

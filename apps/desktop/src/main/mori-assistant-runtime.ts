@@ -1,4 +1,5 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import { parseCodexThreadTokenUsage } from "@eco/runtime";
 import { CodexAppServerClient } from "@eco/runtime/codex-app-server-client";
@@ -8,19 +9,23 @@ import {
   buildCodexModelProviderSlug,
 } from "@eco/runtime/codex-config-sync";
 import type { ChatApiCompat } from "../shared/api-compat";
-import type { MoriAssistantSettings } from "../shared/mori-assistant";
+import type { MoriAssistantSettings, MoriAssistantState } from "../shared/mori-assistant";
 import type { AccountUsageRecord } from "./account-usage-store";
 import { CodexAccountUsageTracker } from "./codex-account-usage-tracker";
+import { moriCodexClientInfo } from "./codex-client-info";
 import { resolveCodexProxyUrl, type SystemProxyResolver } from "./codex-proxy";
 import { buildCodexAppServerEnv } from "./codex-runtime-lifecycle";
+import { MORI_SKILLS_INSTRUCTIONS, MORI_SKILL_TOOL_NAMES } from "./mori-assistant-skills";
 import { MORI_TODO_TOOLS } from "./mori-assistant-todos";
 import { isMoriModelTool, MORI_ACCOUNT_SELECTION_INSTRUCTIONS, MORI_MODEL_MANAGEMENT_INSTRUCTIONS } from "./mori-assistant-models";
 import { isMoriSchedulingTool, MORI_SCHEDULING_INSTRUCTIONS } from "./mori-assistant-scheduling";
 import {
+  MORI_BROWSER_MCP_SERVER,
   MORI_COMPUTER_MCP_SERVER,
   MORI_TASK_MCP_SERVER,
   MORI_MODEL_MCP_SERVER,
   MORI_SCHEDULING_MCP_SERVER,
+  MORI_EXTERNAL_MCP_SERVER,
   MoriAssistantToolGateway,
 } from "./mori-assistant-tool-gateway";
 import { type OpenAIAccountService, startSocksToHttpBridge } from "./openai-account-service";
@@ -52,6 +57,7 @@ export interface AssistantRuntimeDeps {
 }
 
 export interface AssistantCustomProviderRoute {
+  candidateModelIds?: Record<string, string>;
   providerId: string;
   apiCompat: ChatApiCompat;
   gatewayBaseUrl: string;
@@ -60,18 +66,24 @@ export interface AssistantCustomProviderRoute {
 function isTaskTool(tool: AssistantTool): boolean {
   return (
     MORI_TODO_TOOLS.some((todoTool) => todoTool.name === tool.name) ||
-    ["mori_start_task", "mori_send_to_task", "mori_read_thread_errors"].includes(tool.name)
+    ["mori_start_task", "mori_send_to_task", "mori_read_thread_errors", "mori_send_wechat",
+      "mori_list_projects", "mori_run_project_bash", "mori_set_thread_account",
+      ...MORI_SKILL_TOOL_NAMES].includes(tool.name)
   );
 }
 
 export class MoriAssistantRuntime {
   private child: ChildProcessWithoutNullStreams | undefined;
+  private browserGateway: MoriAssistantToolGateway | undefined;
+  private browserConfig: Record<string, unknown> | undefined;
   private computerGateway: MoriAssistantToolGateway | undefined;
   private computerConfig: Record<string, unknown> | undefined;
   private taskGateway: MoriAssistantToolGateway | undefined;
   private taskConfig: Record<string, unknown> | undefined;
   private modelGateway: MoriAssistantToolGateway | undefined;
   private modelConfig: Record<string, unknown> | undefined;
+  private mcpGateway: MoriAssistantToolGateway | undefined;
+  private mcpConfig: Record<string, unknown> | undefined;
   private schedulingGateway: MoriAssistantToolGateway | undefined;
   private schedulingConfig: Record<string, unknown> | undefined;
   private client: CodexAppServerClient | undefined;
@@ -104,10 +116,20 @@ export class MoriAssistantRuntime {
   private async startOnce(): Promise<void> {
     const { deps } = this;
     const connection = deps.connection;
+    const browserTools = deps.tools.filter(tool => tool.name.startsWith("agent_browser_"));
     const computerTools = deps.tools.filter((tool) => tool.name.startsWith("mori_computer_"));
     const taskTools = deps.tools.filter(isTaskTool);
     const modelTools = deps.tools.filter(tool => isMoriModelTool(tool.name));
     const schedulingTools = deps.tools.filter(tool => isMoriSchedulingTool(tool.name));
+    const mcpTools = deps.tools.filter(tool => tool.name.startsWith("mori_mcp_"));
+    if (browserTools.length) {
+      this.browserGateway = new MoriAssistantToolGateway(browserTools, deps.callTool, MORI_BROWSER_MCP_SERVER);
+      this.browserConfig = await this.browserGateway.start();
+    }
+    if (mcpTools.length) {
+      this.mcpGateway = new MoriAssistantToolGateway(mcpTools, deps.callTool, MORI_EXTERNAL_MCP_SERVER);
+      this.mcpConfig = await this.mcpGateway.start();
+    }
     if (schedulingTools.length) {
       this.schedulingGateway = new MoriAssistantToolGateway(schedulingTools, deps.callTool, MORI_SCHEDULING_MCP_SERVER);
       this.schedulingConfig = await this.schedulingGateway.start();
@@ -132,6 +154,9 @@ export class MoriAssistantRuntime {
       [
         'cli_auth_credentials_store = "ephemeral"',
         'web_search = "disabled"',
+        ...(connection.type === "custom"
+          ? [`model_provider = ${JSON.stringify(buildCodexModelProviderSlug(connection.providerId))}`]
+          : []),
         "[features]",
         "shell_tool = false",
         "multi_agent = false",
@@ -225,11 +250,13 @@ export class MoriAssistantRuntime {
                   ? modelTools
                   : p.serverName === MORI_SCHEDULING_MCP_SERVER
                     ? schedulingTools
-                    : [];
+                    : p.serverName === MORI_EXTERNAL_MCP_SERVER
+                      ? mcpTools
+                      : p.serverName === MORI_BROWSER_MCP_SERVER ? browserTools : [];
           if (
             p.threadId === this.threadId &&
             p.mode === "form" &&
-            tools.some((tool) => tool.name === match?.[1]?.replace(/^mcp__mori_(computer|tasks|models|scheduling)__/, ""))
+            tools.some((tool) => tool.name === match?.[1]?.replace(/^mcp__mori_(computer|tasks|models|scheduling|mcp|browser)__/, ""))
           )
             return { action: "accept", content: {}, _meta: null };
           return { action: "decline", content: null, _meta: null };
@@ -241,7 +268,7 @@ export class MoriAssistantRuntime {
     });
     this.client = client;
     try {
-      await client.initialize();
+      await client.initialize({ clientInfo: moriCodexClientInfo(), capabilities: { experimentalApi: true } });
       if (connection.type === "chatgpt") {
         const tokens = await connection.accounts.getExternalChatGptTokens(connection.accountId);
         this.accessToken = tokens.accessToken;
@@ -284,15 +311,19 @@ export class MoriAssistantRuntime {
       cwd: this.deps.cwd,
       approvalPolicy: "untrusted",
       sandbox: "read-only",
-      baseInstructions: `你是 ${settings.name}，Mori 桌面助手。通过 mori_ 开头的工具管理桌面端项目、待办、会话、任务、供应商、模型和定时任务。可以通过 mori_computer MCP 工具直接读取和操作用户的本机应用。\n${settings.instructions}\n不要直接运行 shell、读取系统文件或操作代码；需要具体工作时创建工作会话。只在工具成功后确认完成。没有配置长期记忆，不得声称记住了跨会话信息。`,
+      baseInstructions: `你是 ${settings.name}，Mori 桌面助手。通过 mori_ 开头的工具管理桌面端项目、待办、会话、任务、供应商、模型和定时任务。可以通过 mori_computer MCP 工具直接读取和操作用户的本机应用。\n${settings.instructions}\n用户要求直接检查项目、读取项目文件或运行本地命令时，从 mori_tasks MCP 的 mori_list_projects 获取项目绝对路径，再用 mori_run_project_bash 执行。用户要求交给 Agent 时使用 mori_start_task。根据工具退出码或任务状态如实回复。没有配置长期记忆，不得声称记住了跨会话信息。`,
       developerInstructions:
         MORI_MODEL_MANAGEMENT_INSTRUCTIONS + "\n" + MORI_ACCOUNT_SELECTION_INSTRUCTIONS + "\n" + MORI_SCHEDULING_INSTRUCTIONS + "\n" +
+        (this.browserConfig ? "用户要求操作网页时优先使用 mori_browser。它与用户共用 Mori 浏览器和已有登录状态。先用 agent_browser_tab_list 查找目标标签页，或用 agent_browser_tab_new 打开网址。使用实际返回的 tabId 操作页面。需要用户登录或验证时明确说明在哪个页面等待，并等用户继续。\n" : "") +
+        "外部 MCP 能力通过 mori_mcp MCP 接入：先调用 mori_mcp_search_tools 获取工具名称与参数定义，再用 mori_mcp_call_tool 调用。只能访问用户在 Mori 设置中勾选的服务；调用审批由主进程处理。工具不可用或执行失败时明确说明，不得声称成功。\n" +
         "优先保持对话简洁。创建任务后返回任务信息，用户可以继续对话；按需查询任务状态。工作会话 blocked/failed 或需要解释错误时，读取 mori_read_thread 的 diagnostics 或调用 mori_tasks MCP 中的 mori_read_thread_errors；区分当前错误和历史工具失败，只依据保存的错误说明原因，currentErrorMissing 时明确当前原因未保存；category=unknown 时只转述已保存的错误，不要推测模型或 MCP 故障。待办管理与派发统一使用 mori_tasks MCP 中提供的工具。通过 mori_list_todos / mori_read_todo / mori_create_todo / mori_update_todo / mori_delete_todo 增删改查，与 Agent 内部执行计划不同。修改、删除先读取最新 revision，版本冲突时重新读取，不得覆盖用户修改。用户要求把待办作为任务创建 Agent 时，调用 mori_start_task 并提供 todoId；要求交给已有 Agent 时，调用 mori_send_to_task 并提供 threadId 和 todoId。保留原待办引用，不要把文字预览当作全部任务或遗漏图片。待办所属项目已经明确，不必重复询问。发送或排队成功只表示 Agent 已接收，不得据此将待办标为完成。动态桌面状态通过工具读取。你始终在应用管理的独立工作区运行，不随用户打开的项目切换。工作任务在各自项目中执行，不得使用你的独立工作区。涉及项目但项目不明确时，先询问。电脑操作先调用 mori_computer_tools 获取真实工具参数，再用 mori_computer_call。应用状态要及时刷新，优先使用辅助功能元素索引。截图返回本地路径，需要时调用 mori_computer_view 传入 path 和具体问题，复用现有看图能力；不要自行读取截图文件或把图片编码塞进上下文。电脑操作审批交由主进程处理，不得绕过。不要自行批准工作会话的权限请求。",
       config: {
         web_search: "disabled",
         "features.shell_tool": false,
         "features.multi_agent": false,
         mcp_servers: {
+          ...(this.browserConfig ? { [MORI_BROWSER_MCP_SERVER]: this.browserConfig } : {}),
+          ...(this.mcpConfig ? { [MORI_EXTERNAL_MCP_SERVER]: this.mcpConfig } : {}),
           ...(this.computerConfig ? { [MORI_COMPUTER_MCP_SERVER]: this.computerConfig } : {}),
           ...(this.taskConfig ? { [MORI_TASK_MCP_SERVER]: this.taskConfig } : {}),
           ...(this.modelConfig ? { [MORI_MODEL_MCP_SERVER]: this.modelConfig } : {}),
@@ -309,15 +340,58 @@ export class MoriAssistantRuntime {
       : await this.requireClient().request<{ thread: { id: string } }>("thread/start", {
           ...params,
           dynamicTools: this.deps.tools.filter(
-            (tool) => !tool.name.startsWith("mori_computer_") && !isTaskTool(tool) && !isMoriModelTool(tool.name) && !isMoriSchedulingTool(tool.name),
+            (tool) => !tool.name.startsWith("agent_browser_") && !tool.name.startsWith("mori_computer_") && !tool.name.startsWith("mori_mcp_") && !isTaskTool(tool) && !isMoriModelTool(tool.name) && !isMoriSchedulingTool(tool.name),
           ),
         });
     if (!response.thread.id) throw new Error("Codex 未返回助手会话 ID。");
     this.threadId = response.thread.id;
+    if (this.deps.tools.some((tool) => tool.name === "mori_save_skill")) {
+      // Put the current tool instructions in model-visible history on both start and resume.
+      await this.requireClient().request("thread/inject_items", {
+        threadId: this.threadId,
+        items: [{
+          type: "message",
+          role: "developer",
+          content: [{ type: "input_text", text: MORI_SKILLS_INSTRUCTIONS }],
+        }],
+      });
+    }
     return this.threadId;
   }
 
-  async send(text: string, settings: MoriAssistantSettings): Promise<void> {
+  async runProjectBash(cwd: string, command: string, signal: AbortSignal) {
+    signal.throwIfAborted();
+    const client = this.requireClient();
+    const processId = randomUUID();
+    const terminate = () => {
+      void client.request("command/exec/terminate", { processId }, { timeoutMs: 5_000 }).catch(() => {
+        // The command may already have exited. The exec request still has its own timeout.
+      });
+    };
+    signal.addEventListener("abort", terminate, { once: true });
+    try {
+      const result = await client.request<{ exitCode: number; stdout: string; stderr: string }>("command/exec", {
+        command: ["bash", "-c", command],
+        cwd,
+        processId,
+        timeoutMs: 120_000,
+        outputBytesCap: 32_768,
+        sandboxPolicy: { type: "workspaceWrite", writableRoots: [cwd], networkAccess: false },
+      }, { timeoutMs: 130_000 });
+      signal.throwIfAborted();
+      return result;
+    } finally {
+      signal.removeEventListener("abort", terminate);
+    }
+  }
+
+  async send(
+    text: string,
+    settings: MoriAssistantSettings,
+    source: MoriAssistantState["sourceByMessage"][string] = "desktop",
+    imagePaths: string[] = [],
+    messageId?: string,
+  ): Promise<void> {
     if (!this.client || !this.threadId) throw new Error("助手会话尚未建立。");
     if (this.completion) throw new Error("助手正在回复，请等待或停止后再发送。");
     this.text.clear();
@@ -341,7 +415,20 @@ export class MoriAssistantRuntime {
           threadId: this.threadId,
           model: this.requestModel(settings.model),
           effort: settings.reasoningEffort,
-          input: [{ type: "text", text }],
+          input: [
+            { type: "text", text },
+            ...imagePaths.map((path) => ({ type: "localImage", path })),
+            {
+              type: "text",
+              text: source === "wechat"
+                ? "[Mori 本轮通道上下文] 当前请求来自微信。可使用 mori_send_wechat 直接向用户回复文字或图片，无需再次索要微信发送授权；创建工作任务时可设置 notifyWechat=true 将结果回复微信。只有发送成功后才能确认已发送。"
+                : `[Mori 本轮通道上下文] 当前请求来源：${source}。本轮使用微信发送能力须用户明确要求微信通知，不能沿用历史轮次的微信来源。`,
+            },
+            ...(imagePaths.length ? [{
+              type: "text",
+              text: `[Mori 图片] 本条消息的图片已附上。${JSON.stringify({ wechatImageMessageId: messageId })}。用户要求把图片交给工作 Agent 时，把这个 ID 传给 mori_start_task 或 mori_send_to_task，由 Mori 转交原图。只有图片且会话里尚无任务说明时，先询问用户想如何处理。`,
+            }] : []),
+          ],
         },
         {
           onResult: (result) => {
@@ -369,9 +456,10 @@ export class MoriAssistantRuntime {
 
   private requestModel(model: string): string {
     const connection = this.deps.connection;
-    return connection.type === "custom"
-      ? buildCodexGatewayModelAlias(connection.providerId, model, connection.apiCompat)
-      : model;
+    if (connection.type !== "custom") return model;
+    const candidateId = connection.candidateModelIds?.[model];
+    if (connection.candidateModelIds && !candidateId) throw new Error(`候选模型 ${connection.providerId}/${model} 已不存在，请重新选择。`);
+    return buildCodexGatewayModelAlias(connection.providerId, model, connection.apiCompat, candidateId);
   }
 
   private handleNotification(method: string, value: unknown): void {
@@ -386,16 +474,18 @@ export class MoriAssistantRuntime {
     };
     if (!p || typeof p.threadId !== "string" || p.threadId !== this.threadId) return;
     if (method === "item/agentMessage/delta" && p.itemId && typeof p.delta === "string") {
+      this.deps.onActivity("正在回复");
       const text = (this.text.get(p.itemId) ?? "") + p.delta;
       this.text.set(p.itemId, text);
       this.deps.onText(p.itemId, text, false);
     }
     if (method === "item/completed" && p.item?.type === "agentMessage" && typeof p.item.text === "string") {
+      this.deps.onActivity("正在回复");
       this.text.set(p.item.id, p.item.text);
       this.deps.onText(p.item.id, p.item.text, true);
     }
-    if (method === "item/started" && p.item?.type === "dynamicToolCall")
-      this.deps.onActivity(p.item.tool ?? "正在处理");
+    if (method === "item/started" && p.item?.type === "reasoning")
+      this.deps.onActivity("正在思考");
     if (method === "turn/started" && p.turn) {
       this.turnId = p.turn.id;
       if (this.deps.connection.type === "chatgpt")
@@ -452,6 +542,9 @@ export class MoriAssistantRuntime {
     }
     this.child = undefined;
     this.bridge?.close();
+    await this.browserGateway?.close();
+    this.browserGateway = undefined;
+    this.browserConfig = undefined;
     await this.computerGateway?.close();
     this.computerGateway = undefined;
     this.computerConfig = undefined;
@@ -461,6 +554,9 @@ export class MoriAssistantRuntime {
     await this.modelGateway?.close();
     this.modelGateway = undefined;
     this.modelConfig = undefined;
+    await this.mcpGateway?.close();
+    this.mcpGateway = undefined;
+    this.mcpConfig = undefined;
     await this.schedulingGateway?.close();
     this.schedulingGateway = undefined;
     this.schedulingConfig = undefined;

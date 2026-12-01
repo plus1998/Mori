@@ -1,9 +1,13 @@
+let accountHome = "";
 import { afterEach, expect, spyOn, test } from "bun:test";
 import fs from "node:fs/promises";
+import http from "node:http";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { readCodexAccountQuota, type CodexQuotaClient } from "../src/main/codex-account-quota";
+import { readCodexAccountResetCredits } from "../src/main/codex-account-reset-credits";
 import { OpenAIAccountService } from "../src/main/openai-account-service";
 
 const rateLimits = {
@@ -15,7 +19,13 @@ const rateLimits = {
       secondary: { usedPercent: 100, windowDurationMins: 10_080, resetsAt: 2_000_600_000 },
     },
   },
-  rateLimitResetCredits: { availableCount: 2 },
+  rateLimitResetCredits: {
+    availableCount: 2,
+    credits: [
+      { id: "reset-expiring", resetType: "codexRateLimits", status: "available", expiresAt: 2_000_000_000 },
+      { id: "reset-never", resetType: "codexRateLimits", status: "available", expiresAt: null },
+    ],
+  },
 };
 const accountResponse = { account: { type: "chatgpt", email: "demo@example.test", planType: "plus" } };
 
@@ -24,20 +34,44 @@ function quotaClient(handler: (method: string, params: unknown) => unknown): Cod
 }
 
 test("Codex quota reads use the Codex bucket and preserve both windows", async () => {
-  const calls: string[] = [];
-  const quota = await readCodexAccountQuota(quotaClient((method) => {
-    calls.push(method);
+  const calls: Array<[string, unknown]> = [];
+  const quota = await readCodexAccountQuota(quotaClient((method, params) => {
+    calls.push([method, params]);
     return method === "account/read" ? accountResponse : rateLimits;
   }));
-  expect(calls).toEqual(["account/read", "account/rateLimits/read"]);
+  expect(calls).toEqual([
+    ["account/read", { refreshToken: false }], ["account/rateLimits/read", { excludeResetCreditDetails: true }],
+  ]);
+  expect(quota.resetCreditsAvailable).toBeUndefined();
+  expect(quota.resetCredits).toBeUndefined();
   expect(quota).toMatchObject({
-    planType: "plus", email: "demo@example.test", resetCreditsAvailable: 2,
+    planType: "plus", email: "demo@example.test",
     rateLimit: {
       allowed: false, limitReached: true,
       primaryWindow: { usedPercent: 25, limitWindowSeconds: 18_000, resetAt: 2_000_000_000 },
       secondaryWindow: { usedPercent: 100, limitWindowSeconds: 604_800, resetAt: 2_000_600_000 },
     },
   });
+});
+
+test("dedicated reset-credit query keeps available Codex cards and validates their expiries", async () => {
+  const credit = { id: "available", reset_type: "codex_rate_limits", status: "available", expires_at: "2030-01-01T00:00:00Z" };
+  const read = (credits: unknown[]) => readCodexAccountResetCredits(
+    async () => Response.json({ available_count: 2, credits }), "token", "account",
+  );
+  expect(await read([
+    credit, { ...credit, id: "used", status: "redeemed" },
+    { ...credit, id: "other", reset_type: "unknown" },
+    { ...credit, id: "permanent", expires_at: null },
+  ])).toEqual({ availableCount: 2, credits: [
+    { id: credit.id, expiresAt: Date.parse(credit.expires_at) / 1_000 },
+    { id: "permanent", expiresAt: null },
+  ] });
+  expect(await read([])).toEqual({ availableCount: 2, credits: [] });
+  await expect(read([{ ...credit, expires_at: "broken" }])).rejects.toThrow("重置卡有效期无效");
+  await expect(readCodexAccountResetCredits(
+    async () => new Response(null, { status: 429 }), "token", "account",
+  )).rejects.toThrow("HTTP 429");
 });
 
 test("a quota 401 refreshes the managed token once and retries without a model turn", async () => {
@@ -50,8 +84,8 @@ test("a quota 401 refreshes the managed token once and retries without a model t
     return rateLimits;
   }));
   expect(calls).toEqual([
-    ["account/read", { refreshToken: false }], ["account/rateLimits/read", undefined],
-    ["account/read", { refreshToken: true }], ["account/rateLimits/read", undefined],
+    ["account/read", { refreshToken: false }], ["account/rateLimits/read", { excludeResetCreditDetails: true }],
+    ["account/read", { refreshToken: true }], ["account/rateLimits/read", { excludeResetCreditDetails: true }],
   ]);
 });
 
@@ -127,6 +161,41 @@ function auth(exp: number, refresh: string, stamp: string): string {
 const expiredAuth = auth(1, "old-refresh", "2026-01-01T00:00:00Z");
 const freshAuth = auth(2_000_000_000, "new-refresh", "2026-10-22T00:00:00Z");
 
+test("bridge failures retain the original quota error and rotated credentials without caching success", async () => {
+  const root = await serviceRoot();
+  const server = net.createServer();
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as net.AddressInfo).port;
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  const original = new Error("quota transport failed");
+  const rotated = auth(2_000_000_000, "rotated-again", "2026-11-12T00:00:00Z");
+  const service = new OpenAIAccountService(root, "unused", undefined, undefined, undefined, async (input) => {
+    if (input.proxy.mode !== "proxy") throw new Error("Expected isolated bridge route");
+    const proxy = new URL(input.proxy.url);
+    const status = await new Promise<number | undefined>((resolve, reject) => {
+      const request = http.request({ host: proxy.hostname, port: Number(proxy.port), method: "CONNECT", path: "example.test:443" });
+      request.on("connect", (response, socket) => { socket.destroy(); resolve(response.statusCode); });
+      request.on("error", reject);
+      request.end();
+    });
+    expect(status).toBe(502);
+    await fs.writeFile(path.join(input.codexHomeDir, "auth.json"), rotated);
+    throw original;
+  });
+  await service.initialize();
+  cleanups.push(() => service.dispose());
+  const account = await service.createAccount({ name: "Broken proxy", proxyMode: "manual", proxyUrl: `socks5://demo:secret@127.0.0.1:${port}` });
+  await service.setAuthJson(account.id, freshAuth);
+  const error = await service.queryQuota(account.id).catch((failure: unknown) => failure);
+  expect(error).toBeInstanceOf(Error);
+  expect((error as Error).cause).toBe(original);
+  expect((error as Error).message).toContain("quota transport failed");
+  expect((error as Error).message).toContain("tcp-connect，ECONNREFUSED");
+  expect((error as Error).message).not.toContain("secret");
+  expect(await service.getAuthJsonContent(account.id)).toBe(rotated);
+  expect((await service.listAccounts())[0]?.quota).toBeUndefined();
+});
+
 test("a final quota 401 reports an expired token while preserving the original error and retry", async () => {
   const root = await serviceRoot();
   let fail = true;
@@ -135,13 +204,11 @@ test("a final quota 401 reports an expired token while preserving the original e
     if (fail) throw new Error("401 Unauthorized");
     return rateLimits;
   });
-  const service = new OpenAIAccountService(root, "unused", undefined, async () => client);
+  const service = new OpenAIAccountService(root, "unused", undefined, undefined, undefined, async (input, operation) => { accountHome = input.codexHomeDir; return operation(await (async () => client)()); });
   await service.initialize();
   cleanups.push(() => service.dispose());
   const account = await service.createAccount("Quota");
   await service.setAuthJson(account.id, freshAuth);
-  await service.setActiveAccount(account.id);
-  await service.applyPendingTransition();
   await expect(service.queryQuota(account.id)).rejects.toThrow("登录令牌已过期，请重新登录该账号。（401 Unauthorized）");
   expect((await service.listAccounts())[0]?.quotaRefresh?.error).toContain("登录令牌已过期");
   fail = false;
@@ -173,19 +240,16 @@ test("wake deduplicates hi, keeps the selected account and reports a post-reply 
     return {};
   });
   client.addNotificationHandler = (handler) => { notify = handler; return () => { notify = undefined; }; };
-  const service = new OpenAIAccountService(root, "unused", undefined, async () => client);
+  const service = new OpenAIAccountService(root, "unused", undefined, undefined, undefined, async (input, operation) => { accountHome = input.codexHomeDir; return operation(await (async () => client)()); });
   await service.initialize();
   cleanups.push(() => service.dispose());
   const account = await service.createAccount("Wake");
   await service.setAuthJson(account.id, freshAuth);
-  await service.setActiveAccount(account.id);
-  await service.applyPendingTransition();
   service.setWakeModel("gpt-5.6-luna");
   const first = service.wakeAccount(account.id);
   expect(service.wakeAccount(account.id)).toBe(first);
   expect(await first).toEqual({ reply: "hi!", quotaError: "quota offline after reply" });
   expect(turns).toBe(1);
-  expect(await service.getActiveAccountId()).toBe(account.id);
   expect((await service.listAccounts())[0]?.quotaRefresh?.error).toBe("quota offline after reply");
 });
 
@@ -218,13 +282,11 @@ for (const modelFailure of ["turn/start", "turn/completed"] as const) {
         return {};
       });
       client.addNotificationHandler = (handler) => { notify = handler; return () => { notify = undefined; }; };
-      const service = new OpenAIAccountService(root, "unused", undefined, async () => client);
+      const service = new OpenAIAccountService(root, "unused", undefined, undefined, undefined, async (input, operation) => { accountHome = input.codexHomeDir; return operation(await (async () => client)()); });
       await service.initialize();
       cleanups.push(() => service.dispose());
       const account = await service.createAccount("Model test");
       await service.setAuthJson(account.id, freshAuth);
-      await service.setActiveAccount(account.id);
-      await service.applyPendingTransition();
       service.setWakeModel("unsupported-model");
       const cached = await service.queryQuota(account.id);
       await expect(service.wakeAccount(account.id)).rejects.toThrow(unsupported.message);
@@ -240,7 +302,6 @@ for (const modelFailure of ["turn/start", "turn/completed"] as const) {
         expect(updated?.quotaRefresh?.authRequired).toBeUndefined();
         expect(updated?.quota?.fetchedAt).toBeGreaterThanOrEqual(cached.fetchedAt);
       }
-      expect(service.getSyncStatus().state).toBe("ok");
     });
   }
 }
@@ -254,13 +315,11 @@ test("quota preflight failure prevents model testing and remains a quota error",
     if (method === "account/rateLimits/read") throw new Error("quota preflight offline");
     return {};
   });
-  const service = new OpenAIAccountService(root, "unused", undefined, async () => client);
+  const service = new OpenAIAccountService(root, "unused", undefined, undefined, undefined, async (input, operation) => { accountHome = input.codexHomeDir; return operation(await (async () => client)()); });
   await service.initialize();
   cleanups.push(() => service.dispose());
   const account = await service.createAccount("Quota failure");
   await service.setAuthJson(account.id, freshAuth);
-  await service.setActiveAccount(account.id);
-  await service.applyPendingTransition();
   await expect(service.wakeAccount(account.id)).rejects.toThrow("quota preflight offline");
   expect(calls).not.toContain("turn/start");
   expect((await service.listAccounts())[0]?.quotaRefresh?.error).toBe("quota preflight offline");
@@ -280,20 +339,18 @@ test("an expired active account refreshes through the shared client and writes S
     if (method === "account/read") {
       if ((params as { refreshToken: boolean }).refreshToken) {
         refreshes++;
-        await fs.writeFile(path.join(root, "codex", "auth.json"), freshAuth);
+        await fs.writeFile(path.join(accountHome, "auth.json"), freshAuth);
       }
       return accountResponse;
     }
     if (failQuota) throw new Error("503 unavailable");
     return rateLimits;
   });
-  const service = new OpenAIAccountService(root, "unused", undefined, async () => client);
+  const service = new OpenAIAccountService(root, "unused", undefined, undefined, undefined, async (input, operation) => { accountHome = input.codexHomeDir; return operation(await (async () => client)()); });
   await service.initialize();
   cleanups.push(() => service.dispose());
   const account = await service.createAccount("Active");
   await service.setAuthJson(account.id, expiredAuth);
-  await service.setActiveAccount(account.id);
-  await service.applyPendingTransition();
   const quota = await service.queryQuota(account.id);
   expect(refreshes).toBe(1);
   expect(await service.getAuthJsonContent(account.id)).toBe(freshAuth);
@@ -301,23 +358,19 @@ test("an expired active account refreshes through the shared client and writes S
 
   // Stage another expired credential so the failed read still has to refresh.
   await service.setAuthJson(account.id, expiredAuth);
-  await service.applyPendingTransition();
   failQuota = true;
   await expect(service.queryQuota(account.id)).rejects.toThrow("503 unavailable");
   expect(await service.getAuthJsonContent(account.id)).toBe(freshAuth);
   expect((await service.listAccounts())[0]?.quota).toEqual(quota);
-  expect(service.getSyncStatus().state).toBe("ok");
 });
 
-test("startup keeps reset-due cache without querying; actual usage refreshes it", async () => {
+test("startup keeps reset-due cache without querying; opening details refreshes it", async () => {
   const root = await serviceRoot();
-  const setup = new OpenAIAccountService(root, "unused", undefined, async () => quotaClient((method) =>
-    method === "account/read" ? accountResponse : rateLimits));
+  const setup = new OpenAIAccountService(root, "unused", undefined, undefined, undefined, async (input, operation) => { accountHome = input.codexHomeDir; return operation(await (async () => quotaClient((method) =>
+    method === "account/read" ? accountResponse : rateLimits))()); });
   await setup.initialize();
   const account = await setup.createAccount("Reset while closed");
   await setup.setAuthJson(account.id, freshAuth);
-  await setup.setActiveAccount(account.id);
-  await setup.applyPendingTransition();
   const cached = await setup.queryQuota(account.id);
   await setup.dispose();
   const now = Date.now();
@@ -333,27 +386,90 @@ test("startup keeps reset-due cache without querying; actual usage refreshes it"
     db.close();
   }
   let reads = 0;
-  let published!: () => void;
-  const refreshed = new Promise<void>((resolve) => { published = resolve; });
-  const service = new OpenAIAccountService(root, "unused", () => {
-    if (reads > 0) published();
-  }, async () => quotaClient((method) => {
+  const service = new OpenAIAccountService(root, "unused", undefined, undefined, undefined, async (input, operation) => { accountHome = input.codexHomeDir; return operation(await (async () => quotaClient((method) => {
     if (method === "account/read") return accountResponse;
     reads++;
     return rateLimits;
-  }));
+  }))()); });
   cleanups.push(() => service.dispose());
   await service.initialize();
   expect(reads).toBe(0);
   expect((await service.listAccounts())[0]?.quota).toEqual(cached);
-  service.setQuotaUsage("task", true);
-  await refreshed;
+  await service.queryQuota(account.id, "view");
   expect(reads).toBe(1);
   const updated = (await service.listAccounts()).find((entry) => entry.id === account.id)?.quota;
   expect(updated?.fetchedAt).toBeGreaterThan(cached.fetchedAt);
   expect(updated?.rateLimit.primaryWindow?.usedPercent).toBe(25);
-  expect(await service.getActiveAccountId()).toBe(account.id);
-  expect(service.getSyncStatus().state).toBe("ok");
+});
+
+test("opening details shares a one-minute cooldown without starting polling", async () => {
+  const clock = spyOn(Date, "now").mockReturnValue(Date.now());
+  cleanups.push(async () => { clock.mockRestore(); });
+  const root = await serviceRoot();
+  let reads = 0;
+  const client = quotaClient((method) => {
+    if (method === "account/read") return accountResponse;
+    reads++;
+    return rateLimits;
+  });
+  const service = new OpenAIAccountService(root, "unused", undefined, undefined, undefined,
+    async (_input, operation) => operation(client));
+  await service.initialize({ startBackground: false });
+  cleanups.push(() => service.dispose());
+  const account = await service.createAccount("Events");
+  await service.setAuthJson(account.id, freshAuth);
+  const cached = await service.queryQuota(account.id);
+  const interval = spyOn(globalThis, "setInterval");
+  cleanups.push(async () => { interval.mockRestore(); });
+  await service.queryQuota(account.id, "view");
+  expect(reads).toBe(1);
+  expect(interval).not.toHaveBeenCalled();
+  clock.mockReturnValue(cached.fetchedAt + 59_999);
+  await service.queryQuota(account.id, "view");
+  expect(reads).toBe(1);
+  clock.mockReturnValue(cached.fetchedAt + 60_000);
+  await Promise.all([service.queryQuota(account.id, "view"), service.queryQuota(account.id, "view")]);
+  expect(reads).toBe(2);
+});
+
+test("native quota updates refresh the bound account timestamp without RPCs or replacing full-read metadata", async () => {
+  const root = await serviceRoot();
+  let reads = 0;
+  let changes = 0;
+  const client = quotaClient((method) => {
+    if (method === "account/read") return accountResponse;
+    reads++;
+    return rateLimits;
+  });
+  const service = new OpenAIAccountService(root, "unused", () => { changes++; }, undefined, undefined,
+    async (_input, operation) => operation(client));
+  await service.initialize({ startBackground: false });
+  cleanups.push(() => service.dispose());
+  const account = await service.createAccount("Native quota");
+  await service.setAuthJson(account.id, freshAuth);
+  const cached = await service.queryQuota(account.id);
+  const clock = spyOn(Date, "now").mockReturnValue(cached.fetchedAt + 30_000);
+  cleanups.push(async () => { clock.mockRestore(); });
+  const update = { rateLimits: { limitId: "codex", primary: { usedPercent: 42, windowDurationMins: 300, resetsAt: 2_000_000_000 } } };
+  service.observeQuotaUpdate(account.id, "acct-other", update);
+  service.observeQuotaUpdate(account.id, "acct-quota", { ...update, accountId: "acct-other" });
+  service.observeQuotaUpdate(account.id, "acct-quota", { rateLimits: { ...update.rateLimits, limitId: "premium" } });
+  expect((await service.listAccounts())[0]?.quota).toEqual(cached);
+  service.observeQuotaUpdate(account.id, "acct-quota", update);
+  const updated = (await service.listAccounts())[0]?.quota;
+  expect(updated?.rateLimit.primaryWindow?.usedPercent).toBe(42);
+  expect(updated?.rateLimit.secondaryWindow).toEqual(cached.rateLimit.secondaryWindow);
+  expect(updated?.rateLimit.limitReached).toBe(true); // weekly window is still exhausted
+  expect(updated?.resetCreditsAvailable).toBeUndefined();
+  expect(updated?.fetchedAt).toBe(cached.fetchedAt + 30_000);
+  const published = changes;
+  service.observeQuotaUpdate(account.id, "acct-quota", update);
+  expect(changes).toBe(published);
+  clock.mockReturnValue(cached.fetchedAt + 60_000);
+  service.observeQuotaUpdate(account.id, "acct-quota", update);
+  expect(changes).toBe(published + 1);
+  expect((await service.listAccounts())[0]?.quota?.fetchedAt).toBe(cached.fetchedAt + 60_000);
+  expect(reads).toBe(1);
 });
 
 test.skipIf(process.platform === "win32")("inactive wake uses its own credentials and proxy home, refreshes quota and preserves the running account", async () => {
@@ -392,21 +508,18 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   cleanups.push(() => service.dispose());
   const active = await service.createAccount("Running");
   await service.setAuthJson(active.id, freshAuth.replaceAll("acct-quota", "acct-running"));
-  await service.setActiveAccount(active.id);
-  await service.applyPendingTransition();
-  const original = await fs.readFile(path.join(root, "codex", "auth.json"), "utf8");
+  const original = await service.getAuthJsonContent(active.id);
   const inactive = await service.createAccount("Wake inactive");
   await service.setAuthJson(inactive.id, expiredAuth);
   expect(await service.wakeAccount(inactive.id)).toEqual({ reply: "Hello!" });
-  expect(await service.getActiveAccountId()).toBe(active.id);
-  expect(await fs.readFile(path.join(root, "codex", "auth.json"), "utf8")).toBe(original);
+  expect(await service.getAuthJsonContent(active.id)).toBe(original);
   expect(await service.getAuthJsonContent(inactive.id)).toBe(freshAuth);
   expect((await service.listAccounts()).find((entry) => entry.id === inactive.id)?.quota?.rateLimit.primaryWindow?.usedPercent).toBe(25);
+  expect((await service.listAccounts()).find((entry) => entry.id === inactive.id)?.resetCredits).toBeUndefined();
   service.setWakeModel("unsupported-model");
   await expect(service.wakeAccount(inactive.id)).rejects.toThrow("model_not_found");
   expect((await service.listAccounts()).find((entry) => entry.id === inactive.id)?.quotaRefresh?.error).toBeUndefined();
-  expect(await service.getActiveAccountId()).toBe(active.id);
-  expect(await fs.readFile(path.join(root, "codex", "auth.json"), "utf8")).toBe(original);
+  expect(await service.getAuthJsonContent(active.id)).toBe(original);
   expect((await fs.readdir(path.join(root, "codex-accounts"))).some((name) => name.startsWith("quota-"))).toBe(false);
 });
 
@@ -432,16 +545,13 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   cleanups.push(() => service.dispose());
   const active = await service.createAccount("Running");
   await service.setAuthJson(active.id, freshAuth.replaceAll("acct-quota", "acct-running"));
-  await service.setActiveAccount(active.id);
-  await service.applyPendingTransition();
-  const original = await fs.readFile(path.join(root, "codex", "auth.json"), "utf8");
+  const original = await service.getAuthJsonContent(active.id);
   const inactive = await service.createAccount("Inactive");
   await service.setAuthJson(inactive.id, expiredAuth);
   const first = service.queryQuota(inactive.id);
   expect(service.queryQuota(inactive.id)).toBe(first);
   await first;
   expect(await service.getAuthJsonContent(inactive.id)).toBe(freshAuth);
-  expect(await fs.readFile(path.join(root, "codex", "auth.json"), "utf8")).toBe(original);
-  expect(await service.getActiveAccountId()).toBe(active.id);
+  expect(await service.getAuthJsonContent(active.id)).toBe(original);
   expect((await fs.readdir(path.join(root, "codex-accounts"))).some((name) => name.startsWith("quota-"))).toBe(false);
 });

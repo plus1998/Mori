@@ -1,3 +1,5 @@
+import 'dart:ui' show SemanticsAction;
+
 import 'package:eco_mobile/core/network/desktop_rpc.dart';
 import 'package:eco_mobile/core/network/eco_center_client.dart';
 import 'package:eco_mobile/core/storage/credential_store.dart';
@@ -5,19 +7,23 @@ import 'package:eco_mobile/core/theme/eco_theme.dart';
 import 'package:eco_mobile/features/composer/composer_plus_menu.dart';
 import 'package:eco_mobile/core/models/acp_host_ui_features.dart';
 import 'package:eco_mobile/core/models/acp_models.dart';
+import 'package:eco_mobile/core/models/git_models.dart';
 import 'package:eco_mobile/core/models/thread_models.dart';
 import 'package:eco_mobile/core/models/thread_usage_models.dart';
 import 'package:eco_mobile/core/models/integration_models.dart';
 import 'package:eco_mobile/core/providers/app_providers.dart';
-import 'package:eco_mobile/core/storage/composer_model_preferences.dart';
+import 'package:eco_mobile/core/providers/desktop_bind_ready.dart';
 import 'package:eco_mobile/core/theme/eco_icons.dart';
 import 'package:eco_mobile/core/widgets/eco_action_sheet.dart';
 import 'package:eco_mobile/core/widgets/eco_model_cascade.dart';
 import 'package:eco_mobile/features/composer/composer_context_ring.dart';
 import 'package:eco_mobile/features/composer/composer_controls.dart';
+import 'package:eco_mobile/features/composer/composer_quota_bars.dart';
+import 'package:eco_mobile/features/composer/composer_thinking_slider.dart';
 import 'package:eco_mobile/features/composer/composer_toolbar_icon.dart';
 import 'package:eco_mobile/features/composer/session_composer.dart';
 import 'package:eco_mobile/features/scheduling/schedule_editor.dart';
+import 'package:eco_mobile/features/threads/antigravity_quota_page.dart';
 import 'package:eco_mobile/features/threads/thread_providers.dart';
 import 'package:eco_mobile/l10n/generated/app_localizations.dart';
 import 'package:flutter/material.dart';
@@ -298,6 +304,36 @@ void main() {
     },
   );
 
+  testWidgets('Antigravity shows its window with no category breakdown', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      _TestApp(
+        child: ComposerRouteSummary(
+          runtimeConfig: runtimeConfig,
+          threadId: 'agy',
+          coreKind: 'acp',
+          acpAgentId: 'antigravity',
+          canEdit: true,
+          onChanged: (_) {},
+          contextSnapshot: ThreadContextSnapshot.fromJson({
+            'source': 'antigravity',
+            'occupied': 10862,
+            'limit': 1048576,
+            'occupancyPct': 1,
+            'limitsResolved': true,
+            'segments': [],
+          }),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(ComposerContextRing));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('10.9K / 1.0M'), findsOneWidget);
+    expect(find.text('Composition'), findsNothing);
+  });
+
   testWidgets('composer toolbar no longer shows orchestration control', (
     tester,
   ) async {
@@ -355,7 +391,7 @@ void main() {
         closeTo(tester.getCenter(effortLabel).dy, 1),
       );
       expect(
-        tester.getSize(find.byType(ComposerModelEffortControl)).height,
+        tester.getSize(find.byType(ComposerDirectMainModelControl)).height,
         kComposerToolbarHitSize,
       );
       expect(
@@ -382,80 +418,83 @@ void main() {
         expect(find.text(duplicate), findsNothing);
       }
       expect(find.text('High'), findsWidgets);
-      expect(find.text('Fast'), findsNothing);
-
-      await tester.tap(find.text('Model'));
-      await tester.pumpAndSettle();
       expect(find.text('Fast'), findsOneWidget);
       expect(find.text('5.6 Sol'), findsWidgets);
 
-      await tester.tap(find.text('Reasoning'));
-      await tester.pumpAndSettle();
-      expect(find.text('Low'), findsOneWidget);
-      await tester.tap(find.text('Low'));
-      await tester.pumpAndSettle();
-      expect(changes, hasLength(1));
-      expect(changes.single.mainAgentModelOverride?.thinkingEffort, 'low');
-
-      await tester.tap(find.text('Model'));
-      await tester.pumpAndSettle();
-      expect(find.text('Fast'), findsOneWidget);
       await tester.tap(find.text('Fast'));
       await tester.pumpAndSettle();
+      expect(changes, hasLength(1));
+      expect(
+        changes.single.orchestrationSelection?.mainModel?.modelId,
+        'gpt-5.6-fast',
+      );
+      expect(changes.single.mainAgentModelOverride, isNull);
+
+      final slider = find.byType(Slider);
+      final sliderRect = tester.getRect(slider);
+      await tester.tapAt(
+        Offset(sliderRect.left + sliderRect.width * 0.2, sliderRect.center.dy),
+      );
+      await tester.pumpAndSettle();
       expect(changes, hasLength(2));
-      expect(changes.last.mainAgentModelOverride?.modelId, 'gpt-5.6-fast');
-      expect(changes.last.mainAgentModelOverride?.thinkingEffort, 'low');
+      expect(
+        changes.last.orchestrationSelection?.mainModel?.modelId,
+        'gpt-5.6-fast',
+      );
+      expect(
+        changes.last.orchestrationSelection?.mainModel?.thinkingEffort,
+        'low',
+      );
     },
   );
 
-  testWidgets('new Codex composer restores the last picked model and effort', (
-    tester,
-  ) async {
-    const scope = ComposerModelPreferenceScope(
-      desktopId: 'desktop_1',
-      workspacePath: '/repo',
-      coreKind: 'codex',
-    );
-    Widget composer(ThreadRuntimeConfigInput config) => _TestApp(
-      modelSettings: modelSettings,
-      candidates: candidates,
-      overrides: [
-        selectedDesktopIdProvider.overrideWith((ref) => 'desktop_1'),
-        workflowSettingsProvider.overrideWith((ref) async => null),
-      ],
-      child: ComposerRouteSummary(
-        runtimeConfig: config,
-        threadId: '',
-        workspacePath: '/repo',
-        coreKind: 'codex',
-        canEdit: true,
-        onChanged: (_) {},
-      ),
-    );
-    await tester.pumpWidget(composer(modelRuntimeConfig));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('5.6 Sol'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Reasoning'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Low'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Model'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Fast'));
-    await tester.pumpAndSettle();
+  testWidgets(
+    'new Codex composer keeps the directly selected model and effort',
+    (tester) async {
+      final changes = <ThreadRuntimeConfigInput>[];
+      Widget composer(ThreadRuntimeConfigInput config) => _TestApp(
+        modelSettings: modelSettings,
+        candidates: candidates,
+        overrides: [
+          selectedDesktopIdProvider.overrideWith((ref) => 'desktop_1'),
+          workflowSettingsProvider.overrideWith((ref) async => null),
+        ],
+        child: ComposerRouteSummary(
+          runtimeConfig: config,
+          threadId: '',
+          workspacePath: '/repo',
+          coreKind: 'codex',
+          canEdit: true,
+          onChanged: changes.add,
+        ),
+      );
+      await tester.pumpWidget(composer(modelRuntimeConfig));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('5.6 Sol'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Fast'));
+      await tester.pumpAndSettle();
+      final sliderRect = tester.getRect(find.byType(Slider));
+      await tester.tapAt(
+        Offset(sliderRect.left + sliderRect.width * 0.2, sliderRect.center.dy),
+      );
+      await tester.pumpAndSettle();
 
-    // Dispose the old composer and reconstruct from fresh workflow defaults.
-    await tester.pumpWidget(const SizedBox.shrink());
-    final restored = await scope.restore(modelRuntimeConfig);
-    expect(restored.mainAgentModelOverride?.modelId, 'gpt-5.6-fast');
-    expect(restored.mainAgentModelOverride?.thinkingEffort, 'low');
-    await tester.pumpWidget(composer(restored));
-    await tester.pumpAndSettle();
-    expect(find.text('5.6 Fast'), findsOneWidget);
-    expect(find.text('Low'), findsOneWidget);
-    expect(find.text('5.6 Sol'), findsNothing);
-  });
+      // Reconstruct the composer from the direct runtime selection.
+      await tester.pumpWidget(const SizedBox.shrink());
+      final restored = changes.last;
+      expect(
+        restored.orchestrationSelection?.mainModel?.modelId,
+        'gpt-5.6-fast',
+      );
+      expect(restored.orchestrationSelection?.mainModel?.thinkingEffort, 'low');
+      await tester.pumpWidget(composer(restored));
+      await tester.pumpAndSettle();
+      expect(find.text('5.6 Fast'), findsOneWidget);
+      expect(find.text('Low'), findsOneWidget);
+      expect(find.text('5.6 Sol'), findsNothing);
+    },
+  );
 
   for (final newThread in [false, true]) {
     testWidgets('long press transfers text and images for newThread=$newThread', (
@@ -696,18 +735,20 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Runtime config'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Main agent'));
+    await tester.tap(find.text('Main model'));
     await tester.pumpAndSettle();
-    expect(find.text('Research'), findsOneWidget);
-    await tester.tap(find.text('Research'));
+    expect(find.text('Fast'), findsOneWidget);
+    await tester.tap(find.text('Fast'));
     await tester.pumpAndSettle();
     expect(changes, isNotEmpty);
-    expect(changes.last.orchestrationSelection?.mainAgentConfigId, 'main-2');
-    expect(changes.last.mainAgentModelOverride, isNull);
+    expect(changes.last.orchestrationSelection?.mainAgentConfigId, '');
     expect(
-      changes.last.resolvedOrchestrationSnapshot?.mainAgentConfigName,
-      'Research',
+      changes.last.orchestrationSelection?.mainModel?.modelId,
+      'gpt-5.6-fast',
     );
+    expect(changes.last.mainAgentModelOverride, isNull);
+    await tester.tapAt(const Offset(10, 10));
+    await tester.pumpAndSettle();
 
     await tester.tap(find.text('Prompt'));
     await tester.pumpAndSettle();
@@ -953,7 +994,7 @@ void main() {
       expect(rect.height, lessThanOrEqualTo(420));
       await tester.tap(find.text('Runtime config'));
       await tester.pumpAndSettle();
-      expect(find.text('Main agent'), findsOneWidget);
+      expect(find.text('Main model'), findsOneWidget);
       expect(find.text('Prompt'), findsOneWidget);
       expect(find.text('Auxiliary model'), findsOneWidget);
       expect(find.text('Approval model'), findsOneWidget);
@@ -1013,38 +1054,47 @@ void main() {
     },
   );
 
-  testWidgets(
-    'plus menu follows its grabber and snaps back after a short pull',
-    (tester) async {
-      final controller = TextEditingController(text: 'Keep this draft');
-      addTearDown(controller.dispose);
-      await tester.pumpWidget(
-        _TestApp(modelSettings: modelSettings, child: menuComposer(controller)),
-      );
-      await tester.pumpAndSettle();
-      await tester.tap(find.byIcon(EcoIcons.add));
-      await tester.pumpAndSettle();
-      final panel = find.byKey(const ValueKey('composer-plus-panel'));
-      final grabber = find.byKey(const ValueKey('composer-plus-grabber'));
-      final initial = tester.getRect(panel);
-      final gesture = await tester.startGesture(tester.getCenter(grabber));
-      await gesture.moveBy(const Offset(0, 20));
-      await tester.pump();
-      await gesture.moveBy(const Offset(0, 30));
-      await tester.pump();
-      expect(tester.getTopLeft(panel).dy, greaterThan(initial.top + 20));
-      // Pause before release to test distance without a fling velocity.
-      await tester.pump(const Duration(milliseconds: 300));
-      await gesture.up();
-      await tester.pumpAndSettle();
-      expect(tester.getRect(panel), initial);
-      expect(controller.text, 'Keep this draft');
-      expect(tester.takeException(), isNull);
-    },
-  );
+  testWidgets('plus menu drag area snaps back after a short pull', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    final controller = TextEditingController(text: 'Keep this draft');
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+      _TestApp(modelSettings: modelSettings, child: menuComposer(controller)),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(EcoIcons.add));
+    await tester.pumpAndSettle();
+    final panel = find.byKey(const ValueKey('composer-plus-panel'));
+    final dragArea = find.byKey(const ValueKey('composer-plus-drag-area'));
+    expect(find.byType(EcoSheetGrabber), findsNothing);
+    expect(
+      tester
+          .getSemantics(dragArea)
+          .getSemanticsData()
+          .hasAction(SemanticsAction.dismiss),
+      isTrue,
+    );
+    semantics.dispose();
+    final initial = tester.getRect(panel);
+    final gesture = await tester.startGesture(tester.getCenter(dragArea));
+    await gesture.moveBy(const Offset(0, 20));
+    await tester.pump();
+    await gesture.moveBy(const Offset(0, 30));
+    await tester.pump();
+    expect(tester.getTopLeft(panel).dy, greaterThan(initial.top + 20));
+    // Pause before release to test distance without a fling velocity.
+    await tester.pump(const Duration(milliseconds: 300));
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(tester.getRect(panel), initial);
+    expect(controller.text, 'Keep this draft');
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets(
-    'plus menu list scrolls while the grabber dismisses either page',
+    'plus menu list scrolls while the drag area dismisses either page',
     (tester) async {
       final controller = TextEditingController(text: 'Keep this draft');
       addTearDown(controller.dispose);
@@ -1057,10 +1107,11 @@ void main() {
       );
       await tester.pumpAndSettle();
       final panel = find.byKey(const ValueKey('composer-plus-panel'));
-      final grabber = find.byKey(const ValueKey('composer-plus-grabber'));
+      final dragArea = find.byKey(const ValueKey('composer-plus-drag-area'));
       for (final configPage in [false, true]) {
         await tester.tap(find.byIcon(EcoIcons.add));
         await tester.pumpAndSettle();
+        expect(find.byType(EcoSheetGrabber), findsNothing);
         final initial = tester.getRect(panel);
         final content = find
             .descendant(of: panel, matching: find.byType(SingleChildScrollView))
@@ -1076,7 +1127,7 @@ void main() {
           await tester.pumpAndSettle();
           expect(find.byTooltip('Back to menu'), findsOneWidget);
         }
-        await tester.drag(grabber, const Offset(0, 160));
+        await tester.drag(dragArea, const Offset(0, 160));
         await tester.pumpAndSettle();
         expect(panel, findsNothing);
       }
@@ -1086,7 +1137,7 @@ void main() {
     },
   );
 
-  testWidgets('plus menu grabber dismisses with a fast downward fling', (
+  testWidgets('plus menu drag area dismisses with a fast downward fling', (
     tester,
   ) async {
     final controller = TextEditingController();
@@ -1098,7 +1149,7 @@ void main() {
     await tester.tap(find.byIcon(EcoIcons.add));
     await tester.pumpAndSettle();
     await tester.fling(
-      find.byKey(const ValueKey('composer-plus-grabber')),
+      find.byKey(const ValueKey('composer-plus-drag-area')),
       const Offset(0, 65),
       1600,
     );
@@ -1179,7 +1230,7 @@ void main() {
       expect(selectors.canEdit, isFalse);
       expect(selectors.canEditStatelessModels, isTrue);
       expect(find.text('new-model'), findsOneWidget);
-      await tester.tap(find.text('Main agent'));
+      await tester.tap(find.text('Main model'));
       await tester.pumpAndSettle();
       expect(find.byType(EcoSheetScaffold), findsNothing);
       await tester.tap(find.text('Auxiliary model'));
@@ -1712,17 +1763,17 @@ void main() {
     ) async {
       const surface = Size(320, 600);
       await openSheet(tester, surface: surface);
-      for (final label in ['Model', 'Reasoning']) {
-        await tester.tap(find.text(label));
-        await tester.pumpAndSettle();
-        expect(tester.takeException(), isNull);
-        final option = find.text(label == 'Model' ? 'Fast' : 'Low');
-        expect(option, findsOneWidget);
-        final rect = tester.getRect(option);
-        expect(rect.left, greaterThanOrEqualTo(0));
-        expect(rect.right, lessThanOrEqualTo(surface.width));
-        expect(rect.bottom, lessThanOrEqualTo(surface.height));
-      }
+      expect(find.text('Model'), findsOneWidget);
+      expect(find.text('Reasoning'), findsOneWidget);
+      expect(find.byType(ComposerThinkingSlider), findsOneWidget);
+      expect(find.byType(Slider), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      final option = find.text('Fast');
+      expect(option, findsOneWidget);
+      final rect = tester.getRect(option);
+      expect(rect.left, greaterThanOrEqualTo(0));
+      expect(rect.right, lessThanOrEqualTo(surface.width));
+      expect(rect.bottom, lessThanOrEqualTo(surface.height));
     });
 
     testWidgets('Harness switching lives in plus menu instead of model popup', (
@@ -1813,8 +1864,6 @@ void main() {
     ) async {
       for (final surface in const [Size(800, 900), Size(800, 600)]) {
         await openSheet(tester, surface: surface, coreKind: 'acp');
-        await tester.tap(find.text('Model'));
-        await tester.pumpAndSettle();
 
         expect(tester.takeException(), isNull);
         expect(find.byType(EcoModelCascadeList), findsOneWidget);
@@ -1843,6 +1892,344 @@ void main() {
         expect(find.byType(EcoModelCascadeList), findsNothing);
       }
     });
+
+    testWidgets('Antigravity picks and saves models for the active thread', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 720);
+      addTearDown(tester.view.reset);
+      final thread = ThreadSummary.fromJson({
+        'id': 'thread-1',
+        'coreKind': 'acp',
+        'acpAgentId': 'antigravity',
+        'runtimeConfig': {
+          'antigravityAccountId': 'agy_test',
+          'antigravityLoginGeneration': 'login_1',
+          'antigravityModelId': 'gemini-pro',
+          'antigravityThinkingLevel': 'high',
+        },
+      });
+      var config = thread.runtimeConfig!;
+      var cursorCatalogRequests = 0;
+      final rpc = _AntigravityModelRpc(thread);
+      await tester.pumpWidget(
+        _TestApp(
+          overrides: [
+            desktopRpcProvider.overrideWithValue(rpc),
+            desktopBindReadyOverrideProvider.overrideWithValue(true),
+            workflowSettingsProvider.overrideWith((ref) async => null),
+            cursorModelsProvider.overrideWith((ref) async {
+              cursorCatalogRequests++;
+              return cursorModels;
+            }),
+          ],
+          child: StatefulBuilder(
+            builder: (context, setState) => ComposerRouteSummary(
+              runtimeConfig: config,
+              threadId: thread.id,
+              coreKind: thread.coreKind,
+              acpAgentId: thread.acpAgentId,
+              canEdit: true,
+              onChanged: (value) => setState(() => config = value),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Gemini Pro'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Work AGY'), findsOneWidget);
+      expect(find.text('Account is locked for this session'), findsOneWidget);
+      await tester.tap(find.text('Work AGY'));
+      await tester.pumpAndSettle();
+      expect(find.text('Personal AGY'), findsNothing);
+
+      expect(find.text('Antigravity default'), findsOneWidget);
+      expect(find.text('Cursor default'), findsNothing);
+      expect(cursorCatalogRequests, 0);
+      expect(rpc.catalogThreadId, thread.id);
+      await tester.tap(find.text('Gemini Flash'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Gemini Flash'), findsOneWidget);
+      expect(
+        rpc.savedConfig,
+        containsPair('antigravityModelId', 'gemini-flash'),
+      );
+      expect(rpc.savedConfig, containsPair('antigravityAccountId', 'agy_test'));
+      expect(
+        rpc.savedConfig,
+        containsPair('antigravityLoginGeneration', 'login_1'),
+      );
+      expect(rpc.savedConfig, isNot(contains('antigravityThinkingLevel')));
+
+      await tester.tap(find.text('Gemini Flash'));
+      await tester.pumpAndSettle();
+      expect(rpc.thinkingModelId, 'gemini-flash');
+      expect(find.text('Reasoning'), findsOneWidget);
+      expect(find.byType(ComposerThinkingSlider), findsOneWidget);
+      expect(find.text('Balanced'), findsOneWidget);
+      final slider = find.byType(Slider);
+      final sliderRect = tester.getRect(slider);
+      final drag = await tester.startGesture(
+        Offset(sliderRect.right - 24, sliderRect.center.dy),
+      );
+      await drag.moveTo(Offset(sliderRect.left + 24, sliderRect.center.dy));
+      await tester.pump();
+      expect(find.text('Minimal'), findsOneWidget);
+      expect(rpc.savedConfig, isNot(contains('antigravityThinkingLevel')));
+      await drag.up();
+      await tester.pumpAndSettle();
+      expect(
+        rpc.savedConfig,
+        containsPair('antigravityModelId', 'gemini-flash'),
+      );
+      expect(
+        rpc.savedConfig,
+        containsPair('antigravityThinkingLevel', 'minimal'),
+      );
+
+      await tester.tap(find.text('Gemini Flash'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Antigravity default'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Gemini Pro'));
+      await tester.pumpAndSettle();
+      expect(rpc.thinkingModelId, isNull);
+      final defaultSliderRect = tester.getRect(slider);
+      await tester.tapAt(
+        Offset(defaultSliderRect.left + 24, defaultSliderRect.center.dy),
+      );
+      await tester.pumpAndSettle();
+      expect(rpc.savedConfig, containsPair('antigravityModelId', 'gemini-pro'));
+      expect(rpc.savedConfig, containsPair('antigravityThinkingLevel', 'high'));
+      expect(rpc.catalogRequests, 1);
+
+      await tester.tap(find.text('Gemini Pro'));
+      await tester.pumpAndSettle();
+      final priorThinkingRequests = rpc.thinkingRequests;
+      await tester.tap(find.byTooltip('Refresh models'));
+      await tester.pumpAndSettle();
+      expect(rpc.refreshedThreadId, thread.id);
+      expect(rpc.catalogRequests, 2);
+      expect(rpc.thinkingRequests, priorThinkingRequests + 1);
+    });
+
+    testWidgets(
+      'Antigravity new conversation switches accounts and reloads account models',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(390, 720);
+        addTearDown(tester.view.reset);
+        final thread = ThreadSummary.fromJson({
+          'id': 'thread-draft',
+          'coreKind': 'acp',
+          'acpAgentId': 'antigravity',
+        });
+        var config = const ThreadRuntimeConfig(
+          subagentEnabled: {},
+          sessionMode: 'agent',
+          bashReviewMode: 'always',
+          antigravityAccountId: 'agy_test',
+          antigravityLoginGeneration: 'login_1',
+          antigravityModelId: 'gemini-pro',
+          antigravityThinkingLevel: 'high',
+        );
+        final rpc = _AntigravityModelRpc(thread);
+        await tester.pumpWidget(
+          _TestApp(
+            overrides: [
+              desktopRpcProvider.overrideWithValue(rpc),
+              desktopBindReadyOverrideProvider.overrideWithValue(true),
+              workflowSettingsProvider.overrideWith((ref) async => null),
+            ],
+            child: StatefulBuilder(
+              builder: (context, setState) => ComposerRouteSummary(
+                runtimeConfig: config,
+                threadId: '',
+                coreKind: 'acp',
+                acpAgentId: 'antigravity',
+                canEdit: true,
+                onChanged: (value) => setState(() => config = value),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Gemini Pro'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Work AGY'), findsOneWidget);
+        expect(find.text('Account is locked for this session'), findsNothing);
+
+        await tester.tap(find.text('Work AGY'));
+        await tester.pumpAndSettle();
+        expect(find.text('Personal AGY'), findsOneWidget);
+        expect(find.text('Offline AGY'), findsOneWidget);
+        expect(find.text('Not signed in'), findsOneWidget);
+
+        // Disconnected account is not selectable.
+        await tester.tap(find.text('Offline AGY'));
+        await tester.pumpAndSettle();
+        expect(find.text('Personal AGY'), findsOneWidget);
+
+        // Switching to another connected account clears stale model/thinking and reloads.
+        await tester.tap(find.text('Personal AGY'));
+        await tester.pumpAndSettle();
+        expect(config.antigravityAccountId, 'agy_alt');
+        expect(config.antigravityLoginGeneration, isNull);
+        expect(config.antigravityModelId, isNull);
+        expect(config.antigravityThinkingLevel, isNull);
+        expect(find.text('Personal AGY'), findsOneWidget);
+        expect(find.text('Claude Sonnet AGY'), findsWidgets);
+        expect(find.text('Gemini Pro'), findsNothing);
+
+        await tester.tap(find.byTooltip('Refresh models'));
+        await tester.pumpAndSettle();
+        expect(rpc.refreshedAccountId, 'agy_alt');
+
+        await tester.tap(find.text('Claude Sonnet AGY').last);
+        await tester.pumpAndSettle();
+        expect(config.antigravityAccountId, 'agy_alt');
+        expect(config.antigravityModelId, 'claude-sonnet-agy');
+        expect(find.text('Claude Sonnet AGY'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'Antigravity displays quota bars in composer, detail sheet, and account picker',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(390, 760);
+        addTearDown(tester.view.reset);
+        final thread = ThreadSummary.fromJson({
+          'id': 'thread-agy-quota',
+          'coreKind': 'acp',
+          'acpAgentId': 'antigravity',
+          'runtimeConfig': {
+            'antigravityAccountId': 'agy_test',
+            'antigravityLoginGeneration': 'login_1',
+            'antigravityModelId': 'gemini-pro',
+          },
+        });
+        var config = thread.runtimeConfig!;
+        final rpc = _AntigravityModelRpc(thread);
+        await tester.pumpWidget(
+          _TestApp(
+            overrides: [
+              desktopRpcProvider.overrideWithValue(rpc),
+              desktopBindReadyOverrideProvider.overrideWithValue(true),
+              workflowSettingsProvider.overrideWith((ref) async => null),
+            ],
+            child: StatefulBuilder(
+              builder: (context, setState) => ComposerRouteSummary(
+                runtimeConfig: config,
+                threadId: '',
+                coreKind: 'acp',
+                acpAgentId: 'antigravity',
+                canEdit: true,
+                onChanged: (value) => setState(() => config = value),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Composer toolbar renders Antigravity quota bars beside the model label.
+        expect(find.byType(ComposerAntigravityQuotaBars), findsOneWidget);
+        expect(find.byType(ComposerContextRing), findsNothing);
+
+        // Tapping quota bars opens the Antigravity quota detail tab.
+        await tester.tap(find.byTooltip('Antigravity account quota'));
+        await tester.pumpAndSettle();
+        expect(find.byType(AntigravityQuotaPage), findsOneWidget);
+        expect(find.text('Antigravity account quota'), findsOneWidget);
+        expect(find.text('Session account: Work AGY'), findsOneWidget);
+        expect(find.text('82% remaining'), findsOneWidget);
+        expect(find.text('65% remaining'), findsOneWidget);
+        expect(find.text('Other model groups'), findsOneWidget);
+        expect(find.text('40% remaining'), findsOneWidget);
+
+        // Manual refresh calls queryAntigravityAccountQuota(force: true) and updates UI.
+        await tester.tap(find.byKey(const ValueKey('antigravity-quota-refresh')));
+        await tester.pumpAndSettle();
+        expect(
+          rpc.quotaQueries.any(
+            (q) =>
+                q.accountId == 'agy_test' &&
+                q.force == true &&
+                q.loginGeneration == 'login_1',
+          ),
+          isTrue,
+        );
+        expect(find.text('75% remaining'), findsOneWidget);
+
+        // Close detail sheet and open model picker to verify account quota summary & bars.
+        Navigator.of(tester.element(find.byType(AntigravityQuotaPage))).pop();
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Gemini Pro'));
+        await tester.pumpAndSettle();
+        expect(find.byType(AntigravityQuotaSummaryText), findsOneWidget);
+        expect(find.textContaining('5h 75%'), findsOneWidget);
+
+        await tester.tap(find.text('Work AGY'));
+        await tester.pumpAndSettle();
+        expect(find.byType(AntigravityQuotaBarsList), findsNWidgets(2));
+        expect(find.textContaining('90%'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'plus menu lets new conversations choose Antigravity ACP harness',
+      (tester) async {
+        final controller = TextEditingController();
+        addTearDown(controller.dispose);
+        String? pickedCore;
+        String? pickedAgent;
+        await tester.pumpWidget(
+          _TestApp(
+            modelSettings: modelSettings,
+            candidates: candidates,
+            child: Align(
+              alignment: Alignment.bottomCenter,
+              child: SessionComposer(
+                controller: controller,
+                attachments: const [],
+                runtimeConfig: modelRuntimeConfig,
+                threadId: '',
+                workspacePath: '/workspace',
+                isRunning: false,
+                hasActivity: false,
+                coreKind: 'claude',
+                onHarnessChanged: (core, agent) {
+                  pickedCore = core;
+                  pickedAgent = agent;
+                },
+                onPickImage: () {},
+                onRemoveAttachment: (_) {},
+                onSend: () {},
+                onStop: () {},
+                onRuntimeConfigChanged: (_) {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byIcon(EcoIcons.add));
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(find.text('Harness'));
+        await tester.tap(find.text('Harness'));
+        await tester.pumpAndSettle();
+        expect(find.text('Antigravity · ACP'), findsOneWidget);
+        await tester.tap(find.text('Antigravity · ACP'));
+        await tester.pumpAndSettle();
+        expect(pickedCore, 'acp');
+        expect(pickedAgent, 'antigravity');
+      },
+    );
   });
 }
 
@@ -1877,6 +2264,27 @@ class _TestApp extends StatelessWidget {
         candidateModelsProvider(
           'provider-1',
         ).overrideWith((ref) async => candidates),
+        auxiliaryModelOptionsProvider('').overrideWith(
+          (ref) async => [
+            for (final candidate in candidates)
+              CommitModelOptionView(
+                id: candidate.id,
+                candidateModelId: candidate.id,
+                providerId: candidate.providerId,
+                providerName:
+                    modelSettings?.providers
+                        .where(
+                          (provider) => provider.id == candidate.providerId,
+                        )
+                        .firstOrNull
+                        ?.name ??
+                    candidate.providerId,
+                modelId: candidate.modelId,
+                modelLabel: candidate.displayName ?? candidate.modelId,
+                providerColor: '',
+              ),
+          ],
+        ),
         integrationAvailabilityProvider.overrideWith((ref) async {
           if (integrationAvailabilityError != null) {
             throw integrationAvailabilityError!;
@@ -1914,4 +2322,206 @@ class _FailingConfigRpc extends DesktopRpc {
     required String threadId,
     required ThreadRuntimeConfigInput runtimeConfig,
   }) async => throw StateError('Save rejected');
+}
+
+class _AntigravityModelRpc extends DesktopRpc {
+  _AntigravityModelRpc(this.thread)
+    : super(EcoCenterClient(store: CredentialStore()), 'desktop');
+
+  final ThreadSummary thread;
+  String? catalogThreadId;
+  int catalogRequests = 0;
+  int thinkingRequests = 0;
+  String? refreshedThreadId;
+  String? refreshedAccountId;
+  String? thinkingModelId;
+  Map<String, dynamic>? savedConfig;
+  final List<({String accountId, bool force, String? loginGeneration})>
+  quotaQueries = [];
+  bool _refreshedQuota = false;
+
+  AntigravityAccountQuota _workQuota() => AntigravityAccountQuota(
+    fetchedAt: _refreshedQuota ? 1760000100000 : 1760000000000,
+    windows: [
+      AntigravityQuotaWindow(
+        id: 'gemini_5h',
+        group: 'gemini models',
+        name: 'Gemini 5h',
+        window: '5h',
+        remainingFraction: _refreshedQuota ? 0.75 : 0.82,
+        resetAt: 1760018000000,
+      ),
+      const AntigravityQuotaWindow(
+        id: 'gemini_weekly',
+        group: 'gemini models',
+        name: 'Gemini Weekly',
+        window: 'weekly',
+        remainingFraction: 0.65,
+        resetAt: 1760600000000,
+      ),
+      const AntigravityQuotaWindow(
+        id: 'claude_5h',
+        group: 'claude and gpt models',
+        name: 'Claude & GPT 5h',
+        window: '5h',
+        remainingFraction: 0.4,
+        resetAt: 1760018000000,
+      ),
+    ],
+  );
+
+  static const _personalQuota = AntigravityAccountQuota(
+    fetchedAt: 1760000000000,
+    windows: [
+      AntigravityQuotaWindow(
+        id: 'claude_5h',
+        group: 'claude and gpt models',
+        name: 'Claude & GPT 5h',
+        window: '5h',
+        remainingFraction: 0.9,
+        resetAt: 1760018000000,
+      ),
+    ],
+  );
+
+  @override
+  Future<List<AntigravityAccountSummary>> listAntigravityAccounts() async => [
+    AntigravityAccountSummary(
+      id: 'agy_test',
+      name: 'Work AGY',
+      connected: true,
+      loginGeneration: 'login_1',
+      quota: _workQuota(),
+    ),
+    const AntigravityAccountSummary(
+      id: 'agy_alt',
+      name: 'Personal AGY',
+      connected: true,
+      loginGeneration: 'login_2',
+      quota: _personalQuota,
+    ),
+    const AntigravityAccountSummary(
+      id: 'agy_offline',
+      name: 'Offline AGY',
+      connected: false,
+    ),
+  ];
+
+  @override
+  Future<AntigravityAccountQuota> queryAntigravityAccountQuota(
+    String accountId, {
+    bool force = true,
+    String? loginGeneration,
+  }) async {
+    quotaQueries.add((
+      accountId: accountId,
+      force: force,
+      loginGeneration: loginGeneration,
+    ));
+    if (accountId == 'agy_test') {
+      if (force) _refreshedQuota = true;
+      return _workQuota();
+    }
+    return _personalQuota;
+  }
+
+  @override
+  Future<AntigravityModelCatalog> listAntigravityAccountCatalog(
+    String accountId, {
+    String? modelId,
+  }) async {
+    if (accountId == 'agy_alt') {
+      return const AntigravityModelCatalog(
+        modelId: 'claude-sonnet-agy',
+        models: [
+          AcpModelOption(
+            id: 'claude-sonnet-agy',
+            displayName: 'Claude Sonnet AGY',
+            current: true,
+            isDefault: true,
+          ),
+        ],
+        thinkingLevels: {'low': 'Low', 'high': 'High'},
+        currentThinkingLevel: 'high',
+      );
+    }
+    return const AntigravityModelCatalog(
+      modelId: 'gemini-pro',
+      models: [
+        AcpModelOption(
+          id: 'gemini-pro',
+          displayName: 'Gemini Pro',
+          current: true,
+          isDefault: true,
+        ),
+        AcpModelOption(
+          id: 'gemini-flash',
+          displayName: 'Gemini Flash',
+          current: false,
+          isDefault: false,
+        ),
+      ],
+      thinkingLevels: {'high': 'High', 'low': 'Low'},
+      currentThinkingLevel: 'high',
+    );
+  }
+
+  @override
+  Future<void> refreshAntigravityAccountModels(String accountId) async {
+    refreshedAccountId = accountId;
+  }
+
+  @override
+  Future<List<AcpModelOption>> listAntigravityModels(String threadId) async {
+    catalogRequests++;
+    catalogThreadId = threadId;
+    return const [
+      AcpModelOption(
+        id: 'gemini-pro',
+        displayName: 'Gemini Pro',
+        current: true,
+        isDefault: true,
+      ),
+      AcpModelOption(
+        id: 'gemini-flash',
+        displayName: 'Gemini Flash',
+        current: false,
+        isDefault: false,
+      ),
+    ];
+  }
+
+  @override
+  Future<ThreadSummary> updateRuntimeConfig({
+    required String threadId,
+    required ThreadRuntimeConfigInput runtimeConfig,
+  }) async {
+    savedConfig = runtimeConfig.toJson();
+    return thread.copyWith(runtimeConfig: runtimeConfig);
+  }
+
+  @override
+  Future<AntigravityThinkingOptions> getAntigravityThinkingOptions(
+    String threadId, {
+    String? modelId,
+  }) async {
+    thinkingRequests++;
+    thinkingModelId = modelId;
+    return modelId == 'gemini-flash'
+        ? const AntigravityThinkingOptions(
+            modelId: 'gemini-flash',
+            levels: {'minimal': 'Minimal', 'balanced': 'Balanced'},
+            currentLevel: 'balanced',
+          )
+        : const AntigravityThinkingOptions(
+            modelId: 'gemini-pro',
+            levels: {'high': 'High', 'low': 'Low'},
+            currentLevel: 'low',
+          );
+  }
+
+  @override
+  Future<void> refreshAntigravityModels(String threadId) async {
+    refreshedThreadId = threadId;
+  }
 }

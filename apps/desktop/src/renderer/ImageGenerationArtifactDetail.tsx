@@ -1,8 +1,15 @@
-import { FolderOpen } from "lucide-react";
+import { Download, FolderOpen } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { ImageGenerationArtifact } from "../shared/image-generation";
+import { formatIpcInvokeError } from "./AppMessage";
+import { SettingsButton } from "./components/SettingsControls";
+import { GenerationCopyButton } from "./GenerationCopyButton";
+import { ImageGenerationSourceLabel } from "./ImageGenerationSourceLabel";
+import { ICON_SIZE, ICON_STROKE } from "./icon-metrics";
 import { ImageLightbox } from "./image-lightbox";
+import { useImageLibraryRevision } from "./use-image-library-revision";
+import "./image-generation-artifact-detail.css";
 import {
   createImageObjectUrlFromBase64,
   revokeImageObjectUrl,
@@ -13,15 +20,20 @@ export function ImageGenerationArtifactDetail({ artifact }: { artifact: ImageGen
   const { t } = useTranslation();
   const [previewIndex, setPreviewIndex] = useState<number>();
   const imageCount = artifact.images.length;
+  const libraryRevision = useImageLibraryRevision();
   const [images, setImages] = useState<string[]>([]);
   const [loadError, setLoadError] = useState<string>();
+  const [imageErrors, setImageErrors] = useState<Record<number, string>>({});
   const [revealError, setRevealError] = useState<string>();
+  const availableIndexes = images.flatMap((source, index) => (source ? [index] : []));
 
   useEffect(() => {
     let cancelled = false;
     const objectUrls: string[] = [];
+    setPreviewIndex(undefined);
     setImages([]);
     setLoadError(undefined);
+    setImageErrors({});
     setRevealError(undefined);
     if (!imageCount) return;
     const eco = window.eco;
@@ -29,22 +41,28 @@ export function ImageGenerationArtifactDetail({ artifact }: { artifact: ImageGen
       setLoadError(t("settings.imageGeneration.desktopOnly"));
       return;
     }
-    void Promise.all(
+    void Promise.allSettled(
       Array.from({ length: imageCount }, (_, imageIndex) =>
         eco.readImageGenerationArtifact({ artifactId: artifact.id, imageIndex }),
       ),
     )
       .then((results) => {
-        for (const result of results) {
-          const url = createImageObjectUrlFromBase64(result.mimeType, result.dataBase64);
-          if (cancelled) {
-            revokeImageObjectUrl(url);
-            continue;
+        const sources: string[] = [];
+        const errors: Record<number, string> = {};
+        results.forEach((result, index) => {
+          if (result.status === "rejected") {
+            sources.push("");
+            errors[index] = formatIpcInvokeError(result.reason);
+            return;
           }
-          objectUrls.push(url);
-        }
+          const url = createImageObjectUrlFromBase64(result.value.mimeType, result.value.dataBase64);
+          if (cancelled) revokeImageObjectUrl(url);
+          else objectUrls.push(url);
+          sources.push(url);
+        });
         if (!cancelled) {
-          setImages([...objectUrls]);
+          setImages(sources);
+          setImageErrors(errors);
         }
       })
       .catch((error) => {
@@ -54,7 +72,7 @@ export function ImageGenerationArtifactDetail({ artifact }: { artifact: ImageGen
       cancelled = true;
       revokeImageObjectUrls(objectUrls);
     };
-  }, [artifact.id, imageCount, t]);
+  }, [artifact.id, imageCount, libraryRevision, t]);
 
   async function handleRevealImage(imageIndex: number) {
     if (!window.eco?.revealImageGenerationArtifact) {
@@ -70,22 +88,39 @@ export function ImageGenerationArtifactDetail({ artifact }: { artifact: ImageGen
   }
 
   return (
-    <section className="image-artifact-detail">
+    <section className="image-artifact-detail image-artifact-detail--generation">
       <header>
-        <span className={`image-artifact-status is-${artifact.status}`}>
+        <span className={`image-artifact-status is-${artifact.status}`} role="status">
           {t(`task.image.status.${artifact.status}`)}
         </span>
-        <span>
-          {artifact.profileName} · {artifact.model}
+        <span className="image-artifact-provider">
+          <ImageGenerationSourceLabel
+            provider={artifact.provider}
+            profileName={artifact.profileName}
+            accounts={artifact.accounts}
+          />
+          {artifact.model ? ` · ${artifact.model}` : null}
         </span>
       </header>
       <section>
-        <h3>{t("task.image.prompt")}</h3>
+        <div className="generation-metadata-heading">
+          <h3>{t("task.image.prompt")}</h3>
+          <GenerationCopyButton value={artifact.prompt} label={t("imageLibrary.copyPrompt")} />
+        </div>
         <p className="image-artifact-prompt">{artifact.prompt}</p>
       </section>
       <section>
-        <h3>{t("task.image.parameters")}</h3>
-        <pre>{JSON.stringify(artifact.parameters, null, 2)}</pre>
+        <div className="generation-metadata-heading">
+          <h3>{t("task.image.parameters")}</h3>
+          <GenerationCopyButton
+            value={JSON.stringify(artifact.parameters, null, 2)}
+            label={t("imageLibrary.copyParameters")}
+          />
+        </div>
+        {/* biome-ignore lint/a11y/noNoninteractiveTabindex: the JSON scroller must support keyboard scrolling. */}
+        <pre tabIndex={0} role="region" aria-label={t("task.image.parameters")}>
+          {JSON.stringify(artifact.parameters, null, 2)}
+        </pre>
       </section>
       {artifact.errorMessage ? (
         <section className="image-artifact-error">
@@ -93,7 +128,11 @@ export function ImageGenerationArtifactDetail({ artifact }: { artifact: ImageGen
           <p>{artifact.errorMessage}</p>
         </section>
       ) : null}
-      {loadError ? <p className="image-artifact-error">{loadError}</p> : null}
+      {loadError ? (
+        <p className="image-artifact-error" role="alert">
+          {loadError}
+        </p>
+      ) : null}
       {revealError ? (
         <p className="image-artifact-error" role="alert">
           {revealError}
@@ -101,31 +140,71 @@ export function ImageGenerationArtifactDetail({ artifact }: { artifact: ImageGen
       ) : null}
       {images.length > 0 ? (
         <div className="image-artifact-gallery">
-          {images.map((source, index) => (
-            <figure key={artifact.images[index]?.relativePath ?? index}>
-              <button
-                type="button"
-                className="image-artifact-preview-button"
-                onClick={() => setPreviewIndex(index)}
-                aria-label={`${t("task.image.generated")} ${index + 1}`}
-              >
-                <img src={source} alt={`${t("task.image.generated")} ${index + 1}`} />
-              </button>
-              <figcaption className="image-artifact-caption">
-                <span>{artifact.images[index]?.relativePath}</span>
-                <button
-                  type="button"
-                  className="image-artifact-location-button"
-                  onClick={() => void handleRevealImage(index)}
-                  title={t("task.image.openLocation")}
-                  aria-label={t("task.image.openLocation")}
-                >
-                  <FolderOpen size={13} aria-hidden />
-                  <span>{t("task.image.openLocation")}</span>
-                </button>
-              </figcaption>
-            </figure>
-          ))}
+          {images.map((source, index) => {
+            const image = artifact.images[index];
+            return (
+              <figure key={artifact.images[index]?.relativePath ?? index}>
+                {source ? (
+                  <button
+                    type="button"
+                    className="image-artifact-preview-button"
+                    onClick={() => setPreviewIndex(index)}
+                    aria-label={`${t("task.image.generated")} ${index + 1}`}
+                  >
+                    <img src={source} alt={`${t("task.image.generated")} ${index + 1}`} />
+                  </button>
+                ) : (
+                  <p className="image-artifact-error" role="status">
+                    {imageErrors[index]}
+                  </p>
+                )}
+                <figcaption className="image-artifact-caption">
+                  <span className="image-artifact-filename" title={artifact.images[index]?.absolutePath}>
+                    {artifact.images[index]?.libraryImageId
+                      ? artifact.images[index]?.absolutePath.split(/[\\/]/).pop()
+                      : artifact.images[index]?.relativePath}
+                  </span>
+                  <div className="image-artifact-caption-actions">
+                    <GenerationCopyButton kind="image" value={source} />
+                    {artifact.images[index]?.libraryImageId && source ? (
+                      <SettingsButton
+                        type="button"
+                        onClick={() => {
+                          const id = artifact.images[index]?.libraryImageId;
+                          if (!id || !window.eco) return;
+                          void window.eco
+                            .exportImageLibraryImages([id])
+                            .then((result) => {
+                              if (result.errors.length)
+                                setRevealError(result.errors.map((error) => error.message).join("\n"));
+                            })
+                            .catch((error) => setRevealError(String(error)));
+                        }}
+                      >
+                        <Download size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} aria-hidden />
+                        <span>{t("imageLibrary.export")}</span>
+                      </SettingsButton>
+                    ) : null}
+                    <SettingsButton
+                      type="button"
+                      disabled={!source}
+                      onClick={() => void handleRevealImage(index)}
+                      title={t("task.image.openLocation")}
+                      aria-label={t("task.image.openLocation")}
+                    >
+                      <FolderOpen size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} aria-hidden />
+                      <span>{t("task.image.openLocation")}</span>
+                    </SettingsButton>
+                  </div>
+                </figcaption>
+                {image?.account ? (
+                  <p className="image-artifact-image-source">
+                    <ImageGenerationSourceLabel provider={artifact.provider} accounts={[image.account]} />
+                  </p>
+                ) : null}
+              </figure>
+            );
+          })}
         </div>
       ) : null}
       {previewIndex !== undefined && images[previewIndex] ? (
@@ -137,10 +216,19 @@ export function ImageGenerationArtifactDetail({ artifact }: { artifact: ImageGen
           onClose={() => setPreviewIndex(undefined)}
           onOpenFolder={() => void handleRevealImage(previewIndex)}
           navigation={{
-            index: previewIndex,
-            count: images.length,
-            onPrevious: () => setPreviewIndex((previewIndex + images.length - 1) % images.length),
-            onNext: () => setPreviewIndex((previewIndex + 1) % images.length),
+            index: availableIndexes.indexOf(previewIndex),
+            count: availableIndexes.length,
+            onPrevious: () =>
+              setPreviewIndex(
+                availableIndexes[
+                  (availableIndexes.indexOf(previewIndex) + availableIndexes.length - 1) %
+                    availableIndexes.length
+                ],
+              ),
+            onNext: () =>
+              setPreviewIndex(
+                availableIndexes[(availableIndexes.indexOf(previewIndex) + 1) % availableIndexes.length],
+              ),
           }}
         />
       ) : null}

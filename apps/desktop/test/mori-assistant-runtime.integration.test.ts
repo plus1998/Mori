@@ -5,17 +5,26 @@ import path from "node:path";
 import { startEcoGateway } from "@eco/gateway";
 import { startEcoSdkBridge } from "../src/main/eco-sdk-bridge";
 import { MoriAssistantRuntime } from "../src/main/mori-assistant-runtime";
+import { MORI_SKILL_TOOLS, MoriAssistantSkills } from "../src/main/mori-assistant-skills";
+import { listDiscoveredSkills } from "../src/main/skills-discovery";
 import type { ChatApiCompat } from "../src/shared/api-compat";
 import { DEFAULT_MORI_ASSISTANT_SETTINGS } from "../src/shared/mori-assistant";
 
 const realCodexTest = process.env.ECO_CODEX_REAL_APP_SERVER_TEST === "1" ? test : test.skip;
+const cases = (["openai_responses", "openai_chat_completions", "anthropic"] as ChatApiCompat[])
+  .flatMap((apiCompat) => [false, true].map((withImage) => ({ apiCompat, withImage })));
 
-for (const apiCompat of ["openai_responses", "openai_chat_completions", "anthropic"] as ChatApiCompat[]) {
+for (const { apiCompat, withImage } of cases) {
   realCodexTest(
-    `isolated Mori Codex uses ${apiCompat} through Gateway without ChatGPT`,
+    withImage
+      ? `isolated Mori Codex forwards local images through ${apiCompat}`
+      : `isolated Mori Codex uses ${apiCompat} through Gateway without ChatGPT`,
     async () => {
       const root = await fs.mkdtemp(path.join(os.tmpdir(), "mori-custom-codex-"));
-      const upstreamRequests: Array<{ path: string; model: string; auth: string | null }> = [];
+      const imagePath = path.join(root, "wechat.png");
+      if (withImage)
+        await fs.writeFile(imagePath, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAD0lEQVR4nGNgKP+EQMRxADvSFpGmw3yXAAAAAElFTkSuQmCC", "base64"));
+      const upstreamRequests: Array<{ path: string; model: string; auth: string | null; hasImage: boolean }> = [];
       const upstream = Bun.serve({
         hostname: "127.0.0.1",
         port: 0,
@@ -25,6 +34,7 @@ for (const apiCompat of ["openai_responses", "openai_chat_completions", "anthrop
             path: new URL(request.url).pathname,
             model: body.model,
             auth: request.headers.get("authorization") ?? request.headers.get("x-api-key"),
+            hasImage: /image\/(?:png|jpeg|webp)/.test(JSON.stringify(body)),
           });
           return new Response(completedStream(apiCompat), {
             headers: { "content-type": "text/event-stream" },
@@ -91,10 +101,12 @@ for (const apiCompat of ["openai_responses", "openai_chat_completions", "anthrop
             const nativeId = await runtime.openThread(settings);
             await runtime.send("Reply ok.", settings);
             await runtime.close();
-            runtime = createRuntime("other");
-            const next = { ...settings, providerId: "other" };
+            const providerId = withImage ? "custom" : "other";
+            runtime = createRuntime(providerId);
+            const next = { ...settings, providerId };
             expect(await runtime.openThread(next, nativeId)).toBe(nativeId);
-            await runtime.send("Reply ok again.", next);
+            if (withImage) await runtime.send("Reply ok again.", next, "wechat", [imagePath], "mori-user-test-image");
+            else await runtime.send("Reply ok again.", next);
           })(),
           new Promise((_, reject) => {
             timeout = setTimeout(() => reject(new Error("Local Codex smoke timed out")), 20_000);
@@ -111,7 +123,10 @@ for (const apiCompat of ["openai_responses", "openai_chat_completions", "anthrop
           model: "custom-model",
           auth: apiCompat === "anthropic" ? "local-test-key" : "Bearer local-test-key",
         };
-        expect(upstreamRequests).toEqual([expectedRequest, expectedRequest]);
+        expect(upstreamRequests).toEqual([
+          { ...expectedRequest, hasImage: false },
+          { ...expectedRequest, hasImage: withImage },
+        ]);
         const config = await fs.readFile(path.join(root, "codex", "config.toml"), "utf8");
         expect(config).not.toContain("local-test-key");
         await expect(fs.access(path.join(root, "codex", "auth.json"))).rejects.toThrow();
@@ -127,6 +142,103 @@ for (const apiCompat of ["openai_responses", "openai_chat_completions", "anthrop
     30_000,
   );
 }
+
+realCodexTest("resumed Mori sessions receive current Skill instructions and save through MCP", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "mori-codex-skills-"));
+  const cwd = path.join(root, "workspace");
+  const skills = new MoriAssistantSkills(
+    { discover: (workspace) => listDiscoveredSkills(workspace, { homedir: root }) },
+    cwd,
+    () => [],
+  );
+  let resumed = false;
+  let sentSave = false;
+  let receivedCurrentInstructions = false;
+  const callArgs = { name: "weekly-report", description: "Weekly report", body: "# Weekly report" };
+  const upstream = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: async (request) => {
+      const body = (await request.json()) as {
+        input: Array<{ role?: string; content?: unknown }>;
+        tools: Array<{ name?: string; tools?: Array<{ name: string }> }>;
+      };
+      let stream = completedStream("openai_responses");
+      if (resumed && !sentSave) {
+        const earlierReply = body.input.findIndex((item) => item.role === "assistant");
+        receivedCurrentInstructions = earlierReply >= 0 && body.input.slice(earlierReply + 1).some((item) =>
+          item.role === "developer" && JSON.stringify(item.content).includes("mcp__mori_tasks__mori_save_skill"));
+        sentSave = true;
+        if (body.tools.some((tool) => tool.name === "exec")) {
+          stream = responsesStream({
+            id: "ctc_save_skill",
+            type: "custom_tool_call",
+            name: "exec",
+            call_id: "call_save_skill",
+            input: `const save = ALL_TOOLS.find(tool => tool.name === "mcp__mori_tasks__mori_save_skill");
+if (!save) throw new Error("Missing Mori Skills tool");
+text(await tools[save.name](${JSON.stringify(callArgs)}));`,
+            status: "completed",
+          });
+        } else if (body.tools.some((tool) =>
+          tool.name === "mcp__mori_tasks" && tool.tools?.some((item) => item.name === "mori_save_skill"))) {
+          stream = responsesStream({
+            id: "fc_save_skill",
+            type: "function_call",
+            namespace: "mcp__mori_tasks",
+            name: "mori_save_skill",
+            call_id: "call_save_skill",
+            arguments: JSON.stringify(callArgs),
+            status: "completed",
+          });
+        }
+      }
+      return new Response(stream, { headers: { "content-type": "text/event-stream" } });
+    },
+  });
+  const settings = {
+    ...DEFAULT_MORI_ASSISTANT_SETTINGS,
+    modelSource: "custom" as const,
+    providerId: "custom",
+    model: "custom-model",
+  };
+  const createRuntime = (tools: typeof MORI_SKILL_TOOLS) => new MoriAssistantRuntime({
+    executable: process.env.CODEX_EXECUTABLE?.trim() || path.resolve("apps/desktop/node_modules/.bin/codex"),
+    home: path.join(root, "codex"),
+    cwd,
+    connection: {
+      type: "custom",
+      providerId: settings.providerId,
+      apiCompat: "openai_responses",
+      gatewayBaseUrl: `http://127.0.0.1:${upstream.port}/v1`,
+    },
+    resolveSystemProxy: async () => "DIRECT",
+    tools,
+    callTool: (name, args, _id, signal) => {
+      if (!signal) throw new Error("Expected the MCP gateway to call the Skills tool");
+      return skills.call(name, args, signal);
+    },
+    onText: () => {},
+    onActivity: () => {},
+  });
+  let runtime = createRuntime(MORI_SKILL_TOOLS.filter((tool) => tool.name !== "mori_save_skill"));
+  try {
+    const id = await runtime.openThread(settings);
+    await runtime.send("Reply ok.", settings);
+    await runtime.close();
+    runtime = createRuntime(MORI_SKILL_TOOLS);
+    expect(await runtime.openThread(settings, id)).toBe(id);
+    resumed = true;
+    await runtime.send("Create a weekly report Skill.", settings);
+    expect(receivedCurrentInstructions).toBe(true);
+    expect(await fs.readFile(path.join(cwd, ".agents", "skills", callArgs.name, "SKILL.md"), "utf8"))
+      .toContain(callArgs.body);
+  } finally {
+    await runtime.close();
+    upstream.stop(true);
+    await fs.rm(root, { recursive: true, force: true });
+  }
+}, 30_000);
 
 function completedStream(apiCompat: ChatApiCompat): string {
   const event = (type: string, data: unknown) => `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
@@ -169,19 +281,23 @@ function completedStream(apiCompat: ChatApiCompat): string {
       }),
       event("message_stop", { type: "message_stop" }),
     ].join("");
-  const message = {
+  return responsesStream({
     id: "msg_local",
     type: "message",
     status: "completed",
     role: "assistant",
     content: [{ type: "output_text", text: "ok", annotations: [] }],
-  };
+  });
+}
+
+function responsesStream(item: Record<string, unknown>): string {
+  const event = (type: string, data: unknown) => `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
   const response = {
     id: "resp_local",
     object: "response",
     status: "completed",
     model: "custom-model",
-    output: [message],
+    output: [item],
     usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
   };
   return [
@@ -189,7 +305,7 @@ function completedStream(apiCompat: ChatApiCompat): string {
       type: "response.created",
       response: { ...response, status: "in_progress", output: [] },
     }),
-    event("response.output_item.done", { type: "response.output_item.done", output_index: 0, item: message }),
+    event("response.output_item.done", { type: "response.output_item.done", output_index: 0, item }),
     event("response.completed", { type: "response.completed", response }),
   ].join("");
 }

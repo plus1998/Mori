@@ -14,7 +14,7 @@
     },
     {
       "text": "<text#39ece026af:len11>",
-      "role": "planner",
+      "role": "main",
       "at": "2026-09-16T11:31:54.579Z",
       "callId": null
     },
@@ -38,7 +38,7 @@
     },
     {
       "text": "<text#d38add06fd:len37>",
-      "role": "planner",
+      "role": "main",
       "at": "2026-09-16T11:31:59.019Z",
       "callId": null
     },
@@ -50,7 +50,7 @@
     },
     {
       "text": "<text#09ad6fd79e:len19>",
-      "role": "planner",
+      "role": "main",
       "at": "2026-09-16T11:32:18.648Z",
       "callId": null
     },
@@ -62,7 +62,7 @@
     },
     {
       "text": "<text#1218f4a2e6:len464>",
-      "role": "planner",
+      "role": "main",
       "at": "2026-09-16T11:32:29.788Z",
       "callId": null
     },
@@ -74,7 +74,7 @@
     },
     {
       "text": "<text#aba88ee2c2:len64>",
-      "role": "planner",
+      "role": "main",
       "at": "2026-09-16T11:32:37.149Z",
       "callId": null,
       "final": true

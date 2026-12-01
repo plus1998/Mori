@@ -32,10 +32,17 @@ function thread(id = "thr_followup"): ThreadSummary {
   };
 }
 
-async function createStore(coreKind?: ThreadSummary["coreKind"]) {
+async function createStore(
+  coreKind?: ThreadSummary["coreKind"],
+  acpAgentId?: ThreadSummary["acpAgentId"],
+) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-follow-up-store-"));
   const store = await createConversationStore(path.join(dir, "eco-coding.sqlite"));
-  store.saveThread({ ...thread(), ...(coreKind ? { coreKind } : {}) });
+  store.saveThread({
+    ...thread(),
+    ...(coreKind ? { coreKind } : {}),
+    ...(acpAgentId ? { acpAgentId } : {}),
+  });
   return store;
 }
 
@@ -330,6 +337,18 @@ for (const coreKind of ["claude", "codex", "pi", "acp"] as const) {
     expect(store.getThread("thr_followup")?.followUpQueuePaused).toBe(true);
   });
 }
+
+test.skipIf(!sqliteAvailable)("antigravity ACP Guide records queued delivery strategy after rejection", async () => {
+  const store = await createStore("acp", "antigravity");
+  expect(store.getThread("thr_followup")?.coreKind).toBe("acp");
+  expect(store.getThread("thr_followup")?.acpAgentId).toBe("antigravity");
+  const guide = store.enqueueThreadFollowUp({ threadId: "thr_followup", prompt: "引导 Antigravity 回合" });
+  expect(store.escalateThreadFollowUp("thr_followup", guide.id)?.deliveryMode).toBe("queued");
+  store.claimThreadFollowUpStreamingPush("thr_followup", guide.id);
+  expect(store.requeueThreadFollowUpStreamingPush("thr_followup", guide.id, {
+    error: "Ingress not accepting yet",
+  })).toMatchObject({ status: "queued", deliveryMode: "queued", error: "Ingress not accepting yet" });
+});
 
 test.skipIf(!sqliteAvailable)("cancels only queued follow-ups", async () => {
   const store = await createStore();

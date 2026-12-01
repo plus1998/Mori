@@ -69,6 +69,11 @@ export async function consumeSdkRunEvents<TEvent extends SdkRunEventLike>(
       continue;
     }
 
+    if (event.type === "context.usage.updated") {
+      await input.onEvent?.(event);
+      continue;
+    }
+
     await input.captureSession(input.threadId, event, input.worktreePath);
     await input.onEvent?.(event);
     input.emitActivity(input.threadId, event);

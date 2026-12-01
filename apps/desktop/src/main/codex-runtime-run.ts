@@ -1,9 +1,11 @@
-import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { execFile, execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ResolvedModelRoute } from "@eco/model-router";
+import { readCodexRolloutTurnTiming } from "@eco/runtime/codex-rollout-timing";
 import {
   applyCodexExecutionConfirmation,
   assertCodexRoleProvidersAvailable,
@@ -41,15 +43,20 @@ import {
   type EcoProviderForCodexConfig,
   ensureCodexSkillsExtraRoots,
   forkCodexThread,
+  listCodexModelCatalog,
   listCodexSkills,
   mergeMainAgentAppendParts,
   normalizeCodexToolPolicy,
   parseCodexGatewayModelAlias,
   readCodexThreadStatus,
+  readCodexThreadStatusSnapshot,
   recordAppliedCodexThreadConfig,
   requireCodexAccountContextWindow,
   requireCodexSubagentThreadId,
   resolveCodexHomeDir,
+  resolveEcoModelCatalogPath,
+  writeEcoCodexModelCatalog,
+  type EcoCodexModelCatalogDocument,
   resumeCodexThread,
   syncCodexConfigFromEcoProviders,
   syncEcoCodexModelCatalog,
@@ -77,8 +84,11 @@ import {
 import { CodexModelCatalogService } from "./codex-model-catalog";
 import {
   CodexRuntimeLifecycle,
+  ensureCodexAccountRuntimeLifecycle,
+  ensureCodexProviderRuntimeLifecycle,
   ensureGlobalCodexRuntimeLifecycle,
   getCodexRuntimeClientForThread,
+  getOwnedCodexRuntimeClientForThread,
   getGlobalCodexRuntimeLifecycle,
   handoffCodexRuntimeThread,
   recordCodexRuntimeThreadOwner,
@@ -97,11 +107,14 @@ import { ensureGlobalEcoGateway } from "./eco-gateway-lifecycle";
 import { assertEcoHttpMcpServersReachable } from "./mcp-streamable-http";
 import {
   probeCliVersionExecutable,
+  readCliVersionOutputAsync,
   readElectronResourcesPath,
   resolvePackagedCodexExecutableCandidate,
 } from "./packaged-runtime-executables";
 import type { RequestAttemptResult } from "./request-retry";
+import { forwardCodexSessionTitle } from "./codex-session-title";
 import { buildDriverRoutesFromRuntime, type RuntimeConfigResolution } from "./thread-runtime-routes";
+import { appendUpstreamLogLine } from "./upstream-log";
 
 export type ThreadRuntimeProxyResult = RequestAttemptResult & Record<string, unknown>;
 
@@ -113,6 +126,8 @@ export interface CodexRuntimeAttempt {
 
 export interface RunThreadRequestWithRuntimeProxyInput {
   threadId: string;
+  /** Exact ChatGPT Login account selected for this conversation. */
+  resolveAccountId?: () => string | undefined;
   attachments?: unknown;
   signal?: AbortSignal;
   resolveRuntimeConfig: () => RuntimeConfigResolution;
@@ -159,6 +174,7 @@ export interface RunThreadRequestWithRuntimeProxyInput {
 export interface EcoProviderForCodexCatalog extends EcoProviderForCodexConfig {
   defaultModel?: string;
   models?: readonly {
+    candidateModelId?: string;
     modelId: string;
     displayName?: string;
     apiCompat?: EcoProviderForCodexConfig["apiCompat"];
@@ -167,9 +183,18 @@ export interface EcoProviderForCodexCatalog extends EcoProviderForCodexConfig {
 }
 
 export interface CodexRuntimeRunDeps {
+  resolveCandidateModel?: import("@eco/runtime").CodexEventAdapterOptions["resolveCandidateModel"];
+  onImageGenerationResult?: (input: {
+    codexThreadId: string;
+    turnId?: string;
+    itemId: string;
+    item: Record<string, unknown>;
+  }) => void | Promise<void>;
   ecoDataDir: string;
   /** Refresh managed ChatGPT credentials before a native OpenAI turn. */
-  ensureAccountReady?: () => Promise<void>;
+  listAccountUltrafastModels?: (accountId: string) => Promise<string[]>;
+  ensureAccountReady?: (accountId?: string) => Promise<void>;
+  onAccountRateLimitsUpdated?: (accountId: string, chatgptAccountId: string, params: unknown) => void;
   listProviders: () => readonly EcoProviderForCodexCatalog[];
   getGlobalContextWindowLimit?: () => number;
   listAccountModels?: () => Promise<readonly CodexAccountModelContext[]>;
@@ -193,6 +218,7 @@ export interface CodexRuntimeRunDeps {
   resolveRunAttemptId?: (ecoThreadId: string) => string | undefined;
   /** Durable turn ownership takes precedence over the currently active attempt. */
   resolvePersistedRunAttemptId?: (ecoThreadId: string, requestId: string) => string | undefined;
+  resolveTurnContextIdentity?: import("@eco/runtime").CodexEventAdapterOptions["resolveTurnContextIdentity"];
   appendConversationRuntimeEvent: (event: ThreadRunEventInput) => void;
   /**
    * Emit feed projection. Pass `{ streaming: true }` for delta events so the
@@ -207,8 +233,9 @@ export interface CodexRuntimeRunDeps {
   bindLatestUserPromptToCodexItem?: (
     threadId: string,
     itemId: string,
-    turnId?: string,
-    clientUserMessageId?: string,
+    turnId: string | undefined,
+    clientUserMessageId: string | undefined,
+    observedAt: string,
   ) => boolean;
   /** Local prune after a successful app-server `thread/fork` rewind. */
   pruneThreadAfterCodexFork?: (ecoThreadId: string, itemId: string) => void;
@@ -226,9 +253,13 @@ export interface CodexRuntimeRunDeps {
   onCodexThreadAttributionRecorded?: (codexThreadId: string) => void;
   /** Runs only after the root Eco -> Codex thread mapping has been persisted successfully. */
   onCodexThreadMapped?: (codexThreadId: string) => void;
+  /** Only the mapped root can supply the user-facing session title. */
+  onCodexThreadName?: (ecoThreadId: string, name: string) => void;
   onCodexContextUpdated?: (resolution: CodexContextSnapshotResolution) => void;
-  accountUsageObserver?: Pick<ConstructorParameters<typeof CodexEventAdapter>[0],
-    "onTurnStarted" | "onAccountTokenUsage" | "onTurnFinished" | "onThreadRouteCleanup">;
+  accountUsageObserver?: Pick<
+    ConstructorParameters<typeof CodexEventAdapter>[0],
+    "onTurnStarted" | "onAccountTokenUsage" | "onTurnFinished" | "onThreadRouteCleanup"
+  >;
   /**
    * Cumulative turn usage on each native usage notification and again at terminal
    * completion. The host persists checkpoints and bills only unseen deltas.
@@ -240,6 +271,9 @@ export interface CodexRuntimeRunDeps {
     appServerTokenUsage: CodexTurnTokenUsageBreakdown;
     appServerTokenUsageRequests?: CodexTurnTokenUsageBreakdown[];
     appServerTokenUsageSnapshot?: CodexTurnTokenUsageSnapshot;
+    /** Codex-native timing read from the thread's rollout JSONL. */
+    ttftMs?: number;
+    generationMs?: number;
     modelId?: string;
     providerId?: string;
     runAttemptId?: string;
@@ -255,6 +289,7 @@ export interface CodexRuntimeRunDeps {
 
 export interface PrepareCodexRuntimeInput {
   ecoThreadId?: string;
+  accountId?: string;
   /** Reserve the selected generation until the request has created and disposed its driver. */
   reserveRuntime?: boolean;
   signal?: AbortSignal;
@@ -270,6 +305,8 @@ export interface PrepareCodexRuntimeInput {
   /** Main thread's selected provider (the built-in `openai` route retains native image viewing). */
   mainProviderId?: string;
   mainModelId?: string;
+  mainServiceTier?: "default" | "fast" | "ultrafast";
+  mainCandidateModelId?: string;
   mainApiCompat?: EcoProviderForCodexConfig["apiCompat"];
   mainSupportsImageInput?: boolean;
   /**
@@ -303,7 +340,7 @@ export interface PrepareCodexRuntimeInput {
 }
 
 /** Exhaustive process-only restart reasons; thread settings must never enter this path. */
-export type CodexRuntimeRestartReason = "account" | "account_proxy" | "model_catalog" | "launch_config";
+export type CodexRuntimeRestartReason = "model_catalog" | "launch_config";
 
 export interface PreparedCodexRuntime {
   /** Wire settings for thread/fork, which otherwise uses the process-global defaults. */
@@ -336,14 +373,10 @@ let refreshPending = false;
 let globalRefreshError: Error | undefined;
 let globalRuntimeRefreshShuttingDown = false;
 let globalRefreshIdleAbortController = new AbortController();
-let beforeGlobalRuntimeRefresh: (() => Promise<void>) | undefined;
-let forcedRuntimeRestart: "account" | "account_proxy" | undefined;
 let loadedModelCatalogSlugs: readonly string[] = [];
 let loadedGlobalMcpServerNames: readonly string[] = [];
 let loadedGatewayProviderFingerprint = "";
 let loadedAccountModelContexts = "";
-let accountRefreshPending = false;
-let accountRestartRevision = 0;
 
 export function bindPreparedCodexRuntimeToThread(ecoThreadId: string, prepared: PreparedCodexRuntime): void {
   const threadId = ecoThreadId.trim();
@@ -373,6 +406,16 @@ let eventAdapter: CodexEventAdapter | undefined;
 let approvalBridge: CodexApprovalBridge | undefined;
 let modelCatalogService: CodexModelCatalogService | undefined;
 const turnRouteRegistry = new CodexTurnRouteRegistry();
+/** Native Codex thread id → rollout JSONL path returned by thread/start/resume. */
+const codexRolloutPathByThreadId = new Map<string, string>();
+
+function rememberCodexRolloutPath(codexThreadId: string | undefined, rolloutPath: string | null | undefined): void {
+  const threadId = codexThreadId?.trim();
+  const file = rolloutPath?.trim();
+  if (threadId && file) {
+    codexRolloutPathByThreadId.set(threadId, file);
+  }
+}
 
 export function configureCodexApprovalBridge(bridgeDeps: CodexApprovalBridgeDeps): void {
   approvalBridge = createCodexApprovalBridge(bridgeDeps);
@@ -386,6 +429,7 @@ export function configureCodexRuntimeRun(config: CodexRuntimeRunDeps): void {
   deps = config;
   modelCatalogService = undefined;
   turnRouteRegistry.clearAll();
+  codexRolloutPathByThreadId.clear();
   preparedRuntimeByThread.clear();
   lastPreparedRoleIds = [];
   lastPreparedMcpFingerprint = "";
@@ -397,14 +441,10 @@ export function configureCodexRuntimeRun(config: CodexRuntimeRunDeps): void {
   globalRefreshError = undefined;
   globalRuntimeRefreshShuttingDown = false;
   globalRefreshIdleAbortController = new AbortController();
-  beforeGlobalRuntimeRefresh = undefined;
-  forcedRuntimeRestart = undefined;
   loadedModelCatalogSlugs = [];
   loadedGlobalMcpServerNames = [];
   loadedGatewayProviderFingerprint = "";
   loadedAccountModelContexts = "";
-  accountRefreshPending = false;
-  accountRestartRevision = 0;
   // Role declarations remain thread-scoped, but the shared runtime always needs
   // the stable multi-agent capability available before a thread enables it.
   globalMultiAgentSupportRequired = true;
@@ -426,12 +466,21 @@ export function configureCodexRuntimeRun(config: CodexRuntimeRunDeps): void {
   eventAdapter = new CodexEventAdapter({
     ...config.accountUsageObserver,
     resolveEcoThreadId,
+    ...(config.resolveCandidateModel ? { resolveCandidateModel: config.resolveCandidateModel } : {}),
+    ...(config.onImageGenerationResult ? { onImageGenerationResult: config.onImageGenerationResult } : {}),
     turnRouteRegistry,
+    ...(config.resolveTurnContextIdentity && { resolveTurnContextIdentity: config.resolveTurnContextIdentity }),
+    onThreadRolloutPath: ({ codexThreadId, rolloutPath }: { codexThreadId: string; rolloutPath: string }) => {
+      rememberCodexRolloutPath(codexThreadId, rolloutPath);
+    },
     onTurnTokenUsageUpdated: (route) => {
       if (!route.appServerTokenUsage) return;
+      const rolloutPath = codexRolloutPathByThreadId.get(route.codexThreadId);
+      const rolloutTiming = readCodexRolloutTurnTiming(rolloutPath, route.turnId);
       const threadId = resolveEcoThreadId(route.codexThreadId);
       const runAttemptId =
-        config.resolvePersistedRunAttemptId?.(threadId, route.turnId) ?? config.resolveRunAttemptId?.(threadId);
+        config.resolvePersistedRunAttemptId?.(threadId, route.turnId) ??
+        config.resolveRunAttemptId?.(threadId);
       config.onCodexTurnTokenUsage?.({
         threadId,
         codexThreadId: route.codexThreadId,
@@ -440,6 +489,12 @@ export function configureCodexRuntimeRun(config: CodexRuntimeRunDeps): void {
         providerId: route.providerId,
         ...(runAttemptId ? { runAttemptId } : {}),
         appServerTokenUsage: route.appServerTokenUsage,
+        ...(rolloutTiming
+          ? {
+              ttftMs: rolloutTiming.timeToFirstTokenMs,
+              generationMs: rolloutTiming.generationMs,
+            }
+          : {}),
         ...(route.appServerTokenUsageRequests && {
           appServerTokenUsageRequests: route.appServerTokenUsageRequests,
         }),
@@ -466,6 +521,7 @@ export function configureCodexRuntimeRun(config: CodexRuntimeRunDeps): void {
           typeof projectionEvent.metadata?.clientUserMessageId === "string"
             ? projectionEvent.metadata.clientUserMessageId
             : undefined,
+          projectionEvent.observedAt,
         )
       ) {
         // Projection-only: local user prompt already carries the Codex item id / rewindTarget.
@@ -535,27 +591,54 @@ function emitCodexTurnTokenUsage(config: CodexRuntimeRunDeps, event: ThreadRunEv
     return;
   }
   const runAttemptId =
-    config.resolvePersistedRunAttemptId?.(event.threadId, turnId) ?? config.resolveRunAttemptId?.(event.threadId);
-  config.onCodexTurnTokenUsage?.({
-    threadId: event.threadId,
-    codexThreadId,
-    turnId,
-    appServerTokenUsage: appServerTokenUsage as CodexTurnTokenUsageBreakdown,
-    ...(typeof event.metadata?.usageModelId === "string" ? { modelId: event.metadata.usageModelId } : {}),
-    ...(runAttemptId ? { runAttemptId } : {}),
-    ...(typeof event.metadata?.usageProviderId === "string"
-      ? { providerId: event.metadata.usageProviderId }
-      : {}),
-    ...(event.metadata?.appServerTokenUsageSnapshot
-      ? { appServerTokenUsageSnapshot: event.metadata.appServerTokenUsageSnapshot as CodexTurnTokenUsageSnapshot }
-      : {}),
-    ...(Array.isArray(event.metadata?.appServerTokenUsageRequests)
-      ? {
-          appServerTokenUsageRequests: event.metadata
-            .appServerTokenUsageRequests as CodexTurnTokenUsageBreakdown[],
-        }
-      : {}),
-  });
+    config.resolvePersistedRunAttemptId?.(event.threadId, turnId) ??
+    config.resolveRunAttemptId?.(event.threadId);
+  const rolloutPath = codexRolloutPathByThreadId.get(codexThreadId);
+  const emitUsage = (rolloutTiming: ReturnType<typeof readCodexRolloutTurnTiming>): void => {
+    config.onCodexTurnTokenUsage?.({
+      threadId: event.threadId,
+      codexThreadId,
+      turnId,
+      appServerTokenUsage: appServerTokenUsage as CodexTurnTokenUsageBreakdown,
+      ...(rolloutTiming
+        ? {
+            ttftMs: rolloutTiming.timeToFirstTokenMs,
+            generationMs: rolloutTiming.generationMs,
+          }
+        : {}),
+      ...(typeof event.metadata?.usageModelId === "string" ? { modelId: event.metadata.usageModelId } : {}),
+      ...(runAttemptId ? { runAttemptId } : {}),
+      ...(typeof event.metadata?.usageProviderId === "string"
+        ? { providerId: event.metadata.usageProviderId }
+        : {}),
+      ...(event.metadata?.appServerTokenUsageSnapshot
+        ? {
+            appServerTokenUsageSnapshot: event.metadata
+              .appServerTokenUsageSnapshot as CodexTurnTokenUsageSnapshot,
+          }
+        : {}),
+      ...(Array.isArray(event.metadata?.appServerTokenUsageRequests)
+        ? {
+            appServerTokenUsageRequests: event.metadata
+              .appServerTokenUsageRequests as CodexTurnTokenUsageBreakdown[],
+          }
+        : {}),
+    });
+  };
+  const rolloutTiming = readCodexRolloutTurnTiming(rolloutPath, turnId);
+  emitUsage(rolloutTiming);
+  if (!rolloutTiming && rolloutPath) {
+    let delivered = false;
+    for (const delayMs of [25, 100, 300]) {
+      setTimeout(() => {
+        if (delivered) return;
+        const lateTiming = readCodexRolloutTurnTiming(rolloutPath, turnId);
+        if (!lateTiming) return;
+        delivered = true;
+        emitUsage(lateTiming);
+      }, delayMs);
+    }
+  }
 }
 
 export function bindCodexThreadRunEventAttempt(
@@ -609,10 +692,7 @@ export function getCodexThreadId(ecoThreadId: string): string | undefined {
 
 export function getCodexRuntimeClientForEcoThread(ecoThreadId: string): CodexAppServerClient | undefined {
   const codexThreadId = deps?.threadMap.getCodexThreadId(ecoThreadId);
-  return codexThreadId
-    ? getCodexRuntimeClientForThread(codexThreadId)
-    : (preparedRuntimeByThread.get(ecoThreadId)?.runtimeClient ??
-        getGlobalCodexRuntimeLifecycle()?.getClient());
+  return codexThreadId ? getOwnedCodexRuntimeClientForThread(codexThreadId) : undefined;
 }
 
 /**
@@ -628,9 +708,12 @@ export async function resumeCodexThreadForEcoThread(input: {
   const runtimeDeps = requireDeps();
   const ecoThreadId = input.ecoThreadId.trim();
   if (!ecoThreadId) {
-    throw new CodexResumeNotAvailable("Codex resume is not available because the Mori thread id is missing.", {
-      nextAction: "Retry resume from a Codex-backed thread that has a persisted Mori thread id.",
-    });
+    throw new CodexResumeNotAvailable(
+      "Codex resume is not available because the Mori thread id is missing.",
+      {
+        nextAction: "Retry resume from a Codex-backed thread that has a persisted Mori thread id.",
+      },
+    );
   }
   const codexThreadId = runtimeDeps.threadMap.getCodexThreadId(ecoThreadId);
   if (!codexThreadId) {
@@ -662,13 +745,15 @@ export async function resumeCodexThreadForEcoThread(input: {
       },
     );
   }
-  return resumeCodexThread(client, {
+  const result = await resumeCodexThread(client, {
     threadId: codexThreadId,
     ...(input.cwd?.trim() && { cwd: input.cwd.trim() }),
     ...(input.model?.trim() && { model: input.model.trim() }),
     ...(input.modelProvider?.trim() && { modelProvider: input.modelProvider.trim() }),
     config: prepared.threadConfig,
   });
+  rememberCodexRolloutPath(result.thread.id, result.thread.path);
+  return result;
 }
 
 /**
@@ -726,6 +811,7 @@ export async function resumeCodexSubagentThread(input: {
     ...(input.modelProvider?.trim() && { modelProvider: input.modelProvider.trim() }),
     config: roleThreadConfig,
   });
+  rememberCodexRolloutPath(resume.thread.id, resume.thread.path);
   return {
     codexThreadId,
     followupPrompt: buildCodexSubagentFollowupPrompt(codexThreadId, input.followupTask),
@@ -826,8 +912,9 @@ export async function forkCodexThreadForEcoThread(input: {
     });
   }
   const client = getCodexRuntimeClientForThread(codexThreadId) ?? (await ensureCodexControlPlaneClient());
-  const status = await readCodexThreadStatus(client, codexThreadId);
-  if (status === "notLoaded") {
+  const { kind: status, modelProvider: savedProvider } = await readCodexThreadStatusSnapshot(client, codexThreadId);
+  const providerChanged = Boolean(savedProvider && savedProvider !== prepared.mainThreadModel.modelProvider);
+  if (status === "notLoaded" && !providerChanged) {
     await resumeCodexThread(client, {
       threadId: codexThreadId,
       ...prepared.mainThreadModel,
@@ -836,7 +923,7 @@ export async function forkCodexThreadForEcoThread(input: {
     const appliedByThread = controlPlaneAppliedConfigByClient.get(client) ?? new Map<string, object>();
     appliedByThread.set(codexThreadId, prepared.threadConfig);
     controlPlaneAppliedConfigByClient.set(client, appliedByThread);
-  } else if (status !== "idle" && status !== "systemError") {
+  } else if (status !== "idle" && status !== "systemError" && status !== "notLoaded") {
     throw new CodexForkNotAvailable(`Codex fork requires an idle thread; current status is ${status}.`, {
       nextAction: "Wait for the active turn to finish, then retry rewind.",
     });
@@ -983,7 +1070,96 @@ export function isCodexCliAvailable(): boolean {
   return resolveCodexExecutable() !== undefined;
 }
 
-export async function listCodexModels(): Promise<CodexModelCatalogEntryView[]> {
+async function probeRunnableCodexExecutableAsync(
+  filePath: string,
+): Promise<{ available: true; executable: string; version?: string } | undefined> {
+  if (!isExecutableFile(filePath)) {
+    return undefined;
+  }
+  const result = await readCliVersionOutputAsync(filePath);
+  if (!result.ok) {
+    return undefined;
+  }
+  return {
+    available: true,
+    executable: filePath,
+    ...(result.version ? { version: result.version } : {}),
+  };
+}
+
+function resolveCodexExecutableFromPathAsync(): Promise<string | undefined> {
+  const command = process.platform === "win32" ? "where" : "which";
+  return new Promise((resolve) => {
+    try {
+      execFile(
+        command,
+        ["codex"],
+        { encoding: "utf8", timeout: 5_000, windowsHide: true },
+        (error, stdout) => {
+          if (error) {
+            resolve(undefined);
+            return;
+          }
+          const resolved = String(stdout ?? "")
+            .split(/\r?\n/)
+            .map((line) => line.trim())
+            .find(Boolean);
+          resolve(resolved);
+        },
+      );
+    } catch {
+      resolve(undefined);
+    }
+  });
+}
+
+export async function probeCodexCliAsync(): Promise<{
+  available: boolean;
+  executable?: string;
+  version?: string;
+}> {
+  const fromEnv = process.env.CODEX_EXECUTABLE?.trim();
+  if (fromEnv) {
+    const probed = await probeRunnableCodexExecutableAsync(fromEnv);
+    if (probed) return probed;
+  }
+
+  const resourcesPath = readElectronResourcesPath();
+  const packaged = resolvePackagedCodexExecutableCandidate({
+    resourcesPath,
+  });
+  if (packaged) {
+    const probed = await probeRunnableCodexExecutableAsync(packaged);
+    if (probed) return probed;
+  }
+  if (resourcesPath && fs.existsSync(path.join(resourcesPath, "app.asar"))) {
+    return { available: false };
+  }
+
+  for (const candidate of getProjectCodexCandidates()) {
+    const probed = await probeRunnableCodexExecutableAsync(candidate);
+    if (probed) return probed;
+  }
+
+  for (const candidate of LOCAL_CODEX_CANDIDATES) {
+    const probed = await probeRunnableCodexExecutableAsync(candidate);
+    if (probed) return probed;
+  }
+
+  const fromPath = await resolveCodexExecutableFromPathAsync();
+  if (fromPath) {
+    const probed = await probeRunnableCodexExecutableAsync(fromPath);
+    if (probed) return probed;
+  }
+
+  return { available: false };
+}
+
+export async function listCodexModels(modelProvider?: string): Promise<CodexModelCatalogEntryView[]> {
+  if (modelProvider !== undefined) {
+    const client = await ensureCodexControlPlaneClient();
+    return listCodexModelCatalog(client, { modelProvider });
+  }
   return getCodexModelCatalogService().list();
 }
 
@@ -1010,29 +1186,22 @@ export function clearCodexModelCatalogCache(): void {
   modelCatalogService?.clear();
 }
 
-/**
- * Force the next global runtime prepare to cold-restart the shared app-server
- * even when the config/catalog contents are unchanged. Account credentials
- * (auth.json) and the account proxy are not part of the config fingerprint,
- * so the fingerprint gate in prepareCodexRuntime cannot detect those changes
- * on its own.
- */
-export function requestCodexAccountRuntimeRestart(reason: "account" | "account_proxy"): void {
-  if (reason !== "account" && reason !== "account_proxy") {
-    throw new Error("Only account credentials or account proxy changes may force a Codex runtime restart.");
-  }
-  forcedRuntimeRestart = reason;
-  accountRefreshPending = true;
-  accountRestartRevision += 1;
-}
-
 /** Queue a settings-driven refresh without interrupting active Codex turns. */
-export function scheduleCodexGlobalRuntimeRefresh(options?: { beforePrepare?: () => Promise<void> }): void {
+export function scheduleCodexGlobalRuntimeRefresh(reason = "unspecified"): void {
   if (globalRuntimeRefreshShuttingDown) return;
-  if (options?.beforePrepare) beforeGlobalRuntimeRefresh = options.beforePrepare;
+  const previousRevision = desiredGlobalRuntimeRevision;
   desiredGlobalRuntimeRevision += 1;
   refreshPending = true;
   globalRefreshError = undefined;
+  const callsite = new Error().stack
+    ?.split("\n")
+    .slice(2, 5)
+    .map((line) => line.trim())
+    .join(" <- ");
+  const message = `[eco-codex] runtime refresh requested reason=${reason} previousRevision=${previousRevision} nextRevision=${desiredGlobalRuntimeRevision} pending=${Boolean(globalRefreshPromise)}${callsite ? ` callsite=${callsite}` : ""}`;
+  if (deps?.onStderr) deps.onStderr(message);
+  else process.stderr.write(`${message}\n`);
+  appendUpstreamLogLine(`${message}\n`);
   if (globalRefreshPromise) {
     return;
   }
@@ -1040,34 +1209,14 @@ export function scheduleCodexGlobalRuntimeRefresh(options?: { beforePrepare?: ()
     do {
       const revision = desiredGlobalRuntimeRevision;
       try {
-        const beforePrepare = beforeGlobalRuntimeRefresh;
-        // Account changes are explicit: old account requests may fail after
-        // publication, while unrelated gateway requests keep their generation.
-        if (beforePrepare) {
-          if (forcedRuntimeRestart !== "account") {
-            throw new Error("A Codex account transition requires the explicit account restart reason.");
-          }
-          if (globalRuntimeRefreshShuttingDown) return;
-          if (revision !== desiredGlobalRuntimeRevision) continue;
-        }
-        beforeGlobalRuntimeRefresh = undefined;
-        await beforePrepare?.();
         if (globalRuntimeRefreshShuttingDown) return;
-        if (revision !== desiredGlobalRuntimeRevision) {
-          continue;
-        }
+        if (revision !== desiredGlobalRuntimeRevision) continue;
         await prepareCodexRuntime({
           globalOnly: true,
           globalRuntimeRevision: revision,
           signal: globalRefreshIdleAbortController.signal,
         });
         globalRefreshError = undefined;
-        if (
-          loadedGlobalRuntimeRevision === desiredGlobalRuntimeRevision &&
-          forcedRuntimeRestart === undefined
-        ) {
-          accountRefreshPending = false;
-        }
       } catch (error) {
         if (globalRuntimeRefreshShuttingDown && error === globalRefreshIdleAbortController.signal.reason)
           return;
@@ -1092,10 +1241,9 @@ export function scheduleCodexGlobalRuntimeRefresh(options?: { beforePrepare?: ()
     });
 }
 
-/** Stop queued refreshes and wait for in-flight account/config work before shutdown. */
+/** Stop queued refreshes and wait for in-flight config work before shutdown. */
 export async function shutdownCodexGlobalRuntimeRefresh(): Promise<void> {
   globalRuntimeRefreshShuttingDown = true;
-  beforeGlobalRuntimeRefresh = undefined;
   globalRefreshIdleAbortController.abort(new Error("Codex runtime refresh is shutting down."));
   await globalRefreshPromise;
 }
@@ -1105,12 +1253,6 @@ export async function prepareCodexRuntime(
 ): Promise<PreparedCodexRuntime> {
   if (globalRuntimeRefreshShuttingDown && !input.globalOnly) {
     throw new Error("Codex runtime is shutting down; new tasks are blocked.");
-  }
-  // Account publication/restart must not gate an unchanged custom provider.
-  // This branch is thread-only and must not queue behind account I/O on the
-  // global materialization tail.
-  if (!input.globalOnly && refreshPending && canUseGatewayRuntimeDuringAccountRefresh(input)) {
-    return prepareCodexRuntimeUnlocked(input);
   }
   // A thread selecting a just-saved model must wait for the already-scheduled
   // baseline refresh. Keep this outside prepareRuntimeTail: the refresher must
@@ -1137,31 +1279,8 @@ function gatewayProviderFingerprint(providers = requireDeps().listProviders()): 
 
 type RuntimeBaselineInput = Pick<PrepareCodexRuntimeInput, "globalOnly" | "globalRuntimeRevision"> & {
   gatewayFingerprint: string;
-  accountRestartRevision: number;
   accountModelContexts?: string;
 };
-
-function canUseGatewayRuntimeDuringAccountRefresh(input: PrepareCodexRuntimeInput): boolean {
-  const orchestration = input.agentRegistry?.orchestration;
-  const requiredProviders = [
-    ...(input.requiredProviderIds ?? []),
-    ...(input.mainProviderId ? [input.mainProviderId] : []),
-    ...(orchestration
-      ? [
-          orchestration.mainAgent.modelRef.providerId,
-          ...orchestration.agents.filter((agent) => agent.enabled).map((agent) => agent.modelRef.providerId),
-        ]
-      : []),
-  ];
-  return (
-    accountRefreshPending &&
-    hasLoadedGlobalRuntimeBaseline() &&
-    requiredProviders.length > 0 &&
-    requiredProviders.every((id) => id !== "openai") &&
-    loadedGatewayProviderFingerprint === gatewayProviderFingerprint() &&
-    catalogRoutesAreAvailable(input.requiredCatalogRoutes ?? [], loadedModelCatalogSlugs)
-  );
-}
 
 function awaitGlobalRuntimeRefresh(refresh: Promise<void>, signal?: AbortSignal): Promise<void> {
   signal?.throwIfAborted();
@@ -1186,13 +1305,19 @@ function awaitGlobalRuntimeRefresh(refresh: Promise<void>, signal?: AbortSignal)
 
 async function prepareCodexRuntimeUnlocked(input: PrepareCodexRuntimeInput): Promise<PreparedCodexRuntime> {
   input.signal?.throwIfAborted();
+  const selectedProviderId = (
+    input.mainProviderId ?? input.agentRegistry?.orchestration.mainAgent.modelRef.providerId
+  )?.trim();
+  if (!input.globalOnly && (input.ecoThreadId || input.reserveRuntime || input.mainProviderId !== undefined) && !selectedProviderId) {
+    throw new Error("Codex 会话没有选择供应商，无法启动运行实例。");
+  }
+  if (selectedProviderId) input = { ...input, mainProviderId: selectedProviderId };
   const runtimeDeps = requireDeps();
   const providers = [...runtimeDeps.listProviders()];
   const baselineInput: PrepareCodexRuntimeInput & RuntimeBaselineInput = {
     ...input,
     globalRuntimeRevision: input.globalRuntimeRevision ?? desiredGlobalRuntimeRevision,
     gatewayFingerprint: gatewayProviderFingerprint(providers),
-    accountRestartRevision,
   };
   const codexExecutable = resolveCodexExecutable();
   if (!codexExecutable) {
@@ -1321,7 +1446,13 @@ async function prepareCodexRuntimeUnlocked(input: PrepareCodexRuntimeInput): Pro
             model:
               mainProviderId === "openai"
                 ? mainModelId
-                : buildCodexGatewayModelAlias(mainProviderId, mainModelId, input.mainApiCompat),
+                : buildCodexGatewayModelAlias(
+                    mainProviderId,
+                    mainModelId,
+                    input.mainApiCompat,
+                    input.mainCandidateModelId ??
+                      input.agentRegistry?.orchestration.mainAgent.modelRef.candidateModelId,
+                  ),
           },
         }
       : {}),
@@ -1401,6 +1532,7 @@ async function prepareCodexRuntimeUnlocked(input: PrepareCodexRuntimeInput): Pro
     assertCatalogRoutesAvailable(
       (roleSync?.roles ?? []).map((role) => ({
         providerId: role.providerId,
+        ...(role.candidateModelId ? { candidateModelId: role.candidateModelId } : {}),
         modelId: role.modelId,
         apiCompat:
           role.apiCompat ??
@@ -1451,9 +1583,8 @@ async function prepareCodexRuntimeUnlocked(input: PrepareCodexRuntimeInput): Pro
   if (roleSync && roleSync.agentRoles.length > 0) {
     const hasStableMultiAgent =
       configToml.includes("[features]") &&
-      configToml.includes("multi_agent = true") &&
       configToml.includes("hooks = true") &&
-      configToml.includes("[agents]") &&
+      configToml.includes("[agents]\nenabled = true") &&
       configToml.includes("max_threads = 16") &&
       configToml.includes("max_depth = 1");
     if (!hasStableMultiAgent) {
@@ -1515,6 +1646,7 @@ async function prepareCodexRuntimeUnlocked(input: PrepareCodexRuntimeInput): Pro
   assertCatalogRoutesAvailable(
     (roleSync?.roles ?? []).map((role) => ({
       providerId: role.providerId,
+      ...(role.candidateModelId ? { candidateModelId: role.candidateModelId } : {}),
       modelId: role.modelId,
       apiCompat:
         role.apiCompat ??
@@ -1540,8 +1672,7 @@ async function prepareCodexRuntimeUnlocked(input: PrepareCodexRuntimeInput): Pro
     return prepared;
   }
   const catalogNeedsRestart = catalogSync.runtimeFingerprint !== lastPreparedModelCatalogFingerprint;
-  const configNeedsRestart =
-    globalConfigFingerprint !== lastPreparedGlobalConfigFingerprint || forcedRuntimeRestart !== undefined;
+  const configNeedsRestart = globalConfigFingerprint !== lastPreparedGlobalConfigFingerprint;
   if (catalogNeedsRestart || configNeedsRestart) {
     await ensureCodexRuntimeRestart(
       runtimeDeps,
@@ -1551,7 +1682,7 @@ async function prepareCodexRuntimeUnlocked(input: PrepareCodexRuntimeInput): Pro
       catalogSync.runtimeFingerprint,
       globalConfigFingerprint,
       baselineInput,
-      forcedRuntimeRestart ?? (catalogNeedsRestart ? "model_catalog" : "launch_config"),
+      catalogNeedsRestart ? "model_catalog" : "launch_config",
     );
   }
   if (
@@ -1608,10 +1739,54 @@ async function prepareCodexRuntimeUnlocked(input: PrepareCodexRuntimeInput): Pro
 }
 
 async function finishPreparedRuntime(
-  client: CodexAppServerClient,
+  sharedClient: CodexAppServerClient,
   prepared: PreparedCodexRuntime,
   input: PrepareCodexRuntimeInput,
 ): Promise<PreparedCodexRuntime> {
+  if (input.accountId && input.mainProviderId !== "openai") {
+    throw new Error("只有 ChatGPT Login 模型可绑定 Login 账号。");
+  }
+  const modelProvider = input.mainProviderId
+    ? input.mainProviderId === "openai" ? "openai" : buildCodexModelProviderSlug(input.mainProviderId)
+    : undefined;
+  // The shared client is control-plane only. Every conversation binds its exact
+  // provider in the app-server's launch config, including provider admission checks.
+  let speedCatalog: { path: string; revision: string } | undefined;
+  if (input.mainServiceTier === "ultrafast") {
+    const runtimeDeps = requireDeps();
+    const modelId = input.mainModelId;
+    if (modelProvider !== "openai" || !input.accountId || !modelId || !runtimeDeps.listAccountUltrafastModels) {
+      throw new Error("超快模式需要可验证资格的 Codex Login 账号。");
+    }
+    const eligible = new Set(await runtimeDeps.listAccountUltrafastModels(input.accountId));
+    if (!eligible.has(modelId)) throw new Error(`当前账号未提供 ${modelId} 的超快模式，请选择其他速度。`);
+    input.signal?.throwIfAborted();
+    const catalogPath = resolveEcoModelCatalogPath(runtimeDeps.ecoDataDir);
+    const catalog = JSON.parse(fs.readFileSync(catalogPath, "utf8")) as EcoCodexModelCatalogDocument;
+    if (!catalog.models.some((model) => model.slug === modelId)) {
+      throw new Error(`Mori 运行时目录缺少 ${modelId}，无法开启超快模式。`);
+    }
+    const accountKey = createHash("sha256").update(input.accountId).digest("hex");
+    const scopedPath = path.join(path.dirname(catalogPath), `eco-model-catalog-${accountKey}.json`);
+    const written = await writeEcoCodexModelCatalog(scopedPath, {
+      models: catalog.models.map((model) => {
+        const tiers = (Array.isArray(model.service_tiers) ? model.service_tiers : [])
+          .filter((tier) => tier?.id !== "ultrafast");
+        return {
+          ...model,
+          service_tiers: eligible.has(model.slug)
+            ? [...tiers, { id: "ultrafast", name: "Ultrafast", description: "Faster responses with higher account usage" }]
+            : tiers,
+        };
+      }),
+    });
+    speedCatalog = { path: scopedPath, revision: written.fingerprint };
+  }
+  const client = !input.globalOnly && modelProvider
+    ? await startSharedCodexRuntimeLifecycle(
+        requireDeps(), resolveCodexExecutable()!, false, input.accountId, modelProvider, speedCatalog,
+      )
+    : sharedClient;
   const release = input.reserveRuntime ? retainCodexRuntimeClient(client) : undefined;
   try {
     const codexThreadId = input.ecoThreadId ? deps?.threadMap.getCodexThreadId(input.ecoThreadId) : undefined;
@@ -1659,6 +1834,7 @@ async function collectCatalogRoutesForRuntime(
     providers: providers.map((provider) => {
       const models = (provider.models ?? []).map((model) => ({
         modelId: model.modelId,
+        ...(model.candidateModelId ? { candidateModelId: model.candidateModelId } : {}),
         ...(model.displayName ? { displayName: model.displayName } : {}),
         ...(model.apiCompat ? { apiCompat: model.apiCompat } : {}),
         ...(model.manualSpec ? { manualSpec: model.manualSpec } : {}),
@@ -1694,7 +1870,9 @@ function assertCatalogRoutesAvailable(
       continue;
     }
     const alias =
-      providerId === "openai" ? modelId : buildCodexGatewayModelAlias(providerId, modelId, route.apiCompat);
+      providerId === "openai"
+        ? modelId
+        : buildCodexGatewayModelAlias(providerId, modelId, route.apiCompat, route.candidateModelId);
     if (!available.has(alias)) {
       throw new Error(
         `Codex model '${providerId}/${modelId}' is not registered in the global model catalog. Save it as a candidate model or route configuration, then wait for the global runtime refresh to finish.`,
@@ -1715,7 +1893,9 @@ function catalogRoutesAreAvailable(
       !providerId ||
       !modelId ||
       available.has(
-        providerId === "openai" ? modelId : buildCodexGatewayModelAlias(providerId, modelId, route.apiCompat),
+        providerId === "openai"
+          ? modelId
+          : buildCodexGatewayModelAlias(providerId, modelId, route.apiCompat, route.candidateModelId),
       )
     );
   });
@@ -1766,7 +1946,6 @@ function markLoadedGlobalRuntimeBaseline(
   lastPreparedGlobalConfigFingerprint = configFingerprint;
   loadedGatewayProviderFingerprint = input.gatewayFingerprint;
   loadedAccountModelContexts = input.accountModelContexts ?? "";
-  if (input.accountRestartRevision === accountRestartRevision) forcedRuntimeRestart = undefined;
   if (input.globalOnly) {
     loadedGlobalRuntimeRevision = input.globalRuntimeRevision ?? desiredGlobalRuntimeRevision;
     refreshPending = loadedGlobalRuntimeRevision !== desiredGlobalRuntimeRevision;
@@ -1857,29 +2036,50 @@ async function startSharedCodexRuntimeLifecycle(
   runtimeDeps: CodexRuntimeRunDeps,
   codexExecutable: string,
   replace = false,
+  accountId?: string,
+  modelProvider?: string,
+  speedCatalog?: { path: string; revision: string },
 ): Promise<CodexAppServerClient> {
-  let notificationClient: CodexAppServerClient | undefined;
-  const start = replace ? replaceGlobalCodexRuntimeLifecycle : ensureGlobalCodexRuntimeLifecycle;
+  const revision = JSON.stringify([
+    loadedGlobalRuntimeRevision, lastPreparedModelCatalogFingerprint, lastPreparedGlobalConfigFingerprint, speedCatalog?.revision,
+  ]);
+  const start = accountId
+    ? (options: import("./codex-runtime-lifecycle").CodexRuntimeLifecycleOptions) =>
+        ensureCodexAccountRuntimeLifecycle(accountId, options, revision)
+    : modelProvider
+      ? (options: import("./codex-runtime-lifecycle").CodexRuntimeLifecycleOptions) =>
+          ensureCodexProviderRuntimeLifecycle(modelProvider, options, revision)
+      : replace
+        ? replaceGlobalCodexRuntimeLifecycle
+        : ensureGlobalCodexRuntimeLifecycle;
   const client = await start({
     ecoDataDir: runtimeDeps.ecoDataDir,
     codexExecutable,
+    ...(modelProvider ? { modelProvider } : {}),
+    ...(speedCatalog ? { modelCatalogPath: speedCatalog.path } : {}),
+    ...(runtimeDeps.onAccountRateLimitsUpdated
+      ? { onAccountRateLimitsUpdated: runtimeDeps.onAccountRateLimitsUpdated }
+      : {}),
     clientOptions: {
       onServerRequest: (method, params) => approvalBridge?.handleServerRequest(method, params),
     },
-    onNotification: (method, params) => {
-      if (notificationClient && params && typeof params === "object") {
+    onNotification: (method, params, notificationClient) => {
+      if (params && typeof params === "object") {
         const payload = params as { threadId?: string; thread?: { id?: string } };
         const id = payload.threadId ?? payload.thread?.id;
         if (id) recordCodexRuntimeThreadOwner(id, notificationClient);
       }
+      if (method === "thread/name/updated") {
+        forwardCodexSessionTitle(runtimeDeps.threadMap, params, runtimeDeps.onCodexThreadName);
+      }
       eventAdapter?.dispatch(method, params);
       approvalBridge?.handleNotification(method, params);
     },
+    onRetryNotice: (notice) => eventAdapter?.observeRetryLog(notice),
     onStderr: (chunk) => {
       runtimeDeps.onStderr?.(`[codex app-server] ${chunk}`);
     },
   });
-  notificationClient = client;
   const clientIdentity = client as CodexAppServerClient & {
     diagnosticInstanceId?: number;
     diagnosticGeneration?: number;
@@ -1951,6 +2151,7 @@ export async function runThreadRequestWithRuntimeProxy(
           continue;
         }
         requiredCatalogRoutes.push({
+          ...(route.candidateModelId ? { candidateModelId: route.candidateModelId } : {}),
           providerId,
           modelId,
           apiCompat: resolveUpstreamApiCompat(route.apiCompat, route.provider.apiCompat),
@@ -1975,9 +2176,15 @@ export async function runThreadRequestWithRuntimeProxy(
       const systemPromptAppend = input.resolveSystemPromptAppend?.()?.trim();
       const plannerRoute = freshConfig.routes.find((route) => route.role === "main");
       const selectedRoute = plannerRoute ?? freshConfig.routes[0];
+      const accountId =
+        selectedRoute?.provider.id === "openai" ? input.resolveAccountId?.()?.trim() : undefined;
+      if (selectedRoute?.provider.id === "openai" && !accountId) {
+        throw new Error("此会话尚未选择 ChatGPT Login 账号，请先选择账号和模型。");
+      }
       const webSearchOverride = input.resolveWebSearchOverride?.();
       prepared = await prepareCodexRuntime({
         ecoThreadId: input.threadId,
+        ...(accountId ? { accountId } : {}),
         reserveRuntime: true,
         ...(input.signal ? { signal: input.signal } : {}),
         ...(input.onConfigReloadWait ? { onConfigReloadWait: input.onConfigReloadWait } : {}),
@@ -1993,6 +2200,10 @@ export async function runThreadRequestWithRuntimeProxy(
         ...(selectedRoute
           ? {
               mainModelId: selectedRoute.modelId,
+              ...(selectedRoute.serviceTier ? { mainServiceTier: selectedRoute.serviceTier } : {}),
+              ...(selectedRoute.candidateModelId
+                ? { mainCandidateModelId: selectedRoute.candidateModelId }
+                : {}),
               mainApiCompat: resolveUpstreamApiCompat(
                 selectedRoute.apiCompat,
                 selectedRoute.provider.apiCompat,
@@ -2014,9 +2225,11 @@ export async function runThreadRequestWithRuntimeProxy(
       // The driver passes thread overrides to thread/start and thread/resume.
       // Do not restart the shared app-server or block unrelated active threads.
       bindPreparedCodexRuntimeToThread(input.threadId, prepared);
-      if (requiredProviderIds.includes("openai") ||
-        Object.values(prepared.roleThreadConfigs).some((config) => config.model_provider === "openai")) {
-        await requireDeps().ensureAccountReady?.();
+      if (
+        requiredProviderIds.includes("openai") ||
+        Object.values(prepared.roleThreadConfigs).some((config) => config.model_provider === "openai")
+      ) {
+        await requireDeps().ensureAccountReady?.(accountId);
       }
       await input.onPrepared?.(prepared);
     } catch (error) {
@@ -2055,7 +2268,12 @@ export function createCodexRuntimeDriver(
      * Subagent spawn paths must leave this false — shared ecoThreadId would clobber ports.
      */
     enableMidTurnPort?: boolean;
-    onTurnBound?: (input: { ecoThreadId: string; codexThreadId: string; turnId: string }) => void;
+    onTurnBound?: (input: {
+      ecoThreadId: string;
+      codexThreadId: string;
+      turnId: string;
+      client: CodexAppServerClient;
+    }) => void;
     onTurnClosing?: (input: {
       ecoThreadId: string;
       codexThreadId: string;
@@ -2070,11 +2288,14 @@ export function createCodexRuntimeDriver(
 ): CodexAppServerDriver {
   const runtimeDeps = requireDeps();
   const prepared = preparedRuntimeByThread.get(threadId);
+  if (!prepared?.runtimeClient) {
+    throw new Error("Codex 会话尚未准备所选供应商的运行实例，请先调用 prepareCodexRuntime()。");
+  }
   const existingId =
     options?.existingCodexThreadId?.trim() || runtimeDeps.threadMap.getCodexThreadId(threadId);
   const client = existingId
-    ? getCodexRuntimeClientForThread(existingId, prepared?.runtimeClient)
-    : (prepared?.runtimeClient ?? getGlobalCodexRuntimeLifecycle()?.getClient());
+    ? getCodexRuntimeClientForThread(existingId, prepared.runtimeClient)
+    : prepared.runtimeClient;
   if (!client) {
     throw new Error("Codex app-server client is not running. prepareCodexRuntime() must complete first.");
   }
@@ -2100,6 +2321,7 @@ export function createCodexRuntimeDriver(
     client,
     turnRouteRegistry,
     sessionMode,
+    forkOnProviderChange: !options?.existingCodexThreadId,
     ...(existingCodexThreadId ? { existingCodexThreadId } : {}),
     ...(options?.threadConfigAlreadyApplied || controlPlaneConfigApplied
       ? { threadConfigAlreadyApplied: true }
@@ -2109,6 +2331,12 @@ export function createCodexRuntimeDriver(
     ...(preparedThreadConfig ? { threadConfig: preparedThreadConfig } : {}),
     onResumeDiagnostic: (diagnostic: unknown) => {
       runtimeDeps.onStderr?.(`[eco-codex] resume diagnostic ${JSON.stringify(diagnostic)}`);
+    },
+    onThreadRolloutPath: ({ codexThreadId, rolloutPath }: {
+      codexThreadId: string;
+      rolloutPath: string;
+    }) => {
+      rememberCodexRolloutPath(codexThreadId, rolloutPath);
     },
     onThreadMapped: (ecoThreadId: string, codexThreadId: string) => {
       recordCodexRuntimeThreadOwner(codexThreadId, client);
@@ -2121,6 +2349,13 @@ export function createCodexRuntimeDriver(
         runtimeDeps.onCodexThreadMapped?.(codexThreadId);
       }
       eventAdapter?.flushAllPendingEvents();
+    },
+    onThreadName: (ecoThreadId: string, codexThreadId: string, name: string) => {
+      if (runtimeDeps.threadMap.getEcoThreadId(codexThreadId) === ecoThreadId) {
+        forwardCodexSessionTitle(runtimeDeps.threadMap, {
+          threadId: codexThreadId, threadName: name,
+        }, runtimeDeps.onCodexThreadName);
+      }
     },
     ...(enableMidTurn && options?.onTurnBound ? { onTurnBound: options.onTurnBound } : {}),
     ...(enableMidTurn && options?.onTurnClosing ? { onTurnClosing: options.onTurnClosing } : {}),
@@ -2160,6 +2395,7 @@ export function registerCodexGatewayTurnRoute(
     requestedModel: string;
     providerId: string;
     upstreamModelId: string;
+    apiCompat?: RuntimeRoute["apiCompat"];
   },
   registry: CodexTurnRouteRegistry = turnRouteRegistry,
 ): boolean {
@@ -2168,27 +2404,35 @@ export function registerCodexGatewayTurnRoute(
   }
   const providerId = input.providerId.trim();
   const upstreamModelId = input.upstreamModelId.trim();
-  if (!providerId || !upstreamModelId) {
+  const apiCompat = input.apiCompat;
+  if (!providerId || !upstreamModelId || apiCompat === "system_one") {
     return false;
   }
   const alias = parseCodexGatewayModelAlias(input.requestedModel);
   if (alias) {
-    if (alias.providerId !== providerId || alias.upstreamModelId !== upstreamModelId) {
+    if (
+      alias.providerId !== providerId ||
+      alias.upstreamModelId !== upstreamModelId ||
+      (alias.apiCompat && apiCompat && alias.apiCompat !== apiCompat)
+    ) {
       return false;
     }
+    const resolvedApiCompat = alias.apiCompat ?? apiCompat;
     registry.register(input.codexThreadId, input.turnId, {
       aliasModelId: input.requestedModel.trim(),
       providerId: alias.providerId,
       upstreamModelId: alias.upstreamModelId,
-      ...(alias.apiCompat && { apiCompat: alias.apiCompat }),
+      ...(resolvedApiCompat && { apiCompat: resolvedApiCompat }),
     });
     return true;
   }
-  // Real upstream model id path: Bridge already resolved via registry stamp/header
+  // Candidate IDs carry no wire protocol. Keep the resolved route's protocol so
+  // this registration agrees with the driver-owned turn identity.
   registry.register(input.codexThreadId, input.turnId, {
     aliasModelId: input.requestedModel.trim() || upstreamModelId,
     providerId,
     upstreamModelId,
+    ...(apiCompat && { apiCompat }),
   });
   return true;
 }
@@ -2209,6 +2453,7 @@ export function registerResolvedCodexGatewayTurnRoute(
           codexThreadId: string;
           turnId: string;
           requestKind: "turn" | "prewarm" | "compaction";
+          billingInput: { apiCompat?: RuntimeRoute["apiCompat"] };
         };
     requestedModel: string;
     providerId: string;
@@ -2231,6 +2476,9 @@ export function registerResolvedCodexGatewayTurnRoute(
         requestedModel: input.requestedModel,
         providerId: input.providerId,
         upstreamModelId: input.upstreamModelId,
+        ...(input.billingResult.billingInput.apiCompat && {
+          apiCompat: input.billingResult.billingInput.apiCompat,
+        }),
       },
       registry,
     );

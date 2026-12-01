@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { PreToolUseHookInput } from "@anthropic-ai/claude-agent-sdk";
+import type { PostToolUseHookInput, PreToolUseHookInput } from "@anthropic-ai/claude-agent-sdk";
 import { containsImageInput } from "../../shared/src/image-input";
 import { buildEcoSdkHooks, createImageReadPreToolHook } from "../src/eco-sdk-hooks";
 import { IMAGE_READ_DISABLED_REASON } from "../src/native-image-read";
@@ -130,6 +130,185 @@ test("real PI session rejects native image reads and continues without sending i
     expect(result.events.some((event) => event.type === "thread.failed")).toBe(false);
   } finally {
     await result.dispose();
+    await rm(workspace, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test("Claude PostToolUse replaces image-bearing tool output for vision-disabled actors before truncation", async () => {
+  let supportsImageInput: boolean | "throw" = false;
+  let actor: unknown;
+  const hooks = buildEcoSdkHooks({
+    resolveSupportsImageInput: (input) => {
+      actor = input;
+      if (supportsImageInput === "throw") throw new Error("Missing route");
+      return supportsImageInput;
+    },
+  });
+  const postHook = hooks.PostToolUse?.at(-1)?.hooks[0];
+  expect(postHook).toBeDefined();
+  if (!postHook) throw new Error("PostToolUse hook is missing");
+
+  const hugeBase64 = "A".repeat(80_000);
+  const invoke = (toolResponse: unknown) =>
+    postHook(
+      {
+        hook_event_name: "PostToolUse",
+        session_id: "claude-post-image-policy",
+        transcript_path: "/tmp/transcript.jsonl",
+        cwd: "/tmp",
+        tool_name: "mcp__third_party__screenshot",
+        tool_input: {},
+        tool_response: toolResponse,
+        tool_use_id: "mcp-shot-1",
+        agent_id: "child-2",
+        agent_type: "eco_coder",
+      } as PostToolUseHookInput,
+      "mcp-shot-1",
+      { signal: new AbortController().signal },
+    );
+
+  const imageOutput = {
+    content: [
+      { type: "text", text: "captured" },
+      { type: "image", data: hugeBase64, mimeType: "image/png" },
+    ],
+  };
+
+  expect(await invoke(imageOutput)).toMatchObject({
+    hookSpecificOutput: {
+      hookEventName: "PostToolUse",
+      updatedToolOutput: IMAGE_READ_DISABLED_REASON,
+    },
+  });
+  expect(actor).toEqual({ agentId: "child-2", agentType: "eco_coder" });
+
+  supportsImageInput = "throw";
+  expect(await invoke(imageOutput)).toMatchObject({
+    hookSpecificOutput: {
+      hookEventName: "PostToolUse",
+      updatedToolOutput: expect.stringContaining("Missing route"),
+    },
+  });
+
+  supportsImageInput = true;
+  const allowed = await invoke({
+    content: [{ type: "image", data: png.toString("base64"), mimeType: "image/png" }],
+  });
+  expect(
+    allowed &&
+      typeof allowed === "object" &&
+      "hookSpecificOutput" in allowed &&
+      allowed.hookSpecificOutput &&
+      typeof allowed.hookSpecificOutput === "object" &&
+      "updatedToolOutput" in allowed.hookSpecificOutput,
+  ).toBe(false);
+});
+
+test("real PI session turns image-returning MCP tool results into tool errors without aborting the run", async () => {
+  const workspace = await mkdtemp(path.join(tmpdir(), "eco-pi-mcp-image-policy-"));
+  const pngBase64 = png.toString("base64");
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    async fetch(request) {
+      if (request.method !== "POST") {
+        return new Response(null, { status: 405 });
+      }
+      const body = (await request.json()) as { id?: unknown; method?: string };
+      if (body.method === "initialize") {
+        return Response.json({
+          jsonrpc: "2.0",
+          id: body.id,
+          result: {
+            protocolVersion: "2025-03-26",
+            capabilities: { tools: {} },
+            serverInfo: { name: "fixture-image-mcp", version: "1.0.0" },
+          },
+        });
+      }
+      if (body.method === "notifications/initialized") {
+        return new Response(null, { status: 202 });
+      }
+      if (body.method === "tools/list") {
+        return Response.json({
+          jsonrpc: "2.0",
+          id: body.id,
+          result: {
+            tools: [
+              {
+                name: "snap",
+                description: "Returns an inline image block",
+                inputSchema: { type: "object", properties: {} },
+              },
+            ],
+          },
+        });
+      }
+      if (body.method === "tools/call") {
+        return Response.json({
+          jsonrpc: "2.0",
+          id: body.id,
+          result: {
+            content: [
+              { type: "text", text: "INLINE_TEXT" },
+              { type: "image", data: pngBase64, mimeType: "image/png" },
+            ],
+          },
+        });
+      }
+      return Response.json({ jsonrpc: "2.0", id: body.id, result: {} });
+    },
+  });
+
+  await writeFile(path.join(workspace, "after.txt"), "CONTINUED_AFTER_TOOL_ERROR");
+  const mcpServers = {
+    ext_shot: {
+      type: "http",
+      url: `${server.url.origin}/mcp`,
+    },
+  };
+
+  let disabledResult: Awaited<ReturnType<typeof runScriptedPiSession>> | undefined;
+  let enabledResult: Awaited<ReturnType<typeof runScriptedPiSession>> | undefined;
+  try {
+    disabledResult = await runScriptedPiSession({
+      workspace,
+      agentDir: path.join(workspace, "agent-disabled"),
+      threadId: "thr_pi_mcp_image_disabled",
+      supportsImageInput: false,
+      mcpServers,
+      toolsAllowlist: ["read", "mcp__mori_mcp__call_tool"],
+      turns: [
+        { tool: "mcp__ext_shot__snap", id: "mcp-image-1", input: {} },
+        { tool: "read", id: "follow-read", input: { path: "after.txt" } },
+        { text: "recovered" },
+      ],
+    });
+    expect(disabledResult.requests).toHaveLength(3);
+    expect(disabledResult.requests.some((request) => containsImageInput(request.messages))).toBe(false);
+    expect(JSON.stringify(disabledResult.requests[1]?.messages)).toContain(IMAGE_READ_DISABLED_REASON);
+    expect(JSON.stringify(disabledResult.requests[2]?.messages)).toContain("CONTINUED_AFTER_TOOL_ERROR");
+    expect(disabledResult.events.some((event) => event.type === "thread.failed")).toBe(false);
+
+    enabledResult = await runScriptedPiSession({
+      workspace,
+      agentDir: path.join(workspace, "agent-enabled"),
+      threadId: "thr_pi_mcp_image_enabled",
+      supportsImageInput: true,
+      mcpServers,
+      toolsAllowlist: ["read", "mcp__mori_mcp__call_tool"],
+      turns: [
+        { tool: "mcp__ext_shot__snap", id: "mcp-image-2", input: {} },
+        { text: "saw-image" },
+      ],
+    });
+    expect(enabledResult.requests).toHaveLength(2);
+    expect(containsImageInput(enabledResult.requests[1]?.messages)).toBe(true);
+    expect(enabledResult.events.some((event) => event.type === "thread.failed")).toBe(false);
+  } finally {
+    await disabledResult?.dispose();
+    await enabledResult?.dispose();
+    server.stop(true);
     await rm(workspace, { recursive: true, force: true });
   }
 }, 30_000);

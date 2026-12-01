@@ -13,6 +13,42 @@ const reference = {
   label: "订单 @ work {预览}",
   detail: "https://example.com/?q=中文&x=1",
 };
+test("Multi-Agents references parse category aliases and survive draft/chip round-trips", () => {
+  const reference = { kind: "multi_agents" as const, id: "pair", label: "开发协作", detail: "独立会话 · 并发 2" };
+  const token = composerReferenceToken(reference);
+  expect(composerReferences(token)).toEqual([reference]);
+  expect(parsePromptSegments(token)).toEqual([{ type: "reference", reference }]);
+  for (const category of ["Multi-Agents", "multi-agents", "multi_agents", "多代理", "多智能体"]) {
+    const draft = `请用@${category}:开发`;
+    expect(parseMentionQuery(draft, draft.length)).toEqual({ start: 2, kind: "multi_agents", query: "开发" });
+  }
+});
+test("plan versions round-trip through drafts and atomic chips without a mode", () => {
+  const reference = { kind: "plan" as const, id: "plan_thr_123_hash", label: "计划 v2", detail: "来源会话" };
+  const token = composerReferenceToken(reference);
+  expect(composerReferences(token)).toEqual([reference]);
+  expect(parsePromptSegments(token)).toEqual([{ type: "reference", reference }]);
+  expect(parseMentionQuery("@计划:重构", 6)).toEqual({ start: 0, query: "重构", kind: "plan" });
+});
+test("legacy execution markers are discarded when reading and copying plan references", () => {
+  const plan = { kind: "plan" as const, id: "plan_1", label: "计划 v1", detail: "来源会话" };
+  const legacyToken = `@plan{${encodeURIComponent(JSON.stringify({ ...plan, intent: "execute" }))}}`;
+  expect(composerReferences(legacyToken)).toEqual([plan]);
+  expect(parsePromptSegments(legacyToken)).toEqual([{ type: "reference", reference: plan, sourceToken: legacyToken }]);
+  expect(composerReferenceToken(composerReferences(legacyToken)[0]!)).toBe(composerReferenceToken(plan));
+});
+test("legacy reference spans keep source offsets alongside discussion text", () => {
+  const legacyToken = `@plan{${encodeURIComponent(JSON.stringify({ id: "plan_1", label: "计划 v1", detail: "", intent: "execute" }))}}`;
+  const question = "这个计划有什么问题？ ";
+  const segments = parsePromptSegments(question + legacyToken);
+  expect(segments).toHaveLength(2);
+  expect(segments[0]).toEqual({ type: "text", value: question });
+  const segment = segments[1]!;
+  expect(segment.type).toBe("reference");
+  if (segment.type !== "reference") throw new Error("Expected a plan reference");
+  expect(segment.sourceToken).toBe(legacyToken);
+  expect(segment.reference).not.toHaveProperty("intent");
+});
 test("reference tokens survive copy, draft storage, and mixed file/skill parsing", () => {
   const token = composerReferenceToken(reference);
   expect(composerReferences(`请看 ${token} 和 @file{/tmp/a.ts} $pdf`)).toEqual([reference]);
@@ -29,9 +65,18 @@ test("mention queries filter by category without triggering on SSH endpoints or 
   expect(parseMentionQuery("请看 @网页:订单", 9)).toEqual({ start: 3, query: "订单", kind: "web" });
   expect(parseMentionQuery("@SSH：prod", 9)).toEqual({ start: 0, query: "prod", kind: "ssh" });
   expect(parseMentionQuery("@会话测试", 5)).toEqual({ start: 0, query: "测试", kind: "conversation" });
+  expect(parseMentionQuery("@项目:订单", 6)).toEqual({ start: 0, query: "订单", kind: "project" });
+  expect(parseMentionQuery("@project:app", 12)).toEqual({ start: 0, query: "app", kind: "project" });
   expect(parseMentionQuery("user@10.0.0.1", 13)).toBeNull();
   expect(parseMentionQuery("me@example.com", 14)).toBeNull();
   expect(parseMentionQuery(composerReferenceToken(reference), 500)).toBeNull();
+});
+
+test("project references retain long paths and render as atomic chips", () => {
+  const project = { kind: "project" as const, id: `/work/${"a".repeat(300)}`, label: "项目", detail: "/work/project" };
+  const token = composerReferenceToken(project);
+  expect(composerReferences(token)).toEqual([project]);
+  expect(parsePromptSegments(token)).toEqual([{ type: "reference", reference: project }]);
 });
 
 test("mentions work directly after Chinese text and punctuation, including in the middle of a draft", () => {

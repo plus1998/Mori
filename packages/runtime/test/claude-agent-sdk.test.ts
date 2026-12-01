@@ -151,7 +151,102 @@ const routes: ResolvedModelRoute[] = [
   },
 ];
 
+for (const mode of ["agent", "ask", "plan", "continuation"] as const) {
+  test(`Claude ${mode} routes /compact directly to the resumed SDK session`, async () => {
+    const queries: Array<{ prompt: string; options: Record<string, unknown> }> = [];
+    const driver = new ClaudeAgentSdkDriver({
+      apiKey: "test-key", baseUrl: "http://127.0.0.1:36037",
+      loadSdk: async () => ({
+        query: ({ prompt, options }) => {
+          queries.push({ prompt: resolveSdkPromptCaptureText(prompt), options });
+          return {
+            async *[Symbol.asyncIterator]() {
+              yield { type: "system", subtype: "init", session_id: "compact-session", uuid: "compact-init" };
+              yield { type: "system", subtype: "compact_boundary", compact_metadata: { trigger: "manual" }, session_id: "compact-session" };
+              yield { type: "result", subtype: "success", session_id: "compact-session", uuid: "compact-result" };
+            },
+            close: () => {},
+          };
+        },
+      }),
+    });
+    const input = {
+      threadId: `compact-${mode}`, prompt: " /compact \n", workspacePath: "/tmp/workspace", worktreePath: "/tmp/worktree",
+      routes, signal: new AbortController().signal, resume: { resumeSessionId: "compact-session" },
+    };
+    const events = mode === "agent" ? driver.run(input)
+      : mode === "ask" ? driver.runAsk(input)
+      : mode === "plan" ? driver.runPlan(input)
+      : driver.runContinuation(input, "execution", { userPrompt: "Original task", analysis: "Analysis", plan: "Approved plan" });
+    for await (const _event of events) { /* drain */ }
+    expect(queries).toHaveLength(1);
+    expect(queries[0]?.prompt).toBe("/compact");
+    expect(queries[0]?.options).toMatchObject({ resume: "compact-session", permissionMode: "dontAsk", allowedTools: [] });
+  });
+}
+
+test("Claude refuses /compact without a session before querying the SDK", async () => {
+  const driver = new ClaudeAgentSdkDriver({ apiKey: "test-key", baseUrl: "http://127.0.0.1:36037", loadSdk: async () => { throw new Error("SDK must not load"); } });
+  await expect((async () => {
+    for await (const _event of driver.run({ threadId: "new", prompt: "/compact", workspacePath: "/tmp/workspace", worktreePath: "/tmp/worktree", routes, signal: new AbortController().signal })) { /* drain */ }
+  })()).rejects.toThrow("requires an existing SDK session");
+});
+
 async function* emptySdkQuery(): AsyncIterable<unknown> {}
+
+const counterApiErrorText = 'API Error: 429 token count 上游请求失败：HTTP 429；{"error":{"message":"上游服务暂时不可用","request_id":"req-counter"}}';
+
+for (const scenario of ["failed-result", "legacy-result", "no-result", "clean-failure", "recovered", "subagent", "quoted-text", "crash"] as const) {
+  test(`Claude SDK preserves API failure attribution through process teardown (${scenario})`, async () => {
+    const processError = new Error(`Claude Code process exited with code ${scenario === "crash" ? 137 : 1}. stderr: [claude-code:unrecognized_model] {"model":"eco-main-alias","query_source":"sdk"}`);
+    const probes: Array<{ phase: string; detail: Record<string, unknown> }> = [];
+    const driver = new ClaudeAgentSdkDriver({
+      apiKey: "test-key", baseUrl: "http://127.0.0.1:36037",
+      onContextProbe: (phase, detail) => probes.push({ phase, detail }),
+      loadSdk: async () => ({ query: () => ({
+        async *[Symbol.asyncIterator]() {
+          yield { type: "system", subtype: "init", session_id: "sess-error", uuid: "init-error" };
+          yield {
+            type: "assistant", uuid: "api-error", session_id: "sess-error",
+            ...(scenario !== "quoted-text" && { error: "unknown", isApiErrorMessage: true }),
+            ...(scenario === "subagent" && { parent_tool_use_id: "child-call" }),
+            message: { id: "api-message", role: "assistant", content: [{ type: "text", text: counterApiErrorText }] },
+          };
+          if (scenario !== "no-result") {
+            yield { type: "result", session_id: "sess-error", uuid: "result-error",
+              ...(scenario === "legacy-result"
+                ? { subtype: "error_during_execution", is_error: true, errors: [counterApiErrorText] }
+                : { subtype: "success", is_error: scenario !== "recovered", terminal_reason: scenario === "recovered" ? "completed" : "api_error" }) };
+          }
+          if (scenario !== "clean-failure") throw processError;
+        }, close() {},
+      }) }),
+    });
+    const emitted: Array<{ type: string; payload: unknown }> = [];
+    let caught: unknown;
+    try {
+      for await (const event of driver.runAsk({
+        threadId: "thr-error", prompt: "Continue", workspacePath: "/tmp/workspace", worktreePath: "/tmp/worktree",
+        routes, signal: new AbortController().signal,
+      })) emitted.push(event);
+    } catch (error) { caught = error; }
+
+    if (scenario === "clean-failure") {
+      expect(caught).toBeUndefined();
+      expect(emitted.find(event => event.type === "run.terminal")?.payload).toMatchObject({ status: "failed", error: counterApiErrorText });
+    } else if (scenario === "failed-result" || scenario === "legacy-result" || scenario === "no-result") {
+      expect(caught).toMatchObject({ message: counterApiErrorText, cause: processError });
+      expect(probes).toContainEqual({ phase: "query_transport_error", detail: { error: processError.message, primaryError: counterApiErrorText } });
+      if (scenario === "failed-result" || scenario === "legacy-result") {
+        expect(emitted.find(event => event.type === "run.terminal")?.payload).toMatchObject({ status: "failed", error: counterApiErrorText });
+      }
+    } else {
+      // A recovered turn, subagent failure, quoted text or a genuine process crash
+      // cannot be relabeled with an earlier main-agent API error.
+      expect(caught).toBe(processError);
+    }
+  });
+}
 
 function universalToolPolicy(allowed: string[], disallowed: string[] = []): EcoToolPolicy {
   return { allowed, disallowed };
@@ -497,14 +592,73 @@ test("explicit empty skill selections stay empty instead of enabling CLI default
   expect(resolveAgentSkills("main", undefined, ["pdf"])).toEqual(["pdf"]);
 });
 
+test("Claude passes local plugins and qualified skills on fresh and resumed queries, then clears disabled plugins", async () => {
+  const captured: Record<string, unknown>[] = [];
+  const driver = new ClaudeAgentSdkDriver({
+    apiKey: "test-key",
+    baseUrl: "http://127.0.0.1:36037",
+    loadSdk: async () => ({
+      query: ({ options }) => {
+        captured.push(options);
+        return {
+          async *[Symbol.asyncIterator]() {
+            yield { type: "system", subtype: "init", session_id: "sess-plugin", uuid: "init-plugin" };
+            yield { type: "result", subtype: "success", session_id: "sess-plugin", uuid: "result-plugin" };
+          },
+          close: () => {},
+        };
+      },
+    }),
+  });
+  const plugins = [{ type: "local" as const, path: "/tmp/mori/plugins/mori" }];
+  const qualifiedName = "mori:mori-agent-browser";
+  for (const mode of ["fresh", "resume", "disabled"] as const) {
+    const skills = mode === "disabled" ? ["project-review"] : ["project-review", qualifiedName];
+    for await (const _event of driver.runAsk({
+      threadId: `thr_plugin_${mode}`,
+      prompt: "Inspect the browser",
+      workspacePath: "/tmp/workspace",
+      worktreePath: "/tmp/worktree",
+      routes,
+      signal: new AbortController().signal,
+      ...(mode !== "fresh" ? { resume: { resumeSessionId: "sess-plugin" } } : {}),
+      sdkSession: {
+        settingSources: ["project"],
+        plugins: mode === "disabled" ? [] : plugins,
+        skills,
+        agentSkills: { main: skills, explore: skills, researcher: skills },
+      },
+      agentRegistry: universalAgentRegistry,
+    })) {
+      // Drain the query to verify the actual SDK boundary.
+    }
+  }
+  expect(captured).toHaveLength(3);
+  for (const options of captured.slice(0, 2)) {
+    expect(options.plugins).toEqual(plugins);
+    expect(options.settingSources).toEqual(["project"]);
+    expect(options.skills).toEqual(["project-review", qualifiedName]);
+    const agents = options.agents as Record<string, Record<string, unknown>>;
+    expect(agents.eco_researcher?.skills).toContain(qualifiedName);
+    expect(agents.eco_explore?.skills).toContain(qualifiedName);
+  }
+  expect(captured[0]?.resume).toBeUndefined();
+  expect(captured[1]?.resume).toBe("sess-plugin");
+  expect(captured[2]?.resume).toBe("sess-plugin");
+  expect(captured[2]?.plugins).toEqual([]);
+  expect(captured[2]?.skills).toEqual(["project-review"]);
+  const disabledAgents = captured[2]?.agents as Record<string, Record<string, unknown>>;
+  expect(disabledAgents.eco_researcher?.skills).not.toContain(qualifiedName);
+});
+
 test("removes Plan Mode submission tools from SDK auto-approved tools", () => {
   expect(
     stripProtectedPlanModeAutoApprovedTools([
       "Read",
       "ExitPlanMode",
       "EnterPlanMode",
-      "mcp__eco_plan__finalize_plan",
-      "mcp__eco_plan__*",
+      "mcp__mori_plan__finalize_plan",
+      "mcp__mori_plan__*",
       "mcp__github__*",
       "Exit*",
       "*",
@@ -3086,7 +3240,7 @@ test("ClaudeAgentSdkDriver planning uses official plan mode and captures ExitPla
   expect(capturedOptions[0]?.allowedTools).toContain("WebSearch");
   expect(capturedOptions[0]?.allowedTools).toContain("WebFetch");
   expect(capturedOptions[0]?.allowedTools).not.toContain("ExitPlanMode");
-  expect(capturedOptions[0]?.allowedTools).not.toContain("mcp__eco_plan__finalize_plan");
+  expect(capturedOptions[0]?.allowedTools).not.toContain("mcp__mori_plan__finalize_plan");
   expect(capturedOptions[0]?.agents).toBeUndefined();
   const systemPrompt = capturedOptions[0]?.systemPrompt as { append?: string } | undefined;
   expect(systemPrompt).toEqual({ type: "preset", preset: "claude_code", snapshot: false });
@@ -3518,11 +3672,11 @@ test("ClaudeAgentSdkDriver autonomous does not register plan submission tools", 
     events.push({ type: event.type });
   }
 
-  expect(capturedOptions[0]?.allowedTools).not.toContain("mcp__eco_plan__finalize_plan");
+  expect(capturedOptions[0]?.allowedTools).not.toContain("mcp__mori_plan__finalize_plan");
   expect(capturedOptions[0]?.allowedTools).not.toContain("ExitPlanMode");
   expect(capturedOptions[0]?.allowedTools).toContain("AskUserQuestion");
   expect(capturedOptions[0]?.disallowedTools).toEqual(
-    expect.arrayContaining(["ExitPlanMode", "EnterPlanMode", "mcp__eco_plan__finalize_plan"]),
+    expect.arrayContaining(["ExitPlanMode", "EnterPlanMode", "mcp__mori_plan__finalize_plan"]),
   );
   expect(capturedOptions[0]?.mcpServers).toBeUndefined();
   const systemPrompt = capturedOptions[0]?.systemPrompt as { append?: string } | undefined;
@@ -4117,6 +4271,146 @@ test("ClaudeAgentSdkDriver delays held prompt close while queued_turn_count > 0"
   expect(promptSettled).toBe(false);
   releaseSecondResult?.();
   await run;
+  expect(promptSettled).toBe(true);
+});
+
+for (const status of ["completed", "failed", "stopped", "ambient"] as const) {
+  for (const notificationFirst of [false, true]) {
+    test(`held prompt waits for background ${status}, notification first=${notificationFirst}`, async () => {
+      let promptSettled = false;
+      const assertOpen = async () => {
+        await Bun.sleep(125);
+        expect(promptSettled).toBe(false);
+      };
+      const snapshot = (ids: string[]) => ({
+        type: "system",
+        subtype: "background_tasks_changed",
+        tasks: ids.map((task_id) => ({ task_id, task_type: "local_bash", description: "background" })),
+      });
+      const result = (uuid: string) => ({ type: "result", subtype: "success", uuid });
+      const notification = {
+        type: "system",
+        subtype: "task_notification",
+        task_id: "background-one",
+        status: status === "ambient" ? "completed" : status,
+        ...(status === "ambient" ? { skip_transcript: true } : {}),
+      };
+      const driver = new ClaudeAgentSdkDriver({
+        apiKey: "test-key",
+        baseUrl: "http://127.0.0.1:36037",
+        loadSdk: async () => ({
+          query: ({ prompt }) => {
+            void (async () => {
+              for await (const _message of prompt as AsyncIterable<unknown>) {
+                /* drain */
+              }
+              promptSettled = true;
+            })();
+            return {
+              async *[Symbol.asyncIterator]() {
+                yield snapshot(["background-one", "background-two"]);
+                yield result("foreground-result");
+                yield { type: "system", subtype: "session_state_changed", state: "idle" };
+                await assertOpen();
+                if (notificationFirst) {
+                  yield notification;
+                  yield snapshot(["background-one", "background-two"]); // Late membership snapshot.
+                  await assertOpen(); // A different background task still needs the channel.
+                  yield snapshot(["background-two"]);
+                } else {
+                  yield snapshot(["background-two"]);
+                  await assertOpen(); // Membership removal precedes notification delivery.
+                  yield notification;
+                }
+                yield snapshot([]);
+                await assertOpen(); // Last task's notification has not arrived yet.
+                yield {
+                  type: "system",
+                  subtype: "task_notification",
+                  task_id: "background-two",
+                  status: "stopped",
+                };
+                if (status === "completed" || status === "failed") {
+                  await assertOpen(); // Old foreground result cannot settle the continuation.
+                  yield { ...result("background-only-result"), num_turns: 0 };
+                  await assertOpen(); // SDK housekeeping results cannot settle it either.
+                  yield { type: "system", subtype: "session_state_changed", state: "running" };
+                  yield result("continuation-result");
+                  await assertOpen(); // A result while running still cannot close the channel.
+                  yield { type: "system", subtype: "session_state_changed", state: "idle" };
+                }
+                const deadline = Date.now() + 1_000;
+                while (!promptSettled && Date.now() < deadline) await Bun.sleep(5);
+                expect(promptSettled).toBe(true);
+              },
+              close: () => {},
+            };
+          },
+        }),
+      });
+      for await (const _event of driver.runAsk({
+        threadId: "thr_background_close",
+        prompt: "Run background work and continue after its notification",
+        workspacePath: "/tmp/workspace",
+        worktreePath: "/tmp/worktree",
+        routes,
+        signal: new AbortController().signal,
+      })) {
+        /* consume */
+      }
+      expect(promptSettled).toBe(true);
+    });
+  }
+}
+
+test("user Stop closes held input even with a pending background task", async () => {
+  const controller = new AbortController();
+  let promptSettled = false;
+  let interrupted = false;
+  const driver = new ClaudeAgentSdkDriver({
+    apiKey: "test-key",
+    baseUrl: "http://127.0.0.1:36037",
+    loadSdk: async () => ({
+      query: ({ prompt }) => {
+        void (async () => {
+          for await (const _message of prompt as AsyncIterable<unknown>) {
+            /* drain */
+          }
+          promptSettled = true;
+        })();
+        return {
+          async *[Symbol.asyncIterator]() {
+            yield {
+              type: "system",
+              subtype: "background_tasks_changed",
+              tasks: [{ task_id: "background", task_type: "local_bash", description: "background" }],
+            };
+            yield { type: "result", subtype: "success", uuid: "foreground-result" };
+            yield { type: "system", subtype: "session_state_changed", state: "idle" };
+            await Bun.sleep(125);
+            expect(promptSettled).toBe(false);
+            controller.abort("cancelled by user");
+            while (!promptSettled) await Bun.sleep(5);
+          },
+          interrupt: async () => {
+            interrupted = true;
+          },
+          close: () => {},
+        };
+      },
+    }),
+  });
+  for await (const _event of driver.runAsk({
+    threadId: "thr_background_stop",
+    prompt: "Start background work",
+    workspacePath: "/tmp/workspace",
+    worktreePath: "/tmp/worktree",
+    routes,
+    signal: controller.signal,
+  })) {
+    /* consume */
+  }
+  expect(interrupted).toBe(true);
   expect(promptSettled).toBe(true);
 });
 
@@ -4915,4 +5209,13 @@ test("Claude session context windows override inherited settings without mutatin
     if (inherited === undefined) delete process.env.CLAUDE_CODE_MAX_CONTEXT_TOKENS;
     else process.env.CLAUDE_CODE_MAX_CONTEXT_TOKENS = inherited;
   }
+});
+
+
+test("Claude hook heartbeats never create tool activities", () => {
+  const heartbeat = { type: "tool_progress", tool_use_id: "hook-123", tool_name: "PreToolUse", uuid: "heartbeat" };
+  expect(mapSdkMessageToEvents(heartbeat, "thr_hooks")).toEqual([]);
+  expect(mapSdkMessageToEvents({ ...heartbeat, tool_use_id: "toolu_123", tool_name: "Bash" }, "thr_hooks")).toMatchObject([
+    { type: "tool.started", payload: { tool_use_id: "toolu_123", tool_name: "Bash" } },
+  ]);
 });

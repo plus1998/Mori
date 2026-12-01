@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../../core/locale/app_localizations_ext.dart';
@@ -11,7 +12,10 @@ import '../../core/models/app_error.dart';
 import '../../core/models/conversation_v2_models.dart';
 import '../../core/models/git_models.dart';
 import '../../core/models/image_view_models.dart';
+import '../../core/models/multi_agents_models.dart';
 import '../../core/models/project_models.dart';
+import '../../core/models/plan_execution.dart';
+import '../../core/models/scheduling_models.dart';
 import '../../core/models/project_orchestration_settings.dart';
 import '../../core/models/thread_runtime_config.dart';
 import '../../core/models/thread_models.dart';
@@ -21,9 +25,11 @@ import '../../core/providers/thinking_display_provider.dart';
 import '../../core/storage/composer_model_preferences.dart';
 import '../../core/widgets/activity_feed_auto_read_listener.dart';
 import '../../core/widgets/composer_prompt_editing_controller.dart';
+import '../files/file_preview_page.dart';
 import '../../core/theme/eco_icons.dart';
 import '../../core/theme/eco_theme.dart';
 import '../../core/utils/conversation_v2_hash.dart';
+import '../../core/utils/composer_references.dart';
 import '../../core/utils/prompt_image_attachment.dart';
 import '../../core/utils/prompt_image_upload.dart';
 import '../../core/utils/thread_follow_up_ui.dart';
@@ -31,20 +37,26 @@ import '../../core/utils/thread_status.dart';
 import '../../core/platform/session_wake_lock.dart';
 import '../../core/widgets/eco_modal_sheet.dart';
 import '../../core/widgets/prompt_image_lightbox.dart';
+import '../../core/widgets/paced_stream_text.dart';
 import '../approvals/approval_sheets.dart';
 import '../approvals/bash_approval_panel.dart';
 import '../approvals/plan_approval_panel.dart';
 import '../composer/composer_dock_shell.dart';
+import '../composer/composer_controls.dart';
 import '../composer/composer_stack_card.dart';
+import '../composer/composer_runtime_config_provider.dart';
 import '../composer/follow_up_queue_bar.dart';
 import '../composer/session_composer.dart';
 import '../composer/workspace_changes_pill.dart';
 import '../projects/project_providers.dart';
+import '../scheduling/schedule_editor.dart';
 import 'activity_feed.dart';
 import 'activity_feed_scroll_coordinator.dart';
 import 'conversation_v2_activity_feed.dart';
 import '../../core/sync/conversation_v2_session.dart';
 import 'conversation_v2_projection.dart';
+import 'conversation_action_sheets.dart';
+import 'multi_agents_ui.dart';
 import 'projection_activity_feed.dart';
 import 'image_display_provider.dart';
 import 'image_display_floating_gallery.dart';
@@ -61,10 +73,12 @@ class ThreadSessionScreen extends ConsumerStatefulWidget {
     super.key,
     required this.threadId,
     this.initialDraft,
+    this.initialMessageId,
   });
 
   final String threadId;
   final ThreadSessionRouteExtra? initialDraft;
+  final String? initialMessageId;
 
   @override
   ConsumerState<ThreadSessionScreen> createState() =>
@@ -89,6 +103,7 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
   bool _stopBusy = false;
   bool _starting = false;
   var _coreKind = 'claude';
+  String? _acpAgentId;
   String? _runtimeConfigScope;
   int _landingConfigEpoch = 0;
   String? _editingFollowUpId;
@@ -97,6 +112,7 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
   String? _followUpEscalateBusyId;
   bool _followUpQueuePauseBusy = false;
   double _lastKeyboardInset = 0;
+  double _topBannerHeight = 0;
   String? _deferredComposerRestoreRevision;
 
   bool get _isLanding => widget.threadId == threadSessionNewPathSegment;
@@ -211,6 +227,7 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
 
   Future<ImageViewReadData> _loadImageDisplayArtifactBytes(
     String artifactId, {
+    bool thumbnail = false,
     void Function(int receivedBytes, int totalBytes)? onProgress,
   }) async {
     final rpc = ref.read(desktopRpcProvider);
@@ -219,7 +236,9 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
         ImageViewReadFailureCode.bridgeUnavailable,
       );
     }
-    return rpc.readImageDisplay(artifactId, onProgress: onProgress);
+    return thumbnail
+        ? rpc.readImageDisplayThumbnail(artifactId)
+        : rpc.readImageDisplay(artifactId, onProgress: onProgress);
   }
 
   void _revealImageDisplayGallery(String artifactId) {
@@ -528,6 +547,13 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
           )
         : null;
 
+    final multiAgentsAsync = ref.watch(multiAgentsSnapshotProvider);
+    final multiAgentsSnapshot =
+        multiAgentsAsync.valueOrNull ?? MultiAgentsSnapshot.empty;
+    final hasMultiAgentsBanner =
+        multiAgentsSnapshot.runsForSourceThread(widget.threadId).isNotEmpty ||
+        multiAgentsSnapshot.memberContextForThread(widget.threadId) != null;
+
     return PopScope(
       onPopInvokedWithResult: (didPop, result) {
         if (didPop) {
@@ -557,6 +583,28 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
                 ),
         ),
         body: ThreadSessionConversationLayout(
+          topBanner: hasMultiAgentsBanner
+              ? MultiAgentsSessionBanner(
+                  threadId: widget.threadId,
+                  snapshot: multiAgentsSnapshot,
+                  onOpenFlowSheet: (sourceThreadId, {initialRunId}) =>
+                      unawaited(
+                        showMultiAgentsFlowSheet(
+                          context,
+                          sourceThreadId: sourceThreadId,
+                          currentThreadId: widget.threadId,
+                          initialRunId: initialRunId,
+                          onNavigateThread: _navigateToMultiAgentsThread,
+                        ),
+                      ),
+                  onNavigateThread: _navigateToMultiAgentsThread,
+                )
+              : null,
+          onTopBannerHeightChanged: (height) {
+            if (mounted && (_topBannerHeight - height).abs() >= 0.5) {
+              setState(() => _topBannerHeight = height);
+            }
+          },
           floatingComposer: floatingComposer,
           floatingOverlayBuilder: imageDisplayArtifacts.isEmpty
               ? null
@@ -564,7 +612,22 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
                   artifacts: imageDisplayArtifacts,
                   controller: _imageDisplayGalleryController,
                   bottomInset: controlsBottomInset,
+                  loadThumbnail: (id) =>
+                      _loadImageDisplayArtifactBytes(id, thumbnail: true),
                   loadBytes: _loadImageDisplayArtifactBytes,
+                  onDeleteArtifact: (id) async {
+                    final rpc = ref.read(desktopRpcProvider);
+                    if (rpc == null) {
+                      throw StateError('Desktop is not connected');
+                    }
+                    try {
+                      await rpc.deleteImageDisplayArtifact(id);
+                    } finally {
+                      ref.invalidate(
+                        threadImageDisplayArtifactsProvider(widget.threadId),
+                      );
+                    }
+                  },
                 ),
           foreground: sessionContentBooting
               ? SessionContentBootLoading(
@@ -597,10 +660,12 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
                 )
               : _ThreadSessionFeedPane(
                   threadId: widget.threadId,
+                  targetMessageId: widget.initialMessageId,
                   scrollController: _scrollController,
                   scrollCoordinator: _scrollCoordinator,
                   isRunning: isRunning,
                   stopping: stopping,
+                  extraTopPadding: hasMultiAgentsBanner ? _topBannerHeight : 0,
                   feedBottomInset: feedBottomInset,
                   controlsBottomInset: controlsBottomInset,
                   onOpenImageDisplayArtifact: _revealImageDisplayGallery,
@@ -732,27 +797,88 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
                             key: ValueKey('plan-${pendingPlan.threadId}'),
                             plan: pendingPlan,
                             busy: _planActionBusy,
+                            modelControl: thread?.coreKind == 'acp'
+                                ? ComposerAcpModelControl(
+                                    runtimeConfig: runtimeConfig,
+                                    threadId: widget.threadId,
+                                    canEdit: !_planActionBusy,
+                                    coreKind: thread?.coreKind,
+                                    acpAgentId: thread?.acpAgentId,
+                                    onChanged: (config) =>
+                                        ref
+                                                .read(
+                                                  runtimeConfigProvider
+                                                      .notifier,
+                                                )
+                                                .state =
+                                            config,
+                                  )
+                                : ComposerDirectMainModelControl(
+                                    runtimeConfig: runtimeConfig,
+                                    threadId: widget.threadId,
+                                    workspacePath: workspacePath,
+                                    coreKind: thread?.coreKind,
+                                    canEdit: !_planActionBusy,
+                                    onChanged: (config) =>
+                                        ref
+                                                .read(
+                                                  runtimeConfigProvider
+                                                      .notifier,
+                                                )
+                                                .state =
+                                            config,
+                                  ),
                             failureMessage: planFailureMessage,
-                            onApprove: () async {
-                              setState(() => _planActionBusy = true);
-                              try {
-                                await _handlePlanApproval(approve: true);
-                              } finally {
-                                if (mounted) {
-                                  setState(() => _planActionBusy = false);
-                                }
-                              }
-                            },
-                            onDismiss: () async {
-                              setState(() => _planActionBusy = true);
-                              try {
-                                await _handlePlanApproval(approve: false);
-                              } finally {
-                                if (mounted) {
-                                  setState(() => _planActionBusy = false);
-                                }
-                              }
-                            },
+                            delegationAgents:
+                                const [
+                                  'claude',
+                                  'codex',
+                                  'pi',
+                                ].contains(thread?.coreKind)
+                                ? listPlanDelegationAgents(
+                                    thread
+                                        ?.runtimeConfig
+                                        ?.resolvedOrchestrationSnapshot,
+                                  )
+                                : const [],
+                            onApproveWithSubagent: (target) => _runPlanAction(
+                              () => _handlePlanApproval(
+                                approve: true,
+                                executionTarget: target,
+                              ),
+                            ),
+                            multiAgentsConfigs: multiAgentsSnapshot.configs,
+                            multiAgentsLoadError: multiAgentsAsync.hasError
+                                ? localizedAppError(
+                                    multiAgentsAsync.error!,
+                                    context.l10n,
+                                  )
+                                : null,
+                            onApproveWithMultiAgents:
+                                const [
+                                  'claude',
+                                  'codex',
+                                  'pi',
+                                ].contains(thread?.coreKind)
+                                ? (target) => _runPlanAction(
+                                    () => _handlePlanApproval(
+                                      approve: true,
+                                      executionTarget: target,
+                                    ),
+                                  )
+                                : null,
+                            onScheduleExecution: () => _runPlanAction(
+                              () => _schedulePlanExecution(pendingPlan),
+                            ),
+                            onStartNewSession: () => _runPlanAction(
+                              () => _startPlanExecution(pendingPlan),
+                            ),
+                            onApprove: () => _runPlanAction(
+                              () => _handlePlanApproval(approve: true),
+                            ),
+                            onDismiss: () => _runPlanAction(
+                              () => _handlePlanApproval(approve: false),
+                            ),
                           )
                         : showClarification
                         ? ClarificationDockPanel(
@@ -813,10 +939,12 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
                             threadStatus: thread?.status,
                             workspacePath: workspacePath,
                             coreKind: thread?.coreKind,
+                            acpAgentId: thread?.acpAgentId,
                             hostUiFeatures:
                                 thread?.hostUiFeatures ??
                                 AcpHostUiFeatures.showAll,
                             onPickImage: _pickImage,
+                            onPickFile: _pickFile,
                             onRemoveAttachment: (index) =>
                                 setState(() => _attachments.removeAt(index)),
                             onSend: () => _sendMessage(runtimeConfig),
@@ -866,7 +994,7 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
     final projectOrchestration = workspacePath.isEmpty
         ? const AsyncValue<ProjectOrchestrationSettingsSnapshot?>.data(null)
         : ref.watch(projectOrchestrationSettingsProvider(workspacePath));
-    final runtimeConfig =
+    final draftRuntimeConfig =
         ref.watch(runtimeConfigProvider) ??
         (projectOrchestration.hasValue
             ? buildDefaultRuntimeConfig(
@@ -876,6 +1004,7 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
                 orchestrationSelection:
                     projectOrchestration.valueOrNull?.orchestrationSelection,
                 coreKind: _coreKind,
+                acpAgentId: _coreKind == 'acp' ? _acpAgentId : null,
               )
             : ThreadRuntimeConfig(
                 subagentEnabled: defaultSubagentAvailability(),
@@ -884,6 +1013,16 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
                   workflow.valueOrNull?.defaultBashReviewMode,
                 ),
               ));
+    final runtimeConfig =
+        ref
+            .watch(
+              newThreadComposerRuntimeConfigProvider((
+                runtimeConfig: draftRuntimeConfig,
+                workspacePath: workspacePath,
+              )),
+            )
+            .valueOrNull ??
+        draftRuntimeConfig;
     final gitStatusAsync = workspacePath.isNotEmpty
         ? ref.watch(gitStatusProvider(workspacePath))
         : const AsyncValue<GitWorkingTreeStatus?>.data(null);
@@ -991,8 +1130,11 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
                             inputHint: composerLandingPlaceholder(context.l10n),
                             workspacePath: workspacePath,
                             coreKind: _coreKind,
+                            acpAgentId: _coreKind == 'acp' ? _acpAgentId : null,
                             onCoreKindChanged: _handleLandingCoreKindChanged,
+                            onHarnessChanged: _handleLandingHarnessChanged,
                             onPickImage: _pickImage,
+                            onPickFile: _pickFile,
                             onRemoveAttachment: (index) =>
                                 setState(() => _attachments.removeAt(index)),
                             onSend: _startNewThread,
@@ -1005,8 +1147,26 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
                             },
                             onStop: () {},
                             onRuntimeConfigChanged: (config) {
+                              final previous = ref.read(runtimeConfigProvider);
                               ref.read(runtimeConfigProvider.notifier).state =
                                   config;
+                              if (_coreKind == 'acp' &&
+                                  _acpAgentId == 'antigravity' &&
+                                  config.antigravityAccountId !=
+                                      previous?.antigravityAccountId &&
+                                  config.antigravityAccountId
+                                          ?.trim()
+                                          .isNotEmpty ==
+                                      true) {
+                                unawaited(
+                                  _saveDefaultHarness(
+                                    'acp',
+                                    acpAgentId: 'antigravity',
+                                    antigravityAccountId:
+                                        config.antigravityAccountId!.trim(),
+                                  ),
+                                );
+                              }
                             },
                           ),
                         ),
@@ -1038,13 +1198,24 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
           );
     if (!mounted || _runtimeConfigScope != scope) return;
     _coreKind = workflow?.defaultCoreKind ?? 'claude';
-    final defaults = buildDefaultRuntimeConfig(
+    _acpAgentId = _coreKind == 'acp' ? workflow?.defaultAcpAgentId : null;
+    var defaults = buildDefaultRuntimeConfig(
       modelSettings: modelSettings,
       workflow: workflow,
       mcpServers: mcpSettings?.servers,
       orchestrationSelection: projectOrchestration?.orchestrationSelection,
       coreKind: _coreKind,
+      acpAgentId: _acpAgentId,
     );
+    if (_coreKind == 'acp' &&
+        _acpAgentId == 'antigravity' &&
+        (defaults.antigravityAccountId?.trim().isEmpty ?? true)) {
+      final accountId = await _resolveFirstConnectedAntigravityAccountId();
+      if (!mounted || epoch != _landingConfigEpoch) return;
+      if (accountId != null) {
+        defaults = defaults.copyWith(antigravityAccountId: accountId);
+      }
+    }
     final restored = await _restoreLandingModel(
       defaults,
       desktopId: currentDesktopId,
@@ -1053,6 +1224,20 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
     );
     if (!mounted || epoch != _landingConfigEpoch) return;
     ref.read(runtimeConfigProvider.notifier).state = restored;
+  }
+
+  Future<String?> _resolveFirstConnectedAntigravityAccountId() async {
+    try {
+      final accounts = await ref.read(antigravityAccountsProvider.future);
+      for (final account in accounts) {
+        if (account.connected) {
+          return account.id;
+        }
+      }
+    } catch (_) {
+      // Account list errors are surfaced when opening the Antigravity picker.
+    }
+    return null;
   }
 
   Future<ThreadRuntimeConfigInput> _restoreLandingModel(
@@ -1077,7 +1262,13 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
     }
   }
 
-  Future<void> _handleLandingCoreKindChanged(String coreKind) async {
+  Future<void> _handleLandingCoreKindChanged(String coreKind) =>
+      _handleLandingHarnessChanged(coreKind, null);
+
+  Future<void> _handleLandingHarnessChanged(
+    String coreKind,
+    String? acpAgentId,
+  ) async {
     final epoch = ++_landingConfigEpoch;
     final current = ref.read(runtimeConfigProvider);
     final modelSettings = ref.read(modelSettingsProvider).valueOrNull;
@@ -1089,11 +1280,39 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
         : ref
               .read(projectOrchestrationSettingsProvider(workspacePath))
               .valueOrNull;
+    final normalizedAcpAgentId = coreKind == 'acp'
+        ? (acpAgentId == 'antigravity' ? 'antigravity' : 'cursor')
+        : null;
+    String? antigravityAccountId;
+    if (coreKind == 'acp' && normalizedAcpAgentId == 'antigravity') {
+      final currentAccountId = current?.antigravityAccountId?.trim();
+      final workflowAccountId = workflow?.defaultAntigravityAccountId?.trim();
+      antigravityAccountId =
+          (currentAccountId != null && currentAccountId.isNotEmpty)
+          ? currentAccountId
+          : (workflowAccountId != null && workflowAccountId.isNotEmpty)
+          ? workflowAccountId
+          : await _resolveFirstConnectedAntigravityAccountId();
+      if (!mounted || epoch != _landingConfigEpoch) return;
+    }
+    final keepAntigravitySelection =
+        antigravityAccountId != null &&
+        current?.antigravityAccountId?.trim() == antigravityAccountId;
     final next = coreKind == 'acp'
         ? buildAcpRuntimeConfig(
             workflow: workflow,
+            acpAgentId: normalizedAcpAgentId,
             cursorModelId: current?.cursorModelId,
-            sessionMode: current?.sessionMode,
+            antigravityAccountId: antigravityAccountId,
+            antigravityModelId: keepAntigravitySelection
+                ? current?.antigravityModelId
+                : null,
+            antigravityThinkingLevel: keepAntigravitySelection
+                ? current?.antigravityThinkingLevel
+                : null,
+            sessionMode: normalizedAcpAgentId == 'antigravity'
+                ? (current?.sessionMode == 'plan' ? 'plan' : 'agent')
+                : current?.sessionMode,
             bashReviewMode: current?.bashReviewMode,
             subagentEnabled: current?.subagentEnabled,
             auxiliaryModel: current?.auxiliaryModel,
@@ -1118,11 +1337,26 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
     );
     if (!mounted || epoch != _landingConfigEpoch) return;
     ref.read(runtimeConfigProvider.notifier).state = restored;
-    setState(() => _coreKind = coreKind);
-    unawaited(_saveDefaultCoreKind(coreKind));
+    setState(() {
+      _coreKind = coreKind;
+      _acpAgentId = normalizedAcpAgentId;
+    });
+    unawaited(
+      _saveDefaultHarness(
+        coreKind,
+        acpAgentId: normalizedAcpAgentId,
+        antigravityAccountId: normalizedAcpAgentId == 'antigravity'
+            ? restored.antigravityAccountId
+            : null,
+      ),
+    );
   }
 
-  Future<void> _saveDefaultCoreKind(String coreKind) async {
+  Future<void> _saveDefaultHarness(
+    String coreKind, {
+    String? acpAgentId,
+    String? antigravityAccountId,
+  }) async {
     final rpc = ref.read(desktopRpcProvider);
     final workflow = ref.read(workflowSettingsProvider).valueOrNull;
     if (rpc == null || workflow == null) return;
@@ -1131,6 +1365,9 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
         WorkflowSettingsSnapshot(
           sessionMode: workflow.sessionMode,
           defaultCoreKind: coreKind,
+          defaultAcpAgentId: acpAgentId ?? workflow.defaultAcpAgentId,
+          defaultAntigravityAccountId:
+              antigravityAccountId ?? workflow.defaultAntigravityAccountId,
           acpCursorModelId: workflow.acpCursorModelId,
           showBilling: workflow.showBilling,
           defaultBashReviewMode: workflow.defaultBashReviewMode,
@@ -1165,11 +1402,15 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
       modelSettings,
       runtimeConfig,
       coreKind: _coreKind,
+      acpAgentId: _coreKind == 'acp' ? _acpAgentId : null,
     )) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(context.l10n.commonNotConfigured)),
-        );
+        final message = _coreKind == 'acp' && _acpAgentId == 'antigravity'
+            ? context.l10n.composerMainModelPickerSelectAccount
+            : context.l10n.commonNotConfigured;
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(message)));
       }
       return;
     }
@@ -1177,7 +1418,12 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
     setState(() => _starting = true);
     try {
       final sendRuntimeConfig = downgradeApprovalDependentFeatures(
-        runtimeConfig,
+        await ref.read(
+          newThreadComposerRuntimeConfigProvider((
+            runtimeConfig: runtimeConfig,
+            workspacePath: workspacePath,
+          )).future,
+        ),
       );
       if (sendRuntimeConfig.bashReviewMode != runtimeConfig.bashReviewMode) {
         ref.read(runtimeConfigProvider.notifier).state = sendRuntimeConfig;
@@ -1204,10 +1450,17 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
                 });
               },
             );
+      final planId = widget.initialDraft?.planExecutionId;
+      final hasPlanReference =
+          planId != null &&
+          parseComposerPrompt(
+            prompt,
+          ).any((part) => part.kind == 'plan' && part.id == planId);
       final thread = await rpc.startThread(
         workspacePath: workspacePath,
         prompt: prompt,
         coreKind: _coreKind,
+        planExecutionId: hasPlanReference ? planId : null,
         attachments: stagedAttachments,
         runtimeConfig: sendRuntimeConfig,
       );
@@ -1254,6 +1507,50 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
     setState(() {
       _attachments.add(attachment);
     });
+  }
+
+  Future<void> _pickFile() async {
+    final rpc = ref.read(desktopRpcProvider);
+    if (rpc == null) return;
+    try {
+      final result = await FilePicker.pickFiles(
+        type: FileType.any,
+        allowMultiple: false,
+        withData: false,
+      );
+      if (result == null || result.files.isEmpty) return;
+      final selected = result.files.single;
+      final sourcePath = selected.path?.trim();
+      if (sourcePath == null || sourcePath.isEmpty) {
+        throw StateError(
+          'The selected file did not provide a temporary local path.',
+        );
+      }
+      final uploaded = await rpc.uploadComposerFile(
+        sourcePath: sourcePath,
+        fileName: selected.name,
+      );
+      if (!mounted) return;
+      final current = _promptController.value;
+      final separator = current.text.trim().isEmpty ? '' : '\n';
+      final insertion = '$separator${uploaded.path}';
+      final offset = current.selection.isValid
+          ? current.selection.end
+          : current.text.length;
+      final nextText = current.text.replaceRange(offset, offset, insertion);
+      _promptController.value = current.copyWith(
+        text: nextText,
+        selection: TextSelection.collapsed(offset: offset + insertion.length),
+        composing: TextRange.empty,
+      );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(context.l10n.composerFilePickFailed(error.toString())),
+        ),
+      );
+    }
   }
 
   Future<void> _submitClarification(
@@ -1624,7 +1921,12 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
         setState(() => _sendBusy = true);
         try {
           final sendRuntimeConfig = downgradeApprovalDependentFeatures(
-            runtimeConfig,
+            await ref.read(
+              effectiveComposerRuntimeConfigProvider((
+                runtimeConfig: runtimeConfig,
+                workspacePath: thread?.workspacePath ?? '',
+              )).future,
+            ),
           );
           if (sendRuntimeConfig.bashReviewMode !=
               runtimeConfig.bashReviewMode) {
@@ -1720,33 +2022,114 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
     }
   }
 
-  Future<void> _handlePlanApproval({required bool approve}) async {
+  Future<void> _runPlanAction(Future<void> Function() action) async {
+    if (_planActionBusy) return;
+    setState(() => _planActionBusy = true);
     try {
-      final v2 = ref.read(conversationV2SessionProvider(widget.threadId));
-      if (v2.syncState != ConversationV2SyncState.uninitialized) {
-        final notifier = ref.read(
-          conversationV2SessionProvider(widget.threadId).notifier,
-        );
-        if (approve) {
-          await notifier.approvePlan();
-        } else {
-          await notifier.dismissPlan();
-        }
-      } else {
-        final notifier = ref.read(
-          threadSessionProvider(widget.threadId).notifier,
-        );
-        if (approve) {
-          await notifier.approvePlan();
-        } else {
-          await notifier.dismissPlan();
-        }
-      }
+      await action();
     } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(error.toString())));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(localizedAppError(error, context.l10n))),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _planActionBusy = false);
+    }
+  }
+
+  Future<void> _schedulePlanExecution(ThreadPendingPlan plan) async {
+    final rpc = ref.read(desktopRpcProvider);
+    if (rpc == null) throw StateError('Desktop is not connected.');
+    final head = await rpc.conversationV2Head(plan.threadId);
+    final current = await rpc.getPendingPlan(plan.threadId);
+    if (current == null ||
+        current.referenceId != plan.referenceId ||
+        current.plan != plan.plan ||
+        current.analysis != plan.analysis ||
+        current.userPrompt != plan.userPrompt) {
+      if (mounted) throw StateError(context.l10n.approvalPlanChanged);
+      return;
+    }
+    if (!mounted) return;
+    await showScheduleEditor(
+      context,
+      threadId: plan.threadId,
+      initialPrompt: plan.plan,
+      planApproval: ScheduledPlanApproval(
+        expectedHistoryRevision: head.historyRevision,
+      ),
+    );
+  }
+
+  Future<void> _startPlanExecution(ThreadPendingPlan plan) async {
+    final rpc = ref.read(desktopRpcProvider);
+    if (rpc == null) throw StateError('Desktop is not connected.');
+    final current = await rpc.getPendingPlan(plan.threadId);
+    final source = await rpc.getThread(plan.threadId);
+    if (!mounted) return;
+    if (current?.referenceId == null ||
+        current!.version == null ||
+        current.referenceId != plan.referenceId ||
+        current.plan != plan.plan ||
+        current.analysis != plan.analysis ||
+        current.userPrompt != plan.userPrompt ||
+        source == null) {
+      throw StateError(context.l10n.approvalPlanChanged);
+    }
+    final prompt = composerReferenceToken(
+      kind: 'plan',
+      id: current.referenceId!,
+      label: context.l10n.approvalPlanReferenceLabel(current.version!),
+      detail: source.title,
+    );
+    await ref
+        .read(selectedProjectPathProvider.notifier)
+        .select(current.workspacePath);
+    if (!mounted) return;
+    context.push(
+      '/threads/new',
+      extra: ThreadSessionRouteExtra(
+        prompt: prompt,
+        planExecutionId: current.referenceId,
+      ),
+    );
+  }
+
+  Future<void> _handlePlanApproval({
+    required bool approve,
+    PlanExecutionTarget? executionTarget,
+  }) async {
+    final v2 = ref.read(conversationV2SessionProvider(widget.threadId));
+    if (v2.syncState != ConversationV2SyncState.uninitialized) {
+      final notifier = ref.read(
+        conversationV2SessionProvider(widget.threadId).notifier,
+      );
+      if (approve) {
+        await notifier.approvePlan(executionTarget: executionTarget);
+      } else {
+        await notifier.dismissPlan();
+      }
+    } else {
+      final notifier = ref.read(
+        threadSessionProvider(widget.threadId).notifier,
+      );
+      if (approve) {
+        await notifier.approvePlan(executionTarget: executionTarget);
+      } else {
+        await notifier.dismissPlan();
+      }
+    }
+  }
+  Future<void> _navigateToMultiAgentsThread(String targetThreadId) async {
+    if (targetThreadId == widget.threadId) return;
+    try {
+      await openExistingConversation(context, ref, targetThreadId);
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(localizedAppError(error, context.l10n))),
+        );
       }
     }
   }
@@ -1755,20 +2138,24 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
 class _ThreadSessionFeedPane extends ConsumerWidget {
   const _ThreadSessionFeedPane({
     required this.threadId,
+    this.targetMessageId,
     required this.scrollController,
     required this.scrollCoordinator,
     required this.isRunning,
     required this.stopping,
+    this.extraTopPadding = 0,
     required this.feedBottomInset,
     required this.controlsBottomInset,
     this.onOpenImageDisplayArtifact,
   });
 
   final String threadId;
+  final String? targetMessageId;
   final ScrollController scrollController;
   final ActivityFeedScrollCoordinator scrollCoordinator;
   final bool isRunning;
   final bool stopping;
+  final double extraTopPadding;
   final double feedBottomInset;
   final double controlsBottomInset;
   final ValueChanged<String>? onOpenImageDisplayArtifact;
@@ -1780,10 +2167,12 @@ class _ThreadSessionFeedPane extends ConsumerWidget {
       children: [
         _ActivityFeedView(
           threadId: threadId,
+          targetMessageId: targetMessageId,
           scrollController: scrollController,
           scrollCoordinator: scrollCoordinator,
           isRunning: isRunning,
           stopping: stopping,
+          extraTopPadding: extraTopPadding,
           feedBottomInset: feedBottomInset,
           controlsBottomInset: controlsBottomInset,
           onOpenImageDisplayArtifact: onOpenImageDisplayArtifact,
@@ -1804,20 +2193,24 @@ class _ThreadFeedCaches {
 class _ActivityFeedView extends ConsumerWidget {
   const _ActivityFeedView({
     required this.threadId,
+    this.targetMessageId,
     required this.scrollController,
     required this.scrollCoordinator,
     required this.isRunning,
     required this.stopping,
+    this.extraTopPadding = 0,
     required this.feedBottomInset,
     required this.controlsBottomInset,
     this.onOpenImageDisplayArtifact,
   });
 
   final String threadId;
+  final String? targetMessageId;
   final ScrollController scrollController;
   final ActivityFeedScrollCoordinator scrollCoordinator;
   final bool isRunning;
   final bool stopping;
+  final double extraTopPadding;
   final double feedBottomInset;
   final double controlsBottomInset;
   final ValueChanged<String>? onOpenImageDisplayArtifact;
@@ -1910,13 +2303,14 @@ class _ActivityFeedView extends ConsumerWidget {
       );
     }
 
-    return ActivityFeedAutoReadListener(
+    final feed = ActivityFeedAutoReadListener(
       threadId: threadId,
       running: isRunning,
       ready: conversationV2.syncState == ConversationV2SyncState.live,
       entries: displayFeedEntries,
       child: ActivityFeedList(
         entries: displayFeedEntries,
+        targetMessageId: targetMessageId,
         scrollController: scrollController,
         scrollCoordinator: scrollCoordinator,
         themeSource: themeSource,
@@ -1929,7 +2323,7 @@ class _ActivityFeedView extends ConsumerWidget {
         scrollJumpBottomInset: controlsBottomInset,
         padding: EdgeInsets.fromLTRB(
           threadSessionFeedHorizontalPadding,
-          sessionContentTopPadding(context),
+          sessionContentTopPadding(context) + extraTopPadding,
           threadSessionFeedHorizontalPadding,
           feedBottomInset,
         ),
@@ -1952,6 +2346,39 @@ class _ActivityFeedView extends ConsumerWidget {
         loadPromptImage: (attachment) =>
             _loadPromptImageForThread(ref, threadId, attachment),
         onOpenImageDisplayArtifact: onOpenImageDisplayArtifact,
+        onForkUserMessage:
+            !isRunning &&
+                !stopping &&
+                const ['claude', 'codex', 'pi'].contains(threadCoreKind)
+            ? (target, clientCommandId) async {
+                final rpc = ref.read(desktopRpcProvider);
+                if (rpc == null) throw StateError('Desktop is not connected');
+                final principal = ref
+                    .read(credentialsProvider)
+                    .valueOrNull
+                    ?.userId;
+                if (principal == null || principal.isEmpty) {
+                  throw StateError('A signed-in principal is required');
+                }
+                final fork = await rpc.forkThreadFromMessage(
+                  principalId: principal,
+                  clientCommandId: clientCommandId,
+                  threadId: threadId,
+                  activityLineId: target.activityLineId,
+                  expectedHistoryRevision: conversationV2.historyRevision,
+                );
+                ref.read(threadListProvider.notifier).upsertThread(fork.thread);
+                if (context.mounted) {
+                  context.push(
+                    '/threads/${fork.thread.id}',
+                    extra: ThreadSessionRouteExtra(
+                      prompt: fork.prompt,
+                      attachments: fork.attachments,
+                    ),
+                  );
+                }
+              }
+            : null,
         onLoadUserMessageEdit: (activityLineId) async {
           final rpc = ref.read(desktopRpcProvider);
           if (rpc == null) {
@@ -2111,10 +2538,20 @@ class _ActivityFeedView extends ConsumerWidget {
               }
             : null,
         hasEarlier: conversationV2.hasOlder,
+        historyPageToken: conversationV2.historyCursor,
+        onLoadEarlierError: (error) =>
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text(localizedAppError(error, context.l10n))),
+            ),
         onLoadEarlier: () => ref
             .read(conversationV2SessionProvider(threadId).notifier)
             .loadOlder(),
       ),
+    );
+    return ConversationFileLinks(
+      threadId: threadId,
+      rpc: ref.watch(desktopRpcProvider),
+      child: BatchedStreamUpdates(child: feed),
     );
   }
 }

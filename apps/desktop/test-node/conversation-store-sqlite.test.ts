@@ -117,22 +117,12 @@ test("Node SQLite remembers MCP switches independently for each project", async 
   assert.deepEqual(store.get(projectB).enabledByServer, { github: false, browser: true });
 });
 
-test("Node SQLite stores independent orchestration resources and deletes them independently", async (t) => {
+test("Node SQLite stores prompts and subagent orchestrations independently", async (t) => {
   const directory = await createTestDirectory(t, "eco-node-orchestration-store-");
   const databasePath = path.join(directory, "eco-coding.sqlite");
   const store = await createAgentOrchestrationStore(databasePath);
   const updatedAt = "2026-01-01T00:00:00.000Z";
 
-  store.saveMainAgentConfig({
-    id: "main_1",
-    name: "Main",
-    agentKey: "main",
-    modelRef: { providerId: "provider_1", modelId: "model_1" },
-    tools: { allowed: [], disallowed: [] },
-    skills: [],
-    source: "user",
-    updatedAt,
-  });
   store.saveMainAgentPrompt({
     id: "prompt_1",
     name: "Prompt",
@@ -150,23 +140,8 @@ test("Node SQLite stores independent orchestration resources and deletes them in
     updatedAt,
   });
 
-  const selection = {
-    mainAgentConfigId: "main_1",
-    mainPrompt: { mode: "custom_append" as const, promptId: "prompt_1" },
-    subagents: { mode: "orchestration" as const, orchestrationId: "subagents_1" },
-  };
-  assert.equal(store.listMainAgentConfigs().length, 1);
   assert.equal(store.listMainAgentPrompts().length, 1);
   assert.equal(store.listSubagentOrchestrations().length, 1);
-  // Deleting a resource is no longer refused when a remembered default selection points at
-  // it: the callers clear that reference first and then delete. Both halves are asserted —
-  // the clearing in workflow-settings-store.test.ts, the deletion here.
-  assert.equal(selection.mainAgentConfigId, "main_1");
-  assert.equal(store.deleteMainAgentConfig("main_1"), undefined);
-  assert.deepEqual(
-    store.listMainAgentConfigs().map((config) => config.id),
-    [],
-  );
   assert.deepEqual(
     store.listMainAgentPrompts().map((prompt) => prompt.id),
     ["prompt_1"],
@@ -184,10 +159,8 @@ test("Node SQLite stores independent orchestration resources and deletes them in
     updatedAt,
   });
 
-  store.deleteMainAgentConfig("main_1");
   store.deleteMainAgentPrompt("prompt_1");
   store.deleteSubagentOrchestration("subagents_1");
-  assert.deepEqual(store.listMainAgentConfigs(), []);
   assert.deepEqual(store.listMainAgentPrompts(), []);
   assert.deepEqual(store.listSubagentOrchestrations(), []);
 
@@ -199,8 +172,8 @@ test("Node SQLite stores independent orchestration resources and deletes them in
     .map((row) => (row as { name: string }).name);
   assert.deepEqual(tables, [
     "agent_templates",
-    "main_agent_configs",
     "main_agent_prompts",
+    "schema_migrations",
     "subagent_orchestrations",
   ]);
 });
@@ -871,6 +844,39 @@ test("Node SQLite claims queued follow-ups one at a time by default", async (t) 
   );
   assert.equal(store.getThreadFollowUp("thr_followup_queue", first.id)?.status, "delivered");
   assert.equal(store.getThreadFollowUp("thr_followup_queue", second.id)?.status, "queued");
+});
+
+test("existing databases migrate the WeChat follow column in both storage modes", async (t) => {
+  const directory = await createTestDirectory(t, "eco-node-wechat-follow-migration-");
+  for (const mode of ["v2_only", "legacy_compat"] as const) {
+    const databasePath = path.join(directory, `${mode}.sqlite`);
+    const store = await createConversationStore(databasePath, { freshStorageMode: mode, requiredStorageMode: mode });
+    store.saveThread({
+      id: `thread_${mode}`,
+      title: "Existing conversation",
+      prompt: "hello",
+      workspacePath: directory,
+      status: "completed",
+      message: "done",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    });
+    (store as unknown as { db: DatabaseSync }).db.close();
+
+    const oldDatabase = new DatabaseSync(databasePath);
+    oldDatabase.exec("ALTER TABLE threads DROP COLUMN wechat_follow_enabled");
+    oldDatabase.close();
+
+    const migrated = await createConversationStore(databasePath, { requiredStorageMode: mode });
+    assert.equal(migrated.listThreads()[0]?.title, "Existing conversation");
+    assert.equal(migrated.getThread(`thread_${mode}`)?.wechatFollowEnabled, undefined);
+    assert.equal(migrated.setThreadWechatFollow(`thread_${mode}`, true)?.wechatFollowEnabled, true);
+    (migrated as unknown as { db: DatabaseSync }).db.close();
+
+    const reopened = await createConversationStore(databasePath, { requiredStorageMode: mode });
+    assert.equal(reopened.listThreads()[0]?.wechatFollowEnabled, true);
+    (reopened as unknown as { db: DatabaseSync }).db.close();
+  }
 });
 
 test("Node SQLite migrates the legacy thread activity schema", async (t) => {
@@ -1817,6 +1823,8 @@ test("V2-only reopen migrates and retires a recreated legacy pending-plan table"
   t.after(() => (reopened as unknown as { db: DatabaseSync }).db.close());
 
   assert.deepEqual(reopened.getPendingPlan(threadId), {
+    referenceId: "plan_thr_v2_only_pending_plan_reopen_4680065601b9a580003e274ddb2ce71bf413da4b91e63031cf4e77927b43b824",
+    version: 1,
     threadId,
     userPrompt: "reopen prompt",
     analysis: "reopen analysis",
@@ -2017,6 +2025,8 @@ test("cutover migrates pending plans from an older schema without optional colum
 
   store.switchToV2OnlyStorage();
   assert.deepEqual(store.getPendingPlan(threadId), {
+    referenceId: "plan_thr_pending_plan_old_schema_9adadde33003b800c9fcf18f23b817e7781638280a7642968a2050c164be86bb",
+    version: 1,
     threadId,
     userPrompt: "hello",
     analysis: "legacy analysis",
@@ -2094,6 +2104,8 @@ test("Node SQLite enforces the V2-only storage boundary after an atomic cutover"
   assert.deepEqual(
     { ...migratedPendingPlan, createdAt: undefined },
     {
+      referenceId: "plan_thr_v2_only_cutover_808bb999ae22449b09bc830edd7cda24a8ce25786a8f44a6ff3646b81cb203b6",
+      version: 1,
       threadId,
       userPrompt: "hello",
       analysis: "The request is ready.",

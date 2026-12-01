@@ -3,6 +3,7 @@ import { createElement } from "react";
 import { i18n } from "../src/renderer/i18n";
 import {
   coreDisplayName,
+  coreIconSrc,
   runtimeCoreOptions,
   SidebarCoreSelector,
   visibleCoreOptions,
@@ -21,6 +22,7 @@ function renderSelector(locale: AppLocale, locked: boolean): string {
       onChange: () => undefined,
       onOpenSearch: () => undefined,
       onSelectAttentionThread: () => undefined,
+      onDismissAttentionItems: () => undefined,
     }),
     locale,
   );
@@ -58,6 +60,7 @@ test("open menu partitions Harnesses and ACP as matching lists", () => {
       onChange: () => undefined,
       onOpenSearch: () => undefined,
       onSelectAttentionThread: () => undefined,
+      onDismissAttentionItems: () => undefined,
     }),
     "zh-CN",
   );
@@ -94,6 +97,7 @@ test("ACP Cursor row stays selectable when last probe failed", () => {
       onChange: () => undefined,
       onOpenSearch: () => undefined,
       onSelectAttentionThread: () => undefined,
+      onDismissAttentionItems: () => undefined,
     }),
     "zh-CN",
   );
@@ -122,6 +126,7 @@ test("locked ACP thread heading shows ACP tag when acpCoreVisible is false", asy
         onChange: () => undefined,
         onOpenSearch: () => undefined,
         onSelectAttentionThread: () => undefined,
+        onDismissAttentionItems: () => undefined,
       }),
       "zh-CN",
     );
@@ -142,6 +147,10 @@ test("Core display names match the product labels in both locales", async () => 
   try {
     expect(coreDisplayName("codex")).toBe("Codex");
     expect(coreDisplayName("claude")).toBe("Claude Code");
+    expect(coreDisplayName("acp", "cursor")).toBe("Cursor");
+    expect(coreDisplayName("acp", "antigravity")).toBe("Antigravity");
+    expect(coreIconSrc("acp", "cursor")).toBe("./agent-icons/cursor.ico");
+    expect(coreIconSrc("acp", "antigravity")).toBe("./agent-icons/gemini.png");
 
     await i18n.changeLanguage("zh-CN");
     expect(coreDisplayName(undefined)).toBe("Harness 未知");
@@ -199,6 +208,7 @@ test("attention badge appears when items are present", () => {
       onChange: () => undefined,
       onOpenSearch: () => undefined,
       onSelectAttentionThread: () => undefined,
+      onDismissAttentionItems: () => undefined,
     }),
     "zh-CN",
   );

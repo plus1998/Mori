@@ -1,7 +1,9 @@
-import { isEcoImageViewToolName } from "@eco/runtime/eco-image-view-names";
+import { isEcoImageViewToolName } from "@eco/runtime/mori-image-view-names";
+import { normalizeStoredMoriMcpName } from "@eco/shared";
 import { createToolOutputPreview } from "@eco/runtime/tool-output-preview";
 import {
   parseThreadRunCodemodeMetadata,
+  parseThreadRunImageGenerationMetadata,
   parseThreadRunImageViewMetadata,
   type ThreadRunCodemodeMetadata,
   type ThreadRunToolMetadata,
@@ -15,7 +17,9 @@ import {
  */
 export function keepsOutputPreview(name: string): boolean {
   return (
-    name === "Bash" || isEcoImageViewToolName(name) || name.trim().toLowerCase() === PI_CODEMODE_TOOL_NAME
+    name === "Bash" ||
+    isEcoImageViewToolName(normalizeStoredMoriMcpName(name)) ||
+    name.trim().toLowerCase() === PI_CODEMODE_TOOL_NAME
   );
 }
 
@@ -83,6 +87,7 @@ export function projectThreadRunToolMetadata(
       ? createToolOutputPreview(tool.outputPreview)
       : undefined;
   const imageView = parseThreadRunImageViewMetadata(tool.imageView);
+  const imageGeneration = parseThreadRunImageGenerationMetadata(tool.imageGeneration);
   const codemode = parseThreadRunCodemodeMetadata(tool.codemode);
   const projected = {
     name,
@@ -108,9 +113,11 @@ export function projectThreadRunToolMetadata(
     ...(tool.grepTarget && { grepTarget: tool.grepTarget }),
     ...(tool.webSearch && { webSearch: projectWebSearchMetadata(tool.webSearch) }),
     ...(imageView && { imageView }),
+    ...(imageGeneration && { imageGeneration }),
     ...(tool.imageDisplay?.artifactId.trim() && {
       imageDisplay: {
         artifactId: tool.imageDisplay.artifactId.trim(),
+        ...(tool.imageDisplay.mimeType ? { mimeType: tool.imageDisplay.mimeType } : {}),
         ...(tool.imageDisplay.title?.trim() ? { title: tool.imageDisplay.title.trim() } : {}),
       },
     }),
@@ -126,6 +133,9 @@ export function projectThreadRunToolMetadata(
       }),
     ...(tool.mcpDiscovery?.kind === "search" && { mcpDiscovery: { kind: "search" as const } }),
     ...(tool.parentToolCallId?.trim() && { parentToolCallId: tool.parentToolCallId.trim() }),
+    ...(tool.subagentConversationId?.trim() && {
+      subagentConversationId: tool.subagentConversationId.trim(),
+    }),
     ...(codemode && { codemode }),
     ...(tool.sendMessage && { sendMessage: tool.sendMessage }),
   };

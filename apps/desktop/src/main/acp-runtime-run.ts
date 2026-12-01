@@ -3,18 +3,27 @@ import {
   AcpAgentDriver,
   type AcpAskQuestionHandler,
   type AcpCreatePlanHandler,
+  type AcpDriverProcessSnapshot,
+  type AcpElicitationHandler,
   type AcpMcpServer,
+  type AcpMidTurnSteerResult,
   type AcpPermissionHandler,
   type AgentEvent,
   isAcpProviderExhaustionMessage,
   killTrackedCursorAcpProcesses,
 } from "@eco/runtime";
-import type { CoreKind } from "@eco/runtime/core-runtime";
+import type { AcpAgentId, CoreKind } from "@eco/runtime/core-runtime";
 import { definedProps } from "@eco/shared";
 import type { WorktreePlan } from "@eco/workspace";
-import type { PromptImageAttachment, ThreadSummary, WorkspaceInfo } from "../shared/ipc";
+import {
+  ACP_PROCESS_IDLE_TIMEOUT_MS,
+  type PromptImageAttachment,
+  type ThreadSummary,
+  type WorkspaceInfo,
+} from "../shared/ipc";
 import type { ActiveRunRuntimeStateInput } from "./active-run-runtime-state";
 import type { PreparedConversationCommandDispatch } from "./conversation-command-dispatch";
+import type { AccountProxyRoute } from "./cursor-account-proxy";
 import type { RequestAttemptResult } from "./request-retry";
 import { resolveAcpThreadAgentId } from "./resolve-acp-thread-agent-id";
 import {
@@ -41,7 +50,7 @@ export interface AcpRuntimeOrchestrationDeps {
   requireThreadCore: (thread: Pick<ThreadSummary, "id" | "coreKind">, expected: CoreKind, op: string) => void;
   resolveSessionMode: (runtimeConfig: ThreadSummary["runtimeConfig"]) => "agent" | "plan" | "ask";
   startActiveRun: (threadId: string, run: ActiveRunRuntimeStateInput) => void;
-  createSessionPlan: (workspacePath: string, threadId: string) => WorktreePlan;
+  resolveThreadWorktree: (workspace: WorkspaceInfo, threadId: string) => Promise<{ cwd: string; worktreePlan: WorktreePlan }>;
   runThreadRequestOnce: (
     threadId: string,
     phase: "execution" | "ask" | "planning" | "continuation",
@@ -63,12 +72,17 @@ export interface AcpRuntimeOrchestrationDeps {
   getThreadCoreSession: (
     threadId: string,
   ) => { coreKind: string; externalSessionId: string; cwd: string } | undefined;
-  /** Extra env for the Cursor ACP child (e.g. `{ CURSOR_API_KEY }`); empty when unset. */
-  resolveAcpCursorEnv?: () => NodeJS.ProcessEnv;
-  /** Composer-selected Eco MCP servers mapped to ACP `mcpServers`. */
-  resolveAcpMcpServers?: (input: { threadId: string; workspacePath: string }) => Promise<AcpMcpServer[]>;
-  /** ACP has no system-prompt field, so pass Eco integration guidance as turn context. */
-  resolveAcpSystemPromptAppend?: (input: { threadId: string }) => string | undefined;
+  resolveAntigravityProxy?: (id: string) => Promise<AccountProxyRoute>;
+  prepareAntigravity?: (id: string, proxyEnv: NodeJS.ProcessEnv, generation: string | undefined) => Promise<import("@eco/runtime").AcpProcessLaunch>;
+  /** Env (incl. `{ CURSOR_API_KEY }`) plus the resolved outbound route for the Cursor ACP child. */
+  resolveAcpCursorProxy?: (threadId: string, accountId?: string) => Promise<AccountProxyRoute | undefined>;
+  resolveAcpMcpResources?: (input: {
+    acpAgentId: AcpAgentId;
+    threadId: string;
+    workspacePath: string;
+    prompt: string;
+  }) => Promise<{ mcpServers: AcpMcpServer[]; promptAppend?: string }>;
+  resolveAcpPlanContinuePrompt?: (input: { threadId: string }) => string | undefined;
   resolvePromptImagesForMainContext?: (input: {
     threadId: string;
     prompt: string;
@@ -86,8 +100,12 @@ export interface AcpRuntimeOrchestrationDeps {
     threadId: string;
     workspacePath: string;
   }) => AcpAskQuestionHandler;
+  resolveAcpElicitationHandler?: (input: {
+    threadId: string;
+    workspacePath: string;
+  }) => AcpElicitationHandler;
   /** Eco takes over session/request_permission (always/auto ask; allow_all auto-allow). */
-  resolveAcpPermissionHandler?: (input: { threadId: string; workspacePath: string }) => AcpPermissionHandler;
+  resolveAcpPermissionHandler?: (input: { threadId: string; workspacePath: string; signal: AbortSignal }) => AcpPermissionHandler;
   /** True when Eco still has a stored pending plan for this thread. */
   hasStoredPendingPlan: (threadId: string) => boolean;
   /**
@@ -122,13 +140,19 @@ export interface AcpRuntimeOrchestrationDeps {
   cannotResumeWithoutSessionMessage: () => string;
   /** Whether the thread already has substantive agent/model output in activity. */
   threadHasPriorAgentOutput: (threadId: string) => boolean;
+  /** Called once Antigravity's in-flight `session/prompt` opens mid-turn steering. */
+  onMidTurnReady?: (threadId: string) => void;
 }
 
-let activeDriver = new AcpAgentDriver();
+function createDefaultAcpDriver(): AcpAgentDriver {
+  return new AcpAgentDriver({ idleTimeoutMs: ACP_PROCESS_IDLE_TIMEOUT_MS });
+}
+
+let activeDriver = createDefaultAcpDriver();
 
 /** Test seam — swap the module-level ACP driver (pass null to restore a fresh one). */
 export function setAcpAgentDriverForTests(next: AcpAgentDriver | null): void {
-  activeDriver = next ?? new AcpAgentDriver();
+  activeDriver = next ?? createDefaultAcpDriver();
 }
 
 /** Max automatic retries after an unstarted Cursor ACP retriable failure. */
@@ -266,18 +290,20 @@ export async function startAcpThreadRunWithDriver(
 ): Promise<void> {
   deps.requireThreadCore(input.thread, "acp", "start an ACP run");
   const acpAgentId = resolveAcpThreadAgentId(input.thread);
+  const selected = await deps.resolveThreadWorktree(input.workspace, input.thread.id);
+  const cwd = selected.cwd;
   const controller = new AbortController();
-  deps.startActiveRun(input.thread.id, {
-    controller,
-    worktreePlan: deps.createSessionPlan(input.workspace.path, input.thread.id),
-  });
+
   const mode = deps.resolveSessionMode(input.thread.runtimeConfig);
+  if (acpAgentId === "antigravity" && mode === "ask") {
+    throw new Error("Antigravity 不支持 Ask 模式。");
+  }
   const previous = input.continuation ? deps.getThreadCoreSession(input.thread.id) : undefined;
   const resume = decideAcpResume(
     definedProps({
       continuation: input.continuation,
-      externalSessionId: previous?.externalSessionId,
-      hasPriorAgentOutput: input.continuation ? deps.threadHasPriorAgentOutput(input.thread.id) : false,
+      externalSessionId: previous?.cwd === cwd ? previous.externalSessionId : undefined,
+      hasPriorAgentOutput: input.continuation && !input.thread.workLocation?.contextResetPending ? deps.threadHasPriorAgentOutput(input.thread.id) : false,
     }),
   );
   const coldStartContinuation = input.continuation && resume.kind === "fresh";
@@ -292,6 +318,10 @@ export async function startAcpThreadRunWithDriver(
 
   let consumeSettled = false;
   try {
+    deps.startActiveRun(input.thread.id, {
+      controller,
+      worktreePlan: selected.worktreePlan,
+    });
     if (resume.kind === "cannot_resume") {
       deps.markInterrupted(input.thread.id, deps.cannotResumeWithoutSessionMessage());
       return;
@@ -301,64 +331,118 @@ export async function startAcpThreadRunWithDriver(
         `[eco-acp] continue cold-start thread=${input.thread.id} reason=no_session_binding_before_first_agent_output\n`,
       );
     }
-    const mcpServers = deps.resolveAcpMcpServers
-      ? await deps.resolveAcpMcpServers({
-          threadId: input.thread.id,
-          workspacePath: input.workspace.path,
-        })
-      : [];
-    const resolvedPrompt = deps.resolvePromptImagesForMainContext
-      ? await deps.resolvePromptImagesForMainContext({
-          threadId: input.thread.id,
-          prompt: input.prompt,
-          ...(input.attachments?.length ? { attachments: input.attachments } : {}),
-          signal: controller.signal,
-        })
-      : input.prompt;
-    const systemPromptAppend = deps.resolveAcpSystemPromptAppend?.({ threadId: input.thread.id })?.trim();
-    const promptForAgent = systemPromptAppend
-      ? `${systemPromptAppend}\n\n${resolvedPrompt}`
+    const accountId =
+      acpAgentId === "antigravity"
+        ? input.thread.runtimeConfig?.antigravityAccountId ?? ""
+        : input.thread.runtimeConfig?.cursorAccountId ?? "";
+    const [mcpResources, resolvedPrompt, initialAntigravityProxy, initialCursorProxy] = await Promise.all([
+      deps.resolveAcpMcpResources?.({
+        acpAgentId,
+        threadId: input.thread.id,
+        workspacePath: cwd,
+        prompt: input.prompt,
+      }),
+      deps.resolvePromptImagesForMainContext
+        ? deps.resolvePromptImagesForMainContext({
+            threadId: input.thread.id,
+            prompt: input.prompt,
+            ...(input.attachments?.length ? { attachments: input.attachments } : {}),
+            signal: controller.signal,
+          })
+        : Promise.resolve(input.prompt),
+      acpAgentId === "antigravity" ? deps.resolveAntigravityProxy?.(accountId) : Promise.resolve(undefined),
+      acpAgentId === "cursor" ? deps.resolveAcpCursorProxy?.(input.thread.id, accountId) : Promise.resolve(undefined),
+    ]);
+    const promptAppend = mcpResources?.promptAppend?.trim();
+    // agy dispatches native slash commands from the start of the user prompt.
+    const antigravitySlashCommand = acpAgentId === "antigravity" && /^\/[\w-]+(?:\s|$)/u.test(resolvedPrompt.trimStart());
+    const promptForAgent = promptAppend && !antigravitySlashCommand
+      ? `${promptAppend}\n\n${resolvedPrompt}`
       : resolvedPrompt;
     const onCreatePlan = deps.resolveAcpCreatePlanHandler?.({
       threadId: input.thread.id,
-      workspacePath: input.workspace.path,
+      workspacePath: cwd,
       userPrompt: input.prompt,
     });
     const onAskQuestion = deps.resolveAcpAskQuestionHandler?.({
       threadId: input.thread.id,
-      workspacePath: input.workspace.path,
+      workspacePath: cwd,
     });
+    const onElicitation = acpAgentId === "antigravity"
+      ? deps.resolveAcpElicitationHandler?.({ threadId: input.thread.id, workspacePath: cwd })
+      : undefined;
     const onRequestPermission = deps.resolveAcpPermissionHandler?.({
       threadId: input.thread.id,
-      workspacePath: input.workspace.path,
+      workspacePath: cwd,
+      signal: controller.signal,
     });
-    const runOnce = () =>
-      deps.consumeEvents({
+    const { prepareAntigravity, resolveAntigravityProxy, resolveAcpCursorProxy } = deps;
+    let cachedInitialAntigravityProxy = initialAntigravityProxy;
+    let cachedInitialCursorProxy = initialCursorProxy;
+    let usedInitialProxy = false;
+    const runOnce = async () => {
+      const antigravityProxy =
+        acpAgentId === "antigravity"
+          ? !usedInitialProxy
+            ? cachedInitialAntigravityProxy
+            : await resolveAntigravityProxy?.(accountId)
+          : undefined;
+      const proxyEnv = antigravityProxy?.env;
+      const cursorProxy =
+        acpAgentId === "cursor"
+          ? !usedInitialProxy
+            ? cachedInitialCursorProxy
+            : await resolveAcpCursorProxy?.(input.thread.id, accountId)
+          : undefined;
+      usedInitialProxy = true;
+      cachedInitialAntigravityProxy = undefined;
+      cachedInitialCursorProxy = undefined;
+      const model = acpAgentId === "antigravity"
+        ? input.thread.runtimeConfig?.antigravityModelId
+        : input.thread.runtimeConfig?.cursorModelId;
+      const thinkingLevel = acpAgentId === "antigravity" ? input.thread.runtimeConfig?.antigravityThinkingLevel : undefined;
+      return deps.consumeEvents({
         events: acpDriver.run({
           threadId: input.thread.id,
           prompt: promptForAgent,
-          workspacePath: input.workspace.path,
+          workspacePath: cwd,
           signal: controller.signal,
           acpAgentId,
+          ...(accountId ? { accountId } : {}),
           sessionMode: mode,
           userPromptForPlan: input.prompt,
-          ...(input.thread.runtimeConfig?.cursorModelId
-            ? { model: input.thread.runtimeConfig.cursorModelId }
+          resolvePlanContinuePrompt: () => deps.resolveAcpPlanContinuePrompt?.({ threadId: input.thread.id }),
+          ...(model ? { model } : {}),
+          ...(thinkingLevel ? { thinkingLevel } : {}),
+          ...(acpAgentId === "antigravity" && prepareAntigravity && proxyEnv
+            ? {
+                env: proxyEnv,
+                prepareAntigravity: () => prepareAntigravity(accountId, proxyEnv, input.thread.runtimeConfig?.antigravityLoginGeneration),
+              }
             : {}),
-          ...(deps.resolveAcpCursorEnv ? { env: deps.resolveAcpCursorEnv() } : {}),
+          ...(antigravityProxy?.endpoint ? { proxyEndpoint: antigravityProxy.endpoint } : {}),
+          ...(cursorProxy
+            ? {
+                env: cursorProxy.env,
+                ...(cursorProxy.endpoint ? { proxyEndpoint: cursorProxy.endpoint } : {}),
+              }
+            : {}),
           ...(resume.kind === "resume" ? { resumeSessionId: resume.sessionId } : {}),
           ...(!deps.resolvePromptImagesForMainContext && input.attachments?.length
             ? { attachments: input.attachments }
             : {}),
-          mcpServers,
+          mcpServers: mcpResources?.mcpServers ?? [],
           ...(onCreatePlan ? { onCreatePlan } : {}),
           ...(onAskQuestion ? { onAskQuestion } : {}),
+          ...(onElicitation ? { onElicitation } : {}),
           ...(onRequestPermission ? { onRequestPermission } : {}),
+          ...(deps.onMidTurnReady ? { onMidTurnReady: () => deps.onMidTurnReady?.(input.thread.id) } : {}),
         } as Parameters<AcpAgentDriver["run"]>[0]),
         threadId: input.thread.id,
-        worktreePath: input.workspace.path,
+        worktreePath: cwd,
         signal: controller.signal,
       });
+    };
 
     // Auto-retry loop: unstarted RetriableError failures re-send the same
     // prompt on the same long-lived process/session (no dispose/cancel).
@@ -487,9 +571,51 @@ export function acpThreadHasInFlightTurn(threadId: string): boolean {
   return activeDriver.hasInFlightTurn(threadId);
 }
 
+/** True while an Antigravity ACP thread has an in-flight turn accepting mid-turn steering. */
+export function isAntigravityAcpMidTurnAccepting(threadId: string): boolean {
+  return activeDriver.isMidTurnAccepting(threadId);
+}
+
+/** Inject mid-turn user input into a live Antigravity ACP turn via concurrent `session/prompt`. */
+export function steerAntigravityAcpMidTurn(
+  threadId: string,
+  prompt: string,
+): Promise<AcpMidTurnSteerResult> {
+  return activeDriver.steer(threadId, prompt);
+}
+
 /** Tear down the long-lived ACP process for a thread (delete thread / fingerprint miss). */
 export function disposeAcpThread(threadId: string): void {
   activeDriver.dispose(threadId);
+}
+
+/** Snapshot all live ACP child processes currently owned by the desktop. */
+export function getAcpRuntimeProcesses(): AcpDriverProcessSnapshot[] {
+  return activeDriver.listProcesses();
+}
+
+/** Stop an idle tracked ACP process by OS PID. */
+export function stopAcpRuntimeProcess(pid: number): void {
+  if (!Number.isSafeInteger(pid) || pid <= 0) {
+    throw new Error("Invalid ACP process PID.");
+  }
+  const outcome = activeDriver.stopProcess(pid);
+  if (outcome === "not_found") {
+    throw new Error("ACP 进程已退出或不属于 Mori。");
+  }
+  if (outcome === "busy") {
+    throw new Error("该进程仍在使用中，请等待任务或请求结束后再退出。");
+  }
+}
+
+/** Dispose idle ACP processes bound to an account and mark busy ones to retire once idle. */
+export function invalidateAcpAccountProcesses(acpAgentId: AcpAgentId, accountId: string): number {
+  return activeDriver.invalidateAccount(acpAgentId, accountId);
+}
+
+/** Reap ACP connections that have been idle longer than the configured idle timeout. */
+export function reapIdleAcpRuntimes(now = Date.now()): number {
+  return activeDriver.reapIdle(now);
 }
 
 /**

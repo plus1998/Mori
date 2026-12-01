@@ -3,6 +3,24 @@ import 'composer_mcp.dart';
 import 'mcp_models.dart';
 import 'thread_models.dart';
 
+OrchestrationModelRef? resolveThreadMainModel(ThreadRuntimeConfig config) {
+  final selected =
+      config.orchestrationSelection?.mainModel ??
+      config.resolvedOrchestrationSnapshot?.mainAgent.modelRef;
+  final override = config.mainAgentModelOverride;
+  if (override == null) return selected;
+  return OrchestrationModelRef(
+    providerId: override.providerId,
+    modelId: override.modelId,
+    candidateModelId: override.candidateModelId,
+    thinkingEffort: override.thinkingEffort,
+    serviceTier: override.serviceTier,
+    accountId: override.providerId == selected?.providerId
+        ? selected?.accountId
+        : null,
+  );
+}
+
 OrchestrationResourceLookup orchestrationResourceLookupFromSettings(
   ModelSettingsSnapshot settings,
 ) {
@@ -40,8 +58,14 @@ bool isThreadRuntimeConfigReady(
   ModelSettingsSnapshot? settings,
   ThreadRuntimeConfig config, {
   String? coreKind,
+  String? acpAgentId,
 }) {
-  if (coreKind == 'acp') return true;
+  if (coreKind == 'acp') {
+    if (acpAgentId == 'antigravity') {
+      return config.antigravityAccountId?.trim().isNotEmpty == true;
+    }
+    return true;
+  }
   return isThreadOrchestrationReady(settings, config);
 }
 
@@ -84,7 +108,7 @@ String orchestrationCompositionSummary(
   if (selection == null) {
     return '';
   }
-  return selection.mainAgentConfigId;
+  return selection.mainModel?.modelId ?? selection.mainAgentConfigId;
 }
 
 Map<String, bool> deriveSubagentEnabledFromSnapshot(
@@ -223,13 +247,15 @@ ThreadRuntimeConfig applyOrchestrationSelectionPatch({
   required List<McpServerConfigView> servers,
   Map<String, bool>? remembered,
   String? mainAgentConfigId,
+  OrchestrationModelRef? mainModel,
   MainAgentPromptSelection? mainPrompt,
   SubagentSelection? subagents,
 }) {
   final current =
       runtimeConfig.orchestrationSelection ?? emptyOrchestrationSelection();
   final nextSelection = current.copyWith(
-    mainAgentConfigId: mainAgentConfigId,
+    mainAgentConfigId: mainModel != null ? '' : mainAgentConfigId,
+    mainModel: mainModel,
     mainPrompt: mainPrompt,
     subagents: subagents,
   );
@@ -251,7 +277,11 @@ ThreadRuntimeConfig applyOrchestrationSelectionPatch({
 
 ThreadRuntimeConfig buildAcpRuntimeConfig({
   WorkflowSettingsSnapshot? workflow,
+  String? acpAgentId,
   String? cursorModelId,
+  String? antigravityAccountId,
+  String? antigravityModelId,
+  String? antigravityThinkingLevel,
   String? sessionMode,
   String? bashReviewMode,
   Map<String, bool>? subagentEnabled,
@@ -261,16 +291,44 @@ ThreadRuntimeConfig buildAcpRuntimeConfig({
   Map<String, bool>? mcpServersEnabled,
   Map<String, bool>? integrationsEnabled,
 }) {
-  final selectedModelId = (cursorModelId ?? workflow?.acpCursorModelId)?.trim();
+  final isAntigravity = acpAgentId == 'antigravity';
+  final selectedAntigravityAccountId = isAntigravity
+      ? (antigravityAccountId ?? workflow?.defaultAntigravityAccountId)?.trim()
+      : null;
+  final selectedAntigravityModelId = isAntigravity
+      ? antigravityModelId?.trim()
+      : null;
+  final selectedAntigravityThinkingLevel =
+      isAntigravity && selectedAntigravityModelId?.isNotEmpty == true
+      ? antigravityThinkingLevel?.trim()
+      : null;
+  final selectedCursorModelId = isAntigravity
+      ? null
+      : (cursorModelId ?? workflow?.acpCursorModelId)?.trim();
   return ThreadRuntimeConfig(
-    cursorModelId: selectedModelId?.isEmpty == true ? null : selectedModelId,
+    cursorModelId: selectedCursorModelId?.isEmpty == true
+        ? null
+        : selectedCursorModelId,
+    antigravityAccountId: selectedAntigravityAccountId?.isEmpty == true
+        ? null
+        : selectedAntigravityAccountId,
+    antigravityModelId: selectedAntigravityModelId?.isEmpty == true
+        ? null
+        : selectedAntigravityModelId,
+    antigravityThinkingLevel: selectedAntigravityThinkingLevel?.isEmpty == true
+        ? null
+        : selectedAntigravityThinkingLevel,
     subagentEnabled: normalizeSubagentAvailability(subagentEnabled),
     auxiliaryModel: auxiliaryModel ?? workflow?.defaultAuxiliaryModel,
     approvalModel: approvalModel ?? workflow?.defaultApprovalModel,
     visionModel: visionModel ?? workflow?.defaultVisionModel,
     mcpServersEnabled: mcpServersEnabled ?? workflow?.mcpServersEnabled,
     integrationsEnabled: integrationsEnabled ?? workflow?.integrationsEnabled,
-    sessionMode: resolveSessionMode(sessionMode: sessionMode),
+    sessionMode: isAntigravity
+        ? (resolveSessionMode(sessionMode: sessionMode) == 'plan'
+              ? 'plan'
+              : 'agent')
+        : resolveSessionMode(sessionMode: sessionMode),
     bashReviewMode:
         bashReviewMode ??
         normalizeBashReviewMode(workflow?.defaultBashReviewMode),
@@ -303,18 +361,20 @@ ThreadRuntimeConfig buildDefaultRuntimeConfig({
   List<McpServerConfigView>? mcpServers,
   OrchestrationSelection? orchestrationSelection,
   String? coreKind,
+  String? acpAgentId,
 }) {
   final defaultBashReviewMode = normalizeBashReviewMode(
     workflow?.defaultBashReviewMode,
   );
   if ((coreKind ?? workflow?.defaultCoreKind) == 'acp') {
-    return buildAcpRuntimeConfig(workflow: workflow);
+    return buildAcpRuntimeConfig(
+      workflow: workflow,
+      acpAgentId: acpAgentId ?? workflow?.defaultAcpAgentId,
+    );
   }
   final selection =
       orchestrationSelection ?? workflow?.defaultOrchestrationSelection;
-  if (modelSettings == null ||
-      modelSettings.mainAgentConfigs.isEmpty ||
-      !hasCompleteOrchestrationSelection(selection)) {
+  if (modelSettings == null || !hasCompleteOrchestrationSelection(selection)) {
     return ThreadRuntimeConfig(
       orchestrationSelection: selection,
       subagentEnabled: defaultSubagentAvailability(),

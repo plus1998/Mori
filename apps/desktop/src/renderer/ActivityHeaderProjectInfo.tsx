@@ -1,3 +1,4 @@
+import type { AcpAgentId } from "@eco/runtime/core-runtime";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { FolderClosed } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -7,6 +8,7 @@ import {
   type ActivityHeaderProjectInfoPopoverBox,
   activityHeaderProjectInfoPopoverBoxForRect,
 } from "./activity-header-project-info-layout";
+import { ConversationShareButton } from "./ConversationShareButton";
 import { ICON_SIZE, ICON_STROKE } from "./icon-metrics";
 
 export interface ActivityHeaderProjectInfoPanelProps {
@@ -15,7 +17,11 @@ export interface ActivityHeaderProjectInfoPanelProps {
   threadCount: number;
   threadId: string;
   acpSessionId?: string;
+  acpAgentId?: AcpAgentId;
   onOpenProjectFolder: () => void;
+  isCodexLogin?: boolean;
+  autoRetryEnabled?: boolean;
+  onAutoRetryChange?: (enabled: boolean) => void;
 }
 
 export interface ActivityHeaderProjectInfoProps {
@@ -24,7 +30,11 @@ export interface ActivityHeaderProjectInfoProps {
   threadCount: number;
   threadId: string;
   acpSessionId?: string;
+  acpAgentId?: AcpAgentId;
   onError: (message: string) => void;
+  isCodexLogin?: boolean;
+  autoRetryEnabled?: boolean;
+  onAutoRetryChange?: (enabled: boolean) => void;
 }
 
 const POPOVER_SPRING = { type: "spring" as const, bounce: 0, duration: 0.34 };
@@ -44,10 +54,16 @@ export function ActivityHeaderProjectInfoPanel({
   threadCount,
   threadId,
   acpSessionId,
+  acpAgentId,
   onOpenProjectFolder,
+  isCodexLogin,
+  autoRetryEnabled,
+  onAutoRetryChange,
 }: ActivityHeaderProjectInfoPanelProps) {
   const { t } = useTranslation();
-  const cursorSessionId = acpSessionId?.trim() || undefined;
+  const externalAcpSessionId = acpSessionId?.trim() || undefined;
+  const acpSessionLabelKey =
+    acpAgentId === "antigravity" ? "thread.antigravitySessionId" : "thread.acpSessionId";
   return (
     <div className="activity-header-project-info-panel">
       <header className="activity-header-project-info-hero">
@@ -76,15 +92,37 @@ export function ActivityHeaderProjectInfoPanel({
             <span className="activity-header-project-info-id">{threadId}</span>
           </dd>
         </div>
-        {cursorSessionId ? (
+        {externalAcpSessionId ? (
           <div className="activity-header-project-info-row">
-            <dt>{t("thread.acpSessionId")}</dt>
+            <dt>{t(acpSessionLabelKey)}</dt>
             <dd>
-              <span className="activity-header-project-info-id">{cursorSessionId}</span>
+              <span className="activity-header-project-info-id">{externalAcpSessionId}</span>
             </dd>
           </div>
         ) : null}
       </dl>
+      {isCodexLogin ? (
+        <section className="activity-header-project-info-codex" aria-label={t("thread.codexRetry.title")}>
+          <div className="activity-header-project-info-codex-heading">
+            <span>{t("thread.codexRetry.title")}</span>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={autoRetryEnabled === true}
+            className="activity-header-project-info-codex-toggle"
+            onClick={() => onAutoRetryChange?.(autoRetryEnabled !== true)}
+          >
+            <span>{t("thread.codexRetry.auto")}</span>
+            <span className="activity-header-project-info-switch" aria-hidden="true">
+              <span />
+            </span>
+          </button>
+        </section>
+      ) : null}
+      <div className="activity-header-project-info-actions">
+        <ConversationShareButton threadId={threadId} showLabel />
+      </div>
     </div>
   );
 }
@@ -95,7 +133,11 @@ export function ActivityHeaderProjectInfo({
   threadCount,
   threadId,
   acpSessionId,
+  acpAgentId,
   onError,
+  isCodexLogin,
+  autoRetryEnabled,
+  onAutoRetryChange,
 }: ActivityHeaderProjectInfoProps) {
   const { t } = useTranslation();
   const prefersReducedMotion = useReducedMotion();
@@ -208,6 +250,10 @@ export function ActivityHeaderProjectInfo({
                     threadCount={threadCount}
                     threadId={threadId}
                     {...(acpSessionId ? { acpSessionId } : {})}
+                    {...(acpAgentId ? { acpAgentId } : {})}
+                    {...(isCodexLogin ? { isCodexLogin } : {})}
+                    {...(autoRetryEnabled !== undefined ? { autoRetryEnabled } : {})}
+                    {...(onAutoRetryChange ? { onAutoRetryChange } : {})}
                     onOpenProjectFolder={() => {
                       void openProjectFolder();
                     }}

@@ -49,6 +49,7 @@ export type ActivityDetailBlock =
   | {
       kind: "phase";
       label: string;
+      retryAt?: string;
       reconnecting?: boolean;
       reconnectFailed?: boolean;
       reconnectDetail?: string;
@@ -109,11 +110,13 @@ export type ActivityDetailBlock =
       startedAt?: string;
       subagent?: string;
       agentId?: string;
+      /** Subagent conversation UUID when forwarded onto the parent ACP stream. */
+      subagentConversationId?: string;
       bashRun?: BashRunCardDisplay;
       fileChange?: FileChangeCardDisplay;
       webSearch?: WebSearchCardDisplay;
       imageView?: { path: string; eventId: string; prompt?: string };
-      imageDisplay?: { artifactId: string; eventId: string; title?: string };
+      imageDisplay?: { artifactId: string; eventId: string; title?: string; mimeType?: string };
       htmlHost?: {
         pageId: string;
         publicUrl: string;
@@ -141,6 +144,8 @@ export type ActivityDetailBlock =
       };
       subagent?: string;
       agentId?: string;
+      /** Subagent conversation UUID when forwarded onto the parent ACP stream. */
+      subagentConversationId?: string;
     }
   | {
       kind: "unknown-item";

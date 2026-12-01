@@ -1,10 +1,25 @@
 import { canUseOpenAIAccountCredentials } from "../shared/openai-account";
 import { isCodexAuthThread } from "../shared/codex-auth-thread";
 import type { ThreadSummary } from "../shared/ipc";
-import type { OpenAIAccountQuota, OpenAIAccountQuotaWindow, OpenAIAccountQuotaRefreshState } from "../shared/openai-account";
-import { CODEX_QUOTA_REFRESH_MS, nextCodexQuotaResetCheckAt } from "../shared/codex-quota-refresh";
+import type { OpenAIAccountQuota, OpenAIAccountQuotaWindow, OpenAIAccountQuotaRefreshState, OpenAIAccountResetCredits } from "../shared/openai-account";
 
 export { CODEX_QUOTA_REFRESH_MS } from "../shared/codex-quota-refresh";
+
+/** Resolve the reset timestamp using the snapshot time for relative-only windows. */
+export function codexQuotaResetAt(window: OpenAIAccountQuotaWindow, fetchedAt: number): number | undefined {
+  if (window.resetAt > 0 && Number.isFinite(window.resetAt)) return window.resetAt * 1_000;
+  if (window.resetAfterSeconds > 0 && Number.isFinite(window.resetAfterSeconds) && fetchedAt > 0 && Number.isFinite(fetchedAt)) {
+    return fetchedAt + window.resetAfterSeconds * 1_000;
+  }
+  return undefined;
+}
+
+/** Identify the standard quota periods without rounding other durations into them. */
+export function codexQuotaPeriod(seconds: number): "week" | "month" | "hours" | "unknown" {
+  if (seconds === 7 * 24 * 3_600) return "week";
+  if (seconds === 30 * 24 * 3_600) return "month";
+  return seconds > 0 ? "hours" : "unknown";
+}
 
 export const CODEX_AUTH_RECENT_USE_MS = 30 * 60_000;
 
@@ -49,7 +64,7 @@ export interface CodexQuotaReminderSnapshot {
   accountId: string;
   accountName: string;
   quota: OpenAIAccountQuota;
-  switching: boolean;
+  resetCredits?: OpenAIAccountResetCredits;
   refreshState?: OpenAIAccountQuotaRefreshState;
 }
 
@@ -79,37 +94,23 @@ export function isCodexAuthConversation(threads: readonly ThreadSummary[], activ
 
 type QuotaBridge = Pick<
   NonNullable<Window["eco"]>,
-  "openAIAccountsGetActive" | "openAIAccountsList" | "openAIAccountsQueryQuota"
+  "openAIAccountsList" | "openAIAccountsQueryQuota"
 >;
 
-/** syncStatus.updatedAt is rewritten by every credential reconcile; only its verdict matters here. */
-function activeAccountSignature(active: Awaited<ReturnType<QuotaBridge["openAIAccountsGetActive"]>>): string {
-  return JSON.stringify([
-    active.activeAccountId,
-    active.pendingAccountId === undefined ? "none" : active.pendingAccountId,
-    active.isLoggedIn,
-    active.authState,
-    active.syncStatus.state,
-    active.syncStatus.message ?? "",
-  ]);
-}
-
-/** Cache reads on UI events; upstream reads only on manual refresh or a due reset. */
+/** Cache-only change notifications; opening details requests a read with the view cooldown. */
 export class CodexQuotaMonitor {
   private inFlight: Promise<void> | undefined;
-  private manualInFlight = false;
-  private queuedManual: Promise<void> | undefined;
+  private queryInFlight: "manual" | "view" | undefined;
+  private readonly queuedQueries = new Map<"manual" | "view", Promise<void>>();
   private generation = 0;
   private refreshAgain = false;
   private disposed = false;
-  private activeSignature: string | undefined;
-  private resetTimer: ReturnType<typeof setTimeout> | undefined;
-  private readonly resetChecks = new Map<string, { at: number; error?: string }>();
 
   constructor(
     private readonly eco: QuotaBridge,
     private readonly options: {
       enabled: () => boolean;
+      accountId: () => string | undefined;
       onChange: (snapshot: CodexQuotaReminderSnapshot | undefined) => void;
       onError: (error: string) => void;
     },
@@ -131,54 +132,22 @@ export class CodexQuotaMonitor {
   dispose(): void {
     this.disposed = true;
     this.generation++;
-    if (this.resetTimer) clearTimeout(this.resetTimer);
   }
 
-  private scheduleReset(snapshot: CodexQuotaReminderSnapshot): void {
-    if (this.resetTimer) clearTimeout(this.resetTimer);
-    this.resetTimer = undefined;
-    if (snapshot.switching || (typeof document !== "undefined" && document.hidden)) return;
-    const resetAt = nextCodexQuotaResetCheckAt(snapshot.quota, snapshot.refreshState);
-    if (resetAt === undefined) return;
-    const dueAt = Math.max(resetAt, (this.resetChecks.get(snapshot.accountId)?.at ?? 0) + CODEX_QUOTA_REFRESH_MS);
-    // Re-evaluate distant resets before the platform timeout limit (about 24 days).
-    const delay = Math.min(2_147_483_647, Math.max(0, dueAt - Date.now()));
-    this.resetTimer = setTimeout(() => {
-      this.resetTimer = undefined;
-      if (this.disposed || !this.options.enabled() || (typeof document !== "undefined" && document.hidden)) return;
-      void (async () => {
-        try {
-          const active = await this.eco.openAIAccountsGetActive();
-          if (this.disposed || !this.options.enabled() || active.activeAccountId !== snapshot.accountId ||
-            !canUseOpenAIAccountCredentials(active) || active.pendingAccountId !== undefined || active.syncStatus.state !== "ok") return;
-          if (Date.now() >= dueAt) {
-            this.resetChecks.set(snapshot.accountId, { at: Date.now() });
-            await this.eco.openAIAccountsQueryQuota(snapshot.accountId, "reset");
-          }
-        } catch (error) {
-          const message = error instanceof Error ? error.message : String(error);
-          this.resetChecks.set(snapshot.accountId, { at: Date.now(), error: message });
-          if (!this.disposed) this.options.onError(message);
-        } finally {
-          if (!this.disposed) await this.refresh();
-        }
-      })();
-    }, delay);
-    this.resetTimer.unref?.();
-  }
-
-  refresh(manual = false): Promise<void> {
+  refresh(mode: boolean | "view" = false): Promise<void> {
     if (this.disposed) return Promise.resolve();
+    const reason = mode === "view" ? "view" : mode ? "manual" : undefined;
     if (this.inFlight) {
-      // A user request waits for a cache read, then still performs its explicit refresh.
-      if (!manual || this.manualInFlight) return this.inFlight;
-      if (!this.queuedManual) {
-        this.queuedManual = this.inFlight.then(() => this.refresh(true)).finally(() => { this.queuedManual = undefined; });
+      if (!reason || this.queryInFlight === "manual" || (reason === "view" && this.queryInFlight === "view"))
+        return this.inFlight;
+      // Opening during a cache read must still check freshness afterwards.
+      let queued = this.queuedQueries.get(reason);
+      if (!queued) {
+        queued = this.inFlight.then(() => this.refresh(mode)).finally(() => { this.queuedQueries.delete(reason); });
+        this.queuedQueries.set(reason, queued);
       }
-      return this.queuedManual;
+      return queued;
     }
-    if (this.resetTimer) clearTimeout(this.resetTimer);
-    this.resetTimer = undefined;
     const generation = this.generation;
     const current = () => !this.disposed && generation === this.generation;
     const request = (async () => {
@@ -187,52 +156,39 @@ export class CodexQuotaMonitor {
           if (current()) this.options.onChange(undefined);
           return;
         }
-        const active = await this.eco.openAIAccountsGetActive();
-        if (!current()) return;
-        const signature = activeAccountSignature(active);
-        if (this.activeSignature !== undefined && this.activeSignature !== signature) this.options.onChange(undefined);
-        this.activeSignature = signature;
-        if (!active.activeAccountId || !canUseOpenAIAccountCredentials(active)) {
-          this.options.onChange(undefined);
-          return;
-        }
-        const accountId = active.activeAccountId;
-        if (manual) await this.eco.openAIAccountsQueryQuota(accountId, "manual");
+        const accountId = this.options.accountId();
+        if (!accountId) { this.options.onChange(undefined); return; }
+        if (reason) await this.eco.openAIAccountsQueryQuota(accountId, reason);
         const accounts = await this.eco.openAIAccountsList();
-        const confirmed = await this.eco.openAIAccountsGetActive();
         if (!current()) return;
-        if (!this.options.enabled()) { this.options.onChange(undefined); return; }
-        if (activeAccountSignature(confirmed) !== signature) {
+        if (!this.options.enabled() || this.options.accountId() !== accountId) {
           this.options.onChange(undefined);
           this.refreshAgain = true;
           return;
         }
         const account = accounts.find((entry) => entry.id === accountId);
-        if (!account) throw new Error("当前使用账号已从账号列表移除。");
+        if (!account) throw new Error("此会话选定的账号已被移除，请重新选择模型账号。");
+        if (!canUseOpenAIAccountCredentials(account)) throw new Error("此会话选定的账号需要重新登录。");
         const quota = account.quota;
         if (quota) {
           const snapshot: CodexQuotaReminderSnapshot = {
             accountId, accountName: account.name, quota,
-            switching: confirmed.pendingAccountId !== undefined,
+            ...(account.resetCredits ? { resetCredits: account.resetCredits } : {}),
             ...(account.quotaRefresh ? { refreshState: account.quotaRefresh } : {}),
           };
           this.options.onChange(snapshot);
-          this.scheduleReset(snapshot);
         } else this.options.onChange(undefined);
-        const resetCheck = this.resetChecks.get(accountId);
-        if (quota && resetCheck && quota.fetchedAt >= resetCheck.at) this.resetChecks.delete(accountId);
-        const error = account.quotaRefresh?.error ?? this.resetChecks.get(accountId)?.error ??
-          (confirmed.syncStatus.state !== "ok" ? confirmed.syncStatus.message || "账号同步失败" : undefined);
+        const error = account.quotaRefresh?.error;
         if (error) this.options.onError(error);
       } catch (error) {
         if (current()) this.options.onError(error instanceof Error ? error.message : String(error));
       }
     })();
     this.inFlight = request;
-    this.manualInFlight = manual;
+    this.queryInFlight = reason;
     void request.finally(() => {
       this.inFlight = undefined;
-      this.manualInFlight = false;
+      this.queryInFlight = undefined;
       if (this.refreshAgain && !this.disposed) {
         this.refreshAgain = false;
         void this.refresh();

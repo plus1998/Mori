@@ -1,6 +1,7 @@
 import { type ReactNode, Suspense, lazy } from "react";
 
 export const LazyUsageSettingsPanel = lazy(() => import("./UsageSettingsPanel").then(m => ({ default: m.UsageSettingsPanel })));
+export const LazyWorktreeSettingsPanel = lazy(() => import("./WorktreeSettingsPanel").then(m => ({ default: m.WorktreeSettingsPanel })));
 
 /**
  * Heavy App surfaces — loaded on first open so the main renderer chunk stays lean.
@@ -74,9 +75,7 @@ export const LazyModelsSettingsPanel = lazy(() =>
   import("./ModelsSettingsPanel").then((m) => ({ default: m.ModelsSettingsPanel })),
 );
 
-export const LazyCodexAccountSwitchDialog = lazy(() =>
-  import("./CodexAccountSwitchDialog").then((m) => ({ default: m.CodexAccountSwitchDialog })),
-);
+
 
 export const LazyOpenAIAccountsPanel = lazy(() =>
   import("./components/OpenAIAccountsPanel").then((m) => ({ default: m.OpenAIAccountsPanel })),
@@ -122,3 +121,7 @@ export function SuspensePanel({ children }: { children: ReactNode }): ReactNode 
 export const LazyTtsSettingsPanel = lazy(() => import("./TtsSettingsPanel").then(m => ({ default: m.TtsSettingsPanel })));
 
 export const LazyKeyboardShortcutsSettings = lazy(() => import("./KeyboardShortcutsSettings").then(m => ({ default: m.KeyboardShortcutsSettings })));
+
+export const LazyCodexQuotaPoolDialog = lazy(() => import("./CodexQuotaPoolDialog").then(m => ({ default: m.CodexQuotaPoolDialog })));
+
+export const LazyImageLibraryPanel = lazy(() => import("./ImageLibraryPanel").then(m => ({ default: m.ImageLibraryPanel })));

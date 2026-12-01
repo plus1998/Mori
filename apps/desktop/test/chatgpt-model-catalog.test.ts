@@ -96,3 +96,69 @@ for (const failure of ["oauth", "pricing", "empty"] as const) {
     });
   });
 }
+
+test("per-account models auto-fetch once, cache across restarts, refresh on force, and clear per account", async () => {
+  const cache = await cachePath();
+  const fetchCalls: string[] = [];
+  let priceCalls = 0;
+  let generation = 1;
+  const options = {
+    cachePath: cache,
+    fetchModels: async (_signal: AbortSignal, accountId?: string) => {
+      fetchCalls.push(accountId ?? "");
+      if (accountId === "acct-plus") {
+        return [{ id: generation === 1 ? "gpt-6.1-sol" : "gpt-6.1-sol-v2", displayName: "Sol" }];
+      }
+      return [{ id: "gpt-6-astra", displayName: "Astra" }];
+    },
+    fetchImpl: (async () => {
+      priceCalls += 1;
+      return new Response(PRICING_MARKDOWN);
+    }) as typeof fetch,
+    now: () => generation * 1000,
+  };
+
+  const service = new ChatGptModelCatalogService(options);
+  const firstPlus = await service.listAccountModels("acct-plus");
+  expect(firstPlus.refreshed).toBe(true);
+  expect(firstPlus.models.map((m) => m.modelId)).toEqual(["gpt-6.1-sol"]);
+  expect(firstPlus.models[0]?.apiPricing?.shortContext.input).toBe(2);
+  expect(fetchCalls).toEqual(["acct-plus"]);
+  expect(priceCalls).toBe(1);
+
+  // Second read uses cache without hitting upstream.
+  const cachedPlus = await service.listAccountModels("acct-plus");
+  expect(cachedPlus.refreshed).toBe(false);
+  expect(cachedPlus.models.map((m) => m.modelId)).toEqual(["gpt-6.1-sol"]);
+  expect(fetchCalls).toEqual(["acct-plus"]);
+  expect(priceCalls).toBe(1);
+
+  // Another account caches independently without clobbering the first account.
+  const firstPro = await service.listAccountModels("acct-pro");
+  expect(firstPro.refreshed).toBe(true);
+  expect(firstPro.models.map((m) => m.modelId)).toEqual(["gpt-6-astra"]);
+
+  // Persisted per-account caches survive restart offline.
+  const restarted = new ChatGptModelCatalogService({
+    ...options,
+    fetchModels: async () => {
+      throw new Error("should not fetch cached account");
+    },
+  });
+  expect((await restarted.listAccountModels("acct-plus")).models.map((m) => m.modelId)).toEqual(["gpt-6.1-sol"]);
+  expect((await restarted.listAccountModels("acct-pro")).models.map((m) => m.modelId)).toEqual(["gpt-6-astra"]);
+  expect(await restarted.resolveApiRates("gpt-6.1-sol", usage)).toMatchObject({ input: 2, output: 10 });
+
+  // Force refresh updates only the refreshed account while keeping others intact.
+  generation = 2;
+  const forcedPlus = await service.listAccountModels("acct-plus", { force: true });
+  expect(forcedPlus.refreshed).toBe(true);
+  expect(forcedPlus.models.map((m) => m.modelId)).toEqual(["gpt-6.1-sol-v2"]);
+  expect((await service.listAccountModels("acct-pro")).models.map((m) => m.modelId)).toEqual(["gpt-6-astra"]);
+
+  // Clearing one account keeps shared pricing and other accounts' caches.
+  expect(await service.clearAccountModels("acct-plus")).toBe(true);
+  expect(await service.resolveApiRates("gpt-6.1-sol", usage)).toMatchObject({ input: 2, output: 10 });
+  expect((await service.listAccountModels("acct-pro")).refreshed).toBe(false);
+  expect((await service.listAccountModels("acct-plus")).refreshed).toBe(true);
+});

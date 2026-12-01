@@ -2,8 +2,10 @@ import { motion, useReducedMotion } from "framer-motion";
 import { ChevronLeft, ChevronRight, LoaderCircle, Maximize2, X, XCircle } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useImageLibraryRevision } from "./use-image-library-revision";
 import type { ImageGalleryQueueItem } from "./image-gallery-float-state";
 import { ImageLightbox } from "./image-lightbox";
+import { MediaArtifactPreview } from "./MediaArtifactPreview";
 import {
   createImageObjectUrlFromBase64,
   revokeImageObjectUrl,
@@ -16,6 +18,7 @@ const GALLERY_LAYER_COUNT = 3;
 /** 单张图片加载后的数据：src 用于卡片与弹窗预览，fileName 用于展示图片标题。 */
 interface LoadedImage {
   src: string;
+  mimeType?: string;
   fileName?: string;
   /** 本地文件路径（有则可打开所在文件夹）。 */
   path?: string;
@@ -97,7 +100,12 @@ function GalleryCard({
         }
         objectUrl = url;
         handedOff = true;
-        onLoaded(item, { src: objectUrl, fileName: result.fileName, path: result.path });
+        onLoaded(item, {
+          src: objectUrl,
+          mimeType: result.mimeType,
+          fileName: result.fileName,
+          path: result.path,
+        });
         return;
       }
       const result = await bridge.readImageGenerationArtifact({
@@ -133,6 +141,7 @@ function GalleryCard({
       ? t("activity.imageDisplay.previewAlt", { name: fileName ?? t("task.imageDisplay.emptyTitle") })
       : t("task.image.title");
   const transform = galleryLayerTransform(layer);
+  const isPlayable = image?.mimeType?.startsWith("video/") || image?.mimeType?.startsWith("audio/");
 
   return (
     <motion.div
@@ -152,7 +161,18 @@ function GalleryCard({
       style={{ pointerEvents: isCurrent ? "auto" : "none" }}
     >
       <div className="image-gallery-card-frame">
-        {src ? (
+        {src && isPlayable ? (
+          <div className="image-gallery-card-media">
+            {isCurrent ? (
+              <MediaArtifactPreview
+                src={src}
+                mimeType={image!.mimeType!}
+                title={fileName ?? alt}
+                onOpenImage={() => {}}
+              />
+            ) : <span>{fileName ?? alt}</span>}
+          </div>
+        ) : src ? (
           <button
             type="button"
             className="image-gallery-card-media"
@@ -174,7 +194,7 @@ function GalleryCard({
         )}
         {isCurrent ? (
           <>
-            {src ? (
+            {src && !isPlayable ? (
               <button
                 type="button"
                 className="image-gallery-card-overlay image-gallery-card-overlay--preview"
@@ -235,6 +255,7 @@ export function ImageGalleryFloat({
 }) {
   const { t } = useTranslation();
   const reducedMotion = useReducedMotion();
+  const libraryRevision = useImageLibraryRevision();
   const [loadedImages, setLoadedImages] = useState<Record<string, LoadedImage>>({});
   const [loadErrors, setLoadErrors] = useState<Record<string, string>>({});
   const loadedImagesRef = useRef(loadedImages);
@@ -246,6 +267,19 @@ export function ImageGalleryFloat({
     items.findIndex((item) => item.key === activeKey),
   );
   const currentItem = items[activeIndex];
+  const currentItemRef = useRef(currentItem);
+  currentItemRef.current = currentItem;
+
+  useEffect(() => {
+    const retained: Record<string, LoadedImage> = {};
+    for (const [key, image] of Object.entries(loadedImagesRef.current)) {
+      if (key.startsWith("generation:")) revokeImageObjectUrl(image.src);
+      else retained[key] = image;
+    }
+    setLoadedImages(retained);
+    setLoadErrors(current => Object.fromEntries(Object.entries(current).filter(([key]) => !key.startsWith("generation:"))));
+    if (currentItemRef.current?.kind === "generation") setPreviewOpen(false);
+  }, [libraryRevision]);
 
   useEffect(() => {
     if (focusKey) setActiveKey(focusKey);
@@ -434,7 +468,9 @@ export function ImageGalleryFloat({
           <span className="image-gallery-keyboard-hint">{t("imageGallery.keyboardHint")}</span>
         </div>
       ) : null}
-      {previewOpen && previewItem ? (
+      {previewOpen && previewItem &&
+        !previewLoaded?.mimeType?.startsWith("video/") &&
+        !previewLoaded?.mimeType?.startsWith("audio/") ? (
         <ImageLightbox
           src={previewLoaded?.src ?? ""}
           loading={!previewLoaded && !loadErrors[previewItem.key]}

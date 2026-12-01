@@ -14,7 +14,7 @@
     },
     {
       "text": "<text#dd0e996208:len28>",
-      "role": "planner",
+      "role": "main",
       "at": "2026-09-16T11:49:47.483Z",
       "callId": null
     },
@@ -26,7 +26,7 @@
     },
     {
       "text": "<text#2cc54fa64c:len607>",
-      "role": "planner",
+      "role": "main",
       "at": "2026-09-16T11:50:44.948Z",
       "callId": null,
       "final": true

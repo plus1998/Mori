@@ -1,3 +1,5 @@
+import type { ClarificationQuestion } from "./ipc";
+
 /** UI-only option label; answer submitted uses textarea content, not this label. */
 export const CLARIFICATION_CUSTOM_OPTION_LABEL = "其他（自定义说明）";
 
@@ -51,4 +53,36 @@ export function isClarificationQuestionReady(
     return false;
   }
   return true;
+}
+export function isClarificationFormAnswerValid(
+  question: ClarificationQuestion,
+  choices: readonly string[],
+  text: string,
+): boolean {
+  const form = question.form;
+  if (!form) return false;
+  const hasText = text.length > 0;
+  const textLength = [...text].length;
+  const selectable = choices.filter(
+    (value) =>
+      !["skip", "empty"].includes(question.options.find((option) => option.label === value)?.kind ?? ""),
+  );
+  const emptyListSelected = choices.some(
+    (value) => question.options.find((option) => option.label === value)?.kind === "empty",
+  );
+  return (
+    (!form.required || selectable.length > 0 || hasText || emptyListSelected) &&
+    (!selectable.length || selectable.length >= (form.minSelections ?? 1)) &&
+    selectable.length <= (form.maxSelections ?? (question.multiSelect ? question.options.length : 1)) &&
+    new Set(choices).size === choices.length &&
+    choices.every((value) => question.options.some((option) => option.label === value)) &&
+    (!emptyListSelected || selectable.length === 0) &&
+    (!form.text?.required || hasText) &&
+    (!hasText ||
+      Boolean(
+        form.text &&
+          textLength >= (form.text.minLength ?? 0) &&
+          textLength <= (form.text.maxLength ?? Infinity),
+      ))
+  );
 }

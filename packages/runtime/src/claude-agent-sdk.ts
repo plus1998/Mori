@@ -1,3 +1,4 @@
+import { ClaudeBashTaskTracker } from "./claude-bash-tasks.js";
 import type { ResolvedModelRoute } from "../../model-router/src";
 import {
   type AgentEvent,
@@ -5,6 +6,7 @@ import {
   type AgentRole,
   type ClaudeRunTerminal,
   createAgentEvent,
+  isCompactCommand,
   type PlanReadyPayload,
   type RuntimeAgentRole,
 } from "../../shared/src";
@@ -142,6 +144,7 @@ export interface ClaudeBackgroundTaskSnapshot {
   taskId: string;
   taskType: string;
   description: string;
+  isBackgrounded?: boolean;
 }
 
 export interface ClaudeBackgroundTasksChangedInput {
@@ -535,7 +538,7 @@ const planningContinuationAllowedTools = [
   "AskUserQuestion",
 ] as const;
 // Plan submission tools are user-approval boundaries; never let SDK allow-rules auto-approve them.
-const protectedPlanModeToolNames = ["EnterPlanMode", "ExitPlanMode", "mcp__eco_plan__finalize_plan"] as const;
+const protectedPlanModeToolNames = ["EnterPlanMode", "ExitPlanMode", "mcp__mori_plan__finalize_plan"] as const;
 // A preset also advertises CLI-only scheduling and worktree tools. Keep the native
 // tools Eco supports explicit; allowedTools controls approval, not visibility.
 const nativeSdkTools = uniqueStrings([
@@ -670,12 +673,12 @@ export function resolveIntegratedWebSearchAgentDefOptions(
   if (!session?.disallowedTools?.some((tool) => tool.trim() === "WebSearch")) {
     return undefined;
   }
-  const fullToolName = session.mcpAllowedTools?.find((tool) => tool.includes("eco_web_search"))?.trim();
+  const fullToolName = session.mcpAllowedTools?.find((tool) => tool.includes("mori_web_search"))?.trim();
   if (!fullToolName) {
     return undefined;
   }
-  const serverFromMcp = Object.keys(session.mcpServers ?? {}).find((name) => name.includes("eco_web_search"));
-  const serverFromRuntime = session.runtimeMcpServers?.find((name) => name.includes("eco_web_search"));
+  const serverFromMcp = Object.keys(session.mcpServers ?? {}).find((name) => name.includes("mori_web_search"));
+  const serverFromRuntime = session.runtimeMcpServers?.find((name) => name.includes("mori_web_search"));
   const serverName = (serverFromMcp ?? serverFromRuntime)?.trim();
   if (!serverName) {
     return undefined;
@@ -783,7 +786,7 @@ export interface ClaudeAgentSdkDriverOptions {
   onContextProbe?: (phase: string, detail: Record<string, unknown>) => void;
   /** Record raw SDK messages for offline replay fixtures (tests / conversation-round). */
   onSdkMessage?: (message: unknown) => void;
-  /** Live background-task level signal owned by the current Claude Query. */
+  /** Live foreground and background Bash tasks owned by the current Claude Query. */
   onBackgroundTasksChanged?: (input: ClaudeBackgroundTasksChangedInput) => void;
   /** Clears producer-owned task handles when the Query closes. */
   onBackgroundTasksClosed?: (input: { threadId: string; query: SdkQueryHandle }) => void;
@@ -931,21 +934,37 @@ export class ClaudeAgentSdkDriver implements AgentRuntimeDriver {
   constructor(private readonly options: ClaudeAgentSdkDriverOptions) {}
 
   async *run(input: AgentRuntimeRunInput): AsyncIterable<AgentEvent> {
+    if (isCompactCommand(input.prompt)) {
+      yield* this.compactSession(input);
+      return;
+    }
     yield* this.runAutonomous(input);
   }
 
   async *runAsk(input: AgentRuntimeRunInput): AsyncIterable<AgentEvent> {
+    if (isCompactCommand(input.prompt)) {
+      yield* this.compactSession(input);
+      return;
+    }
     yield createPhaseBoundaryEvent(input.threadId, "answer", "【问答】只读回答");
     yield* this.runSingleSession(input, buildAskSessionPhase(input));
   }
 
   async *runPlan(input: AgentRuntimeRunInput): AsyncIterable<AgentEvent> {
+    if (isCompactCommand(input.prompt)) {
+      yield* this.compactSession(input);
+      return;
+    }
     yield createPhaseBoundaryEvent(input.threadId, "plan", "【计划】调研并制定方案");
     yield* this.runPlanningPass(input, input.prompt);
   }
 
   async *compactSession(input: AgentRuntimeRunInput): AsyncIterable<AgentEvent> {
-    yield* this.runSlashCommand(input, "/compact", { permissionMode: "dontAsk" });
+    for await (const event of this.runSlashCommand(input, "/compact", { permissionMode: "dontAsk" })) {
+      yield isRecord(event.payload) && event.payload.subtype === "status"
+        ? { ...event, payload: { ...event.payload, ecoCompactionTrigger: "manual" } }
+        : event;
+    }
   }
 
   async *runContinuation(
@@ -953,6 +972,10 @@ export class ClaudeAgentSdkDriver implements AgentRuntimeDriver {
     mode: "planning" | "execution" | "ask",
     planning?: EcoPlanningContext,
   ): AsyncIterable<AgentEvent> {
+    if (isCompactCommand(input.prompt)) {
+      yield* this.compactSession(input);
+      return;
+    }
     if (mode === "ask") {
       yield createPhaseBoundaryEvent(input.threadId, "answer", "【续聊】只读回答");
       yield* this.runSingleSession(input, buildAskSessionPhase(input));
@@ -1204,6 +1227,10 @@ export class ClaudeAgentSdkDriver implements AgentRuntimeDriver {
       sessionState: undefined as "idle" | "running" | "requires_action" | undefined,
       activeSubagentCount: 0,
       inflightCanUseTool: 0,
+      // A task leaving the live snapshot can still have an undelivered completion
+      // notification. Keep its input channel until that notification is consumed.
+      pendingBackgroundTaskIds: new Set<string>(),
+      notifiedBackgroundTaskIds: new Set<string>(),
       unmatchedUserTurns: (): boolean => false,
       pendingQueuedTurns: (): boolean => false,
       cancel: (): void => {},
@@ -1239,6 +1266,7 @@ export class ClaudeAgentSdkDriver implements AgentRuntimeDriver {
       includePartialMessages: true,
       forwardSubagentText: true,
       settingSources: session.settingSources,
+      ...(input.sdkSession?.plugins !== undefined ? { plugins: input.sdkSession.plugins } : {}),
       ...(session.skills !== undefined ? { skills: session.skills } : {}),
       permissionMode: phase.permissionMode,
       ...(phase.permissionMode === "bypassPermissions" ? { allowDangerouslySkipPermissions: true } : {}),
@@ -1331,6 +1359,7 @@ export class ClaudeAgentSdkDriver implements AgentRuntimeDriver {
 
     if (Object.keys(session.mcpServers).length > 0) {
       queryOptions.mcpServers = session.mcpServers;
+      queryOptions.mcpServersDelivery = "initialize";
     }
     if (effectiveDynamicDefinitions) {
       queryOptions.agents = applyClaudeSubagentCompactionWindows(effectiveDynamicDefinitions, input.routes);
@@ -1450,6 +1479,7 @@ export class ClaudeAgentSdkDriver implements AgentRuntimeDriver {
         (heldPromptCloseGate.sessionState !== undefined && heldPromptCloseGate.sessionState !== "idle") ||
         heldPromptCloseGate.activeSubagentCount > 0 ||
         heldPromptCloseGate.inflightCanUseTool > 0 ||
+        heldPromptCloseGate.pendingBackgroundTaskIds.size > 0 ||
         heldPromptCloseGate.unmatchedUserTurns() ||
         heldPromptCloseGate.pendingQueuedTurns()
       ) {
@@ -1463,6 +1493,7 @@ export class ClaudeAgentSdkDriver implements AgentRuntimeDriver {
           (heldPromptCloseGate.sessionState !== undefined && heldPromptCloseGate.sessionState !== "idle") ||
           heldPromptCloseGate.activeSubagentCount > 0 ||
           heldPromptCloseGate.inflightCanUseTool > 0 ||
+          heldPromptCloseGate.pendingBackgroundTaskIds.size > 0 ||
           heldPromptCloseGate.unmatchedUserTurns() ||
           heldPromptCloseGate.pendingQueuedTurns()
         ) {
@@ -1526,6 +1557,7 @@ export class ClaudeAgentSdkDriver implements AgentRuntimeDriver {
     const slashPrompt = phase.prompt.trim().startsWith("/");
     const slashCommand = slashPrompt ? phase.prompt.trim().split(/\s+/)[0]?.toLowerCase() : "";
     let contextUsageCollected = false;
+    let lastMainApiError: string | undefined;
     let permissionModeApplied = false;
     // Pair streaming-input turns: initial prompt + each successful mid-turn push.
     // A prior turn's result must not satisfy a later accepted input that never got a result.
@@ -1552,6 +1584,7 @@ export class ClaudeAgentSdkDriver implements AgentRuntimeDriver {
       // A new user turn is in flight — keep the mailbox open until its result.
       heldPromptCloseGate.cancel();
     };
+    const bashTaskTracker = new ClaudeBashTaskTracker();
     const iterator = query[Symbol.asyncIterator]();
     let pendingIteratorNext: Promise<IteratorResult<unknown>> | undefined;
     try {
@@ -1570,6 +1603,38 @@ export class ClaudeAgentSdkDriver implements AgentRuntimeDriver {
           break;
         }
         const message = next.value;
+        // Update before yielding events or awaiting hooks: a previously scheduled
+        // close must not race background work or its continuation's control requests.
+        const backgroundTasks = readClaudeBackgroundTasksChanged(message);
+        if (backgroundTasks) {
+          for (const task of backgroundTasks) {
+            // Snapshot/bookend ordering is unspecified. A late snapshot must not
+            // resurrect a task whose notification we have already consumed.
+            if (!heldPromptCloseGate.notifiedBackgroundTaskIds.has(task.taskId)) {
+              heldPromptCloseGate.pendingBackgroundTaskIds.add(task.taskId);
+            }
+          }
+          heldPromptCloseGate.schedule();
+        }
+        if (
+          isRecord(message) &&
+          message.type === "system" &&
+          message.subtype === "task_notification" &&
+          typeof message.task_id === "string"
+        ) {
+          heldPromptCloseGate.pendingBackgroundTaskIds.delete(message.task_id);
+          heldPromptCloseGate.notifiedBackgroundTaskIds.add(message.task_id);
+          if (
+            (message.status === "completed" || message.status === "failed") &&
+            message.skip_transcript !== true
+          ) {
+            // This notification wakes the model. The old foreground result cannot
+            // settle that new turn, even if session_state is still briefly idle.
+            heldPromptCloseGate.resultSeen = false;
+          }
+          // Stopped/housekeeping tasks may have no continuation result to await.
+          heldPromptCloseGate.schedule();
+        }
         if (
           isRecord(message) &&
           message.type === "system" &&
@@ -1694,13 +1759,28 @@ export class ClaudeAgentSdkDriver implements AgentRuntimeDriver {
           pendingQueuedTurns = queuedTurnCount;
         }
 
+        // SDK API-error assistant records are authoritative failures, whereas
+        // stderr can contain unrelated notices about gateway model aliases.
+        const mainApiError = readMainSdkApiErrorMessage(message);
+        if (mainApiError) lastMainApiError = mainApiError;
+        else if (isMainSdkAssistantMessage(message)) lastMainApiError = undefined;
+        if (isRecord(message) && message.type === "result" && !message.parent_tool_use_id && !message.agent_id) {
+          const reason = readTerminalFailureReason(message);
+          const differentFailure =
+            (reason && reason !== "api_error") ||
+            (typeof message.subtype === "string" &&
+              message.subtype.startsWith("error_") &&
+              message.subtype !== "error_during_execution");
+          if (!extractSdkRunFailure(message) || differentFailure) lastMainApiError = undefined;
+        }
+
         this.options.onSdkMessage?.(message);
-        const backgroundTasks = readClaudeBackgroundTasksChanged(message);
-        if (backgroundTasks) {
+        const liveBashTasks = bashTaskTracker.apply(message);
+        if (liveBashTasks) {
           this.options.onBackgroundTasksChanged?.({
             threadId: input.threadId,
             query,
-            tasks: backgroundTasks,
+            tasks: liveBashTasks,
           });
         }
 
@@ -1718,7 +1798,12 @@ export class ClaudeAgentSdkDriver implements AgentRuntimeDriver {
               }
             : message;
         for (const event of mapSdkMessageToEvents(mappedMessage, input.threadId, streamCtx)) {
-          yield event;
+          yield event.type === "run.terminal" &&
+            lastMainApiError &&
+            isRecord(event.payload) &&
+            event.payload.status === "failed"
+            ? { ...event, payload: { ...event.payload, error: lastMainApiError } }
+            : event;
           transcript = appendToPhaseTranscript(transcript, event);
           phaseTranscriptBox.text = transcript;
         }
@@ -1748,9 +1833,9 @@ export class ClaudeAgentSdkDriver implements AgentRuntimeDriver {
 
         // Streaming prompt ⇒ SDK multi-turn Query (no endInput on result). After a
         // matched result, schedule mailbox close so the Eco-run can converge to idle;
-        // canUseTool / subagents / unmatched mid-turn push / remaining queued turns
-        // cancel or delay that close.
-        if (isRecord(message) && message.type === "result") {
+        // canUseTool / subagents / background notifications / unmatched mid-turn
+        // push / remaining queued turns cancel or delay that close.
+        if (isRecord(message) && message.type === "result" && !isSdkBackgroundOnlyResult(message)) {
           heldPromptCloseGate.resultSeen = true;
           heldPromptCloseGate.schedule();
         }
@@ -1789,6 +1874,20 @@ export class ClaudeAgentSdkDriver implements AgentRuntimeDriver {
           });
         }
       }
+    } catch (error) {
+      if (
+        !input.signal.aborted &&
+        lastMainApiError &&
+        error instanceof Error &&
+        /^Claude Code process exited with code 1(?:\.|$)/.test(error.message)
+      ) {
+        this.options.onContextProbe?.("query_transport_error", {
+          error: error.message,
+          primaryError: lastMainApiError,
+        });
+        throw new Error(lastMainApiError, { cause: error });
+      }
+      throw error;
     } finally {
       input.signal.removeEventListener("abort", onAbort);
       heldPromptCloseGate.cancel();
@@ -2715,6 +2814,28 @@ export function createPhaseBoundaryEvent(threadId: string, phase: EcoRunPhase, l
   });
 }
 
+function isMainSdkAssistantMessage(message: unknown): message is Record<string, unknown> {
+  return isRecord(message) && message.type === "assistant" && !message.parent_tool_use_id && !message.agent_id;
+}
+
+function readMainSdkApiErrorMessage(message: unknown): string | undefined {
+  if (
+    !isMainSdkAssistantMessage(message) ||
+    (message.isApiErrorMessage !== true && !(typeof message.error === "string" && message.error.trim())) ||
+    !isRecord(message.message) ||
+    !Array.isArray(message.message.content)
+  ) {
+    return undefined;
+  }
+  const text = message.message.content
+    .flatMap((block) =>
+      isRecord(block) && block.type === "text" && typeof block.text === "string" ? [block.text.trim()] : [],
+    )
+    .filter(Boolean)
+    .join("\n");
+  return text || undefined;
+}
+
 export function extractSdkRunFailure(payload: unknown): string | null {
   if (!isRecord(payload)) {
     return null;
@@ -3344,6 +3465,10 @@ export function mapSdkMessageToEvents(
   }
 
   if (message.type === "tool_progress") {
+    // The SDK emits hook heartbeats even before a real tool starts. They have no tool result.
+    if (typeof message.tool_use_id === "string" && message.tool_use_id.startsWith("hook-")) {
+      return [];
+    }
     const streamRole = resolveSdkMessageStreamRole(message, streamCtx, role);
     const toolUseId = typeof message.tool_use_id === "string" ? message.tool_use_id : uuid;
     const toolUseDescriptor = streamCtx?.toolUseById.get(toolUseId);
@@ -3452,7 +3577,8 @@ export function mapSdkMessageToEvents(
       message.subtype === "permission_denied" ||
       message.subtype === "informational" ||
       message.subtype === "commands_changed" ||
-      message.subtype === "session_state_changed"
+      message.subtype === "session_state_changed" ||
+      message.subtype === "session_writes_lost"
     ) {
       return [
         createAgentEvent({
@@ -4586,6 +4712,9 @@ export function formatSdkPayloadMessage(payload: unknown): string | null {
     if (payload.subtype === "permission_denied" && typeof payload.tool_name === "string") {
       const reason = typeof payload.message === "string" ? `: ${payload.message}` : "";
       return `Permission denied for ${payload.tool_name}${reason}`;
+    }
+    if (payload.subtype === "session_writes_lost") {
+      return "Claude session writes were lost; continuing with the live session state.";
     }
   }
 

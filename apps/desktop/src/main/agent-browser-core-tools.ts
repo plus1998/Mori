@@ -1,5 +1,6 @@
 /**
- * Names + input schemas for agent-browser `--tools core`, pinned to agent-browser@0.33.2.
+ * Names + input schemas for agent-browser `--tools core`, pinned to agent-browser@0.33.2,
+ * plus Mori-native tools such as downloads, viewport control and page CDP.
  * Used so tools/list can advertise the surface without spawning a CDP child.
  *
  * Schemas must match {@link mapAgentBrowserToolToCliArgs} / BrowserHost native paths —
@@ -42,7 +43,7 @@ export const AGENT_BROWSER_CORE_TOOL_NAMES = [
   "agent_browser_tab_switch",
   "agent_browser_tab_close",
   "agent_browser_eval",
-  "agent_browser_close",
+  "agent_browser_cdp",
 ] as const;
 
 type JsonSchema = Record<string, unknown>;
@@ -96,17 +97,12 @@ const TOOL_DEFINITIONS: Record<
 > = {
   agent_browser_files_list: {
     description: "List this browser tab's downloads and their pending/completed/failed/cancelled states. Download clicks do not imply completion. Local paths are not exposed by this tool.",
-    inputSchema: objectSchema({ properties: {
-      tabId: { type: "string", description: "Optional tab label from tab_list, e.g. t1. Does not change UI focus." },
-      browserId: { type: "string", description: "Optional exact browser ID returned by files_list. Cannot be combined with tabId. Defaults to the focused tab." },
-    } }),
+    inputSchema: emptyObjectSchema,
   },
   agent_browser_files_get: {
     description: "Request reviewed access to one completed download from this tab. Returns its local temporary file path. Files are removed when the tab closes; copy needed files before closing it. Never re-fetch a download URL to bypass review.",
     inputSchema: objectSchema({ required: ["fileId"], properties: {
       fileId: { type: "string", minLength: 1, description: "Exact completed file ID returned by files_list." },
-      tabId: { type: "string", description: "Optional tab label from tab_list, e.g. t1. Does not change UI focus." },
-      browserId: { type: "string", description: "Optional exact browser ID returned by files_list. Cannot be combined with tabId. Defaults to the focused tab." },
     } }),
   },
   agent_browser_tools_profiles: {
@@ -115,7 +111,7 @@ const TOOL_DEFINITIONS: Record<
   },
   agent_browser_open: {
     description:
-      `Navigate the UI-focused tab to a URL (creates the first tab when none exist). Requires url. ${openingViewportDescription}`,
+      `Navigate the specified tab to a URL without changing the visible tab. Use tab_new to create a tab. ${openingViewportDescription}`,
     inputSchema: objectSchema({
       required: ["url"],
       properties: {
@@ -137,7 +133,7 @@ const TOOL_DEFINITIONS: Record<
     }),
   },
   agent_browser_snapshot: {
-    description: "Accessibility snapshot of the focused tab (use refs for click/fill).",
+    description: "Accessibility snapshot of the specified tab (use refs for click/fill).",
     inputSchema: objectSchema({
       properties: {
         interactive: {
@@ -156,12 +152,12 @@ const TOOL_DEFINITIONS: Record<
     inputSchema: emptyObjectSchema,
   },
   agent_browser_reload: {
-    description: "Reload the focused tab.",
+    description: "Reload the specified tab.",
     inputSchema: emptyObjectSchema,
   },
   agent_browser_set_viewport: {
     description:
-      "Set the focused tab's real CSS viewport for responsive testing; its on-screen preview scales to fit independently. Choose a named device (e.g. iphone-se or iphone-16-pro-max), a generic preset, or provide width and height. Call agent_browser_list_devices for names, IDs, dimensions and DPR. Use preset auto to restore panel size. Does not reload the page or change User-Agent/browser engine. Returns applied settings and page metrics. Tabs retain independent settings.",
+      "Set the specified tab's real CSS viewport for responsive testing; its on-screen preview scales to fit independently. Choose a named device (e.g. iphone-se or iphone-16-pro-max), a generic preset, or provide width and height. Call agent_browser_list_devices for names, IDs, dimensions and DPR. Use preset auto to restore panel size. Does not reload the page or change User-Agent/browser engine. Returns applied settings and page metrics. Tabs retain independent settings.",
     inputSchema: objectSchema({
       properties: {
         preset: {
@@ -192,7 +188,7 @@ const TOOL_DEFINITIONS: Record<
   },
   agent_browser_get_viewport: {
     description:
-      "Get the focused tab's viewport settings and actual page metrics (innerWidth/height, screen size, DPR, orientation, visual viewport, touch points). A null viewport means automatic panel size.",
+      "Get the specified tab's viewport settings and actual page metrics (innerWidth/height, screen size, DPR, orientation, visual viewport, touch points). A null viewport means automatic panel size.",
     inputSchema: emptyObjectSchema,
   },
   agent_browser_list_devices: {
@@ -323,7 +319,7 @@ const TOOL_DEFINITIONS: Record<
     inputSchema: emptyObjectSchema,
   },
   agent_browser_screenshot: {
-    description: "Capture a screenshot of the focused tab.",
+    description: "Capture a screenshot of the specified tab.",
     inputSchema: objectSchema({
       properties: {
         path: {
@@ -343,15 +339,15 @@ const TOOL_DEFINITIONS: Record<
     }),
   },
   agent_browser_get_url: {
-    description: "Get the focused tab URL.",
+    description: "Get the specified tab URL.",
     inputSchema: emptyObjectSchema,
   },
   agent_browser_get_title: {
-    description: "Get the focused tab title.",
+    description: "Get the specified tab title.",
     inputSchema: emptyObjectSchema,
   },
   agent_browser_tab_new: {
-    description: `Open a background tab (does not steal UI focus). Optional url. ${openingViewportDescription}`,
+    description: `Create a background tab and return its tabId. Optional url. ${openingViewportDescription}`,
     inputSchema: objectSchema({
       properties: {
         ...openingViewportProperties,
@@ -360,27 +356,19 @@ const TOOL_DEFINITIONS: Record<
     }),
   },
   agent_browser_tab_list: {
-    description: "List tabs in this Mori browser session.",
+    description: "List tabs and their stable tabId values in this Mori conversation.",
     inputSchema: emptyObjectSchema,
   },
   agent_browser_tab_switch: {
-    description: "Switch the UI-focused tab (e.g. t1, t2, or 1-based index).",
-    inputSchema: objectSchema({
-      properties: {
-        tab: {
-          type: "string",
-          description: "Tab id like t1 / t2, or numeric index string.",
-        },
-        index: { type: "number", description: "1-based tab index." },
-      },
-    }),
+    description: "Show a specific tab to the user. Only call when the user should see the tab; page tools already accept tabId and work in the background.",
+    inputSchema: emptyObjectSchema,
   },
   agent_browser_tab_close: {
-    description: "Close the focused tab.",
+    description: "Close the specified tab. A tab the user is currently viewing cannot be closed by this tool.",
     inputSchema: emptyObjectSchema,
   },
   agent_browser_eval: {
-    description: "Evaluate JavaScript in the page.",
+    description: "Evaluate JavaScript in the page. Inspect live DOM, computed styles, inline SVG and page state. Use agent_browser_cdp to read browser-held JS/CSS/image resources without page CORS restrictions.",
     inputSchema: objectSchema({
       required: ["script"],
       properties: {
@@ -392,21 +380,58 @@ const TOOL_DEFINITIONS: Record<
       },
     }),
   },
-  agent_browser_close: {
-    description: "Close the Mori built-in browser session for this thread.",
-    inputSchema: emptyObjectSchema,
+  agent_browser_cdp: {
+    description: "Run a page-scoped Chrome DevTools Protocol command on this exact browser guest. Inspect DOM/Shadow DOM/frames, CSS rules, JS sources and loaded assets (including cross-origin SVG/logo/image/font files). Examples: DOM.getDocument, DOMSnapshot.captureSnapshot, CSS.getMatchedStylesForNode, Page.getResourceTree, Page.getResourceContent, Debugger.getScriptSource, Network.getResponseBody. Optional captureEvents collects matching events during the command and waitMs. Target.setAutoAttach (params:{autoAttach:true}) with captureEvents:[Target.attachedToTarget] discovers this page's child iframe/worker sessions; use their sessionId for commands there. Browser-wide commands and target switching are unavailable. Large results are saved intact to a temporary JSON file; output=file always saves the complete result.",
+    inputSchema: objectSchema({
+      required: ["method"],
+      properties: {
+        method: { type: "string", minLength: 1, description: "Page-scoped CDP method, e.g. Page.getResourceTree." },
+        params: { type: "object", additionalProperties: true, description: "Parameters for this CDP method, e.g. {frameId, url} for Page.getResourceContent. A resource URL does not navigate or substitute the referenced page." },
+        sessionId: { type: "string", minLength: 1, description: "Optional child iframe/worker session from this guest's Target.attachedToTarget event. Omit for the main page; IDs from other guests cannot be used." },
+        captureEvents: { type: "array", items: { type: "string" }, description: "Event names or domain wildcards, e.g. Debugger.scriptParsed, CSS.styleSheetAdded or Network.*. Listen before the command starts. Events outside this call are not retained." },
+        waitMs: { type: "integer", minimum: 0, maximum: 5000, description: "Additional event collection time after command completion (default 0)." },
+        maxEvents: { type: "integer", minimum: 1, maximum: 10000, description: "Maximum collected events (default 1000). Any dropped events are counted explicitly." },
+        output: { type: "string", enum: ["inline", "file"], description: "Default inline; file saves the full JSON response in the system temporary directory. Large inline responses also return a full-result file." },
+      },
+    }),
   },
+
 };
 
-import type { McpToolDefinition } from "./mcp-streamable-http";
+const unscopedTools = new Set([
+  "agent_browser_tools_profiles",
+  "agent_browser_list_devices",
+  "agent_browser_tab_list",
+  "agent_browser_tab_new",
+]);
 
-export function agentBrowserCoreToolsCatalog(): McpToolDefinition[] {
+export function agentBrowserToolRequiresTabId(name: string): boolean {
+  return !unscopedTools.has(name);
+}
+
+export function requireAgentBrowserTabId(args: Record<string, unknown>): string {
+  if (typeof args.tabId !== "string" || !args.tabId.trim()) {
+    throw new Error("tabId is required. Use the exact ID returned by agent_browser_tab_list or agent_browser_tab_new.");
+  }
+  return args.tabId.trim();
+}
+
+export function agentBrowserCoreToolsCatalog(): Array<{ name: string; description: string; inputSchema: JsonSchema }> {
   return AGENT_BROWSER_CORE_TOOL_NAMES.map((name) => {
     const def = TOOL_DEFINITIONS[name];
+    const schema = def.inputSchema;
+    if (!agentBrowserToolRequiresTabId(name)) return { name, ...def };
     return {
       name,
       description: def.description,
-      inputSchema: def.inputSchema,
+      inputSchema: {
+        ...schema,
+        properties: {
+          ...(schema.properties as Record<string, unknown>),
+          tabId: { type: "string", minLength: 1, description: "Exact tabId returned by tab_list or tab_new." },
+        },
+        required: [...(schema.required as string[]), "tabId"],
+      },
     };
   });
 }

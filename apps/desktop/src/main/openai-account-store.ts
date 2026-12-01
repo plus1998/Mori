@@ -1,3 +1,4 @@
+import { migrateSessionAccounts } from "./session-account-migration";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
@@ -17,27 +18,23 @@ import type { ReadonlyQuotaAccount } from "./readonly-account-quota";
 const ACCOUNT_ID_PATTERN = /^oa_[A-Za-z0-9_-]+$/u;
 const MIGRATION_KEY = "legacy_migration_v1";
 const ACTIVE_KEY = "active_account_id";
-const PENDING_KEY = "pending_account_id";
-const PENDING_DELETES_KEY = "pending_delete_ids";
-const PENDING_AUTH_ACCOUNT_KEY = "pending_auth_account_id";
-const PENDING_AUTH_JSON_KEY = "pending_auth_json";
-const LAST_PUBLISHED_FINGERPRINT_KEY = "last_published_fingerprint";
 
 export interface StoredOpenAIAccount extends OpenAIAccountDetails {
   name: string;
 }
 
-export interface PendingAccountTransition {
-  /** null means clear the selected account; undefined means no pending transition. */
-  targetAccountId: string | null;
-  deleteAccountIds: string[];
-  stagedAuth?: { accountId: string; authJson: string };
-}
+export type OpenAIAccountMetadata =
+  | { subscription: NonNullable<OpenAIAccountDetails["subscription"]> }
+  | { resetCredits: NonNullable<OpenAIAccountDetails["resetCredits"]> | null };
 
 interface AccountRow {
   image_generation_enabled: number;
   image_quota_json: string | null;
   image_quota_account_id: string | null;
+  subscription_json: string | null;
+  subscription_account_id: string | null;
+  reset_credits_json: string | null;
+  reset_credits_account_id: string | null;
   id: string;
   name: string;
   proxy_mode: string | null;
@@ -49,6 +46,8 @@ interface AccountRow {
   pickup_url: string | null;
   two_factor_secret: string | null;
   auth_json: string | null;
+  web_auth_json: string | null;
+  web_auth_error: string | null;
   quota_json: string | null;
   quota_chatgpt_account_id: string | null;
 }
@@ -82,8 +81,10 @@ function proxyModeFor(mode: string | null | undefined, proxyUrl: string | null |
 
 function mapAccount(row: AccountRow): StoredOpenAIAccount {
   const proxyMode = proxyModeFor(row.proxy_mode, row.proxy_url);
+  const authAccountId = row.auth_json !== null ? readChatGptAccountId(row.auth_json) : undefined;
+  const webAuth = row.web_auth_json ? (JSON.parse(row.web_auth_json) as StoredOpenAIAccount["webAuth"]) : undefined;
   let quota: OpenAIAccountQuota | undefined;
-  if (row.quota_json !== null && row.auth_json !== null && readChatGptAccountId(row.auth_json) === row.quota_chatgpt_account_id) {
+  if (row.quota_json !== null && row.auth_json !== null && authAccountId === row.quota_chatgpt_account_id) {
     try {
       quota = JSON.parse(row.quota_json) as OpenAIAccountQuota;
       if (!quota || !Number.isFinite(quota.fetchedAt) || !quota.rateLimit) throw new Error("额度字段或刷新时间无效");
@@ -98,8 +99,14 @@ function mapAccount(row: AccountRow): StoredOpenAIAccount {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     authJson: row.auth_json,
+    ...(row.subscription_json && row.auth_json && authAccountId === row.subscription_account_id
+      ? { subscription: JSON.parse(row.subscription_json) as NonNullable<OpenAIAccountDetails["subscription"]> } : {}),
+    ...(row.reset_credits_json && row.auth_json && authAccountId === row.reset_credits_account_id
+      ? { resetCredits: JSON.parse(row.reset_credits_json) as NonNullable<OpenAIAccountDetails["resetCredits"]> } : {}),
+    ...(webAuth ? { webAuth } : {}),
+    ...(row.web_auth_error ? { webAuthError: row.web_auth_error } : {}),
     ...(row.image_generation_enabled === 1 ? { imageGenerationEnabled: true } : {}),
-    ...(row.image_quota_json && row.auth_json && readChatGptAccountId(row.auth_json) === row.image_quota_account_id
+    ...(row.image_quota_json && ((row.auth_json && authAccountId === row.image_quota_account_id) || (webAuth && webAuth.accountId === row.image_quota_account_id))
       ? { imageQuota: JSON.parse(row.image_quota_json) as OpenAIAccountImageQuota } : {}),
     ...(quota ? { quota } : {}),
     ...(proxyMode === "manual" && row.proxy_url !== null ? { proxyUrl: row.proxy_url } : {}),
@@ -272,9 +279,15 @@ export class OpenAIAccountStore {
       ["pickup_url", "TEXT"],
       ["two_factor_secret", "TEXT"],
       ["auth_json", "TEXT"],
+      ["web_auth_json", "TEXT"],
+      ["web_auth_error", "TEXT"],
       ["image_generation_enabled", "INTEGER NOT NULL DEFAULT 0 CHECK(image_generation_enabled IN (0, 1))"],
       ["image_quota_json", "TEXT"],
       ["image_quota_account_id", "TEXT"],
+      ["subscription_json", "TEXT"],
+      ["subscription_account_id", "TEXT"],
+      ["reset_credits_json", "TEXT"],
+      ["reset_credits_account_id", "TEXT"],
     ] as const) {
       if (!columns.has(column)) this.db.exec(`ALTER TABLE openai_accounts ADD COLUMN ${column} ${declaration}`);
     }
@@ -325,8 +338,17 @@ export class OpenAIAccountStore {
     return this.setting(MIGRATION_KEY) === "complete";
   }
 
-  getActiveAccountId(): string | null {
+  private legacyAccountId(): string | null {
     return this.setting(ACTIVE_KEY) || null;
+  }
+
+  getWakeBatches(): import("../shared/account-wake-batch").AccountWakeBatchState {
+    const raw = this.setting("wake_batches_v1");
+    return raw ? JSON.parse(raw) : { version: 1, batches: [] };
+  }
+
+  setWakeBatches(state: import("../shared/account-wake-batch").AccountWakeBatchState): void {
+    this.setSetting("wake_batches_v1", JSON.stringify(state));
   }
 
   getWakeModel(): string | null {
@@ -342,72 +364,21 @@ export class OpenAIAccountStore {
     return this.setting(`auth_rejected:${accountId}`);
   }
 
+  listRejectedCredentialFingerprints(): Map<string, string> {
+    const prefix = "auth_rejected:";
+    const rows = this.db
+      .prepare("SELECT key, value FROM openai_account_settings WHERE key LIKE 'auth_rejected:%'")
+      .all() as Array<{ key: string; value: string }>;
+    const map = new Map<string, string>();
+    for (const row of rows) {
+      if (row.key.startsWith(prefix)) map.set(row.key.slice(prefix.length), row.value);
+    }
+    return map;
+  }
+
   rejectCredentials(accountId: string, fingerprint: string): void {
     if (!this.get(accountId)) throw new Error(`OpenAI account not found: ${accountId}`);
     this.setSetting(`auth_rejected:${accountId}`, fingerprint);
-  }
-
-  getPendingTransition(): PendingAccountTransition | undefined {
-    const target = this.setting(PENDING_KEY);
-    if (target === undefined) return undefined;
-    const rawDeletes = this.setting(PENDING_DELETES_KEY);
-    let deleteAccountIds: string[] = [];
-    try {
-      const value = rawDeletes ? JSON.parse(rawDeletes) as unknown : [];
-      if (Array.isArray(value)) deleteAccountIds = value.filter((id): id is string => typeof id === "string");
-    } catch {
-      throw new Error("账号待切换设置损坏，请检查本地数据库");
-    }
-    const stagedAccountId = this.setting(PENDING_AUTH_ACCOUNT_KEY);
-    const stagedAuthJson = this.setting(PENDING_AUTH_JSON_KEY);
-    if ((stagedAccountId === undefined) !== (stagedAuthJson === undefined)) {
-      throw new Error("账号待保存凭据设置不完整，请检查本地数据库");
-    }
-    return {
-      targetAccountId: target || null,
-      deleteAccountIds,
-      ...(stagedAccountId !== undefined && stagedAuthJson !== undefined
-        ? { stagedAuth: { accountId: stagedAccountId, authJson: stagedAuthJson } }
-        : {}),
-    };
-  }
-
-  queueTransition(targetAccountId: string | null, options?: { deleteAccountId?: string; stagedAuth?: { accountId: string; authJson: string } }): void {
-    if (targetAccountId && !this.get(targetAccountId)) {
-      throw new Error(`OpenAI account not found: ${targetAccountId}`);
-    }
-    this.transaction(() => {
-      const deletes = new Set(this.getPendingTransition()?.deleteAccountIds ?? []);
-      if (options?.deleteAccountId) deletes.add(options.deleteAccountId);
-      this.setSetting(PENDING_KEY, targetAccountId ?? "");
-      this.setSetting(PENDING_DELETES_KEY, JSON.stringify([...deletes]));
-      const stagedAuth = options?.stagedAuth ?? this.getPendingTransition()?.stagedAuth;
-      if (stagedAuth) {
-        this.setSetting(PENDING_AUTH_ACCOUNT_KEY, stagedAuth.accountId);
-        this.setSetting(PENDING_AUTH_JSON_KEY, stagedAuth.authJson);
-      }
-    });
-  }
-
-  cancelPendingTransition(): void {
-    this.transaction(() => {
-      this.db.prepare("DELETE FROM openai_account_settings WHERE key IN (?, ?, ?, ?)")
-        .run(PENDING_KEY, PENDING_DELETES_KEY, PENDING_AUTH_ACCOUNT_KEY, PENDING_AUTH_JSON_KEY);
-    });
-  }
-
-  getLastPublishedFingerprint(): string | undefined {
-    return this.setting(LAST_PUBLISHED_FINGERPRINT_KEY);
-  }
-
-  setLastPublishedFingerprint(fingerprint: string | undefined): void {
-    this.transaction(() => {
-      if (fingerprint === undefined) {
-        this.db.prepare("DELETE FROM openai_account_settings WHERE key = ?").run(LAST_PUBLISHED_FINGERPRINT_KEY);
-      } else {
-        this.setSetting(LAST_PUBLISHED_FINGERPRINT_KEY, fingerprint);
-      }
-    });
   }
 
   recordSyncConflict(accountId: string | null, mainAuthJson: string, accountAuthJson: string | null, message: string): void {
@@ -443,39 +414,8 @@ export class OpenAIAccountStore {
       : undefined;
   }
 
-  commitPendingTransition(fingerprint: string | undefined): PendingAccountTransition | undefined {
-    return this.transaction(() => {
-      const pending = this.getPendingTransition();
-      if (!pending) return undefined;
-      const now = nowIso();
-      if (pending.stagedAuth) {
-        const stagedResult = this.db.prepare("UPDATE openai_accounts SET auth_json = ?, updated_at = ? WHERE id = ?")
-          .run(pending.stagedAuth.authJson, now, pending.stagedAuth.accountId);
-        if (Number(stagedResult.changes) === 0) {
-          throw new Error(`待保存凭据对应的账号不存在：${pending.stagedAuth.accountId}`);
-        }
-      }
-      if (pending.targetAccountId && !this.get(pending.targetAccountId)) {
-        throw new Error(`待切换的 OpenAI 账号不存在：${pending.targetAccountId}`);
-      }
-      if (pending.targetAccountId) this.setSetting(ACTIVE_KEY, pending.targetAccountId);
-      else this.db.prepare("DELETE FROM openai_account_settings WHERE key = ?").run(ACTIVE_KEY);
-      if (fingerprint === undefined) {
-        this.db.prepare("DELETE FROM openai_account_settings WHERE key = ?").run(LAST_PUBLISHED_FINGERPRINT_KEY);
-      } else {
-        this.setSetting(LAST_PUBLISHED_FINGERPRINT_KEY, fingerprint);
-      }
-      for (const accountId of pending.deleteAccountIds) {
-        if (accountId !== pending.targetAccountId) {
-          this.clearSyncConflict(accountId);
-          this.db.prepare("DELETE FROM openai_accounts WHERE id = ?").run(accountId);
-        }
-      }
-      this.db
-        .prepare("DELETE FROM openai_account_settings WHERE key IN (?, ?, ?, ?)")
-        .run(PENDING_KEY, PENDING_DELETES_KEY, PENDING_AUTH_ACCOUNT_KEY, PENDING_AUTH_JSON_KEY);
-      return pending;
-    });
+  migrateSessionAccounts(mainAuth: string | null): void {
+    migrateSessionAccounts(this.db, mainAuth);
   }
 
   async migrateLegacyFiles(legacyDir: string): Promise<void> {
@@ -566,7 +506,7 @@ export class OpenAIAccountStore {
           }
         }
         if (legacyActiveId) {
-          const currentActive = this.getActiveAccountId();
+          const currentActive = this.legacyAccountId();
           if (currentActive && currentActive !== legacyActiveId) {
             throw new Error(`旧启用账号 ${legacyActiveId} 与 SQLite 当前账号 ${currentActive} 冲突，原文件已保留`);
           }
@@ -613,7 +553,7 @@ export class OpenAIAccountStore {
       }
     }
     const activeText = await readMaybe(path.join(legacyDir, "active_account.txt"));
-    if (activeText !== undefined && (activeText.trim() || null) !== this.getActiveAccountId()) {
+    if (activeText !== undefined && (activeText.trim() || null) !== this.legacyAccountId()) {
       throw new Error("SQLite 启用账号核对失败，旧文件已保留");
     }
     await this.archiveLegacyFiles(legacyDir);
@@ -684,11 +624,17 @@ export class OpenAIAccountStore {
     if (!result.changes) throw new Error(`OpenAI account not found: ${accountId}`);
   }
 
+  saveWebAuth(accountId: string, auth: import("../shared/openai-account").OpenAIAccountWebAuth | undefined, error?: string): void {
+    const result = this.db.prepare("UPDATE openai_accounts SET web_auth_json = ?, web_auth_error = ?, updated_at = ?, email = COALESCE(NULLIF(email, ''), ?) WHERE id = ?")
+      .run(auth ? JSON.stringify(auth) : null, error ?? null, nowIso(), auth?.email ?? null, accountId);
+    if (!result.changes) throw new Error(`OpenAI account not found: ${accountId}`);
+  }
+
   saveImageQuota(accountId: string, authJson: string, quota: OpenAIAccountImageQuota): void {
     const identity = readChatGptAccountId(authJson);
     if (!identity) throw new Error("账号凭据缺少 account_id");
     const result = this.db.prepare(`UPDATE openai_accounts SET image_quota_json = ?, image_quota_account_id = ?
-      WHERE id = ? AND auth_json = ?`).run(JSON.stringify(quota), identity, accountId, authJson);
+      WHERE id = ? AND (auth_json = ? OR json_extract(web_auth_json, '$.accountId') = ?)`).run(JSON.stringify(quota), identity, accountId, authJson, identity);
     if (!result.changes) throw new Error("账号凭据已变更，请重新刷新图片额度");
   }
 
@@ -708,6 +654,16 @@ export class OpenAIAccountStore {
           fetched_at = excluded.fetched_at
       `).run(accountId, chatGptAccountId, JSON.stringify(quota), quota.fetchedAt);
     });
+  }
+
+  saveAccountMetadata(accountId: string, authJson: string, metadata: OpenAIAccountMetadata): boolean {
+    const identity = readChatGptAccountId(authJson);
+    if (!identity) throw new Error("账号凭据缺少 account_id");
+    const field = "subscription" in metadata ? "subscription" : "reset_credits";
+    const value = "subscription" in metadata ? metadata.subscription : metadata.resetCredits;
+    const result = this.db.prepare(`UPDATE openai_accounts SET ${field}_json = ?, ${field}_account_id = ?
+      WHERE id = ? AND auth_json = ?`).run(value === null ? null : JSON.stringify(value), identity, accountId, authJson);
+    return Boolean(result.changes);
   }
 
   create(input: OpenAIAccountCreateInput): StoredOpenAIAccount {
@@ -879,9 +835,3 @@ export class OpenAIAccountStore {
     this.db.close();
   }
 }
-
-export const OPENAI_ACCOUNT_SETTINGS_KEYS = {
-  activeAccountId: ACTIVE_KEY,
-  pendingAccountId: PENDING_KEY,
-  lastPublishedFingerprint: LAST_PUBLISHED_FINGERPRINT_KEY,
-} as const;

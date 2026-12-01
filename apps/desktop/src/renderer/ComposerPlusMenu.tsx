@@ -11,6 +11,7 @@ import { COMPOSER_TOOLBAR_ICON_PX, COMPOSER_TOOLBAR_ICON_STROKE } from "./compos
 interface MenuActions {
   sessionMode: SessionMode;
   canEditMode: boolean;
+  showAskMode?: boolean | undefined;
   canOpenRoute: boolean;
   showRoute?: boolean | undefined;
   saving?: boolean | undefined;
@@ -90,6 +91,7 @@ export function ComposerPlusMenu({
 export function ComposerPlusMenuPanel({
   sessionMode,
   canEditMode,
+  showAskMode = true,
   canOpenRoute,
   showRoute = true,
   saving,
@@ -129,15 +131,17 @@ export function ComposerPlusMenuPanel({
         disabled={!canEditMode || Boolean(saving)}
         onSelect={() => onSelectMode("plan")}
       />
-      <PlusMenuRow
-        icon={<SessionModeIcon mode="ask" />}
-        label={sessionModeUi("ask").title}
-        description={t("composer.plus.askHint")}
-        selected={sessionMode === "ask"}
-        toggle
-        disabled={!canEditMode || Boolean(saving)}
-        onSelect={() => onSelectMode("ask")}
-      />
+      {showAskMode ? (
+        <PlusMenuRow
+          icon={<SessionModeIcon mode="ask" />}
+          label={sessionModeUi("ask").title}
+          description={t("composer.plus.askHint")}
+          selected={sessionMode === "ask"}
+          toggle
+          disabled={!canEditMode || Boolean(saving)}
+          onSelect={() => onSelectMode("ask")}
+        />
+      ) : null}
       <li className="composer-plus-menu-section" role="presentation">
         {t("composer.plus.actionSection")}
       </li>

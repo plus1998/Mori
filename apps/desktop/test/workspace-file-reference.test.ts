@@ -71,6 +71,28 @@ describe("workspace file references", () => {
     expect(parseWorkspaceFileReferenceHref("%E0%A4%A")).toBeUndefined();
   });
 
+  test("decodes local file URLs and validates line fragments", () => {
+    expect(parseWorkspaceFileReferenceHref("file:///repo/My%20%23%20File.ts#L12-L18")).toEqual({
+      path: "/repo/My # File.ts",
+      line: 12,
+      endLine: 18,
+    });
+    expect(parseWorkspaceFileReferenceHref("file://localhost/C:/repo/App.tsx#L8C2")).toEqual({
+      path: "C:/repo/App.tsx",
+      line: 8,
+      column: 2,
+    });
+    for (const href of [
+      "file://server/share/a.ts#L4",
+      "file:////server/share/a.ts",
+      "file:///%2fserver/share/a.ts",
+      "file:///repo/a%00.ts",
+      "file:///repo/a.ts#L0",
+      "file:///repo/a.ts#L12-L3",
+      "file:///repo/a.ts#L99999999999999999",
+    ]) expect(parseWorkspaceFileReferenceHref(href)).toBeUndefined();
+  });
+
   test("linkifies text while preserving punctuation", () => {
     expect(linkifyWorkspaceFileReferences("See /tmp/example.ts:7, then continue.")).toEqual([
       { type: "text", value: "See " },

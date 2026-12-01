@@ -23,6 +23,7 @@ export interface AccountUsageRecord {
 }
 
 const FIVE_HOURS = 5 * 60 * 60 * 1_000;
+const USAGE_KINDS: readonly AccountUsageKind[] = ["chatgpt_login", "chatgpt_oauth", "custom_provider", "antigravity_login"];
 const PAGE_SIZE = 32;
 const SUMS = `COALESCE(SUM(input_tokens),0) AS inputTokens,
   COALESCE(SUM(output_tokens),0) AS outputTokens,
@@ -59,7 +60,7 @@ export class AccountUsageStore {
 
   append(record: AccountUsageRecord): boolean {
     if (
-      !["chatgpt_login", "chatgpt_oauth", "custom_provider"].includes(record.kind) ||
+      !USAGE_KINDS.includes(record.kind) ||
       !record.accountId.trim() ||
       !record.eventId.trim() ||
       !record.modelId.trim() ||
@@ -114,7 +115,7 @@ export class AccountUsageStore {
   history(query: AccountUsageQuery): AccountUsageHistory {
     if (
       !query ||
-      !["chatgpt_login", "chatgpt_oauth", "custom_provider"].includes(query.kind) ||
+      !USAGE_KINDS.includes(query.kind) ||
       typeof query.accountId !== "string" ||
       !query.accountId.trim() ||
       !["5h", "day", "week", "month"].includes(query.period) ||
@@ -200,7 +201,7 @@ export class AccountUsageStore {
     if (query.period === "5h") end.setTime(start.getTime() + FIVE_HOURS);
     const providerKey = "CASE WHEN kind='custom_provider' THEN 'provider:'||account_id ELSE kind END";
     const providerName =
-      "CASE WHEN kind='custom_provider' THEN COALESCE(provider_name,account_id) WHEN kind='chatgpt_login' THEN 'ChatGPT Login' ELSE 'ChatGPT OAuth' END";
+      "CASE WHEN kind='custom_provider' THEN COALESCE(provider_name,account_id) WHEN kind='chatgpt_login' THEN 'ChatGPT Login' WHEN kind='antigravity_login' THEN 'Antigravity' ELSE 'ChatGPT OAuth' END";
     const conditions = ["1=1"];
     const params: Array<string | number> = [];
     if (query.providerKey) {

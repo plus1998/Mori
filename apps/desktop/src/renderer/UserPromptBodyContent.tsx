@@ -1,4 +1,5 @@
 import { ComposerReferenceIcon } from "./ComposerReferenceIcon";
+import { composerReferenceTitle } from "./composer-reference-presentation";
 import { parsePromptSegments, skillToken } from "./composer-skills";
 import { MaterialFileIcon } from "./MaterialFileIcon";
 import { dispatchWorkspaceFileReference, workspaceFileReferenceBasename } from "./workspace-file-reference";
@@ -22,19 +23,21 @@ export function UserPromptBodyContent({ text, interactive = true }: { text: stri
         }
         if (segment.type === "reference") {
           const ref = segment.reference;
+          const title = composerReferenceTitle(ref);
           if (ref.kind === "web_selection" && interactive) return (
             <button key={`r-${index}`} type="button" className="markdown-file-ref run-log-user-prompt-file-ref composer-reference-display"
-              title={`${ref.label} · ${ref.detail}`} onClick={() => previewBrowserSelection(ref.id)}>
-              <ComposerReferenceIcon reference={ref} size={14} /><span>@{ref.label}</span>
+              data-reference-kind={ref.kind} title={title} onClick={() => previewBrowserSelection(ref.id)}>
+              <ComposerReferenceIcon reference={ref} size={13} /><span>@{ref.label}</span>
             </button>
           );
           return (
             <span
               key={`r-${index}`}
               className="markdown-file-ref run-log-user-prompt-file-ref composer-reference-display"
-              title={`${ref.label} · ${ref.detail}`}
+              data-reference-kind={ref.kind}
+              title={title}
             >
-              <ComposerReferenceIcon reference={ref} size={14} />
+              <ComposerReferenceIcon reference={ref} size={13} />
               <span>@{ref.label}</span>
             </span>
           );

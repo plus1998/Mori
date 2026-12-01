@@ -2,6 +2,7 @@ export interface WorkspaceFileReference {
   path: string;
   line?: number;
   column?: number;
+  endLine?: number;
 }
 
 export function workspaceFileReferenceBasename(path: string): string {
@@ -20,6 +21,9 @@ export function workspaceFileExtensionBadge(path: string): string {
 
 export function formatWorkspaceFileReferenceLabel(reference: WorkspaceFileReference): string {
   const name = workspaceFileReferenceBasename(reference.path);
+  if (reference.line !== undefined && reference.endLine !== undefined) {
+    return `${name} (lines ${reference.line}–${reference.endLine})`;
+  }
   if (reference.line !== undefined) {
     return `${name} (line ${reference.line})`;
   }
@@ -111,7 +115,9 @@ export function decodeWorkspaceFileReference(value: string | undefined): Workspa
       typeof parsed.path !== "string" ||
       !/^(?:\/|[A-Za-z]:[\\/])/.test(parsed.path) ||
       (parsed.line !== undefined && (!Number.isInteger(parsed.line) || parsed.line < 1)) ||
-      (parsed.column !== undefined && (!Number.isInteger(parsed.column) || parsed.column < 1))
+      (parsed.column !== undefined && (!Number.isInteger(parsed.column) || parsed.column < 1)) ||
+      (parsed.endLine !== undefined &&
+        (parsed.line === undefined || !Number.isSafeInteger(parsed.endLine) || parsed.endLine < parsed.line))
     ) {
       return undefined;
     }
@@ -119,7 +125,33 @@ export function decodeWorkspaceFileReference(value: string | undefined): Workspa
       path: parsed.path,
       ...(parsed.line !== undefined ? { line: parsed.line } : {}),
       ...(parsed.column !== undefined ? { column: parsed.column } : {}),
+      ...(parsed.endLine !== undefined ? { endLine: parsed.endLine } : {}),
     };
+  } catch {
+    return undefined;
+  }
+}
+
+const LOCAL_FILE_URL_PREFIX = /^file:\/\/(?:localhost)?\/(?!\/)/i;
+const FILE_LINE_FRAGMENT = /^#L([1-9]\d*)(?:C([1-9]\d*)|-L?([1-9]\d*))?$/;
+
+export function parseWorkspaceFileUrl(href: string): WorkspaceFileReference | undefined {
+  if (!LOCAL_FILE_URL_PREFIX.test(href) || /[\\\u0000-\u001f\u007f]/.test(href)) return undefined;
+  try {
+    const url = new URL(href);
+    const pathname = decodeURIComponent(url.pathname);
+    if (url.search || pathname.startsWith("//") || /[\\\u0000-\u001f\u007f]/.test(pathname)) return undefined;
+    const path = /^\/[A-Za-z]:\//.test(pathname) ? pathname.slice(1) : pathname;
+    if (!url.hash) return { path };
+    const fragment = FILE_LINE_FRAGMENT.exec(url.hash);
+    if (!fragment) return undefined;
+    const line = Number(fragment[1]);
+    const column = fragment[2] === undefined ? undefined : Number(fragment[2]);
+    const endLine = fragment[3] === undefined ? undefined : Number(fragment[3]);
+    if (!Number.isSafeInteger(line) ||
+      (column !== undefined && !Number.isSafeInteger(column)) ||
+      (endLine !== undefined && (!Number.isSafeInteger(endLine) || endLine < line))) return undefined;
+    return { path, line, ...(column !== undefined ? { column } : {}), ...(endLine !== undefined ? { endLine } : {}) };
   } catch {
     return undefined;
   }
@@ -134,6 +166,7 @@ export function parseWorkspaceFileReferenceHref(
   if (href.startsWith("eco-file:")) {
     return decodeWorkspaceFileReference(href.slice("eco-file:".length));
   }
+  if (/^file:/i.test(href)) return parseWorkspaceFileUrl(href);
   if (href.startsWith("//")) {
     return undefined;
   }

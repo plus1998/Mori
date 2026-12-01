@@ -1,10 +1,12 @@
 import { webChatSitePartition } from "../shared/web-chat-list";
+import { normalizeBrowserReferenceAction } from "../shared/browser-reference-actions";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import type { CodexMcpServerForConfigSync } from "@eco/runtime";
-import type { DownloadItem, WebContents } from "electron";
+import type { BrowserWindow, DownloadItem, Session, WebContents } from "electron";
+import type { AccountBrowserPage } from "./account-browser-page";
 import { session, shell, webContents } from "electron";
 import {
   appendBrowserPrompt,
@@ -20,6 +22,7 @@ import {
   ECO_AGENT_BROWSER_MCP_SERVER,
   ECO_AGENT_BROWSER_PROMPT_APPEND,
   ECO_BROWSER_PERSONAL_SCOPE_ID,
+  MORI_BROWSER_SCOPE_ID,
   isBrowserHttpUrl,
   isBrowserPlaceholderUrl,
   isPersonalBrowserScopeId,
@@ -46,7 +49,8 @@ import {
 } from "../shared/browser-viewport";
 import type { McpSdkConfig } from "../shared/mcp";
 import type { AgentBrowserMcpToolResult } from "./agent-browser-cli-bridge";
-import { callAgentBrowserToolViaCli, resolveAgentBrowserTabIndex } from "./agent-browser-cli-bridge";
+import { callAgentBrowserToolViaCli } from "./agent-browser-cli-bridge";
+import { requireAgentBrowserTabId } from "./agent-browser-core-tools";
 import { resolveAgentBrowserBinary } from "./agent-browser-resolve";
 import { AGENT_BROWSER_IDLE_TIMEOUT_MS, agentBrowserProcesses } from "./agent-browser-processes";
 import { type BrowserCdpProxy, type BrowserCdpTarget, assertBrowserGuestWebContents, startMultiBrowserCdpProxy } from "./browser-cdp-proxy";
@@ -60,6 +64,7 @@ import {
   resolveAgentBrowserScreenshotPath,
 } from "./browser-native-agent-tools";
 import { applyBrowserViewport } from "./browser-viewport";
+import { invokeGuestCdp } from "./browser-debug-tools";
 import type { BrowserSettingsStore } from "./browser-settings-store";
 import { BrowserDownloads } from "./browser-downloads";
 import type { BrowserDownload } from "../shared/browser-downloads";
@@ -84,8 +89,8 @@ function resolveAgentBrowserSocketDir(): string {
   return path.join(process.cwd(), ".eco-ab");
 }
 
-function ensureAgentBrowserRuntimeEnv(cdpPort: number, threadId: string): Record<string, string> {
-  const sessionKey = browserAgentSessionKey(threadId);
+function ensureAgentBrowserRuntimeEnv(cdpPort: number, sessionId: string): Record<string, string> {
+  const sessionKey = browserAgentSessionKey(sessionId);
   const socketDir = path.join(resolveAgentBrowserSocketDir(), sessionKey);
   fs.mkdirSync(socketDir, { recursive: true });
   return {
@@ -127,11 +132,17 @@ export interface SharedBrowserOpenOptions {
    * Default: true for human source, false for agent source.
    */
   updateUiFocus?: boolean;
+  /** Detached windows keep working without switching the main conversation. */
+  updateUiScope?: boolean;
   /** When true, force the renderer to switch the task panel to this browser tab. */
   activate?: boolean;
 }
 
 export interface BrowserHostDeps {
+  openBrowserWindow?: (browserId: string) => Promise<void>;
+  focusBrowserWindow?: (browserId: string) => void;
+  closeBrowserWindow?: (browserId: string) => void;
+  getBrowserWindow?: (browserId: string) => BrowserWindow | undefined;
   getMainWindow: () => import("electron").BrowserWindow | undefined;
   getSettings: () => BrowserSettingsStore;
   broadcast: (state: BrowserViewState) => void;
@@ -145,7 +156,24 @@ export interface BrowserHostDeps {
   }) => Promise<void>;
 }
 
+interface BrowserAccount {
+  id: string;
+  name: string;
+  session: Session;
+  siteTitle?: string;
+  allowNavigation?: (url: string) => boolean;
+}
+
 interface SessionBrowser {
+  attachmentPartition?: string;
+  windowed?: boolean;
+  presentationLocked?: boolean;
+  presentationUpdate?: Promise<BrowserViewState> | undefined;
+  navigationToRestore?: { entries: Electron.NavigationEntry[]; index: number } | undefined;
+  restoringNavigation?: Promise<void> | undefined;
+  account?: BrowserAccount | undefined;
+  closable?: boolean;
+  closedListeners?: Set<() => void>;
   partition?: string | undefined;
   viewport?: BrowserViewport | undefined;
   /** Includes explicit auto mode, which must survive subsequent Agent opens. */
@@ -192,14 +220,19 @@ export class BrowserHost {
   private readonly referenceCalls = new Map<string, Promise<unknown>>();
   private readonly scopes = new Map<string, ThreadBrowserScope>();
   private uiScopeId: string = ECO_BROWSER_PERSONAL_SCOPE_ID;
+  private uiWorkspacePath: string | undefined;
   /** Task panel is presenting a browser tab (used for soft reveal; not native visibility). */
   private panelVisible = false;
   private disposed = false;
   private revealBrowserId: string | undefined;
   /** Browser id that should force task-panel tab switch (user-initiated opens). */
   private activateBrowserId: string | undefined;
+  private activationRevision = 0;
+  private openPanelOnActivate = false;
+  private moriBrowserRun: AbortSignal | undefined;
   private browserMcpGateway: BrowserMcpGateway | undefined;
   private readonly partitionHandlers = new Map<string, () => void>();
+  private readonly accountSessions = new Map<string, Session>();
   private downloadEmitTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly downloadAccessControllers = new Map<string, Set<AbortController>>();
   private readonly downloads = new BrowserDownloads(() => {
@@ -245,6 +278,7 @@ export class BrowserHost {
     for (const resource of processes) if (resource.threadId === threadId) ids.add(resource.id);
     for (const browser of this.scopes.get(threadId)?.browsers.values() ?? []) {
       ids.add(browserAgentSessionKey(`reference:${browser.id}`));
+      ids.add(browserAgentSessionKey(`tab:${browser.id}`));
     }
     await agentBrowserProcesses.stop(resolveAgentBrowserSocketDir(), ids);
   }
@@ -263,11 +297,9 @@ export class BrowserHost {
     if (!this.browserMcpGateway) {
       this.browserMcpGateway = new BrowserMcpGateway({
         ensureCdpPort: (threadId) => this.ensureCdpPort(threadId),
-        agentBrowserEnv: (cdpPort, threadId) => ensureAgentBrowserRuntimeEnv(cdpPort, threadId),
-        ensureScopeGuestsReady: (threadId) => this.ensureScopeGuestsReady(threadId),
-        getFocusedTargetId: (threadId) => this.getFocusedCdpTargetId(threadId),
-        afterAgentBrowserClose: (threadId) => this.disposeAllBrowsersInThread(threadId),
-        onToolCall: (threadId) => this.noteAgentPresenceForThread(threadId),
+        agentBrowserEnv: ensureAgentBrowserRuntimeEnv,
+        prepareTab: (threadId, tabId) => this.ensureAgentTabReady(threadId, tabId),
+        noteTabActivity: (tabId) => this.noteAgentPresence(tabId),
         invokeNativeTool: (threadId, toolName, args, signal) =>
           this.invokeNativeAgentBrowserTool(threadId, toolName, args, signal),
       });
@@ -277,7 +309,6 @@ export class BrowserHost {
 
   noteBrowserToolStarted(threadId: string, toolName?: string): void {
     this.gateway().noteUpcomingTool(threadId, toolName);
-    this.noteAgentPresenceForThread(threadId);
   }
 
   /** Mark Agent operating a browser tab (rainbow edge); resets 15s idle release. */
@@ -343,23 +374,6 @@ export class BrowserHost {
     return true;
   }
 
-  noteAgentPresenceForThread(threadId: string): void {
-    const scopeId = threadId.trim();
-    if (!scopeId) {
-      return;
-    }
-    const scope = this.scopes.get(scopeId);
-    if (!scope || scope.browsers.size === 0) {
-      return;
-    }
-    const browserId =
-      scope.focusedBrowserId ?? this.orderedBrowsersInScope(scope)[0]?.id ?? undefined;
-    if (!browserId) {
-      return;
-    }
-    this.noteAgentPresence(browserId);
-  }
-
   /**
    * Agent run for this thread has ended (completed / failed / cancelled / app quit) —
    * clear presence overlays immediately instead of waiting out the idle timer.
@@ -417,12 +431,194 @@ export class BrowserHost {
     this.pendingGuestByBrowserId.set(id, -1);
   }
 
-  consumePendingGuestAttach(webContentsId: number): string | undefined {
+  /** Only main-process account code can supply the session used by a guest. */
+  getAccountGuestSession(browserId: string): Session | undefined {
+    return this.findBrowser(browserId)?.browser.account?.session;
+  }
+
+  getGuestSession(browserId: string): Session | undefined {
+    const found = this.findBrowser(browserId);
+    return found ? found.browser.account?.session ?? session.fromPartition(found.browser.partition ?? found.scope.partition) : undefined;
+  }
+
+  hasNavigationToRestore(browserId: string): boolean {
+    return Boolean(this.findBrowser(browserId)?.browser.navigationToRestore);
+  }
+
+  async openAccountPage(input: {
+    accountId: string; name: string; session: Session; windowed?: boolean; presentationLocked?: boolean;
+    siteTitle?: string; allowNavigation?: (url: string) => boolean;
+  }): Promise<AccountBrowserPage> {
+    let scope = this.ensureScope(this.uiScopeId, this.uiWorkspacePath);
+    const browser = this.createBrowserInScope(scope, "human");
+    browser.account = {
+      id: input.accountId, name: input.name, session: input.session,
+      ...(input.siteTitle ? { siteTitle: input.siteTitle } : {}),
+      ...(input.allowNavigation ? { allowNavigation: input.allowNavigation } : {}),
+    };
+    this.accountSessions.set(input.accountId, input.session);
+    // This opaque key is only a renderer identity. The attach bridge supplies the
+    // existing fromPath session so stored cookies never need to be copied/migrated.
+    browser.partition = `account:${browser.id}`;
+    browser.closedListeners = new Set();
+    browser.windowed = input.windowed ?? false;
+    browser.presentationLocked = input.presentationLocked ?? false;
+    this.ensurePartitionHandlers(`account:${input.accountId}`, input.session);
+    const host = this;
+    const page: AccountBrowserPage = {
+      id: browser.id,
+      get window() { return host.deps.getBrowserWindow?.(browser.id); },
+      get webContents() {
+        const guest = browser.webContents;
+        if (!guest || guest.isDestroyed()) throw new Error("账号浏览器页面尚未就绪或已关闭。");
+        return guest;
+      },
+      isDestroyed: () => !host.findBrowser(browser.id),
+      focus: () => {
+        if (!host.findBrowser(browser.id)) return;
+        if (browser.windowed) {
+          host.deps.focusBrowserWindow?.(browser.id);
+          return;
+        }
+        if (scope.threadId !== host.uiScopeId) {
+          const previous = scope;
+          scope = host.ensureScope(host.uiScopeId, host.uiWorkspacePath);
+          previous.browsers.delete(browser.id);
+          previous.cdp?.notifyTargetDestroyed(browser.id);
+          if (previous.focusedBrowserId === browser.id) {
+            previous.focusedBrowserId = previous.browsers.keys().next().value;
+          }
+          scope.browsers.set(browser.id, browser);
+          scope.cdp?.notifyTargetCreated(browser.id);
+        }
+        scope.focusedBrowserId = browser.id;
+        host.requestActivation(browser.id);
+        host.revealBrowserId = browser.id;
+        host.emit();
+        host.deps.getMainWindow()?.show();
+        host.deps.getMainWindow()?.focus();
+      },
+      close: async () => {
+        browser.closable = true;
+        await host.closeBrowser(browser.id);
+      },
+      onClosed: listener => {
+        browser.closedListeners!.add(listener);
+        return () => { browser.closedListeners?.delete(listener); };
+      },
+      setClosable: closable => { browser.closable = closable; host.deps.getBrowserWindow?.(browser.id)?.setClosable(closable); host.emit(); },
+    };
+    try {
+      if (browser.windowed) {
+        if (!this.deps.openBrowserWindow) throw new Error("独立浏览器窗口未初始化。");
+        await this.deps.openBrowserWindow(browser.id);
+        this.emit();
+      } else page.focus();
+      await this.waitForGuestWebContents(browser.id);
+      page.focus();
+      return page;
+    } catch (error) {
+      await page.close();
+      throw error;
+    }
+  }
+
+  /** Moving a renderer-owned webview requires a new guest in the same Session. */
+  async setWindowed(browserId: string, windowed: boolean): Promise<BrowserViewState> {
+    const found = this.findBrowser(browserId);
+    if (!found) throw new Error(`Browser not found: ${browserId}`);
+    const { browser } = found;
+    if (browser.presentationUpdate) {
+      await browser.presentationUpdate;
+      return this.setWindowed(browserId, windowed);
+    }
+    if (Boolean(browser.windowed) === windowed) {
+      if (windowed) this.deps.focusBrowserWindow?.(browserId);
+      return this.getState();
+    }
+    if (!windowed && found.scope.threadId !== this.uiScopeId) throw new Error("请切回此页面所属的会话后再移回主窗口。");
+    if (browser.presentationLocked || browser.closable === false) throw new Error("登录期间不能移动授权页面。");
+    const update = this.moveBrowserPresentation(browser, windowed);
+    browser.presentationUpdate = update;
+    try { return await update; }
+    finally { browser.presentationUpdate = undefined; }
+  }
+
+  private async moveBrowserPresentation(browser: SessionBrowser, windowed: boolean): Promise<BrowserViewState> {
+    if (windowed) {
+      if (!this.deps.openBrowserWindow) throw new Error("独立浏览器窗口未初始化。");
+      await this.deps.openBrowserWindow(browser.id);
+    }
+    if (!this.findBrowser(browser.id)) {
+      this.deps.closeBrowserWindow?.(browser.id);
+      throw new Error("浏览器页面已关闭。");
+    }
+    if (browser.guestLoadTimer) clearTimeout(browser.guestLoadTimer);
+    browser.guestLoadTimer = undefined;
+    browser.pendingGuestLoadUrl = undefined;
+    const previous = browser.webContents;
+    if (previous && !previous.isDestroyed()) {
+      const entries = previous.navigationHistory.getAllEntries();
+      if (entries.length && !isBrowserPlaceholderUrl(previous.getURL())) {
+        browser.navigationToRestore = { entries, index: previous.navigationHistory.getActiveIndex() };
+      }
+      browser.detachedUrl = previous.getURL();
+      this.pendingGuestByWebContentsId.delete(previous.id);
+    }
+    browser.webContents = undefined;
+    browser.registeredGuestWebContentsId = undefined;
+    browser.guestEventsWired = false;
+    browser.attachmentPartition = `browser:${browser.id}`;
+    browser.windowed = windowed;
+    previous?.close();
+    this.emit();
+    if (!windowed) this.deps.closeBrowserWindow?.(browser.id);
+    try {
+      await this.waitForGuestWebContents(browser.id);
+      await browser.restoringNavigation;
+    } catch (error) {
+      browser.loadError = { code: -2, description: error instanceof Error ? error.message : String(error) };
+      if (windowed) this.deps.focusBrowserWindow?.(browser.id);
+      this.emit();
+      throw error;
+    }
+    if (windowed) this.deps.focusBrowserWindow?.(browser.id);
+    else {
+      this.requestActivation(browser.id);
+      this.deps.getMainWindow()?.show();
+      this.deps.getMainWindow()?.focus();
+    }
+    this.emit();
+    return this.getState();
+  }
+
+  async closeAccountPages(accountId: string): Promise<void> {
+    for (const scope of this.scopes.values()) {
+      for (const browser of [...scope.browsers.values()]) {
+        if (browser.account?.id !== accountId) continue;
+        browser.closable = true;
+        await this.closeBrowser(browser.id);
+      }
+    }
+    this.accountSessions.delete(accountId);
+    const key = `account:${accountId}`;
+    this.partitionHandlers.get(key)?.();
+    this.partitionHandlers.delete(key);
+  }
+
+  consumePendingGuestAttach(webContentsId: number, guestSession?: Session): string | undefined {
     const existing = this.pendingGuestByWebContentsId.get(webContentsId);
     if (existing) {
       return existing;
     }
+    // Multiple guests may attach out of order. Account guests must wait for the
+    // renderer's explicit (browserId, webContentsId) registration rather than the
+    // generic FIFO guess, including two tabs belonging to the same account.
+    if (guestSession && [...this.accountSessions.values()].includes(guestSession)) return undefined;
     for (const [browserId, pendingId] of this.pendingGuestByBrowserId) {
+      if (this.findBrowser(browserId)?.browser.windowed) continue;
+      const accountSession = this.getAccountGuestSession(browserId);
+      if (guestSession && accountSession && accountSession !== guestSession) continue;
       if (pendingId === -1 || pendingId === webContentsId) {
         this.pendingGuestByBrowserId.delete(browserId);
         this.pendingGuestByWebContentsId.set(webContentsId, browserId);
@@ -432,7 +628,12 @@ export class BrowserHost {
     return undefined;
   }
 
-  registerGuestWebContents(browserId: string, guest: WebContents): BrowserViewState {
+  registerGuestWebContents(
+    browserId: string,
+    guest: WebContents,
+    /** The embedder supplied by the attach event, when available. */
+    expectedHostWebContents?: WebContents,
+  ): BrowserViewState {
     const found = this.findBrowser(browserId.trim());
     if (!found) {
       throw new Error(`Browser not found: ${browserId}`);
@@ -442,6 +643,17 @@ export class BrowserHost {
       throw new Error("Guest WebContents is destroyed.");
     }
     assertBrowserGuestWebContents(guest);
+    if (browser.account ? guest.session !== browser.account.session : [...this.accountSessions.values()].includes(guest.session)) {
+      guest.close();
+      throw new Error("账号浏览器使用了错误的会话，已阻止加载。");
+    }
+    if (this.deps.getBrowserWindow && guest.hostWebContents) {
+      const expectedOwner = browser.windowed
+        ? this.deps.getBrowserWindow(browser.id)?.webContents
+        : expectedHostWebContents ?? this.deps.getMainWindow()?.webContents;
+      if (guest.hostWebContents !== expectedOwner) throw new Error("浏览器页面所属窗口不匹配。");
+    }
+    this.pendingGuestByBrowserId.delete(browser.id);
     const isSameGuest = browser.registeredGuestWebContentsId === guest.id;
     if (isSameGuest) {
       this.emit();
@@ -456,7 +668,7 @@ export class BrowserHost {
       browser.guestEventsWired = false;
     }
     this.pendingGuestByWebContentsId.set(guest.id, browser.id);
-    this.ensurePartitionHandlers(browser.partition ?? scope.partition);
+    this.ensurePartitionHandlers(browser.account ? `account:${browser.account.id}` : browser.partition ?? scope.partition, browser.account?.session);
     this.wireGuestWebContents(scope, browser);
     if (browser.viewport) {
       void this.queueViewportUpdate(browser, async () => {
@@ -468,6 +680,15 @@ export class BrowserHost {
         }
         this.emit();
       });
+    }
+    if (browser.navigationToRestore) {
+      const navigation = browser.navigationToRestore;
+      browser.navigationToRestore = undefined;
+      browser.pendingUrl = undefined;
+      browser.restoringNavigation = guest.navigationHistory.restore(navigation).finally(() => { this.emit(); });
+      void browser.restoringNavigation.catch(error => console.error("[browser] Window navigation restore failed", error));
+      this.emit();
+      return this.getState();
     }
     let toLoad = browser.pendingUrl?.trim() || undefined;
     browser.pendingUrl = undefined;
@@ -584,20 +805,24 @@ export class BrowserHost {
       visible: this.panelVisible,
       ...(typeof cdpPort === "number" ? { cdpPort } : {}),
       agentIntegrationEnabled: settings.agentIntegrationEnabled,
+      ...(this.moriBrowserRun ? { moriBrowserActive: true } : {}),
       agentBrowserAvailable: resolved.available,
       ...(resolved.reason ? { agentBrowserUnavailableReason: resolved.reason } : {}),
       ...(revealSurfaced && this.revealBrowserId ? { revealBrowserId: this.revealBrowserId } : {}),
       ...(activateSurfaced && this.activateBrowserId
-        ? { activateBrowserId: this.activateBrowserId }
+        ? { activateBrowserId: this.activateBrowserId, activationRevision: this.activationRevision,
+            ...(this.openPanelOnActivate ? { openPanelOnActivate: true } : {}) }
         : {}),
     };
   }
 
   setUiScope(threadId: string | null, workspacePath?: string): BrowserViewState {
+    this.uiWorkspacePath = workspacePath;
     const next = threadId?.trim() ? threadId.trim() : browserPersonalScopeId(workspacePath);
     if (next !== this.uiScopeId) {
       this.uiScopeId = next;
       this.revealBrowserId = undefined;
+      if (this.openPanelOnActivate) this.activateBrowserId = undefined;
     }
     this.emit();
     return this.getState();
@@ -635,8 +860,14 @@ export class BrowserHost {
           id: browser.id,
           threadId: scope.threadId,
           partition: browser.partition ?? scope.partition,
+          ...(browser.windowed ? { windowed: true } : {}),
+          ...(browser.presentationLocked ? { presentationLocked: true } : {}),
+          ...(browser.account ? { accountId: browser.account.id, accountName: browser.account.name } : {}),
+          ...(browser.closable === false ? { closeBlocked: true } : {}),
           url,
-          title: alive ? wc.getTitle() || "" : "",
+          title: browser.account
+            ? `${browser.account.name} · ${(alive && wc.getTitle()) || browser.account.siteTitle || "ChatGPT"}`
+            : alive ? wc.getTitle() || "" : "",
           ...(faviconUrl ? { faviconUrl } : {}),
           isLoading: Boolean(alive && wc.isLoading()),
           ...(browser.loadError ? { loadError: browser.loadError } : {}),
@@ -661,11 +892,11 @@ export class BrowserHost {
     });
   }
 
-  private listAllGuestInstances(): Array<{ id: string; partition: string }> {
-    const out: Array<{ id: string; partition: string }> = [];
+  private listAllGuestInstances(): Array<{ id: string; partition: string; windowed?: boolean }> {
+    const out: Array<{ id: string; partition: string; windowed?: boolean }> = [];
     for (const scope of this.scopes.values()) {
       for (const browser of scope.browsers.values()) {
-        out.push({ id: browser.id, partition: browser.partition ?? scope.partition });
+        out.push({ id: browser.id, partition: browser.attachmentPartition ?? browser.partition ?? scope.partition, ...(browser.windowed ? { windowed: true } : {}) });
       }
     }
     return out;
@@ -678,7 +909,8 @@ export class BrowserHost {
     }
     return [...scope.browsers.values()].map((browser) => ({
       id: browser.id,
-      partition: browser.partition ?? scope.partition,
+      partition: browser.attachmentPartition ?? browser.partition ?? scope.partition,
+      ...(browser.windowed ? { windowed: true } : {}),
     }));
   }
 
@@ -713,11 +945,11 @@ export class BrowserHost {
     return scope;
   }
 
-  private ensurePartitionHandlers(partition: string): void {
+  private ensurePartitionHandlers(partition: string, accountSession?: Session): void {
     if (this.partitionHandlers.has(partition)) {
       return;
     }
-    const guestSession = session.fromPartition(partition);
+    const guestSession = accountSession ?? session.fromPartition(partition);
     // Website copy buttons use the async Clipboard API, including rich text/images.
     // Handle both Chromium permission paths; clipboard reads remain denied.
     guestSession.setPermissionCheckHandler((_wc, permission) => permission === "clipboard-sanitized-write");
@@ -755,7 +987,7 @@ export class BrowserHost {
   private createBrowserInScope(
     scope: ThreadBrowserScope,
     source: BrowserInstanceSource,
-    options?: { surfacePlaceholder?: boolean },
+    options?: { surfacePlaceholder?: boolean; background?: boolean },
   ): SessionBrowser {
     const id = randomUUID();
     const browser: SessionBrowser = {
@@ -768,7 +1000,7 @@ export class BrowserHost {
       surfacePlaceholder: options?.surfacePlaceholder !== false,
     };
     scope.browsers.set(id, browser);
-    if (!scope.focusedBrowserId && source !== "agent") {
+    if (!scope.focusedBrowserId && source !== "agent" && !options?.background) {
       scope.focusedBrowserId = id;
     }
     scope.cdp?.notifyTargetCreated(id);
@@ -782,23 +1014,27 @@ export class BrowserHost {
       return;
     }
     browser.guestEventsWired = true;
+    const currentScope = () => this.findBrowser(browser.id)?.scope ?? scope;
+    if (browser.account) wc.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
 
     wc.setWindowOpenHandler(({ url }) => {
+      // Auth popups need their real opener for postMessage/close callbacks.
+      // Keep those in the account profile rather than replacing them with tabs.
+      if (browser.account) return this.accountPopupOptions(url, browser.account);
       if (isBrowserHttpUrl(url)) {
         try {
-          const created = this.createBrowserInScope(scope, browser.source);
+          // Electron does not distinguish Agent input from a human click here.
+          const created = this.createBrowserInScope(currentScope(), browser.source, { background: true });
           created.partition = browser.partition;
           if (browser.viewportConfigured) {
             created.viewport = browser.viewport ? { ...browser.viewport } : undefined;
             created.viewportConfigured = true;
           }
-          scope.focusedBrowserId = created.id;
-          this.requestReveal(created.id);
           created.pendingUrl = url;
           const guest = created.webContents;
           if (guest && !guest.isDestroyed()) {
             void guest.loadURL(url).then(() => {
-              scope.cdp?.notifyTargetInfoChanged(created.id);
+              currentScope().cdp?.notifyTargetInfoChanged(created.id);
               this.emit();
             });
           } else {
@@ -810,6 +1046,11 @@ export class BrowserHost {
       }
       return { action: "deny" };
     });
+    if (browser.account) {
+      const account = browser.account;
+      this.wireAccountNavigation(wc, account);
+      wc.on("did-create-window", popup => this.wireAccountPopup(popup, account));
+    }
 
     const onNav = (_event: unknown, url?: string) => {
       browser.loadError = undefined;
@@ -818,10 +1059,7 @@ export class BrowserHost {
         browser.detachedUrl = target;
         browser.lastLoadedUrl = target;
       }
-      if (isBrowserHttpUrl(target) && scope.focusedBrowserId === browser.id) {
-        this.requestReveal(browser.id);
-      }
-      scope.cdp?.notifyTargetInfoChanged(browser.id);
+      currentScope().cdp?.notifyTargetInfoChanged(browser.id);
       this.emit();
     };
 
@@ -830,7 +1068,7 @@ export class BrowserHost {
       this.emit();
     });
     wc.on("did-stop-loading", () => {
-      scope.cdp?.notifyTargetInfoChanged(browser.id);
+      currentScope().cdp?.notifyTargetInfoChanged(browser.id);
       this.emit();
     });
     wc.on("did-start-navigation", (_event, _url, isInPlace, isMainFrame) => {
@@ -844,7 +1082,7 @@ export class BrowserHost {
     wc.on("did-navigate", onNav);
     wc.on("did-navigate-in-page", onNav);
     wc.on("page-title-updated", () => {
-      scope.cdp?.notifyTargetInfoChanged(browser.id);
+      currentScope().cdp?.notifyTargetInfoChanged(browser.id);
       this.emit();
     });
     wc.on("page-favicon-updated", (_event, favicons) => {
@@ -872,7 +1110,7 @@ export class BrowserHost {
       this.pendingGuestByWebContentsId.delete(wc.id);
       // Intentional close unregisters the tab before destroying the guest. Do not
       // advertise it again or queue a replacement guest from this late callback.
-      if (scope.browsers.get(browser.id) !== browser) return;
+      if (currentScope().browsers.get(browser.id) !== browser) return;
       if (browser.webContents?.id === wc.id) {
         try {
           const current = wc.getURL();
@@ -886,9 +1124,47 @@ export class BrowserHost {
         browser.guestEventsWired = false;
         browser.registeredGuestWebContentsId = undefined;
         this.notePendingGuestAttach(browser.id);
+        this.emit();
       }
-      this.emit();
     });
+  }
+
+  private wireAccountNavigation(contents: WebContents, account: BrowserAccount): void {
+    if (!account.allowNavigation) return;
+    const allowNavigation = account.allowNavigation;
+    const restrict = (event: { url: string; preventDefault(): void }) => {
+      if (!allowNavigation(event.url)) event.preventDefault();
+    };
+    contents.on("will-frame-navigate", restrict);
+    contents.on("will-redirect", restrict);
+  }
+
+  private accountPopupOptions(url: string, account: BrowserAccount): Electron.WindowOpenHandlerResponse {
+    return isBrowserHttpUrl(url) && (account.allowNavigation?.(url) ?? true) ? {
+      action: "allow",
+      overrideBrowserWindowOptions: {
+        autoHideMenuBar: true,
+        webPreferences: { session: account.session, nodeIntegration: false, contextIsolation: true, sandbox: true },
+      },
+    } : { action: "deny" };
+  }
+
+  private wireAccountPopup(window: BrowserWindow, account: BrowserAccount): void {
+    const wc = window.webContents;
+    wc.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
+    this.wireAccountNavigation(wc, account);
+    wc.setWindowOpenHandler(({ url }) => this.accountPopupOptions(url, account));
+    wc.on("did-create-window", popup => this.wireAccountPopup(popup, account));
+    window.on("closed", () => {
+      account.session.flushStorageData();
+      void account.session.cookies.flushStore().catch(error => console.error("[browser] Account popup flush failed", error));
+    });
+  }
+
+  private requestActivation(browserId: string, openPanel = false): void {
+    this.activateBrowserId = browserId;
+    this.activationRevision += 1;
+    this.openPanelOnActivate = openPanel;
   }
 
   private requestReveal(browserId: string): void {
@@ -896,6 +1172,7 @@ export class BrowserHost {
       return;
     }
     const found = this.findBrowser(browserId);
+    if (found?.browser.windowed) return;
     if (!found || found.scope.threadId !== this.uiScopeId) {
       return;
     }
@@ -946,7 +1223,7 @@ export class BrowserHost {
     }
     const source = options.source ?? "human";
     const updateUiFocus = options.updateUiFocus ?? source === "human";
-    if (source !== "agent") {
+    if (source !== "agent" && options.updateUiScope !== false) {
       if (options.threadId !== undefined) {
         this.uiScopeId = scopeId;
       } else if (scopeId !== this.uiScopeId) {
@@ -992,7 +1269,7 @@ export class BrowserHost {
       this.requestReveal(browser.id);
     }
     if (options.activate) {
-      this.activateBrowserId = browser.id;
+      this.requestActivation(browser.id);
     }
 
     const raw = options.url?.trim();
@@ -1023,6 +1300,10 @@ export class BrowserHost {
     if (!found) {
       throw new Error(`Browser not found: ${browserId}`);
     }
+    if (found.browser.windowed) {
+      if (options?.reveal !== false) this.deps.focusBrowserWindow?.(browserId);
+      return this.getState();
+    }
     if (found.scope.threadId !== this.uiScopeId) {
       throw new Error(`Browser ${browserId} does not belong to the current UI scope`);
     }
@@ -1040,6 +1321,7 @@ export class BrowserHost {
       return this.getState();
     }
     const { scope, browser } = found;
+    if (browser.closable === false) return this.getState();
     this.destroyBrowser(scope, browser);
     scope.cdp?.notifyTargetDestroyed(browserId);
     if (scope.focusedBrowserId === browserId) {
@@ -1064,6 +1346,8 @@ export class BrowserHost {
     // wc.close() can synchronously emit destroyed/loading events. Remove the tab
     // first so every cleanup broadcast already describes the closed state.
     scope.browsers.delete(browser.id);
+    for (const listener of browser.closedListeners ?? []) listener();
+    browser.closedListeners?.clear();
     if (this.activateBrowserId === browser.id) {
       this.activateBrowserId = undefined;
     }
@@ -1072,20 +1356,18 @@ export class BrowserHost {
     void this.downloads.removeBrowser(browser.id).catch(error => console.error("[browser] Download cleanup failed", error));
     const proxy = this.referenceProxies.get(browser.id);
     this.referenceProxies.delete(browser.id);
-    if (proxy) {
-      const cleanup = proxy.then(async (value) => {
-        try {
-          await agentBrowserProcesses.stop(
-            resolveAgentBrowserSocketDir(),
-            new Set([browserAgentSessionKey(`reference:${browser.id}`)]),
-          );
-        } finally {
-          await value.close();
-        }
-      });
-      this.browserCleanups.set(browser.id, cleanup);
-      void cleanup.catch((error) => console.error("[browser] Reference process cleanup failed", error));
-    }
+    const cleanup = (async () => {
+      try {
+        await agentBrowserProcesses.stop(resolveAgentBrowserSocketDir(), new Set([
+          browserAgentSessionKey(`tab:${browser.id}`),
+          browserAgentSessionKey(`reference:${browser.id}`),
+        ]));
+      } finally {
+        if (proxy) await (await proxy).close();
+      }
+    })();
+    this.browserCleanups.set(browser.id, cleanup);
+    void cleanup.catch((error) => console.error("[browser] Tab process cleanup failed", error));
     if (browser.guestLoadTimer) {
       clearTimeout(browser.guestLoadTimer);
       browser.guestLoadTimer = undefined;
@@ -1108,6 +1390,7 @@ export class BrowserHost {
     browser.pendingUrl = undefined;
     browser.detachedUrl = undefined;
     this.pendingGuestByBrowserId.delete(browser.id);
+    this.deps.closeBrowserWindow?.(browser.id);
   }
 
   setVisible(visible: boolean, browserId?: string): BrowserViewState {
@@ -1141,12 +1424,16 @@ export class BrowserHost {
     return this.getState();
   }
 
-  registerGuestByWebContentsId(browserId: string, webContentsId: number): BrowserViewState {
+  registerGuestByWebContentsId(
+    browserId: string,
+    webContentsId: number,
+    expectedHostWebContents?: WebContents,
+  ): BrowserViewState {
     const wc = webContents.fromId(webContentsId);
     if (!wc || wc.isDestroyed()) {
       throw new Error(`Guest WebContents not found: ${webContentsId}`);
     }
-    return this.registerGuestWebContents(browserId, wc);
+    return this.registerGuestWebContents(browserId, wc, expectedHostWebContents);
   }
 
   async navigate(
@@ -1208,7 +1495,7 @@ export class BrowserHost {
       if (!found) {
         throw new Error(`Browser not found: ${browserId}`);
       }
-      if (found.scope.threadId !== this.uiScopeId) {
+      if (found.scope.threadId !== this.uiScopeId && !found.browser.windowed) {
         throw new Error(`Browser ${browserId} does not belong to the current UI scope`);
       }
       return found.browser;
@@ -1237,6 +1524,7 @@ export class BrowserHost {
     const started = Date.now();
     while (Date.now() - started < timeoutMs) {
       const found = this.findBrowser(browserId);
+      if (!found) throw new Error(`Browser tab was closed (id=${browserId}).`);
       const wc = found?.browser.webContents;
       if (wc && !wc.isDestroyed()) {
         return wc;
@@ -1267,7 +1555,7 @@ export class BrowserHost {
           const placeholder = isBrowserPlaceholderUrl(url);
           if (placeholder && scope.browsers.size === 0) {
             throw new Error(
-              "No browser tabs in this session. Use agent_browser_open or agent_browser_tab_new first.",
+              "No browser tabs in this session. Use agent_browser_tab_new first.",
             );
           }
           const created =
@@ -1307,13 +1595,14 @@ export class BrowserHost {
           if (!browser) {
             return;
           }
+          this.assertAgentCanCloseTab(scope, browser);
           this.destroyBrowser(scope, browser);
           if (scope.focusedBrowserId === targetId) {
             const next = scope.browsers.keys().next();
             scope.focusedBrowserId = next.done ? undefined : next.value;
           }
           if (this.revealBrowserId === targetId) {
-            this.revealBrowserId = scope.focusedBrowserId;
+            this.revealBrowserId = undefined;
           }
           this.emit();
         },
@@ -1440,18 +1729,16 @@ export class BrowserHost {
   }
 
   private async invokeNativeAgentBrowserViewport(
-    threadId: string,
+    browser: SessionBrowser,
     args?: Record<string, unknown>,
   ): Promise<AgentBrowserMcpToolResult> {
-    const browserId = this.getFocusedCdpTargetId(threadId);
+    const browserId = browser.id;
     if (args) await this.setViewport(browserId, args);
-    const found = this.findBrowser(browserId);
-    if (!found?.browser.webContents || found.scope.threadId !== threadId.trim())
-      throw new Error("Browser target is unavailable in this conversation.");
-    const browser = found.browser;
+    const guest = browser.webContents;
+    if (!guest || guest.isDestroyed()) throw new Error("Browser guest is unavailable.");
     if (browser.viewportUpdate) await browser.viewportUpdate;
     if (browser.viewportError) throw new Error(browser.viewportError);
-    const metrics = await browser.webContents!.executeJavaScript(`({
+    const metrics = await guest.executeJavaScript(`({
       width: innerWidth, height: innerHeight,
       deviceScaleFactor: devicePixelRatio,
       screenWidth: screen.width, screenHeight: screen.height,
@@ -1465,19 +1752,19 @@ export class BrowserHost {
   /** Human download actions stay scoped to the tab currently exposed by the UI. */
   getDownloadForUi(browserId: string, fileId: string): BrowserDownload & { path: string } {
     const found = this.findBrowser(browserId);
-    if (!found || found.scope.threadId !== this.uiScopeId) throw new Error("Browser is not in the current UI scope.");
+    if (!found || (found.scope.threadId !== this.uiScopeId && !found.browser.windowed)) throw new Error("Browser is not in the current UI scope.");
     return this.downloads.getCompleted(browserId, fileId);
   }
 
   cancelDownloadForUi(browserId: string, fileId: string): void {
     const found = this.findBrowser(browserId);
-    if (!found || found.scope.threadId !== this.uiScopeId) throw new Error("Browser is not in the current UI scope.");
+    if (!found || (found.scope.threadId !== this.uiScopeId && !found.browser.windowed)) throw new Error("Browser is not in the current UI scope.");
     this.downloads.cancel(browserId, fileId);
   }
 
   async removeDownloadForUi(browserId: string, fileId: string): Promise<void> {
     const found = this.findBrowser(browserId);
-    if (!found || found.scope.threadId !== this.uiScopeId) throw new Error("Browser is not in the current UI scope.");
+    if (!found || (found.scope.threadId !== this.uiScopeId && !found.browser.windowed)) throw new Error("Browser is not in the current UI scope.");
     await this.downloads.remove(browserId, fileId);
     this.emit();
   }
@@ -1494,8 +1781,7 @@ export class BrowserHost {
 
   /** User-selected references have their own single-page CDP target and CLI session. */
   async invokeReferencedBrowserTool(browserId: string, action: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<AgentBrowserMcpToolResult> {
-    const allowed = new Set(["snapshot", "read", "click", "fill", "type", "press", "check", "uncheck", "select", "scroll", "get_text", "get_url", "get_title", "screenshot", "wait_for_selector", "wait_for_text", "wait_for_load", "reload", "back", "forward"]);
-    if (!action.startsWith("agent_browser_") || !allowed.has(action.slice("agent_browser_".length))) throw new Error("该操作不适用于网页引用。");
+    const toolName = normalizeBrowserReferenceAction(action);
     if (["url", "href", "session", "cdp", "tabId", "browserId", "targetId", "extraArgs"].some(key => Object.hasOwn(args, key))) throw new Error("网页引用不能改用其他地址、会话或标签页。");
     const previous = this.referenceCalls.get(browserId) ?? Promise.resolve();
     const call = previous.catch(() => {}).then(async () => {
@@ -1505,7 +1791,8 @@ export class BrowserHost {
       if (!found || this.disposedThreadScopes.has(found.scope.threadId) || !shouldSurfaceBrowserInstance({ url: this.resolveBrowserTabUrl(found.browser), surfacePlaceholder: found.browser.surfacePlaceholder })) throw new Error("引用的网页已关闭。");
       const guest = await this.waitForGuestWebContents(browserId);
       this.noteAgentPresence(browserId);
-      if (action === "agent_browser_screenshot") {
+      if (toolName === "agent_browser_cdp") return invokeGuestCdp(guest, args, signal);
+      if (toolName === "agent_browser_screenshot") {
         const output = resolveAgentBrowserScreenshotPath(args);
         return agentBrowserTextResult(await captureGuestScreenshot(guest, output, isFullPageScreenshot(args)));
       }
@@ -1526,41 +1813,58 @@ export class BrowserHost {
       const sessionId = `reference:${browserId}`;
       return callAgentBrowserToolViaCli({ binaryPath: binary.binaryPath, cdpPort: proxy.port, cdpTargetId: browserId,
         sessionKey: browserAgentSessionKey(sessionId), threadId: found.scope.threadId, browserId,
-        env: ensureAgentBrowserRuntimeEnv(proxy.port, sessionId), toolName: action, args, ...(signal ? { signal } : {}) });
+        env: ensureAgentBrowserRuntimeEnv(proxy.port, sessionId), toolName, args, ...(signal ? { signal } : {}) });
     });
     this.referenceCalls.set(browserId, call);
     try { return await call; } finally { if (this.referenceCalls.get(browserId) === call) this.referenceCalls.delete(browserId); }
   }
 
-  /** Exact guest used by both native tools and the CLI connection. */
-  private getFocusedCdpTargetId(threadId: string): string {
+  private requireAgentTab(threadId: string, tabId: string): { scope: ThreadBrowserScope; browser: SessionBrowser } {
     const scope = this.scopes.get(threadId.trim());
-    const browserId = scope?.focusedBrowserId ?? scope?.browsers.keys().next().value;
-    const browser = browserId ? scope?.browsers.get(browserId) : undefined;
-    if (!browser?.webContents || browser.webContents.isDestroyed()) {
-      throw new Error("No browser target available in this session");
-    }
-    return browser.id;
+    const browser = scope?.browsers.get(tabId);
+    if (!scope || !browser) throw new Error(`Tab ${tabId} not found in this conversation. Use agent_browser_tab_list.`);
+    return { scope, browser };
   }
 
-  /** Wait for focused (or first) guest before page-level CDP tools run. */
-  async ensureScopeGuestsReady(threadId: string): Promise<void> {
-    const scopeId = threadId.trim() || ECO_BROWSER_PERSONAL_SCOPE_ID;
-    const scope = this.scopes.get(scopeId);
-    if (!scope || scope.browsers.size === 0) {
-      return;
+  async ensureAgentTabReady(threadId: string, tabId: string): Promise<WebContents> {
+    const { browser } = this.requireAgentTab(threadId, tabId);
+    if (!browser.webContents || browser.webContents.isDestroyed()) this.notePendingGuestAttach(tabId);
+    const guest = await this.waitForGuestWebContents(tabId);
+    if (browser.viewportUpdate) await browser.viewportUpdate;
+    this.requireAgentTab(threadId, tabId);
+    if (browser.viewportError) throw new Error(browser.viewportError);
+    if (guest.isDestroyed()) throw new Error("Browser guest is unavailable.");
+    return guest;
+  }
+
+  private assertAgentCanCloseTab(scope: ThreadBrowserScope, browser: SessionBrowser): void {
+    if (browser.closable === false) throw new Error("This tab cannot be closed.");
+    const isViewing = browser.windowed
+      ? this.deps.getBrowserWindow?.(browser.id)?.isFocused()
+      : scope.threadId === this.uiScopeId && this.panelVisible && scope.focusedBrowserId === browser.id;
+    if (isViewing) {
+      throw new Error("The user is viewing this tab. Leave it open or ask the user to close it.");
     }
-    const browserId = scope.focusedBrowserId ?? scope.browsers.keys().next().value ?? undefined;
-    if (!browserId) {
-      return;
+  }
+
+  async callMoriBrowserTool(name: string, args: Record<string, unknown>, signal: AbortSignal, runSignal: AbortSignal) {
+    if (!this.deps.getSettings().get().agentIntegrationEnabled) {
+      throw new Error("请先在浏览器设置中启用 Agent 浏览器操作。");
     }
-    const browser = scope.browsers.get(browserId);
-    if (!browser?.webContents || browser.webContents.isDestroyed()) {
-      this.notePendingGuestAttach(browserId);
-      await this.waitForGuestWebContents(browserId);
+    signal.throwIfAborted();
+    if (this.moriBrowserRun !== runSignal) {
+      this.moriBrowserRun = runSignal;
+      runSignal.addEventListener("abort", () => {
+        if (this.moriBrowserRun !== runSignal) return;
+        this.moriBrowserRun = undefined;
+        this.emit();
+      }, { once: true });
+      this.emit();
     }
-    if (browser?.viewportUpdate) await browser.viewportUpdate;
-    if (browser?.viewportError) throw new Error(browser.viewportError);
+    const result = await this.gateway().callScopeTool(MORI_BROWSER_SCOPE_ID, name, args, signal);
+    const text = result.content.map(item => item.text).join("\n");
+    if (result.isError) throw new Error(text);
+    return text;
   }
 
   /** Eco-native MCP tools that bypass agent-browser CLI (tab list, open, screenshot, …). */
@@ -1571,20 +1875,20 @@ export class BrowserHost {
     signal?: AbortSignal,
   ): Promise<AgentBrowserMcpToolResult | null> {
     signal?.throwIfAborted();
-    this.noteAgentPresenceForThread(threadId);
     switch (toolName) {
+      case "agent_browser_cdp": {
+        const browserId = requireAgentBrowserTabId(args);
+        const guest = await this.ensureAgentTabReady(threadId, browserId);
+        this.noteAgentPresence(browserId);
+        const { tabId: _tabId, ...cdpArgs } = args;
+        return invokeGuestCdp(guest, cdpArgs, signal);
+      }
       case "agent_browser_files_list":
       case "agent_browser_files_get": {
-        const scope = this.scopes.get(threadId);
-        if (args.browserId !== undefined && (typeof args.browserId !== "string" || !args.browserId.trim())) throw new Error("browserId must be a non-empty string.");
-        if (args.tabId !== undefined && (typeof args.tabId !== "string" || !args.tabId.trim())) throw new Error("tabId must be a non-empty string.");
-        if (args.browserId !== undefined && args.tabId !== undefined) throw new Error("Use either tabId or browserId, not both.");
-        const browserId = typeof args.browserId === "string" ? args.browserId : typeof args.tabId === "string" && scope
-          ? this.orderedBrowsersInScope(scope)[resolveAgentBrowserTabIndex({ tabId: args.tabId }, scope.browsers.size)]?.id
-          : scope?.focusedBrowserId;
-        if (!browserId || !scope?.browsers.has(browserId)) throw new Error("Browser tab does not belong to this conversation.");
+        const browserId = requireAgentBrowserTabId(args);
+        this.requireAgentTab(threadId, browserId);
         if (toolName === "agent_browser_files_list") {
-          return agentBrowserTextResult(JSON.stringify({ browserId, files: this.downloads.list(browserId) }));
+          return agentBrowserTextResult(JSON.stringify({ tabId: browserId, files: this.downloads.list(browserId) }));
         }
         if (typeof args.fileId !== "string" || !args.fileId.trim()) throw new Error("fileId is required.");
         const file = this.downloads.getCompleted(browserId, args.fileId);
@@ -1607,11 +1911,13 @@ export class BrowserHost {
       case "agent_browser_list_devices":
         return agentBrowserTextResult(JSON.stringify({ devices: BROWSER_VIEWPORT_PRESETS }));
       case "agent_browser_set_viewport":
-        await this.ensureScopeGuestsReady(threadId);
-        return this.invokeNativeAgentBrowserViewport(threadId, args);
-      case "agent_browser_get_viewport":
-        await this.ensureScopeGuestsReady(threadId);
-        return this.invokeNativeAgentBrowserViewport(threadId);
+      case "agent_browser_get_viewport": {
+        const browserId = requireAgentBrowserTabId(args);
+        const { browser } = this.requireAgentTab(threadId, browserId);
+        await this.ensureAgentTabReady(threadId, browserId);
+        this.noteAgentPresence(browserId);
+        return this.invokeNativeAgentBrowserViewport(browser, toolName === "agent_browser_set_viewport" ? args : undefined);
+      }
       case "agent_browser_tab_list":
         return this.invokeNativeAgentBrowserTabList(threadId);
       case "agent_browser_tab_new":
@@ -1619,7 +1925,7 @@ export class BrowserHost {
       case "agent_browser_tab_switch":
         return this.invokeNativeAgentBrowserTabSwitch(threadId, args);
       case "agent_browser_tab_close":
-        return this.invokeNativeAgentBrowserTabClose(threadId);
+        return this.invokeNativeAgentBrowserTabClose(threadId, args);
       case "agent_browser_screenshot":
         return this.invokeNativeAgentBrowserScreenshot(threadId, args);
       case "agent_browser_open":
@@ -1652,7 +1958,7 @@ export class BrowserHost {
       return [];
     }
     return this.orderedBrowsersInScope(scope).map((browser) => ({
-      id: browser.id,
+      tabId: browser.id,
       url: this.resolveBrowserTabUrl(browser),
     }));
   }
@@ -1667,37 +1973,24 @@ export class BrowserHost {
     threadId: string,
     args: Record<string, unknown>,
   ): Promise<AgentBrowserMcpToolResult> {
-    const scopeId = threadId.trim();
-    const scope = this.scopes.get(scopeId);
-    if (!scope || scope.browsers.size === 0) {
-      throw new Error(
-        "No browser tabs in this session. Use agent_browser_open or agent_browser_tab_new first.",
-      );
+    const { scope, browser } = this.requireAgentTab(threadId, requireAgentBrowserTabId(args));
+    if (browser.windowed) {
+      this.deps.focusBrowserWindow?.(browser.id);
+    } else {
+      scope.focusedBrowserId = browser.id;
+      if (scope.threadId === this.uiScopeId) {
+        this.requestActivation(browser.id, true);
+      }
+      this.emit();
     }
-    const ordered = this.orderedBrowsersInScope(scope);
-    const index = resolveAgentBrowserTabIndex(args, ordered.length);
-    const browser = ordered[index];
-    if (!browser) {
-      throw new Error(`Tab t${index + 1} not found (${ordered.length} tab(s) open)`);
-    }
-    scope.focusedBrowserId = browser.id;
-    this.requestReveal(browser.id);
-    await this.ensureScopeGuestsReady(scopeId);
-    this.emit();
-    return agentBrowserTextResult(`Switched to t${index + 1}`);
+    return agentBrowserTextResult(`Switched to ${browser.id}`);
   }
 
-  private async invokeNativeAgentBrowserTabClose(threadId: string): Promise<AgentBrowserMcpToolResult> {
-    const scope = this.scopes.get(threadId.trim());
-    if (!scope || scope.browsers.size === 0) {
-      throw new Error("No tabs to close");
-    }
-    const browserId = scope.focusedBrowserId ?? this.orderedBrowsersInScope(scope)[0]?.id ?? undefined;
-    if (!browserId) {
-      throw new Error("No tabs to close");
-    }
-    await this.closeBrowser(browserId);
-    return agentBrowserTextResult("Tab closed");
+  private async invokeNativeAgentBrowserTabClose(threadId: string, args: Record<string, unknown>): Promise<AgentBrowserMcpToolResult> {
+    const { scope, browser } = this.requireAgentTab(threadId, requireAgentBrowserTabId(args));
+    this.assertAgentCanCloseTab(scope, browser);
+    await this.closeBrowser(browser.id);
+    return agentBrowserTextResult(`Closed tab ${browser.id}`);
   }
 
   private async invokeNativeAgentBrowserTabNew(
@@ -1712,18 +2005,12 @@ export class BrowserHost {
     }
     const viewport =
       args.width !== undefined || args.height !== undefined ? parseBrowserViewport(args) : undefined;
-    await this.openSharedSession({
-      threadId,
-      ...(url ? { url } : {}),
-      newBrowser: true,
-      ...(viewport ? { viewport } : {}),
-      revealUi: false,
-      updateUiFocus: false,
-      source: "agent",
-      waitForLoad: false,
-    });
-    await this.ensureScopeGuestsReady(threadId);
-    return agentBrowserTextResult(url ? `Opened new tab: ${url}` : "Opened new tab");
+    const scope = this.ensureScope(threadId.trim());
+    const browser = this.createBrowserInScope(scope, "agent");
+    await this.prepareAgentBrowserViewport(browser, viewport ?? undefined);
+    if (url) await this.loadUrlOnBrowser(scope, browser, url, { waitForLoad: false });
+    this.emit();
+    return agentBrowserTextResult(JSON.stringify({ tabId: browser.id, url: this.resolveBrowserTabUrl(browser) }));
   }
 
   private async invokeNativeAgentBrowserScreenshot(
@@ -1732,17 +2019,9 @@ export class BrowserHost {
   ): Promise<AgentBrowserMcpToolResult> {
     const outputPath = resolveAgentBrowserScreenshotPath(args);
     const full = isFullPageScreenshot(args);
-    await this.ensureScopeGuestsReady(threadId);
-    const scope = this.ensureScope(threadId.trim());
-    const browserId = scope.focusedBrowserId ?? scope.browsers.keys().next().value ?? undefined;
-    if (!browserId) {
-      throw new Error("No browser target available in this session");
-    }
-    const wc = await this.waitForGuestWebContents(browserId);
-    const found = this.findBrowser(browserId);
-    if (found) {
-      this.emit();
-    }
+    const browserId = requireAgentBrowserTabId(args);
+    const wc = await this.ensureAgentTabReady(threadId, browserId);
+    this.noteAgentPresence(browserId);
     const savedPath = await captureGuestScreenshot(wc, outputPath, full);
     const bytes = fs.statSync(savedPath).size;
     if (bytes < 512) {
@@ -1762,42 +2041,21 @@ export class BrowserHost {
     }
     const viewport =
       args.width !== undefined || args.height !== undefined ? parseBrowserViewport(args) : undefined;
+    const browserId = requireAgentBrowserTabId(args);
+    this.requireAgentTab(threadId, browserId);
     await this.openSharedSession({
       threadId,
+      browserId,
       url,
       ...(viewport ? { viewport } : {}),
       revealUi: false,
       updateUiFocus: false,
       source: "agent",
       waitForLoad: false,
-      // Navigate the UI-focused tab (user context); do not change which tab is shown.
     });
-    await this.ensureScopeGuestsReady(threadId);
-    this.noteAgentPresenceForThread(threadId);
-    return agentBrowserTextResult(`Navigated to ${url}`);
-  }
-
-  /** agent_browser_close ends CLI session — also tear down Eco scope pages. */
-  async disposeAllBrowsersInThread(threadId: string): Promise<void> {
-    const scopeId = threadId.trim();
-    if (!scopeId || isPersonalBrowserScopeId(scopeId)) {
-      return;
-    }
-    const scope = this.scopes.get(scopeId);
-    if (!scope) {
-      return;
-    }
-    await this.stopThreadAgentBrowserProcesses(scopeId);
-    await this.tearDownScopeCdp(scope);
-    for (const browser of [...scope.browsers.values()]) {
-      this.destroyBrowser(scope, browser);
-    }
-    scope.focusedBrowserId = undefined;
-    if (this.revealBrowserId && !scope.browsers.has(this.revealBrowserId)) {
-      this.revealBrowserId = undefined;
-    }
-    this.emit();
-    await this.drainBrowserCleanups();
+    await this.ensureAgentTabReady(threadId, browserId);
+    this.noteAgentPresence(browserId);
+    return agentBrowserTextResult(`Navigated ${browserId} to ${url}`);
   }
 
   isFeatureAvailable(): { available: boolean; reason?: string } {
@@ -1812,15 +2070,15 @@ export class BrowserHost {
     return { available: true };
   }
 
-  getAgentPromptAppend(sessionEnabled: boolean, threadId?: string): string | undefined {
+  getAgentPromptAppend(sessionEnabled: boolean, threadId?: string, skillName?: string): string | undefined {
     if (!sessionEnabled || !this.deps.getSettings().get().agentIntegrationEnabled) {
       return undefined;
     }
     const tid = threadId?.trim();
-    if (!tid) {
+    if (!tid && !skillName) {
       return ECO_AGENT_BROWSER_PROMPT_APPEND;
     }
-    return buildEcoAgentBrowserPromptAppend(tid);
+    return buildEcoAgentBrowserPromptAppend(tid, skillName);
   }
 
   async resolveGlobalAgentBrowserMcpServer(): Promise<CodexMcpServerForConfigSync | undefined> {

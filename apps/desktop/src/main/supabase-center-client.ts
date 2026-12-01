@@ -12,6 +12,8 @@
  * The old Mongo/Redis Center Server WebSocket `/v1/rpc` client has been removed.
  */
 import { createClient, type Session, type SupabaseClient, type User } from "@supabase/supabase-js";
+import type { CodexAccountSharing } from "./codex-account-sharing";
+import { SHARE_MEDIA_BUCKET } from "../shared/conversation-share";
 import {
   buildCenterQrPayload,
   buildEcoAuthEmailConfirmRedirect,
@@ -56,6 +58,7 @@ import {
   resolveSupabaseProjectUrl,
 } from "../shared/center-server";
 import type { EventCenterEnvelope, EventCenterJsonRpcNotification } from "../shared/event-center";
+import { buildHtmlPageViewUrl } from "../shared/html-host";
 import type { CenterServerSettingsSecret, CenterServerStore } from "./center-server-store";
 import {
   collectDesktopDeviceProfile,
@@ -165,6 +168,11 @@ export function getSupabaseClient(): SupabaseClient | undefined {
 }
 
 export class SupabaseCenterDesktopClient implements DesktopEventCenterSink {
+  private codexSharing: CodexAccountSharing | undefined;
+
+  setCodexAccountSharing(sharing: CodexAccountSharing): void {
+    this.codexSharing = sharing;
+  }
   private readonly store: CenterServerStore;
   private readonly eventCenter: DesktopEventCenter;
   private readonly fetchImpl: FetchLike;
@@ -190,6 +198,7 @@ export class SupabaseCenterDesktopClient implements DesktopEventCenterSink {
   private intentionallyStopped = true;
   private connectInFlight: Promise<void> | undefined;
   private accessTokenRefreshInFlight: Promise<string> | undefined;
+  private htmlHostingRefreshInFlight: Promise<HtmlHostingCapability> | undefined;
   private reconnectTimer: { cancel(): void } | undefined;
   private accessTokenRefreshTimer: { cancel(): void } | undefined;
   private reconnectAttempts = 0;
@@ -278,24 +287,45 @@ export class SupabaseCenterDesktopClient implements DesktopEventCenterSink {
         detail: "Supabase Center is not connected.",
       });
     }
-    if (
-      !options?.force &&
+    const hasVerifiedCache =
       this.htmlHostingCapability.reason !== "unchecked" &&
-      this.htmlHostingCapability.checkedAt
-    ) {
-      const age = this.now().getTime() - Date.parse(this.htmlHostingCapability.checkedAt);
+      Boolean(this.htmlHostingCapability.checkedAt);
+    if (!options?.force && hasVerifiedCache) {
+      const age = this.now().getTime() - Date.parse(this.htmlHostingCapability.checkedAt!);
       if (Number.isFinite(age) && age >= 0 && age < 5 * 60_000) {
         return this.htmlHostingCapability;
       }
+      // Return the last verified capability immediately and refresh in the background so
+      // new conversations never stall waiting on a remote Supabase probe after the 5m TTL.
+      void this.probeHtmlHostingCapabilityDeduped(settings.supabaseUrl, settings.anonKey).catch(() => {});
+      return this.htmlHostingCapability;
     }
-    const { probeHtmlHostingCapability } = await import("./html-host-store");
-    return this.setHtmlHostingCapability(
-      await probeHtmlHostingCapability({
-        supabaseUrl: settings.supabaseUrl,
-        anonKey: settings.anonKey,
-        fetchImpl: this.fetchImpl as typeof fetch,
-      }),
-    );
+    return this.probeHtmlHostingCapabilityDeduped(settings.supabaseUrl, settings.anonKey);
+  }
+
+  private probeHtmlHostingCapabilityDeduped(
+    supabaseUrl: string,
+    anonKey: string,
+  ): Promise<HtmlHostingCapability> {
+    if (this.htmlHostingRefreshInFlight) {
+      return this.htmlHostingRefreshInFlight;
+    }
+    const request = (async () => {
+      const { probeHtmlHostingCapability } = await import("./html-host-store");
+      return this.setHtmlHostingCapability(
+        await probeHtmlHostingCapability({
+          supabaseUrl,
+          anonKey,
+          fetchImpl: this.fetchImpl as typeof fetch,
+        }),
+      );
+    })().finally(() => {
+      if (this.htmlHostingRefreshInFlight === request) {
+        this.htmlHostingRefreshInFlight = undefined;
+      }
+    });
+    this.htmlHostingRefreshInFlight = request;
+    return request;
   }
 
   private setHtmlHostingCapability(capability: HtmlHostingCapability): HtmlHostingCapability {
@@ -313,6 +343,8 @@ export class SupabaseCenterDesktopClient implements DesktopEventCenterSink {
     html: string;
     pageId?: string;
     threadId?: string;
+    shareMediaPrefix?: string;
+    isSnapshot?: boolean;
   }): Promise<{
     pageId: string;
     slug: string;
@@ -337,6 +369,8 @@ export class SupabaseCenterDesktopClient implements DesktopEventCenterSink {
         html: input.html,
         ...(input.pageId ? { pageId: input.pageId } : {}),
         ...(input.threadId ? { threadId: input.threadId } : {}),
+        ...(input.shareMediaPrefix ? { shareMediaPrefix: input.shareMediaPrefix } : {}),
+        ...(input.isSnapshot ? { isSnapshot: true } : {}),
       },
     });
     if (error) {
@@ -353,10 +387,12 @@ export class SupabaseCenterDesktopClient implements DesktopEventCenterSink {
     const pageId = typeof record.pageId === "string" ? record.pageId : "";
     const slug = typeof record.slug === "string" ? record.slug : "";
     const title = typeof record.title === "string" ? record.title : input.title;
-    const publicUrl = typeof record.publicUrl === "string" ? record.publicUrl : "";
+    // The configured project URL is reachable by this client. SUPABASE_URL in
+    // self-hosted functions may instead point to a Docker-only API gateway.
+    const publicUrl = buildHtmlPageViewUrl(settings.supabaseUrl, slug);
     const expiresAt = typeof record.expiresAt === "string" ? record.expiresAt : "";
     const createdAt = typeof record.createdAt === "string" ? record.createdAt : this.now().toISOString();
-    if (!pageId || !slug || !publicUrl || !expiresAt) {
+    if (!pageId || !slug || !expiresAt) {
       throw new Error("html-page-publish response is missing required fields.");
     }
     return {
@@ -369,6 +405,27 @@ export class SupabaseCenterDesktopClient implements DesktopEventCenterSink {
       canExtend: record.canExtend === true,
       createdAt,
     };
+  }
+
+  async uploadConversationShareMedia(snapshotId: string, mediaId: string, bytes: Buffer, mimeType: string): Promise<string> {
+    const settings = this.store.getSettingsWithSecrets();
+    const client = this.requireClient(settings);
+    await this.ensureAccessToken(settings, client);
+    const userId = await this.requireUserId(client);
+    const objectPath = `${userId}/${snapshotId}/${mediaId}`;
+    const { error } = await client.storage.from(SHARE_MEDIA_BUCKET).upload(objectPath, bytes, {
+      contentType: mimeType, upsert: false,
+    });
+    if (error) throw new Error(`上传分享媒体失败：${error.message}`);
+    return objectPath;
+  }
+
+  async removeConversationShareMedia(paths: string[]): Promise<void> {
+    const settings = this.store.getSettingsWithSecrets();
+    const client = this.requireClient(settings);
+    await this.ensureAccessToken(settings, client);
+    const { error } = await client.storage.from(SHARE_MEDIA_BUCKET).remove(paths);
+    if (error) throw new Error(`清理分享媒体失败：${error.message}`);
   }
 
   async start(): Promise<void> {
@@ -1449,6 +1506,10 @@ export class SupabaseCenterDesktopClient implements DesktopEventCenterSink {
       this.reconnectAttempts = 0;
       this.store.markConnected(connectedAt);
       this.setStatus({ state: "connected", connectedAt });
+      // A missing optional schema is reported by the sharing panel and must not
+      // disconnect mobile RPC or settings sync on an older Center deployment.
+      void this.codexSharing?.connect({ client, userId, deviceId, deviceName: settings.deviceName,
+        onlineDeviceIds: () => this.realtime?.listOnlineDeviceIds() ?? new Set<string>() });
       void this.refreshHtmlHostingCapability({ force: true });
 
       if (this.settingsSyncHooks) {
@@ -1916,6 +1977,7 @@ export class SupabaseCenterDesktopClient implements DesktopEventCenterSink {
   }
 
   private teardownClient(): void {
+    this.codexSharing?.disconnect();
     this.stopBindingsRefreshLoop();
     this.stopDeviceSessionRefreshLoop();
     this.stopVaultClaimsRefreshLoop();

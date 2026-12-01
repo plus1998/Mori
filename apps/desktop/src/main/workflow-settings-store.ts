@@ -1,12 +1,14 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
+import type { AcpAgentId } from "@eco/runtime/core-runtime";
 import {
   type CoreKind,
   DEFAULT_GLOBAL_CONTEXT_WINDOW_LIMIT,
   DEFAULT_GLOBAL_MAX_OUTPUT_LIMIT,
   type GlobalMaxOutputTokens,
   type EcoOrchestrationMode,
+  CORE_KINDS,
   isCoreKind,
   isGlobalContextWindowLimit,
   isGlobalMaxOutputTokens,
@@ -27,6 +29,8 @@ import {
 } from "../shared/auxiliary-model";
 import { type BashReviewMode, isBashReviewMode, normalizeBashReviewMode } from "../shared/bash-review-ui";
 import { ECO_AGENT_BROWSER_MCP_SERVER } from "../shared/browser";
+import { isHarnessSelections, normalizeHarnessSelections, type HarnessSelections } from "../shared/project-orchestration-settings";
+import { DEFAULT_CORE_KIND } from "../shared/default-core-kind";
 import { type McpServersEnabledSettings, normalizeMcpServersEnabled } from "../shared/composer-mcp";
 import { type IntegrationsEnabledSettings, normalizeIntegrationsEnabled } from "../shared/integrations";
 import type { FollowUpDeliveryMode } from "../shared/ipc";
@@ -60,8 +64,6 @@ export type AcpAgentsEnabledSettings = {
   cursor?: boolean;
 };
 
-export type DefaultAcpAgentId = "cursor";
-
 export interface WorkflowSettingsSnapshot {
   sessionMode: SessionMode;
   defaultCoreKind?: CoreKind;
@@ -71,8 +73,9 @@ export interface WorkflowSettingsSnapshot {
   acpCursorModelId?: string;
   /** Cursor ACP API key (spawned as `CURSOR_API_KEY`); absent = use local Cursor login. */
   acpCursorApiKey?: string;
-  /** When defaultCoreKind is `"acp"`, which agent (MVP: `"cursor"`). */
-  defaultAcpAgentId?: DefaultAcpAgentId;
+  /** Agent for new conversations when defaultCoreKind is `"acp"`. */
+  defaultAcpAgentId?: AcpAgentId;
+  defaultAntigravityAccountId?: string;
   /** Whether Composer shows billing usage. Defaults to true for older settings. */
   showBilling?: boolean;
   /**
@@ -83,6 +86,7 @@ export interface WorkflowSettingsSnapshot {
   contextWindowLimitTokens: number;
   maxOutputLimitTokens: GlobalMaxOutputTokens;
   followUpDeliveryMode: FollowUpDeliveryMode;
+  harnessSelections?: HarnessSelections;
   defaultOrchestrationSelection?: OrchestrationSelection;
   defaultAuxiliaryModel?: AuxiliaryModelSelection;
   defaultApprovalModel?: ApprovalModelSelection;
@@ -96,7 +100,7 @@ export interface WorkflowSettingsSnapshot {
 export function defaultWorkflowSettings(): WorkflowSettingsSnapshot {
   return {
     sessionMode: "agent",
-    defaultCoreKind: "claude",
+    defaultCoreKind: DEFAULT_CORE_KIND,
     showBilling: true,
     defaultBashReviewMode: "always",
     contextWindowLimitTokens: DEFAULT_GLOBAL_CONTEXT_WINDOW_LIMIT,
@@ -133,11 +137,13 @@ export class WorkflowSettingsStore {
     const acpCursorModelId = this.readAcpCursorModelId();
     const acpCursorApiKey = this.readAcpCursorApiKey();
     const defaultAcpAgentId = this.readDefaultAcpAgentId();
+    const defaultAntigravityAccountId = this.readDefaultAntigravityAccountId();
     const showBilling = this.readShowBilling();
     const defaultBashReviewMode = this.readDefaultBashReviewMode();
     const contextWindowLimitTokens = this.readContextWindowLimitTokens();
     const maxOutputLimitTokens = this.readMaxOutputLimitTokens();
     const defaultOrchestrationSelection = this.readDefaultOrchestrationSelection();
+    const harnessSelections = this.readHarnessSelections();
     const defaultAuxiliaryModel = this.readDefaultAuxiliaryModel();
     const defaultApprovalModel = this.readDefaultApprovalModel();
     const defaultVisionModel = this.readDefaultVisionModel();
@@ -164,6 +170,7 @@ export class WorkflowSettingsStore {
       ...(acpCursorModelId ? { acpCursorModelId } : {}),
       ...(acpCursorApiKey ? { acpCursorApiKey } : {}),
       ...(defaultAcpAgentId ? { defaultAcpAgentId } : {}),
+      ...(defaultAntigravityAccountId ? { defaultAntigravityAccountId } : {}),
       showBilling,
       defaultBashReviewMode,
       ...(legacyCursorEnabled ? { cursorCoreEnabled: true } : {}),
@@ -171,6 +178,7 @@ export class WorkflowSettingsStore {
       contextWindowLimitTokens,
       maxOutputLimitTokens,
       followUpDeliveryMode,
+      ...(harnessSelections ? { harnessSelections } : {}),
       ...(defaultOrchestrationSelection ? { defaultOrchestrationSelection } : {}),
       ...(defaultAuxiliaryModel ? { defaultAuxiliaryModel } : {}),
       ...(defaultApprovalModel ? { defaultApprovalModel } : {}),
@@ -213,7 +221,7 @@ export class WorkflowSettingsStore {
          VALUES (?, ?, ?)
          ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
       )
-      .run("default_core_kind", JSON.stringify(normalized.defaultCoreKind ?? "claude"), now);
+      .run("default_core_kind", JSON.stringify(normalized.defaultCoreKind ?? DEFAULT_CORE_KIND), now);
     if (normalized.acpAgentsEnabled?.cursor === true) {
       this.db
         .prepare(
@@ -258,6 +266,15 @@ export class WorkflowSettingsStore {
     } else {
       this.db.prepare(`DELETE FROM workflow_settings WHERE key = ?`).run("default_acp_agent_id");
     }
+    if (normalized.defaultAntigravityAccountId) {
+      this.db.prepare(
+        `INSERT INTO workflow_settings (key, value_json, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+      ).run("default_antigravity_account_id", JSON.stringify(normalized.defaultAntigravityAccountId), now);
+    } else {
+      this.db.prepare(`DELETE FROM workflow_settings WHERE key = ?`).run("default_antigravity_account_id");
+    }
     // Drop legacy Cursor opt-in keys after ACP migration write.
     this.db.prepare(`DELETE FROM workflow_settings WHERE key = ?`).run("cursor_model_id");
     this.db.prepare(`DELETE FROM workflow_settings WHERE key = ?`).run("cursor_core_enabled");
@@ -296,6 +313,13 @@ export class WorkflowSettingsStore {
          ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
       )
       .run("follow_up_delivery_mode", JSON.stringify(normalized.followUpDeliveryMode), now);
+    if (normalized.harnessSelections) {
+      this.db.prepare(
+        `INSERT INTO workflow_settings (key, value_json, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+      ).run("harness_selections", JSON.stringify({ ...this.readHarnessSelections(), ...normalized.harnessSelections }), now);
+    }
     if (normalized.defaultOrchestrationSelection) {
       this.db
         .prepare(
@@ -370,53 +394,49 @@ export class WorkflowSettingsStore {
   }
 
   clearDefaultSubagentOrchestrationReference(orchestrationId: string): boolean {
-    const trimmedId = orchestrationId.trim();
-    const selection = this.readDefaultOrchestrationSelection();
-    if (
-      !trimmedId ||
-      !selection ||
-      selection.subagents.mode !== "orchestration" ||
-      selection.subagents.orchestrationId !== trimmedId
-    ) {
-      return false;
-    }
-    this.save({
-      ...this.get(),
-      defaultOrchestrationSelection: { ...selection, subagents: { mode: "none" } },
-    });
-    return true;
+    const id = orchestrationId.trim();
+    return Boolean(id) && this.updateOrchestrationSelections((selection) =>
+      selection.subagents.mode === "orchestration" && selection.subagents.orchestrationId === id
+        ? { ...selection, subagents: { mode: "none" } }
+        : selection);
   }
 
-  /** Clear the global default when it points at a deleted main-agent config. */
-  clearDefaultMainAgentConfigReference(configId: string): boolean {
-    const trimmedId = configId.trim();
-    const selection = this.readDefaultOrchestrationSelection();
-    if (!trimmedId || !selection || selection.mainAgentConfigId !== trimmedId) {
-      return false;
-    }
-    const current = this.get();
-    const { defaultOrchestrationSelection: _removed, ...rest } = current;
-    this.save(rest);
-    return true;
+  clearDefaultMainModelProviderReference(providerId: string): boolean {
+    const id = providerId.trim();
+    return Boolean(id) && this.updateOrchestrationSelections((selection) =>
+      selection.mainModel?.providerId === id ? null : selection);
   }
 
-  /** Reset the global default prompt to builtin when it points at a deleted prompt. */
   clearDefaultMainAgentPromptReference(promptId: string): boolean {
-    const trimmedId = promptId.trim();
-    const selection = this.readDefaultOrchestrationSelection();
-    if (
-      !trimmedId ||
-      !selection ||
-      selection.mainPrompt.mode !== "custom_append" ||
-      selection.mainPrompt.promptId !== trimmedId
-    ) {
-      return false;
+    const id = promptId.trim();
+    return Boolean(id) && this.updateOrchestrationSelections((selection) =>
+      selection.mainPrompt.mode === "custom_append" && selection.mainPrompt.promptId === id
+        ? { ...selection, mainPrompt: { mode: "builtin" } }
+        : selection);
+  }
+
+  private updateOrchestrationSelections(
+    update: (selection: OrchestrationSelection) => OrchestrationSelection | null,
+  ): boolean {
+    const { defaultOrchestrationSelection, harnessSelections, ...rest } = this.get();
+    const nextDefault = defaultOrchestrationSelection && update(defaultOrchestrationSelection);
+    const nextHarnessSelections = { ...harnessSelections };
+    let changed = nextDefault !== defaultOrchestrationSelection;
+    for (const kind of CORE_KINDS) {
+      if (kind === "acp") continue;
+      const selection = harnessSelections?.[kind];
+      if (!selection) continue;
+      const next = update(selection);
+      if (next === selection) continue;
+      nextHarnessSelections[kind] = next;
+      changed = true;
     }
-    this.save({
-      ...this.get(),
-      defaultOrchestrationSelection: { ...selection, mainPrompt: { mode: "builtin" } },
+    if (changed) this.save({
+      ...rest,
+      ...(nextDefault ? { defaultOrchestrationSelection: nextDefault } : {}),
+      harnessSelections: nextHarnessSelections,
     });
-    return true;
+    return changed;
   }
 
   private readSessionMode(): SessionMode {
@@ -460,13 +480,13 @@ export class WorkflowSettingsStore {
       .prepare(`SELECT value_json FROM workflow_settings WHERE key = ?`)
       .get("default_core_kind") as { value_json: string } | undefined;
     if (!row?.value_json?.trim()) {
-      return "claude";
+      return DEFAULT_CORE_KIND;
     }
     try {
       const parsed = JSON.parse(row.value_json) as unknown;
-      return typeof parsed === "string" ? parsed : "claude";
+      return typeof parsed === "string" ? parsed : DEFAULT_CORE_KIND;
     } catch {
-      return "claude";
+      return DEFAULT_CORE_KIND;
     }
   }
 
@@ -508,14 +528,27 @@ export class WorkflowSettingsStore {
     }
   }
 
-  private readDefaultAcpAgentId(): DefaultAcpAgentId | undefined {
+  private readDefaultAcpAgentId(): AcpAgentId | undefined {
     const row = this.db
       .prepare(`SELECT value_json FROM workflow_settings WHERE key = ?`)
       .get("default_acp_agent_id") as { value_json: string } | undefined;
     if (!row?.value_json?.trim()) return undefined;
     try {
       const parsed = JSON.parse(row.value_json) as unknown;
-      return parsed === "cursor" ? "cursor" : undefined;
+      return parsed === "cursor" || parsed === "antigravity" ? parsed : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private readDefaultAntigravityAccountId(): string | undefined {
+    const row = this.db
+      .prepare(`SELECT value_json FROM workflow_settings WHERE key = ?`)
+      .get("default_antigravity_account_id") as { value_json: string } | undefined;
+    if (!row) return undefined;
+    try {
+      const value: unknown = JSON.parse(row.value_json);
+      return typeof value === "string" && value ? value : undefined;
     } catch {
       return undefined;
     }
@@ -625,6 +658,15 @@ export class WorkflowSettingsStore {
     } catch {
       return undefined;
     }
+  }
+
+  private readHarnessSelections(): HarnessSelections | undefined {
+    const row = this.db.prepare(`SELECT value_json FROM workflow_settings WHERE key = ?`)
+      .get("harness_selections") as { value_json: string } | undefined;
+    if (!row) return undefined;
+    const parsed: unknown = JSON.parse(row.value_json);
+    if (!isHarnessSelections(parsed)) throw new Error("全局 Harness 编排配置无效。");
+    return normalizeHarnessSelections(parsed);
   }
 
   private readDefaultOrchestrationSelection(): OrchestrationSelection | undefined {
@@ -740,6 +782,8 @@ export function normalizeWorkflowSettingsSnapshot(value: unknown): WorkflowSetti
     normalizeAcpCursorModelId(record.acpCursorModelId) ?? normalizeAcpCursorModelId(record.cursorModelId);
   const acpCursorApiKey = normalizeAcpCursorApiKey(record.acpCursorApiKey);
   const defaultAcpAgentId = resolveDefaultAcpAgentId(record, defaultCoreKind);
+  const defaultAntigravityAccountId = defaultAcpAgentId === "antigravity" &&
+    typeof record.defaultAntigravityAccountId === "string" && record.defaultAntigravityAccountId.trim();
   const showBilling = record.showBilling !== false;
   const defaultBashReviewMode = normalizeBashReviewMode(record.defaultBashReviewMode);
   const contextWindowLimitTokens = normalizeGlobalContextWindowLimit(record.contextWindowLimitTokens);
@@ -757,6 +801,7 @@ export function normalizeWorkflowSettingsSnapshot(value: unknown): WorkflowSetti
   const acpCursorApiKeyPart = acpCursorApiKey ? { acpCursorApiKey } : {};
   const mcpPart = mcpServersEnabled ? { mcpServersEnabled } : {};
   const integrationsPart = integrationsEnabled ? { integrationsEnabled } : {};
+  const harnessSelections = normalizeHarnessSelections(record.harnessSelections);
   const defaultOrchestrationPart = defaultOrchestrationSelection ? { defaultOrchestrationSelection } : {};
   const defaultAuxiliaryPart = defaultAuxiliaryModel ? { defaultAuxiliaryModel } : {};
   const defaultApprovalPart = defaultApprovalModel ? { defaultApprovalModel } : {};
@@ -769,11 +814,13 @@ export function normalizeWorkflowSettingsSnapshot(value: unknown): WorkflowSetti
       ...(acpCursorModelId ? { acpCursorModelId } : {}),
       ...acpCursorApiKeyPart,
       ...(defaultAcpAgentId ? { defaultAcpAgentId } : {}),
+      ...(defaultAntigravityAccountId ? { defaultAntigravityAccountId } : {}),
       showBilling,
       defaultBashReviewMode,
       contextWindowLimitTokens,
       maxOutputLimitTokens,
       followUpDeliveryMode,
+      ...(harnessSelections ? { harnessSelections } : {}),
       ...defaultOrchestrationPart,
       ...defaultAuxiliaryPart,
       ...defaultApprovalPart,
@@ -795,7 +842,7 @@ function normalizeDefaultCoreKind(value: unknown): CoreKind {
   if (value === "cursor") {
     return "acp";
   }
-  return isCoreKind(value) ? value : "claude";
+  return isCoreKind(value) ? value : DEFAULT_CORE_KIND;
 }
 
 function normalizeAcpAgentsEnabled(value: unknown): AcpAgentsEnabledSettings | undefined {
@@ -821,7 +868,10 @@ function resolveAcpAgentsEnabled(record: Record<string, unknown>): AcpAgentsEnab
 function resolveDefaultAcpAgentId(
   record: Record<string, unknown>,
   defaultCoreKind: CoreKind,
-): DefaultAcpAgentId | undefined {
+): AcpAgentId | undefined {
+  if (defaultCoreKind === "acp" && record.defaultAcpAgentId === "antigravity") {
+    return "antigravity";
+  }
   if (record.defaultAcpAgentId === "cursor") {
     return "cursor";
   }
@@ -886,7 +936,9 @@ export function isWorkflowSettingsSnapshot(value: unknown): value is WorkflowSet
       normalizeAcpCursorModelId(record.acpCursorModelId) !== undefined) &&
     (record.acpCursorApiKey === undefined ||
       normalizeAcpCursorApiKey(record.acpCursorApiKey) !== undefined) &&
-    (record.defaultAcpAgentId === undefined || record.defaultAcpAgentId === "cursor") &&
+    (record.defaultAcpAgentId === undefined || record.defaultAcpAgentId === "cursor" || record.defaultAcpAgentId === "antigravity") &&
+    (record.defaultAntigravityAccountId === undefined ||
+      (typeof record.defaultAntigravityAccountId === "string" && record.defaultAntigravityAccountId.trim().length > 0)) &&
     (record.showBilling === undefined || typeof record.showBilling === "boolean") &&
     (record.defaultBashReviewMode === undefined || isBashReviewMode(record.defaultBashReviewMode)) &&
     // Legacy fields accepted so older renderer payloads migrate via normalize.
@@ -896,6 +948,7 @@ export function isWorkflowSettingsSnapshot(value: unknown): value is WorkflowSet
       isGlobalContextWindowLimit(record.contextWindowLimitTokens)) &&
     (record.maxOutputLimitTokens === undefined || isGlobalMaxOutputTokens(record.maxOutputLimitTokens)) &&
     (record.followUpDeliveryMode === undefined || isFollowUpDeliveryMode(record.followUpDeliveryMode)) &&
+    (record.harnessSelections === undefined || isHarnessSelections(record.harnessSelections)) &&
     (record.defaultOrchestrationSelection === undefined ||
       isOrchestrationSelection(record.defaultOrchestrationSelection)) &&
     (record.defaultAuxiliaryModel === undefined || isAuxiliaryModelSelection(record.defaultAuxiliaryModel)) &&

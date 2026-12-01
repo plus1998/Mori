@@ -567,6 +567,162 @@ void main() {
     );
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'ClarificationDockPanel renders form presentation with optional fields, toggleable optional radio, exclusive empty list, and code-point length checks',
+    (tester) async {
+      List<List<String>>? submittedSelections;
+      List<int>? submittedCustomIndices;
+      final request = ClarificationRequest.fromJson({
+        'toolUseId': 'agy-form-1',
+        'threadId': 'thread-1',
+        'presentation': 'form',
+        'contextMessage': 'Choose your preferences.',
+        'questions': [
+          {
+            'question': 'Required color',
+            'options': [
+              {'label': 'Blue'},
+              {'label': 'Green'},
+            ],
+            'allowCustom': false,
+            'form': {'required': true, 'minSelections': 1, 'maxSelections': 1},
+          },
+          {
+            'question': 'Optional theme',
+            'options': [
+              {'label': 'Light'},
+              {'label': 'Dark'},
+            ],
+            'allowCustom': false,
+            'form': {'required': false, 'minSelections': 1, 'maxSelections': 1},
+          },
+          {
+            'question': 'Tags',
+            'multiSelect': true,
+            'allowCustom': false,
+            'options': [
+              {'label': 'Fast'},
+              {'label': 'Safe'},
+              {'label': '提交空列表', 'kind': 'empty'},
+            ],
+            'form': {'required': true, 'minSelections': 0},
+          },
+          {
+            'question': 'Other',
+            'options': [],
+            'allowCustom': true,
+            'preserveCustomText': true,
+            'form': {
+              'required': false,
+              'text': {'required': false, 'minLength': 0, 'maxLength': 2},
+            },
+          },
+        ],
+      });
+
+      expect(request.presentation, 'form');
+      expect(request.contextMessage, 'Choose your preferences.');
+      expect(request.questions[2].options[2].kind, 'empty');
+
+      await tester.pumpWidget(
+        _LocalizedTestApp(
+          child: ClarificationDockPanel(
+            request: request,
+            busy: false,
+            onSubmit: (selections, {customInputIndices}) async {
+              submittedSelections = selections;
+              submittedCustomIndices = customInputIndices;
+            },
+            onDismiss: () async {},
+          ),
+        ),
+      );
+
+      expect(find.text('Choose your preferences.'), findsOneWidget);
+      // Submit is initially disabled because required fields are empty.
+      expect(
+        tester.widget<FilledButton>(find.byType(FilledButton)).onPressed,
+        isNull,
+      );
+
+      // Select required radio and toggle optional radio on then off.
+      await tester.tap(find.text('Blue'));
+      await tester.pump();
+      await tester.tap(find.text('Light'));
+      await tester.pump();
+      await tester.tap(find.text('Light'));
+      await tester.pump();
+
+      // Multi-select: picking empty option clears regular choice.
+      final formScrollable = find
+          .descendant(
+            of: find.byKey(const Key('clarification-content-scroll')),
+            matching: find.byType(Scrollable),
+          )
+          .first;
+      await tester.scrollUntilVisible(
+        find.text('Fast'),
+        100,
+        scrollable: formScrollable,
+      );
+      await tester.tap(find.text('Fast'));
+      await tester.pump();
+      expect(
+        tester.widget<FilledButton>(find.byType(FilledButton)).onPressed,
+        isNotNull,
+      );
+      await tester.scrollUntilVisible(
+        find.text('Submit empty list'),
+        100,
+        scrollable: formScrollable,
+      );
+      await tester.tap(find.text('Submit empty list'));
+      await tester.pump();
+
+      // Optional text left empty: form is valid and submittable!
+      expect(
+        tester.widget<FilledButton>(find.byType(FilledButton)).onPressed,
+        isNotNull,
+      );
+
+      // Unicode code-point check: "a👍" has 2 code points (valid), "ab👍" has 3 (invalid).
+      await tester.scrollUntilVisible(
+        find.byKey(const ValueKey('clarification-custom-3')),
+        100,
+        scrollable: formScrollable,
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('clarification-custom-3')),
+        'ab👍',
+      );
+      await tester.pump();
+      expect(
+        tester.widget<FilledButton>(find.byType(FilledButton)).onPressed,
+        isNull,
+      );
+
+      await tester.enterText(
+        find.byKey(const ValueKey('clarification-custom-3')),
+        'a👍',
+      );
+      await tester.pump();
+      expect(
+        tester.widget<FilledButton>(find.byType(FilledButton)).onPressed,
+        isNotNull,
+      );
+
+      await tester.tap(find.byType(FilledButton));
+      await tester.pump();
+      expect(submittedSelections, [
+        ['Blue'],
+        [],
+        ['提交空列表'],
+        ['a👍'],
+      ]);
+      expect(submittedCustomIndices, [3]);
+    },
+  );
 }
 
 class _LocalizedTestApp extends StatelessWidget {

@@ -2,7 +2,10 @@
  * Build SettingsSyncHooks from Desktop provider / ASR / image / workflow / orchestration stores.
  */
 
-import type { ImageGenerationProfileSaveInput } from "../shared/image-generation";
+import {
+  type ImageGenerationProfileSaveInput,
+  remapLegacyImageGenerationModel,
+} from "../shared/image-generation";
 import type {
   AsrApiMode,
   AsrProfileSaveInput,
@@ -12,6 +15,7 @@ import type {
 } from "../shared/ipc";
 import type { AgentOrchestrationStore } from "./agent-orchestration-store";
 import type { AsrSettingsStore } from "./asr-settings-store";
+import type { CursorApiKeyStore } from "./cursor-api-key-store";
 import { type GitSettingsStore, normalizeGitSettingsSnapshot } from "./git-settings-store";
 import type { ImageGenerationStore } from "./image-generation-store";
 import type { IntegratedWebSearchSettingsStore } from "./integrated-web-search-settings-store";
@@ -28,6 +32,7 @@ import type { SshBookmarkStore } from "./ssh-bookmark-store";
 import { sshBookmarkSecretKeyKey, sshBookmarkSecretPasswordKey } from "./ssh-bookmark-store";
 import {
   type DomainSettingsSyncHooks,
+  ECO_CURSOR_API_KEYS_SECRET,
   ECO_INTEGRATED_WEB_SEARCH_API_KEY_SECRET,
   ECO_PROXY_URL_SECRET,
   ECO_WORKFLOW_CURSOR_API_KEY_SECRET,
@@ -44,6 +49,7 @@ import type { WorkflowSettingsStore } from "./workflow-settings-store";
 
 export function createDesktopSettingsSyncHooks(input: {
   providerStore: ProviderStore;
+  cursorApiKeyStore?: CursorApiKeyStore;
   asrSettingsStore: AsrSettingsStore;
   imageGenerationStore: ImageGenerationStore;
   workflowSettingsStore: WorkflowSettingsStore;
@@ -84,6 +90,7 @@ function collectPayload(input: {
 }): EcoSyncedSettingsPayload {
   const providers = input.providerStore.listProviders().map((provider) => ({
     id: provider.id,
+    endpoints: provider.endpoints ?? [],
     name: provider.name,
     baseUrl: provider.baseUrl,
     requestPath: provider.requestPath,
@@ -126,10 +133,11 @@ function collectPayload(input: {
         provider: profile.provider,
         endpoint: profile.endpoint,
         model: profile.model,
+        chatModel: profile.chatModel,
         supportsImageToImage: profile.supportsImageToImage,
       })),
     },
-    mainAgentConfigs: orchestration.listMainAgentConfigs().filter((row) => isUserOwnedSource(row.source)),
+    mainAgentConfigs: [],
     mainAgentPrompts: orchestration.listMainAgentPrompts().filter((row) => isUserOwnedSource(row.source)),
     subagentOrchestrations: orchestration
       .listSubagentOrchestrations()
@@ -141,6 +149,7 @@ function collectPayload(input: {
           id: candidate.id,
           providerId: candidate.providerId,
           modelId: candidate.modelId,
+          endpointId: candidate.endpointId ?? "default",
           ...(candidate.displayName ? { displayName: candidate.displayName } : {}),
           ...(candidate.modelsDevMapping ? { modelsDevMapping: candidate.modelsDevMapping } : {}),
           ...(candidate.manualSpec ? { manualSpec: candidate.manualSpec } : {}),
@@ -198,7 +207,6 @@ async function applyPayload(
   const remoteAsrIds = new Set(payload.asr.profiles.map((profile) => profile.id));
   const remoteImageIds = new Set(payload.imageGeneration.profiles.map((profile) => profile.id));
   const remoteTemplateIds = new Set((payload.agentTemplates ?? []).map((template) => template.id));
-  const remoteMainConfigIds = new Set((payload.mainAgentConfigs ?? []).map((config) => config.id));
   const remoteMainPromptIds = new Set((payload.mainAgentPrompts ?? []).map((prompt) => prompt.id));
   const remoteSubagentIds = new Set(
     (payload.subagentOrchestrations ?? []).map((orchestration) => orchestration.id),
@@ -207,6 +215,9 @@ async function applyPayload(
   for (const provider of payload.providers) {
     const saveInput: ProviderConfigInput = {
       id: provider.id,
+      ...(provider.endpoints !== undefined ? { endpoints: [...new Map([
+        ...(input.providerStore.getProviderWithSecret(provider.id)?.endpoints ?? []), ...provider.endpoints,
+      ].map((endpoint) => [endpoint.id, endpoint])).values()] } : {}),
       name: provider.name,
       baseUrl: provider.baseUrl,
       requestPath: provider.requestPath,
@@ -243,6 +254,11 @@ async function applyPayload(
       }
     }
   }
+  for (const provider of payload.providers) {
+    if (provider.endpoints === undefined) continue;
+    const current = input.providerStore.getProviderWithSecret(provider.id);
+    if (current) input.providerStore.saveProvider({ ...current, endpoints: provider.endpoints });
+  }
   input.providerStore.replaceRouteProfilesForSync(payload.routeProfiles ?? []);
 
   for (const profile of payload.asr.profiles) {
@@ -270,12 +286,14 @@ async function applyPayload(
   }
 
   for (const profile of payload.imageGeneration.profiles) {
+    const provider = profile.provider as ImageGenerationProfileSaveInput["provider"];
     const saveInput: ImageGenerationProfileSaveInput = {
       id: profile.id,
       name: profile.name,
-      provider: profile.provider as ImageGenerationProfileSaveInput["provider"],
+      provider,
       endpoint: profile.endpoint,
-      model: profile.model,
+      model: remapLegacyImageGenerationModel(provider, profile.model),
+      ...(typeof profile.chatModel === "string" ? { chatModel: profile.chatModel } : {}),
       supportsImageToImage: profile.supportsImageToImage === true,
     };
     input.imageGenerationStore.saveProfile(saveInput);
@@ -311,12 +329,6 @@ async function applyPayload(
       builtIn: false,
     });
   }
-  for (const config of payload.mainAgentConfigs ?? []) {
-    if (!isUserOwnedSource(config.source)) {
-      continue;
-    }
-    input.agentOrchestrationStore.saveMainAgentConfig({ ...config, source: "user" });
-  }
   for (const prompt of payload.mainAgentPrompts ?? []) {
     if (!isUserOwnedSource(prompt.source)) {
       continue;
@@ -351,14 +363,6 @@ async function applyPayload(
     if (!remoteTemplateIds.has(template.id)) {
       input.agentOrchestrationStore.deleteAgentTemplate(template.id);
     }
-  }
-  for (const config of input.agentOrchestrationStore.listMainAgentConfigs()) {
-    if (!isUserOwnedSource(config.source) || remoteMainConfigIds.has(config.id)) {
-      continue;
-    }
-    input.workflowSettingsStore.clearDefaultMainAgentConfigReference(config.id);
-    input.projectOrchestrationSettingsStore?.clearMainAgentConfigReference(config.id);
-    input.agentOrchestrationStore.deleteMainAgentConfig(config.id);
   }
   for (const prompt of input.agentOrchestrationStore.listMainAgentPrompts()) {
     if (!isUserOwnedSource(prompt.source) || remoteMainPromptIds.has(prompt.id)) {
@@ -421,6 +425,7 @@ function applyProxyBridgeSettingsPayload(
 
 function collectSecrets(input: {
   providerStore: ProviderStore;
+  cursorApiKeyStore?: CursorApiKeyStore;
   asrSettingsStore: AsrSettingsStore;
   imageGenerationStore: ImageGenerationStore;
   workflowSettingsStore: WorkflowSettingsStore;
@@ -429,6 +434,9 @@ function collectSecrets(input: {
   sshBookmarkStore: SshBookmarkStore;
 }): EcoPlainSecret[] {
   const secrets: EcoPlainSecret[] = [];
+  if (input.cursorApiKeyStore) {
+    secrets.push({ kind: "workflow", key: ECO_CURSOR_API_KEYS_SECRET, value: JSON.stringify(input.cursorApiKeyStore.listWithSecrets()) });
+  }
 
   for (const provider of input.providerStore.listProvidersWithSecrets()) {
     if (provider.apiKey.trim()) {
@@ -502,6 +510,7 @@ function collectSecrets(input: {
 function applySecrets(
   input: {
     providerStore: ProviderStore;
+    cursorApiKeyStore?: CursorApiKeyStore;
     asrSettingsStore: AsrSettingsStore;
     imageGenerationStore: ImageGenerationStore;
     workflowSettingsStore: WorkflowSettingsStore;
@@ -522,6 +531,7 @@ function applySecrets(
 function applyDomainSecrets(
   input: {
     providerStore: ProviderStore;
+    cursorApiKeyStore?: CursorApiKeyStore;
     asrSettingsStore: AsrSettingsStore;
     imageGenerationStore: ImageGenerationStore;
     workflowSettingsStore: WorkflowSettingsStore;
@@ -536,6 +546,8 @@ function applyDomainSecrets(
   const secretIds = new Set(domainSecrets.map((secret) => `${secret.kind}:${secret.key}`));
 
   if (domain === "providers") {
+    const cursorKeys = domainSecrets.find((secret) => secret.kind === "workflow" && secret.key === ECO_CURSOR_API_KEYS_SECRET);
+    if (cursorKeys && input.cursorApiKeyStore) input.cursorApiKeyStore.applySyncedKeys(cursorKeys.value);
     for (const provider of input.providerStore.listProvidersWithSecrets()) {
       if (provider.apiKey && !secretIds.has(`provider:${provider.id}`)) {
         input.providerStore.clearProviderApiKey(provider.id);
@@ -642,6 +654,7 @@ function applyDomainSecrets(
         provider: profile.provider,
         endpoint: profile.endpoint,
         model: profile.model,
+        chatModel: profile.chatModel,
         apiKey: secret.value,
       });
     }
@@ -658,6 +671,16 @@ function applyDomainSecrets(
         continue;
       }
       if (secret.key === ECO_WORKFLOW_CURSOR_API_KEY_SECRET) {
+        if (input.cursorApiKeyStore) {
+          // A current key-list snapshot supersedes the old single-key secret.
+          // Otherwise a full pull would restore a key the user already deleted.
+          if (!secrets.some((entry) => entry.kind === "workflow" && entry.key === ECO_CURSOR_API_KEYS_SECRET)) {
+            input.cursorApiKeyStore.migrateLegacy(secret.value);
+          }
+          const { acpCursorApiKey: _removed, ...workflow } = input.workflowSettingsStore.get();
+          input.workflowSettingsStore.save(workflow);
+          continue;
+        }
         const current = input.workflowSettingsStore.get();
         input.workflowSettingsStore.save({
           ...current,

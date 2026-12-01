@@ -6,6 +6,7 @@ export * from "./claude-subagent-compaction";
 export * from "./codex-gateway-model-alias";
 export * from "./context-budget";
 export * from "./input-token-count-error";
+export * from "./session-command";
 export type {
   ConversationAgent,
   ConversationBootstrap,
@@ -59,9 +60,11 @@ export {
 export { definedProps } from "./defined-props";
 export {
   ECO_MCP_HUB_TOOL_NAMES,
+  MORI_MCP_HUB_SERVER,
   ecoMcpHubNamespace,
   ecoMcpHubServerName,
-} from "./eco-mcp-hub";
+} from "./mori-mcp-hub";
+export { normalizeStoredMoriMcpName, normalizeStoredMoriMcpServer } from "./legacy-mori-mcp";
 export type {
   EcoCommandRisk,
   EcoDeviceCapability,
@@ -226,6 +229,7 @@ export type AgentEventType =
   | "changeset.created"
   | "changeset.applied"
   | "usage.recorded"
+  | "context.usage.updated"
   /** Context compaction lifecycle (PI native compaction) — mirrors thread-run context.compaction.* events. */
   | "context.compaction.started"
   | "context.compaction.completed"

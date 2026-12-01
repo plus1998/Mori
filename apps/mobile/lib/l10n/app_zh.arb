@@ -1,4 +1,10 @@
 {
+  "composerFastHint": "更快的响应速度，会增加账号额度消耗。切换后从下一轮请求生效。",
+  "composerFastUnavailable": "模型目录尚未确认此模型支持 Fast，请在 ChatGPT Login 设置中刷新模型目录。",
+  "activityNamedShowMediaToUser": "向用户展示媒体",
+  "mediaPlay": "播放",
+  "mediaPause": "暂停",
+  "mediaPlaybackFailed": "无法播放此媒体，文件可能损坏或当前设备不支持其编码。",
   "readAloudTitle": "朗读",
   "readAloudEngine": "朗读引擎（此设备）",
   "readAloudOnline": "在线语音",
@@ -63,6 +69,8 @@
     }
   },
   "settingsSessionDefaults": "会话默认",
+  "settingsAutoConnectDesktop": "启动时自动连接上次电脑",
+  "settingsAutoConnectDesktopSubtitle": "开启后自动连接上次使用的电脑并显示会话列表；关闭后显示电脑列表",
   "settingsRuntimeConfig": "运行配置",
   "settingsModels": "更多模型",
   "settingsModelsCaption": "新建对话的默认辅助模型、审批模型与视觉模型",
@@ -123,6 +131,17 @@
   "commonNotConfigured": "未配置",
   "commonUnavailable": "未提供",
   "commonLoading": "加载中…",
+  "filePreviewUnsupported": "不支持预览",
+  "filePreviewLoadFailed": "文件加载失败",
+  "filePreviewResourceFailed": "关联资源加载失败",
+  "filePreviewTooLarge": "文件过大，暂不支持预览",
+  "filePreviewTextTooLarge": "文本文件过大，暂不支持预览",
+  "filePreviewEmpty": "文件为空",
+  "filePreviewDecodeFailed": "文件内容无法解码",
+  "filePreviewSource": "源码",
+  "filePreviewRendered": "预览",
+  "filePreviewNoContext": "当前会话没有可用的文件目录",
+  "filePreviewDirectoryEmpty": "文件夹为空",
   "commonOnline": "在线",
   "commonOffline": "离线",
   "commonChecking": "检测中",
@@ -178,6 +197,9 @@
   "approvalClarificationCustomDescription": "填写你自己的回答。",
   "approvalClarificationCustomHint": "输入你的回答",
   "approvalClarificationCompleteSelection": "确认选择",
+  "approvalClarificationRequired": "（必填）",
+  "approvalClarificationEmptySelection": "提交空列表",
+  "approvalClarificationSupplementalDetails": "补充说明",
   "approvalSeverityCritical": "严重",
   "approvalSeverityHigh": "高",
   "approvalSeverityMedium": "中",
@@ -197,12 +219,14 @@
   "approvalAutoReviewErrorHint": "审批模型未返回有效审批结果，已转人工审批。下方为原始错误信息。",
   "composerAddImage": "添加图片",
   "composerImage": "图片",
+  "composerFile": "文件",
   "composerPlusModeSection": "对话模式",
   "composerPlusActionSection": "更多操作",
   "composerPlusConfigSection": "配置",
   "composerPlusPlanHint": "先制定计划，再执行修改",
   "composerPlusAskHint": "问答与分析，不直接修改文件",
   "composerPlusImageHint": "上传设计稿、截图或本地图片",
+  "composerPlusFileHint": "从手机上传文件",
   "composerPlusScheduleHint": "延时发送或按周期发送到当前对话",
   "composerPlusFirstMessageHint": "让第一条消息在指定时间发送",
   "composerPlusConfigHint": "主 Agent、提示词、子代理与模型设置",
@@ -222,6 +246,7 @@
     }
   },
   "composerMcpServers": "MCP 服务器",
+  "composerSpeechRecognition": "语音识别",
   "composerVoiceInput": "语音输入",
   "composerVoiceInputFailed": "语音识别失败",
   "composerStopVoiceInput": "停止语音输入",
@@ -333,6 +358,12 @@
   "composerSettings": "Composer 设置",
   "composerUnsupportedImage": "仅支持 JPEG、PNG、GIF 和 WebP 图片",
   "composerImageTooLarge": "图片不能超过 20 MB",
+  "composerFilePickFailed": "文件选择或上传失败：{error}",
+  "@composerFilePickFailed": {
+    "placeholders": {
+      "error": {"type": "String"}
+    }
+  },
   "composerOrchestrationSelection": "协作配置",
   "activityToolIncomplete": "工具未完成 · {text}",
   "activityReadFiles": "已读取 {count} 个文件",
@@ -453,9 +484,9 @@
   "activityViewImages": "查看 {count} 张图片",
   "activityImageViewViewing": "正在查看 1 张图像",
   "activityImageViewViewed": "已查看 1 张图像",
-  "activityImageDisplayViewing": "正在展示 1 张图像",
-  "activityImageDisplayViewed": "已展示 1 张图像",
-  "activityImageDisplayErrorReadFailed": "加载展示图片失败。",
+  "activityImageDisplayViewing": "正在向你展示媒体",
+  "activityImageDisplayViewed": "已向你展示媒体",
+  "activityImageDisplayErrorReadFailed": "加载展示媒体失败。",
   "activityImageDisplayTapToRetry": "点击重试",
   "activityImageDisplayLoadingPercent": "{percent}%",
   "@activityImageDisplayLoadingPercent": {
@@ -463,7 +494,7 @@
       "percent": { "type": "int" }
     }
   },
-  "taskImageDisplayHistory": "展示图片",
+  "taskImageDisplayHistory": "展示媒体",
   "taskImageGenerationHistory": "绘画任务",
   "taskHtmlHostHistory": "HTML 页面",
   "taskImageGenerationEmpty": "暂无绘画任务",
@@ -744,6 +775,11 @@
   "composerModel": "模型",
   "composerAcpModelHint": "模型来自 Cursor Agent CLI",
   "composerAcpModelDefault": "Cursor 默认",
+  "composerAntigravityModelDefault": "Antigravity 默认",
+  "composerAntigravityAccountLocked": "当前对话的账号已锁定",
+  "composerAntigravityAccountDisconnected": "未登录",
+  "composerAntigravityAccountUnavailable": "账号不可用",
+  "composerRefreshModels": "刷新模型",
   "composerAcpModelDefaultHint": "与 Cursor CLI 当前配置保持一致",
   "composerAcpModelCurrent": "当前",
   "composerAcpModelLoadFailed": "无法从 Cursor Agent CLI 加载模型",
@@ -897,6 +933,14 @@
   "threadProjectionNoPcSelected": "未选择 PC，无法请求投影详情",
   "threadEarlierHistoryLoadFailed": "加载更早的对话记录失败，请在顶部再次下拉重试",
 "modelCascadeSearchHint": "搜索服务商或模型…",
+"composerMainModelPickerTitle": "选择主模型",
+"composerMainModelPickerProvider": "供应商",
+"composerMainModelPickerSelectAccount": "先选择账号",
+"composerMainModelPickerNoAccounts": "没有可用账号",
+"composerMainModel": "主模型",
+"composerSelectModel": "选择模型",
+"composerThinkingEffort": "思考强度",
+"composerSelectThinkingEffort": "选择思考强度",
 "modelCascadeNoMatch": "没有匹配的模型",
 "modelCascadeEmpty": "暂无可用模型",
 "modelCascadeVendorOther": "其他",
@@ -991,6 +1035,8 @@
   "todosSearchProjects": "搜索项目名称或路径",
   "todosSearch": "搜索待办或项目",
   "todosPending": "未完成",
+  "todosNotStarted": "未开始",
+  "todosInProgress": "进行中",
   "todosCompleted": "已完成",
   "todosMarkComplete": "标记完成",
   "todosMarkPending": "恢复为未完成",
@@ -1026,12 +1072,16 @@
   "todosTextLimit": "待办文字不能超过 100000 个字符。",
   "codexQuotaTab": "额度",
   "codexQuotaTitle": "ChatGPT Login 账号额度",
-  "codexQuotaCurrentAccount": "当前使用账号：{name}",
+  "codexQuotaCurrentAccount": "此会话账号：{name}",
   "codexQuotaRemaining": "剩余 {percent}%",
   "codexQuotaDays": "{count} 天额度",
   "codexQuotaHours": "{count} 小时额度",
   "codexQuotaResetsAt": "将于 {time} 重置",
   "codexQuotaResetCount": "可用重置：{count} 次",
+  "codexQuotaResetExpiresAt": "{count} 张 · 有效期至 {time}",
+  "codexQuotaResetNeverExpires": "{count} 张 · 不过期",
+  "codexQuotaResetExpiryUnknown": "{count} 张 · 有效期未知",
+  "codexQuotaResetCreditsUnknown": "暂无重置卡数量",
   "codexQuotaNoCredit": "当前账号没有可用重置次数",
   "codexQuotaNothingToReset": "当前没有可重置的额度窗口",
   "codexQuotaSwitching": "正在切换账号，切换完成后可使用重置",
@@ -1114,7 +1164,7 @@
   "composerReferencesHint": "SSH、网页、会话和工具",
   "composerReferencesSpeech": "语音生成",
   "imagePreviewTitle": "图片预览",
-  "imageGalleryTitle": "图片画廊",
+  "imageGalleryTitle": "媒体库",
   "imageSaveToPhotos": "保存到相册",
   "imageSaving": "正在保存…",
   "imageSavedToPhotos": "已保存到相册",
@@ -1144,5 +1194,208 @@
   "desktopDisplayRestorePending": "有屏幕等待恢复亮度，请连接屏幕后关闭最低亮度重试",
   "desktopDisplayUnsupported": "不支持亮度控制",
   "desktopDisplayUpgrade": "当前电脑版本不支持屏幕控制，请升级 Mori。",
-  "approvalClarificationTitle": "回答问题"
+  "approvalClarificationTitle": "回答问题",
+  "approvalPlanExecutionOptions": "更多计划执行选项",
+  "approvalPlanScheduleExecution": "指定时间执行",
+  "approvalPlanExecuteInNewSession": "添加到新会话",
+  "approvalPlanDelegateTitle": "指定子 Agent 执行",
+  "approvalPlanDelegateReadOnly": "只读子 Agent，无法执行计划",
+  "approvalPlanDelegateMessage": "给子 Agent 的补充说明（可选）",
+  "approvalPlanDelegateMessageHint": "例如：先补充测试，再实现接口……",
+  "approvalPlanScheduleHint": "到点后在当前会话中执行这份计划。可在定时消息中修改时间或取消；若计划或会话内容变更，需要重新设置。",
+  "approvalPlanChanged": "计划已更新或已处理，请重新打开当前计划。",
+  "approvalPlanWorkLocationRequired": "来源会话的工作位置尚未就绪，请先选择可用的工作位置。",
+  "approvalPlanReferenceLabel": "计划 v{version}",
+  "@approvalPlanReferenceLabel": {
+    "placeholders": {
+      "version": {
+        "type": "int"
+      }
+    }
+  },
+  "conversationShare": "分享会话",
+  "conversationShareHint": "将当前消息和媒体副本发布为可通过链接访问的快照。持有链接的人都能查看，请确认内容适合分享。",
+  "conversationShareCreate": "生成分享链接",
+  "conversationShareExpires": "过期时间",
+  "conversationShareCopy": "复制链接",
+  "conversationSharePreview": "预览分享",
+  "conversationFork": "分叉会话",
+  "conversationForkHint": "从这条消息创建独立会话，并将此条消息的文字和图片放入新草稿。工作目录保持相同，文件不会回滚。",
+  "conversationOpen": "打开会话",
+  "conversationMissing": "会话已删除或不可用",
+  "conversationMessageMissing": "原消息已删除或不在当前历史中",
+  "conversationMediaDelete": "删除媒体记录",
+  "conversationMediaDeleteHint": "删除后，此媒体将从会话产物中移除。",
+  "conversationPlanLinks": "计划与执行会话",
+  "conversationPlanSource": "来源计划",
+  "conversationPlanExecution": "执行会话",
+  "conversationTodoHistory": "转入记录",
+  "conversationOpenDraft": "打开草稿",
+  "conversationHistoryError": "产物记录加载失败",
+  "conversationWechat": "微信完工通知",
+  "conversationWechatHint": "此会话完成时通过已绑定的微信通知。需要先在电脑端连接微信，并向 Mori 发过消息。",
+  "usageTitle": "用量与费用",
+  "usageOverview": "总览",
+  "usageAccountHistory": "账号历史",
+  "usagePeriod5h": "5 小时",
+  "usagePeriodDay": "日",
+  "usagePeriodWeek": "周",
+  "usagePeriodMonth": "月",
+  "usagePeriodAll": "全部",
+  "usageEstimatedCost": "估算费用（USD）",
+  "usageUnpriced": "未计价记录",
+  "usageRecordingFailures": "记录失败次数",
+  "usageTokenDetails": "Token 明细",
+  "usageTotalTokens": "总 Tokens",
+  "usageRecords": "请求记录",
+  "usageInput": "输入 Tokens",
+  "usageOutput": "输出 Tokens",
+  "usageCacheRead": "缓存读取",
+  "usageCacheWrite": "缓存写入",
+  "usageReasoning": "推理 Tokens（已含于输出）",
+  "usageTrackingSince": "开始记录于",
+  "usageTimeZone": "统计时区",
+  "usageEmpty": "此时间范围内没有用量记录",
+  "usageOlder": "加载更早记录",
+  "usagePrevious": "上一时段",
+  "usageNext": "下一时段",
+  "usageAccount": "账号或供应商",
+  "usageAllProviders": "所有供应商",
+  "usageAllModels": "所有模型",
+  "usageChatgptLogin": "ChatGPT Login",
+  "usageChatgptOauth": "ChatGPT OAuth",
+  "usageCustomProvider": "自定义供应商",
+  "usageUnknownAccount": "当前没有可用账号",
+  "conversationSearchLoadingError": "搜索数据加载失败",
+  "schedulingInterrupted": "已中断",
+  "conversationDraftMissing": "原草稿已发送、清空或删除",
+  "multiAgentsTitle": "Multi-Agents 协作",
+  "multiAgentsFlowTitle": "Multi-Agents 协作流程",
+  "multiAgentsNeedsAttention": "需处理",
+  "multiAgentsExecutionSessionsCount": "{count} 个执行会话",
+  "@multiAgentsExecutionSessionsCount": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "multiAgentsStatusPlanning": "待拆分",
+  "multiAgentsStatusRunning": "执行中",
+  "multiAgentsStatusAwaitingReview": "待主代理验收",
+  "multiAgentsStatusCompleted": "已验收",
+  "multiAgentsStatusPaused": "已暂停",
+  "multiAgentsStatusStopping": "停止中",
+  "multiAgentsStatusCancelled": "已停止",
+  "multiAgentsStatusInterrupted": "已中断",
+  "multiAgentsStatusQueued": "等待依赖",
+  "multiAgentsStatusSucceeded": "已完成",
+  "multiAgentsStatusFailed": "失败",
+  "multiAgentsStatusBlocked": "阻塞",
+  "multiAgentsPlanVersion": "计划 v{version}",
+  "@multiAgentsPlanVersion": {
+    "placeholders": {
+      "version": { "type": "int" }
+    }
+  },
+  "multiAgentsAgentRequest": "Agent 请求",
+  "multiAgentsCompletedProgress": "已完成 {completed} / {total}",
+  "@multiAgentsCompletedProgress": {
+    "placeholders": {
+      "completed": { "type": "int" },
+      "total": { "type": "int" }
+    }
+  },
+  "multiAgentsFilterAll": "全部 ({count})",
+  "@multiAgentsFilterAll": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "multiAgentsFilterActive": "进行/排队 ({count})",
+  "@multiAgentsFilterActive": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "multiAgentsFilterIssues": "需处理 ({count})",
+  "@multiAgentsFilterIssues": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "multiAgentsFilterDone": "已完成 ({count})",
+  "@multiAgentsFilterDone": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "multiAgentsOpenSession": "会话",
+  "multiAgentsCurrentSession": "当前会话",
+  "multiAgentsBackToParent": "主会话",
+  "multiAgentsMembersBadge": "成员 {current}/{total}",
+  "@multiAgentsMembersBadge": {
+    "placeholders": {
+      "current": { "type": "int" },
+      "total": { "type": "int" }
+    }
+  },
+  "multiAgentsAttemptCount": "第 {attempt} 次",
+  "@multiAgentsAttemptCount": {
+    "placeholders": {
+      "attempt": { "type": "int" }
+    }
+  },
+  "multiAgentsIntegrated": "已集成",
+  "multiAgentsManuallyIntegrated": "已手动集成",
+  "multiAgentsDependencies": "依赖",
+  "multiAgentsTaskCriteria": "任务与验收标准",
+  "multiAgentsExecutionResult": "执行结果",
+  "multiAgentsPreviousAttempts": "历史尝试 ({count})",
+  "@multiAgentsPreviousAttempts": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "multiAgentsScopeLabel": "范围：",
+  "multiAgentsAcceptanceLabel": "验收：",
+  "multiAgentsReviewLabel": "验收结论：",
+  "multiAgentsIntegrationConflict": "集成冲突：",
+  "multiAgentsManualIntegration": "手动集成：",
+  "multiAgentsWaitingForTasks": "等待主代理拆分并派发任务…",
+  "multiAgentsNativeProgress": "原生子代理：{members}",
+  "@multiAgentsNativeProgress": {
+    "placeholders": {
+      "members": { "type": "String" }
+    }
+  },
+  "multiAgentsPauseDispatch": "暂停派发",
+  "multiAgentsResumeScheduling": "继续调度",
+  "multiAgentsStopAll": "停止全部",
+  "multiAgentsRetryStop": "重试停止",
+  "multiAgentsStopConfirmTitle": "停止全部 Multi-Agents 协作？",
+  "multiAgentsStopConfirmBody": "将停止所有运行中的成员会话并取消排队任务。",
+  "multiAgentsTaskPromptTitle": "Multi-Agents 派发任务",
+  "multiAgentsTaskPromptShow": "展开完整派发指令",
+  "multiAgentsTaskPromptHide": "收起完整派发指令",
+  "multiAgentsPlanExecuteAction": "使用 Multi-Agents 协作执行",
+  "multiAgentsPlanPickerTitle": "选择 Multi-Agents 协作方案",
+  "multiAgentsPlanPickerEmpty": "暂无 Multi-Agents 配置，请先在桌面端创建。",
+  "multiAgentsSessionSummary": "独立会话模式 · {members} 名成员 · 最大并发 {limit}",
+  "@multiAgentsSessionSummary": {
+    "placeholders": {
+      "members": { "type": "int" },
+      "limit": { "type": "int" }
+    }
+  },
+  "multiAgentsNativeSummary": "原生子代理模式 · {members} 个角色",
+  "@multiAgentsNativeSummary": {
+    "placeholders": {
+      "members": { "type": "int" }
+    }
+  },
+  "multiAgentsMembersUnavailable": "部分原生子代理在当前会话不可用",
+  "multiAgentsLoadFailed": "无法加载 Multi-Agents 状态",
+  "antigravityQuotaTitle": "Antigravity 账号额度",
+  "antigravityQuotaWeekly": "每周额度",
+  "antigravityQuotaModelUnavailable": "当前模型暂无对应额度桶",
+  "antigravityQuotaOtherModels": "其他模型分组"
 }

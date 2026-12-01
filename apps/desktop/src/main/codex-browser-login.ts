@@ -2,6 +2,8 @@ import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import http from "node:http";
 import { CodexAppServerClient } from "@eco/runtime/codex-app-server-client";
+import { moriCodexClientInfo } from "./codex-client-info";
+import { buildCodexProxyArgs, buildCodexProxyEnv, type CodexProxyEnvironment } from "./codex-proxy";
 
 export interface CodexBrowserLoginResult {
   success: boolean;
@@ -66,11 +68,13 @@ export async function startCodexBrowserLogin(input: {
   executable: string;
   codexHomeDir: string;
   env?: NodeJS.ProcessEnv;
+  proxy?: CodexProxyEnvironment;
   onAuthenticated: (signal: AbortSignal) => Promise<void>;
 }): Promise<CodexBrowserLogin> {
   await fs.mkdir(input.codexHomeDir, { recursive: true });
-  const child = spawn(input.executable, ["app-server", "--stdio", "-c", 'cli_auth_credentials_store="file"'], {
-    env: { ...process.env, ...input.env, CODEX_HOME: input.codexHomeDir },
+  const proxy = input.proxy ?? { mode: "inherit" };
+  const child = spawn(input.executable, ["app-server", "--stdio", ...buildCodexProxyArgs(proxy), "-c", 'cli_auth_credentials_store="file"'], {
+    env: { ...buildCodexProxyEnv({ ...process.env, ...input.env }, proxy), CODEX_HOME: input.codexHomeDir },
     stdio: ["pipe", "pipe", "pipe"],
   });
   // Drain stderr without printing OAuth URLs, tokens, or proxy credentials.
@@ -122,7 +126,7 @@ export async function startCodexBrowserLogin(input: {
     if (!authenticating) settle({ success: false, message: `登录进程提前退出（${signal ?? code}）` });
   });
   try {
-    await client.initialize({ clientInfo: { name: "eco_coding", title: "Mori", version: "0.1.0" } });
+    await client.initialize({ clientInfo: moriCodexClientInfo() });
     const response = await client.request<{ type: string; loginId: string; authUrl: string }>(
       "account/login/start", { type: "chatgpt" },
       { onResult: (response) => { loginId = response.loginId; } },

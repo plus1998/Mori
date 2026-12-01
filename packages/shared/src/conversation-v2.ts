@@ -239,6 +239,8 @@ export interface ConversationMessage {
    * between two tools of the same turn.
    */
   occurredAt?: string;
+  /** Provider retry deadline; clients derive remaining time from their current clock. */
+  retryAt?: string;
   /** First observed thinking start, retained when finalization updates occurredAt. */
   startedAt?: string;
   /**
@@ -352,7 +354,7 @@ export interface ConversationTodo {
 }
 
 export interface ConversationCursor {
-  kind: "messages" | "details" | "tools";
+  kind: "messages" | "details" | "tools" | "feed";
   storeEpoch: string;
   historyRevision: number;
   createdSeq: number;
@@ -583,7 +585,7 @@ function isConversationCursor(value: unknown): value is ConversationCursor {
   const historyRevision = cursor.historyRevision;
   const createdSeq = cursor.createdSeq;
   return (
-    (cursor.kind === "messages" || cursor.kind === "details" || cursor.kind === "tools") &&
+    (cursor.kind === "messages" || cursor.kind === "details" || cursor.kind === "tools" || cursor.kind === "feed") &&
     typeof cursor.storeEpoch === "string" &&
     cursor.storeEpoch.length > 0 &&
     typeof historyRevision === "number" &&

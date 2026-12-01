@@ -13,6 +13,7 @@ export interface ThreadSessionBootstrapServices {
   listFollowUps(threadId: string): ThreadPendingFollowUp[];
   getPendingPlan(threadId: string): (ThreadPendingPlan & { routesJson?: string }) | undefined;
   getPendingBashApproval(threadId: string): BashApprovalRequest | undefined;
+  listPendingBashApprovals?(threadId: string): BashApprovalRequest[];
   getPendingClarification(threadId: string): ClarificationRequest | undefined;
 }
 
@@ -30,7 +31,8 @@ export function buildThreadSessionBootstrap(
   const thread = services.getThread(id);
   const followUps = services.listFollowUps(id);
   const pendingPlan = buildThreadPendingPlanView(services.getPendingPlan(id));
-  const pendingBash = services.getPendingBashApproval(id);
+  const pendingBashApprovals = services.listPendingBashApprovals?.(id);
+  const pendingBash = pendingBashApprovals?.[0] ?? services.getPendingBashApproval(id);
   const pendingClarification = services.getPendingClarification(id);
 
   return {
@@ -38,6 +40,7 @@ export function buildThreadSessionBootstrap(
     followUps,
     ...(pendingPlan && { pendingPlan }),
     ...(pendingBash && { pendingBash }),
+    ...(pendingBashApprovals && pendingBashApprovals.length > 0 && { pendingBashApprovals }),
     ...(pendingClarification && { pendingClarification }),
   };
 }

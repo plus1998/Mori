@@ -73,42 +73,47 @@ test("ACP section is a core list without an enable checkbox", () => {
   expect(markup).not.toContain("模型设置");
 });
 
-test("selecting ACP as default shows a model settings entry, not a native select", () => {
+test("Antigravity has its own ACP selection and all five Harness versions are visible", () => {
+  const versions = {
+    claude: "2.1.101",
+    codex: "0.128.1",
+    pi: "0.73.1",
+    cursor: "2026.08.11-e8db854",
+    antigravity: "1.5.20",
+  };
+  const markup = renderLocalized(createElement(DefaultAgentSettingsPanel, {
+    defaultCoreKind: "acp",
+    defaultAcpAgentId: "antigravity",
+    antigravityAvailable: true,
+    codexAvailable: true,
+    versions: { ...versions, claude: `${versions.claude} (Claude Code)`, codex: `codex-cli ${versions.codex}` },
+    onChange: () => undefined,
+  }), "zh-CN");
+  for (const version of Object.values(versions)) {
+    expect(markup).toContain(`class="default-agent-version">${version}</span>`);
+  }
+  expect(markup).toContain('checked="" value="antigravity"');
+  expect(markup).not.toContain('checked="" value="acp"');
+  expect(markup).toContain("管理 Antigravity 账号");
+  expect(markup).not.toContain("模型设置");
+});
+
+test("selecting Cursor as default shows account management without model settings", () => {
   const markup = renderLocalized(
     createElement(DefaultAgentSettingsPanel, {
       defaultCoreKind: "acp",
       codexAvailable: true,
       cursorAvailable: true,
       onChange: () => undefined,
-      acpCursorModelId: "gpt-5.3-codex",
     }),
     "zh-CN",
   );
 
-  expect(markup).toContain("模型设置");
+  expect(markup).not.toContain("模型设置");
+  expect(markup).toContain("Cursor 账号");
   expect(markup).toContain("default-agent-model-entry");
   expect(markup).not.toContain("<select");
   expect(markup).not.toContain("default-agent-cursor-model");
-});
-
-test("model settings dialog uses the unified provider → model cascade", () => {
-  const markup = renderLocalized(
-    createElement(DefaultAgentSettingsPanel, {
-      defaultCoreKind: "acp",
-      codexAvailable: true,
-      cursorAvailable: true,
-      onChange: () => undefined,
-      acpCursorModelId: "gpt-5.3-codex",
-      cursorModels: [{ id: "gpt-5.3-codex", displayName: "GPT-5.3 Codex", current: true, default: false }],
-      initialModelSettingsOpen: true,
-    }),
-    "zh-CN",
-  );
-
-  expect(markup).toContain("acp-model-settings-modal");
-  expect(markup).toContain("model-cascade");
-  expect(markup).toContain("GPT-5.3 Codex");
-  expect(markup).not.toContain("<select");
 });
 
 test("ACP row stays selectable while probe is running or last check failed", () => {
@@ -123,7 +128,7 @@ test("ACP row stays selectable while probe is running or last check failed", () 
     }),
     "zh-CN",
   );
-  expect(probing).toContain("正在检测 Cursor ACP…");
+  expect(probing).toContain("正在检测 Cursor CLI…");
   expect(probing).not.toContain("Cursor ACP 探测失败，无法启用。");
   expect(probing).not.toMatch(/disabled="" name="default-agent" value="acp"/);
 

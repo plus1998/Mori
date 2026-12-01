@@ -16,7 +16,7 @@ import '../threads/thread_providers.dart';
 import 'composer_controls.dart';
 import 'composer_toolbar_icon.dart';
 
-enum ComposerPlusMenuAction { plan, ask, image, schedule, reference }
+enum ComposerPlusMenuAction { plan, ask, image, file, schedule, reference }
 
 /// One route for the menu and runtime configuration, anchored to the input card.
 class ComposerPlusMenuRoute extends PopupRoute<ComposerPlusMenuAction> {
@@ -180,8 +180,11 @@ class ComposerPlusMenuPanel extends ConsumerStatefulWidget {
     required this.workspacePath,
     required this.canSchedule,
     required this.canReference,
+    this.onPickFile,
     this.coreKind,
+    this.acpAgentId,
     this.onCoreKindChanged,
+    this.onHarnessChanged,
   });
 
   final ThreadRuntimeConfigInput runtimeConfig;
@@ -192,8 +195,11 @@ class ComposerPlusMenuPanel extends ConsumerStatefulWidget {
   final String workspacePath;
   final bool canSchedule;
   final bool canReference;
+  final Future<void> Function()? onPickFile;
   final String? coreKind;
+  final String? acpAgentId;
   final ValueChanged<String>? onCoreKindChanged;
+  final void Function(String coreKind, String? acpAgentId)? onHarnessChanged;
 
   @override
   ConsumerState<ComposerPlusMenuPanel> createState() =>
@@ -225,7 +231,7 @@ class _ComposerPlusMenuPanelState extends ConsumerState<ComposerPlusMenuPanel> {
           elevation: 8,
           shadowColor: eco.shadowScrim.withValues(alpha: 0.16),
           child: Padding(
-            padding: const EdgeInsets.all(10),
+            padding: const EdgeInsets.fromLTRB(10, 4, 10, 10),
             child: LayoutBuilder(
               builder: (context, constraints) {
                 // On short keyboard/landscape viewports the header scrolls too.
@@ -237,10 +243,12 @@ class _ComposerPlusMenuPanelState extends ConsumerState<ComposerPlusMenuPanel> {
                     Semantics(
                       label: l10n.commonClose,
                       onDismiss: () => Navigator.pop(context),
-                      child: SizedBox(
-                        key: const ValueKey('composer-plus-grabber'),
-                        height: math.min(28, constraints.maxHeight),
-                        child: const EcoSheetGrabber(),
+                      child: Listener(
+                        key: const ValueKey('composer-plus-drag-area'),
+                        behavior: HitTestBehavior.translucent,
+                        child: SizedBox(
+                          height: math.min(12, constraints.maxHeight),
+                        ),
                       ),
                     ),
                     if (_showConfig && !scrollHeader) _header(context),
@@ -306,16 +314,23 @@ class _ComposerPlusMenuPanelState extends ConsumerState<ComposerPlusMenuPanel> {
     final harness = composerCoreKindOptions
         .where((option) => option.value == widget.coreKind)
         .firstOrNull;
-    final harnessLabel = harness == null
+    final harnessLabel = widget.acpAgentId == 'antigravity'
+        ? 'Antigravity · ACP'
+        : harness == null
         ? l10n.commonUnavailable
         : harness.badge == null
         ? harness.label
         : '${harness.label} · ${harness.badge}';
+    final isAntigravity =
+        widget.coreKind == 'acp' && widget.acpAgentId == 'antigravity';
+    final sessionModes = isAntigravity
+        ? const ['plan']
+        : const ['plan', 'ask'];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _MenuSection(l10n.composerPlusModeSection),
-        for (final sessionMode in ['plan', 'ask'])
+        for (final sessionMode in sessionModes)
           _PlusMenuRow(
             icon: sessionModeIcon(sessionMode),
             label: sessionModeUi(sessionMode, l10n).title,
@@ -345,6 +360,13 @@ class _ComposerPlusMenuPanelState extends ConsumerState<ComposerPlusMenuPanel> {
           description: l10n.composerPlusImageHint,
           onTap: () => _select(ComposerPlusMenuAction.image),
         ),
+        if (widget.onPickFile != null)
+          _PlusMenuRow(
+            icon: EcoIcons.file,
+            label: l10n.composerFile,
+            description: l10n.composerPlusFileHint,
+            onTap: () => _select(ComposerPlusMenuAction.file),
+          ),
         _PlusMenuRow(
           icon: EcoIcons.schedule,
           label: l10n.schedulingNewMessage,
@@ -360,11 +382,16 @@ class _ComposerPlusMenuPanelState extends ConsumerState<ComposerPlusMenuPanel> {
           _PlusMenuRow(
             icon: EcoIcons.agent,
             label: l10n.composerCoreKind,
-            description: widget.onCoreKindChanged == null
+            description:
+                widget.onCoreKindChanged == null &&
+                    widget.onHarnessChanged == null
                 ? '$harnessLabel · ${l10n.composerRuntimeCoreLocked}'
                 : harnessLabel,
             showChevron: true,
-            enabled: widget.canEdit && widget.onCoreKindChanged != null,
+            enabled:
+                widget.canEdit &&
+                (widget.onCoreKindChanged != null ||
+                    widget.onHarnessChanged != null),
             onTap: _chooseHarness,
           ),
         _PlusMenuRow(
@@ -411,8 +438,34 @@ class _ComposerPlusMenuPanelState extends ConsumerState<ComposerPlusMenuPanel> {
   }
 
   Future<void> _chooseHarness() async {
-    if (!widget.canEdit || widget.onCoreKindChanged == null) return;
-    final value = await showEcoActionSheet<String>(
+    if (!widget.canEdit ||
+        (widget.onCoreKindChanged == null && widget.onHarnessChanged == null)) {
+      return;
+    }
+    final supportsAntigravity = widget.onHarnessChanged != null;
+    final currentKey = widget.coreKind == 'acp' &&
+            widget.acpAgentId == 'antigravity'
+        ? 'acp:antigravity'
+        : widget.coreKind;
+    final options = [
+      for (final option in composerCoreKindOptions)
+        (
+          key: option.value,
+          coreKind: option.value,
+          acpAgentId: null as String?,
+          title: option.badge == null
+              ? option.label
+              : '${option.label} · ${option.badge}',
+        ),
+      if (supportsAntigravity)
+        (
+          key: 'acp:antigravity',
+          coreKind: 'acp',
+          acpAgentId: 'antigravity',
+          title: 'Antigravity · ACP',
+        ),
+    ];
+    final selectedKey = await showEcoActionSheet<String>(
       context: context,
       builder: (context) => SafeArea(
         child: SingleChildScrollView(
@@ -421,13 +474,11 @@ class _ComposerPlusMenuPanelState extends ConsumerState<ComposerPlusMenuPanel> {
             children: [
               const EcoSheetGrabber(),
               EcoSheetHeader(title: context.l10n.composerCoreKind),
-              for (final option in composerCoreKindOptions)
+              for (final option in options)
                 EcoSheetOptionTile(
-                  title: option.badge == null
-                      ? option.label
-                      : '${option.label} · ${option.badge}',
-                  selected: widget.coreKind == option.value,
-                  onTap: () => Navigator.of(context).pop(option.value),
+                  title: option.title,
+                  selected: currentKey == option.key,
+                  onTap: () => Navigator.of(context).pop(option.key),
                 ),
             ],
           ),
@@ -435,14 +486,19 @@ class _ComposerPlusMenuPanelState extends ConsumerState<ComposerPlusMenuPanel> {
       ),
     );
     if (!mounted ||
-        value == null ||
-        value == widget.coreKind ||
-        !widget.canEdit ||
-        widget.onCoreKindChanged == null) {
+        selectedKey == null ||
+        selectedKey == currentKey ||
+        !widget.canEdit) {
       return;
     }
+    final picked = options.where((option) => option.key == selectedKey).firstOrNull;
+    if (picked == null) return;
     Navigator.of(context).pop();
-    widget.onCoreKindChanged!(value);
+    if (widget.onHarnessChanged != null) {
+      widget.onHarnessChanged!(picked.coreKind, picked.acpAgentId);
+    } else {
+      widget.onCoreKindChanged?.call(picked.coreKind);
+    }
   }
 
   Widget _config(BuildContext context) {
@@ -461,7 +517,6 @@ class _ComposerPlusMenuPanelState extends ConsumerState<ComposerPlusMenuPanel> {
                 )
               : OrchestrationCompositionSelectors(
                   settings: settings,
-                  mainAgentLabel: l10n.composerPrimaryAgent,
                   runtimeConfig: widget.runtimeConfig,
                   threadId: widget.threadId,
                   canEdit: widget.canEdit,
@@ -471,6 +526,7 @@ class _ComposerPlusMenuPanelState extends ConsumerState<ComposerPlusMenuPanel> {
                   mcpServers: mcp?.servers ?? const [],
                   rememberedMcp: workflow?.mcpServersEnabled,
                   isAcp: widget.coreKind == 'acp',
+                  coreKind: widget.coreKind,
                   showOrchestrationPickers: widget.coreKind != 'acp',
                   showAuxiliaryModelPicker: true,
                   showApprovalModelPicker: true,

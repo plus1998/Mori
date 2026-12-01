@@ -3,6 +3,26 @@ import { ContextSnapshotScheduler } from "../src/main/context-snapshot-scheduler
 import type { ContextMonitorSnapshot, ContextWindowMonitor } from "../src/main/context-window-monitor";
 import type { ThreadContextSnapshot } from "../src/shared/ipc";
 
+test("preserves the native Antigravity window across updates and restore", () => {
+  const emitted: ThreadContextSnapshot[] = [];
+  const monitor = {} as ContextWindowMonitor;
+  const scheduler = new ContextSnapshotScheduler({
+    monitor,
+    emitContext: (_threadId, snapshot) => emitted.push(snapshot),
+  });
+  scheduler.applyAntigravityContextUsage("agy", 0, 1_048_576);
+  scheduler.applyAntigravityContextUsage("agy", 10_862, 262_144);
+  scheduler.applyAntigravityContextUsage("agy", 10_862, 262_144);
+  expect(emitted).toHaveLength(2);
+  expect(emitted[0]).toMatchObject({ occupied: 0, limit: 1_048_576 });
+  const latest = emitted[1]!;
+  expect(latest).toMatchObject({ occupied: 10_862, limit: 262_144, occupancyPct: 4, segments: [] });
+  const restored = new ContextSnapshotScheduler({ monitor, emitContext: () => {} });
+  restored.restoreSnapshot("agy", latest);
+  restored.emitLiveFromMonitor("agy");
+  expect(restored.getDisplaySnapshot("agy")).toEqual(latest);
+});
+
 test("emits one occupancy segment per independent role window", () => {
   const emitted: ThreadContextSnapshot[] = [];
   const monitorSnapshot: ContextMonitorSnapshot = {

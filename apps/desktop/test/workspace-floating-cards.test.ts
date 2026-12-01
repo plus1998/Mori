@@ -46,7 +46,7 @@ test("agent orchestration switches remain editable for an editable active thread
   expect(markup).toContain('aria-expanded="true"');
   expect(markup).toContain('aria-label="explore 已启用"');
   expect(markup).toContain('aria-label="coder 已启用"');
-  expect(markup).not.toContain('type="checkbox" disabled=""');
+  expect(markup).not.toMatch(/role="switch"[^>]*disabled/);
 });
 
 test("agent orchestration defaults collapsed when more than two subagents", () => {
@@ -123,6 +123,52 @@ test("ACP Cursor roster hides Eco fake subagent toggles even if labels are passe
   expect(markup).toContain('aria-controls="workspace-cursor-agents-body"');
   expect(markup).not.toContain('aria-controls="workspace-agents-body"');
   expect(markup).not.toContain('type="checkbox"');
+});
+
+test("Multi-Agents run status is rendered inside workspace cards", () => {
+  const markup = renderToStaticMarkup(
+    createElement(WorkspaceFloatingCards, {
+      multiAgentsRuns: [],
+      multiAgentsLoadError: "offline",
+    }),
+  );
+
+  expect(markup).toContain('aria-controls="workspace-multi-agents-runs-body"');
+  expect(markup).toContain('id="workspace-multi-agents-runs-body"');
+  expect(markup).toContain("读取 Multi-Agents 状态失败：offline");
+});
+
+test("Multi-Agents run card uses stacked summary rows and omits empty task container while planning", () => {
+  const markup = renderToStaticMarkup(
+    createElement(WorkspaceFloatingCards, {
+      multiAgentsRuns: [
+        {
+          id: "run_1",
+          sourceThreadId: "thr_1",
+          workspacePath: "/repo",
+          status: "planning",
+          createdAt: "2026-11-30T10:00:00.000Z",
+          updatedAt: "2026-11-30T10:00:00.000Z",
+          config: {
+            id: "cfg_1",
+            name: "本地模型",
+            mode: "sessions",
+            maxConcurrency: 2,
+            agentKeys: [],
+            members: [],
+          },
+          tasks: [],
+        },
+      ],
+    }),
+  );
+
+  expect(markup).toContain("multi-agents-run-summary-top");
+  expect(markup).toContain("multi-agents-run-summary-meta");
+  expect(markup).toContain("本地模型");
+  expect(markup).toContain("待拆分");
+  expect(markup).toContain("等待主代理拆分任务，所选成员是可用成员池。");
+  expect(markup).not.toContain('class="multi-agents-tasks"');
 });
 
 test("workspace Skills render as a collapsible section", () => {
@@ -286,6 +332,21 @@ test("Claude background Bash tasks render as a stoppable workspace card", () => 
   expect(markup).toContain("bun run dev");
   expect(markup).toContain("taskId claude-task-1");
   expect(markup).toContain('aria-label="停止 Agent Bash 进程"');
+});
+
+test("PI Bash tasks render their own card and stop control alongside Claude", () => {
+  const markup = renderToStaticMarkup(createElement(WorkspaceFloatingCards, {
+    hasActiveThread: true,
+    piBashTasks: [{ threadId: "pi", taskId: "pi-bash", workspacePath: "/tmp", label: "PI sleep", taskType: "bash", status: "running" }],
+    claudeBackgroundTasks: [{ threadId: "claude", taskId: "claude-bash", workspacePath: "/tmp", label: "Claude sleep", taskType: "local_bash", status: "running", isBackgrounded: false }],
+    onStopPiBashTask: async () => {},
+    onStopClaudeBackgroundTask: async () => {},
+  }));
+  expect(markup).toContain("PI Bash");
+  expect(markup).toContain("Claude Bash");
+  expect(markup).toContain("PI sleep");
+  expect(markup).toContain("Claude sleep");
+  expect(markup.match(/aria-label="停止 Agent Bash 进程"/g)).toHaveLength(2);
 });
 
 test("image generation tasks render as a workspace card and open the task panel", () => {

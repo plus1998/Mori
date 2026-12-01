@@ -11,13 +11,16 @@ void main() {
     'all desktop reference kinds preserve identity and surrounding text',
     () {
       for (final kind in [
+        'project',
         'ssh',
         'todo',
+        'plan',
         'web',
         'web_selection',
         'conversation',
         'integration',
         'subagent',
+        'multi_agents',
         'mcp',
       ]) {
         final raw = token(kind, {

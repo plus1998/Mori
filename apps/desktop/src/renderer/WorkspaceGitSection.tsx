@@ -1,15 +1,15 @@
+import type { AuxiliaryModelSelection } from "../shared/auxiliary-model";
 import {
   Check,
   ChevronDown,
   CloudDownload,
-  Diff,
   GitBranch,
   GitCommitHorizontal,
   Loader2,
   Play,
   Plus,
 } from "lucide-react";
-import { type CSSProperties, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type CSSProperties, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import type {
@@ -27,17 +27,23 @@ import { composerFloatingStyleForAnchor } from "./composer-floating";
 import { GitCommitDialog } from "./GitCommitDialog";
 import { GitPullConflictDialog } from "./GitPullConflictDialog";
 import { ICON_SIZE, ICON_STROKE } from "./icon-metrics";
+import { OverflowFadeText } from "./OverflowFadeText";
 import { useEcoWorkspaceFileDiffLoader, WorkspaceDiffDrawer } from "./WorkspaceDiffDrawer";
+import { resolveWorkspaceDiffSelection, type WorkspaceDiffSelection } from "./workspace-diff-paths";
 import { getWorkspaceGitCommitEntryLabel, useWorkspaceGitAction } from "./workspace-git-action-store";
 
 export interface WorkspaceGitSectionProps {
+  worktreeControl?: ReactNode;
+  summary?: boolean;
+  actionsAnchor?: HTMLButtonElement;
+  onActionsClose?: () => void;
   workspacePath?: string;
   workspaceLabel: string;
   gitStatus?: GitWorkingTreeStatus;
+  gitStatusLoading?: boolean;
   gitBusy?: boolean;
   commitDisabled?: boolean;
-  mainAgentConfigId?: string;
-  defaultCommitCandidateModelId?: string;
+  defaultCommitModelSelection?: AuxiliaryModelSelection;
   agentModelLabels?: ComposerAgentModelLabel[];
   routes?: readonly RuntimeRoleRouteConfig[];
   routePricingHints?: RoutePricingHint[];
@@ -46,7 +52,8 @@ export interface WorkspaceGitSectionProps {
   onCheckoutGitBranch?: (branch: string) => void | Promise<void>;
   onCreateGitBranch?: (branch: string) => void | Promise<void>;
   onOpenGitSettings?: () => void;
-  onSaveCommitModelPreference?: (candidateModelId: string) => void | Promise<void>;
+  onManageModelAccounts?: () => void;
+  onSaveCommitModelPreference?: (selection: AuxiliaryModelSelection) => void | Promise<void>;
   onCommitSuccess?: () => void | Promise<void>;
   onPushSuccess?: () => void | Promise<void>;
   onOpenChangesReview?: () => void | Promise<void>;
@@ -67,13 +74,17 @@ export function resolveGitRemoteSyncAction(behindCount: number): "fetch" | "pull
 }
 
 export function WorkspaceGitSection({
+  worktreeControl,
+  summary = false,
+  actionsAnchor,
+  onActionsClose,
   workspacePath,
-  workspaceLabel: _workspaceLabel,
+  workspaceLabel,
   gitStatus,
+  gitStatusLoading = false,
   gitBusy,
   commitDisabled,
-  mainAgentConfigId,
-  defaultCommitCandidateModelId,
+  defaultCommitModelSelection,
   agentModelLabels = [],
   routes = [],
   routePricingHints = [],
@@ -82,6 +93,7 @@ export function WorkspaceGitSection({
   onCheckoutGitBranch,
   onCreateGitBranch,
   onSaveCommitModelPreference,
+  onManageModelAccounts,
   onCommitSuccess,
   onPushSuccess,
   onOpenChangesReview,
@@ -96,7 +108,8 @@ export function WorkspaceGitSection({
   onOpenScriptsDialog,
   onCommitDialogOpenChange,
 }: WorkspaceGitSectionProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const formatCount = (value: number) => value.toLocaleString(i18n.resolvedLanguage ?? i18n.language);
   const loadFileDiff = useEcoWorkspaceFileDiffLoader();
   const [commitDialogOpen, setCommitDialogOpen] = useState(false);
   const [commitDialogWorkspacePath, setCommitDialogWorkspacePath] = useState<string | undefined>();
@@ -117,7 +130,7 @@ export function WorkspaceGitSection({
   const changesRequestRef = useRef(0);
   const reloadChangesDiffRef = useRef<() => Promise<void>>(async () => undefined);
   changesDiffRef.current = changesDiff;
-  const [selectedChangePath, setSelectedChangePath] = useState<string | undefined>();
+  const [changeSelection, setChangeSelection] = useState<WorkspaceDiffSelection>();
   const [discardBusy, setDiscardBusy] = useState(false);
   const [remoteSyncOperation, setRemoteSyncOperation] = useState<"fetch" | "pull">();
   const [pullConflict, setPullConflict] = useState<string[] | undefined>();
@@ -137,7 +150,10 @@ export function WorkspaceGitSection({
   }, [workspacePath, commitDialogWorkspacePath]);
 
   const showCommitEntry = Boolean(
-    workspacePath && onSaveCommitModelPreference && onCommitSuccess && gitStatus?.isGitRepository,
+    workspacePath &&
+      onSaveCommitModelPreference &&
+      onCommitSuccess &&
+      (gitStatus?.isGitRepository || !gitStatus),
   );
   const commitDialogVisible = Boolean(
     commitDialogOpen &&
@@ -183,6 +199,10 @@ export function WorkspaceGitSection({
     setNewBranchName("");
     setBranchError(undefined);
   }, []);
+
+  useEffect(() => {
+    if (summary && !actionsAnchor) closeBranchMenu();
+  }, [summary, actionsAnchor, closeBranchMenu]);
 
   const handleSelectBranch = useCallback(
     async (branch: string) => {
@@ -273,7 +293,7 @@ export function WorkspaceGitSection({
     };
   }, [branchMenuOpen, closeBranchMenu]);
 
-  async function reloadChangesDiff(preferredPath?: string, options?: { manual?: boolean }) {
+  async function reloadChangesDiff(options?: { manual?: boolean }) {
     if (!workspacePath || !window.eco) {
       return;
     }
@@ -291,11 +311,7 @@ export function WorkspaceGitSection({
         // A manual refresh must also drop the cached per-file diffs.
         setChangesRevision((current) => current + 1);
       }
-      const nextPath =
-        preferredPath && result.files.some((file) => file.path === preferredPath)
-          ? preferredPath
-          : result.files[0]?.path;
-      setSelectedChangePath(nextPath);
+      setChangeSelection((current) => resolveWorkspaceDiffSelection(result.files, current));
       await onChangesDiffLoaded?.(result);
     } catch (caught) {
       if (requestId !== changesRequestRef.current || latestWorkspacePathRef.current !== currentWorkspace) return;
@@ -304,7 +320,7 @@ export function WorkspaceGitSection({
       onChangesDiffError?.(message);
       if (!changesDiffRef.current) {
         setChangesDiff(undefined);
-        setSelectedChangePath(undefined);
+        setChangeSelection(undefined);
       }
     } finally {
       if (requestId === changesRequestRef.current && latestWorkspacePathRef.current === currentWorkspace) {
@@ -313,7 +329,7 @@ export function WorkspaceGitSection({
       }
     }
   }
-  reloadChangesDiffRef.current = () => reloadChangesDiff(selectedChangePath);
+  reloadChangesDiffRef.current = () => reloadChangesDiff();
 
   useEffect(() => {
     if (!workspacePath || !changesDrawerOpen || !window.eco?.onGitDiffChanged) return;
@@ -326,11 +342,11 @@ export function WorkspaceGitSection({
 
   async function syncWorkspaceChangesState() {
     if (changesDrawerOpen) {
-      await reloadChangesDiff(selectedChangePath);
+      await reloadChangesDiff();
       return;
     }
     setChangesDiff(undefined);
-    setSelectedChangePath(undefined);
+    setChangeSelection(undefined);
   }
 
   async function handleCommitSuccess(operationWorkspacePath: string) {
@@ -350,6 +366,7 @@ export function WorkspaceGitSection({
     }
     const action = remoteSyncAction;
     setRemoteSyncOperation(action);
+    onActionsClose?.();
     try {
       if (action === "fetch") {
         await window.eco.fetchGitChanges({ workspacePath });
@@ -392,17 +409,18 @@ export function WorkspaceGitSection({
   }
 
   async function openChangesDrawer() {
-    if (!workspacePath || !window.eco || changesLoading) {
+    if (!workspacePath || !window.eco) {
       return;
     }
-    await onRefreshGitStatus?.(true);
     if (onOpenChangesReview) {
       setChangesDrawerOpen(false);
       await onOpenChangesReview();
       return;
     }
     setChangesDrawerOpen(true);
-    await reloadChangesDiff(selectedChangePath);
+    if (!changesLoading) {
+      await reloadChangesDiff();
+    }
   }
 
   function closeChangesDrawer() {
@@ -446,41 +464,9 @@ export function WorkspaceGitSection({
     }
   }
 
-  return (
-    <div className="thread-info-workspace-git">
-      <ul className="thread-info-workspace-git-list">
-        <li
-          className={
-            changesDrawerOpen
-              ? "thread-info-workspace-git-row thread-info-workspace-git-changes-row is-active"
-              : "thread-info-workspace-git-row thread-info-workspace-git-changes-row"
-          }
-        >
-          <button
-            type="button"
-            className="thread-info-workspace-git-row-button"
-            disabled={!workspacePath || gitBusy}
-            aria-expanded={changesDrawerOpen}
-            aria-haspopup="dialog"
-            aria-label={t("workspaceGit.viewChanges")}
-            onClick={() => void openChangesDrawer()}
-          >
-            <Diff size={ICON_SIZE.md} strokeWidth={ICON_STROKE} aria-hidden />
-            <span>{t("workspace.diff.changes")}</span>
-            <span className="thread-info-workspace-git-stats" aria-label={t("workspaceGit.changedLines")}>
-              {gitBusy ? (
-                <Loader2 size={12} className="spinning thread-info-workspace-git-stats-busy" aria-hidden />
-              ) : (
-                <>
-                  <span className="git-commit-stat-add">+{insertions}</span>
-                  <span className="git-commit-stat-del">-{deletions}</span>
-                </>
-              )}
-            </span>
-          </button>
-        </li>
-
-        <li
+  const secondaryActions = (
+    <>
+<li
           className={
             branchMenuOpen
               ? "thread-info-workspace-git-row thread-info-workspace-git-picker-row is-active"
@@ -637,9 +623,14 @@ export function WorkspaceGitSection({
                 if (commitEntryBusy || !workspacePath) {
                   return;
                 }
-                void onRefreshGitStatus?.(true);
+                // The dialog can generate from the working tree while the richer
+                // status (remote, branches and ahead/behind) refreshes in the
+                // background. Avoid blocking the first interaction on a forced
+                // fetch or GitHub CLI probe.
+                void onRefreshGitStatus?.();
                 setCommitDialogWorkspacePath(workspacePath);
                 setCommitDialogOpen(true);
+                onActionsClose?.();
               }}
             >
               {commitEntryBusy ? (
@@ -687,22 +678,77 @@ export function WorkspaceGitSection({
               type="button"
               className="thread-info-workspace-git-row-button"
               disabled={scriptsDisabled}
-              onClick={onOpenScriptsDialog}
+              onClick={() => { onActionsClose?.(); onOpenScriptsDialog(); }}
             >
               <Play size={16} aria-hidden />
               <span>{t("dialog.scripts.title")}</span>
             </button>
           </li>
         ) : null}
+    </>
+  );
+
+  return (
+    <div className="thread-info-workspace-git">
+      <ul className="thread-info-workspace-git-list">
+        <li
+          className={
+            changesDrawerOpen
+              ? "thread-info-workspace-git-row thread-info-workspace-git-changes-row is-active"
+              : "thread-info-workspace-git-row thread-info-workspace-git-changes-row"
+          }
+        >
+          <button
+            type="button"
+            className="thread-info-workspace-git-row-button"
+            disabled={!workspacePath}
+            aria-expanded={changesDrawerOpen}
+            aria-haspopup="dialog"
+            aria-label={t("workspaceGit.viewChanges")}
+            onClick={() => void openChangesDrawer()}
+          >
+            <svg width={ICON_SIZE.md} height={ICON_SIZE.md} viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth={ICON_STROKE} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+              <rect x="3" y="2" width="14" height="16" rx="3" />
+              <path d="M7.5 7.5h5M10 5v5M7.5 13.5h5" />
+            </svg>
+            {summary ? (
+              <OverflowFadeText className="workspace-git-changes-label">{t("workspace.diff.changes")}</OverflowFadeText>
+            ) : <span>{t("workspace.diff.changes")}</span>}
+            <span className="thread-info-workspace-git-stats" aria-label={t("workspaceGit.changedLines")}>
+              {gitBusy ? (
+                <Loader2 size={12} className="spinning thread-info-workspace-git-stats-busy" aria-hidden />
+              ) : (
+                <>
+                  <span className="git-commit-stat-add">+{formatCount(insertions)}</span>
+                  <span className="git-commit-stat-del">-{formatCount(deletions)}</span>
+                </>
+              )}
+            </span>
+          </button>
+        </li>
+        {!summary ? secondaryActions : null}
       </ul>
+      {!summary && worktreeControl ? (
+        <div className="workspace-git-worktree-controls">{worktreeControl}</div>
+      ) : null}
+      {summary && actionsAnchor && onActionsClose ? (
+        <WorkspaceGitActionsPopover
+          anchor={actionsAnchor}
+          onClose={onActionsClose}
+          label={t("projectTree.actions", { name: workspaceLabel })}
+        >
+          <ul className="thread-info-workspace-git-list">{secondaryActions}</ul>
+          {worktreeControl ? <div className="workspace-git-worktree-controls">{worktreeControl}</div> : null}
+        </WorkspaceGitActionsPopover>
+      ) : null}
 
       {showCommitEntry && commitDialogWorkspacePath ? (
         <GitCommitDialog
           open={commitDialogOpen && commitDialogWorkspacePath === workspacePath}
           workspacePath={commitDialogWorkspacePath}
-          {...(mainAgentConfigId ? { mainAgentConfigId } : {})}
-          {...(defaultCommitCandidateModelId
-            ? { defaultCandidateModelId: defaultCommitCandidateModelId }
+          statusLoading={gitStatusLoading && commitDialogWorkspacePath === workspacePath}
+          {...(defaultCommitModelSelection
+            ? { defaultModelSelection: defaultCommitModelSelection }
             : {})}
           {...(gitStatus && commitDialogWorkspacePath === workspacePath ? { gitStatus } : {})}
           {...(gitBusy !== undefined && { busy: gitBusy })}
@@ -711,8 +757,8 @@ export function WorkspaceGitSection({
           {...(onCreateGitBranch && { onCreateBranch: onCreateGitBranch })}
           onClose={() => {
             setCommitDialogOpen(false);
-            setCommitDialogWorkspacePath(undefined);
           }}
+          onManageModelAccounts={onManageModelAccounts}
           onSaveModelPreference={onSaveCommitModelPreference!}
           {...(onRefreshGitStatus && {
             onBeforeAction: () => onRefreshGitStatus(true),
@@ -729,13 +775,13 @@ export function WorkspaceGitSection({
         discardBusy={discardBusy}
         {...(changesError && { error: changesError })}
         {...(changesDiff && { diff: changesDiff })}
-        {...(selectedChangePath && { selectedPath: selectedChangePath })}
+        {...(changeSelection && { selection: changeSelection })}
         loadFileDiff={loadFileDiff}
         revision={changesRevision}
-        onSelectPath={setSelectedChangePath}
+        onSelectItem={setChangeSelection}
         onDiscardPath={(path) => void handleDiscardChange(path)}
         onDiscardAll={() => void handleDiscardAllChanges()}
-        onRefresh={() => void reloadChangesDiff(selectedChangePath, { manual: true })}
+        onRefresh={() => void reloadChangesDiff({ manual: true })}
         onClose={closeChangesDrawer}
       />
 
@@ -752,5 +798,62 @@ export function WorkspaceGitSection({
         />
       ) : null}
     </div>
+  );
+}
+
+
+function WorkspaceGitActionsPopover({ anchor, onClose, label, children }: {
+  anchor: HTMLButtonElement;
+  onClose: () => void;
+  label: string;
+  children: ReactNode;
+}) {
+  const panelRef = useRef<HTMLDivElement>(null);
+  const [style, setStyle] = useState<CSSProperties>({ visibility: "hidden" });
+
+  useLayoutEffect(() => {
+    const update = () => setStyle(composerFloatingStyleForAnchor(anchor, {
+      width: 240, minHeight: 120, prefer: "below", align: "end",
+    }));
+    update();
+    const frame = requestAnimationFrame(() => {
+      panelRef.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
+    });
+    window.addEventListener("resize", update);
+    window.addEventListener("scroll", update, true);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener("resize", update);
+      window.removeEventListener("scroll", update, true);
+    };
+  }, [anchor]);
+
+  useEffect(() => {
+    const outside = (event: MouseEvent | FocusEvent) => {
+      const target = event.target;
+      if (!(target instanceof Node) || panelRef.current?.contains(target) || anchor.contains(target)) return;
+      if (target instanceof Element && target.closest(".thread-info-workspace-git-branch-menu")) return;
+      onClose();
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || document.querySelector(".thread-info-workspace-git-branch-menu")) return;
+      onClose();
+      anchor.focus();
+    };
+    document.addEventListener("mousedown", outside);
+    document.addEventListener("focusin", outside);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("mousedown", outside);
+      document.removeEventListener("focusin", outside);
+      document.removeEventListener("keydown", escape);
+    };
+  }, [anchor, onClose]);
+
+  return createPortal(
+    <div ref={panelRef} className="workspace-git-actions-popover" role="dialog" aria-label={label} style={style}>
+      {children}
+    </div>,
+    document.body,
   );
 }

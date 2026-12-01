@@ -46,6 +46,137 @@ test("dispatch maps turn/started to run.attempt.started", () => {
   expect(events[0]?.metadata?.turnId).toBe("turn_001");
 });
 
+test("thread/started exposes the native rollout path before attribution checks", () => {
+  const paths: string[] = [];
+  const adapter = new CodexEventAdapter({
+    resolveEcoThreadId,
+    recordThreadRunEvent: () => {},
+    onThreadRolloutPath: ({ rolloutPath }) => paths.push(rolloutPath),
+  });
+  adapter.dispatch("thread/started", {
+    thread: { id: CODEX_THREAD, path: "/tmp/codex/rollout.jsonl" },
+  });
+  expect(paths).toEqual(["/tmp/codex/rollout.jsonl"]);
+});
+
+test("Codex retries expose capacity and progress without failing or completing the turn", () => {
+  const events = collectEvents((record) => {
+    const adapter = new CodexEventAdapter({ resolveEcoThreadId, recordThreadRunEvent: record });
+    adapter.dispatch("error", {
+      threadId: CODEX_THREAD,
+      turnId: "turn_retry",
+      willRetry: true,
+      error: {
+        message: "Reconnecting... 2/5",
+        additionalDetails: "Selected model is at capacity. Please try a different model.",
+        codexErrorInfo: "serverOverloaded",
+      },
+    });
+    adapter.dispatch("item/agentMessage/delta", {
+      threadId: CODEX_THREAD,
+      turnId: "turn_retry",
+      itemId: "recovered",
+      delta: "恢复响应",
+    });
+  });
+  expect(events.map((event) => event.eventType)).toEqual(["diagnostic", "message.delta"]);
+  expect(events[0]).toMatchObject({
+    threadId: ECO_THREAD,
+    role: "system",
+    metadata: {
+      liveType: "sdk.notice",
+      willRetry: true,
+      turnId: "turn_retry",
+      retry: { attempt: 2, maxRetries: 5 },
+    },
+  });
+  expect(events[0]?.message).toContain(
+    "（2/5）：Selected model is at capacity. Please try a different model.",
+  );
+  expect(events[1]?.message).toBe("恢复响应");
+});
+
+test("network waits do not invent retry counts and terminal errors wait for turn/completed", () => {
+  const events = collectEvents((record) => {
+    const adapter = new CodexEventAdapter({ resolveEcoThreadId, recordThreadRunEvent: record });
+    adapter.dispatch("error", {
+      threadId: CODEX_THREAD,
+      turnId: "turn_retry",
+      willRetry: true,
+      error: { message: "Reconnecting... waiting for network", additionalDetails: "Connection failed" },
+    });
+    adapter.dispatch("error", {
+      threadId: CODEX_THREAD,
+      turnId: "turn_retry",
+      willRetry: false,
+      error: { message: "Connection failed" },
+    });
+    adapter.dispatch("error", { willRetry: true, error: { message: "Reconnecting... 1/5" } });
+    adapter.dispatch("error", { threadId: CODEX_THREAD, willRetry: true, error: {} });
+  });
+  expect(events).toHaveLength(1);
+  expect(events[0]?.message).toBe("Codex 正在自动重试：Connection failed");
+  expect(events[0]?.metadata?.retry).toBeUndefined();
+});
+
+test("hidden first retries show their real wait and deduplicate native notifications in either order", () => {
+  for (const logFirst of [true, false]) {
+    const events: CodexThreadRunEventInput[] = [];
+    const adapter = new CodexEventAdapter({
+      resolveEcoThreadId,
+      recordThreadRunEvent: (event) => events.push(event),
+    });
+    const log = () =>
+      adapter.observeRetryLog({
+        threadId: CODEX_THREAD,
+        turnId: "turn_retry",
+        attempt: 1,
+        maxRetries: 5,
+        delayMs: 314998.382375,
+        error: "Selected model is at capacity. Please try a different model.",
+      });
+    const native = () =>
+      adapter.dispatch("error", {
+        threadId: CODEX_THREAD,
+        turnId: "turn_retry",
+        willRetry: true,
+        error: {
+          message: "Reconnecting... 1/5",
+          additionalDetails: "Selected model is at capacity. Please try a different model.",
+        },
+      });
+    if (logFirst) {
+      log();
+      native();
+    } else {
+      native();
+      log();
+    }
+    expect(events).toHaveLength(1);
+    expect(events[0]?.message).toContain(
+      "（1/5）：Selected model is at capacity. Please try a different model.",
+    );
+    if (logFirst) {
+      expect(events[0]?.message).not.toContain("秒后重试");
+      const event = events[0];
+      if (!event) throw new Error("Missing retry notice");
+      expect(event.metadata?.retryAt).toBe(
+        new Date(Date.parse(event.observedAt) + 314998.382375).toISOString(),
+      );
+      expect(events[0]?.metadata?.codexMethod).toBe("stderr");
+      expect(events[0]?.metadata?.retry).toEqual({ attempt: 1, maxRetries: 5, delayMs: 314998.382375 });
+    }
+    adapter.dispatch("item/started", {
+      threadId: CODEX_THREAD,
+      turnId: "turn_retry",
+      item: { type: "reasoning", id: "recovered" },
+    });
+    log();
+    log();
+    expect(events.filter((event) => event.eventType === "diagnostic")).toHaveLength(3);
+  }
+});
+
 test("dispatch forwards authoritative turn plan snapshots and status changes", () => {
   const updates: CodexTurnPlanUpdatedInput[] = [];
   const adapter = new CodexEventAdapter({
@@ -307,7 +438,53 @@ test("imageView items project as image-view tool lifecycle events", () => {
   ]);
 });
 
-test("eco_image_view MCP calls project imageView metadata from absolute path arguments", () => {
+test("Codex imageGeneration keeps fileId and generationId without embedding image data", () => {
+  const events = collectEvents((record) => {
+    const adapter = new CodexEventAdapter({ resolveEcoThreadId, recordThreadRunEvent: record });
+    adapter.dispatch("item/started", {
+      threadId: CODEX_THREAD,
+      turnId: "turn_image_generation",
+      item: { id: "item_image_generation_1", type: "imageGeneration", status: "inProgress" },
+    });
+    adapter.dispatch("item/completed", {
+      threadId: CODEX_THREAD,
+      turnId: "turn_image_generation",
+      item: {
+        id: "item_image_generation_1",
+        type: "imageGeneration",
+        status: "completed",
+        result: {
+          fileId: "file_123",
+          generationId: "gen_456",
+          revisedPrompt: "a red kite",
+          data: "base64-that-must-not-be-persisted",
+          inputImages: [{ fileId: "input_1" }],
+        },
+      },
+    });
+  });
+
+  expect(events).toHaveLength(2);
+  expect(events[1]).toMatchObject({
+    eventType: "tool.completed",
+    metadata: {
+      itemType: "imageGeneration",
+      tool: {
+        name: "ImageGeneration",
+        status: "completed",
+        imageGeneration: {
+          fileId: "file_123",
+          generationId: "gen_456",
+          revisedPrompt: "a red kite",
+          inputImageCount: 1,
+        },
+      },
+    },
+  });
+  expect(JSON.stringify(events[1])).not.toContain("base64-that-must-not-be-persisted");
+});
+
+test("mori_image_view MCP calls project imageView metadata from absolute path arguments", () => {
   const events = collectEvents((record) => {
     const adapter = new CodexEventAdapter({ resolveEcoThreadId, recordThreadRunEvent: record });
     adapter.dispatch("item/started", {
@@ -316,7 +493,7 @@ test("eco_image_view MCP calls project imageView metadata from absolute path arg
       item: {
         id: "item_mcp_view_1",
         type: "mcpToolCall",
-        server: "eco_image_view",
+        server: "mori_image_view",
         tool: "view_image",
         arguments: { path: "/tmp/shot.png", question: "找报错" },
       },
@@ -324,7 +501,7 @@ test("eco_image_view MCP calls project imageView metadata from absolute path arg
   });
   expect(events[0]?.metadata?.tool).toEqual(
     expect.objectContaining({
-      name: "mcp__eco_image_view__view_image",
+      name: "mcp__mori_image_view__view_image",
       // `question` is the deprecated alias of `prompt`; either one is what the vision
       // model was asked, and the Feed shows it beside the answer.
       imageView: { path: "/tmp/shot.png", prompt: "找报错" },
@@ -333,7 +510,7 @@ test("eco_image_view MCP calls project imageView metadata from absolute path arg
 });
 
 test("per-thread MCP Hub wrapper calls unwrap to the nested tool for the Feed", () => {
-  // Codex sessions register the Hub under `eco_mcp_<hash>_<threadSuffix>`; the
+  // Codex sessions register the Hub under `mori_mcp_<hash>_<threadSuffix>`; the
   // wrapper call carries the real tool id in `arguments.name`.
   const events = collectEvents((record) => {
     const adapter = new CodexEventAdapter({ resolveEcoThreadId, recordThreadRunEvent: record });
@@ -343,10 +520,10 @@ test("per-thread MCP Hub wrapper calls unwrap to the nested tool for the Feed", 
       item: {
         id: "item_hub_view_1",
         type: "mcpToolCall",
-        server: "eco_mcp_4b6e103b_thr_1790688274221",
+        server: "mori_mcp_4b6e103b_thr_1790688274221",
         tool: "call_tool",
         arguments: {
-          name: "eco_image_view:view_image",
+          name: "mori_image_view:view_image",
           arguments: { path: "/tmp/shot.png", prompt: "描述这张图" },
         },
       },
@@ -357,11 +534,11 @@ test("per-thread MCP Hub wrapper calls unwrap to the nested tool for the Feed", 
       item: {
         id: "item_hub_view_1",
         type: "mcpToolCall",
-        server: "eco_mcp_4b6e103b_thr_1790688274221",
+        server: "mori_mcp_4b6e103b_thr_1790688274221",
         tool: "call_tool",
         status: "completed",
         arguments: {
-          name: "eco_image_view:view_image",
+          name: "mori_image_view:view_image",
           arguments: { path: "/tmp/shot.png", prompt: "描述这张图" },
         },
         aggregatedOutput: "这是一张终端截图。",
@@ -370,21 +547,21 @@ test("per-thread MCP Hub wrapper calls unwrap to the nested tool for the Feed", 
   });
   expect(events[0]?.metadata?.tool).toEqual(
     expect.objectContaining({
-      name: "mcp__eco_image_view__view_image",
+      name: "mcp__mori_image_view__view_image",
       imageView: { path: "/tmp/shot.png", prompt: "描述这张图" },
     }),
   );
   const completed = events.find((event) => event.id === "tre:codex:tool:item_hub_view_1:done");
   expect(completed?.metadata?.tool).toEqual(
     expect.objectContaining({
-      name: "mcp__eco_image_view__view_image",
+      name: "mcp__mori_image_view__view_image",
       imageView: { path: "/tmp/shot.png", prompt: "描述这张图" },
       outputPreview: "这是一张终端截图。",
     }),
   );
 });
 
-test("eco_image_view MCP completion carries the vision answer as the tool output", () => {
+test("mori_image_view MCP completion carries the vision answer as the tool output", () => {
   const events = collectEvents((record) => {
     const adapter = new CodexEventAdapter({ resolveEcoThreadId, recordThreadRunEvent: record });
     adapter.dispatch("item/completed", {
@@ -393,7 +570,7 @@ test("eco_image_view MCP completion carries the vision answer as the tool output
       item: {
         id: "item_mcp_view_done",
         type: "mcpToolCall",
-        server: "eco_image_view",
+        server: "mori_image_view",
         tool: "view_image",
         status: "completed",
         arguments: { path: "/tmp/shot.png", prompt: "找报错" },
@@ -419,11 +596,11 @@ test("failed Hub image analysis retains the MCP error alongside its image input"
       item: {
         id: "item_hub_view_failed",
         type: "mcpToolCall",
-        server: "eco_mcp_4b6e103b_thr_1790688274221",
+        server: "mori_mcp_4b6e103b_thr_1790688274221",
         tool: "call_tool",
         status: "failed",
         arguments: {
-          name: "eco_image_view:view_image",
+          name: "mori_image_view:view_image",
           arguments: { path: "/tmp/shot.png", prompt: "描述这张图" },
         },
         error: { message: error },
@@ -438,7 +615,7 @@ test("failed Hub image analysis retains the MCP error alongside its image input"
   });
 });
 
-test("eco_image_view MCP completion reads the answer out of a raw MCP result envelope", () => {
+test("mori_image_view MCP completion reads the answer out of a raw MCP result envelope", () => {
   const events = collectEvents((record) => {
     const adapter = new CodexEventAdapter({ resolveEcoThreadId, recordThreadRunEvent: record });
     adapter.dispatch("item/completed", {
@@ -447,7 +624,7 @@ test("eco_image_view MCP completion reads the answer out of a raw MCP result env
       item: {
         id: "item_mcp_view_envelope",
         type: "mcpToolCall",
-        server: "eco_image_view",
+        server: "mori_image_view",
         tool: "view_image",
         status: "completed",
         arguments: { path: "/tmp/shot.png", prompt: "找报错" },
@@ -458,7 +635,7 @@ test("eco_image_view MCP completion reads the answer out of a raw MCP result env
   expect(events[0]?.metadata?.tool?.outputPreview).toBe("第 3 行的类型不匹配。");
 });
 
-test("eco_image_view MCP completion keeps both halves of a real call", () => {
+test("mori_image_view MCP completion keeps both halves of a real call", () => {
   // Values taken from a live call: a long multi-line prompt and an answer that arrives as a
   // raw MCP content envelope rather than a flattened string.
   const events = collectEvents((record) => {
@@ -469,7 +646,7 @@ test("eco_image_view MCP completion keeps both halves of a real call", () => {
       item: {
         type: "mcpToolCall",
         id: "call_00_ET_1enklUHENuk398PNWfYx2663",
-        server: "eco_image_view",
+        server: "mori_image_view",
         tool: "view_image",
         arguments: {
           path: "/Users/plus/img_0_76f9aad9eac302601f1b04ac.png",
@@ -482,7 +659,7 @@ test("eco_image_view MCP completion keeps both halves of a real call", () => {
   });
   expect(events[0]?.metadata?.tool).toEqual(
     expect.objectContaining({
-      name: "mcp__eco_image_view__view_image",
+      name: "mcp__mori_image_view__view_image",
       imageView: {
         path: "/Users/plus/img_0_76f9aad9eac302601f1b04ac.png",
         prompt: "请详细描述这张图片的全部内容：包括画面中的文字（逐字列出）。",
@@ -492,7 +669,8 @@ test("eco_image_view MCP completion keeps both halves of a real call", () => {
   );
 });
 
-test("eco_image_view MCP start does not invent an output before the answer exists", () => {  const events = collectEvents((record) => {
+test("mori_image_view MCP start does not invent an output before the answer exists", () => {
+  const events = collectEvents((record) => {
     const adapter = new CodexEventAdapter({ resolveEcoThreadId, recordThreadRunEvent: record });
     adapter.dispatch("item/started", {
       threadId: CODEX_THREAD,
@@ -500,7 +678,7 @@ test("eco_image_view MCP start does not invent an output before the answer exist
       item: {
         id: "item_mcp_view_start",
         type: "mcpToolCall",
-        server: "eco_image_view",
+        server: "mori_image_view",
         tool: "view_image",
         arguments: { path: "/tmp/shot.png", prompt: "找报错" },
       },
@@ -509,7 +687,7 @@ test("eco_image_view MCP start does not invent an output before the answer exist
   expect(events[0]?.metadata?.tool?.outputPreview).toBeUndefined();
 });
 
-test("eco_image_view MCP calls with relative path do not attach imageView", () => {
+test("mori_image_view MCP calls with relative path do not attach imageView", () => {
   const events = collectEvents((record) => {
     const adapter = new CodexEventAdapter({ resolveEcoThreadId, recordThreadRunEvent: record });
     adapter.dispatch("item/started", {
@@ -518,7 +696,7 @@ test("eco_image_view MCP calls with relative path do not attach imageView", () =
       item: {
         id: "item_mcp_rel",
         type: "mcpToolCall",
-        server: "eco_image_view",
+        server: "mori_image_view",
         tool: "view_image",
         arguments: { path: "shot.png" },
       },
@@ -527,7 +705,7 @@ test("eco_image_view MCP calls with relative path do not attach imageView", () =
   expect(events[0]?.metadata?.tool?.imageView).toBeUndefined();
 });
 
-test("eco_image_display MCP completed calls attach imageDisplay artifactId", () => {
+test("mori_image_display MCP completed calls attach imageDisplay artifactId", () => {
   const events = collectEvents((record) => {
     const adapter = new CodexEventAdapter({ resolveEcoThreadId, recordThreadRunEvent: record });
     adapter.dispatch("item/completed", {
@@ -536,7 +714,7 @@ test("eco_image_display MCP completed calls attach imageDisplay artifactId", () 
       item: {
         id: "item_display_1",
         type: "mcpToolCall",
-        server: "eco_image_display",
+        server: "mori_image_display",
         tool: "display_image",
         status: "completed",
         aggregatedOutput: JSON.stringify({
@@ -549,13 +727,13 @@ test("eco_image_display MCP completed calls attach imageDisplay artifactId", () 
   });
   expect(events[0]?.metadata?.tool).toEqual(
     expect.objectContaining({
-      name: "mcp__eco_image_display__display_image",
+      name: "mcp__mori_image_display__display_image",
       imageDisplay: { artifactId: "art-feed-1", title: "封面图" },
     }),
   );
 });
 
-test("eco_web_search MCP completed calls attach webSearch results", () => {
+test("mori_web_search MCP completed calls attach webSearch results", () => {
   const events = collectEvents((record) => {
     const adapter = new CodexEventAdapter({ resolveEcoThreadId, recordThreadRunEvent: record });
     adapter.dispatch("item/completed", {
@@ -564,7 +742,7 @@ test("eco_web_search MCP completed calls attach webSearch results", () => {
       item: {
         id: "item_web_search_1",
         type: "mcpToolCall",
-        server: "eco_web_search",
+        server: "mori_web_search",
         tool: "search",
         status: "completed",
         arguments: { query: "shanghai weather" },
@@ -591,7 +769,7 @@ test("eco_web_search MCP completed calls attach webSearch results", () => {
   });
   expect(events[0]?.metadata?.tool).toEqual(
     expect.objectContaining({
-      name: "mcp__eco_web_search__search",
+      name: "mcp__mori_web_search__search",
       detail: "shanghai weather",
       webSearch: expect.objectContaining({
         mode: "search",
@@ -619,11 +797,11 @@ test("Eco MCP Hub calls expose the nested tool in Codex activity metadata", () =
       item: {
         id: "item_hub_call_1",
         type: "mcpToolCall",
-        server: "eco_mcp",
+        server: "mori_mcp",
         tool: "call_tool",
         status: "completed",
         arguments: {
-          name: "eco_image_view:view_image",
+          name: "mori_image_view:view_image",
           arguments: { path: "/tmp/hub-shot.png", prompt: "描述" },
         },
         aggregatedOutput: "一张截图",
@@ -632,11 +810,11 @@ test("Eco MCP Hub calls expose the nested tool in Codex activity metadata", () =
   });
   expect(events[0]?.metadata?.tool).toEqual(
     expect.objectContaining({
-      name: "mcp__eco_image_view__view_image",
+      name: "mcp__mori_image_view__view_image",
       imageView: { path: "/tmp/hub-shot.png", prompt: "描述" },
     }),
   );
-  expect(events[0]?.message).toContain("mcp__eco_image_view__view_image");
+  expect(events[0]?.message).toContain("mcp__mori_image_view__view_image");
 });
 
 test("Eco MCP Hub search calls remain classified as MCP discovery", () => {
@@ -648,7 +826,7 @@ test("Eco MCP Hub search calls remain classified as MCP discovery", () => {
       item: {
         id: "item_hub_search_1",
         type: "mcpToolCall",
-        server: "eco_mcp",
+        server: "mori_mcp",
         tool: "search_tools",
         arguments: { query: "image" },
       },
@@ -656,7 +834,7 @@ test("Eco MCP Hub search calls remain classified as MCP discovery", () => {
   });
   expect(events[0]?.metadata?.tool).toEqual(
     expect.objectContaining({
-      name: "mcp__eco_mcp__search_tools",
+      name: "mcp__mori_mcp__search_tools",
       mcpDiscovery: { kind: "search" },
     }),
   );
@@ -671,7 +849,7 @@ test("agent_browser_screenshot completed attaches imageView path from output", (
       item: {
         id: "item_shot_1",
         type: "mcpToolCall",
-        server: "eco_agent_browser",
+        server: "mori_agent_browser",
         tool: "agent_browser_screenshot",
         status: "completed",
         aggregatedOutput: "/tmp/eco-browser-screenshot-1.png",
@@ -1103,6 +1281,7 @@ test("tokenUsage context uses the registered V1 route and ignores fake completio
   });
 
   expect((contextUpdate as { context?: { modelId?: string } }).context?.modelId).toBe("vendor-model");
+  expect((contextUpdate as { providerId?: string }).providerId).toBe("custom-provider");
   expect(registry.size).toBe(0);
 });
 
@@ -1168,6 +1347,35 @@ test("dispatch maps userMessage completed with clientId", () => {
     userMessageId: "item_user_001",
   });
   expect(events[0]?.streamKey).toBe("item_user_001");
+});
+
+test("Codex only interrupts output belonging to the steered or stopped turn", () => {
+  const events = collectEvents(recordThreadRunEvent => {
+    const adapter = new CodexEventAdapter({ resolveEcoThreadId: id => `eco:${id}`, recordThreadRunEvent });
+    const oldTurn = { threadId: CODEX_THREAD, turnId: "turn_1" };
+    const otherTurn = { threadId: "other-native-thread", turnId: "turn_1" };
+    adapter.dispatch("item/agentMessage/delta", { ...oldTurn, itemId: "old", delta: "Old" });
+    adapter.dispatch("item/agentMessage/delta", { ...otherTurn, itemId: "other", delta: "Other" });
+    adapter.dispatch("item/completed", {
+      ...oldTurn,
+      item: { id: "steer", type: "userMessage", clientId: "accepted", content: [{ type: "text", text: "Steer" }] },
+    });
+    adapter.dispatch("item/agentMessage/delta", { ...oldTurn, itemId: "next", delta: "New" });
+    adapter.dispatch("turn/completed", {
+      threadId: oldTurn.threadId, turn: { id: oldTurn.turnId, status: "interrupted" },
+    });
+    adapter.dispatch("item/completed", {
+      ...otherTurn, item: { id: "other", type: "agentMessage", text: "Other continued" },
+    });
+  });
+  expect(events.filter(event => event.metadata?.codexOutputInterrupted).map(event => event.streamKey))
+    .toEqual(["old", "next"]);
+  expect(events.slice(-3).map(event => [event.eventType, event.streamKey])).toEqual([
+    ["message.final", "next"],
+    ["run.attempt.cancelled", undefined],
+    ["message.final", "other"],
+  ]);
+  expect(events.at(-1)?.message).toBe("Other continued");
 });
 
 test("plan-turn.jsonl fixture replays to expected ThreadRunEvent sequence", () => {
@@ -2084,6 +2292,71 @@ test("child subagent turn/completed emits agent.stopped without persisted agentR
   });
 });
 
+test.each([
+  false,
+  true,
+])("native child keeps candidate/legacy routing and immutable spawn ownership (%s)", (candidateIdentity) => {
+  const registry = new CodexTurnRouteRegistry();
+  let attribution: { parentThreadId: string; agentRole?: string; spawnCallId?: string } | undefined;
+  const model = candidateIdentity
+    ? "cand-vendor-stable"
+    : buildCodexGatewayModelAlias("vendor", "actual-model", "openai_responses");
+  const events: CodexThreadRunEventInput[] = [];
+  const usages: string[] = [];
+  const adapter = new CodexEventAdapter({
+    resolveEcoThreadId,
+    resolveCandidateModel: (id) =>
+      id === "cand-vendor-stable"
+        ? { providerId: "vendor", upstreamModelId: "actual-model", apiCompat: "openai_responses" }
+        : undefined,
+    turnRouteRegistry: registry,
+    recordThreadRunEvent: (event) => events.push(event),
+    getThreadAttributionRecord: () => attribution,
+    recordThreadAttribution: (_id, record) => {
+      attribution = record;
+    },
+    dequeueSpawnPayloadMatching: () => ({ agentRole: "coder" }),
+    onTurnTokenUsageUpdated: (route) => usages.push(route.providerId),
+  });
+  const child = "native-child";
+  adapter.dispatch("item/completed", {
+    threadId: CODEX_THREAD,
+    turnId: "parent-turn",
+    item: {
+      type: "subAgentActivity",
+      id: "spawn",
+      kind: "started",
+      agentThreadId: child,
+      agentPath: "/root/task",
+      model,
+    },
+  });
+  adapter.dispatch("turn/started", { threadId: child, turn: { id: "child-turn", status: "inProgress" } });
+  expect(registry.peek(child, "child-turn")).toMatchObject({
+    aliasModelId: model,
+    providerId: "vendor",
+    upstreamModelId: "actual-model",
+    apiCompat: "openai_responses",
+  });
+  adapter.dispatch("item/completed", {
+    threadId: CODEX_THREAD,
+    turnId: "parent-turn",
+    item: {
+      type: "subAgentActivity",
+      id: "interrupt-item",
+      kind: "interrupted",
+      agentThreadId: child,
+      agentPath: "/root/task",
+    },
+  });
+  expect(attribution?.spawnCallId).toBe("spawn");
+  expect(events.at(-1)).toMatchObject({ eventType: "agent.abandoned", parentToolUseId: "spawn" });
+  adapter.dispatch("thread/closed", { threadId: child });
+  adapter.dispatch("turn/started", { threadId: child, turn: { id: "later-turn", status: "inProgress" } });
+  expect(registry.peek(child, "later-turn")).toBeUndefined();
+  expect(usages).toEqual([]);
+});
+
 test("subAgentActivity with task_name path opens general agent card", () => {
   const attributions: Array<{ codexThreadId: string; record: Record<string, unknown> }> = [];
   const events = collectEvents((record) => {
@@ -2423,9 +2696,7 @@ test("dispatch inserts newlines between summary parts on the same reasoning item
 
   expect(events).toHaveLength(2);
   expect(events[0]?.message).toBe("**Planning ordered file reading**");
-  expect(events[1]?.message).toBe(
-    "**Planning ordered file reading**\n**Confirming smoke-skill file path**",
-  );
+  expect(events[1]?.message).toBe("**Planning ordered file reading**\n**Confirming smoke-skill file path**");
 });
 
 test("dispatch inserts newlines when summaryIndex advances without summaryPartAdded", () => {
@@ -3080,11 +3351,13 @@ test("dispatch invokes onTokenUsageUpdated for thread/tokenUsage/updated", () =>
 
   expect(contextUpdate).toBeDefined();
   const resolved = contextUpdate as {
+    providerId?: string;
     ecoThreadId: string;
     contextOccupied: number;
     context: { segments: unknown[] };
   };
   expect(resolved.ecoThreadId).toBe(ECO_THREAD);
+  expect(resolved.providerId).toBeUndefined();
   expect(resolved.contextOccupied).toBe(42_000);
   expect(resolved.context.segments).toEqual([]);
 });
@@ -3107,11 +3380,7 @@ test("dispatch maps model safety buffering and auth recovery to thread.status", 
     });
   });
 
-  expect(events.map((event) => event.eventType)).toEqual([
-    "thread.status",
-    "thread.status",
-    "thread.status",
-  ]);
+  expect(events.map((event) => event.eventType)).toEqual(["thread.status", "thread.status", "thread.status"]);
   expect(events[0]?.metadata?.liveType).toBe("codex.safety_buffering");
   expect(events[0]?.message).toContain("cyber");
   expect(events[1]?.metadata?.liveType).toBe("codex.auth_recovery");
@@ -3137,7 +3406,8 @@ const ASYNC_QUESTIONS_ITEM = {
 };
 
 test("dispatch surfaces async questions from item/started and item/completed", () => {
-  const seen: Array<{ ecoThreadId: string; itemId: string; turnId?: string | undefined; titles: string[] }> = [];
+  const seen: Array<{ ecoThreadId: string; itemId: string; turnId?: string | undefined; titles: string[] }> =
+    [];
   const adapter = new CodexEventAdapter({
     resolveEcoThreadId,
     recordThreadRunEvent: () => {},

@@ -71,12 +71,14 @@ import type {
   ResolvedProviderRoute,
 } from "../types.js";
 import { fetchWithThinkingRectifiers } from "../upstream/anthropic-messages.js";
+import { pickAnthropicClientHeaders, withAnthropicBetaQuery } from "../upstream/anthropic-request.js";
 import { collectResponsesStream, ResponsesStreamError } from "../upstream/collect-responses-stream.js";
 import { fetchUpstreamWithRetry } from "../upstream/fetch-with-retry.js";
 import { forwardOpenAIChat } from "../upstream/openai-chat.js";
 import { headersWithLogicalRequestIdentity, readUpstreamRequestId } from "../upstream/request-id-headers.js";
 import {
   isDeepSeekResponsesUpstreamModel,
+  isOfficialOpenAIResponsesBaseUrl,
   sanitizeDeepSeekResponsesCustomTools,
   sanitizeDeepSeekResponsesReasoning,
 } from "../upstream/responses-passthrough.js";
@@ -172,7 +174,9 @@ export async function handlePostMessages(
 
   body.model = route.upstreamModelId;
   const stream = body.stream === true;
-  const upstreamUrl = buildUpstreamUrl(route.provider, route.upstreamKind);
+  const endpoint = buildUpstreamUrl(route.provider, route.upstreamKind);
+  const upstreamUrl = route.upstreamKind === "anthropic-messages"
+    ? withAnthropicBetaQuery(endpoint, request.url) : endpoint;
   onLog(
     `POST /v1/messages provider=${route.provider.id} kind=${route.upstreamKind} model=${route.upstreamModelId} downstreamStream=${stream}`,
   );
@@ -302,11 +306,12 @@ export async function handlePostMessagesCountTokens(
   }
 
   body.model = route.upstreamModelId;
-  const upstreamUrl = buildUpstreamCountTokensUrl(route.provider);
+  const upstreamUrl = withAnthropicBetaQuery(buildUpstreamCountTokensUrl(route.provider), request.url);
   const headers: Record<string, string> = {
     "content-type": "application/json",
     "x-api-key": route.provider.apiKey,
     "anthropic-version": request.headers.get("anthropic-version") ?? ANTHROPIC_VERSION,
+    ...pickAnthropicClientHeaders(request.headers),
   };
   applyUpstreamUserAgent(
     headers,
@@ -446,9 +451,8 @@ async function forwardMessagesNative(
     "content-type": "application/json",
     "x-api-key": route.provider.apiKey,
     "anthropic-version": clientHeaders.get("anthropic-version") ?? ANTHROPIC_VERSION,
+    ...pickAnthropicClientHeaders(clientHeaders),
   };
-  const beta = clientHeaders.get("anthropic-beta");
-  if (beta) headers["anthropic-beta"] = beta;
   applyUpstreamUserAgent(headers, clientHeaders, upstreamUserAgent);
 
   const anthropicBody = {
@@ -533,6 +537,18 @@ async function forwardMessagesViaResponses(
   }
   let responsesBody = sanitizeDeepSeekResponsesCustomTools(reasoningSanitized.body, route.upstreamModelId);
   responsesBody.model = route.upstreamModelId;
+
+  // The bridge serializes plaintext Anthropic thinking as a reasoning item with
+  // non-empty content. OpenAI rejects that input; omit only those synthetic
+  // items, keeping encrypted reasoning and the tool call/result history intact.
+  if (
+    (route.provider.authMethod === "chatgpt_subscription" || isOfficialOpenAIResponsesBaseUrl(upstreamUrl)) &&
+    Array.isArray(responsesBody.input)
+  ) {
+    responsesBody.input = responsesBody.input.filter((item) =>
+      item.type !== "reasoning" || !Array.isArray(item.content) || item.content.length === 0
+    );
+  }
 
   // Subscription upstream requires SSE regardless of the Messages client's
   // response mode. Non-streaming clients receive the collected terminal JSON.

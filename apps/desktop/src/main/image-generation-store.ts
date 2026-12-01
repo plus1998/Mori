@@ -3,18 +3,24 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
 import {
+  defaultImageGenerationChatModel,
   defaultImageGenerationEndpoint,
   defaultImageGenerationModel,
   defaultSupportsImageToImage,
   type GeneratedImageFile,
+  type ImageGenerationAccount,
   type ImageGenerationArtifact,
   type ImageGenerationArtifactStatus,
   type ImageGenerationProfileSaveInput,
   type ImageGenerationProfileSnapshot,
   type ImageGenerationProvider,
   type ImageGenerationSettingsSnapshot,
+  type ImageGenerationSourceInput,
   type ImageGenerationToolInput,
+  imageGenerationImageModelOptions,
+  isImageGenerationLoginProvider,
   isImageGenerationProvider,
+  remapLegacyImageGenerationModel,
 } from "../shared/image-generation";
 
 export const DEFAULT_IMAGE_PROFILE_ID = "00000000-0000-4000-8000-000000000002";
@@ -31,10 +37,18 @@ interface ProfileRow {
   provider: string;
   endpoint: string;
   model: string;
+  chat_model: string;
   supports_image_to_image: number;
   encrypted_api_key: string;
   created_at: string;
   updated_at: string;
+}
+
+interface SettingsRow {
+  enabled: number;
+  active_profile_id: string;
+  last_api_profile_id: string | null;
+  last_login_profile_id: string | null;
 }
 
 interface ArtifactRow {
@@ -46,6 +60,7 @@ interface ArtifactRow {
   parameters_json: string;
   provider: string;
   profile_name: string;
+  accounts_json: string;
   model: string;
   workspace_path: string;
   generation_root: string;
@@ -62,6 +77,7 @@ export interface ImageGenerationClientConfig {
   provider: ImageGenerationProvider;
   endpoint: string;
   model: string;
+  chatModel: string;
   supportsImageToImage: boolean;
   apiKey: string;
 }
@@ -130,11 +146,30 @@ export class ImageGenerationStore {
       CREATE INDEX IF NOT EXISTS image_generation_artifacts_thread_idx
         ON image_generation_artifacts(thread_id, created_at DESC);
     `);
-    this.db.prepare(
-      "UPDATE image_generation_artifacts SET status = 'failed', error_code = 'interrupted', error_message = ?, updated_at = ? WHERE status = 'running'",
-    ).run("应用退出时图片生成尚未完成，请重新生成。", new Date().toISOString());
+    this.db
+      .prepare(
+        "UPDATE image_generation_artifacts SET status = 'failed', error_code = 'interrupted', error_message = ?, updated_at = ? WHERE status = 'running'",
+      )
+      .run("应用退出时图片生成尚未完成，请重新生成。", new Date().toISOString());
     this.ensureProfileColumns();
+    const artifactColumns = this.db.prepare("PRAGMA table_info(image_generation_artifacts)").all() as {
+      name: string;
+    }[];
+    if (!artifactColumns.some((column) => column.name === "accounts_json")) {
+      this.db.exec(
+        "ALTER TABLE image_generation_artifacts ADD COLUMN accounts_json TEXT NOT NULL DEFAULT '[]'",
+      );
+    }
     this.ensureCodexProvider();
+    this.migrateLoginProfiles();
+    // These local navigation preferences do not change the synced active-profile contract.
+    const settingsColumns = this.db.prepare("PRAGMA table_info(image_generation_settings)").all() as {
+      name: string;
+    }[];
+    for (const column of ["last_api_profile_id", "last_login_profile_id"]) {
+      if (!settingsColumns.some((item) => item.name === column))
+        this.db.exec(`ALTER TABLE image_generation_settings ADD COLUMN ${column} TEXT`);
+    }
     const count = Number(
       (
         this.db.prepare("SELECT COUNT(*) AS count FROM image_generation_profiles").get() as
@@ -147,8 +182,8 @@ export class ImageGenerationStore {
       this.db
         .prepare(
           `INSERT INTO image_generation_profiles
-           (id, name, provider, endpoint, model, supports_image_to_image, encrypted_api_key, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, '', ?, ?)`,
+           (id, name, provider, endpoint, model, chat_model, supports_image_to_image, encrypted_api_key, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?)`,
         )
         .run(
           DEFAULT_IMAGE_PROFILE_ID,
@@ -156,6 +191,7 @@ export class ImageGenerationStore {
           "openai",
           defaultImageGenerationEndpoint("openai"),
           defaultImageGenerationModel("openai"),
+          defaultImageGenerationChatModel("openai"),
           defaultSupportsImageToImage("openai") ? 1 : 0,
           now,
           now,
@@ -186,13 +222,22 @@ export class ImageGenerationStore {
         )
         .run(first.id, new Date().toISOString());
     }
+    const active = this.readProfile(this.requireSettingsRow().active_profile_id);
+    const rememberedColumn = isImageGenerationLoginProvider(normalizeProvider(active.provider))
+      ? "last_login_profile_id"
+      : "last_api_profile_id";
+    this.db
+      .prepare(
+        `UPDATE image_generation_settings SET ${rememberedColumn} = active_profile_id WHERE singleton = 1`,
+      )
+      .run();
   }
 
   getSettings(): ImageGenerationSettingsSnapshot {
     const settings = this.requireSettingsRow();
     const profiles = this.db
       .prepare(
-        `SELECT id, name, provider, endpoint, model, supports_image_to_image, encrypted_api_key, created_at, updated_at
+        `SELECT id, name, provider, endpoint, model, chat_model, supports_image_to_image, encrypted_api_key, created_at, updated_at
          FROM image_generation_profiles ORDER BY name COLLATE NOCASE, created_at, id`,
       )
       .all() as unknown as ProfileRow[];
@@ -220,10 +265,12 @@ export class ImageGenerationStore {
     const name = normalizeName(input.name);
     const provider = normalizeProvider(input.provider);
     const endpoint = normalizeEndpoint(input.endpoint, provider);
-    const model = normalizeModel(input.model);
-    if ((provider === "codex" || provider === "chatgpt_web") && model !== "gpt-image-2")
-      throw new Error("Codex 登录生图目前只支持 gpt-image-2。");
+    const model = normalizeImageModel(input.model, provider);
     const existing = this.readProfileOptional(id);
+    const chatModel = normalizeChatModel(
+      input.chatModel ?? (existing?.provider === provider ? existing.chat_model : undefined),
+      provider,
+    );
     const supportsImageToImage =
       typeof input.supportsImageToImage === "boolean"
         ? input.supportsImageToImage
@@ -247,18 +294,39 @@ export class ImageGenerationStore {
     if (existing) {
       this.db
         .prepare(
-          `UPDATE image_generation_profiles SET name = ?, provider = ?, endpoint = ?, model = ?,
+          `UPDATE image_generation_profiles SET name = ?, provider = ?, endpoint = ?, model = ?, chat_model = ?,
            supports_image_to_image = ?, encrypted_api_key = ?, updated_at = ? WHERE id = ?`,
         )
-        .run(name, provider, endpoint, model, supportsImageToImage ? 1 : 0, encryptedApiKey, now, id);
+        .run(
+          name,
+          provider,
+          endpoint,
+          model,
+          chatModel,
+          supportsImageToImage ? 1 : 0,
+          encryptedApiKey,
+          now,
+          id,
+        );
     } else {
       this.db
         .prepare(
           `INSERT INTO image_generation_profiles
-           (id, name, provider, endpoint, model, supports_image_to_image, encrypted_api_key, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           (id, name, provider, endpoint, model, chat_model, supports_image_to_image, encrypted_api_key, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
-        .run(id, name, provider, endpoint, model, supportsImageToImage ? 1 : 0, encryptedApiKey, now, now);
+        .run(
+          id,
+          name,
+          provider,
+          endpoint,
+          model,
+          chatModel,
+          supportsImageToImage ? 1 : 0,
+          encryptedApiKey,
+          now,
+          now,
+        );
     }
     return this.toProfileSnapshot(this.readProfile(id));
   }
@@ -275,10 +343,76 @@ export class ImageGenerationStore {
     }
     this.db
       .prepare(
-        "UPDATE image_generation_settings SET active_profile_id = ?, updated_at = ? WHERE singleton = 1",
+        `UPDATE image_generation_settings SET active_profile_id = ?, updated_at = ?,
+         ${isImageGenerationLoginProvider(normalizeProvider(profile.provider)) ? "last_login_profile_id" : "last_api_profile_id"} = ? WHERE singleton = 1`,
       )
-      .run(profile.id, new Date().toISOString());
+      .run(profile.id, new Date().toISOString(), profile.id);
     return this.getSettings();
+  }
+
+  /** Login uses the existing account pool; its transport profile is managed internally. */
+  selectSource(input: ImageGenerationSourceInput): ImageGenerationSettingsSnapshot {
+    if (input.source !== "api" && input.source !== "chatgpt_login") throw new Error("创意绘画来源无效。");
+    if (input.route !== undefined && input.route !== "chatgpt_web" && input.route !== "codex")
+      throw new Error("ChatGPT Login 生图方式无效。");
+    const settings = this.getSettings();
+    const active = settings.profiles.find((profile) => profile.id === settings.activeProfileId);
+    const profiles = [...settings.profiles].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    const stored = this.requireSettingsRow();
+    const remembered = profiles.find(
+      (profile) =>
+        profile.id === (input.source === "api" ? stored.last_api_profile_id : stored.last_login_profile_id),
+    );
+    const route =
+      input.route ??
+      (active && isImageGenerationLoginProvider(active.provider)
+        ? active.provider
+        : ((remembered && isImageGenerationLoginProvider(remembered.provider)
+            ? remembered.provider
+            : undefined) ??
+          profiles.find((profile) => isImageGenerationLoginProvider(profile.provider))?.provider ??
+          "chatgpt_web"));
+    const matches = (profile: ImageGenerationProfileSnapshot) =>
+      input.source === "api" ? !isImageGenerationLoginProvider(profile.provider) : profile.provider === route;
+    let profile =
+      active && matches(active)
+        ? active
+        : remembered && matches(remembered)
+          ? remembered
+          : profiles.find(matches);
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      if (!profile) {
+        const provider = input.source === "api" ? "openai" : route;
+        const baseName =
+          input.source === "api"
+            ? "Default OpenAI"
+            : `ChatGPT Login · ${route === "codex" ? "Codex" : "Web"}`;
+        let name = baseName;
+        let suffix = 2;
+        const names = new Set(profiles.map((item) => item.name.toLowerCase()));
+        while (names.has(name.toLowerCase())) name = `${baseName} (${suffix++})`;
+        profile = this.saveProfile({
+          name,
+          provider,
+          endpoint: defaultImageGenerationEndpoint(provider),
+          model: defaultImageGenerationModel(provider),
+          chatModel: defaultImageGenerationChatModel(provider),
+        });
+      }
+      // An unconfigured API can be selected for editing, but must not leave drawing enabled:
+      // enabled integrations also read their config when constructing the agent prompt.
+      this.activateProfile(profile.id, { skipApiKeyCheck: true });
+      if (input.source === "api" && (!profile.hasApiKey || !settings.apiKeyEncryptionAvailable))
+        this.setEnabled(false);
+      else if (settings.enabled) this.getActiveClientConfig();
+      const result = this.getSettings();
+      this.db.exec("COMMIT");
+      return result;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   deleteProfile(id: string): ImageGenerationSettingsSnapshot {
@@ -361,6 +495,17 @@ export class ImageGenerationStore {
     return this.getArtifact(id);
   }
 
+  recordArtifactAccount(id: string, account: ImageGenerationAccount): ImageGenerationArtifact {
+    const artifact = this.getArtifact(id);
+    const accounts = artifact.accounts ?? [];
+    if (!accounts.some((item) => item.id === account.id)) {
+      this.db
+        .prepare("UPDATE image_generation_artifacts SET accounts_json = ?, updated_at = ? WHERE id = ?")
+        .run(JSON.stringify([...accounts, account]), new Date().toISOString(), id);
+    }
+    return this.getArtifact(id);
+  }
+
   completeArtifact(id: string, images: GeneratedImageFile[]): ImageGenerationArtifact {
     this.updateArtifact(id, "completed", images);
     return this.getArtifact(id);
@@ -429,6 +574,30 @@ export class ImageGenerationStore {
          CHECK(supports_image_to_image IN (0, 1))`,
       );
     }
+    if (!names.has("chat_model")) {
+      this.db.exec("ALTER TABLE image_generation_profiles ADD COLUMN chat_model TEXT NOT NULL DEFAULT ''");
+    }
+  }
+
+  /**
+   * Login profiles saved before chat_model existed. Codex rows could only hold "gpt-image-2" (the old
+   * allow-list), and Web rows held the same value, so only that legacy image model is remapped.
+   */
+  private migrateLoginProfiles(): void {
+    const rows = this.db
+      .prepare(
+        "SELECT id, provider, model, chat_model FROM image_generation_profiles WHERE provider IN ('codex', 'chatgpt_web')",
+      )
+      .all() as Array<Pick<ProfileRow, "id" | "provider" | "model" | "chat_model">>;
+    for (const row of rows) {
+      const provider = normalizeProvider(row.provider);
+      const chatModel = row.chat_model || defaultImageGenerationChatModel(provider);
+      const model = provider === "chatgpt_web" ? "" : remapLegacyImageGenerationModel(provider, row.model);
+      if (model === row.model && chatModel === row.chat_model) continue;
+      this.db
+        .prepare("UPDATE image_generation_profiles SET model = ?, chat_model = ? WHERE id = ?")
+        .run(model, chatModel, row.id);
+    }
   }
 
   private requireClientConfig(row: ProfileRow): ImageGenerationClientConfig {
@@ -443,7 +612,8 @@ export class ImageGenerationStore {
       profileName: row.name,
       provider: normalizeProvider(row.provider),
       endpoint: row.endpoint,
-      model: row.model,
+      model: normalizeImageModel(row.model, normalizeProvider(row.provider)),
+      chatModel: normalizeChatModel(row.chat_model, normalizeProvider(row.provider)),
       supportsImageToImage: row.supports_image_to_image === 1,
       apiKey,
     };
@@ -466,6 +636,18 @@ export class ImageGenerationStore {
       .get() as { sql: string };
     if (row.sql.includes("'chatgpt_web'") || !row.sql.includes("'openai_compatible'")) return;
     // SQLite cannot alter CHECK constraints. Rebuild atomically, keeping the active profile FK.
+    const columns = [
+      "id",
+      "name",
+      "provider",
+      "endpoint",
+      "model",
+      "chat_model",
+      "supports_image_to_image",
+      "encrypted_api_key",
+      "created_at",
+      "updated_at",
+    ].join(", ");
     this.db.exec("PRAGMA foreign_keys = OFF");
     this.db.exec("BEGIN IMMEDIATE");
     try {
@@ -477,7 +659,8 @@ export class ImageGenerationStore {
           )
           .replace(/'openai_compatible'(?:,\s*'codex')?/, "'openai_compatible', 'codex', 'chatgpt_web'"),
       );
-      this.db.exec(`INSERT INTO image_generation_profiles_next SELECT * FROM image_generation_profiles;
+      this.db.exec(`INSERT INTO image_generation_profiles_next (${columns})
+        SELECT ${columns} FROM image_generation_profiles;
         DROP TABLE image_generation_profiles;
         ALTER TABLE image_generation_profiles_next RENAME TO image_generation_profiles;`);
       if (this.db.prepare("PRAGMA foreign_key_check").all().length)
@@ -491,13 +674,15 @@ export class ImageGenerationStore {
     }
   }
 
-  private readSettingsRow(): { enabled: number; active_profile_id: string } | undefined {
+  private readSettingsRow(): SettingsRow | undefined {
     return this.db
-      .prepare("SELECT enabled, active_profile_id FROM image_generation_settings WHERE singleton = 1")
-      .get() as { enabled: number; active_profile_id: string } | undefined;
+      .prepare(
+        "SELECT enabled, active_profile_id, last_api_profile_id, last_login_profile_id FROM image_generation_settings WHERE singleton = 1",
+      )
+      .get() as SettingsRow | undefined;
   }
 
-  private requireSettingsRow(): { enabled: number; active_profile_id: string } {
+  private requireSettingsRow(): SettingsRow {
     const row = this.readSettingsRow();
     if (!row) throw new Error("创意绘画全局设置缺失。");
     return row;
@@ -506,7 +691,7 @@ export class ImageGenerationStore {
   private readProfileOptional(id: string): ProfileRow | undefined {
     return this.db
       .prepare(
-        `SELECT id, name, provider, endpoint, model, supports_image_to_image, encrypted_api_key, created_at, updated_at
+        `SELECT id, name, provider, endpoint, model, chat_model, supports_image_to_image, encrypted_api_key, created_at, updated_at
          FROM image_generation_profiles WHERE id = ?`,
       )
       .get(id) as unknown as ProfileRow | undefined;
@@ -525,6 +710,7 @@ export class ImageGenerationStore {
       provider: normalizeProvider(row.provider),
       endpoint: row.endpoint,
       model: row.model,
+      chatModel: row.chat_model,
       supportsImageToImage: row.supports_image_to_image === 1,
       hasApiKey: Boolean(row.encrypted_api_key),
       createdAt: row.created_at,
@@ -586,6 +772,25 @@ function normalizeModel(value: unknown): string {
   return model;
 }
 
+/** Web route ignores any image model: the server chooses it, so the field is stored empty. */
+function normalizeImageModel(value: unknown, provider: ImageGenerationProvider): string {
+  if (provider === "chatgpt_web") return "";
+  const model = normalizeModel(value);
+  if (provider === "codex" && !imageGenerationImageModelOptions(provider).includes(model))
+    throw new Error(`Codex 登录生图不支持图片模型：${model}`);
+  return model;
+}
+
+/** API providers have no chat model and store empty; login routes fall back to their default when unset. */
+function normalizeChatModel(value: unknown, provider: ImageGenerationProvider): string {
+  if (!isImageGenerationLoginProvider(provider)) return "";
+  if (value === undefined || (typeof value === "string" && !value.trim()))
+    return defaultImageGenerationChatModel(provider);
+  const model = normalizeModel(value);
+  if (/\s/.test(model)) throw new Error("对话模型不能包含空白字符。");
+  return model;
+}
+
 function parseJsonObject<T extends object>(raw: string, fallback: T): T {
   try {
     const value = JSON.parse(raw) as unknown;
@@ -617,6 +822,7 @@ function toArtifact(row: ArtifactRow): ImageGenerationArtifact {
     parameters: parseJsonObject(row.parameters_json, {}),
     provider,
     profileName: row.profile_name,
+    accounts: parseJsonArray<ImageGenerationAccount>(row.accounts_json),
     model: row.model,
     workspacePath: row.workspace_path,
     generationRoot: row.generation_root,

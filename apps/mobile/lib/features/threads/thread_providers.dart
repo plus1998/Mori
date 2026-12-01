@@ -9,8 +9,10 @@ import '../../core/models/asr_models.dart';
 import '../../core/models/git_models.dart';
 import '../../core/models/integration_models.dart';
 import '../../core/models/mcp_models.dart';
+import '../../core/models/multi_agents_models.dart';
 import '../../core/models/project_orchestration_settings.dart';
 import '../../core/models/project_models.dart';
+import '../../core/models/plan_execution.dart';
 import '../../core/models/app_error.dart';
 import '../../core/models/skill_models.dart';
 import '../../core/models/thread_runtime_config.dart';
@@ -108,9 +110,9 @@ final conversationV2SessionProvider = StateNotifierProvider.autoDispose
                 resolveBash: (toolUseId, decision, {feedback}) => ref
                     .read(threadSessionProvider(conversationId).notifier)
                     .resolveBash(toolUseId, decision, feedback: feedback),
-                approvePlan: () => ref
+                approvePlan: ({executionTarget}) => ref
                     .read(threadSessionProvider(conversationId).notifier)
-                    .approvePlan(),
+                    .approvePlan(executionTarget: executionTarget),
                 dismissPlan: () => ref
                     .read(threadSessionProvider(conversationId).notifier)
                     .dismissPlan(),
@@ -450,6 +452,21 @@ class ThreadAttentionItem {
 final threadAttentionProvider = FutureProvider<List<ThreadAttentionItem>>((
   ref,
 ) async {
+  ref.listen(ecoEventsProvider, (_, next) {
+    final kind = next.valueOrNull?.kind;
+    if (kind == 'thread.bash_approval' || kind == 'thread.plan') {
+      ref.invalidateSelf();
+    }
+  });
+  ref.listen(connectionStatusProvider, (previous, next) {
+    if (previous?.valueOrNull?.state != next.valueOrNull?.state &&
+        next.valueOrNull?.state == EcoConnectionState.connected) {
+      ref.invalidateSelf();
+    }
+  });
+  ref.listen(appForegroundProvider, (previous, next) {
+    if (previous == false && next) ref.invalidateSelf();
+  });
   final rpc = ref.watch(desktopRpcProvider);
   if (rpc == null) return const [];
   final threadState = ref.watch(threadListProvider);
@@ -1133,6 +1150,100 @@ final cursorModelsProvider = FutureProvider<List<CursorModelOption>>((
   final rpc = ref.watch(desktopRpcProvider);
   if (rpc == null) return const [];
   return rpc.listCursorModels();
+});
+
+final antigravityAccountsProvider =
+    FutureProvider.autoDispose<List<AntigravityAccountSummary>>((ref) async {
+      ref.listen(ecoEventsProvider, (_, next) {
+        if (next.valueOrNull?.kind == 'antigravity-quota.changed') {
+          ref.invalidateSelf();
+        }
+      });
+      final rpc = ref.watch(desktopRpcProvider);
+      if (rpc == null) return const [];
+      return rpc.listAntigravityAccounts();
+    });
+
+final antigravityAccountCatalogProvider = FutureProvider.autoDispose
+    .family<AntigravityModelCatalog, ({String accountId, String? modelId})>((
+      ref,
+      request,
+    ) async {
+      _listenForAntigravityModelRefresh(ref);
+      final rpc = ref.watch(desktopRpcProvider);
+      if (rpc == null) {
+        throw const AppErrorCodeException(AppErrorCode.threadNoPcSelected);
+      }
+      return rpc.listAntigravityAccountCatalog(
+        request.accountId,
+        modelId: request.modelId,
+      );
+    });
+
+final antigravityModelsProvider = FutureProvider.autoDispose
+    .family<List<AcpModelOption>, String>((ref, threadId) async {
+      _listenForAntigravityModelRefresh(ref);
+      final rpc = ref.watch(desktopRpcProvider);
+      if (rpc == null || threadId.isEmpty) return const [];
+      return rpc.listAntigravityModels(threadId);
+    });
+
+final antigravityThinkingOptionsProvider = FutureProvider.autoDispose
+    .family<AntigravityThinkingOptions, ({String threadId, String? modelId})>((
+      ref,
+      request,
+    ) async {
+      _listenForAntigravityModelRefresh(ref);
+      final rpc = ref.watch(desktopRpcProvider);
+      if (rpc == null) {
+        throw const AppErrorCodeException(AppErrorCode.threadNoPcSelected);
+      }
+      return rpc.getAntigravityThinkingOptions(
+        request.threadId,
+        modelId: request.modelId,
+      );
+    });
+
+void _listenForAntigravityModelRefresh(Ref ref) {
+  ref.listen(ecoEventsProvider, (_, next) {
+    if (next.valueOrNull?.kind == 'antigravity-models.refreshed') {
+      ref.invalidateSelf();
+    }
+  });
+}
+
+final multiAgentsSnapshotProvider = FutureProvider<MultiAgentsSnapshot>((
+  ref,
+) async {
+  final rpc = ref.watch(desktopRpcProvider);
+  ref.watch(appForegroundProvider);
+  ref.listen(connectionStatusProvider, (previous, next) {
+    final before = previous?.valueOrNull?.state;
+    final after = next.valueOrNull?.state;
+    if (before != null &&
+        before != EcoConnectionState.connected &&
+        after == EcoConnectionState.connected) {
+      ref.invalidateSelf();
+    }
+  });
+  ref.listen(ecoEventsProvider, (_, next) {
+    final event = next.valueOrNull;
+    if (event == null) return;
+    if (event.kind == 'settings.updated') {
+      ref.invalidateSelf();
+      return;
+    }
+    final payload = event.payload;
+    if (payload is Map) {
+      final type = payload['type'];
+      if (type == 'thread.multi_agents_updated' ||
+          type == 'thread.plan_execution_updated') {
+        ref.invalidateSelf();
+      }
+    }
+  });
+  if (rpc == null) return MultiAgentsSnapshot.empty;
+  return rpc.getMultiAgentsSnapshot();
 });
 
 final auxiliaryModelOptionsProvider =
@@ -2118,9 +2229,9 @@ class ThreadSessionNotifier extends StateNotifier<ThreadSessionState> {
     );
   }
 
-  Future<void> approvePlan() async {
+  Future<void> approvePlan({PlanExecutionTarget? executionTarget}) async {
     final rpc = ref.read(desktopRpcProvider);
-    if (rpc == null) return;
+    if (rpc == null) throw StateError('Desktop is not connected.');
     final principalId = ref
         .read(credentialsProvider)
         .valueOrNull
@@ -2135,9 +2246,10 @@ class ThreadSessionNotifier extends StateNotifier<ThreadSessionState> {
     await rpc.approvePlan(
       principalId: principalId,
       clientCommandId:
-          'plan_resolve_${conversationV2StableHash({'threadId': threadId, 'resolution': 'approve', 'expectedHistoryRevision': expectedHistoryRevision})}',
+          'plan_resolve_${conversationV2StableHash({'threadId': threadId, 'resolution': 'approve', if (executionTarget != null) 'executionTarget': executionTarget.toJson(), 'previousRunId': ref.read(conversationV2SessionProvider(threadId)).runs.lastOrNull?.runId, 'expectedHistoryRevision': expectedHistoryRevision})}',
       threadId: threadId,
       expectedHistoryRevision: expectedHistoryRevision,
+      executionTarget: executionTarget,
     );
     state = state.copyWith(clearPlan: true);
   }

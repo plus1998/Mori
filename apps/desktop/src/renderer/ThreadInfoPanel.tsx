@@ -1,6 +1,6 @@
 import type { AcpHostUiFeatures } from "@eco/runtime/acp-host-ui-features";
 import { formatCostUsd, formatUsageBadge, shortenModelId } from "@eco/runtime/usage";
-import { ListTodo, ReceiptText, X } from "lucide-react";
+import { AlertTriangle, ListTodo, ReceiptText, X } from "lucide-react";
 import {
   type CSSProperties,
   type FocusEvent,
@@ -90,7 +90,6 @@ interface ThreadInfoPanelProps {
   gitStatus?: GitWorkingTreeStatus;
   gitBusy?: boolean;
   commitDisabled?: boolean;
-  mainAgentConfigId?: string;
   agentModelLabels?: ComposerAgentModelLabel[];
   routes?: readonly RuntimeRoleRouteConfig[];
   routePricingHints?: RoutePricingHint[];
@@ -99,7 +98,7 @@ interface ThreadInfoPanelProps {
   onCheckoutGitBranch?: (branch: string) => void | Promise<void>;
   onCreateGitBranch?: (branch: string) => void | Promise<void>;
   onOpenGitSettings?: () => void;
-  onSaveCommitModelPreference?: (candidateModelId: string) => void | Promise<void>;
+  onSaveCommitModelPreference?: (selection: import("../shared/auxiliary-model").AuxiliaryModelSelection) => void | Promise<void>;
   onCommitSuccess?: () => void | Promise<void>;
   onChangesDiffLoaded?: (diff: WorkspaceDiffResult) => void | Promise<void>;
   onPullSuccess?: () => void | Promise<void>;
@@ -137,6 +136,9 @@ function hasBillingData(billing?: ThreadBillingSnapshot): billing is ThreadBilli
 
 function formatBillingPillCost(billing?: ThreadBillingSnapshot): string {
   const cost = billing?.ecoCostUsd ?? 0;
+  if (billing?.primarySource === "antigravity" && !billing.pricingResolved) {
+    return cost > 0 ? `${formatCostUsd(cost)} · ${i18n.t("accountUsage.partial")}` : "—";
+  }
   if (cost <= 0) {
     return "$0";
   }
@@ -144,7 +146,7 @@ function formatBillingPillCost(billing?: ThreadBillingSnapshot): string {
 }
 
 function resolvePlannerOccupancyPct(context?: ThreadContextSnapshot): number | undefined {
-  if (!context) {
+  if (!context || context.error) {
     return undefined;
   }
   const planner = context.roles?.find((role) => role.role === "main");
@@ -262,6 +264,14 @@ function ContextFloatPillLabel({
   minimal?: boolean;
 }) {
   const occupancyPct = resolvePlannerOccupancyPct(context);
+  if (context?.error) {
+    return (
+      <span className="thread-info-float-pill-label context-card-error-message">
+        <AlertTriangle size={minimal ? 16 : 14} aria-hidden />
+        {!minimal ? <span>{i18n.t("context.unavailable")}</span> : null}
+      </span>
+    );
+  }
   if (minimal) {
     return (
       <span className="thread-info-float-pill-label composer-usage-pill-minimal composer-usage-pill-ring-only">
@@ -329,6 +339,7 @@ function BillingFloatingCard({
   onDismiss: () => void;
 }) {
   const showComparison = Boolean(billing && shouldShowBillingSavings(billing.savedUsd));
+  const antigravityEstimate = billing?.primarySource === "antigravity";
 
   return (
     <div
@@ -370,7 +381,7 @@ function BillingFloatingCard({
             </span>
             <span className="thread-info-billing-focus-metric thread-info-billing-focus-cost">
               <span className="thread-info-billing-focus-label">
-                <span>{i18n.t("billing.cost")}</span>
+                <span>{i18n.t(antigravityEstimate ? "accountUsage.estimate" : "billing.cost")}</span>
                 {showComparison ? (
                   <ThreadInfoHelpButton label={i18n.t("billing.ecoHelp")}>
                     {i18n.t("billing.ecoDescription")}
@@ -378,11 +389,14 @@ function BillingFloatingCard({
                 ) : null}
               </span>
               <strong>
-                <RollingBillingAmount
-                  value={billing.ecoCostUsd}
-                  formatted={formatCostUsd(billing.ecoCostUsd)}
-                  {...(resetKey !== undefined && { resetKey })}
-                />
+                {antigravityEstimate && !billing.pricingResolved && billing.ecoCostUsd === 0 ? "—" :
+                  <RollingBillingAmount
+                    value={billing.ecoCostUsd}
+                    formatted={formatCostUsd(billing.ecoCostUsd)}
+                    {...(resetKey !== undefined && { resetKey })}
+                  />}
+                {antigravityEstimate && !billing.pricingResolved && billing.ecoCostUsd > 0
+                  ? ` · ${i18n.t("accountUsage.partial")}` : null}
               </strong>
             </span>
           </div>
@@ -438,6 +452,7 @@ export function ThreadInfoFloatControl({
   fixedHeight,
   openOn = "hover",
   align = "start",
+  onOpen,
   children,
 }: {
   label: ReactNode;
@@ -449,6 +464,7 @@ export function ThreadInfoFloatControl({
   fixedHeight?: number;
   openOn?: "hover" | "click";
   align?: "start" | "end";
+  onOpen?: () => void;
   children: (closePanel: () => void) => ReactNode;
 }) {
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -622,6 +638,7 @@ export function ThreadInfoFloatControl({
               return;
             }
             updatePanelPosition();
+            if (!open) onOpen?.();
             if (clickOnly) {
               setPinned(true);
               return;
@@ -745,13 +762,17 @@ export function ThreadInfoFloatStack({
               />
             }
             ariaLabel={
-              contextOccupancyPct !== undefined
-                ? t("billing.contextOccupancy", { pct: contextOccupancyPct })
-                : "Context"
+              context?.error
+                ? t("context.unavailable")
+                : contextOccupancyPct !== undefined
+                  ? t("billing.contextOccupancy", { pct: contextOccupancyPct })
+                  : "Context"
             }
-            {...(variant === "composer" && contextOccupancyPct !== undefined
-              ? { hoverTooltip: `${contextOccupancyPct}%` }
-              : {})}
+            {...(context?.error
+              ? { hoverTooltip: context.error }
+              : variant === "composer" && contextOccupancyPct !== undefined
+                ? { hoverTooltip: `${contextOccupancyPct}%` }
+                : {})}
             resetKey={threadId}
             width={320}
             minHeight={hasContextSnapshot ? 360 : 160}
@@ -795,7 +816,6 @@ export function ThreadInfoPanel({
   gitStatus,
   gitBusy,
   commitDisabled,
-  mainAgentConfigId,
   agentModelLabels,
   routes,
   routePricingHints,
@@ -870,7 +890,6 @@ export function ThreadInfoPanel({
             {...(gitStatus && { gitStatus })}
             {...(gitBusy !== undefined && { gitBusy })}
             {...(commitDisabled !== undefined && { commitDisabled })}
-            {...(mainAgentConfigId && { mainAgentConfigId })}
             {...(agentModelLabels && { agentModelLabels })}
             {...(routes && { routes })}
             {...(routePricingHints && { routePricingHints })}

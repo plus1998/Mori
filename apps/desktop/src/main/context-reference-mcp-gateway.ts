@@ -1,8 +1,10 @@
 import http from "node:http";
 import type { AddressInfo } from "node:net";
+import { BROWSER_REFERENCE_ACTION_VALUES } from "../shared/browser-reference-actions";
 import { CONTEXT_MCP_SERVER, CONTEXT_REFERENCE_PROMPT } from "../shared/composer-references";
 import { BrowserMcpAuthRegistry, createBrowserMcpControlSecret } from "./browser-mcp-auth";
 import type { ComposerReferenceService } from "./composer-reference-service";
+import type { MultiAgentsService } from "./multi-agents-service";
 import { PROJECT_TODO_STATUSES } from "../shared/project-todos";
 import { buildEcoHttpInjection } from "./mcp-http-descriptor";
 import {
@@ -28,6 +30,20 @@ function tool(
   };
 }
 export const contextReferenceTools = [
+  tool("multi_agents_start", "Start collaboration in Agent mode using the exact saved configuration explicitly @Multi-Agents-referenced by the user. Pass configId and requestId from the reference. No approved plan is required. Returns the fixed roster and dispatch/acceptance instructions. Repeated calls for the same request are idempotent; unavailable configurations or native members fail explicitly.", { configId: string, requestId: string }, ["configId", "requestId"], false),
+  tool("multi_agents_status", "Read the current Multi-Agents run, or the specified runId, including its members, tasks, results and worktree integration status. Main conversation only.", { runId: string }, []),
+  tool("multi_agents_stop", "Main conversation only: stop the specified independent-session Multi-Agents run without interrupting this conversation. Use the runId from start or status. Discards queued tasks and requests cancellation of active members. Returns stopping until cancellation is confirmed; check status or retry the same stop if it reports a failure. Preserves worktrees and results. Native subagents use the Harness controls.", { runId: string }, ["runId"], false),
+  tool("multi_agents_submit_tasks", "Dispatch the current Multi-Agents request or approved plan as structured tasks to configured independent member conversations. Host enforces member identity, concurrency, dependency DAG and isolated worktrees. End your turn after submission; the host delivers results as a follow-up.", {
+    tasks: { type: "array", minItems: 1, maxItems: 64, items: { type: "object", additionalProperties: false, required: ["id", "memberId", "title", "instructions", "scope", "dependsOn", "acceptance"], properties: {
+      id: string, memberId: string, title: string, instructions: string, acceptance: string,
+      scope: { type: "array", items: string }, dependsOn: { type: "array", items: string },
+    } } },
+  }, ["tasks"], false),
+  tool("multi_agents_report", "Member conversation only: report actual changes, tests and unresolved issues for your own task, then end your turn. The host verifies turn completion before collecting worktree changes.", { result: string }, ["result"], false),
+  tool("multi_agents_retry", "Main conversation only: return one task to the same member conversation with concrete rework instructions.", { taskId: string, instructions: string }, ["taskId", "instructions"], false),
+  tool("multi_agents_integrate", "Main conversation only: apply a completed member's changes into the main working directory, in dependency order. Fails without applying changes when a patch conflicts. Review and test after integration.", { taskId: string }, ["taskId"], false),
+  tool("multi_agents_resolve_integration", "Main conversation only: after an integration conflict, manually inspect and resolve the member changes in your working directory, then record concrete review/test evidence here. Host snapshots the actual resolved workspace; it does not apply or silently skip the conflicting patch.", { taskId: string, review: string }, ["taskId", "review"], false),
+  tool("multi_agents_accept", "Main conversation only: mark Multi-Agents complete after actual code review and testing. Independent tasks must all have succeeded and been integrated. Supply concrete acceptance evidence.", { review: string }, ["review"], false),
   tool(
     "list_todos",
     "List user-owned project todos in the authenticated conversation's project, separate from internal Agent plans. Returns todoId, revision, status, text preview and imageCount. Supports status/query filters and pagination.",
@@ -41,7 +57,7 @@ export const contextReferenceTools = [
   ),
   tool(
     "read_todo",
-    "Read the latest original user todo by todoId in the current project or explicitly @todo-referenced in this conversation. Returns revision for status updates, paginated text, status and image metadata. Set includeImages=true to view attached images.",
+    "Read the latest original user todo by todoId in the current project or explicitly @todo-referenced in this conversation. Returns revision for status updates, paginated text, status and image metadata. Set includeImages=true to export attached images as local file paths for mori_image_view:view_image.",
     {
       todoId: string,
       offset: { type: "integer", minimum: 0 },
@@ -72,6 +88,12 @@ export const contextReferenceTools = [
     false,
   ),
   tool(
+    "read_plan",
+    "Read an immutable referenced plan version by planId. Returns plan text, version and source conversation. Continue with nextOffset when hasMore is true; execution status is maintained by the host runtime.",
+    { planId: string, offset: { type: "integer", minimum: 0 }, limit: { type: "integer", minimum: 1, maximum: 16000 } },
+    ["planId"],
+  ),
+  tool(
     "read_conversation",
     "Read a local Mori conversation across projects by conversationId. Returns bounded user/assistant text, role, messageId, runId, status, timestamps, truncation flags, and an older-page cursor. Excludes thinking, system prompts, runtime configuration and inline attachments. Long text can be continued with read_conversation_message. includeTools adds bounded tool summaries.",
     { conversationId: string, beforeCursor: string, limit, includeTools: { type: "boolean" } },
@@ -96,17 +118,17 @@ export const contextReferenceTools = [
   ),
   tool(
     "read_browser_selection",
-    "Read the immutable text/element snapshot explicitly selected and referenced by the user. Returns captured text, surrounding context, exact browserId, frame URL, selector path, timestamp and current live availability. includeScreenshot adds the captured viewport image. Works after tab closure; a stale snapshot cannot authorize live actions.",
+    "Read the immutable text/element snapshot explicitly selected and referenced by the user. Returns captured text, surrounding context, exact browserId, frame URL, selector path, timestamp, local screenshotPath and current live availability. Set includeScreenshot=true to verify and hand off the local screenshot path for mori_image_view:view_image. Works after tab closure; a stale snapshot cannot authorize live actions.",
     { selectionId: string, includeScreenshot: { type: "boolean" } },
     ["selectionId"],
   ),
   tool(
     "browser_reference",
-    "Read or interact with the exact existing browserId explicitly referenced by the user in this conversation. action is an agent_browser_* tool (snapshot, read, click, fill, type, press, check, uncheck, select, scroll, get_text, get_url, get_title, screenshot, wait_for_selector/text/load, reload, back, forward). Use snapshot first. No new tabs or URL substitution. Page state and snapshot refs stay bound to browserId.",
+    "Read or interact with the exact existing browserId explicitly referenced by the user in this conversation. Use a listed action such as snapshot, screenshot, get_text, eval or cdp. Both the short name and its agent_browser_* spelling are accepted (for example snapshot and agent_browser_snapshot). eval arguments: {script} for live DOM/computed styles/inline SVG/JS state. cdp arguments: {method, params?, sessionId?, captureEvents?, waitMs? (0-5000), maxEvents? (1-10000), output? (inline/file)}; use Page.getResourceTree then Page.getResourceContent {frameId,url} to read browser-held JS/CSS/SVG/logo/image/font files including cross-origin resources. Resource URLs belong inside params, not top-level arguments. Debugger.enable with captureEvents:[Debugger.scriptParsed] discovers JS scriptIds for Debugger.getScriptSource; CSS.enable with captureEvents:[CSS.styleSheetAdded] discovers styleSheetIds for CSS.getStyleSheetText (DOM.enable first). Target.setAutoAttach with params:{autoAttach:true}, captureEvents:[Target.attachedToTarget] discovers child iframe/worker sessionIds for use in subsequent CDP calls. Large CDP results return a complete temporary JSON file. Use snapshot first for ref-based interaction. No new tabs or URL substitution. Page state and snapshot refs stay bound to browserId. Selection references require selectionId and original-document validation.",
     {
       browserId: string,
       selectionId: string,
-      action: string,
+      action: { ...string, enum: BROWSER_REFERENCE_ACTION_VALUES },
       arguments: { type: "object", additionalProperties: true },
     },
     ["browserId", "action"],
@@ -118,7 +140,7 @@ export class ContextReferenceMcpGateway {
   private readonly secret = createBrowserMcpControlSecret();
   private server: http.Server | undefined;
   private starting: Promise<void> | undefined;
-  constructor(private readonly service: ComposerReferenceService) {}
+  constructor(private readonly service: ComposerReferenceService, private readonly multiAgents?: MultiAgentsService) {}
   async resolveInjection(threadId: string) {
     this.starting ??= this.start();
     await this.starting;
@@ -165,6 +187,11 @@ export class ContextReferenceMcpGateway {
               const fields = definition.inputSchema!.properties as Record<string, unknown>;
               if (Object.keys(args).some((key) => !Object.hasOwn(fields, key)))
                 throw new Error("工具参数包含不允许的字段。");
+              if (name.startsWith("multi_agents_")) {
+                if (!this.multiAgents) throw new Error("Multi-Agents 尚未初始化。");
+                const result = await this.multiAgents.tool(threadId, name, args);
+                return { content: [{ type: "text", text: JSON.stringify(result) }] };
+              }
               if (name === "browser_reference")
                 return (await this.service.browserTool(threadId, args, signal)) as McpToolCallResult;
               if (name === "read_browser_selection")
@@ -172,7 +199,9 @@ export class ContextReferenceMcpGateway {
               if (["list_todos", "read_todo", "create_todo", "update_todo_status"].includes(name))
                 return this.service.todoTool(threadId, name, args);
               const result =
-                name === "read_conversation"
+                name === "read_plan"
+                  ? this.service.readPlan(args)
+                  : name === "read_conversation"
                   ? this.service.readConversation(args)
                   : name === "read_conversation_message"
                     ? this.service.readMessage(args)

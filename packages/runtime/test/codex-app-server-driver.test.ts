@@ -10,11 +10,57 @@ import {
 } from "../src/codex-app-server-driver";
 import { buildCodexGatewayModelAlias } from "../src/codex-config-sync";
 import { CodexEventAdapter } from "../src/codex-event-adapter";
+import type { EcoToolPolicy } from "../src/codex-tool-policy";
 import { CODEX_TURN_INTERRUPT_METHOD, CodexTurnInterruptFailed } from "../src/codex-turn-interrupt";
 import { CodexTurnRouteRegistry } from "../src/codex-turn-route-registry";
 import { readRpcMessages } from "./codex-mock-transport";
 
 const ECO_DEVELOPER_INSTRUCTIONS = "You coordinate Eco orchestration.";
+
+for (const mode of ["agent", "ask", "plan", "continuation"] as const) {
+  test(`Codex ${mode} /compact waits for native completion and never starts a model turn`, async () => {
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const client = new CodexAppServerClient(stdin, stdout);
+    const methods: string[] = [];
+    const registry = new CodexTurnRouteRegistry();
+    let complete!: () => void;
+    let started!: () => void;
+    const compactStarted = new Promise<void>((resolve) => { started = resolve; });
+    stdin.on("data", (chunk) => {
+      for (const line of String(chunk).trim().split("\n")) {
+        const message = JSON.parse(line);
+        if (!message.id) continue;
+        methods.push(message.method);
+        if (message.method === "initialize") writeResponse(stdout, { id: message.id, result: {} });
+        else if (message.method === "thread/resume") writeResponse(stdout, { id: message.id, result: { thread: { id: "native" } } });
+        else if (message.method === "thread/compact/start") {
+          expect(message.params).toEqual({ threadId: "native" });
+          writeResponse(stdout, { id: message.id, result: {} });
+          writeResponse(stdout, { method: "turn/started", params: { threadId: "native", turn: { id: "compact", status: "inProgress" } } });
+          complete = () => writeResponse(stdout, { method: "turn/completed", params: { threadId: "native", turn: { id: "compact", status: "completed" } } });
+          started();
+        }
+      }
+    });
+    await client.initialize();
+    const driver = new CodexAppServerDriver({ client, existingCodexThreadId: "native", turnRouteRegistry: registry });
+    const input = { threadId: "eco", prompt: " /compact \n", workspacePath: "/repo", worktreePath: "/repo", routes: [plannerRoute()], signal: new AbortController().signal };
+    const events = mode === "agent" ? driver.run(input) : mode === "ask" ? driver.runAsk(input) : mode === "plan" ? driver.runPlan(input) : driver.runContinuation(input, "execution", { userPrompt: "Task", analysis: "Analysis", plan: "Plan" });
+    let done = false;
+    const run = (async () => { for await (const _event of events) { /* drain */ } done = true; })();
+    try {
+      await compactStarted;
+      await Bun.sleep(5);
+      expect(done).toBe(false);
+      complete();
+      await run;
+      expect(done).toBe(true);
+      expect(methods).toEqual(["initialize", "thread/resume", "thread/compact/start"]);
+      expect(registry.size).toBe(0);
+    } finally { driver.dispose(); client.close(); }
+  });
+}
 
 test("a failed native recovery never submits the pending business input", async () => {
   const stdin = new PassThrough();
@@ -89,18 +135,22 @@ function writeResponse(stdout: PassThrough, message: unknown): void {
 
 function plannerRoute(
   overrides: {
+    candidateModelId?: string;
     providerId?: string;
     upstreamModelId?: string;
     primaryModelId?: string;
     thinkingEffort?: ResolvedModelRoute["thinkingEffort"];
+    serviceTier?: ResolvedModelRoute["serviceTier"];
     apiCompat?: ResolvedModelRoute["apiCompat"];
   } = {},
 ): ResolvedModelRoute {
   return {
     role: "main",
+    ...(overrides.candidateModelId ? { candidateModelId: overrides.candidateModelId } : {}),
     providerId: overrides.providerId ?? "anthropic-main",
     upstreamModelId: overrides.upstreamModelId ?? "claude-sonnet-4",
     ...(overrides.thinkingEffort ? { thinkingEffort: overrides.thinkingEffort } : {}),
+    ...(overrides.serviceTier ? { serviceTier: overrides.serviceTier } : {}),
     ...(overrides.apiCompat ? { apiCompat: overrides.apiCompat } : {}),
     primary: {
       id: "sonnet",
@@ -162,6 +212,7 @@ test("CodexAppServerDriver runs thread/start then turn/start and observes item n
   const stdin = new PassThrough();
   const stdout = new PassThrough();
   const itemNotifications: string[] = [];
+  const rolloutPaths: string[] = [];
   const client = new CodexAppServerClient(stdin, stdout);
 
   const driver = new CodexAppServerDriver({
@@ -174,6 +225,9 @@ test("CodexAppServerDriver runs thread/start then turn/start and observes item n
     },
     onItemNotification: (method) => {
       itemNotifications.push(method);
+    },
+    onThreadRolloutPath: ({ rolloutPath }) => {
+      rolloutPaths.push(rolloutPath);
     },
   });
 
@@ -189,7 +243,7 @@ test("CodexAppServerDriver runs thread/start then turn/start and observes item n
       threadId: "thr_eco_1",
       prompt: "Read README and summarize",
       workspacePath: "/repo",
-      worktreePath: "/repo",
+      worktreePath: "/isolated-selected",
       routes: [plannerRoute({ thinkingEffort: "high" })],
       signal: controller.signal,
       codexSession: {
@@ -211,7 +265,7 @@ test("CodexAppServerDriver runs thread/start then turn/start and observes item n
 
   writeResponse(stdout, {
     id: 2,
-    result: { thread: { id: "thr_codex_1" } },
+    result: { thread: { id: "thr_codex_1", path: "/tmp/codex/rollout.jsonl" } },
   });
   await Bun.sleep(0);
 
@@ -244,10 +298,13 @@ test("CodexAppServerDriver runs thread/start then turn/start and observes item n
   expect(events[0]?.type).toBe("agent.started");
   expect(events.at(-1)?.type).toBe("agent.completed");
   expect(itemNotifications).toContain("item/started");
+  expect(rolloutPaths).toEqual(["/tmp/codex/rollout.jsonl"]);
 
   const messages = readRpcMessages(stdin);
   const threadStart = messages.find((message) => message.method === "thread/start");
   const turnStart = messages.find((message) => message.method === "turn/start");
+  expect(threadStart?.params?.cwd).toBe("/isolated-selected");
+  expect(turnStart?.params?.cwd).toBe("/isolated-selected");
   expect(threadStart?.params?.modelProvider).toBe("eco_anthropic-main");
   expect(threadStart?.params?.model).toBe("eco_anthropic-main__claude-sonnet-4");
   expect(threadStart?.params?.developerInstructions).toBe(ECO_DEVELOPER_INSTRUCTIONS);
@@ -291,7 +348,10 @@ test("CodexAppServerDriver pins the built-in OpenAI subscription route to Codex'
   const stdout = new PassThrough();
   const registry = new CodexTurnRouteRegistry();
   const client = new CodexAppServerClient(stdin, stdout);
-  const driver = new CodexAppServerDriver({ client, turnRouteRegistry: registry });
+  const names: string[] = [];
+  const driver = new CodexAppServerDriver({ client, turnRouteRegistry: registry,
+    onThreadName: (_ecoId, _codexId, name) => names.push(name),
+  });
   const controller = new AbortController();
 
   const handshake = client.initialize();
@@ -315,7 +375,7 @@ test("CodexAppServerDriver pins the built-in OpenAI subscription route to Codex'
   })();
 
   await Bun.sleep(0);
-  writeResponse(stdout, { id: 2, result: { thread: { id: "thr_codex_openai" } } });
+  writeResponse(stdout, { id: 2, result: { thread: { id: "thr_codex_openai", name: "Native title" } } });
   await Bun.sleep(0);
   writeResponse(stdout, { id: 3, result: { turn: { id: "turn_openai", items: [], status: "inProgress" } } });
   await Bun.sleep(0);
@@ -337,9 +397,7 @@ test("CodexAppServerDriver pins the built-in OpenAI subscription route to Codex'
   const messages = readRpcMessages(stdin);
   const threadStart = messages.find((message) => message.method === "thread/start");
   const turnStart = messages.find((message) => message.method === "turn/start");
-  // Must be explicit: config.toml sets a global `model_provider = "eco_*"` default, so an
-  // omitted value silently routes the official-subscription model into eco-gateway, whose
-  // provider table has no "openai" entry (route miss → 404).
+  // Match the selected ChatGPT Login route explicitly; never infer a provider.
   expect(threadStart?.params?.modelProvider).toBe("openai");
   // Built-in OpenAI keeps the bare upstream model id — never the eco_ gateway alias.
   expect(threadStart?.params?.model).toBe("gpt-5.6-luna");
@@ -347,6 +405,7 @@ test("CodexAppServerDriver pins the built-in OpenAI subscription route to Codex'
   // The bridge resolves the gateway provider id from this registry record.
   expect(boundRoute?.providerId).toBe("openai");
   expect(boundRoute?.upstreamModelId).toBe("gpt-5.6-luna");
+  expect(names).toEqual(["Native title"]);
 
   driver.dispose();
 });
@@ -789,7 +848,10 @@ test("CodexAppServerDriver ignores child subagent turn/completed while waiting f
   driver.dispose();
 });
 
-test("CodexAppServerDriver maps route apiCompat into a V1 gateway alias", async () => {
+test.each([
+  undefined,
+  "cand-custom-stable",
+])("Codex driver sends the candidate ID or legacy route identity (%s)", async (candidateModelId) => {
   const stdin = new PassThrough();
   const stdout = new PassThrough();
   const client = new CodexAppServerClient(stdin, stdout);
@@ -809,6 +871,7 @@ test("CodexAppServerDriver maps route apiCompat into a V1 gateway alias", async 
       worktreePath: "/repo",
       routes: [
         plannerRoute({
+          ...(candidateModelId ? { candidateModelId } : {}),
           providerId: "custom",
           upstreamModelId: "gpt-test",
           primaryModelId: "eco-custom-alias",
@@ -843,7 +906,8 @@ test("CodexAppServerDriver maps route apiCompat into a V1 gateway alias", async 
   const messages = readRpcMessages(stdin);
   const threadStart = messages.find((message) => message.method === "thread/start");
   const turnStart = messages.find((message) => message.method === "turn/start");
-  const expectedAlias = buildCodexGatewayModelAlias("custom", "gpt-test", "openai_chat_completions");
+  const expectedAlias =
+    candidateModelId ?? buildCodexGatewayModelAlias("custom", "gpt-test", "openai_chat_completions");
   expect(threadStart?.params?.modelProvider).toBe("eco_custom");
   expect(threadStart?.params?.model).toBe(expectedAlias);
   expect(turnStart?.params?.modelProvider).toBeUndefined();
@@ -855,11 +919,33 @@ test("CodexAppServerDriver maps route apiCompat into a V1 gateway alias", async 
 });
 
 test("CodexAppServerDriver runAsk / runPlan send turn/start with model", async () => {
-  for (const mode of ["ask", "plan"] as const) {
+  for (const scenario of [
+    { mode: "ask", sandboxPolicy: { type: "readOnly" } },
+    { mode: "plan", sandboxPolicy: { type: "workspaceWrite" } },
+    {
+      mode: "plan",
+      toolPolicy: { sandboxMode: "danger-full-access", approvalPolicy: "never" },
+      sandboxPolicy: { type: "dangerFullAccess" },
+    },
+    {
+      mode: "plan",
+      toolPolicy: { sandboxMode: "workspace-write", approvalPolicy: "on-request", networkAccess: true },
+      sandboxPolicy: { type: "workspaceWrite", networkAccess: true },
+    },
+  ] satisfies Array<{
+    mode: "ask" | "plan";
+    toolPolicy?: EcoToolPolicy;
+    sandboxPolicy: Record<string, unknown>;
+  }>) {
+    const { mode } = scenario;
     const stdin = new PassThrough();
     const stdout = new PassThrough();
     const client = new CodexAppServerClient(stdin, stdout);
-    const driver = new CodexAppServerDriver({ client, sessionMode: mode === "plan" ? "plan" : "agent" });
+    const driver = new CodexAppServerDriver({
+      client,
+      sessionMode: mode === "plan" ? "plan" : "agent",
+      orchestrationToolPolicy: scenario.toolPolicy,
+    });
     const controller = new AbortController();
 
     const handshake = client.initialize();
@@ -908,9 +994,8 @@ test("CodexAppServerDriver runAsk / runPlan send turn/start with model", async (
     expect((turnStart?.params?.collaborationMode as { mode?: string })?.mode).toBe(
       mode === "plan" ? "plan" : "default",
     );
-    if (mode === "plan") {
-      expect(turnStart?.params?.sandboxPolicy).toEqual({ type: "readOnly" });
-    }
+    expect(turnStart?.params?.sandboxPolicy).toEqual(scenario.sandboxPolicy);
+    expect(turnStart?.params?.approvalPolicy).toBe(scenario.toolPolicy?.approvalPolicy ?? "on-request");
     driver.dispose();
   }
 });
@@ -933,7 +1018,7 @@ test("approved plan reuses the mapped thread and switches to the built-in Defaul
   const runPromise = (async () => {
     for await (const _event of driver.runContinuation!(
       {
-        threadId: "thr_eco_plan",
+        threadId: "thr_mori_plan",
         prompt: "original prompt",
         workspacePath: "/repo",
         worktreePath: "/repo",
@@ -1385,9 +1470,11 @@ test("CodexAppServerDriver resumes existing map and starts an empty-input contin
   const stdin = new PassThrough();
   const stdout = new PassThrough();
   const client = new CodexAppServerClient(stdin, stdout);
+  const names: string[] = [];
   const driver = new CodexAppServerDriver({
     client,
     existingCodexThreadId: "thr_codex_existing",
+    onThreadName: (_ecoId, _codexId, name) => names.push(name),
     developerInstructions: ECO_DEVELOPER_INSTRUCTIONS,
     threadConfig: { mcp_servers: { browser: { enabled: false } } },
   });
@@ -1427,7 +1514,7 @@ test("CodexAppServerDriver resumes existing map and starts an empty-input contin
   await Bun.sleep(0);
   writeResponse(stdout, {
     id: 3,
-    result: { thread: { id: "thr_codex_existing", status: { type: "idle" } } },
+    result: { thread: { id: "thr_codex_existing", name: "Resumed title", status: { type: "idle" } } },
   });
   await Bun.sleep(0);
   writeResponse(stdout, {
@@ -1463,6 +1550,7 @@ test("CodexAppServerDriver resumes existing map and starts an empty-input contin
     mcp_servers: { browser: { enabled: false } },
   });
   expect(turnStart?.params?.threadId).toBe("thr_codex_existing");
+  expect(names).toEqual(["Resumed title"]);
   expect(turnStart?.params?.input).toEqual([]);
   expect(
     isCodexThreadConfigApplied(client, "thr_codex_existing", {
@@ -1763,4 +1851,62 @@ test("CodexAppServerDriver surfaces turn/interrupt failure and does not pretend 
   }
   expect(registry.size).toBe(0);
   driver.dispose();
+});
+
+
+test("Login speed tiers can be enabled and cleared across resumed turns without affecting gateway routes", async () => {
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+  const client = new CodexAppServerClient(stdin, stdout);
+  const tiers: unknown[] = [];
+  let count = 0;
+  let ultrafastAvailable = true;
+  stdin.on("data", (chunk) => {
+    for (const line of String(chunk).trim().split("\n")) {
+      const message = JSON.parse(line);
+      if (!message.id) continue;
+      if (message.method === "initialize") writeResponse(stdout, { id: message.id, result: {} });
+      else if (message.method === "model/list") {
+        expect(message.params.modelProvider).toBe("openai");
+        writeResponse(stdout, { id: message.id, result: { nextCursor: null, data: [{
+          id: "native", model: "gpt-5.4", displayName: "Native", defaultReasoningEffort: "medium",
+          supportedReasoningEfforts: [], serviceTiers: ultrafastAvailable ? [{ id: "ultrafast" }] : [],
+        }] } });
+      }
+      else if (message.method === "thread/resume") writeResponse(stdout, { id: message.id, result: { thread: { id: "native-fast" } } });
+      else if (message.method === "turn/start") {
+        tiers.push(message.params.serviceTier);
+        const turn = { id: `fast-${++count}`, items: [], status: "completed" };
+        writeResponse(stdout, { id: message.id, result: { turn } });
+        writeResponse(stdout, { method: "turn/completed", params: { threadId: "native-fast", turn } });
+      }
+    }
+  });
+  await client.initialize();
+  const driver = new CodexAppServerDriver({ client, existingCodexThreadId: "native-fast" });
+  try {
+    for (const route of [
+      plannerRoute({ providerId: "openai", serviceTier: "fast" }),
+      plannerRoute({ providerId: "openai", serviceTier: "ultrafast", upstreamModelId: "gpt-5.4" }),
+      plannerRoute({ providerId: "openai", serviceTier: "default" }),
+      plannerRoute({ providerId: "openai" }),
+      plannerRoute({ serviceTier: "fast" }),
+      plannerRoute({ providerId: "eco-coding-chatgpt", serviceTier: "fast" }),
+      plannerRoute({ providerId: "custom-provider", serviceTier: "fast" }),
+    ]) {
+      for await (const _event of driver.run({ threadId: "eco-fast", prompt: "hi", workspacePath: "/repo",
+        worktreePath: "/repo", routes: [route], signal: new AbortController().signal })) { /* drain */ }
+    }
+    ultrafastAvailable = false;
+    const runUnsupported = async (providerId: string) => {
+      for await (const _event of driver.run({
+        threadId: "eco-fast", prompt: "hi", workspacePath: "/repo", worktreePath: "/repo",
+        routes: [plannerRoute({ providerId, serviceTier: "ultrafast", upstreamModelId: "gpt-5.4" })],
+        signal: new AbortController().signal,
+      })) { /* drain */ }
+    };
+    await expect(runUnsupported("openai")).rejects.toThrow("未提供");
+    await expect(runUnsupported("custom-provider")).rejects.toThrow("仅支持 Codex Login");
+    expect(tiers).toEqual(["fast", "ultrafast", "default", "default", undefined, undefined, undefined]);
+  } finally { driver.dispose(); client.close(); }
 });

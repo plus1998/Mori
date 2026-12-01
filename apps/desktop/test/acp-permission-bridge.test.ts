@@ -28,7 +28,7 @@ const BROWSER_EVAL_REQUEST: AcpPermissionRequest = {
   toolCall: {
     toolCallId: "call_browser_eval",
     kind: "other",
-    title: "eco_agent_browser-agent_browser_eval: agent_browser_eval",
+    title: "mori_agent_browser-agent_browser_eval: agent_browser_eval",
     rawInput: { script: "1+1" },
   },
   options: [
@@ -41,7 +41,7 @@ const BROWSER_OPEN_REQUEST: AcpPermissionRequest = {
   toolCall: {
     toolCallId: "call_browser_open",
     kind: "other",
-    title: "eco_agent_browser-agent_browser_open: agent_browser_open",
+    title: "mori_agent_browser-agent_browser_open: agent_browser_open",
     rawInput: { url: "https://example.com" },
   },
   options: [
@@ -49,6 +49,41 @@ const BROWSER_OPEN_REQUEST: AcpPermissionRequest = {
     { optionId: "reject-once", kind: "reject_once" },
   ],
 };
+
+test("AGY Hub discovery and nested browser approval use separate policies", async () => {
+  const reviewed: Array<{ toolName: string; input: unknown; toolUseId: string }> = [];
+  const handler = createAcpPermissionHandler("thr_1", {
+    getBashReviewMode: () => "allow_all",
+    getCwd: () => "/tmp/ws",
+    getWorkspacePath: () => "/tmp/ws",
+    getPlannerAgentId: () => "planner_1",
+    getRememberPrefixes: () => [],
+    evaluateConfirmation: () => { throw new Error("Expected the integration policy"); },
+    registerPending: async () => { throw new Error("Expected the integration policy"); },
+    rememberPrefix: () => {},
+    emit: () => {},
+    reviewMcpIntegration: async ({ toolName, input, toolUseId }) => {
+      reviewed.push({ toolName, input, toolUseId });
+      return { behavior: "deny", message: "Rejected by browser policy" };
+    },
+  });
+  const run = (leaf: string, rawInput: Record<string, unknown>) => handler({
+    ...BROWSER_OPEN_REQUEST,
+    toolCall: { toolCallId: "agy-call", kind: "other", title: `Run mcp_mori_mcp_${leaf}`, rawInput },
+  });
+  expect(await run("search_tools", { query: "mori_agent_browser" })).toEqual({
+    outcome: { outcome: "selected", optionId: "allow-once" },
+  });
+  expect(await run("call_tool", {
+    name: "mori_agent_browser:agent_browser_open",
+    arguments: { url: "https://example.com" },
+  })).toEqual({ outcome: { outcome: "selected", optionId: "reject-once" } });
+  expect(reviewed).toEqual([{
+    toolName: "mcp__mori_agent_browser__agent_browser_open",
+    input: { url: "https://example.com" },
+    toolUseId: "agy-call",
+  }]);
+});
 
 test("maps execute toolCall command into Eco bash approval request", () => {
   const mapped = mapAcpPermissionToBashApprovalRequest({
@@ -75,9 +110,10 @@ test("approved_remember_prefix selects allow_always when Cursor offers it", () =
   });
 });
 
-test("allow_all auto-allows without parking Eco bash approval", async () => {
+test("Antigravity full access allows a tool once and does not choose unrelated options", async () => {
   const parked: BashApprovalRequest[] = [];
   const handler = createAcpPermissionHandler("thr_1", {
+    agentName: "Antigravity",
     getBashReviewMode: () => "allow_all",
     getCwd: () => "/tmp/ws",
     getWorkspacePath: () => "/tmp/ws",
@@ -96,6 +132,8 @@ test("allow_all auto-allows without parking Eco bash approval", async () => {
   await expect(handler(EXECUTE_REQUEST)).resolves.toEqual({
     outcome: { outcome: "selected", optionId: "allow-once" },
   });
+  await expect(handler({ ...EXECUTE_REQUEST, options: [{ optionId: "custom-choice", name: "Custom choice" }] }))
+    .resolves.toEqual({ outcome: { outcome: "cancelled" } });
   expect(parked).toEqual([]);
 });
 
@@ -336,25 +374,25 @@ test("switch_mode is auto-allowed; web search still parks in Eco always", async 
 test("shouldAutoAllowAcpEcoBrowserTool mirrors settings always_allow / always_ask", () => {
   expect(
     shouldAutoAllowAcpEcoBrowserTool({
-      toolName: "eco_agent_browser-agent_browser_eval: agent_browser_eval",
+      toolName: "mori_agent_browser-agent_browser_eval: agent_browser_eval",
       openApprovalMode: "always_allow",
     }),
   ).toBe(true);
   expect(
     shouldAutoAllowAcpEcoBrowserTool({
-      toolName: "eco_agent_browser-agent_browser_open: agent_browser_open",
+      toolName: "mori_agent_browser-agent_browser_open: agent_browser_open",
       openApprovalMode: "always_ask",
     }),
   ).toBe(false);
   expect(
     shouldAutoAllowAcpEcoBrowserTool({
-      toolName: "eco_agent_browser-agent_browser_eval: agent_browser_eval",
+      toolName: "mori_agent_browser-agent_browser_eval: agent_browser_eval",
       openApprovalMode: "always_ask",
     }),
   ).toBe(true);
   expect(
     shouldAutoAllowAcpEcoComputerUseTool({
-      toolName: "eco_computer_use-click: click",
+      toolName: "mori_computer_use-click: click",
       actionApprovalMode: "always_allow",
     }),
   ).toBe(true);
@@ -439,4 +477,118 @@ test("browser always_ask still reviews open tools under ACP auto mode", async ()
   });
   expect(reviewed).toEqual([]);
   expect(parked).toEqual([]);
+});
+
+test("maps Antigravity subagent-forwarded run_command permission with CommandLine, toolSummary, and provenance", async () => {
+  const agySubagentRequest: AcpPermissionRequest = {
+    sessionId: "691af03d-522b-46be-9710-0b129fd6bd0e",
+    toolCall: {
+      toolCallId: "61a69a8a-069b-4aba-890f-ea9917262d53:call_6475510453276980935",
+      name: "run_command",
+      kind: "execute",
+      title: "echo subA_start && sleep 12 && echo subA_done",
+      rawInput: {
+        CommandLine: "echo subA_start && sleep 12 && echo subA_done",
+        toolSummary: "Run verification echo and sleep command",
+      },
+    },
+    options: [
+      { optionId: "allow", name: "Allow", kind: "allow_once" },
+      { optionId: "deny", name: "Deny", kind: "reject_once" },
+    ],
+  };
+
+  const mapped = mapAcpPermissionToBashApprovalRequest({
+    threadId: "thr_agy",
+    request: agySubagentRequest,
+    cwd: "/repo",
+    agentId: "planner_1",
+    reason: "needs confirmation",
+  });
+  expect(mapped.command).toBe("echo subA_start && sleep 12 && echo subA_done");
+  expect(mapped.description).toBe("Run verification echo and sleep command");
+  expect(mapped.agentType).toBe("subagent");
+  expect(mapped.subagentConversationId).toBe("61a69a8a-069b-4aba-890f-ea9917262d53");
+
+  let reviewedInput: Record<string, unknown> | undefined;
+  const handler = createAcpPermissionHandler("thr_agy", {
+    agentName: "Antigravity",
+    getBashReviewMode: () => "auto",
+    getCwd: () => "/repo",
+    getWorkspacePath: () => "/repo",
+    getPlannerAgentId: () => "planner_1",
+    getRememberPrefixes: () => [],
+    evaluateConfirmation: () => ({ action: "ask", reason: "auto", userMessage: "需要确认" }),
+    reviewApproval: async (_req, tool) => {
+      reviewedInput = tool.toolInput;
+      return { action: "allow", rationale: "read-only echo", policyMatches: [] };
+    },
+    registerPending: async () => {
+      throw new Error("should not park when reviewer allows");
+    },
+    rememberPrefix: () => {},
+    emit: () => {},
+  });
+
+  await expect(handler(agySubagentRequest)).resolves.toEqual({
+    outcome: { outcome: "selected", optionId: "allow" },
+  });
+  expect(reviewedInput?.command).toBe("echo subA_start && sleep 12 && echo subA_done");
+});
+
+test("parks Antigravity write/execute permissions in Plan mode even under allow_all", async () => {
+  const parked: string[] = [];
+  const writeReq: AcpPermissionRequest = {
+    sessionId: "sess_agy_plan",
+    toolCall: {
+      toolCallId: "call_write_src",
+      name: "write_file",
+      kind: "edit",
+      title: "Write src/index.ts",
+      rawInput: { Path: "/repo/src/index.ts", Content: "export const x = 1;" },
+    },
+    options: [
+      { optionId: "allow", name: "Allow", kind: "allow_once" },
+      { optionId: "deny", name: "Deny", kind: "reject_once" },
+    ],
+  };
+  const execReq: AcpPermissionRequest = {
+    sessionId: "sess_agy_plan",
+    toolCall: {
+      toolCallId: "call_exec",
+      name: "run_command",
+      kind: "execute",
+      title: "rm -rf dist",
+      rawInput: { CommandLine: "rm -rf dist" },
+    },
+    options: [
+      { optionId: "allow", name: "Allow", kind: "allow_once" },
+      { optionId: "deny", name: "Deny", kind: "reject_once" },
+    ],
+  };
+
+  const handler = createAcpPermissionHandler("thr_agy_plan", {
+    agentName: "Antigravity",
+    getBashReviewMode: () => "allow_all",
+    getSessionMode: () => "plan",
+    getCwd: () => "/repo",
+    getWorkspacePath: () => "/repo",
+    getPlannerAgentId: () => "planner_1",
+    getRememberPrefixes: () => [],
+    evaluateConfirmation: () => ({ action: "allow", reason: "allow_all", userMessage: "允许" }),
+    registerPending: async (_threadId, req) => {
+      parked.push(req.toolUseId);
+      return { decision: "rejected" };
+    },
+    rememberPrefix: () => {},
+    emit: () => {},
+  });
+
+  await expect(handler(writeReq)).resolves.toEqual({
+    outcome: { outcome: "selected", optionId: "deny" },
+  });
+  await expect(handler(execReq)).resolves.toEqual({
+    outcome: { outcome: "selected", optionId: "deny" },
+  });
+  expect(parked).toEqual(["call_write_src", "call_exec"]);
 });

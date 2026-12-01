@@ -16,6 +16,7 @@ import type {
 import { isWebSearchApprovalMode } from "../shared/integrated-web-search";
 import type {
   CandidateModelInput,
+  ProviderEndpoint,
   IntegratedWebSearchSettingsSnapshot,
   ProxyBridgeSettingsSnapshot,
   RouteProfileInput,
@@ -32,6 +33,7 @@ export const ECO_SYNCED_SETTINGS_VERSION = 1 as const;
 export type EcoSecretKind = "provider" | "provider-proxy" | "asr" | "image" | "workflow" | "proxy" | "ssh";
 
 export const ECO_WORKFLOW_CURSOR_API_KEY_SECRET = "acp_cursor_api_key";
+export const ECO_CURSOR_API_KEYS_SECRET = "cursor_api_keys";
 export const ECO_PROXY_URL_SECRET = "upstream_proxy_url";
 export const ECO_INTEGRATED_WEB_SEARCH_API_KEY_SECRET = "integrated_web_search_api_key";
 
@@ -48,6 +50,7 @@ export type EcoSyncedProxyBridgeSettings = Pick<
 };
 
 export interface EcoSyncedProvider {
+  endpoints?: ProviderEndpoint[];
   id: string;
   name: string;
   baseUrl: string;
@@ -76,6 +79,8 @@ export interface EcoSyncedImageProfile {
   provider: string;
   endpoint: string;
   model: string;
+  /** Absent on older cloud snapshots; the provider default applies. */
+  chatModel?: string;
   /** Absent on older cloud snapshots; treat as false. */
   supportsImageToImage?: boolean;
 }
@@ -126,8 +131,6 @@ export type EcoSyncedPersonalizationSettings = {
 
 /** Mirrors git-settings-store snapshot (commit message route prefs + instructions). */
 export type EcoSyncedGitSettings = {
-  commitMessageRoleByMainAgentConfigId: Record<string, string>;
-  commitMessageCandidateModelIdByMainAgentConfigId: Record<string, string>;
   commitMessageInstructions?: string;
   autofetch?: boolean;
   autofetchPeriod?: number;
@@ -445,9 +448,34 @@ export function ecoSyncedSettingsPayloadEqual(left: EcoSyncedSettingsPayload, ri
 export function normalizeEcoSyncedSettingsPayload(
   payload: EcoSyncedSettingsPayload,
 ): EcoSyncedSettingsPayload {
+  const legacySelection = payload.workflow?.defaultOrchestrationSelection;
+  let workflow = payload.workflow;
+  if (legacySelection?.mainAgentConfigId && !legacySelection.mainModel) {
+    const config = payload.mainAgentConfigs?.find((entry) => entry.id === legacySelection.mainAgentConfigId);
+    const selectedModel = config?.modelRef ??
+      (legacySelection.mainAgentConfigId === "__openai_official__"
+        ? payload.workflow?.codexAuthModel : undefined);
+    if (!selectedModel) {
+      throw new Error(`云端默认模型引用已删除的主代理配置 ${legacySelection.mainAgentConfigId}，请先在原设备重新选择模型并同步。`);
+    }
+    const candidate = payload.candidateModels?.find((entry) =>
+      entry.providerId === selectedModel.providerId && entry.modelId === selectedModel.modelId);
+    const { mainAgentConfigId: _removed, ...restSelection } = legacySelection;
+    workflow = {
+      ...payload.workflow!,
+      defaultOrchestrationSelection: {
+        ...restSelection,
+        mainModel: {
+          ...selectedModel,
+          ...(candidate?.id ? { candidateModelId: candidate.id } : {}),
+        },
+      },
+    };
+  }
   return {
     ...payload,
-    mainAgentConfigs: payload.mainAgentConfigs ?? [],
+    ...(workflow ? { workflow } : {}),
+    mainAgentConfigs: [],
     mainAgentPrompts: payload.mainAgentPrompts ?? [],
     subagentOrchestrations: payload.subagentOrchestrations ?? [],
     agentTemplates: payload.agentTemplates ?? [],
@@ -647,7 +675,6 @@ export function isSparseEcoSyncedSettings(payload: EcoSyncedSettingsPayload): bo
     payload.providers.length === 0 &&
     payload.asr.profiles.length === 0 &&
     payload.imageGeneration.profiles.length === 0 &&
-    (payload.mainAgentConfigs?.length ?? 0) === 0 &&
     (payload.mainAgentPrompts?.length ?? 0) === 0 &&
     (payload.subagentOrchestrations?.length ?? 0) === 0 &&
     (payload.agentTemplates?.length ?? 0) === 0 &&
@@ -857,7 +884,7 @@ export interface EcoDomainSyncStatusEntry {
 export function secretKindsForDomain(domain: EcoSettingsSyncDomain): readonly EcoSecretKind[] {
   switch (domain) {
     case "providers":
-      return ["provider", "provider-proxy"];
+      return ["provider", "provider-proxy", "workflow"];
     case "asr":
       return ["asr"];
     case "imageGeneration":
@@ -886,7 +913,12 @@ export function filterSecretsForDomain(
   domain: EcoSettingsSyncDomain,
 ): EcoPlainSecret[] {
   const kinds = new Set(secretKindsForDomain(domain));
-  return secrets.filter((secret) => kinds.has(secret.kind));
+  return secrets.filter((secret) => {
+    if (secret.kind === "workflow") {
+      return secret.key === ECO_CURSOR_API_KEYS_SECRET ? domain === "providers" : domain === "defaultAgent";
+    }
+    return kinds.has(secret.kind);
+  });
 }
 
 export function mergeDomainSecrets(
@@ -894,8 +926,8 @@ export function mergeDomainSecrets(
   localSecrets: readonly EcoPlainSecret[],
   domain: EcoSettingsSyncDomain,
 ): EcoPlainSecret[] {
-  const kinds = new Set(secretKindsForDomain(domain));
-  const retained = cloudSecrets.filter((secret) => !kinds.has(secret.kind));
+  const replaced = new Set(filterSecretsForDomain(cloudSecrets, domain).map((secret) => `${secret.kind}:${secret.key}`));
+  const retained = cloudSecrets.filter((secret) => !replaced.has(`${secret.kind}:${secret.key}`));
   const domainLocal = filterSecretsForDomain(localSecrets, domain);
   return [...retained, ...domainLocal];
 }
@@ -922,7 +954,6 @@ export function extractDomainPayloadSlice(
       return normalized.workflow ?? {};
     case "orchestration":
       return {
-        mainAgentConfigs: normalized.mainAgentConfigs,
         mainAgentPrompts: normalized.mainAgentPrompts,
         subagentOrchestrations: normalized.subagentOrchestrations,
       };
@@ -982,7 +1013,6 @@ export function mergeDomainIntoPayload(
     case "orchestration":
       return {
         ...normalizedBase,
-        mainAgentConfigs: normalizedSource.mainAgentConfigs ?? [],
         mainAgentPrompts: normalizedSource.mainAgentPrompts ?? [],
         subagentOrchestrations: normalizedSource.subagentOrchestrations ?? [],
       };
@@ -1107,16 +1137,10 @@ export function canonicalizeDomainPayloadSlice(domain: EcoSettingsSyncDomain, sl
     }
     case "orchestration": {
       const record = slice as {
-        mainAgentConfigs?: MainAgentConfigResource[];
         mainAgentPrompts?: MainAgentPromptResource[];
         subagentOrchestrations?: SubagentOrchestrationResource[];
       };
       return {
-        mainAgentConfigs: sortById(
-          (record.mainAgentConfigs ?? [])
-            .filter((row) => isUserOwnedSyncSource(row.source))
-            .map((row) => stripUpdatedAt(row)),
-        ),
         mainAgentPrompts: sortById(
           (record.mainAgentPrompts ?? [])
             .filter((row) => isUserOwnedSyncSource(row.source))
@@ -1202,12 +1226,10 @@ function isDomainSliceEmpty(domain: EcoSettingsSyncDomain, slice: unknown): bool
       return isDefaultAgentSliceEmpty(slice);
     case "orchestration": {
       const canonical = canonicalizeDomainPayloadSlice(domain, slice) as {
-        mainAgentConfigs: unknown[];
         mainAgentPrompts: unknown[];
         subagentOrchestrations: unknown[];
       };
       return (
-        canonical.mainAgentConfigs.length === 0 &&
         canonical.mainAgentPrompts.length === 0 &&
         canonical.subagentOrchestrations.length === 0
       );
@@ -1294,7 +1316,6 @@ export function buildDomainSyncSummary(
       return normalized.workflow?.defaultCoreKind ? "1" : "";
     case "orchestration": {
       const count =
-        (normalized.mainAgentConfigs?.length ?? 0) +
         (normalized.mainAgentPrompts?.length ?? 0) +
         (normalized.subagentOrchestrations?.length ?? 0);
       return count > 0 ? String(count) : "";
@@ -1311,12 +1332,6 @@ export function buildDomainSyncSummary(
       const parts: string[] = [];
       if (git.commitMessageInstructions?.trim()) {
         parts.push("instructions");
-      }
-      const routeCount =
-        Object.keys(git.commitMessageRoleByMainAgentConfigId ?? {}).length +
-        Object.keys(git.commitMessageCandidateModelIdByMainAgentConfigId ?? {}).length;
-      if (routeCount > 0) {
-        parts.push(String(routeCount));
       }
       return parts.join(" · ");
     }

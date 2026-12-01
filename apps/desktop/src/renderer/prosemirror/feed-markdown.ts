@@ -1,12 +1,16 @@
 import MarkdownIt from "markdown-it";
 import markdownItCjkFriendly from "markdown-it-cjk-friendly";
 import { defaultMarkdownParser, MarkdownParser, schema as markdownSchema } from "prosemirror-markdown";
-import { Fragment, type Mark, type NodeSpec, type Node as PMNode, Schema } from "prosemirror-model";
+import { DOMSerializer, Fragment, type Mark, type NodeSpec, type Node as PMNode, Schema } from "prosemirror-model";
 import { Plugin } from "prosemirror-state";
 import type { NodeViewConstructor } from "prosemirror-view";
+import { createWorkspacePathNodeView } from "./workspace-path-node-view";
 import { buildHtmlDataNavigateUrl } from "../../shared/browser";
+import { COMPOSER_REFERENCE_PATTERN, parseComposerReference } from "../../shared/composer-references";
+import { previewBrowserSelection } from "../browser-selection-events";
 import { dispatchBrowserHtmlOpen, dispatchBrowserLinkOpen, isHttpishHref } from "../browser-link";
 import { copyTextToClipboard } from "../clipboard";
+import { composerReferenceIconNodes, composerReferenceTitle } from "../composer-reference-presentation";
 import { i18n } from "../i18n";
 import { attachLightboxZoom, formatLightboxZoomPercent } from "../lightbox-zoom";
 import { copyMermaidAsImage, copyMermaidAsMarkdown } from "../markdown-mermaid-clipboard";
@@ -21,9 +25,13 @@ import {
 import { getMaterialIconUrl, resolveMaterialIconName } from "../material-file-icon";
 import {
   dispatchWorkspaceFileReference,
+  encodeWorkspaceFileReference,
   formatWorkspaceFileReferenceLabel,
   linkifyWorkspaceFileReferences,
   parseWorkspaceFileReferenceHref,
+  parseWorkspaceFileUrl,
+  FILE_ATTACHMENT_TOKEN_PATTERN,
+  parseFileAttachmentPath,
   type WorkspaceFileReference,
 } from "../workspace-file-reference";
 import {
@@ -49,6 +57,7 @@ export { isMermaidLang } from "./mermaid-block";
 
 function fileRefTitle(reference: WorkspaceFileReference): string {
   if (reference.line !== undefined) {
+    if (reference.endLine !== undefined) return `${reference.path}:${reference.line}–${reference.endLine}`;
     return `${reference.path}:${reference.line}${
       reference.column !== undefined ? `:${reference.column}` : ""
     }`;
@@ -58,6 +67,9 @@ function fileRefTitle(reference: WorkspaceFileReference): string {
 
 export function fileRefHref(reference: WorkspaceFileReference, href?: string): string {
   if (href?.startsWith("eco-file:")) return href;
+  if (reference.endLine !== undefined || (href && /^file:/i.test(href))) {
+    return `eco-file:${encodeWorkspaceFileReference(reference)}`;
+  }
   if (href && parseWorkspaceFileReferenceHref(href)) return href;
   const base = reference.path;
   if (reference.line !== undefined) {
@@ -71,6 +83,7 @@ function fileRefToDOM(node: PMNode) {
     path: String(node.attrs.path),
     ...(node.attrs.line != null ? { line: Number(node.attrs.line) } : {}),
     ...(node.attrs.column != null ? { column: Number(node.attrs.column) } : {}),
+    ...(node.attrs.endLine != null ? { endLine: Number(node.attrs.endLine) } : {}),
   };
   const href = String(node.attrs.href || fileRefHref(reference));
   const iconName = resolveMaterialIconName(reference.path);
@@ -82,6 +95,7 @@ function fileRefToDOM(node: PMNode) {
       class: "markdown-file-ref",
       title: fileRefTitle(reference),
       "data-eco-file": "1",
+      "data-eco-path-kind": "unresolved",
     },
     [
       "img",
@@ -93,6 +107,7 @@ function fileRefToDOM(node: PMNode) {
         height: "14",
         draggable: "false",
         "aria-hidden": "true",
+        hidden: "",
       },
     ],
     ["span", { class: "markdown-file-ref__label" }, formatWorkspaceFileReferenceLabel(reference)],
@@ -255,6 +270,7 @@ export const feedMarkdownSchema: Schema = new Schema({
         path: {},
         line: { default: null },
         column: { default: null },
+        endLine: { default: null },
         href: { default: "" },
       },
       toDOM: fileRefToDOM,
@@ -270,11 +286,48 @@ export const feedMarkdownSchema: Schema = new Schema({
               path: reference.path,
               line: reference.line ?? null,
               column: reference.column ?? null,
-              href,
+              endLine: reference.endLine ?? null,
+              href: fileRefHref(reference, href),
             };
           },
         },
       ],
+    },
+    prompt_ref: {
+      inline: true,
+      atom: true,
+      group: "inline",
+      selectable: false,
+      attrs: { kind: {}, id: {}, label: {}, detail: {} },
+      toDOM(node: PMNode) {
+        const reference = node.attrs as import("../../shared/composer-references").ComposerReference;
+        const attrs = {
+          class: "markdown-file-ref run-log-user-prompt-file-ref composer-reference-display",
+          "data-reference-kind": reference.kind,
+          title: composerReferenceTitle(reference),
+          ...(reference.kind === "web_selection" ? { type: "button", "data-prompt-selection": reference.id } : {}),
+        };
+        return [
+          reference.kind === "web_selection" ? "button" : "span",
+          attrs,
+          [
+            "http://www.w3.org/2000/svg svg",
+            {
+              width: 13,
+              height: 13,
+              viewBox: "0 0 24 24",
+              fill: "none",
+              stroke: "currentColor",
+              "stroke-width": 1.75,
+              "stroke-linecap": "round",
+              "stroke-linejoin": "round",
+              "aria-hidden": "true",
+            },
+            ...composerReferenceIconNodes(reference).map(([tag, attributes]) => [tag, attributes]),
+          ],
+          ["span", `@${reference.label}`],
+        ];
+      },
     },
   }),
   marks: markdownSchema.spec.marks
@@ -343,6 +396,14 @@ export const feedMarkdownSchema: Schema = new Schema({
     }),
 });
 
+function installLocalFileLinks(md: ReturnType<typeof MarkdownIt>): void {
+  const normalizeLink = md.normalizeLink;
+  md.normalizeLink = (href) => {
+    const reference = parseWorkspaceFileUrl(href);
+    return reference ? fileRefHref(reference, href) : normalizeLink(href);
+  };
+}
+
 // Default markdown-it (not commonmark-only) so GFM tables / strikethrough work.
 const tokenizer = MarkdownIt({
   html: true,
@@ -351,12 +412,10 @@ const tokenizer = MarkdownIt({
 });
 // CommonMark flanking rules miss emphasis like **中文。**后续 (commonmark-spec#650).
 tokenizer.use(markdownItCjkFriendly);
+installLocalFileLinks(tokenizer);
 installHtmlContainerStitch(tokenizer);
 
-export const feedMarkdownParser = new MarkdownParser(
-  feedMarkdownSchema,
-  tokenizer as unknown as ConstructorParameters<typeof MarkdownParser>[1],
-  {
+const markdownTokens = {
     ...defaultMarkdownParser.tokens,
     softbreak: { node: "hard_break" },
     table: { block: "table" },
@@ -374,7 +433,41 @@ export const feedMarkdownParser = new MarkdownParser(
       node: "html_inline",
       getAttrs: (tok: { content?: string }) => ({ html: tok.content ?? "" }),
     },
-  },
+    prompt_file: { node: "file_ref", getAttrs: (tok: { meta: { path: string } }) => ({ path: tok.meta.path }) },
+    prompt_ref: { node: "prompt_ref", getAttrs: (tok: { meta: Record<string, unknown> }) => tok.meta },
+};
+
+export const feedMarkdownParser = new MarkdownParser(
+  feedMarkdownSchema,
+  tokenizer as unknown as ConstructorParameters<typeof MarkdownParser>[1],
+  markdownTokens,
+);
+
+const userTokenizer = MarkdownIt({ html: true, breaks: true, linkify: false });
+userTokenizer.use(markdownItCjkFriendly);
+installLocalFileLinks(userTokenizer);
+installHtmlContainerStitch(userTokenizer);
+const promptFilePattern = new RegExp(`^(?:${FILE_ATTACHMENT_TOKEN_PATTERN.source})`);
+const promptReferencePattern = new RegExp(`^(?:${COMPOSER_REFERENCE_PATTERN.source})`);
+userTokenizer.inline.ruler.before("emphasis", "prompt_reference", (state, silent) => {
+  if (state.src[state.pos] !== "@") return false;
+  const remaining = state.src.slice(state.pos);
+  const file = promptFilePattern.exec(remaining);
+  const path = file ? parseFileAttachmentPath(file[1] ?? "") : undefined;
+  const match = path ? file : promptReferencePattern.exec(remaining);
+  const reference = !path && match ? parseComposerReference(match[1]!, match[2]!) : undefined;
+  if (!match || (!path && !reference)) return false;
+  if (!silent) {
+    const token = state.push(path ? "prompt_file" : "prompt_ref", "", 0);
+    token.meta = path ? { path } : { ...reference! };
+  }
+  state.pos += match[0].length;
+  return true;
+});
+const userMarkdownParser = new MarkdownParser(
+  feedMarkdownSchema,
+  userTokenizer as unknown as ConstructorParameters<typeof MarkdownParser>[1],
+  markdownTokens,
 );
 
 function createFileRefNode(reference: WorkspaceFileReference, href?: string): PMNode {
@@ -386,6 +479,7 @@ function createFileRefNode(reference: WorkspaceFileReference, href?: string): PM
     path: reference.path,
     line: reference.line ?? null,
     column: reference.column ?? null,
+    endLine: reference.endLine ?? null,
     href: fileRefHref(reference, href),
   });
 }
@@ -451,11 +545,11 @@ function rewriteFileReferences(node: PMNode): PMNode {
   return node.copy(Fragment.fromArray(children));
 }
 
-export function createFeedMarkdownDoc(text: string): PMNode {
+export function createFeedMarkdownDoc(text: string, userPrompt = false): PMNode {
   const source = repairMarkdown(text);
   let doc: PMNode;
   try {
-    doc = feedMarkdownParser.parse(source);
+    doc = (userPrompt ? userMarkdownParser : feedMarkdownParser).parse(source);
   } catch {
     doc = feedMarkdownSchema.node("doc", null, [
       feedMarkdownSchema.node(
@@ -534,11 +628,31 @@ function escapeHtml(value: string): string {
 }
 
 function serializeInline(node: PMNode): string {
+  if (node.type.name === "prompt_ref") {
+    const reference = node.attrs as import("../../shared/composer-references").ComposerReference;
+    const tag = reference.kind === "web_selection" ? "button" : "span";
+    const extraAttrs =
+      reference.kind === "web_selection"
+        ? ` type="button" data-prompt-selection="${escapeHtml(String(reference.id))}"`
+        : "";
+    const iconSvg = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${composerReferenceIconNodes(
+      reference,
+    )
+      .map(
+        ([nodeTag, attributes]) =>
+          `<${nodeTag} ${Object.entries(attributes)
+            .map(([k, v]) => `${k}="${escapeHtml(v)}"`)
+            .join(" ")}/>`,
+      )
+      .join("")}</svg>`;
+    return `<${tag} class="markdown-file-ref run-log-user-prompt-file-ref composer-reference-display" data-reference-kind="${escapeHtml(String(reference.kind))}" title="${escapeHtml(composerReferenceTitle(reference))}"${extraAttrs}>${iconSvg}<span>@${escapeHtml(String(reference.label))}</span></${tag}>`;
+  }
   if (node.type.name === "file_ref") {
     const reference: WorkspaceFileReference = {
       path: String(node.attrs.path),
       ...(node.attrs.line != null ? { line: Number(node.attrs.line) } : {}),
       ...(node.attrs.column != null ? { column: Number(node.attrs.column) } : {}),
+      ...(node.attrs.endLine != null ? { endLine: Number(node.attrs.endLine) } : {}),
     };
     const href = escapeHtml(String(node.attrs.href || fileRefHref(reference)));
     const title = escapeHtml(fileRefTitle(reference));
@@ -546,8 +660,8 @@ function serializeInline(node: PMNode): string {
     const iconUrl = escapeHtml(getMaterialIconUrl(iconName));
     const label = escapeHtml(formatWorkspaceFileReferenceLabel(reference));
     return (
-      `<a href="${href}" class="markdown-file-ref" title="${title}" data-eco-file="1">` +
-      `<img class="markdown-file-ref__icon" src="${iconUrl}" alt="" width="14" height="14" draggable="false" aria-hidden="true"/>` +
+      `<a href="${href}" class="markdown-file-ref" title="${title}" data-eco-file="1" data-eco-path-kind="unresolved">` +
+      `<img class="markdown-file-ref__icon" src="${iconUrl}" alt="" width="14" height="14" draggable="false" aria-hidden="true" hidden/>` +
       `<span class="markdown-file-ref__label">${label}</span>` +
       `</a>`
     );
@@ -680,9 +794,9 @@ function serializeChildren(node: PMNode): string {
 }
 
 /** DOM-less HTML for SSR / renderToStaticMarkup tests. */
-export function renderFeedMarkdownHtml(text: string): string {
+export function renderFeedMarkdownHtml(text: string, userPrompt = false): string {
   if (!text.trim()) return "";
-  const doc = createFeedMarkdownDoc(text);
+  const doc = createFeedMarkdownDoc(text, userPrompt);
   return serializeChildren(doc);
 }
 
@@ -1717,6 +1831,10 @@ export function createFeedMarkdownPlugins(): Plugin[] {
     new Plugin({
       props: {
         nodeViews: {
+          file_ref: (node) => {
+            const { dom } = DOMSerializer.renderSpec(document, fileRefToDOM(node));
+            return createWorkspacePathNodeView(dom as HTMLAnchorElement, String(node.attrs.path));
+          },
           code_block: createCodeBlockNodeView(),
           table: () => createTableNodeView(),
         },
@@ -1724,6 +1842,12 @@ export function createFeedMarkdownPlugins(): Plugin[] {
           click(_view, event) {
             const target = event.target;
             if (!(target instanceof Element)) return false;
+            const selection = target.closest<HTMLElement>("[data-prompt-selection]");
+            if (selection?.dataset.promptSelection) {
+              event.preventDefault();
+              previewBrowserSelection(selection.dataset.promptSelection);
+              return true;
+            }
             const anchor = target.closest("a");
             if (!(anchor instanceof HTMLAnchorElement)) return false;
             const href = anchor.getAttribute("href") ?? "";

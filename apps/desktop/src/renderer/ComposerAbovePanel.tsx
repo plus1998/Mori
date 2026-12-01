@@ -20,7 +20,13 @@ export function ComposerAbovePanel({
   role = "dialog",
   onClose,
   autoFocus = true,
+  width,
+  align = "start",
+  fixedHeight,
+  minHeight = 80,
+  gap = 10,
   children,
+  zIndex,
 }: {
   anchorRef: RefObject<HTMLElement | null>;
   triggerRef?: RefObject<HTMLElement | null> | undefined;
@@ -29,6 +35,12 @@ export function ComposerAbovePanel({
   id?: string;
   role?: "dialog" | "menu" | "listbox";
   autoFocus?: boolean;
+  width?: number;
+  align?: "start" | "end";
+  zIndex?: number | undefined;
+  fixedHeight?: number;
+  minHeight?: number;
+  gap?: number;
   onClose(): void;
   children: ReactNode;
 }) {
@@ -40,11 +52,12 @@ export function ComposerAbovePanel({
     const update = () =>
       setStyle(
         composerFloatingStyleForAnchor(anchor, {
-          width: anchor.getBoundingClientRect().width,
-          align: "start",
+          width: width ?? anchor.getBoundingClientRect().width,
+          align,
           prefer: "above",
-          minHeight: 80,
-          gap: 10,
+          minHeight,
+          ...(fixedHeight !== undefined ? { fixedHeight } : {}),
+          gap,
         }),
       );
     update();
@@ -57,7 +70,7 @@ export function ComposerAbovePanel({
       window.removeEventListener("resize", update);
       window.removeEventListener("scroll", update, true);
     };
-  }, [anchorRef]);
+  }, [anchorRef, width, align, fixedHeight, minHeight, gap]);
   useEffect(() => {
     if (!autoFocus) return;
     const panel = panelRef.current;
@@ -73,8 +86,12 @@ export function ComposerAbovePanel({
     };
   }, [triggerRef, autoFocus]);
   useEffect(() => {
-    const isNestedMenu = (target: EventTarget | null) =>
-      target instanceof Element && target.closest(".composer-field-select-menu, .model-cascade-panel");
+    const isNestedMenu = (target: EventTarget | null) => {
+      const menu = target instanceof Element && target.closest(
+        ".composer-field-select-menu, .model-cascade-panel, .composer-main-model-picker, .composer-bash-review-popover",
+      );
+      return menu && menu !== panelRef.current;
+    };
     const pointer = (event: PointerEvent) => {
       const target = event.target as Node;
       if (panelRef.current?.contains(target) || triggerRef?.current?.contains(target) || isNestedMenu(target))
@@ -101,7 +118,7 @@ export function ComposerAbovePanel({
       className={`composer-codex-popover composer-above-panel ${className}`}
       role={role}
       aria-label={label}
-      style={style}
+      style={{ ...style, ...(zIndex !== undefined ? { zIndex } : {}) }}
     >
       {children}
     </div>,

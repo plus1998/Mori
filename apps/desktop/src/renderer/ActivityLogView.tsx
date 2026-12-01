@@ -1,6 +1,13 @@
+import { createFeedEntryIdentityReconciler, createFeedSectionIdentityReconciler, feedEntryEntityKeys } from "./feed-reading-identity";
+import { useTurnDurationMs } from "./use-turn-duration";
+import { RetryCountdownLabel } from "./RetryCountdownLabel";
+import { projectionTimelineItemRenderSignature } from "./projection-timeline-signature";
 import { shortcutMatches } from "./keyboard-shortcuts";
+import { ShimmerText } from "./ShimmerText";
 import { parseApprovalFeedback } from "../shared/approval-feedback";
 import { ApprovalFeedbackCard } from "./ApprovalFeedbackCard";
+import { parseMultiAgentsTaskPrompt } from "../shared/multi-agents-task-prompt";
+import { MultiAgentsTaskPromptCard } from "./MultiAgentsTaskPromptCard";
 import {
   clarificationHistoryRows,
   readClarificationHistoryContent,
@@ -85,6 +92,7 @@ import {
   type WheelEvent,
 } from "react";
 import { useTranslation } from "react-i18next";
+import { UserPromptBodyContent } from "./UserPromptBodyContent";
 import {
   activityLabelIncludesAgentRole,
   clampActivityPreviewLine,
@@ -100,6 +108,11 @@ import {
   CONVERSATION_RUNTIME_EVENT_FAILURE_ROLE,
   CONVERSATION_RUNTIME_EVENT_FAILURE_TITLE,
 } from "../shared/conversation-runtime-event-failure";
+import { isCodexAuthThread } from "../shared/codex-auth-thread";
+import {
+  formatShortSubagentConversationId,
+  parseAcpSubagentForwardedToolCallId,
+} from "../shared/acp-subagent";
 import {
   type ActionGroupBucket,
   type ActionKindPayload,
@@ -107,6 +120,7 @@ import {
   type ResolvedAction,
   resolveActionKind,
   summarizeActionGroup,
+  summarizeRunningActionGroup,
 } from "../shared/feed-action-kind";
 import { resolveFileChangeFromToolInput } from "../shared/file-change";
 import { isEcoImageDisplayToolName } from "../shared/image-display-tool";
@@ -159,7 +173,7 @@ import {
 } from "./activity-log";
 import { dispatchBrowserLinkOpen, isHttpishHref, openPublishedHtmlInBrowser } from "./browser-link";
 import { copyTextToClipboard } from "./clipboard";
-import { COMPOSER_MAX_IMAGES, readImageFileAsAttachment } from "./composer-attachments";
+import { COMPOSER_MAX_IMAGES, readImageFileAsAttachment, readPromptImageData } from "./composer-attachments";
 import {
   advanceComposerAgentSilenceClock,
   COMPOSER_FLOATING_LOADING_DELAY_MS,
@@ -171,6 +185,7 @@ import {
   buildThreadRunProjectionViewModel,
   collapseConsecutiveThinkingTimelineItems,
   filterProjectionTimelineForDetailFeed,
+  isInterruptedProjectionOutput,
   isProjectionRequestActive,
   isProjectionSubagentPromptItem,
   isProjectionUserPromptItem,
@@ -203,6 +218,7 @@ import {
 import { i18n } from "./i18n";
 import { ICON_SIZE, ICON_STROKE } from "./icon-metrics";
 import { ImageLightbox } from "./image-lightbox";
+import { MediaArtifactPreview } from "./MediaArtifactPreview";
 import { PromptImageContext, PromptImageLightbox } from "./prompt-image-lightbox";
 import { createImageObjectUrlFromBase64, revokeImageObjectUrl } from "./image-object-url";
 import { imageViewAnalysisPanel } from "./image-view-analysis-panel";
@@ -229,7 +245,7 @@ import {
   thinkingModeDefaultExpanded,
 } from "./thinking-display-preferences";
 import { resolveToolWritingIndicator, resolveToolWritingLabel } from "./tool-writing-indicator";
-import { UserPromptBodyContent } from "./UserPromptBodyContent";
+import { MarkdownContent } from "./MarkdownContent";
 import { WorkspaceChangesCard } from "./WorkspaceChangesCard";
 
 type ForkMessageHandler = (input: {
@@ -393,7 +409,11 @@ function MessageForkButton({
             .finally(() => setSaving(false));
         }}
       >
-        {saving ? <LoaderCircle size={13} className="spin" /> : <GitFork size={13} />}
+        {saving ? (
+          <LoaderCircle size={16} strokeWidth={1.75} className="spin" aria-hidden />
+        ) : (
+          <GitFork size={16} strokeWidth={1.75} aria-hidden />
+        )}
       </button>
       {error ? (
         <span role="alert" className="run-log-user-prompt-edit-error">
@@ -457,7 +477,7 @@ function RunLogMessageMeta({
           aria-label={i18n.t("activity.rewind")}
           title={i18n.t("activity.rewindTitle")}
         >
-          <Reply size={13} />
+          <Reply size={16} strokeWidth={1.75} aria-hidden />
         </button>
       ) : null}
       {editUserMessage ? (
@@ -473,7 +493,7 @@ function RunLogMessageMeta({
           })}
           disabled={editUserMessage.disabled}
         >
-          <Pencil size={13} />
+          <Pencil size={16} strokeWidth={1.75} aria-hidden />
         </button>
       ) : null}
       {canCopy ? (
@@ -484,7 +504,7 @@ function RunLogMessageMeta({
           aria-label={i18n.t("activity.copyMessage")}
           title={i18n.t("activity.copyMessage")}
         >
-          <Copy size={13} />
+          <Copy size={16} strokeWidth={1.75} aria-hidden />
         </button>
       ) : null}
       {readAloud ? <ReadAloudButton {...readAloud} /> : null}
@@ -641,7 +661,7 @@ function resolveTurnFinalSummaryItemIds(
       commitTurn();
       continue;
     }
-    if (entry.item.eventType !== "message.final") {
+    if (entry.item.eventType !== "message.final" || isInterruptedProjectionOutput(entry.item)) {
       continue;
     }
     const block = projectionItemToDetailBlock(entry.item);
@@ -676,6 +696,10 @@ export interface ActivityLogViewProps {
   context?: ThreadContextSnapshot;
   billing?: ThreadBillingSnapshot;
   conversationV2?: ConversationV2RendererState;
+  userMessageLabels?: Readonly<Record<string, string>> | undefined;
+  showQueuedUserMessages?: boolean | undefined;
+  /** Host-provided status for the current conversation's live Feed row. */
+  liveActivityLabel?: string;
   /** The host's projection of the same V2 state, shared with its navigator/panels. */
   conversationV2Projection?: ThreadRunProjectionSnapshot;
   agentDisplayNames?: RuntimeAgentDisplayNames;
@@ -710,6 +734,8 @@ export interface ActivityLogViewProps {
 function conversationV2MessageToTimelineItem(
   message: ConversationMessage,
   at: string,
+  requestId?: string,
+  userMessageLabel?: string,
 ): ThreadRunProjectionTimelineItem {
   const isThinking = message.channel === "thinking";
   // A subagent's narration belongs to that agent's transcript, not to the main
@@ -727,6 +753,7 @@ function conversationV2MessageToTimelineItem(
   const threadFailureType =
     isNotice && isThreadFailureNoticeType(message.providerRole) ? message.providerRole : undefined;
   const isDiagnostic = message.role === "system" && message.channel === "commentary";
+  const isRetryNotice = isDiagnostic && message.providerRole === "request.retry_scheduled";
   return {
     id: `conversation-v2:${message.messageId}`,
     sequence: message.createdSeq,
@@ -734,25 +761,28 @@ function conversationV2MessageToTimelineItem(
       ? "thread.status"
       : isNotice
         ? "api.error"
-        : isDiagnostic
-          ? "diagnostic"
-          : isThinking
-            ? message.status === "streaming"
-              ? "thinking.delta"
-              : "thinking.final"
-            : message.status === "streaming"
-              ? "message.delta"
-              : "message.final",
+        : isRetryNotice
+          ? "request.retry_scheduled"
+          : isDiagnostic
+            ? "diagnostic"
+            : isThinking
+              ? message.status === "streaming"
+                ? "thinking.delta"
+                : "thinking.final"
+              : message.status === "streaming"
+                ? "message.delta"
+                : "message.final",
     scope: "main",
     // The Feed asks the row's role who wrote it (`role === "main"` marks a turn's
     // final output) and normalizing it to the channel role left V2 unable to answer.
     // The provider's own label is carried on the row; the channel role is the fallback
     // for rows written before it was recorded.
-    role: threadFailureType
+    role: threadFailureType || isRetryNotice
       ? "system"
       : normalizeAgentRole(message.providerRole?.trim() || (isThinking ? "thinking" : message.role)),
     ...(agentId ? { agentId } : {}),
     ...(message.runId ? { runAttemptId: message.runId } : {}),
+    ...(requestId ? { requestId } : {}),
     streamKey: message.messageId,
     text: message.body,
     summary: message.body,
@@ -761,6 +791,8 @@ function conversationV2MessageToTimelineItem(
     at,
     metadata: {
       conversationV2MessageId: message.messageId,
+      conversationV2ConversationId: message.conversationId,
+      ...(isRetryNotice && message.retryAt ? { retryAt: message.retryAt } : {}),
       ...(isThinking && message.startedAt ? { thinkingStartedAt: message.startedAt } : {}),
       conversationV2TurnId: message.turnId,
       conversationV2VersionSeq: message.versionSeq,
@@ -768,6 +800,10 @@ function conversationV2MessageToTimelineItem(
       conversationV2Channel: message.channel,
       conversationV2Status: message.status,
       ...(message.origin ? { messageOrigin: message.origin } : {}),
+      ...(userMessageLabel ? { userMessageLabel } : {}),
+      ...(isRetryNotice
+        ? { liveType: "request.retry_scheduled", activityOrigin: "sdk.api_retry", willRetry: true }
+        : {}),
       ...(threadFailureType
         ? {
             liveType: threadFailureType,
@@ -939,17 +975,29 @@ export function buildConversationV2OnlyProjection(
     | "historyRevision"
   >,
   thread?: Pick<ThreadSummary, "createdAt" | "status">,
+  options?: Pick<ActivityLogViewProps, "userMessageLabels" | "showQueuedUserMessages">,
 ): ThreadRunProjectionSnapshot {
   const at = thread?.createdAt ?? "1970-01-01T00:00:00.000Z";
   const runs = [...conversationV2.runs.values()].sort((left, right) => left.versionSeq - right.versionSeq);
-  const attempts: ThreadRunProjectionAttempt[] = runs.map((run) => ({
-    attemptId: run.runId,
-    phase: "execution",
-    retryIndex: run.retryOfRunId ? 1 : 0,
-    status: conversationV2RunStatusToAttemptStatus(run.status),
-    startedAt: run.startedAt ?? at,
-    ...(run.endedAt ? { endedAt: run.endedAt } : {}),
-  }));
+  const attempts: ThreadRunProjectionAttempt[] = runs.map((run) => {
+    // Mori uses the command id for both the opening prompt and its run. Older
+    // Mori turns acknowledged the prompt after run.started, so the Feed also
+    // needs the prompt identity to place the heading.
+    const openingPrompt = run.runId.startsWith("mori-run-")
+      ? conversationV2.messages.get(`mori-user-${run.runId.slice("mori-run-".length)}`)
+      : undefined;
+    return {
+      attemptId: run.runId,
+      phase: "execution",
+      retryIndex: run.retryOfRunId ? 1 : 0,
+      status: conversationV2RunStatusToAttemptStatus(run.status),
+      startedAt: run.startedAt ?? at,
+      ...(run.endedAt ? { endedAt: run.endedAt } : {}),
+      ...(openingPrompt?.role === "user" && openingPrompt.status === "final" && openingPrompt.turnId === run.turnId
+        ? { openingPromptMessageId: openingPrompt.messageId }
+        : {}),
+    };
+  });
   const attemptById = new Map(attempts.map((attempt) => [attempt.attemptId, attempt]));
 
   const sortedTools = [...conversationV2.tools.values()].sort(
@@ -998,12 +1046,17 @@ export function buildConversationV2OnlyProjection(
     // `message.accepted` is the durable acknowledgement of a user send. The
     // queue panel owns this row until the runtime finalizes it; otherwise the
     // same prompt would be rendered twice.
-    if (isQueuedConversationV2UserMessage(message)) {
+    if (isQueuedConversationV2UserMessage(message) && !options?.showQueuedUserMessages) {
       continue;
     }
     const ownerAgentId = message.agentId?.trim();
     const agentId = ownerAgentId && cardAgentIds.has(ownerAgentId) ? ownerAgentId : undefined;
-    const item = conversationV2MessageToTimelineItem(message, message.occurredAt ?? at);
+    const item = conversationV2MessageToTimelineItem(
+      message,
+      message.occurredAt ?? at,
+      conversationV2.projectionExtras?.answerRequestIds?.[message.messageId],
+      options?.userMessageLabels?.[message.messageId],
+    );
     if (!agentId) {
       mainTimeline.push(item);
       continue;
@@ -1301,9 +1354,33 @@ function conversationV2ToolValue(
   return isRecord(value) ? value : undefined;
 }
 
+function extractConversationV2ReadableOutput(value: unknown): string | undefined {
+  if (typeof value === "string") {
+    return value.trim() ? value : undefined;
+  }
+  if (Array.isArray(value)) {
+    const parts = value
+      .map((entry) => extractConversationV2ReadableOutput(entry))
+      .filter((part): part is string => Boolean(part));
+    return parts.length > 0 ? parts.join("\n") : undefined;
+  }
+  if (isRecord(value)) {
+    if (value.type === "content" && "content" in value) {
+      return extractConversationV2ReadableOutput(value.content);
+    }
+    if (typeof value.text === "string" && value.text.trim()) {
+      return value.text;
+    }
+    if (typeof value.output === "string" && value.output.trim()) {
+      return value.output;
+    }
+  }
+  return undefined;
+}
+
 function conversationV2ToolPreview(value: unknown): string | undefined {
   if (value === undefined || value === null) return undefined;
-  const text = typeof value === "string" ? value : JSON.stringify(value);
+  const text = extractConversationV2ReadableOutput(value) ?? (typeof value === "string" ? value : JSON.stringify(value));
   if (!text?.trim()) return undefined;
   return text.length <= 4000 ? text : `${text.slice(0, 4000)}…`;
 }
@@ -1316,16 +1393,22 @@ function conversationV2ToolPresentation(tool: ConversationToolCall): {
   const values = conversationV2ToolInputRecord(tool);
   const detail = conversationV2ToolText(values, [
     "command",
+    "CommandLine",
     "cmd",
     "script",
     "file_path",
     "filePath",
     "path",
+    "Path",
     "query",
+    "Query",
     "url",
+    "Url",
     "pattern",
+    "Pattern",
     "detail",
     "description",
+    "toolSummary",
   ]);
   const outputPreview = conversationV2ToolPreview(tool.output);
   const presentation: Record<string, unknown> = {
@@ -1335,8 +1418,12 @@ function conversationV2ToolPresentation(tool: ConversationToolCall): {
   if (detail) presentation.detail = detail;
   if (outputPreview) presentation.outputPreview = outputPreview;
 
-  const description = conversationV2ToolText(values, ["description"]);
+  const description = conversationV2ToolText(values, ["description", "toolSummary"]);
   if (description) presentation.description = description;
+  const subagentConversationId =
+    conversationV2ToolText(values, ["subagentConversationId"]) ??
+    parseAcpSubagentForwardedToolCallId(tool.toolCallId)?.subagentConversationId;
+  if (subagentConversationId) presentation.subagentConversationId = subagentConversationId;
   for (const key of [
     "imageDisplay",
     "htmlHost",
@@ -1931,11 +2018,14 @@ export const ActivityLogView = memo(function ActivityLogView(props: ActivityLogV
       props.conversationV2
         ? reconcileActivityProjectionThreadStatus(
             props.conversationV2Projection ??
-              buildConversationV2OnlyProjection(props.conversationV2, props.thread),
+              buildConversationV2OnlyProjection(props.conversationV2, props.thread, {
+                userMessageLabels: props.userMessageLabels,
+                showQueuedUserMessages: props.showQueuedUserMessages,
+              }),
             props.thread,
           )
         : undefined,
-    [props.conversationV2, props.conversationV2Projection, props.thread?.createdAt, props.thread?.status],
+    [props.conversationV2, props.conversationV2Projection, props.thread?.createdAt, props.thread?.status, props.userMessageLabels, props.showQueuedUserMessages],
   );
   if (!projection?.sourceEventCount) {
     if (props.thread?.prompt && !isThreadStoppedForFinalSummary(props.thread.status)) {
@@ -2005,6 +2095,7 @@ export const ActivityLogView = memo(function ActivityLogView(props: ActivityLogV
         onFeedEndAnchorChange: props.onFeedEndAnchorChange,
       })}
       feedUserDetached={props.feedUserDetached ?? false}
+      {...(props.liveActivityLabel && { liveActivityLabel: props.liveActivityLabel })}
       {...(props.onLoadProjectionDetail && {
         onLoadProjectionDetail: props.onLoadProjectionDetail,
       })}
@@ -2036,6 +2127,7 @@ function ConversationV2ProjectionActivityLogViewImpl({
   onComposerAgentSilenceChange,
   onFeedEndAnchorChange,
   feedUserDetached = false,
+  liveActivityLabel,
   agentDisplayNames,
   agentThemes,
   onLoadProjectionDetail,
@@ -2067,6 +2159,7 @@ function ConversationV2ProjectionActivityLogViewImpl({
   onComposerAgentSilenceChange?: (silent: boolean) => void;
   onFeedEndAnchorChange?: (endAnchored: boolean) => void;
   feedUserDetached?: boolean;
+  liveActivityLabel?: string;
   thinkingDisplayMode?: ThinkingDisplayMode;
 }) {
   useTranslation();
@@ -2087,23 +2180,41 @@ function ConversationV2ProjectionActivityLogViewImpl({
     return i18n.t(label.key, label.params);
   }, [toolWritingIndicator, i18n]);
   const resolvedThinkingDisplayMode = thinkingDisplayMode ?? readStoredThinkingDisplayPreferences().mode;
+  const [reconcileFeedEntries] = useState(createFeedEntryIdentityReconciler);
+  const [reconcileFeedSections] = useState(createFeedSectionIdentityReconciler);
   const viewModel = useMemo(
-    () =>
-      buildThreadRunProjectionViewModel(
+    () => {
+      const model = buildThreadRunProjectionViewModel(
         projection,
         thread ? { id: thread.id, prompt: thread.prompt } : undefined,
         {
           agentDisplayNames,
           thinkingDisplayMode: resolvedThinkingDisplayMode,
         },
-      ),
-    [agentDisplayNames, projection, resolvedThinkingDisplayMode, thread?.id, thread?.prompt],
+      );
+      return {...model,mainFeedEntries:reconcileFeedEntries(model.mainFeedEntries)};
+    },
+    [agentDisplayNames, projection, resolvedThinkingDisplayMode, thread?.id, thread?.prompt, reconcileFeedEntries],
   );
   const showThreadPrompt = viewModel.showThreadPrompt;
   const feedSections = useMemo(
-    () => buildThreadRunTurnFeedSections(viewModel.mainFeedEntries, projection),
-    [projection, viewModel.mainFeedEntries],
+    () => reconcileFeedSections(buildThreadRunTurnFeedSections(viewModel.mainFeedEntries, projection)),
+    [projection, viewModel.mainFeedEntries, reconcileFeedSections],
   );
+  const [expandedTurns, setExpandedTurns] = useState<ReadonlySet<string>>(() => new Set());
+  // A mid-turn attempt is rendered as several visible sections. Expansion belongs
+  // to the section key, otherwise opening a later segment also reveals earlier
+  // tools that sit above the inserted user prompt.
+  const turnExpansionKey = (sectionKey: string) => `${projection.thread.threadId}:${sectionKey}`;
+  const setTurnExpanded = (sectionKey: string, expanded: boolean) => {
+    const key = turnExpansionKey(sectionKey);
+    setExpandedTurns((previous) => {
+      const next = new Set(previous);
+      if (expanded) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+  };
   // Late output can sort last in the raw timeline but render inside an earlier turn.
   // Live status must follow the same order as the sections the reader actually sees.
   const orderedFeedEntries = useMemo(
@@ -2115,14 +2226,16 @@ function ConversationV2ProjectionActivityLogViewImpl({
     [feedSections],
   );
   const paceTargetKey = useMemo(() => resolveFeedPaceTargetKey(feedSections), [feedSections]);
+  const codexLoginThread = Boolean(thread && isCodexAuthThread(thread));
   const retryTargets = useMemo(
     () =>
       buildRequestFailureRetryTargets({
         items: projection.timeline,
         ...(thread?.coreKind && { coreKind: thread.coreKind }),
         threadStatus: thread?.status ?? projection.thread.status,
+        codexLogin: codexLoginThread,
       }),
-    [projection.timeline, projection.thread.status, thread?.coreKind, thread?.status],
+    [codexLoginThread, projection.timeline, projection.thread.status, thread?.coreKind, thread?.status],
   );
   const allowUserMessageRewrite = supportsHistoryRewrite(thread?.coreKind);
   const forkStatus = thread?.status ?? projection.thread.status;
@@ -2358,9 +2471,11 @@ function ConversationV2ProjectionActivityLogViewImpl({
   */
   const activeTailVisible =
     conversationActive &&
-    (waitingThinkingVisible || Boolean(toolWritingIndicator) || Boolean(thread?.cancelling)) &&
     !runningContextCompactionVisible &&
-    (writingTakesLiveSlot || thinkingTakesLiveSlot || (!runningToolVisible && !latestContentIsToolGroup));
+    (liveActivityLabel
+      ? !runningToolVisible
+      : (waitingThinkingVisible || Boolean(toolWritingIndicator) || Boolean(thread?.cancelling)) &&
+        (writingTakesLiveSlot || thinkingTakesLiveSlot || (!runningToolVisible && !latestContentIsToolGroup)));
   // The live tail is a row of the Feed, not decoration appended after it. The
   // virtualizer keeps the bottom pinned only for geometry it measures, so a tail
   // rendered outside the window pushes the newest output out of view.
@@ -2439,21 +2554,32 @@ function ConversationV2ProjectionActivityLogViewImpl({
       return (
         <ProjectionTurnFeedSection
           section={section}
+          expanded={expandedTurns.has(turnExpansionKey(section.key))}
+          onExpandedChange={(expanded) => {
+            setTurnExpanded(section.key, expanded);
+            // Keep detail hydration at the section owner as well as inside the
+            // disclosure component. The final answer belongs to the skeleton,
+            // so the disclosure can be mounted with no process rows at all;
+            // in that case the child has no local content transition to use as
+            // a reliable hydration trigger.
+            if (expanded && onLoadProjectionDetail) {
+              void onLoadProjectionDetail("turn", section.attempt.attemptId).catch((error) => {
+                console.warn("[eco] Feed turn detail load failed:", error);
+              });
+            }
+          }}
           {...sharedSectionProps}
           stopping={Boolean(thread?.cancelling)}
         />
       );
     }
     if (section.kind === "active-tail") {
+      const label = liveActivityLabel ?? toolWritingLabel ?? liveReasoningStageLabel;
       return (
         <RunLogActiveTail
           stopping={Boolean(thread?.cancelling)}
-          writing={Boolean(toolWritingLabel)}
-          {...(toolWritingLabel
-            ? { label: toolWritingLabel }
-            : liveReasoningStageLabel
-              ? { label: liveReasoningStageLabel }
-              : {})}
+          spinner={Boolean(liveActivityLabel || toolWritingLabel)}
+          {...(label && { label })}
         />
       );
     }
@@ -2507,7 +2633,13 @@ function ConversationV2ProjectionActivityLogViewImpl({
               </>
             ) : (
               renderedFeedSections.map((section, index) => (
-                <div key={section.key} className="run-log-virtual-row" data-index={index}>
+                <div
+                  key={section.key}
+                  className="run-log-virtual-row"
+                  data-index={index}
+                  data-feed-section-key={section.key}
+                  data-previous-section-kind={renderedFeedSections[index - 1]?.kind}
+                >
                   {renderFeedSection(index)}
                 </div>
               ))
@@ -2560,9 +2692,13 @@ type ProjectionFeedEntrySharedProps = {
 
 function ProjectionTurnFeedSection({
   section,
+  expanded,
+  onExpandedChange,
   ...entryProps
 }: ProjectionFeedEntrySharedProps & {
   section: Extract<ThreadRunTurnFeedSection, { kind: "turn" }>;
+  expanded: boolean;
+  onExpandedChange: (expanded: boolean) => void;
 }) {
   const requestSpansById = entryProps.requestSpansById;
   const deferReasoningStageTip = Boolean(entryProps.deferReasoningStageTip);
@@ -2589,7 +2725,9 @@ function ProjectionTurnFeedSection({
     <RunLogTurnSection
       turnKey={section.key}
       running={section.running}
-      showHeading={!section.running || !section.continuation}
+      continuation={Boolean(section.continuation)}
+      expanded={expanded}
+      onExpandedChange={onExpandedChange}
       stopping={Boolean(entryProps.stopping) && section.running}
       status={section.attempt.status}
       startedAt={section.attempt.startedAt}
@@ -2617,7 +2755,9 @@ function ProjectionTurnFeedSection({
 function RunLogTurnSection({
   turnKey,
   running,
-  showHeading = true,
+  continuation = false,
+  expanded: controlledExpanded,
+  onExpandedChange,
   stopping = false,
   status,
   startedAt,
@@ -2633,7 +2773,9 @@ function RunLogTurnSection({
 }: {
   turnKey: string;
   running: boolean;
-  showHeading?: boolean;
+  continuation?: boolean;
+  expanded?: boolean;
+  onExpandedChange?: (expanded: boolean) => void;
   stopping?: boolean;
   status?: ThreadRunProjectionAttempt["status"];
   startedAt: string;
@@ -2649,14 +2791,19 @@ function RunLogTurnSection({
 }) {
   const onLayoutChange = useActivityFeedLayoutChange();
   const [userExpanded, setExpanded] = useState(false);
-  const expanded = running || userExpanded;
+  const expanded = running || (controlledExpanded ?? userExpanded);
   const [animateExpansion, setAnimateExpansion] = useState(false);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | undefined>();
   const [detailLoadedLocally, setDetailLoadedLocally] = useState(false);
-  const measuredDurationMs = useTurnDurationMs(startedAt, endedAt, running);
+  // Only the first segment owns the attempt's status and timer. Once the run
+  // settles, each continuation can disclose its own process rows.
+  const showHeading = !continuation || (!running && !processEmpty);
+  const measuredDurationMs = useTurnDurationMs(startedAt, endedAt, running && !continuation);
   const durationMs = Math.max(measuredDurationMs, projectedDurationMs);
-  const headingLabel = formatRunLogTurnHeading(running, status, durationMs, stopping);
+  const headingLabel = continuation
+    ? i18n.t("activity.process")
+    : formatRunLogTurnHeading(running, status, durationMs, stopping);
   const contentId = `turn-process-${turnKey.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
 
   useLayoutEffect(() => {
@@ -2696,7 +2843,12 @@ function RunLogTurnSection({
             setAnimateExpansion(true);
             const nextExpanded = !expanded;
             setExpanded(nextExpanded);
-            if (nextExpanded && onLoadDetail && !detailLoading && !detailLoaded && !detailLoadedLocally) {
+            onExpandedChange?.(nextExpanded);
+            // The final answer is part of the Feed skeleton, so `detailLoaded`
+            // can be true even when the collapsed process/tool detail has never
+            // been read. Only the local detail flag proves that this turn has
+            // already completed its lazy hydration.
+            if (nextExpanded && onLoadDetail && !detailLoading && !detailLoadedLocally) {
               setDetailError(undefined);
               setDetailLoading(true);
               void onLoadDetail()
@@ -2797,27 +2949,6 @@ function formatStoppedTurnDuration(durationMs: number): string {
     .replace(/(\d+)s\b/g, "$1秒");
 }
 
-function useTurnDurationMs(startedAt: string, endedAt: string | undefined, running: boolean): number {
-  const resolve = useCallback(() => {
-    const startMs = Date.parse(startedAt);
-    const endMs = endedAt ? Date.parse(endedAt) : Date.now();
-    return Number.isFinite(startMs) && Number.isFinite(endMs) ? Math.max(0, endMs - startMs) : 0;
-  }, [endedAt, startedAt]);
-  const [durationMs, setDurationMs] = useState(resolve);
-
-  useEffect(() => {
-    const update = () => {
-      const next = resolve();
-      setDurationMs((current) => (current === next ? current : next));
-    };
-    update();
-    if (!running) return;
-    const timer = setInterval(update, LIVE_DURATION_TICK_MS);
-    return () => clearInterval(timer);
-  }, [resolve, running]);
-
-  return durationMs;
-}
 
 export function resolveActiveSubagentDurationMs(
   startedAt: string,
@@ -2941,7 +3072,11 @@ function readProjectionToolUseId(item: ThreadRunProjectionTimelineItem): string 
   return undefined;
 }
 
-function ProjectionMainFeedEntry({
+function ProjectionMainFeedEntry(props: Parameters<typeof ProjectionMainFeedEntryContent>[0]) {
+  return <div data-feed-entry-key={props.entry.key} data-feed-entity-keys={JSON.stringify(feedEntryEntityKeys(props.entry))} style={{display:"contents"}}><ProjectionMainFeedEntryContent {...props} /></div>;
+}
+
+function ProjectionMainFeedEntryContent({
   entry,
   requestSpansById,
   finalSummaryItemIds,
@@ -3108,22 +3243,10 @@ export function ProjectionToolGroupEntry({
     [displayClock, entry.entries],
   );
   const { summary, lifecycle, remainingMs } = display;
-  // The live elapsed display derives from the running tool's own start time — the row's
-  // event/insertion timestamp (occurredAt on V2 rows, the tool.started insert otherwise).
-  // The group's `at` (its first child) is the same instant for a single running tool.
-  const runningStartedAt = useMemo(() => {
-    for (let index = entry.entries.length - 1; index >= 0; index -= 1) {
-      const child = entry.entries[index];
-      if (!child) {
-        continue;
-      }
-      const block = projectionItemToDetailBlock(child.item);
-      if (block?.kind === "action" && block.lifecycle === "running" && block.startedAt) {
-        return block.startedAt;
-      }
-    }
-    return entry.at;
-  }, [entry]);
+  const runningStartedAt = useMemo(
+    () => resolveToolGroupRunningStartedAt(entry.entries, entry.at),
+    [entry],
+  );
   const runningElapsedMs = useTurnDurationMs(runningStartedAt, undefined, lifecycle === "running");
   const { topLevel, nestedByParent } = useMemo(
     () => partitionCodemodeToolGroupChildren(entry.entries),
@@ -3311,25 +3434,61 @@ function readSettledToolDurationMs(item: ThreadRunProjectionTimelineItem): numbe
     : undefined;
 }
 
+/**
+ * Live elapsed anchor for a running tool group: pick the earliest running child's
+ * `startedAt` so overlapping concurrent tools keep the elapsed timer monotonic instead
+ * of jumping backwards whenever a newer sibling starts.
+ */
+export function resolveToolGroupRunningStartedAt(
+  entries: readonly ToolGroupChildEntry[],
+  fallbackAt: string,
+): string {
+  const { topLevel } = partitionCodemodeToolGroupChildren(entries);
+  let earliestStartedAt: string | undefined;
+  let earliestMs = Number.POSITIVE_INFINITY;
+  for (const child of topLevel) {
+    const block = projectionItemToDetailBlock(child.item);
+    if (block?.kind !== "action" || block.lifecycle !== "running" || !block.startedAt) {
+      continue;
+    }
+    const parsedMs = Date.parse(block.startedAt);
+    if (Number.isFinite(parsedMs)) {
+      if (parsedMs < earliestMs) {
+        earliestMs = parsedMs;
+        earliestStartedAt = block.startedAt;
+      }
+    } else if (!earliestStartedAt) {
+      earliestStartedAt = block.startedAt;
+    }
+  }
+  return earliestStartedAt ?? fallbackAt;
+}
+
 /** Label shown while a settled group still presents its minimum "running" window. */
 function resolveToolGroupRunningLabel(
   entries: readonly (ThreadRunProjectionTimelineFeedEntry | ThreadRunProjectionAgentEchoFeedEntry)[],
 ): { label: string; icon: ActivityActionIcon } | undefined {
-  for (let index = entries.length - 1; index >= 0; index -= 1) {
-    const child = entries[index];
-    if (!child) {
-      continue;
-    }
+  const actionBlocks: Array<Extract<ActivityDetailBlock, { kind: "action" }>> = [];
+  for (const child of entries) {
     const block = projectionItemToDetailBlock(child.item);
-    if (block?.kind !== "action") {
-      continue;
+    if (block?.kind === "action") {
+      actionBlocks.push(block);
     }
-    return { label: formatBlockActionLine(block, "running"), icon: block.icon };
   }
-  return undefined;
+  if (actionBlocks.length === 0) {
+    return undefined;
+  }
+  if (actionBlocks.length === 1 && actionBlocks[0]) {
+    return { label: formatBlockActionLine(actionBlocks[0], "running"), icon: actionBlocks[0].icon };
+  }
+  return summarizeRunningActionBlocks(actionBlocks);
 }
 
-function ProjectionToolGroupChildEntry({
+function ProjectionToolGroupChildEntry(props: Parameters<typeof ProjectionToolGroupChildEntryContent>[0]) {
+  return <div data-feed-entry-key={props.entry.key} data-feed-entity-keys={JSON.stringify(feedEntryEntityKeys(props.entry))} style={{display:"contents"}}><ProjectionToolGroupChildEntryContent {...props} /></div>;
+}
+
+function ProjectionToolGroupChildEntryContent({
   entry,
   requestSpansById,
   nestedChildren,
@@ -3442,6 +3601,13 @@ function ProjectionToolGroupBashChild({
       : formatToolGroupChildDetail(block);
   const lifecycle = block.kind === "tool-failed" ? "failed" : block.lifecycle;
   const icon = block.kind === "tool-failed" ? iconForToolName(block.tool) : block.icon;
+  const startedAt = block.kind === "action" ? block.startedAt : undefined;
+  const runningElapsedMs = useTurnDurationMs(
+    startedAt ?? "",
+    undefined,
+    startedAt !== undefined && lifecycle === "running",
+  );
+  const subagentConversationId = block.subagentConversationId;
 
   return (
     <div className={`run-log-tool-group-child${expanded ? " is-expanded" : ""}`}>
@@ -3469,10 +3635,23 @@ function ProjectionToolGroupBashChild({
         }}
         aria-expanded={hasDetails ? expanded : undefined}
       >
-        <RunLogActionIcon icon={icon} />
+        <RunLogActionIcon icon={icon} {...(lifecycle && { lifecycle })} />
+        {subagentConversationId ? (
+          <span
+            className="run-log-subagent-origin-badge"
+            title={i18n.t("activity.subagentOriginTitle", { id: subagentConversationId })}
+          >
+            {i18n.t("activity.subagentOriginTag", {
+              id: formatShortSubagentConversationId(subagentConversationId),
+            })}
+          </span>
+        ) : null}
         <span className="run-log-tool-group-summary">
           {lifecycle === "running" ? <ShimmerText>{summary}</ShimmerText> : summary}
         </span>
+        {lifecycle === "running" && runningElapsedMs > TOOL_ELAPSED_MIN_VISIBLE_MS ? (
+          <span className="run-log-tool-group-elapsed">{formatDuration(runningElapsedMs)}</span>
+        ) : null}
         {lifecycle === "failed" ? (
           <span className="run-log-tool-status-dot" title={i18n.t("activity.incomplete")} aria-hidden />
         ) : null}
@@ -3781,19 +3960,18 @@ function summarizeActionBlocks(blocks: readonly ToolGroupDetailBlock[]): {
     }
   }
 
-  let runningBlock: Extract<ActivityDetailBlock, { kind: "action" }> | undefined;
-  for (let index = blocks.length - 1; index >= 0; index -= 1) {
-    const block = blocks[index];
-    if (block?.kind === "action" && block.lifecycle === "running") {
-      runningBlock = block;
-      break;
-    }
-  }
-  if (runningBlock) {
+  const runningBlocks = blocks.filter(
+    (block): block is Extract<ActivityDetailBlock, { kind: "action" }> =>
+      block.kind === "action" && block.lifecycle === "running",
+  );
+  if (runningBlocks.length === 1 && runningBlocks[0]) {
     return {
-      label: formatBlockActionLine(runningBlock, "running"),
-      icon: runningBlock.icon,
+      label: formatBlockActionLine(runningBlocks[0], "running"),
+      icon: runningBlocks[0].icon,
     };
+  }
+  if (runningBlocks.length > 1) {
+    return summarizeRunningActionBlocks(runningBlocks);
   }
   if (actionBlocks.length === 1 && actionBlocks[0] && failedBlocks.length === 0) {
     return (
@@ -3921,8 +4099,40 @@ function summarizeSingleCommandGroupHeader(
   };
 }
 
-function formatToolGroupChildDetail(block: Extract<ActivityDetailBlock, { kind: "action" }>): string {
-  return formatBlockActionLine(block, "done");
+function summarizeRunningActionBlocks(
+  runningBlocks: readonly Extract<ActivityDetailBlock, { kind: "action" }>[],
+): { label: string; icon: ActivityActionIcon } {
+  const fileBucketKeys = new Map<ActionGroupBucket, Set<string>>();
+  const items: ResolvedAction[] = [];
+  for (const block of runningBlocks) {
+    const action = resolveBlockAction(block);
+    if (
+      action.bucket === "readFiles" ||
+      action.bucket === "writtenFiles" ||
+      action.bucket === "editedFiles"
+    ) {
+      const targetKey = actionBlockTargetKey(block);
+      if (targetKey) {
+        let seen = fileBucketKeys.get(action.bucket);
+        if (!seen) {
+          seen = new Set();
+          fileBucketKeys.set(action.bucket, seen);
+        }
+        if (seen.has(targetKey)) {
+          continue;
+        }
+        seen.add(targetKey);
+      }
+    }
+    items.push(action);
+  }
+  return summarizeRunningActionGroup(items, translateActionKind);
+}
+
+export function formatToolGroupChildDetail(block: Extract<ActivityDetailBlock, { kind: "action" }>): string {
+  const phase =
+    block.lifecycle === "running" || block.lifecycle === "approval-pending" ? "running" : "done";
+  return formatBlockActionLine(block, phase);
 }
 
 function summarizeFailedTool(
@@ -3992,14 +4202,16 @@ function resolveActionBlocksLifecycle(
     .filter((block): block is Extract<ActivityDetailBlock, { kind: "action" }> => block.kind === "action")
     .map((block) => block.lifecycle)
     .filter((value): value is ToolActionLifecycle => Boolean(value));
-  if (lifecycles.includes("failed")) {
-    return "failed";
-  }
+  // Active calls win over already-failed siblings so concurrent batches keep their
+  // shimmer and live elapsed timer until all running tools have settled.
   if (lifecycles.includes("running")) {
     return "running";
   }
   if (lifecycles.includes("approval-pending")) {
     return "approval-pending";
+  }
+  if (lifecycles.includes("failed")) {
+    return "failed";
   }
   if (lifecycles.includes("approval-rejected")) {
     return "approval-rejected";
@@ -4121,7 +4333,7 @@ function resolveSubagentTurnFinalResult(
 ): SubagentDetailFeedEntry | undefined {
   for (let index = entries.length - 1; index >= 0; index -= 1) {
     const entry = entries[index];
-    if (!entry || entry.item.eventType !== "message.final") {
+    if (!entry || entry.item.eventType !== "message.final" || isInterruptedProjectionOutput(entry.item)) {
       continue;
     }
     const block = projectionItemToDetailBlock(entry.item);
@@ -4163,24 +4375,6 @@ function projectionRequestSpanRenderSignature(span?: ProjectionRequestSpan): str
     span.pendingThinkingSince ?? "",
     span.pendingThinkingMessageId ?? "",
   ].join(":");
-}
-
-function projectionTimelineItemRenderSignature(item: ThreadRunProjectionTimelineItem): string {
-  return (
-    JSON.stringify([
-      item.id,
-      item.sequence,
-      item.eventType,
-      item.scope,
-      item.role ?? "",
-      item.agentId ?? "",
-      item.requestId ?? "",
-      item.streamKey ?? "",
-      item.at,
-      item.text,
-      item.metadata ?? null,
-    ]) ?? ""
-  );
 }
 
 function projectionSubagentDetailEntrySignature(entry: SubagentDetailFeedEntry): string {
@@ -4946,10 +5140,14 @@ function ProjectionTimelineEntry({
     return wrapRunLogFeedEntry(
       <UserPromptBlock
         text={item.text}
+        deliveryFailed={item.metadata?.conversationV2Status === "failed"}
+        originLabel={typeof item.metadata?.userMessageLabel === "string" ? item.metadata.userMessageLabel : undefined}
         {...(isConversationMessageOrigin(item.metadata?.messageOrigin)
           ? { origin: item.metadata.messageOrigin }
           : {})}
-        images={readPromptImagePreviews(item.metadata)}
+        images={readPromptImagePreviews(item.metadata, true)}
+        imageContextKey={typeof item.metadata?.conversationV2ConversationId === "string"
+          ? `thread:${item.metadata.conversationV2ConversationId}` : undefined}
         anchorId={item.id}
         {...(item.at ? { createdAt: item.at } : {})}
         {...(rewindTarget && { rewindTarget })}
@@ -4981,6 +5179,7 @@ function ProjectionTimelineEntry({
           void onRetryFailedRequest(retryTarget);
         }
       : undefined;
+  const retryLabel = retryTarget?.codexMidTurnPrompt ? i18n.t("thread.codexRetry.now") : undefined;
 
   // Account recovery must remain available even when the failed turn already
   // produced output and cannot use one-click request retry.
@@ -5027,7 +5226,7 @@ function ProjectionTimelineEntry({
     return wrapRunLogFeedEntry(
       <FeedErrorCard
         message={failureMessage}
-        actionLabel={i18n.t("activity.switchAccount")}
+        actionLabel={i18n.t("activity.changeModel")}
         onAction={onSwitchCodexAccount}
       />,
     );
@@ -5096,6 +5295,8 @@ function ProjectionTimelineEntry({
     return wrapRunLogFeedEntry(
       <PhaseBlock
         label={block.label}
+        {...(retryLabel && { retryLabel })}
+        {...(block.retryAt && { retryAt: block.retryAt })}
         {...(block.compaction && { compaction: block.compaction })}
         {...(block.reconnecting && { reconnecting: block.reconnecting })}
         {...(block.reconnectFailed && {
@@ -5119,6 +5320,7 @@ function ProjectionTimelineEntry({
       hideSubagentIdentity={omitIdentity}
       forceActionDetailsExpanded={forceActionDetailsExpanded}
       {...(actionLabelOverride && { actionLabelOverride })}
+      {...(retryLabel && { retryLabel })}
       {...(requestSpan && { requestSpan })}
       {...(onRetry && { onRetry })}
       {...(imageToolUseId &&
@@ -5303,6 +5505,7 @@ function ExpandableMissionText({
 
 function DetailBlock({
   block,
+  retryLabel,
   modelByRole,
   usageByRole,
   hideSubagentIdentity,
@@ -5318,6 +5521,7 @@ function DetailBlock({
   onRetry,
 }: {
   block: ActivityDetailBlock;
+  retryLabel?: string;
   modelByRole?: Record<string, string>;
   usageByRole?: Record<string, ThreadUsageSnapshot>;
   hideSubagentIdentity?: boolean;
@@ -5338,6 +5542,8 @@ function DetailBlock({
     return (
       <PhaseBlock
         label={block.label}
+        {...(retryLabel && { retryLabel })}
+        {...(block.retryAt && { retryAt: block.retryAt })}
         {...(block.compaction && { compaction: block.compaction })}
         {...(block.reconnecting && { reconnecting: block.reconnecting })}
         {...(block.reconnectFailed && {
@@ -5435,6 +5641,9 @@ function DetailBlock({
         {...(actionDetails && { details: actionDetails })}
         {...(block.lifecycle && { lifecycle: block.lifecycle })}
         {...(block.subagent && { subagent: block.subagent })}
+        {...(block.subagentConversationId && {
+          subagentConversationId: block.subagentConversationId,
+        })}
         omitRoleLabel={omitSubagent}
         forceDetailsExpanded={forceActionDetailsExpanded}
         {...(onActionActivate && { onActivate: onActionActivate })}
@@ -5462,6 +5671,7 @@ function DetailBlock({
     return (
       <ApiErrorBlock
         message={block.message}
+        {...(retryLabel && { retryLabel })}
         {...(block.title && { title: block.title })}
         {...(block.statusCode !== undefined && {
           statusCode: block.statusCode,
@@ -5522,6 +5732,8 @@ function DetailBlock({
 
 function PhaseBlock({
   label,
+  retryLabel,
+  retryAt,
   compaction,
   reconnecting,
   reconnectFailed,
@@ -5529,6 +5741,8 @@ function PhaseBlock({
   onRetry,
 }: {
   label: string;
+  retryLabel?: string;
+  retryAt?: string;
   compaction?: Extract<ActivityDetailBlock, { kind: "phase" }>["compaction"];
   reconnecting?: boolean;
   reconnectFailed?: boolean;
@@ -5557,9 +5771,9 @@ function PhaseBlock({
     if (isFailure) {
       return (
         <FeedErrorCard
-          message={label}
+          message={retryAt ? <RetryCountdownLabel label={label} retryAt={retryAt} /> : label}
           {...(reconnectDetail && { detail: reconnectDetail })}
-          {...(onRetry && { actionLabel: i18n.t("common.retry"), onAction: onRetry })}
+          {...(onRetry && { actionLabel: retryLabel ?? i18n.t("common.retry"), onAction: onRetry })}
         />
       );
     }
@@ -5590,9 +5804,19 @@ function PhaseBlock({
     );
   }
   if (onRetry) {
-    return <FeedErrorCard message={label} actionLabel={i18n.t("common.retry")} onAction={onRetry} />;
+    return (
+      <FeedErrorCard
+        message={retryAt ? <RetryCountdownLabel label={label} retryAt={retryAt} /> : label}
+        actionLabel={retryLabel ?? i18n.t("common.retry")}
+        onAction={onRetry}
+      />
+    );
   }
-  return <div className="run-log-phase">{label}</div>;
+  return (
+    <div className="run-log-phase">
+      {retryAt ? <RetryCountdownLabel label={label} retryAt={retryAt} /> : label}
+    </div>
+  );
 }
 
 function isContextCompactionPhaseLabel(label: string): boolean {
@@ -5644,14 +5868,6 @@ function PromptCacheTimelineBlock({
 }) {
   const info = steps.map((step) => step.label).join("\n");
   return <FeedStatusDivider message={narrative} {...(info && { info })} />;
-}
-
-function ShimmerText({ children }: { children: string }) {
-  return (
-    <span className="run-log-shimmer-text" aria-live="polite">
-      {children}
-    </span>
-  );
 }
 
 export function splitThinkingCarouselLines(text: string): string[] {
@@ -5916,13 +6132,12 @@ function isRunningContextCompactionFeedEntry(entry: ThreadRunProjectionMainFeedE
 function RunLogActiveTail({
   stopping = false,
   label,
-  writing = false,
+  spinner = false,
 }: {
   stopping?: boolean;
   /** Live Summary tip label; when waiting without tip, defaults to「正在思考」. */
   label?: string;
-  /** The wait is the model writing a tool call — the tail is about to become a tool row. */
-  writing?: boolean;
+  spinner?: boolean;
 }) {
   // Single WaitingThinkingBlock instance: stopping > tip label > default「正在思考」.
   const statusLabel = stopping ? i18n.t("activity.stopping") : label?.trim() ? label.trim() : undefined;
@@ -5931,7 +6146,7 @@ function RunLogActiveTail({
       <WaitingThinkingBlock
         active
         {...(statusLabel ? { label: statusLabel } : {})}
-        {...(writing && !stopping ? { spinner: true } : {})}
+        spinner={spinner && !stopping}
       />
     </div>
   );
@@ -6193,7 +6408,6 @@ function ThinkingBlock({
         }}
         aria-expanded={hasBody ? isExpanded : undefined}
       >
-        <Sparkles size={14} className="run-log-thinking-icon" aria-hidden />
         <span className="run-log-thinking-summary">
           {activelyStreaming ? <ShimmerText>{baseLabel}</ShimmerText> : baseLabel}
           {durationLabel ? <span className="run-log-thinking-elapsed">{durationLabel}</span> : null}
@@ -6307,10 +6521,48 @@ function UnknownItemBlock({
   );
 }
 
+function UserPromptImage({ image, index, contextKey, onOpen }: {
+  image: PromptImagePreview;
+  index: number;
+  contextKey: string | undefined;
+  onOpen: (image: PromptImagePreview, alt: string, label: string) => void;
+}) {
+  const { t } = useTranslation();
+  const { contentRef, mediaType } = image;
+  const [loaded, setLoaded] = useState<{ contentRef: string; data?: string }>();
+  useEffect(() => {
+    const readChunk = window.eco?.readPromptImageChunk;
+    if (image.data || !contentRef) return;
+    if (!contextKey || !readChunk) {
+      setLoaded({ contentRef });
+      return;
+    }
+    let current = true;
+    void readPromptImageData({ contentRef, mediaType, contextKey, readChunk }).then(
+      ({ data }) => { if (current) setLoaded({ contentRef, data }); },
+      () => { if (current) setLoaded({ contentRef }); },
+    );
+    return () => { current = false; };
+  }, [contentRef, contextKey, image.data, mediaType]);
+  const data = image.data ?? (loaded?.contentRef === contentRef ? loaded?.data : undefined);
+  const alt = t("activity.userImageAlt", { count: index + 1 });
+  const label = t("activity.userImageOpen", { count: index + 1 });
+  return (
+    <button type="button" className="run-log-user-prompt-image" disabled={!data}
+      onClick={() => { if (data) onOpen({ ...image, data }, alt, label); }} aria-label={label}>
+      {data ? <img src={`data:${mediaType};base64,${data}`} alt={alt} loading="lazy" />
+        : <span>{t(loaded?.contentRef === contentRef ? "app.imagePreviewUnavailable" : "common.loading")}</span>}
+    </button>
+  );
+}
+
 function UserPromptBlock({
   text,
+  deliveryFailed = false,
   origin,
+  originLabel,
   images = [],
+  imageContextKey,
   className,
   anchorId,
   createdAt,
@@ -6324,8 +6576,11 @@ function UserPromptBlock({
   allowUserMessageRewrite = false,
 }: {
   text: string;
+  deliveryFailed?: boolean;
   origin?: ConversationMessageOrigin;
+  originLabel?: string | undefined;
   images?: readonly PromptImagePreview[];
+  imageContextKey?: string | undefined;
   className?: string;
   anchorId?: string;
   createdAt?: string;
@@ -6340,6 +6595,7 @@ function UserPromptBlock({
 }) {
   const asyncQuestionReplies = useMemo(() => parseCodexAsyncQuestionReplyText(text), [text]);
   const approvalFeedback = useMemo(() => parseApprovalFeedback(text), [text]);
+  const multiAgentsTask = useMemo(() => parseMultiAgentsTaskPrompt(text), [text]);
   const copyText = approvalFeedback?.feedback ?? (asyncQuestionReplies ? formatCodexAsyncQuestionReplySummary(asyncQuestionReplies) : text);
   const bodyRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -6593,12 +6849,12 @@ function UserPromptBlock({
       className={["run-log-user-prompt", className].filter(Boolean).join(" ")}
       {...(anchorId && { "data-user-message-anchor-id": anchorId })}
     >
-      {origin && (
+      {origin || originLabel ? (
         <span className="run-log-user-prompt-origin">
-          <Clock3 size={12} aria-hidden />
-          {i18n.t("scheduling.messageOrigin")}
+          {origin ? <Clock3 size={12} aria-hidden /> : null}
+          {originLabel ?? i18n.t("scheduling.messageOrigin")}
         </span>
-      )}
+      ) : null}
       {editing ? (
         <div
           className="run-log-user-prompt-edit"
@@ -6715,38 +6971,28 @@ function UserPromptBlock({
             </div>
           </div>
         </div>
+      ) : multiAgentsTask ? (
+        <MultiAgentsTaskPromptCard key={text} task={multiAgentsTask} prompt={text} />
       ) : (
         <div className={contentClassName}>
           <div className="run-log-user-prompt-bubble">
+            {deliveryFailed ? (
+              <div className="run-log-user-prompt-delivery-failed" role="status">
+                <CircleAlert size={14} aria-hidden />
+                {i18n.t("activity.userPromptNotDelivered")}
+              </div>
+            ) : null}
             {images.length > 0 ? (
               <div className="run-log-user-prompt-images">
-                {images.map((image, index) => {
-                  const alt = i18n.t("activity.userImageAlt", {
-                    count: index + 1,
-                  });
-                  const src = `data:${image.mediaType};base64,${image.data}`;
-                  return (
-                    <button
-                      key={image.id}
-                      type="button"
-                      className="run-log-user-prompt-image"
-                      onClick={() =>
-                        setLightboxImage({
-                          image,
-                          alt,
-                          label: i18n.t("activity.userImageOpen", {
-                            count: index + 1,
-                          }),
-                        })
-                      }
-                      aria-label={i18n.t("activity.userImageOpen", {
-                        count: index + 1,
-                      })}
-                    >
-                      <img src={src} alt={alt} loading="lazy" />
-                    </button>
-                  );
-                })}
+                {images.map((image, index) => (
+                  <UserPromptImage
+                    key={image.id}
+                    image={image}
+                    index={index}
+                    contextKey={imageContextKey}
+                    onOpen={(loaded, alt, label) => setLightboxImage({ image: loaded, alt, label })}
+                  />
+                ))}
               </div>
             ) : null}
             <div className={["run-log-user-prompt-body-wrap", expanded ? "expanded" : "collapsed"].join(" ")}>
@@ -6759,7 +7005,7 @@ function UserPromptBlock({
                 ) : asyncQuestionReplies ? (
                   <ClarificationAnswersCard rows={asyncQuestionReplies} variant="user" />
                 ) : (
-                  <UserPromptBodyContent text={text} />
+                  <MarkdownContent text={text} userPrompt />
                 )}
               </div>
               {canToggle && !expanded ? <div className="run-log-user-prompt-fade" aria-hidden /> : null}
@@ -6847,7 +7093,11 @@ function ClarificationAnswersCard({
         {rows.map((row, index) => (
           <div key={index} className="clarification-answer-row">
             <div className="clarification-answer-question">{row.question}</div>
-            {row.answer !== undefined ? <div className="clarification-answer-answer">{row.answer}</div> : null}
+            {row.answer !== undefined ? (
+              <div className="clarification-answer-answer">
+                <UserPromptBodyContent text={row.answer} />
+              </div>
+            ) : null}
           </div>
         ))}
       </div>
@@ -6997,6 +7247,7 @@ function ToolFailedBlock({
 
 function ApiErrorBlock({
   message,
+  retryLabel,
   title: explicitTitle,
   statusCode,
   subagent,
@@ -7005,6 +7256,7 @@ function ApiErrorBlock({
   onRetry,
 }: {
   message: string;
+  retryLabel?: string;
   title?: string;
   statusCode?: number;
   subagent?: string;
@@ -7025,7 +7277,7 @@ function ApiErrorBlock({
       {...(subagent && !omitRoleLabel
         ? { context: formatRoleModelLabel(subagent, modelByRole?.[subagent]) }
         : {})}
-      {...(onRetry ? { actionLabel: i18n.t("common.retry"), onAction: onRetry } : {})}
+      {...(onRetry ? { actionLabel: retryLabel ?? i18n.t("common.retry"), onAction: onRetry } : {})}
     />
   );
 }
@@ -7217,6 +7469,7 @@ type ImageDisplayLoadState =
       src: string;
       fileName: string;
       path: string;
+      mimeType: string;
     }
   | {
       status: "error";
@@ -7346,7 +7599,7 @@ export function ImageDisplayBlock({
   omitRoleLabel,
   onOpenImageDisplayArtifact,
 }: {
-  imageDisplay: { artifactId: string; eventId: string; title?: string };
+  imageDisplay: { artifactId: string; eventId: string; title?: string; mimeType?: string };
   lifecycle?: ToolActionLifecycle;
   subagent?: string;
   modelByRole?: Record<string, string>;
@@ -7356,7 +7609,9 @@ export function ImageDisplayBlock({
   const [loadState, setLoadState] = useState<ImageDisplayLoadState>({
     status: "loading",
   });
-  const [detailsOpen, setDetailsOpen] = useState(true);
+  const [detailsOpen, setDetailsOpen] = useState(
+    () => !imageDisplay.mimeType || imageDisplay.mimeType.startsWith("image/"),
+  );
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const closeLightbox = useCallback(() => setLightboxOpen(false), []);
   const [retryToken, setRetryToken] = useState(0);
@@ -7365,6 +7620,7 @@ export function ImageDisplayBlock({
     subagent && !omitRoleLabel ? formatRoleModelLabel(subagent, modelByRole?.[subagent]) : undefined;
 
   useEffect(() => {
+    if (!detailsOpen) return;
     let cancelled = false;
     let objectUrl: string | undefined;
     setLoadState({ status: "loading" });
@@ -7397,6 +7653,7 @@ export function ImageDisplayBlock({
           src: objectUrl,
           fileName: result.fileName,
           path: result.path,
+          mimeType: result.mimeType,
         });
       })
       .catch((error: unknown) => {
@@ -7411,7 +7668,7 @@ export function ImageDisplayBlock({
       cancelled = true;
       revokeImageObjectUrl(objectUrl);
     };
-  }, [imageDisplay.artifactId, imageDisplay.eventId, retryToken]);
+  }, [imageDisplay.artifactId, imageDisplay.eventId, retryToken, detailsOpen]);
 
   const fileName = loadState.status === "ready" ? loadState.fileName : fallbackFileName;
   const statusLabel =
@@ -7434,7 +7691,7 @@ export function ImageDisplayBlock({
   return (
     <div className="run-log-image-view-wrap">
       {roleLabel ? <span className="run-log-action-role">{roleLabel}</span> : null}
-      <article className="run-log-image-view" aria-busy={loadState.status === "loading"}>
+      <article className="run-log-image-view" aria-busy={detailsOpen && loadState.status === "loading"}>
         <div className="run-log-image-view-head">
           <RunLogCollapsibleActionTrigger
             className="run-log-image-view-summary"
@@ -7485,17 +7742,12 @@ export function ImageDisplayBlock({
               </div>
             ) : null}
             {loadState.status === "ready" ? (
-              <button
-                type="button"
-                className="run-log-image-view-preview"
-                onClick={() => setLightboxOpen(true)}
-                aria-label={i18n.t("activity.imageDisplay.open", {
-                  name: fileName,
-                })}
+              <MediaArtifactPreview
+                src={loadState.src}
+                mimeType={loadState.mimeType}
                 title={fileName}
-              >
-                <img src={loadState.src} alt={previewAlt} />
-              </button>
+                onOpenImage={() => setLightboxOpen(true)}
+              />
             ) : null}
           </div>
         ) : null}
@@ -7572,6 +7824,7 @@ function RunLogAction({
   details,
   error,
   subagent,
+  subagentConversationId,
   modelByRole,
   omitRoleLabel,
   forceDetailsExpanded = false,
@@ -7594,6 +7847,7 @@ function RunLogAction({
   details?: ReactNode;
   error?: string;
   subagent?: string;
+  subagentConversationId?: string;
   modelByRole?: Record<string, string>;
   omitRoleLabel?: boolean;
   forceDetailsExpanded?: boolean;
@@ -7675,6 +7929,16 @@ function RunLogAction({
   const row = (
     <>
       <RunLogActionIcon icon={icon} {...(lifecycle && { lifecycle })} />
+      {subagentConversationId ? (
+        <span
+          className="run-log-subagent-origin-badge"
+          title={i18n.t("activity.subagentOriginTitle", { id: subagentConversationId })}
+        >
+          {i18n.t("activity.subagentOriginTag", {
+            id: formatShortSubagentConversationId(subagentConversationId),
+          })}
+        </span>
+      ) : null}
       <span ref={labelRef} className="run-log-action-label">
         {icon === "context" && lifecycle === "running" ? (
           <ShimmerText>{displayLabel}</ShimmerText>
@@ -7777,7 +8041,13 @@ function RunLogAction({
 
   return (
     <div
-      className={["run-log-action", isTerminal ? "run-log-action--terminal" : ""].filter(Boolean).join(" ")}
+      className={[
+        "run-log-action",
+        isTerminal ? "run-log-action--terminal" : "",
+        webSearch ? "run-log-action--web-search-card" : "",
+      ]
+        .filter(Boolean)
+        .join(" ")}
     >
       {roleLabel ? <span className="run-log-action-role">{roleLabel}</span> : null}
       <div className="run-log-action-main">
@@ -7796,9 +8066,7 @@ function RunLogAction({
         )}
         {webSearch && detailsExpanded ? (
           <div className="run-log-feed-surface run-log-web-search-detail run-log-action-card-detail">
-            <div className="run-log-feed-surface-body">
-              <RunLogWebSearchDetail display={webSearch} {...(lifecycle ? { lifecycle } : {})} />
-            </div>
+            <RunLogWebSearchDetail display={webSearch} {...(lifecycle ? { lifecycle } : {})} />
           </div>
         ) : null}
         {detailsExpanded ? details : null}
@@ -7845,64 +8113,74 @@ function RunLogWebSearchDetail({
       : lifecycle === "failed"
         ? i18n.t("activity.webSearch.failed")
         : undefined);
+  const queries = display.queries && display.queries.length > 1 ? display.queries : undefined;
+  const urlIsQuery = display.url === display.query;
+  const queryLabel =
+    display.kind === "fetch"
+      ? i18n.t("activity.webSearch.fetchKicker")
+      : display.actionKind === "openPage"
+        ? i18n.t("activity.webSearch.openPage")
+        : display.actionKind === "findInPage"
+          ? i18n.t("activity.webSearch.findInPage")
+          : i18n.t("activity.webSearch.queryLabel");
+  const urlContent = display.url ? (
+    isHttpishHref(display.url) ? (
+      <a
+        className="run-log-web-search-detail-value is-url"
+        href={display.url}
+        title={display.url}
+        onClick={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          dispatchBrowserLinkOpen(display.url!);
+        }}
+      >
+        {display.url}
+      </a>
+    ) : (
+      <span className="run-log-web-search-detail-value is-url">{display.url}</span>
+    )
+  ) : null;
 
   return (
     <div className="run-log-web-search-detail-body">
-      <div className="run-log-web-search-detail-row">
-        <span className="run-log-web-search-detail-label">
-          {display.kind === "fetch"
-            ? i18n.t("activity.webSearch.fetchKicker")
-            : i18n.t("activity.webSearch.queryLabel")}
-        </span>
-        <span className="run-log-web-search-detail-value">{display.query}</span>
+      <div className="run-log-web-search-detail-header">
+        <div className="run-log-web-search-detail-heading">
+          <span className="run-log-web-search-detail-label">{queryLabel}</span>
+          {queries ? <span className="run-log-web-search-detail-count">{queries.length}</span> : null}
+        </div>
+        {status ? (
+          <span className={`run-log-web-search-detail-status${lifecycle ? ` is-${lifecycle}` : ""}`}>
+            <span className="run-log-web-search-detail-status-dot" aria-hidden />
+            {status}
+          </span>
+        ) : null}
       </div>
-      {status ? (
+      {queries ? (
+        <ol className="run-log-web-search-detail-queries">
+          {queries.map((entry, index) => (
+            <li key={`${index}-${entry}`}>{entry}</li>
+          ))}
+        </ol>
+      ) : (
+        <div className="run-log-web-search-detail-query">
+          {urlIsQuery ? urlContent : display.query}
+        </div>
+      )}
+      {display.pattern ? (
         <div className="run-log-web-search-detail-row">
-          <span className="run-log-web-search-detail-label">{i18n.t("activity.webSearch.statusLabel")}</span>
-          <span className="run-log-web-search-detail-value is-muted">{status}</span>
+          <span className="run-log-web-search-detail-label">{i18n.t("activity.webSearch.findInPage")}</span>
+          <span className="run-log-web-search-detail-value">{display.pattern}</span>
         </div>
       ) : null}
-      {display.actionLabel ? (
-        <div className="run-log-web-search-detail-row">
-          <span className="run-log-web-search-detail-label">{i18n.t("activity.webSearch.actionLabel")}</span>
-          <span className="run-log-web-search-detail-value is-muted">{display.actionLabel}</span>
-        </div>
-      ) : null}
-      {display.url ? (
+      {display.url && (!urlIsQuery || queries) ? (
         <div className="run-log-web-search-detail-row">
           <span className="run-log-web-search-detail-label">URL</span>
-          {isHttpishHref(display.url) ? (
-            <a
-              className="run-log-web-search-detail-value is-url"
-              href={display.url}
-              title={display.url}
-              onClick={(event) => {
-                event.preventDefault();
-                event.stopPropagation();
-                dispatchBrowserLinkOpen(display.url!);
-              }}
-            >
-              {display.url}
-            </a>
-          ) : (
-            <span className="run-log-web-search-detail-value is-url" title={display.url}>
-              {display.url}
-            </span>
-          )}
-        </div>
-      ) : null}
-      {display.queries && display.queries.length > 1 ? (
-        <div className="run-log-web-search-detail-row">
-          <span className="run-log-web-search-detail-label">{i18n.t("activity.webSearch.queriesLabel")}</span>
-          <ul className="run-log-web-search-detail-queries">
-            {display.queries.map((entry) => (
-              <li key={entry}>{entry}</li>
-            ))}
-          </ul>
+          {urlContent}
         </div>
       ) : null}
       {display.provider ? (
-        <div className="run-log-web-search-detail-row">
+        <div className="run-log-web-search-detail-provider">
           <span className="run-log-web-search-detail-label">
             {i18n.t("activity.webSearch.providerLabel")}
           </span>
@@ -7946,7 +8224,9 @@ function RunLogWebSearchDetail({
           </ol>
         </div>
       ) : null}
-      {display.note ? <p className="run-log-web-search-detail-note">{display.note}</p> : null}
+      {display.note && lifecycle !== "running" ? (
+        <p className="run-log-web-search-detail-note">{display.note}</p>
+      ) : null}
     </div>
   );
 }
@@ -8132,7 +8412,7 @@ function RunLogActionIcon({
   const statusLabel = approvalLifecycle ? lifecycleStatusLabel(approvalLifecycle) : undefined;
   return (
     <span className="run-log-action-icon-wrap" aria-hidden>
-      <Icon size={14} className="run-log-action-icon" />
+      <Icon size={14} strokeWidth={1.5} className="run-log-action-icon" />
       {StatusIcon && approvalLifecycle ? (
         <span
           className={["run-log-action-status-badge", approvalStatusBadgeClass(approvalLifecycle)].join(" ")}

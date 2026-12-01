@@ -55,6 +55,34 @@ export function persistLocalePreference(preference: AppLocalePreference, storage
   }
 }
 
+const DEFAULT_DATE_TIME_OPTIONS: Intl.DateTimeFormatOptions = {
+  dateStyle: "medium",
+  timeStyle: "short",
+};
+const DATE_TIME_FORMATTER_CACHE = new Map<string, Intl.DateTimeFormat>();
+const MAX_DATE_TIME_FORMATTERS = 64;
+
+function dateTimeFormatterKey(locale: AppLocale, options: Intl.DateTimeFormatOptions): string {
+  const keys = Object.keys(options).sort() as Array<keyof Intl.DateTimeFormatOptions>;
+  return `${locale}|${keys.map((key) => `${key}=${String(options[key])}`).join(",")}`;
+}
+
+function getDateTimeFormatter(
+  locale: AppLocale,
+  options: Intl.DateTimeFormatOptions,
+): Intl.DateTimeFormat {
+  const key = dateTimeFormatterKey(locale, options);
+  const cached = DATE_TIME_FORMATTER_CACHE.get(key);
+  if (cached) return cached;
+  const formatter = new Intl.DateTimeFormat(locale, options);
+  if (DATE_TIME_FORMATTER_CACHE.size >= MAX_DATE_TIME_FORMATTERS) {
+    const oldest = DATE_TIME_FORMATTER_CACHE.keys().next().value;
+    if (oldest !== undefined) DATE_TIME_FORMATTER_CACHE.delete(oldest);
+  }
+  DATE_TIME_FORMATTER_CACHE.set(key, formatter);
+  return formatter;
+}
+
 /**
  * Formats an instant with the **app** locale rather than the OS locale.
  *
@@ -65,7 +93,7 @@ export function persistLocalePreference(preference: AppLocalePreference, storage
 export function formatAppDateTime(
   locale: AppLocale,
   instant: number | Date,
-  options: Intl.DateTimeFormatOptions = { dateStyle: "medium", timeStyle: "short" },
+  options: Intl.DateTimeFormatOptions = DEFAULT_DATE_TIME_OPTIONS,
 ): string {
-  return new Intl.DateTimeFormat(locale, options).format(instant);
+  return getDateTimeFormatter(locale, options).format(instant);
 }

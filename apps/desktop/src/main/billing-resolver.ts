@@ -29,11 +29,15 @@ import type { ModelsDevPricingCache } from "./models-dev-pricing-cache";
 import type { ProviderConfigSecret } from "./provider-store";
 
 export interface RuntimeRoute {
+  candidateModelId?: string;
+  accountId?: string;
   role: RuntimeAgentRole;
   provider: ProviderConfigSecret;
   modelId: string;
   apiCompat: UpstreamApiCompat;
   thinkingEffort?: ThinkingEffort;
+  /** ChatGPT Login speed preference; standard explicitly clears a previous Fast turn. */
+  serviceTier?: "fast" | "ultrafast" | "default";
   modelsDevMapping?: ModelsDevMapping;
   manualSpec?: RouteManualSpec;
 }
@@ -109,8 +113,9 @@ export function buildResolvedProxyRoutes(routes: readonly RuntimeRoute[]): Anthr
     provider: route.provider,
     modelId: route.modelId,
     apiCompat: route.apiCompat,
-    aliasModelId: createModelAlias(route.role, route.provider.id, route.modelId),
+    aliasModelId: route.candidateModelId || createModelAlias(route.role, route.provider.id, route.modelId),
     ...(route.thinkingEffort && { thinkingEffort: route.thinkingEffort }),
+    ...(route.serviceTier ? { serviceTier: route.serviceTier } : {}),
   }));
 }
 
@@ -248,8 +253,10 @@ export function resolveRuntimeRoutesFromSettings(
         role: route.role,
         provider,
         modelId: route.modelId,
+        ...(route.accountId ? { accountId: route.accountId } : {}),
         apiCompat: resolveUpstreamApiCompat(route.apiCompat, provider.apiCompat),
         ...(route.thinkingEffort && { thinkingEffort: route.thinkingEffort }),
+        ...(route.serviceTier ? { serviceTier: route.serviceTier } : {}),
         ...(route.modelsDevMapping && { modelsDevMapping: route.modelsDevMapping }),
         ...(route.manualSpec && { manualSpec: route.manualSpec }),
       },
