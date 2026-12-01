@@ -26,6 +26,7 @@ import { MoriAssistantStore, parseAssistantSettings } from "./mori-assistant-sto
 import { moriToolActivity } from "./mori-assistant-activity";
 import type { MoriAssistantMcp } from "./mori-assistant-mcp";
 import { MORI_TODO_TOOLS, MoriAssistantTodos } from "./mori-assistant-todos";
+import { MORI_SKILL_TOOLS, MORI_SKILL_TOOL_NAMES, MoriAssistantSkills, type MoriAssistantSkillsDeps } from "./mori-assistant-skills";
 import { MORI_ACCOUNT_QUOTA_TOOL, MORI_ACCOUNT_LIST_TOOL, MORI_MODEL_TOOLS, isMoriModelTool, modelManagementToolInput, modelManagementToolName } from "./mori-assistant-models";
 import { MORI_SCHEDULING_TOOLS, isMoriSchedulingTool, MoriAssistantScheduling } from "./mori-assistant-scheduling";
 import type { ScheduleExecutionProfile } from "../shared/scheduling";
@@ -70,6 +71,7 @@ export const MORI_ASSISTANT_TOOLS: AssistantTool[] = [
   ...MORI_TODO_TOOLS,
   ...MORI_MODEL_TOOLS,
   ...MORI_SCHEDULING_TOOLS,
+  ...MORI_SKILL_TOOLS,
   tool(
     "mori_mcp_search_tools",
     "搜索 Mori 设置中勾选的 MCP 服务工具，返回真实名称和参数定义。query 可填服务名或关键词；留空列出已授权工具。调用前先搜索。",
@@ -199,6 +201,7 @@ export interface MoriAssistantDeps {
   currentProject(): string | undefined;
   desktopProjects?(): readonly { path: string; name: string }[] | undefined;
   computerUse: MoriComputerUseAccess;
+  skills: MoriAssistantSkillsDeps;
   browserSettings?: () => BrowserSettingsSnapshot;
   callBrowserTool?: (name: string, args: Record<string, unknown>, signal: AbortSignal, runSignal: AbortSignal) => Promise<string>;
   mcp: MoriAssistantMcp;
@@ -240,6 +243,7 @@ export class MoriAssistantService {
   private readonly notifiedTasks = new Map<string, string>();
   private readonly notifyingTasks = new Set<string>();
   private readonly todos: MoriAssistantTodos;
+  private readonly skills: MoriAssistantSkills;
   private readonly scheduling: MoriAssistantScheduling;
   wechatStatus: MoriAssistantSnapshot["wechat"] = { status: "disconnected" };
   onWechatReply?: (text: string, messageId: string | undefined, notificationId: string) => Promise<void>;
@@ -258,6 +262,7 @@ export class MoriAssistantService {
     this.store = new MoriAssistantStore(path.join(deps.dataDir, "mori-assistant.json"));
     this.workspacePath = path.join(deps.dataDir, "mori-assistant", "workspace");
     this.todos = new MoriAssistantTodos(deps.invoke, (value) => this.taskProjectPath(value));
+    this.skills = new MoriAssistantSkills(deps.skills);
     this.scheduledActions = new MoriScheduledActions({
       store: deps.schedules, conversations: deps.conversations,
       session: id => this.store.state.sessions.some(item => item.threadId === id) ? deps.conversations.getThread(id) : undefined,
@@ -1098,6 +1103,11 @@ export class MoriAssistantService {
       expectedHistoryRevision: this.deps.conversations.conversationV2().head(id).historyRevision,
     });
     if (MORI_TODO_TOOLS.some((tool) => tool.name === name)) return this.todos.call(name, args, signal);
+    if (MORI_SKILL_TOOL_NAMES.includes(name)) {
+      const projectPath = this.taskProjectPath(str("projectPath"));
+      if (!this.projects().includes(projectPath)) throw new Error("请使用项目列表返回的绝对路径。");
+      return this.skills.call(name, { ...args, projectPath }, signal);
+    }
     if (name === "mori_mcp_search_tools" || name === "mori_mcp_call_tool") {
       const threadId = this.activeThreadId;
       if (!threadId) throw new Error("MCP 调用的助手会话已结束。");

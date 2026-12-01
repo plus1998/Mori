@@ -335,6 +335,28 @@ export function mapAcpSessionUpdate(params: unknown, ctx: AcpEventMapContext): A
             },
       }),
     ];
+    if (
+      ctx.acpAgentId === "antigravity" &&
+      status === "completed" &&
+      tool_name === "TodoWrite" &&
+      !forwarded &&
+      !openSubagent &&
+      Array.isArray(input.todos)
+    ) {
+      events.push(
+        createAgentEvent({
+          id: `${id}:plan`,
+          ...base,
+          type: "todo.updated",
+          payload: {
+            source: "acp",
+            liveType: "acp.plan",
+            entries: input.todos,
+            raw: params,
+          },
+        }),
+      );
+    }
     if (openSubagent) {
       if (subagentOutput) {
         events.push(
@@ -857,7 +879,7 @@ function normalizeAcpPascalToolInput(raw: Record<string, unknown>): void {
         return { content, status };
       })
       .filter((entry): entry is { content: string; status: string } => Boolean(entry));
-    if (todos.length > 0) {
+    if (todos.length > 0 || raw.steps.length === 0) {
       raw.todos = todos;
     }
   }

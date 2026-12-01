@@ -16,7 +16,7 @@ export interface AcpPlanProgressServices {
   emitTodoList(threadId: string, todos: CoderTodoItem[]): void;
 }
 
-/** True when `todo.updated` carries Cursor ACP `sessionUpdate: "plan"` entries. */
+/** True when `todo.updated` carries an ACP plan snapshot from Cursor or Antigravity. */
 export function isAcpPlanTodoPayload(payload: unknown): payload is {
   liveType: "acp.plan";
   entries: unknown[];

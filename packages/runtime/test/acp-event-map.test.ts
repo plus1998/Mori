@@ -1272,7 +1272,7 @@ test("maps cancelled ACP tool_call_update to tool.failed with non_execution_kind
   });
 });
 
-test("maps Antigravity update_steps, manage_task, schedule, ask_question, and send_message to structured Eco tools", () => {
+test("maps successful Antigravity step updates to a conversation task snapshot", () => {
   const tools = new Map<string, { tool_name: string; input: Record<string, unknown> }>();
   const ctx: Parameters<typeof mapAcpSessionUpdate>[1] = { ...CTX, acpAgentId: "antigravity", tools };
 
@@ -1306,7 +1306,59 @@ test("maps Antigravity update_steps, manage_task, schedule, ask_question, and se
       ],
     },
   });
+  const completeSteps = (status: string) =>
+    mapAcpSessionUpdate(
+      {
+        sessionId: "sess_agy",
+        update: { sessionUpdate: "tool_call_update", toolCallId: "call_steps", status },
+      },
+      ctx,
+    );
+  expect(completeSteps("in_progress")).toEqual([]);
+  expect(completeSteps("failed").map((event) => event.type)).toEqual(["tool.failed"]);
+  expect(completeSteps("cancelled").map((event) => event.type)).toEqual(["tool.failed"]);
+  const completedSteps = completeSteps("completed");
+  expect(completedSteps.map((event) => event.type)).toEqual(["tool.completed", "todo.updated"]);
+  expect(completedSteps[1]?.payload).toMatchObject({
+    liveType: "acp.plan",
+    entries: [
+      { content: "检查现状", status: "completed" },
+      { content: "更新数据模型与日志集合", status: "in_progress" },
+      { content: "补单测", status: "pending" },
+    ],
+  });
+});
 
+test("limits Antigravity task snapshots to the parent conversation", () => {
+  const completeSteps = (acpAgentId: "antigravity" | "cursor", toolCallId: string) =>
+    mapAcpSessionUpdate(
+      {
+        sessionId: "sess_agy",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId,
+          name: "update_steps",
+          status: "completed",
+          rawInput: { steps: [] },
+        },
+      },
+      { ...CTX, acpAgentId },
+    );
+  expect(completeSteps("antigravity", "call_steps")[1]?.payload).toMatchObject({
+    liveType: "acp.plan",
+    entries: [],
+  });
+  expect(
+    completeSteps("antigravity", "c4f70715-c8a4-49f9-b9c6-6089da3fad9b:call_steps").map(
+      (event) => event.type,
+    ),
+  ).toEqual(["tool.completed"]);
+  expect(completeSteps("cursor", "call_steps").map((event) => event.type)).toEqual(["tool.completed"]);
+});
+
+test("maps Antigravity manage_task, schedule, ask_question, and send_message to structured Eco tools", () => {
+  const tools = new Map<string, { tool_name: string; input: Record<string, unknown> }>();
+  const ctx: Parameters<typeof mapAcpSessionUpdate>[1] = { ...CTX, acpAgentId: "antigravity", tools };
   const [manageEv] = mapAcpSessionUpdate(
     {
       sessionId: "sess_agy",

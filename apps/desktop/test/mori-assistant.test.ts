@@ -23,6 +23,7 @@ import { SchedulingStore } from "../src/main/scheduling-store";
 import { previewSchedule } from "../src/main/schedule-time";
 import { MORI_SCHEDULING_TOOLS, MoriAssistantScheduling } from "../src/main/mori-assistant-scheduling";
 import { MoriAssistantMcp } from "../src/main/mori-assistant-mcp";
+import { listDiscoveredSkills } from "../src/main/skills-discovery";
 import { McpHubGateway } from "../src/main/mcp-hub-gateway";
 import { McpStore } from "../src/main/mcp-store";
 import { handleMcpStreamableHttpRequest } from "../src/main/mcp-streamable-http";
@@ -174,6 +175,7 @@ async function fixture(options: {
   manageModels?: MoriAssistantDeps["manageModels"];
   callBrowserTool?: MoriAssistantDeps["callBrowserTool"];
   browserSettings?: MoriAssistantDeps["browserSettings"];
+  skillsEnabled?: Record<string, boolean>;
 } = {}) {
   const root = await fs.realpath(await temp());
   const executable = path.join(root, "fake-codex");
@@ -425,6 +427,11 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
       };
     },
     currentProject: () => currentProject,
+    skills: {
+      // Isolated home: never scan the developer's real ~/.agents or ~/.claude Skills.
+      discover: projectPath => listDiscoveredSkills(projectPath, { homedir: path.join(root, "skills-home") }),
+      enabled: () => options.skillsEnabled ?? {},
+    },
     computerUse: {
       status: () => ({ enabled: true, available: true, actionApprovalMode: computerMode }),
       listTools: async () => ({ tools: [{ name: "click", inputSchema: { type: "object" } }] }),
@@ -616,6 +623,53 @@ test("Mori binds a selected Codex account to a work session without changing the
     expect(changed.output).toEqual({ threadId: "work-1", accountId: "a", appliesTo: "next_turn" });
     expect(f.conversations.getThread("work-1")?.runtimeConfig?.orchestrationSelection?.mainModel?.accountId).toBe("a");
     expect(f.tokenAccountIds).toEqual(["a"]);
+  } finally { await f.service.close(); f.db.close(); }
+});
+
+test("Mori lists and reads project and user Skills according to the project's Skills settings", async () => {
+  const f = await fixture();
+  try {
+    const projectPath = await fs.realpath(await temp());
+    f.service["deps"].desktopProjects = () => [{ path: projectPath, name: "技能项目" }];
+    const writeSkill = async (base: string, rel: string, name: string, description: string) => {
+      const directory = path.join(base, rel, name);
+      await fs.mkdir(path.join(directory, "references"), { recursive: true });
+      await fs.writeFile(path.join(directory, "SKILL.md"), `---\nname: ${name}\ndescription: ${description}\n---\n正文 ${name}\n`);
+      await fs.writeFile(path.join(directory, "references", "guide.md"), `引用 ${name}`);
+    };
+    await writeSkill(projectPath, ".agents/skills", "report-format", "汇报规范");
+    await writeSkill(path.join(f.root, "skills-home"), ".agents/skills", "personal-style", "个人风格");
+    const listed = await assistantTool(f, "mori_list_skills", { projectPath });
+    // User Skills stay off until enabled in the project's Skills settings.
+    expect((listed.output as { skills: Array<{ name: string }> }).skills.map(skill => skill.name)).toEqual(["report-format"]);
+    const read = await assistantTool(f, "mori_read_skill", { projectPath, name: "report-format" });
+    expect(read.output).toMatchObject({
+      name: "report-format", source: "project", file: "SKILL.md", truncated: false,
+    });
+    expect((read.output as { files: { files: string[]; truncated: boolean } }).files.truncated).toBe(false);
+    expect((read.output as { files: { files: string[] } }).files.files.sort())
+      .toEqual(["SKILL.md", path.join("references", "guide.md")].sort());
+    expect((read.output as { content: string }).content).toContain("正文 report-format");
+    const reference = await assistantTool(f, "mori_read_skill", { projectPath, name: "report-format", file: "references/guide.md" });
+    expect(reference.output).toMatchObject({ content: "引用 report-format" });
+    expect((await assistantTool(f, "mori_read_skill", { projectPath, name: "report-format", file: "../../../../etc/hosts" })).status).toBe("failed");
+    expect((await assistantTool(f, "mori_read_skill", { projectPath, name: "personal-style" })).status).toBe("failed");
+    expect((await assistantTool(f, "mori_list_skills", { projectPath: path.dirname(projectPath) })).status).toBe("failed");
+  } finally { await f.service.close(); f.db.close(); }
+});
+
+test("Mori includes user Skills only when the project enables them", async () => {
+  const projectPath = "/test/project";
+  const f = await fixture({ skillsEnabled: {} });
+  try {
+    const userRoot = path.join(f.root, "skills-home", ".agents", "skills", "personal-style");
+    await fs.mkdir(userRoot, { recursive: true });
+    await fs.writeFile(path.join(userRoot, "SKILL.md"), "---\nname: personal-style\ndescription: 个人风格\n---\n正文\n");
+    const skillKey = `user:agents:${path.join(userRoot, "SKILL.md")}`;
+    f.service["deps"].skills.enabled = () => ({ [skillKey]: true });
+    const listed = await assistantTool(f, "mori_list_skills", { projectPath });
+    expect((listed.output as { skills: Array<{ name: string; source: string }> }).skills)
+      .toMatchObject([{ name: "personal-style", source: "user" }]);
   } finally { await f.service.close(); f.db.close(); }
 });
 
