@@ -262,7 +262,7 @@ export class MoriAssistantService {
     this.store = new MoriAssistantStore(path.join(deps.dataDir, "mori-assistant.json"));
     this.workspacePath = path.join(deps.dataDir, "mori-assistant", "workspace");
     this.todos = new MoriAssistantTodos(deps.invoke, (value) => this.taskProjectPath(value));
-    this.skills = new MoriAssistantSkills(deps.skills);
+    this.skills = new MoriAssistantSkills(deps.skills, () => this.settings.skillKeys);
     this.scheduledActions = new MoriScheduledActions({
       store: deps.schedules, conversations: deps.conversations,
       session: id => this.store.state.sessions.some(item => item.threadId === id) ? deps.conversations.getThread(id) : undefined,
@@ -1103,11 +1103,7 @@ export class MoriAssistantService {
       expectedHistoryRevision: this.deps.conversations.conversationV2().head(id).historyRevision,
     });
     if (MORI_TODO_TOOLS.some((tool) => tool.name === name)) return this.todos.call(name, args, signal);
-    if (MORI_SKILL_TOOL_NAMES.includes(name)) {
-      const projectPath = this.taskProjectPath(str("projectPath"));
-      if (!this.projects().includes(projectPath)) throw new Error("请使用项目列表返回的绝对路径。");
-      return this.skills.call(name, { ...args, projectPath }, signal);
-    }
+    if (MORI_SKILL_TOOL_NAMES.includes(name)) return this.skills.call(name, args, signal);
     if (name === "mori_mcp_search_tools" || name === "mori_mcp_call_tool") {
       const threadId = this.activeThreadId;
       if (!threadId) throw new Error("MCP 调用的助手会话已结束。");

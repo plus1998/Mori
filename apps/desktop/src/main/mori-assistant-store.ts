@@ -99,6 +99,9 @@ export function parseAssistantSettings(value: unknown): MoriAssistantSettings {
   result.mcpApprovalModes = Object.fromEntries(
     Object.entries(result.mcpApprovalModes).filter(([id]) => result.mcpServerIds.includes(id)),
   );
+  if (!Array.isArray(result.skillKeys) || result.skillKeys.some(key => typeof key !== "string" || !key.trim()))
+    throw new Error("助手 Skills 列表无效。");
+  result.skillKeys = [...new Set(result.skillKeys.map(key => key.trim()))];
   // Return only known fields. Secrets and runtime state never enter exported settings.
   return Object.fromEntries(
     Object.keys(defaults).map((key) => [key, result[key as keyof MoriAssistantSettings]]),
@@ -109,7 +112,7 @@ export function parseAssistantSettings(value: unknown): MoriAssistantSettings {
 export class MoriAssistantStore {
   state: MoriAssistantState = {
     version: 1,
-    settings: { ...DEFAULT_MORI_ASSISTANT_SETTINGS, accountIds: [], mcpServerIds: [], mcpApprovalModes: {} },
+    settings: { ...DEFAULT_MORI_ASSISTANT_SETTINGS, accountIds: [], mcpServerIds: [], mcpApprovalModes: {}, skillKeys: [] },
     sessions: [],
     draft: "",
     taskIds: [],

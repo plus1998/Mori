@@ -6,6 +6,7 @@ import {
   ArrowDown,
   ArrowLeft,
   ArrowUp,
+  BookOpen,
   Check,
   ChevronDown,
   ChevronRight,
@@ -40,6 +41,7 @@ import {
   type MoriPetHitMap,
   moriPetHitTest,
 } from "../shared/mori-pet";
+import type { SkillInfo } from "../shared/skills";
 import { moriPetAction, moriPetActionState, type MoriPetReaction } from "../shared/mori-pet-actions";
 import {
   SettingsButton,
@@ -129,6 +131,84 @@ function useAssistant(includeFeed = false) {
   return { snapshot, error, setError, refresh };
 }
 
+function MoriSkillsSettings({
+  selected,
+  disabled,
+  onToggle,
+}: {
+  selected: readonly string[];
+  disabled: boolean;
+  onToggle: (key: string, checked: boolean) => void;
+}) {
+  const { t } = useTranslation();
+  const [skills, setSkills] = useState<SkillInfo[]>();
+  const [error, setError] = useState("");
+  const load = useCallback(async () => {
+    try {
+      setSkills((await desktopApi().listSkills()).userSkills);
+      setError("");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    }
+  }, []);
+  useEffect(() => {
+    void load();
+  }, [load]);
+  const keyOf = (skill: SkillInfo) => skill.settingsKey ?? skill.skillFilePath;
+  const missing = skills ? selected.filter((key) => !skills.some((skill) => keyOf(skill) === key)) : [];
+  return (
+    <SettingsSection
+      className="mori-settings-section"
+      title={t("moriUi.moriAssistant.skills")}
+      description={t("moriUi.moriAssistant.skillsHint")}
+    >
+      {error ? (
+        <p className="mori-error" role="alert">
+          {error}
+        </p>
+      ) : null}
+      <SettingsGroup>
+        {(skills ?? []).map((skill) => (
+          <SettingsRow
+            key={keyOf(skill)}
+            label={skill.name}
+            description={`${skill.layout} · ${skill.description}`}
+            control={(controlProps) => (
+              <Switch
+                {...controlProps}
+                checked={selected.includes(keyOf(skill))}
+                disabled={disabled}
+                onCheckedChange={(checked) => onToggle(keyOf(skill), checked)}
+                aria-label={skill.name}
+              />
+            )}
+          />
+        ))}
+        {missing.map((key) => (
+          <SettingsRow
+            key={key}
+            label={t("moriUi.moriAssistant.deletedSkill")}
+            description={`${key} · ${t("moriUi.moriAssistant.removeMissingSkillHint")}`}
+            control={(controlProps) => (
+              <input {...controlProps} type="checkbox" checked onChange={() => onToggle(key, false)} />
+            )}
+          />
+        ))}
+      </SettingsGroup>
+      <p className="mori-settings-note">
+        {skills
+          ? skills.length
+            ? t("moriUi.moriAssistant.skillsSelected", { count: selected.length })
+            : t("moriUi.moriAssistant.noSkills")
+          : t("moriUi.moriAssistant.loadingSkills")}
+      </p>
+      <SettingsButton variant="secondary" type="button" onClick={() => void load()}>
+        {t("moriUi.moriAssistant.refreshSkills")}
+      </SettingsButton>
+    </SettingsSection>
+  );
+}
+
 export function MoriAssistantSettingsPanel({
   onDone,
   onOpenComputerUse,
@@ -142,7 +222,7 @@ export function MoriAssistantSettingsPanel({
   const { conflicts: shortcutConflicts } = useKeyboardShortcuts();
   const { snapshot, error, setError, refresh } = useAssistant();
   const [settings, setSettings] = useState<MoriAssistantSettings>();
-  const [tab, setTab] = useState<"conversation" | "desktop" | "mcp" | "wechat">("conversation");
+  const [tab, setTab] = useState<"conversation" | "desktop" | "mcp" | "skills" | "wechat">("conversation");
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
   const [accountsOpen, setAccountsOpen] = useState(false);
@@ -176,6 +256,20 @@ export function MoriAssistantSettingsPanel({
         mcpApprovalModes,
       };
     });
+    setSaved(false);
+    setError("");
+  };
+  const setSkillSelected = (key: string, checked: boolean) => {
+    setSettings((current) =>
+      current
+        ? {
+            ...current,
+            skillKeys: checked
+              ? [...new Set([...current.skillKeys, key])]
+              : current.skillKeys.filter((value) => value !== key),
+          }
+        : current,
+    );
     setSaved(false);
     setError("");
   };
@@ -242,6 +336,7 @@ export function MoriAssistantSettingsPanel({
   const tabs = [
     { id: "conversation", label: "对话", icon: Sparkles },
     { id: "mcp", label: "MCP", icon: Settings },
+    { id: "skills", label: "Skills", icon: BookOpen },
     { id: "desktop", label: "桌面", icon: Monitor },
     { id: "wechat", label: "微信", icon: MessageCircle },
   ] as const;
@@ -591,6 +686,9 @@ export function MoriAssistantSettingsPanel({
               </SettingsButton>
             ) : null}
           </SettingsSection>
+        ) : null}
+        {tab === "skills" ? (
+          <MoriSkillsSettings selected={settings.skillKeys} disabled={locked} onToggle={setSkillSelected} />
         ) : null}
         {tab === "desktop" ? (
           <SettingsSection className="mori-settings-section" title={<>{t("moriUi.moriAssistant.invoke")}</>}>

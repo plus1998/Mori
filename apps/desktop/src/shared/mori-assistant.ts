@@ -24,6 +24,8 @@ export interface MoriAssistantSettings {
   mcpServerIds: string[];
   /** Mori-only server permissions. Missing entries require confirmation for every call. */
   mcpApprovalModes: Record<string, MoriMcpApprovalMode>;
+  /** Settings keys of user-level Skills explicitly assigned to Mori (SkillInfo.settingsKey). */
+  skillKeys: string[];
   autoSwitchAccounts: boolean;
   floatingEnabled: boolean;
   petKey: string;
@@ -158,6 +160,7 @@ export const DEFAULT_MORI_ASSISTANT_SETTINGS: MoriAssistantSettings = {
   accountIds: [],
   mcpServerIds: [],
   mcpApprovalModes: {},
+  skillKeys: [],
   autoSwitchAccounts: false,
   floatingEnabled: false,
   petKey: "",
