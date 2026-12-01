@@ -14861,6 +14861,7 @@ function App() {
       <SidebarSearchDialog
         open={sidebarSearchOpen}
         threads={sidebarSearchThreads}
+        draftThreadIds={draftThreadIds}
         projects={projects}
         scheduledMessages={scheduledMessages}
         websites={webChatList.items.filter((item) => !item.builtin)}

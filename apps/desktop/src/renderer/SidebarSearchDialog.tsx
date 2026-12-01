@@ -47,6 +47,7 @@ export type SidebarSearchCategory =
   | "all"
   | "projects"
   | "threads"
+  | "drafts"
   | "running"
   | "todos"
   | "websites"
@@ -56,6 +57,7 @@ export type SidebarSearchCategory =
 interface SidebarSearchDialogProps {
   open: boolean;
   threads: readonly ThreadSummary[];
+  draftThreadIds: ReadonlySet<string>;
   projects: readonly SidebarSearchProject[];
   scheduledMessages?: readonly ScheduleDefinition[];
   todos?: readonly ProjectTodo[];
@@ -275,6 +277,7 @@ export function buildSidebarSearchResults(
 export function SidebarSearchDialog({
   open,
   threads,
+  draftThreadIds,
   projects,
   scheduledMessages = EMPTY_MESSAGES,
   todos = EMPTY_TODOS,
@@ -327,6 +330,7 @@ export function SidebarSearchDialog({
         if (category === "all") return true;
         if (category === "projects") return result.kind === "project";
         if (category === "threads") return result.kind === "thread" && result.thread.status !== "running";
+        if (category === "drafts") return result.kind === "thread" && draftThreadIds.has(result.thread.id);
         if (category === "running") return result.kind === "thread" && result.thread.status === "running";
         if (category === "todos") return result.kind === "todo" || result.kind === "scheduled_message";
         if (category === "websites") return result.kind === "web_chat";
@@ -546,6 +550,7 @@ export function SidebarSearchDialog({
               ["all", t("nav.all", "全部")],
               ["projects", t("nav.projects")],
               ["threads", t("nav.searchSessions", "会话")],
+              ["drafts", t("nav.searchDrafts", "草稿")],
               ["running", t("nav.searchRunning", "运行中")],
               ["todos", t("nav.todos", "待办")],
               ["websites", t("nav.websites", "网站")],
