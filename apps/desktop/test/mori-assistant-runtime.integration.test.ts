@@ -153,7 +153,6 @@ realCodexTest("resumed Mori sessions receive current Skill instructions and save
   );
   let resumed = false;
   let sentSave = false;
-  let advertisedSave = false;
   let receivedCurrentInstructions = false;
   const callArgs = { name: "weekly-report", description: "Weekly report", body: "# Weekly report" };
   const upstream = Bun.serve({
@@ -166,21 +165,33 @@ realCodexTest("resumed Mori sessions receive current Skill instructions and save
       };
       let stream = completedStream("openai_responses");
       if (resumed && !sentSave) {
-        advertisedSave = body.tools.some((tool) =>
-          tool.name === "mcp__mori_tasks" && tool.tools?.some((item) => item.name === "mori_save_skill"));
         const earlierReply = body.input.findIndex((item) => item.role === "assistant");
         receivedCurrentInstructions = earlierReply >= 0 && body.input.slice(earlierReply + 1).some((item) =>
           item.role === "developer" && JSON.stringify(item.content).includes("mcp__mori_tasks__mori_save_skill"));
         sentSave = true;
-        stream = responsesStream({
-          id: "fc_save_skill",
-          type: "function_call",
-          namespace: "mcp__mori_tasks",
-          name: "mori_save_skill",
-          call_id: "call_save_skill",
-          arguments: JSON.stringify(callArgs),
-          status: "completed",
-        });
+        if (body.tools.some((tool) => tool.name === "exec")) {
+          stream = responsesStream({
+            id: "ctc_save_skill",
+            type: "custom_tool_call",
+            name: "exec",
+            call_id: "call_save_skill",
+            input: `const save = ALL_TOOLS.find(tool => tool.name === "mcp__mori_tasks__mori_save_skill");
+if (!save) throw new Error("Missing Mori Skills tool");
+text(await tools[save.name](${JSON.stringify(callArgs)}));`,
+            status: "completed",
+          });
+        } else if (body.tools.some((tool) =>
+          tool.name === "mcp__mori_tasks" && tool.tools?.some((item) => item.name === "mori_save_skill"))) {
+          stream = responsesStream({
+            id: "fc_save_skill",
+            type: "function_call",
+            namespace: "mcp__mori_tasks",
+            name: "mori_save_skill",
+            call_id: "call_save_skill",
+            arguments: JSON.stringify(callArgs),
+            status: "completed",
+          });
+        }
       }
       return new Response(stream, { headers: { "content-type": "text/event-stream" } });
     },
@@ -219,7 +230,6 @@ realCodexTest("resumed Mori sessions receive current Skill instructions and save
     expect(await runtime.openThread(settings, id)).toBe(id);
     resumed = true;
     await runtime.send("Create a weekly report Skill.", settings);
-    expect(advertisedSave).toBe(true);
     expect(receivedCurrentInstructions).toBe(true);
     expect(await fs.readFile(path.join(cwd, ".agents", "skills", callArgs.name, "SKILL.md"), "utf8"))
       .toContain(callArgs.body);

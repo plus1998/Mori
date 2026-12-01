@@ -345,6 +345,17 @@ export class MoriAssistantRuntime {
         });
     if (!response.thread.id) throw new Error("Codex 未返回助手会话 ID。");
     this.threadId = response.thread.id;
+    if (this.deps.tools.some((tool) => tool.name === "mori_save_skill")) {
+      // Put the current tool instructions in model-visible history on both start and resume.
+      await this.requireClient().request("thread/inject_items", {
+        threadId: this.threadId,
+        items: [{
+          type: "message",
+          role: "developer",
+          content: [{ type: "input_text", text: MORI_SKILLS_INSTRUCTIONS }],
+        }],
+      });
+    }
     return this.threadId;
   }
 
@@ -398,24 +409,12 @@ export class MoriAssistantRuntime {
       30 * 60_000,
     );
     try {
-      const model = this.requestModel(settings.model);
       const result = await this.client.request<{ turn: { id: string } }>(
         "turn/start",
         {
           threadId: this.threadId,
-          model,
+          model: this.requestModel(settings.model),
           effort: settings.reasoningEffort,
-          ...(this.deps.tools.some((tool) => tool.name === "mori_save_skill") ? {
-            // A resumed Codex thread can retain the developer prompt from its original version.
-            collaborationMode: {
-              mode: "default",
-              settings: {
-                model,
-                reasoning_effort: settings.reasoningEffort,
-                developer_instructions: MORI_SKILLS_INSTRUCTIONS,
-              },
-            },
-          } : {}),
           input: [
             { type: "text", text },
             ...imagePaths.map((path) => ({ type: "localImage", path })),

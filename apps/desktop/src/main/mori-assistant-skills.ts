@@ -51,7 +51,7 @@ export const MORI_SKILL_TOOL_NAMES: readonly string[] = MORI_SKILL_TOOLS.map((it
 
 export const MORI_SKILLS_INSTRUCTIONS =
   "Skills 工具由 mori_tasks MCP 提供。如工具需要按名称发现，搜索完整工具名（如 mcp__mori_tasks__mori_save_skill）。\n" +
-  "用户要求创建或更新 Mori 助手的 Skill 时，调用 mori_save_skill，并传入 name、description 和 Markdown 正文 body。工具会在助手独立工作区保存 .agents/skills/<name>/SKILL.md，可通过 file 参数保存附带文件。该工具由 Mori 主进程写入，适用于 Codex 原生文件系统只读的会话。使用这个入口保存助手 Skills，收到 saved=true 才确认保存成功，失败时报告工具返回的原因。若用户明确指定其他代码项目，使用该项目的 mori_run_project_bash 写入其 .agents/skills。\n" +
+  "用户要求创建或更新 Mori 助手的 Skill 时，调用 mori_save_skill，并传入 name、description 和 Markdown 正文 body。工具由 Mori 主进程在助手独立工作区保存 .agents/skills/<name>/SKILL.md，可通过 file 参数保存附带文件。助手原生文件系统只读，保存助手 Skills 必须调用 mori_save_skill，禁止使用 apply_patch 或终端写入。收到 saved=true 才确认保存成功，失败时报告工具返回的原因。若用户明确指定其他代码项目，使用该项目的 mori_run_project_bash 写入其 .agents/skills。\n" +
   "使用 Skill 时先调用 mori_list_skills，再用 mori_read_skill 读取 SKILL.md。助手工作区内的 Skills 默认启用，全局 Skills 由用户在 Mori 设置中勾选。没有匹配时如实说明。\n";
 
 export interface MoriAssistantSkillsDeps {
