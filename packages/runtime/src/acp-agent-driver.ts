@@ -3,7 +3,6 @@ import { randomUUID } from "node:crypto";
 import { createInterface, type Interface as ReadlineInterface } from "node:readline";
 import { type AgentEvent, createAgentEvent } from "../../shared/src";
 import { AcpClient } from "./acp-client.js";
-import { parseAntigravityPromptUsage } from "./antigravity-usage.js";
 import {
   cursorAcpSpawnError,
   getCursorAcpDiagnostics,
@@ -17,7 +16,6 @@ import {
   mapAcpCursorUpdateTodos,
   mapAcpSessionUpdate,
 } from "./acp-event-map.js";
-import { spawnManagedProcess } from "./managed-process.js";
 import { AcpFsHandler } from "./acp-fs.js";
 import { AcpJsonRpcPeer } from "./acp-jsonrpc.js";
 import type { AcpMcpServer } from "./acp-mcp.js";
@@ -29,22 +27,27 @@ import {
 } from "./acp-prompt.js";
 import { isAcpUnstartedProviderFailure } from "./acp-provider-exhaustion.js";
 import {
+  type AcpAvailableModel,
   isAcpSessionModeId,
   parseAcpAvailableModels,
   parseAcpModelConfig,
   parseAcpThoughtLevelConfig,
   resolveAcpWireModelId,
-  type AcpAvailableModel,
 } from "./acp-session-config.js";
 import type {
   AcpAskQuestionHandler,
   AcpCreatePlanHandler,
   AcpCreatePlanRequest,
+  AcpElicitationHandler,
+  AcpElicitationOutcome,
+  AcpElicitationRequest,
   AcpInitializeResult,
   AcpPermissionHandler,
   AcpSessionModeId,
 } from "./acp-types.js";
+import { parseAntigravityPromptUsage } from "./antigravity-usage.js";
 import type { AcpAgentId } from "./core-runtime.js";
+import { spawnManagedProcess } from "./managed-process.js";
 
 /**
  * After cursor/create_plan is accepted, Cursor often ends the planning turn without
@@ -88,6 +91,8 @@ export type AcpAgentRunInput = {
   /** Plan mode: park cursor/create_plan until Eco plan approval resolves. */
   onCreatePlan?: AcpCreatePlanHandler;
   onAskQuestion?: AcpAskQuestionHandler;
+  /** Runtime-only AGY form elicitation bridge; Cursor and account probes do not advertise it. */
+  onElicitation?: AcpElicitationHandler;
   /** Eco host takes over session/request_permission (Zed/ACP: client decides). */
   onRequestPermission?: AcpPermissionHandler;
   /** User prompt context for plan.ready payload. */
@@ -162,6 +167,7 @@ type AcpLiveTurn = {
   pendingContextUpdate?: { sessionId: string; events: AgentEvent[] };
   planAcceptedThisRun: boolean;
   acceptingMidTurn: boolean;
+  abortController: AbortController;
   activeSegment: AcpPromptSegment | null;
   steerChain: Promise<void>;
   promptTiming?: AcpPromptTiming;
@@ -181,6 +187,7 @@ type AcpConnection = {
   processKey: string;
   envFingerprint: string;
   mcpFingerprint: string;
+  elicitationEnabled: boolean;
   initializeResult?: AcpInitializeResult;
   availableModels: readonly AcpAvailableModel[];
   sessionConfig?: unknown;
@@ -219,7 +226,9 @@ function acpStageError(
   agent: AcpAgentId = "cursor",
 ): Error {
   const message = error instanceof Error ? error.message : String(error);
-  return new Error(`${agent === "antigravity" ? "Antigravity" : "Cursor"} ACP ${stage} failed: ${message}`, { cause: error });
+  return new Error(`${agent === "antigravity" ? "Antigravity" : "Cursor"} ACP ${stage} failed: ${message}`, {
+    cause: error,
+  });
 }
 
 function withCursorProcessDiagnostics(error: unknown, child: ChildProcess): string {
@@ -279,6 +288,60 @@ function extractProxyEndpoint(env: NodeJS.ProcessEnv | undefined): string | unde
 
 function connectionIsBusy(connection: AcpConnection): boolean {
   return connection.initializing || connection.busy;
+}
+
+function linkAbortSignals(signals: readonly AbortSignal[]): {
+  signal: AbortSignal;
+  dispose: () => void;
+} {
+  const controller = new AbortController();
+  const listeners: Array<{ signal: AbortSignal; listener: () => void }> = [];
+  const dispose = () => {
+    for (const { signal, listener } of listeners) signal.removeEventListener("abort", listener);
+    listeners.length = 0;
+  };
+  for (const signal of signals) {
+    if (signal.aborted) {
+      controller.abort(signal.reason);
+      dispose();
+      break;
+    }
+    const listener = () => {
+      if (!controller.signal.aborted) controller.abort(signal.reason);
+      dispose();
+    };
+    signal.addEventListener("abort", listener, { once: true });
+    listeners.push({ signal, listener });
+  }
+  return { signal: controller.signal, dispose };
+}
+
+async function runAcpElicitationHandler(
+  handler: AcpElicitationHandler,
+  request: AcpElicitationRequest,
+  turnSignal: AbortSignal,
+): Promise<AcpElicitationOutcome> {
+  const linked = linkAbortSignals([request.signal, turnSignal]);
+  if (linked.signal.aborted) {
+    linked.dispose();
+    return { action: "cancel" };
+  }
+  let removeAbortListener = () => {};
+  const aborted = new Promise<AcpElicitationOutcome>((resolve) => {
+    const onAbort = () => resolve({ action: "cancel" });
+    linked.signal.addEventListener("abort", onAbort, { once: true });
+    removeAbortListener = () => linked.signal.removeEventListener("abort", onAbort);
+    if (linked.signal.aborted) onAbort();
+  });
+  const handlerPromise = Promise.resolve().then(() => handler({ ...request, signal: linked.signal }));
+  // Prevent unhandled rejection if abort wins the race and the handler rejects later.
+  handlerPromise.catch(() => {});
+  try {
+    return await Promise.race([handlerPromise, aborted]);
+  } finally {
+    removeAbortListener();
+    linked.dispose();
+  }
 }
 
 function createAcpPromptSegment(input: {
@@ -390,12 +453,12 @@ export class AcpAgentDriver {
     try {
       const requestedModel = input.model?.trim() || undefined;
       const thinkingLevel = input.thinkingLevel?.trim() || undefined;
-      const executable = input.acpAgentId === "antigravity" ? "agy" : resolveCursorAgentExecutable(
-        input.executable?.trim() || this.options.executable?.trim(),
-        {
-          env: { ...process.env, ...(this.options.env ?? {}), ...(input.env ?? {}) },
-        },
-      );
+      const executable =
+        input.acpAgentId === "antigravity"
+          ? "agy"
+          : resolveCursorAgentExecutable(input.executable?.trim() || this.options.executable?.trim(), {
+              env: { ...process.env, ...(this.options.env ?? {}), ...(input.env ?? {}) },
+            });
 
       yield createAgentEvent({
         id: `${input.threadId}:acp:${sessionRunId}:agent_start`,
@@ -440,9 +503,14 @@ export class AcpAgentDriver {
         suppressSessionUpdates: false,
         planAcceptedThisRun: false,
         acceptingMidTurn: false,
+        abortController: new AbortController(),
         activeSegment: null,
         steerChain: Promise.resolve(),
       };
+      if (input.signal?.aborted) {
+        this.cancel(input.threadId);
+        throw new Error("ACP turn cancelled");
+      }
 
       const sessionId = await this.ensureSession(connection, input);
       const pendingContext = connection.turn.pendingContextUpdate;
@@ -479,7 +547,9 @@ export class AcpAgentDriver {
             if (!config) throw new Error("The Antigravity session did not expose a model selector.");
             if (config.currentModelId !== requestedModel) {
               connection.sessionConfig = await connection.client.setConfigOption({
-                sessionId, configId: config.configId, value: requestedModel,
+                sessionId,
+                configId: config.configId,
+                value: requestedModel,
               });
               if (parseAcpModelConfig(connection.sessionConfig)?.currentModelId !== requestedModel) {
                 throw new Error(`Antigravity did not apply model "${requestedModel}".`);
@@ -488,12 +558,14 @@ export class AcpAgentDriver {
           }
           if (thinkingLevel) {
             const config = parseAcpThoughtLevelConfig(connection.sessionConfig);
-            if (!config?.options.some(option => option.value === thinkingLevel)) {
+            if (!config?.options.some((option) => option.value === thinkingLevel)) {
               throw new Error(`Antigravity does not offer thinking level "${thinkingLevel}" for this model.`);
             }
             if (config.currentValue !== thinkingLevel) {
               connection.sessionConfig = await connection.client.setConfigOption({
-                sessionId, configId: config.configId, value: thinkingLevel,
+                sessionId,
+                configId: config.configId,
+                value: thinkingLevel,
               });
               if (parseAcpThoughtLevelConfig(connection.sessionConfig)?.currentValue !== thinkingLevel) {
                 throw new Error(`Antigravity did not apply thinking level "${thinkingLevel}".`);
@@ -521,7 +593,8 @@ export class AcpAgentDriver {
           if (!usage) return;
           const modelAfterPrompt = parseAcpModelConfig(active.sessionConfig)?.currentModelId;
           const ttftMs =
-            segment.timing.firstTokenAt !== undefined && segment.timing.firstTokenAt >= segment.timing.startedAt
+            segment.timing.firstTokenAt !== undefined &&
+            segment.timing.firstTokenAt >= segment.timing.startedAt
               ? Math.round(segment.timing.firstTokenAt - segment.timing.startedAt)
               : undefined;
           const sawTool = segment.timing.sawTool || Boolean(turn.mapCtx.turnProgress?.tools);
@@ -533,22 +606,24 @@ export class AcpAgentDriver {
             segment.segmentIndex === 0
               ? `${input.threadId}:acp:${sessionRunId}:usage`
               : `${input.threadId}:acp:${sessionRunId}:usage:${segment.segmentIndex}`;
-          enqueue([createAgentEvent({
-            id: usageEventId,
-            threadId: input.threadId,
-            agentId: sessionRunId,
-            role: "main",
-            type: "usage.recorded",
-            payload: {
-              source: "antigravity",
-              usage,
-              ...(segment.modelBeforePrompt && segment.modelBeforePrompt === modelAfterPrompt
-                ? { modelId: segment.modelBeforePrompt }
-                : {}),
-              ...(ttftMs !== undefined && ttftMs > 0 ? { ttftMs } : {}),
-              ...(generationMs !== undefined && generationMs > 0 ? { generationMs } : {}),
-            },
-          })]);
+          enqueue([
+            createAgentEvent({
+              id: usageEventId,
+              threadId: input.threadId,
+              agentId: sessionRunId,
+              role: "main",
+              type: "usage.recorded",
+              payload: {
+                source: "antigravity",
+                usage,
+                ...(segment.modelBeforePrompt && segment.modelBeforePrompt === modelAfterPrompt
+                  ? { modelId: segment.modelBeforePrompt }
+                  : {}),
+                ...(ttftMs !== undefined && ttftMs > 0 ? { ttftMs } : {}),
+                ...(generationMs !== undefined && generationMs > 0 ? { generationMs } : {}),
+              },
+            }),
+          ]);
         };
         try {
           const prompt = buildAcpPromptBlocks({
@@ -556,8 +631,10 @@ export class AcpAgentDriver {
             imageSupported: agentSupportsImagePrompt(active.initializeResult ?? {}),
             ...(input.attachments?.length ? { attachments: input.attachments } : {}),
           });
-          const modelBeforePrompt = input.acpAgentId === "antigravity"
-            ? parseAcpModelConfig(active.sessionConfig)?.currentModelId : undefined;
+          const modelBeforePrompt =
+            input.acpAgentId === "antigravity"
+              ? parseAcpModelConfig(active.sessionConfig)?.currentModelId
+              : undefined;
           const initialTiming: AcpPromptTiming = { startedAt: Date.now(), sawTool: false };
           const initialPromise = active.client.prompt({
             sessionId,
@@ -609,7 +686,10 @@ export class AcpAgentDriver {
           // Same-session continue is the standard client handoff — not a Pi/Codex-style new run.
           if (turn.planAcceptedThisRun && !isCancelled()) {
             turn.planAcceptedThisRun = false;
-            const continueText = input.resolvePlanContinuePrompt?.()?.trim() || input.planContinuePrompt?.trim() || ACP_PLAN_CONTINUE_PROMPT;
+            const continueText =
+              input.resolvePlanContinuePrompt?.()?.trim() ||
+              input.planContinuePrompt?.trim() ||
+              ACP_PLAN_CONTINUE_PROMPT;
             enqueue([
               createAgentEvent({
                 id: `${input.threadId}:acp:${sessionRunId}:plan_continue`,
@@ -741,6 +821,7 @@ export class AcpAgentDriver {
     } finally {
       input.signal?.removeEventListener("abort", abort);
       if (connection && this.connections.get(input.threadId) === connection) {
+        connection.turn?.abortController.abort(new Error("ACP turn ended"));
         connection.turn = null;
         connection.busy = false;
         connection.initializing = false;
@@ -919,7 +1000,13 @@ export class AcpAgentDriver {
       };
     }
     const turn = connection.turn;
-    if (!connection.busy || !turn || !turn.acceptingMidTurn || connection.cancelRequested || !connection.sessionId) {
+    if (
+      !connection.busy ||
+      !turn ||
+      !turn.acceptingMidTurn ||
+      connection.cancelRequested ||
+      !connection.sessionId
+    ) {
       return {
         ok: false,
         reason: "No live Antigravity ACP turn is accepting mid-turn input.",
@@ -1060,7 +1147,8 @@ export class AcpAgentDriver {
       prev.handoff = undefined;
       handoff.resolve("rejected");
       const error = next.rejected?.error ?? prev.rejected?.error;
-      const reason = error instanceof Error ? error.message : String(error ?? "ACP prompt failed during steer");
+      const reason =
+        error instanceof Error ? error.message : String(error ?? "ACP prompt failed during steer");
       const explicitRpcError = Boolean(next.rejected && isAcpSessionPromptRpcError(next.rejected.error));
       return {
         ok: false,
@@ -1089,6 +1177,7 @@ export class AcpAgentDriver {
     connection.cancelRequested = true;
     if (connection.turn) {
       connection.turn.acceptingMidTurn = false;
+      connection.turn.abortController.abort(new Error("ACP turn cancelled"));
     }
     if (connection.sessionId) {
       try {
@@ -1124,6 +1213,7 @@ export class AcpAgentDriver {
     connection.cancelRequested = true;
     if (connection.turn) {
       connection.turn.acceptingMidTurn = false;
+      connection.turn.abortController.abort(new Error("ACP connection disposed"));
     }
     connection.turn = null;
     connection.busy = false;
@@ -1165,6 +1255,7 @@ export class AcpAgentDriver {
     const envFingerprint = fingerprintEnv(env);
     const processKey = `${input.acpAgentId}:${executable}`;
     const mcpFingerprint = fingerprintMcp(input.mcpServers);
+    const elicitationEnabled = input.acpAgentId === "antigravity" && input.onElicitation !== undefined;
     const existing = this.connections.get(input.threadId);
     if (
       existing &&
@@ -1174,7 +1265,8 @@ export class AcpAgentDriver {
       existing.workspacePath === input.workspacePath &&
       existing.processKey === processKey &&
       existing.envFingerprint === envFingerprint &&
-      existing.mcpFingerprint === mcpFingerprint
+      existing.mcpFingerprint === mcpFingerprint &&
+      existing.elicitationEnabled === elicitationEnabled
     ) {
       if (input.accountId?.trim()) {
         existing.accountId = input.accountId.trim();
@@ -1188,19 +1280,21 @@ export class AcpAgentDriver {
     const launch = await input.prepareAntigravity?.();
     if (input.acpAgentId === "antigravity" && !launch) throw new Error("Antigravity account is required.");
     input.signal?.throwIfAborted();
-    const child = launch ? spawnManagedProcess({
-      command: launch.executable,
-      args: launch.args,
-      cwd: input.workspacePath,
-      env: launch.env,
-      stdio: ["pipe", "pipe", "pipe"],
-      ...(this.options.spawnFn ? { spawnFn: this.options.spawnFn } : {}),
-    }).child : spawnCursorAcpProcess({
-      executable,
-      cwd: input.workspacePath,
-      ...(Object.keys(env).length > 0 ? { env } : {}),
-      ...(this.options.spawnFn ? { spawnFn: this.options.spawnFn } : {}),
-    });
+    const child = launch
+      ? spawnManagedProcess({
+          command: launch.executable,
+          args: launch.args,
+          cwd: input.workspacePath,
+          env: launch.env,
+          stdio: ["pipe", "pipe", "pipe"],
+          ...(this.options.spawnFn ? { spawnFn: this.options.spawnFn } : {}),
+        }).child
+      : spawnCursorAcpProcess({
+          executable,
+          cwd: input.workspacePath,
+          ...(Object.keys(env).length > 0 ? { env } : {}),
+          ...(this.options.spawnFn ? { spawnFn: this.options.spawnFn } : {}),
+        });
     if (launch) child.stderr?.resume();
     const spawnFailure = cursorAcpSpawnError(child);
     if (!child.stdin || !child.stdout) {
@@ -1288,6 +1382,35 @@ export class AcpAgentDriver {
         }
         return turn.input.onAskQuestion(request);
       },
+      ...(elicitationEnabled
+        ? {
+            onElicitation: async (request: AcpElicitationRequest): Promise<AcpElicitationOutcome> => {
+              const conn = connectionHolder.current;
+              const turn = conn?.turn;
+              if (
+                !conn ||
+                conn.acpAgentId !== "antigravity" ||
+                !turn?.input.onElicitation ||
+                conn.sessionId !== request.sessionId
+              ) {
+                return { action: "cancel" };
+              }
+              const outcome = await runAcpElicitationHandler(
+                turn.input.onElicitation,
+                request,
+                turn.abortController.signal,
+              );
+              if (
+                connectionHolder.current !== conn ||
+                conn.turn !== turn ||
+                conn.sessionId !== request.sessionId
+              ) {
+                return { action: "cancel" };
+              }
+              return outcome;
+            },
+          }
+        : {}),
       onRequestPermission: async (request) => {
         const turn = connectionHolder.current?.turn;
         if (turn?.input.onRequestPermission) {
@@ -1373,8 +1496,10 @@ export class AcpAgentDriver {
           if (events.length === 0) return;
           if (!turn.suppressSessionUpdates && connection.sessionId === sessionId) {
             turn.enqueue(events);
-          } else if (turn.input.resumeSessionId?.trim() === sessionId ||
-            (!turn.input.resumeSessionId && !connection.sessionId)) {
+          } else if (
+            turn.input.resumeSessionId?.trim() === sessionId ||
+            (!turn.input.resumeSessionId && !connection.sessionId)
+          ) {
             turn.pendingContextUpdate = { sessionId, events };
           }
           return;
@@ -1413,6 +1538,7 @@ export class AcpAgentDriver {
       processKey,
       envFingerprint,
       mcpFingerprint,
+      elicitationEnabled,
       availableModels: parseAcpAvailableModels(undefined),
       initializing: true,
       busy: false,
@@ -1449,10 +1575,12 @@ export class AcpAgentDriver {
         initializeResult = await client.initialize();
         if (
           input.acpAgentId === "antigravity" &&
-          input.mcpServers?.some(server => server.type === "http") &&
+          input.mcpServers?.some((server) => server.type === "http") &&
           initializeResult.agentCapabilities?.mcpCapabilities?.http !== true
         ) {
-          throw new Error("Antigravity CLI did not advertise HTTP MCP support. Update agy to use the Mori MCP Hub.");
+          throw new Error(
+            "Antigravity CLI did not advertise HTTP MCP support. Update agy to use the Mori MCP Hub.",
+          );
         }
         if (launch) await launch.verifyStorage(peer);
         else client.confInitialized();

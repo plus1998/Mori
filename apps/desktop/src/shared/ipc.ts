@@ -2754,6 +2754,7 @@ export interface ThreadRevertAppliedDiffResult {
 export interface ClarificationQuestionOption {
   label: string;
   description?: string;
+  kind?: "skip" | "empty";
   /** Matches AskUserQuestion option hint; shown as （推荐） in UI */
   recommended?: boolean;
 }
@@ -2765,12 +2766,20 @@ export interface ClarificationQuestion {
   multiSelect?: boolean;
   allowCustom?: boolean;
   preserveCustomText?: boolean;
+  form?: {
+    required?: boolean;
+    minSelections?: number;
+    maxSelections?: number;
+    text?: { label?: string; required?: boolean; minLength?: number; maxLength?: number };
+  };
 }
 
 export interface ClarificationRequest {
   toolUseId: string;
   threadId: string;
   questions: ClarificationQuestion[];
+  presentation?: "form";
+  contextMessage?: string;
   /**
    * Codex 0.153+ async user input: turn continues while Eco shows the panel.
    * Omitted / "sync" = blocking `item/tool/requestUserInput`.
@@ -2778,11 +2787,12 @@ export interface ClarificationRequest {
   delivery?: "sync" | "async";
 }
 
-/** selections[i] = chosen option labels for question i */
+/** selections[i] contains labels, or form option values followed by any custom text. */
 export interface ClarificationAnswers {
   toolUseId: string;
   selections: string[][];
   customInputIndices?: number[];
+  dismissed?: true;
 }
 
 export interface ClarificationSubmitPayload {

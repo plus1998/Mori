@@ -4,6 +4,7 @@ import {
   type AcpAskQuestionHandler,
   type AcpCreatePlanHandler,
   type AcpDriverProcessSnapshot,
+  type AcpElicitationHandler,
   type AcpMcpServer,
   type AcpMidTurnSteerResult,
   type AcpPermissionHandler,
@@ -99,6 +100,10 @@ export interface AcpRuntimeOrchestrationDeps {
     threadId: string;
     workspacePath: string;
   }) => AcpAskQuestionHandler;
+  resolveAcpElicitationHandler?: (input: {
+    threadId: string;
+    workspacePath: string;
+  }) => AcpElicitationHandler;
   /** Eco takes over session/request_permission (always/auto ask; allow_all auto-allow). */
   resolveAcpPermissionHandler?: (input: { threadId: string; workspacePath: string; signal: AbortSignal }) => AcpPermissionHandler;
   /** True when Eco still has a stored pending plan for this thread. */
@@ -360,6 +365,9 @@ export async function startAcpThreadRunWithDriver(
       threadId: input.thread.id,
       workspacePath: cwd,
     });
+    const onElicitation = acpAgentId === "antigravity"
+      ? deps.resolveAcpElicitationHandler?.({ threadId: input.thread.id, workspacePath: cwd })
+      : undefined;
     const onRequestPermission = deps.resolveAcpPermissionHandler?.({
       threadId: input.thread.id,
       workspacePath: cwd,
@@ -423,6 +431,7 @@ export async function startAcpThreadRunWithDriver(
           mcpServers: mcpResources?.mcpServers ?? [],
           ...(onCreatePlan ? { onCreatePlan } : {}),
           ...(onAskQuestion ? { onAskQuestion } : {}),
+          ...(onElicitation ? { onElicitation } : {}),
           ...(onRequestPermission ? { onRequestPermission } : {}),
           ...(deps.onMidTurnReady ? { onMidTurnReady: () => deps.onMidTurnReady?.(input.thread.id) } : {}),
         } as Parameters<AcpAgentDriver["run"]>[0]),

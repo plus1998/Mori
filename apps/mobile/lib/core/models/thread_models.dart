@@ -1412,6 +1412,7 @@ class ClarificationQuestionOption {
   const ClarificationQuestionOption({
     required this.label,
     this.description,
+    this.kind,
     this.recommended,
   });
 
@@ -1419,12 +1420,62 @@ class ClarificationQuestionOption {
       ClarificationQuestionOption(
         label: json['label'] as String? ?? '',
         description: json['description'] as String?,
+        kind: json['kind'] as String?,
         recommended: json['recommended'] as bool?,
       );
 
   final String label;
   final String? description;
+  final String? kind;
   final bool? recommended;
+}
+
+class ClarificationQuestionFormText {
+  const ClarificationQuestionFormText({
+    this.label,
+    this.required,
+    this.minLength,
+    this.maxLength,
+  });
+
+  factory ClarificationQuestionFormText.fromJson(Map<String, dynamic> json) =>
+      ClarificationQuestionFormText(
+        label: json['label'] as String?,
+        required: json['required'] as bool?,
+        minLength: (json['minLength'] as num?)?.toInt(),
+        maxLength: (json['maxLength'] as num?)?.toInt(),
+      );
+
+  final String? label;
+  final bool? required;
+  final int? minLength;
+  final int? maxLength;
+}
+
+class ClarificationQuestionForm {
+  const ClarificationQuestionForm({
+    this.required,
+    this.minSelections,
+    this.maxSelections,
+    this.text,
+  });
+
+  factory ClarificationQuestionForm.fromJson(Map<String, dynamic> json) =>
+      ClarificationQuestionForm(
+        required: json['required'] as bool?,
+        minSelections: (json['minSelections'] as num?)?.toInt(),
+        maxSelections: (json['maxSelections'] as num?)?.toInt(),
+        text: json['text'] is Map<String, dynamic>
+            ? ClarificationQuestionFormText.fromJson(
+                json['text'] as Map<String, dynamic>,
+              )
+            : null,
+      );
+
+  final bool? required;
+  final int? minSelections;
+  final int? maxSelections;
+  final ClarificationQuestionFormText? text;
 }
 
 class ClarificationQuestion {
@@ -1435,6 +1486,7 @@ class ClarificationQuestion {
     this.multiSelect,
     this.allowCustom,
     this.preserveCustomText,
+    this.form,
   });
 
   factory ClarificationQuestion.fromJson(Map<String, dynamic> json) =>
@@ -1451,6 +1503,11 @@ class ClarificationQuestion {
         multiSelect: json['multiSelect'] as bool?,
         allowCustom: json['allowCustom'] as bool?,
         preserveCustomText: json['preserveCustomText'] as bool?,
+        form: json['form'] is Map<String, dynamic>
+            ? ClarificationQuestionForm.fromJson(
+                json['form'] as Map<String, dynamic>,
+              )
+            : null,
       );
 
   final String question;
@@ -1459,6 +1516,7 @@ class ClarificationQuestion {
   final bool? multiSelect;
   final bool? allowCustom;
   final bool? preserveCustomText;
+  final ClarificationQuestionForm? form;
 }
 
 class ClarificationRequest {
@@ -1466,6 +1524,8 @@ class ClarificationRequest {
     required this.toolUseId,
     required this.threadId,
     required this.questions,
+    this.presentation,
+    this.contextMessage,
   });
 
   factory ClarificationRequest.fromJson(Map<String, dynamic> json) =>
@@ -1477,11 +1537,15 @@ class ClarificationRequest {
               (e) => ClarificationQuestion.fromJson(e as Map<String, dynamic>),
             )
             .toList(),
+        presentation: json['presentation'] as String?,
+        contextMessage: json['contextMessage'] as String?,
       );
 
   final String toolUseId;
   final String threadId;
   final List<ClarificationQuestion> questions;
+  final String? presentation;
+  final String? contextMessage;
 }
 
 class BashApprovalRequest {

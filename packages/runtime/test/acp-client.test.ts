@@ -649,7 +649,7 @@ test("fs/read_text_file without handler returns a structured error", async () =>
     error: { code: number; message: string };
   };
   expect(reply.id).toBe(91);
-  expect(reply.error.code).toBe(-32603);
+  expect(reply.error.code).toBe(-32000);
   expect(reply.error.message).toMatch(/no fs handler/i);
   peer.dispose();
 });
@@ -672,7 +672,7 @@ test("fs/read_text_file rejects paths that escape the workspace", async () => {
       error: { code: number; message: string };
     };
     expect(reply.id).toBe(92);
-    expect(reply.error.code).toBe(-32603);
+    expect(reply.error.code).toBe(-32000);
     expect(reply.error.message).toMatch(/escapes workspace/i);
     peer.dispose();
   } finally {
@@ -837,4 +837,227 @@ test("cursor/generate_image without handler is rejected explicitly", async () =>
     },
   });
   peer.dispose();
+});
+
+test("form elicitation advertises capability and answers the real JSON-RPC request with its original id", async () => {
+  const io = createMockIo();
+  const peer = new AcpJsonRpcPeer(io);
+  const observed: unknown[] = [];
+  const client = new AcpClient({
+    peer,
+    onElicitation: (request) => {
+      observed.push(request);
+      if (request.message === "Decline this question") return { action: "decline" };
+      return { action: "accept", content: { q1: "2" } };
+    },
+  });
+  const initialize = client.initialize();
+  const initializeRequest = parseWrites(io.writes).at(-1)!;
+  expect(initializeRequest.params).toMatchObject({
+    clientCapabilities: { elicitation: { form: {} } },
+  });
+  io.emit(encodeJsonRpcLine({ jsonrpc: "2.0", id: initializeRequest.id, result: INIT_RESULT }));
+  await initialize;
+
+  const create = client.newSession({ cwd: "/tmp/ws" });
+  const createRequest = parseWrites(io.writes).at(-1)!;
+  io.emit(encodeJsonRpcLine({ jsonrpc: "2.0", id: createRequest.id, result: { sessionId: "agy-session" } }));
+  await create;
+
+  io.emit(encodeJsonRpcLine({
+    jsonrpc: "2.0",
+    id: 701,
+    method: "elicitation/create",
+    params: {
+      sessionId: "agy-session",
+      mode: "form",
+      message: "The agent has a question.",
+      requestedSchema: {
+        type: "object",
+        properties: {
+          q1: {
+            type: "string",
+            title: "Which test color?",
+            oneOf: [{ const: "1", title: "Blue" }, { const: "2", title: "Green" }],
+          },
+        },
+      },
+    },
+  }));
+
+  const response = await waitForReply(io, 701);
+  expect(observed[0]).toMatchObject({
+    jsonRpcRequestId: 701,
+    sessionId: "agy-session",
+    mode: "form",
+    message: "The agent has a question.",
+    requestedSchema: { type: "object", properties: { q1: { title: "Which test color?" } } },
+  });
+  expect(response).toEqual({
+    jsonrpc: "2.0",
+    id: 701,
+    result: { action: "accept", content: { q1: "2" } },
+  });
+
+  io.emit(encodeJsonRpcLine({
+    jsonrpc: "2.0",
+    id: 704,
+    method: "elicitation/create",
+    params: {
+      sessionId: "agy-session",
+      mode: "form",
+      message: "Decline this question",
+      requestedSchema: { type: "object", properties: {} },
+    },
+  }));
+  expect(await waitForReply(io, 704)).toEqual({
+    jsonrpc: "2.0",
+    id: 704,
+    result: { action: "decline" },
+  });
+  peer.dispose();
+});
+
+test("elicitation request cancellation aborts its signal, returns cancel once, and rejects stale sessions", async () => {
+  const io = createMockIo();
+  const peer = new AcpJsonRpcPeer(io);
+  let requestSignal: AbortSignal | undefined;
+  let resolveLate: ((result: { action: "accept"; content: Record<string, unknown> }) => void) | undefined;
+  let handlerCalls = 0;
+  const client = new AcpClient({
+    peer,
+    onElicitation: (request) => {
+      handlerCalls += 1;
+      requestSignal = request.signal;
+      return new Promise((resolve) => { resolveLate = resolve; });
+    },
+  });
+  const initialize = client.initialize();
+  const initializeRequest = parseWrites(io.writes).at(-1)!;
+  io.emit(encodeJsonRpcLine({ jsonrpc: "2.0", id: initializeRequest.id, result: INIT_RESULT }));
+  await initialize;
+  const create = client.newSession({ cwd: "/tmp/ws" });
+  const createRequest = parseWrites(io.writes).at(-1)!;
+  io.emit(encodeJsonRpcLine({ jsonrpc: "2.0", id: createRequest.id, result: { sessionId: "agy-session" } }));
+  await create;
+
+  io.emit(encodeJsonRpcLine({
+    jsonrpc: "2.0",
+    id: 702,
+    method: "elicitation/create",
+    params: {
+      sessionId: "agy-session",
+      mode: "form",
+      message: "Question",
+      requestedSchema: { type: "object", properties: { q1: { type: "string" } } },
+    },
+  }));
+  for (let i = 0; i < 20 && !requestSignal; i++) await Promise.resolve();
+  expect(requestSignal?.aborted).toBe(false);
+
+  io.emit(encodeJsonRpcLine({
+    jsonrpc: "2.0",
+    method: "$/cancel_request",
+    params: { requestId: 702 },
+  }));
+  const cancelledResponse = await waitForReply(io, 702);
+  expect(requestSignal?.aborted).toBe(true);
+  expect(cancelledResponse).toEqual({ jsonrpc: "2.0", id: 702, result: { action: "cancel" } });
+
+  resolveLate?.({ action: "accept", content: { q1: "late" } });
+  await Promise.resolve();
+  expect(parseWrites(io.writes).filter((message) => message.id === 702)).toHaveLength(1);
+
+  io.emit(encodeJsonRpcLine({
+    jsonrpc: "2.0",
+    id: 703,
+    method: "elicitation/create",
+    params: {
+      sessionId: "old-session",
+      mode: "form",
+      message: "Stale question",
+      requestedSchema: { type: "object", properties: { q1: { type: "string" } } },
+    },
+  }));
+  const staleResponse = await waitForReply(io, 703);
+  expect(staleResponse).toMatchObject({
+    jsonrpc: "2.0",
+    id: 703,
+    error: { code: -32602, message: expect.stringContaining("does not match the active session") },
+  });
+
+  io.emit(encodeJsonRpcLine({
+    jsonrpc: "2.0",
+    id: 705,
+    method: "elicitation/create",
+    params: {
+      sessionId: "agy-session",
+      mode: "url",
+      message: "Unsupported mode",
+      requestedSchema: { type: "object", properties: {} },
+    },
+  }));
+  expect(await waitForReply(io, 705)).toMatchObject({
+    jsonrpc: "2.0",
+    id: 705,
+    error: { code: -32602 },
+  });
+  expect(handlerCalls).toBe(1);
+  peer.dispose();
+});
+
+test("elicitation cancellation ignores late handler rejections without unhandledRejection", async () => {
+  const io = createMockIo();
+  const peer = new AcpJsonRpcPeer(io);
+  let rejectLate: ((error: Error) => void) | undefined;
+  let unhandled = false;
+  const onUnhandled = () => {
+    unhandled = true;
+  };
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    const client = new AcpClient({
+      peer,
+      onElicitation: () =>
+        new Promise((_resolve, reject) => {
+          rejectLate = reject;
+        }),
+    });
+    const initialize = client.initialize();
+    const initializeRequest = parseWrites(io.writes).at(-1)!;
+    io.emit(encodeJsonRpcLine({ jsonrpc: "2.0", id: initializeRequest.id, result: INIT_RESULT }));
+    await initialize;
+    const create = client.newSession({ cwd: "/tmp/ws" });
+    const createRequest = parseWrites(io.writes).at(-1)!;
+    io.emit(encodeJsonRpcLine({ jsonrpc: "2.0", id: createRequest.id, result: { sessionId: "agy-session" } }));
+    await create;
+
+    io.emit(encodeJsonRpcLine({
+      jsonrpc: "2.0",
+      id: 706,
+      method: "elicitation/create",
+      params: {
+        sessionId: "agy-session",
+        mode: "form",
+        message: "Question",
+        requestedSchema: { type: "object", properties: { q1: { type: "string" } } },
+      },
+    }));
+    for (let i = 0; i < 20 && !rejectLate; i++) await Promise.resolve();
+
+    io.emit(encodeJsonRpcLine({
+      jsonrpc: "2.0",
+      method: "$/cancel_request",
+      params: { requestId: 706 },
+    }));
+    expect(await waitForReply(io, 706)).toEqual({ jsonrpc: "2.0", id: 706, result: { action: "cancel" } });
+
+    rejectLate?.(new Error("late cleanup failure"));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(unhandled).toBe(false);
+    expect(parseWrites(io.writes).filter((message) => message.id === 706)).toHaveLength(1);
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+    peer.dispose();
+  }
 });

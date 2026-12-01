@@ -566,6 +566,15 @@ class AppLocalizationsZh extends AppLocalizations {
   String get approvalClarificationCompleteSelection => '确认选择';
 
   @override
+  String get approvalClarificationRequired => '（必填）';
+
+  @override
+  String get approvalClarificationEmptySelection => '提交空列表';
+
+  @override
+  String get approvalClarificationSupplementalDetails => '补充说明';
+
+  @override
   String get approvalSeverityCritical => '严重';
 
   @override

@@ -563,6 +563,7 @@ import {
   serializeWorktreeMergeMessage,
 } from "../shared/worktree-merge";
 import { createAcpAskQuestionHandler } from "./acp-ask-question-bridge";
+import { createAcpElicitationHandler } from "./acp-elicitation-bridge";
 import {
   intersectCursorAcpModelLists,
   listCursorAcpModels,
@@ -690,6 +691,7 @@ import {
   hasPendingBlockingClarificationForThread,
   registerPendingClarification,
   submitClarification,
+  validatePendingClarification,
 } from "./clarification-bridge";
 import { globalClaudeBridgeBindingRegistry } from "./claude-bridge-binding";
 import {
@@ -12022,6 +12024,7 @@ async function registerIpcHandlers(): Promise<void> {
         getPending: getPendingClarificationByToolUseId,
         buildDismissAnswers: buildIgnoredClarificationAnswers,
         buildAsyncReplyText: prepareAsyncClarificationReply,
+        validatePending: validatePendingClarification,
         errorMessage,
       },
     );
@@ -14035,6 +14038,14 @@ function acpRuntimeOrchestrationDeps(): import("./acp-runtime-run").AcpRuntimeOr
         },
       });
     },
+    resolveAcpElicitationHandler: ({ threadId }) =>
+      createAcpElicitationHandler(threadId, {
+        updateThreadRunning: () => updateThread(threadId, { status: "running", message: "" }),
+        emit: (type, message, clarification, toolStatus) => emitThreadEvent(threadId, type, message, "main", false, {
+          ...(type === "clarification.requested" ? { clarification } : {}),
+          tool: buildClarificationToolMetadata(clarification.toolUseId, toolStatus),
+        }),
+      }),
     resolveAcpPermissionHandler: ({ threadId, workspacePath, signal }) => {
       const isAntigravity = conversationStore.getThread(threadId)?.acpAgentId === "antigravity";
       const reviewIntegration = isAntigravity
@@ -24315,6 +24326,10 @@ function isClarificationSubmitPayload(value: unknown): value is ClarificationSub
     typeof payload.toolUseId === "string" &&
     payload.toolUseId.trim().length > 0 &&
     Array.isArray(payload.selections) &&
+    payload.selections.every((row) => Array.isArray(row) && row.every((item) => typeof item === "string")) &&
+    (payload.customInputIndices === undefined ||
+      (Array.isArray(payload.customInputIndices) &&
+        payload.customInputIndices.every((index) => Number.isSafeInteger(index) && index >= 0))) &&
     (payload.attachments === undefined ||
       (Array.isArray(payload.attachments) && payload.attachments.every(isPromptImageAttachmentRecord))) &&
     Number.isSafeInteger(payload.expectedHistoryRevision) &&

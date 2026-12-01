@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { AcpAgentDriver } from "@eco/runtime";
+import type { AcpAgentDriver, AcpElicitationOutcome, AcpElicitationRequest } from "@eco/runtime";
 import type { WorktreePlan } from "@eco/workspace";
 import {
   ACP_MAX_ATTEMPTS,
@@ -11,6 +11,8 @@ import {
 } from "../src/main/acp-runtime-run";
 import type { RequestAttemptResult } from "../src/main/request-retry";
 import { consumeSdkRunEvents, type SdkRunEventLike } from "../src/main/sdk-run-event-loop";
+import { createAcpElicitationHandler } from "../src/main/acp-elicitation-bridge";
+import { submitClarification } from "../src/main/clarification-bridge";
 
 const KEEPALIVE_ERROR = "Error: RetriableError: [internal] HTTP/2 keepalive ping timed out after 5000ms";
 
@@ -486,4 +488,72 @@ test("Antigravity ACP forwards onMidTurnReady callback with threadId to the driv
     driver,
   );
   expect(readyThreads).toEqual(["thr_agy_ready"]);
+});
+
+test("AGY elicitation returns selected schema values in the same ACP run and Cursor stays unchanged", async () => {
+  const driver = makeFakeDriver([{ status: "completed" }]);
+  const calls: Calls = { runOnce: 0, retryIndices: [], notify: [], markInterrupted: [], discard: undefined, decision: undefined };
+  const deps = makeDeps(calls, driver);
+  let elicitationHandlerResolutions = 0;
+  let outcome: AcpElicitationOutcome | undefined;
+  deps.resolveAcpElicitationHandler = ({ threadId }) => {
+    elicitationHandlerResolutions += 1;
+    return createAcpElicitationHandler(threadId, {
+      updateThreadRunning: () => {},
+      emit: (type, _message, clarification) => {
+        if (type === "clarification.requested") {
+          expect(submitClarification(clarification.toolUseId, {
+            toolUseId: clarification.toolUseId,
+            selections: [["Blue"], ["Blue"]],
+          })).toBe(true);
+        }
+      },
+    });
+  };
+
+  const originalRun = driver.run.bind(driver);
+  driver.run = (input) => {
+    if (input.acpAgentId !== "antigravity") {
+      expect(input.onElicitation).toBeUndefined();
+      return originalRun(input);
+    }
+    expect(input.onElicitation).toBeDefined();
+    const request: AcpElicitationRequest = {
+      jsonRpcRequestId: "request-1",
+      sessionId: "agy-session",
+      mode: "form",
+      message: "Choose one color.",
+      requestedSchema: {
+        type: "object",
+        properties: {
+          q1: {
+            type: "string",
+            title: "Which color?",
+            oneOf: [{ const: "1", title: "Blue" }, { const: "2", title: "Green" }],
+          },
+          q1_other: { type: "string" },
+        },
+        required: ["q1"],
+      },
+      toolCallId: "call-1",
+      signal: input.signal ?? new AbortController().signal,
+    };
+    return (async function* () {
+      outcome = await input.onElicitation!(request);
+      yield terminalEvent(input.threadId, 0, { status: "completed" });
+    })();
+  };
+
+  await startAcpThreadRunWithDriver(
+    makeInput({
+      thread: { id: "thr_agy_elicitation", coreKind: "acp", acpAgentId: "antigravity" } as AcpThreadStartRunInput["thread"],
+    }),
+    deps,
+    driver,
+  );
+  expect(outcome).toEqual({ action: "accept", content: { q1: "1", q1_other: "Blue" } });
+  expect(elicitationHandlerResolutions).toBe(1);
+
+  await startAcpThreadRunWithDriver(makeInput(), deps, driver);
+  expect(elicitationHandlerResolutions).toBe(1);
 });

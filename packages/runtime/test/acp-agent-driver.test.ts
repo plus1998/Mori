@@ -2242,6 +2242,214 @@ describe("AcpAgentDriver", () => {
     }
   });
 
+  test("AGY form elicitation returns on the active JSON-RPC id and keeps the same prompt turn running", async () => {
+    const fake = createFakeAcpChild();
+    const { AcpAgentDriver } = await import("../src/acp-agent-driver.js");
+    const driver = new AcpAgentDriver({ spawnFn: () => fake.child });
+    let resolveElicitation: ((result: { action: "accept"; content: Record<string, unknown> }) => void) | undefined;
+    let callbackRequest: Record<string, unknown> | undefined;
+    try {
+      const eventsPromise = Array.fromAsync(driver.run({
+        threadId: "thr_agy_elicitation",
+        prompt: "ask the test color",
+        workspacePath: "/tmp/ws",
+        acpAgentId: "antigravity",
+        prepareAntigravity: async () => ({
+          executable: "agy",
+          args: ["acp"],
+          env: {},
+          verifyStorage: async () => {},
+        }),
+        onElicitation: (request) => {
+          callbackRequest = request;
+          return new Promise((resolve) => { resolveElicitation = resolve; });
+        },
+      }));
+
+      await waitFor(() => fake.parseWritten().some((m) => m.method === "initialize"));
+      const initReq = fake.parseWritten().find((m) => m.method === "initialize")!;
+      expect(initReq.params).toMatchObject({ clientCapabilities: { elicitation: { form: {} } } });
+      fake.emitLine({ jsonrpc: "2.0", id: initReq.id, result: INIT_RESULT });
+      await waitFor(() => fake.parseWritten().some((m) => m.method === "session/new"));
+      const newReq = fake.parseWritten().find((m) => m.method === "session/new")!;
+      fake.emitLine({ jsonrpc: "2.0", id: newReq.id, result: { sessionId: "agy-elicit-session" } });
+      await waitFor(() => fake.parseWritten().some((m) => m.method === "session/prompt"));
+      const promptReq = fake.parseWritten().find((m) => m.method === "session/prompt")!;
+
+      fake.emitLine({
+        jsonrpc: "2.0",
+        id: 811,
+        method: "elicitation/create",
+        params: {
+          sessionId: "agy-elicit-session",
+          mode: "form",
+          message: "The agent has a question.",
+          requestedSchema: {
+            type: "object",
+            properties: {
+              q1: {
+                type: "string",
+                title: "Which test color?",
+                oneOf: [{ const: "1", title: "Blue" }, { const: "2", title: "Green" }],
+              },
+            },
+          },
+        },
+      });
+      await waitFor(() => callbackRequest !== undefined);
+      expect(callbackRequest).toMatchObject({ jsonRpcRequestId: 811, sessionId: "agy-elicit-session", mode: "form" });
+      expect(fake.parseWritten().some(
+        (m) => m.id === promptReq.id && ("result" in m || "error" in m),
+      )).toBe(false);
+
+      resolveElicitation?.({ action: "accept", content: { q1: "2" } });
+      await waitFor(() => fake.parseWritten().some((m) => m.id === 811));
+      expect(fake.parseWritten().find((m) => m.id === 811)).toEqual({
+        jsonrpc: "2.0",
+        id: 811,
+        result: { action: "accept", content: { q1: "2" } },
+      });
+      fake.emitLine({ jsonrpc: "2.0", id: promptReq.id, result: { stopReason: "end_turn" } });
+      const events = await eventsPromise;
+      expect(events.filter((event) => event.type === "run.terminal").map((event) => event.payload)).toEqual([
+        expect.objectContaining({ status: "completed" }),
+      ]);
+      expect(fake.parseWritten().filter((m) => m.method === "session/prompt")).toHaveLength(1);
+    } finally {
+      driver.dispose("thr_agy_elicitation");
+    }
+  });
+
+  test("AGY cancellation resolves an outstanding elicitation once and late UI answers do not leak into the next turn", async () => {
+    const fake = createFakeAcpChild();
+    const { AcpAgentDriver } = await import("../src/acp-agent-driver.js");
+    const driver = new AcpAgentDriver({ spawnFn: () => fake.child });
+    let resolveLate: ((result: { action: "accept"; content: Record<string, unknown> }) => void) | undefined;
+    let callbackSignal: AbortSignal | undefined;
+    let callbackCalls = 0;
+    const base = {
+      workspacePath: "/tmp/ws",
+      acpAgentId: "antigravity" as const,
+      prepareAntigravity: async () => ({
+        executable: "agy",
+        args: ["acp"],
+        env: {},
+        verifyStorage: async () => {},
+      }),
+      onElicitation: (request: { signal: AbortSignal }) => {
+        callbackCalls += 1;
+        callbackSignal = request.signal;
+        return new Promise<{ action: "accept"; content: Record<string, unknown> }>((resolve) => {
+          resolveLate = resolve;
+        });
+      },
+    };
+    try {
+      const firstRun = Array.fromAsync(driver.run({
+        ...base,
+        threadId: "thr_agy_elicitation_cancel",
+        prompt: "first turn",
+      }));
+      await waitFor(() => fake.parseWritten().some((m) => m.method === "initialize"));
+      const initReq = fake.parseWritten().find((m) => m.method === "initialize")!;
+      fake.emitLine({ jsonrpc: "2.0", id: initReq.id, result: INIT_RESULT });
+      await waitFor(() => fake.parseWritten().some((m) => m.method === "session/new"));
+      const newReq = fake.parseWritten().find((m) => m.method === "session/new")!;
+      fake.emitLine({ jsonrpc: "2.0", id: newReq.id, result: { sessionId: "agy-cancel-session" } });
+      await waitFor(() => fake.parseWritten().filter((m) => m.method === "session/prompt").length === 1);
+      fake.emitLine({
+        jsonrpc: "2.0",
+        id: 812,
+        method: "elicitation/create",
+        params: {
+          sessionId: "agy-cancel-session",
+          mode: "form",
+          message: "Question",
+          requestedSchema: { type: "object", properties: { q1: { type: "string" } } },
+        },
+      });
+      await waitFor(() => callbackSignal !== undefined);
+      expect(driver.cancel("thr_agy_elicitation_cancel")).toBe(true);
+      await waitFor(() => fake.parseWritten().some((m) => m.id === 812));
+      expect(callbackSignal?.aborted).toBe(true);
+      expect(fake.parseWritten().find((m) => m.id === 812)).toEqual({
+        jsonrpc: "2.0",
+        id: 812,
+        result: { action: "cancel" },
+      });
+      const firstEvents = await firstRun;
+      expect(firstEvents.filter((event) => event.type === "run.terminal").map((event) => event.payload)).toEqual([
+        expect.objectContaining({ status: "cancelled" }),
+      ]);
+
+      const secondRun = Array.fromAsync(driver.run({
+        ...base,
+        threadId: "thr_agy_elicitation_cancel",
+        prompt: "second turn",
+      }));
+      await waitFor(() => fake.parseWritten().filter((m) => m.method === "session/prompt").length === 2);
+      const promptRequests = fake.parseWritten().filter((m) => m.method === "session/prompt");
+      resolveLate?.({ action: "accept", content: { q1: "late" } });
+      await Promise.resolve();
+      expect(fake.parseWritten().filter((m) => m.id === 812)).toHaveLength(1);
+      fake.emitLine({ jsonrpc: "2.0", id: promptRequests[1]!.id, result: { stopReason: "end_turn" } });
+      await secondRun;
+      expect(callbackCalls).toBe(1);
+    } finally {
+      driver.dispose("thr_agy_elicitation_cancel");
+    }
+  });
+
+  test("Cursor does not advertise AGY elicitation even if a caller supplies a handler", async () => {
+    const fake = createFakeAcpChild();
+    const { AcpAgentDriver } = await import("../src/acp-agent-driver.js");
+    const driver = new AcpAgentDriver({ spawnFn: () => fake.child });
+    let callbackCalls = 0;
+    try {
+      const eventsPromise = Array.fromAsync(driver.run({
+        threadId: "thr_cursor_no_elicitation",
+        prompt: "hello",
+        workspacePath: "/tmp/ws",
+        acpAgentId: "cursor",
+        onElicitation: () => {
+          callbackCalls += 1;
+          return { action: "accept", content: {} };
+        },
+      }));
+      await waitFor(() => fake.parseWritten().some((m) => m.method === "initialize"));
+      const initReq = fake.parseWritten().find((m) => m.method === "initialize")!;
+      expect((initReq.params as { clientCapabilities?: unknown }).clientCapabilities).toEqual({});
+      fake.emitLine({ jsonrpc: "2.0", id: initReq.id, result: INIT_RESULT });
+      await waitFor(() => fake.parseWritten().some((m) => m.method === "session/new"));
+      const newReq = fake.parseWritten().find((m) => m.method === "session/new")!;
+      fake.emitLine({ jsonrpc: "2.0", id: newReq.id, result: { sessionId: "cursor-elicitation" } });
+      await answerSetMode(fake, "cursor-elicitation");
+      await waitFor(() => fake.parseWritten().some((m) => m.method === "session/prompt"));
+      const promptReq = fake.parseWritten().find((m) => m.method === "session/prompt")!;
+      fake.emitLine({
+        jsonrpc: "2.0",
+        id: 813,
+        method: "elicitation/create",
+        params: {
+          sessionId: "cursor-elicitation",
+          mode: "form",
+          message: "Unsupported",
+          requestedSchema: { type: "object", properties: {} },
+        },
+      });
+      await waitFor(() => fake.parseWritten().some((m) => m.id === 813));
+      expect(fake.parseWritten().find((m) => m.id === 813)).toMatchObject({
+        id: 813,
+        error: { code: -32602 },
+      });
+      expect(callbackCalls).toBe(0);
+      fake.emitLine({ jsonrpc: "2.0", id: promptReq.id, result: { stopReason: "end_turn" } });
+      await eventsPromise;
+    } finally {
+      driver.dispose("thr_cursor_no_elicitation");
+    }
+  });
+
   test("Antigravity steer reports deliveryUnknown: true when transport dies in flight, and Cursor ACP refuses steer", async () => {
     const agyFake = createFakeAcpChild();
     const cursorFake = createFakeAcpChild();

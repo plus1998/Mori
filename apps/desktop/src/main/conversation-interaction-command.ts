@@ -29,6 +29,7 @@ export interface ClarificationResolutionCommandDeps {
   v2: ConversationV2Store;
   getPending: (toolUseId: string) => ClarificationRequest | undefined;
   buildDismissAnswers: (request: ClarificationRequest) => ClarificationAnswers;
+  validatePending?: (toolUseId: string, answers: ClarificationAnswers) => void;
   buildAsyncReplyText?: (input: {
     threadId: string;
     toolUseId: string;
@@ -141,6 +142,7 @@ export function executeClarificationResolutionCommand(
         "No matching pending clarification exists for this conversation.",
       );
     }
+    if (input.resolution === "submit") deps.validatePending?.(input.toolUseId, answers);
     const asyncMessage = asyncReplyText
       ? acceptAsyncClarificationMessage(deps.v2, accepted, asyncReplyText)
       : undefined;

@@ -10163,6 +10163,7 @@ function App() {
           toolUseId: answers.toolUseId,
           resolution: "submit",
           selections: answers.selections,
+          customInputIndices: answers.customInputIndices ?? [],
           ...(attachments?.length ? { attachments } : {}),
           expectedHistoryRevision,
         })}`,

@@ -1160,6 +1160,24 @@ abstract class AppLocalizations {
   /// **'Confirm'**
   String get approvalClarificationCompleteSelection;
 
+  /// No description provided for @approvalClarificationRequired.
+  ///
+  /// In en, this message translates to:
+  /// **' (Required)'**
+  String get approvalClarificationRequired;
+
+  /// No description provided for @approvalClarificationEmptySelection.
+  ///
+  /// In en, this message translates to:
+  /// **'Submit empty list'**
+  String get approvalClarificationEmptySelection;
+
+  /// No description provided for @approvalClarificationSupplementalDetails.
+  ///
+  /// In en, this message translates to:
+  /// **'Other'**
+  String get approvalClarificationSupplementalDetails;
+
   /// No description provided for @approvalSeverityCritical.
   ///
   /// In en, this message translates to:

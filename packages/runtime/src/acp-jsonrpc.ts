@@ -43,6 +43,11 @@ type PendingRequest = {
   idleTimeoutMs?: number;
 };
 
+type PendingIncomingRequest = {
+  method: string;
+  controller: AbortController;
+};
+
 export function encodeJsonRpcLine(message: object): string {
   return `${JSON.stringify(message)}\n`;
 }
@@ -89,7 +94,10 @@ function isJsonRpcIncomingRequest(value: object): value is JsonRpcRequest {
   return !("result" in value) && !("error" in value);
 }
 
-export type AcpIncomingRequestHandler = (request: JsonRpcRequest) => Promise<unknown> | unknown;
+export type AcpIncomingRequestHandler = (
+  request: JsonRpcRequest,
+  signal: AbortSignal,
+) => Promise<unknown> | unknown;
 
 export class AcpJsonRpcPeer {
   private nextId = 1;
@@ -106,6 +114,7 @@ export class AcpJsonRpcPeer {
   private toolActiveSignal: (() => boolean) | undefined;
   private toolActiveHardCeilingMs: number | undefined;
   private readonly pending = new Map<JsonRpcId, PendingRequest>();
+  private readonly pendingIncoming = new Map<JsonRpcId, PendingIncomingRequest>();
   private readonly notificationHandlers = new Map<string, Set<(params: unknown) => void>>();
   private requestHandler: AcpIncomingRequestHandler | undefined;
 
@@ -200,6 +209,7 @@ export class AcpJsonRpcPeer {
     this.inboundInFlight = 0;
     const error = new Error("AcpJsonRpcPeer disposed");
     this.rejectPending(error);
+    this.abortIncomingRequests(error);
     this.notificationHandlers.clear();
   }
 
@@ -212,6 +222,14 @@ export class AcpJsonRpcPeer {
       this.clearPendingTimer(pending);
       this.pending.delete(id);
       pending.reject(error);
+    }
+  }
+
+  /** Abort outstanding agent→client request handlers (their single response is still sent). */
+  abortIncomingRequests(error = new Error("ACP incoming request cancelled"), method?: string): void {
+    for (const incoming of this.pendingIncoming.values()) {
+      if (method !== undefined && incoming.method !== method) continue;
+      if (!incoming.controller.signal.aborted) incoming.controller.abort(error);
     }
   }
 
@@ -347,6 +365,17 @@ export class AcpJsonRpcPeer {
     }
 
     if (isJsonRpcNotificationMessage(message)) {
+      if (message.method === "$/cancel_request") {
+        const params = isRecord(message.params) ? message.params : undefined;
+        const requestId = params?.requestId;
+        if (isJsonRpcId(requestId)) {
+          const pending = this.pendingIncoming.get(requestId);
+          if (pending && !pending.controller.signal.aborted) {
+            pending.controller.abort(new Error(`ACP request ${String(requestId)} cancelled by agent`));
+          }
+        }
+        return;
+      }
       const handlers = this.notificationHandlers.get(message.method);
       if (!handlers) {
         return;
@@ -366,9 +395,14 @@ export class AcpJsonRpcPeer {
       this.writeError(request.id, -32601, `Method not found: ${request.method}`);
       return;
     }
+    // ACP peers must not reuse an ID while its request is outstanding. Ignore a
+    // duplicate instead of emitting two responses with the same correlation ID.
+    if (this.pendingIncoming.has(request.id)) return;
+    const controller = new AbortController();
+    this.pendingIncoming.set(request.id, { method: request.method, controller });
     this.beginInboundRequest();
     try {
-      const result = await handler(request);
+      const result = await handler(request, controller.signal);
       if (this.disposed) {
         return;
       }
@@ -383,8 +417,18 @@ export class AcpJsonRpcPeer {
       if (this.disposed) {
         return;
       }
-      this.writeError(request.id, -32603, error instanceof Error ? error.message : String(error));
+      const code =
+        typeof error === "object" &&
+        error !== null &&
+        "code" in error &&
+        typeof (error as { code?: unknown }).code === "number" &&
+        Number.isInteger((error as { code: number }).code)
+          ? (error as { code: number }).code
+          : -32603;
+      const message = error instanceof Error ? error.message : String(error);
+      this.writeError(request.id, code, message);
     } finally {
+      this.pendingIncoming.delete(request.id);
       this.endInboundRequest();
     }
   }

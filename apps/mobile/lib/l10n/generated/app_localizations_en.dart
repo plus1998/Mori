@@ -621,6 +621,15 @@ class AppLocalizationsEn extends AppLocalizations {
   String get approvalClarificationCompleteSelection => 'Confirm';
 
   @override
+  String get approvalClarificationRequired => ' (Required)';
+
+  @override
+  String get approvalClarificationEmptySelection => 'Submit empty list';
+
+  @override
+  String get approvalClarificationSupplementalDetails => 'Other';
+
+  @override
   String get approvalSeverityCritical => 'Critical';
 
   @override
