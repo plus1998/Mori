@@ -1,5 +1,6 @@
 import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { createInterface, type Interface as ReadlineInterface } from "node:readline";
 import { type AgentEvent, createAgentEvent } from "../../shared/src";
 import { AcpClient } from "./acp-client.js";
@@ -30,9 +31,11 @@ import {
   type AcpAvailableModel,
   isAcpSessionModeId,
   parseAcpAvailableModels,
+  parseAcpModeConfig,
   parseAcpModelConfig,
   parseAcpThoughtLevelConfig,
   resolveAcpWireModelId,
+  resolveAntigravityAcpModeValue,
 } from "./acp-session-config.js";
 import type {
   AcpAskQuestionHandler,
@@ -489,6 +492,7 @@ export class AcpAgentDriver {
         agentId: sessionRunId,
         sessionRunId,
         acpAgentId: input.acpAgentId,
+        userPromptForPlan: (input.userPromptForPlan ?? input.prompt).trim() || input.prompt,
         tools: new Map<string, { tool_name: string; input: Record<string, unknown> }>(),
         agentMessageText: { value: "" },
         turnProgress: { tools: false, thoughts: false },
@@ -540,8 +544,27 @@ export class AcpAgentDriver {
           throw acpStageError("session/set_model", error);
         }
       }
-      if ((requestedModel || thinkingLevel) && input.acpAgentId === "antigravity") {
+      if (input.acpAgentId === "antigravity") {
         try {
+          const targetMode = resolveAntigravityAcpModeValue(sessionMode);
+          const modeConfig = parseAcpModeConfig(connection.sessionConfig);
+          if (modeConfig) {
+            if (!modeConfig.options.some((option) => option.value === targetMode)) {
+              throw new Error(`Antigravity does not offer mode "${targetMode}" for this session.`);
+            }
+            if (modeConfig.currentValue !== targetMode) {
+              connection.sessionConfig = await connection.client.setConfigOption({
+                sessionId,
+                configId: modeConfig.configId,
+                value: targetMode,
+              });
+              if (parseAcpModeConfig(connection.sessionConfig)?.currentValue !== targetMode) {
+                throw new Error(`Antigravity did not apply mode "${targetMode}".`);
+              }
+            }
+          } else if (sessionMode === "plan") {
+            throw new Error("The Antigravity session did not expose a mode selector for Plan mode.");
+          }
           if (requestedModel) {
             const config = parseAcpModelConfig(connection.sessionConfig);
             if (!config) throw new Error("The Antigravity session did not expose a model selector.");
@@ -1507,7 +1530,10 @@ export class AcpAgentDriver {
       }
       const turn = connection?.turn;
       if (!turn || turn.suppressSessionUpdates) return;
-      const mapped = mapAcpSessionUpdate(params, turn.mapCtx);
+      const mapped = hydrateAntigravityPlanReadyEvents(
+        mapAcpSessionUpdate(params, turn.mapCtx),
+        input.acpAgentId,
+      );
       if (turn.promptTiming) {
         for (const event of mapped) {
           if (event.type === "message.delta" && turn.promptTiming.firstTokenAt === undefined) {
@@ -1663,6 +1689,48 @@ export class AcpAgentDriver {
       throw acpStageError("session/new", error, input.acpAgentId);
     }
   }
+}
+
+function hydrateAntigravityPlanReadyEvents(
+  events: AgentEvent[],
+  acpAgentId: AcpAgentId,
+): AgentEvent[] {
+  if (acpAgentId !== "antigravity" || !events.some((event) => event.type === "plan.ready")) {
+    return events;
+  }
+  const hydrated: AgentEvent[] = [];
+  for (const event of events) {
+    if (event.type !== "plan.ready" || !event.payload || typeof event.payload !== "object") {
+      hydrated.push(event);
+      continue;
+    }
+    const payload = { ...(event.payload as Record<string, unknown>) };
+    const needsFileContent = payload.needsFileContent === true;
+    delete payload.needsFileContent;
+    let plan = typeof payload.plan === "string" ? payload.plan : "";
+    const planFilePath = typeof payload.planFilePath === "string" ? payload.planFilePath.trim() : "";
+    if ((needsFileContent || !plan.trim()) && planFilePath) {
+      try {
+        const diskContent = readFileSync(planFilePath, "utf8");
+        if (diskContent.trim()) {
+          plan = diskContent;
+        }
+      } catch {
+        // Keep extracted diff/content if the artifact file cannot be read directly.
+      }
+    }
+    if (!plan.trim()) {
+      continue;
+    }
+    hydrated.push({
+      ...event,
+      payload: {
+        ...payload,
+        plan,
+      },
+    });
+  }
+  return hydrated;
 }
 
 function buildAcpPlanReadyPayload(

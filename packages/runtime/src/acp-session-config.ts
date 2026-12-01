@@ -44,6 +44,41 @@ export function parseAcpThoughtLevelConfig(sessionResult: unknown) {
     id === "thought_level" || category === "thought_level");
 }
 
+/** Read the session mode selector exposed by an ACP agent's session configuration. */
+export function parseAcpModeConfig(sessionResult: unknown) {
+  const config = parseAcpSelectConfig(sessionResult, (id, category) =>
+    id === "mode" || category === "mode");
+  if (config) return config;
+  const modes = (sessionResult as { modes?: unknown } | null)?.modes;
+  if (!modes || typeof modes !== "object") return undefined;
+  const available = (modes as { availableModes?: unknown }).availableModes;
+  if (!Array.isArray(available)) return undefined;
+  const options: { value: string; name?: string }[] = [];
+  for (const entry of available) {
+    if (!entry || typeof entry !== "object") continue;
+    const id = (entry as { id?: unknown }).id;
+    if (typeof id !== "string" || !id.trim()) continue;
+    const name = (entry as { name?: unknown }).name;
+    options.push({
+      value: id.trim(),
+      ...(typeof name === "string" && name.trim() ? { name: name.trim() } : {}),
+    });
+  }
+  const current = (modes as { currentModeId?: unknown }).currentModeId;
+  return {
+    configId: "mode",
+    currentValue: typeof current === "string" && current.trim() ? current.trim() : undefined,
+    options,
+  };
+}
+
+/** Map Eco session modes to Antigravity ACP mode IDs. Ask mode is not supported by agy. */
+export function resolveAntigravityAcpModeValue(sessionMode: AcpSessionModeId): "default" | "plan" {
+  if (sessionMode === "plan") return "plan";
+  if (sessionMode === "agent") return "default";
+  throw new Error("Antigravity ACP does not support Ask mode.");
+}
+
 /** Legacy selections can match a bare ID or name. An explicit wire ID must match exactly. */
 export function findAcpWireModelId(requested: string, available: readonly AcpAvailableModel[]): string | undefined {
   const id = requested.trim();

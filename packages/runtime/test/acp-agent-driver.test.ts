@@ -2545,6 +2545,162 @@ describe("AcpAgentDriver", () => {
       driver.disposeAll();
     }
   });
+
+  test("switches Antigravity session mode via set_config_option, hydrates edited plan artifacts, and rejects Ask mode", async () => {
+    const fs = await import("node:fs");
+    const os = await import("node:os");
+    const path = await import("node:path");
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-plan-driver-test-"));
+    const planFile = path.join(tmpDir, "implementation_plan.md");
+    fs.writeFileSync(planFile, "# 完整最新计划\n\n- 步骤一\n- 步骤二", "utf8");
+
+    const fake = createFakeAcpChild();
+    const { AcpAgentDriver } = await import("../src/acp-agent-driver.js");
+    const driver = new AcpAgentDriver({ spawnFn: () => fake.child });
+    const modeConfig = (currentValue: string) => ({
+      configOptions: [
+        {
+          id: "mode",
+          name: "Mode",
+          category: "mode",
+          type: "select",
+          currentValue,
+          options: [
+            { value: "default", name: "Default" },
+            { value: "accept-edits", name: "Accept edits" },
+            { value: "plan", name: "Plan" },
+          ],
+        },
+      ],
+    });
+    const prepareAntigravity = async () => ({
+      executable: "agy",
+      args: ["acp"],
+      env: {},
+      verifyStorage: async () => {},
+    });
+
+    try {
+      // 1. Plan mode switches mode config option from default -> plan and hydrates edit_file artifact from disk.
+      const planRun = Array.fromAsync(
+        driver.run({
+          threadId: "thr_agy_plan_mode",
+          prompt: "制定改造计划",
+          workspacePath: tmpDir,
+          acpAgentId: "antigravity",
+          sessionMode: "plan",
+          prepareAntigravity,
+        }),
+      );
+      await waitFor(() => fake.parseWritten().some((m) => m.method === "initialize"));
+      fake.emitLine({
+        jsonrpc: "2.0",
+        id: fake.parseWritten().find((m) => m.method === "initialize")!.id,
+        result: INIT_RESULT,
+      });
+      await waitFor(() => fake.parseWritten().some((m) => m.method === "session/new"));
+      fake.emitLine({
+        jsonrpc: "2.0",
+        id: fake.parseWritten().find((m) => m.method === "session/new")!.id,
+        result: { sessionId: "agy-plan-sess", ...modeConfig("default") },
+      });
+      await waitFor(() => fake.parseWritten().some((m) => m.method === "session/set_config_option"));
+      const setPlanReq = fake.parseWritten().find((m) => m.method === "session/set_config_option")!;
+      expect(setPlanReq.params).toEqual({
+        sessionId: "agy-plan-sess",
+        configId: "mode",
+        value: "plan",
+      });
+      fake.emitLine({ jsonrpc: "2.0", id: setPlanReq.id, result: modeConfig("plan") });
+
+      await waitFor(() => fake.parseWritten().filter((m) => m.method === "session/prompt").length === 1);
+      const prompt1 = fake.parseWritten().filter((m) => m.method === "session/prompt")[0]!;
+      fake.emitLine({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId: "agy-plan-sess",
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "call_edit_plan",
+            name: "edit_file",
+            status: "completed",
+            kind: "edit",
+            rawInput: {
+              Path: planFile,
+              Target: "old",
+              Replacement: "new",
+              ArtifactMetadata: {
+                UserFacing: true,
+                RequestFeedback: true,
+                Summary: "更新后的计划",
+              },
+            },
+          },
+        },
+      });
+      fake.emitLine({ jsonrpc: "2.0", id: prompt1.id, result: { stopReason: "end_turn" } });
+      const planEvents = await planRun;
+      const planReady = planEvents.find((e) => e.type === "plan.ready");
+      expect(planReady?.payload).toMatchObject({
+        source: "antigravity",
+        userPrompt: "制定改造计划",
+        analysis: "更新后的计划",
+        plan: "# 完整最新计划\n\n- 步骤一\n- 步骤二",
+        planFilePath: planFile,
+      });
+      expect((planReady?.payload as Record<string, unknown>).needsFileContent).toBeUndefined();
+
+      // 2. Switching back to Agent mode sets mode config option back to "default".
+      const agentRun = Array.fromAsync(
+        driver.run({
+          threadId: "thr_agy_plan_mode",
+          prompt: "执行计划",
+          workspacePath: tmpDir,
+          acpAgentId: "antigravity",
+          resumeSessionId: "agy-plan-sess",
+          sessionMode: "agent",
+          prepareAntigravity,
+        }),
+      );
+      await waitFor(() => fake.parseWritten().filter((m) => m.method === "session/set_config_option").length === 2);
+      const setDefaultReq = fake.parseWritten().filter((m) => m.method === "session/set_config_option")[1]!;
+      expect(setDefaultReq.params).toEqual({
+        sessionId: "agy-plan-sess",
+        configId: "mode",
+        value: "default",
+      });
+      fake.emitLine({ jsonrpc: "2.0", id: setDefaultReq.id, result: modeConfig("default") });
+      await waitFor(() => fake.parseWritten().filter((m) => m.method === "session/prompt").length === 2);
+      const prompt2 = fake.parseWritten().filter((m) => m.method === "session/prompt")[1]!;
+      fake.emitLine({ jsonrpc: "2.0", id: prompt2.id, result: { stopReason: "end_turn" } });
+      const agentEvents = await agentRun;
+      expect(agentEvents.at(-1)).toMatchObject({ type: "run.terminal", payload: { status: "completed" } });
+
+      // 3. Ask mode is explicitly rejected rather than downgraded.
+      const askEvents = await Array.fromAsync(
+        driver.run({
+          threadId: "thr_agy_plan_mode",
+          prompt: "问个问题",
+          workspacePath: tmpDir,
+          acpAgentId: "antigravity",
+          resumeSessionId: "agy-plan-sess",
+          sessionMode: "ask",
+          prepareAntigravity,
+        }),
+      );
+      expect(askEvents.at(-1)).toMatchObject({
+        type: "run.terminal",
+        payload: {
+          status: "failed",
+          error: expect.stringContaining("Antigravity ACP does not support Ask mode."),
+        },
+      });
+    } finally {
+      driver.disposeAll();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
 
 async function waitFor(predicate: () => boolean, timeoutMs = 2000): Promise<void> {

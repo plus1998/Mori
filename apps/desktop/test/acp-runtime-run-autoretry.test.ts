@@ -557,3 +557,45 @@ test("AGY elicitation returns selected schema values in the same ACP run and Cur
   await startAcpThreadRunWithDriver(makeInput(), deps, driver);
   expect(elicitationHandlerResolutions).toBe(1);
 });
+
+test("AGY passes plan sessionMode to driver and rejects ask sessionMode explicitly", async () => {
+  const driver = makeFakeDriver([{ status: "completed" }]);
+  const seenModes: Array<string | undefined> = [];
+  const originalRun = driver.run.bind(driver);
+  driver.run = (input) => {
+    seenModes.push(input.sessionMode);
+    return originalRun(input);
+  };
+  const calls: Calls = { runOnce: 0, retryIndices: [], notify: [], markInterrupted: [], discard: undefined, decision: undefined };
+  const deps = makeDeps(calls, driver);
+  deps.resolveSessionMode = (runtimeConfig) => runtimeConfig?.sessionMode ?? "agent";
+
+  await startAcpThreadRunWithDriver(
+    makeInput({
+      thread: {
+        id: "thr_agy_plan",
+        coreKind: "acp",
+        acpAgentId: "antigravity",
+        runtimeConfig: { sessionMode: "plan" },
+      } as AcpThreadStartRunInput["thread"],
+    }),
+    deps,
+    driver,
+  );
+  expect(seenModes).toEqual(["plan"]);
+
+  await expect(
+    startAcpThreadRunWithDriver(
+      makeInput({
+        thread: {
+          id: "thr_agy_ask",
+          coreKind: "acp",
+          acpAgentId: "antigravity",
+          runtimeConfig: { sessionMode: "ask" },
+        } as AcpThreadStartRunInput["thread"],
+      }),
+      deps,
+      driver,
+    ),
+  ).rejects.toThrow("Antigravity 不支持 Ask 模式。");
+});

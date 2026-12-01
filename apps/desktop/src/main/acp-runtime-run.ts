@@ -294,7 +294,10 @@ export async function startAcpThreadRunWithDriver(
   const cwd = selected.cwd;
   const controller = new AbortController();
 
-  const mode = acpAgentId === "antigravity" ? "agent" : deps.resolveSessionMode(input.thread.runtimeConfig);
+  const mode = deps.resolveSessionMode(input.thread.runtimeConfig);
+  if (acpAgentId === "antigravity" && mode === "ask") {
+    throw new Error("Antigravity 不支持 Ask 模式。");
+  }
   const previous = input.continuation ? deps.getThreadCoreSession(input.thread.id) : undefined;
   const resume = decideAcpResume(
     definedProps({

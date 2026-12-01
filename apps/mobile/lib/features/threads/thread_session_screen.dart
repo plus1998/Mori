@@ -1311,7 +1311,7 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
                 ? current?.antigravityThinkingLevel
                 : null,
             sessionMode: normalizedAcpAgentId == 'antigravity'
-                ? 'agent'
+                ? (current?.sessionMode == 'plan' ? 'plan' : 'agent')
                 : current?.sessionMode,
             bashReviewMode: current?.bashReviewMode,
             subagentEnabled: current?.subagentEnabled,

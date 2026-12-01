@@ -231,6 +231,10 @@ class _SessionComposerState extends ConsumerState<SessionComposer> {
       case ComposerPlusMenuAction.plan:
       case ComposerPlusMenuAction.ask:
         if (widget.isRunning) return;
+        if (widget.acpAgentId == 'antigravity' &&
+            action == ComposerPlusMenuAction.ask) {
+          return;
+        }
         final mode = action == ComposerPlusMenuAction.plan ? 'plan' : 'ask';
         await persistRuntimeConfig(
           ref,
@@ -627,7 +631,8 @@ class _SessionComposerState extends ConsumerState<SessionComposer> {
                           ),
                         ),
                         if (widget.runtimeConfig.sessionMode == 'plan' ||
-                            widget.runtimeConfig.sessionMode == 'ask')
+                            (widget.acpAgentId != 'antigravity' &&
+                                widget.runtimeConfig.sessionMode == 'ask'))
                           ComposerSessionModeTag(
                             mode: widget.runtimeConfig.sessionMode,
                             onClose: !canEditConfig

@@ -5952,7 +5952,7 @@ async function approveThreadPlan(payload: unknown) {
         const pendingRuntimeConfig = request.runtimeConfig
           ? parseThreadRuntimeConfigInput(request.runtimeConfig)
           : undefined;
-        if (pendingRuntimeConfig) {
+        if (pendingRuntimeConfig && approvalThread.coreKind !== "acp") {
           roleRoutesForThreadConfig(getModelSettingsSnapshot(), pendingRuntimeConfig);
         }
 
@@ -8469,10 +8469,12 @@ async function registerIpcHandlers(): Promise<void> {
             ? config : pruneThreadRuntimeConfigReferences(settings, config, isModelAvailable, workflow);
           const incoming = clean(request.runtimeConfig);
           if (thread.acpAgentId === "antigravity" && stored?.antigravityAccountId) {
+            if (incoming.sessionMode === "ask") {
+              throw new Error("Antigravity 不支持 Ask 模式。");
+            }
             incoming.antigravityAccountId = stored.antigravityAccountId;
             if (stored.antigravityLoginGeneration) incoming.antigravityLoginGeneration = stored.antigravityLoginGeneration;
             else delete incoming.antigravityLoginGeneration;
-            incoming.sessionMode = "agent";
           }
           const existing = stored ? clean(stored) : undefined;
           let runtimeConfig = incoming;
@@ -13799,10 +13801,12 @@ async function startAcpThreadContinuation(
   if (input.runtimeConfigInput) {
     const next = normalizeThreadRuntimeConfig(parseThreadRuntimeConfigInput(input.runtimeConfigInput));
     if (thread.acpAgentId === "antigravity") {
+      if (next.sessionMode === "ask") {
+        throw new Error("Antigravity 不支持 Ask 模式。");
+      }
       if (thread.runtimeConfig?.antigravityAccountId) next.antigravityAccountId = thread.runtimeConfig.antigravityAccountId;
       if (thread.runtimeConfig?.antigravityLoginGeneration) next.antigravityLoginGeneration = thread.runtimeConfig.antigravityLoginGeneration;
       else delete next.antigravityLoginGeneration;
-      next.sessionMode = "agent";
     }
     conversationStore.saveThreadRuntimeConfig(thread.id, next);
   }
@@ -13897,6 +13901,27 @@ function acpRuntimeOrchestrationDeps(): import("./acp-runtime-run").AcpRuntimeOr
           }
         },
         onEvent: async (event) => {
+          if (event.type === "plan.ready" && isPlanReadyPayload(event.payload)) {
+            const currentThread = conversationStore.getThread(threadId);
+            if (
+              currentThread?.acpAgentId === "antigravity" &&
+              !getPendingPlanApprovalForThread(threadId) &&
+              event.payload.plan.trim()
+            ) {
+              captureThreadPlanReady({
+                threadId,
+                workspacePath: currentThread.workspacePath,
+                worktreePath,
+                routesJson: "[]",
+                awaitingPlanMessage: "",
+                payload: {
+                  ...event.payload,
+                  userPrompt: event.payload.userPrompt.trim() || currentThread.prompt,
+                },
+              });
+            }
+            return;
+          }
           if (event.type === "context.usage.updated") {
             const { used, size } = event.payload as { used: number; size: number };
             contextScheduler.applyAntigravityContextUsage(threadId, used, size);
@@ -14057,6 +14082,10 @@ function acpRuntimeOrchestrationDeps(): import("./acp-runtime-run").AcpRuntimeOr
         getBashReviewMode: () => {
           const thread = conversationStore.getThread(threadId);
           return thread ? ensureThreadRuntimeConfig(thread).runtimeConfig?.bashReviewMode ?? "always" : "always";
+        },
+        getSessionMode: () => {
+          const thread = conversationStore.getThread(threadId);
+          return thread ? resolveSessionMode(ensureThreadRuntimeConfig(thread).runtimeConfig) : "agent";
         },
         getBrowserOpenApprovalMode: () => browserSettingsStore.get().openApprovalMode,
         getComputerUseActionApprovalMode: () => computerUseSettingsStore.get().actionApprovalMode,
@@ -16592,10 +16621,10 @@ async function startNewThread(
   const antigravityAccountId = coreKind === "acp" ? parsedRuntimeConfig.antigravityAccountId : undefined;
   if (antigravityAccountId) {
     if (options.multiAgentsBaseline) throw new Error("Antigravity Google sign-in requires an interactive conversation.");
+    if (parsedRuntimeConfig.sessionMode === "ask") throw new Error("Antigravity 不支持 Ask 模式。");
     const generation = await antigravityAccounts.assertReady(antigravityAccountId);
     if (generation) parsedRuntimeConfig.antigravityLoginGeneration = generation;
     else delete parsedRuntimeConfig.antigravityLoginGeneration;
-    parsedRuntimeConfig.sessionMode = "agent";
   }
 
   if (payload.planExecutionId !== undefined &&

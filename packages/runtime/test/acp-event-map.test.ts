@@ -1432,3 +1432,85 @@ test("maps Antigravity manage_task, schedule, ask_question, and send_message to 
     input: { to: "sub-1", message: "请继续检查索引" },
   });
 });
+
+test("maps Antigravity single-shot completed write_file plan artifact with RequestFeedback to plan.ready", () => {
+  const ctx: Parameters<typeof mapAcpSessionUpdate>[1] = {
+    ...CTX,
+    acpAgentId: "antigravity",
+    userPromptForPlan: "制定 CLI 实现计划",
+    tools: new Map(),
+  };
+  const events = mapAcpSessionUpdate(
+    {
+      sessionId: "sess_agy",
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "call_plan_1",
+        name: "write_file",
+        status: "completed",
+        kind: "edit",
+        locations: [{ path: "/tmp/brain/implementation_plan.md" }],
+        rawInput: {
+          Path: "/tmp/brain/implementation_plan.md",
+          Content: "# 实现计划\n\n1. 创建入口\n2. 补测试",
+          Overwrite: true,
+          ArtifactMetadata: {
+            UserFacing: true,
+            RequestFeedback: true,
+            Summary: "极简 CLI 实现计划",
+          },
+        },
+      },
+    },
+    ctx,
+  );
+  expect(events.map((event) => event.type)).toEqual(["tool.started", "tool.completed", "plan.ready"]);
+  expect(events[2]?.payload).toMatchObject({
+    source: "antigravity",
+    userPrompt: "制定 CLI 实现计划",
+    analysis: "极简 CLI 实现计划",
+    plan: "# 实现计划\n\n1. 创建入口\n2. 补测试",
+    planFilePath: "/tmp/brain/implementation_plan.md",
+    deferredExitPlanToolUseId: "call_plan_1",
+  });
+
+  // Artifacts with RequestFeedback=false or forwarded from subagents must not emit plan.ready.
+  const noFeedback = mapAcpSessionUpdate(
+    {
+      sessionId: "sess_agy",
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "call_walkthrough",
+        name: "write_file",
+        status: "completed",
+        kind: "edit",
+        rawInput: {
+          Path: "/tmp/brain/walkthrough.md",
+          Content: "# Walkthrough",
+          ArtifactMetadata: { UserFacing: true, RequestFeedback: false, Summary: "done" },
+        },
+      },
+    },
+    ctx,
+  );
+  expect(noFeedback.map((event) => event.type)).toEqual(["tool.started", "tool.completed"]);
+
+  const subagentPlan = mapAcpSessionUpdate(
+    {
+      sessionId: "sess_agy",
+      update: {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "c4f70715-c8a4-49f9-b9c6-6089da3fad9b:call_plan_sub",
+        name: "write_file",
+        status: "completed",
+        rawInput: {
+          Path: "/tmp/brain/sub_plan.md",
+          Content: "# Subagent plan",
+          ArtifactMetadata: { UserFacing: true, RequestFeedback: true, Summary: "sub" },
+        },
+      },
+    },
+    ctx,
+  );
+  expect(subagentPlan.map((event) => event.type)).toEqual(["tool.completed"]);
+});

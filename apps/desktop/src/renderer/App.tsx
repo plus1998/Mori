@@ -5963,7 +5963,11 @@ function App() {
               ...(composerAcpSelectedModelId ? { cursorModelId: composerAcpSelectedModelId } : {}),
               ...(base?.cursorAccountId ? { cursorAccountId: base.cursorAccountId } : {}),
             }),
-        sessionMode: composerAntigravity ? "agent" : base?.sessionMode ?? "agent",
+        sessionMode: composerAntigravity
+          ? base?.sessionMode === "plan"
+            ? "plan"
+            : "agent"
+          : base?.sessionMode ?? "agent",
         bashReviewMode:
           base?.bashReviewMode ?? normalizeBashReviewMode(workflowSettings.defaultBashReviewMode),
         ...(base?.subagentEnabled ? { subagentEnabled: base.subagentEnabled } : {}),
@@ -11478,6 +11482,9 @@ function App() {
     if (!composerRuntimeConfig || !canEditComposerConfig) {
       return;
     }
+    if (composerAntigravity && sessionMode === "ask") {
+      return;
+    }
     const next: ThreadRuntimeConfig = withSessionMode(composerRuntimeConfig, sessionMode);
     await persistComposerRuntimeConfig(next);
   }
@@ -14015,8 +14022,15 @@ function App() {
                         anchorRef={composerAnchorRef}
                         open={composerPlusMenuOpen}
                         panelActive={composerPlusMenuOpen || composerRoutePopoverOpen || scheduledMessageEditorOnComposer}
-                        sessionMode={composerAntigravity ? "agent" : composerRuntimeConfig?.sessionMode ?? "agent"}
-                        canEditMode={canEditComposerConfig && !composerAntigravity}
+                        sessionMode={
+                          composerAntigravity
+                            ? composerRuntimeConfig?.sessionMode === "plan"
+                              ? "plan"
+                              : "agent"
+                            : composerRuntimeConfig?.sessionMode ?? "agent"
+                        }
+                        canEditMode={canEditComposerConfig}
+                        showAskMode={!composerAntigravity}
                         canOpenRoute={canOpenComposerRoute}
                         showRoute={composerShowsRoute}
                         saving={isSavingSettings}
@@ -14037,9 +14051,9 @@ function App() {
                           setScheduledMessageEditor(undefined);
                         }}
                       />
-                      {!composerAntigravity && composerRuntimeConfig &&
+                      {composerRuntimeConfig &&
                       (composerRuntimeConfig.sessionMode === "plan" ||
-                        composerRuntimeConfig.sessionMode === "ask") ? (
+                        (!composerAntigravity && composerRuntimeConfig.sessionMode === "ask")) ? (
                         <ComposerSessionModeTag
                           mode={composerRuntimeConfig.sessionMode}
                           {...(canEditComposerConfig && !isSavingSettings

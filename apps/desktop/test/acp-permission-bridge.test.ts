@@ -535,3 +535,60 @@ test("maps Antigravity subagent-forwarded run_command permission with CommandLin
   });
   expect(reviewedInput?.command).toBe("echo subA_start && sleep 12 && echo subA_done");
 });
+
+test("parks Antigravity write/execute permissions in Plan mode even under allow_all", async () => {
+  const parked: string[] = [];
+  const writeReq: AcpPermissionRequest = {
+    sessionId: "sess_agy_plan",
+    toolCall: {
+      toolCallId: "call_write_src",
+      name: "write_file",
+      kind: "edit",
+      title: "Write src/index.ts",
+      rawInput: { Path: "/repo/src/index.ts", Content: "export const x = 1;" },
+    },
+    options: [
+      { optionId: "allow", name: "Allow", kind: "allow_once" },
+      { optionId: "deny", name: "Deny", kind: "reject_once" },
+    ],
+  };
+  const execReq: AcpPermissionRequest = {
+    sessionId: "sess_agy_plan",
+    toolCall: {
+      toolCallId: "call_exec",
+      name: "run_command",
+      kind: "execute",
+      title: "rm -rf dist",
+      rawInput: { CommandLine: "rm -rf dist" },
+    },
+    options: [
+      { optionId: "allow", name: "Allow", kind: "allow_once" },
+      { optionId: "deny", name: "Deny", kind: "reject_once" },
+    ],
+  };
+
+  const handler = createAcpPermissionHandler("thr_agy_plan", {
+    agentName: "Antigravity",
+    getBashReviewMode: () => "allow_all",
+    getSessionMode: () => "plan",
+    getCwd: () => "/repo",
+    getWorkspacePath: () => "/repo",
+    getPlannerAgentId: () => "planner_1",
+    getRememberPrefixes: () => [],
+    evaluateConfirmation: () => ({ action: "allow", reason: "allow_all", userMessage: "允许" }),
+    registerPending: async (_threadId, req) => {
+      parked.push(req.toolUseId);
+      return { decision: "rejected" };
+    },
+    rememberPrefix: () => {},
+    emit: () => {},
+  });
+
+  await expect(handler(writeReq)).resolves.toEqual({
+    outcome: { outcome: "selected", optionId: "deny" },
+  });
+  await expect(handler(execReq)).resolves.toEqual({
+    outcome: { outcome: "selected", optionId: "deny" },
+  });
+  expect(parked).toEqual(["call_write_src", "call_exec"]);
+});

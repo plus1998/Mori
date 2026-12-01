@@ -321,11 +321,16 @@ class _ComposerPlusMenuPanelState extends ConsumerState<ComposerPlusMenuPanel> {
         : harness.badge == null
         ? harness.label
         : '${harness.label} · ${harness.badge}';
+    final isAntigravity =
+        widget.coreKind == 'acp' && widget.acpAgentId == 'antigravity';
+    final sessionModes = isAntigravity
+        ? const ['plan']
+        : const ['plan', 'ask'];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _MenuSection(l10n.composerPlusModeSection),
-        for (final sessionMode in ['plan', 'ask'])
+        for (final sessionMode in sessionModes)
           _PlusMenuRow(
             icon: sessionModeIcon(sessionMode),
             label: sessionModeUi(sessionMode, l10n).title,

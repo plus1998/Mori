@@ -325,7 +325,9 @@ ThreadRuntimeConfig buildAcpRuntimeConfig({
     mcpServersEnabled: mcpServersEnabled ?? workflow?.mcpServersEnabled,
     integrationsEnabled: integrationsEnabled ?? workflow?.integrationsEnabled,
     sessionMode: isAntigravity
-        ? 'agent'
+        ? (resolveSessionMode(sessionMode: sessionMode) == 'plan'
+              ? 'plan'
+              : 'agent')
         : resolveSessionMode(sessionMode: sessionMode),
     bashReviewMode:
         bashReviewMode ??

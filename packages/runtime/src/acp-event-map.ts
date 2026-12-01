@@ -78,6 +78,8 @@ export type AcpEventMapContext = {
   sessionRunId: string;
   /** Identifies which ACP CLI produced the stream (e.g. cursor vs antigravity). */
   acpAgentId?: AcpAgentId;
+  /** User prompt context for Antigravity plan artifact `plan.ready` payloads. */
+  userPromptForPlan?: string;
   /** Remember start payloads so tool_call_update completed can emit Eco tool_result. */
   tools?: Map<string, AcpMappedTool>;
   /**
@@ -209,6 +211,7 @@ export function mapAcpSessionUpdate(params: unknown, ctx: AcpEventMapContext): A
 
   if (kind === "tool_call") {
     const toolCallId = typeof update?.toolCallId === "string" ? update.toolCallId : undefined;
+    const status = typeof update?.status === "string" ? update.status : undefined;
     const forwarded = parseAcpSubagentForwardedToolCallId(toolCallId);
     const mapped = mapAcpToolStart(update);
     const openSubagent = toolCallId ? ctx.openSubagents?.get(toolCallId) : undefined;
@@ -223,7 +226,7 @@ export function mapAcpSessionUpdate(params: unknown, ctx: AcpEventMapContext): A
     if (openSubagent) {
       return [];
     }
-    return [
+    const events: AgentEvent[] = [
       createAgentEvent({
         id,
         ...base,
@@ -238,6 +241,78 @@ export function mapAcpSessionUpdate(params: unknown, ctx: AcpEventMapContext): A
         },
       }),
     ];
+    // Antigravity `agy acp` can emit single-shot terminal `tool_call` frames
+    // (e.g. `write_file` with `status: "completed"` and no follow-up `tool_call_update`).
+    if (
+      ctx.acpAgentId === "antigravity" &&
+      (status === "completed" || status === "failed" || status === "cancelled")
+    ) {
+      const cancelled = status === "cancelled";
+      const failed = status === "failed" || cancelled;
+      const outputText =
+        readAcpToolOutputText(update?.content) ?? readAcpToolOutputText(update?.rawOutput);
+      const exitCode = readAcpToolExitCode(update?.rawOutput);
+      events.push(
+        createAgentEvent({
+          id: `${id}:result`,
+          ...base,
+          type: failed ? "tool.failed" : "tool.completed",
+          payload: failed
+            ? {
+                type: "tool_result_error",
+                tool_name: mapped.tool_name,
+                ...(toolCallId && { tool_use_id: toolCallId }),
+                ...(forwarded && { subagent_conversation_id: forwarded.subagentConversationId }),
+                input: mapped.input,
+                content: update?.content ?? update?.rawOutput,
+                ...(outputText ? { output: outputText, message: outputText } : {}),
+                ...(exitCode !== undefined ? { exit_code: exitCode } : {}),
+                ...(cancelled ? { non_execution_kind: "cancelled" } : {}),
+                raw: params,
+              }
+            : {
+                type: "tool_result",
+                tool_name: mapped.tool_name,
+                ...(toolCallId && { tool_use_id: toolCallId }),
+                ...(forwarded && { subagent_conversation_id: forwarded.subagentConversationId }),
+                input: mapped.input,
+                content: update?.content ?? update?.rawOutput,
+                ...(outputText ? { output: outputText } : {}),
+                ...(exitCode !== undefined ? { exit_code: exitCode } : {}),
+                raw: params,
+              },
+        }),
+      );
+      if (status === "completed" && !forwarded) {
+        if (mapped.tool_name === "TodoWrite" && Array.isArray(mapped.input.todos)) {
+          events.push(
+            createAgentEvent({
+              id: `${id}:plan`,
+              ...base,
+              type: "todo.updated",
+              payload: {
+                source: "acp",
+                liveType: "acp.plan",
+                entries: mapped.input.todos,
+                raw: params,
+              },
+            }),
+          );
+        }
+        const planReady = buildAntigravityPlanReadyEvent({
+          id,
+          base,
+          update,
+          input: mapped.input,
+          toolCallId,
+          ctx,
+        });
+        if (planReady) {
+          events.push(planReady);
+        }
+      }
+    }
+    return events;
   }
 
   if (kind === "tool_call_update") {
@@ -356,6 +431,19 @@ export function mapAcpSessionUpdate(params: unknown, ctx: AcpEventMapContext): A
           },
         }),
       );
+    }
+    if (ctx.acpAgentId === "antigravity" && status === "completed" && !forwarded && !openSubagent) {
+      const planReady = buildAntigravityPlanReadyEvent({
+        id,
+        base,
+        update,
+        input,
+        toolCallId,
+        ctx,
+      });
+      if (planReady) {
+        events.push(planReady);
+      }
     }
     if (openSubagent) {
       if (subagentOutput) {
@@ -1104,6 +1192,84 @@ function readContentText(content: unknown): string | undefined {
   if (!isRecord(content)) return undefined;
   if (content.type === "text" && typeof content.text === "string") return content.text;
   return undefined;
+}
+
+function readAntigravityArtifactMetadata(
+  update: JsonRecord | undefined,
+  input: Record<string, unknown>,
+): JsonRecord | undefined {
+  const candidates = [
+    isRecord(update?.rawInput) ? update.rawInput : undefined,
+    isRecord(update?.args) ? update.args : undefined,
+    input,
+  ];
+  for (const source of candidates) {
+    if (!source) continue;
+    if (isRecord(source.ArtifactMetadata)) return source.ArtifactMetadata;
+    if (isRecord(source.artifactMetadata)) return source.artifactMetadata;
+  }
+  return undefined;
+}
+
+function readDiffNewText(content: unknown): string | undefined {
+  if (!Array.isArray(content)) return undefined;
+  for (const entry of content) {
+    if (!isRecord(entry)) continue;
+    if (entry.type === "diff" && typeof entry.newText === "string" && entry.newText.trim()) {
+      return entry.newText;
+    }
+  }
+  return undefined;
+}
+
+function buildAntigravityPlanReadyEvent(args: {
+  id: string;
+  base: { threadId: string; agentId: string; role: "main" };
+  update: JsonRecord | undefined;
+  input: Record<string, unknown>;
+  toolCallId?: string | undefined;
+  ctx: AcpEventMapContext;
+}): AgentEvent | undefined {
+  const metadata = readAntigravityArtifactMetadata(args.update, args.input);
+  if (!metadata) return undefined;
+  const requestFeedback = metadata.RequestFeedback === true || metadata.requestFeedback === true;
+  const userFacing = metadata.UserFacing !== false && metadata.userFacing !== false;
+  if (!requestFeedback || !userFacing) return undefined;
+
+  const rawInput = isRecord(args.update?.rawInput)
+    ? args.update.rawInput
+    : isRecord(args.update?.args)
+      ? args.update.args
+      : args.input;
+  const directContent =
+    (typeof rawInput.Content === "string" && rawInput.Content.trim() ? rawInput.Content : undefined) ??
+    (typeof rawInput.content === "string" && rawInput.content.trim() ? rawInput.content : undefined);
+  const diffNewText = readDiffNewText(args.update?.content);
+  const planFilePath =
+    readNonEmptyString(args.input.file_path) ??
+    readNonEmptyString(args.input.path) ??
+    readFirstLocationPath(args.update?.locations);
+  const plan = directContent ?? diffNewText ?? "";
+  if (!plan.trim() && !planFilePath) return undefined;
+
+  const analysis =
+    readNonEmptyString(metadata.Summary) ?? readNonEmptyString(metadata.summary) ?? "";
+  const userPrompt = args.ctx.userPromptForPlan?.trim() ?? "";
+
+  return createAgentEvent({
+    id: `${args.id}:plan_ready`,
+    ...args.base,
+    type: "plan.ready",
+    payload: {
+      source: "antigravity",
+      userPrompt,
+      analysis,
+      plan,
+      ...(planFilePath ? { planFilePath } : {}),
+      ...(args.toolCallId ? { deferredExitPlanToolUseId: args.toolCallId } : {}),
+      ...(directContent === undefined && planFilePath ? { needsFileContent: true } : {}),
+    },
+  });
 }
 
 function isRecord(value: unknown): value is JsonRecord {

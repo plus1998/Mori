@@ -51,3 +51,20 @@ test("an unstarted conversation offers scheduling its first message", () => {
   expect(markup).toContain("定时消息");
   expect(markup).toContain("让第一条消息在指定时间发送");
 });
+
+test("plus menu hides Ask mode when showAskMode is false (Antigravity)", () => {
+  const markup = renderLocalized(
+    createElement(ComposerPlusMenuPanel, {
+      sessionMode: "plan",
+      canEditMode: true,
+      showAskMode: false,
+      canOpenRoute: true,
+      onSelectMode: () => undefined,
+      onPickImage: () => undefined,
+      onOpenRoute: () => undefined,
+    }),
+    "zh-CN",
+  );
+  expect(markup).toContain("Plan");
+  expect(markup).not.toContain("Ask");
+});

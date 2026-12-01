@@ -153,6 +153,22 @@ void main() {
       ).sessionMode,
       'plan',
     );
+    expect(
+      buildAcpRuntimeConfig(
+        workflow: workflow,
+        acpAgentId: 'antigravity',
+        sessionMode: 'plan',
+      ).sessionMode,
+      'plan',
+    );
+    expect(
+      buildAcpRuntimeConfig(
+        workflow: workflow,
+        acpAgentId: 'antigravity',
+        sessionMode: 'ask',
+      ).sessionMode,
+      'agent',
+    );
   });
 
   test('Claude subagent window survives mobile snapshot round trip', () {
