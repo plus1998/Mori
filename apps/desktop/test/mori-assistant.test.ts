@@ -24,6 +24,7 @@ import { previewSchedule } from "../src/main/schedule-time";
 import { MORI_SCHEDULING_TOOLS, MoriAssistantScheduling } from "../src/main/mori-assistant-scheduling";
 import { MoriAssistantMcp } from "../src/main/mori-assistant-mcp";
 import { listDiscoveredSkills } from "../src/main/skills-discovery";
+import { groupSkillsByPrefix, skillMatchesQuery, skillPrefix } from "../src/renderer/mori-skills-groups";
 import { McpHubGateway } from "../src/main/mcp-hub-gateway";
 import { McpStore } from "../src/main/mcp-store";
 import { handleMcpStreamableHttpRequest } from "../src/main/mcp-streamable-http";
@@ -665,6 +666,28 @@ test("Mori settings validate and persist selected Skills", () => {
   expect(parseAssistantSettings({ ...DEFAULT_MORI_ASSISTANT_SETTINGS }).skillKeys).toEqual([]);
   expect(() => parseAssistantSettings({ ...DEFAULT_MORI_ASSISTANT_SETTINGS, skillKeys: [""] })).toThrow("Skills");
   expect(() => parseAssistantSettings({ ...DEFAULT_MORI_ASSISTANT_SETTINGS, skillKeys: "a" })).toThrow("Skills");
+});
+
+test("Mori Skills grouping clusters shared prefixes and filters by query", () => {
+  expect(skillPrefix("mori-release")).toBe("mori");
+  expect(skillPrefix("gstack:review")).toBe("gstack");
+  expect(skillPrefix("plain")).toBe("");
+  const grouped = groupSkillsByPrefix([
+    { name: "mori-release", layout: "agents" },
+    { name: "solo-task", layout: "agents" },
+    { name: "mori-dev-cdp", layout: "claude" },
+    { name: "plain", layout: "codex" },
+    { name: "gstack:plan", layout: "agents" },
+    { name: "gstack:review", layout: "agents" },
+  ]);
+  expect(grouped.map((g) => [g.prefix, g.items.map((i) => i.name)])).toEqual([
+    ["gstack", ["gstack:plan", "gstack:review"]],
+    ["mori", ["mori-dev-cdp", "mori-release"]],
+    ["", ["plain", "solo-task"]],
+  ]);
+  expect(skillMatchesQuery({ name: "mori-release", description: "发版流程", layout: "agents" }, "mori 发版")).toBe(true);
+  expect(skillMatchesQuery({ name: "mori-release", description: "发版流程", layout: "agents" }, "eco-coding", "eco-coding")).toBe(true);
+  expect(skillMatchesQuery({ name: "mori-release", description: "发版流程", layout: "agents" }, "不存在")).toBe(false);
 });
 
 test("Mori runs Bash directly in an imported project with no work session", async () => {

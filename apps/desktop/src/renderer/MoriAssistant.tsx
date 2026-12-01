@@ -41,7 +41,6 @@ import {
   type MoriPetHitMap,
   moriPetHitTest,
 } from "../shared/mori-pet";
-import type { SkillInfo } from "../shared/skills";
 import { moriPetAction, moriPetActionState, type MoriPetReaction } from "../shared/mori-pet-actions";
 import {
   SettingsButton,
@@ -79,6 +78,7 @@ import { MoriAvatarSettings } from "./MoriAvatarSettings";
 import { MoriPetSettings } from "./MoriPetSettings";
 import { MoriPetSprite } from "./MoriPetSprite";
 import { MoriScheduledCards } from "./MoriScheduledCards";
+import { MoriSkillsSettings } from "./MoriSkillsSettings";
 import { DEFAULT_MORI_PET } from "./mori-default-pet";
 import "./mori-assistant.css";
 
@@ -129,84 +129,6 @@ function useAssistant(includeFeed = false) {
     };
   }, [refresh]);
   return { snapshot, error, setError, refresh };
-}
-
-function MoriSkillsSettings({
-  selected,
-  disabled,
-  onToggle,
-}: {
-  selected: readonly string[];
-  disabled: boolean;
-  onToggle: (key: string, checked: boolean) => void;
-}) {
-  const { t } = useTranslation();
-  const [skills, setSkills] = useState<SkillInfo[]>();
-  const [error, setError] = useState("");
-  const load = useCallback(async () => {
-    try {
-      setSkills((await desktopApi().listSkills()).userSkills);
-      setError("");
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
-    }
-  }, []);
-  useEffect(() => {
-    void load();
-  }, [load]);
-  const keyOf = (skill: SkillInfo) => skill.settingsKey ?? skill.skillFilePath;
-  const missing = skills ? selected.filter((key) => !skills.some((skill) => keyOf(skill) === key)) : [];
-  return (
-    <SettingsSection
-      className="mori-settings-section"
-      title={t("moriUi.moriAssistant.skills")}
-      description={t("moriUi.moriAssistant.skillsHint")}
-    >
-      {error ? (
-        <p className="mori-error" role="alert">
-          {error}
-        </p>
-      ) : null}
-      <SettingsGroup>
-        {(skills ?? []).map((skill) => (
-          <SettingsRow
-            key={keyOf(skill)}
-            label={skill.name}
-            description={`${skill.layout} · ${skill.description}`}
-            control={(controlProps) => (
-              <Switch
-                {...controlProps}
-                checked={selected.includes(keyOf(skill))}
-                disabled={disabled}
-                onCheckedChange={(checked) => onToggle(keyOf(skill), checked)}
-                aria-label={skill.name}
-              />
-            )}
-          />
-        ))}
-        {missing.map((key) => (
-          <SettingsRow
-            key={key}
-            label={t("moriUi.moriAssistant.deletedSkill")}
-            description={`${key} · ${t("moriUi.moriAssistant.removeMissingSkillHint")}`}
-            control={(controlProps) => (
-              <input {...controlProps} type="checkbox" checked onChange={() => onToggle(key, false)} />
-            )}
-          />
-        ))}
-      </SettingsGroup>
-      <p className="mori-settings-note">
-        {skills
-          ? skills.length
-            ? t("moriUi.moriAssistant.skillsSelected", { count: selected.length })
-            : t("moriUi.moriAssistant.noSkills")
-          : t("moriUi.moriAssistant.loadingSkills")}
-      </p>
-      <SettingsButton variant="secondary" type="button" onClick={() => void load()}>
-        {t("moriUi.moriAssistant.refreshSkills")}
-      </SettingsButton>
-    </SettingsSection>
-  );
 }
 
 export function MoriAssistantSettingsPanel({
@@ -688,7 +610,12 @@ export function MoriAssistantSettingsPanel({
           </SettingsSection>
         ) : null}
         {tab === "skills" ? (
-          <MoriSkillsSettings selected={settings.skillKeys} disabled={locked} onToggle={setSkillSelected} />
+          <MoriSkillsSettings
+            selected={settings.skillKeys}
+            projects={snapshot.projects}
+            disabled={locked}
+            onToggle={setSkillSelected}
+          />
         ) : null}
         {tab === "desktop" ? (
           <SettingsSection className="mori-settings-section" title={<>{t("moriUi.moriAssistant.invoke")}</>}>
