@@ -5065,9 +5065,13 @@ function buildTaskRuntimeDefaults(
   const workflow = workflowDefaultsForThreadHarness(settings, coreKind);
   const project = workspacePath ? projectOrchestrationSettingsStore.get(workspacePath) : undefined;
   if (coreKind === "acp") {
+    const rawWorkflow = workflowSettingsStore.get();
+    const useAntigravity = rawWorkflow.defaultAcpAgentId === "antigravity" && Boolean(rawWorkflow.defaultAntigravityAccountId);
     const cursorModelId = project?.cursorModelId === undefined ? workflow.acpCursorModelId : project.cursorModelId;
     return buildAcpThreadRuntimeConfig({
-      ...(cursorModelId ? { cursorModelId } : {}),
+      ...(useAntigravity
+        ? { antigravityAccountId: rawWorkflow.defaultAntigravityAccountId! }
+        : cursorModelId ? { cursorModelId } : {}),
       ...(workflow.defaultBashReviewMode ? { bashReviewMode: workflow.defaultBashReviewMode } : {}),
       ...(workflow.defaultAuxiliaryModel ? { auxiliaryModel: workflow.defaultAuxiliaryModel } : {}),
       ...(workflow.defaultApprovalModel ? { approvalModel: workflow.defaultApprovalModel } : {}),
@@ -9051,9 +9055,6 @@ async function registerIpcHandlers(): Promise<void> {
     defaultScheduleProfile: (requestedCoreKind, workspacePath) => {
       const workflow = workflowSettingsStore.get();
       const coreKind = requestedCoreKind ?? workflow.defaultCoreKind ?? DEFAULT_CORE_KIND;
-      if (!requestedCoreKind && coreKind === "acp" && workflow.defaultAcpAgentId === "antigravity") {
-        throw new Error("Antigravity Google sign-in requires an interactive conversation. Choose a Harness for this schedule.");
-      }
       return { coreKind, runtimeConfig: buildTaskRuntimeDefaults(coreKind, workspacePath) };
     },
     modelSettings: () => {
@@ -16374,7 +16375,12 @@ function pinSchedulingProfile(profile: ScheduleExecutionProfile): ScheduleExecut
 function validateSchedulingProfile(profile: ScheduleExecutionProfile): void {
   if (!profile || !isCoreKind(profile.coreKind)) throw new Error("Harness 不可用。");
   if (profile.coreKind === "acp") {
-    if (profile.runtimeConfig.antigravityAccountId) throw new Error("Antigravity Google sign-in requires an interactive conversation.");
+    if (profile.runtimeConfig.antigravityAccountId) {
+      if (!antigravityAccounts.resolveAccountDir(profile.runtimeConfig.antigravityAccountId)) {
+        throw new Error("Antigravity 定时任务缺少有效的账号。");
+      }
+      return;
+    }
     if (!profile.runtimeConfig.cursorModelId?.trim()) throw new Error("Cursor 任务缺少固定模型。");
     return;
   }
@@ -16530,9 +16536,6 @@ function createSchedulingService(dbPath: string): SchedulingService {
         return { threadId: result.thread.id };
       }
       const threadId = definition.threadId!;
-      if (conversationStore.getThread(threadId)?.acpAgentId === "antigravity") {
-        throw new Error("Antigravity Google sign-in requires an interactive conversation.");
-      }
       if (definition.planApproval) {
         return approveScheduledPlan(occurrence, {
           thread: conversationStore.getThread(threadId),
@@ -16588,7 +16591,7 @@ async function startNewThread(
   const parsedRuntimeConfig = parseThreadRuntimeConfigInput(payload.runtimeConfig);
   const antigravityAccountId = coreKind === "acp" ? parsedRuntimeConfig.antigravityAccountId : undefined;
   if (antigravityAccountId) {
-    if (options.scheduled || options.multiAgentsBaseline) throw new Error("Antigravity Google sign-in requires an interactive conversation.");
+    if (options.multiAgentsBaseline) throw new Error("Antigravity Google sign-in requires an interactive conversation.");
     const generation = await antigravityAccounts.assertReady(antigravityAccountId);
     if (generation) parsedRuntimeConfig.antigravityLoginGeneration = generation;
     else delete parsedRuntimeConfig.antigravityLoginGeneration;

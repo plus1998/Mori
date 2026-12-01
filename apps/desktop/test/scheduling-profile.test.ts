@@ -23,3 +23,38 @@ test("incomplete configuration and implicit Cursor model are rejected", () => {
   expect(() => freezeSchedulingProfile({ coreKind: "claude", runtimeConfig: buildAcpThreadRuntimeConfig() }, settings, () => [], () => true)).toThrow();
   expect(() => freezeSchedulingProfile({ coreKind: "acp", runtimeConfig: buildAcpThreadRuntimeConfig() }, settings, () => [], () => true)).toThrow();
 });
+
+test("freezes Antigravity scheduled task profile without requiring cursorModelId and rejects invalid account ids", () => {
+  const settings: ModelSettingsSnapshot = { providers: [], routeProfiles: [], agentTemplates: [], mainAgentConfigs: [], mainAgentPrompts: [], subagentOrchestrations: [] };
+  const accountId = "agy_4a53da62-af42-423b-af22-52bdf61807e0";
+  const saved = freezeSchedulingProfile(
+    {
+      coreKind: "acp",
+      runtimeConfig: buildAcpThreadRuntimeConfig({
+        antigravityAccountId: accountId,
+        antigravityModelId: "gemini-3-pro",
+        cursorModelId: "stale-cursor-model",
+      }),
+    },
+    settings,
+    () => [],
+    () => true,
+  );
+  expect(saved.coreKind).toBe("acp");
+  expect(saved.runtimeConfig.antigravityAccountId).toBe(accountId);
+  expect(saved.runtimeConfig.antigravityModelId).toBe("gemini-3-pro");
+  expect(saved.runtimeConfig.cursorModelId).toBeUndefined();
+  expect(saved.runtimeConfig.sessionMode).toBe("agent");
+
+  expect(() =>
+    freezeSchedulingProfile(
+      {
+        coreKind: "acp",
+        runtimeConfig: buildAcpThreadRuntimeConfig({ antigravityAccountId: "invalid-account" }),
+      },
+      settings,
+      () => [],
+      () => true,
+    ),
+  ).toThrow("Antigravity 定时任务缺少有效的账号");
+});

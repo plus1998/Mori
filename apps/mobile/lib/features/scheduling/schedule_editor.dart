@@ -281,6 +281,7 @@ class _ScheduleEditorState extends ConsumerState<ScheduleEditor> {
             coreKind: _coreKind,
           ) ||
           (_coreKind == 'acp' &&
+              (config.antigravityAccountId?.trim().isEmpty ?? true) &&
               (config.cursorModelId?.trim().isEmpty ?? true))) {
         throw FormatException(l.schedulingConfigRequired);
       }

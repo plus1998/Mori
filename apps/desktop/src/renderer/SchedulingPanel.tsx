@@ -2,7 +2,14 @@ import { ArrowLeft, ChevronDown, Clock3, ExternalLink, Folder, History, Pause, P
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { CoreKind } from "@eco/runtime/core-runtime";
-import type { CursorModelOption, ModelRef, ModelSettingsSnapshot, WorkflowSettingsSnapshot } from "../shared/ipc";
+import type {
+  AntigravityAccountView,
+  AntigravityModelCatalog,
+  CursorModelOption,
+  ModelRef,
+  ModelSettingsSnapshot,
+  WorkflowSettingsSnapshot,
+} from "../shared/ipc";
 import { replaceSchedulingMainModel } from "./scheduling-task-profile";
 import { buildAcpThreadRuntimeConfig, buildThreadRuntimeConfigFromDefaults, resolveThreadOrchestrationSnapshot } from "../shared/thread-runtime-config";
 import type { ScheduleDefinition, ScheduleExecutionProfile, ScheduleTrigger, SchedulingSnapshot } from "../shared/scheduling";
@@ -47,6 +54,8 @@ type Form = ScheduleTimingForm & {
   assistant?: boolean;
 };
 const CORE_ORDER = ["claude", "codex", "pi", "acp"] as const;
+const isAntigravityProfile = (profile?: ScheduleExecutionProfile): boolean =>
+  profile?.coreKind === "acp" && Boolean(profile.runtimeConfig.antigravityAccountId);
 
 export function SchedulingPanel(props: Props) {
   const { t, i18n } = useTranslation();
@@ -64,11 +73,25 @@ export function SchedulingPanel(props: Props) {
     models: CursorModelOption[];
     error?: string;
   }>();
-  const cursorRequestId = form?.profile?.coreKind === "acp" ? form.requestId : undefined;
+  const [antigravityAccounts, setAntigravityAccounts] = useState<AntigravityAccountView[]>([]);
+  const [antigravityCatalog, setAntigravityCatalog] = useState<{
+    requestId: string;
+    accountId: string;
+    models: AntigravityModelCatalog["models"];
+    error?: string;
+  }>();
+  const formIsAntigravity = isAntigravityProfile(form?.profile);
+  const cursorRequestId = form?.profile?.coreKind === "acp" && !formIsAntigravity ? form.requestId : undefined;
   const cursorAccountId = form?.profile?.runtimeConfig.cursorAccountId;
   const currentCursorCatalog = cursorCatalog?.requestId === cursorRequestId && cursorCatalog?.accountId === cursorAccountId
     ? cursorCatalog
     : undefined;
+  const antigravityRequestId = formIsAntigravity ? form?.requestId : undefined;
+  const antigravityAccountId = formIsAntigravity ? form?.profile?.runtimeConfig.antigravityAccountId : undefined;
+  const currentAntigravityCatalog =
+    antigravityCatalog?.requestId === antigravityRequestId && antigravityCatalog?.accountId === antigravityAccountId
+      ? antigravityCatalog
+      : undefined;
   const dialogRef = useRef<HTMLDivElement>(null);
   const modelFieldRef = useRef<HTMLDivElement>(null);
   const initialFocus = useRef<HTMLButtonElement>(null);
@@ -81,6 +104,16 @@ export function SchedulingPanel(props: Props) {
     return () => { previous?.focus(); };
   }, []);
   useEffect(() => {
+    if (!form || form.assistant || !api.listAntigravityAccounts) return;
+    let cancelled = false;
+    void api.listAntigravityAccounts().then(accounts => {
+      if (!cancelled) setAntigravityAccounts(accounts);
+    }).catch(() => {
+      if (!cancelled) setAntigravityAccounts([]);
+    });
+    return () => { cancelled = true; };
+  }, [api, form?.requestId, form?.assistant]);
+  useEffect(() => {
     if (!cursorRequestId) return;
     let cancelled = false;
     void api.listCursorModels(cursorAccountId).then(models => {
@@ -90,6 +123,16 @@ export function SchedulingPanel(props: Props) {
     });
     return () => { cancelled = true; };
   }, [api, cursorRequestId, cursorAccountId]);
+  useEffect(() => {
+    if (!antigravityRequestId || !antigravityAccountId || !api.listAntigravityModels) return;
+    let cancelled = false;
+    void api.listAntigravityModels(antigravityAccountId, form?.profile?.runtimeConfig.antigravityModelId).then(catalog => {
+      if (!cancelled) setAntigravityCatalog({ requestId: antigravityRequestId, accountId: antigravityAccountId, models: catalog.models });
+    }).catch(caught => {
+      if (!cancelled) setAntigravityCatalog({ requestId: antigravityRequestId, accountId: antigravityAccountId, models: [], error: String(caught) });
+    });
+    return () => { cancelled = true; };
+  }, [api, antigravityRequestId, antigravityAccountId]);
 
   const create = () => {
     setError(""); setPreview([]); setAdvanced(false);
@@ -142,10 +185,58 @@ export function SchedulingPanel(props: Props) {
       setSelectedId(saved.id); setForm(undefined);
     });
   };
-  const selectCore = (coreKind: CoreKind) => {
+  const defaultAntigravityAccountId = useMemo(() => {
+    const preferred =
+      form?.profile?.runtimeConfig.antigravityAccountId ??
+      props.defaultProfile?.runtimeConfig.antigravityAccountId ??
+      props.workflow.defaultAntigravityAccountId;
+    if (preferred) return preferred;
+    return antigravityAccounts.find(account => account.connected)?.id ?? antigravityAccounts[0]?.id;
+  }, [antigravityAccounts, form?.profile?.runtimeConfig.antigravityAccountId, props.defaultProfile?.runtimeConfig.antigravityAccountId, props.workflow.defaultAntigravityAccountId]);
+  const selectCore = (coreKind: CoreKind, acpAgentId?: "cursor" | "antigravity") => {
     if (!form) return;
+    if (coreKind === "acp" && acpAgentId === "antigravity") {
+      if (!defaultAntigravityAccountId) {
+        setError("请先在设置中登录 Antigravity 账号。");
+        return;
+      }
+      const { cursorModelId: _cm, cursorAccountId: _ca, ...baseConfig } = form.profile?.runtimeConfig ?? {};
+      updateForm({
+        profile: {
+          coreKind: "acp",
+          runtimeConfig: buildAcpThreadRuntimeConfig({
+            ...baseConfig,
+            sessionMode: "agent",
+            antigravityAccountId: defaultAntigravityAccountId,
+          }),
+        },
+      });
+      return;
+    }
     const base = form.profile ?? props.defaultProfile;
-    if (base) { updateForm({ profile: { ...base, coreKind } }); return; }
+    if (base) {
+      if (coreKind === "acp") {
+        const {
+          antigravityAccountId: _aa,
+          antigravityModelId: _am,
+          antigravityThinkingLevel: _at,
+          antigravityLoginGeneration: _ag,
+          ...restConfig
+        } = base.runtimeConfig;
+        updateForm({
+          profile: {
+            coreKind: "acp",
+            runtimeConfig: {
+              ...restConfig,
+              ...(restConfig.cursorModelId ? {} : props.workflow.acpCursorModelId ? { cursorModelId: props.workflow.acpCursorModelId } : {}),
+            },
+          },
+        });
+        return;
+      }
+      updateForm({ profile: { ...base, coreKind } });
+      return;
+    }
     try {
       updateForm({ profile: { coreKind, runtimeConfig: coreKind === "acp"
         ? buildAcpThreadRuntimeConfig({ sessionMode: "agent", ...(props.workflow.acpCursorModelId ? { cursorModelId: props.workflow.acpCursorModelId } : {}) })
@@ -160,19 +251,31 @@ export function SchedulingPanel(props: Props) {
       return model && config.mainAgentModelOverride?.providerId === model.providerId ? { ...model, ...config.mainAgentModelOverride } : model;
     } catch { return undefined; }
   }, [form?.profile, props.settings]);
-  const chooseCursorModel = (selection: ModelCascadeSelection | undefined) => {
+  const chooseAcpModel = (selection: ModelCascadeSelection | undefined) => {
     if (form?.profile?.coreKind !== "acp" || !selection) return;
-    updateForm({ profile: { ...form.profile, runtimeConfig: { ...form.profile.runtimeConfig, cursorModelId: selection.key ?? selection.modelId } } });
+    const modelId = selection.key ?? selection.modelId;
+    if (formIsAntigravity) {
+      updateForm({ profile: { ...form.profile, runtimeConfig: { ...form.profile.runtimeConfig, antigravityModelId: modelId } } });
+      return;
+    }
+    updateForm({ profile: { ...form.profile, runtimeConfig: { ...form.profile.runtimeConfig, cursorModelId: modelId } } });
   };
   const chooseMainModel = (model: ModelRef) => {
     if (!form?.profile) return;
     updateForm({ profile: replaceSchedulingMainModel(form.profile, props.settings, model) });
   };
   const modelOptions = useMemo<ModelCascadeOption[]>(() =>
-    mapAcpModelOptions(currentCursorCatalog?.models ?? [], t), [currentCursorCatalog, t]);
-  const modelValue = form?.profile?.runtimeConfig.cursorModelId
-    ? { key: form.profile.runtimeConfig.cursorModelId, providerId: "", modelId: form.profile.runtimeConfig.cursorModelId }
+    mapAcpModelOptions(
+      formIsAntigravity ? (currentAntigravityCatalog?.models ?? []) : (currentCursorCatalog?.models ?? []),
+      t,
+    ), [currentAntigravityCatalog, currentCursorCatalog, formIsAntigravity, t]);
+  const selectedAcpModelId = formIsAntigravity
+    ? form?.profile?.runtimeConfig.antigravityModelId
+    : form?.profile?.runtimeConfig.cursorModelId;
+  const modelValue = selectedAcpModelId
+    ? { key: selectedAcpModelId, providerId: "", modelId: selectedAcpModelId }
     : undefined;
+  const activeAcpCatalog = formIsAntigravity ? currentAntigravityCatalog : currentCursorCatalog;
   const mainModelIssue = form?.profile ? schedulingMainModelIssue(form.profile.coreKind, mainModel) : undefined;
   const selected = snapshot.schedules.find(item => item.kind !== "session_message" && item.id === selectedId);
   const items = snapshot.schedules.filter(item => item.kind !== "session_message");
@@ -181,7 +284,9 @@ export function SchedulingPanel(props: Props) {
   const labelTrigger = (trigger: ScheduleTrigger) => trigger.type === "at" ? formatTime(trigger.at)
     : trigger.type === "cron" ? scheduleCronLabel(trigger, i18n.language) : labelInterval(trigger.everySeconds);
   const labelModel = (profile: ScheduleExecutionProfile) => profile.coreKind === "acp"
-    ? profile.runtimeConfig.cursorModelId ?? coreDisplayName("acp")
+    ? (isAntigravityProfile(profile)
+      ? (profile.runtimeConfig.antigravityModelId ?? coreDisplayName("acp", "antigravity"))
+      : (profile.runtimeConfig.cursorModelId ?? coreDisplayName("acp")))
     : profile.runtimeConfig.resolvedOrchestrationSnapshot?.mainAgent.modelRef.modelId ?? coreDisplayName(profile.coreKind);
 
   return <div className="scheduling-backdrop" onClick={props.onClose}>
@@ -215,7 +320,7 @@ export function SchedulingPanel(props: Props) {
           {items.map(item => <button type="button" key={item.id} className={`scheduling-item ${selectedId === item.id ? "selected" : ""}`} onClick={() => { setSelectedId(item.id); setForm(undefined); setError(""); }}>
             <span className="scheduling-item-title">{item.name}<span className={`scheduling-badge ${item.error ? "error" : item.enabled ? "enabled" : ""}`}>{t(item.error ? "scheduling.needsAttention" : item.enabled ? "scheduling.enabled" : "scheduling.paused")}</span></span>
             <span title={item.trigger.type === "cron" ? `${item.trigger.expression} · ${item.trigger.timezone}` : undefined}>{labelTrigger(item.trigger)}</span>
-            {item.executionProfile && <span className="scheduling-item-meta"><img className="scheduling-core-icon" src={coreIconSrc(item.executionProfile.coreKind)} alt="" aria-hidden/>{labelModel(item.executionProfile)}</span>}
+            {item.executionProfile && <span className="scheduling-item-meta"><img className="scheduling-core-icon" src={coreIconSrc(item.executionProfile.coreKind, isAntigravityProfile(item.executionProfile) ? "antigravity" : undefined)} alt="" aria-hidden/>{labelModel(item.executionProfile)}</span>}
             {item.action && <span className="scheduling-item-meta">Mori · {moriScheduledActionLabel(item.action)} · {item.notification?.channel === "wechat" ? "微信" : "桌面通知"}</span>}
           </button>)}
         </aside>}
@@ -235,16 +340,49 @@ export function SchedulingPanel(props: Props) {
             <div className="scheduling-field">
               <span className="scheduling-field-label">{t("scheduling.agent")}</span>
               <div className="scheduling-core-options" role="group" aria-label={t("scheduling.agent")}>
-                {CORE_ORDER.map(core => <button key={core} type="button" aria-pressed={(form.profile?.coreKind ?? "claude") === core} onClick={() => selectCore(core)}>
+                {CORE_ORDER.map(core => <button key={core} type="button" aria-pressed={(form.profile?.coreKind ?? "claude") === core && !(core === "acp" && formIsAntigravity)} onClick={() => selectCore(core, core === "acp" ? "cursor" : undefined)}>
                   <img src={coreIconSrc(core)} alt="" aria-hidden/>{coreDisplayName(core)}
                 </button>)}
+                {(formIsAntigravity || Boolean(defaultAntigravityAccountId)) && (
+                  <button key="antigravity" type="button" aria-pressed={formIsAntigravity} onClick={() => selectCore("acp", "antigravity")}>
+                    <img src={coreIconSrc("acp", "antigravity")} alt="" aria-hidden/>{coreDisplayName("acp", "antigravity")}
+                  </button>
+                )}
               </div>
             </div>
+              {formIsAntigravity && antigravityAccounts.length > 1 && (
+                <label className="scheduling-permission-field">
+                  Antigravity
+                  <select
+                    disabled={!form.profile}
+                    value={antigravityAccountId ?? ""}
+                    onChange={event => {
+                      const nextAccountId = event.target.value;
+                      if (!form.profile || !nextAccountId) return;
+                      updateForm({
+                        profile: {
+                          ...form.profile,
+                          runtimeConfig: {
+                            ...form.profile.runtimeConfig,
+                            antigravityAccountId: nextAccountId,
+                          },
+                        },
+                      });
+                    }}
+                  >
+                    {antigravityAccounts.map(account => (
+                      <option key={account.id} value={account.id}>
+                        {account.name || account.id}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
               <div ref={modelFieldRef} className="scheduling-field scheduling-task-model-field">
                 <span className="scheduling-field-label">{t("scheduling.model")}</span>
                 {form.profile?.coreKind === "acp" ? <ModelCascadeSelect panelZIndex={1200} options={modelOptions} value={modelValue}
-                  loading={!currentCursorCatalog} {...(currentCursorCatalog?.error ? { error: currentCursorCatalog.error } : {})}
-                  disabled={!form.profile} placeholder={t("scheduling.chooseModel")} hint={t("scheduling.model")} onChange={chooseCursorModel}/>
+                  loading={!activeAcpCatalog} {...(activeAcpCatalog?.error ? { error: activeAcpCatalog.error } : {})}
+                  disabled={!form.profile} placeholder={t("scheduling.chooseModel")} hint={t("scheduling.model")} onChange={chooseAcpModel}/>
                   : <ComposerMainModelPicker key={form.profile?.coreKind ?? "unconfigured"} anchorRef={modelFieldRef}
                     model={mainModel} coreKind={form.profile?.coreKind ?? ""} panelZIndex={1200}
                     disabled={!form.profile} invalid={Boolean(mainModelIssue)} invalidLabel={mainModelIssue ? t(mainModelIssue) : undefined}
@@ -262,7 +400,7 @@ export function SchedulingPanel(props: Props) {
               <span className="scheduling-hint">{t(bashReviewUi(normalizeBashReviewMode(form.profile?.runtimeConfig.bashReviewMode)).description)}</span>
             </label>
             {mainModelIssue && <p className="scheduling-error" role="alert">{t(mainModelIssue)}</p>}
-            {currentCursorCatalog?.error && <p className="scheduling-error">{currentCursorCatalog.error}</p>}</>}
+            {activeAcpCatalog?.error && <p className="scheduling-error">{activeAcpCatalog.error}</p>}</>}
             <ScheduleDurationField label={t("scheduling.taskCatchUp")} value={form.catchUp} minSeconds={0} maxSeconds={86400} onChange={catchUp => updateForm({ catchUp })}/>
             <button type="button" className="scheduling-preview-button" onClick={() => void runAction(async () => setPreview(await api.previewSchedule(triggerFor(form))))}><Clock3 size={14}/>{t("scheduling.preview")}</button>
             {preview.length > 0 && <ul className="scheduling-preview">{preview.map(time => <li key={time}>{formatTime(time)}</li>)}</ul>}
@@ -272,7 +410,7 @@ export function SchedulingPanel(props: Props) {
             <h3>{selected.name}</h3>
             <div className="scheduling-meta">
               <span>{t("scheduling.nextRun")}：{selected.enabled && selected.nextRunAt ? formatTime(selected.nextRunAt) : "—"}</span>
-              {selected.executionProfile && <><span><img className="scheduling-core-icon" src={coreIconSrc(selected.executionProfile.coreKind)} alt="" aria-hidden/>{labelModel(selected.executionProfile)}</span><span>{t("scheduling.accessPermission")}：{t(bashReviewUi(normalizeBashReviewMode(selected.executionProfile.runtimeConfig.bashReviewMode)).title)}</span></>}
+              {selected.executionProfile && <><span><img className="scheduling-core-icon" src={coreIconSrc(selected.executionProfile.coreKind, isAntigravityProfile(selected.executionProfile) ? "antigravity" : undefined)} alt="" aria-hidden/>{labelModel(selected.executionProfile)}</span><span>{t("scheduling.accessPermission")}：{t(bashReviewUi(normalizeBashReviewMode(selected.executionProfile.runtimeConfig.bashReviewMode)).title)}</span></>}
               {selected.workspacePath && <span><Folder size={13} aria-hidden/>{projectDisplayName(props.projects, selected.workspacePath)}</span>}
             </div>
             {selected.error && <p className="scheduling-error" role="alert">{selected.error}</p>}

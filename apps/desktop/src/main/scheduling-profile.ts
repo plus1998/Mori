@@ -1,4 +1,5 @@
 import { isCoreKind } from "@eco/runtime/core-runtime";
+import { isAntigravityAccountId } from "./antigravity-accounts";
 import type { ModelSettingsSnapshot, RuntimeRoleRouteConfig } from "../shared/ipc";
 import type { ScheduleExecutionProfile } from "../shared/scheduling";
 import type { ModelRef } from "../shared/agent-orchestration";
@@ -17,6 +18,13 @@ export function freezeSchedulingProfile(
   if (!profile.runtimeConfig || typeof profile.runtimeConfig !== "object") throw new Error("任务缺少运行配置。");
   let config = normalizeThreadRuntimeConfig(profile.runtimeConfig);
   if (profile.coreKind === "acp") {
+    if (config.antigravityAccountId) {
+      if (!isAntigravityAccountId(config.antigravityAccountId)) {
+        throw new Error("Antigravity 定时任务缺少有效的账号。");
+      }
+      const { cursorModelId: _cursorModel, cursorAccountId: _cursorAccount, ...rest } = config;
+      return { coreKind: profile.coreKind, runtimeConfig: { ...rest, sessionMode: "agent" } };
+    }
     if (!config.cursorModelId?.trim()) throw new Error("请为 Cursor 定时任务选择明确的模型。");
     return { coreKind: profile.coreKind, runtimeConfig: config };
   }
