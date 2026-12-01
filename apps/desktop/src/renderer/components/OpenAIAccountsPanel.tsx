@@ -1,3 +1,5 @@
+import { AccountTerminalDialog } from "./AccountTerminalDialog";
+import type { SchedulingProjectOption } from "../SchedulingProjectField";
 import { AccountQuotaSummary } from "./AccountQuotaSummary";
 import { LoginAccountEditor, LoginAccountProfileFields } from "./LoginAccountEditor";
 import { ClearAccountBrowserCacheDialog } from "./ClearAccountBrowserCacheDialog";
@@ -46,6 +48,7 @@ import {
   Zap,
   Monitor,
   Share2,
+  Terminal,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type {
@@ -134,6 +137,7 @@ interface OpenAIAccountCardProps {
   onOpenAssistant: (accountId: string, target: Exclude<OpenAIAccountAssistantTarget, "claude">) => void;
   onLogin: (accountId: string) => void;
   onExternalLogin: (accountId: string) => void;
+  onOpenTerminal?: ((account: OpenAIAccount) => void) | undefined;
   onShare: (accountId: string) => void;
   onOpenEdit: (accountId: string) => void;
   onDragStart: (accountId: string, event: DragEvent<HTMLButtonElement>) => void;
@@ -165,6 +169,7 @@ const OpenAIAccountCard = memo(function OpenAIAccountCard({
   onOpenAssistant,
   onLogin,
   onExternalLogin,
+  onOpenTerminal,
   onShare,
   onOpenEdit,
   onDragStart,
@@ -179,7 +184,7 @@ const OpenAIAccountCard = memo(function OpenAIAccountCard({
   const accountQuota = account.quota;
   if (account.sharedSource) {
     return (
-      <SharedCodexAccountCard account={account}>
+      <SharedCodexAccountCard account={account} onOpenTerminal={onOpenTerminal}>
         {accountQuota ? (
           <div className="codex-account-quotas">
             <OpenAIAccountQuotaSummary quota={accountQuota} isLoggedIn={account.isLoggedIn} loading={false} error={undefined} />
@@ -307,7 +312,14 @@ const OpenAIAccountCard = memo(function OpenAIAccountCard({
                     <span>{t("settings.openaiAccounts.codexSectionTitle")}</span>
                     <strong className={`is-${statusTone}`}><i />{status}</strong>
                   </div>
-                  <button type="button" role="menuitem" className="codex-account-status-item is-primary" disabled={busy || anyLoggingIn} onClick={() => { onCloseStatusMenu(); onLogin(account.id); }}>
+                  {onOpenTerminal && canUseCreds ? (
+                    <button type="button" role="menuitem" className="codex-account-status-item is-primary" disabled={busy || anyLoggingIn}
+                      onClick={() => { onCloseStatusMenu(); onOpenTerminal(account); }}>
+                      <Terminal size={14} />
+                      <span>{t("settings.openaiAccounts.openInTerminal")}</span>
+                    </button>
+                  ) : null}
+                  <button type="button" role="menuitem" className={`codex-account-status-item${onOpenTerminal && canUseCreds ? "" : " is-primary"}`} disabled={busy || anyLoggingIn} onClick={() => { onCloseStatusMenu(); onLogin(account.id); }}>
                     {isLoggingIn ? <Loader2 size={14} className="mcp-spin" /> : <LogIn size={14} />}
                     <span>{isLoggingIn ? t("settings.openaiAccounts.loggingIn") : canUseCreds ? t("settings.openaiAccounts.reloginCodex") : t("settings.openaiAccounts.loginCodex")}</span>
                   </button>
@@ -427,19 +439,21 @@ const OpenAIAccountCard = memo(function OpenAIAccountCard({
   );
 });
 
-export const OpenAIAccountsPanel = memo(function OpenAIAccountsPanel({ onError, data, onOpenConnection }: {
+export interface OpenAIAccountsPanelProps {
   onError: (message: string) => void;
   data?: OpenAIAccountsData;
   onOpenConnection?: (() => void) | undefined;
-}) {
-  const localData = useOpenAIAccountsData(!data);
-  return <OpenAIAccountsContent onError={onError} data={data ?? localData} onOpenConnection={onOpenConnection} />;
+  projects?: readonly SchedulingProjectOption[] | undefined;
+  currentProjectPath?: string | undefined;
+}
+
+export const OpenAIAccountsPanel = memo(function OpenAIAccountsPanel(props: OpenAIAccountsPanelProps) {
+  const localData = useOpenAIAccountsData(!props.data);
+  return <OpenAIAccountsContent {...props} data={props.data ?? localData} />;
 });
 
-function OpenAIAccountsContent({ onError, data, onOpenConnection }: {
-  onError: (message: string) => void;
+function OpenAIAccountsContent({ onError, data, onOpenConnection, projects = [], currentProjectPath }: OpenAIAccountsPanelProps & {
   data: OpenAIAccountsData;
-  onOpenConnection?: (() => void) | undefined;
 }) {
   const { t, i18n } = useTranslation();
   const locale = (i18n.resolvedLanguage ?? i18n.language) as AppLocale;
@@ -480,6 +494,7 @@ function OpenAIAccountsContent({ onError, data, onOpenConnection }: {
   const wakeModelsAutoFetchedRef = useRef(false);
   const [wakeModelsNeedsInitialFetch, setWakeModelsNeedsInitialFetch] = useState(false);
   const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
+  const [terminalAccount, setTerminalAccount] = useState<OpenAIAccount>();
   const [clearBrowserAccount, setClearBrowserAccount] = useState<OpenAIAccount>();
   const [statusMenu, setStatusMenu] = useState<{ accountId: string; kind: "web" | "codex" } | null>(null);
   const [accountActionsOpen, setAccountActionsOpen] = useState(false);
@@ -1380,6 +1395,7 @@ function OpenAIAccountsContent({ onError, data, onOpenConnection }: {
                 onOpenAssistant={handleOpenAssistant}
                 onLogin={handleLogin}
                 onExternalLogin={handleExternalLogin}
+                onOpenTerminal={eco?.platform === "darwin" || eco?.platform === "linux" ? setTerminalAccount : undefined}
                 onShare={handleShareAccount}
                 onOpenEdit={openEdit}
                 onDragStart={handleCardDragStart}
@@ -1514,6 +1530,15 @@ function OpenAIAccountsContent({ onError, data, onOpenConnection }: {
         onClose={() => setSharingAccountId(undefined)} onOpenConnection={onOpenConnection} /> : null}
       {clearBrowserAccount && <ClearAccountBrowserCacheDialog provider="codex" account={clearBrowserAccount}
         onClose={() => setClearBrowserAccount(undefined)} />}
+      {terminalAccount ? (
+        <AccountTerminalDialog
+          provider="codex"
+          account={terminalAccount}
+          projects={projects}
+          currentProjectPath={currentProjectPath}
+          onClose={() => setTerminalAccount(undefined)}
+        />
+      ) : null}
       {externalLoginId ? <CodexExternalLoginDialog accountId={externalLoginId} onClose={() => setExternalLoginId(null)} /> : null}
 
       {/* Manual auth inline editor */}

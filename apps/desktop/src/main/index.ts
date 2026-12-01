@@ -1192,11 +1192,11 @@ import {
   isAntigravityAccountId,
 } from "./antigravity-accounts";
 import {
-  isAntigravityExternalTerminalId,
   launchAntigravityExternalTerminal,
-  listInstalledAntigravityTerminals,
   prepareAntigravityTerminalCommand,
 } from "./antigravity-terminal";
+import { CodexTerminalSessions } from "./codex-terminal";
+import { assertValidWorkspaceDirectory, isExternalTerminalId, launchMacExternalTerminal, listInstalledExternalTerminals } from "./external-terminal";
 import { loginCursorInBrowser, runCursorBrowserLogin } from "./cursor-browser-login";
 import { CursorOAuthCredentials, renewCursorOAuthToken } from "./cursor-oauth-credentials";
 import { type AccountProxyRoute, CursorAccountProxy } from "./cursor-account-proxy";
@@ -3351,7 +3351,7 @@ app
         }
       },
       invalidated: accountId => {
-        void revokeCodexAccountRuntimeLifecycle(accountId).catch(error => {
+        void Promise.all([revokeCodexAccountRuntimeLifecycle(accountId), codexTerminalSessions.close(accountId)]).catch(error => {
           logEcoDiag("codex-sharing.runtime-stop.failed", { accountId, error: errorMessage(error) });
         });
       },
@@ -4634,6 +4634,7 @@ installApplicationShutdownHook(
       openaiAccountAssistant = undefined;
       await openaiAccountBrowser?.dispose();
       openaiAccountBrowser = undefined;
+      await codexTerminalSessions.dispose();
       await openaiAccountService?.dispose();
       openaiAccountService = undefined;
     },
@@ -5518,6 +5519,23 @@ function cursorBrowserAccountId(id: string): string {
 }
 
 const cursorAccountProxy = new CursorAccountProxy();
+
+const codexTerminalSessions = new CodexTerminalSessions({
+  dataDir: () => app.getPath("userData"),
+  executable: resolveCodexExecutable,
+  accountTokens: async (id, previousToken) =>
+    (await getOpenAIAccountService()).getExternalChatGptTokens(id, previousToken),
+  proxyRoute: async (id) => cursorAccountProxy.route(
+    await (await getOpenAIAccountService()).getAccountProxyConfig(id),
+    resolveSystemProxyResolution,
+  ),
+});
+
+function closeCodexTerminalAfterLogin(accountId: string): void {
+  void codexTerminalSessions.close(accountId).catch(error => {
+    console.error("[codex-terminal] Failed to stop the previous login session", error);
+  });
+}
 
 function cursorProxyRoute(proxy: OpenAIAccountProxyConfig = { mode: "system" }): Promise<AccountProxyRoute> {
   return cursorAccountProxy.route(proxy, () => session.defaultSession.resolveProxy("https://api2.cursor.sh"));
@@ -6573,12 +6591,12 @@ async function registerIpcHandlers(): Promise<void> {
       usesMoriProxyBridge: proxyRoute.bridgeEndpoint !== undefined,
     };
   };
-  ipcMain.handle(IPC_CHANNELS.antigravityTerminalsList, () => listInstalledAntigravityTerminals());
+  ipcMain.handle(IPC_CHANNELS.antigravityTerminalsList, () => listInstalledExternalTerminals());
   ipcMain.handle(IPC_CHANNELS.antigravityOpenTerminal, async (_event, payload: unknown) => {
     if (!isRecord(payload)) {
       throw new Error("Invalid Antigravity terminal launch request.");
     }
-    if (!isAntigravityExternalTerminalId(payload.terminalId)) {
+    if (!isExternalTerminalId(payload.terminalId)) {
       throw new Error("Select a supported terminal app.");
     }
     const ctx = await resolveAntigravityTerminalLaunchContext(payload.accountId);
@@ -9552,6 +9570,31 @@ async function registerIpcHandlers(): Promise<void> {
     }));
   });
 
+  ipcMain.handle(IPC_CHANNELS.codexBuildTerminalCommand, async (_event, accountId: unknown, directory: unknown) => {
+    if (typeof accountId !== "string" || !accountId.trim()) {
+      throw new Error("Select a Codex account.");
+    }
+    const workspacePath = await assertValidWorkspaceDirectory(directory);
+    return codexTerminalSessions.command(accountId, workspacePath);
+  });
+  ipcMain.handle(IPC_CHANNELS.codexOpenTerminal, async (_event, payload: unknown) => {
+    if (process.platform !== "darwin") {
+      throw new Error("Opening a Codex terminal app is supported on macOS.");
+    }
+    if (!isRecord(payload) || typeof payload.accountId !== "string" || !payload.accountId.trim()
+      || !isExternalTerminalId(payload.terminalId)) {
+      throw new Error("Select a Codex account and a supported terminal app.");
+    }
+    const workspacePath = await assertValidWorkspaceDirectory(payload.workspacePath);
+    const command = await codexTerminalSessions.command(payload.accountId, workspacePath);
+    await launchMacExternalTerminal({
+      terminalId: payload.terminalId,
+      workspacePath,
+      scriptContent: `#!/bin/sh\nrm -f "$0"\n${command}\n`,
+      scriptDirectory: "mori-codex-terminal-launch",
+    });
+  });
+
   registerDesktopCommand(IPC_CHANNELS.openAIAccountsCreate, async (payload: OpenAIAccountCreateInput) => {
     const svc = await getOpenAIAccountService();
     return svc.createAccount(payload);
@@ -9564,6 +9607,7 @@ async function registerIpcHandlers(): Promise<void> {
       await accountBrowser.remove(payload.accountId);
       requireAccountAssistant().closeAccount(payload.accountId);
       await svc.deleteAccount(payload.accountId);
+      await codexTerminalSessions.close(payload.accountId);
     });
     return { success: true };
   });
@@ -9638,6 +9682,7 @@ async function registerIpcHandlers(): Promise<void> {
       void authInfo.result.catch((error: unknown) => ({
         success: false, message: `登录结果保存失败：${error instanceof Error ? error.message : String(error)}`,
       })).then((result) => {
+        if (result.success) closeCodexTerminalAfterLogin(payload.accountId);
         for (const win of BrowserWindow.getAllWindows()) {
           if (!win.isDestroyed()) win.webContents.send("codex-oauth:login-result", {
             ...result, accountId: payload.accountId, loginId: authInfo.loginId,
@@ -9694,6 +9739,7 @@ async function registerIpcHandlers(): Promise<void> {
     void authInfo.result
       .then(async (res) => {
         if (loginCancelled) return;
+        if (res.success) closeCodexTerminalAfterLogin(payload.accountId);
         // Settle before closing so the close listener does not turn a completed
         // login into a cancellation notification.
         loginCancelled = true;
@@ -9731,7 +9777,9 @@ async function registerIpcHandlers(): Promise<void> {
   registerDesktopCommand(
     IPC_CHANNELS.openAIAccountsSetAuthJson,
     async (payload: { accountId: string; content: string }) => {
-      return (await getOpenAIAccountService()).setAuthJson(payload.accountId, payload.content);
+      const result = await (await getOpenAIAccountService()).setAuthJson(payload.accountId, payload.content);
+      if (result.success) await codexTerminalSessions.close(payload.accountId);
+      return result;
     },
   );
 
@@ -9869,7 +9917,10 @@ async function registerIpcHandlers(): Promise<void> {
       )
     ) {
       // Proxy env vars are baked into the app-server at spawn time.
-      await invalidateCodexAccountRuntimeLifecycle(payload.accountId);
+      await Promise.all([
+        invalidateCodexAccountRuntimeLifecycle(payload.accountId),
+        codexTerminalSessions.close(payload.accountId),
+      ]);
     }
     await accountBrowser.refreshProxy(payload.accountId);
     return result;

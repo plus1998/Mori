@@ -972,7 +972,13 @@ export const ModelsSettingsPanel = memo(function ModelsSettingsPanel({
 
       {activeTab === "openaiAccounts" && (
         <Suspense fallback={<div className="codex-empty-state" role="status" aria-busy="true">{t("common.loading")}</div>}>
-          <LazyOpenAIAccountsPanel onError={showAppMessageError} data={openAIAccountsData} onOpenConnection={onOpenConnection} />
+          <LazyOpenAIAccountsPanel
+            onError={showAppMessageError}
+            data={openAIAccountsData}
+            onOpenConnection={onOpenConnection}
+            projects={projects}
+            currentProjectPath={currentProjectPath}
+          />
         </Suspense>
       )}
 

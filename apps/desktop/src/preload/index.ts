@@ -532,11 +532,11 @@ const api = {
   logoutAntigravity(id: string): Promise<void> {
     return ipcRenderer.invoke(IPC_CHANNELS.antigravityLogout, id);
   },
-  listAntigravityTerminals(): Promise<import("../shared/ipc").AntigravityTerminalApp[]> {
+  listExternalTerminals(): Promise<import("../shared/ipc").ExternalTerminalApp[]> {
     return ipcRenderer.invoke(IPC_CHANNELS.antigravityTerminalsList);
   },
   openAntigravityTerminal(
-    request: import("../shared/ipc").AntigravityTerminalLaunchRequest,
+    request: import("../shared/ipc").AccountTerminalLaunchRequest,
   ): Promise<import("../shared/ipc").AntigravityTerminalLaunchResult> {
     return ipcRenderer.invoke(IPC_CHANNELS.antigravityOpenTerminal, request);
   },
@@ -545,6 +545,12 @@ const api = {
     workspacePath: string,
   ): Promise<import("../shared/ipc").AntigravityTerminalCommandResult> {
     return ipcRenderer.invoke(IPC_CHANNELS.antigravityBuildTerminalCommand, accountId, workspacePath);
+  },
+  openCodexTerminal(request: import("../shared/ipc").AccountTerminalLaunchRequest): Promise<void> {
+    return ipcRenderer.invoke(IPC_CHANNELS.codexOpenTerminal, request);
+  },
+  buildCodexTerminalCommand(accountId: string, workspacePath: string): Promise<string> {
+    return ipcRenderer.invoke(IPC_CHANNELS.codexBuildTerminalCommand, accountId, workspacePath);
   },
   listCursorModels(accountId?: string, threadId?: string): Promise<CursorModelOption[]> {
     return ipcRenderer.invoke(IPC_CHANNELS.cursorModelsList, accountId, threadId);

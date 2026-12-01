@@ -3,16 +3,16 @@ import { Check, Copy, Folder, FolderOpen, Globe2, Loader2, Search, Terminal, X }
 import { useTranslation } from "react-i18next";
 import type {
   AntigravityAccountView,
-  AntigravityExternalTerminalId,
-  AntigravityTerminalApp,
+  ExternalTerminalId,
+  ExternalTerminalApp,
 } from "../../shared/ipc";
 import type { SchedulingProjectOption } from "../SchedulingProjectField";
 import { pathToName } from "../../shared/home-project";
-import "./antigravity-terminal-dialog.css";
+import "./account-terminal-dialog.css";
 
 const PREFERRED_TERMINAL_STORAGE_KEY = "mori.antigravity.externalTerminalId";
 
-function readPreferredTerminalId(): AntigravityExternalTerminalId | undefined {
+function readPreferredTerminalId(): ExternalTerminalId | undefined {
   try {
     const raw = window.localStorage.getItem(PREFERRED_TERMINAL_STORAGE_KEY);
     if (
@@ -31,7 +31,7 @@ function readPreferredTerminalId(): AntigravityExternalTerminalId | undefined {
   return undefined;
 }
 
-function savePreferredTerminalId(id: AntigravityExternalTerminalId): void {
+function savePreferredTerminalId(id: ExternalTerminalId): void {
   try {
     window.localStorage.setItem(PREFERRED_TERMINAL_STORAGE_KEY, id);
   } catch {
@@ -43,13 +43,15 @@ function isSocksManualProxy(account: Pick<AntigravityAccountView, "proxyMode" | 
   return account.proxyMode === "manual" && /^socks/iu.test((account.proxyUrl ?? "").trim());
 }
 
-export function AntigravityTerminalDialog({
+export function AccountTerminalDialog({
+  provider,
   account,
   projects,
   currentProjectPath,
   onClose,
 }: {
-  account: AntigravityAccountView;
+  provider: "antigravity" | "codex";
+  account: Pick<AntigravityAccountView, "id" | "name" | "proxyMode" | "proxyUrl">;
   projects: readonly SchedulingProjectOption[];
   currentProjectPath?: string | undefined;
   onClose: () => void;
@@ -66,13 +68,13 @@ export function AntigravityTerminalDialog({
 
   const [workspacePath, setWorkspacePath] = useState(initialWorkspace);
   const [projectQuery, setProjectQuery] = useState("");
-  const [terminals, setTerminals] = useState<AntigravityTerminalApp[]>([]);
+  const [terminals, setTerminals] = useState<ExternalTerminalApp[]>([]);
   const [loadingTerminals, setLoadingTerminals] = useState(true);
-  const [terminalId, setTerminalId] = useState<AntigravityExternalTerminalId | "">("");
+  const [terminalId, setTerminalId] = useState<ExternalTerminalId | "">("");
   const [busy, setBusy] = useState(false);
   const [copying, setCopying] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [usesMoriProxyBridge, setUsesMoriProxyBridge] = useState(() => isSocksManualProxy(account));
+  const [usesMoriProxyBridge, setUsesMoriProxyBridge] = useState(() => provider === "antigravity" && isSocksManualProxy(account));
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -80,7 +82,7 @@ export function AntigravityTerminalDialog({
     setLoadingTerminals(true);
     void (async () => {
       try {
-        const list = (await window.eco?.listAntigravityTerminals?.()) ?? [];
+        const list = (await window.eco?.listExternalTerminals()) ?? [];
         if (!active) return;
         setTerminals(list);
         const preferred = readPreferredTerminalId();
@@ -140,13 +142,21 @@ export function AntigravityTerminalDialog({
   }
 
   async function handleCopyCommand() {
-    if (!window.eco?.buildAntigravityTerminalCommand || !workspacePath.trim() || busy || copying) return;
+    const api = window.eco;
+    if (!api || !workspacePath.trim() || busy || copying) return;
     setError("");
     setCopying(true);
     try {
-      const result = await window.eco.buildAntigravityTerminalCommand(account.id, workspacePath.trim());
-      setUsesMoriProxyBridge(result.usesMoriProxyBridge);
-      await navigator.clipboard.writeText(result.command);
+      const directory = workspacePath.trim();
+      let command: string;
+      if (provider === "codex") {
+        command = await api.buildCodexTerminalCommand(account.id, directory);
+      } else {
+        const result = await api.buildAntigravityTerminalCommand(account.id, directory);
+        setUsesMoriProxyBridge(result.usesMoriProxyBridge);
+        command = result.command;
+      }
+      await navigator.clipboard.writeText(command);
       setCopied(true);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure));
@@ -156,17 +166,15 @@ export function AntigravityTerminalDialog({
   }
 
   async function handleLaunch() {
-    if (!window.eco?.openAntigravityTerminal || !workspacePath.trim() || !terminalId || busy || copying) return;
+    const api = window.eco;
+    if (!api || !workspacePath.trim() || !terminalId || busy || copying) return;
     setError("");
     setBusy(true);
     try {
       savePreferredTerminalId(terminalId);
-      const result = await window.eco.openAntigravityTerminal({
-        accountId: account.id,
-        workspacePath: workspacePath.trim(),
-        terminalId,
-      });
-      setUsesMoriProxyBridge(result.usesMoriProxyBridge);
+      const request = { accountId: account.id, workspacePath: workspacePath.trim(), terminalId };
+      if (provider === "codex") await api.openCodexTerminal(request);
+      else await api.openAntigravityTerminal(request);
       onClose();
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure));
@@ -188,7 +196,7 @@ export function AntigravityTerminalDialog({
         tabIndex={-1}
       />
       <div
-        className="settings-modal settings-modal-provider-editor codex-account-editor agy-terminal-modal"
+        className="settings-modal settings-modal-provider-editor codex-account-editor account-terminal-modal"
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
@@ -201,7 +209,7 @@ export function AntigravityTerminalDialog({
       >
         <header className="settings-modal-header">
           <h2 className="settings-modal-title" id={titleId}>
-            {zh ? "使用终端" : "Open in terminal"} · {account.name}
+            {t("settings.openaiAccounts.openInTerminal")} · {account.name}
           </h2>
           <div className="settings-modal-header-actions">
             <button
@@ -216,20 +224,20 @@ export function AntigravityTerminalDialog({
           </div>
         </header>
 
-        <div className="settings-modal-body agy-terminal-modal-body">
+        <div className="settings-modal-body account-terminal-modal-body">
           {error ? (
             <div className="codex-account-sync-error" role="alert">
               {error}
             </div>
           ) : null}
 
-          <section className="agy-terminal-section">
-            <div className="agy-terminal-section-header">
+          <section className="account-terminal-section">
+            <div className="account-terminal-section-header">
               <span className="mcp-field-label">{zh ? "选择项目工作区" : "Workspace project"}</span>
               {window.eco?.chooseStartupScriptDirectory ? (
                 <button
                   type="button"
-                  className="agy-terminal-browse-btn"
+                  className="account-terminal-browse-btn"
                   disabled={busy || copying}
                   onClick={() => void pickCustomDirectory()}
                 >
@@ -240,7 +248,7 @@ export function AntigravityTerminalDialog({
             </div>
 
             {projects.length > 5 ? (
-              <div className="agy-terminal-project-search">
+              <div className="account-terminal-project-search">
                 <Search size={13} aria-hidden="true" />
                 <input
                   type="search"
@@ -254,12 +262,12 @@ export function AntigravityTerminalDialog({
             ) : null}
 
             {projectItems.length === 0 ? (
-              <div className="agy-terminal-empty-projects">
+              <div className="account-terminal-empty-projects">
                 <p>{zh ? "暂无已有项目，请点击右上角选择目录。" : "No projects yet. Choose a folder to continue."}</p>
               </div>
             ) : (
               <div
-                className="agy-terminal-project-list"
+                className="account-terminal-project-list"
                 role="listbox"
                 aria-label={zh ? "项目列表" : "Projects"}
               >
@@ -271,7 +279,7 @@ export function AntigravityTerminalDialog({
                       type="button"
                       role="option"
                       aria-selected={selected}
-                      className={`agy-terminal-project-item${selected ? " is-selected" : ""}`}
+                      className={`account-terminal-project-item${selected ? " is-selected" : ""}`}
                       disabled={busy || copying}
                       onClick={() => {
                         setWorkspacePath(project.path);
@@ -279,12 +287,12 @@ export function AntigravityTerminalDialog({
                         setError("");
                       }}
                     >
-                      <Folder size={14} className="agy-terminal-project-icon" aria-hidden="true" />
-                      <span className="agy-terminal-project-meta">
+                      <Folder size={14} className="account-terminal-project-icon" aria-hidden="true" />
+                      <span className="account-terminal-project-meta">
                         <strong title={project.name}>{project.name}</strong>
                         <span title={project.path}>{project.path}</span>
                       </span>
-                      {selected ? <Check size={14} className="agy-terminal-project-check" aria-hidden="true" /> : null}
+                      {selected ? <Check size={14} className="account-terminal-project-check" aria-hidden="true" /> : null}
                     </button>
                   );
                 })}
@@ -292,10 +300,10 @@ export function AntigravityTerminalDialog({
             )}
           </section>
 
-          <section className="agy-terminal-section">
+          <section className="account-terminal-section">
             <span className="mcp-field-label">{zh ? "终端应用" : "Terminal app"}</span>
             {loadingTerminals ? (
-              <div className="agy-terminal-loading" role="status">
+              <div className="account-terminal-loading" role="status">
                 <Loader2 size={14} className="mcp-spin" />
                 <span>{t("common.loading")}</span>
               </div>
@@ -307,7 +315,7 @@ export function AntigravityTerminalDialog({
               </p>
             ) : (
               <div
-                className="agy-terminal-app-grid"
+                className="account-terminal-app-grid"
                 role="radiogroup"
                 aria-label={zh ? "终端应用" : "Terminal app"}
               >
@@ -319,7 +327,7 @@ export function AntigravityTerminalDialog({
                       type="button"
                       role="radio"
                       aria-checked={active}
-                      className={`agy-terminal-app-option${active ? " is-active" : ""}`}
+                      className={`account-terminal-app-option${active ? " is-active" : ""}`}
                       disabled={busy || copying}
                       onClick={() => {
                         setTerminalId(app.id);
@@ -335,17 +343,21 @@ export function AntigravityTerminalDialog({
             )}
           </section>
 
-          <div className="agy-terminal-info-box">
-            <div className="agy-terminal-info-row">
+          <div className="account-terminal-info-box">
+            <div className="account-terminal-info-row">
               <Globe2 size={13} aria-hidden="true" />
               <span>
-                {zh
-                  ? `将使用该账号的独立凭证与代理（${proxySummary}）启动 agy，不影响本机 HOME 目录。`
-                  : `Launches agy with this account’s isolated credentials and proxy (${proxySummary}) without modifying HOME.`}
+                {provider === "codex"
+                  ? t("settings.openaiAccounts.terminalProxy", { proxy: proxySummary })
+                  : zh
+                    ? `将使用该账号的独立凭证与代理（${proxySummary}）启动 agy，不影响本机 HOME 目录。`
+                    : `Launches agy with this account’s isolated credentials and proxy (${proxySummary}) without modifying HOME.`}
               </span>
             </div>
-            {usesMoriProxyBridge ? (
-              <p className="agy-terminal-info-warning">
+            {provider === "codex" ? (
+              <p className="account-terminal-info-warning">{t("settings.openaiAccounts.terminalKeepMoriOpen")}</p>
+            ) : usesMoriProxyBridge ? (
+              <p className="account-terminal-info-warning">
                 {zh
                   ? "该账号使用 SOCKS 代理，由 Mori 本地代理桥转发；终端会话期间需保持 Mori 运行。"
                   : "This account’s SOCKS proxy is forwarded through Mori’s local proxy bridge; keep Mori running while using this terminal."}

@@ -107,6 +107,7 @@
     "shiki": "^4.4.2",
     "socks": "^2.8.10",
     "socks-proxy-agent": "^10.1.0",
+    "ws": "8.21.3",
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz",
     "zod": "^4.4.3"
   },
@@ -133,6 +134,7 @@
     "@types/qrcode.react": "^3.0.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
+    "@types/ws": "8.18.1",
     "@vitejs/plugin-react": "^5.0.0",
     "electron": "45.1.0",
     "electron-builder": "^26.0.12",

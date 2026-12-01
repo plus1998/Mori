@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, Copy, Eraser, Globe2, KeyRound, Link2, Loader2, LogIn, LogOut, MoreHorizontal, Pencil, Plus, RefreshCw, Search, Terminal, Trash2, X } from "lucide-react";
 import "./components/CodexExternalLoginDialog.css";
-import { AntigravityTerminalDialog } from "./components/AntigravityTerminalDialog";
+import { AccountTerminalDialog } from "./components/AccountTerminalDialog";
 import { LoginAccountEditor } from "./components/LoginAccountEditor";
 import { ClearAccountBrowserCacheDialog } from "./components/ClearAccountBrowserCacheDialog";
 import { AccountQuotaSummary } from "./components/AccountQuotaSummary";
@@ -365,7 +365,7 @@ export function AntigravityAccountsPanel({
                               <>
                                 <button type="button" role="menuitem" className="codex-account-status-item is-primary"
                                   disabled={!available || locked} onClick={() => { setError(""); setTerminalAccount(account); }}>
-                                  <Terminal size={14} />{zh ? "使用终端" : "Open in terminal"}
+                                  <Terminal size={14} />{t("settings.openaiAccounts.openInTerminal")}
                                 </button>
                                 <button type="button" role="menuitem" className="codex-account-status-item"
                                   disabled={!available || locked || quotaState?.loading} onClick={() => void refreshQuota(account, true)}>
@@ -461,7 +461,8 @@ export function AntigravityAccountsPanel({
       {clearBrowserAccount && <ClearAccountBrowserCacheDialog provider="antigravity" account={clearBrowserAccount}
         onClose={() => setClearBrowserAccount(undefined)} onCleared={() => void refresh().catch(report)} />}
       {terminalAccount && (
-        <AntigravityTerminalDialog
+        <AccountTerminalDialog
+          provider="antigravity"
           account={terminalAccount}
           projects={projects}
           currentProjectPath={currentProjectPath}

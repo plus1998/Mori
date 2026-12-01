@@ -1,4 +1,4 @@
-import { Laptop, Loader2, RefreshCw, Share2 } from "lucide-react";
+import { Laptop, Loader2, RefreshCw, Share2, Terminal } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { OpenAIAccount } from "../../shared/openai-account";
@@ -8,9 +8,11 @@ import "./codex-account-sharing.css";
 export function SharedCodexAccountCard({
   account,
   children,
+  onOpenTerminal,
 }: {
   account: OpenAIAccount;
   children?: ReactNode;
+  onOpenTerminal?: ((account: OpenAIAccount) => void) | undefined;
 }) {
   const { t } = useTranslation();
   const [busy, setBusy] = useState<"connect" | "quota" | null>(null);
@@ -81,6 +83,13 @@ export function SharedCodexAccountCard({
           >
             <RefreshCw size={14} className={busy === "quota" ? "mcp-spin" : ""} />
           </button>
+          {onOpenTerminal && !unavailable && (valid || source.online) ? (
+            <button type="button" className="mcp-icon-button" disabled={Boolean(busy)}
+              title={t("settings.openaiAccounts.openInTerminal")} aria-label={t("settings.openaiAccounts.openInTerminal")}
+              onClick={() => onOpenTerminal(account)}>
+              <Terminal size={14} />
+            </button>
+          ) : null}
           <button
             type="button"
             className="codex-action-secondary"

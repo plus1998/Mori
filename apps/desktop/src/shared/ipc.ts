@@ -151,6 +151,8 @@ export const IPC_CHANNELS = {
   antigravityTerminalsList: "antigravity:terminals-list",
   antigravityOpenTerminal: "antigravity:open-terminal",
   antigravityBuildTerminalCommand: "antigravity:build-terminal-command",
+  codexOpenTerminal: "codex:open-terminal",
+  codexBuildTerminalCommand: "codex:build-terminal-command",
   cursorOAuthLogin: "cursor-oauth:login",
   cursorExternalLoginStart: "cursor-oauth:external-start",
   cursorExternalLoginStatus: "cursor-oauth:external-status",
@@ -594,7 +596,7 @@ export type AntigravityLoginStatus =
   | { state: "pending"; authorizationUrl?: string }
   | { state: "failed"; message: string };
 
-export type AntigravityExternalTerminalId =
+export type ExternalTerminalId =
   | "terminal"
   | "iterm"
   | "ghostty"
@@ -602,15 +604,15 @@ export type AntigravityExternalTerminalId =
   | "kitty"
   | "alacritty";
 
-export interface AntigravityTerminalApp {
-  id: AntigravityExternalTerminalId;
+export interface ExternalTerminalApp {
+  id: ExternalTerminalId;
   name: string;
 }
 
-export interface AntigravityTerminalLaunchRequest {
+export interface AccountTerminalLaunchRequest {
   accountId: string;
   workspacePath: string;
-  terminalId: AntigravityExternalTerminalId;
+  terminalId: ExternalTerminalId;
 }
 
 export interface AntigravityTerminalLaunchResult {

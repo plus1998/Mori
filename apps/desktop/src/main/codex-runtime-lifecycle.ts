@@ -1,4 +1,4 @@
-import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
+import { type ChildProcess, type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import path from "node:path";
 import {
   CodexAppServerClient,
@@ -168,7 +168,7 @@ export class CodexRuntimeLifecycle {
     client?.close();
 
     if (child) {
-      await terminateProcess(child);
+      await terminateCodexProcess(child);
       if (this.child === child) {
         this.child = undefined;
       }
@@ -355,7 +355,7 @@ export class CodexRuntimeLifecycle {
       }
       client.close();
       try {
-        await terminateProcess(child);
+        await terminateCodexProcess(child);
       } catch (cleanupError) {
         throw new AggregateError(
           [error, cleanupError],
@@ -390,7 +390,7 @@ export function buildCodexAppServerEnv(
   };
 }
 
-function waitForProcessExit(child: ChildProcessWithoutNullStreams, timeoutMs: number): Promise<boolean> {
+function waitForProcessExit(child: ChildProcess, timeoutMs: number): Promise<boolean> {
   if (child.exitCode !== null || child.signalCode !== null) {
     return Promise.resolve(true);
   }
@@ -410,7 +410,7 @@ function waitForProcessExit(child: ChildProcessWithoutNullStreams, timeoutMs: nu
   });
 }
 
-async function terminateProcess(child: ChildProcessWithoutNullStreams): Promise<void> {
+export async function terminateCodexProcess(child: ChildProcess): Promise<void> {
   if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) {
     return;
   }
