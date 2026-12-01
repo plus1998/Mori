@@ -5,6 +5,7 @@ import type { PromptImageAttachment } from "../shared/ipc";
 import type { ScheduleCreateInput, ScheduleDefinition, ScheduleOccurrence, ScheduledMessageNewThread, ScheduledPlanApproval } from "../shared/scheduling";
 import { initialScheduledMessageForm, scheduledMessageLatenessFor, scheduledMessageName, scheduledMessageTriggerFor, type ScheduledMessageForm } from "./scheduled-message-form";
 import { ComposerAbovePanel } from "./ComposerAbovePanel";
+import { CustomSelect } from "./components/CustomSelect";
 import { ScheduleDurationField } from "./ScheduleDurationField";
 import { fromPromptImageAttachments, hydrateComposerImageAttachments, revokeComposerAttachmentPreviews, type ComposerImageAttachment } from "./composer-attachments";
 import { stageScheduledMessageImages } from "./scheduled-message-attachments";
@@ -35,7 +36,7 @@ export function ScheduledMessageDialog({ threadId, newThread, planApproval: init
   const title = t(planApproval ? "approval.plan.scheduleExecution" : definition ? "scheduling.editMessage" : "scheduling.addMessage");
   const dialogRef = useRef<HTMLDivElement>(null);
   const promptRef = useRef<HTMLTextAreaElement>(null);
-  const timingRef = useRef<HTMLSelectElement>(null);
+  const timingRef = useRef<HTMLButtonElement>(null);
   const preparedCreate = useRef<{ formKey: string; input: ScheduleCreateInput } | null>(null);
   const [form, setForm] = useState(() => ({ ...initialScheduledMessageForm(definition), ...(!definition ? { prompt: initialPrompt } : {}) }));
   const [images, setImages] = useState(() => definition
@@ -189,7 +190,7 @@ export function ScheduledMessageDialog({ threadId, newThread, planApproval: init
                 <button type="button" className="composer-attachment-remove" aria-label={t("app.removeImage")} onClick={() => setImages(current => current.filter(item => item.id !== image.id))}><X size={14}/></button>
               </li>)}
             </ul>}
-            <label>{t(planApproval ? "approval.plan.executionTime" : "scheduling.sendTiming")}<select ref={timingRef} data-panel-autofocus={planApproval ? true : undefined} value={form.timingMode} onChange={event => {
+            <label>{t(planApproval ? "approval.plan.executionTime" : "scheduling.sendTiming")}<CustomSelect ref={timingRef} data-panel-autofocus={planApproval ? true : undefined} value={form.timingMode} onChange={event => {
               const timingMode = event.target.value as ScheduledMessageForm["timingMode"];
               update({ timingMode });
               // Repeating sends need the catch-up window and preview, so reveal them right away.
@@ -198,7 +199,7 @@ export function ScheduledMessageDialog({ threadId, newThread, planApproval: init
             }}>
               <option value="delay">{t(planApproval ? "approval.plan.delayExecution" : "scheduling.delayMode")}</option><option value="schedule">{t("scheduling.atMode")}</option>
               {!planApproval && <><option value="interval">{t("scheduling.interval")}</option><option value="cron">{t("scheduling.cronTiming")}</option></>}
-            </select></label>
+            </CustomSelect></label>
             {showQuotaReset ? <div className="scheduled-message-quota-reset">
               <button type="button" aria-busy={quotaLoading} onClick={() => void selectQuotaReset()}>
                 {quotaLoading ? <LoaderCircle size={14} className="mcp-spin"/> : <Clock3 size={14}/>}{t("scheduling.atQuotaReset")}

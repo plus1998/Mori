@@ -1452,6 +1452,7 @@ html[data-platform="win32"][data-windows-backdrop="win11"] .project-menu,
 html[data-platform="win32"][data-windows-backdrop="win11"] .composer-skill-menu,
 html[data-platform="win32"][data-windows-backdrop="win11"] .git-commit-branch-menu,
 html[data-platform="win32"][data-windows-backdrop="win11"] .model-cascade-panel,
+html[data-platform="win32"][data-windows-backdrop="win11"] .custom-select-menu,
 html[data-platform="win32"][data-windows-backdrop="win11"] .thread-info-workspace-git-branch-menu {
   background: var(--popover-bg);
   border-color: var(--popover-border);
@@ -24688,12 +24689,12 @@ html[data-platform="win32"][data-windows-backdrop="win11"] .settings-nav {
   max-width: min(220px, 48%);
 }
 
-.notification-settings-select select {
+.notification-settings-select .custom-select-trigger {
   appearance: none;
   box-sizing: border-box;
   min-width: 140px;
   min-height: 32px;
-  padding: 5px 28px 5px 12px;
+  padding: 5px 10px 5px 12px;
   border: 1px solid var(--border-subtle);
   border-radius: 8px;
   background: var(--bg-input);
@@ -24703,21 +24704,14 @@ html[data-platform="win32"][data-windows-backdrop="win11"] .settings-nav {
   cursor: pointer;
 }
 
-.notification-settings-select select:focus-visible {
+.notification-settings-select .custom-select-trigger:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
-.notification-settings-select select:disabled {
+.notification-settings-select .custom-select-trigger:disabled {
   cursor: not-allowed;
   opacity: 0.55;
-}
-
-.notification-settings-select > svg {
-  position: absolute;
-  right: 8px;
-  pointer-events: none;
-  color: var(--text-muted);
 }
 
 .font-size-stepper {
@@ -25041,13 +25035,13 @@ html[data-platform="win32"][data-windows-backdrop="win11"] .settings-nav {
   min-width: 0;
 }
 
-.asr-mic-select select {
+.asr-mic-select .custom-select-trigger {
   appearance: none;
   box-sizing: border-box;
   width: 100%;
   min-height: 32px;
   max-width: 100%;
-  padding: 0 28px 0 10px;
+  padding: 0 10px;
   border: 1px solid var(--border-subtle);
   border-radius: 8px;
   background: color-mix(in srgb, var(--bg-elevated) 92%, var(--bg-primary));
@@ -25061,25 +25055,18 @@ html[data-platform="win32"][data-windows-backdrop="win11"] .settings-nav {
     box-shadow 0.14s cubic-bezier(0.32, 0.72, 0, 1);
 }
 
-.asr-mic-select select:hover:not(:disabled) {
+.asr-mic-select .custom-select-trigger:hover:not(:disabled) {
   border-color: color-mix(in srgb, var(--accent) 30%, var(--border-subtle));
 }
 
-.asr-mic-select select:focus-visible {
+.asr-mic-select .custom-select-trigger:focus-visible {
   outline: none;
   border-color: color-mix(in srgb, var(--accent) 55%, var(--border-subtle));
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
 }
 
-.asr-mic-select select:disabled {
+.asr-mic-select .custom-select-trigger:disabled {
   cursor: not-allowed;
-  opacity: 0.55;
-}
-
-.asr-mic-select > svg {
-  position: absolute;
-  right: 8px;
-  pointer-events: none;
   opacity: 0.55;
 }
 
@@ -26153,30 +26140,27 @@ html[data-platform="win32"][data-windows-backdrop="win11"] .settings-nav {
   align-items: center;
 }
 
-.storage-old-conversations-unit select {
+.storage-old-conversations-unit .custom-select-trigger {
   appearance: none;
   box-sizing: border-box;
   min-width: 4.75rem;
   min-height: 30px;
-  padding: 4px 24px 4px 10px;
+  padding: 4px 8px 4px 10px;
   border: 1px solid var(--border-subtle);
   border-radius: 8px;
-  background:
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M3 4.5L6 7.5L9 4.5' stroke='%23888' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
-    no-repeat right 8px center / 12px,
-    var(--bg-input);
+  background: var(--bg-input);
   color: var(--text-primary);
   font: inherit;
   font-size: 13px;
   cursor: pointer;
 }
 
-.storage-old-conversations-unit select:focus-visible {
+.storage-old-conversations-unit .custom-select-trigger:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
-.storage-old-conversations-unit select:disabled {
+.storage-old-conversations-unit .custom-select-trigger:disabled {
   opacity: 0.45;
   cursor: not-allowed;
 }
@@ -35769,16 +35753,8 @@ html[data-platform="darwin"] .git-commit-dialog-backdrop .git-commit-popover {
 .cs-cloud-select {
   appearance: none;
   cursor: pointer;
+  padding-inline: 39px 13px;
   text-overflow: ellipsis;
-}
-
-.cs-cloud-select-chevron {
-  position: absolute;
-  top: 50%;
-  right: 13px;
-  color: var(--text-muted);
-  pointer-events: none;
-  transform: translateY(-50%);
 }
 
 .cs-cloud-reveal {
@@ -40446,14 +40422,15 @@ body,
   color: var(--accent);
 }
 
-.browser-split-page-picker select {
+.browser-split-page-picker .custom-select-trigger {
   flex: 1;
   min-width: 0;
   border: 0;
+  padding: 2px 4px;
   background: transparent;
   color: var(--text-primary);
   font: inherit;
-  text-overflow: ellipsis;
+  gap: 4px;
 }
 
 .browser-split-divider {
@@ -40808,41 +40785,28 @@ body.is-resizing-browser-split::before {
   position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 5px;
   min-width: 0;
   max-width: 210px;
   height: 26px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
   color: var(--text-primary);
 }
 
-.browser-viewport-picker > span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.browser-viewport-picker:hover:not(:disabled),
+.browser-viewport-picker[data-open="true"]:not(:disabled) {
+  background: var(--nav-hover);
 }
 
-.browser-viewport-picker::after {
-  content: "";
-  flex: none;
-  border: 4px solid transparent;
-  border-top-color: currentColor;
-  transform: translateY(2px);
-  opacity: 0.65;
+.browser-viewport-picker .custom-select-chevron {
+  width: 12px;
+  height: 12px;
 }
 
-.browser-viewport-picker select {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  border: 0;
-  padding: 0;
-  opacity: 0;
-  cursor: pointer;
-  font: inherit;
-}
-
-.browser-viewport-picker:has(select:focus-visible),
+.browser-viewport-picker:focus-visible,
 .browser-viewport-controls button:focus-visible,
 .browser-viewport-resize-handle:focus-visible {
   outline: 2px solid var(--accent);
@@ -41538,14 +41502,14 @@ body.is-resizing-browser-split::before {
   align-items: center;
 }
 
-.browser-settings-select select {
+.browser-settings-select .custom-select-trigger {
   appearance: none;
   -webkit-appearance: none;
   box-sizing: border-box;
   min-width: 9.5em;
   max-width: 14em;
   height: 32px;
-  padding: 0 30px 0 12px;
+  padding: 0 10px 0 12px;
   border-radius: 8px;
   border: 1px solid color-mix(in srgb, var(--text-primary) 12%, transparent);
   background: color-mix(in srgb, var(--bg-main, var(--bg-elevated)) 40%, var(--bg-elevated));
@@ -41560,25 +41524,18 @@ body.is-resizing-browser-split::before {
     background-color 0.14s ease;
 }
 
-.browser-settings-select select:hover {
+.browser-settings-select .custom-select-trigger:hover:not(:disabled) {
   border-color: color-mix(in srgb, var(--text-primary) 18%, transparent);
 }
 
-.browser-settings-select select:focus-visible {
+.browser-settings-select .custom-select-trigger:focus-visible {
   outline: 2px solid color-mix(in srgb, var(--accent, #3b82f6) 55%, transparent);
   outline-offset: 1px;
 }
 
-.browser-settings-select select:disabled {
+.browser-settings-select .custom-select-trigger:disabled {
   opacity: 0.5;
   cursor: not-allowed;
-}
-
-.browser-settings-select-chevron {
-  position: absolute;
-  right: 9px;
-  pointer-events: none;
-  color: var(--text-muted, var(--text-secondary));
 }
 
 [data-theme="light"] .browser-settings-card,
@@ -41592,7 +41549,7 @@ body.is-resizing-browser-split::before {
   border-color: color-mix(in srgb, #000 7%, transparent);
 }
 
-[data-theme="light"] .browser-settings-select select {
+[data-theme="light"] .browser-settings-select .custom-select-trigger {
   background: #fff;
   border-color: color-mix(in srgb, #000 10%, transparent);
 }

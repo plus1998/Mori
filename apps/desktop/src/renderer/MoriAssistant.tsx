@@ -42,6 +42,7 @@ import {
   moriPetHitTest,
 } from "../shared/mori-pet";
 import { moriPetAction, moriPetActionState, type MoriPetReaction } from "../shared/mori-pet-actions";
+import { CustomCombobox } from "./components/CustomCombobox";
 import {
   SettingsButton,
   SettingsInput,
@@ -484,22 +485,21 @@ export function MoriAssistantSettingsPanel({
               <div className="mori-settings-grid">
                 <label>
                   {t("moriUi.moriAssistant.model")}
-                  <SettingsInput
-                    list="mori-models"
+                  <CustomCombobox
+                    inputClassName="settings-ui-input"
                     value={settings.model}
                     aria-invalid={!settings.model.trim()}
-                    onChange={(event) => patch("model", event.target.value)}
+                    onChange={(nextValue) => patch("model", nextValue)}
+                    options={[
+                      ...modelChoices.map((item) => ({
+                        value: item.id,
+                        label: item.label || item.id,
+                      })),
+                      ...(!custom && !modelChoices.length
+                        ? [{ value: DEFAULT_MORI_ASSISTANT_SETTINGS.model }]
+                        : []),
+                    ]}
                   />
-                  <datalist id="mori-models">
-                    {modelChoices.map((item) => (
-                      <option key={item.id} value={item.id}>
-                        {item.label}
-                      </option>
-                    ))}
-                    {!custom && !modelChoices.length ? (
-                      <option value={DEFAULT_MORI_ASSISTANT_SETTINGS.model} />
-                    ) : null}
-                  </datalist>
                   <small>{custom ? "可选择或填写服务商支持的模型 ID" : "可选择或填写账号支持的模型"}</small>
                 </label>
                 <label>

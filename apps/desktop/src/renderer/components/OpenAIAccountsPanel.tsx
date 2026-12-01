@@ -1,4 +1,5 @@
 import { AccountTerminalDialog } from "./AccountTerminalDialog";
+import { CustomSelect } from "./CustomSelect";
 import type { SchedulingProjectOption } from "../SchedulingProjectField";
 import { AccountQuotaSummary } from "./AccountQuotaSummary";
 import { LoginAccountEditor, LoginAccountProfileFields } from "./LoginAccountEditor";
@@ -1594,7 +1595,7 @@ function OpenAIAccountsContent({ onError, data, onOpenConnection, projects = [],
             <div className="codex-wake-account-name">{wakeAccount?.name}</div>
             <label className="mcp-field">
               <span className="mcp-field-label">{t("settings.openaiAccounts.wakeModel")}</span>
-              <select
+              <CustomSelect
                 className="mcp-field-input"
                 value={wakeModel ?? ""}
                 disabled={busy || !wakeModelReady || wakeModelSaving}
@@ -1603,7 +1604,7 @@ function OpenAIAccountsContent({ onError, data, onOpenConnection, projects = [],
                 <option value="">{t("settings.openaiAccounts.wakeModelAuto")}{defaultWakeModel ? ` · ${defaultWakeModel}` : ""}</option>
                 {wakeModel && !wakeModels.some((model) => model.modelId === wakeModel) ? <option value={wakeModel}>{wakeModel}</option> : null}
                 {wakeModels.map((model) => <option key={model.modelId} value={model.modelId}>{model.displayName || model.modelId}</option>)}
-              </select>
+              </CustomSelect>
             </label>
             <span>{t(wakeModelSaving ? "settings.openaiAccounts.wakeModelSaving" : "settings.openaiAccounts.wakeModelHint")}</span>
             {wakeModelError ? <p className="codex-wake-model-error" role="alert">{t("settings.openaiAccounts.wakeModelFailed", { message: wakeModelError })}</p> : null}

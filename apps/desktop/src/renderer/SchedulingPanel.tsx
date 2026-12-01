@@ -14,6 +14,7 @@ import { replaceSchedulingMainModel } from "./scheduling-task-profile";
 import { buildAcpThreadRuntimeConfig, buildThreadRuntimeConfigFromDefaults, resolveThreadOrchestrationSnapshot } from "../shared/thread-runtime-config";
 import type { ScheduleDefinition, ScheduleExecutionProfile, ScheduleTrigger, SchedulingSnapshot } from "../shared/scheduling";
 import { coreDisplayName, coreIconSrc } from "./SidebarCoreSelector";
+import { CustomSelect } from "./components/CustomSelect";
 import { ScheduleTimingFields } from "./ScheduleTimingFields";
 import { ScheduleDurationField } from "./ScheduleDurationField";
 import { SchedulingProjectField, projectDisplayName, type SchedulingProjectOption } from "./SchedulingProjectField";
@@ -292,7 +293,7 @@ export function SchedulingPanel(props: Props) {
   return <div className="scheduling-backdrop" onClick={props.onClose}>
     <div className={`scheduling-panel scheduling-manager${form ? " scheduling-editor" : ""}${!form && !items.length && !history.length ? " scheduling-manager-empty" : ""}`} ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="scheduling-title" onClick={event => event.stopPropagation()}
       onKeyDown={event => {
-        if (event.target instanceof Element && event.target.closest(".composer-main-model-picker, .model-cascade-panel")) return;
+        if (event.target instanceof Element && event.target.closest(".composer-main-model-picker, .model-cascade-panel, .custom-select-menu, .custom-combobox-menu")) return;
         if (event.key === "Escape") props.onClose();
         if (event.key !== "Tab") return;
         const nodes = dialogRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex="0"]');
@@ -353,7 +354,7 @@ export function SchedulingPanel(props: Props) {
               {formIsAntigravity && antigravityAccounts.length > 1 && (
                 <label className="scheduling-permission-field">
                   Antigravity
-                  <select
+                  <CustomSelect
                     disabled={!form.profile}
                     value={antigravityAccountId ?? ""}
                     onChange={event => {
@@ -375,7 +376,7 @@ export function SchedulingPanel(props: Props) {
                         {account.name || account.id}
                       </option>
                     ))}
-                  </select>
+                  </CustomSelect>
                 </label>
               )}
               <div ref={modelFieldRef} className="scheduling-field scheduling-task-model-field">
@@ -389,14 +390,14 @@ export function SchedulingPanel(props: Props) {
                     onSelect={chooseMainModel}/>}
               </div>
             <label className="scheduling-permission-field">{t("scheduling.accessPermission")}
-              <select disabled={!form.profile} value={normalizeBashReviewMode(form.profile?.runtimeConfig.bashReviewMode)} onChange={event => {
+              <CustomSelect disabled={!form.profile} value={normalizeBashReviewMode(form.profile?.runtimeConfig.bashReviewMode)} onChange={event => {
                 const mode = event.target.value;
                 if (!form.profile || !isBashReviewMode(mode)) return;
                 if (mode === "allow_all" && form.profile.runtimeConfig.bashReviewMode !== "allow_all" && !window.confirm(t("scheduling.fullAccessConfirm"))) return;
                 updateForm({ profile: { ...form.profile, runtimeConfig: { ...form.profile.runtimeConfig, bashReviewMode: mode } } });
               }}>
                 {BASH_REVIEW_UI.map(option => <option key={option.value} value={option.value}>{t(option.title)}</option>)}
-              </select>
+              </CustomSelect>
               <span className="scheduling-hint">{t(bashReviewUi(normalizeBashReviewMode(form.profile?.runtimeConfig.bashReviewMode)).description)}</span>
             </label>
             {mainModelIssue && <p className="scheduling-error" role="alert">{t(mainModelIssue)}</p>}

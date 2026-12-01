@@ -1,7 +1,8 @@
-import { ChevronDown, ChevronLeft, ChevronRight, RefreshCw } from "lucide-react";
+import { ChevronLeft, ChevronRight, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { AccountUsageTotals, UsageOverview, UsageOverviewQuery } from "../shared/account-usage";
+import { CustomSelect } from "./components/CustomSelect";
 import "./usage-settings.css";
 
 const PERIODS = ["5h", "day", "week", "month", "all"] as const;
@@ -92,7 +93,7 @@ export function UsageSettingsPanel() {
         <label>
           {t("usageOverview.provider")}
           <span className="usage-select">
-            <select
+            <CustomSelect
               value={query.providerKey ?? ""}
               onChange={(e) =>
                 setQuery((q) => ({ ...q, providerKey: e.target.value || undefined, modelId: undefined }))
@@ -105,14 +106,13 @@ export function UsageSettingsPanel() {
                   {providers.some(([other, label]) => other !== key && label === name) ? ` · ${key}` : ""}
                 </option>
               ))}
-            </select>
-            <ChevronDown size={14} aria-hidden="true" />
+            </CustomSelect>
           </span>
         </label>
         <label>
           {t("usageOverview.model")}
           <span className="usage-select">
-            <select
+            <CustomSelect
               value={query.modelId ?? ""}
               onChange={(e) => setQuery((q) => ({ ...q, modelId: e.target.value || undefined }))}
             >
@@ -122,8 +122,7 @@ export function UsageSettingsPanel() {
                   {model}
                 </option>
               ))}
-            </select>
-            <ChevronDown size={14} aria-hidden="true" />
+            </CustomSelect>
           </span>
         </label>
       </div>

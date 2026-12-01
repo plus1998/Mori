@@ -4,7 +4,6 @@ import {
   ArrowUpRight,
   Bot,
   Check,
-  ChevronDown,
   ChevronRight,
   CircleCheck,
   Copy,
@@ -185,7 +184,6 @@ function MemberEditor({
                   </option>
                 ))}
               </SettingsSelect>
-              <ChevronDown size={13} aria-hidden />
             </span>
           )}
         />
@@ -450,7 +448,6 @@ export function MultiAgentsSettingsPanel({
                         <option value="sessions">{t("multiAgents.separateSessions")}</option>
                         <option value="subagents">{t("multiAgents.nativeSubagents")}</option>
                       </SettingsSelect>
-                      <ChevronDown size={13} aria-hidden />
                     </span>
                   )}
                 />

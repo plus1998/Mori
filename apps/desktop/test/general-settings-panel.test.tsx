@@ -175,7 +175,7 @@ test("preferences panel renders the Composer billing toggle", () => {
   expect(markup).toContain(">隐藏<");
   expect(markup).toContain(">吞吐<");
   expect(markup).toContain(">详细<");
-  expect(markup).toMatch(/<option value="throughput" selected="">吞吐</);
+  expect(markup).toMatch(/data-option-value="throughput" data-option-selected="true">吞吐</);
   expect(markup).toMatch(/role="switch" aria-checked="true"/);
 });
 
@@ -206,7 +206,7 @@ test("general preferences panel renders the token speed select, hidden by defaul
   expect(markup).toContain(">Hidden<");
   expect(markup).toContain(">Throughput<");
   expect(markup).toContain(">Detailed<");
-  expect(markup).toMatch(/<option value="hidden" selected="">Hidden</);
+  expect(markup).toMatch(/data-option-value="hidden" data-option-selected="true">Hidden</);
   expect(markup).toMatch(/role="switch" aria-checked="false"/);
 });
 

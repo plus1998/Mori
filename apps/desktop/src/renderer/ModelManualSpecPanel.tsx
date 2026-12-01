@@ -1,3 +1,4 @@
+import { CustomCombobox } from "./components/CustomCombobox";
 import { Switch } from "./components/Switch";
 import { RotateCcw } from "lucide-react";
 import { type ReactNode, useId, useMemo, useState } from "react";
@@ -155,40 +156,29 @@ function TokenPresetField({
   disabled?: boolean;
   onChange: (value: string) => void;
 }) {
-  const presetsId = useId();
   const inputId = useId();
   return (
     <div className="model-spec-field">
       <label className="model-spec-field-label" htmlFor={inputId}>
         {label}
       </label>
-      <input
+      <CustomCombobox
         id={inputId}
-        className="model-spec-field-input"
-        type="text"
+        inputClassName="model-spec-field-input"
         inputMode="numeric"
-        list={presetsId}
         placeholder={placeholder}
         value={value}
         disabled={disabled}
-        onChange={(event) => onChange(event.target.value)}
-        onKeyDown={(event) => {
-          if (event.key === "Enter") {
-            event.preventDefault();
-            event.currentTarget.blur();
-          }
-        }}
-        onBlur={(event) => {
-          const raw = event.target.value;
+        onChange={onChange}
+        onBlur={(raw) => {
           const parsed = parseTokenInput(raw);
           if (parsed !== undefined && /[km]$/i.test(raw.trim())) onChange(String(parsed));
         }}
+        options={presets.map((preset) => ({
+          value: String(preset),
+          label: formatTokenPresetLabel(preset),
+        }))}
       />
-      <datalist id={presetsId}>
-        {presets.map((preset) => (
-          <option key={preset} value={preset} label={formatTokenPresetLabel(preset)} />
-        ))}
-      </datalist>
       {caption ? <span className="model-spec-field-caption">{caption}</span> : null}
     </div>
   );

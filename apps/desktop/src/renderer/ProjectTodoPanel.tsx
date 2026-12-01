@@ -1,4 +1,5 @@
 import { formatAccelerator } from "../shared/keyboard-shortcuts";
+import { CustomSelect } from "./components/CustomSelect";
 import { shortcutMatches, useKeyboardShortcuts } from "./keyboard-shortcuts";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import {
@@ -639,7 +640,7 @@ export function ProjectTodoPanel(props: Props) {
               <div className="todo-capture-footer">
                 <label className="todo-project-select">
                   <Folder size={13} />
-                  <select
+                  <CustomSelect
                     value={draft.projectPath}
                     disabled={!!busy}
                     aria-label={t("todos.targetProject")}
@@ -653,8 +654,7 @@ export function ProjectTodoPanel(props: Props) {
                         {project.name}
                       </option>
                     ))}
-                  </select>
-                  <ChevronDown size={11} />
+                  </CustomSelect>
                 </label>
                 <button
                   type="button"

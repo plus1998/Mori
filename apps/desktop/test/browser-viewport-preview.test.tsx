@@ -88,8 +88,8 @@ test("fixed laptop and custom viewports are labeled accurately and can switch to
       "zh-CN",
     );
     expect(markup).toContain(
-      `<option value="${viewport.preset}" selected="">${viewport.preset === "custom" ? "自定义" : "Laptop"}</option>`,
+      `data-option-value="${viewport.preset}" data-option-selected="true">${viewport.preset === "custom" ? "自定义" : "Laptop"}</span>`,
     );
-    expect(markup).toContain('<option value="auto">自适应</option>');
+    expect(markup).toContain('data-option-value="auto">自适应</span>');
   }
 });

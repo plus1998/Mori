@@ -21,6 +21,7 @@ import {
   tryFormToManualSpec,
 } from "./agent-resource-manual-spec-form";
 import { shortcutMatches } from "./keyboard-shortcuts";
+import { CustomSelect } from "./components/CustomSelect";
 import { ModelCascadeSelect } from "./ModelCascadeSelect";
 import { ModelManualSpecPanel } from "./ModelManualSpecPanel";
 
@@ -328,7 +329,7 @@ export const CandidateModelEditor = forwardRef<CandidateModelEditorHandle, Candi
             <h4 className="provider-form-section-title">{t("candidateModels.sectionEndpoint")}</h4>
             <label className="mcp-field">
               <span className="mcp-field-label">{t("candidateModels.supplierEndpoint")}</span>
-              <select
+              <CustomSelect
                 className="mcp-field-input"
                 value={endpointId}
                 disabled={busy}
@@ -339,7 +340,7 @@ export const CandidateModelEditor = forwardRef<CandidateModelEditorHandle, Candi
                     {entry.name} · {entry.apiCompat}
                   </option>
                 ))}
-              </select>
+              </CustomSelect>
               <span className="mcp-field-hint">{t("candidateModels.endpointReferenceHint")}</span>
               {endpoint ? (
                 <code className="mcp-field-hint">

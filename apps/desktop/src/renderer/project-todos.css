@@ -38,8 +38,8 @@
 .todo-capture textarea::placeholder { color:var(--text-muted); opacity:.8; }
 .todo-capture-footer { display:flex; align-items:center; gap:8px; padding:7px 11px 10px; }
 .todo-project-select { display:flex; align-items:center; gap:5px; max-width:45%; padding:5px 6px; color:var(--text-muted); font-size:11px; }
-.todo-project-select select { appearance:none; max-width:100%; min-width:40px; border:0; background:transparent; outline:0; cursor:pointer; text-overflow:ellipsis; font-size:11px; }
-.todo-project-select option { background:var(--bg-main); color:var(--text-primary); }
+.todo-project-select .custom-select-trigger { max-width:100%; min-width:40px; border:0; background:transparent; outline:0; cursor:pointer; padding:0; gap:4px; color:inherit; font-size:11px; }
+.todo-project-select .custom-select-chevron { width:11px; height:11px; }
 .todo-project-select svg { flex-shrink:0; pointer-events:none; }
 .todo-key-hint { margin-left:auto; font-size:10px; color:var(--text-muted); opacity:.65; white-space:nowrap; }
 .todo-panel .todo-add { display:flex; align-items:center; gap:4px; min-height:30px; padding:6px 10px; border-radius:8px; background:var(--text-primary); color:var(--bg-main); font-size:11px; font-weight:550; white-space:nowrap; }

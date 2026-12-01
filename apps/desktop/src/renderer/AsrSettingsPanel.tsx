@@ -8,7 +8,7 @@ import {
   SettingsTextarea,
 } from "./components/SettingsControls";
 import { SettingsPage, SettingsSection } from "./components/SettingsPage";
-import { ChevronRight, KeyRound, Mic, Pencil, Plus, RefreshCw, Trash2, X } from "lucide-react";
+import { KeyRound, Mic, Pencil, Plus, RefreshCw, Trash2, X } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
@@ -263,7 +263,6 @@ export function AsrSettingsPanel({
                     </option>
                   ))}
                 </SettingsSelect>
-                <ChevronRight size={15} aria-hidden />
               </span>
               <SettingsButton
                 variant="ghost"

@@ -66,6 +66,7 @@ import { AgentThemeColorField } from "./agent-theme-color-field";
 import { CandidateModelPanel } from "./CandidateModelListSection";
 import { CandidateModelEditor, type CandidateModelEditorHandle } from "./CandidateModelEditor";
 import { ComposerFieldSelect } from "./ComposerFieldSelect";
+import { CustomSelect } from "./components/CustomSelect";
 import { CandidateModelSpecPanel } from "./ModelSpecSummary";
 
 import {
@@ -1578,7 +1579,7 @@ function ProviderEditorModal({
                     )}
                     <label className="mcp-field">
                       <span className="mcp-field-label">{t("settings.models.provider.tokenCountMode")}</span>
-                      <select
+                      <CustomSelect
                         className="mcp-field-input"
                         value={form.tokenCountMode ?? "provider_native"}
                         disabled={busy}
@@ -1599,7 +1600,7 @@ function ProviderEditorModal({
                         </option>
                         <option value="openai_responses">OpenAI /v1/responses/input_tokens</option>
                         <option value="llama_tokenize">llama.cpp /apply-template + /tokenize</option>
-                      </select>
+                      </CustomSelect>
                       <span className="mcp-field-hint">{t("settings.models.provider.tokenCountHint")}</span>
                     </label>
                   </motion.div>

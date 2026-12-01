@@ -88,7 +88,7 @@ export function ComposerAbovePanel({
   useEffect(() => {
     const isNestedMenu = (target: EventTarget | null) => {
       const menu = target instanceof Element && target.closest(
-        ".composer-field-select-menu, .model-cascade-panel, .composer-main-model-picker, .composer-bash-review-popover",
+        ".composer-field-select-menu, .custom-select-menu, .custom-combobox-menu, .model-cascade-panel, .composer-main-model-picker, .composer-bash-review-popover",
       );
       return menu && menu !== panelRef.current;
     };

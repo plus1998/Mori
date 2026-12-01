@@ -94,8 +94,15 @@
   border-bottom: 1px solid var(--border-subtle);
   font-size: 11px;
 }
-.wake-model-editor select {
+.wake-model-editor .custom-select-trigger {
   width: 100%;
+  min-height: 34px;
+  padding: 6px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--bg-main);
+  color: var(--text-primary);
+  font-size: 12px;
 }
 .wake-model-editor p {
   margin: 8px 0 0;
@@ -293,7 +300,7 @@
   font-size: 11px;
 }
 .wake-form-fields input,
-.wake-form-fields select {
+.wake-form-fields .custom-select-trigger {
   box-sizing: border-box;
   width: 100%;
   min-width: 0;

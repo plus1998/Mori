@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { BROWSER_WEBVIEW_TAB_ID_ATTR, browserTaskTabId } from "../shared/browser";
 import { BrowserPanel } from "./BrowserPanel";
+import { CustomSelect } from "./components/CustomSelect";
 import type { TaskPanelBrowserInstance } from "./SubagentTaskDrawer";
 import { clampBrowserSplitRatio, type BrowserSplitLayout } from "./browser-split-layout";
 import type { TaskPanelHomeTool } from "./task-panel-tabs";
@@ -69,7 +70,7 @@ export function BrowserTaskWorkspace({
             {splitVisible && side !== undefined && split ? (
               <div className="browser-split-page-picker">
                 <span>{t(side === 0 ? "browser.split.left" : "browser.split.right")}</span>
-                <select aria-label={t(side === 0 ? "browser.split.chooseLeft" : "browser.split.chooseRight")}
+                <CustomSelect aria-label={t(side === 0 ? "browser.split.chooseLeft" : "browser.split.chooseRight")}
                   value={instance.id} onChange={event => {
                     const id = event.target.value;
                     const browserIds: [string, string] = [...split.browserIds];
@@ -82,7 +83,7 @@ export function BrowserTaskWorkspace({
                       {candidate.url === "about:blank" ? t("browser.split.newPage") : (candidate.title || candidate.url)}
                     </option>
                   ))}
-                </select>
+                </CustomSelect>
               </div>
             ) : null}
             <BrowserPanel hideProjectTools={hideProjectTools} active={focused && surfaceActive} visible={visible && surfaceActive}

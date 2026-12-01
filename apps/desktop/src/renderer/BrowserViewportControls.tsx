@@ -17,6 +17,7 @@ import {
   setBrowserWebviewDisplayScale,
   subscribeBrowserWebviewViewportRect,
 } from "./browser-webview-layout";
+import { CustomSelect } from "./components/CustomSelect";
 
 function ViewportOrientationIcon() {
   return (
@@ -91,60 +92,55 @@ export function BrowserViewportControls({
         <label className="sr-only" htmlFor={`${id}-preset`}>
           {t("browser.viewportDevice")}
         </label>
-        <span className="browser-viewport-picker">
-          <span aria-hidden="true">{selectedLabel}</span>
-          <select
-            id={`${id}-preset`}
-            value={selectedPreset}
-            onChange={(event) => {
-              void apply({ preset: event.target.value as NonNullable<BrowserViewportInput["preset"]> });
-            }}
-          >
-            <option value="auto">{t("browser.viewportAuto")}</option>
-            {viewport && !BROWSER_VIEWPORT_PICKER_PRESETS.some((device) => device.preset === viewport.preset) ? (
-              <option value={viewport.preset}>{selectedLabel}</option>
-            ) : null}
-            {(["mobile", "foldable", "tablet", "display"] as const).map((group) => (
-              <optgroup key={group} label={t(`browser.viewportGroup.${group}`)}>
-                {BROWSER_VIEWPORT_PICKER_PRESETS.filter((device) => device.group === group).map((device) => (
-                  <option key={device.preset} value={device.preset}>
-                    {device.name}
-                  </option>
-                ))}
-              </optgroup>
-            ))}
-          </select>
-        </span>
+        <CustomSelect
+          id={`${id}-preset`}
+          className="browser-viewport-picker"
+          displayLabel={selectedLabel}
+          value={selectedPreset}
+          onChange={(event) => {
+            void apply({ preset: event.target.value as NonNullable<BrowserViewportInput["preset"]> });
+          }}
+        >
+          <option value="auto">{t("browser.viewportAuto")}</option>
+          {viewport && !BROWSER_VIEWPORT_PICKER_PRESETS.some((device) => device.preset === viewport.preset) ? (
+            <option value={viewport.preset}>{selectedLabel}</option>
+          ) : null}
+          {(["mobile", "foldable", "tablet", "display"] as const).map((group) => (
+            <optgroup key={group} label={t(`browser.viewportGroup.${group}`)}>
+              {BROWSER_VIEWPORT_PICKER_PRESETS.filter((device) => device.group === group).map((device) => (
+                <option key={device.preset} value={device.preset}>
+                  {device.name}
+                </option>
+              ))}
+            </optgroup>
+          ))}
+        </CustomSelect>
         <span className="browser-viewport-dimensions" title={t("browser.viewportResizeHint")}>
           {size ? `${size.width} × ${size.height}` : "—"}
         </span>
-        <span
-          className="browser-viewport-picker browser-viewport-scale-picker"
+        <CustomSelect
+          className="browser-viewport-picker browser-viewport-scale-picker browser-viewport-scale"
+          aria-label={t("browser.viewportScale")}
           title={t("browser.viewportScaleHint")}
+          displayLabel={`${Math.round((displayScale ?? fitScale) * 100)}%`}
+          menuMinWidth={132}
+          value={displayScale ?? "fit"}
+          onChange={(event) =>
+            setBrowserWebviewDisplayScale(
+              browserId,
+              event.target.value === "fit" ? undefined : Number(event.target.value),
+            )
+          }
         >
-          <span aria-hidden="true">{Math.round((displayScale ?? fitScale) * 100)}%</span>
-          <select
-            className="browser-viewport-scale"
-            aria-label={t("browser.viewportScale")}
-            title={t("browser.viewportScaleHint")}
-            value={displayScale ?? "fit"}
-            onChange={(event) =>
-              setBrowserWebviewDisplayScale(
-                browserId,
-                event.target.value === "fit" ? undefined : Number(event.target.value),
-              )
-            }
-          >
-            <option value="fit">
-              {t("browser.viewportFit")} ({Math.round(fitScale * 100)}%)
+          <option value="fit">
+            {t("browser.viewportFit")} ({Math.round(fitScale * 100)}%)
+          </option>
+          {BROWSER_VIEWPORT_DISPLAY_SCALES.map((value) => (
+            <option key={value} value={value}>
+              {value * 100}%
             </option>
-            {BROWSER_VIEWPORT_DISPLAY_SCALES.map((value) => (
-              <option key={value} value={value}>
-                {value * 100}%
-              </option>
-            ))}
-          </select>
-        </span>
+          ))}
+        </CustomSelect>
         <button
           type="button"
           className="browser-panel-icon-btn browser-viewport-rotate"

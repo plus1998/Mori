@@ -380,7 +380,8 @@ test("marks a saved input device unavailable instead of falling back to system d
   );
   expect(markup).toContain("Saved device (unavailable)");
   expect(markup).toContain("The saved recording device is unavailable.");
-  expect(markup).toContain('value="missing-mic" selected=""');
+  expect(markup).toContain('data-value="missing-mic"');
+  expect(markup).toContain('data-option-value="missing-mic" data-option-selected="true"');
 });
 
 test("filters and labels enumerated audio inputs without inventing device IDs", () => {

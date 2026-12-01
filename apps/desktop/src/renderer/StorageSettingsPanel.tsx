@@ -25,6 +25,7 @@ import type {
   StorageUsageSnapshot,
 } from "../shared/storage-usage";
 
+import { CustomSelect } from "./components/CustomSelect";
 import "./storage-cleanup-progress.css";
 import "./settings-detail-pages.css";
 
@@ -533,10 +534,11 @@ export function StorageSettingsPanel() {
               />
               <label className="storage-old-conversations-unit">
                 <span className="sr-only">{t("settings.storage.olderThanUnitLabel")}</span>
-                <select
+                <CustomSelect
                   disabled={busy}
                   value={oldConversationsUnit}
                   aria-label={t("settings.storage.olderThanUnitLabel")}
+                  menuMinWidth={96}
                   onChange={(event) => {
                     const next = event.target.value;
                     if (next === "hours" || next === "days") {
@@ -546,7 +548,7 @@ export function StorageSettingsPanel() {
                 >
                   <option value="days">{t("settings.storage.olderThanUnit.days")}</option>
                   <option value="hours">{t("settings.storage.olderThanUnit.hours")}</option>
-                </select>
+                </CustomSelect>
               </label>
               <button
                 type="button"

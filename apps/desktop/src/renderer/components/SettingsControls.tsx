@@ -1,4 +1,5 @@
 import type { ComponentPropsWithRef } from "react";
+import { CustomSelect, type CustomSelectProps } from "./CustomSelect";
 import "./settings-controls.css";
 
 type SettingsButtonProps = ComponentPropsWithRef<"button"> & {
@@ -37,15 +38,16 @@ export function SettingsTextarea({ className, ...props }: ComponentPropsWithRef<
   );
 }
 
-export function SettingsSelect({
-  variant = "field",
-  className,
-  ...props
-}: ComponentPropsWithRef<"select"> & { variant?: "field" | "inline" }) {
+export type SettingsSelectProps = CustomSelectProps & {
+  variant?: "field" | "inline";
+};
+
+export function SettingsSelect({ variant = "field", className, menuAlign, ...props }: SettingsSelectProps) {
   return (
-    <select
+    <CustomSelect
       {...props}
       data-variant={variant}
+      menuAlign={menuAlign ?? (variant === "inline" ? "end" : "start")}
       className={["settings-ui-input", "settings-ui-select", className].filter(Boolean).join(" ")}
     />
   );

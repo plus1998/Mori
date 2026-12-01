@@ -60,7 +60,7 @@
   }
 }
 
-.settings-ui-input:is(input, select, textarea) {
+.settings-ui-input:is(input, select, textarea, .settings-ui-select) {
   box-sizing: border-box;
   display: block;
   width: 100%;
@@ -89,18 +89,35 @@
     cursor: not-allowed;
   }
 }
+.settings-ui-input.settings-ui-select {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+}
+.settings-ui-input.settings-ui-select:hover:not(:disabled),
+.settings-ui-input.settings-ui-select[data-open="true"]:not(:disabled) {
+  background: color-mix(in srgb, var(--text-primary) 7%, transparent);
+}
+.settings-ui-input.settings-ui-select[aria-invalid="true"] {
+  border-color: color-mix(in srgb, var(--danger) 65%, transparent);
+}
 .settings-ui-input.settings-ui-textarea {
   min-height: 96px;
   resize: vertical;
 }
 .settings-ui-input.settings-ui-select[data-variant="inline"] {
+  width: auto;
+  max-width: 100%;
   min-height: 28px;
-  padding: 3px 26px 3px 8px;
+  padding: 3px 8px;
   appearance: none;
   background: transparent;
   text-overflow: ellipsis;
 }
-.settings-ui-input.settings-ui-select[data-variant="inline"]:hover:not(:disabled) {
+.settings-ui-input.settings-ui-select[data-variant="inline"]:hover:not(:disabled),
+.settings-ui-input.settings-ui-select[data-variant="inline"][data-open="true"]:not(:disabled) {
   background: var(--nav-hover);
 }
 .settings-ui-field-label {
