@@ -22,12 +22,15 @@ export async function goToTaskPanelHome(page: Page): Promise<void> {
   const homeButton = page.locator(".subagent-task-panel-tab-add").first();
   await homeButton.waitFor({ state: "visible", timeout: 10_000 });
   await homeButton.click();
-  await page.locator(".task-panel-home-actions").waitFor({ state: "visible", timeout: 10_000 });
+  await page.getByRole("tabpanel").locator(".task-panel-home-actions").waitFor({
+    state: "visible",
+    timeout: 10_000,
+  });
 }
 
 export async function openSshBookmarksTab(page: Page): Promise<void> {
   await goToTaskPanelHome(page);
-  await page.locator(".task-panel-home-actions button").filter({ hasText: /SSH/i }).click();
+  await page.getByRole("tabpanel").getByRole("button", { name: /SSH/i }).click();
   await page.locator(".ssh-bookmarks-panel").waitFor({ state: "visible", timeout: 10_000 });
   await page.locator("#subagent-task-tab-ssh-bookmarks").waitFor({ state: "visible", timeout: 10_000 });
 }

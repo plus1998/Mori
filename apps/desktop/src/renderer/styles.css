@@ -43486,6 +43486,13 @@ body.is-resizing-browser-split::before {
   border-top: 1px solid var(--popover-divider, var(--border-subtle));
 }
 
+.ssh-bookmarks-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-inline-end: auto;
+}
+
 .ssh-bookmarks-field,
 .ssh-bookmarks-auth-fieldset {
   display: flex;
