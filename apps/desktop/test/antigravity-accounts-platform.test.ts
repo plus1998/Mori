@@ -1,12 +1,38 @@
 import { expect, test } from "bun:test";
+import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import {
+  AntigravityAccounts,
   buildAntigravityProcessEnv,
   extractAntigravityCallbackCode,
   findAntigravityExecutable,
   findAntigravityExecutableAsync,
   resolveAntigravityPosixBrowserOpener,
 } from "../src/main/antigravity-accounts";
+
+test("native session deletion requires a full ID and never targets another login generation", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "mori-agy-delete-test-"));
+  const accounts = new AntigravityAccounts(
+    root,
+    async () => { throw new Error("The command must not resolve a proxy for a rejected deletion."); },
+    async () => { throw new Error("Unexpected login."); },
+  );
+  const sessionId = "0f6f107f-c720-4c9a-8e12-7d4b1f9a2c08";
+  try {
+    const account = await accounts.save({ name: "Test", proxyMode: "direct" });
+    const generationFile = path.join(root, account.id, "verified");
+    await fs.writeFile(generationFile, "new-generation");
+    await expect(accounts.deleteSession(account.id, "new-generation", sessionId.slice(0, 8)))
+      .rejects.toThrow("A full Antigravity session ID is required.");
+    await expect(accounts.deleteSession(account.id, "old-generation", sessionId))
+      .rejects.toThrow("previous Antigravity CLI sign-in");
+    await accounts.deleteAccount(account.id, async () => {});
+    await expect(accounts.deleteSession(account.id, "new-generation", sessionId)).resolves.toBeUndefined();
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
 
 test("finds agy on Windows from PATH, LOCALAPPDATA default dir, and USERPROFILE fallback", async () => {
   const localAppDataAgy = path.win32.join("C:\\Users\\Alice\\AppData\\Local", "agy", "bin", "agy.exe");

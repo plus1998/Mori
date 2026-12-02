@@ -24,6 +24,7 @@ import type { AntigravityAccountInput, AntigravityAccount, AntigravityAccountQuo
 import { parseAntigravityQuota, parseCachedAntigravityQuota } from "./antigravity-quota";
 
 const ACCOUNT_ID = /^agy_[0-9a-f-]{36}$/u;
+const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 
 export function isAntigravityAccountId(id: unknown): id is `agy_${string}` {
   return typeof id === "string" && ACCOUNT_ID.test(id);
@@ -289,6 +290,7 @@ type Login = {
 export class AntigravityAccounts {
   private login: Login | undefined;
   private readonly removingCredentials = new Set<string>();
+  private readonly deletingSessions = new Set<string>();
   private readonly saving = new Set<string>();
   private readonly quotaRequests = new Map<string, Promise<AntigravityAccountQuota>>();
   private readonly quotaCache = new Map<string, AntigravityAccountQuota>();
@@ -397,7 +399,7 @@ export class AntigravityAccounts {
     const id = (input as AntigravityAccountInput).id;
     if (id !== undefined) {
       const dir = this.accountDir(id);
-      if (this.busy(id)) throw new Error("Wait for the Antigravity account operation to finish.");
+      if (this.accountMutationBusy(id)) throw new Error("Wait for the Antigravity account operation to finish.");
       this.saving.add(id);
       const temp = path.join(dir, `.profile-${randomUUID()}`);
       try {
@@ -502,6 +504,10 @@ export class AntigravityAccounts {
     return (this.login?.id === id && this.login.status.state === "pending") || this.removingCredentials.has(id) || this.saving.has(id);
   }
 
+  private accountMutationBusy(id: string): boolean {
+    return this.busy(id) || this.deletingSessions.has(id);
+  }
+
   async assertReady(id: string): Promise<string> {
     if (!await findAntigravityExecutableAsync()) throw new Error(INSTALL_AGY_ERROR);
     if (this.busy(id)) throw new Error("Wait for the Antigravity account operation to finish.");
@@ -521,6 +527,66 @@ export class AntigravityAccounts {
     const launch = await this.launch(id, proxyEnv, options);
     await this.assertThreadReady(id, generation);
     return launch;
+  }
+
+  async deleteSession(id: string, generation: string | undefined, sessionId: string): Promise<void> {
+    if (!SESSION_ID.test(sessionId)) throw new Error("A full Antigravity session ID is required.");
+    const dir = this.accountDir(id);
+    if (this.accountMutationBusy(id)) {
+      throw new Error("Wait for the Antigravity account operation to finish.");
+    }
+    this.deletingSessions.add(id);
+    try {
+      const account = await fs.lstat(dir).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return undefined;
+        throw error;
+      });
+      // Account deletion removes the entire native session store.
+      if (!account) return;
+      if (!account.isDirectory()) throw new Error("Antigravity account directory is invalid.");
+      const currentGeneration = await fs.readFile(path.join(dir, PROFILE_READY), "utf8").catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return undefined;
+        throw error;
+      });
+      if (currentGeneration === undefined || currentGeneration !== (generation ?? "")) {
+        throw new Error("This conversation belongs to a previous Antigravity CLI sign-in. Its native history cannot be deleted from the current account profile.");
+      }
+      const executable = await findAntigravityExecutableAsync();
+      if (!executable) throw new Error(INSTALL_AGY_ERROR);
+      const profile = await this.profile(id);
+      const proxyEnv = (await this.resolveProxyRoute(profile)).env;
+      if (profile.proxyMode === "manual" && !proxyEnv.HTTPS_PROXY) {
+        throw new Error("Could not configure this Antigravity account’s manual proxy.");
+      }
+      const target = wrapForWindowsShellScript(executable, [
+        "--gemini_dir", dir, "--app_data_dir", "antigravity-cli",
+        "conversations", "clean", "--yes", sessionId,
+      ]);
+      let output: string;
+      try {
+        const result = await execFileAsync(target.command, target.args, {
+          cwd: dir,
+          env: { ...this.processEnv(dir, proxyEnv), AGY_CLI_DISABLE_AUTO_UPDATE: "true" },
+          timeout: 15_000,
+          windowsHide: true,
+          ...(target.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+          maxBuffer: 1024 * 1024,
+        });
+        output = result.stdout;
+      } catch (error) {
+        const failure = error as { code?: unknown; killed?: boolean; stderr?: string };
+        // An accepted delete can be replayed after the CLI already removed the session.
+        if (failure.code === 1 && failure.stderr?.trim() === `Error: conversation "${sessionId}" not found`) return;
+        if (failure.killed) throw new Error("Antigravity session deletion timed out.");
+        const exitCode = typeof failure.code === "number" ? ` (exit code ${failure.code})` : "";
+        throw new Error(`Antigravity CLI could not delete the session${exitCode}.`);
+      }
+      if (!/^Deleted [1-9]\d* conversation\(s\), reclaimed /mu.test(output)) {
+        throw new Error("Antigravity CLI did not confirm deletion. Close the session in Antigravity and retry.");
+      }
+    } finally {
+      this.deletingSessions.delete(id);
+    }
   }
 
   private quotaCacheFile(id: string, generation: string): string {
@@ -826,7 +892,7 @@ export class AntigravityAccounts {
     if (typeof id !== "string" || (mode !== "browser" && mode !== "code" && mode !== "refresh-token")) {
       throw new Error("Invalid Antigravity sign-in request.");
     }
-    if (this.login?.status.state === "pending" || this.busy(id)) throw new Error("An Antigravity account operation is in progress.");
+    if (this.login?.status.state === "pending" || this.accountMutationBusy(id)) throw new Error("An Antigravity account operation is in progress.");
     const refreshToken = mode === "refresh-token" && typeof input === "string" ? input.trim() : "";
     if (mode === "refresh-token" && !/^[A-Za-z0-9._~+/=-]{1,4096}$/u.test(refreshToken)) {
       throw new Error("Enter a valid Antigravity refresh token.");
@@ -1233,7 +1299,7 @@ export class AntigravityAccounts {
 
   async deleteAccount(id: string, cleanup: () => Promise<void>): Promise<void> {
     const dir = this.accountDir(id);
-    if (this.busy(id)) throw new Error("Wait for the Antigravity account operation to finish.");
+    if (this.accountMutationBusy(id)) throw new Error("Wait for the Antigravity account operation to finish.");
     this.removingCredentials.add(id);
     try {
       await this.profile(id);
@@ -1251,7 +1317,7 @@ export class AntigravityAccounts {
 
   async logout(id: unknown, disposeSessions: (id: string) => void): Promise<void> {
     this.accountDir(id);
-    if (typeof id !== "string" || this.busy(id)) throw new Error("An Antigravity account operation is in progress.");
+    if (typeof id !== "string" || this.accountMutationBusy(id)) throw new Error("An Antigravity account operation is in progress.");
     this.removingCredentials.add(id);
     try {
       disposeSessions(id);

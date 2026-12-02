@@ -19310,6 +19310,16 @@ async function cleanupPendingClaudeFork(threadId: string): Promise<void> {
 }
 
 async function cleanupThreadExternalState(threadId: string): Promise<void> {
+  const thread = conversationStore.getThread(threadId);
+  const acpSessionId = acpSessionIdToDelete(conversationStore.getThreadCoreSession(threadId));
+  disposeAcpThread(threadId);
+  if (acpSessionId && thread?.acpAgentId === "antigravity") {
+    await antigravityAccounts.deleteSession(
+      thread.runtimeConfig?.antigravityAccountId ?? "",
+      thread.runtimeConfig?.antigravityLoginGeneration,
+      acpSessionId,
+    );
+  }
   await cleanupPendingClaudeFork(threadId);
   await deleteThreadSdkSession(threadId);
   // Thread-scoped Hub descriptors live in that thread's own config, not in
@@ -19328,9 +19338,7 @@ async function cleanupThreadExternalState(threadId: string): Promise<void> {
   modelManagementGateway.disposeThread(threadId);
   computerUseGateway.disposeThread(threadId);
   integratedWebSearchGateway.disposeThread(threadId);
-  disposeAcpThread(threadId);
-  const acpSessionId = acpSessionIdToDelete(conversationStore.getThreadCoreSession(threadId));
-  if (acpSessionId && conversationStore.getThread(threadId)?.acpAgentId !== "antigravity") {
+  if (acpSessionId && thread?.acpAgentId !== "antigravity") {
     const credential = cursorApiKeyStore.credentialForThread(threadId, false);
     if (credential?.kind === "oauth" && credential.expiresAt <= Date.now()) {
       await removeCursorAcpSessionDir(acpSessionId);
