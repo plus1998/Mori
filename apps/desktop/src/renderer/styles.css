@@ -39128,6 +39128,11 @@ body,
   white-space: nowrap;
 }
 
+.composer-acp-model-loading-icon {
+  flex: none;
+  color: var(--composer-toolbar-icon, var(--text-muted));
+}
+
 .composer-acp-model-grid {
   grid-template-columns: minmax(0, 1fr);
 }

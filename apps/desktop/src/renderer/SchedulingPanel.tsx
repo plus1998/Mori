@@ -19,6 +19,7 @@ import { ScheduleTimingFields } from "./ScheduleTimingFields";
 import { ScheduleDurationField } from "./ScheduleDurationField";
 import { SchedulingProjectField, projectDisplayName, type SchedulingProjectOption } from "./SchedulingProjectField";
 import { ModelCascadeSelect, type ModelCascadeOption, type ModelCascadeSelection } from "./ModelCascadeSelect";
+import { formatAcpModelLabel } from "./acp-model-display";
 import { mapAcpModelOptions } from "./model-cascade-options";
 import { ComposerMainModelPicker } from "./ComposerMainModelPicker";
 import { schedulingMainModelIssue } from "../shared/scheduling-model";
@@ -287,7 +288,9 @@ export function SchedulingPanel(props: Props) {
   const labelModel = (profile: ScheduleExecutionProfile) => profile.coreKind === "acp"
     ? (isAntigravityProfile(profile)
       ? (profile.runtimeConfig.antigravityModelId ?? coreDisplayName("acp", "antigravity"))
-      : (profile.runtimeConfig.cursorModelId ?? coreDisplayName("acp")))
+      : (profile.runtimeConfig.cursorModelId
+        ? formatAcpModelLabel(profile.runtimeConfig.cursorModelId, t)
+        : coreDisplayName("acp")))
     : profile.runtimeConfig.resolvedOrchestrationSnapshot?.mainAgent.modelRef.modelId ?? coreDisplayName(profile.coreKind);
 
   return <div className="scheduling-backdrop" onClick={props.onClose}>

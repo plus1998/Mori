@@ -1,4 +1,4 @@
-import { Check, ChevronDown, Search } from "lucide-react";
+import { Check, ChevronDown, LoaderCircle, Search } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -11,7 +11,7 @@ import {
   resolveAcpModelVendor,
 } from "../shared/acp-model-vendor";
 import type { I18nKey } from "../shared/i18n-catalogs";
-import { AcpModelTags, describeAcpModel } from "./acp-model-display";
+import { AcpModelTags, describeAcpModel, describeAcpModelId } from "./acp-model-display";
 import { ComposerAbovePanel } from "./ComposerAbovePanel";
 import { ComposerHoverTooltip } from "./ComposerHoverTooltip";
 import { ComposerModelPickerHeading } from "./ComposerModelPickerHeading";
@@ -20,6 +20,8 @@ import { ComposerThinkingEffortControl } from "./ComposerThinkingEffortControl";
 export interface ComposerAcpModelTriggerProps {
   anchorRef: RefObject<HTMLElement | null>;
   models: readonly AcpModelOption[];
+  /** Previously loaded models used solely to format `selectedModelId` while `models` is loading. */
+  knownModels?: readonly AcpModelOption[] | undefined;
   selectedModelId?: string | undefined;
   disabled?: boolean;
   readOnly?: boolean;
@@ -63,6 +65,7 @@ const PANEL_FIXED_HEIGHT = 420;
 export function ComposerAcpModelTrigger({
   anchorRef,
   models,
+  knownModels,
   selectedModelId,
   disabled,
   readOnly,
@@ -181,10 +184,16 @@ export function ComposerAcpModelTrigger({
     (!accountQueryMatches ||
       t("settings.cursorApiKeys.autoAccount").toLocaleLowerCase().includes(normalizedQuery));
 
-  const selectedModel = models.find((model) => model.id === selectedModelId);
-  const selectedDisplay = selectedModel && describeAcpModel(selectedModel, t);
+  const selectedModel =
+    models.find((model) => model.id === selectedModelId) ??
+    knownModels?.find((model) => model.id === selectedModelId);
+  const selectedDisplay = selectedModel
+    ? describeAcpModel(selectedModel, t)
+    : selectedModelId
+      ? describeAcpModelId(selectedModelId, t)
+      : undefined;
   const selectedThinking = thinking?.options.find(option => option.value === thinking.value);
-  const triggerLabel = selectedDisplay?.label ?? selectedModelId ?? t("settings.acpModel.default");
+  const triggerLabel = selectedDisplay?.label ?? t("settings.acpModel.default");
   const selectedTags = selectedDisplay?.tags.map(tag => tag.label) ?? [];
   if (selectedThinking) selectedTags.push(selectedThinking.label);
   const triggerDetails = [triggerLabel, ...selectedTags].join(" · ");
@@ -195,6 +204,7 @@ export function ComposerAcpModelTrigger({
     ? selectedAccount?.name ?? t("settings.cursorApiKeys.unavailableAccount")
     : t("settings.cursorApiKeys.autoAccount");
   const hoverDetails = [
+    ...(loading ? [t("settings.acpModel.loading")] : []),
     ...selectedTags,
     accountTitle,
     selectedAccountName,
@@ -234,7 +244,11 @@ export function ComposerAcpModelTrigger({
           {selectedThinking && <span className="composer-model-label-effort">{selectedThinking.label}</span>}
         </span>
       </span>
-      <ChevronDown size={13} className="composer-model-picker-chevron" aria-hidden />
+      {loading ? (
+        <LoaderCircle size={13} className="composer-acp-model-loading-icon spinning" aria-hidden />
+      ) : (
+        <ChevronDown size={13} className="composer-model-picker-chevron" aria-hidden />
+      )}
     </button>
   );
 

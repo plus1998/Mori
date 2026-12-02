@@ -361,6 +361,7 @@ import { ClarificationPanel } from "./ClarificationPanel";
 import { ComposerClarification } from "./ComposerClarification";
 import { useClarificationComposer } from "./use-clarification-composer";
 import { ComposerAcpModelTrigger } from "./ComposerAcpModelTrigger";
+import { formatAcpModelLabel } from "./acp-model-display";
 import type { AntigravityModelCatalog } from "../shared/ipc";
 import { ComposerAgentModels } from "./ComposerAgentModels";
 import { ComposerBashReviewToggle } from "./ComposerBashReviewToggle";
@@ -5614,6 +5615,15 @@ function App() {
   const cursorModels = cursorCatalog?.models ?? emptyCursorModels;
   const cursorModelsLoading = cursorCatalog?.loading ?? false;
   const cursorModelsError = cursorCatalog?.error;
+  const knownCursorModels = useMemo(() => {
+    const byId = new Map<string, CursorModelOption>();
+    for (const catalog of cursorModelCatalogs.values()) {
+      for (const model of catalog.models) {
+        if (!byId.has(model.id)) byId.set(model.id, model);
+      }
+    }
+    return [...byId.values()];
+  }, [cursorModelCatalogs]);
   const configuredCursorModelId = resolveAcpCursorModelIdForSend({
     runtimeConfig: composerRuntimeConfig,
     ...(workflowSettings.acpCursorModelId !== undefined
@@ -5625,12 +5635,21 @@ function App() {
         modelId: model.id, name: model.displayName,
       })))
     : undefined, [configuredCursorModelId, cursorModels]);
+  const cursorModelHintIssue = composerUsesCursor && cursorCatalog && configuredCursorModelId && !composerAcpSelectedModelId && !cursorModelsLoading
+    ? cursorModelsError
+      ? t("settings.acpModel.loadError", { error: cursorModelsError })
+      : t("settings.acpModel.unavailableSelection", {
+          model: formatAcpModelLabel(
+            configuredCursorModelId,
+            t,
+            knownCursorModels.find(model => model.id === configuredCursorModelId),
+          ),
+        })
+    : undefined;
   const cursorModelSendIssue = composerUsesCursor && cursorCatalog && configuredCursorModelId && !composerAcpSelectedModelId
     ? cursorModelsLoading
       ? t("settings.acpModel.loading")
-      : cursorModelsError
-        ? t("settings.acpModel.loadError", { error: cursorModelsError })
-        : t("settings.acpModel.unavailableSelection", { model: configuredCursorModelId })
+      : cursorModelHintIssue
     : undefined;
   const defaultModelHarness = globalModelHarness ?? (isOrchestrationHarness(workflowSettings.defaultCoreKind)
     ? workflowSettings.defaultCoreKind
@@ -13748,6 +13767,7 @@ function App() {
         panelZIndex={floatingMenu ? 10001 : undefined}
         showTooltip={!floatingMenu}
         models={cursorModels}
+        knownModels={knownCursorModels}
         selectedModelId={composerAcpSelectedModelId ?? configuredCursorModelId}
         disabled={disabled || isSavingSettings || (!canEditComposerModel && !composerModelReadOnly)}
         readOnly={!canEditComposerModel}
@@ -14226,8 +14246,8 @@ function App() {
                       </button>
                     </div>
                   </div>
-                  {!answerRequest && !composerFollowUpMode && cursorModelSendIssue && (
-                    <p className="composer-hint" role="status">{cursorModelSendIssue}</p>
+                  {!answerRequest && !composerFollowUpMode && cursorModelHintIssue && (
+                    <p className="composer-hint" role="status">{cursorModelHintIssue}</p>
                   )}
                   {!answerRequest &&
                   !composerRoutesReady &&
