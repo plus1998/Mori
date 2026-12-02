@@ -521,12 +521,12 @@ export function MoriAssistantSettingsPanel({
                       patch("reasoningEffort", event.target.value as MoriAssistantSettings["reasoningEffort"])
                     }
                   >
-                    <option value="off">{t("composer.thinkingEffort.off", { defaultValue: "关闭" })}</option>
+                    <option value="off">{t("settings.models.effort.off")}</option>
                     <option value="low">{t("moriUi.moriAssistant.reasoningLow")}</option>
                     <option value="medium">{t("moriUi.moriAssistant.reasoningMedium")}</option>
                     <option value="high">{t("moriUi.moriAssistant.reasoningHigh")}</option>
-                    <option value="xhigh">{t("composer.thinkingEffort.xhigh", { defaultValue: "极高" })}</option>
-                    <option value="max">{t("composer.thinkingEffort.max", { defaultValue: "最高" })}</option>
+                    <option value="xhigh">{t("settings.models.effort.xhigh")}</option>
+                    <option value="max">{t("settings.models.effort.max")}</option>
                   </SettingsSelect>
                 </label>
               </div>
