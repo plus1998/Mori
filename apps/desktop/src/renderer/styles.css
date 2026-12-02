@@ -8206,6 +8206,9 @@ button.sidebar-settings-meta {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  max-height: min(42vh, 360px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .clarification-dock-shell .clarification-option-row {
@@ -8253,12 +8256,15 @@ button.sidebar-settings-meta {
 
 .clarification-dock-shell .clarification-option-label {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   min-height: 1.25rem;
   color: var(--codex-log-text);
   font-size: 14px;
   font-weight: 600;
-  line-height: 1.25rem;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .clarification-dock-shell .clarification-recommended {
@@ -8301,67 +8307,16 @@ button.sidebar-settings-meta {
   display: none;
 }
 
-.clarification-form-fields {
-  max-height: min(42vh, 400px);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
-
-.clarification-form-context {
-  margin: 0 0 12px;
+.clarification-custom-count {
+  margin: 6px 0 0;
   color: var(--codex-log-muted);
-  font-size: 13px;
+  font-size: 12px;
   line-height: 1.4;
+  text-align: right;
 }
 
-.clarification-form-field + .clarification-form-field {
-  margin-top: 16px;
-}
-
-.clarification-form .clarification-title {
-  margin-bottom: 8px;
-}
-
-.clarification-form .clarification-title,
-.clarification-form .clarification-option-body {
-  overflow-wrap: anywhere;
-}
-
-.clarification-form .clarification-option-label {
-  display: block;
-  height: auto;
-  white-space: normal;
-  overflow-wrap: anywhere;
-  line-height: 1.4;
-}
-
-.clarification-dock-shell .clarification-form .clarification-custom {
-  margin: 8px 0 0;
-}
-
-.clarification-form-check {
-  display: grid;
-  flex: 0 0 20px;
-  width: 20px;
-  height: 20px;
-  place-items: center;
-  border: 1px solid var(--composer-primary-border);
-  border-radius: 6px;
-}
-
-.clarification-option-row[role="radio"] .clarification-form-check {
-  border-radius: 50%;
-}
-
-.clarification-option-row[role="radio"].is-selected .clarification-form-check {
-  border-color: var(--accent);
-}
-
-.clarification-form-radio-dot {
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  background: var(--accent);
+.clarification-custom-input[aria-invalid="true"] {
+  border-color: var(--status-error-text, #ef4444);
 }
 
 .clarification-dock-shell .clarification-footer {

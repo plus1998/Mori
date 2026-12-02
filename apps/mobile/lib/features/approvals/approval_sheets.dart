@@ -280,59 +280,6 @@ class _BashRiskBadge extends StatelessWidget {
   }
 }
 
-bool isClarificationFormAnswerValid(
-  ClarificationQuestion question,
-  List<String> choices,
-  String text,
-) {
-  final form = question.form;
-  if (form == null) return false;
-  final hasText = text.isNotEmpty;
-  final textLength = text.runes.length;
-  ClarificationQuestionOption? findOption(String label) {
-    for (final option in question.options) {
-      if (option.label == label) return option;
-    }
-    return null;
-  }
-
-  final selectable = <String>[];
-  var emptyListSelected = false;
-  for (final value in choices) {
-    final option = findOption(value);
-    if (option == null) return false;
-    if (option.kind == 'empty') {
-      emptyListSelected = true;
-    } else if (option.kind != 'skip') {
-      selectable.add(value);
-    }
-  }
-  if (choices.toSet().length != choices.length) return false;
-  if (form.required == true &&
-      selectable.isEmpty &&
-      !hasText &&
-      !emptyListSelected) {
-    return false;
-  }
-  final minSelections = form.minSelections ?? 1;
-  final maxSelections =
-      form.maxSelections ??
-      (question.multiSelect == true ? question.options.length : 1);
-  if (selectable.isNotEmpty && selectable.length < minSelections) return false;
-  if (selectable.length > maxSelections) return false;
-  if (emptyListSelected && selectable.isNotEmpty) return false;
-  if (form.text?.required == true && !hasText) return false;
-  if (hasText) {
-    final textConfig = form.text;
-    if (textConfig == null) return false;
-    final minLength = textConfig.minLength ?? 0;
-    final maxLength = textConfig.maxLength;
-    if (textLength < minLength) return false;
-    if (maxLength != null && textLength > maxLength) return false;
-  }
-  return true;
-}
-
 class ClarificationDockPanel extends StatefulWidget {
   const ClarificationDockPanel({
     super.key,
@@ -357,6 +304,10 @@ class ClarificationDockPanel extends StatefulWidget {
 
 class _ClarificationDockPanelState extends State<ClarificationDockPanel> {
   static const _customOptionLabel = '其他（自定义说明）';
+  static final _recommendedPrefix = RegExp(
+    r'^\s*(?:\(Recommended\)|（Recommended）|（推荐）)\s*',
+    caseSensitive: false,
+  );
   static final _recommendedSuffix = RegExp(
     r'\s*(?:\(Recommended\)|（Recommended）|（推荐）)$',
     caseSensitive: false,
@@ -378,7 +329,6 @@ class _ClarificationDockPanelState extends State<ClarificationDockPanel> {
   void didUpdateWidget(covariant ClarificationDockPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.request.toolUseId != widget.request.toolUseId ||
-        oldWidget.request.presentation != widget.request.presentation ||
         oldWidget.request.questions.length != widget.request.questions.length) {
       _answerFocus.unfocus();
       for (final controller in _customTexts) {
@@ -390,12 +340,15 @@ class _ClarificationDockPanelState extends State<ClarificationDockPanel> {
     }
   }
 
-  bool get _isForm => widget.request.presentation == 'form';
+  bool _isOptionalTextOnly(ClarificationQuestion question) =>
+      question.options.isEmpty &&
+      question.allowCustom != false &&
+      question.form?.required == false;
 
   void _resetSelections() {
     _selections = [
       for (final question in widget.request.questions)
-        !_isForm && question.options.isEmpty && question.allowCustom != false
+        question.options.isEmpty && question.allowCustom != false
             ? [_customOptionLabel]
             : <String>[],
     ];
@@ -415,29 +368,86 @@ class _ClarificationDockPanelState extends State<ClarificationDockPanel> {
   }
 
   bool _isRecommendedOption(ClarificationQuestionOption option) =>
-      option.recommended == true || _recommendedSuffix.hasMatch(option.label);
+      option.recommended == true ||
+      _recommendedPrefix.hasMatch(option.label) ||
+      _recommendedSuffix.hasMatch(option.label);
 
-  String _formatOptionLabel(String label) =>
-      label.replaceFirst(_recommendedSuffix, '').trim();
+  String _formatOptionLabel(String label) {
+    final withoutPrefix = label.replaceFirst(_recommendedPrefix, '').trim();
+    final base = withoutPrefix.isNotEmpty ? withoutPrefix : label.trim();
+    final withoutSuffix = base.replaceFirst(_recommendedSuffix, '').trim();
+    return withoutSuffix.isNotEmpty ? withoutSuffix : base;
+  }
 
-  bool _ready(int index) => _selections[index].contains(_customOptionLabel)
-      ? (widget.request.questions[index].preserveCustomText == true
-            ? _customTexts[index].text.isNotEmpty
-            : _customTexts[index].text.trim().isNotEmpty)
-      : _selections[index].isNotEmpty;
+  bool _ready(int index) {
+    final question = widget.request.questions[index];
+    final selected = _selections[index];
+    final text = _customTexts[index].text;
+    if (selected.contains(_customOptionLabel)) {
+      if (_isOptionalTextOnly(question) && text.isEmpty) {
+        return true;
+      }
+      final hasText = question.preserveCustomText == true
+          ? text.isNotEmpty
+          : text.trim().isNotEmpty;
+      if (!hasText) return false;
+      final textConfig = question.form?.text;
+      if (textConfig != null) {
+        final codePoints = text.runes.length;
+        if (codePoints < (textConfig.minLength ?? 0)) return false;
+        if (textConfig.maxLength != null && codePoints > textConfig.maxLength!) {
+          return false;
+        }
+      }
+      return true;
+    }
+    if (selected.isEmpty) return false;
+    final hasExclusiveControl = selected.any((choice) {
+      for (final option in question.options) {
+        if (option.label == choice) {
+          return option.kind == 'skip' || option.kind == 'empty';
+        }
+      }
+      return false;
+    });
+    if (hasExclusiveControl) return selected.length == 1;
+    final form = question.form;
+    if (form != null) {
+      final minSelections = form.minSelections ?? 1;
+      final maxSelections =
+          form.maxSelections ??
+          (question.multiSelect == true ? question.options.length : 1);
+      if (selected.length < minSelections || selected.length > maxSelections) {
+        return false;
+      }
+    }
+    return true;
+  }
 
   bool get _questionReady => _ready(_questionIndex);
 
   List<List<String>> _answers() => [
     for (var i = 0; i < _selections.length; i++)
       if (_selections[i].contains(_customOptionLabel))
-        [
-          widget.request.questions[i].preserveCustomText == true
-              ? _customTexts[i].text
-              : _customTexts[i].text.trim(),
-        ]
+        if (_isOptionalTextOnly(widget.request.questions[i]) &&
+            _customTexts[i].text.isEmpty)
+          <String>[]
+        else
+          [
+            widget.request.questions[i].preserveCustomText == true
+                ? _customTexts[i].text
+                : _customTexts[i].text.trim(),
+          ]
       else
         [..._selections[i]],
+  ];
+
+  List<int> _customInputIndices() => [
+    for (var i = 0; i < _selections.length; i++)
+      if (_selections[i].contains(_customOptionLabel) &&
+          !(_isOptionalTextOnly(widget.request.questions[i]) &&
+              _customTexts[i].text.isEmpty))
+        i,
   ];
 
   void _changeQuestion(int index) {
@@ -490,434 +500,6 @@ class _ClarificationDockPanelState extends State<ClarificationDockPanel> {
     }
   }
 
-  void _selectFormOption(
-    ClarificationQuestion question,
-    int index,
-    String label,
-  ) {
-    if (widget.busy) return;
-    ClarificationQuestionOption? findOption(String value) {
-      for (final option in question.options) {
-        if (option.label == value) return option;
-      }
-      return null;
-    }
-
-    setState(() {
-      final current = _selections[index];
-      final tapped = findOption(label);
-      if (tapped?.kind == 'skip' || tapped?.kind == 'empty') {
-        _selections[index] = current.contains(label) ? <String>[] : [label];
-        _customTexts[index].clear();
-        return;
-      }
-      if (question.multiSelect == true) {
-        final next = current
-            .where((item) {
-              final kind = findOption(item)?.kind;
-              return kind != 'empty' && kind != 'skip';
-            })
-            .toList(growable: true);
-        if (next.contains(label)) {
-          next.remove(label);
-        } else {
-          next.add(label);
-        }
-        _selections[index] = next;
-        return;
-      }
-      final required = question.form?.required == true;
-      _selections[index] = !required && current.contains(label)
-          ? <String>[]
-          : [label];
-    });
-  }
-
-  Widget _buildFormPanel(BuildContext context) {
-    final colors = ecoColors(context);
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final questions = widget.request.questions;
-    final canSubmit = [
-      for (var i = 0; i < questions.length; i++)
-        isClarificationFormAnswerValid(
-          questions[i],
-          _selections[i],
-          _customTexts[i].text,
-        ),
-    ].every((valid) => valid);
-
-    return SafeArea(
-      top: false,
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final media = MediaQuery.of(context);
-          final availableHeight = math.max(
-            0.0,
-            media.size.height -
-                media.viewInsets.bottom -
-                media.padding.vertical -
-                kToolbarHeight -
-                24,
-          );
-          final maxPanelHeight = math.min(
-            math.min(media.size.height * 0.72, availableHeight),
-            constraints.maxHeight,
-          );
-          return Padding(
-            padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-            child: ConstrainedBox(
-              key: const Key('clarification-dock-panel'),
-              constraints: BoxConstraints(maxHeight: maxPanelHeight),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(24),
-                child: BackdropFilter(
-                  filter: ImageFilter.blur(sigmaX: 22, sigmaY: 22),
-                  child: DecoratedBox(
-                    key: const Key('clarification-dock-surface'),
-                    decoration: BoxDecoration(
-                      color: colors.composerContextBg.withValues(
-                        alpha: isDark ? 0.94 : 0.96,
-                      ),
-                      borderRadius: BorderRadius.circular(24),
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Row(
-                            children: [
-                              Expanded(
-                                child: Text(
-                                  context.l10n.approvalClarificationTitle,
-                                  style: Theme.of(context).textTheme.labelLarge
-                                      ?.copyWith(color: colors.textSecondary),
-                                ),
-                              ),
-                              _ClarificationPageButton(
-                                icon: EcoIcons.close,
-                                tooltip: context.l10n.commonClose,
-                                enabled: !widget.busy,
-                                onPressed: () => widget.onDismiss(),
-                              ),
-                            ],
-                          ),
-                          Flexible(
-                            fit: FlexFit.loose,
-                            child: Scrollbar(
-                              controller: _contentScroll,
-                              child: SingleChildScrollView(
-                                key: const Key('clarification-content-scroll'),
-                                controller: _contentScroll,
-                                keyboardDismissBehavior:
-                                    ScrollViewKeyboardDismissBehavior.onDrag,
-                                padding: const EdgeInsets.only(
-                                  top: 4,
-                                  bottom: 12,
-                                ),
-                                child: Column(
-                                  crossAxisAlignment:
-                                      CrossAxisAlignment.stretch,
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    if (widget.request.contextMessage
-                                            ?.trim()
-                                            .isNotEmpty ==
-                                        true) ...[
-                                      Text(
-                                        widget.request.contextMessage!.trim(),
-                                        key: const Key(
-                                          'clarification-form-context',
-                                        ),
-                                        style: Theme.of(context)
-                                            .textTheme
-                                            .bodySmall
-                                            ?.copyWith(
-                                              color: colors.textSecondary,
-                                              height: 1.45,
-                                            ),
-                                      ),
-                                      const SizedBox(height: 12),
-                                    ],
-                                    for (
-                                      var index = 0;
-                                      index < questions.length;
-                                      index++
-                                    ) ...[
-                                      if (index > 0) const SizedBox(height: 16),
-                                      _buildFormField(
-                                        context,
-                                        questions[index],
-                                        index,
-                                      ),
-                                    ],
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ),
-                          Padding(
-                            padding: const EdgeInsets.only(top: 8),
-                            child: Row(
-                              children: [
-                                OutlinedButton(
-                                  style: OutlinedButton.styleFrom(
-                                    minimumSize: const Size(0, 44),
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 16,
-                                      vertical: 12,
-                                    ),
-                                    shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(14),
-                                    ),
-                                  ),
-                                  onPressed: widget.busy
-                                      ? null
-                                      : () => widget.onDismiss(),
-                                  child: Text(context.l10n.approvalSkip),
-                                ),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  child: FilledButton(
-                                    style: FilledButton.styleFrom(
-                                      minimumSize: const Size(0, 44),
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 16,
-                                        vertical: 12,
-                                      ),
-                                      shape: RoundedRectangleBorder(
-                                        borderRadius: BorderRadius.circular(14),
-                                      ),
-                                    ),
-                                    onPressed: widget.busy || !canSubmit
-                                        ? null
-                                        : () {
-                                            final selections = [
-                                              for (
-                                                var i = 0;
-                                                i < questions.length;
-                                                i++
-                                              )
-                                                if (_customTexts[i]
-                                                    .text
-                                                    .isNotEmpty)
-                                                  [
-                                                    ..._selections[i],
-                                                    _customTexts[i].text,
-                                                  ]
-                                                else
-                                                  [..._selections[i]],
-                                            ];
-                                            final customInputIndices = [
-                                              for (
-                                                var i = 0;
-                                                i < questions.length;
-                                                i++
-                                              )
-                                                if (_customTexts[i]
-                                                    .text
-                                                    .isNotEmpty)
-                                                  i,
-                                            ];
-                                            widget.onSubmit(
-                                              selections,
-                                              customInputIndices:
-                                                  customInputIndices.isNotEmpty
-                                                  ? customInputIndices
-                                                  : null,
-                                            );
-                                          },
-                                    child: widget.busy
-                                        ? SizedBox(
-                                            width: 18,
-                                            height: 18,
-                                            child: CircularProgressIndicator(
-                                              strokeWidth: 2,
-                                              color: colors.onAccent,
-                                            ),
-                                          )
-                                        : Text(
-                                            context.l10n.commonSubmit,
-                                            textAlign: TextAlign.center,
-                                          ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          );
-        },
-      ),
-    );
-  }
-
-  Widget _buildFormField(
-    BuildContext context,
-    ClarificationQuestion question,
-    int index,
-  ) {
-    final colors = ecoColors(context);
-    final form = question.form;
-    if (form == null) return const SizedBox.shrink();
-    final title = question.question.replaceFirst(
-      RegExp(r'^Other(?=\n|$)'),
-      context.l10n.approvalClarificationSupplementalDetails,
-    );
-    final selected = _selections[index];
-    final skipSelected = selected.any((choice) {
-      for (final option in question.options) {
-        if (option.label == choice && option.kind == 'skip') return true;
-      }
-      return false;
-    });
-    final textConfig = form.text;
-    final textLength = _customTexts[index].text.runes.length;
-    final overMaxLength =
-        textConfig?.maxLength != null && textLength > textConfig!.maxLength!;
-
-    return Column(
-      key: ValueKey('clarification-form-field-$index'),
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Text.rich(
-          TextSpan(
-            text: title,
-            children: [
-              if (form.required == true)
-                TextSpan(
-                  text: context.l10n.approvalClarificationRequired,
-                  style: Theme.of(
-                    context,
-                  ).textTheme.labelMedium?.copyWith(color: colors.accentText),
-                ),
-            ],
-          ),
-          key: ValueKey('clarification-question-$index'),
-          style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-            fontSize: 15,
-            fontWeight: FontWeight.w500,
-            height: 1.5,
-            color: colors.textPrimary,
-          ),
-        ),
-        if (question.options.isNotEmpty) ...[
-          const SizedBox(height: 10),
-          Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              for (
-                var optionIndex = 0;
-                optionIndex < question.options.length;
-                optionIndex++
-              ) ...[
-                if (optionIndex > 0) const SizedBox(height: 8),
-                _ClarificationOptionRow(
-                  index: optionIndex,
-                  option: question.options[optionIndex],
-                  label: question.options[optionIndex].kind == 'skip'
-                      ? context.l10n.approvalSkip
-                      : question.options[optionIndex].kind == 'empty'
-                      ? context.l10n.approvalClarificationEmptySelection
-                      : question.options[optionIndex].label,
-                  selected: selected.contains(
-                    question.options[optionIndex].label,
-                  ),
-                  recommended: false,
-                  enabled: !widget.busy,
-                  onTap: () => _selectFormOption(
-                    question,
-                    index,
-                    question.options[optionIndex].label,
-                  ),
-                ),
-              ],
-            ],
-          ),
-        ],
-        if (question.allowCustom == true && textConfig != null) ...[
-          const SizedBox(height: 10),
-          Text.rich(
-            TextSpan(
-              text:
-                  textConfig.label != null &&
-                      textConfig.label!.trim().isNotEmpty &&
-                      textConfig.label!.trim().toLowerCase() != 'other'
-                  ? textConfig.label!.trim()
-                  : context.l10n.approvalClarificationCustomLabel,
-              children: [
-                if (textConfig.required == true)
-                  TextSpan(
-                    text: context.l10n.approvalClarificationRequired,
-                    style: Theme.of(
-                      context,
-                    ).textTheme.labelSmall?.copyWith(color: colors.accentText),
-                  ),
-              ],
-            ),
-            style: Theme.of(
-              context,
-            ).textTheme.labelMedium?.copyWith(color: colors.textSecondary),
-          ),
-          const SizedBox(height: 6),
-          TextField(
-            key: ValueKey('clarification-custom-$index'),
-            controller: _customTexts[index],
-            enabled: !widget.busy && !skipSelected,
-            minLines: 2,
-            maxLines: 6,
-            scrollPadding: const EdgeInsets.all(20),
-            textCapitalization: TextCapitalization.sentences,
-            style: Theme.of(
-              context,
-            ).textTheme.bodyMedium?.copyWith(fontSize: 15, height: 1.5),
-            decoration: InputDecoration(
-              hintText: context.l10n.approvalClarificationCustomHint,
-              filled: true,
-              fillColor: colors.bgInput,
-              contentPadding: const EdgeInsets.all(14),
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(14),
-              ),
-              enabledBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(14),
-                borderSide: BorderSide(
-                  color: overMaxLength ? colors.danger : colors.borderSubtle,
-                ),
-              ),
-              focusedBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(14),
-                borderSide: BorderSide(
-                  color: overMaxLength ? colors.danger : colors.accent,
-                  width: 1.5,
-                ),
-              ),
-            ),
-            onChanged: (_) => setState(() {}),
-          ),
-          if (textConfig.maxLength != null) ...[
-            const SizedBox(height: 4),
-            Text(
-              '$textLength / ${textConfig.maxLength}',
-              textAlign: TextAlign.end,
-              style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                color: overMaxLength ? colors.danger : colors.textMuted,
-              ),
-            ),
-          ],
-        ],
-      ],
-    );
-  }
-
   void _previousQuestion() {
     if (!widget.busy && _questionIndex > 0) {
       _changeQuestion(_questionIndex - 1);
@@ -935,10 +517,17 @@ class _ClarificationDockPanelState extends State<ClarificationDockPanel> {
   @override
   Widget build(BuildContext context) {
     if (widget.request.questions.isEmpty) return const SizedBox.shrink();
-    if (_isForm) return _buildFormPanel(context);
     final colors = ecoColors(context);
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final question = widget.request.questions[_questionIndex];
+    final questionTitle = question.question.replaceFirst(
+      RegExp(r'^Other(?=\n|$)'),
+      context.l10n.approvalClarificationSupplementalDetails,
+    );
+    final textConfig = question.form?.text;
+    final textLength = _customTexts[_questionIndex].text.runes.length;
+    final overMaxLength =
+        textConfig?.maxLength != null && textLength > textConfig!.maxLength!;
     // A text-only question already has an editor; do not spend its limited
     // keyboard viewport on a redundant "Other" option.
     final textOnly = question.options.isEmpty;
@@ -1060,7 +649,7 @@ class _ClarificationDockPanelState extends State<ClarificationDockPanel> {
                                       const SizedBox(height: 6),
                                     ],
                                     Text(
-                                      question.question,
+                                      questionTitle,
                                       key: ValueKey(
                                         'clarification-question-$_questionIndex',
                                       ),
@@ -1098,6 +687,12 @@ class _ClarificationDockPanelState extends State<ClarificationDockPanel> {
                                                   ? context
                                                         .l10n
                                                         .approvalClarificationCustomLabel
+                                                  : options[index].kind == 'skip'
+                                                  ? context.l10n.approvalSkip
+                                                  : options[index].kind == 'empty'
+                                                  ? context
+                                                        .l10n
+                                                        .approvalClarificationEmptySelection
                                                   : _formatOptionLabel(
                                                       options[index].label,
                                                     ),
@@ -1160,7 +755,9 @@ class _ClarificationDockPanelState extends State<ClarificationDockPanel> {
                                               14,
                                             ),
                                             borderSide: BorderSide(
-                                              color: colors.borderSubtle,
+                                              color: overMaxLength
+                                                  ? colors.danger
+                                                  : colors.borderSubtle,
                                             ),
                                           ),
                                           focusedBorder: OutlineInputBorder(
@@ -1168,13 +765,30 @@ class _ClarificationDockPanelState extends State<ClarificationDockPanel> {
                                               14,
                                             ),
                                             borderSide: BorderSide(
-                                              color: colors.accent,
+                                              color: overMaxLength
+                                                  ? colors.danger
+                                                  : colors.accent,
                                               width: 1.5,
                                             ),
                                           ),
                                         ),
                                         onChanged: (_) => setState(() {}),
                                       ),
+                                      if (textConfig?.maxLength != null) ...[
+                                        const SizedBox(height: 4),
+                                        Text(
+                                          '$textLength / ${textConfig!.maxLength}',
+                                          textAlign: TextAlign.end,
+                                          style: Theme.of(context)
+                                              .textTheme
+                                              .labelSmall
+                                              ?.copyWith(
+                                                color: overMaxLength
+                                                    ? colors.danger
+                                                    : colors.textMuted,
+                                              ),
+                                        ),
+                                      ],
                                     ],
                                   ],
                                 ),
@@ -1227,13 +841,8 @@ class _ClarificationDockPanelState extends State<ClarificationDockPanel> {
                                         : isLast
                                         ? () => widget.onSubmit(
                                             _answers(),
-                                            customInputIndices: [
-                                              for (var i = 0; i < total; i++)
-                                                if (_selections[i].contains(
-                                                  _customOptionLabel,
-                                                ))
-                                                  i,
-                                            ],
+                                            customInputIndices:
+                                                _customInputIndices(),
                                           )
                                         : _nextQuestion,
                                     child: widget.busy

@@ -41,6 +41,7 @@ export function registerPendingClarification(
     questions: ClarificationRequest["questions"];
     delivery?: ClarificationRequest["delivery"];
     presentation?: ClarificationRequest["presentation"];
+    declineOnDismiss?: ClarificationRequest["declineOnDismiss"];
     contextMessage?: ClarificationRequest["contextMessage"];
     blocking?: boolean;
     validate?: (answers: ClarificationAnswers) => void;
@@ -64,6 +65,7 @@ export function registerPendingClarification(
       questions: parsed.questions,
       ...(parsed.delivery ? { delivery: parsed.delivery } : {}),
       ...(parsed.presentation ? { presentation: parsed.presentation } : {}),
+      ...(parsed.declineOnDismiss ? { declineOnDismiss: parsed.declineOnDismiss } : {}),
       ...(parsed.contextMessage ? { contextMessage: parsed.contextMessage } : {}),
     },
     blocking: parsed.blocking ?? true,
@@ -152,7 +154,7 @@ export function cancelClarificationsForThread(threadId: string, reason: string):
 }
 
 export function buildIgnoredClarificationAnswers(request: ClarificationRequest): ClarificationAnswers {
-  if (request.presentation === "form") {
+  if (request.declineOnDismiss === true || request.presentation === "form") {
     return { toolUseId: request.toolUseId, selections: [], dismissed: true };
   }
   const skipped = "忽略 — 请根据代码与常见做法推进，并在计划中写明假设";

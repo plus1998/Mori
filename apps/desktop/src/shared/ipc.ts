@@ -2779,6 +2779,7 @@ export interface ClarificationRequest {
   threadId: string;
   questions: ClarificationQuestion[];
   presentation?: "form";
+  declineOnDismiss?: boolean;
   contextMessage?: string;
   /**
    * Codex 0.153+ async user input: turn continues while Eco shows the panel.

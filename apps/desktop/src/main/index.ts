@@ -14072,9 +14072,10 @@ function acpRuntimeOrchestrationDeps(): import("./acp-runtime-run").AcpRuntimeOr
     resolveAcpElicitationHandler: ({ threadId }) =>
       createAcpElicitationHandler(threadId, {
         updateThreadRunning: () => updateThread(threadId, { status: "running", message: "" }),
-        emit: (type, message, clarification, toolStatus) => emitThreadEvent(threadId, type, message, "main", false, {
+        emit: (type, message, clarification, toolStatus, answers) => emitThreadEvent(threadId, type, message, "main", false, {
           ...(type === "clarification.requested" ? { clarification } : {}),
           tool: buildClarificationToolMetadata(clarification.toolUseId, toolStatus),
+          ...(answers ? { metadata: { clarificationAnswers: answers } } : {}),
         }),
       }),
     resolveAcpPermissionHandler: ({ threadId, workspacePath, signal }) => {
