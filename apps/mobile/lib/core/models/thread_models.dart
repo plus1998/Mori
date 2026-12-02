@@ -1987,6 +1987,8 @@ class ModelProviderView {
     required this.name,
     required this.defaultModel,
     required this.enabled,
+    this.authMethod,
+    this.hasApiKey = false,
   });
 
   factory ModelProviderView.fromJson(Map<String, dynamic> json) =>
@@ -1995,12 +1997,16 @@ class ModelProviderView {
         name: json['name'] as String? ?? '',
         defaultModel: json['defaultModel'] as String? ?? '',
         enabled: json['enabled'] as bool? ?? false,
+        authMethod: json['authMethod'] as String?,
+        hasApiKey: json['hasApiKey'] == true,
       );
 
   final String id;
   final String name;
   final String defaultModel;
   final bool enabled;
+  final String? authMethod;
+  final bool hasApiKey;
 }
 
 class CandidateModelView {

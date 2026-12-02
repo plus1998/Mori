@@ -21,6 +21,43 @@ OrchestrationModelRef? resolveThreadMainModel(ThreadRuntimeConfig config) {
   );
 }
 
+ThreadRuntimeConfig clearIncompatibleDraftMainModel(
+  ThreadRuntimeConfig config, {
+  required String coreKind,
+  required ModelSettingsSnapshot? settings,
+}) {
+  if (coreKind != 'claude' && coreKind != 'pi') return config;
+  final selection = config.orchestrationSelection;
+  final configId = selection?.mainAgentConfigId;
+  final model =
+      resolveThreadMainModel(config) ??
+      settings?.mainAgentConfigs
+          .where((agent) => agent.id == configId)
+          .firstOrNull
+          ?.modelRef;
+  if (model?.providerId != 'openai' &&
+      !(model == null && configId == '__openai_official__')) {
+    return config;
+  }
+  final provider = settings?.providers
+      .where((entry) => entry.id == 'openai')
+      .firstOrNull;
+  if (provider != null &&
+      (provider.authMethod != 'auth_json' || provider.hasApiKey)) {
+    return config;
+  }
+  return config.copyWith(
+    orchestrationSelection: OrchestrationSelection(
+      mainAgentConfigId: '',
+      mainPrompt:
+          selection?.mainPrompt ?? const BuiltinMainAgentPromptSelection(),
+      subagents: selection?.subagents ?? const NoneSubagentSelection(),
+    ),
+    clearOrchestrationSnapshot: true,
+    clearMainAgentModelOverride: true,
+  );
+}
+
 OrchestrationResourceLookup orchestrationResourceLookupFromSettings(
   ModelSettingsSnapshot settings,
 ) {

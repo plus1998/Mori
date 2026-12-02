@@ -107,6 +107,7 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
   String? _acpAgentId;
   String? _runtimeConfigScope;
   int _landingConfigEpoch = 0;
+  Future<void> _defaultHarnessSave = Future.value();
   String? _editingFollowUpId;
   String? _followUpCancelBusyId;
   String? _followUpToTodoBusyId;
@@ -821,7 +822,6 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
                                     runtimeConfig: runtimeConfig,
                                     threadId: widget.threadId,
                                     canEdit: !_planActionBusy,
-                                    coreKind: thread?.coreKind,
                                     acpAgentId: thread?.acpAgentId,
                                     onChanged: (config) =>
                                         ref
@@ -1150,7 +1150,6 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
                             workspacePath: workspacePath,
                             coreKind: _coreKind,
                             acpAgentId: _coreKind == 'acp' ? _acpAgentId : null,
-                            onCoreKindChanged: _handleLandingCoreKindChanged,
                             onHarnessChanged: _handleLandingHarnessChanged,
                             onPickImage: _pickImage,
                             onPickFile: _pickFile,
@@ -1240,6 +1239,7 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
       desktopId: currentDesktopId,
       workspacePath: workspacePath ?? '',
       coreKind: _coreKind,
+      modelSettings: modelSettings,
     );
     if (!mounted || epoch != _landingConfigEpoch) return;
     ref.read(runtimeConfigProvider.notifier).state = restored;
@@ -1264,9 +1264,11 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
     required String? desktopId,
     required String workspacePath,
     required String coreKind,
+    required ModelSettingsSnapshot? modelSettings,
   }) async {
+    var restored = defaults;
     try {
-      return await ComposerModelPreferenceScope(
+      restored = await ComposerModelPreferenceScope(
         desktopId: desktopId ?? '',
         workspacePath: workspacePath,
         coreKind: coreKind,
@@ -1277,14 +1279,15 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
           context,
         ).showSnackBar(SnackBar(content: Text(error.toString())));
       }
-      return defaults;
     }
+    return clearIncompatibleDraftMainModel(
+      restored,
+      coreKind: coreKind,
+      settings: modelSettings,
+    );
   }
 
-  Future<void> _handleLandingCoreKindChanged(String coreKind) =>
-      _handleLandingHarnessChanged(coreKind, null);
-
-  Future<void> _handleLandingHarnessChanged(
+  Future<ThreadRuntimeConfigInput?> _handleLandingHarnessChanged(
     String coreKind,
     String? acpAgentId,
   ) async {
@@ -1312,7 +1315,7 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
           : (workflowAccountId != null && workflowAccountId.isNotEmpty)
           ? workflowAccountId
           : await _resolveFirstConnectedAntigravityAccountId();
-      if (!mounted || epoch != _landingConfigEpoch) return;
+      if (!mounted || epoch != _landingConfigEpoch) return null;
     }
     final keepAntigravitySelection =
         antigravityAccountId != null &&
@@ -1353,8 +1356,9 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
       desktopId: ref.read(selectedDesktopIdProvider),
       workspacePath: workspacePath ?? '',
       coreKind: coreKind,
+      modelSettings: modelSettings,
     );
-    if (!mounted || epoch != _landingConfigEpoch) return;
+    if (!mounted || epoch != _landingConfigEpoch) return null;
     ref.read(runtimeConfigProvider.notifier).state = restored;
     setState(() {
       _coreKind = coreKind;
@@ -1369,13 +1373,26 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
             : null,
       ),
     );
+    return restored;
   }
 
   Future<void> _saveDefaultHarness(
     String coreKind, {
     String? acpAgentId,
     String? antigravityAccountId,
-  }) async {
+  }) {
+    final desktopId = ref.read(selectedDesktopIdProvider);
+    return _defaultHarnessSave = _defaultHarnessSave.then((_) async {
+      if (!mounted || ref.read(selectedDesktopIdProvider) != desktopId) return;
+      await _persistDefaultHarness(coreKind, acpAgentId, antigravityAccountId);
+    });
+  }
+
+  Future<void> _persistDefaultHarness(
+    String coreKind,
+    String? acpAgentId,
+    String? antigravityAccountId,
+  ) async {
     final rpc = ref.read(desktopRpcProvider);
     final workflow = ref.read(workflowSettingsProvider).valueOrNull;
     if (rpc == null || workflow == null) return;
@@ -1400,7 +1417,9 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
           integrationsEnabled: workflow.integrationsEnabled,
         ),
       );
-      ref.invalidate(workflowSettingsProvider);
+      if (mounted && ref.read(desktopRpcProvider) == rpc) {
+        ref.invalidate(workflowSettingsProvider);
+      }
     } catch (_) {
       // The local selection still applies to this new thread.
     }
