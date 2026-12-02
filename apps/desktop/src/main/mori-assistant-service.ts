@@ -1,6 +1,7 @@
 import { requiresBrowserOpenApproval, type BrowserSettingsSnapshot } from "../shared/browser";
 import { agentBrowserCoreToolsCatalog } from "./agent-browser-core-tools";
 import { isCoreKind, type CoreKind } from "@eco/runtime/core-runtime";
+import { isCodexTurnSteerFailed } from "@eco/runtime/codex-turn-steer";
 import { randomUUID } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import path from "node:path";
@@ -8,6 +9,7 @@ import { codexAccountIdForThread, withCodexLoginAccount } from "../shared/codex-
 import { resolveMainAgentModelOverrideForProvider } from "../shared/thread-runtime-config";
 import type { ConversationEventType, ConversationMessage } from "@eco/shared";
 import type { PromptImageAttachment, ThreadRuntimeConfig, ThreadSummary } from "../shared/ipc";
+import { sshBookmarkEndpointLabel, type SshBookmarkPublic } from "../shared/ssh-bookmarks";
 import type {
   MoriAssistantPendingInput,
   MoriAssistantSettings,
@@ -101,6 +103,11 @@ export const MORI_ASSISTANT_TOOLS: AssistantTool[] = [
     ["path", "prompt"],
   ),
   tool("mori_list_projects", "列出桌面项目的名称和绝对路径，包括已导入但还没有工作会话的项目。", {}),
+  tool(
+    "mori_list_ssh_bookmarks",
+    "列出 Mori 中已保存的 SSH 书签，返回名称、地址、端口、用户名、认证方式、私钥路径和附加参数；绝不包含密码或私钥内容。可选 query 按名称/主机/用户名过滤。",
+    { query: { type: "string", maxLength: 200 } },
+  ),
   tool(
     "mori_run_project_bash",
     "在 mori_list_projects 返回的项目目录直接执行一条非交互 Bash 命令，返回退出码和输出。适用于用户要求直接读文件、检查 Git 或运行本地项目命令。命令可写入项目目录，网络不可用。",
@@ -200,6 +207,7 @@ export interface MoriAssistantDeps {
   onUsage?(record: AccountUsageRecord, aggregate: boolean): void;
   currentProject(): string | undefined;
   desktopProjects?(): readonly { path: string; name: string }[] | undefined;
+  sshBookmarks?(): readonly SshBookmarkPublic[];
   computerUse: MoriComputerUseAccess;
   skills: MoriAssistantSkillsDeps;
   browserSettings?: () => BrowserSettingsSnapshot;
@@ -209,6 +217,31 @@ export interface MoriAssistantDeps {
   changed(): void;
   settingsChanged(settings: MoriAssistantSettings): Promise<void>;
   hasPendingTaskInput?(threadId: string): boolean;
+}
+
+export type MoriAssistantWechatSteerResult =
+  | { status: "steered"; runId: string; completion: Promise<void>; beforeAnswerIds: ReadonlySet<string> }
+  | { status: "duplicate" }
+  | { status: "not_steerable"; reason: string }
+  | { status: "delivery_unknown"; reason: string };
+
+export interface MoriAssistantWechatReply {
+  runId: string;
+  reply: string;
+  unconfirmedSteerCommandIds: string[];
+}
+
+interface AssistantSteeredEntry {
+  commandId: string;
+  threadId: string;
+  runId: string;
+  messageId: string;
+  consumed: boolean;
+}
+
+interface AssistantRunOutcome {
+  answers: Array<{ id: string; body: string; interrupted: boolean }>;
+  unconfirmedSteerCommandIds: string[];
 }
 
 export class MoriAssistantService {
@@ -228,9 +261,19 @@ export class MoriAssistantService {
   private pendingInput: MoriAssistantPendingInput | undefined;
   private pendingAnswer: { resolve(answer: string): void; reject(error: Error): void } | undefined;
   private liveMessages = new Map<string, ConversationMessage>();
+  private readonly interruptedLiveMessageIds = new Set<string>();
   private toolExecuted = false;
   private runId: string | undefined;
   private runAbort: AbortController | undefined;
+  private activeRunCompletion: Promise<void> | undefined;
+  private activeRunSteerable = false;
+  private activeTurnReady: Promise<void> | undefined;
+  private resolveActiveTurnReady: (() => void) | undefined;
+  private activeSteeredCount = 0;
+  private readonly activeSteeredMessages = new Map<string, AssistantSteeredEntry>();
+  private readonly steerFallbackMessageIds = new Set<string>();
+  private readonly runOutcomes = new Map<string, AssistantRunOutcome>();
+  private steerQueue: Promise<void> = Promise.resolve();
   private pendingSends = 0;
   private sendQueue: Promise<void> = Promise.resolve();
   private emitTimer: ReturnType<typeof setTimeout> | undefined;
@@ -513,6 +556,190 @@ export class MoriAssistantService {
     await accepted.completion;
   }
 
+  private recordRunOutcome(runId: string, outcome: AssistantRunOutcome): void {
+    this.runOutcomes.set(runId, outcome);
+    while (this.runOutcomes.size > 32) {
+      const oldest = this.runOutcomes.keys().next().value;
+      if (oldest === undefined) break;
+      this.runOutcomes.delete(oldest);
+    }
+  }
+
+  private formatRunReply(runId: string, excludeIds?: ReadonlySet<string>): MoriAssistantWechatReply {
+    const outcome = this.runOutcomes.get(runId);
+    const answers = outcome?.answers ?? [];
+    const usable = answers.filter((item) => !item.interrupted && item.body.trim());
+    const afterSteer = excludeIds ? usable.filter((item) => !excludeIds.has(item.id)) : usable;
+    const chosen = afterSteer.length ? afterSteer : usable;
+    return {
+      runId,
+      reply: chosen.map((item) => item.body).join("\n\n"),
+      unconfirmedSteerCommandIds: [...(outcome?.unconfirmedSteerCommandIds ?? [])],
+    };
+  }
+
+  async sendWechat(
+    value: unknown,
+    commandId: string,
+    images: readonly PersistedPromptImage[] = [],
+  ): Promise<MoriAssistantWechatReply> {
+    const steered = await this.trySteerWechat(value, commandId, images);
+    if (steered.status === "steered") {
+      await steered.completion;
+      const result = this.formatRunReply(steered.runId, steered.beforeAnswerIds);
+      if (result.unconfirmedSteerCommandIds.includes(commandId)) {
+        throw new Error("这条中途发送的消息在上一轮结束前未被模型确认接收，请检查结果后重新发送。");
+      }
+      return {
+        ...result,
+        unconfirmedSteerCommandIds: result.unconfirmedSteerCommandIds.filter((id) => id !== commandId),
+      };
+    }
+    if (steered.status === "delivery_unknown") {
+      throw new Error(`中途发送状态未确认，为避免重复执行未自动重试：${steered.reason}`);
+    }
+    if (steered.status === "duplicate") {
+      return this.formatRunReply(`mori-run-${commandId}`);
+    }
+    const accepted = await this.enqueue(value, "wechat", commandId, undefined, undefined, images);
+    await accepted.completion;
+    return this.formatRunReply(`mori-run-${commandId}`);
+  }
+
+  trySteerWechat(
+    value: unknown,
+    commandId: string,
+    images: readonly PersistedPromptImage[] = [],
+  ): Promise<MoriAssistantWechatSteerResult> {
+    const work = this.steerQueue.then(() => this.trySteerWechatOnce(value, commandId, images));
+    this.steerQueue = work.then(
+      () => {},
+      () => {},
+    );
+    return work;
+  }
+
+  private canSteerTarget(threadId: string | undefined): boolean {
+    return Boolean(
+      threadId &&
+      this.activeThreadId === threadId &&
+      this.runId &&
+      this.activeRunSteerable &&
+      !this.pendingInput &&
+      !this.stopped &&
+      !this.closed,
+    );
+  }
+
+  private async trySteerWechatOnce(
+    value: unknown,
+    commandId: string,
+    images: readonly PersistedPromptImage[],
+  ): Promise<MoriAssistantWechatSteerResult> {
+    if (typeof value !== "string" || (!value.trim() && !images.length) || value.length > 100_000)
+      throw new Error("请输入 1–100000 个字符。");
+    if (!this.settings.enabled) throw new Error("请先在助手设置中启用 Mori。");
+    if (this.closed || this.stopped) throw new Error("助手服务已停止。");
+    const targetThreadId = this.store.state.currentThreadId;
+    if (!this.canSteerTarget(targetThreadId)) {
+      return { status: "not_steerable", reason: "当前没有可中途插入的活跃对话。" };
+    }
+    if (!this.runtime?.canSteer && this.activeTurnReady) {
+      await this.activeTurnReady;
+    }
+    if (
+      !this.canSteerTarget(targetThreadId) ||
+      !this.runtime?.canSteer ||
+      this.runtimeThread !== targetThreadId ||
+      !this.runId ||
+      !this.activeRunCompletion
+    ) {
+      return { status: "not_steerable", reason: "当前轮次尚未就绪或已结束。" };
+    }
+    const prompt = value.trim() || "[微信图片]";
+    const prepare = this.prepareQueue.then(() =>
+      this.acceptMessage(prompt, "wechat", commandId, targetThreadId, images),
+    );
+    this.prepareQueue = prepare.then(
+      () => {},
+      () => {},
+    );
+    const accepted = await prepare;
+    if (accepted.duplicate) return { status: "duplicate" };
+    const messageId = `mori-user-${commandId}`;
+    const activeRunId = this.runId;
+    const activeCompletion = this.activeRunCompletion;
+    if (
+      !this.canSteerTarget(accepted.threadId) ||
+      !this.runtime?.canSteer ||
+      this.runtimeThread !== accepted.threadId ||
+      !activeRunId ||
+      !activeCompletion
+    ) {
+      this.steerFallbackMessageIds.add(messageId);
+      return { status: "not_steerable", reason: "当前轮次在消息落盘期间已结束。" };
+    }
+    const beforeAnswerIds = new Set(this.liveMessages.keys());
+    const entry: AssistantSteeredEntry = {
+      commandId,
+      threadId: accepted.threadId,
+      runId: activeRunId,
+      messageId,
+      consumed: false,
+    };
+    this.activeSteeredMessages.set(messageId, entry);
+    try {
+      await this.runtime.steer(
+        prompt,
+        "wechat",
+        images.map((image) => image.path),
+        messageId,
+        messageId,
+      );
+      this.activeSteeredCount += 1;
+      this.activeSource = "wechat";
+      this.activeCommand = commandId;
+      this.activePrompt = this.activePrompt ? `${this.activePrompt}\n${prompt}` : prompt;
+      return { status: "steered", runId: activeRunId, completion: activeCompletion, beforeAnswerIds };
+    } catch (error) {
+      if (entry.consumed) {
+        this.activeSteeredCount += 1;
+        this.activeSource = "wechat";
+        this.activeCommand = commandId;
+        this.activePrompt = this.activePrompt ? `${this.activePrompt}\n${prompt}` : prompt;
+        return { status: "steered", runId: activeRunId, completion: activeCompletion, beforeAnswerIds };
+      }
+      const deliveryUnknown = isCodexTurnSteerFailed(error) ? error.deliveryUnknown : true;
+      const reason = error instanceof Error ? error.message : String(error);
+      if (!deliveryUnknown) {
+        this.activeSteeredMessages.delete(messageId);
+        this.steerFallbackMessageIds.add(messageId);
+        return { status: "not_steerable", reason };
+      }
+      this.activeSteeredMessages.delete(messageId);
+      this.append("message.finalized", accepted.threadId, activeRunId, { status: "cancelled" }, messageId);
+      this.emit();
+      return { status: "delivery_unknown", reason };
+    }
+  }
+
+  private handleItemInterrupted(itemId: string): void {
+    const id = itemId.startsWith("mori-answer-") ? itemId : `mori-answer-${itemId}`;
+    this.interruptedLiveMessageIds.add(id);
+    const existing = this.liveMessages.get(id);
+    if (existing && existing.status === "streaming") {
+      this.persistText(id, existing.body, true);
+    }
+  }
+
+  private handleSteerConsumed(clientUserMessageId: string): void {
+    const entry = this.activeSteeredMessages.get(clientUserMessageId);
+    if (!entry || entry.consumed) return;
+    entry.consumed = true;
+    this.append("message.finalized", entry.threadId, entry.runId, { status: "final" }, entry.messageId);
+    this.emit();
+  }
+
   async enqueue(
     value: unknown,
     source: "desktop" | "wechat" | "task" | "schedule" = "desktop",
@@ -590,9 +817,10 @@ export class MoriAssistantService {
     const messageId = `mori-user-${commandId}`;
     const existing = v2.hasConversation(threadId) ? v2.getMessage(threadId, messageId) : undefined;
     if (existing) {
+      const steerFallback = existing.status === "queued" && this.steerFallbackMessageIds.delete(messageId);
       const restore = source === "schedule" && existing.status === "queued" && !v2.getRun(threadId, `mori-run-${commandId}`);
       if (restore) { this.store.state.sourceByMessage[messageId] = "schedule"; await this.store.save(); }
-      return { threadId, duplicate: !restore };
+      return { threadId, duplicate: !(restore || steerFallback) };
     }
     v2.sendMessage({
       principalId: "mori-assistant",
@@ -629,17 +857,33 @@ export class MoriAssistantService {
     this.activeThreadId = threadId;
     this.activeSchedule = scheduled;
     this.liveMessages.clear();
+    this.interruptedLiveMessageIds.clear();
     this.activeTools.clear();
+    this.activeSteeredMessages.clear();
+    this.activeSteeredCount = 0;
     this.toolExecuted = false;
     this.activeSource = source;
     this.activeCommand = commandId;
     // Authorization parsing excludes quoted data and encoded tool-call arguments.
     this.activePrompt = prompt;
+    this.activeRunSteerable = !scheduled && (source === "desktop" || source === "wechat");
     this.status = "running";
     this.error = undefined;
     this.activity = "正在连接";
     this.runId = runId;
     this.runAbort = new AbortController();
+    let resolveRunCompletion!: () => void;
+    let rejectRunCompletion!: (error: Error) => void;
+    const runCompletion = new Promise<void>((resolve, reject) => {
+      resolveRunCompletion = resolve;
+      rejectRunCompletion = reject;
+    });
+    void runCompletion.catch(() => {});
+    this.activeRunCompletion = runCompletion;
+    const turnReady = new Promise<void>((resolve) => {
+      this.resolveActiveTurnReady = resolve;
+    });
+    this.activeTurnReady = turnReady;
     const start = { conversationId: threadId, turnId: runId, runId, occurredAt: new Date().toISOString() };
     this.deps.conversations.conversationV2().appendBatch([
       {
@@ -651,6 +895,7 @@ export class MoriAssistantService {
     this.emit();
     this.deps.conversations.updateThread(threadId, { status: "running", message: "" });
     const excluded = new Set<string>();
+    let runError: Error | undefined;
     try {
       while (true) {
         let accountId: string | undefined;
@@ -679,7 +924,8 @@ export class MoriAssistantService {
             this.runAbort?.signal.aborted ||
             !/usage_limit_reached|usage limit|quota.*exhaust|exceeded.*quota|额度.*耗尽/i.test(detail) ||
             this.liveMessages.size > 0 ||
-            this.toolExecuted
+            this.toolExecuted ||
+            this.activeSteeredCount > 0
           )
             throw error;
           excluded.add(accountId);
@@ -688,12 +934,33 @@ export class MoriAssistantService {
           this.emit();
         }
       }
-      scheduled?.reply([...this.liveMessages.values()].filter(message => message.role === "assistant").map(message => message.body).join("\n\n"));
+      const unconfirmedSteerCommandIds: string[] = [];
+      for (const entry of this.activeSteeredMessages.values()) {
+        if (!entry.consumed) {
+          unconfirmedSteerCommandIds.push(entry.commandId);
+          this.append("message.finalized", entry.threadId, entry.runId, { status: "cancelled" }, entry.messageId);
+        }
+      }
+      const answers = [...this.liveMessages.values()]
+        .filter((message) => message.role === "assistant")
+        .map((message) => ({
+          id: message.messageId,
+          body: message.body,
+          interrupted: this.interruptedLiveMessageIds.has(message.messageId),
+        }));
+      this.recordRunOutcome(runId, { answers, unconfirmedSteerCommandIds });
+      scheduled?.reply(answers.filter((message) => !message.interrupted).map((message) => message.body).join("\n\n"));
       this.append("run.completed", threadId, runId, { status: "completed" });
       this.deps.conversations.updateThread(threadId, { status: "completed", message: "" });
       this.status = "idle";
     } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
+      runError = error instanceof Error ? error : new Error(String(error));
+      const detail = runError.message;
+      for (const entry of this.activeSteeredMessages.values()) {
+        if (!entry.consumed) {
+          this.append("message.finalized", entry.threadId, entry.runId, { status: "cancelled" }, entry.messageId);
+        }
+      }
       this.error = this.stopped || this.closed ? undefined : detail;
       this.status = this.stopped || this.closed ? "idle" : "error";
       this.append(this.stopped || this.closed ? "run.cancelled" : "run.failed", threadId, runId, {
@@ -710,6 +977,14 @@ export class MoriAssistantService {
       for (const message of this.liveMessages.values()) {
         if (message.status === "streaming") this.persistText(message.messageId, message.body, true);
       }
+      this.resolveActiveTurnReady?.();
+      this.resolveActiveTurnReady = undefined;
+      this.activeTurnReady = undefined;
+      this.activeRunCompletion = undefined;
+      this.activeRunSteerable = false;
+      this.activeSteeredMessages.clear();
+      this.activeSteeredCount = 0;
+      this.interruptedLiveMessageIds.clear();
       this.runAbort?.abort(new Error("Mori 本轮对话已结束。"));
       this.runAbort = undefined;
       this.runId = undefined;
@@ -721,6 +996,8 @@ export class MoriAssistantService {
       this.pendingInput = undefined;
       this.pendingAnswer = undefined;
       this.emit();
+      if (runError) rejectRunCompletion(runError);
+      else resolveRunCompletion();
     }
   }
 
@@ -832,6 +1109,9 @@ export class MoriAssistantService {
       tools: this.deps.callBrowserTool ? [...MORI_ASSISTANT_TOOLS, ...MORI_BROWSER_TOOLS] : MORI_ASSISTANT_TOOLS,
       callTool: (name, args, callId, signal) => this.executeTool(name, args, callId, signal),
       onText: (id, text, final) => this.persistText(id, text, final),
+      onTurnReady: () => this.resolveActiveTurnReady?.(),
+      onItemInterrupted: (itemId) => this.handleItemInterrupted(itemId),
+      onSteerConsumed: (clientUserMessageId) => this.handleSteerConsumed(clientUserMessageId),
       ...(this.deps.onUsage ? { onUsage: this.deps.onUsage } : {}),
       onActivity: (text) => {
         if (this.runId && !this.activeTools.size) this.activity = text;
@@ -884,6 +1164,7 @@ export class MoriAssistantService {
   async cancel(): Promise<void> {
     this.stopped = true;
     this.scheduledActions.cancelQueued();
+    this.resolveActiveTurnReady?.();
     this.runAbort?.abort(new Error("用户停止了助手。"));
     this.pendingAnswer?.reject(new Error("用户停止了助手。"));
     const runtime = this.runtime;
@@ -896,6 +1177,7 @@ export class MoriAssistantService {
     } finally {
       await this.releaseRuntime();
       await this.prepareQueue;
+      await this.steerQueue;
       await this.sendQueue;
       this.stopped = false;
     }
@@ -1156,6 +1438,36 @@ export class MoriAssistantService {
     if (name === "mori_list_projects") {
       const projectDetails = this.projectDetails();
       return { projects: projectDetails.map(project => project.path), projectDetails };
+    }
+    if (name === "mori_list_ssh_bookmarks") {
+      if (!this.deps.sshBookmarks) throw new Error("SSH 书签服务尚未连接。");
+      const query = str("query").toLocaleLowerCase();
+      const bookmarks = this.deps.sshBookmarks()
+        .map((bookmark) => {
+          const endpoint = sshBookmarkEndpointLabel(bookmark);
+          return {
+            id: bookmark.id,
+            name: bookmark.name,
+            endpoint,
+            host: bookmark.host,
+            port: bookmark.port,
+            username: bookmark.username,
+            authType: bookmark.authType,
+            ...(bookmark.authType === "key" && bookmark.keySource ? { keySource: bookmark.keySource } : {}),
+            ...(bookmark.authType === "key" && bookmark.keySource === "path" && bookmark.keyPath
+              ? { keyPath: bookmark.keyPath }
+              : {}),
+            ...(bookmark.extraArgs ? { extraArgs: bookmark.extraArgs } : {}),
+            order: bookmark.order,
+          };
+        })
+        .filter((bookmark) =>
+          !query ||
+          `${bookmark.name} ${bookmark.endpoint} ${bookmark.host} ${bookmark.username}`
+            .toLocaleLowerCase()
+            .includes(query),
+        );
+      return { bookmarks };
     }
     if (name === "mori_run_project_bash") {
       const projectPath = this.taskProjectPath(str("projectPath"));
@@ -1565,11 +1877,13 @@ export class MoriAssistantService {
 
   async close(): Promise<void> {
     this.closed = true;
+    this.resolveActiveTurnReady?.();
     this.runAbort?.abort(new Error("应用正在退出。"));
     if (this.emitTimer) clearTimeout(this.emitTimer);
     this.pendingAnswer?.reject(new Error("应用正在退出。"));
     await this.releaseRuntime();
     await this.prepareQueue;
+    await this.steerQueue;
     await this.sendQueue;
     this.deps.computerUse.close();
     await this.deps.mcp.close();

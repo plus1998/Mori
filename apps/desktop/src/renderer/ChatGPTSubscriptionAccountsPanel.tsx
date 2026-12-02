@@ -1,4 +1,5 @@
 import { AccountUsageHistoryButton } from "./components/AccountUsageHistoryDialog";
+import { CustomSelect } from "./components/CustomSelect";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Copy, ExternalLink, Globe2, KeyRound, MoreHorizontal, Plus, RefreshCw, ShieldCheck, Trash2, UserRound, X } from "lucide-react";
@@ -373,7 +374,7 @@ export function ChatGPTSubscriptionAccountsPanel({
             <div className="settings-modal-body openai-account-modal-body">
               <p className="chatgpt-test-description">{t("settings.chatgptAccounts.testDescription", { name: testDialog.displayName })}</p>
               <div className="chatgpt-test-model-section">
-                <label className="mcp-field"><span className="mcp-field-label">{t("settings.chatgptAccounts.testModel")}</span><select className="mcp-field-input" value={selectedModel} onChange={(event) => { setSelectedModel(event.target.value); setTestResult(undefined); }} disabled={busy || modelsLoading || !models.length} autoFocus><option value="">{modelsLoading ? t("settings.chatgptAccounts.fetchingModels") : t("settings.chatgptAccounts.chooseModel")}</option>{models.map((model) => <option key={model.id} value={model.id}>{model.displayName || model.id}</option>)}</select></label>
+                <label className="mcp-field"><span className="mcp-field-label">{t("settings.chatgptAccounts.testModel")}</span><CustomSelect className="mcp-field-input" value={selectedModel} onChange={(event) => { setSelectedModel(event.target.value); setTestResult(undefined); }} disabled={busy || modelsLoading || !models.length} autoFocus><option value="">{modelsLoading ? t("settings.chatgptAccounts.fetchingModels") : t("settings.chatgptAccounts.chooseModel")}</option>{models.map((model) => <option key={model.id} value={model.id}>{model.displayName || model.id}</option>)}</CustomSelect></label>
                 <button type="button" className="chatgpt-inline-link chatgpt-test-refresh-link" disabled={busy || modelsLoading} onClick={() => void loadAccountModels(testDialog.accountId, true)}><RefreshCw size={13} />{t("settings.chatgptAccounts.refetchModels")}</button>
               </div>
               {modelsError ? <p className="chatgpt-notice is-error" role="alert">{modelsError}</p> : null}

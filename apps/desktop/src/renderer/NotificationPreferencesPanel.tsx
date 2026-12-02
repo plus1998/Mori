@@ -1,6 +1,6 @@
+import { CustomSelect } from "./components/CustomSelect";
 import { SettingsGroup, SettingsRow } from "./components/SettingsRow";
 import { Switch } from "./components/Switch";
-import { ChevronDown } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { BASH_REVIEW_MODES, type BashReviewMode, isBashReviewMode } from "../shared/bash-review-ui";
@@ -104,8 +104,9 @@ export function NotificationPreferencesPanel({
             stackControlOnNarrow
             control={(controlProps) => (
               <span className="notification-settings-select">
-                <select
+                <CustomSelect
                   {...controlProps}
+                  menuAlign="end"
                   value={localePreference}
                   onChange={(event) => {
                     const next = event.target.value as AppLocalePreference;
@@ -120,8 +121,7 @@ export function NotificationPreferencesPanel({
                       {localeLabel(id)}
                     </option>
                   ))}
-                </select>
-                <ChevronDown size={14} aria-hidden />
+                </CustomSelect>
               </span>
             )}
           />
@@ -136,8 +136,9 @@ export function NotificationPreferencesPanel({
             stackControlOnNarrow
             control={(controlProps) => (
               <span className="notification-settings-select">
-                <select
+                <CustomSelect
                   {...controlProps}
+                  menuAlign="end"
                   value={followUpDeliveryMode}
                   disabled={followUpBusy}
                   onChange={(event) => {
@@ -155,8 +156,7 @@ export function NotificationPreferencesPanel({
                       {t(`settings.followUpDelivery.${mode}`)}
                     </option>
                   ))}
-                </select>
-                <ChevronDown size={14} aria-hidden />
+                </CustomSelect>
               </span>
             )}
           />
@@ -167,9 +167,10 @@ export function NotificationPreferencesPanel({
             stackControlOnNarrow
             control={(controlProps) => (
               <span className="notification-settings-select">
-                <select
+                <CustomSelect
                   key={bashReviewSelectKey}
                   {...controlProps}
+                  menuAlign="end"
                   value={defaultBashReviewMode}
                   disabled={bashReviewBusy}
                   onChange={(event) => {
@@ -194,8 +195,7 @@ export function NotificationPreferencesPanel({
                       )}
                     </option>
                   ))}
-                </select>
-                <ChevronDown size={14} aria-hidden />
+                </CustomSelect>
               </span>
             )}
           />
@@ -216,8 +216,9 @@ export function NotificationPreferencesPanel({
             stackControlOnNarrow
             control={(controlProps) => (
               <span className="notification-settings-select">
-                <select
+                <CustomSelect
                   {...controlProps}
+                  menuAlign="end"
                   value={settings.turnCompletion}
                   disabled={busy}
                   onChange={(event) => {
@@ -233,8 +234,7 @@ export function NotificationPreferencesPanel({
                       {t(`settings.notifications.turnCompletion.${mode}`)}
                     </option>
                   ))}
-                </select>
-                <ChevronDown size={14} aria-hidden />
+                </CustomSelect>
               </span>
             )}
           />
@@ -302,8 +302,9 @@ export function NotificationPreferencesPanel({
             stackControlOnNarrow
             control={(controlProps) => (
               <span className="notification-settings-select">
-                <select
+                <CustomSelect
                   {...controlProps}
+                  menuAlign="end"
                   value={tokenSpeedMode}
                   onChange={(event) => {
                     const mode = event.target.value as TokenSpeedDisplayMode;
@@ -317,8 +318,7 @@ export function NotificationPreferencesPanel({
                       {t(`settings.tokenSpeed.${mode}`)}
                     </option>
                   ))}
-                </select>
-                <ChevronDown size={14} aria-hidden />
+                </CustomSelect>
               </span>
             )}
           />
@@ -329,8 +329,9 @@ export function NotificationPreferencesPanel({
             stackControlOnNarrow
             control={(controlProps) => (
               <span className="notification-settings-select">
-                <select
+                <CustomSelect
                   {...controlProps}
+                  menuAlign="end"
                   value={thinkingDisplayMode}
                   onChange={(event) => {
                     const mode = event.target.value as ThinkingDisplayMode;
@@ -344,8 +345,7 @@ export function NotificationPreferencesPanel({
                       {t(`settings.thinkingContentDefault.${mode}`)}
                     </option>
                   ))}
-                </select>
-                <ChevronDown size={14} aria-hidden />
+                </CustomSelect>
               </span>
             )}
           />

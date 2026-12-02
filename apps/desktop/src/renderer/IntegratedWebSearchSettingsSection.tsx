@@ -2,7 +2,7 @@ import { SettingsGroup, SettingsRow } from "./components/SettingsRow";
 import "./capability-settings.css";
 import { SettingsInput, SettingsButton, SettingsSelect } from "./components/SettingsControls";
 import { Switch } from "./components/Switch";
-import { ChevronDown, LinkIcon, LoaderCircle, Search } from "lucide-react";
+import { LinkIcon, LoaderCircle, Search } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { WEB_SEARCH_APPROVAL_MODES, type WebSearchApprovalMode } from "../shared/integrated-web-search";
@@ -336,12 +336,6 @@ export function IntegratedWebSearchSettingsSection({
                     </option>
                   ))}
                 </SettingsSelect>
-                <ChevronDown
-                  size={14}
-                  strokeWidth={2}
-                  aria-hidden
-                  className="browser-settings-select-chevron"
-                />
               </label>
             )}
           />

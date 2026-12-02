@@ -4,6 +4,12 @@ import fs from "node:fs/promises";
 import { parseCodexThreadTokenUsage } from "@eco/runtime";
 import { CodexAppServerClient } from "@eco/runtime/codex-app-server-client";
 import {
+  CodexTurnSteerFailed,
+  steerCodexTurn,
+  type CodexTurnSteerResult,
+  type CodexTurnSteerUserInput,
+} from "@eco/runtime/codex-turn-steer";
+import {
   buildCodexGatewayModelAlias,
   buildCodexGatewayProviderTomlLines,
   buildCodexModelProviderSlug,
@@ -54,6 +60,9 @@ export interface AssistantRuntimeDeps {
   onText(itemId: string, text: string, final: boolean): void;
   onActivity(text: string): void;
   onUsage?(record: AccountUsageRecord, aggregate: boolean): void;
+  onTurnReady?(turnId: string): void;
+  onItemInterrupted?(itemId: string): void;
+  onSteerConsumed?(clientUserMessageId: string): void;
 }
 
 export interface AssistantCustomProviderRoute {
@@ -67,7 +76,7 @@ function isTaskTool(tool: AssistantTool): boolean {
   return (
     MORI_TODO_TOOLS.some((todoTool) => todoTool.name === tool.name) ||
     ["mori_start_task", "mori_send_to_task", "mori_read_thread_errors", "mori_send_wechat",
-      "mori_list_projects", "mori_run_project_bash", "mori_set_thread_account",
+      "mori_list_projects", "mori_list_ssh_bookmarks", "mori_run_project_bash", "mori_set_thread_account",
       ...MORI_SKILL_TOOL_NAMES].includes(tool.name)
   );
 }
@@ -91,8 +100,12 @@ export class MoriAssistantRuntime {
   private accessToken: string | undefined;
   private threadId: string | undefined;
   private turnId: string | undefined;
+  private notifiedTurnId: string | undefined;
   private completion: { resolve(): void; reject(error: Error): void } | undefined;
   private readonly text = new Map<string, string>();
+  private readonly streamingItemIds = new Set<string>();
+  private readonly interruptedItemIds = new Set<string>();
+  private readonly consumedSteerIds = new Set<string>();
   private startPromise: Promise<void> | undefined;
   private closing = false;
   private readonly usage = new CodexAccountUsageTracker();
@@ -311,7 +324,7 @@ export class MoriAssistantRuntime {
       cwd: this.deps.cwd,
       approvalPolicy: "untrusted",
       sandbox: "read-only",
-      baseInstructions: `你是 ${settings.name}，Mori 桌面助手。通过 mori_ 开头的工具管理桌面端项目、待办、会话、任务、供应商、模型和定时任务。可以通过 mori_computer MCP 工具直接读取和操作用户的本机应用。\n${settings.instructions}\n用户要求直接检查项目、读取项目文件或运行本地命令时，从 mori_tasks MCP 的 mori_list_projects 获取项目绝对路径，再用 mori_run_project_bash 执行。用户要求交给 Agent 时使用 mori_start_task。根据工具退出码或任务状态如实回复。没有配置长期记忆，不得声称记住了跨会话信息。`,
+      baseInstructions: `你是 ${settings.name}，Mori 桌面助手。通过 mori_ 开头的工具管理桌面端项目、SSH 书签、待办、会话、任务、供应商、模型和定时任务。可以通过 mori_computer MCP 工具直接读取和操作用户的本机应用。\n${settings.instructions}\n用户要求直接检查项目、读取项目文件或运行本地命令时，从 mori_tasks MCP 的 mori_list_projects 获取项目绝对路径，再用 mori_run_project_bash 执行。用户查询已保存的 SSH 服务器/书签时，调用 mori_tasks MCP 的 mori_list_ssh_bookmarks（仅返回地址、端口、用户名、认证方式等公开信息，不包含密码或私钥内容）。用户要求交给 Agent 时使用 mori_start_task。根据工具退出码或任务状态如实回复。没有配置长期记忆，不得声称记住了跨会话信息。`,
       developerInstructions:
         MORI_MODEL_MANAGEMENT_INSTRUCTIONS + "\n" + MORI_ACCOUNT_SELECTION_INSTRUCTIONS + "\n" + MORI_SCHEDULING_INSTRUCTIONS + "\n" +
         (this.browserConfig ? "用户要求操作网页时优先使用 mori_browser。它与用户共用 Mori 浏览器和已有登录状态。先用 agent_browser_tab_list 查找目标标签页，或用 agent_browser_tab_new 打开网址。使用实际返回的 tabId 操作页面。需要用户登录或验证时明确说明在哪个页面等待，并等用户继续。\n" : "") +
@@ -385,6 +398,60 @@ export class MoriAssistantRuntime {
     }
   }
 
+  get canSteer(): boolean {
+    return Boolean(this.client && this.threadId && this.turnId && this.completion && !this.closing);
+  }
+
+  private buildTurnInput(
+    text: string,
+    source: MoriAssistantState["sourceByMessage"][string],
+    imagePaths: string[],
+    messageId?: string,
+  ): CodexTurnSteerUserInput[] {
+    return [
+      { type: "text", text },
+      ...imagePaths.map((path) => ({ type: "localImage" as const, path })),
+      {
+        type: "text",
+        text: source === "wechat"
+          ? "[Mori 本轮通道上下文] 当前请求来自微信。可使用 mori_send_wechat 直接向用户回复文字或图片，无需再次索要微信发送授权；创建工作任务时可设置 notifyWechat=true 将结果回复微信。只有发送成功后才能确认已发送。"
+          : `[Mori 本轮通道上下文] 当前请求来源：${source}。本轮使用微信发送能力须用户明确要求微信通知，不能沿用历史轮次的微信来源。`,
+      },
+      ...(imagePaths.length ? [{
+        type: "text" as const,
+        text: `[Mori 图片] 本条消息的图片已附上。${JSON.stringify({ wechatImageMessageId: messageId })}。用户要求把图片交给工作 Agent 时，把这个 ID 传给 mori_start_task 或 mori_send_to_task，由 Mori 转交原图。只有图片且会话里尚无任务说明时，先询问用户想如何处理。`,
+      }] : []),
+    ];
+  }
+
+  private markTurnReady(turnId: string): void {
+    const normalized = turnId.trim();
+    if (!normalized || !this.completion) return;
+    this.turnId = normalized;
+    if (this.notifiedTurnId !== normalized) {
+      this.notifiedTurnId = normalized;
+      this.deps.onTurnReady?.(normalized);
+    }
+  }
+
+  async steer(
+    text: string,
+    source: MoriAssistantState["sourceByMessage"][string] = "wechat",
+    imagePaths: string[] = [],
+    messageId?: string,
+    clientUserMessageId?: string,
+  ): Promise<CodexTurnSteerResult> {
+    if (!this.client || !this.threadId || !this.turnId || !this.completion || this.closing) {
+      throw new CodexTurnSteerFailed("助手当前没有可中途插入的活跃轮次。", false);
+    }
+    return steerCodexTurn(this.client, {
+      threadId: this.threadId,
+      turnId: this.turnId,
+      input: this.buildTurnInput(text, source, imagePaths, messageId),
+      ...(clientUserMessageId ? { clientUserMessageId } : {}),
+    });
+  }
+
   async send(
     text: string,
     settings: MoriAssistantSettings,
@@ -395,6 +462,10 @@ export class MoriAssistantRuntime {
     if (!this.client || !this.threadId) throw new Error("助手会话尚未建立。");
     if (this.completion) throw new Error("助手正在回复，请等待或停止后再发送。");
     this.text.clear();
+    this.streamingItemIds.clear();
+    this.interruptedItemIds.clear();
+    this.consumedSteerIds.clear();
+    this.notifiedTurnId = undefined;
     this.model = settings.model;
     let resolve!: () => void;
     let reject!: (error: Error) => void;
@@ -415,33 +486,21 @@ export class MoriAssistantRuntime {
           threadId: this.threadId,
           model: this.requestModel(settings.model),
           effort: settings.reasoningEffort,
-          input: [
-            { type: "text", text },
-            ...imagePaths.map((path) => ({ type: "localImage", path })),
-            {
-              type: "text",
-              text: source === "wechat"
-                ? "[Mori 本轮通道上下文] 当前请求来自微信。可使用 mori_send_wechat 直接向用户回复文字或图片，无需再次索要微信发送授权；创建工作任务时可设置 notifyWechat=true 将结果回复微信。只有发送成功后才能确认已发送。"
-                : `[Mori 本轮通道上下文] 当前请求来源：${source}。本轮使用微信发送能力须用户明确要求微信通知，不能沿用历史轮次的微信来源。`,
-            },
-            ...(imagePaths.length ? [{
-              type: "text",
-              text: `[Mori 图片] 本条消息的图片已附上。${JSON.stringify({ wechatImageMessageId: messageId })}。用户要求把图片交给工作 Agent 时，把这个 ID 传给 mori_start_task 或 mori_send_to_task，由 Mori 转交原图。只有图片且会话里尚无任务说明时，先询问用户想如何处理。`,
-            }] : []),
-          ],
+          input: this.buildTurnInput(text, source, imagePaths, messageId),
         },
         {
           onResult: (result) => {
-            this.turnId = result.turn.id;
+            this.markTurnReady(result.turn.id);
           },
         },
       );
-      this.turnId = result.turn.id;
+      this.markTurnReady(result.turn.id);
       await completion;
     } finally {
       clearTimeout(timer);
       this.completion = undefined;
       this.turnId = undefined;
+      this.notifiedTurnId = undefined;
     }
   }
 
@@ -469,25 +528,52 @@ export class MoriAssistantRuntime {
       tokenUsage?: unknown;
       itemId?: string;
       delta?: string;
-      item?: { id: string; type: string; text?: string; tool?: string };
+      item?: {
+        id: string;
+        type: string;
+        text?: string;
+        tool?: string;
+        clientId?: string | null;
+        clientUserMessageId?: string | null;
+      };
       turn?: { id: string; status: string; error?: { message?: string; codexErrorInfo?: unknown } };
     };
     if (!p || typeof p.threadId !== "string" || p.threadId !== this.threadId) return;
     if (method === "item/agentMessage/delta" && p.itemId && typeof p.delta === "string") {
+      if (this.interruptedItemIds.has(p.itemId)) return;
+      this.streamingItemIds.add(p.itemId);
       this.deps.onActivity("正在回复");
       const text = (this.text.get(p.itemId) ?? "") + p.delta;
       this.text.set(p.itemId, text);
       this.deps.onText(p.itemId, text, false);
     }
     if (method === "item/completed" && p.item?.type === "agentMessage" && typeof p.item.text === "string") {
+      if (this.interruptedItemIds.has(p.item.id)) return;
+      this.streamingItemIds.delete(p.item.id);
       this.deps.onActivity("正在回复");
       this.text.set(p.item.id, p.item.text);
       this.deps.onText(p.item.id, p.item.text, true);
     }
+    if (method === "item/completed" && p.item?.type === "userMessage") {
+      const clientUserMessageId =
+        (typeof p.item.clientId === "string" && p.item.clientId.trim()) ||
+        (typeof p.item.clientUserMessageId === "string" && p.item.clientUserMessageId.trim()) ||
+        "";
+      if (clientUserMessageId && !this.consumedSteerIds.has(clientUserMessageId)) {
+        this.consumedSteerIds.add(clientUserMessageId);
+        // Codex instant_interrupt can abandon an open output item without item/completed.
+        for (const itemId of this.streamingItemIds) {
+          this.interruptedItemIds.add(itemId);
+          this.deps.onItemInterrupted?.(itemId);
+        }
+        this.streamingItemIds.clear();
+        this.deps.onSteerConsumed?.(clientUserMessageId);
+      }
+    }
     if (method === "item/started" && p.item?.type === "reasoning")
       this.deps.onActivity("正在思考");
     if (method === "turn/started" && p.turn) {
-      this.turnId = p.turn.id;
+      this.markTurnReady(p.turn.id);
       if (this.deps.connection.type === "chatgpt")
         this.usage.start(p.threadId, p.turn.id, {
           accountId: this.deps.connection.accountId,
@@ -502,6 +588,7 @@ export class MoriAssistantRuntime {
       }
     }
     if (method === "turn/completed" && p.turn) {
+      this.turnId = undefined;
       if (p.turn.status === "completed" && [...this.text.values()].some((text) => text.trim()))
         this.completion?.resolve();
       else if (p.turn.status === "completed")

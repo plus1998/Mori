@@ -97,11 +97,11 @@
   align-items: center;
 }
 
-.usage-filters select {
+.usage-filters .custom-select-trigger {
   width: 100%;
   min-width: 0;
   height: 36px;
-  padding: 7px 32px 7px 10px;
+  padding: 7px 10px;
   appearance: none;
   border: 1px solid var(--border-subtle);
   border-radius: 8px;
@@ -111,13 +111,6 @@
   line-height: 20px;
   text-overflow: ellipsis;
   cursor: pointer;
-}
-
-.usage-select > svg {
-  position: absolute;
-  right: 10px;
-  color: var(--text-muted);
-  pointer-events: none;
 }
 
 .usage-periods {

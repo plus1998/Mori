@@ -26,6 +26,8 @@ import {
   type TtsToolInput,
 } from "../shared/tts";
 import { COMPOSER_MAX_IMAGE_BYTES, readImageFileAsAttachment } from "./composer-attachments";
+import { CustomCombobox } from "./components/CustomCombobox";
+import { CustomSelect } from "./components/CustomSelect";
 import { ImageGenerationArtifactDetail } from "./ImageGenerationArtifactDetail";
 import { i18n } from "./i18n";
 import { revokeImageObjectUrl } from "./image-object-url";
@@ -417,7 +419,7 @@ export function ImageGenerationToolPanel({ context, active, onOpenSettings }: Pr
                 {t(moreRatios ? "generation.lessRatios" : "generation.moreRatios")}
               </button>
               <label htmlFor={`${id}-resolution`}>{t("generation.resolution")}</label>
-              <select
+              <CustomSelect
                 id={`${id}-resolution`}
                 value={resolution}
                 onChange={(event) => {
@@ -431,7 +433,7 @@ export function ImageGenerationToolPanel({ context, active, onOpenSettings }: Pr
                 {IMAGE_RESOLUTION_PRESETS.map((value) => (
                   <option key={value}>{value}</option>
                 ))}
-              </select>
+              </CustomSelect>
               {preset ? (
                 <p className="generation-size-hint" aria-live="polite">
                   {gemini
@@ -459,14 +461,14 @@ export function ImageGenerationToolPanel({ context, active, onOpenSettings }: Pr
                     placeholder="auto / 1024x1024"
                   />
                 ) : (
-                  <select id={`${id}-size`} value={size} onChange={(event) => setSize(event.target.value)}>
+                  <CustomSelect id={`${id}-size`} value={size} onChange={(event) => setSize(event.target.value)}>
                     <option value="">{t("generation.providerDefault")}</option>
                     {(gemini ? ["1K", "2K", "4K"] : ["auto", "1024x1024", "1536x1024", "1024x1536"]).map(
                       (value) => (
                         <option key={value}>{value}</option>
                       ),
                     )}
-                  </select>
+                  </CustomSelect>
                 )}
               </label>
             ) : null}
@@ -474,7 +476,7 @@ export function ImageGenerationToolPanel({ context, active, onOpenSettings }: Pr
               <>
                 <label>
                   {t("generation.quality")}
-                  <select
+                  <CustomSelect
                     value={quality}
                     onChange={(event) => setQuality(event.target.value as typeof quality)}
                   >
@@ -483,15 +485,15 @@ export function ImageGenerationToolPanel({ context, active, onOpenSettings }: Pr
                         {t(`generation.quality.${value}`)}
                       </option>
                     ))}
-                  </select>
+                  </CustomSelect>
                 </label>
                 <label>
                   {t("generation.count")}
-                  <select value={count} onChange={(event) => setCount(Number(event.target.value))}>
+                  <CustomSelect value={count} onChange={(event) => setCount(Number(event.target.value))}>
                     {[1, 2, 3, 4].map((value) => (
                       <option key={value}>{value}</option>
                     ))}
-                  </select>
+                  </CustomSelect>
                 </label>
               </>
             ) : null}
@@ -614,20 +616,15 @@ export function SpeechGenerationToolPanel({ context, active, onOpenSettings }: P
             placeholder={t("generation.transcriptPlaceholder")}
           />
           <label htmlFor={`${id}-voice`}>{t("generation.voice")}</label>
-          <input
+          <CustomCombobox
             id={`${id}-voice`}
-            list={`${id}-voices`}
             value={voice}
             maxLength={256}
             required
-            onChange={(event) => setVoice(event.target.value)}
+            onChange={setVoice}
             placeholder={t("generation.voicePlaceholder")}
+            options={voices.map((value) => ({ value }))}
           />
-          <datalist id={`${id}-voices`}>
-            {voices.map((value) => (
-              <option key={value} value={value} />
-            ))}
-          </datalist>
           <label htmlFor={`${id}-style`}>{t("task.tts.style")}</label>
           <textarea
             id={`${id}-style`}

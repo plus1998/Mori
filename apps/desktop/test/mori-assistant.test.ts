@@ -34,6 +34,7 @@ import { PromptImageFileStore } from "../src/main/prompt-image-file-store";
 import { OpenAIAccountService } from "../src/main/openai-account-service";
 import { ProjectTodoAgentService } from "../src/main/project-todo-agent-service";
 import { ProjectTodoStore } from "../src/main/project-todo-store";
+import { SshBookmarkStore } from "../src/main/ssh-bookmark-store";
 import { composerReferences } from "../src/shared/composer-references";
 import { IPC_CHANNELS, type ThreadStartRequest } from "../src/shared/ipc";
 import { DEFAULT_MORI_ASSISTANT_SETTINGS, moriPetSize } from "../src/shared/mori-assistant";
@@ -176,6 +177,7 @@ async function fixture(options: {
   manageModels?: MoriAssistantDeps["manageModels"];
   callBrowserTool?: MoriAssistantDeps["callBrowserTool"];
   browserSettings?: MoriAssistantDeps["browserSettings"];
+  sshBookmarks?: MoriAssistantDeps["sshBookmarks"];
 } = {}) {
   const root = await fs.realpath(await temp());
   const executable = path.join(root, "fake-codex");
@@ -274,7 +276,43 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
    send({method:'item/started',params:{threadId:thread,item:{id:'reasoning-'+turn,type:'reasoning'}}});
    void finish();
   }
+  else if(text==='wait-stream-steer'){
+   send({method:'item/agentMessage/delta',params:{threadId:thread,itemId:'partial-'+turn,delta:'先开始查旧方向...'}});
+  }
+  else if(text==='wait-completed-then-steer'){
+   send({method:'item/agentMessage/delta',params:{threadId:thread,itemId:'before-'+turn,delta:'桌面端第一段回复'}});
+   send({method:'item/completed',params:{threadId:thread,item:{id:'before-'+turn,type:'agentMessage',text:'桌面端第一段回复'}}});
+  }
   else if(text!=='wait')setTimeout(complete,5);
+  return;
+ }
+ if(m.method==='turn/steer'){
+  const steerText=m.params.input[0]?.text||'';
+  require('node:fs').appendFileSync(${JSON.stringify(path.join(root, "runtime-steers.jsonl"))},JSON.stringify({threadId:m.params.threadId,expectedTurnId:m.params.expectedTurnId,clientUserMessageId:m.params.clientUserMessageId,input:m.params.input})+'\\n');
+  if(steerText==='steer-rpc-error'){
+   send({id:m.id,error:{code:-32000,message:'no active turn to steer'}});
+   setTimeout(complete,5);
+   return;
+  }
+  send({id:m.id,result:{turnId:m.params.expectedTurnId}});
+  if(steerText==='steer-unconfirmed'){
+   setTimeout(()=>{
+    send({method:'item/completed',params:{threadId:thread,item:{id:'partial-'+turn,type:'agentMessage',text:'原方向答复'}}});
+    send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'completed'}}});
+   },5);
+   return;
+  }
+  send({method:'item/completed',params:{threadId:thread,item:{id:'user-steer-'+turn+'-'+(m.params.clientUserMessageId||''),type:'userMessage',clientId:m.params.clientUserMessageId||null,content:[{type:'text',text:steerText}]}}});
+  if(steerText.startsWith('mcp-tool:')){
+   const request=JSON.parse(steerText.slice('mcp-tool:'.length).split('\\n')[0]);
+   text='已处理中途指令：'+steerText;
+   callMcp(browser?.enabled_tools.includes(request.name)?browser:mcp?.enabled_tools.includes(request.name)?mcp:computer?.enabled_tools.includes(request.name)?computer:scheduling?.enabled_tools.includes(request.name)?scheduling:models?.enabled_tools.includes(request.name)?models:tasks,request.name,request.args).catch(error=>send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:String(error)}}}}));
+   return;
+  }
+  const answer='已吸收中途消息：'+steerText;
+  send({method:'item/agentMessage/delta',params:{threadId:thread,itemId:'steered-'+turn,delta:answer}});
+  send({method:'item/completed',params:{threadId:thread,item:{id:'steered-'+turn,type:'agentMessage',text:answer}}});
+  send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'completed'}}});
   return;
  }
  send({id:m.id,result});
@@ -353,6 +391,7 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
     mcp: new MoriAssistantMcp(mcpStore, new McpHubGateway()),
     ...(options.callBrowserTool ? { callBrowserTool: options.callBrowserTool } : {}),
     ...(options.browserSettings ? { browserSettings: options.browserSettings } : {}),
+    ...(options.sshBookmarks ? { sshBookmarks: options.sshBookmarks } : {}),
     schedules: schedulingStore,
     notifyScheduled: async (threadId, notification, text, id) => {
       if (notificationError) throw new Error(notificationError);
@@ -3002,4 +3041,255 @@ test("assistant lists account availability without a global selection or switch 
     expect(JSON.stringify(result)).not.toContain("access-only");
     await expect(f.service["callTool"]("mori_switch_account", {}, randomUUID(), new AbortController().signal)).rejects.toThrow();
   } finally { await f.service.close(); f.db.close(); }
+});
+
+test("微信对话进行中通过 Codex turn/steer 中途插入文字和图片，中断半截输出并确认消费", async () => {
+  const f = await fixture();
+  const imageStore = new PromptImageFileStore(f.root);
+  const bytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAD0lEQVR4nGNgKP+EQMRxADvSFpGmw3yXAAAAAElFTkSuQmCC", "base64");
+  const persisted = await imageStore.persistImageBytes(bytes, "image/png");
+  try {
+    const first = f.service.sendWechat("wait-stream-steer", "wx-1");
+    for (let i = 0; i < 200; i++) {
+      if ((await f.service.snapshot()).activity === "正在回复") break;
+      await Bun.sleep(10);
+    }
+    const steer = await f.service.trySteerWechat("改看这张截图", "wx-2", [persisted]);
+    expect(steer.status).toBe("steered");
+    const outcome = await first;
+    expect(outcome.unconfirmedSteerCommandIds).toEqual([]);
+    // Interrupted partial delta is excluded from the final WeChat reply.
+    expect(outcome.reply).toBe("已吸收中途消息：改看这张截图");
+
+    const [steerCall] = (await fs.readFile(path.join(f.root, "runtime-steers.jsonl"), "utf8")).trim().split("\n");
+    const parsed = JSON.parse(steerCall!);
+    expect(parsed.expectedTurnId).toBe("turn-1");
+    expect(parsed.clientUserMessageId).toBe("mori-user-wx-2");
+    expect(parsed.input).toContainEqual({ type: "localImage", path: persisted.path });
+    expect(parsed.input.some((item: { text?: string }) => item.text?.includes("mori-user-wx-2"))).toBe(true);
+
+    const snapshot = await f.service.snapshot();
+    const steeredMsg = snapshot.messages.find((item) => item.messageId === "mori-user-wx-2");
+    expect(steeredMsg?.status).toBe("final");
+    expect(snapshot.sourceByMessage["mori-user-wx-2"]).toBe("wechat");
+  } finally {
+    await f.service.close();
+    f.db.close();
+  }
+});
+
+test("桌面端对话进行中微信中途插入直接注入当前轮，升级微信权限并只返回新回复", async () => {
+  const f = await fixture();
+  const wechatSent: Array<{ text?: string; messageId?: string }> = [];
+  f.service.canNotifyWechat = () => true;
+  f.service.onWechatNotification = async (notification, messageId) => {
+    wechatSent.push({ text: notification.text, messageId });
+  };
+  try {
+    const desktopTurn = await f.service.enqueue("wait-completed-then-steer", "desktop", "desk-1");
+    for (let i = 0; i < 200; i++) {
+      if ((await f.service.snapshot()).messages.some((m) => m.body === "桌面端第一段回复")) break;
+      await Bun.sleep(10);
+    }
+    const wechatPrompt = `mcp-tool:${JSON.stringify({ name: "mori_send_wechat", args: { text: "中途推送" } })}`;
+    const result = await f.service.sendWechat(wechatPrompt, "wx-mid-1");
+    await desktopTurn.completion;
+    expect(wechatSent).toEqual([{ text: "中途推送", messageId: "wx-mid-1" }]);
+    expect(result.reply).toBe(`收到：已处理中途指令：${wechatPrompt}`);
+    expect(result.reply).not.toContain("桌面端第一段回复");
+  } finally {
+    await f.service.close();
+    f.db.close();
+  }
+});
+
+test("turn/steer 明确失败回落排队且不误判重复；未确认消费如实上报且不标 final", async () => {
+  const f = await fixture();
+  try {
+    // 1. Explicit RPC error falls back to normal queued send without dropping or duplicate rejection.
+    const first = f.service.sendWechat("wait-stream-steer", "wx-fb-1");
+    for (let i = 0; i < 200; i++) {
+      if ((await f.service.snapshot()).activity === "正在回复") break;
+      await Bun.sleep(10);
+    }
+    const fallbackResult = await f.service.trySteerWechat("steer-rpc-error", "wx-fb-2");
+    expect(fallbackResult.status).toBe("not_steerable");
+    await first;
+    const secondOutcome = await f.service.sendWechat("steer-rpc-error", "wx-fb-2");
+    expect(secondOutcome.reply).toBe("收到：steer-rpc-error");
+    expect((await f.service.snapshot()).messages.find((m) => m.messageId === "mori-user-wx-fb-2")?.status).toBe("final");
+
+    // 2. Steer accepted by RPC but closed without userMessage confirmation is reported honestly.
+    const third = f.service.sendWechat("wait-stream-steer", "wx-uc-1");
+    for (let i = 0; i < 200; i++) {
+      if ((await f.service.snapshot()).activity === "正在回复") break;
+      await Bun.sleep(10);
+    }
+    const steered = await f.service.trySteerWechat("steer-unconfirmed", "wx-uc-2");
+    expect(steered.status).toBe("steered");
+    const thirdOutcome = await third;
+    expect(thirdOutcome.reply).toBe("原方向答复");
+    expect(thirdOutcome.unconfirmedSteerCommandIds).toEqual(["wx-uc-2"]);
+    expect((await f.service.snapshot()).messages.find((m) => m.messageId === "mori-user-wx-uc-2")?.status).toBe("cancelled");
+  } finally {
+    await f.service.close();
+    f.db.close();
+  }
+});
+
+test("等待审批与定时任务执行期间禁止微信中途插入，防止绕过审批或污染定时边界", async () => {
+  const f = await fixture();
+  try {
+    // 1. Pending approval blocks mid-turn steer.
+    const waiting = f.service.send("computer-click", "wechat", "wx-approval-1");
+    const approval = await waitForApproval(f.service);
+    expect((await f.service.trySteerWechat("不要等审批直接做别的", "wx-approval-2")).status).toBe("not_steerable");
+    await f.service.respond(approval.id, "允许", "wechat");
+    await waiting;
+
+    // 2. Active scheduled run blocks mid-turn steer.
+    const schedule = await createMoriAction(f, { type: "execute" }, "SCHEDULE_WAIT");
+    const run = f.scheduling.runNow(schedule.id, "steer-guard");
+    const occurrence = await waitScheduled(f, run.id, (item) => item.status === "running");
+    expect(occurrence).toBeDefined();
+    for (let i = 0; i < 200; i++) {
+      if ((await f.service.snapshot()).activity === "正在思考") break;
+      await Bun.sleep(10);
+    }
+    expect((await f.service.trySteerWechat("插入定时任务", "wx-sched-1")).status).toBe("not_steerable");
+    await f.service.cancel();
+  } finally {
+    await f.service.close();
+    f.db.close();
+  }
+});
+
+test("Mori 获取 SSH 书签：支持列表与搜索、兼容恢复会话，绝不泄露密码和私钥，未接线明确报错", async () => {
+  // 1. Unwired dependency fails explicitly instead of returning an empty fallback list.
+  const unwired = await fixture();
+  try {
+    await unwired.service.send(
+      `mcp-tool:${JSON.stringify({ name: "mori_list_ssh_bookmarks", args: {} })}`,
+      "desktop",
+      "ssh-unwired",
+    );
+    const threadId = unwired.service.store.state.currentThreadId!;
+    const tool = unwired.conversations.conversationV2().toolsPage(threadId, "mori-run-ssh-unwired").tools[0];
+    expect(tool).toMatchObject({
+      name: "mori_list_ssh_bookmarks",
+      status: "failed",
+      output: { error: "SSH 书签服务尚未连接。" },
+    });
+  } finally {
+    await unwired.service.close();
+    unwired.db.close();
+  }
+
+  // 2. Real SshBookmarkStore with password, stored key, and key path bookmarks.
+  const secretDb = new DatabaseSync(":memory:");
+  const sshStore = new SshBookmarkStore(secretDb, {
+    encrypt: (plain) => `enc:${plain}`,
+    decrypt: (cipher) => cipher.replace(/^enc:/, ""),
+  });
+  sshStore.initialize();
+  const prod = sshStore.save({
+    name: "生产网关",
+    host: "10.0.0.10",
+    port: 2222,
+    username: "ops",
+    authType: "password",
+    password: "SUPER_SECRET_PASSWORD_999",
+    extraArgs: "-o ServerAliveInterval=30",
+  });
+  const staging = sshStore.save({
+    name: "预发服务器",
+    host: "staging.example.com",
+    port: 22,
+    username: "deploy",
+    authType: "key",
+    keySource: "stored",
+    storedKey: "-----BEGIN OPENSSH PRIVATE KEY-----\nTOP_SECRET_KEY_BODY\n-----END OPENSSH PRIVATE KEY-----",
+  });
+  const dev = sshStore.save({
+    name: "本地开发机",
+    host: "192.168.1.50",
+    port: 2200,
+    username: "plus",
+    authType: "key",
+    keySource: "path",
+    keyPath: "/Users/plus/.ssh/id_ed25519",
+  });
+
+  const f = await fixture({
+    sshBookmarks: () => sshStore.getSnapshot().bookmarks,
+  });
+  try {
+    const allTool = await assistantTool(f, "mori_list_ssh_bookmarks", {});
+    expect(allTool.status).toBe("completed");
+    const all = allTool.output as {
+      bookmarks: Array<Record<string, unknown>>;
+    };
+    expect(all.bookmarks).toEqual([
+      {
+        id: prod.id,
+        name: "生产网关",
+        endpoint: "ops@10.0.0.10:2222",
+        host: "10.0.0.10",
+        port: 2222,
+        username: "ops",
+        authType: "password",
+        extraArgs: "-o ServerAliveInterval=30",
+        order: 0,
+      },
+      {
+        id: staging.id,
+        name: "预发服务器",
+        endpoint: "deploy@staging.example.com",
+        host: "staging.example.com",
+        port: 22,
+        username: "deploy",
+        authType: "key",
+        keySource: "stored",
+        order: 1,
+      },
+      {
+        id: dev.id,
+        name: "本地开发机",
+        endpoint: "plus@192.168.1.50:2200",
+        host: "192.168.1.50",
+        port: 2200,
+        username: "plus",
+        authType: "key",
+        keySource: "path",
+        keyPath: "/Users/plus/.ssh/id_ed25519",
+        order: 2,
+      },
+    ]);
+
+    // Filter by query (name / host / username).
+    const filteredTool = await assistantTool(f, "mori_list_ssh_bookmarks", { query: "staging" });
+    expect(filteredTool.status).toBe("completed");
+    const filtered = filteredTool.output as {
+      bookmarks: Array<{ id: string }>;
+    };
+    expect(filtered.bookmarks.map((item) => item.id)).toEqual([staging.id]);
+
+    // Resumed session also exposes mori_list_ssh_bookmarks via mori_tasks MCP.
+    await f.service.selectSession(f.service.store.state.currentThreadId!);
+    const resumedTool = await assistantTool(f, "mori_list_ssh_bookmarks", { query: "生产" });
+    expect(resumedTool.status).toBe("completed");
+    const afterResume = resumedTool.output as {
+      bookmarks: Array<{ id: string; endpoint: string }>;
+    };
+    expect(afterResume.bookmarks).toEqual([expect.objectContaining({ id: prod.id, endpoint: "ops@10.0.0.10:2222" })]);
+
+    const serialized = JSON.stringify(all) + await fs.readFile(path.join(f.root, "runtime-tool-results.jsonl"), "utf8");
+    expect(serialized).not.toContain("SUPER_SECRET_PASSWORD_999");
+    expect(serialized).not.toContain("TOP_SECRET_KEY_BODY");
+    expect(serialized).not.toContain("OPENSSH PRIVATE KEY");
+  } finally {
+    await f.service.close();
+    f.db.close();
+    secretDb.close();
+  }
 });

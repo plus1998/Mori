@@ -81,12 +81,6 @@
   max-width: 100%;
   align-items: center;
 }
-.multi-agents-inline-select > svg {
-  position: absolute;
-  right: 8px;
-  color: var(--text-secondary);
-  pointer-events: none;
-}
 .multi-agents-model-field {
   display: flex;
   min-width: 0;

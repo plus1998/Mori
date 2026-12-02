@@ -94,6 +94,25 @@ test("builds safe launch script and copyable command with spaces, quotes, and pr
   expect(directCopy).toContain("AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1");
   expect(directCopy).toContain("NO_PROXY='*' no_proxy='*'");
   expect(directCopy).not.toContain("HTTPS_PROXY=''");
+
+  const windowsCopy = buildAntigravityTerminalCopyCommand({
+    platform: "win32",
+    executable: "C:\\Users\\Alice\\AppData\\Local\\agy\\bin\\agy.exe",
+    accountDir: "C:\\Users\\Alice\\AppData\\Roaming\\@eco\\desktop\\antigravity-accounts\\agy_1",
+    workspacePath: "C:\\Users\\Alice\\My 'Test' Project",
+    proxyEnv: {
+      HTTPS_PROXY: "http://127.0.0.1:7890",
+      NO_PROXY: "127.0.0.1,localhost",
+    },
+  });
+
+  expect(windowsCopy).toContain("Set-Location -LiteralPath 'C:\\Users\\Alice\\My ''Test'' Project'");
+  expect(windowsCopy).toContain("Remove-Item Env:HTTP_PROXY,Env:HTTPS_PROXY");
+  expect(windowsCopy).toContain("$env:AGY_CLI_FORCE_FILE_TOKEN_STORAGE='1'");
+  expect(windowsCopy).toContain("$env:HTTPS_PROXY='http://127.0.0.1:7890'");
+  expect(windowsCopy).toContain(
+    "& 'C:\\Users\\Alice\\AppData\\Local\\agy\\bin\\agy.exe' --gemini_dir 'C:\\Users\\Alice\\AppData\\Roaming\\@eco\\desktop\\antigravity-accounts\\agy_1' --app_data_dir 'antigravity-cli'",
+  );
 });
 
 test("generated launch script self-deletes, preserves HOME, clears stale proxies, and passes exact agy flags", async () => {

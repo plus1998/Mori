@@ -3,7 +3,7 @@ import "./capability-settings.css";
 import { SettingsButton, SettingsSelect } from "./components/SettingsControls";
 import { SettingsPage, SettingsSection } from "./components/SettingsPage";
 import { Switch } from "./components/Switch";
-import { AlertTriangle, CheckCircle, ChevronDown, Info } from "lucide-react";
+import { AlertTriangle, CheckCircle, Info } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { ComputerUseActionApprovalMode, ComputerUseSettingsSnapshot } from "../shared/computer-use";
@@ -275,12 +275,6 @@ export function ComputerUseSettingsPanel({
                       </option>
                     ))}
                   </SettingsSelect>
-                  <ChevronDown
-                    size={14}
-                    strokeWidth={2}
-                    aria-hidden
-                    className="browser-settings-select-chevron"
-                  />
                 </label>
               )}
             />

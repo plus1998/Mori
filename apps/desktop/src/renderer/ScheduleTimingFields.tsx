@@ -1,4 +1,5 @@
 import { useTranslation } from "react-i18next";
+import { CustomSelect } from "./components/CustomSelect";
 import { ScheduleDurationField } from "./ScheduleDurationField";
 import type { ScheduleTimingForm } from "./schedule-form";
 
@@ -10,9 +11,9 @@ export function ScheduleTimingFields({ form, onChange, onceOnly = false, showCat
 }) {
   const { t } = useTranslation();
   return <div className="scheduling-timing-group">
-    <label>{t("scheduling.trigger")}<select value={form.triggerType} onChange={event => onChange({ triggerType: event.target.value as ScheduleTimingForm["triggerType"] })}>
+    <label>{t("scheduling.trigger")}<CustomSelect value={form.triggerType} onChange={event => onChange({ triggerType: event.target.value as ScheduleTimingForm["triggerType"] })}>
       <option value="at">{t("scheduling.at")}</option>{!onceOnly && <><option value="interval">{t("scheduling.interval")}</option><option value="cron">Cron</option></>}
-    </select></label>
+    </CustomSelect></label>
     {form.triggerType === "cron" ? <div className="scheduling-fields">
       <label>{t("scheduling.cron")}<input required value={form.cron} onChange={event => onChange({ cron: event.target.value })}/></label>
       <label>{t("scheduling.timezone")}<input required value={form.timezone} onChange={event => onChange({ timezone: event.target.value })}/></label>

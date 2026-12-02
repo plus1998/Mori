@@ -75,18 +75,26 @@ export class MoriAssistantHost {
           await this.service.respond(before.pendingInput.id, text, "wechat");
           return "已收到回答，Mori 将继续处理。";
         }
-        await this.service.send(text, "wechat", id, images);
-        const snapshot = await this.service.snapshot();
-        return snapshot.messages
-          .filter((message) => message.role === "assistant" && message.runId === `mori-run-${id}`)
-          .map((message) => message.body)
-          .join("\n\n");
+        const result = await this.service.sendWechat(text, id, images);
+        return {
+          reply: result.reply,
+          ...(result.unconfirmedSteerCommandIds.length
+            ? { unconfirmedSteerIds: result.unconfirmedSteerCommandIds }
+            : {}),
+        };
       },
       respondIfPending: async (text) => {
         const snapshot = await this.service.snapshot();
         if (!snapshot.pendingInput) return false;
         await this.service.respond(snapshot.pendingInput.id, text, "wechat");
         return true;
+      },
+      steerIfRunning: async (text, id, images) => {
+        const result = await this.service.trySteerWechat(text, id, images);
+        if (result.status === "steered") return { status: "steered" };
+        if (result.status === "duplicate") return { status: "duplicate" };
+        if (result.status === "delivery_unknown") return { status: "delivery_unknown", reason: result.reason };
+        return { status: "not_steerable" };
       },
     });
     this.windows = new MoriAssistantWindows({

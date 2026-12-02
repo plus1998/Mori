@@ -133,6 +133,12 @@ export function isWindowsShellScript(executable: string): boolean {
   return process.platform === "win32" && /\.(cmd|bat|com)$/i.test(path.basename(executable));
 }
 
+function quoteWindowsCmdArg(arg: string): string {
+  if (!arg) return '""';
+  if (!/[\s"&|<>^%]/.test(arg)) return arg;
+  return `"${arg.replace(/"/g, '""')}"`;
+}
+
 /**
  * Spawns Windows `.cmd`/`.bat` shims via `cmd.exe /d /s /c`.
  *
@@ -152,9 +158,11 @@ export function wrapForWindowsShellScript(
   if (!isWindowsShellScript(executable)) {
     return { command: executable, args: [...args], windowsVerbatimArguments: false };
   }
+  const formattedArgs = args.map(quoteWindowsCmdArg).join(" ");
+  const commandLine = formattedArgs ? `"${executable}" ${formattedArgs}` : `"${executable}"`;
   return {
     command: "cmd.exe",
-    args: ["/d", "/s", "/c", `"${executable}" ${args.join(" ")}`],
+    args: ["/d", "/s", "/c", commandLine],
     windowsVerbatimArguments: true,
   };
 }

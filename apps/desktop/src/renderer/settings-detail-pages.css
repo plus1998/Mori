@@ -326,7 +326,7 @@
 
   & .storage-old-conversations-controls { margin-left: 0; }
 
-  & :is(.storage-old-conversations-input, .storage-old-conversations-unit select) {
+  & :is(.storage-old-conversations-input, .storage-old-conversations-unit .custom-select-trigger) {
     min-height: 36px;
     font-size: 13px;
     line-height: 20px;

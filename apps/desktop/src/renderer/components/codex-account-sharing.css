@@ -84,7 +84,7 @@
   font-size: 12px;
   font-weight: 550;
 }
-.codex-sharing-account select {
+.codex-sharing-account .custom-select-trigger {
   width: 100%;
   height: 38px;
   padding: 0 11px;

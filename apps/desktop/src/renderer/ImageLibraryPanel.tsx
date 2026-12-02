@@ -18,6 +18,7 @@ import type {
   LibraryImage,
 } from "../shared/image-library";
 import { formatIpcInvokeError } from "./AppMessage";
+import { CustomSelect } from "./components/CustomSelect";
 import { GenerationCopyButton } from "./GenerationCopyButton";
 import { ImageGenerationSourceLabel } from "./ImageGenerationSourceLabel";
 import { i18n } from "./i18n";
@@ -483,7 +484,7 @@ export function ImageLibraryPanel({
                 value={search}
                 onChange={(event) => setSearch(event.target.value)}
               />
-              <select
+              <CustomSelect
                 aria-label={t("imageLibrary.projects")}
                 value={workspacePath}
                 onChange={(event) => {
@@ -497,8 +498,8 @@ export function ImageLibraryPanel({
                     {project.split(/[\\/]/).pop() || project}
                   </option>
                 ))}
-              </select>
-              <select
+              </CustomSelect>
+              <CustomSelect
                 aria-label={t("imageLibrary.threads")}
                 value={threadId}
                 onChange={(event) => setThreadId(event.target.value)}
@@ -511,7 +512,7 @@ export function ImageLibraryPanel({
                       {thread.title ?? thread.id}
                     </option>
                   ))}
-              </select>
+              </CustomSelect>
               <label>
                 {t("imageLibrary.from")}
                 <input type="date" value={fromDate} onChange={(event) => setFromDate(event.target.value)} />

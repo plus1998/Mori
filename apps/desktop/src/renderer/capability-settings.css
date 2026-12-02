@@ -4,9 +4,8 @@
   & > .settings-ui-group {
     margin-bottom: 40px;
   }
-  &.image-generation-settings .settings-ui-select[data-variant="inline"] {
+  &.image-generation-settings .settings-ui-select[data-variant="inline"] .custom-select-trigger-label {
     text-align: right;
-    text-align-last: right;
   }
   & .image-generation-chat-model-controls {
     display: flex;
@@ -91,7 +90,7 @@
     max-width: 100%;
     min-width: 0;
   }
-  & .browser-settings-select > select {
+  & .browser-settings-select > .custom-select-trigger {
     max-width: 100%;
     min-width: 0;
   }

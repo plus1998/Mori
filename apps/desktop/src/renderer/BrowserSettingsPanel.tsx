@@ -3,7 +3,6 @@ import "./capability-settings.css";
 import { SettingsSelect } from "./components/SettingsControls";
 import { SettingsPage, SettingsSection } from "./components/SettingsPage";
 import { Switch } from "./components/Switch";
-import { ChevronDown } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { BrowserOpenApprovalMode, BrowserSettingsSnapshot } from "../shared/browser";
@@ -102,12 +101,6 @@ export function BrowserSettingsPanel({ settings, onSave }: BrowserSettingsPanelP
                       </option>
                     ))}
                   </SettingsSelect>
-                  <ChevronDown
-                    size={14}
-                    strokeWidth={2}
-                    aria-hidden
-                    className="browser-settings-select-chevron"
-                  />
                 </label>
               )}
             />

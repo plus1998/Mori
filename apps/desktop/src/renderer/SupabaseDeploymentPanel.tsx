@@ -3,7 +3,6 @@ import {
   ArrowRight,
   ArrowUpRight,
   Check,
-  ChevronDown,
   ChevronRight,
   Cloud,
   CloudUpload,
@@ -20,6 +19,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { SupabaseDeploymentConnection, SupabaseDeploymentSnapshot } from "../shared/supabase-deployment";
 import { supabaseCloudProjectRef } from "../shared/supabase-deployment";
+import { CustomSelect } from "./components/CustomSelect";
 
 function requireDeploymentApi() {
   if (!window.eco) throw new Error("桌面 Supabase 部署接口不可用。");
@@ -293,7 +293,7 @@ export function SupabaseDeploymentPanel({
               </div>
               <div className="cs-cloud-input-wrap">
                 <Cloud size={16} aria-hidden />
-                <select
+                <CustomSelect
                   id="cs-cloud-project"
                   className="cs-input cs-cloud-input cs-cloud-select"
                   value={selected}
@@ -313,8 +313,7 @@ export function SupabaseDeploymentPanel({
                       {entry.status !== "ACTIVE_HEALTHY" ? ` · ${entry.status}` : ""}
                     </option>
                   ))}
-                </select>
-                <ChevronDown size={15} className="cs-cloud-select-chevron" aria-hidden />
+                </CustomSelect>
               </div>
               {project ? (
                 <div className="cs-cloud-project-meta" id="cs-cloud-project-meta">

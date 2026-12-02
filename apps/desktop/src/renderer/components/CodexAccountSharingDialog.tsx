@@ -15,6 +15,7 @@ import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import type { CodexSharingSnapshot } from "../../shared/codex-account-sharing";
 import { canUseOpenAIAccountCredentials, type OpenAIAccount } from "../../shared/openai-account";
+import { CustomSelect } from "./CustomSelect";
 import "./codex-account-sharing.css";
 
 export function CodexAccountSharingDialog({
@@ -201,7 +202,7 @@ export function CodexAccountSharingDialog({
                 <>
                   <label className="codex-sharing-account">
                     <span>{t("codexShare.account")}</span>
-                    <select
+                    <CustomSelect
                       value={accountId}
                       disabled={saving}
                       onChange={(e) => {
@@ -216,7 +217,7 @@ export function CodexAccountSharingDialog({
                           {a.name}
                         </option>
                       ))}
-                    </select>
+                    </CustomSelect>
                   </label>
                   <div className="codex-sharing-section-heading">
                     <strong>{t("codexShare.recipients")}</strong>

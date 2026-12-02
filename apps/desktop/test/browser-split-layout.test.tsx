@@ -45,12 +45,12 @@ test("split shows two independent panels and excludes the opposite page from eac
   expect(markup.match(/role="tabpanel" hidden=""/g)?.length).toBe(1);
   expect(markup.match(/aria-label="浏览器更多操作"/g)?.length).toBe(3);
   expect(markup).toContain('aria-valuenow="60"');
-  const selectors = [...markup.matchAll(/<select[^>]*>(.*?)<\/select>/g)].map(match => match[1]);
+  const selectors = [...markup.matchAll(/<button[^>]*data-custom-select="true"[^>]*>(.*?)<\/button>/g)].map(match => match[1]);
   expect(selectors).toHaveLength(2);
-  expect(selectors[0]).toContain('value="a"');
-  expect(selectors[0]).not.toContain('value="b"');
-  expect(selectors[1]).toContain('value="b"');
-  expect(selectors[1]).not.toContain('value="a"');
+  expect(selectors[0]).toContain('data-option-value="a"');
+  expect(selectors[0]).not.toContain('data-option-value="b"');
+  expect(selectors[1]).toContain('data-option-value="b"');
+  expect(selectors[1]).not.toContain('data-option-value="a"');
 });
 
 test("unpaired tabs display alone; a missing page never leaves a blank second pane", () => {

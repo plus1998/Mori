@@ -2,6 +2,7 @@ import { Check, ChevronLeft, Clock3, Loader2, Pencil, Plus, Search, Trash2, X, Z
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
+import { CustomSelect } from "./CustomSelect";
 import { Switch } from "./Switch";
 import type {
   AccountWakeBatch,
@@ -280,7 +281,7 @@ export function AccountWakeBatchesPanel(props: Props) {
               </div>
               {modelOpen ? (
                 <div className="wake-model-editor">
-                  <select
+                  <CustomSelect
                     aria-label={t("wakeBatch.model")}
                     className="mcp-select"
                     value={props.model ?? ""}
@@ -296,7 +297,7 @@ export function AccountWakeBatchesPanel(props: Props) {
                         {m.displayName || m.modelId}
                       </option>
                     ))}
-                  </select>
+                  </CustomSelect>
                   <p>{t("wakeBatch.modelHint")}</p>
                   {props.modelError ? <p role="alert">{props.modelError}</p> : null}
                 </div>
@@ -426,13 +427,13 @@ export function AccountWakeBatchesPanel(props: Props) {
                           </label>
                           <label>
                             {t("wakeBatch.repeat")}
-                            <select
+                            <CustomSelect
                               value={draft.repeat}
                               onChange={(e) => update({ repeat: e.target.value as "daily" | "once" })}
                             >
                               <option value="daily">{t("wakeBatch.daily")}</option>
                               <option value="once">{t("wakeBatch.once")}</option>
-                            </select>
+                            </CustomSelect>
                           </label>
                         </div>
                         <span className="wake-form-zone">

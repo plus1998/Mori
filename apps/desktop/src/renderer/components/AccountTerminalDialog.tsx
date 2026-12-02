@@ -310,8 +310,8 @@ export function AccountTerminalDialog({
             ) : terminals.length === 0 ? (
               <p className="mcp-field-hint">
                 {zh
-                  ? "未检测到支持的 macOS 终端应用，可点击下方「复制命令」在任意终端运行。"
-                  : "No supported macOS terminal apps were detected. Use Copy command to run in your preferred terminal."}
+                  ? "未检测到支持的自动启动终端应用，可点击下方「复制命令」在任意终端运行。"
+                  : "No supported terminal apps were detected for direct launch. Use Copy command to run in your preferred terminal."}
               </p>
             ) : (
               <div

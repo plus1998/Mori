@@ -6578,7 +6578,7 @@ async function registerIpcHandlers(): Promise<void> {
     await antigravityAccounts.assertReady(accountId);
     const executable = await findAntigravityExecutableAsync();
     if (!executable) {
-      throw new Error("Install the Antigravity CLI (agy) on macOS.");
+      throw new Error("Install the Antigravity CLI (agy).");
     }
     const accountDir = antigravityAccounts.resolveAccountDir(accountId);
     if (!accountDir) {
@@ -9044,6 +9044,7 @@ async function registerIpcHandlers(): Promise<void> {
     ...(appIcon ? { icon: appIcon } : {}),
     currentProject: () => currentWorkspace?.path,
     desktopProjects: () => desktopProjects,
+    sshBookmarks: () => sshBookmarkStore.getSnapshot().bookmarks,
     skills: { discover: (workspacePath) => listDiscoveredSkills(workspacePath) },
     computerUse: new MoriComputerUse({ gateway: computerUseGateway, settings: () => computerUseSettingsStore.get(), imageView: imageViewGateway }),
     mcp: new MoriAssistantMcp(mcpStore, new McpHubGateway()),

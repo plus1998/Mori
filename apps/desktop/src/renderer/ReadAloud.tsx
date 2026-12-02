@@ -1,10 +1,10 @@
+import { CustomSelect } from "./components/CustomSelect";
 import { Switch } from "./components/Switch";
 import {
   AlertCircle,
   ArrowUpRight,
   Bell,
   Check,
-  ChevronDown,
   Cloud,
   LoaderCircle,
   Monitor,
@@ -495,7 +495,7 @@ function ReadAloudConfiguration({ onManageProviders }: { onManageProviders: () =
       <label className="read-aloud-field">
         <span>{t("readAloud.provider")}</span>
         <span className="read-aloud-select">
-          <select
+          <CustomSelect
             value={form.profileId}
             disabled={saving}
             onChange={(event) => {
@@ -519,8 +519,7 @@ function ReadAloudConfiguration({ onManageProviders }: { onManageProviders: () =
                 {entry.name}
               </option>
             ))}
-          </select>
-          <ChevronDown size={14} aria-hidden />
+          </CustomSelect>
         </span>
         {profile ? <small>{profile.model}</small> : null}
       </label>
@@ -528,7 +527,7 @@ function ReadAloudConfiguration({ onManageProviders }: { onManageProviders: () =
         <span>{t("readAloud.voice")}</span>
         {presets ? (
           <span className="read-aloud-select">
-            <select
+            <CustomSelect
               id="reader-voice"
               value={form.voice}
               disabled={saving}
@@ -542,8 +541,7 @@ function ReadAloudConfiguration({ onManageProviders }: { onManageProviders: () =
                   {voice.label}
                 </option>
               ))}
-            </select>
-            <ChevronDown size={14} aria-hidden />
+            </CustomSelect>
           </span>
         ) : (
           <input
@@ -559,7 +557,7 @@ function ReadAloudConfiguration({ onManageProviders }: { onManageProviders: () =
       <div className="read-aloud-field">
         <label htmlFor="reader-style">{t("readAloud.style")}</label>
         <span className="read-aloud-select">
-          <select
+          <CustomSelect
             id="reader-style"
             value={READ_ALOUD_STYLES.find((preset) => preset.text === form.style)?.value ?? "custom"}
             disabled={saving || !profile}
@@ -576,8 +574,7 @@ function ReadAloudConfiguration({ onManageProviders }: { onManageProviders: () =
             <option value="custom" disabled>
               {t("readAloud.styleCustom")}
             </option>
-          </select>
-          <ChevronDown size={14} aria-hidden />
+          </CustomSelect>
         </span>
         <textarea
           aria-label={t("readAloud.styleDetails")}
@@ -645,7 +642,7 @@ function SystemReadAloudVoices() {
       <label className="read-aloud-field">
         <span>{t("readAloud.voice")}</span>
         <span className="read-aloud-select">
-          <select
+          <CustomSelect
             value={selected}
             disabled={!voices.length}
             onChange={(event) => {
@@ -665,8 +662,7 @@ function SystemReadAloudVoices() {
                 {voice.name} · {voice.lang}
               </option>
             ))}
-          </select>
-          <ChevronDown size={14} aria-hidden />
+          </CustomSelect>
         </span>
       </label>
     </div>

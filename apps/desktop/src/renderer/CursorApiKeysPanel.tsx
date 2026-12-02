@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import type { CursorAccountQuotaResult, CursorApiKeyInput, CursorApiKeyView } from "../shared/ipc";
 import type { OpenAIAccountProxyMode } from "../shared/openai-account";
 import { AccountQuotaSummary } from "./components/AccountQuotaSummary";
+import { CustomSelect } from "./components/CustomSelect";
 import { ClearAccountBrowserCacheDialog } from "./components/ClearAccountBrowserCacheDialog";
 import { CursorExternalLoginDialog } from "./components/CursorExternalLoginDialog";
 import { LoginAccountProxyFields } from "./components/LoginAccountEditor";
@@ -565,10 +566,10 @@ export function CursorApiKeysPanel({ busy = false, revision = 0 }: CursorApiKeys
                 {dialog.type === "add" ? (
                   <label className="mcp-field">
                     <span className="mcp-field-label">{t("settings.cursorApiKeys.authMethod")}</span>
-                    <select className="mcp-field-input" value={authKind} disabled={disabled} onChange={(event) => setAuthKind(event.target.value === "oauth" ? "oauth" : "apiKey")}>
+                    <CustomSelect className="mcp-field-input" value={authKind} disabled={disabled} onChange={(event) => setAuthKind(event.target.value === "oauth" ? "oauth" : "apiKey")}>
                       <option value="apiKey">API Key</option>
                       <option value="oauth">OAuth</option>
-                    </select>
+                    </CustomSelect>
                   </label>
                 ) : null}
                 <LoginAccountProxyFields mode={proxyMode} proxyUrl={proxyUrl} onModeChange={setProxyMode}

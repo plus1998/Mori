@@ -65,7 +65,7 @@
 }
 .generation-form input,
 .generation-form textarea,
-.generation-form select {
+.generation-form .custom-select-trigger {
   box-sizing: border-box;
   width: 100%;
   min-width: 0;
@@ -83,7 +83,7 @@
 }
 .generation-form input:focus-visible,
 .generation-form textarea:focus-visible,
-.generation-form select:focus-visible {
+.generation-form .custom-select-trigger:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }

@@ -111,8 +111,8 @@ test("Login goes directly to its account pool and preserves the existing Codex m
     }),
     "en-US",
   );
-  expect(markup).toContain('value="chatgpt_login" selected=""');
-  expect(markup).toContain('value="codex" selected=""');
+  expect(markup).toContain('data-value="chatgpt_login"');
+  expect(markup).toContain('data-value="codex"');
   expect(markup).toContain("ChatGPT Login account pool");
   expect(markup).toContain("Manage login accounts");
   expect(markup).toContain("Plus / Team / Pro");
@@ -161,9 +161,9 @@ test.each(["chatgpt_web", "codex"] as const)("%s exposes the saved chat model an
     }),
     "en-US",
   );
-  expect(markup).toMatch(/value="gpt-5.5"[^>]*selected=""/);
+  expect(markup).toContain('data-option-value="gpt-5.5" data-option-selected="true"');
   expect(markup).toContain('aria-busy="true"');
-  expect(markup).not.toContain('<option value="gpt-6-luna">');
+  expect(markup).not.toContain('data-option-value="gpt-6-luna"');
   expect(markup).not.toContain('type="radio"');
   if (provider === "codex") {
     expect(markup).toContain('class="image-generation-model-select"');

@@ -421,7 +421,7 @@
 }
 .read-aloud-field input,
 .read-aloud-field textarea,
-.read-aloud-select select {
+.read-aloud-select .custom-select-trigger {
   box-sizing: border-box;
   width: 100%;
   min-height: 36px;
@@ -434,26 +434,13 @@
   font-size: 12px;
   line-height: 1.5;
 }
-.read-aloud-select select {
-  padding-right: 32px;
-  appearance: none;
-  cursor: pointer;
-}
-.read-aloud-select > svg {
-  position: absolute;
-  top: 50%;
-  right: 10px;
-  transform: translateY(-50%);
-  color: var(--text-muted);
-  pointer-events: none;
-}
 .read-aloud-field textarea {
   min-height: 80px;
   resize: vertical;
 }
 .read-aloud-field input:focus-visible,
 .read-aloud-field textarea:focus-visible,
-.read-aloud-select select:focus-visible {
+.read-aloud-select .custom-select-trigger:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
