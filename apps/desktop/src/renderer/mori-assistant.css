@@ -1162,9 +1162,6 @@
   width: 22px;
   height: 22px;
 }
-.mori-floating-window .mori-messages {
-  padding-block: 12px;
-}
 .mori-floating-window .mori-empty {
   min-height: auto;
   padding: 20px 8px;

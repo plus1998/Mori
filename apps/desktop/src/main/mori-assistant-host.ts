@@ -154,10 +154,11 @@ export class MoriAssistantHost {
       return this.service.snapshot();
     });
     const promptImages = new PromptImageFileStore(deps.dataDir);
-    handle(C.send, async (request: { text: string; commandId: string; attachments?: unknown }) => {
+    handle(C.send, async (request: { text: string; commandId: string; attachments?: unknown; deliveryMode?: unknown }) => {
       if (!request || typeof request.text !== "string" || typeof request.commandId !== "string")
         throw new Error("助手消息参数无效。");
       if (!this.service.settings.enabled) throw new Error("请先在设置中启用助手。");
+      const deliveryMode = request.deliveryMode === "queue" ? "queue" : "steer";
       // A turn outlives the IPC acknowledgement. Progress and errors arrive as state.
       const attachments = request.attachments ?? [];
       if (!Array.isArray(attachments) || attachments.length > 5) throw new Error("最多可附加 5 张图片。");
@@ -167,11 +168,35 @@ export class MoriAssistantHost {
         }
         return promptImages.persistImageBytes(Buffer.from(attachment.data, "base64"), attachment.mediaType);
       }));
-      const accepted = await this.service.enqueue(request.text, "desktop", request.commandId, undefined, undefined, images);
-      void accepted.completion.catch(deps.reportError);
-      return { accepted: true };
+      const accepted = await this.service.sendDesktop(request.text, request.commandId, images, deliveryMode);
+      void accepted.completion.catch((error) => {
+        if (!MoriAssistantService.isQueueCancelledError(error)) deps.reportError(error);
+      });
+      return { accepted: true, delivery: accepted.delivery };
     });
     handle(C.cancel, () => this.service.cancel());
+    handle(C.followUpCancel, (followUpId: string) => {
+      if (typeof followUpId !== "string" || !followUpId.trim()) throw new Error("排队消息 ID 无效。");
+      this.service.cancelFollowUp(followUpId);
+    });
+    handle(C.followUpEdit, (request: { followUpId: string; prompt: string }) => {
+      if (!request || typeof request.followUpId !== "string" || !request.followUpId.trim())
+        throw new Error("排队消息 ID 无效。");
+      this.service.editFollowUp(request.followUpId, request.prompt);
+    });
+    handle(C.followUpReorder, (followUpIds: unknown) => {
+      if (!Array.isArray(followUpIds) || followUpIds.some((id) => typeof id !== "string"))
+        throw new Error("排队顺序参数无效。");
+      this.service.reorderFollowUps(followUpIds);
+    });
+    handle(C.followUpPause, (paused: unknown) => {
+      if (typeof paused !== "boolean") throw new Error("队列暂停参数无效。");
+      this.service.setFollowUpQueuePaused(paused);
+    });
+    handle(C.followUpEscalate, async (followUpId: string) => {
+      if (typeof followUpId !== "string" || !followUpId.trim()) throw new Error("排队消息 ID 无效。");
+      await this.service.escalateFollowUp(followUpId);
+    });
     handle(C.draft, (value) => this.service.setDraft(value));
     handle(C.newSession, () => this.service.newSession());
     handle(C.selectSession, (id: string) => this.service.selectSession(id));

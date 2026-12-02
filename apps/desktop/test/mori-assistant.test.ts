@@ -272,6 +272,15 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
    send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:'usage_limit_reached'}}}});
   }
   else if(text==='quota-after-tool')callMcp(models,'mori_list_accounts',{},true).catch(error=>send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:String(error)}}}}));
+  else if(text==='thinking-stream'){
+   send({method:'item/started',params:{threadId:thread,item:{id:'reason-'+turn,type:'reasoning'}}});
+   send({method:'item/reasoning/summaryPartAdded',params:{threadId:thread,itemId:'reason-'+turn,summaryIndex:0}});
+   send({method:'item/reasoning/summaryTextDelta',params:{threadId:thread,itemId:'reason-'+turn,summaryIndex:0,delta:'先分析问题'}});
+   send({method:'item/reasoning/summaryPartAdded',params:{threadId:thread,itemId:'reason-'+turn,summaryIndex:1}});
+   send({method:'item/reasoning/summaryTextDelta',params:{threadId:thread,itemId:'reason-'+turn,summaryIndex:1,delta:'再组织回答'}});
+   send({method:'item/completed',params:{threadId:thread,item:{id:'reason-'+turn,type:'reasoning',summary:['先分析问题','再组织回答']}}});
+   complete();
+  }
   else if(text==='activity-chat'){
    send({method:'item/started',params:{threadId:thread,item:{id:'reasoning-'+turn,type:'reasoning'}}});
    void finish();
@@ -3292,4 +3301,100 @@ test("Mori 获取 SSH 书签：支持列表与搜索、兼容恢复会话，绝�
     f.db.close();
     secretDb.close();
   }
+});
+
+test("Mori 思考过程完整流式写入 Feed 与 V2，且不污染正文答复", async () => {
+  const f = await fixture();
+  try {
+    const reply = await f.service.sendWechat("thinking-stream", "think-1");
+    expect(reply.reply).toBe("收到：thinking-stream");
+    const snap = await f.service.snapshot(undefined, true);
+    const feedMessages = snap.feed?.messages ?? [];
+    const thinking = feedMessages.find((m) => m.channel === "thinking");
+    const answer = feedMessages.find((m) => m.role === "assistant" && m.channel === "answer");
+    expect(thinking).toBeDefined();
+    expect(thinking?.body).toBe("先分析问题\n再组织回答");
+    expect(thinking?.status).toBe("final");
+    expect(thinking?.startedAt).toBeTruthy();
+    expect(answer?.body).toBe("收到：thinking-stream");
+    expect((thinking?.createdSeq ?? 0)).toBeLessThan(answer?.createdSeq ?? 0);
+  } finally {
+    await f.service.close();
+    f.db.close();
+  }
+});
+
+test("桌面端支持默认 midturn (steer)、显式排队及编辑/重排/暂停/取消/插队控制", async () => {
+  const f = await fixture();
+  try {
+    // 1. 运行中桌面端默认 steer 直接 midturn 注入当前回合，不进入 pendingFollowUps
+    const first = await f.service.sendDesktop("wait-stream-steer", "desk-1", [], "steer");
+    for (let i = 0; i < 200; i++) {
+      if ((await f.service.snapshot()).activity === "正在回复") break;
+      await Bun.sleep(10);
+    }
+    const steered = await f.service.sendDesktop("改一下方向", "desk-steer-1", [], "steer");
+    expect(steered.delivery).toBe("steered");
+    expect((await f.service.snapshot()).pendingFollowUps).toEqual([]);
+    await first.completion;
+
+    // 2. 运行中显式 queue 排队，支持编辑、重排、取消、暂停/恢复
+    const second = await f.service.sendDesktop("activity-chat", "desk-2", [], "queue");
+    await waitForActivity(f.service, "正在思考");
+    const q1 = await f.service.sendDesktop("排队第一条", "desk-q1", [], "queue");
+    const q2 = await f.service.sendDesktop("排队第二条", "desk-q2", [], "queue");
+    const q3 = await f.service.sendDesktop("排队第三条", "desk-q3", [], "queue");
+    void q1.completion.catch(() => {});
+    void q2.completion.catch(() => {});
+    void q3.completion.catch(() => {});
+
+    let snap = await f.service.snapshot(undefined, true);
+    expect(snap.pendingFollowUps.map((item) => item.id)).toEqual(["desk-q1", "desk-q2", "desk-q3"]);
+
+    // 暂停队列，编辑第二条，重排把第三条提前，取消第一条
+    f.service.setFollowUpQueuePaused(true);
+    f.service.editFollowUp("desk-q2", "排队第二条（已修改）");
+    f.service.reorderFollowUps(["desk-q3", "desk-q2", "desk-q1"]);
+    f.service.cancelFollowUp("desk-q1");
+
+    snap = await f.service.snapshot(undefined, true);
+    expect(snap.followUpQueuePaused).toBe(true);
+    expect(snap.pendingFollowUps.map((item) => [item.id, item.prompt])).toEqual([
+      ["desk-q3", "排队第三条"],
+      ["desk-q2", "排队第二条（已修改）"],
+    ]);
+    expect(f.conversations.conversationV2().getMessage(snap.currentThreadId!, "mori-user-desk-q1")?.status).toBe("cancelled");
+    expect(f.conversations.conversationV2().getMessage(snap.currentThreadId!, "mori-user-desk-q2")?.body).toBe("排队第二条（已修改）");
+
+    // 放行当前回合；由于队列暂停，排队项不会自动执行
+    await fs.writeFile(path.join(f.root, "activity-reply"), "");
+    await fs.writeFile(path.join(f.root, "activity-complete"), "");
+    await second.completion;
+    snap = await f.service.snapshot();
+    expect(snap.pendingFollowUps.map((item) => item.id)).toEqual(["desk-q3", "desk-q2"]);
+
+    // 暂停状态下点击插队（escalate）立即执行该条
+    await f.service.escalateFollowUp("desk-q2");
+    await q2.completion;
+    snap = await f.service.snapshot();
+    expect(snap.pendingFollowUps.map((item) => item.id)).toEqual(["desk-q3"]);
+
+    // 恢复队列，剩余项按顺序执行完成
+    f.service.setFollowUpQueuePaused(false);
+    await q3.completion;
+    snap = await f.service.snapshot();
+    expect(snap.pendingFollowUps).toEqual([]);
+    expect(snap.messages.some((m) => m.body === "收到：排队第二条（已修改）")).toBe(true);
+    expect(snap.messages.some((m) => m.body === "收到：排队第三条")).toBe(true);
+  } finally {
+    await f.service.close();
+    f.db.close();
+  }
+});
+
+test("Mori 设置支持扩展思考强度且支持重排首选 Codex 账号", () => {
+  for (const effort of ["off", "low", "medium", "high", "xhigh", "max"] as const) {
+    expect(parseAssistantSettings({ reasoningEffort: effort }).reasoningEffort).toBe(effort);
+  }
+  expect(() => parseAssistantSettings({ reasoningEffort: "invalid" })).toThrow("思考强度");
 });

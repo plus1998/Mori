@@ -8,7 +8,7 @@ import path from "node:path";
 import { codexAccountIdForThread, withCodexLoginAccount } from "../shared/codex-auth-thread";
 import { resolveMainAgentModelOverrideForProvider } from "../shared/thread-runtime-config";
 import type { ConversationEventType, ConversationMessage } from "@eco/shared";
-import type { PromptImageAttachment, ThreadRuntimeConfig, ThreadSummary } from "../shared/ipc";
+import type { FollowUpDeliveryMode, PromptImageAttachment, ThreadFollowUpPriority, ThreadFollowUpStatus, ThreadPendingFollowUp, ThreadRuntimeConfig, ThreadSummary } from "../shared/ipc";
 import { sshBookmarkEndpointLabel, type SshBookmarkPublic } from "../shared/ssh-bookmarks";
 import type {
   MoriAssistantPendingInput,
@@ -185,7 +185,7 @@ export const MORI_ASSISTANT_TOOLS: AssistantTool[] = [
     model: text,
     modelSource: { type: "string", enum: ["chatgpt", "custom"] },
     providerId: { type: "string" },
-    reasoningEffort: { type: "string", enum: ["low", "medium", "high"] },
+    reasoningEffort: { type: "string", enum: ["off", "low", "medium", "high", "xhigh", "max"] },
   }),
 ];
 
@@ -244,6 +244,28 @@ interface AssistantRunOutcome {
   unconfirmedSteerCommandIds: string[];
 }
 
+interface AssistantQueuedTurn {
+  id: string;
+  threadId: string;
+  messageId: string;
+  prompt: string;
+  source: "desktop" | "wechat" | "task" | "schedule";
+  scheduled?: MoriScheduledContext | undefined;
+  images: readonly PersistedPromptImage[];
+  priority: ThreadFollowUpPriority;
+  status: ThreadFollowUpStatus;
+  createdAt: string;
+  updatedAt: string;
+  resolve: () => void;
+  reject: (error: Error) => void;
+}
+
+class AssistantQueueCancelledError extends Error {
+  constructor() {
+    super("已取消排队消息。");
+  }
+}
+
 export class MoriAssistantService {
   readonly scheduledActions: MoriScheduledActions;
   private activeThreadId: string | undefined;
@@ -261,6 +283,7 @@ export class MoriAssistantService {
   private pendingInput: MoriAssistantPendingInput | undefined;
   private pendingAnswer: { resolve(answer: string): void; reject(error: Error): void } | undefined;
   private liveMessages = new Map<string, ConversationMessage>();
+  private liveSeq = 0;
   private readonly interruptedLiveMessageIds = new Set<string>();
   private toolExecuted = false;
   private runId: string | undefined;
@@ -274,8 +297,11 @@ export class MoriAssistantService {
   private readonly steerFallbackMessageIds = new Set<string>();
   private readonly runOutcomes = new Map<string, AssistantRunOutcome>();
   private steerQueue: Promise<void> = Promise.resolve();
-  private pendingSends = 0;
-  private sendQueue: Promise<void> = Promise.resolve();
+  private pendingAccepts = 0;
+  private activeTurnRunning = false;
+  private readonly queuedTurns: AssistantQueuedTurn[] = [];
+  private followUpQueuePaused = false;
+  private drainPromise: Promise<void> | undefined;
   private emitTimer: ReturnType<typeof setTimeout> | undefined;
   private models: MoriAssistantSnapshot["models"] = [];
   private closed = false;
@@ -373,10 +399,40 @@ export class MoriAssistantService {
   }
 
   get isRunning(): boolean {
-    return this.pendingSends > 0;
+    return (
+      this.activeTurnRunning ||
+      this.pendingAccepts > 0 ||
+      (!this.followUpQueuePaused && this.queuedTurns.length > 0)
+    );
   }
   get settings(): MoriAssistantSettings {
     return this.store.state.settings;
+  }
+
+  private nextLiveSeq(): number {
+    this.liveSeq += 1;
+    return Date.now() * 1000 + (this.liveSeq % 1000);
+  }
+
+  private pendingFollowUpsForThread(threadId: string | undefined): ThreadPendingFollowUp[] {
+    if (!threadId) return [];
+    const items: ThreadPendingFollowUp[] = [];
+    for (const item of this.queuedTurns) {
+      if (item.threadId !== threadId || item.source === "task") continue;
+      items.push({
+        id: item.id,
+        threadId: item.threadId,
+        prompt: item.prompt,
+        priority: item.priority,
+        status: item.status,
+        deliveryMode: "queued",
+        createdAt: item.createdAt,
+        updatedAt: item.updatedAt,
+        queuePosition: items.length + 1,
+        conversationMessageId: item.messageId,
+      });
+    }
+    return items;
   }
 
   private emit(): void {
@@ -398,9 +454,18 @@ export class MoriAssistantService {
       conversationId: id,
       ...(cursor ? { beforeCursor: cursor } : {}),
     }) : undefined;
-    if (feed) feed.messages = feed.messages.filter(
-      message => message.role !== "user" || state.sourceByMessage[message.messageId] !== "task",
-    );
+    if (feed) {
+      feed.messages = feed.messages.filter(
+        message => message.role !== "user" || state.sourceByMessage[message.messageId] !== "task",
+      );
+      if (!cursor) {
+        const feedById = new Map(feed.messages.map((message) => [message.messageId, message]));
+        for (const [key, message] of this.liveMessages) {
+          if (message.conversationId === id) feedById.set(key, message);
+        }
+        feed.messages = [...feedById.values()].sort((a, b) => a.createdSeq - b.createdSeq);
+      }
+    }
     const messages = page?.messages ?? [];
     if (!cursor) {
       const byId = new Map(messages.map((message) => [message.messageId, message]));
@@ -435,6 +500,8 @@ export class MoriAssistantService {
       hasPendingTasks: threads.some(
         (thread) => thread.status === "awaiting_plan" || Boolean(this.deps.hasPendingTaskInput?.(thread.id)),
       ),
+      pendingFollowUps: this.pendingFollowUpsForThread(id),
+      followUpQueuePaused: this.followUpQueuePaused,
       ...(this.runtimeAccount ? { accountId: this.runtimeAccount } : {}),
       ...(this.error ? { error: this.error } : {}),
       ...(this.activity ? { activity: this.activity } : {}),
@@ -606,12 +673,44 @@ export class MoriAssistantService {
     return this.formatRunReply(`mori-run-${commandId}`);
   }
 
+  async sendDesktop(
+    value: unknown,
+    commandId: string = randomUUID(),
+    images: readonly PersistedPromptImage[] = [],
+    deliveryMode: FollowUpDeliveryMode = "steer",
+  ): Promise<{ completion: Promise<void>; delivery: "steered" | "queued" }> {
+    if (deliveryMode === "steer" && this.canSteerTarget(this.store.state.currentThreadId)) {
+      const steered = await this.trySteer(value, "desktop", commandId, images);
+      if (steered.status === "steered") {
+        return { completion: steered.completion, delivery: "steered" };
+      }
+      if (steered.status === "duplicate") {
+        return { completion: Promise.resolve(), delivery: "steered" };
+      }
+      if (steered.status === "delivery_unknown") {
+        throw new Error(`中途发送状态未确认，为避免重复执行未自动重试：${steered.reason}`);
+      }
+    }
+    const accepted = await this.enqueue(value, "desktop", commandId, undefined, undefined, images);
+    return { completion: accepted.completion, delivery: "queued" };
+  }
+
   trySteerWechat(
     value: unknown,
     commandId: string,
     images: readonly PersistedPromptImage[] = [],
   ): Promise<MoriAssistantWechatSteerResult> {
-    const work = this.steerQueue.then(() => this.trySteerWechatOnce(value, commandId, images));
+    return this.trySteer(value, "wechat", commandId, images);
+  }
+
+  private trySteer(
+    value: unknown,
+    source: "desktop" | "wechat",
+    commandId: string,
+    images: readonly PersistedPromptImage[] = [],
+    existing?: { threadId: string; messageId: string },
+  ): Promise<MoriAssistantWechatSteerResult> {
+    const work = this.steerQueue.then(() => this.trySteerOnce(value, source, commandId, images, existing));
     this.steerQueue = work.then(
       () => {},
       () => {},
@@ -631,16 +730,18 @@ export class MoriAssistantService {
     );
   }
 
-  private async trySteerWechatOnce(
+  private async trySteerOnce(
     value: unknown,
+    source: "desktop" | "wechat",
     commandId: string,
     images: readonly PersistedPromptImage[],
+    existing?: { threadId: string; messageId: string },
   ): Promise<MoriAssistantWechatSteerResult> {
     if (typeof value !== "string" || (!value.trim() && !images.length) || value.length > 100_000)
       throw new Error("请输入 1–100000 个字符。");
     if (!this.settings.enabled) throw new Error("请先在助手设置中启用 Mori。");
     if (this.closed || this.stopped) throw new Error("助手服务已停止。");
-    const targetThreadId = this.store.state.currentThreadId;
+    const targetThreadId = existing?.threadId ?? this.store.state.currentThreadId;
     if (!this.canSteerTarget(targetThreadId)) {
       return { status: "not_steerable", reason: "当前没有可中途插入的活跃对话。" };
     }
@@ -656,33 +757,41 @@ export class MoriAssistantService {
     ) {
       return { status: "not_steerable", reason: "当前轮次尚未就绪或已结束。" };
     }
-    const prompt = value.trim() || "[微信图片]";
-    const prepare = this.prepareQueue.then(() =>
-      this.acceptMessage(prompt, "wechat", commandId, targetThreadId, images),
-    );
-    this.prepareQueue = prepare.then(
-      () => {},
-      () => {},
-    );
-    const accepted = await prepare;
-    if (accepted.duplicate) return { status: "duplicate" };
-    const messageId = `mori-user-${commandId}`;
+    const prompt = value.trim() || (source === "wechat" ? "[微信图片]" : "[图片]");
+    let acceptedThreadId: string;
+    let messageId: string;
+    if (existing) {
+      acceptedThreadId = existing.threadId;
+      messageId = existing.messageId;
+    } else {
+      const prepare = this.prepareQueue.then(() =>
+        this.acceptMessage(prompt, source, commandId, targetThreadId, images),
+      );
+      this.prepareQueue = prepare.then(
+        () => {},
+        () => {},
+      );
+      const accepted = await prepare;
+      if (accepted.duplicate) return { status: "duplicate" };
+      acceptedThreadId = accepted.threadId;
+      messageId = `mori-user-${commandId}`;
+    }
     const activeRunId = this.runId;
     const activeCompletion = this.activeRunCompletion;
     if (
-      !this.canSteerTarget(accepted.threadId) ||
+      !this.canSteerTarget(acceptedThreadId) ||
       !this.runtime?.canSteer ||
-      this.runtimeThread !== accepted.threadId ||
+      this.runtimeThread !== acceptedThreadId ||
       !activeRunId ||
       !activeCompletion
     ) {
-      this.steerFallbackMessageIds.add(messageId);
+      if (!existing) this.steerFallbackMessageIds.add(messageId);
       return { status: "not_steerable", reason: "当前轮次在消息落盘期间已结束。" };
     }
     const beforeAnswerIds = new Set(this.liveMessages.keys());
     const entry: AssistantSteeredEntry = {
       commandId,
-      threadId: accepted.threadId,
+      threadId: acceptedThreadId,
       runId: activeRunId,
       messageId,
       consumed: false,
@@ -691,20 +800,20 @@ export class MoriAssistantService {
     try {
       await this.runtime.steer(
         prompt,
-        "wechat",
+        source,
         images.map((image) => image.path),
         messageId,
         messageId,
       );
       this.activeSteeredCount += 1;
-      this.activeSource = "wechat";
+      this.activeSource = source;
       this.activeCommand = commandId;
       this.activePrompt = this.activePrompt ? `${this.activePrompt}\n${prompt}` : prompt;
       return { status: "steered", runId: activeRunId, completion: activeCompletion, beforeAnswerIds };
     } catch (error) {
       if (entry.consumed) {
         this.activeSteeredCount += 1;
-        this.activeSource = "wechat";
+        this.activeSource = source;
         this.activeCommand = commandId;
         this.activePrompt = this.activePrompt ? `${this.activePrompt}\n${prompt}` : prompt;
         return { status: "steered", runId: activeRunId, completion: activeCompletion, beforeAnswerIds };
@@ -713,11 +822,11 @@ export class MoriAssistantService {
       const reason = error instanceof Error ? error.message : String(error);
       if (!deliveryUnknown) {
         this.activeSteeredMessages.delete(messageId);
-        this.steerFallbackMessageIds.add(messageId);
+        if (!existing) this.steerFallbackMessageIds.add(messageId);
         return { status: "not_steerable", reason };
       }
       this.activeSteeredMessages.delete(messageId);
-      this.append("message.finalized", accepted.threadId, activeRunId, { status: "cancelled" }, messageId);
+      this.append("message.finalized", acceptedThreadId, activeRunId, { status: "cancelled" }, messageId);
       this.emit();
       return { status: "delivery_unknown", reason };
     }
@@ -729,6 +838,18 @@ export class MoriAssistantService {
     const existing = this.liveMessages.get(id);
     if (existing && existing.status === "streaming") {
       this.persistText(id, existing.body, true);
+    }
+  }
+
+  private handleThinkingInterrupted(itemId: string): void {
+    const id = itemId.startsWith("mori-thinking-") ? itemId : `mori-thinking-${itemId}`;
+    const existing = this.liveMessages.get(id);
+    if (existing && existing.status === "streaming") {
+      if (existing.body.trim()) {
+        this.persistThinking(id, existing.body, true, existing.startedAt ?? existing.occurredAt ?? new Date().toISOString());
+      } else {
+        this.liveMessages.delete(id);
+      }
     }
   }
 
@@ -753,7 +874,7 @@ export class MoriAssistantService {
     if (!this.settings.enabled) throw new Error("请先在助手设置中启用 Mori。");
     if (this.closed || this.stopped) throw new Error("助手服务已停止。");
     const prompt = value.trim() || (source === "wechat" ? "[微信图片]" : "[图片]");
-    this.pendingSends += 1;
+    this.pendingAccepts += 1;
     const prepare = this.prepareQueue.then(() =>
       this.acceptMessage(scheduled?.occurrence.definition.prompt ?? prompt, source, commandId, targetThreadId, images),
     );
@@ -764,25 +885,190 @@ export class MoriAssistantService {
     let accepted: { threadId: string; duplicate: boolean };
     try {
       accepted = await prepare;
-    } catch (error) {
-      this.pendingSends -= 1;
-      throw error;
+    } finally {
+      this.pendingAccepts -= 1;
     }
     if (accepted.duplicate) {
-      this.pendingSends -= 1;
       return { completion: Promise.resolve() };
     }
-    const work = this.sendQueue.then(() => this.run(prompt, source, commandId, accepted.threadId, scheduled, images));
-    const completion = work.finally(() => {
-      this.pendingSends -= 1;
-      this.emit();
+    let resolve!: () => void;
+    let reject!: (error: Error) => void;
+    const completion = new Promise<void>((res, rej) => {
+      resolve = res;
+      reject = rej;
     });
     void completion.catch(() => {});
-    this.sendQueue = completion.then(
-      () => {},
-      () => {},
-    );
+    const now = new Date().toISOString();
+    this.queuedTurns.push({
+      id: commandId,
+      threadId: accepted.threadId,
+      messageId: `mori-user-${commandId}`,
+      prompt,
+      source,
+      scheduled,
+      images,
+      priority: "normal",
+      status: "queued",
+      createdAt: now,
+      updatedAt: now,
+      resolve,
+      reject,
+    });
+    this.emit();
+    this.scheduleDrain();
     return { completion };
+  }
+
+  private scheduleDrain(forceSingleItem?: AssistantQueuedTurn): void {
+    if (this.drainPromise) return;
+    this.drainPromise = this.drainQueue(forceSingleItem).finally(() => {
+      this.drainPromise = undefined;
+      if (!this.followUpQueuePaused && !this.closed && !this.stopped && this.queuedTurns.some((item) => item.status === "queued")) {
+        this.scheduleDrain();
+      }
+    });
+  }
+
+  private async drainQueue(forceSingleItem?: AssistantQueuedTurn): Promise<void> {
+    let forced = forceSingleItem;
+    while (!this.closed && !this.stopped) {
+      if (this.activeTurnRunning) break;
+      let next: AssistantQueuedTurn | undefined;
+      if (forced) {
+        const index = this.queuedTurns.indexOf(forced);
+        forced = undefined;
+        if (index >= 0) next = this.queuedTurns.splice(index, 1)[0];
+      } else {
+        if (this.followUpQueuePaused) break;
+        const index = this.queuedTurns.findIndex((item) => item.status === "queued");
+        if (index >= 0) next = this.queuedTurns.splice(index, 1)[0];
+      }
+      if (!next) break;
+      this.activeTurnRunning = true;
+      this.emit();
+      try {
+        await this.run(next.prompt, next.source, next.id, next.threadId, next.scheduled, next.images);
+        next.resolve();
+      } catch (error) {
+        next.reject(error instanceof Error ? error : new Error(String(error)));
+      } finally {
+        this.activeTurnRunning = false;
+        this.emit();
+      }
+    }
+  }
+
+  cancelFollowUp(followUpId: string): void {
+    const index = this.queuedTurns.findIndex((item) => item.id === followUpId);
+    if (index < 0) throw new Error("这条排队消息已经开始执行或不存在。");
+    const [removed] = this.queuedTurns.splice(index, 1);
+    if (!removed) return;
+    const runId = `mori-run-${removed.id}`;
+    this.append("message.finalized", removed.threadId, runId, { status: "cancelled" }, removed.messageId);
+    removed.reject(new AssistantQueueCancelledError());
+    this.emit();
+  }
+
+  editFollowUp(followUpId: string, value: unknown): void {
+    if (typeof value !== "string" || !value.trim() || value.length > 100_000) {
+      throw new Error("请输入 1–100000 个字符。");
+    }
+    const item = this.queuedTurns.find((entry) => entry.id === followUpId);
+    if (!item || item.status !== "queued") throw new Error("这条排队消息已经开始执行或不存在。");
+    const prompt = value.trim();
+    item.prompt = prompt;
+    item.updatedAt = new Date().toISOString();
+    const v2 = this.deps.conversations.conversationV2();
+    const existing = v2.hasConversation(item.threadId) ? v2.getMessage(item.threadId, item.messageId) : undefined;
+    if (existing) {
+      this.append(
+        "message.replaced",
+        item.threadId,
+        `mori-run-${item.id}`,
+        {
+          baseContentVersion: existing.contentVersion,
+          nextContentVersion: existing.contentVersion + 1,
+          body: prompt,
+        },
+        item.messageId,
+      );
+    }
+    this.emit();
+  }
+
+  reorderFollowUps(followUpIds: readonly string[]): void {
+    const threadId = this.store.state.currentThreadId;
+    if (!threadId) return;
+    const rank = new Map(followUpIds.map((id, index) => [id, index]));
+    const matching: AssistantQueuedTurn[] = [];
+    const positions: number[] = [];
+    this.queuedTurns.forEach((item, index) => {
+      if (item.threadId === threadId && item.source !== "task") {
+        matching.push(item);
+        positions.push(index);
+      }
+    });
+    matching.sort((a, b) => {
+      const ra = rank.get(a.id) ?? Number.MAX_SAFE_INTEGER;
+      const rb = rank.get(b.id) ?? Number.MAX_SAFE_INTEGER;
+      return ra - rb;
+    });
+    positions.forEach((pos, idx) => {
+      this.queuedTurns[pos] = matching[idx]!;
+    });
+    this.emit();
+  }
+
+  setFollowUpQueuePaused(paused: boolean): void {
+    this.followUpQueuePaused = Boolean(paused);
+    this.emit();
+    if (!this.followUpQueuePaused) this.scheduleDrain();
+  }
+
+  async escalateFollowUp(followUpId: string): Promise<void> {
+    const item = this.queuedTurns.find((entry) => entry.id === followUpId);
+    if (!item || item.status !== "queued") throw new Error("这条排队消息已经开始执行或不存在。");
+    item.priority = "escalated";
+    item.updatedAt = new Date().toISOString();
+    if (this.canSteerTarget(item.threadId) && (item.source === "desktop" || item.source === "wechat")) {
+      item.status = "delivered";
+      this.emit();
+      const steered = await this.trySteer(item.prompt, item.source, item.id, item.images, {
+        threadId: item.threadId,
+        messageId: item.messageId,
+      });
+      if (steered.status === "steered" || steered.status === "duplicate") {
+        const index = this.queuedTurns.indexOf(item);
+        if (index >= 0) this.queuedTurns.splice(index, 1);
+        this.emit();
+        if (steered.status === "steered") {
+          void steered.completion.then(item.resolve, item.reject);
+        } else {
+          item.resolve();
+        }
+        return;
+      }
+      if (steered.status === "delivery_unknown") {
+        const index = this.queuedTurns.indexOf(item);
+        if (index >= 0) this.queuedTurns.splice(index, 1);
+        this.emit();
+        const err = new Error(`中途发送状态未确认，为避免重复执行未自动重试：${steered.reason}`);
+        item.reject(err);
+        throw err;
+      }
+      item.status = "queued";
+    }
+    const index = this.queuedTurns.indexOf(item);
+    if (index > 0) {
+      this.queuedTurns.splice(index, 1);
+      this.queuedTurns.unshift(item);
+    }
+    this.emit();
+    this.scheduleDrain(this.followUpQueuePaused ? item : undefined);
+  }
+
+  static isQueueCancelledError(error: unknown): boolean {
+    return error instanceof AssistantQueueCancelledError;
   }
 
   private async acceptMessage(
@@ -942,7 +1228,7 @@ export class MoriAssistantService {
         }
       }
       const answers = [...this.liveMessages.values()]
-        .filter((message) => message.role === "assistant")
+        .filter((message) => message.role === "assistant" && message.channel === "answer")
         .map((message) => ({
           id: message.messageId,
           body: message.body,
@@ -975,7 +1261,14 @@ export class MoriAssistantService {
       throw error;
     } finally {
       for (const message of this.liveMessages.values()) {
-        if (message.status === "streaming") this.persistText(message.messageId, message.body, true);
+        if (message.status !== "streaming") continue;
+        if (message.channel === "thinking") {
+          if (message.body.trim()) {
+            this.persistThinking(message.messageId, message.body, true, message.startedAt ?? message.occurredAt ?? new Date().toISOString());
+          }
+        } else {
+          this.persistText(message.messageId, message.body, true);
+        }
       }
       this.resolveActiveTurnReady?.();
       this.resolveActiveTurnReady = undefined;
@@ -1033,8 +1326,8 @@ export class MoriAssistantService {
       runId: this.runId,
       role: "assistant",
       channel: "answer",
-      createdSeq: existing?.createdSeq ?? Date.now(),
-      versionSeq: Date.now(),
+      createdSeq: existing?.createdSeq ?? this.nextLiveSeq(),
+      versionSeq: this.nextLiveSeq(),
       contentVersion: 1,
       isDeleted: false,
       body,
@@ -1048,6 +1341,42 @@ export class MoriAssistantService {
         threadId,
         this.runId,
         { role: "assistant", body, status: "final", channel: "answer" },
+        id,
+      );
+    }
+    this.emit();
+  }
+
+  private persistThinking(itemId: string, body: string, final: boolean, startedAt: string): void {
+    const threadId = this.activeThreadId;
+    if (!threadId || !this.runId || !body.trim()) return;
+    const id = itemId.startsWith("mori-thinking-") ? itemId : `mori-thinking-${itemId}`;
+    const existing = this.liveMessages.get(id);
+    const now = new Date().toISOString();
+    const effectiveStartedAt = existing?.startedAt ?? startedAt;
+    const message: ConversationMessage = {
+      messageId: id,
+      conversationId: threadId,
+      turnId: this.runId,
+      runId: this.runId,
+      role: "assistant",
+      channel: "thinking",
+      startedAt: effectiveStartedAt,
+      createdSeq: existing?.createdSeq ?? this.nextLiveSeq(),
+      versionSeq: this.nextLiveSeq(),
+      contentVersion: 1,
+      isDeleted: false,
+      body,
+      status: final ? "final" : "streaming",
+      occurredAt: now,
+    };
+    this.liveMessages.set(id, message);
+    if (final && existing?.status !== "final") {
+      this.append(
+        "message.created",
+        threadId,
+        this.runId,
+        { role: "assistant", channel: "thinking", startedAt: effectiveStartedAt, body, status: "final" },
         id,
       );
     }
@@ -1109,8 +1438,10 @@ export class MoriAssistantService {
       tools: this.deps.callBrowserTool ? [...MORI_ASSISTANT_TOOLS, ...MORI_BROWSER_TOOLS] : MORI_ASSISTANT_TOOLS,
       callTool: (name, args, callId, signal) => this.executeTool(name, args, callId, signal),
       onText: (id, text, final) => this.persistText(id, text, final),
+      onThinking: (id, text, final, startedAt) => this.persistThinking(id, text, final, startedAt),
       onTurnReady: () => this.resolveActiveTurnReady?.(),
       onItemInterrupted: (itemId) => this.handleItemInterrupted(itemId),
+      onThinkingInterrupted: (itemId) => this.handleThinkingInterrupted(itemId),
       onSteerConsumed: (clientUserMessageId) => this.handleSteerConsumed(clientUserMessageId),
       ...(this.deps.onUsage ? { onUsage: this.deps.onUsage } : {}),
       onActivity: (text) => {
@@ -1167,6 +1498,12 @@ export class MoriAssistantService {
     this.resolveActiveTurnReady?.();
     this.runAbort?.abort(new Error("用户停止了助手。"));
     this.pendingAnswer?.reject(new Error("用户停止了助手。"));
+    const pending = this.queuedTurns.splice(0);
+    this.followUpQueuePaused = false;
+    for (const item of pending) {
+      this.append("message.finalized", item.threadId, `mori-run-${item.id}`, { status: "cancelled" }, item.messageId);
+      item.reject(new Error("助手请求已停止。"));
+    }
     const runtime = this.runtime;
     try {
       await runtime?.cancel();
@@ -1178,8 +1515,9 @@ export class MoriAssistantService {
       await this.releaseRuntime();
       await this.prepareQueue;
       await this.steerQueue;
-      await this.sendQueue;
+      await this.drainPromise;
       this.stopped = false;
+      this.emit();
     }
   }
 
@@ -1881,10 +2219,17 @@ export class MoriAssistantService {
     this.runAbort?.abort(new Error("应用正在退出。"));
     if (this.emitTimer) clearTimeout(this.emitTimer);
     this.pendingAnswer?.reject(new Error("应用正在退出。"));
+    const pending = this.queuedTurns.splice(0);
+    for (const item of pending) {
+      if (!item.scheduled) {
+        this.append("message.finalized", item.threadId, `mori-run-${item.id}`, { status: "cancelled" }, item.messageId);
+      }
+      item.reject(new Error("应用正在退出。"));
+    }
     await this.releaseRuntime();
     await this.prepareQueue;
     await this.steerQueue;
-    await this.sendQueue;
+    await this.drainPromise;
     this.deps.computerUse.close();
     await this.deps.mcp.close();
     await this.scheduledActions.close();

@@ -58,10 +58,12 @@ export interface AssistantRuntimeDeps {
     signal?: AbortSignal,
   ): Promise<unknown>;
   onText(itemId: string, text: string, final: boolean): void;
+  onThinking?(itemId: string, text: string, final: boolean, startedAt: string): void;
   onActivity(text: string): void;
   onUsage?(record: AccountUsageRecord, aggregate: boolean): void;
   onTurnReady?(turnId: string): void;
   onItemInterrupted?(itemId: string): void;
+  onThinkingInterrupted?(itemId: string): void;
   onSteerConsumed?(clientUserMessageId: string): void;
 }
 
@@ -105,6 +107,12 @@ export class MoriAssistantRuntime {
   private readonly text = new Map<string, string>();
   private readonly streamingItemIds = new Set<string>();
   private readonly interruptedItemIds = new Set<string>();
+  private readonly reasoningText = new Map<string, string>();
+  private readonly reasoningStartedAt = new Map<string, string>();
+  private readonly reasoningSummaryIndex = new Map<string, number>();
+  private readonly reasoningSummaryNeedsSeparator = new Set<string>();
+  private readonly streamingThinkingIds = new Set<string>();
+  private readonly interruptedThinkingIds = new Set<string>();
   private readonly consumedSteerIds = new Set<string>();
   private startPromise: Promise<void> | undefined;
   private closing = false;
@@ -464,6 +472,12 @@ export class MoriAssistantRuntime {
     this.text.clear();
     this.streamingItemIds.clear();
     this.interruptedItemIds.clear();
+    this.reasoningText.clear();
+    this.reasoningStartedAt.clear();
+    this.reasoningSummaryIndex.clear();
+    this.reasoningSummaryNeedsSeparator.clear();
+    this.streamingThinkingIds.clear();
+    this.interruptedThinkingIds.clear();
     this.consumedSteerIds.clear();
     this.notifiedTurnId = undefined;
     this.model = settings.model;
@@ -485,7 +499,7 @@ export class MoriAssistantRuntime {
         {
           threadId: this.threadId,
           model: this.requestModel(settings.model),
-          effort: settings.reasoningEffort,
+          effort: settings.reasoningEffort === "off" ? "none" : settings.reasoningEffort,
           input: this.buildTurnInput(text, source, imagePaths, messageId),
         },
         {
@@ -528,10 +542,14 @@ export class MoriAssistantRuntime {
       tokenUsage?: unknown;
       itemId?: string;
       delta?: string;
+      summaryIndex?: number;
+      summary_index?: number;
       item?: {
         id: string;
         type: string;
         text?: string;
+        summary?: unknown;
+        content?: unknown;
         tool?: string;
         clientId?: string | null;
         clientUserMessageId?: string | null;
@@ -567,11 +585,76 @@ export class MoriAssistantRuntime {
           this.deps.onItemInterrupted?.(itemId);
         }
         this.streamingItemIds.clear();
+        for (const itemId of this.streamingThinkingIds) {
+          this.interruptedThinkingIds.add(itemId);
+          this.deps.onThinkingInterrupted?.(itemId);
+        }
+        this.streamingThinkingIds.clear();
         this.deps.onSteerConsumed?.(clientUserMessageId);
       }
     }
-    if (method === "item/started" && p.item?.type === "reasoning")
+    if (method === "item/started" && p.item?.type === "reasoning") {
+      if (!this.reasoningStartedAt.has(p.item.id)) {
+        this.reasoningStartedAt.set(p.item.id, new Date().toISOString());
+      }
       this.deps.onActivity("正在思考");
+    }
+    if (method === "item/reasoning/summaryPartAdded" && p.itemId) {
+      const previous = this.reasoningText.get(p.itemId) ?? "";
+      if (previous.length > 0 && !previous.endsWith("\n")) {
+        this.reasoningSummaryNeedsSeparator.add(p.itemId);
+      }
+      const summaryIndex = typeof p.summaryIndex === "number" ? p.summaryIndex
+        : typeof p.summary_index === "number" ? p.summary_index : undefined;
+      if (summaryIndex !== undefined) this.reasoningSummaryIndex.set(p.itemId, summaryIndex);
+    }
+    if ((method === "item/reasoning/summaryTextDelta" || method === "item/reasoning/textDelta") && p.itemId && typeof p.delta === "string" && p.delta.length > 0) {
+      if (this.interruptedThinkingIds.has(p.itemId)) return;
+      const startedAt = this.reasoningStartedAt.get(p.itemId) ?? new Date().toISOString();
+      this.reasoningStartedAt.set(p.itemId, startedAt);
+      const previous = this.reasoningText.get(p.itemId) ?? "";
+      let separator = "";
+      const summaryIndex = typeof p.summaryIndex === "number" ? p.summaryIndex
+        : typeof p.summary_index === "number" ? p.summary_index : undefined;
+      if (method === "item/reasoning/summaryTextDelta" && previous.length > 0 && !previous.endsWith("\n")) {
+        if (this.reasoningSummaryNeedsSeparator.has(p.itemId)) {
+          separator = "\n";
+          this.reasoningSummaryNeedsSeparator.delete(p.itemId);
+        } else {
+          const previousIndex = this.reasoningSummaryIndex.get(p.itemId);
+          if (summaryIndex !== undefined && previousIndex !== undefined && summaryIndex !== previousIndex) {
+            separator = "\n";
+          }
+        }
+      }
+      if (method === "item/reasoning/summaryTextDelta" && summaryIndex !== undefined) {
+        this.reasoningSummaryIndex.set(p.itemId, summaryIndex);
+      }
+      const next = `${previous}${separator}${p.delta}`;
+      this.reasoningText.set(p.itemId, next);
+      this.streamingThinkingIds.add(p.itemId);
+      this.deps.onThinking?.(p.itemId, next, false, startedAt);
+    }
+    if (method === "item/completed" && p.item?.type === "reasoning") {
+      if (this.interruptedThinkingIds.has(p.item.id)) return;
+      const readTextArray = (value: unknown): string[] =>
+        Array.isArray(value)
+          ? value.map((entry) => (typeof entry === "string" ? entry : entry && typeof entry === "object" && "text" in entry && typeof (entry as { text?: unknown }).text === "string" ? (entry as { text: string }).text : "")).filter(Boolean)
+          : [];
+      const summary = readTextArray(p.item.summary);
+      const content = readTextArray(p.item.content);
+      const itemText = summary.length > 0 ? summary.join("\n") : content.length > 0 ? content.join("\n") : (typeof p.item.text === "string" ? p.item.text : "");
+      const finalText = itemText || this.reasoningText.get(p.item.id) || "";
+      const startedAt = this.reasoningStartedAt.get(p.item.id) ?? new Date().toISOString();
+      this.streamingThinkingIds.delete(p.item.id);
+      this.reasoningText.delete(p.item.id);
+      this.reasoningStartedAt.delete(p.item.id);
+      this.reasoningSummaryIndex.delete(p.item.id);
+      this.reasoningSummaryNeedsSeparator.delete(p.item.id);
+      if (finalText.trim()) {
+        this.deps.onThinking?.(p.item.id, finalText, true, startedAt);
+      }
+    }
     if (method === "turn/started" && p.turn) {
       this.markTurnReady(p.turn.id);
       if (this.deps.connection.type === "chatgpt")

@@ -32,8 +32,8 @@ export function FollowUpQueuePanel({
   pauseBusy: boolean;
   cancelBusyId: string | undefined;
   escalateBusyId: string | undefined;
-  moveToTodoBusyId: string | undefined;
-  onMoveToTodo: (followUp: ThreadPendingFollowUp) => void;
+  moveToTodoBusyId?: string | undefined;
+  onMoveToTodo?: ((followUp: ThreadPendingFollowUp) => void) | undefined;
   allowEscalate?: boolean;
   onCancel: (followUp: ThreadPendingFollowUp) => void;
   onEscalate: (followUp: ThreadPendingFollowUp) => void;
@@ -219,10 +219,10 @@ export function FollowUpQueuePanel({
                           id: "guide", label: t("thread.guide"),
                           icon: <CornerDownRight size={14} />, onSelect: () => onEscalate(followUp),
                         }] : []),
-                        {
+                        ...(onMoveToTodo ? [{
                           id: "todo", label: t("thread.followUpToTodo"),
                           icon: <ListTodo size={14} />, onSelect: () => onMoveToTodo(followUp),
-                        },
+                        }] : []),
                         ...(variant === "floating" ? [{
                           id: "pause", label: queuePaused ? t("thread.followUpQueueResume") : t("thread.followUpQueuePause"),
                           icon: queuePaused ? <Play size={14} /> : <Pause size={14} />,

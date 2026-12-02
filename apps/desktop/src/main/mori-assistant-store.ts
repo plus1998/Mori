@@ -80,7 +80,7 @@ export function parseAssistantSettings(value: unknown): MoriAssistantSettings {
     }
   }
   if (result.instructions.length > 20_000) throw new Error("助手指令不能超过 20000 个字符。");
-  if (!["low", "medium", "high"].includes(result.reasoningEffort)) throw new Error("助手思考强度无效。");
+  if (!["off", "low", "medium", "high", "xhigh", "max"].includes(result.reasoningEffort)) throw new Error("助手思考强度无效。");
   if (
     !Array.isArray(result.accountIds) ||
     result.accountIds.some((id) => typeof id !== "string" || !id.trim())

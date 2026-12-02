@@ -3,7 +3,7 @@ import type { ConversationMessage } from "@eco/shared";
 import type { ComputerUseActionApprovalMode } from "./computer-use";
 import type { MoriAvatarSettings } from "./mori-avatar";
 import type { MoriPetActionOverrides } from "./mori-pet-actions";
-import type { ThreadSummary } from "./ipc";
+import type { ThinkingEffort, ThreadPendingFollowUp, ThreadSummary } from "./ipc";
 import type { OpenAIAccount } from "./openai-account";
 import type { ScheduleDefinition, ScheduleOccurrence } from "./scheduling";
 
@@ -17,7 +17,7 @@ export interface MoriAssistantSettings {
   modelSource: "chatgpt" | "custom";
   providerId: string;
   model: string;
-  reasoningEffort: "low" | "medium" | "high";
+  reasoningEffort: ThinkingEffort;
   /** Ordered account pool used independently by the assistant's ChatGPT connection. */
   accountIds: string[];
   /** Stable IDs of MCP servers explicitly assigned to Mori. */
@@ -91,6 +91,8 @@ export interface MoriAssistantSnapshot {
   status: "idle" | "running" | "waiting" | "error";
   hasRunningTasks: boolean;
   hasPendingTasks: boolean;
+  pendingFollowUps: ThreadPendingFollowUp[];
+  followUpQueuePaused: boolean;
   accountId?: string;
   error?: string;
   activity?: string;
@@ -123,6 +125,11 @@ export const MORI_ASSISTANT_CHANNELS = {
   saveSettings: "mori-assistant:save-settings",
   send: "mori-assistant:send",
   cancel: "mori-assistant:cancel",
+  followUpCancel: "mori-assistant:follow-up-cancel",
+  followUpEdit: "mori-assistant:follow-up-edit",
+  followUpReorder: "mori-assistant:follow-up-reorder",
+  followUpPause: "mori-assistant:follow-up-pause",
+  followUpEscalate: "mori-assistant:follow-up-escalate",
   draft: "mori-assistant:draft",
   newSession: "mori-assistant:new-session",
   selectSession: "mori-assistant:select-session",

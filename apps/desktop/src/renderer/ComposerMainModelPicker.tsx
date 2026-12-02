@@ -74,11 +74,14 @@ export function buildMainModelProviderOptions(
   candidates: readonly CommitModelOptionView[],
   loginModels: readonly { modelId: string; displayName: string; reasoningEfforts?: string[]; supportsFast?: boolean }[],
   includeLogin: boolean,
+  includeOAuth = true,
+  allowedCustomProviderIds?: ReadonlySet<string>,
 ): ComposerModelProviderOption[] {
   const custom = new Map<string, ComposerModelProviderOption>();
   for (const candidate of candidates) {
     if (!candidate.candidateModelId || candidate.providerId === "openai" ||
       candidate.providerId === "eco-coding-chatgpt") continue;
+    if (allowedCustomProviderIds && !allowedCustomProviderIds.has(candidate.providerId)) continue;
     let provider = custom.get(candidate.providerId);
     if (!provider) {
       const icon = resolveProviderBrandLogo({ name: candidate.providerName })?.iconSrc;
@@ -99,7 +102,7 @@ export function buildMainModelProviderOptions(
       ...(entry.supportsFast !== undefined ? { supportsFast: entry.supportsFast } : {}),
       ...(entry.reasoningEfforts ? { reasoningEfforts: catalogThinkingEfforts(entry.reasoningEfforts) } : {}),
     })) }] : []),
-    { id: "oauth", name: "ChatGPT OAuth", icon: "./provider-icons/openai.svg", models: [] },
+    ...(includeOAuth ? [{ id: "oauth", name: "ChatGPT OAuth", icon: "./provider-icons/openai.svg", models: [] }] : []),
   ];
 }
 
@@ -121,7 +124,10 @@ export function ComposerMainModelPicker({
   panelZIndex,
   purpose = "main",
   compactLabel = false,
+  showAccountInTrigger = false,
   showTooltip = true,
+  includeOAuth = true,
+  allowedCustomProviderIds,
   mainAccountId,
   onClear,
   onManageAccounts,
@@ -135,7 +141,11 @@ export function ComposerMainModelPicker({
   purpose?: PickerPurpose;
   /** Composer toolbar reserves its label for the model and thinking effort. */
   compactLabel?: boolean;
+  /** Show the bound account name inline inside the trigger label when available. */
+  showAccountInTrigger?: boolean;
   showTooltip?: boolean;
+  includeOAuth?: boolean;
+  allowedCustomProviderIds?: ReadonlySet<string> | undefined;
   mainAccountId?: string | undefined;
   onClear?: (() => void | Promise<void>) | undefined;
   onManageAccounts?: (() => void) | undefined;
@@ -237,7 +247,8 @@ export function ComposerMainModelPicker({
     loadedAccountSourcesRef.current.clear();
     accountPositionedRef.current = false;
     const readLoginModels = !loginModelsRefreshInFlight.current;
-    setLoadingData(new Set<PickerDataKey>(["custom", "oauthAccounts",
+    setLoadingData(new Set<PickerDataKey>(["custom",
+      ...(includeOAuth ? ["oauthAccounts" as const] : []),
       ...(readLoginModels ? ["loginModels" as const] : []),
       ...(purpose === "main" && includeLogin ? ["loginAccounts" as const] : [])]));
     setLoadErrors({});
@@ -269,7 +280,7 @@ export function ComposerMainModelPicker({
         ...(account.sharedSource ? { statusLabel: t("codexShare.source", { name: account.sharedSource.ownerDeviceName }) } : {}),
         quotaError: account.quotaRefresh?.error })));
     });
-    load("oauthAccounts", eco.chatGptSubscriptionAccountsList(), (accounts) => {
+    if (includeOAuth) load("oauthAccounts", eco.chatGptSubscriptionAccountsList(), (accounts) => {
       loadedAccountSourcesRef.current.add("oauth");
       setOauthAccountsLoaded(true);
       setOauthAccounts(accounts.map((account) => ({ id: account.accountId, name: account.displayName,
@@ -289,7 +300,7 @@ export function ComposerMainModelPicker({
     });
 
     return () => { cancelled = true; };
-  }, [open, purpose, includeLogin, managedCatalog]);
+  }, [open, purpose, includeLogin, includeOAuth, managedCatalog]);
 
   const refreshLoginModels = async () => {
     const eco = window.eco;
@@ -373,7 +384,7 @@ export function ComposerMainModelPicker({
   }, [open, source, managedCatalog]);
 
   const providers = useMemo(() => providerOptions ?? buildMainModelProviderOptions(candidates, loginModels,
-    includeLogin), [candidates, loginModels, includeLogin, providerOptions]);
+    includeLogin, includeOAuth, allowedCustomProviderIds), [candidates, loginModels, includeLogin, includeOAuth, allowedCustomProviderIds, providerOptions]);
   const selectedProvider = providers.find((provider) => provider.id === source);
   const accountMode = modelPickerAccountMode(source, purpose);
   const accountSource = !managedCatalog && accountMode === "select";
@@ -600,6 +611,7 @@ export function ComposerMainModelPicker({
         {speedLabel ? <span className="composer-model-fast-badge" role="img" aria-label={speedLabel} title={speedLabel}><FastModeIcon enabled ultrafast={model.serviceTier === "ultrafast"} width={14} height={14} /></span> : null}
         {supportsThinking ? <ComposerModelLabel modelId={model.modelId} thinkingEffort={model.thinkingEffort} size="medium" />
           : <span>{formatComposerModelName(model.modelId)}</span>}
+        {showAccountInTrigger && accountName ? <span className="composer-model-account-badge" title={accountName}>· {accountName}</span> : null}
       </span> : <span className="composer-model-empty-label">{t("composer.route.selectModel")}</span>}
       <ChevronDown size={13} className="composer-model-picker-chevron" aria-hidden />
     </button>
