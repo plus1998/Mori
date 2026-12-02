@@ -292,7 +292,7 @@ export function AntigravityAccountsPanel({
             const proxyLabel = t(account.proxyMode === "manual" ? "settings.openaiAccounts.proxyOwn" :
               account.proxyMode === "direct" ? "settings.openaiAccounts.proxyDirect" : "settings.openaiAccounts.proxySystem");
             return (
-              <article className="codex-account-card" key={account.id}>
+              <article className={`codex-account-card${openMenu ? " has-open-popover" : ""}`} key={account.id}>
                 <div className="codex-account-card-main">
                   <div className="codex-account-avatar" aria-hidden="true"><span>{account.name.slice(0, 1).toLocaleUpperCase()}</span></div>
                   <div className="codex-account-identity">

@@ -15,7 +15,7 @@
     box-shadow: none;
     transition: border-color 150ms ease;
   }
-  & .codex-account-card:not(.has-open-popover) {
+  & .codex-account-card:not(.has-open-popover):not(:has(.codex-account-status-popover, .codex-account-actions-menu, [role="menu"])) {
     content-visibility: auto;
     contain-intrinsic-size: auto 172px;
   }

@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { expect, test } from "bun:test";
 import { createElement } from "react";
 import {
@@ -239,5 +240,21 @@ test("expired accounts without cached quota still show refresh progress and the 
     }), "zh-CN");
     expect(markup).toContain(loading ? "正在刷新额度" : "额度刷新失败");
     if (!loading) expect(markup).toContain('role="alert">额度刷新失败：refresh token expired; sign in again</span>');
+  }
+});
+
+test("account cards disable content-visibility clipping whenever a card menu or popover is open", () => {
+  const css = readFileSync(new URL("../src/renderer/components/openai-account-cards.css", import.meta.url), "utf8");
+  expect(css).toMatch(
+    /\.codex-account-card:not\(\.has-open-popover\):not\(:has\(\.codex-account-status-popover,\s*\.codex-account-actions-menu,\s*\[role="menu"\]\)\)\s*\{\s*content-visibility:\s*auto;/u,
+  );
+  for (const relativePath of [
+    "../src/renderer/AntigravityAccountsPanel.tsx",
+    "../src/renderer/ClaudeLoginPanel.tsx",
+    "../src/renderer/CursorApiKeysPanel.tsx",
+    "../src/renderer/components/OpenAIAccountsPanel.tsx",
+  ]) {
+    const source = readFileSync(new URL(relativePath, import.meta.url), "utf8");
+    expect(source).toContain("has-open-popover");
   }
 });
