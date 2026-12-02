@@ -393,7 +393,7 @@ describe("AcpAgentDriver", () => {
     const terminal = events.find((e) => e.type === "run.terminal");
     expect(terminal?.payload).toEqual({
       status: "failed",
-      error: "Cursor ACP 未声明图片输入能力，无法发送附件。",
+      error: "当前 ACP Agent 未声明图片输入能力，无法发送附件。",
       unstarted: true,
     });
   });
@@ -2039,12 +2039,17 @@ describe("AcpAgentDriver", () => {
       });
 
       // Trigger mid-turn steer while prompt #1 is still in flight
-      const steerPromise = driver.steer("thr_agy_steer", "adjust direction");
+      const steerPromise = driver.steer("thr_agy_steer", "adjust direction", {
+        attachments: [{ mediaType: "image/png", data: "aW1hZ2U=" }],
+      });
       await waitFor(() => fake.parseWritten().filter((m) => m.method === "session/prompt").length === 2);
       const steerReq = fake.parseWritten().filter((m) => m.method === "session/prompt")[1]!;
       expect(steerReq.params).toEqual({
         sessionId: "agy-steer-session",
-        prompt: [{ type: "text", text: "adjust direction" }],
+        prompt: [
+          { type: "text", text: "adjust direction" },
+          { type: "image", mimeType: "image/png", data: "aW1hZ2U=" },
+        ],
       });
 
       // Simulate `agy acp` FinishSteer: prompt #1 resolves immediately with end_turn + segment 1 usage

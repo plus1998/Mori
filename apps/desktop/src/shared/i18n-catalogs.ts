@@ -8653,7 +8653,8 @@ export function expectedIpcErrorKey(message: string): I18nKey | undefined {
   if (message === "排队的后续消息缺少可发送内容。") {
     return "native.error.followUpContentMissing";
   }
-  if (message === "Cursor ACP 未声明图片输入能力，无法发送附件。") {
+  if (message === "当前 ACP Agent 未声明图片输入能力，无法发送附件。" ||
+      message === "Cursor ACP 未声明图片输入能力，无法发送附件。") {
     return "native.acpImageCapabilityMissing";
   }
   if (message === "ACP 图片附件无效：缺少 data 或 mimeType 不受支持。") {

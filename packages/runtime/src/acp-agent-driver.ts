@@ -23,6 +23,9 @@ import { AcpJsonRpcPeer } from "./acp-jsonrpc.js";
 import type { AcpMcpServer } from "./acp-mcp.js";
 import { resolveAcpPermissionSelection } from "./acp-permission.js";
 import {
+  ACP_IMAGE_ATTACHMENT_INVALID,
+  ACP_IMAGE_CAPABILITY_MISSING,
+  ACP_PROMPT_EMPTY,
   type AcpPromptImageAttachment,
   agentSupportsImagePrompt,
   buildAcpPromptBlocks,
@@ -818,7 +821,7 @@ export class AcpAgentDriver {
             ]);
           } else {
             const promptError =
-              error instanceof Error && error.message.startsWith("Cursor ACP ")
+              error instanceof Error && [ACP_IMAGE_CAPABILITY_MISSING, ACP_IMAGE_ATTACHMENT_INVALID, ACP_PROMPT_EMPTY].includes(error.message)
                 ? error
                 : acpStageError("session/prompt", error, input.acpAgentId);
             enqueue([
@@ -1101,11 +1104,16 @@ export class AcpAgentDriver {
         };
       }
 
-      const promptBlocks = buildAcpPromptBlocks({
-        prompt,
-        imageSupported: agentSupportsImagePrompt(connection.initializeResult ?? {}),
-        ...(attachments?.length ? { attachments } : {}),
-      });
+      let promptBlocks: ReturnType<typeof buildAcpPromptBlocks>;
+      try {
+        promptBlocks = buildAcpPromptBlocks({
+          prompt,
+          imageSupported: agentSupportsImagePrompt(connection.initializeResult ?? {}),
+          ...(attachments?.length ? { attachments } : {}),
+        });
+      } catch (error) {
+        return { ok: false, reason: error instanceof Error ? error.message : String(error), retriable: false, deliveryUnknown: false };
+      }
       const modelBeforePrompt = parseAcpModelConfig(connection.sessionConfig)?.currentModelId;
       const nextTiming: AcpPromptTiming = { startedAt: Date.now(), sawTool: false };
       let nextPromise: Promise<unknown>;

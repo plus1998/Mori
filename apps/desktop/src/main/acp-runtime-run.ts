@@ -46,6 +46,11 @@ export interface AcpThreadStartRunInput {
   runtimeDispatch?: PreparedConversationCommandDispatch;
 }
 
+export type AcpRuntimePrompt = {
+  prompt: string;
+  attachments?: readonly (PromptImageAttachment & { data: string })[];
+};
+
 export interface AcpRuntimeOrchestrationDeps {
   requireThreadCore: (thread: Pick<ThreadSummary, "id" | "coreKind">, expected: CoreKind, op: string) => void;
   resolveSessionMode: (runtimeConfig: ThreadSummary["runtimeConfig"]) => "agent" | "plan" | "ask";
@@ -83,12 +88,12 @@ export interface AcpRuntimeOrchestrationDeps {
     prompt: string;
   }) => Promise<{ mcpServers: AcpMcpServer[]; promptAppend?: string }>;
   resolveAcpPlanContinuePrompt?: (input: { threadId: string }) => string | undefined;
-  resolvePromptImagesForMainContext?: (input: {
+  resolveAcpPrompt: (input: {
     threadId: string;
     prompt: string;
     attachments?: readonly PromptImageAttachment[];
     signal?: AbortSignal;
-  }) => Promise<string>;
+  }) => Promise<AcpRuntimePrompt>;
   /** Plan: park cursor/create_plan on Eco approval bridge. */
   resolveAcpCreatePlanHandler?: (input: {
     threadId: string;
@@ -335,21 +340,19 @@ export async function startAcpThreadRunWithDriver(
       acpAgentId === "antigravity"
         ? input.thread.runtimeConfig?.antigravityAccountId ?? ""
         : input.thread.runtimeConfig?.cursorAccountId ?? "";
-    const [mcpResources, resolvedPrompt, initialAntigravityProxy, initialCursorProxy] = await Promise.all([
+    const [mcpResources, { prompt: resolvedPrompt, attachments }, initialAntigravityProxy, initialCursorProxy] = await Promise.all([
       deps.resolveAcpMcpResources?.({
         acpAgentId,
         threadId: input.thread.id,
         workspacePath: cwd,
         prompt: input.prompt,
       }),
-      deps.resolvePromptImagesForMainContext
-        ? deps.resolvePromptImagesForMainContext({
-            threadId: input.thread.id,
-            prompt: input.prompt,
-            ...(input.attachments?.length ? { attachments: input.attachments } : {}),
-            signal: controller.signal,
-          })
-        : Promise.resolve(input.prompt),
+      deps.resolveAcpPrompt({
+        threadId: input.thread.id,
+        prompt: input.prompt,
+        ...(input.attachments?.length ? { attachments: input.attachments } : {}),
+        signal: controller.signal,
+      }),
       acpAgentId === "antigravity" ? deps.resolveAntigravityProxy?.(accountId) : Promise.resolve(undefined),
       acpAgentId === "cursor" ? deps.resolveAcpCursorProxy?.(input.thread.id, accountId) : Promise.resolve(undefined),
     ]);
@@ -428,9 +431,7 @@ export async function startAcpThreadRunWithDriver(
               }
             : {}),
           ...(resume.kind === "resume" ? { resumeSessionId: resume.sessionId } : {}),
-          ...(!deps.resolvePromptImagesForMainContext && input.attachments?.length
-            ? { attachments: input.attachments }
-            : {}),
+          ...(attachments?.length ? { attachments } : {}),
           mcpServers: mcpResources?.mcpServers ?? [],
           ...(onCreatePlan ? { onCreatePlan } : {}),
           ...(onAskQuestion ? { onAskQuestion } : {}),
@@ -580,8 +581,9 @@ export function isAntigravityAcpMidTurnAccepting(threadId: string): boolean {
 export function steerAntigravityAcpMidTurn(
   threadId: string,
   prompt: string,
+  attachments?: AcpRuntimePrompt["attachments"],
 ): Promise<AcpMidTurnSteerResult> {
-  return activeDriver.steer(threadId, prompt);
+  return activeDriver.steer(threadId, prompt, attachments ? { attachments } : undefined);
 }
 
 /** Tear down the long-lived ACP process for a thread (delete thread / fingerprint miss). */

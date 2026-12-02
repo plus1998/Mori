@@ -576,6 +576,7 @@ import {
   isAcpUpdateTodosPayload,
 } from "./acp-plan-progress";
 import {
+  type AcpRuntimePrompt,
   acpThreadHasInFlightTurn,
   cancelAcpThread,
   disposeAcpThread,
@@ -3086,6 +3087,8 @@ app
     computerUseGateway = new ComputerUseMcpGateway(
       () => computerUseSettingsStore.get(),
       path.join(app.getPath("userData"), "computer-use-screenshots"),
+      undefined,
+      threadId => conversationStore.getThread(threadId)?.coreKind === "acp",
     );
     webChatListStore = await createWebChatListStore(dbPath);
     app.on("web-contents-created", (_event, contents) => {
@@ -3137,6 +3140,7 @@ app
         });
       },
       resolveWorkspacePath: (threadId) => conversationStore.getThread(threadId)?.workspacePath,
+      useNativeImages: threadId => conversationStore.getThread(threadId)?.coreKind === "acp",
       authorizeDownloadAccess: input => authorizeBrowserDownloadAccess(input, {
         context: threadId => {
           const thread = conversationStore.getThread(threadId);
@@ -4327,8 +4331,8 @@ app
       readMessage: (id, messageId) => conversationStore.conversationV2().getMessage(id, messageId),
       readTools: (id, runId, cursor, limit) =>
         conversationStore.conversationV2().toolsPage(id, runId, cursor, limit, 128 * 1024),
-      browserTool: (id, action, args, signal) =>
-        requireBrowserHost().invokeReferencedBrowserTool(id, action, args, signal),
+      browserTool: (id, action, args, signal, nativeImages) =>
+        requireBrowserHost().invokeReferencedBrowserTool(id, action, args, signal, nativeImages),
     });
     multiAgentsService = new MultiAgentsService(new todoSqlite.DatabaseSync(dbPath), {
       nativeAgentKeys: threadId => {
@@ -13983,7 +13987,7 @@ function acpRuntimeOrchestrationDeps(): import("./acp-runtime-run").AcpRuntimeOr
       const isAntigravity = acpAgentId === "antigravity";
       const prepared = await resolvePiSessionResourcesForThread(
         threadId, workspacePath, isAntigravity ? prompt : undefined,
-        { includeIntegratedWebSearch: isAntigravity, includeSkills: false },
+        { includeIntegratedWebSearch: isAntigravity, includeSkills: false, includeImageView: false },
       );
       if (isAntigravity) {
         const hub = prepared.mcpServers[MORI_MCP_HUB_SERVER];
@@ -14005,7 +14009,7 @@ function acpRuntimeOrchestrationDeps(): import("./acp-runtime-run").AcpRuntimeOr
       });
     },
     resolveAcpPlanContinuePrompt: ({ threadId }) => multiAgentsService.prompt(threadId),
-    resolvePromptImagesForMainContext,
+    resolveAcpPrompt: resolveAcpPromptForRuntime,
     resolveAcpCreatePlanHandler: ({ threadId, workspacePath, userPrompt }) => {
       return async (request) => {
         const overview =
@@ -15259,7 +15263,7 @@ async function resolvePiSessionResourcesForThread(
   threadId: string,
   workspacePath: string,
   prompt?: string,
-  { includeIntegratedWebSearch = false, includeSkills = true } = {},
+  { includeIntegratedWebSearch = false, includeSkills = true, includeImageView = true } = {},
 ): Promise<{
   skillPaths: string[];
   browserSkillPath?: string;
@@ -15325,7 +15329,7 @@ async function resolvePiSessionResourcesForThread(
       threadId,
       sessionEnabled: sessionTtsEnabled,
     }),
-    imageViewGateway.resolveInjection(threadId),
+    includeImageView ? imageViewGateway.resolveInjection(threadId) : undefined,
     imageDisplayGateway.resolveInjection(threadId),
     centerServerClient
       .refreshHtmlHostingCapability()
@@ -15383,11 +15387,13 @@ async function resolvePiSessionResourcesForThread(
       ...(ttsInject.sdkEntry ? { sdkEntry: ttsInject.sdkEntry } : {}),
       ...(ttsInject.promptAppend ? { promptAppend: ttsInject.promptAppend } : {}),
     },
-    imageViewInject: {
-      enabled: true,
-      sdkEntry: imageViewInject.sdkEntry,
-      promptAppend: imageViewInject.promptAppend,
-    },
+    ...(imageViewInject ? {
+      imageViewInject: {
+        enabled: true,
+        sdkEntry: imageViewInject.sdkEntry,
+        promptAppend: imageViewInject.promptAppend,
+      },
+    } : {}),
     imageDisplayInject: {
       enabled: true,
       sdkEntry: imageDisplayInject.sdkEntry,
@@ -17329,7 +17335,7 @@ async function normalizeComposerDraftAttachments(
 
 async function loadPromptAttachmentsForRuntime(
   attachments?: readonly PromptImageAttachment[],
-): Promise<PromptImageAttachment[] | undefined> {
+) {
   if (!attachments?.length) {
     return undefined;
   }
@@ -17373,7 +17379,7 @@ function isAsyncClarificationAnswerFollowUp(followUp: ThreadPendingFollowUp): bo
 /**
  * Mid-turn delivery for Claude (streamInput), Codex (turn/steer), PI (AgentSession.steer),
  * and Antigravity ACP (concurrent `session/prompt` steer).
- * Uses the same image references as a normal send. Blocked approvals / no accepting port stay queued.
+ * Uses the same image transport as a normal send. Blocked approvals / no accepting port stay queued.
  * Returns a handled row (applied, failed, or concurrently finalized); undefined
  * only when the row is safely queued for a later delivery opportunity.
  *
@@ -17398,6 +17404,7 @@ async function tryDeliverFollowUpViaMidTurn(
         ? "Antigravity ACP steer"
         : "Claude streamInput";
   let runtimePrompt = "";
+  let acpAttachments: AcpRuntimePrompt["attachments"];
   let codexTurnId: string | undefined;
   let finalizeCodexPrompt: ((occurredAt?: string) => void) | undefined;
   const claimed = await withThreadFollowUpLock(thread.id, async () => {
@@ -17449,12 +17456,20 @@ async function tryDeliverFollowUpViaMidTurn(
 
     const excludeFollowUpId = editingFollowUpClaimExclusion(thread.id);
     const explicitlyGuided = pendingMidTurnFollowUpGuides.get(thread.id) === currentFollowUp.id;
-    const resolved = await resolveThreadFollowUpMidTurnPrompt(currentFollowUp, {
-      resolveAttachments: (attachments) => promptImageFileStore.resolveAttachmentsForRuntime(attachments),
-      resolvePrompt: resolvePromptImagesForMainContext,
-    });
-    if (resolved === undefined) return undefined;
-    runtimePrompt = resolved;
+    if (isAntigravityAcp) {
+      const prompt = currentFollowUp.prompt.trim();
+      if (isCompactCommand(prompt) || (!prompt && !currentFollowUp.attachments?.length)) return undefined;
+      const resolved = await resolveAcpPromptForRuntime(currentFollowUp);
+      runtimePrompt = resolved.prompt;
+      acpAttachments = resolved.attachments;
+    } else {
+      const resolved = await resolveThreadFollowUpMidTurnPrompt(currentFollowUp, {
+        resolveAttachments: (attachments) => promptImageFileStore.resolveAttachmentsForRuntime(attachments),
+        resolvePrompt: resolvePromptImagesForMainContext,
+      });
+      if (resolved === undefined) return undefined;
+      runtimePrompt = resolved;
+    }
     if (isCodex && currentFollowUp.conversationMessageId) {
       finalizeCodexPrompt = await prepareAcceptedV2Messages(thread.id, [currentFollowUp.conversationMessageId]);
     }
@@ -17510,7 +17525,7 @@ async function tryDeliverFollowUpViaMidTurn(
     : isPi
       ? await pushPiMidTurnSteer(thread.id, runtimePrompt)
       : isAntigravityAcp
-        ? await steerAntigravityAcpMidTurn(thread.id, runtimePrompt)
+        ? await steerAntigravityAcpMidTurn(thread.id, runtimePrompt, acpAttachments)
         : await claudeMidTurnPorts.tryPushUserText(thread.id, runtimePrompt, {
             uuid: followUp.id,
           });
@@ -23101,6 +23116,38 @@ function createThreadImageViewHost(runAttemptId?: string): ImageViewHost {
   };
 }
 
+function withThreadWorkLocationPrompt(thread: ThreadSummary | undefined, prompt: string): string {
+  if (!thread?.workLocation) return prompt;
+  const hasRuntimeSession = Boolean(conversationStore.getThreadCoreSession(thread.id));
+  const rebuildContext = thread.workLocation.contextResetPending && !hasRuntimeSession;
+  const cwd = resolveWorktreePlan(thread.workspacePath, thread.id).worktreePath;
+  return buildThreadWorkLocationPrompt({
+    thread, prompt, cwd,
+    history: rebuildContext ? conversationStore.listActivityLines(thread.id) : [],
+    hasRuntimeSession,
+  });
+}
+
+async function resolveAcpPromptForRuntime(input: {
+  threadId: string;
+  prompt: string;
+  attachments?: readonly PromptImageAttachment[];
+  signal?: AbortSignal;
+}): Promise<AcpRuntimePrompt> {
+  input.signal?.throwIfAborted();
+  if (isCompactCommand(input.prompt)) {
+    if (input.attachments?.length) throw new Error("/compact 不能附带图片，请单独发送命令。");
+    return { prompt: "/compact" };
+  }
+  const thread = conversationStore.getThread(input.threadId);
+  const [prompt, attachments] = await Promise.all([
+    composerReferenceService.resolvePrompt(input.threadId, withThreadWorkLocationPrompt(thread, input.prompt)),
+    loadPromptAttachmentsForRuntime(input.attachments),
+  ]);
+  input.signal?.throwIfAborted();
+  return definedProps({ prompt, attachments });
+}
+
 async function resolvePromptImagesForMainContext(input: {
   threadId: string;
   prompt: string;
@@ -23122,17 +23169,7 @@ async function resolvePromptImagesForMainContext(input: {
   if (loginImages && attachments?.some((attachment) => !attachment.path?.trim())) {
     throw new Error("Codex 原生看图需要本地图片路径，请重新添加图片。");
   }
-  function withWorkLocation(prompt: string): string {
-    if (!thread?.workLocation) return prompt;
-    const hasRuntimeSession = Boolean(conversationStore.getThreadCoreSession(input.threadId));
-    const rebuildContext = thread.workLocation.contextResetPending && !hasRuntimeSession;
-    const cwd = resolveWorktreePlan(thread.workspacePath, thread.id).worktreePath;
-    return buildThreadWorkLocationPrompt({
-      thread, prompt, cwd,
-      history: rebuildContext ? conversationStore.listActivityLines(input.threadId) : [],
-      hasRuntimeSession,
-    });
-  }
+  const withWorkLocation = (prompt: string) => withThreadWorkLocationPrompt(thread, prompt);
   const resolveReferences = (prompt: string) => composerReferenceService.resolvePrompt(input.threadId, prompt);
   const answerPrompt = await resolveCodexAsyncAnswerPrompt(input.prompt, resolveReferences, withWorkLocation, attachments);
   if (answerPrompt !== undefined) return answerPrompt;

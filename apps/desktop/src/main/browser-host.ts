@@ -58,10 +58,8 @@ import { writeBrowserHtmlPreviewTempFile } from "./browser-html-preview";
 import { BrowserMcpGateway, mergeEcoBrowserSdkConfig } from "./browser-mcp-gateway";
 import {
   agentBrowserTextResult,
-  captureGuestScreenshot,
+  captureAgentBrowserScreenshot,
   formatAgentBrowserTabList,
-  isFullPageScreenshot,
-  resolveAgentBrowserScreenshotPath,
 } from "./browser-native-agent-tools";
 import { applyBrowserViewport } from "./browser-viewport";
 import { invokeGuestCdp } from "./browser-debug-tools";
@@ -149,6 +147,7 @@ export interface BrowserHostDeps {
   /** Lightweight Agent presence overlays (rainbow edge / synthetic cursor). */
   broadcastAgentPresence?: (event: BrowserAgentPresenceEvent) => void;
   resolveWorkspacePath: (threadId: string) => string | undefined;
+  useNativeImages?: (threadId: string) => boolean;
   authorizeDownloadAccess?: (input: {
     threadId: string;
     file: BrowserDownload & { path: string };
@@ -1780,7 +1779,7 @@ export class BrowserHost {
   }
 
   /** User-selected references have their own single-page CDP target and CLI session. */
-  async invokeReferencedBrowserTool(browserId: string, action: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<AgentBrowserMcpToolResult> {
+  async invokeReferencedBrowserTool(browserId: string, action: string, args: Record<string, unknown>, signal?: AbortSignal, nativeImages = false): Promise<AgentBrowserMcpToolResult> {
     const toolName = normalizeBrowserReferenceAction(action);
     if (["url", "href", "session", "cdp", "tabId", "browserId", "targetId", "extraArgs"].some(key => Object.hasOwn(args, key))) throw new Error("网页引用不能改用其他地址、会话或标签页。");
     const previous = this.referenceCalls.get(browserId) ?? Promise.resolve();
@@ -1793,8 +1792,7 @@ export class BrowserHost {
       this.noteAgentPresence(browserId);
       if (toolName === "agent_browser_cdp") return invokeGuestCdp(guest, args, signal);
       if (toolName === "agent_browser_screenshot") {
-        const output = resolveAgentBrowserScreenshotPath(args);
-        return agentBrowserTextResult(await captureGuestScreenshot(guest, output, isFullPageScreenshot(args)));
+        return captureAgentBrowserScreenshot(guest, args, nativeImages);
       }
       let pending = this.referenceProxies.get(browserId);
       if (!pending) {
@@ -1862,7 +1860,7 @@ export class BrowserHost {
       this.emit();
     }
     const result = await this.gateway().callScopeTool(MORI_BROWSER_SCOPE_ID, name, args, signal);
-    const text = result.content.map(item => item.text).join("\n");
+    const text = result.content.flatMap(item => item.type === "text" ? [item.text] : []).join("\n");
     if (result.isError) throw new Error(text);
     return text;
   }
@@ -2017,17 +2015,10 @@ export class BrowserHost {
     threadId: string,
     args: Record<string, unknown>,
   ): Promise<AgentBrowserMcpToolResult> {
-    const outputPath = resolveAgentBrowserScreenshotPath(args);
-    const full = isFullPageScreenshot(args);
     const browserId = requireAgentBrowserTabId(args);
     const wc = await this.ensureAgentTabReady(threadId, browserId);
     this.noteAgentPresence(browserId);
-    const savedPath = await captureGuestScreenshot(wc, outputPath, full);
-    const bytes = fs.statSync(savedPath).size;
-    if (bytes < 512) {
-      throw new Error(`Screenshot file is empty (${bytes} bytes)`);
-    }
-    return agentBrowserTextResult(savedPath);
+    return captureAgentBrowserScreenshot(wc, args, this.deps.useNativeImages?.(threadId));
   }
 
   private async invokeNativeAgentBrowserOpen(

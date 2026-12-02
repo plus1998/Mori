@@ -112,6 +112,27 @@ export async function captureGuestScreenshot(
   outputPath: string,
   full = false,
 ): Promise<string> {
+  await captureGuestScreenshotBytes(webContents, outputPath, full);
+  return outputPath;
+}
+
+export async function captureAgentBrowserScreenshot(
+  webContents: WebContents,
+  args: Record<string, unknown>,
+  nativeImages = false,
+): Promise<AgentBrowserMcpToolResult> {
+  const outputPath = resolveAgentBrowserScreenshotPath(args);
+  const png = await captureGuestScreenshotBytes(webContents, outputPath, isFullPageScreenshot(args));
+  const result = agentBrowserTextResult(outputPath);
+  if (nativeImages) result.content.push({ type: "image", mimeType: "image/png", data: png.toString("base64") });
+  return result;
+}
+
+async function captureGuestScreenshotBytes(
+  webContents: WebContents,
+  outputPath: string,
+  full: boolean,
+): Promise<Buffer> {
   // Guests in one window share its render scheduler and temporary capture styles.
   const key = webContents.hostWebContents ?? webContents;
   const previous = screenshotCalls.get(key) ?? Promise.resolve();
@@ -127,8 +148,8 @@ export async function captureGuestScreenshot(
 async function captureGuestScreenshotNow(
   webContents: WebContents,
   outputPath: string,
-  full = false,
-): Promise<string> {
+  full: boolean,
+): Promise<Buffer> {
   if (webContents.isDestroyed()) {
     throw new Error("Guest WebContents is destroyed");
   }
@@ -161,7 +182,7 @@ async function captureGuestScreenshotNow(
       throw new Error(`Screenshot CDP capture failed: ${error instanceof Error ? error.message : String(error)}`);
     }
     fs.writeFileSync(outputPath, png);
-    return outputPath;
+    return png;
   } finally {
     await surface.dispose();
   }

@@ -23,6 +23,7 @@ test("ACP runtime injects only the thread's Mori MCP Hub into Antigravity", () =
   const body = declarationBody(indexSource, "function acpRuntimeOrchestrationDeps");
   const resources = body.split("resolveAcpMcpResources:")[1]?.split("resolveAcpPlanContinuePrompt:")[0];
   expect(resources).toContain("resolvePiSessionResourcesForThread");
+  expect(resources).toContain("includeImageView: false");
   expect(resources).toContain("prepared.mcpServers[MORI_MCP_HUB_SERVER]");
   expect(resources).toContain("toAcpMcpServers({ [MORI_MCP_HUB_SERVER]: hub })");
   expect(resources).toContain("toAcpMcpServers(prepared.mcpServers)");

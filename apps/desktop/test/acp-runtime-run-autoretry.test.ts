@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, mock, test } from "bun:test";
 import type { AcpAgentDriver, AcpElicitationOutcome, AcpElicitationRequest } from "@eco/runtime";
 import type { WorktreePlan } from "@eco/workspace";
 import {
@@ -96,7 +96,7 @@ function terminalEvent(
 
 /** Fake ACP driver: replays the given terminals per run; records dispose calls. */
 function makeFakeDriver(terminals: FakeTerminalPayload[]): AcpAgentDriver {
-  const state = { runs: 0, disposed: 0, prompts: [] as string[], userPromptsForPlan: [] as string[], envs: [] as Array<NodeJS.ProcessEnv | undefined>, proxyEndpoints: [] as Array<string | undefined>, mcpServers: [] as Array<Parameters<AcpAgentDriver["run"]>[0]["mcpServers"]> };
+  const state = { runs: 0, disposed: 0, prompts: [] as string[], userPromptsForPlan: [] as string[], envs: [] as Array<NodeJS.ProcessEnv | undefined>, proxyEndpoints: [] as Array<string | undefined>, mcpServers: [] as Array<Parameters<AcpAgentDriver["run"]>[0]["mcpServers"]>, attachments: [] as Array<Parameters<AcpAgentDriver["run"]>[0]["attachments"]> };
   const fake = {
     run(input: Parameters<AcpAgentDriver["run"]>[0]): AsyncGenerator<SdkRunEventLike, void, unknown> {
       const index = state.runs;
@@ -106,6 +106,7 @@ function makeFakeDriver(terminals: FakeTerminalPayload[]): AcpAgentDriver {
       state.envs.push(input.env);
       state.proxyEndpoints.push(input.proxyEndpoint);
       state.mcpServers.push(input.mcpServers);
+      state.attachments.push(input.attachments);
       const payload: SdkRunEventLike["payload"] = input.signal?.aborted
         ? { status: "cancelled", reason: "cancelled by user" }
         : (terminals[Math.min(index, terminals.length - 1)] ?? { status: "completed" });
@@ -169,6 +170,7 @@ function makeDeps(calls: Calls, driver: AcpAgentDriver): AcpRuntimeOrchestration
     finalizeCleanup: async () => {},
     captureSession: () => {},
     getThreadCoreSession: () => undefined,
+    resolveAcpPrompt: async ({ prompt }) => ({ prompt }),
     hasStoredPendingPlan: () => false,
     releasePlanBridgeKeepPending: () => {},
     applyRunDecision: async (input) => {
@@ -252,13 +254,35 @@ test.each(["cursor", "antigravity"] as const)("%s ACP receives MCP servers and t
     expect(input).toEqual({ acpAgentId, threadId: "t1", workspacePath: "/tmp/ws", prompt: "hello" });
     return { mcpServers: [{ ...hub, headers: [] }], promptAppend: "External MCP: database — query records" };
   };
-  deps.resolvePromptImagesForMainContext = async () => "resolved user prompt";
+  deps.resolveAcpPrompt = async () => ({ prompt: "resolved user prompt" });
   const input = makeInput();
   await startAcpThreadRunWithDriver({ ...input, thread: { ...input.thread, acpAgentId } }, deps, driver);
   const state = (driver as unknown as { state: { prompts: string[]; userPromptsForPlan: string[]; mcpServers: unknown[] } }).state;
   expect(state.mcpServers).toEqual([[hub]]);
   expect(state.prompts).toEqual(["External MCP: database — query records\n\nresolved user prompt"]);
   expect(state.userPromptsForPlan).toEqual(["hello"]);
+});
+
+test.each(["cursor", "antigravity"] as const)("%s ACP sends resolved image-only attachments again on retry", async acpAgentId => {
+  const driver = makeFakeDriver([
+    { status: "failed", error: KEEPALIVE_ERROR, unstarted: true },
+    { status: "completed" },
+  ]);
+  const calls: Calls = { runOnce: 0, retryIndices: [], notify: [], markInterrupted: [], discard: undefined, decision: undefined };
+  const deps = makeDeps(calls, driver);
+  const stored = { mediaType: "image/png", contentRef: "stored-image" } as const;
+  const resolved = { ...stored, data: "aW1hZ2U=" };
+  const resolveAcpPrompt = mock(async ({ prompt, attachments }: Parameters<typeof deps.resolveAcpPrompt>[0]) => {
+    expect(attachments).toEqual([stored]);
+    return { prompt, attachments: [resolved] };
+  });
+  deps.resolveAcpPrompt = resolveAcpPrompt;
+  const input = makeInput({ prompt: "", attachments: [stored] });
+  await startAcpThreadRunWithDriver({ ...input, thread: { ...input.thread, acpAgentId } }, deps, driver);
+  const { state } = driver as unknown as { state: { prompts: string[]; attachments: unknown[] } };
+  expect(resolveAcpPrompt).toHaveBeenCalledTimes(1);
+  expect(state.prompts).toEqual(["", ""]);
+  expect(state.attachments).toEqual([[resolved], [resolved]]);
 });
 
 test("AGY keeps a native slash command at the start of the prompt", async () => {

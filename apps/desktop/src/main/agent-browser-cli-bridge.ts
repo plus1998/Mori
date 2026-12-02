@@ -19,7 +19,7 @@ export type AgentBrowserCliBridgeInput = {
 };
 
 export type AgentBrowserMcpToolResult = {
-  content: Array<{ type: "text"; text: string }>;
+  content: Array<{ type: "text"; text: string } | { type: "image"; mimeType: string; data: string }>;
   isError?: boolean;
 };
 
@@ -469,7 +469,8 @@ async function executeAgentBrowserToolViaCli(
             timeoutMs: Math.min(timeoutMs, 5_000),
           }).then((verification) => {
             if (!verification.isError) {
-              const verifiedText = verification.content[0]?.text?.trim();
+              const block = verification.content[0];
+              const verifiedText = block?.type === "text" ? block.text.trim() : undefined;
               finish({
                 content: [
                   {

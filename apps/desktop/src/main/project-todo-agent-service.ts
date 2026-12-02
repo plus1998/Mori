@@ -125,7 +125,7 @@ export class ProjectTodoAgentService {
     return imagePath;
   }
 
-  invoke(threadId: string, name: string, args: Record<string, unknown>): McpToolCallResult {
+  invoke(threadId: string, name: string, args: Record<string, unknown>, nativeImages = false): McpToolCallResult {
     let result: unknown;
     if (name === "list_todos") {
       const workspace = this.deps.workspacePath(threadId);
@@ -158,7 +158,7 @@ export class ProjectTodoAgentService {
       const characters = Array.from(todo.text);
       const end = Math.min(characters.length, offset + limit);
       const images =
-        args.includeImages === true
+        args.includeImages === true && !nativeImages
           ? todo.images.map((image) => ({
               imageId: image.id,
               mediaType: image.mediaType,
@@ -174,7 +174,12 @@ export class ProjectTodoAgentService {
         images,
       };
       const content: McpToolCallResult["content"] = [{ type: "text", text: JSON.stringify(result) }];
-      if (args.includeImages === true && images.length > 0) {
+      if (args.includeImages === true && nativeImages) {
+        for (const image of todo.images) {
+          if (!image.data) throw new Error(`待办图片数据缺失：${image.id}`);
+          content.push({ type: "image", mimeType: image.mediaType, data: image.data });
+        }
+      } else if (args.includeImages === true && images.length > 0) {
         content.push({
           type: "text",
           text: "待办附图已保存为本地路径（见 images[].path）。请使用当前会话的看图工具（mori_image_view:view_image）传入对应 path 和具体 prompt 查看图片，不要将图片内联到主上下文。",
