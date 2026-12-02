@@ -92,8 +92,10 @@ async function resolveSyncRevRange(
   cwd: string,
   branch: string | undefined,
   run: GitRunner,
+  prefetched?: { upstream?: GitCommandResult; hasOrigin?: boolean },
 ): Promise<{ revRange?: string; hasUpstream: boolean }> {
-  const upstream = await run(["git", "rev-parse", "--abbrev-ref", "@{upstream}"], cwd);
+  const upstream =
+    prefetched?.upstream ?? (await run(["git", "rev-parse", "--abbrev-ref", "@{upstream}"], cwd));
   if (upstream.exitCode === 0 && upstream.stdout.trim()) {
     return { revRange: "@{upstream}...HEAD", hasUpstream: true };
   }
@@ -105,6 +107,9 @@ async function resolveSyncRevRange(
     }
   }
 
+  if (prefetched?.hasOrigin !== undefined) {
+    return { hasUpstream: prefetched.hasOrigin };
+  }
   const originUrl = await run(["git", "remote", "get-url", "origin"], cwd);
   return { hasUpstream: originUrl.exitCode === 0 && Boolean(originUrl.stdout.trim()) };
 }
@@ -325,13 +330,23 @@ export async function checkGhAvailability(): Promise<GhAvailability> {
   }
 }
 
+const UNCHECKED_GH_AVAILABILITY: GhAvailability = {
+  available: false,
+  authenticated: false,
+};
+
 export async function getGitWorkingTreeStatus(
   workspacePath: string,
   run: GitRunner = defaultGitRunner,
-  options: { fetchIfStale?: boolean; readSummary?: () => Promise<WorkspaceDiffResult> } = {},
+  options: {
+    fetchIfStale?: boolean;
+    includeGh?: boolean;
+    readSummary?: () => Promise<WorkspaceDiffResult>;
+  } = {},
 ): Promise<GitWorkingTreeStatus> {
   const resolvedPath = path.resolve(workspacePath);
-  const gh = await checkGhAvailability();
+  const ghPromise =
+    options.includeGh === true ? checkGhAvailability() : Promise.resolve(UNCHECKED_GH_AVAILABILITY);
   const revParse = await run(["git", "rev-parse", "--show-toplevel"], resolvedPath);
   if (revParse.exitCode !== 0) {
     return {
@@ -346,19 +361,51 @@ export async function getGitWorkingTreeStatus(
       aheadCount: 0,
       behindCount: 0,
       hasUpstream: false,
-      gh,
+      gh: await ghPromise,
     };
   }
 
-  if (options.fetchIfStale !== false && isWorkspaceFetchStale(resolvedPath)) {
+  // Interactive status reads must stay purely local; remote fetch is handled by GitAutoFetcher or explicit fetch.
+  if (options.fetchIfStale === true && isWorkspaceFetchStale(resolvedPath)) {
     await fetchFromOrigin(resolvedPath, run);
   }
 
-  const hasGitCommits = (await run(["git", "rev-parse", "--verify", "HEAD"], resolvedPath)).exitCode === 0;
-  const branchResult = await run(["git", "branch", "--show-current"], resolvedPath);
-  const branch = branchResult.exitCode === 0 ? branchResult.stdout.trim() || "detached" : undefined;
+  const readTreeStats = async (): Promise<{
+    dirtyFileCount: number;
+    insertions: number;
+    deletions: number;
+  }> => {
+    if (options.readSummary) {
+      const summary = await options.readSummary();
+      return {
+        dirtyFileCount: summary.fileCount,
+        insertions: summary.totalAdditions,
+        deletions: summary.totalDeletions,
+      };
+    }
+    const [status, numstat] = await Promise.all([
+      run(["git", "status", "--short"], resolvedPath),
+      run(["git", "diff", "--numstat", "HEAD"], resolvedPath),
+    ]);
+    const dirtyFileCount =
+      status.exitCode === 0 ? status.stdout.split("\n").filter((line) => line.trim()).length : 0;
+    const { insertions, deletions } =
+      numstat.exitCode === 0 ? parseNumstat(numstat.stdout) : { insertions: 0, deletions: 0 };
+    return { dirtyFileCount, insertions, deletions };
+  };
 
-  const branchesRaw = await run(["git", "branch", "--format=%(refname:short)"], resolvedPath);
+  const [headResult, branchResult, branchesRaw, upstreamResult, remote, treeStats, gh] = await Promise.all([
+    run(["git", "rev-parse", "--verify", "HEAD"], resolvedPath),
+    run(["git", "branch", "--show-current"], resolvedPath),
+    run(["git", "branch", "--format=%(refname:short)"], resolvedPath),
+    run(["git", "rev-parse", "--abbrev-ref", "@{upstream}"], resolvedPath),
+    run(["git", "remote", "get-url", "origin"], resolvedPath),
+    readTreeStats(),
+    ghPromise,
+  ]);
+
+  const hasGitCommits = headResult.exitCode === 0;
+  const branch = branchResult.exitCode === 0 ? branchResult.stdout.trim() || "detached" : undefined;
   const branches =
     branchesRaw.exitCode === 0
       ? branchesRaw.stdout
@@ -368,27 +415,14 @@ export async function getGitWorkingTreeStatus(
       : branch
         ? [branch]
         : [];
-
-  let dirtyFileCount: number;
-  let insertions: number;
-  let deletions: number;
-  if (options.readSummary) {
-    const summary = await options.readSummary();
-    dirtyFileCount = summary.fileCount;
-    insertions = summary.totalAdditions;
-    deletions = summary.totalDeletions;
-  } else {
-    const status = await run(["git", "status", "--short"], resolvedPath);
-    dirtyFileCount =
-      status.exitCode === 0 ? status.stdout.split("\n").filter((line) => line.trim()).length : 0;
-    const numstat = await run(["git", "diff", "--numstat", "HEAD"], resolvedPath);
-    ({ insertions, deletions } =
-      numstat.exitCode === 0 ? parseNumstat(numstat.stdout) : { insertions: 0, deletions: 0 });
-  }
+  const remoteOriginUrl = remote.exitCode === 0 ? remote.stdout.trim() : undefined;
 
   let aheadCount = 0;
   let behindCount = 0;
-  const { revRange, hasUpstream } = await resolveSyncRevRange(resolvedPath, branch, run);
+  const { revRange, hasUpstream } = await resolveSyncRevRange(resolvedPath, branch, run, {
+    upstream: upstreamResult,
+    hasOrigin: Boolean(remoteOriginUrl),
+  });
   if (revRange) {
     const counts = await run(["git", "rev-list", "--left-right", "--count", revRange], resolvedPath);
     if (counts.exitCode === 0) {
@@ -398,19 +432,16 @@ export async function getGitWorkingTreeStatus(
     }
   }
 
-  const remote = await run(["git", "remote", "get-url", "origin"], resolvedPath);
-  const remoteOriginUrl = remote.exitCode === 0 ? remote.stdout.trim() : undefined;
-
   return {
     workspacePath: resolvedPath,
     isGitRepository: true,
     hasGitCommits,
     ...(branch && { branch }),
     branches,
-    dirtyFileCount,
-    insertions,
-    deletions,
-    canCommit: dirtyFileCount > 0,
+    dirtyFileCount: treeStats.dirtyFileCount,
+    insertions: treeStats.insertions,
+    deletions: treeStats.deletions,
+    canCommit: treeStats.dirtyFileCount > 0,
     aheadCount,
     behindCount,
     hasUpstream,

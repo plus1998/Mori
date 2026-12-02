@@ -13862,6 +13862,21 @@ function App() {
                   {renderComposerMcpControl()}
                   {renderComposerIntegrationsControl()}
                   {renderComposerSkillsControl()}
+                  <ThreadWorktreeControl
+                    key={`new:${currentProjectPath}`}
+                    {...(newThreadWorktree ? { selectedWorktree: newThreadWorktree } : {})}
+                    {...(draftWorktreeError ? { selectionError: draftWorktreeError } : {})}
+                    workspacePath={currentProjectPath}
+                    mode={newThreadDevelopmentMode}
+                    busy={isStarting}
+                    presentation="popover"
+                    onModeChange={selectDraftProjectMode}
+                    onLocationChange={updateThreadWorkLocation}
+                    onOpenWorktreeSettings={() => {
+                      setSettingsSection("worktrees");
+                      setSettingsOpen(true);
+                    }}
+                  />
                 </> : null}
               </div>
             ) : null}
@@ -15278,13 +15293,11 @@ function App() {
                     sessionControlsRef: setMoriCardsTarget,
                   }} />
                 ) : <WorkspaceFloatingCards
-                  {...((showLanding || activeThread?.workLocation?.worktree) && {
+                  {...(activeThread?.workLocation?.worktree && {
                     worktreeControl: (
                       <ThreadWorktreeControl
-                        key={activeThread?.id ?? `new:${currentProjectPath}`}
-                        {...(activeThread ? { thread: activeThread } : {})}
-                        {...(!activeThread && newThreadWorktree ? { selectedWorktree: newThreadWorktree } : {})}
-                        {...(!activeThread && draftWorktreeError ? { selectionError: draftWorktreeError } : {})}
+                        key={activeThread.id}
+                        thread={activeThread}
                         workspacePath={currentProjectPath}
                         mode={newThreadDevelopmentMode}
                         busy={isStarting}

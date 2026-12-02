@@ -211,7 +211,7 @@ export function GitCommitDialog({
 
   const runAction = useCallback(
     async (action: CommitDialogAction) => {
-      if (!window.eco || activeAction || disabled || workspaceAction || statusLoading) {
+      if (!window.eco || activeAction || disabled || workspaceAction || (statusLoading && !gitStatus)) {
         return;
       }
 
@@ -337,6 +337,7 @@ export function GitCommitDialog({
       disabled,
       workspaceAction,
       statusLoading,
+      gitStatus,
       selectedModel,
       message,
       workspacePath,
@@ -385,13 +386,14 @@ export function GitCommitDialog({
     return null;
   }
 
+  const initialStatusLoading = statusLoading && !gitStatus;
   const insertions = gitStatus?.insertions ?? 0;
   const deletions = gitStatus?.deletions ?? 0;
   const canPush = Boolean(gitStatus?.isGitRepository);
   const canCommit = Boolean(gitStatus?.canCommit) && !disabled;
   // Generation only needs the working-tree diff. Allow it while the richer
   // status is still loading; commit/push actions remain gated by canCommit.
-  const canGenerate = (statusLoading || !gitStatus || gitStatus.canCommit) && !disabled;
+  const canGenerate = (initialStatusLoading || !gitStatus || gitStatus.canCommit) && !disabled;
   const canPushOnly = canPush && (gitStatus?.aheadCount ?? 0) > 0;
   const branchLabel = gitStatus?.branch ?? "detached";
   const branchPickerDisabled = submitting || busy || branchBusy || generatingMessage;
@@ -615,7 +617,7 @@ export function GitCommitDialog({
             <button
               type="button"
               className="git-commit-popover-action"
-              disabled={!canCommit || statusLoading || submitting || busy || generatingMessage}
+              disabled={!canCommit || initialStatusLoading || submitting || busy || generatingMessage}
               onClick={() => void runAction("commit")}
             >
               <GitCommitHorizontal size={16} strokeWidth={1.75} aria-hidden />
@@ -630,7 +632,7 @@ export function GitCommitDialog({
             <button
               type="button"
               className="git-commit-popover-action"
-              disabled={!canCommit || statusLoading || submitting || busy || generatingMessage}
+              disabled={!canCommit || initialStatusLoading || submitting || busy || generatingMessage}
               onClick={() => void runAction("commit-push")}
             >
               <GitMerge size={16} strokeWidth={1.75} aria-hidden />
@@ -648,7 +650,7 @@ export function GitCommitDialog({
               <button
                 type="button"
                 className="git-commit-popover-action"
-                disabled={statusLoading || submitting || busy || generatingMessage}
+                disabled={initialStatusLoading || submitting || busy || generatingMessage}
                 onClick={() => void runAction("push")}
               >
                 <GitCommitHorizontal size={16} strokeWidth={1.75} aria-hidden />

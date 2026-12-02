@@ -45019,7 +45019,69 @@ button.markdown-file-ref.run-log-user-prompt-file-ref.composer-reference-display
 }
 
 
-/* Worktree controls share the project's Git actions menu. */
+/* Worktree controls live in the landing context bar corner and active-thread Git menu. */
+.thread-worktree-bar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  margin-left: auto;
+}
+.thread-worktree-bar .thread-worktree-location {
+  gap: 5px;
+  color: var(--composer-context-text);
+  font-size: 12px;
+  font-weight: 500;
+}
+.thread-worktree-bar .thread-worktree-location > svg {
+  color: var(--composer-context-icon);
+}
+.thread-worktree-bar .thread-worktree-location.needs-attention,
+.thread-worktree-bar .thread-worktree-location.needs-attention > svg {
+  color: var(--danger);
+}
+.thread-worktree-settings {
+  padding: 6px;
+}
+.thread-worktree-settings.is-worktree-active .composer-context-trigger-icon {
+  color: var(--composer-context-hover-text);
+}
+.thread-worktree-settings:focus-visible,
+.thread-worktree-manage-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.composer-codex-popover.thread-worktree-popover {
+  transform-origin: bottom right;
+  gap: 4px;
+}
+.thread-worktree-popover .thread-worktree-card {
+  padding: 2px 6px 4px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.thread-worktree-popover .thread-worktree-toggle,
+.thread-worktree-popover .thread-worktree-reset,
+.thread-worktree-popover .thread-worktree-details summary {
+  padding-inline: 6px;
+}
+.thread-worktree-manage-link {
+  border: 0;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--popover-muted);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.thread-worktree-manage-link:hover {
+  background: var(--nav-hover);
+  color: var(--text-primary);
+}
 .workspace-git-worktree-controls {
   margin-top: 6px;
   padding: 8px 4px 0;
