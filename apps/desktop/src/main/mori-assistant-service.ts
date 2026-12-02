@@ -464,6 +464,10 @@ export class MoriAssistantService {
           if (message.conversationId === id) feedById.set(key, message);
         }
         feed.messages = [...feedById.values()].sort((a, b) => a.createdSeq - b.createdSeq);
+        feed.snapshotSeq = feed.messages.reduce(
+          (snapshotSeq, message) => Math.max(snapshotSeq, message.versionSeq),
+          feed.snapshotSeq,
+        );
       }
     }
     const messages = page?.messages ?? [];

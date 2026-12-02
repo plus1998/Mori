@@ -25,6 +25,7 @@ import { MORI_SCHEDULING_TOOLS, MoriAssistantScheduling } from "../src/main/mori
 import { MoriAssistantMcp } from "../src/main/mori-assistant-mcp";
 import { listDiscoveredSkills } from "../src/main/skills-discovery";
 import { groupSkillsByPrefix, skillMatchesQuery, skillPrefix } from "../src/renderer/mori-skills-groups";
+import { installConversationV2Bootstrap } from "../src/renderer/conversation-v2-renderer-state";
 import { McpHubGateway } from "../src/main/mcp-hub-gateway";
 import { McpStore } from "../src/main/mcp-store";
 import { handleMcpStreamableHttpRequest } from "../src/main/mcp-streamable-http";
@@ -3318,6 +3319,10 @@ test("Mori 思考过程完整流式写入 Feed 与 V2，且不污染正文答复
     expect(thinking?.startedAt).toBeTruthy();
     expect(answer?.body).toBe("收到：thinking-stream");
     expect((thinking?.createdSeq ?? 0)).toBeLessThan(answer?.createdSeq ?? 0);
+    expect(snap.feed?.snapshotSeq).toBeGreaterThanOrEqual(
+      Math.max(...feedMessages.map((message) => message.versionSeq)),
+    );
+    expect(() => installConversationV2Bootstrap(snap.feed!)).not.toThrow();
   } finally {
     await f.service.close();
     f.db.close();
