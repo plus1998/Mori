@@ -225,6 +225,18 @@ Future<bool> persistRuntimeConfig(
       threadId: threadId,
       runtimeConfig: config,
     );
+    if (ref.context.mounted) {
+      final container = ProviderScope.containerOf(ref.context, listen: false);
+      if (container.exists(threadSessionProvider(threadId))) {
+        ref
+            .read(threadSessionProvider(threadId).notifier)
+            .applyThreadSummary(thread);
+      } else if (container.exists(threadListProvider)) {
+        ref
+            .read(threadListProvider.notifier)
+            .upsertThread(thread, countAsNew: false);
+      }
+    }
     final saved = thread.runtimeConfig;
     if (saved != null) {
       onChanged(saved);
@@ -2438,9 +2450,35 @@ class ComposerRouteSummary extends ConsumerWidget {
       runtimeConfig,
     );
     final themeSource = SubagentThemeSource.fromSnapshot(snapshot);
+    final antigravityAccountId = isAcp && acpAgentId == 'antigravity'
+        ? runtimeConfig.antigravityAccountId?.trim()
+        : null;
+    final antigravityModels = isAcp && acpAgentId == 'antigravity'
+        ? (threadId.isNotEmpty
+              ? ref.watch(antigravityModelsProvider(threadId)).valueOrNull
+              : (antigravityAccountId != null &&
+                        antigravityAccountId.isNotEmpty)
+              ? ref
+                    .watch(
+                      antigravityAccountCatalogProvider((
+                        accountId: antigravityAccountId,
+                        modelId: null,
+                      )),
+                    )
+                    .valueOrNull
+                    ?.models
+              : const <AcpModelOption>[]) ??
+            const <AcpModelOption>[]
+        : const <AcpModelOption>[];
+    final resolvedAntigravityModel = isAcp && acpAgentId == 'antigravity'
+        ? resolveAcpSelectedModel(
+            antigravityModels,
+            runtimeConfig.antigravityModelId,
+          )
+        : (id: null, displayName: null);
     final currentMainModelId = isAcp
         ? (acpAgentId == 'antigravity'
-              ? runtimeConfig.antigravityModelId
+              ? resolvedAntigravityModel.id
               : runtimeConfig.cursorModelId)
         : runtimeConfig.mainAgentModelOverride?.modelId ??
               runtimeConfig.orchestrationSelection?.mainModel?.modelId ??
@@ -2460,9 +2498,6 @@ class ComposerRouteSummary extends ConsumerWidget {
       coreKind,
       resolvedSnapshot: snapshot,
     );
-    final antigravityAccountId = isAcp && acpAgentId == 'antigravity'
-        ? runtimeConfig.antigravityAccountId?.trim()
-        : null;
     final showAntigravityQuota =
         antigravityAccountId != null && antigravityAccountId.isNotEmpty;
     final showRing =
@@ -2509,6 +2544,7 @@ class ComposerRouteSummary extends ConsumerWidget {
               antigravityAccountId: antigravityAccountId,
               antigravityLoginGeneration:
                   runtimeConfig.antigravityLoginGeneration,
+              antigravityModelDisplayName: resolvedAntigravityModel.displayName,
               currentMainModelId: currentMainModelId,
               mainAgentConfigName: snapshot?.mainAgentConfigName,
               threadStatus: threadStatus,
@@ -2537,6 +2573,7 @@ class ComposerRouteSummary extends ConsumerWidget {
                     accountId: antigravityAccountId,
                     loginGeneration: runtimeConfig.antigravityLoginGeneration,
                     modelId: currentMainModelId,
+                    modelDisplayName: resolvedAntigravityModel.displayName,
                   )
                 : ComposerContextRing(
                     pct: occupancyPct ?? 0,
@@ -2748,6 +2785,12 @@ Future<void> showComposerAcpModelPickerSheet(
                           .whenData((catalog) => catalog.models)
                     : const AsyncValue<List<AcpModelOption>>.data([]))
               : sheetRef.watch(cursorModelsProvider);
+          final resolvedModel = isAntigravity
+              ? resolveAcpSelectedModel(
+                  models.valueOrNull ?? const <AcpModelOption>[],
+                  selectedModelId,
+                )
+              : (id: selectedModelId, displayName: null);
           final l10n = context.l10n;
           final enabled = canEdit && !saving && !refreshing;
           final canPickAccount =
@@ -2765,7 +2808,8 @@ Future<void> showComposerAcpModelPickerSheet(
               builder: (_) => _AntigravityAccountPickerSheet(
                 accounts: accounts,
                 selectedAccountId: selectedAccountId,
-                selectedModelId: selectedModelId,
+                selectedModelId: resolvedModel.id,
+                selectedModelDisplayName: resolvedModel.displayName,
               ),
             );
             if (!sheetContext.mounted ||
@@ -2875,7 +2919,9 @@ Future<void> showComposerAcpModelPickerSheet(
                             child: _AntigravityAccountSummaryCard(
                               account: selectedAccount,
                               selectedAccountId: selectedAccountId,
-                              selectedModelId: selectedModelId,
+                              selectedModelId: resolvedModel.id,
+                              selectedModelDisplayName:
+                                  resolvedModel.displayName,
                               accountsLoading: accountsAsync.isLoading,
                               accountsError: accountsAsync.error,
                               hasConnectedAccounts: connectedAccounts.isNotEmpty,
@@ -2984,29 +3030,27 @@ Future<void> showComposerAcpModelPickerSheet(
                                       : null,
                                 ),
                             ],
-                            selectedKey: selectedModelId,
+                            selectedKey: isAntigravity
+                                ? resolvedModel.id
+                                : selectedModelId,
                             enabled: enabled,
                             layout: EcoModelCascadeLayout.split,
                             height: 400,
                             flexibleBody: true,
-                            leading: [
-                              EcoSheetOptionTile(
-                                title: isAntigravity
-                                    ? l10n.composerAntigravityModelDefault
-                                    : l10n.composerAcpModelDefault,
-                                selected: selectedModelId == null,
-                                enabled: enabled,
-                                onTap: () => save(
-                                  isAntigravity
-                                      ? currentConfig.copyWith(
-                                          clearAntigravityModelId: true,
-                                        )
-                                      : currentConfig.copyWith(
+                            leading: isAntigravity
+                                ? const []
+                                : [
+                                    EcoSheetOptionTile(
+                                      title: l10n.composerAcpModelDefault,
+                                      selected: selectedModelId == null,
+                                      enabled: enabled,
+                                      onTap: () => save(
+                                        currentConfig.copyWith(
                                           clearCursorModelId: true,
                                         ),
-                                ),
-                              ),
-                            ],
+                                      ),
+                                    ),
+                                  ],
                             onSelected: (id) => save(
                               isAntigravity
                                   ? currentConfig.copyWith(
@@ -3031,6 +3075,7 @@ class _AntigravityAccountSummaryCard extends StatelessWidget {
     required this.account,
     required this.selectedAccountId,
     this.selectedModelId,
+    this.selectedModelDisplayName,
     required this.accountsLoading,
     required this.accountsError,
     required this.hasConnectedAccounts,
@@ -3042,6 +3087,7 @@ class _AntigravityAccountSummaryCard extends StatelessWidget {
   final AntigravityAccountSummary? account;
   final String selectedAccountId;
   final String? selectedModelId;
+  final String? selectedModelDisplayName;
   final bool accountsLoading;
   final Object? accountsError;
   final bool hasConnectedAccounts;
@@ -3124,6 +3170,7 @@ class _AntigravityAccountSummaryCard extends StatelessWidget {
                         AntigravityQuotaSummaryText(
                           quota: account!.quota,
                           modelId: selectedModelId,
+                          modelDisplayName: selectedModelDisplayName,
                         ),
                       ],
                       if (subtitle != null) ...[
@@ -3163,11 +3210,13 @@ class _AntigravityAccountPickerSheet extends StatelessWidget {
     required this.accounts,
     required this.selectedAccountId,
     this.selectedModelId,
+    this.selectedModelDisplayName,
   });
 
   final List<AntigravityAccountSummary> accounts;
   final String selectedAccountId;
   final String? selectedModelId;
+  final String? selectedModelDisplayName;
 
   @override
   Widget build(BuildContext context) {
@@ -3247,6 +3296,7 @@ class _AntigravityAccountPickerSheet extends StatelessWidget {
                               AntigravityQuotaBarsList(
                                 quota: account.quota,
                                 modelId: selectedModelId,
+                                modelDisplayName: selectedModelDisplayName,
                               ),
                             ],
                           ],

@@ -1193,6 +1193,7 @@ import {
   findAntigravityExecutableAsync,
   isAntigravityAccountId,
 } from "./antigravity-accounts";
+import { resolvePersistedAntigravityRuntimeConfig } from "./antigravity-runtime-config";
 import {
   launchAntigravityExternalTerminal,
   prepareAntigravityTerminalCommand,
@@ -8467,7 +8468,7 @@ async function registerIpcHandlers(): Promise<void> {
           const stored = ensureThreadRuntimeConfig(thread).runtimeConfig;
           const clean = (config: ThreadRuntimeConfig) => busyThread
             ? config : pruneThreadRuntimeConfigReferences(settings, config, isModelAvailable, workflow);
-          const incoming = clean(request.runtimeConfig);
+          let incoming = clean(request.runtimeConfig);
           if (thread.acpAgentId === "antigravity" && stored?.antigravityAccountId) {
             if (incoming.sessionMode === "ask") {
               throw new Error("Antigravity 不支持 Ask 模式。");
@@ -8475,6 +8476,12 @@ async function registerIpcHandlers(): Promise<void> {
             incoming.antigravityAccountId = stored.antigravityAccountId;
             if (stored.antigravityLoginGeneration) incoming.antigravityLoginGeneration = stored.antigravityLoginGeneration;
             else delete incoming.antigravityLoginGeneration;
+            incoming = await resolvePersistedAntigravityRuntimeConfig({
+              accountId: stored.antigravityAccountId,
+              incoming,
+              stored,
+              listModels: (accountId) => antigravityAccounts.listModels(accountId),
+            });
           }
           const existing = stored ? clean(stored) : undefined;
           let runtimeConfig = incoming;
@@ -16615,7 +16622,7 @@ async function startNewThread(
       throw new Error(pi.reason ?? "PI Harness 不可用。");
     }
   }
-  const parsedRuntimeConfig = parseThreadRuntimeConfigInput(payload.runtimeConfig);
+  let parsedRuntimeConfig = parseThreadRuntimeConfigInput(payload.runtimeConfig);
   const antigravityAccountId = coreKind === "acp" ? parsedRuntimeConfig.antigravityAccountId : undefined;
   if (antigravityAccountId) {
     if (options.multiAgentsBaseline) throw new Error("Antigravity Google sign-in requires an interactive conversation.");
@@ -16623,6 +16630,11 @@ async function startNewThread(
     const generation = await antigravityAccounts.assertReady(antigravityAccountId);
     if (generation) parsedRuntimeConfig.antigravityLoginGeneration = generation;
     else delete parsedRuntimeConfig.antigravityLoginGeneration;
+    parsedRuntimeConfig = await resolvePersistedAntigravityRuntimeConfig({
+      accountId: antigravityAccountId,
+      incoming: parsedRuntimeConfig,
+      listModels: (accountId) => antigravityAccounts.listModels(accountId),
+    });
   }
 
   if (payload.planExecutionId !== undefined &&

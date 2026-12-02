@@ -63,7 +63,14 @@ import {
   type PlanExecutionTarget,
 } from "@eco/runtime/forced-plan-delegation";
 import { defaultSubagentAvailability } from "@eco/runtime/subagent-availability";
-import { type ConversationSyncEffect, type ConversationTodo, stableHash } from "@eco/shared";
+import {
+  CONVERSATION_V2_DEFAULT_MAX_BYTES,
+  CONVERSATION_V2_ERROR,
+  CONVERSATION_V2_MAX_ALLOWED_BYTES,
+  type ConversationSyncEffect,
+  type ConversationTodo,
+  stableHash,
+} from "@eco/shared";
 import { AnimatePresence, motion, useAnimationControls, useReducedMotion } from "framer-motion";
 import {
   Activity,
@@ -5951,7 +5958,7 @@ function App() {
     if (composerCoreKind === "acp") {
       if (cursorModelSendIssue) return null;
       if (composerAntigravity && !composerAntigravityAccountId) return null;
-      const sendAntigravityModelId = composerAntigravityModelId ?? (!activeThread ? antigravityDefaultModelId : undefined);
+      const sendAntigravityModelId = composerAntigravityModelId ?? antigravityDefaultModelId;
       return buildAcpThreadRuntimeConfig({
         ...(composerAntigravity
           ? {
@@ -16157,14 +16164,31 @@ async function verifyConversationV2DuplicateEffect(
   if (!api) {
     throw new Error("Conversation V2 renderer API is unavailable.");
   }
-  const page = await api.conversationV2Sync({
-    conversationId,
-    storeEpoch: state.storeEpoch,
-    afterSeq: effect.seq - 1,
-    throughSeq: effect.seq,
-    maxEvents: 1,
-    maxBytes: 512 * 1024,
-  });
+  let page;
+  try {
+    page = await api.conversationV2Sync({
+      conversationId,
+      storeEpoch: state.storeEpoch,
+      afterSeq: effect.seq - 1,
+      throughSeq: effect.seq,
+      maxEvents: 1,
+      maxBytes: CONVERSATION_V2_DEFAULT_MAX_BYTES,
+    });
+  } catch (error) {
+    const candidate = error as { code?: unknown; message?: unknown } | undefined;
+    const isPayloadTooLarge =
+      candidate?.code === CONVERSATION_V2_ERROR.payloadTooLarge ||
+      (typeof candidate?.message === "string" && candidate.message.includes("exceeds maxBytes"));
+    if (!isPayloadTooLarge) throw error;
+    page = await api.conversationV2Sync({
+      conversationId,
+      storeEpoch: state.storeEpoch,
+      afterSeq: effect.seq - 1,
+      throughSeq: effect.seq,
+      maxEvents: 1,
+      maxBytes: CONVERSATION_V2_MAX_ALLOWED_BYTES,
+    });
+  }
   const authoritative = page.effects.find((candidate) => candidate.seq === effect.seq);
   if (
     page.protocolVersion !== 2 ||

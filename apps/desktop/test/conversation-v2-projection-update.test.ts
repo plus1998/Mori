@@ -175,3 +175,60 @@ test("projection updates reject another epoch instead of swapping out the curren
   await expect(loadConversationV2ProjectionUpdate(initial, api)).rejects.toThrow("invalid stream boundary");
   expect(initial.projectionExtras?.requestSpans[0]?.writingTool).toBeDefined();
 });
+
+test("projection catch-up retries an oversized single sync effect then resumes batched syncing", async () => {
+  const noop3 = { type: "noop", reason: "after oversized" } as const;
+  const calls: Array<{ afterSeq: number; maxEvents: number; maxBytes: number }> = [];
+  const api = {
+    async conversationV2Projection() {
+      return { requestSpans: [] };
+    },
+    async conversationV2Head() {
+      return { ...head, lastSeq: 3 };
+    },
+    async conversationV2Capabilities() {
+      return { maxEvents: 200, maxBytes: 512 * 1024 };
+    },
+    async conversationV2Sync(request: { afterSeq: number; maxEvents: number; maxBytes: number }) {
+      calls.push({
+        afterSeq: request.afterSeq,
+        maxEvents: request.maxEvents,
+        maxBytes: request.maxBytes,
+      });
+      if (request.afterSeq === 1 && request.maxBytes <= 512 * 1024) {
+        const error = new Error("The first sync effect exceeds maxBytes.") as Error & {
+          code?: string;
+          data?: Record<string, unknown>;
+        };
+        error.code = "payload_too_large";
+        error.data = { seq: 2, requiredBytes: 700_000, maxAllowedBytes: 8 * 1024 * 1024 };
+        throw error;
+      }
+      if (request.afterSeq === 1) {
+        return {
+          ...page,
+          headSeq: 3,
+          throughSeq: 2,
+          hasMore: true,
+        };
+      }
+      return {
+        protocolVersion: 2,
+        storeEpoch: "epoch",
+        conversationId: "thread",
+        fromSeq: 3,
+        throughSeq: 3,
+        headSeq: 3,
+        hasMore: false,
+        effects: [{ seq: 3, effectVersion: 1, effectHash: stableHash(noop3), effect: noop3 }],
+      };
+    },
+  } as Api;
+  const next = await loadConversationV2ProjectionUpdate(initial, api);
+  expect(next.appliedSeq).toBe(3);
+  expect(calls).toEqual([
+    { afterSeq: 1, maxEvents: 200, maxBytes: 512 * 1024 },
+    { afterSeq: 1, maxEvents: 1, maxBytes: 700_000 },
+    { afterSeq: 2, maxEvents: 200, maxBytes: 512 * 1024 },
+  ]);
+});

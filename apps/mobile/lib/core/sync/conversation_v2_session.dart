@@ -435,7 +435,7 @@ class ConversationV2SessionController
     String? agentId,
     String? toolCallId,
     int limit = 50,
-    int maxBytes = 512 * 1024,
+    int? maxBytes,
   }) async {
     if (_disposed || !enabled) {
       throw StateError('Desktop is not available.');

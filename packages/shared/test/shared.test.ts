@@ -1,14 +1,17 @@
 import { expect, test } from "bun:test";
 import {
   buildEcoJsonRpcRequest,
+  CONVERSATION_V2_TOOL_SUMMARY_MAX_FIELD_BYTES,
   createAgentEvent,
   decodeConversationCursor,
   ECO_RPC_METHODS,
   encodeConversationCursor,
+  estimateConversationBytes,
   getRemoteCommandDefinition,
   hasCapabilities,
   isEcoInvokeParams,
   isRemoteCommandChannel,
+  limitConversationToolSummaryPayload,
   listRemoteCommandDefinitions,
   type ModelProfile,
   validateRemoteCommandArgs,
@@ -458,4 +461,40 @@ test("validates eco.invoke params with desktop target", () => {
     args: [],
   });
   expect(isEcoInvokeParams(request.params)).toBe(true);
+});
+
+test("limitConversationToolSummaryPayload enforces per-field byte budget and is idempotent", () => {
+  const wideInput: Record<string, unknown> = {};
+  for (let i = 0; i < 48; i += 1) {
+    wideInput[`field_${i}`] = "中".repeat(4000);
+  }
+  const nestedOutput = {
+    rows: Array.from({ length: 32 }, (_, idx) => ({
+      id: idx,
+      text: "😀".repeat(2500),
+      extra: Array.from({ length: 16 }, () => "x".repeat(1000)),
+    })),
+  };
+  const limited = limitConversationToolSummaryPayload({
+    toolCallId: "tool_budget",
+    conversationId: "thr_budget",
+    runId: "run_budget",
+    name: "Bash",
+    status: "completed",
+    createdSeq: 1,
+    versionSeq: 2,
+    input: wideInput,
+    output: nestedOutput,
+  });
+  expect(estimateConversationBytes(limited.input)).toBeLessThanOrEqual(
+    CONVERSATION_V2_TOOL_SUMMARY_MAX_FIELD_BYTES,
+  );
+  expect(estimateConversationBytes(limited.output)).toBeLessThanOrEqual(
+    CONVERSATION_V2_TOOL_SUMMARY_MAX_FIELD_BYTES,
+  );
+  // Idempotent on re-application.
+  expect(limitConversationToolSummaryPayload(limited)).toEqual(limited);
+  // No broken UTF-16 surrogate pairs in truncated strings.
+  const serialized = JSON.stringify(limited);
+  expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(serialized)).toBe(false);
 });

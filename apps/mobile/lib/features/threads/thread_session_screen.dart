@@ -20,6 +20,7 @@ import '../../core/models/project_orchestration_settings.dart';
 import '../../core/models/thread_runtime_config.dart';
 import '../../core/models/thread_models.dart';
 import '../../core/models/acp_host_ui_features.dart';
+import '../../core/models/acp_models.dart';
 import '../../core/providers/app_providers.dart';
 import '../../core/providers/thinking_display_provider.dart';
 import '../../core/storage/composer_model_preferences.dart';
@@ -140,17 +141,25 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
   @override
   void didUpdateWidget(covariant ThreadSessionScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.threadId == threadSessionNewPathSegment &&
-        widget.threadId != threadSessionNewPathSegment) {
-      // Landing → live session handoff: keep composer controllers; seed already
-      // applied. Pull runtime config from the new session when available.
+    if (oldWidget.threadId != widget.threadId) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || _isLanding) return;
-        final thread = ref.read(threadSessionProvider(widget.threadId)).thread;
-        if (thread?.runtimeConfig != null) {
-          ref.read(runtimeConfigProvider.notifier).state =
-              thread!.runtimeConfig;
+        if (!mounted) return;
+        if (_isLanding) {
+          _runtimeConfigScope = null;
+          unawaited(_initLandingRuntimeConfig());
+          return;
         }
+        final thread = ref.read(threadSessionProvider(widget.threadId)).thread;
+        if (oldWidget.threadId == threadSessionNewPathSegment) {
+          // Landing → live session handoff: keep composer controllers; seed already
+          // applied. Pull runtime config from the new session when available.
+          if (thread?.runtimeConfig != null) {
+            ref.read(runtimeConfigProvider.notifier).state =
+                thread!.runtimeConfig;
+          }
+          return;
+        }
+        ref.read(runtimeConfigProvider.notifier).state = thread?.runtimeConfig;
       });
     }
   }
@@ -305,6 +314,16 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
       return _buildLanding(context);
     }
 
+    ref.listen<ThreadRuntimeConfig?>(
+      threadSessionProvider(
+        widget.threadId,
+      ).select((state) => state.thread?.runtimeConfig),
+      (previous, next) {
+        if (next != null && next != previous) {
+          ref.read(runtimeConfigProvider.notifier).state = next;
+        }
+      },
+    );
     final session = ref.watch(
       threadSessionProvider(widget.threadId).select(
         (state) => (
@@ -1417,7 +1436,7 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
 
     setState(() => _starting = true);
     try {
-      final sendRuntimeConfig = downgradeApprovalDependentFeatures(
+      var sendRuntimeConfig = downgradeApprovalDependentFeatures(
         await ref.read(
           newThreadComposerRuntimeConfigProvider((
             runtimeConfig: runtimeConfig,
@@ -1425,6 +1444,30 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
           )).future,
         ),
       );
+      if (_coreKind == 'acp' &&
+          _acpAgentId == 'antigravity' &&
+          (sendRuntimeConfig.antigravityModelId?.trim().isEmpty ?? true)) {
+        final accountId = sendRuntimeConfig.antigravityAccountId?.trim() ?? '';
+        if (accountId.isNotEmpty) {
+          final models =
+              ref
+                  .read(
+                    antigravityAccountCatalogProvider((
+                      accountId: accountId,
+                      modelId: null,
+                    )),
+                  )
+                  .valueOrNull
+                  ?.models ??
+              const <AcpModelOption>[];
+          final resolved = resolveAcpSelectedModel(models, null);
+          if (resolved.id != null) {
+            sendRuntimeConfig = sendRuntimeConfig.copyWith(
+              antigravityModelId: resolved.id,
+            );
+          }
+        }
+      }
       if (sendRuntimeConfig.bashReviewMode != runtimeConfig.bashReviewMode) {
         ref.read(runtimeConfigProvider.notifier).state = sendRuntimeConfig;
         if (mounted) {
@@ -1920,7 +1963,7 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
       } else {
         setState(() => _sendBusy = true);
         try {
-          final sendRuntimeConfig = downgradeApprovalDependentFeatures(
+          var sendRuntimeConfig = downgradeApprovalDependentFeatures(
             await ref.read(
               effectiveComposerRuntimeConfigProvider((
                 runtimeConfig: runtimeConfig,
@@ -1928,6 +1971,21 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
               )).future,
             ),
           );
+          if (thread?.coreKind == 'acp' &&
+              thread?.acpAgentId == 'antigravity' &&
+              (sendRuntimeConfig.antigravityModelId?.trim().isEmpty ?? true)) {
+            final models =
+                ref
+                    .read(antigravityModelsProvider(widget.threadId))
+                    .valueOrNull ??
+                const <AcpModelOption>[];
+            final resolved = resolveAcpSelectedModel(models, null);
+            if (resolved.id != null) {
+              sendRuntimeConfig = sendRuntimeConfig.copyWith(
+                antigravityModelId: resolved.id,
+              );
+            }
+          }
           if (sendRuntimeConfig.bashReviewMode !=
               runtimeConfig.bashReviewMode) {
             ref.read(runtimeConfigProvider.notifier).state = sendRuntimeConfig;
@@ -1966,10 +2024,17 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
               'Conversation V2 is unavailable; refusing legacy continuation.',
             );
           }
-          await rpc.updateRuntimeConfig(
+          final updatedThread = await rpc.updateRuntimeConfig(
             threadId: widget.threadId,
             runtimeConfig: sendRuntimeConfig,
           );
+          ref
+              .read(threadSessionProvider(widget.threadId).notifier)
+              .applyThreadSummary(updatedThread);
+          if (updatedThread.runtimeConfig != null) {
+            ref.read(runtimeConfigProvider.notifier).state =
+                updatedThread.runtimeConfig;
+          }
           await v2Controller.sendMessage(
             principalId: principalId,
             text: prompt,
