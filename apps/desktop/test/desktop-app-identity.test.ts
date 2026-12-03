@@ -85,9 +85,11 @@ test("dev rebrand keeps suffix isolation and old storage paths", () => {
 });
 
 test("main process configures dev identity before single-instance lock", () => {
-  expect(indexSource).toContain(
-    'import { applyDesktopDisplayName, configureDesktopIdentity } from "./desktop-app-identity"',
-  );
+  const identityImports = indexSource.match(/import\s*\{([^{}]*)\}\s*from "\.\/desktop-app-identity"/)?.[1]
+    ?.split(",")
+    .map((name) => name.trim());
+  expect(identityImports).toContain("applyDesktopDisplayName");
+  expect(identityImports).toContain("configureDesktopIdentity");
   expect(indexSource).toMatch(/\.whenReady\(\)\s*\.then\(async \(\) => \{\s*applyDesktopDisplayName\(\);/);
   expect(indexSource).toMatch(
     /configureDesktopIdentity\(\);\s*\n\s*\/\/ The shared SQLite store and fixed-port gateway require a single main-process writer\.\s*\nconst e2eMode = process\.env\.ECO_E2E === "1";\s*\nconst hasSingleInstanceLock = e2eMode \? true : app\.requestSingleInstanceLock\(\);/,
