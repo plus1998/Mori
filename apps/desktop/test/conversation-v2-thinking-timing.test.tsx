@@ -65,31 +65,38 @@ test("Mori shows its opening prompt before the run heading and uses one live sta
       { conversationId, eventId: "started", type: "run.started", turnId, runId: turnId, occurredAt: start, payload: {} },
       { conversationId, eventId: "delivered", type: "message.finalized", turnId, messageId, occurredAt: firstContent, payload: {} },
     ]);
-    const render = (liveActivityLabel: string) =>
+    const render = () =>
       renderLocalized(createElement(ActivityLogView, {
         conversationV2: installConversationV2Bootstrap(store.bootstrap(conversationId)),
-        liveActivityLabel,
       }), "zh-CN");
-    for (const label of ["正在连接", "正在思考", "正在回复"]) {
-      const html = render(label);
-      expect(html.match(/role="status"/g)).toHaveLength(1);
-      expect(html.match(/class="run-log-turn-status"/g)).toHaveLength(1);
-      expect(html).toContain(label);
-      expect(html.indexOf(prompt)).toBeLessThan(html.indexOf('class="run-log-turn-status"'));
-      expect(html.indexOf('class="run-log-turn-status"')).toBeLessThan(html.indexOf(label));
-    }
+    const waiting = render();
+    expect(waiting.match(/role="status"/g)).toHaveLength(1);
+    expect(waiting.match(/class="run-log-turn-status"/g)).toHaveLength(1);
+    expect(waiting.indexOf(prompt)).toBeLessThan(waiting.indexOf('class="run-log-turn-status"'));
+    expect(waiting.indexOf('class="run-log-turn-status"')).toBeLessThan(waiting.indexOf("正在思考"));
+    expect(waiting).not.toContain("run-log-thinking-spinner");
+
+    store.appendBatch([
+      { conversationId, eventId: "skill-started", type: "tool.started", turnId, runId: turnId, toolCallId: "skill", occurredAt: firstContent, payload: { name: "mori_read_skill" } },
+      { conversationId, eventId: "skill-completed", type: "tool.completed", turnId, runId: turnId, toolCallId: "skill", occurredAt: end, payload: { name: "mori_read_skill" } },
+    ]);
+    const afterTool = render();
+    expect(afterTool).toContain("读取了技能");
+    expect(afterTool).not.toContain("run-log-active-tail");
+
     store.appendRuntime({
       conversationId, eventId: "answer", type: "message.created", turnId, runId: turnId, messageId: "answer",
       occurredAt: end, payload: { role: "assistant", channel: "answer", status: "final", body: "余额已查到" },
     });
-    const replying = render("正在回复");
+    const replying = render();
     expect(replying.match(/class="run-log-turn-status"/g)).toHaveLength(1);
     expect(replying.indexOf(prompt)).toBeLessThan(replying.indexOf('class="run-log-turn-status"'));
+    expect(replying).not.toContain("run-log-active-tail");
     store.appendRuntime({
       conversationId, eventId: "completed", type: "run.completed", turnId, runId: turnId, occurredAt: end, payload: {},
     });
-    const completed = render("正在回复");
-    expect(completed).not.toContain("正在回复");
+    const completed = render();
+    expect(completed).not.toContain("run-log-active-tail");
     expect(completed).toContain("余额已查到");
     expect(completed.indexOf(prompt)).toBeLessThan(completed.indexOf('class="run-log-turn-status"'));
   } finally {

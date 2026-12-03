@@ -698,8 +698,6 @@ export interface ActivityLogViewProps {
   conversationV2?: ConversationV2RendererState;
   userMessageLabels?: Readonly<Record<string, string>> | undefined;
   showQueuedUserMessages?: boolean | undefined;
-  /** Host-provided status for the current conversation's live Feed row. */
-  liveActivityLabel?: string;
   /** The host's projection of the same V2 state, shared with its navigator/panels. */
   conversationV2Projection?: ThreadRunProjectionSnapshot;
   agentDisplayNames?: RuntimeAgentDisplayNames;
@@ -2095,7 +2093,6 @@ export const ActivityLogView = memo(function ActivityLogView(props: ActivityLogV
         onFeedEndAnchorChange: props.onFeedEndAnchorChange,
       })}
       feedUserDetached={props.feedUserDetached ?? false}
-      {...(props.liveActivityLabel && { liveActivityLabel: props.liveActivityLabel })}
       {...(props.onLoadProjectionDetail && {
         onLoadProjectionDetail: props.onLoadProjectionDetail,
       })}
@@ -2127,7 +2124,6 @@ function ConversationV2ProjectionActivityLogViewImpl({
   onComposerAgentSilenceChange,
   onFeedEndAnchorChange,
   feedUserDetached = false,
-  liveActivityLabel,
   agentDisplayNames,
   agentThemes,
   onLoadProjectionDetail,
@@ -2159,7 +2155,6 @@ function ConversationV2ProjectionActivityLogViewImpl({
   onComposerAgentSilenceChange?: (silent: boolean) => void;
   onFeedEndAnchorChange?: (endAnchored: boolean) => void;
   feedUserDetached?: boolean;
-  liveActivityLabel?: string;
   thinkingDisplayMode?: ThinkingDisplayMode;
 }) {
   useTranslation();
@@ -2472,10 +2467,8 @@ function ConversationV2ProjectionActivityLogViewImpl({
   const activeTailVisible =
     conversationActive &&
     !runningContextCompactionVisible &&
-    (liveActivityLabel
-      ? !runningToolVisible
-      : (waitingThinkingVisible || Boolean(toolWritingIndicator) || Boolean(thread?.cancelling)) &&
-        (writingTakesLiveSlot || thinkingTakesLiveSlot || (!runningToolVisible && !latestContentIsToolGroup)));
+    (waitingThinkingVisible || Boolean(toolWritingIndicator) || Boolean(thread?.cancelling)) &&
+    (writingTakesLiveSlot || thinkingTakesLiveSlot || (!runningToolVisible && !latestContentIsToolGroup));
   // The live tail is a row of the Feed, not decoration appended after it. The
   // virtualizer keeps the bottom pinned only for geometry it measures, so a tail
   // rendered outside the window pushes the newest output out of view.
@@ -2574,11 +2567,11 @@ function ConversationV2ProjectionActivityLogViewImpl({
       );
     }
     if (section.kind === "active-tail") {
-      const label = liveActivityLabel ?? toolWritingLabel ?? liveReasoningStageLabel;
+      const label = toolWritingLabel ?? liveReasoningStageLabel;
       return (
         <RunLogActiveTail
           stopping={Boolean(thread?.cancelling)}
-          spinner={Boolean(liveActivityLabel || toolWritingLabel)}
+          spinner={Boolean(toolWritingLabel)}
           {...(label && { label })}
         />
       );

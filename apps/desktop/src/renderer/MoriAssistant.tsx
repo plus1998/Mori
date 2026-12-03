@@ -63,6 +63,7 @@ import { ComposerAttachmentStrip } from "./ComposerAttachmentStrip";
 import { ComposerMainModelPicker } from "./ComposerMainModelPicker";
 import { ComposerSkillsInput, type ComposerSkillsInputHandle } from "./ComposerSkillsInput";
 import { ComposerFloatingSettings } from "./ComposerFloatingSettings";
+import { ComposerFloatingLoading } from "./ComposerFloatingLoading";
 import { FollowUpQueuePanel } from "./FollowUpQueuePanel";
 import { FloatingConversationShell } from "./FloatingConversation";
 import { COMPOSER_SEND_ICON_PX } from "./composer-icon-metrics";
@@ -934,6 +935,7 @@ export function MoriAssistantPanel({
   const [answering, setAnswering] = useState(false);
   const [olderLoading, setOlderLoading] = useState(false);
   const [awayFromEnd, setAwayFromEnd] = useState(false);
+  const [composerAgentSilenceVisible, setComposerAgentSilenceVisible] = useState(false);
   const [thinkingDisplayMode, setThinkingDisplayMode] = useState<ThinkingDisplayMode>(
     () => readStoredThinkingDisplayPreferences().mode,
   );
@@ -1473,23 +1475,9 @@ export function MoriAssistantPanel({
     }
     return labels;
   }, [conversationFeed, snapshot?.sourceByMessage, t]);
-  const hasMessages = Boolean(conversationFeed?.messages.size);
-  const rawActivityLabel = snapshot?.activeThreadId === sessionId ? snapshot?.activity : undefined;
-  const hasStreamingThinking = Boolean(
-    conversationFeed && [...conversationFeed.messages.values()].some(
-      (message) => message.channel === "thinking" && message.status === "streaming" && message.body.trim().length > 0,
-    ),
+  const hasFeedContent = Boolean(
+    conversationFeed && (conversationFeed.messages.size || conversationFeed.runs.size || conversationFeed.tools.size),
   );
-  const hasStreamingAnswer = Boolean(
-    conversationFeed && [...conversationFeed.messages.values()].some(
-      (message) => message.channel === "answer" && message.role === "assistant" && message.status === "streaming" && message.body.trim().length > 0,
-    ),
-  );
-  const liveActivityLabel =
-    (rawActivityLabel === "正在思考" && hasStreamingThinking) ||
-    (rawActivityLabel === "正在回复" && hasStreamingAnswer)
-      ? undefined
-      : rawActivityLabel;
   const settings = snapshot?.settings;
   const activeAccountId = settings?.modelSource === "chatgpt"
     ? (snapshot?.accountId
@@ -1519,7 +1507,7 @@ export function MoriAssistantPanel({
         >
           <div className="activity-feed-content">
       {!snapshot && !error ? <p role="status">{t("moriUi.moriAssistant.loading")}</p> : null}
-      {snapshot && !snapshot.settings.enabled && !hasMessages ? (
+      {snapshot && !snapshot.settings.enabled && !hasFeedContent ? (
         <div className="mori-empty">
           <span className="mori-mark large">
             <MoriAvatar avatar={snapshot.settings.avatar} size={60} animated />
@@ -1541,7 +1529,7 @@ export function MoriAssistantPanel({
           </SettingsButton>
         </div>
       ) : null}
-      {snapshot?.settings.enabled && !hasMessages ? (
+      {snapshot?.settings.enabled && !hasFeedContent ? (
         <div className="mori-empty">
           <span className="mori-mark large">
             <MoriAvatar avatar={snapshot.settings.avatar} size={60} animated />
@@ -1626,7 +1614,7 @@ export function MoriAssistantPanel({
           </SettingsButton>
         </p>
       )}
-      {conversationFeed && (hasMessages || liveActivityLabel) ? (
+      {conversationFeed && hasFeedContent ? (
         <Suspense fallback={null}>
           <LazyActivityLogView
             key={sessionId}
@@ -1634,7 +1622,7 @@ export function MoriAssistantPanel({
             userMessageLabels={messageLabels}
             thinkingDisplayMode={thinkingDisplayMode}
             feedUserDetached={awayFromEnd}
-            {...(liveActivityLabel && { liveActivityLabel })}
+            onComposerAgentSilenceChange={setComposerAgentSilenceVisible}
             onFeedEndAnchorChange={endAnchored => { feedEndAnchored.current = endAnchored; }}
           />
         </Suspense>
@@ -1779,7 +1767,7 @@ export function MoriAssistantPanel({
     {snapshot && !snapshot.settings.enabled ? (
       <div className="mori-disabled-footer">
         <span>{t("moriUi.moriAssistant.configureToChat")}</span>
-        {hasMessages ? (
+        {hasFeedContent ? (
           <SettingsButton variant="primary" type="button" onClick={openSettings}>
             {t("moriUi.moriAssistant.configure")}
             <ChevronRight strokeWidth={ICON_STROKE} aria-hidden size={ICON_SIZE.sm} />
@@ -1793,6 +1781,9 @@ export function MoriAssistantPanel({
           if (!event.currentTarget.contains(event.relatedTarget)) editorFocused.current = false;
         }}>
         <div className="composer-input-stack">
+          {composerAgentSilenceVisible && !pendingInput && queuedFollowUps.length === 0 ? (
+            <ComposerFloatingLoading />
+          ) : null}
           {queuedFollowUps.length > 0 ? (
             <div className="composer-input-overlays">
               <FollowUpQueuePanel
