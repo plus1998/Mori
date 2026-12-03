@@ -10,6 +10,7 @@ import {
   type AcpPermissionHandler,
   type AgentEvent,
   isAcpProviderExhaustionMessage,
+  isAntigravityIndividualQuotaError,
   killTrackedCursorAcpProcesses,
 } from "@eco/runtime";
 import type { AcpAgentId, CoreKind } from "@eco/runtime/core-runtime";
@@ -27,6 +28,7 @@ import type { AccountProxyRoute } from "./cursor-account-proxy";
 import type { RequestAttemptResult } from "./request-retry";
 import { resolveAcpThreadAgentId } from "./resolve-acp-thread-agent-id";
 import {
+  isRequestAttemptAborted,
   resolveAskRunOutcome,
   resolveAutonomousRunOutcome,
   resolvePlanningRunOutcome,
@@ -487,6 +489,15 @@ export async function startAcpThreadRunWithDriver(
       }
     }
     consumeSettled = true;
+    if (
+      acpAgentId === "antigravity" &&
+      !result.ok &&
+      !isRequestAttemptAborted(result) &&
+      isAntigravityIndividualQuotaError(result.reason)
+    ) {
+      deps.updateThread(input.thread.id, { status: "failed", message: result.reason });
+      return;
+    }
     const hasPendingPlan = deps.hasStoredPendingPlan(input.thread.id);
     const decision = resolveAcpThreadRunDecision({ mode, result, hasPendingPlan });
     if (decision.kind === "awaiting_plan") {

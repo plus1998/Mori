@@ -231,7 +231,7 @@ import {
   requiredConversationV2String,
 } from "./conversation-v2-request";
 import { getAntigravityVersionAsync, getClaudeVersionAsync, getCursorVersionAsync } from "./core-version";
-import { applyDesktopDisplayName, configureDesktopIdentity } from "./desktop-app-identity";
+import { applyDesktopDisplayName, configureDesktopIdentity, resolveDevUserDataSuffix } from "./desktop-app-identity";
 import { ensureDesktopPath } from "./fix-desktop-path";
 import { ImageViewReadError, readImageViewFile } from "./image-view-reader";
 import { buildApplicationMenuTemplate } from "./native-menu";
@@ -712,6 +712,7 @@ import {
 } from "./codex-gateway-usage-billing";
 import { CodexGatewayUsagePendingBuffer } from "./codex-gateway-usage-pending";
 import { MoriAssistantHost } from "./mori-assistant-host";
+import { legacyMoriAssistantWorkspace } from "./mori-assistant-workspace";
 import { ECO_WECHAT_MCP_SERVER, WechatMcpGateway } from "./wechat-mcp-gateway";
 import { explicitlyRequestsWechat } from "./mori-assistant-service";
 import { isMoriAssistantWindow } from "./mori-assistant-windows";
@@ -7791,11 +7792,19 @@ async function registerIpcHandlers(): Promise<void> {
     IPC_CHANNELS.composerReferencesSearch,
     async (request: ComposerReferenceSearchRequest) => composerReferenceService.search(request),
   );
+  const assistantWorkspacePath = path.join(app.getPath("home"), app.isPackaged
+    ? "Mori Workspace"
+    : `Mori Workspace ${resolveDevUserDataSuffix(process.env.ECO_DEV_USER_DATA_SUFFIX)}`);
+  const legacyAssistantWorkspacePath = legacyMoriAssistantWorkspace(app.getPath("userData"));
+  const isAssistantWorkspace = (workspace: string) => {
+    const resolved = path.resolve(workspace);
+    return resolved === assistantWorkspacePath || resolved === legacyAssistantWorkspacePath;
+  };
   registerDesktopCommand(IPC_CHANNELS.threadList, async () => {
     const threads = await Promise.all(
       conversationStore
         .listThreads()
-        .filter(thread => path.resolve(thread.workspacePath) !== path.join(app.getPath("userData"), "mori-assistant", "workspace"))
+        .filter(thread => !isAssistantWorkspace(thread.workspacePath))
         .map((thread) => repairThreadRuntimeConfigReferencesForDisplay(thread)),
     );
     return attachThreadListCancelling(threads);
@@ -7805,13 +7814,13 @@ async function registerIpcHandlers(): Promise<void> {
     const result = conversationStore.listInitialThreads(REMOTE_THREAD_LIST_INITIAL_LIMIT_PER_WORKSPACE);
     const threads = await Promise.all(
       result.threads
-        .filter(thread => path.resolve(thread.workspacePath) !== path.join(app.getPath("userData"), "mori-assistant", "workspace"))
+        .filter(thread => !isAssistantWorkspace(thread.workspacePath))
         .map((thread) => repairThreadRuntimeConfigReferencesForDisplay(thread)),
     );
     return {
       ...result,
       threads: attachThreadListCancelling(threads),
-      pages: Object.fromEntries(Object.entries(result.pages).filter(([workspace]) => path.resolve(workspace) !== path.join(app.getPath("userData"), "mori-assistant", "workspace"))),
+      pages: Object.fromEntries(Object.entries(result.pages).filter(([workspace]) => !isAssistantWorkspace(workspace))),
     };
   });
 
@@ -7820,7 +7829,7 @@ async function registerIpcHandlers(): Promise<void> {
       throw new Error("Invalid thread list page request.");
     }
     const cursor = payload.cursor;
-    if (path.resolve(payload.workspacePath) === path.join(app.getPath("userData"), "mori-assistant", "workspace")) throw new Error("请从 Mori 助手入口查看助手对话。");
+    if (isAssistantWorkspace(payload.workspacePath)) throw new Error("请从 Mori 助手入口查看助手对话。");
     if (
       typeof cursor.updatedAt !== "string" ||
       typeof cursor.createdAt !== "string" ||
@@ -9049,6 +9058,8 @@ async function registerIpcHandlers(): Promise<void> {
     moriShortcut: () => keyboardShortcutsStore.get()["mori-floating"]?.[0] ?? "",
     moriShortcutConflict: (accelerator) => recordKeyboardShortcutConflict("mori-floating", accelerator),
     dataDir: app.getPath("userData"), conversations: conversationStore,
+    workspacePath: assistantWorkspacePath,
+    runGit: runGitCommand,
     accounts: getOpenAIAccountService, executable: resolveCodexExecutable, onUsage: recordAccountUsage,
     resolveSystemProxy: resolveSystemProxyResolution,
     preload: path.join(__dirname, "../preload/index.cjs"), renderer: path.join(__dirname, "../renderer/index.html"),

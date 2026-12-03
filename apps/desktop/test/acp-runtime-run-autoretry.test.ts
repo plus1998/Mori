@@ -440,6 +440,35 @@ test("does not retry failures with turn progress (blocked + manual retry)", asyn
   expect(calls.decision).toBeUndefined();
 });
 
+test.each([true, false])("AGY individual quota marks the thread failed (unstarted: %s)", async (unstarted) => {
+  const error =
+    "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h28m2s.";
+  const driver = makeFakeDriver([{ status: "failed", error, ...(unstarted ? { unstarted: true } : {}) }]);
+  const calls: Calls = {
+    runOnce: 0,
+    retryIndices: [],
+    notify: [],
+    markInterrupted: [],
+    discard: undefined,
+    decision: undefined,
+  };
+  const deps = makeDeps(calls, driver);
+  deps.updateThread = mock(deps.updateThread);
+  const input = makeInput();
+
+  await startAcpThreadRunWithDriver(
+    { ...input, thread: { ...input.thread, acpAgentId: "antigravity" } },
+    deps,
+    driver,
+  );
+
+  expect(deps.updateThread).toHaveBeenCalledWith(input.thread.id, { status: "failed", message: error });
+  expect(calls.runOnce).toBe(1);
+  expect(calls.notify).toEqual([]);
+  expect(calls.discard).toBeUndefined();
+  expect(calls.markInterrupted).toEqual([]);
+});
+
 test("aborted run (steer landed in the gap) is never retried", async () => {
   const controller = new AbortController();
   const driver = makeFakeDriver([{ status: "failed", error: KEEPALIVE_ERROR, unstarted: true }]);

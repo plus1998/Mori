@@ -11,6 +11,14 @@ import {
 import { MORI_PET_ANIMATIONS } from "../shared/mori-pet";
 import { DEFAULT_MORI_PET_ACTIONS } from "../shared/mori-pet-actions";
 
+function isGitRemoteAddress(address: string): boolean {
+  if (address.length > 2048 || /[\s\\\p{Cc}]/u.test(address)) return false;
+  if (/^[a-z\d_.-]+@[a-z\d.-]+:[^:]+$/i.test(address)) return true;
+  const url = URL.parse(address);
+  return !!url && !!url.hostname && url.pathname.length > 1 && !url.password && !url.search && !url.hash &&
+    ((url.protocol === "https:" && !url.username) || url.protocol === "ssh:");
+}
+
 export function parseAssistantSettings(value: unknown): MoriAssistantSettings {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("助手配置无效。");
   const input = value as Record<string, unknown>;
@@ -25,10 +33,12 @@ export function parseAssistantSettings(value: unknown): MoriAssistantSettings {
   ] as const) {
     if (typeof result[key] !== "boolean") throw new Error(`助手配置 ${key} 必须为布尔值。`);
   }
-  for (const key of ["name", "instructions", "model", "providerId", "shortcut", "petKey"] as const) {
+  for (const key of ["name", "instructions", "model", "providerId", "shortcut", "petKey", "workspaceGitRemote"] as const) {
     if (typeof result[key] !== "string") throw new Error(`助手配置 ${key} 必须为文本。`);
     result[key] = result[key].trim();
   }
+  if (result.workspaceGitRemote && !isGitRemoteAddress(result.workspaceGitRemote))
+    throw new Error("请输入 HTTPS 或 SSH Git 仓库地址，登录凭据请使用本机 Git 配置。");
   if (!result.name || result.name.length > 60) throw new Error("助手名称需要 1–60 个字符。");
   if (!result.model || result.model.length > 160) throw new Error("请选择助手模型。");
   if (result.modelSource !== "chatgpt" && result.modelSource !== "custom")

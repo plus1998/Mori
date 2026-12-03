@@ -20,9 +20,11 @@ import {
   MessageCircle,
   Minus,
   Monitor,
+  Palette,
   Plus,
   Search,
   Settings,
+  SlidersHorizontal,
   Sparkles,
   Square,
   X,
@@ -156,7 +158,7 @@ export function MoriAssistantSettingsPanel({
   const { conflicts: shortcutConflicts } = useKeyboardShortcuts();
   const { snapshot, error, setError, refresh } = useAssistant();
   const [settings, setSettings] = useState<MoriAssistantSettings>();
-  const [tab, setTab] = useState<"conversation" | "desktop" | "mcp" | "skills" | "wechat">("conversation");
+  const [tab, setTab] = useState<"conversation" | "appearance" | "preferences" | "desktop" | "mcp" | "skills" | "wechat">("conversation");
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
   const [accountsOpen, setAccountsOpen] = useState(false);
@@ -269,6 +271,8 @@ export function MoriAssistantSettingsPanel({
   const locked = busy || running;
   const tabs = [
     { id: "conversation", label: "对话", icon: Sparkles },
+    { id: "appearance", label: t("moriUi.moriAssistant.appearanceTab"), icon: Palette },
+    { id: "preferences", label: t("moriUi.moriAssistant.preferencesTab"), icon: SlidersHorizontal },
     { id: "mcp", label: "MCP", icon: Settings },
     { id: "skills", label: "Skills", icon: BookOpen },
     { id: "desktop", label: "桌面", icon: Monitor },
@@ -313,9 +317,6 @@ export function MoriAssistantSettingsPanel({
       <fieldset disabled={locked}>
         {tab === "conversation" ? (
           <>
-            <SettingsSection className="mori-settings-section" title={t("moriUi.moriAssistant.assistantAvatar")}>
-              <MoriAvatarSettings value={settings.avatar} onChange={(value) => patch("avatar", value)} />
-            </SettingsSection>
             <SettingsSection
               className="mori-settings-section"
               title={<>{t("moriUi.moriAssistant.modelSource")}</>}
@@ -489,78 +490,94 @@ export function MoriAssistantSettingsPanel({
                 </SettingsGroup>
               </SettingsSection>
             ) : null}
-            <SettingsSection
-              className="mori-settings-section"
-              title={<>{t("moriUi.moriAssistant.preferences")}</>}
-            >
-              <div className="mori-settings-grid">
+          </>
+        ) : null}
+        {tab === "appearance" ? (
+          <SettingsSection className="mori-settings-section" title={t("moriUi.moriAssistant.assistantAvatar")}>
+            <MoriAvatarSettings value={settings.avatar} onChange={(value) => patch("avatar", value)} />
+          </SettingsSection>
+        ) : null}
+        {tab === "preferences" ? (
+          <SettingsSection
+            className="mori-settings-section"
+            title={<>{t("moriUi.moriAssistant.preferences")}</>}
+          >
+            <div className="mori-settings-grid">
+              <label>
+                {t("moriUi.moriAssistant.model")}
+                <CustomCombobox
+                  inputClassName="settings-ui-input"
+                  value={settings.model}
+                  aria-invalid={!settings.model.trim()}
+                  onChange={(nextValue) => patch("model", nextValue)}
+                  options={[
+                    ...modelChoices.map((item) => ({
+                      value: item.id,
+                      label: item.label || item.id,
+                    })),
+                    ...(!custom && !modelChoices.length
+                      ? [{ value: DEFAULT_MORI_ASSISTANT_SETTINGS.model }]
+                      : []),
+                  ]}
+                />
+                <small>{custom ? "可选择或填写服务商支持的模型 ID" : "可选择或填写账号支持的模型"}</small>
+              </label>
+              <label>
+                {t("moriUi.moriAssistant.reasoning")}
+                <SettingsSelect
+                  value={settings.reasoningEffort}
+                  onChange={(event) =>
+                    patch("reasoningEffort", event.target.value as MoriAssistantSettings["reasoningEffort"])
+                  }
+                >
+                  <option value="off">{t("settings.models.effort.off")}</option>
+                  <option value="low">{t("moriUi.moriAssistant.reasoningLow")}</option>
+                  <option value="medium">{t("moriUi.moriAssistant.reasoningMedium")}</option>
+                  <option value="high">{t("moriUi.moriAssistant.reasoningHigh")}</option>
+                  <option value="xhigh">{t("settings.models.effort.xhigh")}</option>
+                  <option value="max">{t("settings.models.effort.max")}</option>
+                </SettingsSelect>
+              </label>
+            </div>
+            <p className="mori-workspace-note">
+              <FolderOpen size={14} />
+              <span title={snapshot.workspacePath}>{snapshot.workspacePath}</span>
+            </p>
+            <label>
+              <span>{t("moriUi.moriAssistant.workspaceGitRemote")}</span>
+              <SettingsInput
+                value={settings.workspaceGitRemote}
+                onChange={(event) => patch("workspaceGitRemote", event.target.value)}
+                placeholder="git@github.com:owner/repository.git"
+                spellCheck={false}
+              />
+            </label>
+            <details className="mori-personality">
+              <summary>
+                {t("moriUi.moriAssistant.nameAndInstructions")}
+                <ChevronDown size={14} />
+              </summary>
+              <div>
                 <label>
-                  {t("moriUi.moriAssistant.model")}
-                  <CustomCombobox
-                    inputClassName="settings-ui-input"
-                    value={settings.model}
-                    aria-invalid={!settings.model.trim()}
-                    onChange={(nextValue) => patch("model", nextValue)}
-                    options={[
-                      ...modelChoices.map((item) => ({
-                        value: item.id,
-                        label: item.label || item.id,
-                      })),
-                      ...(!custom && !modelChoices.length
-                        ? [{ value: DEFAULT_MORI_ASSISTANT_SETTINGS.model }]
-                        : []),
-                    ]}
+                  {t("moriUi.moriAssistant.name")}
+                  <SettingsInput
+                    value={settings.name}
+                    maxLength={60}
+                    aria-invalid={!settings.name.trim()}
+                    onChange={(event) => patch("name", event.target.value)}
                   />
-                  <small>{custom ? "可选择或填写服务商支持的模型 ID" : "可选择或填写账号支持的模型"}</small>
                 </label>
                 <label>
-                  {t("moriUi.moriAssistant.reasoning")}
-                  <SettingsSelect
-                    value={settings.reasoningEffort}
-                    onChange={(event) =>
-                      patch("reasoningEffort", event.target.value as MoriAssistantSettings["reasoningEffort"])
-                    }
-                  >
-                    <option value="off">{t("settings.models.effort.off")}</option>
-                    <option value="low">{t("moriUi.moriAssistant.reasoningLow")}</option>
-                    <option value="medium">{t("moriUi.moriAssistant.reasoningMedium")}</option>
-                    <option value="high">{t("moriUi.moriAssistant.reasoningHigh")}</option>
-                    <option value="xhigh">{t("settings.models.effort.xhigh")}</option>
-                    <option value="max">{t("settings.models.effort.max")}</option>
-                  </SettingsSelect>
+                  {t("moriUi.moriAssistant.instructions")}
+                  <SettingsTextarea
+                    rows={4}
+                    value={settings.instructions}
+                    onChange={(event) => patch("instructions", event.target.value)}
+                  />
                 </label>
               </div>
-              <p className="mori-workspace-note">
-                <FolderOpen size={14} />
-                <span>{t("moriUi.moriAssistant.workspaceHint")}</span>
-              </p>
-              <details className="mori-personality">
-                <summary>
-                  {t("moriUi.moriAssistant.nameAndInstructions")}
-                  <ChevronDown size={14} />
-                </summary>
-                <div>
-                  <label>
-                    {t("moriUi.moriAssistant.name")}
-                    <SettingsInput
-                      value={settings.name}
-                      maxLength={60}
-                      aria-invalid={!settings.name.trim()}
-                      onChange={(event) => patch("name", event.target.value)}
-                    />
-                  </label>
-                  <label>
-                    {t("moriUi.moriAssistant.instructions")}
-                    <SettingsTextarea
-                      rows={4}
-                      value={settings.instructions}
-                      onChange={(event) => patch("instructions", event.target.value)}
-                    />
-                  </label>
-                </div>
-              </details>
-            </SettingsSection>
-          </>
+            </details>
+          </SettingsSection>
         ) : null}
         {tab === "mcp" ? (
           <SettingsSection

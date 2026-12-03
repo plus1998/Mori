@@ -541,6 +541,9 @@
   flex: none;
   margin-top: 2px;
 }
+.mori-workspace-note span {
+  overflow-wrap: anywhere;
+}
 .mori-personality summary {
   display: flex;
   align-items: center;

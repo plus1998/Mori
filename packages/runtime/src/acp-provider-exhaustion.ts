@@ -66,19 +66,25 @@ export function splitAcpProviderExhaustion(message: string): { body: string; env
  * exhaustion predicate so non-retriable errors (e.g. 400 INVALID_ARGUMENT)
  * are never blindly auto-retried or rewritten as generic overload copy.
  */
-const ANTIGRAVITY_ERROR_ENVELOPE_RE =
-  /^⚠\uFE0F?\s+(?:[A-Z][A-Z0-9_]{2,}\s*\((?:code\s+)?\d{3}\)\s*:|HTTP\s+[45]\d\d\b|transport error\b|agent executor error:|Agent execution terminated due to error\b|ERROR_[A-Z0-9_]+\b)/;
+const ANTIGRAVITY_WARNING_PREFIX_RE = /^⚠\uFE0F?\s+/;
+const ANTIGRAVITY_ERROR_RE =
+  /^(?:[A-Z][A-Z0-9_]{2,}\s*\((?:code\s+)?\d{3}\)\s*:|HTTP\s+[45]\d\d\b|transport error\b|agent executor error:|Agent execution terminated due to error\b|ERROR_[A-Z0-9_]+\b)/;
+
+export function isAntigravityIndividualQuotaError(error: string): boolean {
+  return /^Individual quota reached\.(?:\s|$)/.test(error.trim());
+}
 
 export function isAntigravityErrorMessage(message: string): boolean {
   const trimmed = message.trim();
-  if (!trimmed || trimmed.includes("\n")) {
+  if (trimmed.includes("\n") || !ANTIGRAVITY_WARNING_PREFIX_RE.test(trimmed)) {
     return false;
   }
-  return ANTIGRAVITY_ERROR_ENVELOPE_RE.test(trimmed);
+  const error = stripAntigravityWarningPrefix(trimmed);
+  return ANTIGRAVITY_ERROR_RE.test(error) || isAntigravityIndividualQuotaError(error);
 }
 
 function stripAntigravityWarningPrefix(message: string): string {
-  return message.replace(/^⚠\uFE0F?\s+/, "").trim();
+  return message.replace(ANTIGRAVITY_WARNING_PREFIX_RE, "").trim();
 }
 
 /**

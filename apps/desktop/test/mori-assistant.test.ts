@@ -16,6 +16,7 @@ import { MORI_TOOL_ACTIVITIES, MORI_COMPUTER_ACTIVITIES, moriToolActivity } from
 import { ECO_COMPUTER_USE_TOOLS } from "../src/shared/computer-use";
 import { MoriScheduledActions } from "../src/main/mori-scheduled-actions";
 import { MoriAssistantStore, parseAssistantSettings } from "../src/main/mori-assistant-store";
+import { legacyMoriAssistantWorkspace, MORI_ASSISTANT_GIT_REMOTE } from "../src/main/mori-assistant-workspace";
 import { KeyboardShortcutsStore } from "../src/main/keyboard-shortcuts-store";
 import { GlobalShortcutBinding } from "../src/main/global-shortcut-binding";
 import { SchedulingService } from "../src/main/scheduling-service";
@@ -171,6 +172,7 @@ test("WeChat keeps opaque message IDs lossless and rejects untrusted credential 
 
 async function fixture(options: {
   custom?: boolean;
+  legacySkill?: boolean;
   realTaskMessages?: boolean;
   viewScreenshot?: MoriAssistantDeps["computerUse"]["viewScreenshot"];
   defaultRuntimeConfig?: MoriAssistantDeps["defaultRuntimeConfig"];
@@ -181,6 +183,11 @@ async function fixture(options: {
   sshBookmarks?: MoriAssistantDeps["sshBookmarks"];
 } = {}) {
   const root = await fs.realpath(await temp());
+  if (options.legacySkill) {
+    const skillsPath = path.join(legacyMoriAssistantWorkspace(root), ".agents", "skills", "existing");
+    await fs.mkdir(skillsPath, { recursive: true });
+    await fs.writeFile(path.join(skillsPath, "SKILL.md"), "# Existing skill");
+  }
   const executable = path.join(root, "fake-codex");
   await fs.writeFile(
     executable,
@@ -229,9 +236,9 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
  }
  if(m.method==='model/list')result={data:[{model:'gpt-6-luna'}]};
  if(m.method==='command/exec'){
-  const {command,cwd,sandboxPolicy}=m.params;
+  const {command,cwd,sandboxPolicy,permissionProfile}=m.params;
   const output=require('node:child_process').spawnSync(command[0],command.slice(1),{cwd,encoding:'utf8'});
-  result={exitCode:output.status,stdout:output.stdout,stderr:output.stderr,sandboxPolicy};
+  result={exitCode:output.status,stdout:output.stdout,stderr:output.stderr,sandboxPolicy,permissionProfile};
  }
  if(m.method==='thread/start'||m.method==='thread/resume'){
   if(m.method==='thread/resume')thread=m.params.threadId;
@@ -408,6 +415,11 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
       notifications.push({ threadId, channel: notification.channel, text, id });
     },
     dataDir: root,
+    workspacePath: path.join(root, "Mori Workspace"),
+    runGit: async (command, cwd) => {
+      const result = Bun.spawnSync(command, { cwd });
+      return { exitCode: result.exitCode, stdout: result.stdout.toString(), stderr: result.stderr.toString() };
+    },
     conversations,
     accounts: async () => accounts,
     executable: () => executable,
@@ -794,12 +806,51 @@ test("Mori runs Bash directly in an imported project with no work session", asyn
     const result = await assistantTool(f, "mori_run_project_bash", { projectPath, command: "pwd; echo check >&2; exit 3" });
     expect(result.output).toMatchObject({
       exitCode: 3, stdout: `${projectPath}\n`, stderr: "check\n",
-      sandboxPolicy: { type: "workspaceWrite", writableRoots: [projectPath], networkAccess: false },
+      sandboxPolicy: { type: "workspaceWrite", writableRoots: [projectPath], networkAccess: true },
     });
     expect((await assistantTool(f, "mori_run_project_bash", {
       projectPath: path.dirname(projectPath), command: "pwd",
     })).status).toBe("failed");
     expect(f.commands).toHaveLength(0);
+  } finally { await f.service.close(); f.db.close(); }
+});
+
+test("saving the assistant Git address configures the migrated workspace without committing", async () => {
+  const f = await fixture({ legacySkill: true });
+  try {
+    const workspace = f.service.workspacePath;
+    const skillPath = path.join(workspace, ".agents", "skills", "existing", "SKILL.md");
+    expect(await fs.readFile(skillPath, "utf8")).toBe("# Existing skill");
+    expect(await fs.exists(legacyMoriAssistantWorkspace(f.root))).toBe(false);
+    expect(await fs.exists(path.join(workspace, ".git"))).toBe(false);
+
+    const firstUrl = "git@github.com:example/skills.git";
+    await f.service.saveSettings({ ...f.service.settings, workspaceGitRemote: firstUrl });
+    const result = await assistantTool(f, "mori_run_project_bash", {
+      command: `git remote get-url ${MORI_ASSISTANT_GIT_REMOTE} && git status --short`,
+    });
+    expect(result.output).toMatchObject({
+      exitCode: 0, stdout: `${firstUrl}\n?? .agents/\n`, permissionProfile: "mori-workspace",
+    });
+    const git = (...args: string[]) => f.service["deps"].runGit(["git", ...args], workspace);
+    expect((await git("rev-parse", "--verify", "HEAD")).exitCode).not.toBe(0);
+    expect((await git("add", ".agents")).exitCode).toBe(0);
+    expect((await git("-c", "user.name=Mori", "-c", "user.email=mori@example.com",
+      "-c", "commit.gpgsign=false", "commit", "-m", "Save existing skill")).exitCode).toBe(0);
+    const savedHead = (await git("rev-parse", "HEAD")).stdout.trim();
+    expect((await git("remote", "add", "origin", firstUrl)).exitCode).toBe(0);
+    const secondUrl = "https://github.com/example/docs.git";
+    await f.service.saveSettings({ ...f.service.settings, workspaceGitRemote: secondUrl });
+    expect((await git("remote", "get-url", MORI_ASSISTANT_GIT_REMOTE)).stdout.trim()).toBe(secondUrl);
+    expect((await git("remote", "get-url", "origin")).stdout.trim()).toBe(firstUrl);
+    const restored = new MoriAssistantStore(path.join(f.root, "mori-assistant.json"));
+    await restored.load();
+    expect(restored.state.settings.workspaceGitRemote).toBe(secondUrl);
+
+    await f.service.saveSettings({ ...f.service.settings, workspaceGitRemote: "" });
+    expect((await git("remote")).stdout.trim()).toBe("origin");
+    expect((await git("rev-parse", "HEAD")).stdout.trim()).toBe(savedHead);
+    expect(await fs.readFile(skillPath, "utf8")).toBe("# Existing skill");
   } finally { await f.service.close(); f.db.close(); }
 });
 
@@ -2051,7 +2102,7 @@ test("assistant process and conversations stay in the managed workspace when the
     setCurrentProject("/another/project");
     await service.newSession();
     await service.send("second project", "desktop", "workspace-2");
-    const workspace = path.join(root, "mori-assistant", "workspace");
+    const workspace = service.workspacePath;
     const snapshot = await service.snapshot();
     expect(snapshot.settings).not.toHaveProperty("defaultProject");
     expect(snapshot.projects).toEqual(["/another/project"]);

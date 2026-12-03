@@ -14,6 +14,7 @@ export interface MoriAssistantSettings {
   name: string;
   avatar: MoriAvatarSettings | null;
   instructions: string;
+  workspaceGitRemote: string;
   modelSource: "chatgpt" | "custom";
   providerId: string;
   model: string;
@@ -161,6 +162,7 @@ export const DEFAULT_MORI_ASSISTANT_SETTINGS: MoriAssistantSettings = {
   name: "Mori",
   avatar: null,
   instructions: "使用中文，简洁清楚地回答。需要操作桌面端时使用提供的工具；只有工具执行成功后才能确认完成。",
+  workspaceGitRemote: "",
   modelSource: "chatgpt",
   providerId: "",
   model: "gpt-6-luna",

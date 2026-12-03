@@ -1573,7 +1573,10 @@ describe("AcpAgentDriver", () => {
     expect(payload?.generationMs).toBeUndefined();
   });
 
-  test("antigravity end_turn after ⚠ INVALID_ARGUMENT error emits run.terminal failed", async () => {
+  test.each([
+    "INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
+    "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h28m2s.",
+  ])("antigravity end_turn after ⚠ %s emits run.terminal failed", async (error) => {
     const fake = createFakeAcpChild();
     const { AcpAgentDriver } = await import("../src/acp-agent-driver.js");
     const driver = new AcpAgentDriver({ spawnFn: () => fake.child });
@@ -1632,7 +1635,7 @@ describe("AcpAgentDriver", () => {
           sessionUpdate: "agent_message_chunk",
           content: {
             type: "text",
-            text: "⚠ INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
+            text: `⚠ ${error}`,
           },
         },
       },
@@ -1648,7 +1651,7 @@ describe("AcpAgentDriver", () => {
     const terminal = events.find((e) => e.type === "run.terminal");
     expect(terminal?.payload).toEqual({
       status: "failed",
-      error: "INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
+      error,
     });
   });
 

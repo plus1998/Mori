@@ -25,6 +25,8 @@ import {
   MoriAssistantRuntime,
 } from "./mori-assistant-runtime";
 import { MoriAssistantStore, parseAssistantSettings } from "./mori-assistant-store";
+import { configureMoriAssistantGit, legacyMoriAssistantWorkspace, migrateMoriAssistantWorkspace } from "./mori-assistant-workspace";
+import type { GitCommandRunner } from "./workspace-git-setup";
 import { moriToolActivity } from "./mori-assistant-activity";
 import type { MoriAssistantMcp } from "./mori-assistant-mcp";
 import { MORI_TODO_TOOLS, MoriAssistantTodos } from "./mori-assistant-todos";
@@ -110,9 +112,9 @@ export const MORI_ASSISTANT_TOOLS: AssistantTool[] = [
   ),
   tool(
     "mori_run_project_bash",
-    "在 mori_list_projects 返回的项目目录直接执行一条非交互 Bash 命令，返回退出码和输出。适用于用户要求直接读文件、检查 Git 或运行本地项目命令。命令可写入项目目录，网络不可用。",
+    "执行一条可联网的非交互 Bash 命令，返回退出码和输出。省略 projectPath 时在 Mori 助手自己的工作区执行，可操作文档和 Git 仓库。指定 projectPath 时，仅接受 mori_list_projects 返回的项目目录。",
     { projectPath: text, command: { ...text, maxLength: 16_000 } },
-    ["projectPath", "command"],
+    ["command"],
   ),
   tool("mori_list_models", "读取 Mori 的模型和 Agent 预设配置。创建工作会话前按需读取。", {}),
   tool(
@@ -193,6 +195,8 @@ export interface MoriAssistantDeps {
   schedules: SchedulingStore;
   notifyScheduled(threadId: string, notification: MoriScheduledNotification, text: string, id: string): Promise<void>;
   dataDir: string;
+  workspacePath: string;
+  runGit: GitCommandRunner;
   conversations: ConversationStore;
   accounts(): Promise<OpenAIAccountService>;
   executable(): string | undefined;
@@ -272,6 +276,7 @@ export class MoriAssistantService {
   private activeSchedule: MoriScheduledContext | undefined;
   readonly store: MoriAssistantStore;
   readonly workspacePath: string;
+  private settingsSave: Promise<void> = Promise.resolve();
   private runtime: MoriAssistantRuntime | undefined;
   private runtimeAccount: string | undefined;
   private runtimeThread: string | undefined;
@@ -329,7 +334,7 @@ export class MoriAssistantService {
 
   constructor(private readonly deps: MoriAssistantDeps) {
     this.store = new MoriAssistantStore(path.join(deps.dataDir, "mori-assistant.json"));
-    this.workspacePath = path.join(deps.dataDir, "mori-assistant", "workspace");
+    this.workspacePath = path.resolve(deps.workspacePath);
     this.todos = new MoriAssistantTodos(deps.invoke, (value) => this.taskProjectPath(value));
     this.skills = new MoriAssistantSkills(deps.skills, this.workspacePath, () => this.settings.skillKeys);
     this.scheduledActions = new MoriScheduledActions({
@@ -361,6 +366,7 @@ export class MoriAssistantService {
 
   async initialize(): Promise<void> {
     await this.store.load();
+    await migrateMoriAssistantWorkspace(legacyMoriAssistantWorkspace(this.deps.dataDir), this.workspacePath);
     // Existing assistant turns interrupted by process termination are visible, never replayed.
     for (const session of this.store.state.sessions) {
       const thread = this.deps.conversations.getThread(session.threadId);
@@ -532,7 +538,6 @@ export class MoriAssistantService {
   }
 
   private projectDetails(): { path: string; name: string }[] {
-    const privatePath = path.join(this.deps.dataDir, "mori-assistant");
     const desktop = this.deps.desktopProjects?.();
     const current = this.deps.currentProject();
     const known = desktop ?? this.deps.conversations.listThreads().map((thread) => ({
@@ -542,13 +547,19 @@ export class MoriAssistantService {
     for (const project of [...(current ? [{ path: current, name: path.basename(current) }] : []), ...known]) {
       if (!path.isAbsolute(project.path)) continue;
       const projectPath = path.resolve(project.path);
-      if (projectPath === privatePath || projectPath.startsWith(`${privatePath}${path.sep}`)) continue;
+      if (this.isPrivateProjectPath(projectPath)) continue;
       projects.set(projectPath, { ...project, path: projectPath });
     }
     return [...projects.values()];
   }
 
-  async saveSettings(value: unknown): Promise<void> {
+  saveSettings(value: unknown): Promise<void> {
+    const save = this.settingsSave.then(() => this.applySettings(value));
+    this.settingsSave = save.catch(() => {});
+    return save;
+  }
+
+  private async applySettings(value: unknown): Promise<void> {
     const settings = parseAssistantSettings(value);
     if (this.isRunning && JSON.stringify(settings) !== JSON.stringify(this.settings))
       throw new Error("请等待助手回复结束后修改配置。");
@@ -560,13 +571,24 @@ export class MoriAssistantService {
         throw new Error("选择的助手 ChatGPT 账号已不存在，请重新选择。");
     }
     const previous = this.store.state.settings;
+    let gitChanged = false;
     try {
       await this.deps.settingsChanged(settings);
+      if (settings.workspaceGitRemote !== previous.workspaceGitRemote) {
+        await configureMoriAssistantGit(this.workspacePath, settings.workspaceGitRemote, this.deps.runGit);
+        gitChanged = true;
+      }
       this.store.state.settings = settings;
       await this.store.save();
     } catch (error) {
       this.store.state.settings = previous;
-      await this.deps.settingsChanged(previous);
+      try {
+        if (gitChanged) {
+          await configureMoriAssistantGit(this.workspacePath, previous.workspaceGitRemote, this.deps.runGit);
+        }
+      } finally {
+        await this.deps.settingsChanged(previous);
+      }
       throw error;
     }
     await this.releaseRuntime();
@@ -1556,10 +1578,16 @@ export class MoriAssistantService {
   private taskProjectPath(value: string): string {
     if (!path.isAbsolute(value)) throw new Error("项目必须提供明确的绝对路径。");
     const projectPath = path.resolve(value);
-    const assistantPath = path.dirname(this.workspacePath);
-    if (projectPath === assistantPath || projectPath.startsWith(`${assistantPath}${path.sep}`))
+    if (this.isPrivateProjectPath(projectPath))
       throw new Error("Mori 的独立工作区不能用作任务项目，请选择具体的工作项目。");
     return projectPath;
+  }
+
+  private isPrivateProjectPath(projectPath: string): boolean {
+    const dataPath = path.join(this.deps.dataDir, "mori-assistant");
+    return [dataPath, this.workspacePath].some(
+      root => projectPath === root || projectPath.startsWith(`${root}${path.sep}`),
+    );
   }
 
   private wechatAuthorizedForActiveTurn(): boolean {
@@ -1812,12 +1840,14 @@ export class MoriAssistantService {
       return { bookmarks };
     }
     if (name === "mori_run_project_bash") {
-      const projectPath = this.taskProjectPath(str("projectPath"));
-      if (!this.projects().includes(projectPath)) throw new Error("请使用项目列表返回的绝对路径。");
-      const cwd = this.taskProjectPath(await realpath(projectPath));
       signal.throwIfAborted();
       const runtime = this.runtime;
       if (!runtime) throw new Error("Mori 本轮运行实例已断开。");
+      if (args.projectPath === undefined)
+        return runtime.runProjectBash(this.workspacePath, args.command as string, signal, true);
+      const projectPath = this.taskProjectPath(str("projectPath"));
+      if (!this.projects().includes(projectPath)) throw new Error("请使用项目列表返回的绝对路径。");
+      const cwd = this.taskProjectPath(await realpath(projectPath));
       return runtime.runProjectBash(cwd, args.command as string, signal);
     }
     if (name === "mori_list_models") return this.deps.modelSettings();
