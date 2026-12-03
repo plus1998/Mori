@@ -2316,6 +2316,8 @@ export interface ThreadSummary {
   titleGenerating?: boolean;
   /** Derived from the saved composer draft; never persisted on the thread itself. */
   hasComposerDraft?: boolean;
+  /** Derived from the follow-up queue; independent of the thread run status. */
+  hasQueuedFollowUps?: boolean;
   /** Harness permanently selected for this thread after first run. */
   coreKind?: import("@eco/runtime/core-runtime").CoreKind;
   /** ACP agent under `coreKind: "acp"` (MVP: `"cursor"`). */
@@ -3289,6 +3291,8 @@ export interface ThreadLiveEvent {
   threadPrompt?: string;
   /** Present when follow-up auto-drain pause state changes (or on failed/blocked). */
   followUpQueuePaused?: boolean;
+  /** Queue membership after the follow-up event was recorded. */
+  hasQueuedFollowUps?: boolean;
 }
 
 export interface ThreadApiErrorInfo {

@@ -22453,9 +22453,12 @@ function emitThreadEvent(
     scheduleWorkspaceGitStatusPublishForThread(threadId);
   }
 
-  const workspacePath =
-    extras?.workspacePath?.trim() || conversationStore.getThread(threadId)?.workspacePath?.trim();
-  desktopEventCenter.publishThreadLiveEvent(payload, workspacePath);
+  const workspacePath = extras?.workspacePath?.trim();
+  const summary = !workspacePath || payload.followUp ? conversationStore.getThread(threadId) : undefined;
+  if (payload.followUp) {
+    payload.hasQueuedFollowUps = Boolean(summary?.hasQueuedFollowUps);
+  }
+  desktopEventCenter.publishThreadLiveEvent(payload, workspacePath || summary?.workspacePath?.trim());
   return undefined;
 }
 

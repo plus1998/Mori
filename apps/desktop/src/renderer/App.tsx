@@ -3303,6 +3303,16 @@ function App() {
       }
 
       if (event.followUp) {
+        const hasQueuedFollowUps = event.hasQueuedFollowUps;
+        if (typeof hasQueuedFollowUps === "boolean") {
+          setThreads((current) =>
+            current.map((thread) =>
+              thread.id === event.threadId && Boolean(thread.hasQueuedFollowUps) !== hasQueuedFollowUps
+                ? { ...thread, hasQueuedFollowUps }
+                : thread,
+            ),
+          );
+        }
         setFollowUpsByThread((current) => ({
           ...current,
           [event.threadId]: mergeThreadFollowUp(current[event.threadId] ?? [], event.followUp!),

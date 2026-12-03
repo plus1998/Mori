@@ -49,6 +49,7 @@ export type SidebarSearchCategory =
   | "threads"
   | "drafts"
   | "running"
+  | "queued"
   | "todos"
   | "websites"
   | "ssh"
@@ -332,12 +333,13 @@ export function SidebarSearchDialog({
         if (category === "threads") return result.kind === "thread" && result.thread.status !== "running";
         if (category === "drafts") return result.kind === "thread" && draftThreadIds.has(result.thread.id);
         if (category === "running") return result.kind === "thread" && result.thread.status === "running";
+        if (category === "queued") return result.kind === "thread" && result.thread.hasQueuedFollowUps === true;
         if (category === "todos") return result.kind === "todo" || result.kind === "scheduled_message";
         if (category === "websites") return result.kind === "web_chat";
         if (category === "ssh") return result.kind === "ssh_bookmark";
         return result.kind === "browser_page";
       }),
-    [category, results],
+    [category, draftThreadIds, results],
   );
   const groupTotals = useMemo(() => {
     const totals = new Map<SearchGroupKey, number>();
@@ -552,6 +554,7 @@ export function SidebarSearchDialog({
               ["threads", t("nav.searchSessions", "会话")],
               ["drafts", t("nav.searchDrafts", "草稿")],
               ["running", t("nav.searchRunning", "运行中")],
+              ["queued", t("nav.searchQueued")],
               ["todos", t("nav.todos", "待办")],
               ["websites", t("nav.websites", "网站")],
               ["ssh", t("nav.sshBookmarks", "SSH 书签")],
@@ -562,6 +565,7 @@ export function SidebarSearchDialog({
               key={value}
               type="button"
               className={category === value ? "is-active" : ""}
+              aria-pressed={category === value}
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => switchCategory(value)}
             >
