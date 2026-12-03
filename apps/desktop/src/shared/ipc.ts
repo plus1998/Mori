@@ -76,6 +76,7 @@ export const IPC_CHANNELS = {
   workspaceOpen: "workspace:open",
   workspaceOpenPath: "workspace:open-path",
   workspaceSyncProjectList: "workspace:sync-project-list",
+  workspaceGetProjectNames: "workspace:get-project-names",
   workspaceGetCurrent: "workspace:get-current",
   workspaceGetHomePath: "workspace:get-home-path",
   workspaceGetUserHomePath: "workspace:get-user-home-path",
@@ -1547,7 +1548,7 @@ export interface GitGetWorkspaceFileDiffRequest {
   path: string;
 }
 
-/** 图片类二进制文件的预览数据（惰性加载，随单文件 diff 返回）。 */
+/** 图片预览数据，随单文件 diff 惰性加载。 */
 export interface WorkspaceFileDiffImagePreview {
   mimeType: string;
   base64: string;
@@ -1565,7 +1566,7 @@ export interface WorkspaceFileDiffResult {
   status: WorkspaceDiffFileStatus;
   /** git 判定为二进制内容，patch 中不含文本行，review 视图需特殊渲染。 */
   binary: boolean;
-  /** 仅当 binary 为 true 且文件为受支持的图片类型时返回。 */
+  /** 支持的二进制图片或 SVG 可同时携带预览。 */
   imagePreview?: WorkspaceFileDiffImagePreview;
 }
 

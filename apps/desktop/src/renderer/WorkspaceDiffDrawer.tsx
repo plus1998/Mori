@@ -1,4 +1,4 @@
-import { Diff, FolderOpen, X } from "lucide-react";
+import { CodeXml, Diff, Eye, FolderOpen, X } from "lucide-react";
 import { Component, lazy, type ReactNode, Suspense, useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
@@ -121,6 +121,7 @@ function WorkspaceDiffFilePreview({
   const { t } = useTranslation();
   const identity = `${workspacePath ?? ""}::${activePath}`;
   const cacheKey = `${identity}::${listRevision}`;
+  const [svgMode, setSvgMode] = useState<"code" | "preview">("code");
   const [loaded, setLoaded] = useState<{ identity: string; result: WorkspaceFileDiffResult }>();
   const [failed, setFailed] = useState<{ key: string; message: string }>();
   const fileDiff =
@@ -165,24 +166,106 @@ function WorkspaceDiffFilePreview({
   if (!fileDiff) {
     return <DiffViewerLoading />;
   }
-  if (fileDiff.binary) {
-    const preview = fileDiff.imagePreview;
-    if (preview) {
-      return (
-        <div className="workspace-diff-drawer-media">
-          <img
-            className="workspace-diff-drawer-media-img"
-            src={`data:${preview.mimeType};base64,${preview.base64}`}
-            alt={activePath}
-          />
-          {preview.source === "head" ? (
-            <p className="workspace-diff-drawer-media-note" role="status">
-              {t("workspace.diff.imageFromHead")}
-            </p>
-          ) : null}
+  const isSvg = /\.svg$/i.test(activePath);
+  if (!isSvg && fileDiff.binary) {
+    return (
+      <WorkspaceDiffImage
+        path={activePath}
+        preview={fileDiff.imagePreview}
+        unavailableLabel={t("workspace.diff.binaryFile")}
+      />
+    );
+  }
+
+  return (
+    <>
+      {isSvg ? (
+        <div className="workspace-diff-drawer-mode-bar">
+          <div className="settings-segmented-control" role="group" aria-label={t("workspace.diff.svgMode")}>
+            <button
+              type="button"
+              className={svgMode === "preview" ? "active" : undefined}
+              aria-pressed={svgMode === "preview"}
+              onClick={() => setSvgMode("preview")}
+            >
+              <Eye size={14} aria-hidden />
+              {t("fileBrowser.preview")}
+            </button>
+            <button
+              type="button"
+              className={svgMode === "code" ? "active" : undefined}
+              aria-pressed={svgMode === "code"}
+              onClick={() => setSvgMode("code")}
+            >
+              <CodeXml size={14} aria-hidden />
+              {t("workspace.diff.codeMode")}
+            </button>
+          </div>
         </div>
-      );
-    }
+      ) : null}
+      {isSvg && svgMode === "preview" ? (
+        <WorkspaceDiffImage
+          path={activePath}
+          preview={fileDiff.imagePreview}
+          unavailableLabel={t("app.imagePreviewUnavailable")}
+        />
+      ) : (
+        <WorkspaceDiffCode path={activePath} fileDiff={fileDiff} activeFile={activeFile} />
+      )}
+    </>
+  );
+}
+
+function WorkspaceDiffImage({
+  path,
+  preview,
+  unavailableLabel,
+}: {
+  path: string;
+  preview: WorkspaceFileDiffResult["imagePreview"];
+  unavailableLabel: string;
+}) {
+  const { t } = useTranslation();
+  const [failedPreview, setFailedPreview] = useState<WorkspaceFileDiffResult["imagePreview"]>();
+  if (!preview || failedPreview === preview) {
+    return (
+      <p className="workspace-diff-empty" role="status">
+        {unavailableLabel}
+      </p>
+    );
+  }
+  return (
+    <div className="workspace-diff-drawer-media">
+      <img
+        className={
+          preview.mimeType === "image/svg+xml"
+            ? "workspace-diff-drawer-media-img workspace-diff-drawer-media-img--svg"
+            : "workspace-diff-drawer-media-img"
+        }
+        src={`data:${preview.mimeType};base64,${preview.base64}`}
+        alt={path}
+        onError={() => setFailedPreview(preview)}
+      />
+      {preview.source === "head" ? (
+        <p className="workspace-diff-drawer-media-note" role="status">
+          {t("workspace.diff.imageFromHead")}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+function WorkspaceDiffCode({
+  path,
+  fileDiff,
+  activeFile,
+}: {
+  path: string;
+  fileDiff: WorkspaceFileDiffResult;
+  activeFile: WorkspaceDiffResult["files"][number] | undefined;
+}) {
+  const { t } = useTranslation();
+  if (fileDiff.binary) {
     return (
       <p className="workspace-diff-empty" role="status">
         {t("workspace.diff.binaryFile")}
@@ -204,7 +287,7 @@ function WorkspaceDiffFilePreview({
         <Suspense fallback={<DiffViewerLoading />}>
           <GitDiffViewer
             patch={fileDiff.patch}
-            selectedPath={activePath}
+            selectedPath={path}
             additions={activeFile?.additions ?? fileDiff.additions}
             deletions={activeFile?.deletions ?? fileDiff.deletions}
           />

@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import {
   ACP_LOAD_SESSION_UNSUPPORTED,
   AcpAgentDriver,
@@ -23,6 +24,7 @@ import {
   type WorkspaceInfo,
 } from "../shared/ipc";
 import type { ActiveRunRuntimeStateInput } from "./active-run-runtime-state";
+import { resolveAbortReason } from "./claude-run-terminal";
 import type { PreparedConversationCommandDispatch } from "./conversation-command-dispatch";
 import type { AccountProxyRoute } from "./cursor-account-proxy";
 import type { RequestAttemptResult } from "./request-retry";
@@ -130,15 +132,13 @@ export interface AcpRuntimeOrchestrationDeps {
     recordedUserActivityLineId?: string;
     continuation?: boolean;
   }) => Promise<void>;
-  /**
-   * User-visible notice before an automatic retry of an unstarted ACP
-   * retriable failure (e.g. Cursor HTTP/2 keepalive ping timeout).
-   */
+  /** User-visible notice before an ACP automatic retry. */
   notifyAcprAutoRetry?: (input: {
     threadId: string;
     attempt: number;
     maxAttempts: number;
     reason: string;
+    delayMs?: number;
   }) => void;
   errorMessage: (error: unknown) => string;
   /** Explicit gap copy when session/load fails on continuation. */
@@ -156,6 +156,10 @@ function createDefaultAcpDriver(): AcpAgentDriver {
 }
 
 let activeDriver = createDefaultAcpDriver();
+
+const ANTIGRAVITY_NOT_FOUND = "NOT_FOUND (code 404): Requested entity was not found.";
+const ANTIGRAVITY_RETRY_DELAY_MS = 15_000;
+const antigravityAutoRetries = new Map<string, AbortController>();
 
 /** Test seam — swap the module-level ACP driver (pass null to restore a fresh one). */
 export function setAcpAgentDriverForTests(next: AcpAgentDriver | null): void {
@@ -324,6 +328,7 @@ export async function startAcpThreadRunWithDriver(
           : "continuation";
 
   let consumeSettled = false;
+  let antigravityRetrySessionId: string | undefined;
   try {
     deps.startActiveRun(input.thread.id, {
       controller,
@@ -385,7 +390,7 @@ export async function startAcpThreadRunWithDriver(
     let cachedInitialAntigravityProxy = initialAntigravityProxy;
     let cachedInitialCursorProxy = initialCursorProxy;
     let usedInitialProxy = false;
-    const runOnce = async () => {
+    const runOnce = async (retrySessionId?: string): Promise<RequestAttemptResult> => {
       const antigravityProxy =
         acpAgentId === "antigravity"
           ? !usedInitialProxy
@@ -406,10 +411,16 @@ export async function startAcpThreadRunWithDriver(
         ? input.thread.runtimeConfig?.antigravityModelId
         : input.thread.runtimeConfig?.cursorModelId;
       const thinkingLevel = acpAgentId === "antigravity" ? input.thread.runtimeConfig?.antigravityThinkingLevel : undefined;
+      const resumeSessionId = retrySessionId ?? (resume.kind === "resume" ? resume.sessionId : undefined);
+      if (retrySessionId && controller.signal.aborted) {
+        return { ok: false, aborted: true, reason: resolveAbortReason(controller.signal.reason) };
+      }
       return deps.consumeEvents({
         events: acpDriver.run({
           threadId: input.thread.id,
-          prompt: promptForAgent,
+          prompt: retrySessionId
+            ? "Continue the interrupted request from where you left off. Preserve completed work and continue with the remaining steps."
+            : promptForAgent,
           workspacePath: cwd,
           signal: controller.signal,
           acpAgentId,
@@ -432,8 +443,8 @@ export async function startAcpThreadRunWithDriver(
                 ...(cursorProxy.endpoint ? { proxyEndpoint: cursorProxy.endpoint } : {}),
               }
             : {}),
-          ...(resume.kind === "resume" ? { resumeSessionId: resume.sessionId } : {}),
-          ...(attachments?.length ? { attachments } : {}),
+          ...(resumeSessionId ? { resumeSessionId } : {}),
+          ...(!retrySessionId && attachments?.length ? { attachments } : {}),
           mcpServers: mcpResources?.mcpServers ?? [],
           ...(onCreatePlan ? { onCreatePlan } : {}),
           ...(onAskQuestion ? { onAskQuestion } : {}),
@@ -447,8 +458,6 @@ export async function startAcpThreadRunWithDriver(
       });
     };
 
-    // Auto-retry loop: unstarted RetriableError failures re-send the same
-    // prompt on the same long-lived process/session (no dispose/cancel).
     let result: RequestAttemptResult;
     let attemptsUsed = 0;
     for (;;) {
@@ -457,12 +466,46 @@ export async function startAcpThreadRunWithDriver(
         input.thread.id,
         phase,
         controller.signal,
-        () => runOnce(),
+        () => runOnce(antigravityRetrySessionId),
         attemptsUsed - 1,
         attemptsUsed === 1 ? input.runtimeDispatch : undefined,
       );
-      if (result.ok) {
+      if (result.ok || antigravityRetrySessionId) {
         break;
+      }
+      if (
+        acpAgentId === "antigravity" &&
+        !controller.signal.aborted &&
+        !result.aborted &&
+        !result.incomplete &&
+        result.reason.trim() === ANTIGRAVITY_NOT_FOUND
+      ) {
+        const session = deps.getThreadCoreSession(input.thread.id);
+        if (session?.coreKind !== "acp" || session.cwd !== cwd || !session.externalSessionId.trim()) {
+          break;
+        }
+        // Keep the original turn and its tool effects. Resume through a new
+        // prompt in the same native session, using a fresh run attempt.
+        antigravityRetrySessionId = session.externalSessionId;
+        consumeSettled = true;
+        antigravityAutoRetries.set(input.thread.id, controller);
+        deps.notifyAcprAutoRetry?.({
+          threadId: input.thread.id,
+          attempt: 1,
+          maxAttempts: 2,
+          reason: result.reason,
+          delayMs: ANTIGRAVITY_RETRY_DELAY_MS,
+        });
+        try {
+          await delay(ANTIGRAVITY_RETRY_DELAY_MS, undefined, { signal: controller.signal });
+        } catch (error) {
+          if (!controller.signal.aborted) throw error;
+        }
+        if (controller.signal.aborted) {
+          result = { ok: false, aborted: true, reason: resolveAbortReason(controller.signal.reason) };
+          break;
+        }
+        continue;
       }
       if (input.runtimeDispatch) {
         break;
@@ -512,7 +555,7 @@ export async function startAcpThreadRunWithDriver(
       const reason = isAcpLoadSessionFailure(decision.reason)
         ? deps.loadSessionFailedMessage(decision.reason)
         : decision.reason;
-      if (input.runtimeDispatch) {
+      if (input.runtimeDispatch || antigravityRetrySessionId) {
         deps.markInterrupted(input.thread.id, reason);
         return;
       }
@@ -570,17 +613,21 @@ export async function startAcpThreadRunWithDriver(
       ...(input.continuation ? { continuation: true } : {}),
     });
   } finally {
+    if (antigravityAutoRetries.get(input.thread.id) === controller) {
+      antigravityAutoRetries.delete(input.thread.id);
+    }
     await deps.finalizeCleanup(input.thread.id);
   }
 }
 
 export function cancelAcpThread(threadId: string): void {
+  antigravityAutoRetries.get(threadId)?.abort("cancelled by user");
   activeDriver.cancel(threadId);
 }
 
-/** Whether the ACP driver currently has an in-flight prompt turn for this thread. */
+/** Whether the thread has an in-flight ACP prompt or a pending Antigravity retry. */
 export function acpThreadHasInFlightTurn(threadId: string): boolean {
-  return activeDriver.hasInFlightTurn(threadId);
+  return antigravityAutoRetries.has(threadId) || activeDriver.hasInFlightTurn(threadId);
 }
 
 /** True while an Antigravity ACP thread has an in-flight turn accepting mid-turn steering. */
@@ -599,6 +646,7 @@ export function steerAntigravityAcpMidTurn(
 
 /** Tear down the long-lived ACP process for a thread (delete thread / fingerprint miss). */
 export function disposeAcpThread(threadId: string): void {
+  antigravityAutoRetries.get(threadId)?.abort("ACP session disposed");
   activeDriver.dispose(threadId);
 }
 
@@ -636,6 +684,9 @@ export function reapIdleAcpRuntimes(now = Date.now()): number {
  * Does not scan/kill other apps' Cursor ACP processes.
  */
 export function stopAllAcpRuntimes(): void {
+  for (const controller of antigravityAutoRetries.values()) {
+    controller.abort("ACP runtimes stopped");
+  }
   activeDriver.disposeAll();
   killTrackedCursorAcpProcesses();
 }

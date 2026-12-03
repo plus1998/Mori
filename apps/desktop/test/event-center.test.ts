@@ -237,6 +237,26 @@ test("handles JSON-RPC invoke requests through registered desktop commands", asy
   });
 });
 
+test("paired clients can refresh project names without a desktop thread event", async () => {
+  const center = new DesktopEventCenter();
+  const names = { "/repo/app": "Example Project" };
+  center.registerCommand(IPC_CHANNELS.workspaceGetProjectNames, () => names);
+  const localEvents: unknown[] = [];
+  const remoteEvents: unknown[] = [];
+  center.subscribe(createElectronEventSink((channel) => localEvents.push(channel)));
+  center.subscribe({ publish: (_envelope, notification) => remoteEvents.push(notification) });
+
+  center.publish({ kind: "workspace.project_names_changed", payload: {} });
+  expect(localEvents).toEqual([]);
+  expect(remoteEvents).toMatchObject([{ method: "eco.event", params: { kind: "workspace.project_names_changed" } }]);
+  expect(await center.handleJsonRpcMessage({
+    jsonrpc: "2.0",
+    id: "names",
+    method: EVENT_CENTER_JSON_RPC_METHODS.invoke,
+    params: { channel: IPC_CHANNELS.workspaceGetProjectNames, args: [] },
+  })).toMatchObject({ result: { result: names } });
+});
+
 test("absent approvals remain null after the invoke envelope is JSON encoded", async () => {
   const center = new DesktopEventCenter({ now: fixedNow, idPrefix: "test_evt" });
   center.registerCommand(IPC_CHANNELS.bashApprovalGetPending, () => undefined);

@@ -26,10 +26,12 @@ class ProjectWorkspaceContext {
   const ProjectWorkspaceContext({
     required this.homeProjectPath,
     this.currentWorkspace,
+    this.projectNames = const {},
   });
 
   final String homeProjectPath;
   final WorkspaceInfo? currentWorkspace;
+  final Map<String, String> projectNames;
 }
 
 final threadsByProjectProvider = Provider<Map<String, List<ThreadSummary>>>((
@@ -52,26 +54,23 @@ final projectWorkspaceContextProvider = FutureProvider<ProjectWorkspaceContext>(
     }
 
     final ready = await ensureDesktopBindReady(ref);
-    if (!ready) {
-      ref.listen(connectionStatusProvider, (previous, next) {
-        next.whenData((status) {
-          if (status.state != EcoConnectionState.connected) return;
-          final wasConnected =
-              previous?.valueOrNull?.state == EcoConnectionState.connected;
-          if (!wasConnected) {
-            ref.invalidateSelf();
-          }
-        });
-      });
-      return const ProjectWorkspaceContext(homeProjectPath: '');
-    }
-
     ref.listen(connectionStatusProvider, (previous, next) {
       next.whenData((status) {
         if (status.state != EcoConnectionState.connected) return;
         final wasConnected =
             previous?.valueOrNull?.state == EcoConnectionState.connected;
         if (!wasConnected) {
+          ref.invalidateSelf();
+        }
+      });
+    });
+    if (!ready) {
+      return const ProjectWorkspaceContext(homeProjectPath: '');
+    }
+
+    ref.listen(ecoEventsProvider, (_, next) {
+      next.whenData((event) {
+        if (event.kind == 'workspace.project_names_changed') {
           ref.invalidateSelf();
         }
       });
@@ -91,9 +90,15 @@ final projectWorkspaceContextProvider = FutureProvider<ProjectWorkspaceContext>(
       currentWorkspace = null;
     }
 
+    final names = await withDesktopRpcRetry(rpc.getWorkspaceProjectNames);
     return ProjectWorkspaceContext(
       homeProjectPath: homePath,
       currentWorkspace: currentWorkspace,
+      projectNames: {
+        for (final entry in names.entries)
+          if (entry.value.trim().isNotEmpty)
+            normalizeProjectPath(entry.key): entry.value.trim(),
+      },
     );
   },
 );
@@ -151,6 +156,7 @@ final projectListProvider = Provider<AsyncValue<List<EcoProject>>>((ref) {
       homeProjectPath: context.homeProjectPath,
       currentWorkspace: context.currentWorkspace,
       currentWorkspacePath: selectedPath ?? context.currentWorkspace?.path,
+      projectNames: context.projectNames,
     ),
   );
 });

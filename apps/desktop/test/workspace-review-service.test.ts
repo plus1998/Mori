@@ -36,6 +36,51 @@ async function until(condition: () => boolean): Promise<void> {
   }
 }
 
+test("SVG review returns textual diffs and previews from the correct Git version", async () => {
+  const repo = await fixture();
+  const service = new WorkspaceReviewService(defaultGitRunner, () => {});
+  const workspacePath = path.join(repo.cwd, "icons");
+  const original = '<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>\n';
+  const modified = original.replace('width="10"', 'width="20"');
+  const writeSvg = (file: string, text: string) => writeFile(path.join(workspacePath, file), text);
+  try {
+    await mkdir(workspacePath);
+    await Promise.all([
+      writeSvg("modified.svg", original),
+      writeSvg("deleted.svg", original),
+      writeSvg("empty.svg", original),
+    ]);
+    await repo.git("add", "icons");
+    await repo.git("commit", "-m", "Add SVGs");
+    await Promise.all([
+      writeSvg("modified.svg", modified),
+      rm(path.join(workspacePath, "deleted.svg")),
+      writeSvg("new.SVG", modified),
+      writeSvg("empty.svg", ""),
+    ]);
+
+    for (const [file, status, source, contents] of [
+      ["modified.svg", "modified", "workingTree", modified],
+      ["new.SVG", "untracked", "workingTree", modified],
+      ["deleted.svg", "deleted", "head", original],
+    ] as const) {
+      const diff = await service.getFile(workspacePath, file);
+      expect(diff).toMatchObject({
+        status,
+        binary: false,
+        imagePreview: { mimeType: "image/svg+xml", source, base64: Buffer.from(contents).toString("base64") },
+      });
+      expect(diff.patch).toContain(`${status === "deleted" ? "-" : "+"}${contents.trimEnd()}`);
+    }
+    const empty = await service.getFile(workspacePath, "empty.svg");
+    expect(empty.patch).toContain(`-${original.trimEnd()}`);
+    expect(empty.imagePreview).toBeUndefined();
+  } finally {
+    service.dispose();
+    await repo.dispose();
+  }
+});
+
 test("summary stays complete beyond patch limits and never generates untracked patches", async () => {
   const repo = await fixture();
   try {

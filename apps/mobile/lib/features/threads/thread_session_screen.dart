@@ -374,7 +374,9 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
     final workspacePath = thread?.workspacePath ?? '';
     final projectName = workspacePath.isEmpty
         ? null
-        : workspaceDisplayName(workspacePath);
+        : (ref.watch(projectWorkspaceContextProvider).valueOrNull
+                  ?.projectNames[normalizeProjectPath(workspacePath)] ??
+              workspaceDisplayName(workspacePath));
     final landingHero = landingHeroText(
       workspacePath: workspacePath.isEmpty ? null : workspacePath,
       projectName: projectName,
@@ -1053,9 +1055,10 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
       workspacePillLoadingProvider(workspacePath),
     );
     final projectsAsync = ref.watch(projectListProvider);
+    final projectPath = normalizeProjectPath(workspacePath);
     EcoProject? project;
     for (final item in projectsAsync.valueOrNull ?? const <EcoProject>[]) {
-      if (item.path == workspacePath) {
+      if (item.path == projectPath) {
         project = item;
         break;
       }

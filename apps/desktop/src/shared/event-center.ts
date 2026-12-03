@@ -33,6 +33,7 @@ export type EventCenterEventKind =
   | "scheduling.changed"
   | "project-todo.changed"
   | "workspace.terminal"
+  | "workspace.project_names_changed"
   | "workspace.package_json_changed"
   | "workspace.git_remote_fetched"
   | "workspace.git_status_changed"
@@ -46,6 +47,7 @@ export type ThreadEventCenterEventKind = Exclude<
   | "scheduling.changed"
   | "project-todo.changed"
   | "workspace.terminal"
+  | "workspace.project_names_changed"
   | "workspace.package_json_changed"
   | "workspace.git_remote_fetched"
   | "workspace.git_status_changed"
@@ -154,6 +156,7 @@ export interface EventCenterPayloadMap {
   "scheduling.changed": Record<string, never>;
   "project-todo.changed": Record<string, never>;
   "workspace.terminal": TerminalStreamEvent;
+  "workspace.project_names_changed": Record<string, never>;
   "workspace.package_json_changed": EventCenterPackageJsonChangedPayload;
   "workspace.git_remote_fetched": EventCenterGitRemoteFetchedPayload;
   "workspace.git_status_changed": EventCenterGitStatusChangedPayload;

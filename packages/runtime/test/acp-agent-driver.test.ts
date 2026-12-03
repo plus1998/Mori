@@ -1574,6 +1574,7 @@ describe("AcpAgentDriver", () => {
   });
 
   test.each([
+    "NOT_FOUND (code 404): Requested entity was not found.",
     "INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
     "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h28m2s.",
   ])("antigravity end_turn after ⚠ %s emits run.terminal failed", async (error) => {

@@ -1,8 +1,9 @@
-import { expect, mock, test } from "bun:test";
+import { expect, jest, mock, test } from "bun:test";
 import type { AcpAgentDriver, AcpElicitationOutcome, AcpElicitationRequest } from "@eco/runtime";
 import type { WorktreePlan } from "@eco/workspace";
 import {
   ACP_MAX_ATTEMPTS,
+  acpThreadHasInFlightTurn,
   type AcpRuntimeOrchestrationDeps,
   type AcpThreadStartRunInput,
   MAX_ACP_AUTORETRIES,
@@ -15,6 +16,7 @@ import { createAcpElicitationHandler } from "../src/main/acp-elicitation-bridge"
 import { submitClarification } from "../src/main/clarification-bridge";
 
 const KEEPALIVE_ERROR = "Error: RetriableError: [internal] HTTP/2 keepalive ping timed out after 5000ms";
+const AGY_NOT_FOUND = "NOT_FOUND (code 404): Requested entity was not found.";
 
 /** Unstarted retriable failure result (the keepalive ping timeout case). */
 const retriableUnstarted: RequestAttemptResult = {
@@ -133,7 +135,7 @@ function makeFakeDriver(terminals: FakeTerminalPayload[]): AcpAgentDriver {
 type Calls = {
   runOnce: number;
   retryIndices: number[];
-  notify: { threadId: string; attempt: number; maxAttempts: number; reason: string }[];
+  notify: { threadId: string; attempt: number; maxAttempts: number; reason: string; delayMs?: number }[];
   markInterrupted: string[];
   discard: { restorePrompt: string; recordedUserActivityLineId?: string } | undefined;
   decision: { kind: string } | undefined;
@@ -370,6 +372,121 @@ test("a durable command dispatch never issues an ACP automatic retry", async () 
   expect(calls.discard).toBeUndefined();
   expect(calls.markInterrupted).toEqual([KEEPALIVE_ERROR]);
   expect((driver as unknown as { state: { runs: number } }).state.runs).toBe(1);
+});
+
+test("AGY continues in the same session after 15 seconds and can retry again on a later turn", async () => {
+  jest.useFakeTimers();
+  try {
+    const failure = { status: "failed", error: AGY_NOT_FOUND } as const;
+    const driver = makeFakeDriver([failure, { status: "completed" }, failure, { status: "completed" }]);
+    const run = mock(driver.run.bind(driver));
+    driver.run = run;
+    const calls: Calls = { runOnce: 0, retryIndices: [], notify: [], markInterrupted: [], discard: undefined, decision: undefined };
+    const deps = makeDeps(calls, driver);
+    deps.getThreadCoreSession = () => ({ coreKind: "acp", externalSessionId: "agy-session", cwd: "/tmp/ws" });
+    const request = makeInput({
+      runtimeDispatch: {
+        plannedAttemptId: "attempt_command_1",
+        commandDispatch: { principalId: "principal_1", clientCommandId: "command_1", dispatchId: "dispatch_1" },
+      },
+    });
+    const dispatch = mock(deps.runThreadRequestOnce);
+    deps.runThreadRequestOnce = dispatch;
+    let ready = Promise.withResolvers<void>();
+    const notify = deps.notifyAcprAutoRetry!;
+    deps.notifyAcprAutoRetry = (notice) => {
+      notify(notice);
+      ready.resolve();
+    };
+    const input = { ...request, thread: { ...request.thread, acpAgentId: "antigravity" as const } };
+    for (const laterTurn of [false, true]) {
+      ready = Promise.withResolvers<void>();
+      const running = startAcpThreadRunWithDriver(
+        laterTurn ? { thread: input.thread, workspace: input.workspace, prompt: "new request", continuation: true } : input,
+        deps,
+        driver,
+      );
+      await ready.promise;
+      const runsBeforeRetry = laterTurn ? 3 : 1;
+      expect(acpThreadHasInFlightTurn(input.thread.id)).toBe(true);
+      expect(run).toHaveBeenCalledTimes(runsBeforeRetry);
+      jest.advanceTimersByTime(14_999);
+      await Promise.resolve();
+      expect(run).toHaveBeenCalledTimes(runsBeforeRetry);
+      jest.advanceTimersByTime(1);
+      await running;
+      expect(run).toHaveBeenCalledTimes(runsBeforeRetry + 1);
+      expect(run.mock.calls[runsBeforeRetry]?.[0]).toMatchObject({
+        resumeSessionId: "agy-session",
+        prompt: expect.stringContaining("Continue the interrupted request"),
+      });
+      expect(acpThreadHasInFlightTurn(input.thread.id)).toBe(false);
+    }
+    expect(dispatch.mock.calls.map(args => args[5])).toEqual([request.runtimeDispatch, undefined, undefined, undefined]);
+    expect(calls.retryIndices).toEqual([0, 1, 0, 1]);
+    const notice = { threadId: input.thread.id, attempt: 1, maxAttempts: 2, reason: AGY_NOT_FOUND, delayMs: 15_000 };
+    expect(calls.notify).toEqual([notice, notice]);
+    expect(calls.decision).toEqual({ kind: "completed" });
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+test.each([false, true])("AGY does not retry a second 404 or send after cancellation (cancelled: %s)", async (cancelled) => {
+  jest.useFakeTimers();
+  try {
+    const driver = makeFakeDriver([
+      { status: "failed", error: AGY_NOT_FOUND },
+      { status: "failed", error: AGY_NOT_FOUND, unstarted: true },
+    ]);
+    const calls: Calls = { runOnce: 0, retryIndices: [], notify: [], markInterrupted: [], discard: undefined, decision: undefined };
+    const deps = makeDeps(calls, driver);
+    deps.getThreadCoreSession = () => ({ coreKind: "acp", externalSessionId: "agy-session", cwd: "/tmp/ws" });
+    const ready = Promise.withResolvers<void>();
+    const notify = deps.notifyAcprAutoRetry!;
+    deps.notifyAcprAutoRetry = (notice) => {
+      notify(notice);
+      ready.resolve();
+    };
+    let abortController: AbortController | undefined;
+    deps.startActiveRun = (_id, { controller }) => { abortController = controller; };
+    const input = makeInput();
+    const running = startAcpThreadRunWithDriver(
+      { ...input, thread: { ...input.thread, acpAgentId: "antigravity" } },
+      deps,
+      driver,
+    );
+    await ready.promise;
+    if (cancelled) {
+      abortController!.abort("cancelled by user");
+    } else {
+      jest.advanceTimersByTime(15_000);
+    }
+    await running;
+    expect(calls.runOnce).toBe(cancelled ? 1 : 2);
+    expect(calls.notify).toHaveLength(1);
+    expect(calls.markInterrupted).toEqual(cancelled ? [] : [AGY_NOT_FOUND]);
+    expect(calls.discard).toBeUndefined();
+    expect(calls.decision).toEqual(cancelled ? { kind: "cancelled", reason: "cancelled by user" } : undefined);
+    expect(acpThreadHasInFlightTurn(input.thread.id)).toBe(false);
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+test.each([
+  ["cursor", AGY_NOT_FOUND],
+  ["antigravity", "NOT_FOUND (code 404): Another resource was not found."],
+] as const)("ACP does not schedule the AGY 404 recovery for %s reporting %s", async (acpAgentId, error) => {
+  const driver = makeFakeDriver([{ status: "failed", error }]);
+  const calls: Calls = { runOnce: 0, retryIndices: [], notify: [], markInterrupted: [], discard: undefined, decision: undefined };
+  const deps = makeDeps(calls, driver);
+  deps.getThreadCoreSession = () => ({ coreKind: "acp", externalSessionId: "session", cwd: "/tmp/ws" });
+  const input = makeInput();
+  await startAcpThreadRunWithDriver({ ...input, thread: { ...input.thread, acpAgentId } }, deps, driver);
+  expect(calls.runOnce).toBe(1);
+  expect(calls.notify).toEqual([]);
+  expect(calls.markInterrupted).toEqual([error]);
 });
 
 test("exhausts retries then falls back to discardUnstartedTurn", async () => {

@@ -6477,6 +6477,18 @@ button.sidebar-settings-meta {
   overflow: hidden;
 }
 
+.workspace-diff-drawer-mode-bar {
+  flex: 0 0 auto;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.workspace-diff-drawer-mode-bar button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .workspace-diff-drawer-truncated {
   flex-shrink: 0;
   margin: 0;
@@ -6503,6 +6515,10 @@ button.sidebar-settings-meta {
   max-height: 100%;
   object-fit: contain;
   border-radius: 6px;
+}
+
+.workspace-diff-drawer-media-img--svg {
+  background: conic-gradient(#b5b5b5 25%, #d4d4d4 0 50%, #b5b5b5 0 75%, #d4d4d4 0) 0 0 / 16px 16px;
 }
 
 .workspace-diff-drawer-media-note {

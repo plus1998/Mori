@@ -396,6 +396,8 @@ test("validates remote command args", () => {
 });
 
 test("registers workspace remote command definitions", () => {
+  expect(isRemoteCommandChannel("workspace:get-project-names")).toBe(true);
+  expect(validateRemoteCommandArgs("workspace:get-project-names", [])).toEqual({ ok: true });
   expect(isRemoteCommandChannel("workspace:get-home-path")).toBe(true);
   expect(validateRemoteCommandArgs("workspace:get-home-path", [])).toEqual({ ok: true });
   expect(isRemoteCommandChannel("workspace:get-user-home-path")).toBe(true);

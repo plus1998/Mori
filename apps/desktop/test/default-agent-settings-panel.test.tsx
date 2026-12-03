@@ -18,7 +18,7 @@ test("default Agent settings renders Claude Code and Codex choices", () => {
   expect(markup).toContain("Claude Code");
   expect(markup).toContain("Codex");
   expect(markup).toContain(
-    "Claude Code 是 Agent 编程工具，能阅读代码库、编辑文件、运行命令，并接入你的开发工具。",
+    "Claude Code 是 Anthropic 推出的代理型终端 AI 编程工具，能自主读写代码、执行命令完成开发任务。",
   );
   expect(markup).toContain("ChatGPT 中的 Codex 是 Agent 编程的指挥中心。");
   expect(markup).toContain("Pi 是一套极简的 Harness。");

@@ -9043,6 +9043,8 @@ async function registerIpcHandlers(): Promise<void> {
   });
 
   let desktopProjects: { path: string; name: string }[] | undefined;
+  let desktopProjectNames = new Map<string, string>();
+  registerDesktopCommand(IPC_CHANNELS.workspaceGetProjectNames, () => Object.fromEntries(desktopProjectNames));
   ipcMain.on(IPC_CHANNELS.workspaceSyncProjectList, (event, value: unknown) => {
     if (event.sender !== getMainWindow()?.webContents || !Array.isArray(value)) return;
     desktopProjects = value.flatMap((project: unknown) => {
@@ -9051,6 +9053,12 @@ async function registerIpcHandlers(): Promise<void> {
           !("name" in project) || typeof project.name !== "string") return [];
       return [{ path: path.resolve(project.path), name: project.name }];
     });
+    const names = new Map(desktopProjects.map(({ path, name }) => [path, name]));
+    if (names.size !== desktopProjectNames.size ||
+        [...names].some(([projectPath, name]) => desktopProjectNames.get(projectPath) !== name)) {
+      desktopProjectNames = names;
+      desktopEventCenter.publish({ kind: "workspace.project_names_changed", payload: {} });
+    }
   });
   moriAssistantHost = new MoriAssistantHost({
     schedules: schedulingService.store,
@@ -13891,17 +13899,19 @@ function acpRuntimeOrchestrationDeps(): import("./acp-runtime-run").AcpRuntimeOr
     onMidTurnReady: (threadId) => retryGuidedThreadFollowUp(threadId),
     runThreadRequestOnce: (threadId, phase, signal, run, retryIndex, runtimeDispatch) =>
       runThreadRequestOnce(threadId, phase, signal, () => run(), retryIndex, runtimeDispatch),
-    notifyAcprAutoRetry: ({ threadId, attempt, maxAttempts }) => {
+    notifyAcprAutoRetry: ({ threadId, attempt, maxAttempts, delayMs }) => {
       emitThreadEvent(
         threadId,
         "thread.event",
-        `上游连接中断，正在自动重试（${attempt}/${maxAttempts - 1}）…`,
+        delayMs
+          ? `Antigravity 上游返回 404，将在 ${delayMs / 1000} 秒后自动重试（${attempt}/${maxAttempts - 1}）…`
+          : `上游连接中断，正在自动重试（${attempt}/${maxAttempts - 1}）…`,
         "system",
         false,
         {
           metadata: {
             activityOrigin: "sdk.upstream_error",
-            acpAutoRetry: { attempt, maxAttempts },
+            acpAutoRetry: { attempt, maxAttempts, ...(delayMs ? { delayMs } : {}) },
           },
         },
       );

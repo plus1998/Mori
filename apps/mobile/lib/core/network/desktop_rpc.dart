@@ -2318,6 +2318,24 @@ class DesktopRpc implements ReadAloudRemote {
     return WorkspaceInfo.fromJson(result as Map<String, dynamic>);
   }
 
+  Future<Map<String, String>> getWorkspaceProjectNames() async {
+    try {
+      final result = await _client.invoke<Map<String, dynamic>>(
+        desktopDeviceId,
+        'workspace:get-project-names',
+        [],
+      );
+      return Map<String, String>.from(result);
+    } on EcoCenterException catch (error) {
+      if (error.code == EcoRpcConstants.methodNotFound ||
+          (error.code == EcoRpcConstants.invalidParams &&
+              error.message.startsWith('Unknown desktop command channel:'))) {
+        return const {};
+      }
+      rethrow;
+    }
+  }
+
   Future<WorkspaceInfo> openWorkspacePath(String workspacePath) async {
     final result = await _client.invoke<Map<String, dynamic>>(
       desktopDeviceId,
