@@ -248,7 +248,12 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
   scheduling=m.params.config?.mcp_servers?.mori_scheduling;
   mcp=m.params.config?.mcp_servers?.mori_mcp;
   browser=m.params.config?.mcp_servers?.mori_browser;
-  require('node:fs').appendFileSync(${JSON.stringify(path.join(root, "runtime-workspaces.jsonl"))},JSON.stringify({cwd:process.cwd(),threadCwd:m.params.cwd,method:m.method,taskTools:tasks?.enabled_tools,modelTools:models?.enabled_tools,schedulingTools:scheduling?.enabled_tools,model:m.params.model,modelProvider:m.params.modelProvider})+'\\n');
+  require('node:fs').appendFileSync(${JSON.stringify(path.join(root, "runtime-workspaces.jsonl"))},JSON.stringify({
+   cwd:process.cwd(),threadCwd:m.params.cwd,method:m.method,taskTools:tasks?.enabled_tools,
+   modelTools:models?.enabled_tools,schedulingTools:scheduling?.enabled_tools,browserTools:browser?.enabled_tools,
+   baseInstructions:m.params.baseInstructions,developerInstructions:m.params.developerInstructions,
+   model:m.params.model,modelProvider:m.params.modelProvider,
+  })+'\\n');
   result={thread:{id:thread}};
  }
  if(m.method==='turn/start'){
@@ -1220,6 +1225,42 @@ test("Mori browser tools are available after resuming a conversation and honor b
     const snapshot = await f.service.snapshot(undefined, true);
     expect(snapshot.feed?.conversationId).toBe(threadId);
     expect(snapshot.feed?.tools.some(tool => tool.name === "agent_browser_tab_new")).toBe(true);
+  } finally {
+    await f.service.close();
+    f.db.close();
+  }
+});
+
+test("changing the built-in browser setting updates tools and instructions in the same assistant conversation", async () => {
+  const f = await fixture({
+    browserSettings: () => ({ openApprovalMode: "always_allow", agentIntegrationEnabled: true }),
+    callBrowserTool: async () => "fixture-browser-tab",
+  });
+  try {
+    await f.service.send("开始对话");
+    const threadId = f.service.store.state.currentThreadId!;
+    const nativeId = f.conversations.getThreadCoreSession(threadId)?.externalSessionId;
+    await f.service.saveSettings({ ...f.service.settings, builtInBrowserEnabled: false });
+    const stored = new MoriAssistantStore(path.join(f.root, "mori-assistant.json"));
+    await stored.load();
+    expect(stored.state.settings.builtInBrowserEnabled).toBe(false);
+    await f.service.send("关闭后继续");
+    await f.service.saveSettings({ ...f.service.settings, builtInBrowserEnabled: true });
+    await f.service.send("重新启用后继续");
+
+    const requests = (await fs.readFile(path.join(f.root, "runtime-workspaces.jsonl"), "utf8"))
+      .trim().split("\n").map(line => JSON.parse(line));
+    expect(requests.map(request => request.method)).toEqual(["thread/start", "thread/resume", "thread/resume"]);
+    for (const request of [requests[0], requests[2]]) {
+      expect(request.browserTools).toContain("agent_browser_tab_new");
+      expect(request.baseInstructions).toContain("mori_browser");
+    }
+    expect(requests[1]).not.toHaveProperty("browserTools");
+    expect(requests[1].baseInstructions).not.toContain("mori_browser");
+    expect(requests[1].developerInstructions).not.toContain("mori_browser");
+    expect(requests[1].developerInstructions).not.toContain("agent_browser");
+    expect(f.service.store.state.currentThreadId).toBe(threadId);
+    expect(f.conversations.getThreadCoreSession(threadId)?.externalSessionId).toBe(nativeId);
   } finally {
     await f.service.close();
     f.db.close();

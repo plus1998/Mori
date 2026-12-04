@@ -111,6 +111,10 @@ export const executionSettingsTranslations = {
     "moriAvatar.frame": "帧",
     "moriAvatar.unavailable": "所选头像宠物不可用，请重新导入或选择其他头像。",
     "moriUi.moriAssistant.assistantAvatar": "助手头像",
+    "moriUi.moriAssistant.floatingAppearance": "桌面悬浮形象",
+    "moriUi.moriAssistant.floatingDisabledTitle": "桌面悬浮球未开启",
+    "moriUi.moriAssistant.floatingAppearanceDisabledHint": "开启并保存设置后才会显示在桌面上。",
+    "moriUi.moriAssistant.enableDesktopBall": "开启桌面悬浮球",
     "moriUi.moriAssistant.mcpServices": "MCP 服务",
     "moriUi.moriAssistant.mcpPermissionsHint":
       "为每个服务选择调用权限，保存后生效。始终允许后无需逐次确认，仅对 Mori 助手生效。",
@@ -121,6 +125,10 @@ export const executionSettingsTranslations = {
     "moriUi.moriAssistant.removeMissingMcpHint": "取消勾选并保存以移除服务和授权。",
     "moriUi.moriAssistant.manageMcpServices": "管理 MCP 服务",
     "moriUi.moriAssistant.skills": "Skills",
+    "moriUi.moriAssistant.builtInBrowser": "内置浏览器",
+    "moriUi.moriAssistant.builtInBrowserHint": "只控制 Mori 助手的内置浏览器工具和说明。保存后从下一轮起生效。",
+    "moriUi.moriAssistant.egoLiteHint": "可以关闭内置浏览器，安装Ego Lite来获得更好的人机交互体验",
+    "moriUi.moriAssistant.egoLiteGuide": "Ego Lite 安装与使用指南",
     "moriUi.moriAssistant.skillsHint":
       "Mori 助手独立工作区内的项目 Skills 默认启用；全局 Skills 可按需开关，保存后生效。",
     "moriUi.moriAssistant.skillsSearch": "搜索 Skill 名称或描述…",
@@ -279,6 +287,11 @@ export const executionSettingsTranslations = {
     "moriAvatar.unavailable":
       "The selected avatar pet is unavailable. Import it again or choose another avatar.",
     "moriUi.moriAssistant.assistantAvatar": "Assistant avatar",
+    "moriUi.moriAssistant.floatingAppearance": "Desktop floating appearance",
+    "moriUi.moriAssistant.floatingDisabledTitle": "Desktop floating assistant is off",
+    "moriUi.moriAssistant.floatingAppearanceDisabledHint":
+      "Enable it and save settings to show it on your desktop.",
+    "moriUi.moriAssistant.enableDesktopBall": "Enable",
     "moriUi.moriAssistant.mcpServices": "MCP services",
     "moriUi.moriAssistant.mcpPermissionsHint":
       "Choose permissions for each service and save to apply. Always allow skips per-call confirmation and applies only to the Mori assistant.",
@@ -289,6 +302,10 @@ export const executionSettingsTranslations = {
     "moriUi.moriAssistant.removeMissingMcpHint": "Uncheck and save to remove services and permissions.",
     "moriUi.moriAssistant.manageMcpServices": "Manage MCP services",
     "moriUi.moriAssistant.skills": "Skills",
+    "moriUi.moriAssistant.builtInBrowser": "Built-in browser",
+    "moriUi.moriAssistant.builtInBrowserHint": "Controls the built-in browser tools and instructions for Mori Assistant. Saved changes apply from the next turn.",
+    "moriUi.moriAssistant.egoLiteHint": "You can turn off the built-in browser and install Ego Lite for a better experience working alongside the assistant.",
+    "moriUi.moriAssistant.egoLiteGuide": "Ego Lite setup guide",
     "moriUi.moriAssistant.skillsHint":
       "Project Skills in Mori’s independent workspace are always enabled; global Skills can be toggled and apply after saving.",
     "moriUi.moriAssistant.skillsSearch": "Search Skills by name or description…",

@@ -1437,6 +1437,8 @@ export class MoriAssistantService {
   private async ensureRuntime(threadId: string, connection: AssistantRuntimeDeps["connection"]): Promise<void> {
     const custom = connection.type === "custom";
     const accountId = connection.type === "chatgpt" ? connection.accountId : undefined;
+    const browserEnabled = this.settings.builtInBrowserEnabled && Boolean(this.deps.callBrowserTool) &&
+      this.deps.browserSettings?.().agentIntegrationEnabled !== false;
     const configuration = JSON.stringify([
       this.settings.name,
       this.settings.instructions,
@@ -1444,6 +1446,7 @@ export class MoriAssistantService {
       this.settings.modelSource,
       this.settings.providerId,
       custom ? connection : undefined,
+      browserEnabled,
     ]);
     if (
       this.runtime &&
@@ -1461,7 +1464,7 @@ export class MoriAssistantService {
       cwd: this.workspacePath,
       connection,
       resolveSystemProxy: this.deps.resolveSystemProxy,
-      tools: this.deps.callBrowserTool ? [...MORI_ASSISTANT_TOOLS, ...MORI_BROWSER_TOOLS] : MORI_ASSISTANT_TOOLS,
+      tools: browserEnabled ? [...MORI_ASSISTANT_TOOLS, ...MORI_BROWSER_TOOLS] : MORI_ASSISTANT_TOOLS,
       callTool: (name, args, callId, signal) => this.executeTool(name, args, callId, signal),
       onText: (id, text, final) => this.persistText(id, text, final),
       onThinking: (id, text, final, startedAt) => this.persistThinking(id, text, final, startedAt),
@@ -1657,6 +1660,7 @@ export class MoriAssistantService {
         ["mori_start_task", "mori_run_project_bash"].includes(name) && args.projectPath !== action.projectPath)
       throw new Error("本次定时操作必须使用用户保存的项目。");
     if (this.deps.callBrowserTool && MORI_BROWSER_TOOLS.some(tool => tool.name === name)) {
+      if (!this.settings.builtInBrowserEnabled) throw new Error("Mori 助手设置中的内置浏览器已关闭。");
       const runSignal = this.runAbort?.signal;
       if (!runSignal) throw new Error("Mori 本轮对话已结束。");
       const settings = this.deps.browserSettings?.();

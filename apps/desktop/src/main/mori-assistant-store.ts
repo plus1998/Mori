@@ -26,6 +26,7 @@ export function parseAssistantSettings(value: unknown): MoriAssistantSettings {
   const result = { ...defaults, ...input } as MoriAssistantSettings;
   for (const key of [
     "enabled",
+    "builtInBrowserEnabled",
     "autoSwitchAccounts",
     "floatingEnabled",
     "backgroundEnabled",

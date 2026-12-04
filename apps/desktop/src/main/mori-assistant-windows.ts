@@ -1,7 +1,8 @@
 import {
-  app, BrowserWindow, globalShortcut, Menu, type NativeImage, powerMonitor, screen, Tray,
+  app, BrowserWindow, globalShortcut, Menu, type NativeImage, powerMonitor, screen, shell, Tray,
 } from "electron";
 import {
+  EGO_LITE_GUIDE_URL,
   MORI_ASSISTANT_CHANNELS,
   MORI_PET_SIZE_MAX,
   MORI_PET_SIZE_MIN,
@@ -162,7 +163,12 @@ export class MoriAssistantWindows {
       });
       this.monitorPet(window);
     }
-    window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    window.webContents.setWindowOpenHandler(({ url }) => {
+      if (mode === "panel" && url === EGO_LITE_GUIDE_URL) {
+        void shell.openExternal(url).catch(error => console.error("Failed to open the Ego Lite guide", error));
+      }
+      return { action: "deny" };
+    });
     window.webContents.on("will-navigate", (event) => event.preventDefault());
     window.on("close", (event) => {
       if (mode === "panel") {

@@ -13,6 +13,7 @@ import {
   CornerDownRight,
   ExternalLink,
   FolderOpen,
+  Globe,
   History,
   ImagePlus,
   LoaderCircle,
@@ -34,6 +35,7 @@ import { Suspense, useCallback, useEffect, useEffectEvent, useMemo, useRef, useS
 import { useTranslation } from "react-i18next";
 import {
   DEFAULT_MORI_ASSISTANT_SETTINGS,
+  EGO_LITE_GUIDE_URL,
   type MoriAssistantSettings,
   type MoriAssistantSnapshot,
   type MoriMcpApprovalMode,
@@ -42,6 +44,7 @@ import {
 import {
   type MoriPetAsset,
   type MoriPetHitMap,
+  type MoriPetList,
   moriPetHitTest,
 } from "../shared/mori-pet";
 import { moriPetAction, moriPetActionState, type MoriPetReaction } from "../shared/mori-pet-actions";
@@ -146,6 +149,87 @@ function useAssistant(includeFeed = false) {
   return { snapshot, error, setError, refresh };
 }
 
+function MoriAppearanceSettings({
+  settings,
+  onPatch,
+}: {
+  settings: MoriAssistantSettings;
+  onPatch: <K extends keyof MoriAssistantSettings>(key: K, value: MoriAssistantSettings[K]) => void;
+}) {
+  const { t } = useTranslation();
+  const [petList, setPetList] = useState<MoriPetList>();
+  const [petListError, setPetListError] = useState("");
+  const refreshPets = useCallback(async () => {
+    setPetListError("");
+    try {
+      setPetList(await desktopApi().moriPetsList());
+    } catch (error) {
+      setPetListError(error instanceof Error ? error.message : String(error));
+    }
+  }, []);
+  useEffect(() => {
+    void refreshPets();
+  }, [refreshPets]);
+  return (
+    <>
+      {petListError ? (
+        <p className="mori-error" role="alert">
+          {petListError}
+        </p>
+      ) : null}
+      <SettingsSection className="mori-settings-section" title={t("moriUi.moriAssistant.assistantAvatar")}>
+        <MoriAvatarSettings
+          value={settings.avatar}
+          onChange={(value) => onPatch("avatar", value)}
+          petList={petList}
+          onRefreshPets={refreshPets}
+        />
+      </SettingsSection>
+      <SettingsSection
+        className="mori-settings-section"
+        title={t("moriUi.moriAssistant.floatingAppearance")}
+      >
+        {!settings.floatingEnabled ? (
+          <SettingsGroup>
+            <SettingsRow
+              label={t("moriUi.moriAssistant.floatingDisabledTitle")}
+              description={t("moriUi.moriAssistant.floatingAppearanceDisabledHint")}
+              control={(controlProps) => (
+                <SettingsButton
+                  {...controlProps}
+                  variant="secondary"
+                  type="button"
+                  onClick={() => onPatch("floatingEnabled", true)}
+                >
+                  {t("moriUi.moriAssistant.enableDesktopBall")}
+                </SettingsButton>
+              )}
+            />
+          </SettingsGroup>
+        ) : null}
+        <MoriPetSettings
+          value={settings.petKey}
+          onChange={(value) => onPatch("petKey", value)}
+          size={moriPetSize(settings)}
+          onSizeChange={(size) =>
+            onPatch("petSizes", { ...settings.petSizes, [settings.petKey || "builtin:mori"]: size })
+          }
+          actions={settings.petActions[settings.petKey || "builtin:mori"] ?? {}}
+          onActionsChange={(actions) => {
+            const next = { ...settings.petActions };
+            const key = settings.petKey || "builtin:mori";
+            if (Object.keys(actions).length) next[key] = actions;
+            else delete next[key];
+            onPatch("petActions", next);
+          }}
+          petList={petList}
+          onRefreshPets={refreshPets}
+        />
+      </SettingsSection>
+    </>
+  );
+}
+
 export function MoriAssistantSettingsPanel({
   onDone,
   onOpenComputerUse,
@@ -159,7 +243,7 @@ export function MoriAssistantSettingsPanel({
   const { conflicts: shortcutConflicts } = useKeyboardShortcuts();
   const { snapshot, error, setError, refresh } = useAssistant();
   const [settings, setSettings] = useState<MoriAssistantSettings>();
-  const [tab, setTab] = useState<"conversation" | "appearance" | "preferences" | "desktop" | "mcp" | "skills" | "wechat">("conversation");
+  const [tab, setTab] = useState<"conversation" | "appearance" | "preferences" | "desktop" | "mcp" | "skills" | "browser" | "wechat">("conversation");
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
   const [accountsOpen, setAccountsOpen] = useState(false);
@@ -272,11 +356,12 @@ export function MoriAssistantSettingsPanel({
   const locked = busy || running;
   const tabs = [
     { id: "conversation", label: "对话", icon: Sparkles },
+    { id: "desktop", label: "桌面", icon: Monitor },
     { id: "appearance", label: t("moriUi.moriAssistant.appearanceTab"), icon: Palette },
     { id: "preferences", label: t("moriUi.moriAssistant.preferencesTab"), icon: SlidersHorizontal },
     { id: "mcp", label: "MCP", icon: Settings },
     { id: "skills", label: "Skills", icon: BookOpen },
-    { id: "desktop", label: "桌面", icon: Monitor },
+    { id: "browser", label: t("settings.browser"), icon: Globe },
     { id: "wechat", label: "微信", icon: MessageCircle },
   ] as const;
   return (
@@ -493,11 +578,7 @@ export function MoriAssistantSettingsPanel({
             ) : null}
           </>
         ) : null}
-        {tab === "appearance" ? (
-          <SettingsSection className="mori-settings-section" title={t("moriUi.moriAssistant.assistantAvatar")}>
-            <MoriAvatarSettings value={settings.avatar} onChange={(value) => patch("avatar", value)} />
-          </SettingsSection>
-        ) : null}
+        {tab === "appearance" ? <MoriAppearanceSettings settings={settings} onPatch={patch} /> : null}
         {tab === "preferences" ? (
           <SettingsSection
             className="mori-settings-section"
@@ -649,6 +730,35 @@ export function MoriAssistantSettingsPanel({
             onToggle={setSkillSelected}
           />
         ) : null}
+        {tab === "browser" ? (
+          <SettingsSection
+            className="mori-settings-section"
+            title={t("settings.browser")}
+            description={
+              <>
+                {t("moriUi.moriAssistant.egoLiteHint")}{" "}
+                <a href={EGO_LITE_GUIDE_URL} target="_blank" rel="noreferrer">
+                  {t("moriUi.moriAssistant.egoLiteGuide")}
+                </a>
+              </>
+            }
+          >
+            <SettingsGroup>
+              <SettingsRow
+                label={t("moriUi.moriAssistant.builtInBrowser")}
+                description={t("moriUi.moriAssistant.builtInBrowserHint")}
+                control={(controlProps) => (
+                  <Switch
+                    {...controlProps}
+                    checked={settings.builtInBrowserEnabled}
+                    disabled={locked}
+                    onCheckedChange={(checked) => patch("builtInBrowserEnabled", checked)}
+                  />
+                )}
+              />
+            </SettingsGroup>
+          </SettingsSection>
+        ) : null}
         {tab === "desktop" ? (
           <SettingsSection className="mori-settings-section" title={<>{t("moriUi.moriAssistant.invoke")}</>}>
             <div className="mori-computer-capability">
@@ -690,24 +800,6 @@ export function MoriAssistantSettingsPanel({
                   />
                 )}
               />
-            </SettingsGroup>
-            <MoriPetSettings
-              value={settings.petKey}
-              onChange={(value) => patch("petKey", value)}
-              size={moriPetSize(settings)}
-              onSizeChange={(size) =>
-                patch("petSizes", { ...settings.petSizes, [settings.petKey || "builtin:mori"]: size })
-              }
-              actions={settings.petActions[settings.petKey || "builtin:mori"] ?? {}}
-              onActionsChange={(actions) => {
-                const next = { ...settings.petActions };
-                const key = settings.petKey || "builtin:mori";
-                if (Object.keys(actions).length) next[key] = actions;
-                else delete next[key];
-                patch("petActions", next);
-              }}
-            />
-            <SettingsGroup>
               <SettingsRow
                 label={<>{t("moriUi.moriAssistant.keepRunning")}</>}
                 description={<>{t("moriUi.moriAssistant.keepRunningHint")}</>}

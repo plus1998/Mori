@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { MORI_PET_ANIMATIONS, type MoriPetAnimation, type MoriPetList } from "../shared/mori-pet";
 import type { MoriAvatarSettings as AvatarSettings } from "../shared/mori-avatar";
 import { SettingsButton, SettingsSelect } from "./components/SettingsControls";
@@ -23,25 +23,34 @@ const firstFrame = (petKey: string): AvatarSettings => ({ petKey, animation: "id
 export function MoriAvatarSettings({
   value,
   onChange,
+  petList,
+  onRefreshPets,
 }: {
   value: AvatarSettings | null;
   onChange(value: AvatarSettings | null): void;
+  petList?: MoriPetList | undefined;
+  onRefreshPets?: (() => Promise<void>) | undefined;
 }) {
   const { t } = useTranslation();
-  const [list, setList] = useState<MoriPetList>();
+  const [localList, setLocalList] = useState<MoriPetList>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const refresh = async () => {
+  const list = onRefreshPets ? petList : localList;
+  const refresh = useCallback(async () => {
     setError("");
     try {
-      setList(await window.eco!.moriPetsList());
+      if (onRefreshPets) {
+        await onRefreshPets();
+      } else {
+        setLocalList(await window.eco!.moriPetsList());
+      }
     } catch (error) {
       setError(error instanceof Error ? error.message : String(error));
     }
-  };
+  }, [onRefreshPets]);
   useEffect(() => {
-    void refresh();
-  }, []);
+    if (!onRefreshPets) void refresh();
+  }, [onRefreshPets, refresh]);
   const importPet = async () => {
     setBusy(true);
     setError("");
