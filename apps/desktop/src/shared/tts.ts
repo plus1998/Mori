@@ -9,6 +9,18 @@ export const TTS_CODEX_TOOL_TIMEOUT_SEC = 600;
 export const TTS_TASK_TAB_PREFIX = "speech:";
 export const TTS_PROVIDERS = ["gemini", "openai_compatible", "doubao"] as const;
 export type TtsProvider = (typeof TTS_PROVIDERS)[number];
+export const DOUBAO_TTS_3_MODEL = "doubao-seed-tts-3.0";
+export const DOUBAO_TTS_3_TEXT_LIMIT = 10_000;
+const DOUBAO_TTS_LEGACY_ENDPOINT = "https://openspeech.bytedance.com";
+const DOUBAO_TTS_3_ENDPOINT = "https://voice.cn-beijing.volces.com";
+export const DOUBAO_TTS_3_VOICES = [
+  { value: "multi_female_tuanzi_v3_uranus_bigtts", label: "团子 3.0" },
+  { value: "multi_male_taocheng_v3_uranus_bigtts", label: "小天 3.0" },
+  { value: "multi_male_m191_v3_uranus_bigtts", label: "云舟 3.0" },
+  { value: "multi_female_xiaohe_taiwan_v3_uranus_bigtts", label: "小何 3.0" },
+  { value: "multi_male_tim_v3_uranus_bigtts", label: "Tim 3.0" },
+  { value: "multi_female_dacey_v3_uranus_bigtts", label: "Dacey 3.0" },
+] as const;
 
 export function ttsTaskTabId(id: string): string {
   return `${TTS_TASK_TAB_PREFIX}${id}`;
@@ -19,19 +31,33 @@ export function parseTtsTaskTabId(id: string): string | undefined {
 export function isTtsProvider(value: unknown): value is TtsProvider {
   return typeof value === "string" && (TTS_PROVIDERS as readonly string[]).includes(value);
 }
-export function defaultTtsEndpoint(provider: TtsProvider): string {
+export function isDoubaoTts3(provider: TtsProvider | undefined, model: string | undefined): boolean {
+  return provider === "doubao" && model?.trim() === DOUBAO_TTS_3_MODEL;
+}
+
+export function defaultTtsEndpoint(provider: TtsProvider, model = defaultTtsModel(provider)): string {
   if (provider === "gemini") return "https://generativelanguage.googleapis.com/v1beta";
-  if (provider === "doubao") return "https://openspeech.bytedance.com";
+  if (provider === "doubao") {
+    return isDoubaoTts3(provider, model) ? DOUBAO_TTS_3_ENDPOINT : DOUBAO_TTS_LEGACY_ENDPOINT;
+  }
   return "https://openrouter.ai/api/v1";
 }
 export function defaultTtsModel(provider: TtsProvider): string {
   if (provider === "gemini") return "gemini-3.8-flash-tts";
-  if (provider === "doubao") return "seed-tts-2.0";
+  if (provider === "doubao") return DOUBAO_TTS_3_MODEL;
   return "google/gemini-3.8-flash-tts";
 }
 
-export function defaultReadAloudVoice(provider: TtsProvider): string {
+export function resolveDoubaoTtsEndpoint(baseUrl: string, model: string): string {
+  const url = baseUrl.trim().replace(/\/+$/, "");
+  return url === DOUBAO_TTS_LEGACY_ENDPOINT || url === DOUBAO_TTS_3_ENDPOINT
+    ? defaultTtsEndpoint("doubao", model)
+    : baseUrl;
+}
+
+export function defaultReadAloudVoice(provider: TtsProvider, model = defaultTtsModel(provider)): string {
   if (provider === "gemini") return "Kore";
+  if (isDoubaoTts3(provider, model)) return DOUBAO_TTS_3_VOICES[0].value;
   if (provider === "doubao") return "zh_female_vv_uranus_bigtts";
   return "";
 }
@@ -109,7 +135,7 @@ export interface TtsSettingsSaveInput {
 export interface TtsToolInput {
   /** Verbatim transcript. Delivery instructions belong in style. */
   text: string;
-  /** Provider voice ID, chosen by the Agent. Gemini examples: Kore, Puck, Aoede. Doubao examples: zh_female_vv_uranus_bigtts. */
+  /** Voice ID supported by the active provider and model. */
   voice: string;
   /** Natural-language direction for emotion, tone, pacing, pitch and accent. */
   style: string;
@@ -180,7 +206,9 @@ export function buildTtsPromptAppend(input: {
     `Active profile: ${input.profileName}; protocol=${input.provider}; model=${input.model}.`,
     "Choose the voice and style yourself to suit the content and user intent. style controls emotion, tone, pitch, pace, accent and delivery. text is the verbatim transcript: never put delivery instructions into text. Inline vocal events such as <laugh>, <sigh>, <short pause> are supported by Gemini 3.8.",
     "Gemini voices include Kore (firm), Puck (upbeat), Aoede (breezy), Charon (informative), Fenrir (excitable), Leda (youthful), Orus (firm), Zephyr (bright). Other providers require their own voice IDs.",
-    "Doubao (Volcengine) voice IDs come from its voice library: zh_female_vv_uranus_bigtts (Vivi 2.0), zh_female_xiaohe_uranus_bigtts, zh_male_m191_uranus_bigtts, zh_female_qingxinnvsheng_uranus_bigtts, en_male_tim_uranus_bigtts, en_female_dacey_uranus_bigtts. For Doubao TTS 2.0 the style text is sent as a natural-language voice instruction, so phrase it as a request such as “请用温柔、略慢的语气朗读”。",
+    isDoubaoTts3(input.provider, input.model)
+      ? `Use Doubao TTS 3.0 voice IDs, such as ${DOUBAO_TTS_3_VOICES.map(({ value, label }) => `${value} (${label})`).join(", ")}. Use style for natural-language delivery instructions. A request accepts up to ${DOUBAO_TTS_3_TEXT_LIMIT} characters of text.`
+      : "Doubao TTS 2.0 voice IDs include zh_female_vv_uranus_bigtts (Vivi 2.0), zh_female_xiaohe_uranus_bigtts, zh_male_m191_uranus_bigtts, zh_female_qingxinnvsheng_uranus_bigtts, en_male_tim_uranus_bigtts, and en_female_dacey_uranus_bigtts. Use style for natural-language delivery instructions such as “请用温柔、略慢的语气朗读”。",
     "Mori saves the audio and displays a player in Feed and artifact cards. Report provider errors accurately; do not silently change provider or model.",
   ].join("\n");
 }

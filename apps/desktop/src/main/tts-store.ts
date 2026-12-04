@@ -11,6 +11,7 @@ import {
   isTtsProvider,
   type ReadAloudSettingsInput,
   type ReadAloudSettingsSnapshot,
+  resolveDoubaoTtsEndpoint,
   type TtsArtifact,
   type TtsArtifactStatus,
   type TtsProfileSaveInput,
@@ -279,8 +280,9 @@ export class TtsStore {
     const id = input.id ? normalizeUuid(input.id) : randomUUID();
     const name = normalizeName(input.name);
     const provider = normalizeProvider(input.provider);
-    const baseUrl = normalizeEndpoint(input.baseUrl);
     const model = normalizeModel(input.model);
+    const endpoint = normalizeEndpoint(input.baseUrl);
+    const baseUrl = provider === "doubao" ? resolveDoubaoTtsEndpoint(endpoint, model) : endpoint;
     const existing = this.readProfileOptional(id);
     const duplicate = this.db
       .prepare("SELECT id FROM tts_profiles WHERE name = ? COLLATE NOCASE AND id <> ?")
@@ -524,12 +526,13 @@ export class TtsStore {
   private requireClientConfig(row: ProfileRow): TtsClientConfig {
     if (!row.encrypted_api_key) throw new Error(`语音生成 Profile “${row.name}” 尚未配置 API Key。`);
     const apiKey = this.decryptStoredApiKey(row.encrypted_api_key);
+    const { id, name, provider, baseUrl, model } = this.toProfileSnapshot(row);
     return {
-      profileId: row.id,
-      profileName: row.name,
-      provider: normalizeProvider(row.provider),
-      baseUrl: row.baseUrl,
-      model: row.model,
+      profileId: id,
+      profileName: name,
+      provider,
+      baseUrl,
+      model,
       apiKey,
     };
   }
@@ -573,11 +576,12 @@ export class TtsStore {
   }
 
   private toProfileSnapshot(row: ProfileRow): TtsProfileSnapshot {
+    const provider = normalizeProvider(row.provider);
     return {
       id: row.id,
       name: row.name,
-      provider: normalizeProvider(row.provider),
-      baseUrl: row.baseUrl,
+      provider,
+      baseUrl: provider === "doubao" ? resolveDoubaoTtsEndpoint(row.baseUrl, row.model) : row.baseUrl,
       model: row.model,
       hasApiKey: Boolean(row.encrypted_api_key),
       createdAt: row.created_at,

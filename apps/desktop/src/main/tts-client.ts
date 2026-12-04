@@ -1,7 +1,15 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { type GeneratedAudioFile, TTS_REQUEST_TIMEOUT_MS, TtsError, type TtsToolInput } from "../shared/tts";
+import {
+  DOUBAO_TTS_3_TEXT_LIMIT,
+  type GeneratedAudioFile,
+  isDoubaoTts3,
+  resolveDoubaoTtsEndpoint,
+  TTS_REQUEST_TIMEOUT_MS,
+  TtsError,
+  type TtsToolInput,
+} from "../shared/tts";
 import type { TtsClientConfig } from "./tts-store";
 
 export const MAX_TTS_AUDIO_BYTES = 64 * 1024 * 1024;
@@ -122,6 +130,11 @@ export async function synthesizeSpeech(input: {
     throw new TtsError("invalid_input", "豆包模型（资源 ID）只能包含字母、数字、点、下划线或连字符。");
   }
   try {
+    if (isDoubaoTts3(config.provider, config.model)) {
+      const result = await synthesizeDoubao3(config, args, input.fetchImpl ?? fetch, signal);
+      ensureActive();
+      return result;
+    }
     const response = await (input.fetchImpl ?? fetch)(
       `${config.baseUrl.replace(/\/+$/, "")}/${gemini ? "interactions" : doubao ? DOUBAO_SPEECH_PATH : "audio/speech"}`,
       {
@@ -185,29 +198,7 @@ export async function synthesizeSpeech(input: {
         signal,
       },
     );
-    if (!response.ok) {
-      const raw = (await readBoundedBody(response, 16 * 1024)).toString("utf8");
-      let message = raw;
-      try {
-        const json = JSON.parse(raw);
-        if (typeof json.error?.message === "string") message = json.error.message;
-        else if (typeof json.message === "string")
-          message = typeof json.code === "number" ? `${json.code}: ${json.message}` : json.message;
-      } catch {
-        /* Preserve the provider's error body. */
-      }
-      const code = [401, 403].includes(response.status)
-        ? "auth_failed"
-        : response.status === 429
-          ? "rate_limited"
-          : "provider_error";
-      throw new TtsError(
-        code,
-        message.slice(0, 2000) || `HTTP ${response.status}`,
-        response.status,
-        response.headers.get("x-request-id") ?? response.headers.get("x-tt-logid") ?? undefined,
-      );
-    }
+    if (!response.ok) await throwTtsHttpError(response);
     if (doubao) {
       const raw = await readBoundedBody(response, MAX_JSON_BYTES);
       bytes = collectDoubaoAudio(raw, response.headers.get("x-tt-logid") ?? undefined);
@@ -272,6 +263,76 @@ export async function synthesizeSpeech(input: {
   return { bytes, mimeType };
 }
 
+async function synthesizeDoubao3(
+  config: TtsClientConfig,
+  args: TtsToolInput,
+  request: typeof fetch,
+  signal: AbortSignal,
+): Promise<SynthesizedSpeech> {
+  if (args.text.length > DOUBAO_TTS_3_TEXT_LIMIT) {
+    throw new TtsError("invalid_input", `豆包 TTS 3.0 单次合成最多支持 ${DOUBAO_TTS_3_TEXT_LIMIT} 个字符。`);
+  }
+  // A dot segment would be removed by URL normalization, changing the endpoint.
+  if (args.voice === "." || args.voice === ".." || /[\uD800-\uDFFF]/u.test(args.voice)) {
+    throw new TtsError("invalid_input", "豆包 TTS 3.0 音色 ID 无效。");
+  }
+  const baseUrl = resolveDoubaoTtsEndpoint(config.baseUrl, config.model).replace(/\/+$/, "");
+  const response = await request(
+    `${baseUrl}/api/v3/text-to-speech/${encodeURIComponent(args.voice)}/streaming`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Api-Key": config.apiKey,
+        "X-Request-Id": randomUUID(),
+      },
+      body: JSON.stringify({
+        text: args.text,
+        model_id: config.model,
+        output_format: { format: "mp3", sample_rate: 24000 },
+        voice_settings: { instructions: [args.style] },
+      }),
+      signal,
+    },
+  );
+  if (!response.ok) await throwTtsHttpError(response, true);
+  const bytes = await collectDoubao3Audio(response);
+  validateAudio(bytes, "audio/mpeg");
+  return { bytes, mimeType: "audio/mpeg" };
+}
+
+async function throwTtsHttpError(response: Response, doubao3 = false): Promise<never> {
+  const raw = (await readBoundedBody(response, 16 * 1024)).toString("utf8");
+  let message = raw;
+  const requestId = response.headers.get("x-request-id") ?? response.headers.get("x-tt-logid") ?? undefined;
+  let json: unknown;
+  try {
+    json = JSON.parse(raw);
+  } catch {
+    /* Preserve the provider's error body. */
+  }
+  if (isRecord(json)) {
+    const details = isRecord(json.error) ? json.error : undefined;
+    if (doubao3 && json.event === "error" && details) throw doubao3Error(details, response.status, requestId);
+    if (typeof details?.message === "string") message = details.message;
+    else if (typeof json.message === "string") {
+      message = typeof json.code === "number" ? `${json.code}: ${json.message}` : json.message;
+    }
+  }
+  throw new TtsError(
+    ttsHttpErrorCode(response.status),
+    message.slice(0, 2000) || `HTTP ${response.status}`,
+    response.status,
+    requestId,
+  );
+}
+
+function ttsHttpErrorCode(status: number | undefined): string {
+  if (status === 401 || status === 403) return "auth_failed";
+  if (status === 429) return "rate_limited";
+  return "provider_error";
+}
+
 function ttsNetworkErrorMessage(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
   // Node's fetch often reports only "fetch failed"; retain the actionable
@@ -282,32 +343,109 @@ function ttsNetworkErrorMessage(error: unknown): string {
 }
 
 async function readBoundedBody(response: Response, limit: number): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of readBoundedChunks(response, limit)) chunks.push(Buffer.from(chunk));
+  return Buffer.concat(chunks);
+}
+
+async function* readBoundedChunks(response: Response, limit: number): AsyncGenerator<Uint8Array> {
   if (Number(response.headers.get("content-length")) > limit) {
     await response.body?.cancel();
     throw new TtsError("response_too_large", "语音响应超过大小限制。");
   }
   const reader = response.body?.getReader();
   if (!reader) throw new TtsError("invalid_response", "供应商返回了空响应。");
-  const chunks: Buffer[] = [];
   let size = 0;
+  let ended = false;
   try {
     while (true) {
       const { done, value } = await reader.read();
-      if (done) break;
+      if (done) {
+        ended = true;
+        return;
+      }
       size += value.byteLength;
       if (size > limit) {
-        await reader.cancel();
         throw new TtsError("response_too_large", "语音响应超过大小限制。");
       }
-      chunks.push(Buffer.from(value));
+      yield value;
     }
   } finally {
+    if (!ended) void reader.cancel().catch(() => {});
     reader.releaseLock();
   }
-  return Buffer.concat(chunks);
 }
+
+async function* readDoubao3Lines(response: Response): AsyncGenerator<string> {
+  const decoder = new TextDecoder();
+  let pending = "";
+  for await (const chunk of readBoundedChunks(response, MAX_JSON_BYTES)) {
+    const lines = (pending + decoder.decode(chunk, { stream: true })).split("\n");
+    pending = lines.pop() ?? "";
+    yield* lines;
+  }
+  pending += decoder.decode();
+  if (pending) yield pending;
+}
+
+async function collectDoubao3Audio(response: Response): Promise<Buffer> {
+  const requestId = response.headers.get("x-request-id") ?? response.headers.get("x-tt-logid") ?? undefined;
+  const chunks: Buffer[] = [];
+  for await (const line of readDoubao3Lines(response)) {
+    if (!line.trim()) continue;
+    let frame: unknown;
+    try {
+      frame = JSON.parse(line);
+    } catch {
+      throw new TtsError("invalid_response", "豆包 TTS 3.0 返回了无效 JSONL。", undefined, requestId);
+    }
+    if (!isRecord(frame) || typeof frame.event !== "string") {
+      throw new TtsError("invalid_response", "豆包 TTS 3.0 返回了无效事件。", undefined, requestId);
+    }
+    if (frame.event === "error") {
+      if (isRecord(frame.error)) throw doubao3Error(frame.error, undefined, requestId);
+      throw new TtsError("invalid_response", "豆包 TTS 3.0 返回了无效错误事件。", undefined, requestId);
+    }
+    if (frame.event === "audio") {
+      if (typeof frame.audio !== "string") {
+        throw new TtsError("invalid_audio", "豆包 TTS 3.0 返回了无效音频事件。", undefined, requestId);
+      }
+      chunks.push(decodeAudioBase64(frame.audio));
+    }
+    if (frame.event === "final") {
+      if (frame.is_final !== true || frame.reason !== "TTS_STREAM_FINAL_REASON_CLOSED") break;
+      if (!chunks.length)
+        throw new TtsError("invalid_audio", "豆包 TTS 3.0 未返回音频数据。", undefined, requestId);
+      return Buffer.concat(chunks);
+    }
+  }
+  throw new TtsError("invalid_response", "豆包 TTS 3.0 合成响应未正常结束。", undefined, requestId);
+}
+
+function doubao3Error(error: Record<string, unknown>, status?: number, headerRequestId?: string): TtsError {
+  let code = ttsHttpErrorCode(status);
+  switch (error.type) {
+    case "authentication_error":
+    case "authorization_error":
+      code = "auth_failed";
+      break;
+    case "rate_limit_error":
+      code = "rate_limited";
+      break;
+    case "validation_error":
+    case "invalid_request":
+    case "not_found":
+      code = "invalid_input";
+      break;
+  }
+  const providerCode = typeof error.code === "string" ? `（${error.code}）` : "";
+  const message = typeof error.message === "string" ? error.message.slice(0, 1800) : "未知错误";
+  const requestId = typeof error.request_id === "string" ? error.request_id : headerRequestId;
+  return new TtsError(code, `豆包 TTS 3.0 合成失败${providerCode}：${message}`, status, requestId);
+}
+
 /**
- * Doubao V3 speech returns SSE frames: `event: 352` + `data: {"code":0,"data":"<base64>"}`,
+ * The legacy Doubao endpoint returns SSE frames: `event: 352` + `data: {"code":0,"data":"<base64>"}`,
  * then a terminal `code: 20000000` frame. Audio arrives split across frames, so every
  * payload is decoded on its own and the raw bytes are concatenated in arrival order.
  */

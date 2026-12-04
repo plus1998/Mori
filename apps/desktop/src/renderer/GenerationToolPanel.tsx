@@ -21,6 +21,9 @@ import {
 } from "../shared/image-generation-presets";
 import {
   defaultReadAloudVoice,
+  DOUBAO_TTS_3_TEXT_LIMIT,
+  DOUBAO_TTS_3_VOICES,
+  isDoubaoTts3,
   type TtsArtifact,
   type TtsSettingsSnapshot,
   type TtsToolInput,
@@ -563,10 +566,11 @@ export function SpeechGenerationToolPanel({ context, active, onOpenSettings }: P
   const [voice, setVoice] = useState("");
   const [style, setStyle] = useState(() => t("generation.defaultStyle"));
   const id = useId();
-  const provider = profile?.provider;
+  const doubao3 = isDoubaoTts3(profile?.provider, profile?.model);
+  const defaultVoice = profile ? defaultReadAloudVoice(profile.provider, profile.model) : "";
   useEffect(() => {
-    setVoice(provider ? defaultReadAloudVoice(provider) : "");
-  }, [provider]);
+    setVoice(defaultVoice);
+  }, [defaultVoice]);
   const disabled =
     tool.loading || tool.running || !tool.settings?.enabled || !profile || !context.workspacePath;
   const voices =
@@ -609,7 +613,7 @@ export function SpeechGenerationToolPanel({ context, active, onOpenSettings }: P
           <textarea
             id={`${id}-text`}
             rows={5}
-            maxLength={32000}
+            maxLength={doubao3 ? DOUBAO_TTS_3_TEXT_LIMIT : 32000}
             required
             value={text}
             onChange={(event) => setText(event.target.value)}
@@ -623,7 +627,7 @@ export function SpeechGenerationToolPanel({ context, active, onOpenSettings }: P
             required
             onChange={setVoice}
             placeholder={t("generation.voicePlaceholder")}
-            options={voices.map((value) => ({ value }))}
+            options={doubao3 ? DOUBAO_TTS_3_VOICES : voices.map((value) => ({ value }))}
           />
           <label htmlFor={`${id}-style`}>{t("task.tts.style")}</label>
           <textarea
