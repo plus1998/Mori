@@ -4,6 +4,8 @@ export type StorageCategoryId =
   | "claudeSessions"
   | "codexHome"
   | "piAgent"
+  | "cursorSessions"
+  | "antigravityData"
   | "otherUserData";
 
 export type StorageUnmeteredId = never;
@@ -37,6 +39,9 @@ export type StorageCleanupAction =
   | "clearCodexHomeCaches"
   | "clearClaudeSessions"
   | "clearPiAgent"
+  | "clearCursorSessions"
+  | "clearAntigravityCaches"
+  | "clearAntigravitySessions"
   | "clearOldConversations"
   | "clearAllConversations"
   | "vacuumDatabase";
@@ -57,6 +62,8 @@ export interface StorageCleanupRequest {
      * For clearClaudeSessions: remove only Eco worktree project dirs with no active Eco session.
      * For clearPiAgent orphansOnly: remove pi-agent/<threadId> dirs with no matching Eco thread.
      * Full clearPiAgent also deletes Eco threads whose coreKind is pi.
+     * For clearCursorSessions orphansOnly: remove ~/.cursor/acp-sessions/<sessionId> dirs not linked to any Eco thread.
+     * Full clearCursorSessions also deletes Eco Cursor ACP threads and wipes remaining session dirs.
      */
     orphansOnly?: boolean;
   };

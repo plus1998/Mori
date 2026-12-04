@@ -11407,6 +11407,9 @@ async function registerIpcHandlers(): Promise<void> {
         userDataDir,
         databasePath: path.join(userDataDir, "eco-coding.sqlite"),
         conversationStore,
+        isAntigravityAccountBusy: (accountId) => antigravityAccounts.isAccountBusy(accountId),
+        hasActiveAntigravityAccountMutations: () => antigravityAccounts.hasActiveAccountMutations(),
+        onAntigravityAccountCachesCleared: (accountId) => antigravityAccounts.clearAccountCaches(accountId),
         deleteThreadWithExternalState: async (threadId) => {
           // A stale thread row can survive after its V2 stream was removed.
           // The normal delete command intentionally requires a V2 head for

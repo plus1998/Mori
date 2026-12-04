@@ -3767,6 +3767,9 @@ export function isStorageCleanupRequest(
     action !== "clearCodexHomeCaches" &&
     action !== "clearClaudeSessions" &&
     action !== "clearPiAgent" &&
+    action !== "clearCursorSessions" &&
+    action !== "clearAntigravityCaches" &&
+    action !== "clearAntigravitySessions" &&
     action !== "clearOldConversations" &&
     action !== "clearAllConversations" &&
     action !== "vacuumDatabase"

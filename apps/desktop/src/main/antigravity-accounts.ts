@@ -508,6 +508,24 @@ export class AntigravityAccounts {
     return this.busy(id) || this.deletingSessions.has(id);
   }
 
+  isAccountBusy(id: string): boolean {
+    return this.accountMutationBusy(id);
+  }
+
+  hasActiveAccountMutations(): boolean {
+    return (
+      this.login?.status.state === "pending" ||
+      this.removingCredentials.size > 0 ||
+      this.deletingSessions.size > 0 ||
+      this.saving.size > 0
+    );
+  }
+
+  clearAccountCaches(id: string): void {
+    if (!isAntigravityAccountId(id)) return;
+    this.clearQuotaState(id);
+  }
+
   async assertReady(id: string): Promise<string> {
     if (!await findAntigravityExecutableAsync()) throw new Error(INSTALL_AGY_ERROR);
     if (this.busy(id)) throw new Error("Wait for the Antigravity account operation to finish.");

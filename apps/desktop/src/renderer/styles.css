@@ -25733,6 +25733,8 @@ html[data-platform="win32"][data-windows-backdrop="win11"] .settings-nav {
   --storage-tone-checkpoints: #0d9488;
   --storage-tone-codex: #d97706;
   --storage-tone-pi: #0284c7;
+  --storage-tone-cursor: #10b981;
+  --storage-tone-antigravity: #6366f1;
   --storage-tone-other: #8b5cf6;
   max-width: 560px;
 }
@@ -25754,6 +25756,12 @@ html[data-platform="win32"][data-windows-backdrop="win11"] .settings-nav {
 }
 .storage-tone-pi {
   --storage-tone: var(--storage-tone-pi);
+}
+.storage-tone-cursor {
+  --storage-tone: var(--storage-tone-cursor);
+}
+.storage-tone-antigravity {
+  --storage-tone: var(--storage-tone-antigravity);
 }
 .storage-tone-other {
   --storage-tone: var(--storage-tone-other);

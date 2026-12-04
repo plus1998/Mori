@@ -4,9 +4,9 @@ import os from "node:os";
 import path from "node:path";
 import { encodeClaudeProjectDirName } from "../src/main/claude-session-paths";
 import { createConversationStore } from "../src/main/conversation-store";
-import { clearCodexHomeCaches, clearLogs, runStorageCleanup } from "../src/main/storage-cleanup";
+import { clearCodexHomeCaches, clearLogs, isStorageCleanupAction, runStorageCleanup } from "../src/main/storage-cleanup";
 import { createStorageCleanupService } from "../src/main/storage-cleanup-service";
-import type { ThreadSummary } from "../src/shared/ipc";
+import { isStorageCleanupRequest, type ThreadSummary } from "../src/shared/ipc";
 import type { StorageCleanupProgress } from "../src/shared/storage-usage";
 import { removeTempDirectory } from "./helpers/temp-directory";
 
@@ -543,4 +543,272 @@ test("PI cleanup preserves files of failed deletions and newly created conversat
   expect(result.errors).toEqual(["failed: keep me"]);
   expect((await fs.readdir(piAgentDir)).sort()).toEqual(["failed", "new"]);
   expect(await fs.readFile(path.join(piAgentDir, "failed", "session.jsonl"), "utf8")).toBe("history");
+});
+
+test("storage cleanup validators accept Cursor and Antigravity actions", () => {
+  for (const action of [
+    "clearCursorSessions",
+    "clearAntigravityCaches",
+    "clearAntigravitySessions",
+  ] as const) {
+    expect(isStorageCleanupAction(action)).toBe(true);
+    expect(isStorageCleanupRequest({ action })).toBe(true);
+  }
+  expect(isStorageCleanupRequest({ action: "clearCursorSessions", options: { orphansOnly: true } })).toBe(true);
+});
+
+test("clearCursorSessions orphansOnly removes unlinked session dirs and keeps linked/non-dir entries", async () => {
+  const cursorSessionsDir = path.join(tempDir, "cursor-acp-sessions");
+  await fs.mkdir(path.join(cursorSessionsDir, "sess-keep"), { recursive: true });
+  await fs.mkdir(path.join(cursorSessionsDir, "sess-orphan"), { recursive: true });
+  await fs.writeFile(path.join(cursorSessionsDir, "sess-keep", "meta.json"), "keep");
+  await fs.writeFile(path.join(cursorSessionsDir, "sess-orphan", "meta.json"), "orphan-data");
+  await fs.writeFile(path.join(cursorSessionsDir, "stray.txt"), "keep-file");
+
+  const result = await runStorageCleanup(
+    {
+      userDataDir: tempDir,
+      databasePath: path.join(tempDir, "x.sqlite"),
+      conversationStore: {
+        listThreads: () => [
+          { id: "thr_cursor", status: "idle" as const, coreKind: "acp" as const, acpAgentId: "cursor" as const },
+          { id: "thr_agy", status: "idle" as const, coreKind: "acp" as const, acpAgentId: "antigravity" as const },
+        ],
+        getThreadCoreSession: (id: string) =>
+          id === "thr_cursor"
+            ? { threadId: id, coreKind: "acp" as const, externalSessionId: "sess-keep", cwd: WORKSPACE_ROOT }
+            : id === "thr_agy"
+              ? { threadId: id, coreKind: "acp" as const, externalSessionId: "sess-orphan", cwd: WORKSPACE_ROOT }
+              : undefined,
+      } as never,
+      deleteThreadWithExternalState: async () => {},
+      cursorSessionsDir,
+    },
+    { action: "clearCursorSessions", options: { orphansOnly: true } },
+  );
+
+  expect(result.ok).toBe(true);
+  expect(result.deletedCount).toBe(1);
+  expect(result.freedBytes).toBe("orphan-data".length);
+  expect((await fs.readdir(cursorSessionsDir)).sort()).toEqual(["sess-keep", "stray.txt"]);
+});
+
+test("clearCursorSessions full wipe deletes Cursor ACP threads only and preserves running/failed/other dirs", async () => {
+  const cursorSessionsDir = path.join(tempDir, "cursor-acp-full");
+  for (const dir of ["sess-idle", "sess-run", "sess-fail", "sess-orphan"]) {
+    await fs.mkdir(path.join(cursorSessionsDir, dir), { recursive: true });
+    await fs.writeFile(path.join(cursorSessionsDir, dir, "meta.json"), dir);
+  }
+  const sessionByThread = new Map<string, string>([
+    ["thr_cur_idle", "sess-idle"],
+    ["thr_cur_run", "sess-run"],
+    ["thr_cur_fail", "sess-fail"],
+    ["thr_agy_idle", "sess-agy"],
+  ]);
+  const threads: Array<{
+    id: string;
+    status: "idle" | "running";
+    updatedAt: string;
+    coreKind: "acp" | "claude";
+    acpAgentId?: "cursor" | "antigravity";
+  }> = [
+    { id: "thr_cur_idle", status: "idle", updatedAt: "2026-01-01", coreKind: "acp", acpAgentId: "cursor" },
+    { id: "thr_cur_run", status: "running", updatedAt: "2026-01-01", coreKind: "acp", acpAgentId: "cursor" },
+    { id: "thr_cur_fail", status: "idle", updatedAt: "2026-01-01", coreKind: "acp", acpAgentId: "cursor" },
+    { id: "thr_agy_idle", status: "idle", updatedAt: "2026-01-01", coreKind: "acp", acpAgentId: "antigravity" },
+    { id: "thr_claude", status: "idle", updatedAt: "2026-01-01", coreKind: "claude" },
+  ];
+  const deleted: string[] = [];
+
+  const result = await runStorageCleanup(
+    {
+      userDataDir: tempDir,
+      databasePath: path.join(tempDir, "x.sqlite"),
+      conversationStore: {
+        listCleanupThreads: () => threads.map((thread) => ({ ...thread })),
+        getThread: (id: string) => threads.find((thread) => thread.id === id),
+        getThreadCoreSession: (id: string) => {
+          const externalSessionId = sessionByThread.get(id);
+          return externalSessionId
+            ? { threadId: id, coreKind: "acp" as const, externalSessionId, cwd: WORKSPACE_ROOT }
+            : undefined;
+        },
+      } as never,
+      deleteThreadWithExternalState: async (threadId) => {
+        if (threadId === "thr_cur_fail") throw new Error("delete failed");
+        deleted.push(threadId);
+        const index = threads.findIndex((thread) => thread.id === threadId);
+        if (index >= 0) threads.splice(index, 1);
+        const sessId = sessionByThread.get(threadId);
+        if (sessId) await fs.rm(path.join(cursorSessionsDir, sessId), { recursive: true, force: true });
+      },
+      cursorSessionsDir,
+    },
+    { action: "clearCursorSessions" },
+  );
+
+  expect(deleted).toEqual(["thr_cur_idle"]);
+  expect(result.skippedThreadIds).toEqual(["thr_cur_run"]);
+  expect(result.errors).toEqual(["thr_cur_fail: delete failed"]);
+  expect(result.ok).toBe(false);
+  expect((await fs.readdir(cursorSessionsDir)).sort()).toEqual(["sess-fail", "sess-run"]);
+  expect(threads.map((thread) => thread.id).sort()).toEqual([
+    "thr_agy_idle",
+    "thr_claude",
+    "thr_cur_fail",
+    "thr_cur_run",
+  ]);
+});
+
+test("clearAntigravityCaches removes logs, caches, signed-out and deleted leftovers while preserving accounts and busy profiles", async () => {
+  const accountsDir = path.join(tempDir, "antigravity-accounts");
+  const idleAccount = "agy_11111111-1111-1111-1111-111111111111";
+  const busyAccount = "agy_22222222-2222-2222-2222-222222222222";
+  const hash64 = "a".repeat(64);
+
+  // Idle account: mix of cleanable leftovers and protected files.
+  await fs.mkdir(path.join(accountsDir, idleAccount, ".signed-out-old"), { recursive: true });
+  await fs.writeFile(path.join(accountsDir, idleAccount, ".signed-out-old", "old.db"), "retired-history");
+  await fs.mkdir(path.join(accountsDir, idleAccount, "mori-logs"), { recursive: true });
+  await fs.writeFile(path.join(accountsDir, idleAccount, "mori-logs", "run.log"), "log-a");
+  await fs.writeFile(path.join(accountsDir, idleAccount, "mori-logs", "run.log.1234"), "log-b");
+  await fs.mkdir(path.join(accountsDir, idleAccount, "antigravity-cli", "brain", "sess-1"), { recursive: true });
+  await fs.writeFile(path.join(accountsDir, idleAccount, "profile.json"), '{"name":"A","proxyMode":"direct"}');
+  await fs.writeFile(path.join(accountsDir, idleAccount, "verified"), "gen-1");
+  await fs.writeFile(path.join(accountsDir, idleAccount, "antigravity-cli", "antigravity-oauth-token"), "secret");
+  await fs.writeFile(path.join(accountsDir, idleAccount, "antigravity-cli", "settings.json"), "{}");
+  await fs.writeFile(path.join(accountsDir, idleAccount, "antigravity-cli", "brain", "sess-1", "t.jsonl"), "live");
+  await fs.writeFile(path.join(accountsDir, idleAccount, "antigravity-cli", `mori-quota-v1-${hash64}.json`), "{}");
+  await fs.writeFile(path.join(accountsDir, idleAccount, "antigravity-cli", `mori-models-v1-${hash64}.json`), "{}");
+
+  // Busy account: must not be touched.
+  await fs.mkdir(path.join(accountsDir, busyAccount, "mori-logs"), { recursive: true });
+  await fs.writeFile(path.join(accountsDir, busyAccount, "mori-logs", "busy.log"), "keep-busy");
+
+  // Top-level interrupted deletion and in-progress creation.
+  await fs.mkdir(path.join(accountsDir, ".deleted-stale"), { recursive: true });
+  await fs.writeFile(path.join(accountsDir, ".deleted-stale", "leftover"), "dead");
+  await fs.mkdir(path.join(accountsDir, ".new-creating"), { recursive: true });
+  await fs.writeFile(path.join(accountsDir, ".new-creating", "profile.json"), "creating");
+
+  const clearedCacheAccounts: string[] = [];
+  const result = await runStorageCleanup(
+    {
+      userDataDir: tempDir,
+      databasePath: path.join(tempDir, "x.sqlite"),
+      conversationStore: {} as never,
+      deleteThreadWithExternalState: async () => {},
+      antigravityAccountsDir: accountsDir,
+      isAntigravityAccountBusy: (id) => id === busyAccount,
+      hasActiveAntigravityAccountMutations: () => false,
+      onAntigravityAccountCachesCleared: (id) => clearedCacheAccounts.push(id),
+    },
+    { action: "clearAntigravityCaches" },
+  );
+
+  expect(result.ok).toBe(true);
+  expect(result.deletedCount).toBe(6); // .deleted-stale, .signed-out-old, 2 logs, 2 cache jsons
+  expect(result.freedBytes).toBeGreaterThan(0);
+  expect(clearedCacheAccounts).toEqual([idleAccount]);
+
+  expect((await fs.readdir(accountsDir)).sort()).toEqual([".new-creating", idleAccount, busyAccount].sort());
+  expect((await fs.readdir(path.join(accountsDir, idleAccount))).sort()).toEqual([
+    "antigravity-cli",
+    "mori-logs",
+    "profile.json",
+    "verified",
+  ]);
+  expect(await fs.readdir(path.join(accountsDir, idleAccount, "mori-logs"))).toEqual([]);
+  expect((await fs.readdir(path.join(accountsDir, idleAccount, "antigravity-cli"))).sort()).toEqual([
+    "antigravity-oauth-token",
+    "brain",
+    "settings.json",
+  ]);
+  expect(await fs.readdir(path.join(accountsDir, busyAccount, "mori-logs"))).toEqual(["busy.log"]);
+});
+
+test("clearAntigravitySessions deletes only Antigravity ACP threads and skips running ones", async () => {
+  const accountsDir = path.join(tempDir, "antigravity-accounts-clear");
+  const sessionFile = path.join(accountsDir, "agy_11111111-1111-1111-1111-111111111111", "antigravity-cli", "s.jsonl");
+  await fs.mkdir(path.dirname(sessionFile), { recursive: true });
+  await fs.writeFile(sessionFile, "antigravity-history-payload");
+
+  const threads: Array<{
+    id: string;
+    status: "idle" | "running";
+    updatedAt: string;
+    coreKind: "acp" | "codex";
+    acpAgentId?: "cursor" | "antigravity";
+  }> = [
+    { id: "thr_agy_idle", status: "idle", updatedAt: "2026-01-01", coreKind: "acp", acpAgentId: "antigravity" },
+    { id: "thr_agy_run", status: "running", updatedAt: "2026-01-01", coreKind: "acp", acpAgentId: "antigravity" },
+    { id: "thr_cur_idle", status: "idle", updatedAt: "2026-01-01", coreKind: "acp", acpAgentId: "cursor" },
+    { id: "thr_codex", status: "idle", updatedAt: "2026-01-01", coreKind: "codex" },
+  ];
+  const deleted: string[] = [];
+
+  const result = await runStorageCleanup(
+    {
+      userDataDir: tempDir,
+      databasePath: path.join(tempDir, "x.sqlite"),
+      conversationStore: {
+        listCleanupThreads: () => threads.map((thread) => ({ ...thread })),
+        getThread: (id: string) => threads.find((thread) => thread.id === id),
+      } as never,
+      deleteThreadWithExternalState: async (threadId) => {
+        deleted.push(threadId);
+        const index = threads.findIndex((thread) => thread.id === threadId);
+        if (index >= 0) threads.splice(index, 1);
+        await fs.rm(sessionFile, { force: true });
+      },
+      antigravityAccountsDir: accountsDir,
+    },
+    { action: "clearAntigravitySessions" },
+  );
+
+  expect(deleted).toEqual(["thr_agy_idle"]);
+  expect(result.skippedThreadIds).toEqual(["thr_agy_run"]);
+  expect(result.ok).toBe(false);
+  expect(result.freedBytes).toBe("antigravity-history-payload".length);
+  expect(threads.map((thread) => thread.id).sort()).toEqual([
+    "thr_agy_run",
+    "thr_codex",
+    "thr_cur_idle",
+  ]);
+});
+
+test.skipIf(!sqliteAvailable)("listCleanupThreads exposes normalized acpAgentId for Cursor and Antigravity", async () => {
+  const userDataDir = path.join(tempDir, "userdata-cleanup-acp");
+  const store = await createConversationStore(path.join(userDataDir, "eco-coding.sqlite"));
+  const now = new Date().toISOString();
+  store.saveThread({
+    id: "thr_cursor_1",
+    title: "Cursor",
+    prompt: "p",
+    workspacePath: WORKSPACE_ROOT,
+    status: "idle",
+    message: "",
+    coreKind: "acp",
+    acpAgentId: "cursor",
+    createdAt: now,
+    updatedAt: now,
+  });
+  store.saveThread({
+    id: "thr_agy_1",
+    title: "AGY",
+    prompt: "p",
+    workspacePath: WORKSPACE_ROOT,
+    status: "idle",
+    message: "",
+    coreKind: "acp",
+    acpAgentId: "antigravity",
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  const rows = Object.fromEntries(store.listCleanupThreads().map((row) => [row.id, row]));
+  expect(rows.thr_cursor_1?.coreKind).toBe("acp");
+  expect(rows.thr_cursor_1?.acpAgentId).toBe("cursor");
+  expect(rows.thr_agy_1?.coreKind).toBe("acp");
+  expect(rows.thr_agy_1?.acpAgentId).toBe("antigravity");
 });

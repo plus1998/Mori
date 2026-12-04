@@ -9129,10 +9129,33 @@ export class ConversationStore {
       ORDER BY updated_at DESC, id DESC LIMIT ?`).all(query, limit) as Array<Pick<ThreadSummary, "id" | "title" | "workspacePath" | "updatedAt">>;
   }
 
-  listCleanupThreads(): Pick<ThreadSummary, "id" | "status" | "updatedAt" | "coreKind">[] {
-    return this.db.prepare(
-      `SELECT id, status, updated_at AS updatedAt, core_kind AS coreKind FROM threads ORDER BY created_at DESC`,
-    ).all() as Pick<ThreadSummary, "id" | "status" | "updatedAt" | "coreKind">[];
+  listCleanupThreads(): Pick<ThreadSummary, "id" | "status" | "updatedAt" | "coreKind" | "acpAgentId">[] {
+    const rows = this.db.prepare(
+      `SELECT id, status, updated_at AS updatedAt, core_kind AS coreKind, acp_agent_id AS acpAgentId FROM threads ORDER BY created_at DESC`,
+    ).all() as Array<{
+      id: string;
+      status: ThreadSummary["status"];
+      updatedAt: string;
+      coreKind: string | null;
+      acpAgentId: string | null;
+    }>;
+    return rows.map((row) => {
+      const upgraded = upgradeLegacyCursorCore({
+        coreKind: row.coreKind,
+        acpAgentId: row.acpAgentId,
+      });
+      const acpAgentId =
+        upgraded.coreKind === "acp"
+          ? (upgraded.acpAgentId ?? resolveAcpThreadAgentId({ acpAgentId: row.acpAgentId ?? undefined }))
+          : undefined;
+      return {
+        id: row.id,
+        status: row.status,
+        updatedAt: row.updatedAt,
+        ...(upgraded.coreKind ? { coreKind: upgraded.coreKind } : {}),
+        ...(acpAgentId ? { acpAgentId } : {}),
+      };
+    });
   }
 
   listThreadIds(): string[] {

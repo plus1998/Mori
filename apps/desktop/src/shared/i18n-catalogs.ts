@@ -617,6 +617,8 @@ export const i18nCatalogs = {
       "settings.storage.category.claudeSessions": "Claude 会话",
       "settings.storage.category.codexHome": "Codex 数据",
       "settings.storage.category.piAgent": "PI 会话",
+      "settings.storage.category.cursorSessions": "Cursor 会话",
+      "settings.storage.category.antigravityData": "Antigravity 数据",
       "settings.storage.category.otherUserData": "其他",
       "settings.storage.cleanup": "清理",
       "settings.storage.cleanupSubtitle": "只清数据，不会改设置。",
@@ -637,6 +639,8 @@ export const i18nCatalogs = {
       "settings.storage.clearOrphanClaudeHint": "只清 Mori 工作区遗留的 JSONL，不动 Claude Code 其它项目。",
       "settings.storage.clearOrphanPi": "孤立 PI 会话",
       "settings.storage.clearOrphanPiHint": "清掉已删除对话留下的 pi-agent 目录。",
+      "settings.storage.clearOrphanCursor": "孤立 Cursor 会话",
+      "settings.storage.clearOrphanCursorHint": "清理 ~/.cursor/acp-sessions 中无对应 Mori 对话的会话目录。",
       "settings.storage.clearAllClaude": "全部 Claude 会话",
       "settings.storage.clearAllClaudeHint": "清空 ~/.claude/projects 与 file-history（含 CLI）。",
       "settings.storage.confirmClearAllClaude": "确定清空全部 Claude 会话文件？也会影响 Claude Code 终端。",
@@ -644,8 +648,21 @@ export const i18nCatalogs = {
       "settings.storage.clearAllPiHint":
         "删除所有 PI 对话，并清空 userData/pi-agent（JSONL、私有 Skills、凭证缓存）。",
       "settings.storage.confirmClearAllPi": "确定删除全部 PI 对话？侧边栏里的 PI 会话会一起消失，不可恢复。",
+      "settings.storage.clearAllCursor": "全部 Cursor 会话",
+      "settings.storage.clearAllCursorHint":
+        "删除所有 Cursor 对话，并清空 ~/.cursor/acp-sessions（含外部 Cursor ACP 会话）。",
+      "settings.storage.confirmClearAllCursor":
+        "确定删除全部 Cursor 对话并清空 ~/.cursor/acp-sessions？侧边栏里的 Cursor 对话会一起消失，不可恢复。",
+      "settings.storage.clearAllAntigravity": "全部 Antigravity 会话",
+      "settings.storage.clearAllAntigravityHint":
+        "删除所有 Antigravity 对话及其原生会话历史，保留账号配置与登录状态。",
+      "settings.storage.confirmClearAllAntigravity":
+        "确定删除全部 Antigravity 对话？侧边栏里的 Antigravity 对话会一起消失，不可恢复。",
       "settings.storage.clearCodexCaches": "Codex 缓存",
       "settings.storage.clearCodexCachesHint": "清临时缓存，不影响配置。",
+      "settings.storage.clearAntigravityCaches": "Antigravity 缓存与残留",
+      "settings.storage.clearAntigravityCachesHint":
+        "清理运行日志、模型/配额缓存及已退出账号的旧 CLI 归档，不影响当前登录与对话。",
       "settings.storage.clearConversations": "全部对话",
       "settings.storage.clearConversationsHint": "删除所有对话，设置会保留。",
       "settings.storage.confirmClearConversations": "确定删除全部对话？不可恢复。",
@@ -4783,6 +4800,8 @@ export const i18nCatalogs = {
       "settings.storage.category.claudeSessions": "Claude sessions",
       "settings.storage.category.codexHome": "Codex data",
       "settings.storage.category.piAgent": "PI sessions",
+      "settings.storage.category.cursorSessions": "Cursor sessions",
+      "settings.storage.category.antigravityData": "Antigravity data",
       "settings.storage.category.otherUserData": "Other",
       "settings.storage.cleanup": "Clean up",
       "settings.storage.cleanupSubtitle": "Only deletes data. Settings stay.",
@@ -4805,6 +4824,9 @@ export const i18nCatalogs = {
         "Only Mori worktree JSONL leftovers. Leaves other Claude Code projects.",
       "settings.storage.clearOrphanPi": "Orphan PI sessions",
       "settings.storage.clearOrphanPiHint": "Remove pi-agent dirs left by deleted chats.",
+      "settings.storage.clearOrphanCursor": "Orphan Cursor sessions",
+      "settings.storage.clearOrphanCursorHint":
+        "Remove ~/.cursor/acp-sessions dirs not linked to any Mori chat.",
       "settings.storage.clearAllClaude": "All Claude sessions",
       "settings.storage.clearAllClaudeHint": "Clear ~/.claude/projects and file-history (includes CLI).",
       "settings.storage.confirmClearAllClaude":
@@ -4814,8 +4836,21 @@ export const i18nCatalogs = {
         "Delete every PI chat and clear userData/pi-agent (JSONL, private skills, credential cache).",
       "settings.storage.confirmClearAllPi":
         "Delete all PI chats? PI conversations disappear from the sidebar and cannot be undone.",
+      "settings.storage.clearAllCursor": "All Cursor sessions",
+      "settings.storage.clearAllCursorHint":
+        "Delete every Cursor chat and clear ~/.cursor/acp-sessions (includes external ACP sessions).",
+      "settings.storage.confirmClearAllCursor":
+        "Delete all Cursor chats and clear ~/.cursor/acp-sessions? Cursor conversations disappear from the sidebar and cannot be undone.",
+      "settings.storage.clearAllAntigravity": "All Antigravity sessions",
+      "settings.storage.clearAllAntigravityHint":
+        "Delete every Antigravity chat and its native CLI history. Account profiles and sign-ins stay.",
+      "settings.storage.confirmClearAllAntigravity":
+        "Delete all Antigravity chats? Antigravity conversations disappear from the sidebar and cannot be undone.",
       "settings.storage.clearCodexCaches": "Codex cache",
       "settings.storage.clearCodexCachesHint": "Clear temp cache. Config stays.",
+      "settings.storage.clearAntigravityCaches": "Antigravity cache & leftovers",
+      "settings.storage.clearAntigravityCachesHint":
+        "Clear AGY logs, model/quota caches, and signed-out CLI archives. Active sign-ins and chats stay.",
       "settings.storage.clearConversations": "All chats",
       "settings.storage.clearConversationsHint": "Delete every chat. Settings stay.",
       "settings.storage.confirmClearConversations": "Delete all chats? This can’t be undone.",

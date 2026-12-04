@@ -71,6 +71,15 @@ test("buildStorageUsageSnapshot meters Claude projects + file-history JSONL", as
   await fs.mkdir(path.join(piAgentDir, "thr_pi", "sessions"), { recursive: true });
   await fs.writeFile(path.join(piAgentDir, "thr_pi", "sessions", "s.jsonl"), "P".repeat(18));
 
+  const cursorSessionsDir = path.join(tempDir, "cursor-acp-sessions");
+  await fs.mkdir(path.join(cursorSessionsDir, "cursor-sess-1"), { recursive: true });
+  await fs.writeFile(path.join(cursorSessionsDir, "cursor-sess-1", "meta.json"), "K".repeat(22));
+
+  const antigravityAccountsDir = path.join(userDataDir, "antigravity-accounts");
+  const agyAccountId = "agy_11111111-1111-1111-1111-111111111111";
+  await fs.mkdir(path.join(antigravityAccountsDir, agyAccountId, "antigravity-cli"), { recursive: true });
+  await fs.writeFile(path.join(antigravityAccountsDir, agyAccountId, "profile.json"), "G".repeat(33));
+
   const snapshot = await buildStorageUsageSnapshot({
     paths: {
       userDataDir,
@@ -80,12 +89,14 @@ test("buildStorageUsageSnapshot meters Claude projects + file-history JSONL", as
       claudeProjectsDir,
       claudeFileHistoryDir,
       piAgentDir,
+      cursorSessionsDir,
+      antigravityAccountsDir,
     },
     threadCount: 3,
   });
 
   expect(snapshot.unmetered).toEqual([]);
-  expect(snapshot.categories).toHaveLength(6);
+  expect(snapshot.categories).toHaveLength(8);
 
   const byId = Object.fromEntries(snapshot.categories.map((category) => [category.id, category]));
   expect(byId.database?.bytes).toBe(120);
@@ -95,7 +106,12 @@ test("buildStorageUsageSnapshot meters Claude projects + file-history JSONL", as
   expect(byId.codexHome?.bytes).toBe(15);
   expect(byId.piAgent?.bytes).toBe(18);
   expect(byId.piAgent?.path).toBe(piAgentDir);
-  // models-dev-pricing.json (25) + leftover codex-file-checkpoints (40) both land here.
+  expect(byId.cursorSessions?.bytes).toBe(22);
+  expect(byId.cursorSessions?.path).toBe(cursorSessionsDir);
+  expect(byId.antigravityData?.bytes).toBe(33);
+  expect(byId.antigravityData?.path).toBe(antigravityAccountsDir);
+  // models-dev-pricing.json (25) + leftover codex-file-checkpoints (40) both land here;
+  // antigravity-accounts is metered in its own category and excluded from otherUserData.
   expect(byId.otherUserData?.bytes).toBe(25 + 40);
-  expect(snapshot.totalBytes).toBe(120 + 30 + 62 + 15 + 18 + 25 + 40);
+  expect(snapshot.totalBytes).toBe(120 + 30 + 62 + 15 + 18 + 22 + 33 + 25 + 40);
 });
