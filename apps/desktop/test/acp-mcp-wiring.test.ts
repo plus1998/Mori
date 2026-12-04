@@ -24,10 +24,24 @@ test("ACP runtime injects only the thread's Mori MCP Hub into Antigravity", () =
   const resources = body.split("resolveAcpMcpResources:")[1]?.split("resolveAcpPlanContinuePrompt:")[0];
   expect(resources).toContain("resolvePiSessionResourcesForThread");
   expect(resources).toContain("includeImageView: false");
+  expect(resources).not.toContain("includeIntegratedWebSearch");
+  expect(resources).not.toContain("ECO_WEB_SEARCH_MCP_SERVER");
   expect(resources).toContain("prepared.mcpServers[MORI_MCP_HUB_SERVER]");
   expect(resources).toContain("toAcpMcpServers({ [MORI_MCP_HUB_SERVER]: hub })");
   expect(resources).toContain("toAcpMcpServers(prepared.mcpServers)");
   expect(body).toContain("antigravityAccounts.runtime(id, proxyEnv, generation, { processPerSession: true })");
+});
+
+test("shared PI/ACP session resource builder and ACP permission handler do not expose Mori integrated web search", () => {
+  const resourcesBody = declarationBody(indexSource, "async function resolvePiSessionResourcesForThread");
+  expect(resourcesBody).not.toContain("includeIntegratedWebSearch");
+  expect(resourcesBody).not.toContain("integratedWebSearchGateway");
+  expect(resourcesBody).not.toContain("ECO_WEB_SEARCH_MCP_SERVER");
+
+  const acpDepsBody = declarationBody(indexSource, "function acpRuntimeOrchestrationDeps");
+  const permissionHandler = acpDepsBody.split("resolveAcpPermissionHandler:")[1]?.split("hasStoredPendingPlan:")[0];
+  expect(permissionHandler).toBeDefined();
+  expect(permissionHandler).not.toContain("getWebSearchApprovalMode");
 });
 
 test("ACP continuation persists Composer runtime config before the next Cursor session/load", () => {

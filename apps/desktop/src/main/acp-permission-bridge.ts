@@ -29,7 +29,6 @@ import {
   isEcoComputerUseToolName,
   requiresComputerUseActionApproval,
 } from "../shared/computer-use";
-import { isEcoWebSearchToolName, type WebSearchApprovalMode } from "../shared/integrated-web-search";
 import { isEcoImageGenerationToolName } from "../shared/image-generation";
 import type { BashApprovalDecision, BashApprovalRequest } from "../shared/ipc";
 import { modelApprovalOutcome } from "./approval-model-outcome";
@@ -58,11 +57,6 @@ export interface AcpPermissionBridgeDeps {
    * MCP tools skip auxiliary review / human park.
    */
   getComputerUseActionApprovalMode?: () => ComputerUseActionApprovalMode;
-  /**
-   * Web search approval (settings). When always_allow, eco web-search MCP tools
-   * skip auxiliary review / human park — same policy as Codex elicitation.
-   */
-  getWebSearchApprovalMode?: () => WebSearchApprovalMode;
   getCwd: () => string;
   getWorkspacePath: () => string;
   getPlannerAgentId: () => string | undefined;
@@ -127,20 +121,6 @@ export function shouldAutoAllowAcpEcoComputerUseTool(input: {
     }
   }
   return true;
-}
-
-/**
- * Whether ACP should auto-allow an eco web-search tool without bash/aux review.
- * Mirrors Codex elicitation: always_allow → allow; always_ask → never auto-allow.
- */
-export function shouldAutoAllowAcpEcoWebSearchTool(input: {
-  toolName: string;
-  approvalMode: WebSearchApprovalMode;
-}): boolean {
-  if (!isEcoWebSearchToolName(input.toolName)) {
-    return false;
-  }
-  return input.approvalMode === "always_allow";
 }
 
 export function mapAcpPermissionToBashApprovalRequest(input: {
@@ -236,8 +216,7 @@ export function createAcpPermissionHandler(
       if (
         isEcoImageGenerationToolName(target.name) ||
         isEcoAgentBrowserToolName(target.name) ||
-        isEcoComputerUseToolName(target.name) ||
-        isEcoWebSearchToolName(target.name)
+        isEcoComputerUseToolName(target.name)
       ) {
         const decision = await deps.reviewMcpIntegration({
           toolName: target.name,
@@ -278,19 +257,6 @@ export function createAcpPermissionHandler(
         threadId,
         toolName,
         actionApprovalMode: computerUseActionMode,
-      });
-      return resolveAcpPermissionAutoAllow({
-        options: request.options,
-        toolCall: request.toolCall,
-      });
-    }
-
-    const webSearchApprovalMode = deps.getWebSearchApprovalMode?.() ?? "always_allow";
-    if (shouldAutoAllowAcpEcoWebSearchTool({ toolName, approvalMode: webSearchApprovalMode })) {
-      deps.log?.("acp-permission-web-search-auto-allow", {
-        threadId,
-        toolName,
-        approvalMode: webSearchApprovalMode,
       });
       return resolveAcpPermissionAutoAllow({
         options: request.options,

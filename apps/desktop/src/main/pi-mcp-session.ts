@@ -7,6 +7,7 @@ import { ECO_COMPUTER_USE_MCP_SERVER } from "../shared/computer-use";
 import { ECO_HTML_HOST_MCP_SERVER } from "../shared/html-host-tool";
 import { ECO_IMAGE_DISPLAY_MCP_SERVER } from "../shared/image-display-tool";
 import { ECO_IMAGE_GENERATION_MCP_SERVER } from "../shared/image-generation";
+import { ECO_WEB_SEARCH_MCP_SERVER } from "../shared/integrated-web-search";
 import type { McpSdkConfig } from "../shared/mcp";
 import { filterMcpSdkConfigByAssignedServers, sanitizeMcpServerName } from "../shared/mcp";
 import { mergeEcoMcpHubPromptParts } from "../shared/mcp-hub-tool-usage";
@@ -93,7 +94,8 @@ export function buildPiMcpSessionConfig(input: {
         key !== ECO_ASR_MCP_SERVER &&
         key !== ECO_IMAGE_VIEW_MCP_SERVER &&
         key !== ECO_IMAGE_DISPLAY_MCP_SERVER &&
-        key !== ECO_HTML_HOST_MCP_SERVER,
+        key !== ECO_HTML_HOST_MCP_SERVER &&
+        key !== ECO_WEB_SEARCH_MCP_SERVER,
     );
 
   const filtered = filterMcpSdkConfigByAssignedServers(input.globalSdkConfig, assignedUserKeys);

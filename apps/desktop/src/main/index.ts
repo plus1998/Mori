@@ -14013,7 +14013,7 @@ function acpRuntimeOrchestrationDeps(): import("./acp-runtime-run").AcpRuntimeOr
       const isAntigravity = acpAgentId === "antigravity";
       const prepared = await resolvePiSessionResourcesForThread(
         threadId, workspacePath, isAntigravity ? prompt : undefined,
-        { includeIntegratedWebSearch: isAntigravity, includeSkills: false, includeImageView: false },
+        { includeSkills: false, includeImageView: false },
       );
       if (isAntigravity) {
         const hub = prepared.mcpServers[MORI_MCP_HUB_SERVER];
@@ -14125,7 +14125,6 @@ function acpRuntimeOrchestrationDeps(): import("./acp-runtime-run").AcpRuntimeOr
         },
         getBrowserOpenApprovalMode: () => browserSettingsStore.get().openApprovalMode,
         getComputerUseActionApprovalMode: () => computerUseSettingsStore.get().actionApprovalMode,
-        getWebSearchApprovalMode: () => integratedWebSearchSettingsStore.get().approvalMode,
         getCwd: () =>
           activeRunRuntimeState.worktreePlan(threadId)?.worktreePath ||
           conversationStore.getThread(threadId)?.sdkCwd ||
@@ -15289,7 +15288,7 @@ async function resolvePiSessionResourcesForThread(
   threadId: string,
   workspacePath: string,
   prompt?: string,
-  { includeIntegratedWebSearch = false, includeSkills = true, includeImageView = true } = {},
+  { includeSkills = true, includeImageView = true } = {},
 ): Promise<{
   skillPaths: string[];
   browserSkillPath?: string;
@@ -15318,8 +15317,6 @@ async function resolvePiSessionResourcesForThread(
   const sessionAsrEnabled = integrationEnabled(hydrated?.runtimeConfig?.integrationsEnabled, "asr");
   const sessionTtsEnabled =
     ttsStore.getSettings().enabled && integrationEnabled(hydrated?.runtimeConfig?.integrationsEnabled, "tts");
-  const shouldInjectIntegratedWebSearch =
-    includeIntegratedWebSearch && integratedWebSearchSettingsStore.get().enabled;
 
   const [
     skillPaths,
@@ -15333,7 +15330,6 @@ async function resolvePiSessionResourcesForThread(
     htmlHostInject,
     wechatInject,
     schedulingInject,
-    webSearchInject,
     contextReferenceInject,
     modelManagementInject,
   ] = await Promise.all([
@@ -15362,9 +15358,6 @@ async function resolvePiSessionResourcesForThread(
       .then((capability) => (capability.available ? htmlHostGateway.resolveInjection(threadId) : undefined)),
     resolveThreadWechatInjection(threadId, prompt ?? ""),
     schedulingGateway.resolveInjection(threadId),
-    shouldInjectIntegratedWebSearch
-      ? integratedWebSearchGateway.resolveInjection({ threadId, sessionEnabled: true })
-      : Promise.resolve(undefined),
     contextReferenceGateway.resolveInjection(threadId),
     modelManagementGateway.resolveInjection(threadId),
   ]);
@@ -15439,13 +15432,6 @@ async function resolvePiSessionResourcesForThread(
   if (wechatInject.enabled && wechatInject.sdkEntry) {
     mcpSession.mcpServers[ECO_WECHAT_MCP_SERVER] = wechatInject.sdkEntry;
     if (wechatInject.promptAppend) mcpSession.appendSystemPrompt.push(wechatInject.promptAppend);
-  }
-  if (shouldInjectIntegratedWebSearch) {
-    if (!webSearchInject?.enabled || !webSearchInject.sdkEntry) {
-      throw new Error(`本会话已开启集成网络搜索，但不可用：${webSearchInject?.unavailableReason ?? "未知原因"}`);
-    }
-    mcpSession.mcpServers[ECO_WEB_SEARCH_MCP_SERVER] = webSearchInject.sdkEntry;
-    if (webSearchInject.promptAppend) mcpSession.appendSystemPrompt.push(webSearchInject.promptAppend);
   }
 
   mcpSession.mcpServers[CONTEXT_MCP_SERVER] = contextReferenceInject.sdkEntry;
