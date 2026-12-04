@@ -76,6 +76,7 @@ export const IPC_CHANNELS = {
   workspaceOpen: "workspace:open",
   workspaceOpenPath: "workspace:open-path",
   workspaceSyncProjectList: "workspace:sync-project-list",
+  workspaceGetProjectNames: "workspace:get-project-names",
   workspaceGetCurrent: "workspace:get-current",
   workspaceGetHomePath: "workspace:get-home-path",
   workspaceGetUserHomePath: "workspace:get-user-home-path",
@@ -1547,7 +1548,7 @@ export interface GitGetWorkspaceFileDiffRequest {
   path: string;
 }
 
-/** 图片类二进制文件的预览数据（惰性加载，随单文件 diff 返回）。 */
+/** 图片预览数据，随单文件 diff 惰性加载。 */
 export interface WorkspaceFileDiffImagePreview {
   mimeType: string;
   base64: string;
@@ -1565,7 +1566,7 @@ export interface WorkspaceFileDiffResult {
   status: WorkspaceDiffFileStatus;
   /** git 判定为二进制内容，patch 中不含文本行，review 视图需特殊渲染。 */
   binary: boolean;
-  /** 仅当 binary 为 true 且文件为受支持的图片类型时返回。 */
+  /** 支持的二进制图片或 SVG 可同时携带预览。 */
   imagePreview?: WorkspaceFileDiffImagePreview;
 }
 
@@ -2315,6 +2316,8 @@ export interface ThreadSummary {
   titleGenerating?: boolean;
   /** Derived from the saved composer draft; never persisted on the thread itself. */
   hasComposerDraft?: boolean;
+  /** Derived from the follow-up queue; independent of the thread run status. */
+  hasQueuedFollowUps?: boolean;
   /** Harness permanently selected for this thread after first run. */
   coreKind?: import("@eco/runtime/core-runtime").CoreKind;
   /** ACP agent under `coreKind: "acp"` (MVP: `"cursor"`). */
@@ -2779,6 +2782,7 @@ export interface ClarificationRequest {
   threadId: string;
   questions: ClarificationQuestion[];
   presentation?: "form";
+  declineOnDismiss?: boolean;
   contextMessage?: string;
   /**
    * Codex 0.153+ async user input: turn continues while Eco shows the panel.
@@ -3287,6 +3291,8 @@ export interface ThreadLiveEvent {
   threadPrompt?: string;
   /** Present when follow-up auto-drain pause state changes (or on failed/blocked). */
   followUpQueuePaused?: boolean;
+  /** Queue membership after the follow-up event was recorded. */
+  hasQueuedFollowUps?: boolean;
 }
 
 export interface ThreadApiErrorInfo {
@@ -3761,6 +3767,9 @@ export function isStorageCleanupRequest(
     action !== "clearCodexHomeCaches" &&
     action !== "clearClaudeSessions" &&
     action !== "clearPiAgent" &&
+    action !== "clearCursorSessions" &&
+    action !== "clearAntigravityCaches" &&
+    action !== "clearAntigravitySessions" &&
     action !== "clearOldConversations" &&
     action !== "clearAllConversations" &&
     action !== "vacuumDatabase"

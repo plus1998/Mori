@@ -26,6 +26,7 @@ function profile(
 
 const settings: ImageGenerationSettingsSnapshot = {
   enabled: true,
+  approvalMode: "always_ask",
   activeProfileId: "p1",
   apiKeyEncryptionAvailable: true,
   profiles: [
@@ -179,4 +180,33 @@ test.each(["chatgpt_web", "codex"] as const)("%s exposes the saved chat model an
     expect(markup).toContain("Refresh models");
     expect(markup).toContain("Fetched automatically once");
   }
+});
+
+test("renders approval mode selector with always_ask and always_allow options", () => {
+  const enMarkup = renderLocalized(
+    createElement(ImageGenerationSettingsPanel, {
+      settings: { ...settings, approvalMode: "always_allow" },
+      onChange: () => {},
+      onError: () => {},
+    }),
+    "en-US",
+  );
+  expect(enMarkup).toContain("Approval");
+  expect(enMarkup).toContain("Always ask");
+  expect(enMarkup).toContain("Always allow");
+  expect(enMarkup).toContain('data-option-value="always_allow" data-option-selected="true"');
+  expect(enMarkup).not.toMatch(/[\u3400-\u9fff]/u);
+
+  const zhMarkup = renderLocalized(
+    createElement(ImageGenerationSettingsPanel, {
+      settings: { ...settings, approvalMode: "always_ask" },
+      onChange: () => {},
+      onError: () => {},
+    }),
+    "zh-CN",
+  );
+  expect(zhMarkup).toContain("审批");
+  expect(zhMarkup).toContain("始终询问");
+  expect(zhMarkup).toContain("始终允许");
+  expect(zhMarkup).toContain('data-option-value="always_ask" data-option-selected="true"');
 });

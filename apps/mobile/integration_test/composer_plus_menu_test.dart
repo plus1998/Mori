@@ -4,7 +4,6 @@ import 'package:eco_mobile/core/models/thread_models.dart';
 import 'package:eco_mobile/core/theme/eco_icons.dart';
 import 'package:eco_mobile/core/theme/eco_theme.dart';
 import 'package:eco_mobile/features/composer/session_composer.dart';
-import 'package:eco_mobile/features/composer/composer_plus_menu.dart';
 import 'package:eco_mobile/features/composer/ios_composer_send_button.dart';
 import 'package:eco_mobile/features/scheduling/schedule_editor.dart';
 import 'package:eco_mobile/features/threads/thread_providers.dart';
@@ -76,29 +75,18 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('Harness changes from plus menu and stays out of model popup', (
-    tester,
-  ) async {
+  testWidgets('Harness changes from the model popup', (tester) async {
     await tester.pumpWidget(const _ComposerApp(dark: false));
     await tester.pumpAndSettle();
     await tester.tap(find.text('5.6 Sol'));
     await tester.pumpAndSettle();
-    expect(find.text('Harness'), findsNothing);
-    await tester.tapAt(const Offset(20, 100));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byIcon(EcoIcons.add));
-    await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('Harness'));
-    expect(find.text('Claude Code'), findsOneWidget);
-    await tester.tap(find.text('Harness'));
-    await tester.pumpAndSettle();
+    expect(find.text('Harness'), findsOneWidget);
+    expect(find.text('Claude'), findsOneWidget);
     await tester.tap(find.text('Codex'));
     await tester.pumpAndSettle();
-    expect(find.byType(ComposerPlusMenuPanel), findsNothing);
-    await tester.tap(find.byIcon(EcoIcons.add));
-    await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('Harness'));
+    expect(find.text('Harness'), findsOneWidget);
     expect(find.text('Codex'), findsOneWidget);
+    expect(find.text('ChatGPT Login'), findsOneWidget);
     await screenshot('composer-harness-menu');
   });
 
@@ -301,7 +289,10 @@ class _ComposerAppState extends State<_ComposerApp> {
             isRunning: widget.running,
             followUpMode: widget.running,
             coreKind: coreKind,
-            onCoreKindChanged: (value) => setState(() => coreKind = value),
+            onHarnessChanged: (value, _) async {
+              setState(() => coreKind = value);
+              return config;
+            },
             hasActivity: false,
             onPickImage: () {},
             onRemoveAttachment: (_) {},

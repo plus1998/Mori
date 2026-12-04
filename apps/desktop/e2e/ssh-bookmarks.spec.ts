@@ -62,8 +62,37 @@ test("SSH bookmarks CRUD in Electron task panel", async ({ ecoPage: page }) => {
   expect(persisted?.authType).toBe("password");
   expect(persisted?.hasPassword).toBe(true);
 
-  await row.locator(".ssh-bookmarks-icon-btn").first().click();
+  await row.hover();
+  await row.getByRole("button", { name: /编辑|Edit/ }).click();
   await page.locator(".ssh-bookmarks-dialog").waitFor({ state: "visible", timeout: 10_000 });
+
+  const copiedCommands: string[] = [];
+  await page.exposeFunction("captureCopiedSshCommand", (command: string) => {
+    copiedCommands.push(command);
+  });
+  await page.evaluate(() => {
+    Object.defineProperty(navigator.clipboard, "writeText", {
+      value: Reflect.get(window, "captureCopiedSshCommand"),
+    });
+  });
+  const copyButton = page.locator(".ssh-bookmarks-copy-btn");
+  await copyButton.click();
+  await expect.poll(() => copiedCommands).toEqual(["ssh e2e-user@127.0.0.1 -p 2222"]);
+  await expect(copyButton).toHaveText(/连接串已复制|SSH command copied/);
+
+  await fields.nth(1).fill("");
+  await expect(copyButton).toBeDisabled();
+  await fields.nth(1).fill("127.0.0.1");
+  await fields.nth(2).fill("22");
+  await copyButton.click();
+  await expect.poll(() => copiedCommands.at(-1)).toBe("ssh e2e-user@127.0.0.1 -p 22");
+  const savedPort = await page.evaluate(async (name) => {
+    const bookmarks = await window.eco.getSshBookmarks();
+    return bookmarks.find((item) => item.name === name)?.port;
+  }, bookmarkName);
+  expect(savedPort).toBe(2222);
+
+  await fields.nth(2).fill("2222");
   await fields.nth(0).fill(`${bookmarkName} Updated`);
   await page.locator(".ssh-bookmarks-dialog .settings-modal-confirm").click();
   await page.locator(".ssh-bookmarks-dialog").waitFor({ state: "hidden", timeout: 10_000 });
@@ -71,6 +100,7 @@ test("SSH bookmarks CRUD in Electron task panel", async ({ ecoPage: page }) => {
   const updatedRow = page.locator(".ssh-bookmarks-row").filter({ hasText: `${bookmarkName} Updated` });
   await expect(updatedRow).toHaveCount(1);
 
+  await updatedRow.hover();
   await updatedRow.locator(".ssh-bookmarks-remove").click();
   await expect(page.locator(".ssh-bookmarks-row").filter({ hasText: bookmarkName })).toHaveCount(0);
 

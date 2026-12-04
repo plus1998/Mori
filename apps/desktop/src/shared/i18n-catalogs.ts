@@ -42,12 +42,14 @@ export const i18nCatalogs = {
       "moriUi.moriAssistant.manageAccounts": "管理账号",
       "moriUi.moriAssistant.accountRotation": "额度耗尽时，按勾选顺序切换助手账号",
       "moriUi.moriAssistant.preferences": "对话偏好",
+      "moriUi.moriAssistant.appearanceTab": "外观",
+      "moriUi.moriAssistant.preferencesTab": "偏好",
       "moriUi.moriAssistant.model": "模型",
       "moriUi.moriAssistant.reasoning": "思考强度",
       "moriUi.moriAssistant.reasoningLow": "低 · 更快响应",
       "moriUi.moriAssistant.reasoningMedium": "中 · 均衡",
       "moriUi.moriAssistant.reasoningHigh": "高 · 深入思考",
-      "moriUi.moriAssistant.workspaceHint": "Mori 使用独立工作区。安排工作任务时，会为任务选择对应的项目。",
+      "moriUi.moriAssistant.workspaceGitRemote": "工作区 Git 仓库地址",
       "moriUi.moriAssistant.nameAndInstructions": "名称与助手指令",
       "moriUi.moriAssistant.name": "助手名称",
       "moriUi.moriAssistant.instructions": "助手指令",
@@ -247,6 +249,7 @@ export const i18nCatalogs = {
       "readAloud.system": "系统语音",
       "readAloud.voice": "音色",
       "readAloud.voiceHint": "填写服务商支持的音色 ID",
+      "readAloud.doubao3VoiceHint": "请为豆包 TTS 3.0 重新选择音色。",
       "readAloud.style": "风格",
       "readAloud.styleRelaxed": "慵懒随意",
       "readAloud.styleClear": "清晰平稳",
@@ -558,6 +561,7 @@ export const i18nCatalogs = {
       "nav.searchSessions": "会话",
       "nav.searchDrafts": "草稿",
       "nav.searchRunning": "运行中",
+      "nav.searchQueued": "排队",
       "nav.todos": "待办",
       "nav.websites": "网站",
       "nav.sshBookmarks": "SSH 书签",
@@ -614,6 +618,8 @@ export const i18nCatalogs = {
       "settings.storage.category.claudeSessions": "Claude 会话",
       "settings.storage.category.codexHome": "Codex 数据",
       "settings.storage.category.piAgent": "PI 会话",
+      "settings.storage.category.cursorSessions": "Cursor 会话",
+      "settings.storage.category.antigravityData": "Antigravity 数据",
       "settings.storage.category.otherUserData": "其他",
       "settings.storage.cleanup": "清理",
       "settings.storage.cleanupSubtitle": "只清数据，不会改设置。",
@@ -634,6 +640,8 @@ export const i18nCatalogs = {
       "settings.storage.clearOrphanClaudeHint": "只清 Mori 工作区遗留的 JSONL，不动 Claude Code 其它项目。",
       "settings.storage.clearOrphanPi": "孤立 PI 会话",
       "settings.storage.clearOrphanPiHint": "清掉已删除对话留下的 pi-agent 目录。",
+      "settings.storage.clearOrphanCursor": "孤立 Cursor 会话",
+      "settings.storage.clearOrphanCursorHint": "清理 ~/.cursor/acp-sessions 中无对应 Mori 对话的会话目录。",
       "settings.storage.clearAllClaude": "全部 Claude 会话",
       "settings.storage.clearAllClaudeHint": "清空 ~/.claude/projects 与 file-history（含 CLI）。",
       "settings.storage.confirmClearAllClaude": "确定清空全部 Claude 会话文件？也会影响 Claude Code 终端。",
@@ -641,8 +649,21 @@ export const i18nCatalogs = {
       "settings.storage.clearAllPiHint":
         "删除所有 PI 对话，并清空 userData/pi-agent（JSONL、私有 Skills、凭证缓存）。",
       "settings.storage.confirmClearAllPi": "确定删除全部 PI 对话？侧边栏里的 PI 会话会一起消失，不可恢复。",
+      "settings.storage.clearAllCursor": "全部 Cursor 会话",
+      "settings.storage.clearAllCursorHint":
+        "删除所有 Cursor 对话，并清空 ~/.cursor/acp-sessions（含外部 Cursor ACP 会话）。",
+      "settings.storage.confirmClearAllCursor":
+        "确定删除全部 Cursor 对话并清空 ~/.cursor/acp-sessions？侧边栏里的 Cursor 对话会一起消失，不可恢复。",
+      "settings.storage.clearAllAntigravity": "全部 Antigravity 会话",
+      "settings.storage.clearAllAntigravityHint":
+        "删除所有 Antigravity 对话及其原生会话历史，保留账号配置与登录状态。",
+      "settings.storage.confirmClearAllAntigravity":
+        "确定删除全部 Antigravity 对话？侧边栏里的 Antigravity 对话会一起消失，不可恢复。",
       "settings.storage.clearCodexCaches": "Codex 缓存",
       "settings.storage.clearCodexCachesHint": "清临时缓存，不影响配置。",
+      "settings.storage.clearAntigravityCaches": "Antigravity 缓存与残留",
+      "settings.storage.clearAntigravityCachesHint":
+        "清理运行日志、模型/配额缓存及已退出账号的旧 CLI 归档，不影响当前登录与对话。",
       "settings.storage.clearConversations": "全部对话",
       "settings.storage.clearConversationsHint": "删除所有对话，设置会保留。",
       "settings.storage.confirmClearConversations": "确定删除全部对话？不可恢复。",
@@ -819,7 +840,7 @@ export const i18nCatalogs = {
       "settings.defaultAgent.cursorEnableFirst": "先开启并完成配置检查，才能选为默认。",
       "settings.defaultAgent.cursorReady": "配置正常",
       "settings.defaultAgent.claudeDescription":
-        "Claude Code 是 Agent 编程工具，能阅读代码库、编辑文件、运行命令，并接入你的开发工具。",
+        "Claude Code 是 Anthropic 推出的代理型终端 AI 编程工具，能自主读写代码、执行命令完成开发任务。",
       "settings.defaultAgent.codexDescription": "ChatGPT 中的 Codex 是 Agent 编程的指挥中心。",
       "settings.defaultAgent.piDescription": "Pi 是一套极简的 Harness。",
       "settings.defaultAgent.cursorDescription": "Cursor 是 Agent 编程助手，能理解项目代码并协助编写与修改。",
@@ -994,11 +1015,11 @@ export const i18nCatalogs = {
       "settings.tts.providerGemini": "Gemini 原生 (Interactions)",
       "settings.tts.providerOpenAiCompatible": "OpenAI 兼容 (OpenRouter / 其他)",
       "settings.tts.providerOpenAiCompatibleShort": "OpenAI 兼容",
-      "settings.tts.providerDoubao": "豆包 (Doubao TTS 2.0)",
+      "settings.tts.providerDoubao": "豆包语音 (Doubao TTS)",
       "settings.tts.providerDoubaoShort": "豆包",
       "settings.tts.model": "模型",
       "settings.tts.doubaoModelHint":
-        "豆包填写资源 ID：seed-tts-2.0（合成 2.0）、seed-tts-1.0（合成 1.0）或 seed-icl-2.0（声音复刻 2.0）。",
+        "3.0 使用 doubao-seed-tts-3.0 和 3.0 音色。1.0、2.0 和声音复刻 2.0 使用各自的资源 ID。",
       "settings.tts.keyConfigured": "已配置；留空则保持不变",
       "settings.tts.activate": "设为启用",
       "settings.tts.saving": "保存中…",
@@ -1026,7 +1047,11 @@ export const i18nCatalogs = {
       "settings.imageGeneration.pageDesc":
         "配置创意绘画服务商或 ChatGPT Login 账号，可在工具面板直接绘画，也可由 Agent 调用。",
       "settings.imageGeneration.masterTitle": "启用创意绘画",
-      "settings.imageGeneration.masterHint": "使用所选来源生成或编辑图片；Agent 调用仍需确认",
+      "settings.imageGeneration.masterHint": "使用所选来源生成或编辑图片；可在下方设置 Agent 调用审批方式",
+      "settings.imageGeneration.approvalMode": "审批",
+      "settings.imageGeneration.approvalModeHint": "选择 Agent 生成或编辑图片前是否请求批准。",
+      "settings.imageGeneration.approvalMode.always_ask": "始终询问",
+      "settings.imageGeneration.approvalMode.always_allow": "始终允许",
       "settings.imageGeneration.encryptionUnavailable": "系统安全存储不可用，无法保存或读取 API Key。",
       "settings.imageGeneration.profiles": "服务商配置",
       "settings.imageGeneration.addProfile": "添加配置",
@@ -2413,6 +2438,7 @@ export const i18nCatalogs = {
       "workspace.diff.discardFile": "撤掉 {{path}}",
       "workspace.diff.discardFileTitle": "放弃此文件的修改",
       "workspace.diff.discardChanges": "丢弃改动",
+      "workspace.diff.confirmDiscardPath": "确定丢弃 {{path}} 的未提交变更吗？此操作不可撤销。",
       "workspace.diff.fileMenuLabel": "文件操作",
       "workspace.diff.openContainingFolder": "打开所在文件夹",
       "workspace.diff.deleteFile": "删除文件",
@@ -2437,6 +2463,8 @@ export const i18nCatalogs = {
       "workspace.diff.unmodifiedLines": "$ 行未修改",
       "workspace.diff.layout": "代码对比布局",
       "workspace.diff.binaryFile": "二进制文件，无法显示文本 diff",
+      "workspace.diff.svgMode": "SVG 查看模式",
+      "workspace.diff.codeMode": "代码",
       "workspace.diff.imageFromHead": "当前文件已删除，显示的是 HEAD 中的版本",
       "workspace.diff.folderChanges": "文件夹变更",
       "workspace.diff.folderChangesHint": "选择左侧文件查看具体 diff",
@@ -3309,6 +3337,9 @@ export const i18nCatalogs = {
       "app.sshBookmarks.subtitle": "保存常用 SSH 连接，点击即可在终端打开。",
       "app.sshBookmarks.add": "添加书签",
       "app.sshBookmarks.edit": "编辑书签",
+      "app.sshBookmarks.copyConnection": "复制连接串",
+      "app.sshBookmarks.connectionCopied": "连接串已复制",
+      "app.sshBookmarks.copyConnectionFailed": "复制失败，重试",
       "app.sshBookmarks.cancel": "取消",
       "app.sshBookmarks.save": "保存",
       "app.sshBookmarks.saving": "保存中…",
@@ -4196,12 +4227,14 @@ export const i18nCatalogs = {
       "moriUi.moriAssistant.manageAccounts": "Manage accounts",
       "moriUi.moriAssistant.accountRotation": "Switch assistant accounts in selection order when quota runs out",
       "moriUi.moriAssistant.preferences": "Conversation preferences",
+      "moriUi.moriAssistant.appearanceTab": "Appearance",
+      "moriUi.moriAssistant.preferencesTab": "Preferences",
       "moriUi.moriAssistant.model": "Model",
       "moriUi.moriAssistant.reasoning": "Reasoning effort",
       "moriUi.moriAssistant.reasoningLow": "Low · Faster responses",
       "moriUi.moriAssistant.reasoningMedium": "Medium · Balanced",
       "moriUi.moriAssistant.reasoningHigh": "High · Deeper reasoning",
-      "moriUi.moriAssistant.workspaceHint": "Mori uses its own workspace and selects the relevant project when arranging work tasks.",
+      "moriUi.moriAssistant.workspaceGitRemote": "Workspace Git repository URL",
       "moriUi.moriAssistant.nameAndInstructions": "Name and assistant instructions",
       "moriUi.moriAssistant.name": "Assistant name",
       "moriUi.moriAssistant.instructions": "Assistant instructions",
@@ -4401,6 +4434,7 @@ export const i18nCatalogs = {
       "readAloud.system": "System TTS",
       "readAloud.voice": "Voice",
       "readAloud.voiceHint": "Enter a voice ID supported by your provider",
+      "readAloud.doubao3VoiceHint": "Choose a voice for Doubao TTS 3.0.",
       "readAloud.style": "Style",
       "readAloud.styleRelaxed": "Relaxed conversation",
       "readAloud.styleClear": "Clear and steady",
@@ -4715,6 +4749,7 @@ export const i18nCatalogs = {
       "nav.searchSessions": "Sessions",
       "nav.searchDrafts": "Drafts",
       "nav.searchRunning": "Running",
+      "nav.searchQueued": "Queued",
       "nav.todos": "Todos",
       "nav.websites": "Websites",
       "nav.sshBookmarks": "SSH bookmarks",
@@ -4771,6 +4806,8 @@ export const i18nCatalogs = {
       "settings.storage.category.claudeSessions": "Claude sessions",
       "settings.storage.category.codexHome": "Codex data",
       "settings.storage.category.piAgent": "PI sessions",
+      "settings.storage.category.cursorSessions": "Cursor sessions",
+      "settings.storage.category.antigravityData": "Antigravity data",
       "settings.storage.category.otherUserData": "Other",
       "settings.storage.cleanup": "Clean up",
       "settings.storage.cleanupSubtitle": "Only deletes data. Settings stay.",
@@ -4793,6 +4830,9 @@ export const i18nCatalogs = {
         "Only Mori worktree JSONL leftovers. Leaves other Claude Code projects.",
       "settings.storage.clearOrphanPi": "Orphan PI sessions",
       "settings.storage.clearOrphanPiHint": "Remove pi-agent dirs left by deleted chats.",
+      "settings.storage.clearOrphanCursor": "Orphan Cursor sessions",
+      "settings.storage.clearOrphanCursorHint":
+        "Remove ~/.cursor/acp-sessions dirs not linked to any Mori chat.",
       "settings.storage.clearAllClaude": "All Claude sessions",
       "settings.storage.clearAllClaudeHint": "Clear ~/.claude/projects and file-history (includes CLI).",
       "settings.storage.confirmClearAllClaude":
@@ -4802,8 +4842,21 @@ export const i18nCatalogs = {
         "Delete every PI chat and clear userData/pi-agent (JSONL, private skills, credential cache).",
       "settings.storage.confirmClearAllPi":
         "Delete all PI chats? PI conversations disappear from the sidebar and cannot be undone.",
+      "settings.storage.clearAllCursor": "All Cursor sessions",
+      "settings.storage.clearAllCursorHint":
+        "Delete every Cursor chat and clear ~/.cursor/acp-sessions (includes external ACP sessions).",
+      "settings.storage.confirmClearAllCursor":
+        "Delete all Cursor chats and clear ~/.cursor/acp-sessions? Cursor conversations disappear from the sidebar and cannot be undone.",
+      "settings.storage.clearAllAntigravity": "All Antigravity sessions",
+      "settings.storage.clearAllAntigravityHint":
+        "Delete every Antigravity chat and its native CLI history. Account profiles and sign-ins stay.",
+      "settings.storage.confirmClearAllAntigravity":
+        "Delete all Antigravity chats? Antigravity conversations disappear from the sidebar and cannot be undone.",
       "settings.storage.clearCodexCaches": "Codex cache",
       "settings.storage.clearCodexCachesHint": "Clear temp cache. Config stays.",
+      "settings.storage.clearAntigravityCaches": "Antigravity cache & leftovers",
+      "settings.storage.clearAntigravityCachesHint":
+        "Clear AGY logs, model/quota caches, and signed-out CLI archives. Active sign-ins and chats stay.",
       "settings.storage.clearConversations": "All chats",
       "settings.storage.clearConversationsHint": "Delete every chat. Settings stay.",
       "settings.storage.confirmClearConversations": "Delete all chats? This can’t be undone.",
@@ -4991,7 +5044,7 @@ export const i18nCatalogs = {
         "Enable and pass the configuration check before choosing it as default.",
       "settings.defaultAgent.cursorReady": "Ready",
       "settings.defaultAgent.claudeDescription":
-        "Claude Code is an agentic coding tool that reads your codebase, edits files, runs commands, and integrates with your development tools.",
+        "Claude Code is Anthropic’s terminal-based AI coding agent. It can read and edit code and run commands to complete development tasks.",
       "settings.defaultAgent.codexDescription": "Codex in ChatGPT is a command center for agentic coding.",
       "settings.defaultAgent.piDescription": "Pi is a minimal Harness.",
       "settings.defaultAgent.cursorDescription":
@@ -5173,11 +5226,11 @@ export const i18nCatalogs = {
       "settings.tts.providerGemini": "Gemini native (Interactions)",
       "settings.tts.providerOpenAiCompatible": "OpenAI compatible (OpenRouter / other)",
       "settings.tts.providerOpenAiCompatibleShort": "OpenAI compatible",
-      "settings.tts.providerDoubao": "Doubao (Doubao TTS 2.0)",
+      "settings.tts.providerDoubao": "Doubao TTS",
       "settings.tts.providerDoubaoShort": "Doubao",
       "settings.tts.model": "Model",
       "settings.tts.doubaoModelHint":
-        "For Doubao, enter a resource ID: seed-tts-2.0 (Speech Synthesis 2.0), seed-tts-1.0 (Speech Synthesis 1.0), or seed-icl-2.0 (Voice Clone 2.0).",
+        "For TTS 3.0, use doubao-seed-tts-3.0 with a 3.0 voice. TTS 1.0, TTS 2.0, and Voice Clone 2.0 use their own resource IDs.",
       "settings.tts.keyConfigured": "Configured; leave blank to keep it",
       "settings.tts.activate": "Set active",
       "settings.tts.saving": "Saving…",
@@ -5206,7 +5259,12 @@ export const i18nCatalogs = {
         "Configure Creative Drawing providers or ChatGPT Login accounts for direct use in the tool panel or through agents.",
       "settings.imageGeneration.masterTitle": "Enable Creative Drawing",
       "settings.imageGeneration.masterHint":
-        "Generate or edit images with the selected source. Agent calls still require confirmation.",
+        "Generate or edit images with the selected source. Configure agent call approval below.",
+      "settings.imageGeneration.approvalMode": "Approval",
+      "settings.imageGeneration.approvalModeHint":
+        "Choose whether the agent must ask before generating or editing images.",
+      "settings.imageGeneration.approvalMode.always_ask": "Always ask",
+      "settings.imageGeneration.approvalMode.always_allow": "Always allow",
       "settings.imageGeneration.encryptionUnavailable":
         "Secure system storage is unavailable, so API keys cannot be saved or read.",
       "settings.imageGeneration.profiles": "Provider profiles",
@@ -6654,6 +6712,7 @@ export const i18nCatalogs = {
       "workspace.diff.discardFile": "Discard {{path}}",
       "workspace.diff.discardFileTitle": "Discard this file",
       "workspace.diff.discardChanges": "Discard changes",
+      "workspace.diff.confirmDiscardPath": "Discard uncommitted changes to {{path}}? This cannot be undone.",
       "workspace.diff.fileMenuLabel": "File actions",
       "workspace.diff.openContainingFolder": "Open containing folder",
       "workspace.diff.deleteFile": "Delete file",
@@ -6678,6 +6737,8 @@ export const i18nCatalogs = {
       "workspace.diff.unmodifiedLines": "$ unmodified lines",
       "workspace.diff.layout": "Code comparison layout",
       "workspace.diff.binaryFile": "Binary file — no textual diff available",
+      "workspace.diff.svgMode": "SVG view mode",
+      "workspace.diff.codeMode": "Code",
       "workspace.diff.imageFromHead": "File deleted — showing the HEAD version",
       "workspace.diff.folderChanges": "Folder changes",
       "workspace.diff.folderChangesHint": "Select a file on the left to view its diff",
@@ -7573,6 +7634,9 @@ export const i18nCatalogs = {
       "app.sshBookmarks.subtitle": "Save SSH connections and open them in the terminal with one click.",
       "app.sshBookmarks.add": "Add bookmark",
       "app.sshBookmarks.edit": "Edit bookmark",
+      "app.sshBookmarks.copyConnection": "Copy SSH command",
+      "app.sshBookmarks.connectionCopied": "SSH command copied",
+      "app.sshBookmarks.copyConnectionFailed": "Copy failed, retry",
       "app.sshBookmarks.cancel": "Cancel",
       "app.sshBookmarks.save": "Save",
       "app.sshBookmarks.saving": "Saving…",
@@ -8653,7 +8717,8 @@ export function expectedIpcErrorKey(message: string): I18nKey | undefined {
   if (message === "排队的后续消息缺少可发送内容。") {
     return "native.error.followUpContentMissing";
   }
-  if (message === "Cursor ACP 未声明图片输入能力，无法发送附件。") {
+  if (message === "当前 ACP Agent 未声明图片输入能力，无法发送附件。" ||
+      message === "Cursor ACP 未声明图片输入能力，无法发送附件。") {
     return "native.acpImageCapabilityMissing";
   }
   if (message === "ACP 图片附件无效：缺少 data 或 mimeType 不受支持。") {

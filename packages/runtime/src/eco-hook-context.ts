@@ -139,6 +139,12 @@ export interface EcoHookContext {
    * even under permissionMode bypassPermissions.
    */
   resolveWebSearchApprovalMode?: () => "always_allow" | "always_ask";
+  /**
+   * Creative Drawing: whether mori_image_generation / create_image must ask the user first.
+   * When `always_ask`, PreToolUse returns ask so canUseTool shows the approval card
+   * even under permissionMode bypassPermissions.
+   */
+  resolveImageGenerationApprovalMode?: () => "always_allow" | "always_ask";
   workspacePath?: string;
   implicitReadAllowRoots?: readonly string[];
   /** In-memory planning transcript buffer (updated as SDK stream events arrive). */

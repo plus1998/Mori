@@ -220,6 +220,9 @@ test("Agent reads paginated Unicode text and exports original images as local pa
   if (process.platform !== "win32") expect(fs.statSync(exportedPath).mode & 0o777).toBe(0o600);
   expect(read.content[1]?.type).toBe("text");
   expect(read.content[1]?.text).toContain("mori_image_view:view_image");
+  const native = todos.invoke("a", "read_todo", { todoId: todo.id, includeImages: true }, true);
+  expect(json(native).images).toEqual([{ imageId: "image-1", mediaType: "image/png" }]);
+  expect(native.content?.[1]).toEqual({ type: "image", mimeType: "image/png", data });
   // Repeat reads reuse the same content-addressed file.
   expect(json(todos.invoke("a", "read_todo", { todoId: todo.id, includeImages: true })).images[0]?.path).toBe(
     exportedPath,

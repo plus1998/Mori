@@ -10,6 +10,7 @@ import {
 import { useTranslation } from "react-i18next";
 import {
   CLARIFICATION_CUSTOM_OPTION_LABEL,
+  isClarificationOptionalTextOnly,
   isClarificationQuestionReady,
   resolveClarificationQuestionAnswer,
 } from "../shared/clarification";
@@ -19,7 +20,6 @@ import type {
   ClarificationQuestionOption,
   ClarificationRequest,
 } from "../shared/ipc";
-import { ClarificationFormPanel } from "./ClarificationFormPanel";
 
 interface ClarificationPanelProps {
   request: ClarificationRequest;
@@ -29,6 +29,7 @@ interface ClarificationPanelProps {
   onDismiss: () => void;
 }
 
+const RECOMMENDED_LABEL_PREFIX = /^\s*(?:\(Recommended\)|（Recommended）|（推荐）)\s*/i;
 const RECOMMENDED_LABEL_SUFFIX = /\s*(?:\(Recommended\)|（Recommended）|（推荐）)$/i;
 // Fallback control labels for legacy multi-select payloads that predate `option.kind`.
 const LEGACY_EXCLUSIVE_MULTI_SELECT_LABELS = new Set(["跳过此项", "提交空列表"]);
@@ -47,11 +48,18 @@ function isExclusiveMultiSelectOption(
 }
 
 function isRecommendedOption(option: { label: string; recommended?: boolean }): boolean {
-  return option.recommended === true || RECOMMENDED_LABEL_SUFFIX.test(option.label);
+  return (
+    option.recommended === true ||
+    RECOMMENDED_LABEL_PREFIX.test(option.label) ||
+    RECOMMENDED_LABEL_SUFFIX.test(option.label)
+  );
 }
 
 function formatOptionLabel(label: string): string {
-  return label.replace(RECOMMENDED_LABEL_SUFFIX, "").trim();
+  const withoutPrefix = label.replace(RECOMMENDED_LABEL_PREFIX, "").trim();
+  const base = withoutPrefix || label.trim();
+  const withoutSuffix = base.replace(RECOMMENDED_LABEL_SUFFIX, "").trim();
+  return withoutSuffix || base;
 }
 
 function isQuestionReady(question: ClarificationQuestion, selection: string[], customText: string): boolean {
@@ -64,6 +72,7 @@ function isQuestionReady(question: ClarificationQuestion, selection: string[], c
     customText,
     question.preserveCustomText === true,
     question.allowCustom !== false,
+    question,
   );
 }
 
@@ -76,7 +85,12 @@ export function buildClarificationAnswers(
   const resolvedSelections = request.questions.map((question, index) => {
     const selected = [...(selections[index] ?? [])];
     const allowCustom = question.allowCustom !== false;
-    if (allowCustom && selected.includes(CLARIFICATION_CUSTOM_OPTION_LABEL)) {
+    const customText = customTexts[index] ?? "";
+    const optionalTextOnlyBlank =
+      isClarificationOptionalTextOnly(question) &&
+      selected.includes(CLARIFICATION_CUSTOM_OPTION_LABEL) &&
+      customText.length === 0;
+    if (allowCustom && selected.includes(CLARIFICATION_CUSTOM_OPTION_LABEL) && !optionalTextOnlyBlank) {
       customInputIndices.push(index);
     }
     const allowedSelection = allowCustom
@@ -84,9 +98,10 @@ export function buildClarificationAnswers(
       : selected.filter((label) => label !== CLARIFICATION_CUSTOM_OPTION_LABEL);
     return resolveClarificationQuestionAnswer(
       allowedSelection,
-      customTexts[index] ?? "",
+      customText,
       question.preserveCustomText === true,
       allowCustom,
+      question,
     );
   });
   return {
@@ -101,23 +116,19 @@ export function nextClarificationMultiSelection(
   optionLabel: string,
   options?: readonly ClarificationQuestionOption[],
 ): string[] {
+  const withoutCustom = selected.filter((label) => label !== CLARIFICATION_CUSTOM_OPTION_LABEL);
   if (isExclusiveMultiSelectOption(optionLabel, options)) {
-    return selected.includes(optionLabel) ? selected.filter((label) => label !== optionLabel) : [optionLabel];
+    return withoutCustom.includes(optionLabel)
+      ? withoutCustom.filter((label) => label !== optionLabel)
+      : [optionLabel];
   }
-  const regularSelections = selected.filter((label) => !isExclusiveMultiSelectOption(label, options));
+  const regularSelections = withoutCustom.filter((label) => !isExclusiveMultiSelectOption(label, options));
   return regularSelections.includes(optionLabel)
     ? regularSelections.filter((label) => label !== optionLabel)
     : [...regularSelections, optionLabel];
 }
 
-export function ClarificationPanel(props: ClarificationPanelProps) {
-  if (props.request.presentation === "form") {
-    return <ClarificationFormPanel {...props} />;
-  }
-  return <LegacyClarificationPanel {...props} />;
-}
-
-function LegacyClarificationPanel({
+export function ClarificationPanel({
   request,
   busy,
   variant = "feed",
@@ -181,8 +192,16 @@ function LegacyClarificationPanel({
   const currentSelection = selections[questionIndex] ?? [];
   const currentCustomText = customTexts[questionIndex] ?? "";
   const questionReady = question ? isQuestionReady(question, currentSelection, currentCustomText) : false;
+  const allQuestionsReady = request.questions.every((item, index) =>
+    isQuestionReady(item, selections[index] ?? [], customTexts[index] ?? ""),
+  );
   const showCustomInput =
     question?.allowCustom !== false && currentSelection.includes(CLARIFICATION_CUSTOM_OPTION_LABEL);
+  const optionalTextOnly = isClarificationOptionalTextOnly(question);
+  const customTextConstraints = question?.form?.text;
+  const customTextLength = [...currentCustomText].length;
+  const customTextOverLimit =
+    customTextConstraints?.maxLength !== undefined && customTextLength > customTextConstraints.maxLength;
 
   // Reset the highlighted option for each new question, even when the same index is recommended.
   // biome-ignore lint/correctness/useExhaustiveDependencies: The option set changes with questionIndex.
@@ -222,7 +241,12 @@ function LegacyClarificationPanel({
       return;
     }
     if (questionIndex >= total - 1) {
-      submitAll(selectionRows, customTextsRef.current);
+      const readyToSubmit = request.questions.every((item, index) =>
+        isQuestionReady(item, selectionRows[index] ?? [], customTextsRef.current[index] ?? ""),
+      );
+      if (readyToSubmit) {
+        submitAll(selectionRows, customTextsRef.current);
+      }
       return;
     }
     setQuestionIndex((index) => index + 1);
@@ -238,9 +262,7 @@ function LegacyClarificationPanel({
       if (question.multiSelect) {
         const row = next[questionIndex] ?? [];
         if (optionLabel === CLARIFICATION_CUSTOM_OPTION_LABEL) {
-          next[questionIndex] = row.includes(optionLabel)
-            ? row.filter((item) => item !== optionLabel)
-            : [...row.filter((item) => item !== CLARIFICATION_CUSTOM_OPTION_LABEL), optionLabel];
+          next[questionIndex] = row.includes(optionLabel) ? [] : [optionLabel];
         } else {
           next[questionIndex] = nextClarificationMultiSelection(row, optionLabel, question.options);
         }
@@ -259,7 +281,9 @@ function LegacyClarificationPanel({
       return;
     }
     if (questionIndex >= total - 1) {
-      submitAll();
+      if (allQuestionsReady) {
+        submitAll();
+      }
       return;
     }
     setQuestionIndex((index) => index + 1);
@@ -278,7 +302,12 @@ function LegacyClarificationPanel({
       return;
     }
     if (questionIndex >= total - 1) {
-      submitAll(selectionsRef.current, customTextsRef.current);
+      const readyToSubmit = request.questions.every((item, index) =>
+        isQuestionReady(item, selectionsRef.current[index] ?? [], customTextsRef.current[index] ?? ""),
+      );
+      if (readyToSubmit) {
+        submitAll(selectionsRef.current, customTextsRef.current);
+      }
       return;
     }
     setQuestionIndex((index) => index + 1);
@@ -286,12 +315,13 @@ function LegacyClarificationPanel({
 
   const isLastQuestion = questionIndex >= total - 1;
   const docked = variant === "dock";
-  const showConfirmFooter = Boolean(question?.multiSelect && isLastQuestion);
-  const showMultiSelectContinue = Boolean(question?.multiSelect && !isLastQuestion);
-  const showBusyFooter = Boolean(busy && isLastQuestion && !question?.multiSelect);
+  const needsExplicitConfirm = Boolean(question?.multiSelect || showCustomInput);
+  const showConfirmFooter = Boolean(needsExplicitConfirm && isLastQuestion);
+  const showStepContinueFooter = Boolean(needsExplicitConfirm && !isLastQuestion);
+  const showBusyFooter = Boolean(busy && isLastQuestion && !needsExplicitConfirm);
 
   function handlePanelKeyDown(event: ReactKeyboardEvent<HTMLElement>) {
-    if (event.key === "Escape" && !busy) {
+    if (event.key === "Escape" && !event.nativeEvent.isComposing && !busy) {
       event.preventDefault();
       onDismiss();
     }
@@ -324,10 +354,22 @@ function LegacyClarificationPanel({
     return null;
   }
 
+  const formattedQuestionTitle = question.question.replace(
+    /^Other(?=\n|$)/u,
+    t("approval.clarification.supplementalDetails"),
+  );
+  const customInputLabel =
+    customTextConstraints?.label && customTextConstraints.label.toLowerCase() !== "other"
+      ? customTextConstraints.label
+      : t("approval.clarification.customLabel");
+  const showCustomRequiredBadge =
+    !optionalTextOnly &&
+    (question.preserveCustomText ? currentCustomText.length === 0 : !currentCustomText.trim());
+
   const panelBody = (
     <>
       <header className="clarification-top">
-        <h2 className="clarification-title">{question.question}</h2>
+        <h2 className="clarification-title">{formattedQuestionTitle}</h2>
         <div className="clarification-header-actions">
           {total > 1 ? (
             <div className="clarification-pagination">
@@ -397,6 +439,14 @@ function LegacyClarificationPanel({
                 optionButtonRefs.current[optionIndex] = element;
               },
             };
+            const optionLabelText =
+              option.label === CLARIFICATION_CUSTOM_OPTION_LABEL
+                ? t("approval.clarification.customLabel")
+                : option.kind === "skip"
+                  ? t("common.skip")
+                  : option.kind === "empty"
+                    ? t("approval.clarification.emptySelection")
+                    : formatOptionLabel(option.label);
             const optionContent = (
               <>
                 <span className="clarification-option-index">
@@ -408,9 +458,7 @@ function LegacyClarificationPanel({
                 </span>
                 <span className="clarification-option-body">
                   <span className="clarification-option-label">
-                    {option.label === CLARIFICATION_CUSTOM_OPTION_LABEL
-                      ? t("approval.clarification.customLabel")
-                      : formatOptionLabel(option.label)}
+                    {optionLabelText}
                     {recommended ? (
                       <span className="clarification-recommended">
                         {t("approval.clarification.recommended")}
@@ -451,8 +499,8 @@ function LegacyClarificationPanel({
       {showCustomInput ? (
         <div className="clarification-custom">
           <label className="clarification-custom-label" htmlFor={`clarification-custom-${request.toolUseId}`}>
-            {t("approval.clarification.customLabel")}
-            {(question.preserveCustomText ? currentCustomText.length === 0 : !currentCustomText.trim()) ? (
+            {customInputLabel}
+            {showCustomRequiredBadge ? (
               <span className="clarification-custom-required">{t("approval.clarification.required")}</span>
             ) : null}
           </label>
@@ -461,6 +509,7 @@ function LegacyClarificationPanel({
             ref={customInputRef}
             className="clarification-custom-input"
             disabled={busy}
+            aria-invalid={customTextOverLimit || undefined}
             rows={3}
             placeholder={t("approval.clarification.placeholder")}
             value={currentCustomText}
@@ -473,7 +522,7 @@ function LegacyClarificationPanel({
               });
             }}
             onKeyDown={(event) => {
-              if (event.key === "Enter" && !event.shiftKey) {
+              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                 if (!isQuestionReady(question, currentSelection, currentCustomText)) {
                   return;
                 }
@@ -483,7 +532,13 @@ function LegacyClarificationPanel({
               }
             }}
           />
-          <p className="clarification-custom-hint">{t("approval.clarification.customHint")}</p>
+          {customTextConstraints?.maxLength !== undefined ? (
+            <p className="clarification-custom-count">
+              {customTextLength} / {customTextConstraints.maxLength}
+            </p>
+          ) : (
+            <p className="clarification-custom-hint">{t("approval.clarification.customHint")}</p>
+          )}
         </div>
       ) : null}
 
@@ -498,7 +553,7 @@ function LegacyClarificationPanel({
           <button
             type="button"
             className="clarification-continue"
-            disabled={busy || !questionReady}
+            disabled={busy || !allQuestionsReady}
             onClick={completeCurrentQuestion}
           >
             {busy ? (
@@ -506,12 +561,14 @@ function LegacyClarificationPanel({
                 <Loader2 size={14} className="spinning" aria-hidden />
                 {t("approval.clarification.submitting")}
               </>
+            ) : showCustomInput && !question.multiSelect ? (
+              t("approval.clarification.sendAnswer")
             ) : (
               t("approval.clarification.completeSelection")
             )}
           </button>
         ) : null}
-        {showMultiSelectContinue ? (
+        {showStepContinueFooter ? (
           <>
             <button type="button" className="clarification-dismiss" disabled={busy} onClick={onDismiss}>
               {busy ? (
@@ -537,7 +594,7 @@ function LegacyClarificationPanel({
             </button>
           </>
         ) : null}
-        {!isLastQuestion && !question.multiSelect ? (
+        {!isLastQuestion && !needsExplicitConfirm ? (
           <button type="button" className="clarification-dismiss" disabled={busy} onClick={onDismiss}>
             {busy ? (
               <>

@@ -18,7 +18,8 @@ const STARTUP_CHECK_DELAY_MS = 10_000;
 const PERIODIC_CHECK_INTERVAL_MS = 60 * 60 * 1_000;
 /** Throttle resume/online-style auto checks so lid-open storms do not hammer the feed. */
 const MIN_AUTO_CHECK_INTERVAL_MS = 30 * 60 * 1_000;
-const INSTALL_MONITOR_STARTUP_TIMEOUT_MS = 3_000;
+// Loading Windows PowerShell and WPF cold can take several seconds.
+const INSTALL_MONITOR_STARTUP_TIMEOUT_MS = process.platform === "win32" ? 8_000 : 3_000;
 
 interface DesktopUpdateServiceOptions {
   manifestPath: string;

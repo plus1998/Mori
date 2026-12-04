@@ -53,41 +53,32 @@ String antigravityQuotaSummaryString(
   BuildContext context,
   AntigravityAccountQuota? quota, {
   String? modelId,
+  String? modelDisplayName,
 }) {
   final l10n = context.l10n;
   if (quota == null || quota.windows.isEmpty) return l10n.codexQuotaIdle;
-  final scoped = quota.windowsForModel(
+  final windows = quota.windowsForModel(
     modelId: modelId,
-    fallbackToAllIfNoModel: true,
+    displayName: modelDisplayName,
+    fallbackToAllIfNoModel: false,
   );
-  final windows = scoped.isNotEmpty ? scoped : quota.windows;
+  if (windows.isEmpty) return l10n.antigravityQuotaModelUnavailable;
   final parts = <String>[];
   final resets = <String>[];
   final seenShort = <String>{};
   for (final window in windows) {
     final short = _antigravityWindowShortLabel(window);
-    final label = scoped.length == quota.windows.length &&
-            quota.windows.map((w) => w.group.toLowerCase()).toSet().length > 1
-        ? '${_shortGroupPrefix(window.group)} $short'
-        : short;
-    if (seenShort.add(label)) {
-      parts.add('$label ${_formatQuotaPercent(window.remainingPercent)}%');
+    if (seenShort.add(short)) {
+      parts.add('$short ${_formatQuotaPercent(window.remainingPercent)}%');
       final reset = _formatResetShort(context, window);
       if (reset != null && resets.length < 2 && !resets.contains(reset)) {
         resets.add(reset);
       }
     }
   }
-  if (parts.isEmpty) return l10n.codexQuotaIdle;
+  if (parts.isEmpty) return l10n.antigravityQuotaModelUnavailable;
   final summary = parts.join(' / ');
   return resets.isEmpty ? summary : '$summary · ↻ ${resets.join(' / ')}';
-}
-
-String _shortGroupPrefix(String group) {
-  final lower = group.toLowerCase();
-  if (lower.contains('gemini')) return 'Gemini';
-  if (lower.contains('claude') || lower.contains('gpt')) return 'Claude/GPT';
-  return group;
 }
 
 /// Compact 1-line quota summary rendered inside the Antigravity account card.
@@ -96,15 +87,22 @@ class AntigravityQuotaSummaryText extends StatelessWidget {
     super.key,
     required this.quota,
     this.modelId,
+    this.modelDisplayName,
   });
 
   final AntigravityAccountQuota? quota;
   final String? modelId;
+  final String? modelDisplayName;
 
   @override
   Widget build(BuildContext context) {
     final eco = ecoColors(context);
-    final text = antigravityQuotaSummaryString(context, quota, modelId: modelId);
+    final text = antigravityQuotaSummaryString(
+      context,
+      quota,
+      modelId: modelId,
+      modelDisplayName: modelDisplayName,
+    );
     return Text(
       text,
       maxLines: 1,
@@ -120,10 +118,12 @@ class AntigravityQuotaBarsList extends StatelessWidget {
     super.key,
     required this.quota,
     this.modelId,
+    this.modelDisplayName,
   });
 
   final AntigravityAccountQuota? quota;
   final String? modelId;
+  final String? modelDisplayName;
 
   @override
   Widget build(BuildContext context) {
@@ -137,11 +137,19 @@ class AntigravityQuotaBarsList extends StatelessWidget {
         style: TextStyle(color: eco.textMuted, fontSize: 11),
       );
     }
-    final scoped = quota!.windowsForModel(
+    final windows = quota!.windowsForModel(
       modelId: modelId,
-      fallbackToAllIfNoModel: true,
+      displayName: modelDisplayName,
+      fallbackToAllIfNoModel: false,
     );
-    final windows = scoped.isNotEmpty ? scoped : quota!.windows;
+    if (windows.isEmpty) {
+      return Text(
+        l10n.antigravityQuotaModelUnavailable,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(color: eco.textMuted, fontSize: 11),
+      );
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -299,17 +307,10 @@ class _AntigravityQuotaPageState extends ConsumerState<AntigravityQuotaPage>
       widget.modelId,
       displayName: widget.modelDisplayName,
     );
-    final primaryWindows = quota == null
+    final primaryWindows = quota == null || targetGroup == null
         ? const <AntigravityQuotaWindow>[]
-        : targetGroup == null
-        ? quota.windows
         : quota.windows
               .where((w) => w.group.trim().toLowerCase() == targetGroup)
-              .toList(growable: false);
-    final otherWindows = quota == null || targetGroup == null
-        ? const <AntigravityQuotaWindow>[]
-        : quota.windows
-              .where((w) => w.group.trim().toLowerCase() != targetGroup)
               .toList(growable: false);
 
     return ListView(
@@ -366,28 +367,11 @@ class _AntigravityQuotaPageState extends ConsumerState<AntigravityQuotaPage>
                 const SizedBox(height: 20),
                 if (quota == null || quota.windows.isEmpty)
                   _QuotaNotice(text: l.codexQuotaIdle)
-                else ...[
-                  if (primaryWindows.isEmpty && targetGroup != null)
-                    _QuotaNotice(text: l.antigravityQuotaModelUnavailable)
-                  else
-                    for (final window in primaryWindows)
-                      _DetailQuotaWindow(window: window),
-                  if (otherWindows.isNotEmpty) ...[
-                    Padding(
-                      padding: const EdgeInsets.only(top: 4, bottom: 12),
-                      child: Text(
-                        l.antigravityQuotaOtherModels,
-                        style: TextStyle(
-                          color: eco.textMuted,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                    for (final window in otherWindows)
-                      _DetailQuotaWindow(window: window),
-                  ],
-                ],
+                else if (primaryWindows.isEmpty)
+                  _QuotaNotice(text: l.antigravityQuotaModelUnavailable)
+                else
+                  for (final window in primaryWindows)
+                    _DetailQuotaWindow(window: window),
                 if (quota != null && quota.fetchedAt > 0) ...[
                   const SizedBox(height: 6),
                   Text(

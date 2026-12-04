@@ -89,7 +89,7 @@ Future<void> showComposerMainModelPickerSheet(
     isScrollControlled: true,
     builder: (context) => Padding(
       padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
-      child: _MainModelPicker(
+      child: ComposerMainModelPicker(
         selectedModel: selectedModel,
         coreKind: coreKind,
         onSelected: onSelected,
@@ -116,7 +116,7 @@ class ComposerStatelessModelPicker extends StatelessWidget {
   final bool approval;
 
   @override
-  Widget build(BuildContext context) => _MainModelPicker(
+  Widget build(BuildContext context) => ComposerMainModelPicker(
     selectedModel: selectedModel,
     coreKind: null,
     onSelected: onSelected,
@@ -127,17 +127,20 @@ class ComposerStatelessModelPicker extends StatelessWidget {
   );
 }
 
-class _MainModelPicker extends ConsumerStatefulWidget {
-  const _MainModelPicker({
+class ComposerMainModelPicker extends ConsumerStatefulWidget {
+  const ComposerMainModelPicker({
+    super.key,
     required this.selectedModel,
     required this.coreKind,
     required this.onSelected,
+    this.embedded = false,
     this.stateless = false,
     this.enabled = true,
     this.approval = false,
     this.mainAgentConfigId = '',
   });
 
+  final bool embedded;
   final bool stateless;
   final bool enabled;
   final bool approval;
@@ -147,19 +150,30 @@ class _MainModelPicker extends ConsumerStatefulWidget {
   final FutureOr<void> Function(OrchestrationModelRef) onSelected;
 
   @override
-  ConsumerState<_MainModelPicker> createState() => _MainModelPickerState();
+  ConsumerState<ComposerMainModelPicker> createState() =>
+      _ComposerMainModelPickerState();
 }
 
-class _MainModelPickerState extends ConsumerState<_MainModelPicker> {
-  late OrchestrationModelRef? _selectedModel = widget.selectedModel;
-  late String _source = switch (widget.selectedModel?.providerId) {
+class _ComposerMainModelPickerState
+    extends ConsumerState<ComposerMainModelPicker> {
+  bool get _includeLogin => !widget.stateless && widget.coreKind == 'codex';
+
+  OrchestrationModelRef? _compatibleModel(OrchestrationModelRef? model) =>
+      !widget.stateless && !_includeLogin && model?.providerId == 'openai'
+      ? null
+      : model;
+
+  late OrchestrationModelRef? _selectedModel = _compatibleModel(
+    widget.selectedModel,
+  );
+  late String _source = switch (_selectedModel?.providerId) {
     'openai' => widget.stateless ? '' : 'login',
     'eco-coding-chatgpt' => 'oauth',
     final id? => id,
     _ => '',
   };
-  late String _accountId = widget.selectedModel?.accountId ?? '';
-  late String _effort = widget.selectedModel?.thinkingEffort ?? 'low';
+  late String _accountId = _selectedModel?.accountId ?? '';
+  late String _effort = _selectedModel?.thinkingEffort ?? 'low';
   String _query = '';
   List<_PickerAccount> _loginAccounts = [];
   List<_PickerAccount> _oauthAccounts = [];
@@ -191,24 +205,26 @@ class _MainModelPickerState extends ConsumerState<_MainModelPicker> {
   }
 
   @override
-  void didUpdateWidget(covariant _MainModelPicker oldWidget) {
+  void didUpdateWidget(covariant ComposerMainModelPicker oldWidget) {
     super.didUpdateWidget(oldWidget);
     final previous = oldWidget.selectedModel;
-    final next = widget.selectedModel;
-    if ((
-          previous?.providerId,
-          previous?.accountId,
-          previous?.modelId,
-          previous?.candidateModelId,
-        ) ==
+    final incoming = widget.selectedModel;
+    if (oldWidget.coreKind == widget.coreKind &&
         (
-          next?.providerId,
-          next?.accountId,
-          next?.modelId,
-          next?.candidateModelId,
-        )) {
+              previous?.providerId,
+              previous?.accountId,
+              previous?.modelId,
+              previous?.candidateModelId,
+            ) ==
+            (
+              incoming?.providerId,
+              incoming?.accountId,
+              incoming?.modelId,
+              incoming?.candidateModelId,
+            )) {
       return;
     }
+    final next = _compatibleModel(incoming);
     _selectedModel = next;
     _source = switch (next?.providerId) {
       'openai' => widget.stateless ? '' : 'login',
@@ -498,9 +514,7 @@ class _MainModelPickerState extends ConsumerState<_MainModelPicker> {
         if (option.providerId != 'openai' &&
             option.providerId != 'eco-coding-chatgpt')
           option.providerId: option.providerName,
-      if (!widget.stateless &&
-          (widget.coreKind == 'codex' || _source == 'login'))
-        'login': 'ChatGPT Login',
+      if (_includeLogin) 'login': 'ChatGPT Login',
       'oauth': 'ChatGPT OAuth',
     };
     if (_source.isEmpty && providers.isNotEmpty) _source = providers.keys.first;
@@ -999,6 +1013,7 @@ class _MainModelPickerState extends ConsumerState<_MainModelPicker> {
         );
       },
     );
+    if (widget.embedded) return picker;
     return widget.stateless
         ? SizedBox(height: 360, child: picker)
         : EcoSheetScaffold(

@@ -554,6 +554,7 @@ export class ComputerUseMcpGateway {
       SharedMcpStdioUpstream,
       "pid" | "ensure" | "listTools" | "callTool" | "close"
     > = new SharedMcpStdioUpstream(),
+    private readonly useNativeImages?: (threadId: string) => boolean,
   ) {}
 
   /** Test/diag: packaging script still ships for offline debugging. */
@@ -724,7 +725,7 @@ export class ComputerUseMcpGateway {
       codexServer: http.codexServer,
       allowedToolPattern: ECO_COMPUTER_USE_ALLOWED_TOOL,
       autoApproveTools,
-      promptAppend: buildEcoComputerUsePromptAppend(),
+      promptAppend: buildEcoComputerUsePromptAppend(this.useNativeImages?.(input.threadId)),
     };
   }
 
@@ -828,14 +829,17 @@ export class ComputerUseMcpGateway {
               ),
             };
           },
-          callTool: async ({ name, arguments: args, signal }) => {
+          callTool: async ({ name, arguments: args, signal, authToken }) => {
             await this.ensureUpstream();
             const result = await this.upstream.callTool(name, args, signal);
             const toolResult =
               result && typeof result === "object"
                 ? (result as Record<string, unknown>)
                 : { content: [{ type: "text", text: String(result ?? "") }] };
-            return saveComputerUseScreenshots(toolResult, this.screenshotDirectory);
+            const thread = this.auth.resolve(authToken);
+            return thread && this.useNativeImages?.(thread.threadId)
+              ? toolResult
+              : saveComputerUseScreenshots(toolResult, this.screenshotDirectory);
           },
         },
         {

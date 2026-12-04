@@ -47,12 +47,13 @@ test("closing the independent window does not break the next startup", () => {
 });
 
 test("Windows and macOS helpers use system executables and pass paths as arguments", () => {
-  const script = 'C:\\Temp\\a b\\monitor.ps1';
-  const state = 'C:\\Temp\\a b\\state.json';
+  const script = "C:\\Temp\\a b's\\monitor.ps1";
+  const state = "C:\\Temp\\a b's\\state.json";
   const windows = monitorCommand("win32", script, state);
-  expect(windows.command.toLowerCase()).toEndWith("\\windowspowershell\\v1.0\\powershell.exe");
-  expect(windows.args).toContain("-STA");
-  expect(windows.args.slice(-4)).toEqual(["-File", script, "-StatePath", state]);
+  expect(windows.command.toLowerCase()).toEndWith("\\system32\\wscript.exe");
+  expect(windows.args.slice(0, 3)).toEqual(["//B", "//NoLogo", "C:\\Temp\\a b's\\launch.js"]);
+  const invocation = Buffer.from(windows.args[3]!, "base64").toString("utf16le");
+  expect(invocation).toContain("& 'C:\\Temp\\a b''s\\monitor.ps1' -StatePath 'C:\\Temp\\a b''s\\state.json'");
   expect(monitorCommand("darwin", "/tmp/a b/monitor.js", "/tmp/a b/state.json")).toEqual({
     command: "/usr/bin/osascript", args: ["-l", "JavaScript", "/tmp/a b/monitor.js", "/tmp/a b/state.json"],
   });

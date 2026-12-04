@@ -12,6 +12,8 @@ export const CONVERSATION_V2_EFFECT_VERSION = 1 as const;
 export const CONVERSATION_V2_MAX_PAGE_SIZE = 100;
 export const CONVERSATION_V2_MAX_SYNC_EVENTS = 500;
 export const CONVERSATION_V2_DEFAULT_MAX_BYTES = 512 * 1024;
+export const CONVERSATION_V2_MAX_ALLOWED_BYTES = 8 * 1024 * 1024;
+export const CONVERSATION_V2_TOOL_SUMMARY_MAX_FIELD_BYTES = 16 * 1024;
 
 export type ConversationEventType =
   | "agent.created"
@@ -297,7 +299,7 @@ export interface ConversationToolCall {
   output?: unknown;
 }
 
-/** The read-side tool summary budget, shared by paged reads and renderer comparisons. */
+/** The read-side tool summary budget, shared by paged reads, sync effects and renderer comparisons. */
 export function limitConversationToolSummaryPayload(tool: ConversationToolCall): ConversationToolCall {
   const input = boundedToolPayload(tool.input);
   const output = boundedToolPayload(tool.output);
@@ -308,19 +310,108 @@ export function limitConversationToolSummaryPayload(tool: ConversationToolCall):
   };
 }
 
-function boundedToolPayload(value: unknown, depth = 0): unknown {
-  if (value === undefined || value === null) return value;
-  if (typeof value === "string") return value.length <= 4000 ? value : `${value.slice(0, 4000)}…`;
-  if (typeof value === "number" || typeof value === "boolean") return value;
-  if (depth >= 4) return String(value).slice(0, 1000);
+interface ToolPayloadBudget {
+  remainingBytes: number;
+}
+
+function boundedToolPayload(value: unknown): unknown {
+  if (value === undefined) return undefined;
+  return boundedToolValue(value, 0, {
+    remainingBytes: CONVERSATION_V2_TOOL_SUMMARY_MAX_FIELD_BYTES,
+  });
+}
+
+function boundedToolValue(value: unknown, depth: number, budget: ToolPayloadBudget): unknown {
+  if (value === null || typeof value === "number" || typeof value === "boolean") {
+    budget.remainingBytes = Math.max(0, budget.remainingBytes - estimateConversationBytes(value));
+    return value;
+  }
+  if (typeof value === "string") {
+    const capped = value.length <= 4000 ? value : `${sliceCompleteCodeUnits(value, 4000)}…`;
+    return boundedToolString(capped, budget);
+  }
+  if (depth >= 4) {
+    const fallback = sliceCompleteCodeUnits(String(value), 1000);
+    return boundedToolString(fallback, budget);
+  }
   if (Array.isArray(value)) {
-    return value.slice(0, 32).map((item) => boundedToolPayload(item, depth + 1));
+    budget.remainingBytes = Math.max(0, budget.remainingBytes - 2);
+    const items: unknown[] = [];
+    for (const rawItem of value.slice(0, 32)) {
+      const item = rawItem === undefined ? null : rawItem;
+      const commaBytes = items.length > 0 ? 1 : 0;
+      const requiredBytes = commaBytes + minBoundedToolValueBytes(item, depth + 1);
+      if (requiredBytes > budget.remainingBytes) break;
+      budget.remainingBytes -= commaBytes;
+      items.push(boundedToolValue(item, depth + 1, budget));
+    }
+    return items;
   }
   if (typeof value === "object") {
-    const entries = Object.entries(value as Record<string, unknown>).slice(0, 48);
-    return Object.fromEntries(entries.map(([key, item]) => [key, boundedToolPayload(item, depth + 1)]));
+    budget.remainingBytes = Math.max(0, budget.remainingBytes - 2);
+    const result: Record<string, unknown> = {};
+    let count = 0;
+    for (const [key, item] of Object.entries(value as Record<string, unknown>).slice(0, 48)) {
+      if (item === undefined) continue;
+      const entryOverhead = (count > 0 ? 1 : 0) + estimateConversationBytes(key) + 1;
+      const requiredBytes = entryOverhead + minBoundedToolValueBytes(item, depth + 1);
+      if (requiredBytes > budget.remainingBytes) break;
+      budget.remainingBytes -= entryOverhead;
+      result[key] = boundedToolValue(item, depth + 1, budget);
+      count += 1;
+    }
+    return result;
   }
-  return String(value).slice(0, 1000);
+  const fallback = sliceCompleteCodeUnits(String(value), 1000);
+  return boundedToolString(fallback, budget);
+}
+
+function minBoundedToolValueBytes(value: unknown, depth: number): number {
+  if (value === null || typeof value === "number" || typeof value === "boolean") {
+    return estimateConversationBytes(value);
+  }
+  if (typeof value === "string" || depth >= 4) return 2; // ""
+  if (Array.isArray(value) || typeof value === "object") return 2; // [] or {}
+  return 2;
+}
+
+function boundedToolString(value: string, budget: ToolPayloadBudget): string {
+  const fullBytes = estimateConversationBytes(value);
+  if (fullBytes <= budget.remainingBytes) {
+    budget.remainingBytes -= fullBytes;
+    return value;
+  }
+  const ellipsisBytes = estimateConversationBytes("…");
+  if (budget.remainingBytes < ellipsisBytes) {
+    budget.remainingBytes = Math.max(0, budget.remainingBytes - 2);
+    return "";
+  }
+  let low = 0;
+  let high = value.length;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    const candidate = `${sliceCompleteCodeUnits(value, mid)}…`;
+    if (estimateConversationBytes(candidate) <= budget.remainingBytes) {
+      low = mid;
+    } else {
+      high = mid - 1;
+    }
+  }
+  const prefix = sliceCompleteCodeUnits(value, low);
+  const truncated = prefix.endsWith("…") ? prefix : `${prefix}…`;
+  budget.remainingBytes = Math.max(0, budget.remainingBytes - estimateConversationBytes(truncated));
+  return truncated;
+}
+
+function sliceCompleteCodeUnits(value: string, maxLength: number): string {
+  if (maxLength <= 0) return "";
+  if (maxLength >= value.length) return value;
+  const code = value.charCodeAt(maxLength - 1);
+  // Avoid splitting a UTF-16 surrogate pair when truncating strings.
+  if (code >= 0xd800 && code <= 0xdbff) {
+    return value.slice(0, maxLength - 1);
+  }
+  return value.slice(0, maxLength);
 }
 
 export interface ConversationDetailItem {

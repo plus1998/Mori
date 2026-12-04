@@ -393,7 +393,7 @@ describe("AcpAgentDriver", () => {
     const terminal = events.find((e) => e.type === "run.terminal");
     expect(terminal?.payload).toEqual({
       status: "failed",
-      error: "Cursor ACP 未声明图片输入能力，无法发送附件。",
+      error: "当前 ACP Agent 未声明图片输入能力，无法发送附件。",
       unstarted: true,
     });
   });
@@ -1573,7 +1573,11 @@ describe("AcpAgentDriver", () => {
     expect(payload?.generationMs).toBeUndefined();
   });
 
-  test("antigravity end_turn after ⚠ INVALID_ARGUMENT error emits run.terminal failed", async () => {
+  test.each([
+    "NOT_FOUND (code 404): Requested entity was not found.",
+    "INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
+    "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h28m2s.",
+  ])("antigravity end_turn after ⚠ %s emits run.terminal failed", async (error) => {
     const fake = createFakeAcpChild();
     const { AcpAgentDriver } = await import("../src/acp-agent-driver.js");
     const driver = new AcpAgentDriver({ spawnFn: () => fake.child });
@@ -1632,7 +1636,7 @@ describe("AcpAgentDriver", () => {
           sessionUpdate: "agent_message_chunk",
           content: {
             type: "text",
-            text: "⚠ INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
+            text: `⚠ ${error}`,
           },
         },
       },
@@ -1648,7 +1652,7 @@ describe("AcpAgentDriver", () => {
     const terminal = events.find((e) => e.type === "run.terminal");
     expect(terminal?.payload).toEqual({
       status: "failed",
-      error: "INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
+      error,
     });
   });
 
@@ -2039,12 +2043,17 @@ describe("AcpAgentDriver", () => {
       });
 
       // Trigger mid-turn steer while prompt #1 is still in flight
-      const steerPromise = driver.steer("thr_agy_steer", "adjust direction");
+      const steerPromise = driver.steer("thr_agy_steer", "adjust direction", {
+        attachments: [{ mediaType: "image/png", data: "aW1hZ2U=" }],
+      });
       await waitFor(() => fake.parseWritten().filter((m) => m.method === "session/prompt").length === 2);
       const steerReq = fake.parseWritten().filter((m) => m.method === "session/prompt")[1]!;
       expect(steerReq.params).toEqual({
         sessionId: "agy-steer-session",
-        prompt: [{ type: "text", text: "adjust direction" }],
+        prompt: [
+          { type: "text", text: "adjust direction" },
+          { type: "image", mimeType: "image/png", data: "aW1hZ2U=" },
+        ],
       });
 
       // Simulate `agy acp` FinishSteer: prompt #1 resolves immediately with end_turn + segment 1 usage
@@ -2317,6 +2326,83 @@ describe("AcpAgentDriver", () => {
       expect(fake.parseWritten().filter((m) => m.method === "session/prompt")).toHaveLength(1);
     } finally {
       driver.dispose("thr_agy_elicitation");
+    }
+  });
+
+  test("AGY elicitation without wire toolCallId anchors to the in-flight ask_question tool_call", async () => {
+    const fake = createFakeAcpChild();
+    const { AcpAgentDriver } = await import("../src/acp-agent-driver.js");
+    const driver = new AcpAgentDriver({ spawnFn: () => fake.child });
+    let callbackRequest: Record<string, unknown> | undefined;
+    try {
+      const eventsPromise = Array.fromAsync(driver.run({
+        threadId: "thr_agy_elicitation_anchor",
+        prompt: "ask the test color",
+        workspacePath: "/tmp/ws",
+        acpAgentId: "antigravity",
+        prepareAntigravity: async () => ({
+          executable: "agy",
+          args: ["acp"],
+          env: {},
+          verifyStorage: async () => {},
+        }),
+        onElicitation: async (request) => {
+          callbackRequest = request;
+          return { action: "accept", content: { q1: "1" } };
+        },
+      }));
+
+      await waitFor(() => fake.parseWritten().some((m) => m.method === "initialize"));
+      const initReq = fake.parseWritten().find((m) => m.method === "initialize")!;
+      fake.emitLine({ jsonrpc: "2.0", id: initReq.id, result: INIT_RESULT });
+      await waitFor(() => fake.parseWritten().some((m) => m.method === "session/new"));
+      const newReq = fake.parseWritten().find((m) => m.method === "session/new")!;
+      fake.emitLine({ jsonrpc: "2.0", id: newReq.id, result: { sessionId: "agy-anchor-session" } });
+      await waitFor(() => fake.parseWritten().some((m) => m.method === "session/prompt"));
+      const promptReq = fake.parseWritten().find((m) => m.method === "session/prompt")!;
+
+      fake.emitLine({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId: "agy-anchor-session",
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "call_ask_anchor_1",
+            name: "ask_question",
+            kind: "other",
+            title: "Run ask_question",
+            rawInput: { questions: [{ question: "Which test color?", options: ["Blue", "Green"] }] },
+          },
+        },
+      });
+      fake.emitLine({
+        jsonrpc: "2.0",
+        id: 812,
+        method: "elicitation/create",
+        params: {
+          sessionId: "agy-anchor-session",
+          mode: "form",
+          message: "The agent has a question.",
+          requestedSchema: {
+            type: "object",
+            properties: {
+              q1: {
+                type: "string",
+                title: "Which test color?",
+                oneOf: [{ const: "1", title: "Blue" }, { const: "2", title: "Green" }],
+              },
+              q1_other: { type: "string", title: "Other" },
+            },
+          },
+        },
+      });
+      await waitFor(() => fake.parseWritten().some((m) => m.id === 812));
+      expect(callbackRequest).toMatchObject({ toolCallId: "call_ask_anchor_1" });
+      fake.emitLine({ jsonrpc: "2.0", id: promptReq.id, result: { stopReason: "end_turn" } });
+      await eventsPromise;
+    } finally {
+      driver.dispose("thr_agy_elicitation_anchor");
     }
   });
 

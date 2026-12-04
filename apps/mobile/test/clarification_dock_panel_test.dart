@@ -569,33 +569,28 @@ void main() {
   });
 
   testWidgets(
-    'ClarificationDockPanel renders form presentation with optional fields, toggleable optional radio, exclusive empty list, and code-point length checks',
+    'ClarificationDockPanel steps through AGY questions one by one with recommended prefix, Other custom code-point checks, skip/empty options, and optional standalone text',
     (tester) async {
       List<List<String>>? submittedSelections;
       List<int>? submittedCustomIndices;
       final request = ClarificationRequest.fromJson({
-        'toolUseId': 'agy-form-1',
+        'toolUseId': 'agy-ask-1',
         'threadId': 'thread-1',
-        'presentation': 'form',
-        'contextMessage': 'Choose your preferences.',
         'questions': [
           {
-            'question': 'Required color',
+            'question': 'Which color?',
             'options': [
-              {'label': 'Blue'},
+              {'label': '(Recommended) Blue'},
               {'label': 'Green'},
             ],
-            'allowCustom': false,
-            'form': {'required': true, 'minSelections': 1, 'maxSelections': 1},
-          },
-          {
-            'question': 'Optional theme',
-            'options': [
-              {'label': 'Light'},
-              {'label': 'Dark'},
-            ],
-            'allowCustom': false,
-            'form': {'required': false, 'minSelections': 1, 'maxSelections': 1},
+            'allowCustom': true,
+            'preserveCustomText': true,
+            'form': {
+              'required': true,
+              'minSelections': 1,
+              'maxSelections': 1,
+              'text': {'required': false, 'minLength': 0, 'maxLength': 2},
+            },
           },
           {
             'question': 'Tags',
@@ -621,9 +616,7 @@ void main() {
         ],
       });
 
-      expect(request.presentation, 'form');
-      expect(request.contextMessage, 'Choose your preferences.');
-      expect(request.questions[2].options[2].kind, 'empty');
+      expect(request.questions[1].options[2].kind, 'empty');
 
       await tester.pumpWidget(
         _LocalizedTestApp(
@@ -639,61 +632,18 @@ void main() {
         ),
       );
 
-      expect(find.text('Choose your preferences.'), findsOneWidget);
-      // Submit is initially disabled because required fields are empty.
-      expect(
-        tester.widget<FilledButton>(find.byType(FilledButton)).onPressed,
-        isNull,
-      );
+      // Step 1 of 3: shows cleaned recommended label and hides custom input until "Custom explanation" is tapped.
+      expect(find.text('1 / 3'), findsOneWidget);
+      expect(find.text('Blue'), findsOneWidget);
+      expect(find.text('(Recommended) Blue'), findsNothing);
+      expect(find.byKey(const ValueKey('clarification-custom-0')), findsNothing);
 
-      // Select required radio and toggle optional radio on then off.
-      await tester.tap(find.text('Blue'));
+      // Tap "Other (write an answer)" to reveal textarea and validate Unicode code points.
+      await tester.tap(find.text('Other (write an answer)'));
       await tester.pump();
-      await tester.tap(find.text('Light'));
-      await tester.pump();
-      await tester.tap(find.text('Light'));
-      await tester.pump();
-
-      // Multi-select: picking empty option clears regular choice.
-      final formScrollable = find
-          .descendant(
-            of: find.byKey(const Key('clarification-content-scroll')),
-            matching: find.byType(Scrollable),
-          )
-          .first;
-      await tester.scrollUntilVisible(
-        find.text('Fast'),
-        100,
-        scrollable: formScrollable,
-      );
-      await tester.tap(find.text('Fast'));
-      await tester.pump();
-      expect(
-        tester.widget<FilledButton>(find.byType(FilledButton)).onPressed,
-        isNotNull,
-      );
-      await tester.scrollUntilVisible(
-        find.text('Submit empty list'),
-        100,
-        scrollable: formScrollable,
-      );
-      await tester.tap(find.text('Submit empty list'));
-      await tester.pump();
-
-      // Optional text left empty: form is valid and submittable!
-      expect(
-        tester.widget<FilledButton>(find.byType(FilledButton)).onPressed,
-        isNotNull,
-      );
-
-      // Unicode code-point check: "a👍" has 2 code points (valid), "ab👍" has 3 (invalid).
-      await tester.scrollUntilVisible(
-        find.byKey(const ValueKey('clarification-custom-3')),
-        100,
-        scrollable: formScrollable,
-      );
+      expect(find.byKey(const ValueKey('clarification-custom-0')), findsOneWidget);
       await tester.enterText(
-        find.byKey(const ValueKey('clarification-custom-3')),
+        find.byKey(const ValueKey('clarification-custom-0')),
         'ab👍',
       );
       await tester.pump();
@@ -701,9 +651,8 @@ void main() {
         tester.widget<FilledButton>(find.byType(FilledButton)).onPressed,
         isNull,
       );
-
       await tester.enterText(
-        find.byKey(const ValueKey('clarification-custom-3')),
+        find.byKey(const ValueKey('clarification-custom-0')),
         'a👍',
       );
       await tester.pump();
@@ -711,16 +660,33 @@ void main() {
         tester.widget<FilledButton>(find.byType(FilledButton)).onPressed,
         isNotNull,
       );
-
       await tester.tap(find.byType(FilledButton));
       await tester.pump();
+
+      // Step 2 of 3: multi-select empty list clears regular choice.
+      expect(find.text('2 / 3'), findsOneWidget);
+      await tester.tap(find.text('Fast'));
+      await tester.pump();
+      await tester.tap(find.text('Submit empty list'));
+      await tester.pump();
+      await tester.tap(find.byType(FilledButton));
+      await tester.pump();
+
+      // Step 3 of 3: optional standalone text can be submitted blank.
+      expect(find.text('3 / 3'), findsOneWidget);
+      expect(
+        tester.widget<FilledButton>(find.byType(FilledButton)).onPressed,
+        isNotNull,
+      );
+      await tester.tap(find.byType(FilledButton));
+      await tester.pump();
+
       expect(submittedSelections, [
-        ['Blue'],
-        [],
-        ['提交空列表'],
         ['a👍'],
+        ['提交空列表'],
+        <String>[],
       ]);
-      expect(submittedCustomIndices, [3]);
+      expect(submittedCustomIndices, [0]);
     },
   );
 }

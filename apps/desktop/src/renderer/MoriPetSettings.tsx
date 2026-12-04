@@ -28,6 +28,8 @@ export function MoriPetSettings({
   onSizeChange,
   actions,
   onActionsChange,
+  petList,
+  onRefreshPets,
 }: {
   value: string;
   onChange(value: string): void;
@@ -35,27 +37,34 @@ export function MoriPetSettings({
   onSizeChange(size: number): void;
   actions: MoriPetActionOverrides;
   onActionsChange(actions: MoriPetActionOverrides): void;
+  petList?: MoriPetList | undefined;
+  onRefreshPets?: (() => Promise<void>) | undefined;
 }) {
   const { t } = useTranslation();
-  const [list, setList] = useState<MoriPetList>();
+  const [localList, setLocalList] = useState<MoriPetList>();
   const [pet, setPet] = useState<MoriPetAsset>();
   const [animation, setAnimation] = useState<MoriPetAnimation>("idle");
   const [direction, setDirection] = useState<number | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [previewState, setPreviewState] = useState<MoriPetActionState>();
+  const list = onRefreshPets ? petList : localList;
   const previewAction = (action: MoriPetAction, state: MoriPetActionState) => {
     setAnimation(action === "look" ? "idle" : action);
     setDirection(action === "look" ? 0 : null);
     setPreviewState(state);
   };
   const refresh = useCallback(async () => {
+    if (onRefreshPets) {
+      await onRefreshPets();
+      return;
+    }
     if (!window.eco) throw new Error("桌面连接尚未就绪。");
-    setList(await window.eco.moriPetsList());
-  }, []);
+    setLocalList(await window.eco.moriPetsList());
+  }, [onRefreshPets]);
   useEffect(() => {
-    void refresh().catch((error) => setError(String(error)));
-  }, [refresh]);
+    if (!onRefreshPets) void refresh().catch((error) => setError(String(error)));
+  }, [onRefreshPets, refresh]);
   useEffect(() => {
     let active = true;
     setPet(value ? undefined : DEFAULT_MORI_PET);

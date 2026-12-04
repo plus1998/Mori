@@ -6,7 +6,11 @@ import type { AccountUsageHistory, AccountUsageQuery, UsageOverview, UsageOvervi
 import { MORI_ASSISTANT_CHANNELS as MORI } from "../shared/mori-assistant";
 import type { MoriAssistantSettings, MoriAssistantSnapshot } from "../shared/mori-assistant";
 import type { GenerationToolRequest } from "../shared/generation-tools";
-import type { ImageGenerationSourceInput, ImageGenerationToolInput } from "../shared/image-generation";
+import type {
+  ImageGenerationSettingsSaveInput,
+  ImageGenerationSourceInput,
+  ImageGenerationToolInput,
+} from "../shared/image-generation";
 import type { TtsToolInput } from "../shared/tts";
 import type { ProjectTodo, ProjectTodoCompose, ProjectTodoSave, ProjectTodoTrash } from "../shared/project-todos";
 import type { ReadAloudSettingsInput, ReadAloudSettingsSnapshot, ReadAloudStatus, ReadAloudStartInput, ReadAloudStartResult, ReadAloudSegmentInput, ReadAloudSegmentResult, ReadAloudReadInput, ReadAloudReadResult } from "../shared/tts";
@@ -347,12 +351,22 @@ const api = {
   },
   moriAssistantSnapshot(cursor?: string, includeFeed?: boolean): Promise<MoriAssistantSnapshot> { return ipcRenderer.invoke(MORI.snapshot, cursor, includeFeed); },
   moriAssistantSaveSettings(settings: MoriAssistantSettings): Promise<MoriAssistantSnapshot> { return ipcRenderer.invoke(MORI.saveSettings, settings); },
-  moriAssistantSend(text: string, commandId: string, attachments?: PromptImageAttachment[]): Promise<{ accepted: true }> { return ipcRenderer.invoke(MORI.send, { text, commandId, attachments }); },
+  moriAssistantSend(text: string, commandId: string, attachments?: PromptImageAttachment[], deliveryMode?: import("../shared/ipc").FollowUpDeliveryMode): Promise<{ accepted: true; delivery?: "steered" | "queued" }> { return ipcRenderer.invoke(MORI.send, { text, commandId, attachments, deliveryMode }); },
   moriAssistantCancel(): Promise<void> { return ipcRenderer.invoke(MORI.cancel); },
+  moriAssistantFollowUpCancel(followUpId: string): Promise<void> { return ipcRenderer.invoke(MORI.followUpCancel, followUpId); },
+  moriAssistantFollowUpEdit(followUpId: string, prompt: string): Promise<void> { return ipcRenderer.invoke(MORI.followUpEdit, { followUpId, prompt }); },
+  moriAssistantFollowUpReorder(followUpIds: string[]): Promise<void> { return ipcRenderer.invoke(MORI.followUpReorder, followUpIds); },
+  moriAssistantFollowUpPause(paused: boolean): Promise<void> { return ipcRenderer.invoke(MORI.followUpPause, paused); },
+  moriAssistantFollowUpEscalate(followUpId: string): Promise<void> { return ipcRenderer.invoke(MORI.followUpEscalate, followUpId); },
   moriAssistantSetDraft(text: string): Promise<void> { return ipcRenderer.invoke(MORI.draft, text); },
   moriAssistantNewSession(): Promise<void> { return ipcRenderer.invoke(MORI.newSession); },
   moriAssistantSelectSession(id: string): Promise<void> { return ipcRenderer.invoke(MORI.selectSession, id); },
   moriAssistantRespond(id: string, answer: string): Promise<void> { return ipcRenderer.invoke(MORI.respond, { id, answer }); },
+  moriAssistantVaultList(): Promise<import("../shared/mori-vault").MoriVaultEntryPublic[]> { return ipcRenderer.invoke(MORI.vaultList); },
+  moriAssistantVaultReveal(id: string): Promise<{ id: string; value: string }> { return ipcRenderer.invoke(MORI.vaultReveal, id); },
+  moriAssistantVaultSave(input: import("../shared/mori-vault").MoriVaultSaveInput): Promise<import("../shared/mori-vault").MoriVaultEntryPublic> { return ipcRenderer.invoke(MORI.vaultSave, input); },
+  moriAssistantVaultDelete(id: string): Promise<boolean> { return ipcRenderer.invoke(MORI.vaultDelete, id); },
+  moriAssistantVaultSaveRespond(input: import("../shared/mori-vault").MoriVaultSaveRespondInput): Promise<{ saved: boolean; entry?: import("../shared/mori-vault").MoriVaultEntryPublic }> { return ipcRenderer.invoke(MORI.vaultSaveRespond, input); },
   moriAssistantFloating(visible: boolean): Promise<void> { return ipcRenderer.invoke(MORI.floating, visible); },
   moriAssistantToggleFloating(): Promise<void> { return ipcRenderer.invoke(MORI.toggleFloating); },
   moriAssistantShowMain(): Promise<void> { return ipcRenderer.invoke(MORI.show); },
@@ -1275,6 +1289,11 @@ const api = {
   },
   saveImageGenerationEnabled(enabled: boolean): Promise<ImageGenerationSettingsSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.imageGenerationSettingsSave, { enabled });
+  },
+  saveImageGenerationSettings(
+    input: ImageGenerationSettingsSaveInput,
+  ): Promise<ImageGenerationSettingsSnapshot> {
+    return ipcRenderer.invoke(IPC_CHANNELS.imageGenerationSettingsSave, input);
   },
   selectImageGenerationSource(input: ImageGenerationSourceInput): Promise<ImageGenerationSettingsSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.imageGenerationSourceSelect, input);

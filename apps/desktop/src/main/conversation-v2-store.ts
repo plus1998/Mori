@@ -9,6 +9,7 @@ import {
   CONVERSATION_V2_DEFAULT_MAX_BYTES,
   CONVERSATION_V2_EFFECT_VERSION,
   CONVERSATION_V2_ERROR,
+  CONVERSATION_V2_MAX_ALLOWED_BYTES,
   CONVERSATION_V2_MAX_PAGE_SIZE,
   CONVERSATION_V2_MAX_SYNC_EVENTS,
   CONVERSATION_V2_PROTOCOL_VERSION,
@@ -63,6 +64,7 @@ import type { ConversationForkHistory } from "./conversation-fork-history";
 
 const META_KEY = "conversation_v2_store_epoch";
 const STORAGE_MODE_KEY = "conversation_v2_storage_mode";
+const TOOL_SUMMARY_SYNC_EFFECT_MIGRATION_KEY = "conversation_v2_tool_summary_sync_effects_bounded_v1";
 
 /**
  * Durable payloads that can hold a prompt-image `sha256:` reference, cheapest
@@ -1246,7 +1248,76 @@ export class ConversationV2Store {
     // the same user row by its exact prompt text. COALESCE keeps an established
     // identity immutable.
     this.backfillMessageHistoryTargets();
+    this.backfillBoundedToolSummarySyncEffects();
     this.initialized = true;
+  }
+
+  /**
+   * Re-derives legacy unbounded `tool.summary.upsert` sync effects into bounded
+   * tool summaries so existing oversized tool calls do not block `sync()`.
+   * Only rows whose stored hash already matches their stored JSON are updated;
+   * corrupted rows remain untouched for integrity verification to reject.
+   */
+  private backfillBoundedToolSummarySyncEffects(): void {
+    const migrated = this.db
+      .prepare(`SELECT value FROM conversation_store_meta_v2 WHERE key = ?`)
+      .get(TOOL_SUMMARY_SYNC_EFFECT_MIGRATION_KEY) as { value?: unknown } | undefined;
+    if (migrated?.value === "1") return;
+    const rows = this.db
+      .prepare(
+        `SELECT conversation_id, seq, effect_version, effect_hash, effect_json
+           FROM conversation_sync_effects_v2
+          WHERE instr(effect_json, '"tool.summary.upsert"') > 0
+          ORDER BY conversation_id ASC, seq ASC`,
+      )
+      .all() as unknown as EffectRow[];
+    const update = this.db.prepare(
+      `UPDATE conversation_sync_effects_v2
+          SET effect_hash = ?, effect_json = ?
+        WHERE conversation_id = ? AND seq = ?`,
+    );
+    const savepoint = "conversation_v2_bound_tool_summary_effects";
+    this.db.exec(`SAVEPOINT ${savepoint}`);
+    try {
+      for (const row of rows) {
+        if (row.effect_version !== CONVERSATION_V2_EFFECT_VERSION) continue;
+        let parsed: ConversationEffect;
+        try {
+          parsed = JSON.parse(row.effect_json) as ConversationEffect;
+        } catch {
+          continue;
+        }
+        if (
+          !parsed ||
+          typeof parsed !== "object" ||
+          parsed.type !== "tool.summary.upsert" ||
+          !parsed.toolCall ||
+          typeof parsed.toolCall !== "object"
+        ) {
+          continue;
+        }
+        if (stableHash(parsed) !== row.effect_hash) continue;
+        const boundedEffect: ConversationEffect = {
+          type: "tool.summary.upsert",
+          toolCall: limitConversationToolSummaryPayload(parsed.toolCall),
+        };
+        const nextJson = JSON.stringify(boundedEffect);
+        if (nextJson === row.effect_json) continue;
+        update.run(stableHash(boundedEffect), nextJson, row.conversation_id, row.seq);
+      }
+      this.db
+        .prepare(`INSERT OR REPLACE INTO conversation_store_meta_v2(key, value) VALUES (?, '1')`)
+        .run(TOOL_SUMMARY_SYNC_EFFECT_MIGRATION_KEY);
+      this.db.exec(`RELEASE SAVEPOINT ${savepoint}`);
+    } catch (error) {
+      try {
+        this.db.exec(`ROLLBACK TO SAVEPOINT ${savepoint}`);
+        this.db.exec(`RELEASE SAVEPOINT ${savepoint}`);
+      } catch {
+        // Preserve original error.
+      }
+      throw error;
+    }
   }
 
   /**
@@ -2681,7 +2752,9 @@ export class ConversationV2Store {
   ): ConversationBootstrap {
     return this.readTransaction(() => {
       const stream = this.requireExistingStream(conversationId);
-      let messages = this.readMessages(conversationId, pageSize, maxBytes);
+      let messages = this.readMessages(conversationId, pageSize, maxBytes, undefined, {
+        allowOversizedFirst: true,
+      });
       const turns = this.listTurns(conversationId, pageSize);
       const runs = this.listRuns(conversationId, pageSize);
       // Keep a bounded history plus every owner's latest state. A busy child
@@ -2766,10 +2839,15 @@ export class ConversationV2Store {
         }
         response = buildResponse();
       }
-      if (estimateConversationBytes(response) > safeBytes) {
+      const responseBytes = estimateConversationBytes(response);
+      if (responseBytes > safeBytes) {
         throw new ConversationV2Error(
           CONVERSATION_V2_ERROR.payloadTooLarge,
           "The Conversation V2 bootstrap exceeds maxBytes.",
+          {
+            requiredBytes: responseBytes,
+            maxAllowedBytes: CONVERSATION_V2_MAX_ALLOWED_BYTES,
+          },
         );
       }
       return response;
@@ -3059,7 +3137,9 @@ export class ConversationV2Store {
       const cursor = beforeCursor ? decodeConversationCursor(beforeCursor, "messages") : undefined;
       this.validateCursor(cursor, stream);
       const timelineOrder = !cursor || cursor.occurredAt !== undefined;
-      let messages = this.readMessages(conversationId, limit, maxBytes, cursor);
+      let messages = this.readMessages(conversationId, limit, maxBytes, cursor, {
+        allowOversizedFirst: true,
+      });
       let runIds = [
         ...new Set(
           messages.map((message) => message.runId).filter((runId): runId is string => Boolean(runId)),
@@ -3118,10 +3198,15 @@ export class ConversationV2Store {
         }
         response = buildResponse();
       }
-      if (estimateConversationBytes(response) > normalizeBytes(maxBytes)) {
+      const responseBytes = estimateConversationBytes(response);
+      if (responseBytes > normalizeBytes(maxBytes)) {
         throw new ConversationV2Error(
           CONVERSATION_V2_ERROR.payloadTooLarge,
           "The Conversation V2 messages page exceeds maxBytes.",
+          {
+            requiredBytes: responseBytes,
+            maxAllowedBytes: CONVERSATION_V2_MAX_ALLOWED_BYTES,
+          },
         );
       }
       return response;
@@ -3166,29 +3251,50 @@ export class ConversationV2Store {
            ORDER BY created_seq DESC, item_id DESC LIMIT ?`,
         )
         .all(...params, safeLimit + 1) as unknown as DetailRow[];
-      const selected = fitPage(rows.map(rowToDetail), safeLimit, safeBytes);
-      const last = selected.at(-1);
-      const hasMore = rows.length > selected.length;
-      return {
-        protocolVersion: CONVERSATION_V2_PROTOCOL_VERSION,
-        storeEpoch: stream.store_epoch,
-        conversationId,
-        readSeq: stream.last_seq,
-        historyRevision: stream.history_revision,
-        items: selected.reverse(),
-        ...(last && hasMore
-          ? {
-              nextCursor: encodeConversationCursor({
-                kind: "details",
-                storeEpoch: stream.store_epoch,
-                historyRevision: stream.history_revision,
-                createdSeq: last.createdSeq,
-                id: last.itemId,
-              }),
-            }
-          : {}),
-        hasMore,
+      let selected = fitPage(rows.map(rowToDetail), safeLimit, safeBytes, {
+        allowOversizedFirst: true,
+      });
+      const buildPage = (pageItems: readonly ConversationDetailItem[]): ConversationDetailsPage => {
+        const last = pageItems.at(-1);
+        const hasMore = rows.length > pageItems.length;
+        return {
+          protocolVersion: CONVERSATION_V2_PROTOCOL_VERSION,
+          storeEpoch: stream.store_epoch,
+          conversationId,
+          readSeq: stream.last_seq,
+          historyRevision: stream.history_revision,
+          items: [...pageItems].reverse(),
+          ...(last && hasMore
+            ? {
+                nextCursor: encodeConversationCursor({
+                  kind: "details",
+                  storeEpoch: stream.store_epoch,
+                  historyRevision: stream.history_revision,
+                  createdSeq: last.createdSeq,
+                  id: last.itemId,
+                }),
+              }
+            : {}),
+          hasMore,
+        };
       };
+      let response = buildPage(selected);
+      while (estimateConversationBytes(response) > safeBytes && selected.length > 1) {
+        selected = selected.slice(0, -1);
+        response = buildPage(selected);
+      }
+      const responseBytes = estimateConversationBytes(response);
+      if (responseBytes > safeBytes) {
+        throw new ConversationV2Error(
+          CONVERSATION_V2_ERROR.payloadTooLarge,
+          "The Conversation V2 detail page exceeds maxBytes.",
+          {
+            requiredBytes: responseBytes,
+            maxAllowedBytes: CONVERSATION_V2_MAX_ALLOWED_BYTES,
+          },
+        );
+      }
+      return response;
     });
   }
 
@@ -3251,7 +3357,12 @@ export class ConversationV2Store {
            ORDER BY created_seq DESC, tool_call_id DESC LIMIT ?`,
         )
         .all(...params, safeLimit + 1) as unknown as ToolRow[];
-      let selected = fitPage(rows.map(rowToTool).map(limitConversationToolSummaryPayload), safeLimit, safeBytes);
+      let selected = fitPage(
+        rows.map(rowToTool).map(limitConversationToolSummaryPayload),
+        safeLimit,
+        safeBytes,
+        { allowOversizedFirst: true },
+      );
       const buildPage = (pageTools: readonly ConversationToolCall[]): ConversationToolsPage => {
         const last = pageTools.at(-1);
         const hasMore = rows.length > pageTools.length;
@@ -3284,10 +3395,15 @@ export class ConversationV2Store {
         selected = selected.slice(0, -1);
         response = buildPage(selected);
       }
-      if (estimateConversationBytes(response) > safeBytes) {
+      const responseBytes = estimateConversationBytes(response);
+      if (responseBytes > safeBytes) {
         throw new ConversationV2Error(
           CONVERSATION_V2_ERROR.payloadTooLarge,
           "The Conversation V2 tool summary page exceeds maxBytes.",
+          {
+            requiredBytes: responseBytes,
+            maxAllowedBytes: CONVERSATION_V2_MAX_ALLOWED_BYTES,
+          },
         );
       }
       return response;
@@ -3343,35 +3459,67 @@ export class ConversationV2Store {
           { expectedSeq: afterSeq + 1, actualSeq: rows[0]?.seq },
         );
       }
+      const buildPage = (pageEffects: readonly ConversationSyncEffect[]): ConversationSyncPage => {
+        const through = pageEffects.at(-1)?.seq ?? afterSeq;
+        return {
+          protocolVersion: CONVERSATION_V2_PROTOCOL_VERSION,
+          storeEpoch: stream.store_epoch,
+          conversationId,
+          fromSeq: afterSeq + 1,
+          throughSeq: through,
+          headSeq: stream.last_seq,
+          hasMore: through < stream.last_seq || rows.length > pageEffects.length,
+          effects: [...pageEffects],
+        };
+      };
       const effects: ConversationSyncEffect[] = [];
-      let bytes = 0;
+      let bytes = estimateConversationBytes(buildPage([]));
       let expectedSeq = afterSeq + 1;
       for (const row of rows.slice(0, safeEvents)) {
         this.validateEffectRow(row, expectedSeq);
         expectedSeq += 1;
         const effect = rowToEffect(row);
         const effectBytes = estimateConversationBytes(effect);
-        if (effects.length > 0 && bytes + effectBytes > safeBytes) break;
-        if (effects.length === 0 && effectBytes > safeBytes) {
-          throw new ConversationV2Error(
-            CONVERSATION_V2_ERROR.payloadTooLarge,
-            "The first sync effect exceeds maxBytes.",
-          );
+        const separatorBytes = effects.length > 0 ? 1 : 0;
+        if (effects.length > 0 && bytes + separatorBytes + effectBytes > safeBytes) break;
+        if (effects.length === 0) {
+          const singlePageBytes = estimateConversationBytes(buildPage([effect]));
+          if (singlePageBytes > safeBytes) {
+            throw new ConversationV2Error(
+              CONVERSATION_V2_ERROR.payloadTooLarge,
+              "The first sync effect exceeds maxBytes.",
+              {
+                seq: effect.seq,
+                requiredBytes: singlePageBytes,
+                maxAllowedBytes: CONVERSATION_V2_MAX_ALLOWED_BYTES,
+              },
+            );
+          }
+          effects.push(effect);
+          bytes = singlePageBytes;
+          continue;
         }
         effects.push(effect);
-        bytes += effectBytes;
+        bytes += separatorBytes + effectBytes;
       }
-      const through = effects.at(-1)?.seq ?? afterSeq;
-      return {
-        protocolVersion: CONVERSATION_V2_PROTOCOL_VERSION,
-        storeEpoch: stream.store_epoch,
-        conversationId,
-        fromSeq: afterSeq + 1,
-        throughSeq: through,
-        headSeq: stream.last_seq,
-        hasMore: through < stream.last_seq || rows.length > effects.length,
-        effects,
-      };
+      let response = buildPage(effects);
+      while (estimateConversationBytes(response) > safeBytes && effects.length > 1) {
+        effects.pop();
+        response = buildPage(effects);
+      }
+      const responseBytes = estimateConversationBytes(response);
+      if (responseBytes > safeBytes && effects.length > 0) {
+        throw new ConversationV2Error(
+          CONVERSATION_V2_ERROR.payloadTooLarge,
+          "The first sync effect exceeds maxBytes.",
+          {
+            seq: effects[0]!.seq,
+            requiredBytes: responseBytes,
+            maxAllowedBytes: CONVERSATION_V2_MAX_ALLOWED_BYTES,
+          },
+        );
+      }
+      return response;
     });
   }
 
@@ -5642,7 +5790,7 @@ export class ConversationV2Store {
     }
     return {
       type: "tool.summary.upsert",
-      toolCall: this.getTool(record.conversationId, toolCallId)!,
+      toolCall: limitConversationToolSummaryPayload(this.getTool(record.conversationId, toolCallId)!),
     };
   }
 
@@ -6612,6 +6760,7 @@ export class ConversationV2Store {
     limit: number,
     maxBytes: number,
     cursor?: { createdSeq: number; id: string; occurredAt?: string },
+    options?: { allowOversizedFirst?: boolean },
   ): ConversationMessage[] {
     const safeLimit = normalizeLimit(limit, CONVERSATION_V2_MAX_PAGE_SIZE);
     const safeBytes = normalizeBytes(maxBytes);
@@ -6640,7 +6789,7 @@ export class ConversationV2Store {
            created_seq DESC, message_id DESC LIMIT ?`,
       )
       .all(...params, safeLimit + 1) as unknown as MessageRow[];
-    return fitPage(rows.map(rowToMessage), safeLimit, safeBytes);
+    return fitPage(rows.map(rowToMessage), safeLimit, safeBytes, options);
   }
 
   private listTurns(conversationId: string, limit: number): ConversationTurnSummary[] {
@@ -7860,16 +8009,25 @@ function buildBootstrapResponse(
   };
 }
 
-function fitPage<T>(rows: T[], limit: number, maxBytes: number): T[] {
+function fitPage<T>(
+  rows: T[],
+  limit: number,
+  maxBytes: number,
+  options: { allowOversizedFirst?: boolean } = {},
+): T[] {
   const selected: T[] = [];
   let bytes = 0;
   for (const row of rows.slice(0, limit)) {
     const rowBytes = estimateConversationBytes(row);
     if (selected.length > 0 && bytes + rowBytes > maxBytes) break;
-    if (selected.length === 0 && rowBytes > maxBytes)
+    if (selected.length === 0 && rowBytes > maxBytes && !options.allowOversizedFirst)
       throw new ConversationV2Error(
         CONVERSATION_V2_ERROR.payloadTooLarge,
         "The first page item exceeds maxBytes.",
+        {
+          requiredBytes: rowBytes,
+          maxAllowedBytes: CONVERSATION_V2_MAX_ALLOWED_BYTES,
+        },
       );
     selected.push(row);
     bytes += rowBytes;
@@ -7888,7 +8046,7 @@ function normalizeBytes(value: number): number {
   if (!Number.isInteger(value) || value <= 0) {
     throw v2Invalid("Conversation V2 maxBytes must be a positive integer.");
   }
-  return Math.min(value, 8 * 1024 * 1024);
+  return Math.min(value, CONVERSATION_V2_MAX_ALLOWED_BYTES);
 }
 
 function requireText(value: unknown, field: string): string {

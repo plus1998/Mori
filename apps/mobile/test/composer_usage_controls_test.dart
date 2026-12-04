@@ -1776,57 +1776,95 @@ void main() {
       expect(rect.bottom, lessThanOrEqualTo(surface.height));
     });
 
-    testWidgets('Harness switching lives in plus menu instead of model popup', (
-      tester,
-    ) async {
-      final controller = TextEditingController();
-      addTearDown(controller.dispose);
-      String? picked;
-      await tester.pumpWidget(
-        _TestApp(
-          modelSettings: modelSettings,
-          candidates: candidates,
-          child: Align(
-            alignment: Alignment.bottomCenter,
-            child: SessionComposer(
-              controller: controller,
-              attachments: const [],
-              runtimeConfig: modelRuntimeConfig,
-              threadId: '',
-              workspacePath: '/workspace',
-              isRunning: false,
-              hasActivity: false,
-              coreKind: 'claude',
-              onCoreKindChanged: (kind) => picked = kind,
-              onPickImage: () {},
-              onRemoveAttachment: (_) {},
-              onSend: () {},
-              onStop: () {},
-              onRuntimeConfigChanged: (_) {},
+    testWidgets(
+      'new session can switch Harness and browse its models in the same sheet',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(320, 600);
+        addTearDown(tester.view.reset);
+        final controller = TextEditingController();
+        addTearDown(controller.dispose);
+        final picked = <(String, String?)>[];
+        ThreadRuntimeConfigInput? savedConfig;
+        await tester.pumpWidget(
+          _TestApp(
+            modelSettings: modelSettings,
+            candidates: candidates,
+            overrides: [
+              cursorModelsProvider.overrideWith((ref) async => cursorModels),
+              antigravityAccountsProvider.overrideWith((ref) async => []),
+            ],
+            child: Align(
+              alignment: Alignment.bottomCenter,
+              child: SessionComposer(
+                controller: controller,
+                attachments: const [],
+                runtimeConfig: modelRuntimeConfig,
+                threadId: '',
+                workspacePath: '/workspace',
+                isRunning: false,
+                hasActivity: false,
+                coreKind: 'claude',
+                onHarnessChanged: (kind, agent) async {
+                  picked.add((kind, agent));
+                  return kind == 'acp' ? acpRuntimeConfig : modelRuntimeConfig;
+                },
+                onPickImage: () {},
+                onRemoveAttachment: (_) {},
+                onSend: () {},
+                onStop: () {},
+                onRuntimeConfigChanged: (config) => savedConfig = config,
+              ),
             ),
           ),
-        ),
-      );
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('5.6 Sol'));
-      await tester.pumpAndSettle();
-      expect(find.text('Harness'), findsNothing);
-      expect(find.text('Model'), findsOneWidget);
-      expect(find.text('Reasoning'), findsOneWidget);
-      await tester.tapAt(const Offset(10, 10));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byIcon(EcoIcons.add));
-      await tester.pumpAndSettle();
-      await tester.ensureVisible(find.text('Harness'));
-      expect(find.text('Claude Code'), findsOneWidget);
-      await tester.tap(find.text('Harness'));
-      await tester.pumpAndSettle();
-      expect(find.text('Cursor · ACP'), findsOneWidget);
-      await tester.tap(find.text('Codex'));
-      await tester.pumpAndSettle();
-      expect(picked, 'codex');
-      expect(find.byType(ComposerPlusMenuPanel), findsNothing);
-    });
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('5.6 Sol'));
+        await tester.pumpAndSettle();
+        expect(find.text('Harness'), findsOneWidget);
+        expect(find.text('Model'), findsOneWidget);
+        expect(
+          tester.getTopLeft(find.text('Harness')).dy,
+          lessThan(tester.getTopLeft(find.text('Provider')).dy),
+        );
+        expect(find.text('ChatGPT Login'), findsNothing);
+
+        Future<void> changeHarness(String label) async {
+          await tester.tap(find.text(label).last);
+          await tester.pumpAndSettle();
+        }
+
+        await changeHarness('Codex');
+        expect(picked.last, ('codex', null));
+        expect(find.text('ChatGPT Login'), findsOneWidget);
+        expect(find.text('Reasoning'), findsOneWidget);
+
+        await changeHarness('Cursor');
+        expect(picked.last, ('acp', 'cursor'));
+        expect(find.text('Sonnet 4.5'), findsWidgets);
+        expect(find.text('ChatGPT Login'), findsNothing);
+
+        await changeHarness('Antigravity');
+        expect(picked.last, ('acp', 'antigravity'));
+        expect(find.text('Sonnet 4.5'), findsNothing);
+
+        await changeHarness('π');
+        expect(picked.last, ('pi', null));
+        expect(find.text('ChatGPT Login'), findsNothing);
+        expect(find.text('Reasoning'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+
+        await changeHarness('Cursor');
+        await tester.tap(find.text('Haiku 4.5'));
+        await tester.pumpAndSettle();
+        expect(savedConfig?.cursorModelId, 'cursor-haiku');
+        expect(find.text('Harness'), findsNothing);
+
+        await tester.tap(find.byIcon(EcoIcons.add));
+        await tester.pumpAndSettle();
+        expect(find.text('Harness'), findsNothing);
+      },
+    );
 
     for (final running in [false, true]) {
       testWidgets(
@@ -1946,7 +1984,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Personal AGY'), findsNothing);
 
-      expect(find.text('Antigravity default'), findsOneWidget);
+      expect(find.text('Antigravity default'), findsNothing);
       expect(find.text('Cursor default'), findsNothing);
       expect(cursorCatalogRequests, 0);
       expect(rpc.catalogThreadId, thread.id);
@@ -1993,11 +2031,15 @@ void main() {
 
       await tester.tap(find.text('Gemini Flash'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Antigravity default'));
-      await tester.pumpAndSettle();
+      // Antigravity sessions always keep an explicit model instead of clearing to default.
+      expect(find.text('Antigravity default'), findsNothing);
       await tester.tap(find.text('Gemini Pro'));
       await tester.pumpAndSettle();
-      expect(rpc.thinkingModelId, isNull);
+      expect(rpc.savedConfig, containsPair('antigravityModelId', 'gemini-pro'));
+
+      await tester.tap(find.text('Gemini Pro'));
+      await tester.pumpAndSettle();
+      expect(rpc.thinkingModelId, 'gemini-pro');
       final defaultSliderRect = tester.getRect(slider);
       await tester.tapAt(
         Offset(defaultSliderRect.left + 24, defaultSliderRect.center.dy),
@@ -2141,7 +2183,8 @@ void main() {
         expect(find.byType(ComposerAntigravityQuotaBars), findsOneWidget);
         expect(find.byType(ComposerContextRing), findsNothing);
 
-        // Tapping quota bars opens the Antigravity quota detail tab.
+        // Tapping quota bars opens the Antigravity quota detail tab showing only
+        // the active model's vendor group (Gemini), never falling back to Claude/GPT.
         await tester.tap(find.byTooltip('Antigravity account quota'));
         await tester.pumpAndSettle();
         expect(find.byType(AntigravityQuotaPage), findsOneWidget);
@@ -2149,11 +2192,13 @@ void main() {
         expect(find.text('Session account: Work AGY'), findsOneWidget);
         expect(find.text('82% remaining'), findsOneWidget);
         expect(find.text('65% remaining'), findsOneWidget);
-        expect(find.text('Other model groups'), findsOneWidget);
-        expect(find.text('40% remaining'), findsOneWidget);
+        expect(find.text('Other model groups'), findsNothing);
+        expect(find.text('40% remaining'), findsNothing);
 
         // Manual refresh calls queryAntigravityAccountQuota(force: true) and updates UI.
-        await tester.tap(find.byKey(const ValueKey('antigravity-quota-refresh')));
+        await tester.tap(
+          find.byKey(const ValueKey('antigravity-quota-refresh')),
+        );
         await tester.pumpAndSettle();
         expect(
           rpc.quotaQueries.any(
@@ -2178,56 +2223,133 @@ void main() {
         await tester.tap(find.text('Work AGY'));
         await tester.pumpAndSettle();
         expect(find.byType(AntigravityQuotaBarsList), findsNWidgets(2));
-        expect(find.textContaining('90%'), findsOneWidget);
+        // Personal AGY only has Claude & GPT windows; when Gemini is active it must
+        // show unavailable instead of falling back to Claude's 90%.
+        expect(find.textContaining('90%'), findsNothing);
+        expect(
+          find.text('No quota bucket for the current model'),
+          findsOneWidget,
+        );
       },
     );
 
     testWidgets(
-      'plus menu lets new conversations choose Antigravity ACP harness',
+      'Antigravity quota strictly resolves vendor via catalog displayName for opaque and default model IDs',
       (tester) async {
-        final controller = TextEditingController();
-        addTearDown(controller.dispose);
-        String? pickedCore;
-        String? pickedAgent;
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(390, 760);
+        addTearDown(tester.view.reset);
+        final thread = ThreadSummary.fromJson({
+          'id': 'thread-agy-opaque',
+          'coreKind': 'acp',
+          'acpAgentId': 'antigravity',
+          'runtimeConfig': {
+            'antigravityAccountId': 'agy_test',
+            'antigravityLoginGeneration': 'login_1',
+          },
+        });
+        var config = thread.runtimeConfig!;
+        final rpc = _OpaqueAntigravityModelRpc(thread);
         await tester.pumpWidget(
           _TestApp(
-            modelSettings: modelSettings,
-            candidates: candidates,
-            child: Align(
-              alignment: Alignment.bottomCenter,
-              child: SessionComposer(
-                controller: controller,
-                attachments: const [],
-                runtimeConfig: modelRuntimeConfig,
-                threadId: '',
-                workspacePath: '/workspace',
-                isRunning: false,
-                hasActivity: false,
-                coreKind: 'claude',
-                onHarnessChanged: (core, agent) {
-                  pickedCore = core;
-                  pickedAgent = agent;
-                },
-                onPickImage: () {},
-                onRemoveAttachment: (_) {},
-                onSend: () {},
-                onStop: () {},
-                onRuntimeConfigChanged: (_) {},
+            overrides: [
+              desktopRpcProvider.overrideWithValue(rpc),
+              desktopBindReadyOverrideProvider.overrideWithValue(true),
+              workflowSettingsProvider.overrideWith((ref) async => null),
+            ],
+            child: StatefulBuilder(
+              builder: (context, setState) => ComposerRouteSummary(
+                runtimeConfig: config,
+                threadId: thread.id,
+                coreKind: 'acp',
+                acpAgentId: 'antigravity',
+                canEdit: true,
+                onChanged: (value) => setState(() => config = value),
               ),
             ),
           ),
         );
         await tester.pumpAndSettle();
-        await tester.tap(find.byIcon(EcoIcons.add));
+
+        // Even with antigravityModelId unset and an opaque placeholder catalog ID,
+        // displayName "Gemini 4 Neon" classifies as Gemini (82% / 65%), never Claude (40%).
+        expect(find.text('Gemini 4 Neon'), findsOneWidget);
+        final barsSemantics = tester.getSemantics(
+          find.byType(ComposerAntigravityQuotaBars),
+        );
+        expect(barsSemantics.label, contains('82.0%'));
+        expect(barsSemantics.label, contains('65.0%'));
+        expect(barsSemantics.label, isNot(contains('40.0%')));
+
+        await tester.tap(find.byTooltip('Antigravity account quota'));
         await tester.pumpAndSettle();
-        await tester.ensureVisible(find.text('Harness'));
-        await tester.tap(find.text('Harness'));
+        expect(find.text('82% remaining'), findsOneWidget);
+        expect(find.text('65% remaining'), findsOneWidget);
+        expect(find.text('40% remaining'), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'persistRuntimeConfig syncs saved thread summary into active thread session and list',
+      (tester) async {
+        final initialThread = ThreadSummary.fromJson({
+          'id': 'thread-sync-model',
+          'title': 'AGY Sync',
+          'coreKind': 'acp',
+          'acpAgentId': 'antigravity',
+          'runtimeConfig': {
+            'antigravityAccountId': 'agy_test',
+            'antigravityModelId': 'gemini-pro',
+          },
+        });
+        final rpc = _AntigravityModelRpc(initialThread);
+        late WidgetRef capturedRef;
+        await tester.pumpWidget(
+          _TestApp(
+            overrides: [
+              desktopRpcProvider.overrideWithValue(rpc),
+              desktopBindReadyOverrideProvider.overrideWithValue(true),
+            ],
+            child: Consumer(
+              builder: (context, ref, _) {
+                capturedRef = ref;
+                ref.watch(threadSessionProvider(initialThread.id));
+                ref.watch(threadListProvider);
+                return const SizedBox.shrink();
+              },
+            ),
+          ),
+        );
         await tester.pumpAndSettle();
-        expect(find.text('Antigravity · ACP'), findsOneWidget);
-        await tester.tap(find.text('Antigravity · ACP'));
+
+        ThreadRuntimeConfigInput? updatedConfig;
+        final nextConfig = initialThread.runtimeConfig!.copyWith(
+          antigravityModelId: 'gemini-flash',
+        );
+        final ok = await persistRuntimeConfig(
+          capturedRef,
+          threadId: initialThread.id,
+          config: nextConfig,
+          onChanged: (value) => updatedConfig = value,
+        );
         await tester.pumpAndSettle();
-        expect(pickedCore, 'acp');
-        expect(pickedAgent, 'antigravity');
+
+        expect(ok, isTrue);
+        expect(updatedConfig?.antigravityModelId, 'gemini-flash');
+        expect(
+          capturedRef
+              .read(threadSessionProvider(initialThread.id))
+              .thread
+              ?.runtimeConfig
+              ?.antigravityModelId,
+          'gemini-flash',
+        );
+        final listed = capturedRef
+            .read(threadListProvider)
+            .valueOrNull
+            ?.where((t) => t.id == initialThread.id)
+            .firstOrNull;
+        expect(listed?.runtimeConfig?.antigravityModelId, 'gemini-flash');
       },
     );
   });
@@ -2492,6 +2614,16 @@ class _AntigravityModelRpc extends DesktopRpc {
   }
 
   @override
+  Future<ThreadListInitialResult> listInitialThreads() async =>
+      ThreadListInitialResult(threads: [thread], pages: const {});
+
+  @override
+  Future<List<ThreadSummary>> listThreads() async => [thread];
+
+  @override
+  Future<ThreadSummary?> getThread(String threadId) async => thread;
+
+  @override
   Future<ThreadSummary> updateRuntimeConfig({
     required String threadId,
     required ThreadRuntimeConfigInput runtimeConfig,
@@ -2523,5 +2655,27 @@ class _AntigravityModelRpc extends DesktopRpc {
   @override
   Future<void> refreshAntigravityModels(String threadId) async {
     refreshedThreadId = threadId;
+  }
+}
+
+class _OpaqueAntigravityModelRpc extends _AntigravityModelRpc {
+  _OpaqueAntigravityModelRpc(super.thread);
+
+  @override
+  Future<List<AcpModelOption>> listAntigravityModels(String threadId) async {
+    return const [
+      AcpModelOption(
+        id: 'MODEL_PLACEHOLDER_M37',
+        displayName: 'Gemini 4 Neon',
+        current: true,
+        isDefault: true,
+      ),
+      AcpModelOption(
+        id: 'MODEL_PLACEHOLDER_M35',
+        displayName: 'Claude Sonnet 4.6',
+        current: false,
+        isDefault: false,
+      ),
+    ];
   }
 }

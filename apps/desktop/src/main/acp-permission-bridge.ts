@@ -29,8 +29,10 @@ import {
   isEcoComputerUseToolName,
   requiresComputerUseActionApproval,
 } from "../shared/computer-use";
-import { isEcoWebSearchToolName, type WebSearchApprovalMode } from "../shared/integrated-web-search";
-import { isEcoImageGenerationToolName } from "../shared/image-generation";
+import {
+  type ImageGenerationApprovalMode,
+  isEcoImageGenerationToolName,
+} from "../shared/image-generation";
 import type { BashApprovalDecision, BashApprovalRequest } from "../shared/ipc";
 import { modelApprovalOutcome } from "./approval-model-outcome";
 import type { BashApprovalResolution } from "./bash-approval-bridge";
@@ -46,7 +48,7 @@ export type AcpPermissionBridgeEmitType =
 export interface AcpPermissionBridgeDeps {
   agentName?: string;
   getBashReviewMode: () => string | undefined;
-  /** Current thread session mode; Antigravity Plan mode disables auto-allow for mutations. */
+  /** Current thread session mode (for diagnostics); Plan mode inherits bashReviewMode. */
   getSessionMode?: () => "agent" | "plan" | "ask" | undefined;
   /**
    * Built-in browser open approval (settings). When always_allow, eco browser MCP
@@ -59,10 +61,10 @@ export interface AcpPermissionBridgeDeps {
    */
   getComputerUseActionApprovalMode?: () => ComputerUseActionApprovalMode;
   /**
-   * Web search approval (settings). When always_allow, eco web-search MCP tools
-   * skip auxiliary review / human park — same policy as Codex elicitation.
+   * Creative Drawing approval (settings). When always_allow, eco image-generation
+   * MCP tools skip auxiliary review / human park.
    */
-  getWebSearchApprovalMode?: () => WebSearchApprovalMode;
+  getImageGenerationApprovalMode?: () => ImageGenerationApprovalMode;
   getCwd: () => string;
   getWorkspacePath: () => string;
   getPlannerAgentId: () => string | undefined;
@@ -130,14 +132,14 @@ export function shouldAutoAllowAcpEcoComputerUseTool(input: {
 }
 
 /**
- * Whether ACP should auto-allow an eco web-search tool without bash/aux review.
- * Mirrors Codex elicitation: always_allow → allow; always_ask → never auto-allow.
+ * Whether ACP should auto-allow an mori_image_generation tool without bash/aux review.
+ * Mirrors Codex: always_allow → auto-allow; always_ask → ask.
  */
-export function shouldAutoAllowAcpEcoWebSearchTool(input: {
+export function shouldAutoAllowAcpEcoImageGenerationTool(input: {
   toolName: string;
-  approvalMode: WebSearchApprovalMode;
+  approvalMode: ImageGenerationApprovalMode;
 }): boolean {
-  if (!isEcoWebSearchToolName(input.toolName)) {
+  if (!isEcoImageGenerationToolName(input.toolName)) {
     return false;
   }
   return input.approvalMode === "always_allow";
@@ -214,18 +216,12 @@ export function createAcpPermissionHandler(
   return async (request) => {
     const bashReviewMode = deps.getBashReviewMode() ?? "always";
     const sessionMode = deps.getSessionMode?.();
-    const isAntigravityPlanMutation =
-      deps.agentName === "Antigravity" &&
-      sessionMode === "plan" &&
-      (acpPermissionBashKind(request) === "file_change" || acpPermissionIsExecute(request.toolCall));
-    const effectiveBashReviewMode = isAntigravityPlanMutation ? "always" : bashReviewMode;
     const toolName = acpPermissionToolName(request.toolCall);
     const command = acpPermissionCommandPreview(request.toolCall);
     deps.log?.("acp-permission", {
       threadId,
       bashReviewMode,
       ...(sessionMode ? { sessionMode } : {}),
-      ...(isAntigravityPlanMutation ? { effectiveBashReviewMode } : {}),
       kind: request.toolCall.kind ?? null,
       toolName,
       toolCallId: request.toolCall.toolCallId,
@@ -242,8 +238,7 @@ export function createAcpPermissionHandler(
       if (
         isEcoImageGenerationToolName(target.name) ||
         isEcoAgentBrowserToolName(target.name) ||
-        isEcoComputerUseToolName(target.name) ||
-        isEcoWebSearchToolName(target.name)
+        isEcoComputerUseToolName(target.name)
       ) {
         const decision = await deps.reviewMcpIntegration({
           toolName: target.name,
@@ -255,7 +250,7 @@ export function createAcpPermissionHandler(
           ?? acpPermissionCancelled();
       }
     }
-    if (shouldHostAutoAllowAcpPermission({ bashReviewMode: effectiveBashReviewMode, request })) {
+    if (shouldHostAutoAllowAcpPermission({ bashReviewMode, request })) {
       return resolveAcpPermissionSelection(request.options, "allow") ?? acpPermissionCancelled();
     }
 
@@ -290,13 +285,17 @@ export function createAcpPermissionHandler(
         toolCall: request.toolCall,
       });
     }
-
-    const webSearchApprovalMode = deps.getWebSearchApprovalMode?.() ?? "always_allow";
-    if (shouldAutoAllowAcpEcoWebSearchTool({ toolName, approvalMode: webSearchApprovalMode })) {
-      deps.log?.("acp-permission-web-search-auto-allow", {
+    const imageGenerationApprovalMode = deps.getImageGenerationApprovalMode?.() ?? "always_ask";
+    if (
+      shouldAutoAllowAcpEcoImageGenerationTool({
+        toolName,
+        approvalMode: imageGenerationApprovalMode,
+      })
+    ) {
+      deps.log?.("acp-permission-image-generation-auto-allow", {
         threadId,
         toolName,
-        approvalMode: webSearchApprovalMode,
+        approvalMode: imageGenerationApprovalMode,
       });
       return resolveAcpPermissionAutoAllow({
         options: request.options,
@@ -330,7 +329,7 @@ export function createAcpPermissionHandler(
         command,
         cwd,
         workspacePath,
-        confirmationMode: effectiveBashReviewMode as ThreadToolConfirmationInput["confirmationMode"],
+        confirmationMode: bashReviewMode as ThreadToolConfirmationInput["confirmationMode"],
         sessionBashRememberPrefixes: deps.getRememberPrefixes(),
       });
       if (confirmation.action === "deny") {
@@ -349,8 +348,7 @@ export function createAcpPermissionHandler(
       }
       if (
         confirmation.action === "allow" &&
-        !isAntigravityPlanMutation &&
-        (effectiveBashReviewMode !== "auto" || confirmation.matchedRule === "session_bash_prefix")
+        (bashReviewMode !== "auto" || confirmation.matchedRule === "session_bash_prefix")
       ) {
         deps.log?.("acp-permission-policy-allow", {
           threadId,
@@ -390,7 +388,7 @@ export function createAcpPermissionHandler(
       threadId,
       request,
       approvalRequest,
-      bashReviewMode: effectiveBashReviewMode,
+      bashReviewMode,
       toolName: isExecute ? "Bash" : toolName,
       command,
       toolInput: reviewedToolInput,

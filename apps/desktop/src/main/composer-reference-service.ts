@@ -15,8 +15,9 @@ import type { ThreadSummary } from "../shared/ipc";
 import type { PlanReferenceSnapshot } from "../shared/plan-execution";
 import type { SshBookmarkPublic } from "../shared/ssh-bookmarks";
 import type { BrowserSelectionService } from "./browser-selection-service";
-import type { ProjectTodoAgentService } from "./project-todo-agent-service";
+import type { McpToolCallResult } from "./mcp-streamable-http";
 import type { MultiAgentsService } from "./multi-agents-service";
+import type { ProjectTodoAgentService } from "./project-todo-agent-service";
 
 export interface ReferenceHistoryPage {
   messages: Array<{
@@ -60,6 +61,7 @@ export interface ComposerReferenceDeps {
     action: string,
     args: Record<string, unknown>,
     signal?: AbortSignal,
+    nativeImages?: boolean,
   ): Promise<unknown>;
 }
 function endpoint(bookmark: SshBookmarkPublic): string {
@@ -238,7 +240,7 @@ export class ComposerReferenceService {
     return thread;
   }
   todoTool(threadId: string, name: string, args: Record<string, unknown>) {
-    return this.deps.todos.invoke(threadId, name, args);
+    return this.deps.todos.invoke(threadId, name, args, this.deps.getThread(threadId)?.coreKind === "acp");
   }
   readPlan(args: Record<string, unknown>) {
     if (typeof args.planId !== "string" || !args.planId.trim()) throw new Error("planId 必须是非空字符串。");
@@ -343,6 +345,7 @@ export class ComposerReferenceService {
       args.action,
       (args.arguments ?? {}) as Record<string, unknown>,
       signal,
+      this.deps.getThread(threadId)?.coreKind === "acp",
     );
   }
   disposeThread(id: string) {
@@ -367,15 +370,19 @@ export class ComposerReferenceService {
     let live: { available: boolean; reason?: string } = { available: true };
     try { await this.requireSelections().validate(selection.id); }
     catch (error) { live = { available: false, reason: error instanceof Error ? error.message : String(error) }; }
-    const content: Array<{ type: "text"; text: string }> = [
+    const content: NonNullable<McpToolCallResult["content"]> = [
       { type: "text", text: JSON.stringify({ ...selection, screenshotScope: "page viewport at capture time", boundsCoordinateSpace: "selected frame viewport", live }) },
     ];
     if (args.includeScreenshot === true) {
-      this.requireSelections().screenshot(selection.id);
-      content.push({
-        type: "text",
-        text: `网页选区截图路径：${JSON.stringify(selection.screenshotPath)}。请使用当前会话的看图工具（mori_image_view:view_image）传入该 path 和具体 prompt 查看截图，不要将图片内联到主上下文。`,
-      });
+      const data = this.requireSelections().screenshot(selection.id);
+      if (this.deps.getThread(threadId)?.coreKind === "acp") {
+        content.push({ type: "image", mimeType: "image/png", data });
+      } else {
+        content.push({
+          type: "text",
+          text: `网页选区截图路径：${JSON.stringify(selection.screenshotPath)}。请使用当前会话的看图工具（mori_image_view:view_image）传入该 path 和具体 prompt 查看截图，不要将图片内联到主上下文。`,
+        });
+      }
     }
     return { content };
   }

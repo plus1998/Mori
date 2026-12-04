@@ -4,7 +4,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { CONVERSATION_V2_ERROR, ConversationV2Error, encodeConversationCursor, estimateConversationBytes } from "@eco/shared";
+import {
+  CONVERSATION_V2_ERROR,
+  CONVERSATION_V2_MAX_ALLOWED_BYTES,
+  CONVERSATION_V2_TOOL_SUMMARY_MAX_FIELD_BYTES,
+  ConversationV2Error,
+  encodeConversationCursor,
+  estimateConversationBytes,
+  stableHash,
+} from "@eco/shared";
 import { removeTempDirectorySync } from "./helpers/temp-directory";
 import { appendLegacyThreadRunEventToConversationV2 } from "../src/main/conversation-v2-legacy-adapter";
 import { ConversationV2Store } from "../src/main/conversation-v2-store";
@@ -2926,5 +2934,198 @@ test("stores and reopens the V2 projection snapshot without changing the event c
   expect(reopened.getProjectionSnapshot("thr_projection_snapshot")).toMatchObject({
     billing: { totalTokens: { cacheRead: 3, cacheCreation: 4 } },
   });
+  db.close();
+});
+
+test("bounds tool.summary.upsert sync effects while retaining full tool payload in storage", () => {
+  const { db, store } = createStore();
+  const hugeOutput = "stdout-line-".repeat(60_000); // > 700 KB
+  store.append({
+    conversationId: "thr_huge_tool",
+    eventId: "run_1",
+    type: "run.started",
+    occurredAt: "2026-09-14T00:00:01.000Z",
+    turnId: "turn_1",
+    runId: "run_1",
+    payload: { status: "running" },
+  });
+  store.append({
+    conversationId: "thr_huge_tool",
+    eventId: "tool_1",
+    type: "tool.completed",
+    occurredAt: "2026-09-14T00:00:02.000Z",
+    runId: "run_1",
+    toolCallId: "call_huge",
+    payload: {
+      name: "Bash",
+      status: "completed",
+      input: { command: "cat big.log" },
+      output: hugeOutput,
+    },
+  });
+
+  // Full tool output remains stored in conversation_tool_calls_v2.
+  expect(store.getTool("thr_huge_tool", "call_huge").output).toBe(hugeOutput);
+
+  // Sync effect is bounded and fits comfortably inside remote batch budgets.
+  const page = store.sync("thr_huge_tool", store.getStoreEpoch(), 0, undefined, 200, 192 * 1024);
+  expect(page.effects).toHaveLength(2);
+  expect(estimateConversationBytes(page)).toBeLessThanOrEqual(192 * 1024);
+  const toolEffect = page.effects[1]!.effect;
+  expect(toolEffect.type).toBe("tool.summary.upsert");
+  if (toolEffect.type === "tool.summary.upsert") {
+    expect(estimateConversationBytes(toolEffect.toolCall.output)).toBeLessThanOrEqual(
+      CONVERSATION_V2_TOOL_SUMMARY_MAX_FIELD_BYTES,
+    );
+  }
+
+  // Rebuilding read models produces the exact same bounded sync effect and passes integrity.
+  const beforeRebuild = store.sync("thr_huge_tool", store.getStoreEpoch(), 0);
+  store.rebuildReadModels("thr_huge_tool");
+  const afterRebuild = store.sync("thr_huge_tool", store.getStoreEpoch(), 0);
+  expect(afterRebuild).toEqual(beforeRebuild);
+  expect(store.validateIntegrity("thr_huge_tool").effectCount).toBe(2);
+  db.close();
+});
+
+test("migrates legacy unbounded tool.summary.upsert sync effects without masking corrupted rows", () => {
+  const { db, store } = createStore();
+  store.append({
+    conversationId: "thr_legacy_effect",
+    eventId: "run_1",
+    type: "run.started",
+    occurredAt: "2026-09-14T00:00:01.000Z",
+    turnId: "turn_1",
+    runId: "run_1",
+    payload: { status: "running" },
+  });
+  store.append({
+    conversationId: "thr_legacy_effect",
+    eventId: "tool_1",
+    type: "tool.completed",
+    occurredAt: "2026-09-14T00:00:02.000Z",
+    runId: "run_1",
+    toolCallId: "call_legacy",
+    payload: {
+      name: "Read",
+      status: "completed",
+      output: "legacy-content",
+    },
+  });
+
+  // Simulate a pre-fix database containing a valid > 600KB tool.summary.upsert effect.
+  const oversizedLegacyEffect = {
+    type: "tool.summary.upsert" as const,
+    toolCall: {
+      toolCallId: "call_legacy",
+      conversationId: "thr_legacy_effect",
+      runId: "run_1",
+      name: "Read",
+      status: "completed" as const,
+      createdSeq: 2,
+      versionSeq: 2,
+      occurredAt: "2026-09-14T00:00:02.000Z",
+      output: "X".repeat(650_000),
+    },
+  };
+  db.prepare(
+    `UPDATE conversation_sync_effects_v2 SET effect_hash = ?, effect_json = ?
+      WHERE conversation_id = ? AND seq = 2`,
+  ).run(stableHash(oversizedLegacyEffect), JSON.stringify(oversizedLegacyEffect), "thr_legacy_effect");
+  db.prepare(`DELETE FROM conversation_store_meta_v2 WHERE key = ?`).run(
+    "conversation_v2_tool_summary_sync_effects_bounded_v1",
+  );
+
+  // Before migration, sync with default 512KB fails with payload_too_large.
+  expect(() => store.sync("thr_legacy_effect", store.getStoreEpoch(), 1)).toThrow(
+    "The first sync effect exceeds maxBytes.",
+  );
+
+  // Reopening triggers the one-time bounded summary migration.
+  const reopened = new ConversationV2Store(db);
+  reopened.initialize();
+  const page = reopened.sync("thr_legacy_effect", reopened.getStoreEpoch(), 1, undefined, 200, 192 * 1024);
+  expect(page.effects).toHaveLength(1);
+  expect(estimateConversationBytes(page)).toBeLessThanOrEqual(192 * 1024);
+  expect(reopened.validateIntegrity("thr_legacy_effect").effectCount).toBe(2);
+
+  // Corrupted rows (hash mismatch) must NOT be rewritten by the migration.
+  db.prepare(
+    `UPDATE conversation_sync_effects_v2 SET effect_json = ?
+      WHERE conversation_id = ? AND seq = 2`,
+  ).run(JSON.stringify(oversizedLegacyEffect), "thr_legacy_effect");
+  db.prepare(`DELETE FROM conversation_store_meta_v2 WHERE key = ?`).run(
+    "conversation_v2_tool_summary_sync_effects_bounded_v1",
+  );
+  const reopenedCorrupt = new ConversationV2Store(db);
+  reopenedCorrupt.initialize();
+  expect(() => reopenedCorrupt.validateIntegrity("thr_legacy_effect")).toThrow("effect hash mismatch");
+  db.close();
+});
+
+test("sync, bootstrap, and messagesPage report exact requiredBytes for oversized single items", () => {
+  const { db, store } = createStore();
+  const bigBody = "A".repeat(220_000);
+  store.append({
+    conversationId: "thr_big_msg",
+    eventId: "msg_1",
+    type: "message.created",
+    occurredAt: "2026-09-14T00:00:01.000Z",
+    turnId: "turn_1",
+    messageId: "msg_1",
+    payload: { role: "user", channel: "answer", body: bigBody, status: "final" },
+  });
+  store.append({
+    conversationId: "thr_big_msg",
+    eventId: "msg_2",
+    type: "message.created",
+    occurredAt: "2026-09-14T00:00:02.000Z",
+    turnId: "turn_2",
+    messageId: "msg_2",
+    payload: { role: "assistant", channel: "answer", body: "small reply", status: "final" },
+  });
+
+  // Sync fails cleanly with exact requiredBytes when single item > 192KB budget.
+  let syncError: ConversationV2Error | undefined;
+  try {
+    store.sync("thr_big_msg", store.getStoreEpoch(), 0, undefined, 200, 192 * 1024);
+  } catch (error) {
+    syncError = error as ConversationV2Error;
+  }
+  expect(syncError).toBeInstanceOf(ConversationV2Error);
+  expect(syncError?.code).toBe(CONVERSATION_V2_ERROR.payloadTooLarge);
+  expect(syncError?.data?.seq).toBe(1);
+  expect(syncError?.data?.maxAllowedBytes).toBe(CONVERSATION_V2_MAX_ALLOWED_BYTES);
+  const syncRequired = Number(syncError?.data?.requiredBytes);
+  expect(syncRequired).toBeGreaterThan(192 * 1024);
+
+  // Retrying that single seq with requiredBytes succeeds on the first try.
+  const singleSync = store.sync("thr_big_msg", store.getStoreEpoch(), 0, undefined, 1, syncRequired);
+  expect(singleSync.effects).toHaveLength(1);
+  expect(singleSync.throughSeq).toBe(1);
+  expect(estimateConversationBytes(singleSync)).toBeLessThanOrEqual(syncRequired);
+
+  // Subsequent batch resumes normal budget.
+  const nextSync = store.sync("thr_big_msg", store.getStoreEpoch(), 1, undefined, 200, 192 * 1024);
+  expect(nextSync.effects).toHaveLength(1);
+  expect(nextSync.throughSeq).toBe(2);
+
+  // Bootstrap fetches newest small message within 192KB, then messagesPage reports exact requiredBytes for older big message.
+  const boot = store.bootstrap("thr_big_msg", 30, 192 * 1024);
+  expect(boot.messages.map((m) => m.messageId)).toEqual(["msg_2"]);
+  expect(boot.hasOlder).toBe(true);
+
+  let pageError: ConversationV2Error | undefined;
+  try {
+    store.messagesPage("thr_big_msg", boot.olderCursor, 30, 192 * 1024);
+  } catch (error) {
+    pageError = error as ConversationV2Error;
+  }
+  expect(pageError?.code).toBe(CONVERSATION_V2_ERROR.payloadTooLarge);
+  const pageRequired = Number(pageError?.data?.requiredBytes);
+  expect(pageRequired).toBeGreaterThan(192 * 1024);
+  const older = store.messagesPage("thr_big_msg", boot.olderCursor, 1, pageRequired);
+  expect(older.messages.map((m) => m.messageId)).toEqual(["msg_1"]);
+  expect(estimateConversationBytes(older)).toBeLessThanOrEqual(pageRequired);
   db.close();
 });

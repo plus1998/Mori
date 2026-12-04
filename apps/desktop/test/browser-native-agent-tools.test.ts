@@ -4,6 +4,7 @@ import path from "node:path";
 import fs from "node:fs";
 import type { WebContents } from "electron";
 import {
+  captureAgentBrowserScreenshot,
   captureGuestScreenshot,
   formatAgentBrowserTabList,
   isFullPageScreenshot,
@@ -27,6 +28,12 @@ test("capturing background guest screenshots never takes native focus", async ()
     const output = path.join(directory, "guest.png");
     expect(await captureGuestScreenshot(guest, output)).toBe(output);
     expect(fs.readFileSync(output)).toEqual(png);
+    expect(await captureAgentBrowserScreenshot(guest, { path: output }, true)).toEqual({
+      content: [
+        { type: "text", text: output },
+        { type: "image", mimeType: "image/png", data: png.toString("base64") },
+      ],
+    });
     expect(focusCalls).toBe(0);
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });

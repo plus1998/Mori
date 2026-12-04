@@ -87,8 +87,10 @@ test.skipIf(!sqliteAvailable)(
     );
     db.close();
 
+    expect(store.getThread("thr_followup_cutover")?.hasQueuedFollowUps).toBe(true);
     store.setPromptImageFileStore(new PromptImageFileStore(dir, { rootDir: attachmentsRoot }));
     store.switchToV2OnlyStorage();
+    expect(store.getThread("thr_followup_cutover")?.hasQueuedFollowUps).toBe(true);
 
     const attachment = store.listThreadFollowUps("thr_followup_cutover")[0]?.attachments?.[0];
     expect(attachment).toEqual({
@@ -283,6 +285,7 @@ test.skipIf(!sqliteAvailable)("loads pending follow-ups from an existing databas
   });
 
   const reopened = await createConversationStore(dbPath);
+  expect(reopened.listThreads()).toMatchObject([{ id: "thr_reopen", hasQueuedFollowUps: true }]);
   expect(reopened.listThreadFollowUps("thr_reopen")).toMatchObject([
     {
       id: saved.id,
@@ -355,10 +358,12 @@ test.skipIf(!sqliteAvailable)("cancels only queued follow-ups", async () => {
   const queued = store.enqueueThreadFollowUp({ threadId: "thr_followup", prompt: "稍后处理" });
   const cancelled = store.cancelThreadFollowUp("thr_followup", queued.id);
   expect(cancelled?.status).toBe("cancelled");
+  expect(store.getThread("thr_followup")?.hasQueuedFollowUps).toBeUndefined();
 
   const delivered = store.enqueueThreadFollowUp({ threadId: "thr_followup", prompt: "已交付" });
   store.updateThreadFollowUpStatus("thr_followup", delivered.id, { status: "delivered" });
   expect(store.cancelThreadFollowUp("thr_followup", delivered.id)).toBeUndefined();
+  expect(store.getThread("thr_followup")?.hasQueuedFollowUps).toBeUndefined();
 });
 
 test.skipIf(!sqliteAvailable)("a cancelled follow-up leaves no queued acceptance for recovery", async () => {
@@ -522,6 +527,7 @@ test.skipIf(!sqliteAvailable)("claims queued follow-ups for later delivery", asy
   });
   expect(claimed[0]?.deliveredAt).toBeTruthy();
   expect(store.getThreadFollowUp("thr_followup", second.id)?.status).toBe("queued");
+  expect(store.getThread("thr_followup")?.hasQueuedFollowUps).toBe(true);
 });
 
 test.skipIf(!sqliteAvailable)("claims one queued follow-up by default", async () => {

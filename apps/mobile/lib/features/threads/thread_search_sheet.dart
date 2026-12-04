@@ -36,14 +36,16 @@ class ThreadSearchSelection {
 
 Future<ThreadSearchSelection?> showThreadSearchSheet({
   required BuildContext context,
-  required List<ThreadSummary> threads,
+  required Future<List<ThreadSummary>> Function() loadThreads,
   required List<EcoProject> projects,
+  List<ThreadSummary> initialThreads = const [],
   Future<List<ScheduleDefinition>> Function()? loadSchedules,
   Future<Map<String, List<String>>> Function()? loadProjectTerms,
 }) {
   final page = _ThreadSearchPage(
-    threads: threads,
+    loadThreads: loadThreads,
     projects: projects,
+    initialThreads: initialThreads,
     loadSchedules: loadSchedules,
     loadProjectTerms: loadProjectTerms,
   );
@@ -62,15 +64,17 @@ Future<ThreadSearchSelection?> showThreadSearchSheet({
 
 class _ThreadSearchPage extends StatefulWidget {
   const _ThreadSearchPage({
-    required this.threads,
+    required this.loadThreads,
     required this.projects,
+    this.initialThreads = const [],
     this.loadSchedules,
     this.loadProjectTerms,
   });
   final Future<List<ScheduleDefinition>> Function()? loadSchedules;
   final Future<Map<String, List<String>>> Function()? loadProjectTerms;
+  final Future<List<ThreadSummary>> Function() loadThreads;
+  final List<ThreadSummary> initialThreads;
 
-  final List<ThreadSummary> threads;
   final List<EcoProject> projects;
 
   @override
@@ -81,6 +85,9 @@ class _ThreadSearchPageState extends State<_ThreadSearchPage> {
   final _searchController = TextEditingController();
   final _focusNode = FocusNode();
   String _query = '';
+  late List<ThreadSummary> _threads;
+  bool _threadsLoading = false;
+  Object? _threadsError;
   List<ScheduleDefinition> _schedules = [];
   Map<String, List<String>> _terms = {};
   Object? _scheduleError, _termsError;
@@ -88,39 +95,92 @@ class _ThreadSearchPageState extends State<_ThreadSearchPage> {
   @override
   void initState() {
     super.initState();
-    _loadSchedules();
-    _loadTerms();
+    _threads = widget.initialThreads;
+    _loadThreads(notifyStart: false);
+    _loadSchedules(notifyStart: false);
+    _loadTerms(notifyStart: false);
   }
 
-  Future<void> _loadSchedules() async {
-    if (widget.loadSchedules == null || _schedulesLoading) return;
-    setState(() {
-      _schedulesLoading = true;
-      _scheduleError = null;
-    });
+  Future<void> _loadThreads({bool notifyStart = true}) async {
+    if (_threadsLoading) return;
+    if (notifyStart) {
+      setState(() {
+        _threadsLoading = true;
+        _threadsError = null;
+      });
+    } else {
+      _threadsLoading = true;
+      _threadsError = null;
+    }
     try {
-      final data = await widget.loadSchedules!();
-      if (mounted) setState(() => _schedules = data);
+      final data = await Future<List<ThreadSummary>>.sync(widget.loadThreads);
+      if (!mounted) return;
+      setState(() {
+        _threads = data;
+        _threadsLoading = false;
+      });
     } catch (error) {
-      if (mounted) setState(() => _scheduleError = error);
-    } finally {
-      if (mounted) setState(() => _schedulesLoading = false);
+      if (!mounted) return;
+      setState(() {
+        _threadsError = error;
+        _threadsLoading = false;
+      });
     }
   }
 
-  Future<void> _loadTerms() async {
-    if (widget.loadProjectTerms == null || _termsLoading) return;
-    setState(() {
+  Future<void> _loadSchedules({bool notifyStart = true}) async {
+    final loader = widget.loadSchedules;
+    if (loader == null || _schedulesLoading) return;
+    if (notifyStart) {
+      setState(() {
+        _schedulesLoading = true;
+        _scheduleError = null;
+      });
+    } else {
+      _schedulesLoading = true;
+      _scheduleError = null;
+    }
+    try {
+      final data = await Future<List<ScheduleDefinition>>.sync(loader);
+      if (!mounted) return;
+      setState(() {
+        _schedules = data;
+        _schedulesLoading = false;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _scheduleError = error;
+        _schedulesLoading = false;
+      });
+    }
+  }
+
+  Future<void> _loadTerms({bool notifyStart = true}) async {
+    final loader = widget.loadProjectTerms;
+    if (loader == null || _termsLoading) return;
+    if (notifyStart) {
+      setState(() {
+        _termsLoading = true;
+        _termsError = null;
+      });
+    } else {
       _termsLoading = true;
       _termsError = null;
-    });
+    }
     try {
-      final data = await widget.loadProjectTerms!();
-      if (mounted) setState(() => _terms = data);
+      final data = await Future<Map<String, List<String>>>.sync(loader);
+      if (!mounted) return;
+      setState(() {
+        _terms = data;
+        _termsLoading = false;
+      });
     } catch (error) {
-      if (mounted) setState(() => _termsError = error);
-    } finally {
-      if (mounted) setState(() => _termsLoading = false);
+      if (!mounted) return;
+      setState(() {
+        _termsError = error;
+        _termsLoading = false;
+      });
     }
   }
 
@@ -147,7 +207,7 @@ class _ThreadSearchPageState extends State<_ThreadSearchPage> {
   @override
   Widget build(BuildContext context) {
     final query = _query.trim().toLowerCase();
-    final sortedThreads = [...widget.threads]
+    final sortedThreads = [..._threads]
       ..sort((left, right) => right.updatedAt.compareTo(left.updatedAt));
     final matchingThreads = sortedThreads
         .where(
@@ -176,9 +236,7 @@ class _ThreadSearchPageState extends State<_ThreadSearchPage> {
       for (final project in widget.projects)
         normalizeProjectPath(project.path): project.name,
     };
-    final titles = {
-      for (final thread in widget.threads) thread.id: thread.title,
-    };
+    final titles = {for (final thread in _threads) thread.id: thread.title};
     final matchingSchedules =
         _schedules
             .where(
@@ -196,8 +254,10 @@ class _ThreadSearchPageState extends State<_ThreadSearchPage> {
             (a, b) => (a.nextRunAt ?? '9999').compareTo(b.nextRunAt ?? '9999'),
           );
     final hasResults =
+        _threadsLoading ||
         _schedulesLoading ||
         _termsLoading ||
+        _threadsError != null ||
         _scheduleError != null ||
         _termsError != null ||
         matchingSchedules.isNotEmpty ||
@@ -246,8 +306,16 @@ class _ThreadSearchPageState extends State<_ThreadSearchPage> {
                           ScrollViewKeyboardDismissBehavior.onDrag,
                       padding: EdgeInsets.only(top: listTopPad, bottom: 24),
                       children: [
-                        if (_schedulesLoading || _termsLoading)
-                          const LinearProgressIndicator(),
+                        if (_threadsError != null)
+                          ListTile(
+                            title: Text(
+                              '${context.l10n.threadSearchSessions}: ${localizedAppError(_threadsError!, context.l10n)}',
+                            ),
+                            trailing: TextButton(
+                              onPressed: _loadThreads,
+                              child: Text(context.l10n.commonRetry),
+                            ),
+                          ),
                         if (_scheduleError != null)
                           ListTile(
                             title: Text(
@@ -336,6 +404,17 @@ class _ThreadSearchPageState extends State<_ThreadSearchPage> {
                                 ),
                             ],
                           ),
+                        if (_threadsLoading &&
+                            runningThreads.isEmpty &&
+                            recentThreads.isEmpty)
+                          _SearchResultSection(
+                            label: context.l10n.threadSearchSessions,
+                            children: [
+                              _ThreadLoadingPlaceholder(
+                                label: context.l10n.commonLoading,
+                              ),
+                            ],
+                          ),
                         if (matchingProjects.isNotEmpty)
                           _SearchResultSection(
                             label: context.l10n.threadSearchProjects,
@@ -363,6 +442,13 @@ class _ThreadSearchPageState extends State<_ThreadSearchPage> {
                       ),
                     ),
               SessionTopFrostOverlay(canvasColor: frostCanvas),
+              if (_threadsLoading || _schedulesLoading || _termsLoading)
+                Positioned(
+                  top: listTopPad,
+                  left: 0,
+                  right: 0,
+                  child: const IgnorePointer(child: LinearProgressIndicator()),
+                ),
             ],
           );
         },
@@ -529,6 +615,34 @@ class _SearchResultSection extends StatelessWidget {
             if (index > 0) const EcoGroupedDivider(indent: 48),
             children[index],
           ],
+        ],
+      ),
+    );
+  }
+}
+
+class _ThreadLoadingPlaceholder extends StatelessWidget {
+  const _ThreadLoadingPlaceholder({required this.label});
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final muted = ecoColors(context).textMuted;
+    return EcoGroupedTile(
+      child: Row(
+        children: [
+          SizedBox.square(
+            dimension: 15,
+            child: CircularProgressIndicator(strokeWidth: 2, color: muted),
+          ),
+          const SizedBox(width: 12),
+          Text(
+            label,
+            style: Theme.of(
+              context,
+            ).textTheme.bodyMedium?.copyWith(color: muted),
+          ),
         ],
       ),
     );

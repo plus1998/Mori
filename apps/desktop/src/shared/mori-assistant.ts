@@ -3,21 +3,25 @@ import type { ConversationMessage } from "@eco/shared";
 import type { ComputerUseActionApprovalMode } from "./computer-use";
 import type { MoriAvatarSettings } from "./mori-avatar";
 import type { MoriPetActionOverrides } from "./mori-pet-actions";
-import type { ThreadSummary } from "./ipc";
+import type { ThinkingEffort, ThreadPendingFollowUp, ThreadSummary } from "./ipc";
 import type { OpenAIAccount } from "./openai-account";
 import type { ScheduleDefinition, ScheduleOccurrence } from "./scheduling";
+import type { MoriVaultSavePromptRequest } from "./mori-vault";
 
 export type MoriMcpApprovalMode = "always_ask" | "always_allow";
+export const EGO_LITE_GUIDE_URL = "https://github.com/citrolabs/ego-lite#quick-start";
 
 export interface MoriAssistantSettings {
   enabled: boolean;
+  builtInBrowserEnabled: boolean;
   name: string;
   avatar: MoriAvatarSettings | null;
   instructions: string;
+  workspaceGitRemote: string;
   modelSource: "chatgpt" | "custom";
   providerId: string;
   model: string;
-  reasoningEffort: "low" | "medium" | "high";
+  reasoningEffort: ThinkingEffort;
   /** Ordered account pool used independently by the assistant's ChatGPT connection. */
   accountIds: string[];
   /** Stable IDs of MCP servers explicitly assigned to Mori. */
@@ -57,9 +61,10 @@ export interface MoriAssistantState {
 
 export interface MoriAssistantPendingInput {
   id: string;
-  kind: "question" | "approval";
+  kind: "question" | "approval" | "vault_save";
   title: string;
   detail?: string;
+  vaultSave?: MoriVaultSavePromptRequest;
   questions?: Array<{
     id: string;
     header: string;
@@ -91,6 +96,8 @@ export interface MoriAssistantSnapshot {
   status: "idle" | "running" | "waiting" | "error";
   hasRunningTasks: boolean;
   hasPendingTasks: boolean;
+  pendingFollowUps: ThreadPendingFollowUp[];
+  followUpQueuePaused: boolean;
   accountId?: string;
   error?: string;
   activity?: string;
@@ -123,6 +130,11 @@ export const MORI_ASSISTANT_CHANNELS = {
   saveSettings: "mori-assistant:save-settings",
   send: "mori-assistant:send",
   cancel: "mori-assistant:cancel",
+  followUpCancel: "mori-assistant:follow-up-cancel",
+  followUpEdit: "mori-assistant:follow-up-edit",
+  followUpReorder: "mori-assistant:follow-up-reorder",
+  followUpPause: "mori-assistant:follow-up-pause",
+  followUpEscalate: "mori-assistant:follow-up-escalate",
   draft: "mori-assistant:draft",
   newSession: "mori-assistant:new-session",
   selectSession: "mori-assistant:select-session",
@@ -147,13 +159,20 @@ export const MORI_ASSISTANT_CHANNELS = {
   petReaction: "mori-assistant:pet-reaction",
   petHitMap: "mori-assistant:pet-hit-map",
   petDragging: "mori-assistant:pet-dragging",
+  vaultList: "mori-assistant:vault-list",
+  vaultReveal: "mori-assistant:vault-reveal",
+  vaultSave: "mori-assistant:vault-save",
+  vaultDelete: "mori-assistant:vault-delete",
+  vaultSaveRespond: "mori-assistant:vault-save-respond",
 } as const;
 
 export const DEFAULT_MORI_ASSISTANT_SETTINGS: MoriAssistantSettings = {
   enabled: false,
+  builtInBrowserEnabled: true,
   name: "Mori",
   avatar: null,
   instructions: "使用中文，简洁清楚地回答。需要操作桌面端时使用提供的工具；只有工具执行成功后才能确认完成。",
+  workspaceGitRemote: "",
   modelSource: "chatgpt",
   providerId: "",
   model: "gpt-6-luna",

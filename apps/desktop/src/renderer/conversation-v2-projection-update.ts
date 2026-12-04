@@ -1,3 +1,4 @@
+import { CONVERSATION_V2_ERROR, CONVERSATION_V2_MAX_ALLOWED_BYTES } from "@eco/shared";
 import {
   catchUpConversationV2RendererState,
   type ConversationV2RendererState,
@@ -8,6 +9,33 @@ type ProjectionApi = Pick<
   NonNullable<Window["eco"]>,
   "conversationV2Projection" | "conversationV2Head" | "conversationV2Sync" | "conversationV2Capabilities"
 >;
+
+function oversizedSyncRetryBytes(error: unknown, currentMaxBytes: number): number | undefined {
+  if (!error || typeof error !== "object") return undefined;
+  const candidate = error as { code?: unknown; data?: unknown; message?: unknown };
+  const isPayloadTooLarge =
+    candidate.code === CONVERSATION_V2_ERROR.payloadTooLarge ||
+    (typeof candidate.message === "string" && candidate.message.includes("exceeds maxBytes"));
+  if (!isPayloadTooLarge) return undefined;
+  const data =
+    candidate.data && typeof candidate.data === "object"
+      ? (candidate.data as Record<string, unknown>)
+      : undefined;
+  const required =
+    typeof data?.requiredBytes === "number" &&
+    Number.isSafeInteger(data.requiredBytes) &&
+    data.requiredBytes > 0
+      ? data.requiredBytes
+      : CONVERSATION_V2_MAX_ALLOWED_BYTES;
+  const maxAllowed =
+    typeof data?.maxAllowedBytes === "number" &&
+    Number.isSafeInteger(data.maxAllowedBytes) &&
+    data.maxAllowedBytes > 0
+      ? data.maxAllowedBytes
+      : CONVERSATION_V2_MAX_ALLOWED_BYTES;
+  if (required <= currentMaxBytes || required > maxAllowed) return undefined;
+  return required;
+}
 
 /** Publish panel facts only with the durable events those facts have already observed. */
 export async function loadConversationV2ProjectionUpdate(
@@ -49,16 +77,34 @@ export async function loadConversationV2ProjectionUpdate(
     state = await catchUpConversationV2RendererState(
       state,
       head.lastSeq,
-      (afterSeq, throughSeq) => {
+      async (afterSeq, throughSeq) => {
         assertCurrent();
-        return api.conversationV2Sync({
-          conversationId: initial.conversationId,
-          storeEpoch: initial.storeEpoch,
-          afterSeq,
-          throughSeq,
-          maxEvents: capabilities.maxEvents,
-          maxBytes: capabilities.maxBytes,
-        }).then(page => { assertCurrent(); return page; });
+        try {
+          const page = await api.conversationV2Sync({
+            conversationId: initial.conversationId,
+            storeEpoch: initial.storeEpoch,
+            afterSeq,
+            throughSeq,
+            maxEvents: capabilities.maxEvents,
+            maxBytes: capabilities.maxBytes,
+          });
+          assertCurrent();
+          return page;
+        } catch (error) {
+          const retryBytes = oversizedSyncRetryBytes(error, capabilities.maxBytes);
+          if (retryBytes === undefined) throw error;
+          assertCurrent();
+          const page = await api.conversationV2Sync({
+            conversationId: initial.conversationId,
+            storeEpoch: initial.storeEpoch,
+            afterSeq,
+            throughSeq,
+            maxEvents: 1,
+            maxBytes: retryBytes,
+          });
+          assertCurrent();
+          return page;
+        }
       },
       capabilities.maxEvents,
     );

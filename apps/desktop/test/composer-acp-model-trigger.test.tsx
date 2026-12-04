@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import { createElement, createRef } from "react";
+import type { TFunction } from "i18next";
 import { ComposerAcpModelTrigger } from "../src/renderer/ComposerAcpModelTrigger";
+import { describeAcpModelId, formatAcpModelLabel } from "../src/renderer/acp-model-display";
 import { renderLocalized } from "./i18n-test";
 
 const models = [
@@ -66,4 +68,77 @@ test("ACP composer trigger aria-label includes the selected Cursor account", () 
 
   expect(markup).toContain("Work Cursor");
   expect(markup).toContain("composer-hover-tooltip-wrap");
+});
+
+test("ACP composer trigger formats default[] as Auto and renders inline loading indicator while catalog loads", () => {
+  const markup = renderLocalized(
+    createElement(ComposerAcpModelTrigger, {
+      anchorRef,
+      models: [],
+      selectedModelId: "default[]",
+      loading: true,
+      onChange: () => undefined,
+    }),
+    "zh-CN",
+  );
+
+  expect(markup).toContain(">Auto<");
+  expect(markup).not.toContain("default[]");
+  expect(markup).toContain('aria-busy="true"');
+  expect(markup).toContain("composer-acp-model-loading-icon");
+});
+
+test("ACP composer trigger formats raw bracketed wire IDs and uses knownModels for display while catalog loads", () => {
+  const rawMarkup = renderLocalized(
+    createElement(ComposerAcpModelTrigger, {
+      anchorRef,
+      models: [],
+      selectedModelId: "claude-4.5-sonnet[reasoning_effort=high,fast=true]",
+      loading: true,
+      onChange: () => undefined,
+    }),
+    "zh-CN",
+  );
+
+  expect(rawMarkup).toContain(">claude-4.5-sonnet<");
+  expect(rawMarkup).not.toContain("reasoning_effort=high");
+  expect(rawMarkup).toContain("高推理");
+  expect(rawMarkup).toContain("快速");
+
+  const knownMarkup = renderLocalized(
+    createElement(ComposerAcpModelTrigger, {
+      anchorRef,
+      models: [],
+      knownModels: [
+        {
+          id: "claude-4.5-sonnet[reasoning_effort=high]",
+          displayName: "Claude 4.5 Sonnet",
+          current: false,
+          default: false,
+        },
+      ],
+      selectedModelId: "claude-4.5-sonnet[reasoning_effort=high]",
+      loading: true,
+      onChange: () => undefined,
+    }),
+    "zh-CN",
+  );
+
+  expect(knownMarkup).toContain(">Claude 4.5 Sonnet<");
+  expect(knownMarkup).toContain("高推理");
+});
+
+test("describeAcpModelId and formatAcpModelLabel normalize wire model IDs", () => {
+  const t = ((key: string, params?: Record<string, string>) => {
+    if (key === "settings.acpModel.variant.effort.high") return "高推理";
+    if (key === "settings.acpModel.variant.context") return `${params?.size} 上下文`;
+    return key;
+  }) as unknown as TFunction;
+
+  expect(describeAcpModelId("default[]", t)).toEqual({ label: "Auto", tags: [] });
+  expect(describeAcpModelId("auto", t)).toEqual({ label: "Auto", tags: [] });
+  expect(formatAcpModelLabel("default[]", t)).toBe("Auto");
+  expect(formatAcpModelLabel("claude-4.5-sonnet[context=1m,reasoning_effort=high]", t)).toBe(
+    "claude-4.5-sonnet · 1M 上下文 · 高推理",
+  );
 });

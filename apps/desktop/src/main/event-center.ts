@@ -377,6 +377,8 @@ export function createElectronEventSink(
         case "antigravity-quota.changed":
           // Local windows receive the service's richer IPC notification directly.
           return;
+        case "workspace.project_names_changed":
+          return;
         case "antigravity-models.refreshed":
           send(IPC_CHANNELS.antigravityModelsRefreshed, envelope.payload);
           return;

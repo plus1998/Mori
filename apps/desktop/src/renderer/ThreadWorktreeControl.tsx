@@ -1,4 +1,4 @@
-import { ChevronRight, Folder, GitMerge, LoaderCircle, RefreshCw, Trash2 } from "lucide-react";
+import { ChevronRight, Folder, GitMerge, LoaderCircle, RefreshCw, Settings, Trash2 } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { ThreadSummary, WorktreeStatusResult } from "../shared/ipc";
@@ -7,7 +7,10 @@ import type {
   ThreadWorkLocation,
   ThreadWorktreeRecord,
 } from "../shared/thread-worktree";
+import { ComposerAbovePanel } from "./ComposerAbovePanel";
+import { ComposerHoverTooltip } from "./ComposerHoverTooltip";
 import { SwitchIndicator } from "./components/Switch";
+import { COMPOSER_TOOLBAR_ICON_PX, COMPOSER_TOOLBAR_ICON_STROKE } from "./composer-icon-metrics";
 
 interface Props {
   thread?: ThreadSummary;
@@ -16,8 +19,10 @@ interface Props {
   workspacePath?: string | undefined;
   mode: ThreadDevelopmentMode;
   busy: boolean;
+  presentation?: "inline" | "popover";
   onModeChange: (mode: ThreadDevelopmentMode) => void;
   onLocationChange: (threadId: string, location: ThreadWorkLocation) => void;
+  onOpenWorktreeSettings?: (() => void) | undefined;
 }
 
 // The worktree mark uses an outgoing path and a second arrow, distinct from a Git branch.
@@ -46,11 +51,15 @@ export function ThreadWorktreeControl({
   workspacePath,
   mode,
   busy,
+  presentation = "inline",
   onModeChange,
   onLocationChange,
+  onOpenWorktreeSettings,
 }: Props) {
   const { t } = useTranslation();
   const panelId = useId();
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
   const [status, setStatus] = useState<WorktreeStatusResult>();
   const [error, setError] = useState<string>();
   const [pending, setPending] = useState(false);
@@ -187,7 +196,11 @@ export function ThreadWorktreeControl({
 
   if (!path && !record) return null;
 
-  return (
+  const showBarStatus = Boolean(
+    isolated || selectedWorktree || creating || failure || (record && location?.mode !== "direct"),
+  );
+
+  const cardBody = (
     <section className="thread-worktree-card" aria-label={t("worktreeControl.location")}>
       {thread || selectedWorktree || creating || failure ? (
         <div className="thread-worktree-card-toolbar">
@@ -230,6 +243,7 @@ export function ThreadWorktreeControl({
             aria-label={t("worktreeControl.create")}
             aria-checked={isolated}
             aria-describedby={isolated ? `${panelId}-hint` : undefined}
+            data-panel-autofocus={presentation === "popover" ? "" : undefined}
             disabled={busy}
             onClick={() => onModeChange(isolated ? "direct" : "isolated")}
           >
@@ -248,6 +262,7 @@ export function ThreadWorktreeControl({
         <button
           type="button"
           className="thread-worktree-row thread-worktree-reset"
+          data-panel-autofocus={presentation === "popover" ? "" : undefined}
           disabled={busy}
           onClick={() => onModeChange("direct")}
         >
@@ -366,5 +381,77 @@ export function ThreadWorktreeControl({
         </div>
       ) : null}
     </section>
+  );
+
+  if (presentation === "inline") {
+    return cardBody;
+  }
+
+  return (
+    <div className="thread-worktree-bar">
+      {showBarStatus ? (
+        <span className={`thread-worktree-location${needsAttention ? " needs-attention" : ""}`} role="status">
+          <WorktreeIcon size={14} />
+          <span>{label}</span>
+          {needsAttention ? <span className="thread-worktree-attention-dot" aria-hidden /> : null}
+        </span>
+      ) : null}
+      <ComposerHoverTooltip content={t("worktreeControl.configure")} disabled={open}>
+        <button
+          ref={triggerRef}
+          type="button"
+          className={[
+            "composer-context-trigger",
+            "thread-worktree-settings",
+            open ? "is-active" : "",
+            isolated || selectedWorktree ? "is-worktree-active" : "",
+          ]
+            .filter(Boolean)
+            .join(" ")}
+          aria-label={t("worktreeControl.configure")}
+          aria-haspopup="dialog"
+          aria-expanded={open}
+          aria-controls={open ? panelId : undefined}
+          onClick={() => setOpen((value) => !value)}
+        >
+          <span className="composer-context-trigger-icon" aria-hidden>
+            <Settings size={COMPOSER_TOOLBAR_ICON_PX} strokeWidth={COMPOSER_TOOLBAR_ICON_STROKE} />
+          </span>
+        </button>
+      </ComposerHoverTooltip>
+      {open ? (
+        <ComposerAbovePanel
+          anchorRef={triggerRef}
+          triggerRef={triggerRef}
+          id={panelId}
+          width={340}
+          minHeight={120}
+          align="end"
+          label={t("worktreeControl.configure")}
+          className="composer-agents-popover thread-worktree-popover"
+          onClose={() => {
+            setOpen(false);
+            setConfirming(undefined);
+          }}
+        >
+          <div className="composer-agents-popover-header thread-worktree-popover-header">
+            <span>{t("worktreeControl.configure")}</span>
+            {onOpenWorktreeSettings ? (
+              <button
+                type="button"
+                className="thread-worktree-manage-link"
+                onClick={() => {
+                  setOpen(false);
+                  onOpenWorktreeSettings();
+                }}
+              >
+                {t("worktrees.manage")}
+              </button>
+            ) : null}
+          </div>
+          {cardBody}
+        </ComposerAbovePanel>
+      ) : null}
+    </div>
   );
 }

@@ -8,8 +8,10 @@ import {
   Loader2,
   type LucideIcon,
   MessageSquare,
+  Orbit,
   RefreshCw,
   Sparkles,
+  Terminal,
   Trash2,
 } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useState } from "react";
@@ -41,6 +43,7 @@ type BusyKey =
   | "refresh"
   | `clearClaudeSessions:${"orphans" | "all"}`
   | `clearPiAgent:${"orphans" | "all"}`
+  | `clearCursorSessions:${"orphans" | "all"}`
   | null;
 
 function formatBytes(bytes: number, locale: string): string {
@@ -64,6 +67,8 @@ const CATEGORY_META: Record<StorageCategoryId, { icon: LucideIcon; tone: string 
   claudeSessions: { icon: MessageSquare, tone: "storage-tone-claude" },
   codexHome: { icon: Archive, tone: "storage-tone-codex" },
   piAgent: { icon: Sparkles, tone: "storage-tone-pi" },
+  cursorSessions: { icon: Terminal, tone: "storage-tone-cursor" },
+  antigravityData: { icon: Orbit, tone: "storage-tone-antigravity" },
   otherUserData: { icon: Folder, tone: "storage-tone-other" },
 };
 
@@ -100,10 +105,24 @@ const MANAGE_ACTIONS: CleanupActionDef[] = [
     buttonKey: "settings.storage.clear",
   },
   {
+    busyKey: "clearCursorSessions:orphans",
+    request: { action: "clearCursorSessions", options: { orphansOnly: true } },
+    titleKey: "settings.storage.clearOrphanCursor",
+    hintKey: "settings.storage.clearOrphanCursorHint",
+    buttonKey: "settings.storage.clear",
+  },
+  {
     busyKey: "clearCodexHomeCaches",
     request: { action: "clearCodexHomeCaches" },
     titleKey: "settings.storage.clearCodexCaches",
     hintKey: "settings.storage.clearCodexCachesHint",
+    buttonKey: "settings.storage.clear",
+  },
+  {
+    busyKey: "clearAntigravityCaches",
+    request: { action: "clearAntigravityCaches" },
+    titleKey: "settings.storage.clearAntigravityCaches",
+    hintKey: "settings.storage.clearAntigravityCachesHint",
     buttonKey: "settings.storage.clear",
   },
   {
@@ -132,6 +151,24 @@ const DANGER_ACTIONS: CleanupActionDef[] = [
     hintKey: "settings.storage.clearAllPiHint",
     buttonKey: "settings.storage.clear",
     confirmKey: "settings.storage.confirmClearAllPi",
+    destructive: true,
+  },
+  {
+    busyKey: "clearCursorSessions:all",
+    request: { action: "clearCursorSessions" },
+    titleKey: "settings.storage.clearAllCursor",
+    hintKey: "settings.storage.clearAllCursorHint",
+    buttonKey: "settings.storage.clear",
+    confirmKey: "settings.storage.confirmClearAllCursor",
+    destructive: true,
+  },
+  {
+    busyKey: "clearAntigravitySessions",
+    request: { action: "clearAntigravitySessions" },
+    titleKey: "settings.storage.clearAllAntigravity",
+    hintKey: "settings.storage.clearAllAntigravityHint",
+    buttonKey: "settings.storage.clear",
+    confirmKey: "settings.storage.confirmClearAllAntigravity",
     destructive: true,
   },
   {

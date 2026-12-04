@@ -20,6 +20,7 @@ import '../../core/models/project_orchestration_settings.dart';
 import '../../core/models/thread_runtime_config.dart';
 import '../../core/models/thread_models.dart';
 import '../../core/models/acp_host_ui_features.dart';
+import '../../core/models/acp_models.dart';
 import '../../core/providers/app_providers.dart';
 import '../../core/providers/thinking_display_provider.dart';
 import '../../core/storage/composer_model_preferences.dart';
@@ -106,6 +107,7 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
   String? _acpAgentId;
   String? _runtimeConfigScope;
   int _landingConfigEpoch = 0;
+  Future<void> _defaultHarnessSave = Future.value();
   String? _editingFollowUpId;
   String? _followUpCancelBusyId;
   String? _followUpToTodoBusyId;
@@ -140,17 +142,25 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
   @override
   void didUpdateWidget(covariant ThreadSessionScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.threadId == threadSessionNewPathSegment &&
-        widget.threadId != threadSessionNewPathSegment) {
-      // Landing → live session handoff: keep composer controllers; seed already
-      // applied. Pull runtime config from the new session when available.
+    if (oldWidget.threadId != widget.threadId) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || _isLanding) return;
-        final thread = ref.read(threadSessionProvider(widget.threadId)).thread;
-        if (thread?.runtimeConfig != null) {
-          ref.read(runtimeConfigProvider.notifier).state =
-              thread!.runtimeConfig;
+        if (!mounted) return;
+        if (_isLanding) {
+          _runtimeConfigScope = null;
+          unawaited(_initLandingRuntimeConfig());
+          return;
         }
+        final thread = ref.read(threadSessionProvider(widget.threadId)).thread;
+        if (oldWidget.threadId == threadSessionNewPathSegment) {
+          // Landing → live session handoff: keep composer controllers; seed already
+          // applied. Pull runtime config from the new session when available.
+          if (thread?.runtimeConfig != null) {
+            ref.read(runtimeConfigProvider.notifier).state =
+                thread!.runtimeConfig;
+          }
+          return;
+        }
+        ref.read(runtimeConfigProvider.notifier).state = thread?.runtimeConfig;
       });
     }
   }
@@ -305,6 +315,16 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
       return _buildLanding(context);
     }
 
+    ref.listen<ThreadRuntimeConfig?>(
+      threadSessionProvider(
+        widget.threadId,
+      ).select((state) => state.thread?.runtimeConfig),
+      (previous, next) {
+        if (next != null && next != previous) {
+          ref.read(runtimeConfigProvider.notifier).state = next;
+        }
+      },
+    );
     final session = ref.watch(
       threadSessionProvider(widget.threadId).select(
         (state) => (
@@ -354,7 +374,9 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
     final workspacePath = thread?.workspacePath ?? '';
     final projectName = workspacePath.isEmpty
         ? null
-        : workspaceDisplayName(workspacePath);
+        : (ref.watch(projectWorkspaceContextProvider).valueOrNull
+                  ?.projectNames[normalizeProjectPath(workspacePath)] ??
+              workspaceDisplayName(workspacePath));
     final landingHero = landingHeroText(
       workspacePath: workspacePath.isEmpty ? null : workspacePath,
       projectName: projectName,
@@ -802,7 +824,6 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
                                     runtimeConfig: runtimeConfig,
                                     threadId: widget.threadId,
                                     canEdit: !_planActionBusy,
-                                    coreKind: thread?.coreKind,
                                     acpAgentId: thread?.acpAgentId,
                                     onChanged: (config) =>
                                         ref
@@ -1034,9 +1055,10 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
       workspacePillLoadingProvider(workspacePath),
     );
     final projectsAsync = ref.watch(projectListProvider);
+    final projectPath = normalizeProjectPath(workspacePath);
     EcoProject? project;
     for (final item in projectsAsync.valueOrNull ?? const <EcoProject>[]) {
-      if (item.path == workspacePath) {
+      if (item.path == projectPath) {
         project = item;
         break;
       }
@@ -1131,7 +1153,6 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
                             workspacePath: workspacePath,
                             coreKind: _coreKind,
                             acpAgentId: _coreKind == 'acp' ? _acpAgentId : null,
-                            onCoreKindChanged: _handleLandingCoreKindChanged,
                             onHarnessChanged: _handleLandingHarnessChanged,
                             onPickImage: _pickImage,
                             onPickFile: _pickFile,
@@ -1221,6 +1242,7 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
       desktopId: currentDesktopId,
       workspacePath: workspacePath ?? '',
       coreKind: _coreKind,
+      modelSettings: modelSettings,
     );
     if (!mounted || epoch != _landingConfigEpoch) return;
     ref.read(runtimeConfigProvider.notifier).state = restored;
@@ -1245,9 +1267,11 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
     required String? desktopId,
     required String workspacePath,
     required String coreKind,
+    required ModelSettingsSnapshot? modelSettings,
   }) async {
+    var restored = defaults;
     try {
-      return await ComposerModelPreferenceScope(
+      restored = await ComposerModelPreferenceScope(
         desktopId: desktopId ?? '',
         workspacePath: workspacePath,
         coreKind: coreKind,
@@ -1258,14 +1282,15 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
           context,
         ).showSnackBar(SnackBar(content: Text(error.toString())));
       }
-      return defaults;
     }
+    return clearIncompatibleDraftMainModel(
+      restored,
+      coreKind: coreKind,
+      settings: modelSettings,
+    );
   }
 
-  Future<void> _handleLandingCoreKindChanged(String coreKind) =>
-      _handleLandingHarnessChanged(coreKind, null);
-
-  Future<void> _handleLandingHarnessChanged(
+  Future<ThreadRuntimeConfigInput?> _handleLandingHarnessChanged(
     String coreKind,
     String? acpAgentId,
   ) async {
@@ -1293,7 +1318,7 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
           : (workflowAccountId != null && workflowAccountId.isNotEmpty)
           ? workflowAccountId
           : await _resolveFirstConnectedAntigravityAccountId();
-      if (!mounted || epoch != _landingConfigEpoch) return;
+      if (!mounted || epoch != _landingConfigEpoch) return null;
     }
     final keepAntigravitySelection =
         antigravityAccountId != null &&
@@ -1334,8 +1359,9 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
       desktopId: ref.read(selectedDesktopIdProvider),
       workspacePath: workspacePath ?? '',
       coreKind: coreKind,
+      modelSettings: modelSettings,
     );
-    if (!mounted || epoch != _landingConfigEpoch) return;
+    if (!mounted || epoch != _landingConfigEpoch) return null;
     ref.read(runtimeConfigProvider.notifier).state = restored;
     setState(() {
       _coreKind = coreKind;
@@ -1350,13 +1376,26 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
             : null,
       ),
     );
+    return restored;
   }
 
   Future<void> _saveDefaultHarness(
     String coreKind, {
     String? acpAgentId,
     String? antigravityAccountId,
-  }) async {
+  }) {
+    final desktopId = ref.read(selectedDesktopIdProvider);
+    return _defaultHarnessSave = _defaultHarnessSave.then((_) async {
+      if (!mounted || ref.read(selectedDesktopIdProvider) != desktopId) return;
+      await _persistDefaultHarness(coreKind, acpAgentId, antigravityAccountId);
+    });
+  }
+
+  Future<void> _persistDefaultHarness(
+    String coreKind,
+    String? acpAgentId,
+    String? antigravityAccountId,
+  ) async {
     final rpc = ref.read(desktopRpcProvider);
     final workflow = ref.read(workflowSettingsProvider).valueOrNull;
     if (rpc == null || workflow == null) return;
@@ -1381,7 +1420,9 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
           integrationsEnabled: workflow.integrationsEnabled,
         ),
       );
-      ref.invalidate(workflowSettingsProvider);
+      if (mounted && ref.read(desktopRpcProvider) == rpc) {
+        ref.invalidate(workflowSettingsProvider);
+      }
     } catch (_) {
       // The local selection still applies to this new thread.
     }
@@ -1417,7 +1458,7 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
 
     setState(() => _starting = true);
     try {
-      final sendRuntimeConfig = downgradeApprovalDependentFeatures(
+      var sendRuntimeConfig = downgradeApprovalDependentFeatures(
         await ref.read(
           newThreadComposerRuntimeConfigProvider((
             runtimeConfig: runtimeConfig,
@@ -1425,6 +1466,30 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
           )).future,
         ),
       );
+      if (_coreKind == 'acp' &&
+          _acpAgentId == 'antigravity' &&
+          (sendRuntimeConfig.antigravityModelId?.trim().isEmpty ?? true)) {
+        final accountId = sendRuntimeConfig.antigravityAccountId?.trim() ?? '';
+        if (accountId.isNotEmpty) {
+          final models =
+              ref
+                  .read(
+                    antigravityAccountCatalogProvider((
+                      accountId: accountId,
+                      modelId: null,
+                    )),
+                  )
+                  .valueOrNull
+                  ?.models ??
+              const <AcpModelOption>[];
+          final resolved = resolveAcpSelectedModel(models, null);
+          if (resolved.id != null) {
+            sendRuntimeConfig = sendRuntimeConfig.copyWith(
+              antigravityModelId: resolved.id,
+            );
+          }
+        }
+      }
       if (sendRuntimeConfig.bashReviewMode != runtimeConfig.bashReviewMode) {
         ref.read(runtimeConfigProvider.notifier).state = sendRuntimeConfig;
         if (mounted) {
@@ -1920,7 +1985,7 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
       } else {
         setState(() => _sendBusy = true);
         try {
-          final sendRuntimeConfig = downgradeApprovalDependentFeatures(
+          var sendRuntimeConfig = downgradeApprovalDependentFeatures(
             await ref.read(
               effectiveComposerRuntimeConfigProvider((
                 runtimeConfig: runtimeConfig,
@@ -1928,6 +1993,21 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
               )).future,
             ),
           );
+          if (thread?.coreKind == 'acp' &&
+              thread?.acpAgentId == 'antigravity' &&
+              (sendRuntimeConfig.antigravityModelId?.trim().isEmpty ?? true)) {
+            final models =
+                ref
+                    .read(antigravityModelsProvider(widget.threadId))
+                    .valueOrNull ??
+                const <AcpModelOption>[];
+            final resolved = resolveAcpSelectedModel(models, null);
+            if (resolved.id != null) {
+              sendRuntimeConfig = sendRuntimeConfig.copyWith(
+                antigravityModelId: resolved.id,
+              );
+            }
+          }
           if (sendRuntimeConfig.bashReviewMode !=
               runtimeConfig.bashReviewMode) {
             ref.read(runtimeConfigProvider.notifier).state = sendRuntimeConfig;
@@ -1966,10 +2046,17 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
               'Conversation V2 is unavailable; refusing legacy continuation.',
             );
           }
-          await rpc.updateRuntimeConfig(
+          final updatedThread = await rpc.updateRuntimeConfig(
             threadId: widget.threadId,
             runtimeConfig: sendRuntimeConfig,
           );
+          ref
+              .read(threadSessionProvider(widget.threadId).notifier)
+              .applyThreadSummary(updatedThread);
+          if (updatedThread.runtimeConfig != null) {
+            ref.read(runtimeConfigProvider.notifier).state =
+                updatedThread.runtimeConfig;
+          }
           await v2Controller.sendMessage(
             principalId: principalId,
             text: prompt,

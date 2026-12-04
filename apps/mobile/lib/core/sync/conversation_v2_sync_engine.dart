@@ -12,6 +12,12 @@ const _conversationV2IncompatibleRemoteErrorCodes = <String>{
   'epoch_mismatch',
 };
 
+/// Safe per-batch byte budget for remote Realtime Broadcast RPC pages.
+/// Keeps each batch large enough to pull history efficiently while staying
+/// comfortably below Supabase Free's 256 KB broadcast payload ceiling.
+const conversationV2RemoteBatchMaxBytes = 192 * 1024;
+const _conversationV2MaxAllowedBytes = 8 * 1024 * 1024;
+
 abstract interface class ConversationV2Remote {
   Future<ConversationV2Capabilities> capabilities();
 
@@ -245,10 +251,9 @@ class ConversationV2SyncEngine {
       // A latest-page snapshot does not cover older cached rows. Resume the
       // durable cursor so their missed finalize effects cannot be skipped.
       if (current == null || current.storeEpoch != capabilities.storeEpoch) {
-        final bootstrap = await _remote.bootstrap(
+        final bootstrap = await _bootstrapWithBudget(
           conversationId,
-          pageSize: 30,
-          maxBytes: capabilities.maxBytes,
+          capabilities,
         );
         if (!_isCurrent(generation)) return;
         if (bootstrap.protocolVersion != 2 ||
@@ -299,10 +304,9 @@ class ConversationV2SyncEngine {
       _capabilities = capabilities;
       final current = await _cache.state(conversationId);
       if (current == null || current.storeEpoch != capabilities.storeEpoch) {
-        final bootstrap = await _remote.bootstrap(
+        final bootstrap = await _bootstrapWithBudget(
           conversationId,
-          pageSize: 30,
-          maxBytes: capabilities.maxBytes,
+          capabilities,
         );
         if (!_isCurrent(generation)) return;
         if (bootstrap.protocolVersion != 2 ||
@@ -464,7 +468,7 @@ class ConversationV2SyncEngine {
           effect,
           conversationId,
           cacheState.storeEpoch,
-          capabilities.maxBytes,
+          _batchMaxBytes(capabilities),
         );
         continue;
       }
@@ -520,7 +524,7 @@ class ConversationV2SyncEngine {
       return;
     }
     // A bootstrap snapshot has no receipts for the effects it subsumes.
-    final page = await _remote.sync(
+    final page = await _syncWithOversizedRetry(
       conversationId,
       storeEpoch,
       effect.seq - 1,
@@ -556,10 +560,25 @@ class ConversationV2SyncEngine {
     if (_disposed) return;
     final current = await _cache.state(conversationId);
     if (current == null || !current.hasOlder) return;
-    final page = await _remote.messagesPage(
-      conversationId,
-      beforeCursor: current.historyCursor,
-    );
+    final batchBytes = _batchMaxBytes();
+    ConversationV2MessagePage page;
+    try {
+      page = await _remote.messagesPage(
+        conversationId,
+        beforeCursor: current.historyCursor,
+        limit: 30,
+        maxBytes: batchBytes,
+      );
+    } catch (error) {
+      final retryBytes = _oversizedRetryMaxBytes(error, batchBytes);
+      if (retryBytes == null) rethrow;
+      page = await _remote.messagesPage(
+        conversationId,
+        beforeCursor: current.historyCursor,
+        limit: 1,
+        maxBytes: retryBytes,
+      );
+    }
     if (_disposed) return;
     if (page.protocolVersion != 2 || page.conversationId != conversationId) {
       throw StateError(
@@ -640,13 +659,31 @@ class ConversationV2SyncEngine {
     if (_disposed) {
       throw StateError('Conversation V2 sync engine is disposed.');
     }
-    final page = await _remote.detailsPage(
-      conversationId,
-      runId,
-      cursor: cursor,
-      toolCallId: toolCallId,
-      agentInstanceId: agentId,
-    );
+    final batchBytes = _batchMaxBytes();
+    ConversationV2DetailPage page;
+    try {
+      page = await _remote.detailsPage(
+        conversationId,
+        runId,
+        cursor: cursor,
+        toolCallId: toolCallId,
+        agentInstanceId: agentId,
+        limit: 50,
+        maxBytes: batchBytes,
+      );
+    } catch (error) {
+      final retryBytes = _oversizedRetryMaxBytes(error, batchBytes);
+      if (retryBytes == null) rethrow;
+      page = await _remote.detailsPage(
+        conversationId,
+        runId,
+        cursor: cursor,
+        toolCallId: toolCallId,
+        agentInstanceId: agentId,
+        limit: 1,
+        maxBytes: retryBytes,
+      );
+    }
     if (_disposed) return page;
     if (page.protocolVersion != 2 || page.conversationId != conversationId) {
       throw StateError(
@@ -673,7 +710,7 @@ class ConversationV2SyncEngine {
     String? toolCallId,
     String? agentId,
     int limit = 50,
-    int maxBytes = 512 * 1024,
+    int? maxBytes,
   }) => _serialize(
     () => _loadTools(
       conversationId,
@@ -693,20 +730,36 @@ class ConversationV2SyncEngine {
     String? toolCallId,
     String? agentId,
     int limit = 50,
-    int maxBytes = 512 * 1024,
+    int? maxBytes,
   }) async {
     if (_disposed) {
       throw StateError('Conversation V2 sync engine is disposed.');
     }
-    final page = await _remote.toolsPage(
-      conversationId,
-      runId,
-      cursor: cursor,
-      toolCallId: toolCallId,
-      agentInstanceId: agentId,
-      limit: limit,
-      maxBytes: maxBytes,
-    );
+    final budgetBytes = maxBytes ?? _batchMaxBytes();
+    ConversationV2ToolsPage page;
+    try {
+      page = await _remote.toolsPage(
+        conversationId,
+        runId,
+        cursor: cursor,
+        toolCallId: toolCallId,
+        agentInstanceId: agentId,
+        limit: limit,
+        maxBytes: budgetBytes,
+      );
+    } catch (error) {
+      final retryBytes = _oversizedRetryMaxBytes(error, budgetBytes);
+      if (retryBytes == null) rethrow;
+      page = await _remote.toolsPage(
+        conversationId,
+        runId,
+        cursor: cursor,
+        toolCallId: toolCallId,
+        agentInstanceId: agentId,
+        limit: 1,
+        maxBytes: retryBytes,
+      );
+    }
     if (_disposed) return page;
     if (page.protocolVersion != 2 ||
         page.conversationId != conversationId ||
@@ -798,18 +851,19 @@ class ConversationV2SyncEngine {
         'Conversation V2 head is incompatible while synchronizing.',
       );
     }
+    final batchBytes = _batchMaxBytes(capabilities);
     while (true) {
       if (!_isCurrent(generation)) {
         return;
       }
       if (current.appliedSeq >= head.lastSeq) return;
-      final page = await _remote.sync(
+      final page = await _syncWithOversizedRetry(
         conversationId,
         current.storeEpoch,
         current.appliedSeq,
         throughSeq: head.lastSeq,
         maxEvents: capabilities.maxEvents,
-        maxBytes: capabilities.maxBytes,
+        maxBytes: batchBytes,
       );
       if (!_isCurrent(generation)) {
         return;
@@ -838,6 +892,96 @@ class ConversationV2SyncEngine {
       }
       current = next;
     }
+  }
+
+  Future<ConversationV2Bootstrap> _bootstrapWithBudget(
+    String conversationId,
+    ConversationV2Capabilities capabilities,
+  ) async {
+    final batchBytes = _batchMaxBytes(capabilities);
+    try {
+      return await _remote.bootstrap(
+        conversationId,
+        pageSize: 30,
+        maxBytes: batchBytes,
+      );
+    } catch (error) {
+      final retryBytes = _oversizedRetryMaxBytes(error, batchBytes);
+      if (retryBytes == null) rethrow;
+      return _remote.bootstrap(
+        conversationId,
+        pageSize: 1,
+        maxBytes: retryBytes,
+      );
+    }
+  }
+
+  Future<ConversationV2SyncPage> _syncWithOversizedRetry(
+    String conversationId,
+    String storeEpoch,
+    int afterSeq, {
+    int? throughSeq,
+    required int maxEvents,
+    required int maxBytes,
+  }) async {
+    try {
+      return await _remote.sync(
+        conversationId,
+        storeEpoch,
+        afterSeq,
+        throughSeq: throughSeq,
+        maxEvents: maxEvents,
+        maxBytes: maxBytes,
+      );
+    } catch (error) {
+      final retryBytes = _oversizedRetryMaxBytes(error, maxBytes);
+      if (retryBytes == null) rethrow;
+      return _remote.sync(
+        conversationId,
+        storeEpoch,
+        afterSeq,
+        throughSeq: throughSeq,
+        maxEvents: 1,
+        maxBytes: retryBytes,
+      );
+    }
+  }
+
+  int _batchMaxBytes([ConversationV2Capabilities? capabilities]) {
+    final negotiated = capabilities?.maxBytes ?? _capabilities?.maxBytes;
+    if (negotiated == null || negotiated <= 0) {
+      return conversationV2RemoteBatchMaxBytes;
+    }
+    return negotiated < conversationV2RemoteBatchMaxBytes
+        ? negotiated
+        : conversationV2RemoteBatchMaxBytes;
+  }
+
+  int? _oversizedRetryMaxBytes(Object error, int currentMaxBytes) {
+    if (error is! EcoCenterException ||
+        error.domainCode != 'payload_too_large') {
+      return null;
+    }
+    final data = error.domainData;
+    if (data == null) return null;
+    final requiredBytes = _readPositiveInt(data['requiredBytes']);
+    final maxAllowedBytes =
+        _readPositiveInt(data['maxAllowedBytes']) ??
+        _conversationV2MaxAllowedBytes;
+    if (requiredBytes == null ||
+        requiredBytes <= currentMaxBytes ||
+        requiredBytes > maxAllowedBytes) {
+      return null;
+    }
+    return requiredBytes;
+  }
+
+  int? _readPositiveInt(dynamic value) {
+    if (value is int && value > 0) return value;
+    if (value is num && value > 0 && value == value.truncate()) {
+      return value.toInt();
+    }
+    return null;
   }
 
   bool _isCurrent(int generation) => !_disposed && generation == _generation;

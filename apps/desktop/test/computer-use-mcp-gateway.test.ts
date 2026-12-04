@@ -87,12 +87,21 @@ test("probeOpenComputerUsePermissionStatus uses doctor notes on Windows", async 
 
 test("resolveInjection uses shared HTTP MCP (no per-session Electron stdio)", async () => {
   const directory = await mkdtemp(path.join(tmpdir(), "eco-computer-use-"));
+  const image = { type: "image", mimeType: "image/png", data: "aW1hZ2U=" };
   const gateway = new ComputerUseMcpGateway(
     () => ({
       agentIntegrationEnabled: true,
       actionApprovalMode: "always_allow",
     }),
     directory,
+    {
+      pid: undefined,
+      ensure: async () => {},
+      listTools: async () => ({ tools: [] }),
+      callTool: async () => ({ content: [image] }),
+      close: async () => {},
+    },
+    threadId => threadId === "thr_presence",
   );
 
   try {
@@ -115,6 +124,30 @@ test("resolveInjection uses shared HTTP MCP (no per-session Electron stdio)", as
     expect(first.codexServer?.transport).toBe("http");
     expect(first.sdkEntry).not.toHaveProperty("command");
     expect(first.sdkEntry.env?.ELECTRON_RUN_AS_NODE).toBeUndefined();
+
+    const screenshot = async (entry: Record<string, unknown>) => {
+      const response = await fetch(String(entry.url), {
+        method: "POST",
+        headers: {
+          ...(entry.headers as Record<string, string>),
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: "screenshot",
+          method: "tools/call",
+          params: { name: "get_app_state", arguments: {} },
+        }),
+      });
+      const payload = await response.json() as { result: { content: unknown[] } };
+      return payload.result.content;
+    };
+    expect(first.promptAppend).not.toContain("mori_image_view");
+    expect(await screenshot(first.sdkEntry)).toEqual([image]);
+    expect(await screenshot(second.sdkEntry)).toEqual([
+      { type: "text", text: expect.stringContaining("截图已保存") },
+    ]);
 
     const headers = first.sdkEntry.headers as Record<string, string>;
     const response = await fetch(`${String(first.sdkEntry.url).replace(/\/mcp$/, "")}/v1/tool-started`, {

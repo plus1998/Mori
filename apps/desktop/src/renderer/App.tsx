@@ -63,7 +63,14 @@ import {
   type PlanExecutionTarget,
 } from "@eco/runtime/forced-plan-delegation";
 import { defaultSubagentAvailability } from "@eco/runtime/subagent-availability";
-import { type ConversationSyncEffect, type ConversationTodo, stableHash } from "@eco/shared";
+import {
+  CONVERSATION_V2_DEFAULT_MAX_BYTES,
+  CONVERSATION_V2_ERROR,
+  CONVERSATION_V2_MAX_ALLOWED_BYTES,
+  type ConversationSyncEffect,
+  type ConversationTodo,
+  stableHash,
+} from "@eco/shared";
 import { AnimatePresence, motion, useAnimationControls, useReducedMotion } from "framer-motion";
 import {
   Activity,
@@ -354,6 +361,7 @@ import { ClarificationPanel } from "./ClarificationPanel";
 import { ComposerClarification } from "./ComposerClarification";
 import { useClarificationComposer } from "./use-clarification-composer";
 import { ComposerAcpModelTrigger } from "./ComposerAcpModelTrigger";
+import { formatAcpModelLabel } from "./acp-model-display";
 import type { AntigravityModelCatalog } from "../shared/ipc";
 import { ComposerAgentModels } from "./ComposerAgentModels";
 import { ComposerBashReviewToggle } from "./ComposerBashReviewToggle";
@@ -826,6 +834,7 @@ const CORE_AVAILABILITY_MAX_AGE_MS = 5 * 60_000;
 
 const emptyImageGenerationSettings: ImageGenerationSettingsSnapshot = {
   enabled: false,
+  approvalMode: "always_ask",
   activeProfileId: "",
   profiles: [],
   apiKeyEncryptionAvailable: false,
@@ -1327,6 +1336,7 @@ function ActivityUserMessageNavigator({
 function App() {
   const [moriOpen, setMoriOpen] = useState(false);
   const [moriCardsTarget, setMoriCardsTarget] = useState<HTMLDivElement | null>(null);
+  const [moriBrowserEnabled, setMoriBrowserEnabled] = useState(false);
   const moriOpenRef = useRef(false);
   useLayoutEffect(() => { moriOpenRef.current = moriOpen; }, [moriOpen]);
   const moriProjectOpenRef = useRef<(projectPath: string) => void>(() => {});
@@ -1553,6 +1563,10 @@ function App() {
               "清理",
               "retention",
               "old chats",
+              "cursor",
+              "antigravity",
+              "agy",
+              "acp",
             ],
           },
           { id: "centerServer", label: t("settings.connection"), icon: Cloud },
@@ -3295,6 +3309,16 @@ function App() {
       }
 
       if (event.followUp) {
+        const hasQueuedFollowUps = event.hasQueuedFollowUps;
+        if (typeof hasQueuedFollowUps === "boolean") {
+          setThreads((current) =>
+            current.map((thread) =>
+              thread.id === event.threadId && Boolean(thread.hasQueuedFollowUps) !== hasQueuedFollowUps
+                ? { ...thread, hasQueuedFollowUps }
+                : thread,
+            ),
+          );
+        }
         setFollowUpsByThread((current) => ({
           ...current,
           [event.threadId]: mergeThreadFollowUp(current[event.threadId] ?? [], event.followUp!),
@@ -5607,6 +5631,15 @@ function App() {
   const cursorModels = cursorCatalog?.models ?? emptyCursorModels;
   const cursorModelsLoading = cursorCatalog?.loading ?? false;
   const cursorModelsError = cursorCatalog?.error;
+  const knownCursorModels = useMemo(() => {
+    const byId = new Map<string, CursorModelOption>();
+    for (const catalog of cursorModelCatalogs.values()) {
+      for (const model of catalog.models) {
+        if (!byId.has(model.id)) byId.set(model.id, model);
+      }
+    }
+    return [...byId.values()];
+  }, [cursorModelCatalogs]);
   const configuredCursorModelId = resolveAcpCursorModelIdForSend({
     runtimeConfig: composerRuntimeConfig,
     ...(workflowSettings.acpCursorModelId !== undefined
@@ -5618,12 +5651,21 @@ function App() {
         modelId: model.id, name: model.displayName,
       })))
     : undefined, [configuredCursorModelId, cursorModels]);
+  const cursorModelHintIssue = composerUsesCursor && cursorCatalog && configuredCursorModelId && !composerAcpSelectedModelId && !cursorModelsLoading
+    ? cursorModelsError
+      ? t("settings.acpModel.loadError", { error: cursorModelsError })
+      : t("settings.acpModel.unavailableSelection", {
+          model: formatAcpModelLabel(
+            configuredCursorModelId,
+            t,
+            knownCursorModels.find(model => model.id === configuredCursorModelId),
+          ),
+        })
+    : undefined;
   const cursorModelSendIssue = composerUsesCursor && cursorCatalog && configuredCursorModelId && !composerAcpSelectedModelId
     ? cursorModelsLoading
       ? t("settings.acpModel.loading")
-      : cursorModelsError
-        ? t("settings.acpModel.loadError", { error: cursorModelsError })
-        : t("settings.acpModel.unavailableSelection", { model: configuredCursorModelId })
+      : cursorModelHintIssue
     : undefined;
   const defaultModelHarness = globalModelHarness ?? (isOrchestrationHarness(workflowSettings.defaultCoreKind)
     ? workflowSettings.defaultCoreKind
@@ -5951,7 +5993,7 @@ function App() {
     if (composerCoreKind === "acp") {
       if (cursorModelSendIssue) return null;
       if (composerAntigravity && !composerAntigravityAccountId) return null;
-      const sendAntigravityModelId = composerAntigravityModelId ?? (!activeThread ? antigravityDefaultModelId : undefined);
+      const sendAntigravityModelId = composerAntigravityModelId ?? antigravityDefaultModelId;
       return buildAcpThreadRuntimeConfig({
         ...(composerAntigravity
           ? {
@@ -7551,8 +7593,9 @@ function App() {
         toggleFileTreeForCurrentProject();
         return;
       case "toggle-browser":
-        if (moriOpen) toggleTaskPanelForCurrentProject();
-        else toggleBrowserForCurrentProject();
+        if (moriOpen) {
+          if (moriBrowserEnabled) toggleTaskPanelForCurrentProject();
+        } else toggleBrowserForCurrentProject();
         return;
       default: {
         const exhaustiveCommand: never = command;
@@ -12969,8 +13012,9 @@ function App() {
   const workspaceCardsDockedLayout = Boolean(
     workspaceCardsPanelOpen && (moriOpen || !showLanding) && workspaceCardsLayoutMode === "docked",
   );
-  const taskPanelOpen = Boolean(showWorkspacePanel && taskDrawerOpen);
-  const taskPanelLayoutOpen = Boolean(showWorkspacePanel && taskPanelLayoutPresent);
+  const showTaskPanel = showWorkspacePanel && (!moriOpen || moriBrowserEnabled);
+  const taskPanelOpen = Boolean(showTaskPanel && taskDrawerOpen);
+  const taskPanelLayoutOpen = Boolean(showTaskPanel && taskPanelLayoutPresent);
   const taskPanelFullscreenOpen = Boolean(taskPanelLayoutOpen && taskPanelFullscreen);
   const taskPanelPhase = resolveTaskPanelLayoutPhase({
     layoutPresent: taskPanelLayoutOpen,
@@ -13741,6 +13785,7 @@ function App() {
         panelZIndex={floatingMenu ? 10001 : undefined}
         showTooltip={!floatingMenu}
         models={cursorModels}
+        knownModels={knownCursorModels}
         selectedModelId={composerAcpSelectedModelId ?? configuredCursorModelId}
         disabled={disabled || isSavingSettings || (!canEditComposerModel && !composerModelReadOnly)}
         readOnly={!canEditComposerModel}
@@ -13855,6 +13900,21 @@ function App() {
                   {renderComposerMcpControl()}
                   {renderComposerIntegrationsControl()}
                   {renderComposerSkillsControl()}
+                  <ThreadWorktreeControl
+                    key={`new:${currentProjectPath}`}
+                    {...(newThreadWorktree ? { selectedWorktree: newThreadWorktree } : {})}
+                    {...(draftWorktreeError ? { selectionError: draftWorktreeError } : {})}
+                    workspacePath={currentProjectPath}
+                    mode={newThreadDevelopmentMode}
+                    busy={isStarting}
+                    presentation="popover"
+                    onModeChange={selectDraftProjectMode}
+                    onLocationChange={updateThreadWorkLocation}
+                    onOpenWorktreeSettings={() => {
+                      setSettingsSection("worktrees");
+                      setSettingsOpen(true);
+                    }}
+                  />
                 </> : null}
               </div>
             ) : null}
@@ -14204,8 +14264,8 @@ function App() {
                       </button>
                     </div>
                   </div>
-                  {!answerRequest && !composerFollowUpMode && cursorModelSendIssue && (
-                    <p className="composer-hint" role="status">{cursorModelSendIssue}</p>
+                  {!answerRequest && !composerFollowUpMode && cursorModelHintIssue && (
+                    <p className="composer-hint" role="status">{cursorModelHintIssue}</p>
                   )}
                   {!answerRequest &&
                   !composerRoutesReady &&
@@ -14940,6 +15000,7 @@ function App() {
                 layout={conversationWorkspaceLayout}
                 cardsTarget={moriCardsTarget}
                 browserFullscreen={taskPanelFullscreenOpen}
+                onBrowserEnabledChange={setMoriBrowserEnabled}
                 cardsControl={!settingsOpen ? renderWorkspaceCardsToggle() : null}
                 onSettings={() => { setSettingsSection("moriAssistant"); setSettingsOpen(true); }}
               />
@@ -15267,17 +15328,15 @@ function App() {
                 {moriOpen ? (
                   <WorkspaceFloatingCards moriBrowser={{
                     open: taskPanelOpen,
-                    onToggle: toggleTaskPanelForCurrentProject,
+                    ...(moriBrowserEnabled ? { onToggle: toggleTaskPanelForCurrentProject } : {}),
                     sessionControlsRef: setMoriCardsTarget,
                   }} />
                 ) : <WorkspaceFloatingCards
-                  {...((showLanding || activeThread?.workLocation?.worktree) && {
+                  {...(activeThread?.workLocation?.worktree && {
                     worktreeControl: (
                       <ThreadWorktreeControl
-                        key={activeThread?.id ?? `new:${currentProjectPath}`}
-                        {...(activeThread ? { thread: activeThread } : {})}
-                        {...(!activeThread && newThreadWorktree ? { selectedWorktree: newThreadWorktree } : {})}
-                        {...(!activeThread && draftWorktreeError ? { selectionError: draftWorktreeError } : {})}
+                        key={activeThread.id}
+                        thread={activeThread}
                         workspacePath={currentProjectPath}
                         mode={newThreadDevelopmentMode}
                         busy={isStarting}
@@ -15652,8 +15711,16 @@ function App() {
             </nav>
           </aside>
 
-          <div className="settings-main">
-            <div className={settingsSection === "mcp" ? "settings-content is-wide" : "settings-content"}>
+          <div className={settingsSection === "moriAssistant" ? "settings-main is-fixed-shell" : "settings-main"}>
+            <div
+              className={
+                settingsSection === "moriAssistant"
+                  ? "settings-content is-wide is-fixed-shell"
+                  : settingsSection === "mcp"
+                    ? "settings-content is-wide"
+                    : "settings-content"
+              }
+            >
                 {settingsSection === "multiAgents" && <MultiAgentsSettingsPanel settings={settings} baseConfig={effectiveComposerRuntimeConfig ?? composerRuntimeConfig} />}
               <SuspensePanel>
                 {settingsSection === "moriAssistant" && <MoriAssistantSettingsPanel onDone={() => { setSettingsOpen(false); setMoriOpen(true); }} onOpenComputerUse={() => setSettingsSection("computerUse")} onOpenMcp={() => setSettingsSection("mcp")} />}
@@ -16157,14 +16224,31 @@ async function verifyConversationV2DuplicateEffect(
   if (!api) {
     throw new Error("Conversation V2 renderer API is unavailable.");
   }
-  const page = await api.conversationV2Sync({
-    conversationId,
-    storeEpoch: state.storeEpoch,
-    afterSeq: effect.seq - 1,
-    throughSeq: effect.seq,
-    maxEvents: 1,
-    maxBytes: 512 * 1024,
-  });
+  let page;
+  try {
+    page = await api.conversationV2Sync({
+      conversationId,
+      storeEpoch: state.storeEpoch,
+      afterSeq: effect.seq - 1,
+      throughSeq: effect.seq,
+      maxEvents: 1,
+      maxBytes: CONVERSATION_V2_DEFAULT_MAX_BYTES,
+    });
+  } catch (error) {
+    const candidate = error as { code?: unknown; message?: unknown } | undefined;
+    const isPayloadTooLarge =
+      candidate?.code === CONVERSATION_V2_ERROR.payloadTooLarge ||
+      (typeof candidate?.message === "string" && candidate.message.includes("exceeds maxBytes"));
+    if (!isPayloadTooLarge) throw error;
+    page = await api.conversationV2Sync({
+      conversationId,
+      storeEpoch: state.storeEpoch,
+      afterSeq: effect.seq - 1,
+      throughSeq: effect.seq,
+      maxEvents: 1,
+      maxBytes: CONVERSATION_V2_MAX_ALLOWED_BYTES,
+    });
+  }
   const authoritative = page.effects.find((candidate) => candidate.seq === effect.seq);
   if (
     page.protocolVersion !== 2 ||

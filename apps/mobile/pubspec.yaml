@@ -64,5 +64,6 @@ flutter:
     - assets/mermaid/host.html
     - assets/mermaid/mermaid.min.js
     - assets/provider-icons/
+    - assets/harness-icons/
   shaders:
     - shaders/progressive_blur.frag

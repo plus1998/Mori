@@ -262,6 +262,36 @@ void main() {
   });
 
   group('assembleProjectsFromThreads', () {
+    test(
+      'uses desktop names for thread workspaces without reclassifying Home',
+      () {
+        const path = 'C:/Projects/repo';
+        final projects = assembleProjectsFromThreads(
+          threads: [
+            ThreadSummary(
+              id: 'renamed',
+              title: '',
+              prompt: '',
+              workspacePath: r'C:\Projects\repo\',
+              status: 'idle',
+              createdAt: '',
+              updatedAt: '',
+              message: '',
+            ),
+          ],
+          homeProjectPath: homePath,
+          projectNames: const {path: 'Home', homePath: 'ignored'},
+        );
+
+        expect(projects.first.name, 'Home');
+        expect(projects.first.isHome, isTrue);
+        final renamed = projects.firstWhere((project) => project.path == path);
+        expect(renamed.name, 'Home');
+        expect(renamed.isHome, isFalse);
+        expect(renamed.threadCount, 1);
+      },
+    );
+
     test('builds projects from threads without inspectWorkspace', () {
       final projects = assembleProjectsFromThreads(
         threads: [

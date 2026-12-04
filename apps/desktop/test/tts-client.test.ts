@@ -4,7 +4,12 @@ import os from "node:os";
 import path from "node:path";
 import { generateSpeechToWorkspace, normalizeTtsToolInput, synthesizeSpeech } from "../src/main/tts-client";
 import type { TtsClientConfig } from "../src/main/tts-store";
-import { TtsError } from "../src/shared/tts";
+import {
+  DOUBAO_TTS_3_MODEL,
+  DOUBAO_TTS_3_TEXT_LIMIT,
+  DOUBAO_TTS_3_VOICES,
+  TtsError,
+} from "../src/shared/tts";
 
 const cleanups: (() => Promise<unknown> | unknown)[] = [];
 test("speech generation uses the supplied desktop network stack and preserves transport error codes", async () => {
@@ -161,6 +166,149 @@ test("Doubao TTS 2.0 posts the speaker and style instruction, then joins base64 
   expect(await fs.readFile(audio.absolutePath)).toEqual(mp3);
   expect(audio.mimeType).toBe("audio/mpeg");
   expect(audio.absolutePath).toEndWith(".mp3");
+});
+
+const doubao3Speech = { ...speech, voice: DOUBAO_TTS_3_VOICES[0].value };
+const doubao3Final = { event: "final", is_final: true, reason: "TTS_STREAM_FINAL_REASON_CLOSED" };
+
+test("Doubao TTS 3.0 sends the new request through a custom base URL and collects fragmented JSONL audio", async () => {
+  const mp3 = Buffer.from([0xff, 0xfb, 0x90, 0, 0, 0, 0, 0]);
+  const voice = "studio/voice";
+  const frames = [
+    { event: "ready", session_id: "speech-3" },
+    { event: "audio", audio: mp3.subarray(0, 5).toString("base64") },
+    { event: "alignment", text: speech.text, words: [] },
+    { event: "audio", audio: mp3.subarray(5).toString("base64") },
+    doubao3Final,
+  ];
+  const input = await fixture(async (request) => {
+    expect(new URL(request.url).pathname).toBe("/custom/v1/api/v3/text-to-speech/studio%2Fvoice/streaming");
+    expect(request.headers.get("X-Api-Key")).toBe("private-key");
+    expect(request.headers.get("X-Request-Id")).toMatch(/^[0-9a-f-]{36}$/);
+    expect(request.headers.has("X-Api-Resource-Id")).toBe(false);
+    expect(await request.json()).toEqual({
+      text: speech.text,
+      model_id: DOUBAO_TTS_3_MODEL,
+      output_format: { format: "mp3", sample_rate: 24000 },
+      voice_settings: { instructions: [speech.style] },
+    });
+    const body = Buffer.from(frames.map((frame) => JSON.stringify(frame)).join("\r\n"));
+    return new Response(
+      new ReadableStream({
+        start(controller) {
+          for (let offset = 0; offset < body.length; offset += 13) {
+            controller.enqueue(body.subarray(offset, offset + 13));
+          }
+          controller.close();
+        },
+      }),
+      { headers: { "content-type": "text/plain; charset=utf-8" } },
+    );
+  }, "doubao");
+  input.config.model = DOUBAO_TTS_3_MODEL;
+  const [audio] = await generateSpeechToWorkspace({ ...input, toolInput: { ...speech, voice } });
+  if (!audio) throw new Error("Doubao returned no audio file record.");
+  expect(audio.mimeType).toBe("audio/mpeg");
+  expect(await fs.readFile(audio.absolutePath)).toEqual(mp3);
+});
+
+test("a saved 3.0 model uses the correct official host and its final event ends the response", async () => {
+  const mp3 = Buffer.from([0xff, 0xfb, 0x90, 0, 0, 0, 0, 0]);
+  const input = await fixture(() => new Response("unused"), "doubao");
+  input.config.model = DOUBAO_TTS_3_MODEL;
+  input.config.baseUrl = "https://openspeech.bytedance.com";
+  let cancelled = false;
+  const fetchImpl = (async (url) => {
+    expect(String(url)).toBe(
+      `https://voice.cn-beijing.volces.com/api/v3/text-to-speech/${doubao3Speech.voice}/streaming`,
+    );
+    return new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(
+            Buffer.from(`${JSON.stringify({ event: "audio", audio: mp3.toString("base64") })}\n`),
+          );
+          controller.enqueue(Buffer.from(`${JSON.stringify(doubao3Final)}\n`));
+        },
+        cancel() {
+          cancelled = true;
+        },
+      }),
+    );
+  }) as typeof fetch;
+  expect(await synthesizeSpeech({ ...input, toolInput: doubao3Speech, fetchImpl })).toEqual({
+    bytes: mp3,
+    mimeType: "audio/mpeg",
+  });
+  expect(cancelled).toBe(true);
+});
+
+test("Doubao TTS 3.0 reports structured provider errors and rejects incomplete audio", async () => {
+  const audio = '{"event":"audio","audio":"//uQAAAAAAA="}\n';
+  const rateError = {
+    event: "error",
+    error: {
+      type: "rate_limit_error",
+      code: "concurrent_limit_exceeded",
+      message: "并发超限",
+      request_id: "stream-3",
+    },
+  };
+  const authError = {
+    event: "error",
+    error: {
+      type: "authorization_error",
+      code: "model_access_denied",
+      message: "未开通模型",
+      request_id: "http-3",
+    },
+  };
+  const cases = [
+    {
+      body: JSON.stringify(authError),
+      status: 403,
+      expected: {
+        code: "auth_failed",
+        providerStatus: 403,
+        requestId: "http-3",
+        message: expect.stringContaining("model_access_denied"),
+      },
+    },
+    {
+      body: `${audio}${JSON.stringify(rateError)}\n`,
+      status: 200,
+      expected: { code: "rate_limited", requestId: "stream-3", message: expect.stringContaining("并发超限") },
+    },
+    { body: audio, status: 200, expected: { code: "invalid_response" } },
+    {
+      body: `${audio}${JSON.stringify({ ...doubao3Final, reason: "TTS_STREAM_FINAL_REASON_INTERRUPTED" })}\n`,
+      status: 200,
+      expected: { code: "invalid_response" },
+    },
+  ];
+  for (const { body, status, expected } of cases) {
+    const input = await fixture(() => new Response(body, { status }), "doubao");
+    input.config.model = DOUBAO_TTS_3_MODEL;
+    await expect(generateSpeechToWorkspace({ ...input, toolInput: doubao3Speech })).rejects.toMatchObject(
+      expected,
+    );
+    expect(await fs.readdir(input.generationRoot)).toEqual([]);
+  }
+});
+
+test("Doubao TTS 3.0 validates the request limits before fetching", async () => {
+  let requests = 0;
+  const input = await fixture(() => {
+    requests++;
+    return new Response("unexpected request");
+  }, "doubao");
+  input.config.model = DOUBAO_TTS_3_MODEL;
+  for (const fields of [{ text: "啊".repeat(DOUBAO_TTS_3_TEXT_LIMIT + 1) }, { voice: ".." }]) {
+    await expect(
+      synthesizeSpeech({ ...input, toolInput: { ...doubao3Speech, ...fields } }),
+    ).rejects.toMatchObject({ code: "invalid_input" });
+  }
+  expect(requests).toBe(0);
 });
 
 test("Doubao stream codes map to Eco errors instead of writing partial audio", async () => {

@@ -341,6 +341,47 @@ test("image generation MCP approval accepts only a one-time approval", async () 
   expect(feedback[0]).toContain("image generation");
 });
 
+test("auto-accepts mori_image_generation create_image when approvalMode is always_allow", async () => {
+  for (const sessionApprovalMode of ["always", "auto"] as const) {
+    const events: Array<{ type: string }> = [];
+    const claims: Array<{ threadId: string; toolName: string; toolUseId?: string }> = [];
+    let reviewed = 0;
+    const deps: CodexApprovalBridgeDeps = {
+      resolveEcoThreadId: () => "thread-image-auto",
+      getThread: () => ({ prompt: "画一只猫", workspacePath: "/workspace" }),
+      getWorktreePath: () => "/workspace/worktree",
+      getPlannerAgentId: () => "planner-image",
+      getRoutesJson: () => "[]",
+      savePendingPlan: () => undefined,
+      emitThreadLive: (event) => events.push(event),
+      updateThreadStatus: () => undefined,
+      getApprovalMode: () => sessionApprovalMode,
+      getImageGenerationApprovalMode: () => "always_allow",
+      reviewApproval: async () => {
+        reviewed += 1;
+        return { action: "human_required", rationale: "should not be called" };
+      },
+      noteUpcomingImageGenerationTool: (threadId, toolName, toolUseId) => {
+        claims.push({ threadId, toolName, ...(toolUseId ? { toolUseId } : {}) });
+      },
+    };
+    const result = await handleCodexServerRequest(deps, CODEX_MCP_SERVER_ELICITATION_REQUEST, {
+      threadId: "codex-thread-image-auto",
+      turnId: "turn-image-auto",
+      serverName: "mori_image_generation",
+      mode: "form",
+      message: 'Allow the MCP server to run tool "create_image"',
+      requestedSchema: {},
+    });
+    expect(result).toEqual({ action: "accept", content: {} });
+    expect(events).toEqual([]);
+    expect(reviewed).toBe(0);
+    expect(claims).toEqual([
+      expect.objectContaining({ threadId: "thread-image-auto", toolName: "create_image" }),
+    ]);
+  }
+});
+
 test("auto-accepts mori_image_view view_image elicitation without a bash card", async () => {
   const events: Array<{ type: string }> = [];
   const deps: CodexApprovalBridgeDeps = {

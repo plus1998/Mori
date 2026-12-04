@@ -57,7 +57,7 @@ export const contextReferenceTools = [
   ),
   tool(
     "read_todo",
-    "Read the latest original user todo by todoId in the current project or explicitly @todo-referenced in this conversation. Returns revision for status updates, paginated text, status and image metadata. Set includeImages=true to export attached images as local file paths for mori_image_view:view_image.",
+    "Read the latest original user todo by todoId in the current project or explicitly @todo-referenced in this conversation. Returns revision for status updates, paginated text, status and image metadata. Set includeImages=true to retrieve the attached images.",
     {
       todoId: string,
       offset: { type: "integer", minimum: 0 },
@@ -118,7 +118,7 @@ export const contextReferenceTools = [
   ),
   tool(
     "read_browser_selection",
-    "Read the immutable text/element snapshot explicitly selected and referenced by the user. Returns captured text, surrounding context, exact browserId, frame URL, selector path, timestamp, local screenshotPath and current live availability. Set includeScreenshot=true to verify and hand off the local screenshot path for mori_image_view:view_image. Works after tab closure; a stale snapshot cannot authorize live actions.",
+    "Read the immutable text/element snapshot explicitly selected and referenced by the user. Returns captured text, surrounding context, exact browserId, frame URL, selector path, timestamp, local screenshotPath and current live availability. Set includeScreenshot=true to retrieve the saved screenshot. Works after tab closure; a stale snapshot cannot authorize live actions.",
     { selectionId: string, includeScreenshot: { type: "boolean" } },
     ["selectionId"],
   ),

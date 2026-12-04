@@ -5,6 +5,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { parseUnifiedDiffStats } from "../shared/worktree-merge";
 import { getWorkspaceDiffSummary, type WorkspaceDiffContext } from "./workspace-diff-summary";
+import { openWorkspaceFileForStreaming } from "./workspace-file-browser";
 import { resolveGitExecutable } from "./workspace-inspect";
 
 const execFileAsync = promisify(execFile);
@@ -92,8 +93,10 @@ async function resolveSyncRevRange(
   cwd: string,
   branch: string | undefined,
   run: GitRunner,
+  prefetched?: { upstream?: GitCommandResult; hasOrigin?: boolean },
 ): Promise<{ revRange?: string; hasUpstream: boolean }> {
-  const upstream = await run(["git", "rev-parse", "--abbrev-ref", "@{upstream}"], cwd);
+  const upstream =
+    prefetched?.upstream ?? (await run(["git", "rev-parse", "--abbrev-ref", "@{upstream}"], cwd));
   if (upstream.exitCode === 0 && upstream.stdout.trim()) {
     return { revRange: "@{upstream}...HEAD", hasUpstream: true };
   }
@@ -105,6 +108,9 @@ async function resolveSyncRevRange(
     }
   }
 
+  if (prefetched?.hasOrigin !== undefined) {
+    return { hasUpstream: prefetched.hasOrigin };
+  }
   const originUrl = await run(["git", "remote", "get-url", "origin"], cwd);
   return { hasUpstream: originUrl.exitCode === 0 && Boolean(originUrl.stdout.trim()) };
 }
@@ -145,7 +151,7 @@ export interface WorkspaceDiffResult {
 
 export type WorkspaceDiffFileStatus = "modified" | "untracked" | "added" | "deleted";
 
-/** 图片类二进制文件的预览数据（惰性加载，随单文件 diff 返回）。 */
+/** 图片预览数据，随单文件 diff 惰性加载。 */
 export interface WorkspaceFileDiffImagePreview {
   mimeType: string;
   base64: string;
@@ -163,7 +169,7 @@ export interface WorkspaceFileDiffResult {
   status: WorkspaceDiffFileStatus;
   /** git 判定为二进制内容，patch 中不含文本行，review 视图需特殊渲染。 */
   binary: boolean;
-  /** 仅当 binary 为 true 且文件为受支持的图片类型时返回。 */
+  /** 支持的二进制图片或 SVG 可同时携带预览。 */
   imagePreview?: WorkspaceFileDiffImagePreview;
 }
 
@@ -325,13 +331,23 @@ export async function checkGhAvailability(): Promise<GhAvailability> {
   }
 }
 
+const UNCHECKED_GH_AVAILABILITY: GhAvailability = {
+  available: false,
+  authenticated: false,
+};
+
 export async function getGitWorkingTreeStatus(
   workspacePath: string,
   run: GitRunner = defaultGitRunner,
-  options: { fetchIfStale?: boolean; readSummary?: () => Promise<WorkspaceDiffResult> } = {},
+  options: {
+    fetchIfStale?: boolean;
+    includeGh?: boolean;
+    readSummary?: () => Promise<WorkspaceDiffResult>;
+  } = {},
 ): Promise<GitWorkingTreeStatus> {
   const resolvedPath = path.resolve(workspacePath);
-  const gh = await checkGhAvailability();
+  const ghPromise =
+    options.includeGh === true ? checkGhAvailability() : Promise.resolve(UNCHECKED_GH_AVAILABILITY);
   const revParse = await run(["git", "rev-parse", "--show-toplevel"], resolvedPath);
   if (revParse.exitCode !== 0) {
     return {
@@ -346,19 +362,51 @@ export async function getGitWorkingTreeStatus(
       aheadCount: 0,
       behindCount: 0,
       hasUpstream: false,
-      gh,
+      gh: await ghPromise,
     };
   }
 
-  if (options.fetchIfStale !== false && isWorkspaceFetchStale(resolvedPath)) {
+  // Interactive status reads must stay purely local; remote fetch is handled by GitAutoFetcher or explicit fetch.
+  if (options.fetchIfStale === true && isWorkspaceFetchStale(resolvedPath)) {
     await fetchFromOrigin(resolvedPath, run);
   }
 
-  const hasGitCommits = (await run(["git", "rev-parse", "--verify", "HEAD"], resolvedPath)).exitCode === 0;
-  const branchResult = await run(["git", "branch", "--show-current"], resolvedPath);
-  const branch = branchResult.exitCode === 0 ? branchResult.stdout.trim() || "detached" : undefined;
+  const readTreeStats = async (): Promise<{
+    dirtyFileCount: number;
+    insertions: number;
+    deletions: number;
+  }> => {
+    if (options.readSummary) {
+      const summary = await options.readSummary();
+      return {
+        dirtyFileCount: summary.fileCount,
+        insertions: summary.totalAdditions,
+        deletions: summary.totalDeletions,
+      };
+    }
+    const [status, numstat] = await Promise.all([
+      run(["git", "status", "--short"], resolvedPath),
+      run(["git", "diff", "--numstat", "HEAD"], resolvedPath),
+    ]);
+    const dirtyFileCount =
+      status.exitCode === 0 ? status.stdout.split("\n").filter((line) => line.trim()).length : 0;
+    const { insertions, deletions } =
+      numstat.exitCode === 0 ? parseNumstat(numstat.stdout) : { insertions: 0, deletions: 0 };
+    return { dirtyFileCount, insertions, deletions };
+  };
 
-  const branchesRaw = await run(["git", "branch", "--format=%(refname:short)"], resolvedPath);
+  const [headResult, branchResult, branchesRaw, upstreamResult, remote, treeStats, gh] = await Promise.all([
+    run(["git", "rev-parse", "--verify", "HEAD"], resolvedPath),
+    run(["git", "branch", "--show-current"], resolvedPath),
+    run(["git", "branch", "--format=%(refname:short)"], resolvedPath),
+    run(["git", "rev-parse", "--abbrev-ref", "@{upstream}"], resolvedPath),
+    run(["git", "remote", "get-url", "origin"], resolvedPath),
+    readTreeStats(),
+    ghPromise,
+  ]);
+
+  const hasGitCommits = headResult.exitCode === 0;
+  const branch = branchResult.exitCode === 0 ? branchResult.stdout.trim() || "detached" : undefined;
   const branches =
     branchesRaw.exitCode === 0
       ? branchesRaw.stdout
@@ -368,27 +416,14 @@ export async function getGitWorkingTreeStatus(
       : branch
         ? [branch]
         : [];
-
-  let dirtyFileCount: number;
-  let insertions: number;
-  let deletions: number;
-  if (options.readSummary) {
-    const summary = await options.readSummary();
-    dirtyFileCount = summary.fileCount;
-    insertions = summary.totalAdditions;
-    deletions = summary.totalDeletions;
-  } else {
-    const status = await run(["git", "status", "--short"], resolvedPath);
-    dirtyFileCount =
-      status.exitCode === 0 ? status.stdout.split("\n").filter((line) => line.trim()).length : 0;
-    const numstat = await run(["git", "diff", "--numstat", "HEAD"], resolvedPath);
-    ({ insertions, deletions } =
-      numstat.exitCode === 0 ? parseNumstat(numstat.stdout) : { insertions: 0, deletions: 0 });
-  }
+  const remoteOriginUrl = remote.exitCode === 0 ? remote.stdout.trim() : undefined;
 
   let aheadCount = 0;
   let behindCount = 0;
-  const { revRange, hasUpstream } = await resolveSyncRevRange(resolvedPath, branch, run);
+  const { revRange, hasUpstream } = await resolveSyncRevRange(resolvedPath, branch, run, {
+    upstream: upstreamResult,
+    hasOrigin: Boolean(remoteOriginUrl),
+  });
   if (revRange) {
     const counts = await run(["git", "rev-list", "--left-right", "--count", revRange], resolvedPath);
     if (counts.exitCode === 0) {
@@ -398,19 +433,16 @@ export async function getGitWorkingTreeStatus(
     }
   }
 
-  const remote = await run(["git", "remote", "get-url", "origin"], resolvedPath);
-  const remoteOriginUrl = remote.exitCode === 0 ? remote.stdout.trim() : undefined;
-
   return {
     workspacePath: resolvedPath,
     isGitRepository: true,
     hasGitCommits,
     ...(branch && { branch }),
     branches,
-    dirtyFileCount,
-    insertions,
-    deletions,
-    canCommit: dirtyFileCount > 0,
+    dirtyFileCount: treeStats.dirtyFileCount,
+    insertions: treeStats.insertions,
+    deletions: treeStats.deletions,
+    canCommit: treeStats.dirtyFileCount > 0,
     aheadCount,
     behindCount,
     hasUpstream,
@@ -707,6 +739,7 @@ function inferDiffStatusFromPatch(patch: string, isUntracked: boolean): Workspac
   return "modified";
 }
 
+const SVG_MIME_TYPE = "image/svg+xml";
 /** 可在 review 视图中直接预览的图片类型。 */
 const IMAGE_PREVIEW_EXTENSIONS: ReadonlyMap<string, string> = new Map([
   [".png", "image/png"],
@@ -714,6 +747,7 @@ const IMAGE_PREVIEW_EXTENSIONS: ReadonlyMap<string, string> = new Map([
   [".jpeg", "image/jpeg"],
   [".gif", "image/gif"],
   [".webp", "image/webp"],
+  [".svg", SVG_MIME_TYPE],
 ]);
 
 const MAX_IMAGE_PREVIEW_BYTES = 20 * 1024 * 1024;
@@ -723,34 +757,40 @@ function isBinaryPatch(patch: string): boolean {
 }
 
 /**
- * 二进制图片文件的预览字节：优先工作区版本；文件已删除时回退 HEAD 版本。
- * 读取失败或超限时返回 undefined，由 UI 降级为「二进制文件」提示。
+ * SVG 的预览和文本 diff 独立。只有删除的 SVG 才从 HEAD 读取。
  */
 async function readImagePreview(
   cwd: string,
-  repoRoot: string,
   target: string,
+  binary: boolean,
+  status: WorkspaceDiffFileStatus,
 ): Promise<WorkspaceFileDiffImagePreview | undefined> {
   const mimeType = IMAGE_PREVIEW_EXTENSIONS.get(path.extname(target).toLowerCase());
-  if (!mimeType) return undefined;
+  if (!mimeType || (!binary && mimeType !== SVG_MIME_TYPE)) return undefined;
   const worktreePath = path.join(cwd, target);
-  try {
-    const fileStat = await stat(worktreePath);
-    if (fileStat.isFile() && fileStat.size > 0 && fileStat.size <= MAX_IMAGE_PREVIEW_BYTES) {
-      const bytes = await readFile(worktreePath);
-      if (bytes.length > 0 && bytes.length <= MAX_IMAGE_PREVIEW_BYTES) {
-        return { mimeType, base64: bytes.toString("base64"), source: "workingTree" };
+  if (mimeType !== SVG_MIME_TYPE || status !== "deleted") {
+    try {
+      const { handle, size } = await openWorkspaceFileForStreaming({
+        workspacePath: cwd,
+        filePath: worktreePath,
+      });
+      try {
+        if (size > 0 && size <= MAX_IMAGE_PREVIEW_BYTES) {
+          const bytes = await handle.readFile();
+          if (bytes.length > 0 && bytes.length <= MAX_IMAGE_PREVIEW_BYTES) {
+            return { mimeType, base64: bytes.toString("base64"), source: "workingTree" };
+          }
+        }
+      } finally {
+        await handle.close();
       }
+    } catch {
+      // Some change entries have no readable working-tree file.
     }
-  } catch {
-    // 文件已删除或不可读 → 回退 HEAD 版本。
-  }
-  const repoRelative = path.relative(repoRoot, worktreePath);
-  if (repoRelative === "" || repoRelative.startsWith("..") || path.isAbsolute(repoRelative)) {
-    return undefined;
+    if (mimeType === SVG_MIME_TYPE) return undefined;
   }
   try {
-    const result = await execFileAsync("git", ["show", `HEAD:${repoRelative.split(path.sep).join("/")}`], {
+    const result = await execFileAsync(resolveGitExecutable(), ["cat-file", "blob", `HEAD:./${target}`], {
       cwd,
       encoding: "buffer",
       maxBuffer: MAX_IMAGE_PREVIEW_BYTES,
@@ -798,8 +838,6 @@ export async function getWorkspaceFileDiff(
   if (revParse.exitCode !== 0) {
     return empty;
   }
-  const repoRoot = revParse.stdout.trim() || cwd;
-
   const untracked = options.file
     ? { exitCode: 0, stdout: options.file.status === "untracked" ? target : "", stderr: "" }
     : await run(["git", "ls-files", "--others", "--exclude-standard", "-z", "--", target], cwd);
@@ -848,7 +886,8 @@ export async function getWorkspaceFileDiff(
   const fileStats =
     summary.files.find((file) => normalizeWorkspaceDiffPath(file.path) === target) ?? summary.files[0];
   const binary = isBinaryPatch(rawPatch);
-  const imagePreview = binary ? await readImagePreview(cwd, repoRoot, target) : undefined;
+  const status = inferDiffStatusFromPatch(rawPatch, isUntracked);
+  const imagePreview = await readImagePreview(cwd, target, binary, status);
 
   return {
     path: target,
@@ -856,7 +895,7 @@ export async function getWorkspaceFileDiff(
     patchTruncated: truncated.truncated,
     additions: fileStats?.additions ?? 0,
     deletions: fileStats?.deletions ?? 0,
-    status: inferDiffStatusFromPatch(rawPatch, isUntracked),
+    status,
     binary,
     ...(imagePreview ? { imagePreview } : {}),
   };

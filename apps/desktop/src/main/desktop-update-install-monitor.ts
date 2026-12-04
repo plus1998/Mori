@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { AppLocale } from "../shared/locale";
-import { macUpdateMonitorScript, windowsUpdateMonitorScript } from "./desktop-update-monitor-scripts";
+import { macUpdateMonitorScript, windowsUpdateMonitorLauncher, windowsUpdateMonitorScript } from "./desktop-update-monitor-scripts";
 
 type MonitorPhase = "preparing" | "installing" | "completed" | "error";
 interface MonitorSession {
@@ -42,10 +42,16 @@ export function monitorCopy(locale: AppLocale) {
 
 export function monitorCommand(platform: string, scriptPath: string, statePath: string) {
   if (platform === "darwin") return { command: "/usr/bin/osascript", args: ["-l", "JavaScript", scriptPath, statePath] };
-  if (platform === "win32") return {
-    command: path.win32.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
-    args: ["-NoLogo", "-NoProfile", "-NonInteractive", "-STA", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-File", scriptPath, "-StatePath", statePath],
-  };
+  if (platform === "win32") {
+    const quote = (value: string) => `'${value.replace(/['‘’]/g, character => character + character)}'`;
+    const launcherPath = path.win32.join(path.win32.dirname(scriptPath), "launch.js");
+    const logPath = path.win32.join(path.win32.dirname(scriptPath), "monitor.log");
+    const invocation = `try { & ${quote(scriptPath)} -StatePath ${quote(statePath)} } catch { $_ | Out-File -LiteralPath ${quote(logPath)} -Encoding utf8; exit 1 }`;
+    return {
+      command: path.win32.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "wscript.exe"),
+      args: ["//B", "//NoLogo", launcherPath, Buffer.from(invocation, "utf16le").toString("base64")],
+    };
+  }
   throw new Error(`Update monitor is unsupported on ${platform}`);
 }
 
@@ -74,6 +80,9 @@ export class DesktopUpdateInstallMonitor {
       copy: monitorCopy(this.options.locale()),
     };
     fs.writeFileSync(scriptPath, platform === "darwin" ? macUpdateMonitorScript : windowsUpdateMonitorScript, { mode: 0o600 });
+    if (platform === "win32") {
+      fs.writeFileSync(path.join(directory, "launch.js"), windowsUpdateMonitorLauncher, { mode: 0o600 });
+    }
     this.writeSession(session);
     const { command, args } = monitorCommand(platform, scriptPath, statePath);
     const logPath = path.join(directory, "monitor.log");
@@ -87,9 +96,15 @@ export class DesktopUpdateInstallMonitor {
     child.once("error", error => { launchError = error; });
     child.once("exit", () => { exited = true; });
     child.unref();
-    // Abort must terminate the helper before the app can quit; polling alone
-    // could leave it behind if quitAndInstall exits before the next timer tick.
-    const onAbort = () => { child.kill(); };
+    const onAbort = () => {
+      if (platform === "win32") {
+        // The WPF process can already be running independently of wscript.
+        // Signal cancellation before the updater can exit Mori.
+        try { fs.writeFileSync(`${statePath}.cancelled`, ""); }
+        catch { /* Startup cleanup also removes the state file. */ }
+      }
+      child.kill();
+    };
     signal?.addEventListener("abort", onAbort, { once: true });
     try {
       const deadline = Date.now() + 10_000;

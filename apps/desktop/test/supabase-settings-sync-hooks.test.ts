@@ -141,7 +141,9 @@ test.skipIf(!sqliteAvailable)(
       model: "gpt-image-2.5-sunburst",
       chatModel: "gpt-6-luna",
     });
+    imageGenerationStore.setApprovalMode("always_allow");
     const imagePayload = hooks.collectSettingsPayload();
+    expect(imagePayload.imageGeneration.approvalMode).toBe("always_allow");
     expect(imagePayload.imageGeneration.profiles.find((row) => row.id === imageProfile.id)).toMatchObject({
       model: "gpt-image-2.5-sunburst",
       chatModel: "gpt-6-luna",
@@ -150,11 +152,13 @@ test.skipIf(!sqliteAvailable)(
       ...imagePayload,
       imageGeneration: {
         ...imagePayload.imageGeneration,
+        approvalMode: "always_ask",
         profiles: imagePayload.imageGeneration.profiles.map((row) => row.id === imageProfile.id
           ? { ...row, model: "gpt-image-2.5-flare", chatModel: "gpt-5.6-sol" }
           : row),
       },
     });
+    expect(imageGenerationStore.getSettings().approvalMode).toBe("always_ask");
     expect(imageGenerationStore.getSettings().profiles.find((row) => row.id === imageProfile.id)).toMatchObject({
       model: "gpt-image-2.5-flare",
       chatModel: "gpt-5.6-sol",

@@ -282,6 +282,12 @@ export function WorkspaceDiffFileTree({
       ? `${workspacePath.replace(/[\\/]+$/, "")}/${contextMenu.item.filePath}`
       : undefined;
   const closeContextMenu = () => setContextMenu(undefined);
+  const confirmDiscardPath = (path: string) => {
+    if (!onDiscardPath || discardBusy) return;
+    if (window.confirm(t("workspace.diff.confirmDiscardPath", { path }))) {
+      void onDiscardPath(path);
+    }
+  };
 
   return (
     <div className="workspace-diff-tree">
@@ -396,7 +402,7 @@ export function WorkspaceDiffFileTree({
                       onClick={(event) => {
                         event.stopPropagation();
                         const path = treeItem.filePath;
-                        if (path) void onDiscardPath(path);
+                        if (path) confirmDiscardPath(path);
                       }}
                     >
                       <RotateCcw size={13} aria-hidden />
@@ -457,7 +463,7 @@ export function WorkspaceDiffFileTree({
                     const path = contextMenu.item.filePath;
                     if (!path) return;
                     closeContextMenu();
-                    void onDiscardPath(path);
+                    confirmDiscardPath(path);
                   }}
                 >
                   <RotateCcw size={14} aria-hidden />

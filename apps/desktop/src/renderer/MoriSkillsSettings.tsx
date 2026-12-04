@@ -106,38 +106,46 @@ export function MoriSkillsSettings({
                 <span className="mori-skills-count">{group.items.length}</span>
               </div>
             ) : null}
-            <ul className="mori-skills-list">
+            <ul className="mori-skills-grid">
               {group.items.map((skill) => {
                 const key = keyOf(skill);
                 const checked = selected.includes(key);
+                const cardClassName = [
+                  "mori-skill-card",
+                  interactive ? (checked ? "is-enabled" : "is-disabled") : "is-readonly",
+                ].join(" ");
                 return (
-                  <li className="mori-skills-row" key={key}>
-                    <div className="mori-skills-row-main">
-                      <div className="mori-skills-row-title">
-                        <span className="mori-skills-name" title={skill.name}>
-                          {skill.name}
-                        </span>
-                        <span className="mori-skills-layout">{skill.layout}</span>
+                  <li className={cardClassName} key={key}>
+                    <div className="mori-skill-card-header">
+                      <span className="mori-skill-card-name" title={skill.name}>
+                        {skill.name}
+                      </span>
+                      <div className="mori-skill-card-action">
+                        {interactive ? (
+                          <Switch
+                            size="sm"
+                            checked={checked}
+                            disabled={disabled}
+                            onCheckedChange={(next) => onToggle(key, next)}
+                            aria-label={skill.name}
+                          />
+                        ) : (
+                          <span className="mori-skills-readonly">
+                            {t("moriUi.moriAssistant.skillsWorkspaceAlwaysOn")}
+                          </span>
+                        )}
                       </div>
-                      <p className="mori-skills-desc" title={skill.description}>
+                    </div>
+                    {skill.description ? (
+                      <p className="mori-skill-card-desc" title={skill.description}>
                         {skill.description}
                       </p>
-                    </div>
-                    <div className="mori-skills-row-action">
-                      {interactive ? (
-                        <Switch
-                          size="sm"
-                          checked={checked}
-                          disabled={disabled}
-                          onCheckedChange={(next) => onToggle(key, next)}
-                          aria-label={skill.name}
-                        />
-                      ) : (
-                        <span className="mori-skills-readonly">
-                          {t("moriUi.moriAssistant.skillsWorkspaceAlwaysOn")}
-                        </span>
-                      )}
-                    </div>
+                    ) : null}
+                    {skill.layout ? (
+                      <div className="mori-skill-card-footer">
+                        <span className="mori-skill-card-tag">{skill.layout}</span>
+                      </div>
+                    ) : null}
                   </li>
                 );
               })}
@@ -241,6 +249,7 @@ export function MoriSkillsSettings({
           <div className="mori-skills-state-split">
             <div className="mori-skills-bucket">
               <div className="mori-skills-bucket-header">
+                <span className="mori-skills-bucket-dot is-enabled" aria-hidden />
                 <span className="mori-skills-bucket-title is-enabled">
                   {t("moriUi.moriAssistant.skillsEnabledLabel")}
                 </span>
@@ -249,28 +258,26 @@ export function MoriSkillsSettings({
                 </span>
               </div>
               {visibleMissing.length ? (
-                <ul className="mori-skills-list">
+                <ul className="mori-skills-grid">
                   {visibleMissing.map((key) => (
-                    <li className="mori-skills-row is-missing" key={key}>
-                      <div className="mori-skills-row-main">
-                        <div className="mori-skills-row-title">
-                          <span className="mori-skills-name">
-                            {t("moriUi.moriAssistant.deletedSkill")}
-                          </span>
+                    <li className="mori-skill-card is-missing" key={key}>
+                      <div className="mori-skill-card-header">
+                        <span className="mori-skill-card-name">
+                          {t("moriUi.moriAssistant.deletedSkill")}
+                        </span>
+                        <div className="mori-skill-card-action">
+                          <Switch
+                            size="sm"
+                            checked
+                            disabled={disabled}
+                            onCheckedChange={() => onToggle(key, false)}
+                            aria-label={t("moriUi.moriAssistant.deletedSkill")}
+                          />
                         </div>
-                        <p className="mori-skills-desc" title={key}>
-                          {key} · {t("moriUi.moriAssistant.removeMissingSkillHint")}
-                        </p>
                       </div>
-                      <div className="mori-skills-row-action">
-                        <Switch
-                          size="sm"
-                          checked
-                          disabled={disabled}
-                          onCheckedChange={() => onToggle(key, false)}
-                          aria-label={t("moriUi.moriAssistant.deletedSkill")}
-                        />
-                      </div>
+                      <p className="mori-skill-card-desc" title={key}>
+                        {key} · {t("moriUi.moriAssistant.removeMissingSkillHint")}
+                      </p>
                     </li>
                   ))}
                 </ul>
@@ -290,6 +297,7 @@ export function MoriSkillsSettings({
 
             <div className="mori-skills-bucket">
               <div className="mori-skills-bucket-header">
+                <span className="mori-skills-bucket-dot" aria-hidden />
                 <span className="mori-skills-bucket-title">
                   {t("moriUi.moriAssistant.skillsDisabledLabel")}
                 </span>

@@ -21,7 +21,11 @@ import {
 } from "../shared/computer-use";
 import { ECO_HTML_HOST_MCP_SERVER, ECO_HTML_HOST_TOOL } from "../shared/html-host-tool";
 import { ECO_IMAGE_DISPLAY_MCP_SERVER, ECO_IMAGE_DISPLAY_TOOL } from "../shared/image-display-tool";
-import { ECO_IMAGE_GENERATION_MCP_SERVER, ECO_IMAGE_GENERATION_TOOL } from "../shared/image-generation";
+import {
+  ECO_IMAGE_GENERATION_MCP_SERVER,
+  ECO_IMAGE_GENERATION_TOOL,
+  type ImageGenerationApprovalMode,
+} from "../shared/image-generation";
 import { ECO_IMAGE_VIEW_MCP_SERVER, ECO_IMAGE_VIEW_TOOL } from "../shared/image-view-tool";
 import { ECO_WEB_SEARCH_MCP_SERVER, type WebSearchApprovalMode } from "../shared/integrated-web-search";
 import type {
@@ -173,6 +177,30 @@ export function shouldAutoAcceptEcoComputerUseToolElicitation(input: {
   return !requiresComputerUseActionApproval(toolName);
 }
 
+/**
+ * Whether Eco should accept an mori_image_generation tool-run elicitation without UI.
+ * - always_allow: auto-accept create_image confirms
+ * - always_ask: never auto-accept (user confirms before each drawing call)
+ */
+export function shouldAutoAcceptEcoImageGenerationToolElicitation(input: {
+  serverName: string;
+  message: string;
+  approvalMode: ImageGenerationApprovalMode;
+}): boolean {
+  const server = input.serverName
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-");
+  if (server !== ECO_IMAGE_GENERATION_MCP_SERVER) {
+    return false;
+  }
+  const toolName = parseMcpToolRunElicitationMessage(input.serverName, input.message);
+  if (!toolName?.endsWith(`__${ECO_IMAGE_GENERATION_TOOL}`)) {
+    return false;
+  }
+  return input.approvalMode === "always_allow";
+}
+
 const LEGACY_TOOL_REQUEST_USER_INPUT = "tool/requestUserInput";
 const IGNORED_CLARIFICATION_ANSWER = "忽略 — 请根据代码与常见做法推进，并在计划中写明假设";
 const MCP_FORM_SKIP_LABEL = "不提供此字段";
@@ -218,6 +246,11 @@ export interface CodexApprovalBridgeDeps {
    * elicitations for mori_web_search when mode is always_allow.
    */
   getWebSearchApprovalMode?: () => WebSearchApprovalMode;
+  /**
+   * Creative Drawing approval (settings). Used to auto-accept Codex MCP tool-run
+   * elicitations for mori_image_generation when mode is always_allow.
+   */
+  getImageGenerationApprovalMode?: () => ImageGenerationApprovalMode;
   /**
    * Codex image MCP has no per-thread auth token. Register a claim when the
    * elicitation is accepted so create_image can bind to this Eco thread.
@@ -673,7 +706,11 @@ async function handleMcpServerElicitationRequest(
       filesystemPath: `${serverName}/${toolName}`,
     };
 
-    if (approvalMode === "allow_all") {
+    if (
+      approvalMode === "allow_all" ||
+      (isImageGenerationTool &&
+        (deps.getImageGenerationApprovalMode?.() ?? "always_ask") === "always_allow")
+    ) {
       if (isImageGenerationTool) {
         deps.noteUpcomingImageGenerationTool?.(ecoThreadId, ECO_IMAGE_GENERATION_TOOL, toolUseId);
       }
@@ -834,6 +871,17 @@ async function handleMcpServerElicitationRequest(
       return { action: "decline" };
     }
     const toolUseId = createMcpElicitationToolUseId(serverName);
+    const imageGenerationApprovalMode = deps.getImageGenerationApprovalMode?.() ?? "always_ask";
+    if (
+      shouldAutoAcceptEcoImageGenerationToolElicitation({
+        serverName,
+        message,
+        approvalMode: imageGenerationApprovalMode,
+      })
+    ) {
+      deps.noteUpcomingImageGenerationTool?.(ecoThreadId, ECO_IMAGE_GENERATION_TOOL, toolUseId);
+      return { action: "accept", content: {} };
+    }
     const request: BashApprovalRequest = {
       toolUseId,
       threadId: ecoThreadId,

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:eco_mobile/core/models/account_usage_models.dart';
+import 'package:eco_mobile/core/models/app_error.dart';
 import 'package:eco_mobile/core/models/conversation_actions.dart';
 import 'package:eco_mobile/core/models/project_models.dart';
 import 'package:eco_mobile/core/models/project_todo_models.dart';
@@ -20,7 +21,7 @@ import 'package:eco_mobile/core/providers/app_providers.dart';
 import 'package:eco_mobile/features/threads/conversation_action_sheets.dart';
 import 'package:eco_mobile/features/settings/settings_usage_page.dart';
 import 'package:eco_mobile/features/threads/thread_providers.dart'
-    show desktopRpcProvider;
+    show desktopRpcProvider, threadListProvider;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:eco_mobile/l10n/generated/app_localizations.dart';
 import 'package:flutter/material.dart';
@@ -511,7 +512,7 @@ void main({Future<void> Function(WidgetTester, String)? enterSearchText}) {
             builder: (context) => TextButton(
               onPressed: () => showThreadSearchSheet(
                 context: context,
-                threads: const [],
+                loadThreads: () async => <ThreadSummary>[],
                 projects: const [EcoProject(path: '/repo', name: '会话存档')],
                 loadProjectTerms: () async => {
                   '/repo': ['huihuacundang', 'hhcd'],
@@ -684,7 +685,7 @@ void main({Future<void> Function(WidgetTester, String)? enterSearchText}) {
           builder: (context) => TextButton(
             onPressed: () => showThreadSearchSheet(
               context: context,
-              threads: const [],
+              loadThreads: () async => <ThreadSummary>[],
               projects: const [],
               loadSchedules: () async {
                 if (fail) throw StateError('Schedule list unavailable');
@@ -709,6 +710,140 @@ void main({Future<void> Function(WidgetTester, String)? enterSearchText}) {
     await tester.pumpAndSettle();
     expect(find.textContaining('Schedule list unavailable'), findsNothing);
     expect(find.textContaining('Pinyin service unavailable'), findsOneWidget);
+  });
+  ThreadSummary searchThreadFixture(String id, String title) => ThreadSummary(
+    id: id,
+    title: title,
+    prompt: '',
+    workspacePath: '/repo',
+    status: 'idle',
+    createdAt: '2026-12-01T00:00:00Z',
+    updatedAt: '2026-12-01T00:00:00Z',
+    message: '',
+  );
+  testWidgets(
+    'search opens immediately and fills results when threads arrive',
+    (tester) async {
+      final threadsCompleter = Completer<List<ThreadSummary>>();
+      await tester.pumpWidget(
+        app(
+          Builder(
+            builder: (context) => TextButton(
+              onPressed: () => showThreadSearchSheet(
+                context: context,
+                loadThreads: () => threadsCompleter.future,
+                projects: const [],
+                loadSchedules: () async => [],
+              ),
+              child: const Text('Search'),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Search'));
+      // The loading LinearProgressIndicator animates forever, so step through
+      // the route transition with pump() instead of pumpAndSettle().
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.byType(LinearProgressIndicator), findsOneWidget);
+      expect(find.text('Loading...'), findsOneWidget);
+      expect(find.text('No matching sessions or projects'), findsNothing);
+      await (enterSearchText?.call(tester, 'alpha') ??
+          tester.enterText(find.byType(TextField), 'alpha'));
+      await tester.pump();
+      threadsCompleter.complete([
+        searchThreadFixture('t1', 'Alpha thread'),
+        searchThreadFixture('t2', 'Beta thread'),
+      ]);
+      await tester.pump();
+      await tester.pumpAndSettle();
+      expect(find.byType(LinearProgressIndicator), findsNothing);
+      expect(find.text('Loading...'), findsNothing);
+      expect(find.text('Alpha thread'), findsOneWidget);
+      expect(find.text('Beta thread'), findsNothing);
+    },
+  );
+  testWidgets(
+    'search shows initial threads immediately and surfaces full-list failure',
+    (tester) async {
+      final threadsCompleter = Completer<List<ThreadSummary>>();
+      await tester.pumpWidget(
+        app(
+          Builder(
+            builder: (context) => TextButton(
+              onPressed: () => showThreadSearchSheet(
+                context: context,
+                initialThreads: [searchThreadFixture('t0', 'Cached thread')],
+                loadThreads: () => threadsCompleter.future,
+                projects: const [EcoProject(path: '/repo', name: 'Repo')],
+                loadSchedules: () async => [],
+              ),
+              child: const Text('Search'),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Search'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.byType(LinearProgressIndicator), findsOneWidget);
+      expect(find.text('Cached thread'), findsOneWidget);
+      expect(find.text('Loading...'), findsNothing);
+      threadsCompleter.completeError(
+        const AppErrorCodeException(AppErrorCode.threadNoPcSelected),
+      );
+      await tester.pump();
+      await tester.pumpAndSettle();
+      expect(find.byType(LinearProgressIndicator), findsNothing);
+      expect(find.textContaining('No PC selected'), findsOneWidget);
+      expect(find.text('Retry'), findsOneWidget);
+      expect(find.text('Cached thread'), findsOneWidget);
+    },
+  );
+  test('listAllForSearch throws when no desktop RPC is connected', () async {
+    final container = ProviderContainer(
+      overrides: [desktopRpcProvider.overrideWithValue(null)],
+    );
+    addTearDown(container.dispose);
+    await expectLater(
+      container.read(threadListProvider.notifier).listAllForSearch(),
+      throwsA(
+        isA<AppErrorCodeException>().having(
+          (e) => e.code,
+          'code',
+          AppErrorCode.threadNoPcSelected,
+        ),
+      ),
+    );
+  });
+  testWidgets('search retries a failed thread list load', (tester) async {
+    var fail = true;
+    await tester.pumpWidget(
+      app(
+        Builder(
+          builder: (context) => TextButton(
+            onPressed: () => showThreadSearchSheet(
+              context: context,
+              loadThreads: () async {
+                if (fail) throw StateError('Thread list unavailable');
+                return [searchThreadFixture('t1', 'Alpha thread')];
+              },
+              projects: const [],
+              loadSchedules: () async => [],
+            ),
+            child: const Text('Search'),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Search'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Thread list unavailable'), findsOneWidget);
+    fail = false;
+    await tester.tap(find.text('Retry'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Thread list unavailable'), findsNothing);
+    expect(find.text('Alpha thread'), findsOneWidget);
   });
   for (final generated in [true, false]) {
     testWidgets(

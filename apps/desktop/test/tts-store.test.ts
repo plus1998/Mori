@@ -1,6 +1,12 @@
 import { Database } from "bun:sqlite";
 import { afterEach, expect, test } from "bun:test";
 import { DEFAULT_TTS_PROFILE_ID, type TtsSecretCodec, TtsStore } from "../src/main/tts-store";
+import {
+  DOUBAO_TTS_3_MODEL,
+  DOUBAO_TTS_3_VOICES,
+  buildTtsPromptAppend,
+  defaultReadAloudVoice,
+} from "../src/shared/tts";
 
 const databases: Database[] = [];
 afterEach(() => {
@@ -132,6 +138,34 @@ test("doubao profiles keep the Volcengine endpoint and resource ID", () => {
     model: "seed-tts-2.0",
     apiKey: "doubao-secret",
   });
+});
+
+test("switching a Doubao profile to TTS 3.0 selects its endpoint and voice presets", () => {
+  const { db, store } = fixture();
+  const profile = store.saveProfile({
+    name: "豆包",
+    provider: "doubao",
+    baseUrl: "https://openspeech.bytedance.com",
+    model: "seed-tts-2.0",
+    apiKey: "doubao-secret",
+  });
+  store.activateProfile(profile.id);
+  db.prepare("UPDATE tts_profiles SET model = ? WHERE id = ?").run(DOUBAO_TTS_3_MODEL, profile.id);
+  const active = store.getActiveClientConfig();
+  expect(active).toMatchObject({
+    model: DOUBAO_TTS_3_MODEL,
+    baseUrl: "https://voice.cn-beijing.volces.com",
+    apiKey: "doubao-secret",
+  });
+  expect(defaultReadAloudVoice(active.provider, active.model)).toBe(DOUBAO_TTS_3_VOICES[0].value);
+  expect(buildTtsPromptAppend(active)).toContain(DOUBAO_TTS_3_VOICES[0].value);
+  const custom = store.saveProfile({
+    ...profile,
+    model: DOUBAO_TTS_3_MODEL,
+    baseUrl: "https://proxy.example/speech",
+  });
+  expect(custom.baseUrl).toBe("https://proxy.example/speech");
+  expect(store.getActiveClientConfig().apiKey).toBe("doubao-secret");
 });
 
 test("legacy provider CHECK migration keeps profiles and accepts doubao", () => {

@@ -4,6 +4,7 @@
 
 import {
   type ImageGenerationProfileSaveInput,
+  isImageGenerationApprovalMode,
   remapLegacyImageGenerationModel,
 } from "../shared/image-generation";
 import type {
@@ -126,6 +127,7 @@ function collectPayload(input: {
     },
     imageGeneration: {
       enabled: image.enabled,
+      approvalMode: image.approvalMode,
       activeProfileId: image.activeProfileId,
       profiles: image.profiles.map((profile) => ({
         id: profile.id,
@@ -317,6 +319,9 @@ async function applyPayload(
   input.imageGenerationStore.setEnabled(payload.imageGeneration.enabled, {
     skipApiKeyCheck: true,
   });
+  if (isImageGenerationApprovalMode(payload.imageGeneration.approvalMode)) {
+    input.imageGenerationStore.setApprovalMode(payload.imageGeneration.approvalMode);
+  }
 
   // Templates before orchestrations that reference them; configs/prompts before workflow selection.
   for (const template of payload.agentTemplates ?? []) {

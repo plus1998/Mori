@@ -3986,7 +3986,7 @@ button.sidebar-settings-meta {
   min-width: 0;
   max-width: 200px;
   height: 28px;
-  border-radius: var(--radius-control);
+  border-radius: 999px;
   background: transparent;
   transition: background-color 0.15s ease;
 }
@@ -4002,9 +4002,9 @@ button.sidebar-settings-meta {
   min-width: 0;
   flex: 1 1 auto;
   height: 100%;
-  padding: 0 2px 0 10px;
+  padding: 0 2px 0 12px;
   border: 0;
-  border-radius: var(--radius-control);
+  border-radius: 999px;
   background: transparent;
   color: var(--terminal-muted);
   font-size: 12px;
@@ -4075,9 +4075,12 @@ button.sidebar-settings-meta {
   height: 28px;
   padding: 0;
   border: 0;
-  border-radius: 8px;
+  border-radius: 50%;
   background: transparent;
   color: var(--terminal-muted);
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease;
 }
 
 .terminal-panel-tab-add:hover {
@@ -6477,6 +6480,18 @@ button.sidebar-settings-meta {
   overflow: hidden;
 }
 
+.workspace-diff-drawer-mode-bar {
+  flex: 0 0 auto;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.workspace-diff-drawer-mode-bar button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .workspace-diff-drawer-truncated {
   flex-shrink: 0;
   margin: 0;
@@ -6503,6 +6518,10 @@ button.sidebar-settings-meta {
   max-height: 100%;
   object-fit: contain;
   border-radius: 6px;
+}
+
+.workspace-diff-drawer-media-img--svg {
+  background: conic-gradient(#b5b5b5 25%, #d4d4d4 0 50%, #b5b5b5 0 75%, #d4d4d4 0) 0 0 / 16px 16px;
 }
 
 .workspace-diff-drawer-media-note {
@@ -8206,6 +8225,9 @@ button.sidebar-settings-meta {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  max-height: min(42vh, 360px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .clarification-dock-shell .clarification-option-row {
@@ -8253,12 +8275,15 @@ button.sidebar-settings-meta {
 
 .clarification-dock-shell .clarification-option-label {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   min-height: 1.25rem;
   color: var(--codex-log-text);
   font-size: 14px;
   font-weight: 600;
-  line-height: 1.25rem;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .clarification-dock-shell .clarification-recommended {
@@ -8301,67 +8326,16 @@ button.sidebar-settings-meta {
   display: none;
 }
 
-.clarification-form-fields {
-  max-height: min(42vh, 400px);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
-
-.clarification-form-context {
-  margin: 0 0 12px;
+.clarification-custom-count {
+  margin: 6px 0 0;
   color: var(--codex-log-muted);
-  font-size: 13px;
+  font-size: 12px;
   line-height: 1.4;
+  text-align: right;
 }
 
-.clarification-form-field + .clarification-form-field {
-  margin-top: 16px;
-}
-
-.clarification-form .clarification-title {
-  margin-bottom: 8px;
-}
-
-.clarification-form .clarification-title,
-.clarification-form .clarification-option-body {
-  overflow-wrap: anywhere;
-}
-
-.clarification-form .clarification-option-label {
-  display: block;
-  height: auto;
-  white-space: normal;
-  overflow-wrap: anywhere;
-  line-height: 1.4;
-}
-
-.clarification-dock-shell .clarification-form .clarification-custom {
-  margin: 8px 0 0;
-}
-
-.clarification-form-check {
-  display: grid;
-  flex: 0 0 20px;
-  width: 20px;
-  height: 20px;
-  place-items: center;
-  border: 1px solid var(--composer-primary-border);
-  border-radius: 6px;
-}
-
-.clarification-option-row[role="radio"] .clarification-form-check {
-  border-radius: 50%;
-}
-
-.clarification-option-row[role="radio"].is-selected .clarification-form-check {
-  border-color: var(--accent);
-}
-
-.clarification-form-radio-dot {
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  background: var(--accent);
+.clarification-custom-input[aria-invalid="true"] {
+  border-color: var(--status-error-text, #ef4444);
 }
 
 .clarification-dock-shell .clarification-footer {
@@ -24272,6 +24246,14 @@ html[data-platform="win32"][data-windows-backdrop="win11"] .settings-nav {
   -webkit-app-region: drag;
 }
 
+.settings-main.is-fixed-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+
 /* Lazy panel chunk placeholder (settings / terminal / task drawer). */
 .run-log--virtualized {
   position: relative;
@@ -24320,6 +24302,15 @@ html[data-platform="win32"][data-windows-backdrop="win11"] .settings-nav {
 .settings-content.is-wide {
   width: min(880px, 100%);
   max-width: 880px;
+}
+
+.settings-content.is-fixed-shell {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 0;
+  overflow: hidden;
 }
 
 .settings-content > * {
@@ -25742,6 +25733,8 @@ html[data-platform="win32"][data-windows-backdrop="win11"] .settings-nav {
   --storage-tone-checkpoints: #0d9488;
   --storage-tone-codex: #d97706;
   --storage-tone-pi: #0284c7;
+  --storage-tone-cursor: #10b981;
+  --storage-tone-antigravity: #6366f1;
   --storage-tone-other: #8b5cf6;
   max-width: 560px;
 }
@@ -25763,6 +25756,12 @@ html[data-platform="win32"][data-windows-backdrop="win11"] .settings-nav {
 }
 .storage-tone-pi {
   --storage-tone: var(--storage-tone-pi);
+}
+.storage-tone-cursor {
+  --storage-tone: var(--storage-tone-cursor);
+}
+.storage-tone-antigravity {
+  --storage-tone: var(--storage-tone-antigravity);
 }
 .storage-tone-other {
   --storage-tone: var(--storage-tone-other);
@@ -33504,6 +33503,10 @@ html[data-platform="darwin"] :is(.run-log, .codex-composer, .codex-sidebar) {
     padding: 20px 16px 32px;
   }
 
+  .settings-content.is-fixed-shell {
+    padding-bottom: 0;
+  }
+
   .provider-form,
   .settings-route-row {
     grid-template-columns: 1fr;
@@ -37945,9 +37948,9 @@ html[data-platform="win32"] .codex-main-pane.is-task-panel-open:not(.has-panel-c
   max-width: 180px;
   height: 28px;
   box-sizing: border-box;
-  padding: 0 10px;
+  padding: 0 12px;
   border: 0;
-  border-radius: 8px;
+  border-radius: 999px;
   background: transparent;
   color: var(--terminal-muted);
   font-size: 13px;
@@ -38023,8 +38026,8 @@ html[data-platform="win32"] .codex-main-pane.is-task-panel-open:not(.has-panel-c
 .subagent-task-panel-tab-shell.is-loading::after {
   content: "";
   position: absolute;
-  left: 10px;
-  right: 10px;
+  left: 14px;
+  right: 14px;
   bottom: 0;
   height: 2px;
   border-radius: 1px;
@@ -38074,10 +38077,21 @@ html[data-platform="win32"] .codex-main-pane.is-task-panel-open:not(.has-panel-c
   height: 28px;
   padding: 0;
   border: 0;
-  border-radius: 8px;
+  border-radius: 50%;
   background: transparent;
   color: var(--terminal-muted);
   opacity: 0.78;
+  cursor: pointer;
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease,
+    opacity 0.15s ease;
+}
+
+.subagent-task-panel-tab-add:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--terminal-fg) 7%, transparent);
+  color: var(--terminal-fg);
+  opacity: 1;
 }
 
 .subagent-task-panel-tab-add:disabled {
@@ -38090,14 +38104,14 @@ html[data-platform="win32"] .codex-main-pane.is-task-panel-open:not(.has-panel-c
   justify-content: center;
   flex: 0 0 auto;
   position: absolute;
-  top: 2px;
+  top: 3px;
   right: 3px;
   z-index: 1;
   width: 22px;
   height: 22px;
   padding: 0;
   border: 0;
-  border-radius: 7px;
+  border-radius: 50%;
   background: transparent;
   color: var(--terminal-muted);
   cursor: pointer;
@@ -39159,6 +39173,11 @@ body,
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.composer-acp-model-loading-icon {
+  flex: none;
+  color: var(--composer-toolbar-icon, var(--text-muted));
 }
 
 .composer-acp-model-grid {
@@ -43514,6 +43533,13 @@ body.is-resizing-browser-split::before {
   border-top: 1px solid var(--popover-divider, var(--border-subtle));
 }
 
+.ssh-bookmarks-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-inline-end: auto;
+}
+
 .ssh-bookmarks-field,
 .ssh-bookmarks-auth-fieldset {
   display: flex;
@@ -45019,7 +45045,69 @@ button.markdown-file-ref.run-log-user-prompt-file-ref.composer-reference-display
 }
 
 
-/* Worktree controls share the project's Git actions menu. */
+/* Worktree controls live in the landing context bar corner and active-thread Git menu. */
+.thread-worktree-bar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  margin-left: auto;
+}
+.thread-worktree-bar .thread-worktree-location {
+  gap: 5px;
+  color: var(--composer-context-text);
+  font-size: 12px;
+  font-weight: 500;
+}
+.thread-worktree-bar .thread-worktree-location > svg {
+  color: var(--composer-context-icon);
+}
+.thread-worktree-bar .thread-worktree-location.needs-attention,
+.thread-worktree-bar .thread-worktree-location.needs-attention > svg {
+  color: var(--danger);
+}
+.thread-worktree-settings {
+  padding: 6px;
+}
+.thread-worktree-settings.is-worktree-active .composer-context-trigger-icon {
+  color: var(--composer-context-hover-text);
+}
+.thread-worktree-settings:focus-visible,
+.thread-worktree-manage-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.composer-codex-popover.thread-worktree-popover {
+  transform-origin: bottom right;
+  gap: 4px;
+}
+.thread-worktree-popover .thread-worktree-card {
+  padding: 2px 6px 4px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.thread-worktree-popover .thread-worktree-toggle,
+.thread-worktree-popover .thread-worktree-reset,
+.thread-worktree-popover .thread-worktree-details summary {
+  padding-inline: 6px;
+}
+.thread-worktree-manage-link {
+  border: 0;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--popover-muted);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.thread-worktree-manage-link:hover {
+  background: var(--nav-hover);
+  color: var(--text-primary);
+}
 .workspace-git-worktree-controls {
   margin-top: 6px;
   padding: 8px 4px 0;

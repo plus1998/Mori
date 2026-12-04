@@ -91,6 +91,84 @@ ThreadRuntimeConfig _runtimeConfig({
 }
 
 void main() {
+  test('draft Harness drops saved Codex Login but keeps OpenAI API models', () {
+    final selection = _selection().copyWith(
+      mainAgentConfigId: '',
+      mainModel: const OrchestrationModelRef(
+        providerId: 'openai',
+        modelId: 'gpt-test',
+        accountId: 'account-1',
+      ),
+    );
+    final draft = _runtimeConfig(orchestrationSelection: selection);
+    const loginSettings = ModelSettingsSnapshot(
+      mainAgentConfigs: [],
+      providers: [
+        ModelProviderView(
+          id: 'openai',
+          name: 'ChatGPT Login',
+          defaultModel: 'gpt-test',
+          enabled: true,
+          authMethod: 'auth_json',
+        ),
+      ],
+    );
+    for (final coreKind in ['claude', 'pi']) {
+      final filtered = clearIncompatibleDraftMainModel(
+        draft,
+        coreKind: coreKind,
+        settings: loginSettings,
+      );
+      expect(resolveThreadMainModel(filtered), isNull);
+      expect(filtered.orchestrationSelection?.mainPrompt, selection.mainPrompt);
+      expect(filtered.orchestrationSelection?.subagents, selection.subagents);
+      expect(
+        isThreadRuntimeConfigReady(loginSettings, filtered, coreKind: coreKind),
+        isFalse,
+      );
+    }
+
+    expect(
+      clearIncompatibleDraftMainModel(
+        draft,
+        coreKind: 'codex',
+        settings: loginSettings,
+      ),
+      same(draft),
+    );
+
+    final apiDraft = draft.copyWith(
+      orchestrationSelection: selection.copyWith(
+        mainModel: const OrchestrationModelRef(
+          providerId: 'openai',
+          modelId: 'gpt-test',
+          candidateModelId: 'openai-api-model',
+        ),
+      ),
+    );
+    const apiSettings = ModelSettingsSnapshot(
+      mainAgentConfigs: [],
+      providers: [
+        ModelProviderView(
+          id: 'openai',
+          name: 'OpenAI API',
+          defaultModel: 'gpt-test',
+          enabled: true,
+          authMethod: 'api_key',
+          hasApiKey: true,
+        ),
+      ],
+    );
+    expect(
+      clearIncompatibleDraftMainModel(
+        apiDraft,
+        coreKind: 'claude',
+        settings: apiSettings,
+      ),
+      same(apiDraft),
+    );
+  });
+
   test('direct account model remains selected without a main-agent config', () {
     const selection = OrchestrationSelection(
       mainAgentConfigId: '',

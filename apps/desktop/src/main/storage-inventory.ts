@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { resolveCursorAcpSessionsDir } from "@eco/runtime";
 import { resolveCodexHomeDir } from "@eco/runtime/codex-config-sync";
 import type { StorageCategoryId, StorageCategoryUsage, StorageUsageSnapshot } from "../shared/storage-usage";
 import { resolveClaudeFileHistoryDir, resolveClaudeProjectsDir } from "./claude-session-paths";
@@ -18,6 +19,10 @@ export interface StorageInventoryPaths {
   claudeFileHistoryDir?: string;
   /** Override for tests; `userData/pi-agent`. */
   piAgentDir?: string;
+  /** Override for tests; `~/.cursor/acp-sessions`. */
+  cursorSessionsDir?: string;
+  /** Override for tests; `userData/antigravity-accounts`. */
+  antigravityAccountsDir?: string;
 }
 
 export interface BuildStorageUsageOptions {
@@ -127,7 +132,7 @@ export async function measureClaudeSessionBytes(
 
 /**
  * Sum userData files not already counted in exclusive categories.
- * Exclusive: database family, codex/ home, pi-agent/. Leftover `codex-file-checkpoints/` rolls in here.
+ * Exclusive: database family, codex/ home, pi-agent/, antigravity-accounts/. Leftover `codex-file-checkpoints/` rolls in here.
  */
 export async function measureOtherUserDataBytes(
   userDataDir: string,
@@ -181,15 +186,28 @@ export async function buildStorageUsageSnapshot(
   const claudeProjectsDir = paths.claudeProjectsDir ?? resolveClaudeProjectsDir();
   const claudeFileHistoryDir = paths.claudeFileHistoryDir ?? resolveClaudeFileHistoryDir();
   const piAgentDir = paths.piAgentDir ?? path.join(paths.userDataDir, "pi-agent");
+  const cursorSessionsDir = paths.cursorSessionsDir ?? resolveCursorAcpSessionsDir();
+  const antigravityAccountsDir = paths.antigravityAccountsDir ?? path.join(paths.userDataDir, "antigravity-accounts");
   const databaseBasename = path.basename(paths.databasePath);
 
-  const [database, logs, claudeSessions, codexHome, piAgent, otherUserData] = await Promise.all([
+  const [
+    database,
+    logs,
+    claudeSessions,
+    codexHome,
+    piAgent,
+    cursorSessions,
+    antigravityData,
+    otherUserData,
+  ] = await Promise.all([
     measureDatabaseBytes(paths.databasePath),
     measurePathBytes(logsDir),
     measureClaudeSessionBytes(claudeProjectsDir, claudeFileHistoryDir),
     measurePathBytes(codexHomeDir),
     measurePathBytes(piAgentDir),
-    measureOtherUserDataBytes(paths.userDataDir, ["codex", "pi-agent"], databaseBasename),
+    measurePathBytes(cursorSessionsDir),
+    measurePathBytes(antigravityAccountsDir),
+    measureOtherUserDataBytes(paths.userDataDir, ["codex", "pi-agent", "antigravity-accounts"], databaseBasename),
   ]);
 
   const categories: StorageCategoryUsage[] = [
@@ -230,6 +248,20 @@ export async function buildStorageUsageSnapshot(
       bytes: piAgent.bytes,
       exists: piAgent.exists,
       detail: { fileCount: piAgent.fileCount },
+    },
+    {
+      id: "cursorSessions",
+      path: cursorSessionsDir,
+      bytes: cursorSessions.bytes,
+      exists: cursorSessions.exists,
+      detail: { fileCount: cursorSessions.fileCount },
+    },
+    {
+      id: "antigravityData",
+      path: antigravityAccountsDir,
+      bytes: antigravityData.bytes,
+      exists: antigravityData.exists,
+      detail: { fileCount: antigravityData.fileCount },
     },
     {
       id: "otherUserData",

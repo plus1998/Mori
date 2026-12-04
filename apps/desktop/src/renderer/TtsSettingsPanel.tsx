@@ -1,23 +1,33 @@
 import { SettingsResourceList, SettingsResourceRow } from "./components/SettingsResourceList";
 import { SettingsGroup, SettingsRow } from "./components/SettingsRow";
 import "./capability-settings.css";
+import { CustomCombobox } from "./components/CustomCombobox";
 import { SettingsButton, SettingsInput, SettingsSelect } from "./components/SettingsControls";
 import { SettingsPage, SettingsSection } from "./components/SettingsPage";
 import { Switch } from "./components/Switch";
 import type { TFunction } from "i18next";
 import { Pencil, Plus, Trash2, Volume2, X } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { resolveProviderBrandLogo } from "../shared/provider-brand-logo";
 import {
   defaultTtsEndpoint,
   defaultTtsModel,
+  DOUBAO_TTS_3_MODEL,
+  resolveDoubaoTtsEndpoint,
   type TtsProfileSaveInput,
   type TtsProfileSnapshot,
   type TtsProvider,
   type TtsSettingsSnapshot,
 } from "../shared/tts";
+
+const DOUBAO_MODELS = [
+  { value: DOUBAO_TTS_3_MODEL },
+  { value: "seed-tts-2.0" },
+  { value: "seed-tts-1.0" },
+  { value: "seed-icl-2.0" },
+];
 
 interface Props {
   settings: TtsSettingsSnapshot;
@@ -43,6 +53,7 @@ function providerLabel(provider: TtsProvider, t: TFunction): string {
 
 export function TtsSettingsPanel({ settings, onChange, onError }: Props) {
   const { t } = useTranslation();
+  const modelId = useId();
   const [selectedId, setSelectedId] = useState(settings.activeProfileId);
   const selected = useMemo(
     () => settings.profiles.find((profile) => profile.id === selectedId),
@@ -292,20 +303,41 @@ export function TtsSettingsPanel({ settings, onChange, onError }: Props) {
                       onChange={(event) => setForm({ ...form, baseUrl: event.target.value })}
                     />
                   </label>
-                  <label className="settings-form-field">
-                    <span className="settings-ui-field-label">{t("settings.tts.model")}</span>
-                    <SettingsInput
-                      value={form.model}
-                      disabled={busy}
-                      required
-                      onChange={(event) => setForm({ ...form, model: event.target.value })}
-                    />
+                  <div className="settings-form-field">
+                    <label className="settings-ui-field-label" htmlFor={modelId}>
+                      {t("settings.tts.model")}
+                    </label>
                     {form.provider === "doubao" ? (
-                      <small className="image-generation-profile-modal-subtitle">
-                        {t("settings.tts.doubaoModelHint")}
-                      </small>
-                    ) : null}
-                  </label>
+                      <>
+                        <CustomCombobox
+                          id={modelId}
+                          inputClassName="settings-ui-input"
+                          value={form.model}
+                          options={DOUBAO_MODELS}
+                          disabled={busy}
+                          required
+                          onChange={(model) =>
+                            setForm({
+                              ...form,
+                              model,
+                              baseUrl: resolveDoubaoTtsEndpoint(form.baseUrl, model),
+                            })
+                          }
+                        />
+                        <small className="image-generation-profile-modal-subtitle">
+                          {t("settings.tts.doubaoModelHint")}
+                        </small>
+                      </>
+                    ) : (
+                      <SettingsInput
+                        id={modelId}
+                        value={form.model}
+                        disabled={busy}
+                        required
+                        onChange={(event) => setForm({ ...form, model: event.target.value })}
+                      />
+                    )}
+                  </div>
                   <label className="settings-form-field">
                     <span className="settings-ui-field-label">API Key</span>
                     <SettingsInput

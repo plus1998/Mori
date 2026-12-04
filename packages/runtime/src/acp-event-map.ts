@@ -82,6 +82,8 @@ export type AcpEventMapContext = {
   userPromptForPlan?: string;
   /** Remember start payloads so tool_call_update completed can emit Eco tool_result. */
   tools?: Map<string, AcpMappedTool>;
+  /** In-flight AskUserQuestion tool calls (keyed by toolCallId) so elicitation can anchor to them. */
+  activeAskQuestions?: Map<string, Record<string, unknown>>;
   /**
    * Accumulated `agent_message_chunk` text for the current prompt turn.
    * Used so `end_turn` with only a RetriableError envelope becomes `run.terminal` failed.
@@ -241,12 +243,15 @@ export function mapAcpSessionUpdate(params: unknown, ctx: AcpEventMapContext): A
         },
       }),
     ];
+    const isSingleShotTerminal =
+      ctx.acpAgentId === "antigravity" &&
+      (status === "completed" || status === "failed" || status === "cancelled");
+    if (toolCallId && ctx.activeAskQuestions && mapped.tool_name === "AskUserQuestion" && !isSingleShotTerminal) {
+      ctx.activeAskQuestions.set(toolCallId, mapped.input);
+    }
     // Antigravity `agy acp` can emit single-shot terminal `tool_call` frames
     // (e.g. `write_file` with `status: "completed"` and no follow-up `tool_call_update`).
-    if (
-      ctx.acpAgentId === "antigravity" &&
-      (status === "completed" || status === "failed" || status === "cancelled")
-    ) {
+    if (isSingleShotTerminal) {
       const cancelled = status === "cancelled";
       const failed = status === "failed" || cancelled;
       const outputText =
@@ -373,6 +378,9 @@ export function mapAcpSessionUpdate(params: unknown, ctx: AcpEventMapContext): A
     // Close the subagent on terminal status so attribution stops.
     if (openSubagent && ctx.openSubagents) {
       ctx.openSubagents.delete(toolCallId!);
+    }
+    if (toolCallId && ctx.activeAskQuestions) {
+      ctx.activeAskQuestions.delete(toolCallId);
     }
     const subagentOutput = openSubagent
       ? (readSubagentOutputText(update?.content) ?? readSubagentOutputText(update?.rawOutput))

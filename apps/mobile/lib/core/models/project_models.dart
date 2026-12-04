@@ -102,6 +102,7 @@ EcoProject buildEcoProject({
   required String path,
   required String homeProjectPath,
   WorkspaceInfo? inspected,
+  String? displayName,
   required int threadCount,
 }) {
   final resolvedName = inspected?.name ?? _basename(path);
@@ -112,7 +113,7 @@ EcoProject buildEcoProject({
   );
   return EcoProject(
     path: path,
-    name: isHome ? homeProjectDisplayName : resolvedName,
+    name: isHome ? homeProjectDisplayName : (displayName ?? resolvedName),
     branch: inspected?.branch,
     isHome: isHome,
     threadCount: threadCount,
@@ -125,6 +126,7 @@ List<EcoProject> assembleProjectsFromThreads({
   required String homeProjectPath,
   WorkspaceInfo? currentWorkspace,
   String? currentWorkspacePath,
+  Map<String, String> projectNames = const {},
 }) {
   final paths = collectProjectPaths(
     homeProjectPath: homeProjectPath,
@@ -146,6 +148,7 @@ List<EcoProject> assembleProjectsFromThreads({
         path: normalizedPath,
         homeProjectPath: homeProjectPath,
         inspected: inspected,
+        displayName: projectNames[normalizedPath],
         threadCount: grouped[normalizedPath]?.length ?? 0,
       ),
     );

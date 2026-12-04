@@ -19,10 +19,21 @@ const effortLabels = new Map<string, I18nKey>([
   ["max", "settings.acpModel.variant.effort.max"],
 ]);
 
+function fallbackAcpModelLabel(modelId: string, bracket: number): string {
+  const base = bracket >= 0 ? modelId.slice(0, bracket) : modelId;
+  if (modelId === "default[]" || base.toLowerCase() === "auto") {
+    return "Auto";
+  }
+  return base;
+}
+
 export function describeAcpModel(model: AcpModelOption, t: TFunction): { label: string; tags: ModelTag[] } {
   const bracket = model.id.indexOf("[");
-  if (bracket < 0 || !model.id.endsWith("]")) return { label: model.displayName, tags: [] };
-  const label = model.displayName === model.id ? model.id.slice(0, bracket) : model.displayName;
+  if (bracket < 0 || !model.id.endsWith("]")) {
+    const label = model.displayName === model.id ? fallbackAcpModelLabel(model.id, -1) : model.displayName;
+    return { label, tags: [] };
+  }
+  const label = model.displayName === model.id ? fallbackAcpModelLabel(model.id, bracket) : model.displayName;
   const options = new Map<string, string>();
   for (const item of model.id.slice(bracket + 1, -1).split(",")) {
     const equal = item.indexOf("=");
@@ -59,6 +70,16 @@ export function describeAcpModel(model: AcpModelOption, t: TFunction): { label: 
     tags.push({ key, label: `${key.replaceAll("_", " ")} · ${value}` });
   }
   return { label, tags };
+}
+
+export function describeAcpModelId(modelId: string, t: TFunction): { label: string; tags: ModelTag[] } {
+  const trimmed = modelId.trim();
+  return describeAcpModel({ id: trimmed, displayName: trimmed, current: false, default: trimmed === "default[]" }, t);
+}
+
+export function formatAcpModelLabel(modelId: string, t: TFunction, knownModel?: AcpModelOption): string {
+  const { label, tags } = knownModel ? describeAcpModel(knownModel, t) : describeAcpModelId(modelId, t);
+  return [label, ...tags.map(tag => tag.label)].join(" · ");
 }
 
 export function AcpModelTags({ tags }: { tags: readonly ModelTag[] }) {

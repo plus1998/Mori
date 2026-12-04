@@ -6,13 +6,16 @@
 
 | 协议 | 默认 Base URL | 默认模型 | 请求地址 |
 | --- | --- | --- | --- |
-| 豆包语音 | `https://openspeech.bytedance.com` | `seed-tts-2.0` | `{baseUrl}/api/v3/tts/unidirectional/sse` |
+| 豆包语音 3.0 | `https://voice.cn-beijing.volces.com` | `doubao-seed-tts-3.0` | `{baseUrl}/api/v3/text-to-speech/{voice_id}/streaming` |
+| 豆包语音 1.0 / 2.0 | `https://openspeech.bytedance.com` | `seed-tts-2.0` | `{baseUrl}/api/v3/tts/unidirectional/sse` |
 | Gemini 原生 | `https://generativelanguage.googleapis.com/v1beta` | `gemini-3.8-flash-tts` | `{baseUrl}/interactions` |
 | OpenAI 兼容 / OpenRouter | `https://openrouter.ai/api/v1` | `google/gemini-3.8-flash-tts` | `{baseUrl}/audio/speech` |
 
 Base URL 包含服务的 API 前缀，不包含最终请求路径。可以改为自建代理或其他兼容服务。修改协议时会填入该协议的默认地址和模型，之后可自由编辑；模型 ID 必须与所接服务一致。
 
-豆包通过 `X-Api-Key` 认证，模型字段填写资源 ID（例如 `seed-tts-2.0`），返回 MP3。Gemini 原生通过 `x-goog-api-key` 认证，使用 Interactions API，返回 WAV。OpenAI 兼容协议通过 Bearer API Key 认证，请求 MP3。仅修改 Base URL 不会转换协议；代理需支持所选协议、模型和音色，并支持表达指令。
+新建豆包配置默认使用 `doubao-seed-tts-3.0`。从模型输入框切换版本时，官方 Base URL 随模型更新，自定义代理地址保留。豆包均通过 `X-Api-Key` 认证并返回 MP3。3.0 通过 `model_id` 选择模型，使用 3.0 音色 ID 和 JSONL 流，单次可提交最多 10,000 个文本字符。1.0、2.0 和声音复刻 2.0 通过 `X-Api-Resource-Id` 选择资源。代理需支持所选版本的接口、音色和表达指令。[3.0 API](https://docs.volcengine.com/docs/doubao-voice/seed-tts-3-0-http-streaming?lang=zh)
+
+Gemini 原生通过 `x-goog-api-key` 认证，使用 Interactions API，返回 WAV。OpenAI 兼容协议通过 Bearer API Key 认证，请求 MP3。
 
 ## 正文朗读
 
@@ -20,7 +23,9 @@ Base URL 包含服务的 API 前缀，不包含最终请求路径。可以改为
 
 桌面「正文朗读」弹窗独立保存供应商选择、音色和风格。只复用已有供应商连接的地址、模型与密钥，不跟随 Agent 当前供应商，不受 Agent 语音生成开关限制。Gemini 和豆包提供预设音色，兼容服务需要填写其支持的音色 ID；系统模式可选择本机已安装的音色。「语音生成」设置页仅管理服务连接与 Agent 工具开关，Agent 的音色和风格始终使用每次工具调用传入的参数。
 
-新朗读配置默认采用「慵懒随意」风格，以放松、略慢、自然停顿的聊天语气逐字读出正文；也可选择「清晰平稳」或直接编辑风格指令。已保存的自定义风格保留，选择预设并保存后才会替换。豆包默认音色为 Vivi 2.0，也提供小何、云舟、小天等 2.0 音色选择，名称与 ID 依据[官方音色列表](https://docs.volcengine.com/docs/DoubaoVoice/Tonelist-1?lang=zh)。风格通过 TTS 2.0 的 `additions.context_texts` 作为单条语音指令传入，与合成正文分开，详见[官方 SSE 协议](https://docs.volcengine.com/docs/DoubaoVoice/HTTPChunkedSSEUnidirectionalStreaming-V3?lang=zh)。此预设是正文合成的风格指令，并非豆包 App 的内部配置；App 实时通话使用[端到端语音模型](https://seed.bytedance.com/zh/realtime_voice)，不承诺相同声音效果。
+新朗读配置默认采用「慵懒随意」风格，以放松、略慢、自然停顿的聊天语气逐字读出正文。也可选择「清晰平稳」或直接编辑风格指令。已保存的自定义风格保留，选择预设并保存后才会替换。豆包 3.0 的默认音色为团子 3.0，也可以输入官方音色 ID。豆包 2.0 的默认音色为 Vivi 2.0。将正在用于朗读的豆包配置从 2.0 改到 3.0 后，请在「正文朗读」里选择对应的 3.0 音色。风格通过 3.0 的 `voice_settings.instructions` 或 2.0 的 `additions.context_texts` 传入。[3.0 音色列表](https://docs.volcengine.com/docs/doubao-voice/voice-list-3-0-1?lang=zh) · [1.0 / 2.0 音色列表](https://docs.volcengine.com/docs/DoubaoVoice/Tonelist-1?lang=zh) · [2.0 SSE 协议](https://docs.volcengine.com/docs/DoubaoVoice/HTTPChunkedSSEUnidirectionalStreaming-V3?lang=zh)
+
+豆包 App 的实时通话使用独立的端到端语音模型，朗读预设的声音效果由当前合成模型和音色决定。[豆包实时语音](https://seed.bytedance.com/zh/realtime_voice)
 
 手机在线模式通过已连接的电脑合成并获取音频，密钥保留在电脑。首段就绪即播放，后续最多预取一段；会省略 Markdown 标记、图片与代码块，并读出代码省略提示。朗读使用临时音频和进程内缓存，不新增会话语音产物卡片。停止后重新点击从头播放；切换会话或引擎、关闭自动朗读、应用进入后台时会停止，返回后不自动恢复。
 

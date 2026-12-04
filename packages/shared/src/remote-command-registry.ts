@@ -235,6 +235,7 @@ export const REMOTE_COMMAND_DEFINITIONS = [
   ]),
 
   command("workspace:get-current", "Get current workspace", "read", RPC_INVOKE, []),
+  command("workspace:get-project-names", "Get workspace project display names", "read", RPC_INVOKE, []),
   command("workspace:get-home-path", "Get home project path", "read", RPC_INVOKE, []),
   command("workspace:get-user-home-path", "Get desktop user home path", "read", RPC_INVOKE, []),
   command("workspace:list-directories", "List workspace directories", "read", RPC_INVOKE, [stringArg()]),

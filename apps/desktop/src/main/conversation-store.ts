@@ -157,6 +157,7 @@ interface ThreadRow {
   follow_up_queue_paused: number | null;
   wechat_follow_enabled: number | null;
   has_composer_draft?: number;
+  has_queued_follow_ups?: number;
   work_location_json?: string | null;
 }
 
@@ -3098,7 +3099,7 @@ export class ConversationStore {
   }
 
   listWorktreeThreads(worktreeId: string): ThreadSummary[] {
-    return (this.db.prepare(`${THREAD_SUMMARY_SELECT}
+    return (this.db.prepare(`${threadSummarySelect(this.pendingFollowupsTable())}
       WHERE json_extract(threads.work_location_json, '$.worktree.id') = ?
         AND json_extract(threads.work_location_json, '$.mode') IN ('isolated', 'needs_choice')`)
       .all(worktreeId) as unknown as ThreadRow[]).map(rowToThread);
@@ -9128,10 +9129,33 @@ export class ConversationStore {
       ORDER BY updated_at DESC, id DESC LIMIT ?`).all(query, limit) as Array<Pick<ThreadSummary, "id" | "title" | "workspacePath" | "updatedAt">>;
   }
 
-  listCleanupThreads(): Pick<ThreadSummary, "id" | "status" | "updatedAt" | "coreKind">[] {
-    return this.db.prepare(
-      `SELECT id, status, updated_at AS updatedAt, core_kind AS coreKind FROM threads ORDER BY created_at DESC`,
-    ).all() as Pick<ThreadSummary, "id" | "status" | "updatedAt" | "coreKind">[];
+  listCleanupThreads(): Pick<ThreadSummary, "id" | "status" | "updatedAt" | "coreKind" | "acpAgentId">[] {
+    const rows = this.db.prepare(
+      `SELECT id, status, updated_at AS updatedAt, core_kind AS coreKind, acp_agent_id AS acpAgentId FROM threads ORDER BY created_at DESC`,
+    ).all() as Array<{
+      id: string;
+      status: ThreadSummary["status"];
+      updatedAt: string;
+      coreKind: string | null;
+      acpAgentId: string | null;
+    }>;
+    return rows.map((row) => {
+      const upgraded = upgradeLegacyCursorCore({
+        coreKind: row.coreKind,
+        acpAgentId: row.acpAgentId,
+      });
+      const acpAgentId =
+        upgraded.coreKind === "acp"
+          ? (upgraded.acpAgentId ?? resolveAcpThreadAgentId({ acpAgentId: row.acpAgentId ?? undefined }))
+          : undefined;
+      return {
+        id: row.id,
+        status: row.status,
+        updatedAt: row.updatedAt,
+        ...(upgraded.coreKind ? { coreKind: upgraded.coreKind } : {}),
+        ...(acpAgentId ? { acpAgentId } : {}),
+      };
+    });
   }
 
   listThreadIds(): string[] {
@@ -9142,7 +9166,7 @@ export class ConversationStore {
   listThreads(): ThreadSummary[] {
     const rows = this.db
       .prepare(
-        `${THREAD_SUMMARY_SELECT}
+        `${threadSummarySelect(this.pendingFollowupsTable())}
          ORDER BY threads.created_at DESC`,
       )
       .all() as unknown as ThreadRow[];
@@ -9180,7 +9204,7 @@ export class ConversationStore {
       const initialIds = new Set(page.threads.map((thread) => thread.id));
       const priorityThreads = this.db
         .prepare(
-          `${THREAD_SUMMARY_SELECT}
+          `${threadSummarySelect(this.pendingFollowupsTable())}
            WHERE threads.workspace_path = ?
              AND threads.status IN ('queued', 'running', 'awaiting_plan', 'blocked')
            ORDER BY threads.updated_at DESC, threads.created_at DESC, threads.id DESC`,
@@ -9207,7 +9231,7 @@ export class ConversationStore {
       return { threads: [], hasMore: false, totalCount: 0 };
     }
     const boundedLimit = Math.max(1, Math.min(100, Math.floor(limit)));
-    const select = `${THREAD_SUMMARY_SELECT}`;
+    const select = threadSummarySelect(this.pendingFollowupsTable());
     const rows = cursor
       ? (this.db
           .prepare(
@@ -9283,7 +9307,7 @@ export class ConversationStore {
   getThread(threadId: string): ThreadSummary | undefined {
     const row = this.db
       .prepare(
-        `${THREAD_SUMMARY_SELECT}
+        `${threadSummarySelect(this.pendingFollowupsTable())}
          WHERE threads.id = ?`,
       )
       .get(threadId) as ThreadRow | undefined;
@@ -11217,7 +11241,8 @@ function isThreadFollowUpRunPhase(value: unknown): value is ThreadFollowUpRunPha
   return normalizeThreadFollowUpRunPhase(value) !== undefined;
 }
 
-const THREAD_SUMMARY_SELECT = `SELECT threads.id AS id,
+function threadSummarySelect(followUpsTable: "thread_pending_followups" | "conversation_followups_v2"): string {
+  return `SELECT threads.id AS id,
                 threads.title AS title,
                 threads.prompt AS prompt,
                 threads.workspace_path AS workspace_path,
@@ -11240,9 +11265,14 @@ const THREAD_SUMMARY_SELECT = `SELECT threads.id AS id,
                   WHERE context_key = 'thread:' || threads.id
                     AND (TRIM(prompt, char(9, 10, 13, 32)) <> ''
                       OR (attachments_json IS NOT NULL AND attachments_json <> '[]'))
-                ) AS has_composer_draft
+                ) AS has_composer_draft,
+                EXISTS (
+                  SELECT 1 FROM ${followUpsTable}
+                  WHERE thread_id = threads.id AND status = 'queued'
+                ) AS has_queued_follow_ups
          FROM threads
          LEFT JOIN thread_core_sessions AS sessions ON sessions.thread_id = threads.id`;
+}
 
 function isThreadFollowUpBoundary(value: unknown): value is ThreadFollowUpBoundary {
   return value === "safe_boundary" || value === "forced_interrupt";
@@ -11282,6 +11312,7 @@ function rowToThread(row: ThreadRow): ThreadSummary {
     ...(row.follow_up_queue_paused ? { followUpQueuePaused: true } : {}),
     ...(row.wechat_follow_enabled ? { wechatFollowEnabled: true } : {}),
     ...(row.has_composer_draft ? { hasComposerDraft: true } : {}),
+    ...(row.has_queued_follow_ups ? { hasQueuedFollowUps: true } : {}),
   };
 }
 

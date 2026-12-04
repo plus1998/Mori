@@ -231,7 +231,7 @@ import {
   requiredConversationV2String,
 } from "./conversation-v2-request";
 import { getAntigravityVersionAsync, getClaudeVersionAsync, getCursorVersionAsync } from "./core-version";
-import { applyDesktopDisplayName, configureDesktopIdentity } from "./desktop-app-identity";
+import { applyDesktopDisplayName, configureDesktopIdentity, resolveDevUserDataSuffix } from "./desktop-app-identity";
 import { ensureDesktopPath } from "./fix-desktop-path";
 import { ImageViewReadError, readImageViewFile } from "./image-view-reader";
 import { buildApplicationMenuTemplate } from "./native-menu";
@@ -316,6 +316,7 @@ import {
   type ImageGenerationArtifact,
   type ImageGenerationProfileSaveInput,
   isEcoImageGenerationToolName,
+  isImageGenerationApprovalMode,
 } from "../shared/image-generation";
 import {
   buildImageViewPromptAppend,
@@ -576,6 +577,7 @@ import {
   isAcpUpdateTodosPayload,
 } from "./acp-plan-progress";
 import {
+  type AcpRuntimePrompt,
   acpThreadHasInFlightTurn,
   cancelAcpThread,
   disposeAcpThread,
@@ -711,6 +713,8 @@ import {
 } from "./codex-gateway-usage-billing";
 import { CodexGatewayUsagePendingBuffer } from "./codex-gateway-usage-pending";
 import { MoriAssistantHost } from "./mori-assistant-host";
+import { createElectronSafeStorageMoriVaultCodec } from "./mori-vault-store";
+import { legacyMoriAssistantWorkspace } from "./mori-assistant-workspace";
 import { ECO_WECHAT_MCP_SERVER, WechatMcpGateway } from "./wechat-mcp-gateway";
 import { explicitlyRequestsWechat } from "./mori-assistant-service";
 import { isMoriAssistantWindow } from "./mori-assistant-windows";
@@ -1193,6 +1197,7 @@ import {
   findAntigravityExecutableAsync,
   isAntigravityAccountId,
 } from "./antigravity-accounts";
+import { resolvePersistedAntigravityRuntimeConfig } from "./antigravity-runtime-config";
 import {
   launchAntigravityExternalTerminal,
   prepareAntigravityTerminalCommand,
@@ -3085,6 +3090,8 @@ app
     computerUseGateway = new ComputerUseMcpGateway(
       () => computerUseSettingsStore.get(),
       path.join(app.getPath("userData"), "computer-use-screenshots"),
+      undefined,
+      threadId => conversationStore.getThread(threadId)?.coreKind === "acp",
     );
     webChatListStore = await createWebChatListStore(dbPath);
     app.on("web-contents-created", (_event, contents) => {
@@ -3136,6 +3143,7 @@ app
         });
       },
       resolveWorkspacePath: (threadId) => conversationStore.getThread(threadId)?.workspacePath,
+      useNativeImages: threadId => conversationStore.getThread(threadId)?.coreKind === "acp",
       authorizeDownloadAccess: input => authorizeBrowserDownloadAccess(input, {
         context: threadId => {
           const thread = conversationStore.getThread(threadId);
@@ -4122,6 +4130,7 @@ app
       getBrowserOpenApprovalMode: () => browserSettingsStore.get().openApprovalMode,
       getComputerUseActionApprovalMode: () => computerUseSettingsStore.get().actionApprovalMode,
       getWebSearchApprovalMode: () => integratedWebSearchSettingsStore.get().approvalMode,
+      getImageGenerationApprovalMode: () => imageGenerationStore.getSettings().approvalMode,
       noteUpcomingImageGenerationTool: (threadId, toolName, toolUseId) => {
         imageGenerationGateway.noteUpcomingTool(threadId, toolName, toolUseId);
         ttsGateway.noteUpcomingTool(threadId, toolName, toolUseId);
@@ -4326,8 +4335,8 @@ app
       readMessage: (id, messageId) => conversationStore.conversationV2().getMessage(id, messageId),
       readTools: (id, runId, cursor, limit) =>
         conversationStore.conversationV2().toolsPage(id, runId, cursor, limit, 128 * 1024),
-      browserTool: (id, action, args, signal) =>
-        requireBrowserHost().invokeReferencedBrowserTool(id, action, args, signal),
+      browserTool: (id, action, args, signal, nativeImages) =>
+        requireBrowserHost().invokeReferencedBrowserTool(id, action, args, signal, nativeImages),
     });
     multiAgentsService = new MultiAgentsService(new todoSqlite.DatabaseSync(dbPath), {
       nativeAgentKeys: threadId => {
@@ -7786,11 +7795,19 @@ async function registerIpcHandlers(): Promise<void> {
     IPC_CHANNELS.composerReferencesSearch,
     async (request: ComposerReferenceSearchRequest) => composerReferenceService.search(request),
   );
+  const assistantWorkspacePath = path.join(app.getPath("home"), app.isPackaged
+    ? "Mori Workspace"
+    : `Mori Workspace ${resolveDevUserDataSuffix(process.env.ECO_DEV_USER_DATA_SUFFIX)}`);
+  const legacyAssistantWorkspacePath = legacyMoriAssistantWorkspace(app.getPath("userData"));
+  const isAssistantWorkspace = (workspace: string) => {
+    const resolved = path.resolve(workspace);
+    return resolved === assistantWorkspacePath || resolved === legacyAssistantWorkspacePath;
+  };
   registerDesktopCommand(IPC_CHANNELS.threadList, async () => {
     const threads = await Promise.all(
       conversationStore
         .listThreads()
-        .filter(thread => path.resolve(thread.workspacePath) !== path.join(app.getPath("userData"), "mori-assistant", "workspace"))
+        .filter(thread => !isAssistantWorkspace(thread.workspacePath))
         .map((thread) => repairThreadRuntimeConfigReferencesForDisplay(thread)),
     );
     return attachThreadListCancelling(threads);
@@ -7800,13 +7817,13 @@ async function registerIpcHandlers(): Promise<void> {
     const result = conversationStore.listInitialThreads(REMOTE_THREAD_LIST_INITIAL_LIMIT_PER_WORKSPACE);
     const threads = await Promise.all(
       result.threads
-        .filter(thread => path.resolve(thread.workspacePath) !== path.join(app.getPath("userData"), "mori-assistant", "workspace"))
+        .filter(thread => !isAssistantWorkspace(thread.workspacePath))
         .map((thread) => repairThreadRuntimeConfigReferencesForDisplay(thread)),
     );
     return {
       ...result,
       threads: attachThreadListCancelling(threads),
-      pages: Object.fromEntries(Object.entries(result.pages).filter(([workspace]) => path.resolve(workspace) !== path.join(app.getPath("userData"), "mori-assistant", "workspace"))),
+      pages: Object.fromEntries(Object.entries(result.pages).filter(([workspace]) => !isAssistantWorkspace(workspace))),
     };
   });
 
@@ -7815,7 +7832,7 @@ async function registerIpcHandlers(): Promise<void> {
       throw new Error("Invalid thread list page request.");
     }
     const cursor = payload.cursor;
-    if (path.resolve(payload.workspacePath) === path.join(app.getPath("userData"), "mori-assistant", "workspace")) throw new Error("请从 Mori 助手入口查看助手对话。");
+    if (isAssistantWorkspace(payload.workspacePath)) throw new Error("请从 Mori 助手入口查看助手对话。");
     if (
       typeof cursor.updatedAt !== "string" ||
       typeof cursor.createdAt !== "string" ||
@@ -8467,7 +8484,7 @@ async function registerIpcHandlers(): Promise<void> {
           const stored = ensureThreadRuntimeConfig(thread).runtimeConfig;
           const clean = (config: ThreadRuntimeConfig) => busyThread
             ? config : pruneThreadRuntimeConfigReferences(settings, config, isModelAvailable, workflow);
-          const incoming = clean(request.runtimeConfig);
+          let incoming = clean(request.runtimeConfig);
           if (thread.acpAgentId === "antigravity" && stored?.antigravityAccountId) {
             if (incoming.sessionMode === "ask") {
               throw new Error("Antigravity 不支持 Ask 模式。");
@@ -8475,6 +8492,12 @@ async function registerIpcHandlers(): Promise<void> {
             incoming.antigravityAccountId = stored.antigravityAccountId;
             if (stored.antigravityLoginGeneration) incoming.antigravityLoginGeneration = stored.antigravityLoginGeneration;
             else delete incoming.antigravityLoginGeneration;
+            incoming = await resolvePersistedAntigravityRuntimeConfig({
+              accountId: stored.antigravityAccountId,
+              incoming,
+              stored,
+              listModels: (accountId) => antigravityAccounts.listModels(accountId),
+            });
           }
           const existing = stored ? clean(stored) : undefined;
           let runtimeConfig = incoming;
@@ -9023,6 +9046,8 @@ async function registerIpcHandlers(): Promise<void> {
   });
 
   let desktopProjects: { path: string; name: string }[] | undefined;
+  let desktopProjectNames = new Map<string, string>();
+  registerDesktopCommand(IPC_CHANNELS.workspaceGetProjectNames, () => Object.fromEntries(desktopProjectNames));
   ipcMain.on(IPC_CHANNELS.workspaceSyncProjectList, (event, value: unknown) => {
     if (event.sender !== getMainWindow()?.webContents || !Array.isArray(value)) return;
     desktopProjects = value.flatMap((project: unknown) => {
@@ -9031,6 +9056,12 @@ async function registerIpcHandlers(): Promise<void> {
           !("name" in project) || typeof project.name !== "string") return [];
       return [{ path: path.resolve(project.path), name: project.name }];
     });
+    const names = new Map(desktopProjects.map(({ path, name }) => [path, name]));
+    if (names.size !== desktopProjectNames.size ||
+        [...names].some(([projectPath, name]) => desktopProjectNames.get(projectPath) !== name)) {
+      desktopProjectNames = names;
+      desktopEventCenter.publish({ kind: "workspace.project_names_changed", payload: {} });
+    }
   });
   moriAssistantHost = new MoriAssistantHost({
     schedules: schedulingService.store,
@@ -9038,6 +9069,9 @@ async function registerIpcHandlers(): Promise<void> {
     moriShortcut: () => keyboardShortcutsStore.get()["mori-floating"]?.[0] ?? "",
     moriShortcutConflict: (accelerator) => recordKeyboardShortcutConflict("mori-floating", accelerator),
     dataDir: app.getPath("userData"), conversations: conversationStore,
+    workspacePath: assistantWorkspacePath,
+    vaultSecretCodec: createElectronSafeStorageMoriVaultCodec(safeStorage),
+    runGit: runGitCommand,
     accounts: getOpenAIAccountService, executable: resolveCodexExecutable, onUsage: recordAccountUsage,
     resolveSystemProxy: resolveSystemProxyResolution,
     preload: path.join(__dirname, "../preload/index.cjs"), renderer: path.join(__dirname, "../renderer/index.html"),
@@ -10603,10 +10637,24 @@ async function registerIpcHandlers(): Promise<void> {
     imageGenerationStore.getSettings(),
   );
   registerDesktopCommand(IPC_CHANNELS.imageGenerationSettingsSave, async (payload: unknown) => {
-    if (!isRecord(payload) || typeof payload.enabled !== "boolean") {
+    if (!isRecord(payload)) {
       throw new Error("创意绘画设置无效。");
     }
-    const saved = imageGenerationStore.setEnabled(payload.enabled);
+    const enabled = payload.enabled;
+    const approvalMode = payload.approvalMode;
+    if (enabled === undefined && approvalMode === undefined) {
+      throw new Error("创意绘画设置无效。");
+    }
+    if (enabled !== undefined && typeof enabled !== "boolean") {
+      throw new Error("创意绘画设置无效。");
+    }
+    if (approvalMode !== undefined && !isImageGenerationApprovalMode(approvalMode)) {
+      throw new Error("创意绘画审批模式无效。");
+    }
+    const saved = imageGenerationStore.saveSettings({
+      ...(enabled !== undefined ? { enabled } : {}),
+      ...(approvalMode !== undefined ? { approvalMode } : {}),
+    });
     return saved;
   });
   registerDesktopCommand(IPC_CHANNELS.imageGenerationProfileSave, async (payload: unknown) => {
@@ -11375,6 +11423,9 @@ async function registerIpcHandlers(): Promise<void> {
         userDataDir,
         databasePath: path.join(userDataDir, "eco-coding.sqlite"),
         conversationStore,
+        isAntigravityAccountBusy: (accountId) => antigravityAccounts.isAccountBusy(accountId),
+        hasActiveAntigravityAccountMutations: () => antigravityAccounts.hasActiveAccountMutations(),
+        onAntigravityAccountCachesCleared: (accountId) => antigravityAccounts.clearAccountCaches(accountId),
         deleteThreadWithExternalState: async (threadId) => {
           // A stale thread row can survive after its V2 stream was removed.
           // The normal delete command intentionally requires a V2 head for
@@ -13869,17 +13920,19 @@ function acpRuntimeOrchestrationDeps(): import("./acp-runtime-run").AcpRuntimeOr
     onMidTurnReady: (threadId) => retryGuidedThreadFollowUp(threadId),
     runThreadRequestOnce: (threadId, phase, signal, run, retryIndex, runtimeDispatch) =>
       runThreadRequestOnce(threadId, phase, signal, () => run(), retryIndex, runtimeDispatch),
-    notifyAcprAutoRetry: ({ threadId, attempt, maxAttempts }) => {
+    notifyAcprAutoRetry: ({ threadId, attempt, maxAttempts, delayMs }) => {
       emitThreadEvent(
         threadId,
         "thread.event",
-        `上游连接中断，正在自动重试（${attempt}/${maxAttempts - 1}）…`,
+        delayMs
+          ? `Antigravity 请求中断，将在 ${delayMs / 1000} 秒后自动重试（${attempt}/${maxAttempts - 1}）…`
+          : `上游连接中断，正在自动重试（${attempt}/${maxAttempts - 1}）…`,
         "system",
         false,
         {
           metadata: {
             activityOrigin: "sdk.upstream_error",
-            acpAutoRetry: { attempt, maxAttempts },
+            acpAutoRetry: { attempt, maxAttempts, ...(delayMs ? { delayMs } : {}) },
           },
         },
       );
@@ -13976,7 +14029,7 @@ function acpRuntimeOrchestrationDeps(): import("./acp-runtime-run").AcpRuntimeOr
       const isAntigravity = acpAgentId === "antigravity";
       const prepared = await resolvePiSessionResourcesForThread(
         threadId, workspacePath, isAntigravity ? prompt : undefined,
-        { includeIntegratedWebSearch: isAntigravity, includeSkills: false },
+        { includeSkills: false, includeImageView: false },
       );
       if (isAntigravity) {
         const hub = prepared.mcpServers[MORI_MCP_HUB_SERVER];
@@ -13998,7 +14051,7 @@ function acpRuntimeOrchestrationDeps(): import("./acp-runtime-run").AcpRuntimeOr
       });
     },
     resolveAcpPlanContinuePrompt: ({ threadId }) => multiAgentsService.prompt(threadId),
-    resolvePromptImagesForMainContext,
+    resolveAcpPrompt: resolveAcpPromptForRuntime,
     resolveAcpCreatePlanHandler: ({ threadId, workspacePath, userPrompt }) => {
       return async (request) => {
         const overview =
@@ -14065,9 +14118,10 @@ function acpRuntimeOrchestrationDeps(): import("./acp-runtime-run").AcpRuntimeOr
     resolveAcpElicitationHandler: ({ threadId }) =>
       createAcpElicitationHandler(threadId, {
         updateThreadRunning: () => updateThread(threadId, { status: "running", message: "" }),
-        emit: (type, message, clarification, toolStatus) => emitThreadEvent(threadId, type, message, "main", false, {
+        emit: (type, message, clarification, toolStatus, answers) => emitThreadEvent(threadId, type, message, "main", false, {
           ...(type === "clarification.requested" ? { clarification } : {}),
           tool: buildClarificationToolMetadata(clarification.toolUseId, toolStatus),
+          ...(answers ? { metadata: { clarificationAnswers: answers } } : {}),
         }),
       }),
     resolveAcpPermissionHandler: ({ threadId, workspacePath, signal }) => {
@@ -14087,7 +14141,7 @@ function acpRuntimeOrchestrationDeps(): import("./acp-runtime-run").AcpRuntimeOr
         },
         getBrowserOpenApprovalMode: () => browserSettingsStore.get().openApprovalMode,
         getComputerUseActionApprovalMode: () => computerUseSettingsStore.get().actionApprovalMode,
-        getWebSearchApprovalMode: () => integratedWebSearchSettingsStore.get().approvalMode,
+        getImageGenerationApprovalMode: () => imageGenerationStore.getSettings().approvalMode,
         getCwd: () =>
           activeRunRuntimeState.worktreePlan(threadId)?.worktreePath ||
           conversationStore.getThread(threadId)?.sdkCwd ||
@@ -15251,7 +15305,7 @@ async function resolvePiSessionResourcesForThread(
   threadId: string,
   workspacePath: string,
   prompt?: string,
-  { includeIntegratedWebSearch = false, includeSkills = true } = {},
+  { includeSkills = true, includeImageView = true } = {},
 ): Promise<{
   skillPaths: string[];
   browserSkillPath?: string;
@@ -15280,8 +15334,6 @@ async function resolvePiSessionResourcesForThread(
   const sessionAsrEnabled = integrationEnabled(hydrated?.runtimeConfig?.integrationsEnabled, "asr");
   const sessionTtsEnabled =
     ttsStore.getSettings().enabled && integrationEnabled(hydrated?.runtimeConfig?.integrationsEnabled, "tts");
-  const shouldInjectIntegratedWebSearch =
-    includeIntegratedWebSearch && integratedWebSearchSettingsStore.get().enabled;
 
   const [
     skillPaths,
@@ -15295,7 +15347,6 @@ async function resolvePiSessionResourcesForThread(
     htmlHostInject,
     wechatInject,
     schedulingInject,
-    webSearchInject,
     contextReferenceInject,
     modelManagementInject,
   ] = await Promise.all([
@@ -15317,16 +15368,13 @@ async function resolvePiSessionResourcesForThread(
       threadId,
       sessionEnabled: sessionTtsEnabled,
     }),
-    imageViewGateway.resolveInjection(threadId),
+    includeImageView ? imageViewGateway.resolveInjection(threadId) : undefined,
     imageDisplayGateway.resolveInjection(threadId),
     centerServerClient
       .refreshHtmlHostingCapability()
       .then((capability) => (capability.available ? htmlHostGateway.resolveInjection(threadId) : undefined)),
     resolveThreadWechatInjection(threadId, prompt ?? ""),
     schedulingGateway.resolveInjection(threadId),
-    shouldInjectIntegratedWebSearch
-      ? integratedWebSearchGateway.resolveInjection({ threadId, sessionEnabled: true })
-      : Promise.resolve(undefined),
     contextReferenceGateway.resolveInjection(threadId),
     modelManagementGateway.resolveInjection(threadId),
   ]);
@@ -15375,11 +15423,13 @@ async function resolvePiSessionResourcesForThread(
       ...(ttsInject.sdkEntry ? { sdkEntry: ttsInject.sdkEntry } : {}),
       ...(ttsInject.promptAppend ? { promptAppend: ttsInject.promptAppend } : {}),
     },
-    imageViewInject: {
-      enabled: true,
-      sdkEntry: imageViewInject.sdkEntry,
-      promptAppend: imageViewInject.promptAppend,
-    },
+    ...(imageViewInject ? {
+      imageViewInject: {
+        enabled: true,
+        sdkEntry: imageViewInject.sdkEntry,
+        promptAppend: imageViewInject.promptAppend,
+      },
+    } : {}),
     imageDisplayInject: {
       enabled: true,
       sdkEntry: imageDisplayInject.sdkEntry,
@@ -15399,13 +15449,6 @@ async function resolvePiSessionResourcesForThread(
   if (wechatInject.enabled && wechatInject.sdkEntry) {
     mcpSession.mcpServers[ECO_WECHAT_MCP_SERVER] = wechatInject.sdkEntry;
     if (wechatInject.promptAppend) mcpSession.appendSystemPrompt.push(wechatInject.promptAppend);
-  }
-  if (shouldInjectIntegratedWebSearch) {
-    if (!webSearchInject?.enabled || !webSearchInject.sdkEntry) {
-      throw new Error(`本会话已开启集成网络搜索，但不可用：${webSearchInject?.unavailableReason ?? "未知原因"}`);
-    }
-    mcpSession.mcpServers[ECO_WEB_SEARCH_MCP_SERVER] = webSearchInject.sdkEntry;
-    if (webSearchInject.promptAppend) mcpSession.appendSystemPrompt.push(webSearchInject.promptAppend);
   }
 
   mcpSession.mcpServers[CONTEXT_MCP_SERVER] = contextReferenceInject.sdkEntry;
@@ -16615,7 +16658,7 @@ async function startNewThread(
       throw new Error(pi.reason ?? "PI Harness 不可用。");
     }
   }
-  const parsedRuntimeConfig = parseThreadRuntimeConfigInput(payload.runtimeConfig);
+  let parsedRuntimeConfig = parseThreadRuntimeConfigInput(payload.runtimeConfig);
   const antigravityAccountId = coreKind === "acp" ? parsedRuntimeConfig.antigravityAccountId : undefined;
   if (antigravityAccountId) {
     if (options.multiAgentsBaseline) throw new Error("Antigravity Google sign-in requires an interactive conversation.");
@@ -16623,6 +16666,11 @@ async function startNewThread(
     const generation = await antigravityAccounts.assertReady(antigravityAccountId);
     if (generation) parsedRuntimeConfig.antigravityLoginGeneration = generation;
     else delete parsedRuntimeConfig.antigravityLoginGeneration;
+    parsedRuntimeConfig = await resolvePersistedAntigravityRuntimeConfig({
+      accountId: antigravityAccountId,
+      incoming: parsedRuntimeConfig,
+      listModels: (accountId) => antigravityAccounts.listModels(accountId),
+    });
   }
 
   if (payload.planExecutionId !== undefined &&
@@ -17316,7 +17364,7 @@ async function normalizeComposerDraftAttachments(
 
 async function loadPromptAttachmentsForRuntime(
   attachments?: readonly PromptImageAttachment[],
-): Promise<PromptImageAttachment[] | undefined> {
+) {
   if (!attachments?.length) {
     return undefined;
   }
@@ -17360,7 +17408,7 @@ function isAsyncClarificationAnswerFollowUp(followUp: ThreadPendingFollowUp): bo
 /**
  * Mid-turn delivery for Claude (streamInput), Codex (turn/steer), PI (AgentSession.steer),
  * and Antigravity ACP (concurrent `session/prompt` steer).
- * Uses the same image references as a normal send. Blocked approvals / no accepting port stay queued.
+ * Uses the same image transport as a normal send. Blocked approvals / no accepting port stay queued.
  * Returns a handled row (applied, failed, or concurrently finalized); undefined
  * only when the row is safely queued for a later delivery opportunity.
  *
@@ -17385,6 +17433,7 @@ async function tryDeliverFollowUpViaMidTurn(
         ? "Antigravity ACP steer"
         : "Claude streamInput";
   let runtimePrompt = "";
+  let acpAttachments: AcpRuntimePrompt["attachments"];
   let codexTurnId: string | undefined;
   let finalizeCodexPrompt: ((occurredAt?: string) => void) | undefined;
   const claimed = await withThreadFollowUpLock(thread.id, async () => {
@@ -17436,12 +17485,20 @@ async function tryDeliverFollowUpViaMidTurn(
 
     const excludeFollowUpId = editingFollowUpClaimExclusion(thread.id);
     const explicitlyGuided = pendingMidTurnFollowUpGuides.get(thread.id) === currentFollowUp.id;
-    const resolved = await resolveThreadFollowUpMidTurnPrompt(currentFollowUp, {
-      resolveAttachments: (attachments) => promptImageFileStore.resolveAttachmentsForRuntime(attachments),
-      resolvePrompt: resolvePromptImagesForMainContext,
-    });
-    if (resolved === undefined) return undefined;
-    runtimePrompt = resolved;
+    if (isAntigravityAcp) {
+      const prompt = currentFollowUp.prompt.trim();
+      if (isCompactCommand(prompt) || (!prompt && !currentFollowUp.attachments?.length)) return undefined;
+      const resolved = await resolveAcpPromptForRuntime(currentFollowUp);
+      runtimePrompt = resolved.prompt;
+      acpAttachments = resolved.attachments;
+    } else {
+      const resolved = await resolveThreadFollowUpMidTurnPrompt(currentFollowUp, {
+        resolveAttachments: (attachments) => promptImageFileStore.resolveAttachmentsForRuntime(attachments),
+        resolvePrompt: resolvePromptImagesForMainContext,
+      });
+      if (resolved === undefined) return undefined;
+      runtimePrompt = resolved;
+    }
     if (isCodex && currentFollowUp.conversationMessageId) {
       finalizeCodexPrompt = await prepareAcceptedV2Messages(thread.id, [currentFollowUp.conversationMessageId]);
     }
@@ -17497,7 +17554,7 @@ async function tryDeliverFollowUpViaMidTurn(
     : isPi
       ? await pushPiMidTurnSteer(thread.id, runtimePrompt)
       : isAntigravityAcp
-        ? await steerAntigravityAcpMidTurn(thread.id, runtimePrompt)
+        ? await steerAntigravityAcpMidTurn(thread.id, runtimePrompt, acpAttachments)
         : await claudeMidTurnPorts.tryPushUserText(thread.id, runtimePrompt, {
             uuid: followUp.id,
           });
@@ -19119,6 +19176,7 @@ function createSdkDriver(
       },
       resolveBrowserOpenApprovalMode: () => browserSettingsStore.get().openApprovalMode,
       resolveWebSearchApprovalMode: () => integratedWebSearchSettingsStore.get().approvalMode,
+      resolveImageGenerationApprovalMode: () => imageGenerationStore.getSettings().approvalMode,
       // "指定子代理执行已批准计划": while armed, rewrite the parent's Agent/Task spawn to
       // the chosen role + canonical task and consume the one-shot attempt.
       resolveForcedPlanDelegation: () => buildForcedPlanDelegationHookConfig(threadId),
@@ -19282,6 +19340,16 @@ async function cleanupPendingClaudeFork(threadId: string): Promise<void> {
 }
 
 async function cleanupThreadExternalState(threadId: string): Promise<void> {
+  const thread = conversationStore.getThread(threadId);
+  const acpSessionId = acpSessionIdToDelete(conversationStore.getThreadCoreSession(threadId));
+  disposeAcpThread(threadId);
+  if (acpSessionId && thread?.acpAgentId === "antigravity") {
+    await antigravityAccounts.deleteSession(
+      thread.runtimeConfig?.antigravityAccountId ?? "",
+      thread.runtimeConfig?.antigravityLoginGeneration,
+      acpSessionId,
+    );
+  }
   await cleanupPendingClaudeFork(threadId);
   await deleteThreadSdkSession(threadId);
   // Thread-scoped Hub descriptors live in that thread's own config, not in
@@ -19300,9 +19368,7 @@ async function cleanupThreadExternalState(threadId: string): Promise<void> {
   modelManagementGateway.disposeThread(threadId);
   computerUseGateway.disposeThread(threadId);
   integratedWebSearchGateway.disposeThread(threadId);
-  disposeAcpThread(threadId);
-  const acpSessionId = acpSessionIdToDelete(conversationStore.getThreadCoreSession(threadId));
-  if (acpSessionId && conversationStore.getThread(threadId)?.acpAgentId !== "antigravity") {
+  if (acpSessionId && thread?.acpAgentId !== "antigravity") {
     const credential = cursorApiKeyStore.credentialForThread(threadId, false);
     if (credential?.kind === "oauth" && credential.expiresAt <= Date.now()) {
       await removeCursorAcpSessionDir(acpSessionId);
@@ -22396,9 +22462,12 @@ function emitThreadEvent(
     scheduleWorkspaceGitStatusPublishForThread(threadId);
   }
 
-  const workspacePath =
-    extras?.workspacePath?.trim() || conversationStore.getThread(threadId)?.workspacePath?.trim();
-  desktopEventCenter.publishThreadLiveEvent(payload, workspacePath);
+  const workspacePath = extras?.workspacePath?.trim();
+  const summary = !workspacePath || payload.followUp ? conversationStore.getThread(threadId) : undefined;
+  if (payload.followUp) {
+    payload.hasQueuedFollowUps = Boolean(summary?.hasQueuedFollowUps);
+  }
+  desktopEventCenter.publishThreadLiveEvent(payload, workspacePath || summary?.workspacePath?.trim());
   return undefined;
 }
 
@@ -23088,6 +23157,38 @@ function createThreadImageViewHost(runAttemptId?: string): ImageViewHost {
   };
 }
 
+function withThreadWorkLocationPrompt(thread: ThreadSummary | undefined, prompt: string): string {
+  if (!thread?.workLocation) return prompt;
+  const hasRuntimeSession = Boolean(conversationStore.getThreadCoreSession(thread.id));
+  const rebuildContext = thread.workLocation.contextResetPending && !hasRuntimeSession;
+  const cwd = resolveWorktreePlan(thread.workspacePath, thread.id).worktreePath;
+  return buildThreadWorkLocationPrompt({
+    thread, prompt, cwd,
+    history: rebuildContext ? conversationStore.listActivityLines(thread.id) : [],
+    hasRuntimeSession,
+  });
+}
+
+async function resolveAcpPromptForRuntime(input: {
+  threadId: string;
+  prompt: string;
+  attachments?: readonly PromptImageAttachment[];
+  signal?: AbortSignal;
+}): Promise<AcpRuntimePrompt> {
+  input.signal?.throwIfAborted();
+  if (isCompactCommand(input.prompt)) {
+    if (input.attachments?.length) throw new Error("/compact 不能附带图片，请单独发送命令。");
+    return { prompt: "/compact" };
+  }
+  const thread = conversationStore.getThread(input.threadId);
+  const [prompt, attachments] = await Promise.all([
+    composerReferenceService.resolvePrompt(input.threadId, withThreadWorkLocationPrompt(thread, input.prompt)),
+    loadPromptAttachmentsForRuntime(input.attachments),
+  ]);
+  input.signal?.throwIfAborted();
+  return definedProps({ prompt, attachments });
+}
+
 async function resolvePromptImagesForMainContext(input: {
   threadId: string;
   prompt: string;
@@ -23109,17 +23210,7 @@ async function resolvePromptImagesForMainContext(input: {
   if (loginImages && attachments?.some((attachment) => !attachment.path?.trim())) {
     throw new Error("Codex 原生看图需要本地图片路径，请重新添加图片。");
   }
-  function withWorkLocation(prompt: string): string {
-    if (!thread?.workLocation) return prompt;
-    const hasRuntimeSession = Boolean(conversationStore.getThreadCoreSession(input.threadId));
-    const rebuildContext = thread.workLocation.contextResetPending && !hasRuntimeSession;
-    const cwd = resolveWorktreePlan(thread.workspacePath, thread.id).worktreePath;
-    return buildThreadWorkLocationPrompt({
-      thread, prompt, cwd,
-      history: rebuildContext ? conversationStore.listActivityLines(input.threadId) : [],
-      hasRuntimeSession,
-    });
-  }
+  const withWorkLocation = (prompt: string) => withThreadWorkLocationPrompt(thread, prompt);
   const resolveReferences = (prompt: string) => composerReferenceService.resolvePrompt(input.threadId, prompt);
   const answerPrompt = await resolveCodexAsyncAnswerPrompt(input.prompt, resolveReferences, withWorkLocation, attachments);
   if (answerPrompt !== undefined) return answerPrompt;
@@ -23496,6 +23587,10 @@ function createImageGenerationToolPermissionHandler(
 ): (request: SdkToolPermissionRequest) => Promise<SdkToolPermissionDecision> {
   return async (request) => {
     if (!isEcoImageGenerationToolName(request.toolName)) {
+      return { behavior: "allow", updatedInput: request.input };
+    }
+    const mode = imageGenerationStore.getSettings().approvalMode;
+    if (mode !== "always_ask") {
       return { behavior: "allow", updatedInput: request.input };
     }
     const thread = conversationStore.getThread(threadId);

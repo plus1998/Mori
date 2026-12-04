@@ -14,6 +14,74 @@ const realCodexTest = process.env.ECO_CODEX_REAL_APP_SERVER_TEST === "1" ? test 
 const cases = (["openai_responses", "openai_chat_completions", "anthropic"] as ChatApiCompat[])
   .flatMap((apiCompat) => [false, true].map((withImage) => ({ apiCompat, withImage })));
 
+realCodexTest("resumed Mori turns send only the current browser instructions and tools", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "mori-browser-settings-"));
+  const responses: Array<{ instructions: boolean; tools: boolean }> = [];
+  const upstream = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: async (request) => {
+      const body = await request.json() as { tools?: Array<{ name?: string }> };
+      responses.push({
+        instructions: JSON.stringify(body).includes("优先使用 mori_browser"),
+        tools: body.tools?.some(tool => tool.name === "mcp__mori_browser" ||
+          tool.name?.startsWith("mcp__mori_browser__")) ?? false,
+      });
+      return new Response(responsesStream({
+        id: "msg_local",
+        type: "message",
+        status: "completed",
+        role: "assistant",
+        content: [{ type: "output_text", text: "ok", annotations: [] }],
+      }), { headers: { "content-type": "text/event-stream" } });
+    },
+  });
+  const settings = {
+    ...DEFAULT_MORI_ASSISTANT_SETTINGS,
+    modelSource: "custom" as const,
+    providerId: "custom",
+    model: "custom-model",
+  };
+  let threadId: string | undefined;
+  try {
+    for (const browserEnabled of [true, false, true]) {
+      const runtime = new MoriAssistantRuntime({
+        executable: process.env.CODEX_EXECUTABLE?.trim() || path.resolve("apps/desktop/node_modules/.bin/codex"),
+        home: path.join(root, "codex"),
+        cwd: path.join(root, "workspace"),
+        connection: {
+          type: "custom",
+          providerId: settings.providerId,
+          apiCompat: "openai_responses",
+          gatewayBaseUrl: `http://127.0.0.1:${upstream.port}/v1`,
+        },
+        resolveSystemProxy: async () => "DIRECT",
+        tools: browserEnabled ? [{
+          name: "agent_browser_tab_new",
+          description: "Open a browser tab.",
+          inputSchema: { type: "object", properties: { url: { type: "string" } } },
+        }] : [],
+        callTool: async () => { throw new Error("No tools expected"); },
+        onText: () => {},
+        onActivity: () => {},
+      });
+      try {
+        const opened = await runtime.openThread(settings, threadId);
+        threadId ??= opened;
+        expect(opened).toBe(threadId);
+        await runtime.send("Reply ok.", settings);
+        expect(responses.at(-1)).toEqual({ instructions: browserEnabled, tools: browserEnabled });
+      } finally {
+        await runtime.close();
+      }
+    }
+    expect(responses).toHaveLength(3);
+  } finally {
+    upstream.stop(true);
+    await fs.rm(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
 for (const { apiCompat, withImage } of cases) {
   realCodexTest(
     withImage

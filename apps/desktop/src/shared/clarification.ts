@@ -13,17 +13,30 @@ export function optionRequiresCustomExplanation(label: string): boolean {
   );
 }
 
+export function isClarificationOptionalTextOnly(question?: ClarificationQuestion): boolean {
+  return Boolean(
+    question &&
+      question.options.length === 0 &&
+      question.allowCustom !== false &&
+      question.form?.required === false,
+  );
+}
+
 export function resolveClarificationQuestionAnswer(
   selectedLabels: string[],
   customText: string,
   preserveCustomText = false,
   allowCustom = true,
+  question?: ClarificationQuestion,
 ): string[] {
   if (!allowCustom) {
     return selectedLabels;
   }
   const trimmed = customText.trim();
   if (selectedLabels.includes(CLARIFICATION_CUSTOM_OPTION_LABEL)) {
+    if (isClarificationOptionalTextOnly(question) && customText.length === 0) {
+      return [];
+    }
     if (preserveCustomText && customText.length > 0) {
       return [customText];
     }
@@ -39,50 +52,47 @@ export function isClarificationQuestionReady(
   customText: string,
   preserveCustomText = false,
   allowCustom = true,
+  question?: ClarificationQuestion,
 ): boolean {
-  if (!allowCustom) {
-    return selectedLabels.length > 0;
-  }
-  if (selectedLabels.includes(CLARIFICATION_CUSTOM_OPTION_LABEL)) {
-    return preserveCustomText ? customText.length > 0 : customText.trim().length > 0;
+  const textConstraints = question?.form?.text;
+  if (allowCustom && selectedLabels.includes(CLARIFICATION_CUSTOM_OPTION_LABEL)) {
+    if (isClarificationOptionalTextOnly(question) && customText.length === 0) {
+      return true;
+    }
+    const hasText = preserveCustomText ? customText.length > 0 : customText.trim().length > 0;
+    if (!hasText) {
+      return false;
+    }
+    if (textConstraints) {
+      const length = [...customText].length;
+      if (length < (textConstraints.minLength ?? 0)) {
+        return false;
+      }
+      if (textConstraints.maxLength !== undefined && length > textConstraints.maxLength) {
+        return false;
+      }
+    }
+    return true;
   }
   if (selectedLabels.length === 0) {
     return false;
   }
-  if (selectedLabels.some((label) => optionRequiresCustomExplanation(label))) {
+  const hasExclusiveControl = selectedLabels.some((label) => {
+    const kind = question?.options.find((option) => option.label === label)?.kind;
+    return kind === "skip" || kind === "empty";
+  });
+  if (hasExclusiveControl) {
+    return selectedLabels.length === 1;
+  }
+  if (allowCustom && selectedLabels.some((label) => optionRequiresCustomExplanation(label))) {
     return false;
   }
+  if (question?.form) {
+    const minSelections = question.form.minSelections ?? 1;
+    const maxSelections = question.form.maxSelections ?? (question.multiSelect ? question.options.length : 1);
+    if (selectedLabels.length < minSelections || selectedLabels.length > maxSelections) {
+      return false;
+    }
+  }
   return true;
-}
-export function isClarificationFormAnswerValid(
-  question: ClarificationQuestion,
-  choices: readonly string[],
-  text: string,
-): boolean {
-  const form = question.form;
-  if (!form) return false;
-  const hasText = text.length > 0;
-  const textLength = [...text].length;
-  const selectable = choices.filter(
-    (value) =>
-      !["skip", "empty"].includes(question.options.find((option) => option.label === value)?.kind ?? ""),
-  );
-  const emptyListSelected = choices.some(
-    (value) => question.options.find((option) => option.label === value)?.kind === "empty",
-  );
-  return (
-    (!form.required || selectable.length > 0 || hasText || emptyListSelected) &&
-    (!selectable.length || selectable.length >= (form.minSelections ?? 1)) &&
-    selectable.length <= (form.maxSelections ?? (question.multiSelect ? question.options.length : 1)) &&
-    new Set(choices).size === choices.length &&
-    choices.every((value) => question.options.some((option) => option.label === value)) &&
-    (!emptyListSelected || selectable.length === 0) &&
-    (!form.text?.required || hasText) &&
-    (!hasText ||
-      Boolean(
-        form.text &&
-          textLength >= (form.text.minLength ?? 0) &&
-          textLength <= (form.text.maxLength ?? Infinity),
-      ))
-  );
 }

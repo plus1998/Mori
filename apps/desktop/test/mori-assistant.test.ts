@@ -16,6 +16,7 @@ import { MORI_TOOL_ACTIVITIES, MORI_COMPUTER_ACTIVITIES, moriToolActivity } from
 import { ECO_COMPUTER_USE_TOOLS } from "../src/shared/computer-use";
 import { MoriScheduledActions } from "../src/main/mori-scheduled-actions";
 import { MoriAssistantStore, parseAssistantSettings } from "../src/main/mori-assistant-store";
+import { legacyMoriAssistantWorkspace, MORI_ASSISTANT_GIT_REMOTE } from "../src/main/mori-assistant-workspace";
 import { KeyboardShortcutsStore } from "../src/main/keyboard-shortcuts-store";
 import { GlobalShortcutBinding } from "../src/main/global-shortcut-binding";
 import { SchedulingService } from "../src/main/scheduling-service";
@@ -25,6 +26,7 @@ import { MORI_SCHEDULING_TOOLS, MoriAssistantScheduling } from "../src/main/mori
 import { MoriAssistantMcp } from "../src/main/mori-assistant-mcp";
 import { listDiscoveredSkills } from "../src/main/skills-discovery";
 import { groupSkillsByPrefix, skillMatchesQuery, skillPrefix } from "../src/renderer/mori-skills-groups";
+import { installConversationV2Bootstrap } from "../src/renderer/conversation-v2-renderer-state";
 import { McpHubGateway } from "../src/main/mcp-hub-gateway";
 import { McpStore } from "../src/main/mcp-store";
 import { handleMcpStreamableHttpRequest } from "../src/main/mcp-streamable-http";
@@ -170,6 +172,7 @@ test("WeChat keeps opaque message IDs lossless and rejects untrusted credential 
 
 async function fixture(options: {
   custom?: boolean;
+  legacySkill?: boolean;
   realTaskMessages?: boolean;
   viewScreenshot?: MoriAssistantDeps["computerUse"]["viewScreenshot"];
   defaultRuntimeConfig?: MoriAssistantDeps["defaultRuntimeConfig"];
@@ -180,6 +183,11 @@ async function fixture(options: {
   sshBookmarks?: MoriAssistantDeps["sshBookmarks"];
 } = {}) {
   const root = await fs.realpath(await temp());
+  if (options.legacySkill) {
+    const skillsPath = path.join(legacyMoriAssistantWorkspace(root), ".agents", "skills", "existing");
+    await fs.mkdir(skillsPath, { recursive: true });
+    await fs.writeFile(path.join(skillsPath, "SKILL.md"), "# Existing skill");
+  }
   const executable = path.join(root, "fake-codex");
   await fs.writeFile(
     executable,
@@ -228,9 +236,9 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
  }
  if(m.method==='model/list')result={data:[{model:'gpt-6-luna'}]};
  if(m.method==='command/exec'){
-  const {command,cwd,sandboxPolicy}=m.params;
+  const {command,cwd,sandboxPolicy,permissionProfile}=m.params;
   const output=require('node:child_process').spawnSync(command[0],command.slice(1),{cwd,encoding:'utf8'});
-  result={exitCode:output.status,stdout:output.stdout,stderr:output.stderr,sandboxPolicy};
+  result={exitCode:output.status,stdout:output.stdout,stderr:output.stderr,sandboxPolicy,permissionProfile};
  }
  if(m.method==='thread/start'||m.method==='thread/resume'){
   if(m.method==='thread/resume')thread=m.params.threadId;
@@ -240,7 +248,12 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
   scheduling=m.params.config?.mcp_servers?.mori_scheduling;
   mcp=m.params.config?.mcp_servers?.mori_mcp;
   browser=m.params.config?.mcp_servers?.mori_browser;
-  require('node:fs').appendFileSync(${JSON.stringify(path.join(root, "runtime-workspaces.jsonl"))},JSON.stringify({cwd:process.cwd(),threadCwd:m.params.cwd,method:m.method,taskTools:tasks?.enabled_tools,modelTools:models?.enabled_tools,schedulingTools:scheduling?.enabled_tools,model:m.params.model,modelProvider:m.params.modelProvider})+'\\n');
+  require('node:fs').appendFileSync(${JSON.stringify(path.join(root, "runtime-workspaces.jsonl"))},JSON.stringify({
+   cwd:process.cwd(),threadCwd:m.params.cwd,method:m.method,taskTools:tasks?.enabled_tools,
+   modelTools:models?.enabled_tools,schedulingTools:scheduling?.enabled_tools,browserTools:browser?.enabled_tools,
+   baseInstructions:m.params.baseInstructions,developerInstructions:m.params.developerInstructions,
+   model:m.params.model,modelProvider:m.params.modelProvider,
+  })+'\\n');
   result={thread:{id:thread}};
  }
  if(m.method==='turn/start'){
@@ -272,6 +285,15 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
    send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:'usage_limit_reached'}}}});
   }
   else if(text==='quota-after-tool')callMcp(models,'mori_list_accounts',{},true).catch(error=>send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:String(error)}}}}));
+  else if(text==='thinking-stream'){
+   send({method:'item/started',params:{threadId:thread,item:{id:'reason-'+turn,type:'reasoning'}}});
+   send({method:'item/reasoning/summaryPartAdded',params:{threadId:thread,itemId:'reason-'+turn,summaryIndex:0}});
+   send({method:'item/reasoning/summaryTextDelta',params:{threadId:thread,itemId:'reason-'+turn,summaryIndex:0,delta:'先分析问题'}});
+   send({method:'item/reasoning/summaryPartAdded',params:{threadId:thread,itemId:'reason-'+turn,summaryIndex:1}});
+   send({method:'item/reasoning/summaryTextDelta',params:{threadId:thread,itemId:'reason-'+turn,summaryIndex:1,delta:'再组织回答'}});
+   send({method:'item/completed',params:{threadId:thread,item:{id:'reason-'+turn,type:'reasoning',summary:['先分析问题','再组织回答']}}});
+   complete();
+  }
   else if(text==='activity-chat'){
    send({method:'item/started',params:{threadId:thread,item:{id:'reasoning-'+turn,type:'reasoning'}}});
    void finish();
@@ -398,6 +420,16 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
       notifications.push({ threadId, channel: notification.channel, text, id });
     },
     dataDir: root,
+    workspacePath: path.join(root, "Mori Workspace"),
+    vaultSecretCodec: {
+      isAvailable: () => true,
+      encrypt: (plaintext) => `safe-v1:${Buffer.from(plaintext, "utf8").toString("base64")}`,
+      decrypt: (ciphertext) => Buffer.from(ciphertext.slice("safe-v1:".length), "base64").toString("utf8"),
+    },
+    runGit: async (command, cwd) => {
+      const result = Bun.spawnSync(command, { cwd });
+      return { exitCode: result.exitCode, stdout: result.stdout.toString(), stderr: result.stderr.toString() };
+    },
     conversations,
     accounts: async () => accounts,
     executable: () => executable,
@@ -784,12 +816,51 @@ test("Mori runs Bash directly in an imported project with no work session", asyn
     const result = await assistantTool(f, "mori_run_project_bash", { projectPath, command: "pwd; echo check >&2; exit 3" });
     expect(result.output).toMatchObject({
       exitCode: 3, stdout: `${projectPath}\n`, stderr: "check\n",
-      sandboxPolicy: { type: "workspaceWrite", writableRoots: [projectPath], networkAccess: false },
+      sandboxPolicy: { type: "dangerFullAccess" },
     });
     expect((await assistantTool(f, "mori_run_project_bash", {
       projectPath: path.dirname(projectPath), command: "pwd",
     })).status).toBe("failed");
     expect(f.commands).toHaveLength(0);
+  } finally { await f.service.close(); f.db.close(); }
+});
+
+test("saving the assistant Git address configures the migrated workspace without committing", async () => {
+  const f = await fixture({ legacySkill: true });
+  try {
+    const workspace = f.service.workspacePath;
+    const skillPath = path.join(workspace, ".agents", "skills", "existing", "SKILL.md");
+    expect(await fs.readFile(skillPath, "utf8")).toBe("# Existing skill");
+    expect(await fs.exists(legacyMoriAssistantWorkspace(f.root))).toBe(false);
+    expect(await fs.exists(path.join(workspace, ".git"))).toBe(false);
+
+    const firstUrl = "git@github.com:example/skills.git";
+    await f.service.saveSettings({ ...f.service.settings, workspaceGitRemote: firstUrl });
+    const result = await assistantTool(f, "mori_run_project_bash", {
+      command: `git remote get-url ${MORI_ASSISTANT_GIT_REMOTE} && git status --short`,
+    });
+    expect(result.output).toMatchObject({
+      exitCode: 0, stdout: `${firstUrl}\n?? .agents/\n`, sandboxPolicy: { type: "dangerFullAccess" },
+    });
+    const git = (...args: string[]) => f.service["deps"].runGit(["git", ...args], workspace);
+    expect((await git("rev-parse", "--verify", "HEAD")).exitCode).not.toBe(0);
+    expect((await git("add", ".agents")).exitCode).toBe(0);
+    expect((await git("-c", "user.name=Mori", "-c", "user.email=mori@example.com",
+      "-c", "commit.gpgsign=false", "commit", "-m", "Save existing skill")).exitCode).toBe(0);
+    const savedHead = (await git("rev-parse", "HEAD")).stdout.trim();
+    expect((await git("remote", "add", "origin", firstUrl)).exitCode).toBe(0);
+    const secondUrl = "https://github.com/example/docs.git";
+    await f.service.saveSettings({ ...f.service.settings, workspaceGitRemote: secondUrl });
+    expect((await git("remote", "get-url", MORI_ASSISTANT_GIT_REMOTE)).stdout.trim()).toBe(secondUrl);
+    expect((await git("remote", "get-url", "origin")).stdout.trim()).toBe(firstUrl);
+    const restored = new MoriAssistantStore(path.join(f.root, "mori-assistant.json"));
+    await restored.load();
+    expect(restored.state.settings.workspaceGitRemote).toBe(secondUrl);
+
+    await f.service.saveSettings({ ...f.service.settings, workspaceGitRemote: "" });
+    expect((await git("remote")).stdout.trim()).toBe("origin");
+    expect((await git("rev-parse", "HEAD")).stdout.trim()).toBe(savedHead);
+    expect(await fs.readFile(skillPath, "utf8")).toBe("# Existing skill");
   } finally { await f.service.close(); f.db.close(); }
 });
 
@@ -1159,6 +1230,42 @@ test("Mori browser tools are available after resuming a conversation and honor b
     const snapshot = await f.service.snapshot(undefined, true);
     expect(snapshot.feed?.conversationId).toBe(threadId);
     expect(snapshot.feed?.tools.some(tool => tool.name === "agent_browser_tab_new")).toBe(true);
+  } finally {
+    await f.service.close();
+    f.db.close();
+  }
+});
+
+test("changing the built-in browser setting updates tools and instructions in the same assistant conversation", async () => {
+  const f = await fixture({
+    browserSettings: () => ({ openApprovalMode: "always_allow", agentIntegrationEnabled: true }),
+    callBrowserTool: async () => "fixture-browser-tab",
+  });
+  try {
+    await f.service.send("开始对话");
+    const threadId = f.service.store.state.currentThreadId!;
+    const nativeId = f.conversations.getThreadCoreSession(threadId)?.externalSessionId;
+    await f.service.saveSettings({ ...f.service.settings, builtInBrowserEnabled: false });
+    const stored = new MoriAssistantStore(path.join(f.root, "mori-assistant.json"));
+    await stored.load();
+    expect(stored.state.settings.builtInBrowserEnabled).toBe(false);
+    await f.service.send("关闭后继续");
+    await f.service.saveSettings({ ...f.service.settings, builtInBrowserEnabled: true });
+    await f.service.send("重新启用后继续");
+
+    const requests = (await fs.readFile(path.join(f.root, "runtime-workspaces.jsonl"), "utf8"))
+      .trim().split("\n").map(line => JSON.parse(line));
+    expect(requests.map(request => request.method)).toEqual(["thread/start", "thread/resume", "thread/resume"]);
+    for (const request of [requests[0], requests[2]]) {
+      expect(request.browserTools).toContain("agent_browser_tab_new");
+      expect(request.baseInstructions).toContain("mori_browser");
+    }
+    expect(requests[1]).not.toHaveProperty("browserTools");
+    expect(requests[1].baseInstructions).not.toContain("mori_browser");
+    expect(requests[1].developerInstructions).not.toContain("mori_browser");
+    expect(requests[1].developerInstructions).not.toContain("agent_browser");
+    expect(f.service.store.state.currentThreadId).toBe(threadId);
+    expect(f.conversations.getThreadCoreSession(threadId)?.externalSessionId).toBe(nativeId);
   } finally {
     await f.service.close();
     f.db.close();
@@ -2041,7 +2148,7 @@ test("assistant process and conversations stay in the managed workspace when the
     setCurrentProject("/another/project");
     await service.newSession();
     await service.send("second project", "desktop", "workspace-2");
-    const workspace = path.join(root, "mori-assistant", "workspace");
+    const workspace = service.workspacePath;
     const snapshot = await service.snapshot();
     expect(snapshot.settings).not.toHaveProperty("defaultProject");
     expect(snapshot.projects).toEqual(["/another/project"]);
@@ -3292,4 +3399,104 @@ test("Mori 获取 SSH 书签：支持列表与搜索、兼容恢复会话，绝�
     f.db.close();
     secretDb.close();
   }
+});
+
+test("Mori 思考过程完整流式写入 Feed 与 V2，且不污染正文答复", async () => {
+  const f = await fixture();
+  try {
+    const reply = await f.service.sendWechat("thinking-stream", "think-1");
+    expect(reply.reply).toBe("收到：thinking-stream");
+    const snap = await f.service.snapshot(undefined, true);
+    const feedMessages = snap.feed?.messages ?? [];
+    const thinking = feedMessages.find((m) => m.channel === "thinking");
+    const answer = feedMessages.find((m) => m.role === "assistant" && m.channel === "answer");
+    expect(thinking).toBeDefined();
+    expect(thinking?.body).toBe("先分析问题\n再组织回答");
+    expect(thinking?.status).toBe("final");
+    expect(thinking?.startedAt).toBeTruthy();
+    expect(answer?.body).toBe("收到：thinking-stream");
+    expect((thinking?.createdSeq ?? 0)).toBeLessThan(answer?.createdSeq ?? 0);
+    expect(snap.feed?.snapshotSeq).toBeGreaterThanOrEqual(
+      Math.max(...feedMessages.map((message) => message.versionSeq)),
+    );
+    expect(() => installConversationV2Bootstrap(snap.feed!)).not.toThrow();
+  } finally {
+    await f.service.close();
+    f.db.close();
+  }
+});
+
+test("桌面端支持默认 midturn (steer)、显式排队及编辑/重排/暂停/取消/插队控制", async () => {
+  const f = await fixture();
+  try {
+    // 1. 运行中桌面端默认 steer 直接 midturn 注入当前回合，不进入 pendingFollowUps
+    const first = await f.service.sendDesktop("wait-stream-steer", "desk-1", [], "steer");
+    for (let i = 0; i < 200; i++) {
+      if ((await f.service.snapshot()).activity === "正在回复") break;
+      await Bun.sleep(10);
+    }
+    const steered = await f.service.sendDesktop("改一下方向", "desk-steer-1", [], "steer");
+    expect(steered.delivery).toBe("steered");
+    expect((await f.service.snapshot()).pendingFollowUps).toEqual([]);
+    await first.completion;
+
+    // 2. 运行中显式 queue 排队，支持编辑、重排、取消、暂停/恢复
+    const second = await f.service.sendDesktop("activity-chat", "desk-2", [], "queue");
+    await waitForActivity(f.service, "正在思考");
+    const q1 = await f.service.sendDesktop("排队第一条", "desk-q1", [], "queue");
+    const q2 = await f.service.sendDesktop("排队第二条", "desk-q2", [], "queue");
+    const q3 = await f.service.sendDesktop("排队第三条", "desk-q3", [], "queue");
+    void q1.completion.catch(() => {});
+    void q2.completion.catch(() => {});
+    void q3.completion.catch(() => {});
+
+    let snap = await f.service.snapshot(undefined, true);
+    expect(snap.pendingFollowUps.map((item) => item.id)).toEqual(["desk-q1", "desk-q2", "desk-q3"]);
+
+    // 暂停队列，编辑第二条，重排把第三条提前，取消第一条
+    f.service.setFollowUpQueuePaused(true);
+    f.service.editFollowUp("desk-q2", "排队第二条（已修改）");
+    f.service.reorderFollowUps(["desk-q3", "desk-q2", "desk-q1"]);
+    f.service.cancelFollowUp("desk-q1");
+
+    snap = await f.service.snapshot(undefined, true);
+    expect(snap.followUpQueuePaused).toBe(true);
+    expect(snap.pendingFollowUps.map((item) => [item.id, item.prompt])).toEqual([
+      ["desk-q3", "排队第三条"],
+      ["desk-q2", "排队第二条（已修改）"],
+    ]);
+    expect(f.conversations.conversationV2().getMessage(snap.currentThreadId!, "mori-user-desk-q1")?.status).toBe("cancelled");
+    expect(f.conversations.conversationV2().getMessage(snap.currentThreadId!, "mori-user-desk-q2")?.body).toBe("排队第二条（已修改）");
+
+    // 放行当前回合；由于队列暂停，排队项不会自动执行
+    await fs.writeFile(path.join(f.root, "activity-reply"), "");
+    await fs.writeFile(path.join(f.root, "activity-complete"), "");
+    await second.completion;
+    snap = await f.service.snapshot();
+    expect(snap.pendingFollowUps.map((item) => item.id)).toEqual(["desk-q3", "desk-q2"]);
+
+    // 暂停状态下点击插队（escalate）立即执行该条
+    await f.service.escalateFollowUp("desk-q2");
+    await q2.completion;
+    snap = await f.service.snapshot();
+    expect(snap.pendingFollowUps.map((item) => item.id)).toEqual(["desk-q3"]);
+
+    // 恢复队列，剩余项按顺序执行完成
+    f.service.setFollowUpQueuePaused(false);
+    await q3.completion;
+    snap = await f.service.snapshot();
+    expect(snap.pendingFollowUps).toEqual([]);
+    expect(snap.messages.some((m) => m.body === "收到：排队第二条（已修改）")).toBe(true);
+    expect(snap.messages.some((m) => m.body === "收到：排队第三条")).toBe(true);
+  } finally {
+    await f.service.close();
+    f.db.close();
+  }
+});
+
+test("Mori 设置支持扩展思考强度且支持重排首选 Codex 账号", () => {
+  for (const effort of ["off", "low", "medium", "high", "xhigh", "max"] as const) {
+    expect(parseAssistantSettings({ reasoningEffort: effort }).reasoningEffort).toBe(effort);
+  }
+  expect(() => parseAssistantSettings({ reasoningEffort: "invalid" })).toThrow("思考强度");
 });

@@ -615,3 +615,39 @@ test("getGitWorkingTreeStatus uses upstream tracking branch for ahead/behind", a
     calls.some((args) => args.join(" ") === "git rev-list --left-right --count @{upstream}...HEAD"),
   ).toBe(true);
 });
+
+test("getGitWorkingTreeStatus stays local by default without fetching origin or probing remote twice", async () => {
+  const calls: string[][] = [];
+  const run = async (args: string[], _cwd: string) => {
+    calls.push(args);
+    const key = args.join(" ");
+    if (key === "git rev-parse --show-toplevel") {
+      return { exitCode: 0, stdout: "/tmp/stale-repo", stderr: "" };
+    }
+    if (key === "git rev-parse --verify HEAD") {
+      return { exitCode: 0, stdout: "abc123", stderr: "" };
+    }
+    if (key === "git branch --show-current") {
+      return { exitCode: 0, stdout: "main", stderr: "" };
+    }
+    if (key === "git branch --format=%(refname:short)") {
+      return { exitCode: 0, stdout: "main", stderr: "" };
+    }
+    if (key === "git rev-parse --abbrev-ref @{upstream}") {
+      return { exitCode: 1, stdout: "", stderr: "" };
+    }
+    if (key === "git rev-parse --verify refs/remotes/origin/main") {
+      return { exitCode: 1, stdout: "", stderr: "" };
+    }
+    if (key === "git remote get-url origin") {
+      return { exitCode: 0, stdout: "git@github.com:eco/repo.git", stderr: "" };
+    }
+    return { exitCode: 0, stdout: "", stderr: "" };
+  };
+
+  const status = await getGitWorkingTreeStatus("/tmp/stale-repo", run);
+  expect(status.hasUpstream).toBe(true);
+  expect(status.remoteOriginUrl).toBe("git@github.com:eco/repo.git");
+  expect(calls.some((args) => args.includes("fetch"))).toBe(false);
+  expect(calls.filter((args) => args.join(" ") === "git remote get-url origin")).toHaveLength(1);
+});

@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:eco_mobile/core/models/conversation_v2_models.dart';
+import 'package:eco_mobile/core/models/eco_types.dart';
 import 'package:eco_mobile/core/storage/conversation_v2_cache.dart';
 import 'package:eco_mobile/core/sync/conversation_v2_fault_transport.dart';
 import 'package:eco_mobile/core/sync/conversation_v2_sync_engine.dart';
@@ -482,6 +483,158 @@ void main() {
       expect(transport.bufferedPackets, 0);
     },
   );
+
+  test(
+    'catch-up uses bounded remote batch maxBytes and retries a single oversized effect with requiredBytes before resuming batches',
+    () async {
+      final cache = _FakeCache()..current = _state(appliedSeq: 1);
+      final remote = _OversizedSyncRemote();
+      final engine = ConversationV2SyncEngine(cache: cache, remote: remote);
+
+      await engine.start('thread_1');
+
+      expect(engine.state, ConversationV2SyncState.live);
+      expect(cache.current?.appliedSeq, 4);
+      expect(remote.syncRequests, [
+        (afterSeq: 1, maxEvents: 100, maxBytes: conversationV2RemoteBatchMaxBytes),
+        (afterSeq: 1, maxEvents: 1, maxBytes: 320 * 1024),
+        (afterSeq: 2, maxEvents: 100, maxBytes: conversationV2RemoteBatchMaxBytes),
+      ]);
+      await engine.dispose();
+    },
+  );
+
+  test(
+    'loadOlder passes remote batch maxBytes and retries an oversized historical message with limit 1',
+    () async {
+      final cache = _FakeCache()
+        ..current = const ConversationV2CacheState(
+          accountId: 'acc',
+          desktopDeviceId: 'desk',
+          storeEpoch: 'epoch_1',
+          conversationId: 'thread_1',
+          appliedSeq: 2,
+          snapshotSeq: 2,
+          historyRevision: 0,
+          historyCursor: 'cursor_1',
+          hasOlder: true,
+          state: ConversationV2SyncState.live,
+          error: null,
+          updatedAt: '2026-09-14T00:00:00.000Z',
+        );
+      final remote = _OversizedHistoryRemote();
+      final engine = ConversationV2SyncEngine(cache: cache, remote: remote);
+
+      await engine.loadOlder('thread_1');
+
+      expect(remote.pageRequests, [
+        (limit: 30, maxBytes: conversationV2RemoteBatchMaxBytes),
+        (limit: 1, maxBytes: 280 * 1024),
+      ]);
+      expect(cache.appliedMessagePages, 1);
+      await engine.dispose();
+    },
+  );
+}
+
+class _OversizedSyncRemote extends _FakeRemote {
+  final List<({int afterSeq, int maxEvents, int maxBytes})> syncRequests = [];
+
+  @override
+  Future<ConversationV2Head> head(String conversationId) async =>
+      ConversationV2Head(
+        protocolVersion: 2,
+        storeEpoch: 'epoch_1',
+        conversationId: conversationId,
+        lastSeq: 4,
+        historyRevision: 0,
+      );
+
+  @override
+  Future<ConversationV2SyncPage> sync(
+    String conversationId,
+    String storeEpoch,
+    int afterSeq, {
+    int? throughSeq,
+    int maxEvents = 200,
+    int maxBytes = 512 * 1024,
+  }) async {
+    syncCalls += 1;
+    syncRequests.add((
+      afterSeq: afterSeq,
+      maxEvents: maxEvents,
+      maxBytes: maxBytes,
+    ));
+    if (afterSeq == 1 && maxBytes < 320 * 1024) {
+      throw EcoCenterException.native(
+        'The first sync effect exceeds maxBytes.',
+        domainCode: 'payload_too_large',
+        domainData: {
+          'conversationCode': 'payload_too_large',
+          'seq': 2,
+          'requiredBytes': 320 * 1024,
+          'maxAllowedBytes': 8 * 1024 * 1024,
+        },
+      );
+    }
+    if (afterSeq == 1) {
+      return ConversationV2SyncPage(
+        protocolVersion: 2,
+        storeEpoch: 'epoch_1',
+        conversationId: conversationId,
+        fromSeq: 2,
+        throughSeq: 2,
+        headSeq: 4,
+        hasMore: true,
+        effects: [_effect(2)],
+      );
+    }
+    return ConversationV2SyncPage(
+      protocolVersion: 2,
+      storeEpoch: 'epoch_1',
+      conversationId: conversationId,
+      fromSeq: 3,
+      throughSeq: 4,
+      headSeq: 4,
+      hasMore: false,
+      effects: [_effect(3), _effect(4)],
+    );
+  }
+}
+
+class _OversizedHistoryRemote extends _FakeRemote {
+  final List<({int limit, int maxBytes})> pageRequests = [];
+
+  @override
+  Future<ConversationV2MessagePage> messagesPage(
+    String conversationId, {
+    String? beforeCursor,
+    int limit = 30,
+    int maxBytes = 512 * 1024,
+  }) async {
+    pageRequests.add((limit: limit, maxBytes: maxBytes));
+    if (maxBytes < 280 * 1024) {
+      throw EcoCenterException.native(
+        'The Conversation V2 messages page exceeds maxBytes.',
+        domainCode: 'payload_too_large',
+        domainData: {
+          'conversationCode': 'payload_too_large',
+          'requiredBytes': 280 * 1024,
+          'maxAllowedBytes': 8 * 1024 * 1024,
+        },
+      );
+    }
+    return ConversationV2MessagePage(
+      protocolVersion: 2,
+      storeEpoch: 'epoch_1',
+      conversationId: conversationId,
+      readSeq: 2,
+      historyRevision: 0,
+      messages: const [],
+      nextCursor: null,
+      hasMore: false,
+    );
+  }
 }
 
 class _FaultReplayRemote extends _FakeRemote {
@@ -1018,8 +1171,12 @@ class _FakeCache implements ConversationV2CachePort {
   @override
   Future<void> repairMessage(ConversationV2Message message) async {}
 
+  int appliedMessagePages = 0;
+
   @override
-  Future<void> applyMessagePage(ConversationV2MessagePage page) async {}
+  Future<void> applyMessagePage(ConversationV2MessagePage page) async {
+    appliedMessagePages += 1;
+  }
 
   @override
   Future<void> applyDetailsPage(

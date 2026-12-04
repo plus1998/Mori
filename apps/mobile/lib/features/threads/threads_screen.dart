@@ -264,16 +264,18 @@ class _ThreadsScreenState extends ConsumerState<ThreadsScreen> {
     if (_searchOpening) return;
     setState(() => _searchOpening = true);
     try {
-      final threads = await ref
-          .read(threadListProvider.notifier)
-          .listAllForSearch();
+      // Open the sheet immediately; the thread list loads inside it so the
+      // tap always gets a visible response instead of waiting on the RPC.
       final projects =
           ref.read(displayProjectsProvider).valueOrNull ?? const [];
-      if (!context.mounted) return;
+      final initialThreads =
+          ref.read(threadListProvider).valueOrNull ?? const [];
       final selection = await showThreadSearchSheet(
         context: context,
-        threads: threads,
         projects: projects,
+        initialThreads: initialThreads,
+        loadThreads: () =>
+            ref.read(threadListProvider.notifier).listAllForSearch(),
         loadSchedules: () async {
           final rpc = ref.read(desktopRpcProvider);
           if (rpc == null) throw StateError('Desktop is not connected');

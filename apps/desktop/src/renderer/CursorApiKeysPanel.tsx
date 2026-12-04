@@ -327,7 +327,7 @@ export function CursorApiKeysPanel({ busy = false, revision = 0 }: CursorApiKeys
             const moreLabel = t("settings.openaiAccounts.moreActionsAria", { name: account.name });
             const menu = accountMenu?.id === account.id ? accountMenu.kind : undefined;
             return (
-              <article className={`codex-account-card cursor-api-key-card${account.enabled ? "" : " is-disabled"}`} key={account.id}>
+              <article className={`codex-account-card cursor-api-key-card${account.enabled ? "" : " is-disabled"}${menu ? " has-open-popover" : ""}`} key={account.id}>
                 <div className="codex-account-card-main">
                   <div className="codex-account-avatar" aria-hidden="true"><KeyRound size={16} /></div>
                   <div className="codex-account-identity">

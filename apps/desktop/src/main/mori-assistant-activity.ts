@@ -2,6 +2,8 @@
 export const MORI_TOOL_ACTIVITIES: Record<string, string> = {
   mori_list_projects: "正在查询项目",
   mori_list_ssh_bookmarks: "正在查询 SSH 书签",
+  mori_vault_list: "正在查询密码箱",
+  mori_vault_request_save: "正在等待保存密码箱条目",
   mori_run_project_bash: "正在运行项目命令",
   mori_list_skills: "正在查询 Skills",
   mori_read_skill: "正在读取 Skill",

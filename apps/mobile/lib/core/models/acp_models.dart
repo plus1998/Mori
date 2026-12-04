@@ -104,6 +104,9 @@ class AntigravityAccountQuota {
   static String? vendorQuotaGroup(String? modelId, {String? displayName}) {
     final text = '${modelId ?? ''} ${displayName ?? ''}'.trim().toLowerCase();
     if (text.isEmpty) return null;
+    if (RegExp(r'\bgrok\b').hasMatch(text) || text.contains('xai')) {
+      return null;
+    }
     if (text.contains('gemini') ||
         text.contains('gemma') ||
         text.contains('google')) {
@@ -123,12 +126,13 @@ class AntigravityAccountQuota {
     return null;
   }
 
-  /// Windows matching [modelId] (same vendor grouping as Desktop `AntigravityQuotaControl`),
-  /// or all valid windows when [modelId] is null/empty.
+  /// Windows matching [modelId]/[displayName] (same vendor grouping as Desktop
+  /// `AntigravityQuotaControl`). Never silently falls back to another vendor's
+  /// quota group unless a caller explicitly requests [fallbackToAllIfNoModel].
   List<AntigravityQuotaWindow> windowsForModel({
     String? modelId,
     String? displayName,
-    bool fallbackToAllIfNoModel = true,
+    bool fallbackToAllIfNoModel = false,
   }) {
     final group = vendorQuotaGroup(modelId, displayName: displayName);
     if (group == null) {
@@ -145,7 +149,7 @@ class AntigravityAccountQuota {
     final scoped = windowsForModel(
       modelId: modelId,
       displayName: displayName,
-      fallbackToAllIfNoModel: true,
+      fallbackToAllIfNoModel: false,
     );
     final result = <double>[];
     for (final period in const ['5h', 'weekly']) {
@@ -176,7 +180,7 @@ class AntigravityAccountQuota {
     final scoped = windowsForModel(
       modelId: modelId,
       displayName: displayName,
-      fallbackToAllIfNoModel: true,
+      fallbackToAllIfNoModel: false,
     );
     if (scoped.isEmpty) return null;
     var minFraction = scoped.first.remainingFraction;
@@ -333,20 +337,41 @@ class AntigravityThinkingOptions {
   final String? currentLevel;
 }
 
+/// Resolves the effective ACP model `{id, displayName}` for display and quota
+/// matching, falling back to the catalog's `current` model only when no explicit
+/// [selectedModelId] is stored yet.
+({String? id, String? displayName}) resolveAcpSelectedModel(
+  List<AcpModelOption> models,
+  String? selectedModelId,
+) {
+  final selected = selectedModelId?.trim();
+  if (selected != null && selected.isNotEmpty) {
+    for (final model in models) {
+      if (model.id == selected) {
+        return (id: model.id, displayName: model.displayName);
+      }
+    }
+    return (id: selected, displayName: null);
+  }
+  for (final model in models) {
+    if (model.current) {
+      return (id: model.id, displayName: model.displayName);
+    }
+  }
+  return (id: null, displayName: null);
+}
+
 String resolveAcpModelDisplayName(
   List<AcpModelOption> models,
   String? selectedModelId, {
   required String defaultName,
 }) {
-  final selected = selectedModelId?.trim();
-  if (selected != null && selected.isNotEmpty) {
-    for (final model in models) {
-      if (model.id == selected) return model.displayName;
-    }
-    return selected;
+  final resolved = resolveAcpSelectedModel(models, selectedModelId);
+  if (resolved.displayName != null && resolved.displayName!.trim().isNotEmpty) {
+    return resolved.displayName!;
   }
-  for (final model in models) {
-    if (model.current) return model.displayName;
+  if (resolved.id != null && resolved.id!.trim().isNotEmpty) {
+    return resolved.id!;
   }
   return defaultName;
 }

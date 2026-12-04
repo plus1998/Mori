@@ -2,6 +2,25 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 
 const styles = readFileSync(new URL("../src/renderer/styles.css", import.meta.url), "utf8");
+const dragStyles = readFileSync(
+  new URL("../src/renderer/task-panel-tab-drag.css", import.meta.url),
+  "utf8",
+);
+
+test("task panel and terminal tabs use pill radii with circular action buttons", () => {
+  expect(styles).toMatch(/\.subagent-task-panel-tab\s*\{[^}]*border-radius:\s*999px;/s);
+  expect(styles).toMatch(/\.subagent-task-panel-tab-add\s*\{[^}]*border-radius:\s*50%;/s);
+  expect(styles).toMatch(
+    /\.subagent-task-panel-tab-close\s*\{[^}]*top:\s*3px;\s*right:\s*3px;[^}]*border-radius:\s*50%;/s,
+  );
+  expect(dragStyles).toMatch(
+    /\.subagent-task-panel-tab-shell\.is-tab-dragging\s*\{[^}]*border-radius:\s*999px;/s,
+  );
+  expect(styles).toMatch(/\.terminal-panel-tab\s*\{[^}]*border-radius:\s*999px;/s);
+  expect(styles).toMatch(/\.terminal-panel-tab-button\s*\{[^}]*border-radius:\s*999px;/s);
+  expect(styles).toMatch(/\.terminal-panel-tab-add\s*\{[^}]*border-radius:\s*50%;/s);
+  expect(styles).toMatch(/\.terminal-panel-tab-close\s*\{[^}]*border-radius:\s*50%;/s);
+});
 
 test("task panel tabs truncate labels without covering the close button", () => {
   expect(styles).toContain(".subagent-task-panel-tab > span:not(.subagent-task-panel-tab-meta)");

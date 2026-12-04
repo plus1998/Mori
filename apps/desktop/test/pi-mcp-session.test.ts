@@ -4,6 +4,7 @@ import { ECO_IMAGE_VIEW_MCP_SERVER } from "@eco/runtime";
 import { buildPiMcpSessionConfig, mergePiAppendSystemPrompt } from "../src/main/pi-mcp-session";
 import { ECO_AGENT_BROWSER_MCP_SERVER } from "../src/shared/browser";
 import { ECO_IMAGE_GENERATION_MCP_SERVER } from "../src/shared/image-generation";
+import { ECO_WEB_SEARCH_MCP_SERVER } from "../src/shared/integrated-web-search";
 
 test("buildPiMcpSessionConfig only includes Composer-selected servers", () => {
   const result = buildPiMcpSessionConfig({
@@ -21,6 +22,19 @@ test("buildPiMcpSessionConfig only includes Composer-selected servers", () => {
   expect(Object.keys(result.mcpServers)).toEqual(["github"]);
   expect(result.appendSystemPrompt).toEqual([]);
   expect(result.extraSkillDirectories).toEqual([]);
+});
+
+test("the shared PI and ACP config excludes the reserved Mori web search server", () => {
+  const result = buildPiMcpSessionConfig({
+    globalSdkConfig: {
+      mcpServers: { [ECO_WEB_SEARCH_MCP_SERVER]: { command: "user-override" } },
+      allowedTools: [],
+    },
+    enabledMcpServerKeys: [ECO_WEB_SEARCH_MCP_SERVER],
+    browserInject: { enabled: false },
+    imageInject: { enabled: false },
+  });
+  expect(result.mcpServers).not.toHaveProperty(ECO_WEB_SEARCH_MCP_SERVER);
 });
 
 test("buildPiMcpSessionConfig merges browser and image integrations", () => {

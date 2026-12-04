@@ -63,10 +63,22 @@ function run(argv) {
 }
 `;
 
+/** A GUI host can start detached and give Windows PowerShell a hidden console. */
+export const windowsUpdateMonitorLauncher = String.raw`
+var shell = new ActiveXObject('WScript.Shell');
+var powershell = shell.ExpandEnvironmentStrings('%SystemRoot%') + '\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
+var command = '"' + powershell + '" -NoLogo -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -EncodedCommand ' + WScript.Arguments(0);
+WScript.Quit(shell.Run(command, 0, true));
+`;
+
 /** WPF runs in the system PowerShell executable, so NSIS can replace Mori.exe. */
 export const windowsUpdateMonitorScript = String.raw`
 param([Parameter(Mandatory=$true)][string]$StatePath)
 $ErrorActionPreference = 'Stop'
+function Test-Cancelled {
+  (Test-Path -LiteralPath ($StatePath + '.cancelled')) -or !(Test-Path -LiteralPath $StatePath)
+}
+if (Test-Cancelled) { return }
 Add-Type -AssemblyName PresentationFramework
 function Read-State { Get-Content -LiteralPath $StatePath -Raw -Encoding UTF8 | ConvertFrom-Json }
 $initial = Read-State
@@ -100,6 +112,7 @@ $script:completedAt = $null
 $timer = New-Object System.Windows.Threading.DispatcherTimer
 $timer.Interval = [TimeSpan]::FromMilliseconds(500)
 $timer.Add_Tick({
+  if (Test-Cancelled) { $window.Close(); return }
   try {
     $state = Read-State
     $seconds = [Math]::Max(0, [Math]::Floor(([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - $state.startedAt) / 1000))
@@ -127,12 +140,13 @@ $timer.Add_Tick({
   }
 })
 $window.Add_ContentRendered({
+  if (Test-Cancelled) { $window.Close(); return }
   [IO.File]::WriteAllText($StatePath + '.ready', (@{pid=$PID} | ConvertTo-Json -Compress))
   $timer.Start()
 })
-try { $window.ShowDialog() | Out-Null }
+try { if (!(Test-Cancelled)) { $window.ShowDialog() | Out-Null } }
 finally {
   $timer.Stop()
-  Remove-Item -LiteralPath $initial.directory -Recurse -Force
+  Remove-Item -LiteralPath $initial.directory -Recurse -Force -ErrorAction SilentlyContinue
 }
 `;

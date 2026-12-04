@@ -23,6 +23,9 @@ import { AcpJsonRpcPeer } from "./acp-jsonrpc.js";
 import type { AcpMcpServer } from "./acp-mcp.js";
 import { resolveAcpPermissionSelection } from "./acp-permission.js";
 import {
+  ACP_IMAGE_ATTACHMENT_INVALID,
+  ACP_IMAGE_CAPABILITY_MISSING,
+  ACP_PROMPT_EMPTY,
   type AcpPromptImageAttachment,
   agentSupportsImagePrompt,
   buildAcpPromptBlocks,
@@ -320,6 +323,42 @@ function linkAbortSignals(signals: readonly AbortSignal[]): {
   return { signal: controller.signal, dispose };
 }
 
+function extractSchemaQuestionTitles(schema: Record<string, unknown>): Set<string> {
+  const titles = new Set<string>();
+  const props = schema.properties;
+  if (!props || typeof props !== "object" || Array.isArray(props)) return titles;
+  for (const [key, value] of Object.entries(props as Record<string, unknown>)) {
+    if (key.endsWith("_other")) continue;
+    if (!value || typeof value !== "object" || Array.isArray(value)) continue;
+    const title = (value as Record<string, unknown>).title;
+    if (typeof title === "string" && title.trim()) titles.add(title.trim());
+  }
+  return titles;
+}
+
+function resolveActiveAskQuestionToolCallId(
+  activeAskQuestions: Map<string, Record<string, unknown>> | undefined,
+  schema: Record<string, unknown>,
+): string | undefined {
+  if (!activeAskQuestions || activeAskQuestions.size === 0) return undefined;
+  const schemaTitles = extractSchemaQuestionTitles(schema);
+  if (schemaTitles.size > 0) {
+    for (const [toolCallId, input] of activeAskQuestions) {
+      const questions = Array.isArray(input.questions) ? input.questions : [];
+      const matched = questions.some((entry) => {
+        if (!entry || typeof entry !== "object" || Array.isArray(entry)) return false;
+        const text = (entry as Record<string, unknown>).question;
+        return typeof text === "string" && schemaTitles.has(text.trim());
+      });
+      if (matched) return toolCallId;
+    }
+  }
+  if (activeAskQuestions.size === 1) {
+    return activeAskQuestions.keys().next().value;
+  }
+  return undefined;
+}
+
 async function runAcpElicitationHandler(
   handler: AcpElicitationHandler,
   request: AcpElicitationRequest,
@@ -495,6 +534,7 @@ export class AcpAgentDriver {
         acpAgentId: input.acpAgentId,
         userPromptForPlan: (input.userPromptForPlan ?? input.prompt).trim() || input.prompt,
         tools: new Map<string, { tool_name: string; input: Record<string, unknown> }>(),
+        activeAskQuestions: new Map<string, Record<string, unknown>>(),
         agentMessageText: { value: "" },
         turnProgress: { tools: false, thoughts: false },
         openSubagents: new Map(),
@@ -781,7 +821,7 @@ export class AcpAgentDriver {
             ]);
           } else {
             const promptError =
-              error instanceof Error && error.message.startsWith("Cursor ACP ")
+              error instanceof Error && [ACP_IMAGE_CAPABILITY_MISSING, ACP_IMAGE_ATTACHMENT_INVALID, ACP_PROMPT_EMPTY].includes(error.message)
                 ? error
                 : acpStageError("session/prompt", error, input.acpAgentId);
             enqueue([
@@ -1064,11 +1104,16 @@ export class AcpAgentDriver {
         };
       }
 
-      const promptBlocks = buildAcpPromptBlocks({
-        prompt,
-        imageSupported: agentSupportsImagePrompt(connection.initializeResult ?? {}),
-        ...(attachments?.length ? { attachments } : {}),
-      });
+      let promptBlocks: ReturnType<typeof buildAcpPromptBlocks>;
+      try {
+        promptBlocks = buildAcpPromptBlocks({
+          prompt,
+          imageSupported: agentSupportsImagePrompt(connection.initializeResult ?? {}),
+          ...(attachments?.length ? { attachments } : {}),
+        });
+      } catch (error) {
+        return { ok: false, reason: error instanceof Error ? error.message : String(error), retriable: false, deliveryUnknown: false };
+      }
       const modelBeforePrompt = parseAcpModelConfig(connection.sessionConfig)?.currentModelId;
       const nextTiming: AcpPromptTiming = { startedAt: Date.now(), sawTool: false };
       let nextPromise: Promise<unknown>;
@@ -1422,9 +1467,15 @@ export class AcpAgentDriver {
               ) {
                 return { action: "cancel" };
               }
+              const activeAskToolCallId =
+                request.toolCallId?.trim() ||
+                resolveActiveAskQuestionToolCallId(turn.mapCtx.activeAskQuestions, request.requestedSchema);
+              const resolvedRequest: AcpElicitationRequest = activeAskToolCallId
+                ? { ...request, toolCallId: activeAskToolCallId }
+                : request;
               const outcome = await runAcpElicitationHandler(
                 turn.input.onElicitation,
-                request,
+                resolvedRequest,
                 turn.abortController.signal,
               );
               if (

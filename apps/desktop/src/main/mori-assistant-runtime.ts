@@ -22,6 +22,8 @@ import { moriCodexClientInfo } from "./codex-client-info";
 import { resolveCodexProxyUrl, type SystemProxyResolver } from "./codex-proxy";
 import { buildCodexAppServerEnv } from "./codex-runtime-lifecycle";
 import { MORI_SKILLS_INSTRUCTIONS, MORI_SKILL_TOOL_NAMES } from "./mori-assistant-skills";
+import { MORI_VAULT_INSTRUCTIONS, MORI_VAULT_TOOL_NAMES } from "./mori-vault";
+import { MORI_ASSISTANT_GIT_REMOTE } from "./mori-assistant-workspace";
 import { MORI_TODO_TOOLS } from "./mori-assistant-todos";
 import { isMoriModelTool, MORI_ACCOUNT_SELECTION_INSTRUCTIONS, MORI_MODEL_MANAGEMENT_INSTRUCTIONS } from "./mori-assistant-models";
 import { isMoriSchedulingTool, MORI_SCHEDULING_INSTRUCTIONS } from "./mori-assistant-scheduling";
@@ -58,10 +60,12 @@ export interface AssistantRuntimeDeps {
     signal?: AbortSignal,
   ): Promise<unknown>;
   onText(itemId: string, text: string, final: boolean): void;
+  onThinking?(itemId: string, text: string, final: boolean, startedAt: string): void;
   onActivity(text: string): void;
   onUsage?(record: AccountUsageRecord, aggregate: boolean): void;
   onTurnReady?(turnId: string): void;
   onItemInterrupted?(itemId: string): void;
+  onThinkingInterrupted?(itemId: string): void;
   onSteerConsumed?(clientUserMessageId: string): void;
 }
 
@@ -77,7 +81,7 @@ function isTaskTool(tool: AssistantTool): boolean {
     MORI_TODO_TOOLS.some((todoTool) => todoTool.name === tool.name) ||
     ["mori_start_task", "mori_send_to_task", "mori_read_thread_errors", "mori_send_wechat",
       "mori_list_projects", "mori_list_ssh_bookmarks", "mori_run_project_bash", "mori_set_thread_account",
-      ...MORI_SKILL_TOOL_NAMES].includes(tool.name)
+      ...MORI_SKILL_TOOL_NAMES, ...MORI_VAULT_TOOL_NAMES].includes(tool.name)
   );
 }
 
@@ -105,6 +109,12 @@ export class MoriAssistantRuntime {
   private readonly text = new Map<string, string>();
   private readonly streamingItemIds = new Set<string>();
   private readonly interruptedItemIds = new Set<string>();
+  private readonly reasoningText = new Map<string, string>();
+  private readonly reasoningStartedAt = new Map<string, string>();
+  private readonly reasoningSummaryIndex = new Map<string, number>();
+  private readonly reasoningSummaryNeedsSeparator = new Set<string>();
+  private readonly streamingThinkingIds = new Set<string>();
+  private readonly interruptedThinkingIds = new Set<string>();
   private readonly consumedSteerIds = new Set<string>();
   private startPromise: Promise<void> | undefined;
   private closing = false;
@@ -167,6 +177,7 @@ export class MoriAssistantRuntime {
       [
         'cli_auth_credentials_store = "ephemeral"',
         'web_search = "disabled"',
+        'default_permissions = ":read-only"',
         ...(connection.type === "custom"
           ? [`model_provider = ${JSON.stringify(buildCodexModelProviderSlug(connection.providerId))}`]
           : []),
@@ -315,6 +326,11 @@ export class MoriAssistantRuntime {
 
   async openThread(settings: MoriAssistantSettings, existing?: string): Promise<string> {
     await this.start();
+    // Codex replays developer messages from history. The current system
+    // instructions can carry browser guidance without retaining it per turn.
+    const browserInstructions = this.browserConfig
+      ? "\n用户要求操作网页时优先使用 mori_browser。它与用户共用 Mori 浏览器和已有登录状态。先用 agent_browser_tab_list 查找目标标签页，或用 agent_browser_tab_new 打开网址。使用实际返回的 tabId 操作页面。需要用户登录或验证时明确说明在哪个页面等待，并等用户继续。"
+      : "";
     const params = {
       model: this.requestModel(settings.model),
       modelProvider:
@@ -324,10 +340,10 @@ export class MoriAssistantRuntime {
       cwd: this.deps.cwd,
       approvalPolicy: "untrusted",
       sandbox: "read-only",
-      baseInstructions: `你是 ${settings.name}，Mori 桌面助手。通过 mori_ 开头的工具管理桌面端项目、SSH 书签、待办、会话、任务、供应商、模型和定时任务。可以通过 mori_computer MCP 工具直接读取和操作用户的本机应用。\n${settings.instructions}\n用户要求直接检查项目、读取项目文件或运行本地命令时，从 mori_tasks MCP 的 mori_list_projects 获取项目绝对路径，再用 mori_run_project_bash 执行。用户查询已保存的 SSH 服务器/书签时，调用 mori_tasks MCP 的 mori_list_ssh_bookmarks（仅返回地址、端口、用户名、认证方式等公开信息，不包含密码或私钥内容）。用户要求交给 Agent 时使用 mori_start_task。根据工具退出码或任务状态如实回复。没有配置长期记忆，不得声称记住了跨会话信息。`,
+      baseInstructions: `你是 ${settings.name}，Mori 桌面助手。通过 mori_ 开头的工具管理桌面端项目、内置密码箱、SSH 书签、待办、会话、任务、供应商、模型和定时任务。可以通过 mori_computer MCP 工具直接读取和操作用户的本机应用。\n${settings.instructions}\n用户提到密码箱、保险箱或保存、查询、使用账号密码/密钥/Token 时，默认指 Mori 内置密码箱（调用 mori_tasks MCP 的 mori_vault_list / mori_vault_request_save），不要擅自打开 macOS「密码」App。用户要求直接检查项目、读取项目文件或运行本地命令时，从 mori_tasks MCP 的 mori_list_projects 获取项目绝对路径，再用 mori_run_project_bash 执行。用户查询已保存的 SSH 服务器/书签时，调用 mori_tasks MCP 的 mori_list_ssh_bookmarks（仅返回地址、端口、用户名、认证方式等公开信息，不包含密码或私钥内容）。用户要求交给 Agent 时使用 mori_start_task。根据工具退出码或任务状态如实回复。没有配置长期记忆，不得声称记住了跨会话信息。${browserInstructions}`,
       developerInstructions:
-        MORI_MODEL_MANAGEMENT_INSTRUCTIONS + "\n" + MORI_ACCOUNT_SELECTION_INSTRUCTIONS + "\n" + MORI_SCHEDULING_INSTRUCTIONS + "\n" +
-        (this.browserConfig ? "用户要求操作网页时优先使用 mori_browser。它与用户共用 Mori 浏览器和已有登录状态。先用 agent_browser_tab_list 查找目标标签页，或用 agent_browser_tab_new 打开网址。使用实际返回的 tabId 操作页面。需要用户登录或验证时明确说明在哪个页面等待，并等用户继续。\n" : "") +
+        MORI_MODEL_MANAGEMENT_INSTRUCTIONS + "\n" + MORI_ACCOUNT_SELECTION_INSTRUCTIONS + "\n" + MORI_SCHEDULING_INSTRUCTIONS + "\n" + MORI_VAULT_INSTRUCTIONS + "\n" +
+        `需要操作自己的工作区时，调用 mori_run_project_bash 且省略 projectPath。保存了值得同步的技能或文档时，按需查看 Git 状态和远端 ${MORI_ASSISTANT_GIT_REMOTE}。如果配置了远端且有内容适合同步，根据仓库实际情况询问用户是否要提交推送，或先查看远端差异。用户已明确要求时按其指示执行。推送之前核对实际目标和要上传的内容，包括将被推送的已有提交。\n` +
         "外部 MCP 能力通过 mori_mcp MCP 接入：先调用 mori_mcp_search_tools 获取工具名称与参数定义，再用 mori_mcp_call_tool 调用。只能访问用户在 Mori 设置中勾选的服务；调用审批由主进程处理。工具不可用或执行失败时明确说明，不得声称成功。\n" +
         "优先保持对话简洁。创建任务后返回任务信息，用户可以继续对话；按需查询任务状态。工作会话 blocked/failed 或需要解释错误时，读取 mori_read_thread 的 diagnostics 或调用 mori_tasks MCP 中的 mori_read_thread_errors；区分当前错误和历史工具失败，只依据保存的错误说明原因，currentErrorMissing 时明确当前原因未保存；category=unknown 时只转述已保存的错误，不要推测模型或 MCP 故障。待办管理与派发统一使用 mori_tasks MCP 中提供的工具。通过 mori_list_todos / mori_read_todo / mori_create_todo / mori_update_todo / mori_delete_todo 增删改查，与 Agent 内部执行计划不同。修改、删除先读取最新 revision，版本冲突时重新读取，不得覆盖用户修改。用户要求把待办作为任务创建 Agent 时，调用 mori_start_task 并提供 todoId；要求交给已有 Agent 时，调用 mori_send_to_task 并提供 threadId 和 todoId。保留原待办引用，不要把文字预览当作全部任务或遗漏图片。待办所属项目已经明确，不必重复询问。发送或排队成功只表示 Agent 已接收，不得据此将待办标为完成。动态桌面状态通过工具读取。你始终在应用管理的独立工作区运行，不随用户打开的项目切换。工作任务在各自项目中执行，不得使用你的独立工作区。涉及项目但项目不明确时，先询问。电脑操作先调用 mori_computer_tools 获取真实工具参数，再用 mori_computer_call。应用状态要及时刷新，优先使用辅助功能元素索引。截图返回本地路径，需要时调用 mori_computer_view 传入 path 和具体问题，复用现有看图能力；不要自行读取截图文件或把图片编码塞进上下文。电脑操作审批交由主进程处理，不得绕过。不要自行批准工作会话的权限请求。",
       config: {
@@ -358,21 +374,33 @@ export class MoriAssistantRuntime {
         });
     if (!response.thread.id) throw new Error("Codex 未返回助手会话 ID。");
     this.threadId = response.thread.id;
+    const injectedInstructions: string[] = [];
     if (this.deps.tools.some((tool) => tool.name === "mori_save_skill")) {
-      // Put the current tool instructions in model-visible history on both start and resume.
+      injectedInstructions.push(MORI_SKILLS_INSTRUCTIONS);
+    }
+    if (this.deps.tools.some((tool) => tool.name === "mori_vault_list")) {
+      injectedInstructions.push(MORI_VAULT_INSTRUCTIONS);
+    }
+    if (injectedInstructions.length > 0) {
+      // Put current tool instructions in model-visible history on both start and resume.
       await this.requireClient().request("thread/inject_items", {
         threadId: this.threadId,
-        items: [{
+        items: injectedInstructions.map((text) => ({
           type: "message",
           role: "developer",
-          content: [{ type: "input_text", text: MORI_SKILLS_INSTRUCTIONS }],
-        }],
+          content: [{ type: "input_text", text }],
+        })),
       });
     }
     return this.threadId;
   }
 
-  async runProjectBash(cwd: string, command: string, signal: AbortSignal) {
+  async runProjectBash(
+    cwd: string,
+    command: string,
+    signal: AbortSignal,
+    env?: Record<string, string>,
+  ) {
     signal.throwIfAborted();
     const client = this.requireClient();
     const processId = randomUUID();
@@ -389,7 +417,8 @@ export class MoriAssistantRuntime {
         processId,
         timeoutMs: 120_000,
         outputBytesCap: 32_768,
-        sandboxPolicy: { type: "workspaceWrite", writableRoots: [cwd], networkAccess: false },
+        ...(env && Object.keys(env).length > 0 ? { env } : {}),
+        sandboxPolicy: { type: "dangerFullAccess" },
       }, { timeoutMs: 130_000 });
       signal.throwIfAborted();
       return result;
@@ -464,6 +493,12 @@ export class MoriAssistantRuntime {
     this.text.clear();
     this.streamingItemIds.clear();
     this.interruptedItemIds.clear();
+    this.reasoningText.clear();
+    this.reasoningStartedAt.clear();
+    this.reasoningSummaryIndex.clear();
+    this.reasoningSummaryNeedsSeparator.clear();
+    this.streamingThinkingIds.clear();
+    this.interruptedThinkingIds.clear();
     this.consumedSteerIds.clear();
     this.notifiedTurnId = undefined;
     this.model = settings.model;
@@ -485,7 +520,7 @@ export class MoriAssistantRuntime {
         {
           threadId: this.threadId,
           model: this.requestModel(settings.model),
-          effort: settings.reasoningEffort,
+          effort: settings.reasoningEffort === "off" ? "none" : settings.reasoningEffort,
           input: this.buildTurnInput(text, source, imagePaths, messageId),
         },
         {
@@ -528,10 +563,14 @@ export class MoriAssistantRuntime {
       tokenUsage?: unknown;
       itemId?: string;
       delta?: string;
+      summaryIndex?: number;
+      summary_index?: number;
       item?: {
         id: string;
         type: string;
         text?: string;
+        summary?: unknown;
+        content?: unknown;
         tool?: string;
         clientId?: string | null;
         clientUserMessageId?: string | null;
@@ -567,11 +606,76 @@ export class MoriAssistantRuntime {
           this.deps.onItemInterrupted?.(itemId);
         }
         this.streamingItemIds.clear();
+        for (const itemId of this.streamingThinkingIds) {
+          this.interruptedThinkingIds.add(itemId);
+          this.deps.onThinkingInterrupted?.(itemId);
+        }
+        this.streamingThinkingIds.clear();
         this.deps.onSteerConsumed?.(clientUserMessageId);
       }
     }
-    if (method === "item/started" && p.item?.type === "reasoning")
+    if (method === "item/started" && p.item?.type === "reasoning") {
+      if (!this.reasoningStartedAt.has(p.item.id)) {
+        this.reasoningStartedAt.set(p.item.id, new Date().toISOString());
+      }
       this.deps.onActivity("正在思考");
+    }
+    if (method === "item/reasoning/summaryPartAdded" && p.itemId) {
+      const previous = this.reasoningText.get(p.itemId) ?? "";
+      if (previous.length > 0 && !previous.endsWith("\n")) {
+        this.reasoningSummaryNeedsSeparator.add(p.itemId);
+      }
+      const summaryIndex = typeof p.summaryIndex === "number" ? p.summaryIndex
+        : typeof p.summary_index === "number" ? p.summary_index : undefined;
+      if (summaryIndex !== undefined) this.reasoningSummaryIndex.set(p.itemId, summaryIndex);
+    }
+    if ((method === "item/reasoning/summaryTextDelta" || method === "item/reasoning/textDelta") && p.itemId && typeof p.delta === "string" && p.delta.length > 0) {
+      if (this.interruptedThinkingIds.has(p.itemId)) return;
+      const startedAt = this.reasoningStartedAt.get(p.itemId) ?? new Date().toISOString();
+      this.reasoningStartedAt.set(p.itemId, startedAt);
+      const previous = this.reasoningText.get(p.itemId) ?? "";
+      let separator = "";
+      const summaryIndex = typeof p.summaryIndex === "number" ? p.summaryIndex
+        : typeof p.summary_index === "number" ? p.summary_index : undefined;
+      if (method === "item/reasoning/summaryTextDelta" && previous.length > 0 && !previous.endsWith("\n")) {
+        if (this.reasoningSummaryNeedsSeparator.has(p.itemId)) {
+          separator = "\n";
+          this.reasoningSummaryNeedsSeparator.delete(p.itemId);
+        } else {
+          const previousIndex = this.reasoningSummaryIndex.get(p.itemId);
+          if (summaryIndex !== undefined && previousIndex !== undefined && summaryIndex !== previousIndex) {
+            separator = "\n";
+          }
+        }
+      }
+      if (method === "item/reasoning/summaryTextDelta" && summaryIndex !== undefined) {
+        this.reasoningSummaryIndex.set(p.itemId, summaryIndex);
+      }
+      const next = `${previous}${separator}${p.delta}`;
+      this.reasoningText.set(p.itemId, next);
+      this.streamingThinkingIds.add(p.itemId);
+      this.deps.onThinking?.(p.itemId, next, false, startedAt);
+    }
+    if (method === "item/completed" && p.item?.type === "reasoning") {
+      if (this.interruptedThinkingIds.has(p.item.id)) return;
+      const readTextArray = (value: unknown): string[] =>
+        Array.isArray(value)
+          ? value.map((entry) => (typeof entry === "string" ? entry : entry && typeof entry === "object" && "text" in entry && typeof (entry as { text?: unknown }).text === "string" ? (entry as { text: string }).text : "")).filter(Boolean)
+          : [];
+      const summary = readTextArray(p.item.summary);
+      const content = readTextArray(p.item.content);
+      const itemText = summary.length > 0 ? summary.join("\n") : content.length > 0 ? content.join("\n") : (typeof p.item.text === "string" ? p.item.text : "");
+      const finalText = itemText || this.reasoningText.get(p.item.id) || "";
+      const startedAt = this.reasoningStartedAt.get(p.item.id) ?? new Date().toISOString();
+      this.streamingThinkingIds.delete(p.item.id);
+      this.reasoningText.delete(p.item.id);
+      this.reasoningStartedAt.delete(p.item.id);
+      this.reasoningSummaryIndex.delete(p.item.id);
+      this.reasoningSummaryNeedsSeparator.delete(p.item.id);
+      if (finalText.trim()) {
+        this.deps.onThinking?.(p.item.id, finalText, true, startedAt);
+      }
+    }
     if (method === "turn/started" && p.turn) {
       this.markTurnReady(p.turn.id);
       if (this.deps.connection.type === "chatgpt")

@@ -1,3 +1,4 @@
+import { CustomCombobox } from "./components/CustomCombobox";
 import { CustomSelect } from "./components/CustomSelect";
 import { Switch } from "./components/Switch";
 import {
@@ -28,6 +29,8 @@ import {
   CLEAR_READ_ALOUD_STYLE,
   DEFAULT_READ_ALOUD_STYLE,
   defaultReadAloudVoice,
+  DOUBAO_TTS_3_VOICES,
+  isDoubaoTts3,
   type ReadAloudEngine,
   type ReadAloudSettingsInput,
   type ReadAloudSettingsSnapshot,
@@ -302,11 +305,13 @@ export function ThreadNotificationControls({
   useEffect(() => {
     if (!open) return;
     const outside = (event: PointerEvent) => {
-      if (
-        !panelRef.current?.contains(event.target as Node) &&
-        !triggerRef.current?.contains(event.target as Node)
-      )
-        setOpen(false);
+      const target = event.target;
+      const panel = panelRef.current;
+      if (!(target instanceof Element) || panel?.contains(target) || triggerRef.current?.contains(target))
+        return;
+      const menu = target.closest('[role="listbox"][id]');
+      if (menu && panel?.querySelector(`[aria-controls="${CSS.escape(menu.id)}"]`)) return;
+      setOpen(false);
     };
     const onEscape = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
@@ -470,6 +475,8 @@ function ReadAloudConfiguration({ onManageProviders }: { onManageProviders: () =
       </p>
     );
   const profile = settings.profiles.find((entry) => entry.id === form.profileId);
+  const doubao3 = isDoubaoTts3(profile?.provider, profile?.model);
+  const legacyDoubaoVoice = doubao3 && READ_ALOUD_VOICES.doubao.some(({ value }) => value === form.voice);
   const presets =
     profile && profile.provider !== "openai_compatible" ? READ_ALOUD_VOICES[profile.provider] : undefined;
   const dirty =
@@ -507,7 +514,7 @@ function ReadAloudConfiguration({ onManageProviders }: { onManageProviders: () =
                   ? settings
                   : {
                       profileId: next.id,
-                      voice: defaultReadAloudVoice(next.provider),
+                      voice: defaultReadAloudVoice(next.provider, next.model),
                       style: DEFAULT_READ_ALOUD_STYLE,
                     },
               );
@@ -525,7 +532,20 @@ function ReadAloudConfiguration({ onManageProviders }: { onManageProviders: () =
       </label>
       <label className="read-aloud-field" htmlFor="reader-voice">
         <span>{t("readAloud.voice")}</span>
-        {presets ? (
+        {doubao3 ? (
+          <>
+            <CustomCombobox
+              id="reader-voice"
+              value={form.voice}
+              options={DOUBAO_TTS_3_VOICES}
+              maxLength={256}
+              disabled={saving}
+              placeholder={t("readAloud.voiceHint")}
+              onChange={(voice) => setForm({ ...form, voice })}
+            />
+            {legacyDoubaoVoice ? <small>{t("readAloud.doubao3VoiceHint")}</small> : null}
+          </>
+        ) : presets ? (
           <span className="read-aloud-select">
             <CustomSelect
               id="reader-voice"

@@ -1,4 +1,4 @@
-export const ACP_IMAGE_CAPABILITY_MISSING = "Cursor ACP 未声明图片输入能力，无法发送附件。";
+export const ACP_IMAGE_CAPABILITY_MISSING = "当前 ACP Agent 未声明图片输入能力，无法发送附件。";
 export const ACP_IMAGE_ATTACHMENT_INVALID = "ACP 图片附件无效：缺少 data 或 mimeType 不受支持。";
 export const ACP_PROMPT_EMPTY = "ACP prompt is empty";
 

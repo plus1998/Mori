@@ -1,4 +1,4 @@
-import { Check, KeyRound, Lock, Pencil, Plus, Server, Trash2, X } from "lucide-react";
+import { Check, Copy, KeyRound, Lock, Pencil, Plus, Server, Trash2, X } from "lucide-react";
 import { type FormEvent, useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
@@ -9,8 +9,13 @@ import type {
   SshBookmarkView,
   SshKeySource,
 } from "../shared/ssh-bookmarks";
-import { SSH_DEFAULT_PORT, sshBookmarkEndpointLabel } from "../shared/ssh-bookmarks";
+import {
+  SSH_DEFAULT_PORT,
+  sshBookmarkConnectionCommand,
+  sshBookmarkEndpointLabel,
+} from "../shared/ssh-bookmarks";
 import { SettingsSyncControl } from "./SettingsSyncControl";
+import { copyTextToClipboard } from "./clipboard";
 
 export type SshBookmarksPanelProps = {
   workspacePath?: string;
@@ -53,7 +58,6 @@ const emptyDraft = (): SshBookmarkSaveInput => ({
 });
 
 function SshBookmarkEditorDialog({
-  open,
   mode,
   draft,
   editingBookmark,
@@ -64,7 +68,6 @@ function SshBookmarkEditorDialog({
   onClose,
   onSubmit,
 }: {
-  open: boolean;
   mode: "create" | "edit";
   draft: SshBookmarkSaveInput;
   editingBookmark?: SshBookmarkView;
@@ -76,6 +79,20 @@ function SshBookmarkEditorDialog({
   onSubmit: (event: FormEvent) => void;
 }) {
   const { t } = useTranslation();
+  const [copyResult, setCopyResult] = useState<{ command: string; ok: boolean }>();
+  const connectionCommand = mode === "edit" ? sshBookmarkConnectionCommand(draft) : undefined;
+  const copyStatus = copyResult?.command === connectionCommand ? copyResult : undefined;
+  const copyLabel = copyStatus?.ok
+    ? "app.sshBookmarks.connectionCopied"
+    : copyStatus
+      ? "app.sshBookmarks.copyConnectionFailed"
+      : "app.sshBookmarks.copyConnection";
+
+  async function copyConnectionCommand() {
+    if (!connectionCommand) return;
+    const ok = await copyTextToClipboard(connectionCommand);
+    setCopyResult({ command: connectionCommand, ok });
+  }
 
   const fillDefaultKeyPath = useCallback(async () => {
     const defaultPath = (await window.eco?.getDefaultSshKeyPath?.())?.trim();
@@ -91,9 +108,6 @@ function SshBookmarkEditorDialog({
   }, [onDraftChange]);
 
   useEffect(() => {
-    if (!open) {
-      return;
-    }
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || saving) {
         return;
@@ -103,11 +117,7 @@ function SshBookmarkEditorDialog({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose, open, saving]);
-
-  if (!open) {
-    return null;
-  }
+  }, [onClose, saving]);
 
   const title = mode === "create" ? t("app.sshBookmarks.add") : t("app.sshBookmarks.edit");
 
@@ -325,6 +335,17 @@ function SshBookmarkEditorDialog({
           </div>
 
           <footer className="settings-modal-footer ssh-bookmarks-dialog-footer">
+            {mode === "edit" ? (
+              <button
+                type="button"
+                className="settings-modal-cancel ssh-bookmarks-copy-btn"
+                disabled={!connectionCommand || saving}
+                onClick={() => void copyConnectionCommand()}
+              >
+                {copyStatus?.ok ? <Check size={14} aria-hidden /> : <Copy size={14} aria-hidden />}
+                <span aria-live="polite">{t(copyLabel)}</span>
+              </button>
+            ) : null}
             <button type="button" className="settings-modal-cancel" disabled={saving} onClick={onClose}>
               {t("app.sshBookmarks.cancel")}
             </button>
@@ -596,18 +617,19 @@ export function SshBookmarksPanel({
         )}
       </div>
 
-      <SshBookmarkEditorDialog
-        open={formMode !== "idle"}
-        mode={formMode === "edit" ? "edit" : "create"}
-        draft={draft}
-        {...(editingBookmark ? { editingBookmark } : {})}
-        {...(formError ? { formError } : {})}
-        saving={saving}
-        {...(busy !== undefined ? { busy } : {})}
-        onDraftChange={setDraft}
-        onClose={closeEditor}
-        onSubmit={(event) => void handleSubmit(event)}
-      />
+      {formMode !== "idle" ? (
+        <SshBookmarkEditorDialog
+          mode={formMode}
+          draft={draft}
+          {...(editingBookmark ? { editingBookmark } : {})}
+          {...(formError ? { formError } : {})}
+          saving={saving}
+          {...(busy !== undefined ? { busy } : {})}
+          onDraftChange={setDraft}
+          onClose={closeEditor}
+          onSubmit={(event) => void handleSubmit(event)}
+        />
+      ) : null}
 
       {!selection && !workspacePath.trim() ? (
         <p className="ssh-bookmarks-hint">

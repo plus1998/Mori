@@ -1,20 +1,22 @@
 /**
- * Live smoke test for the Doubao (Volcengine) TTS 2.0 speech profile.
+ * Live smoke test for Doubao (Volcengine) speech synthesis.
  *
  * Requires a Doubao speech API key via ECO_DOUBAO_TTS_API_KEY, DOUBAO_TTS_API_KEY,
  * or apps/desktop/.local/doubao-tts-api-key. The key is the one from
  * 控制台 > 豆包语音 > API Key 管理, not an Ark API key.
  *
  *   bun run scripts/tts-doubao-smoke.ts
- *   ECO_DOUBAO_TTS_SPEAKER=en_male_tim_uranus_bigtts bun run scripts/tts-doubao-smoke.ts
+ *   ECO_DOUBAO_TTS_MODEL=seed-tts-2.0 bun run scripts/tts-doubao-smoke.ts
  *
- * Writes the generated MP3 under .smoke-artifacts/ so it can be played back.
+ * Writes the generated MP3 to a temporary directory and prints its path.
  */
 import { existsSync, readFileSync } from "node:fs";
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { generateSpeechToWorkspace } from "../src/main/tts-client";
+import { defaultReadAloudVoice, defaultTtsEndpoint, defaultTtsModel } from "../src/shared/tts";
 
 function resolveApiKey(): string | undefined {
   const fromEnv = process.env.ECO_DOUBAO_TTS_API_KEY?.trim() || process.env.DOUBAO_TTS_API_KEY?.trim();
@@ -37,15 +39,15 @@ if (!apiKey) {
   process.exit(1);
 }
 
-const generationRoot = path.join(process.cwd(), ".smoke-artifacts", "tts-doubao");
-await fs.mkdir(generationRoot, { recursive: true });
+const generationRoot = await fs.mkdtemp(path.join(os.tmpdir(), "mori-tts-doubao-"));
 
+const model = process.env.ECO_DOUBAO_TTS_MODEL?.trim() || defaultTtsModel("doubao");
 const config = {
   profileId: "smoke",
-  profileName: "Doubao TTS 2.0 smoke",
+  profileName: "Doubao TTS smoke",
   provider: "doubao" as const,
-  baseUrl: process.env.ECO_DOUBAO_TTS_BASE_URL?.trim() || "https://openspeech.bytedance.com",
-  model: process.env.ECO_DOUBAO_TTS_MODEL?.trim() || "seed-tts-2.0",
+  baseUrl: process.env.ECO_DOUBAO_TTS_BASE_URL?.trim() || defaultTtsEndpoint("doubao", model),
+  model,
   apiKey,
 };
 
@@ -54,7 +56,7 @@ try {
     config,
     toolInput: {
       text: process.env.ECO_DOUBAO_TTS_TEXT?.trim() || "你好，我是豆包。今天天气不错，要不要一起出去走走？",
-      voice: process.env.ECO_DOUBAO_TTS_SPEAKER?.trim() || "zh_female_vv_uranus_bigtts",
+      voice: process.env.ECO_DOUBAO_TTS_SPEAKER?.trim() || defaultReadAloudVoice("doubao", model),
       style: process.env.ECO_DOUBAO_TTS_STYLE?.trim() || "请用轻快、自然的语气朗读，语速略慢一点。",
       output_name: "doubao-smoke",
     },

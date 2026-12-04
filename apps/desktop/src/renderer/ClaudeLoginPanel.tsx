@@ -221,7 +221,7 @@ export function ClaudeLoginPanel() {
           const proxyLabel = t(account.proxy === "direct" ? "settings.openaiAccounts.proxyModeDirect"
             : account.proxy ? "settings.openaiAccounts.proxyOwn" : "settings.openaiAccounts.proxyModeSystem");
           return (
-            <article key={account.id} className="codex-account-card">
+            <article key={account.id} className={`codex-account-card${menu ? " has-open-popover" : ""}`}>
               <div className="codex-account-card-main">
                 <div className="codex-account-avatar" aria-hidden="true">
                   <span>{(account.email || account.name).slice(0, 1).toUpperCase()}</span>

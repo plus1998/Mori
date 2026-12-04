@@ -16,6 +16,7 @@ import type {
 } from "@anthropic-ai/claude-agent-sdk";
 import { truncateToolOutputForHistory } from "./codex-output-truncation.js";
 import { buildForcedPlanDelegationContract } from "./forced-plan-delegation.js";
+import { resolveEcoMcpHubToolCall } from "./mori-mcp-hub-tool.js";
 import { IMAGE_READ_DISABLED_REASON, isNativeImageFile } from "./native-image-read.js";
 import { containsImageInput } from "../../shared/src/image-input.js";
 import {
@@ -173,6 +174,47 @@ export function createWebSearchApprovalPreToolHook(
       return {};
     }
     return askTool(preInput.tool_name, "Agent is about to run a web search.");
+  };
+}
+
+/** Match Eco Creative Drawing MCP tool (direct or via Mori MCP Hub). */
+export function isEcoImageGenerationApprovalToolName(
+  toolName: string,
+  toolInput?: unknown,
+): boolean {
+  const name = toolName.trim().toLowerCase();
+  if (!name) {
+    return false;
+  }
+  if (name.includes("mori_image_generation") || name.endsWith("create_image")) {
+    return true;
+  }
+  const hubCall = resolveEcoMcpHubToolCall(toolName, toolInput);
+  if (!hubCall) {
+    return false;
+  }
+  const nested = hubCall.name.trim().toLowerCase();
+  return nested.includes("mori_image_generation") || nested.endsWith("create_image");
+}
+
+export function createImageGenerationApprovalPreToolHook(
+  resolveMode?: () => "always_allow" | "always_ask",
+): HookCallback | undefined {
+  if (!resolveMode) {
+    return undefined;
+  }
+  return async (input) => {
+    if (input.hook_event_name !== "PreToolUse") {
+      return {};
+    }
+    const preInput = input as PreToolUseHookInput;
+    if (resolveMode() !== "always_ask") {
+      return {};
+    }
+    if (!isEcoImageGenerationApprovalToolName(preInput.tool_name, preInput.tool_input)) {
+      return {};
+    }
+    return askTool(preInput.tool_name, "Agent is about to generate or edit an image.");
   };
 }
 
@@ -335,6 +377,11 @@ export interface EcoHookContext {
    * canUseTool can show the approval card (including under bypassPermissions).
    */
   resolveWebSearchApprovalMode?: () => "always_allow" | "always_ask";
+  /**
+   * Creative Drawing approval. When `always_ask`, PreToolUse returns ask so
+   * canUseTool can show the approval card (including under bypassPermissions).
+   */
+  resolveImageGenerationApprovalMode?: () => "always_allow" | "always_ask";
   workspacePath?: string;
   implicitReadAllowRoots?: readonly string[];
   /** In-memory planning transcript buffer (updated as SDK stream events arrive). */
@@ -2105,6 +2152,11 @@ export function buildEcoSdkHooks(ctx: EcoHookContext): Partial<Record<HookEvent,
   );
   pushHook(hooks, "PreToolUse", createBrowserOpenApprovalPreToolHook(ctx.resolveBrowserOpenApprovalMode));
   pushHook(hooks, "PreToolUse", createWebSearchApprovalPreToolHook(ctx.resolveWebSearchApprovalMode));
+  pushHook(
+    hooks,
+    "PreToolUse",
+    createImageGenerationApprovalPreToolHook(ctx.resolveImageGenerationApprovalMode),
+  );
   pushHook(hooks, "PreToolUse", createSubagentLaunchGatePreToolHook(ctx.subagentLaunchGate), "Agent|Task");
   const subagentLaunchRegistry =
     ctx.subagentLaunchRegistry ??

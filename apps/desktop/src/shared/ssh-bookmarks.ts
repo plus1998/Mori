@@ -294,6 +294,26 @@ export function sshBookmarkEndpointLabel(
   return `${bookmark.username}@${bookmark.host}${portSuffix}`;
 }
 
+export function sshBookmarkConnectionCommand(
+  bookmark: Pick<SshBookmarkSaveInput, "username" | "host" | "port">,
+): string | undefined {
+  const username = normalizeUsername(bookmark.username);
+  const host = normalizeHost(bookmark.host);
+  const port = bookmark.port ?? SSH_DEFAULT_PORT;
+  if (!username || username.startsWith("-") || !host || host.includes("@") || normalizePort(port) !== port) {
+    return undefined;
+  }
+  const destination = `${username}@${host}`;
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: Keep terminal controls out of copied commands.
+  if (/[\x00-\x1f\x7f]/u.test(destination)) {
+    return undefined;
+  }
+  const argument = /^[A-Za-z0-9_.@:%-]+$/.test(destination)
+    ? destination
+    : `'${destination.replaceAll("'", "'\\''")}'`;
+  return `ssh ${argument} -p ${port}`;
+}
+
 export type SshBookmarkValidationReason =
   | "invalid_name"
   | "invalid_host"
