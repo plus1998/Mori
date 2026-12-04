@@ -666,7 +666,9 @@ class ThreadListNotifier extends AsyncNotifier<List<ThreadSummary>> {
 
   Future<List<ThreadSummary>> listAllForSearch() async {
     final rpc = ref.read(desktopRpcProvider);
-    if (rpc == null) return const [];
+    if (rpc == null) {
+      throw const AppErrorCodeException(AppErrorCode.threadNoPcSelected);
+    }
     final ready = await ensureDesktopBindReady(ref);
     if (!ready) {
       throw EcoCenterException.app(EcoCenterErrorKind.websocketDisconnected);

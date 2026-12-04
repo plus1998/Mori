@@ -32,9 +32,18 @@ Future<void> _enterSearchText(WidgetTester tester, String text) async {
       ),
     );
     final id = (field.creationParams as Map)['id'];
-    await MethodChannel(
-      'eco_mobile/ios26_search_field_$id',
-    ).invokeMethod<void>('setText', {'text': text});
+    final channel = MethodChannel('eco_mobile/ios26_search_field_$id');
+    // When a test cannot pumpAndSettle (e.g. an indeterminate loading bar is
+    // visible), wait briefly for UIKitView to finish attaching its channel.
+    for (var attempt = 0; ; attempt++) {
+      try {
+        await channel.invokeMethod<void>('setText', {'text': text});
+        break;
+      } on MissingPluginException {
+        if (attempt >= 10) rethrow;
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+    }
   } else {
     await tester.enterText(find.byType(TextField), text);
   }
