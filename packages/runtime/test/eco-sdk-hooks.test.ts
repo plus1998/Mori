@@ -22,6 +22,7 @@ import {
   createExitPlanModePreToolHook,
   createForcedPlanDelegationPreToolHook,
   createForcedPlanDelegationSubagentStartHook,
+  createImageGenerationApprovalPreToolHook,
   createNestedSubagentDenyPreToolHook,
   createNonEcoSubagentDenyPreToolHook,
   createNormalizeSubagentPreToolHook,
@@ -3264,4 +3265,66 @@ test("createSubagentStopHook forwards exact sidechain transcript paths and await
       transcriptPath: "/tmp/session/main.jsonl",
     },
   ]);
+});
+
+test("createImageGenerationApprovalPreToolHook gates direct and MCP Hub create_image calls only under always_ask", async () => {
+  let mode: "always_ask" | "always_allow" = "always_ask";
+  const hook = createImageGenerationApprovalPreToolHook(() => mode)!;
+  const signal = { signal: new AbortController().signal };
+
+  const directAsk = await hook(
+    {
+      hook_event_name: "PreToolUse",
+      tool_name: "mcp__mori_image_generation__create_image",
+      tool_input: { prompt: "cat" },
+      tool_use_id: "tu_img_1",
+      session_id: "sess_1",
+      cwd: "/tmp",
+      transcript_path: "/tmp/t.jsonl",
+    } satisfies PreToolUseHookInput,
+    "tu_img_1",
+    signal,
+  );
+  expect(directAsk).toMatchObject({
+    hookSpecificOutput: {
+      hookEventName: "PreToolUse",
+      permissionDecision: "ask",
+    },
+  });
+
+  const hubAsk = await hook(
+    {
+      hook_event_name: "PreToolUse",
+      tool_name: "mcp__mori_mcp__call_tool",
+      tool_input: { name: "mori_image_generation:create_image", arguments: { prompt: "cat" } },
+      tool_use_id: "tu_img_2",
+      session_id: "sess_1",
+      cwd: "/tmp",
+      transcript_path: "/tmp/t.jsonl",
+    } satisfies PreToolUseHookInput,
+    "tu_img_2",
+    signal,
+  );
+  expect(hubAsk).toMatchObject({
+    hookSpecificOutput: {
+      hookEventName: "PreToolUse",
+      permissionDecision: "ask",
+    },
+  });
+
+  mode = "always_allow";
+  const allowed = await hook(
+    {
+      hook_event_name: "PreToolUse",
+      tool_name: "mcp__mori_image_generation__create_image",
+      tool_input: { prompt: "cat" },
+      tool_use_id: "tu_img_3",
+      session_id: "sess_1",
+      cwd: "/tmp",
+      transcript_path: "/tmp/t.jsonl",
+    } satisfies PreToolUseHookInput,
+    "tu_img_3",
+    signal,
+  );
+  expect(allowed).toEqual({});
 });

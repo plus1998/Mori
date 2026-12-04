@@ -92,15 +92,33 @@ export interface ImageGenerationProfileSaveInput {
   apiKey?: string;
 }
 
+/** Whether Agent may run Creative Drawing (`create_image`) without human confirmation. */
+export type ImageGenerationApprovalMode = "always_allow" | "always_ask";
+
+export const IMAGE_GENERATION_APPROVAL_MODES = ["always_ask", "always_allow"] as const;
+
+export function isImageGenerationApprovalMode(value: unknown): value is ImageGenerationApprovalMode {
+  return (
+    typeof value === "string" &&
+    (IMAGE_GENERATION_APPROVAL_MODES as readonly string[]).includes(value)
+  );
+}
+
+export function shouldAutoApproveEcoImageGenerationTools(mode: ImageGenerationApprovalMode): boolean {
+  return mode === "always_allow";
+}
+
 export interface ImageGenerationSettingsSnapshot {
   enabled: boolean;
+  approvalMode: ImageGenerationApprovalMode;
   activeProfileId: string;
   profiles: ImageGenerationProfileSnapshot[];
   apiKeyEncryptionAvailable: boolean;
 }
 
 export interface ImageGenerationSettingsSaveInput {
-  enabled: boolean;
+  enabled?: boolean;
+  approvalMode?: ImageGenerationApprovalMode;
 }
 
 export interface ImageGenerationToolInput {
@@ -249,7 +267,7 @@ export function buildImageGenerationPromptAppend(input: {
     providerParameters,
     imageToImage,
     "Generated originals are saved automatically in Mori’s image library. Returned file paths are independent temporary working copies; you may edit or move them without changing the saved originals. Do not modify or clean Mori’s internal image-library storage; users manage originals through the library.",
-    "Mori handles approval for every drawing call. After an error, changes to provider, model, size, quality, count or aspect ratio require the user's decision.",
+    "Drawing approvals follow the current Mori settings. After an error, changes to provider, model, size, quality, count or aspect ratio require the user's decision.",
   ].join("\n");
 }
 

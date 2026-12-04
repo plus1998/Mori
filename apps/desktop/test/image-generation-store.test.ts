@@ -555,4 +555,31 @@ test("legacy databases without supports_image_to_image migrate to false", async 
   const store = new ImageGenerationStore(database as never, codec);
   store.initialize();
   expect(store.getSettings().profiles[0]?.supportsImageToImage).toBe(false);
+  expect(store.getSettings().approvalMode).toBe("always_ask");
+});
+
+test("persists approvalMode across store restarts and rejects invalid values", async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "eco-image-store-approval-"));
+  temporaryDirectories.push(directory);
+  const dbPath = path.join(directory, "settings.sqlite");
+  const db1 = new Database(dbPath);
+  openDatabases.push(db1);
+  const store1 = new ImageGenerationStore(db1 as never, codec);
+  store1.initialize();
+  expect(store1.getSettings().approvalMode).toBe("always_ask");
+
+  const updated = store1.saveSettings({ approvalMode: "always_allow" });
+  expect(updated.approvalMode).toBe("always_allow");
+  expect(updated.enabled).toBe(false);
+
+  expect(() => store1.setApprovalMode("invalid" as never)).toThrow("创意绘画审批模式无效");
+  expect(() => store1.saveSettings({})).toThrow("创意绘画设置无效");
+
+  const db2 = new Database(dbPath);
+  openDatabases.push(db2);
+  const store2 = new ImageGenerationStore(db2 as never, codec);
+  store2.initialize();
+  expect(store2.getSettings().approvalMode).toBe("always_allow");
+
+  expect(store2.setApprovalMode("always_ask").approvalMode).toBe("always_ask");
 });

@@ -1046,7 +1046,11 @@ export const i18nCatalogs = {
       "settings.imageGeneration.pageDesc":
         "配置创意绘画服务商或 ChatGPT Login 账号，可在工具面板直接绘画，也可由 Agent 调用。",
       "settings.imageGeneration.masterTitle": "启用创意绘画",
-      "settings.imageGeneration.masterHint": "使用所选来源生成或编辑图片；Agent 调用仍需确认",
+      "settings.imageGeneration.masterHint": "使用所选来源生成或编辑图片；可在下方设置 Agent 调用审批方式",
+      "settings.imageGeneration.approvalMode": "审批",
+      "settings.imageGeneration.approvalModeHint": "选择 Agent 生成或编辑图片前是否请求批准。",
+      "settings.imageGeneration.approvalMode.always_ask": "始终询问",
+      "settings.imageGeneration.approvalMode.always_allow": "始终允许",
       "settings.imageGeneration.encryptionUnavailable": "系统安全存储不可用，无法保存或读取 API Key。",
       "settings.imageGeneration.profiles": "服务商配置",
       "settings.imageGeneration.addProfile": "添加配置",
@@ -5253,7 +5257,12 @@ export const i18nCatalogs = {
         "Configure Creative Drawing providers or ChatGPT Login accounts for direct use in the tool panel or through agents.",
       "settings.imageGeneration.masterTitle": "Enable Creative Drawing",
       "settings.imageGeneration.masterHint":
-        "Generate or edit images with the selected source. Agent calls still require confirmation.",
+        "Generate or edit images with the selected source. Configure agent call approval below.",
+      "settings.imageGeneration.approvalMode": "Approval",
+      "settings.imageGeneration.approvalModeHint":
+        "Choose whether the agent must ask before generating or editing images.",
+      "settings.imageGeneration.approvalMode.always_ask": "Always ask",
+      "settings.imageGeneration.approvalMode.always_allow": "Always allow",
       "settings.imageGeneration.encryptionUnavailable":
         "Secure system storage is unavailable, so API keys cannot be saved or read.",
       "settings.imageGeneration.profiles": "Provider profiles",

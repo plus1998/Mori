@@ -316,6 +316,7 @@ import {
   type ImageGenerationArtifact,
   type ImageGenerationProfileSaveInput,
   isEcoImageGenerationToolName,
+  isImageGenerationApprovalMode,
 } from "../shared/image-generation";
 import {
   buildImageViewPromptAppend,
@@ -4129,6 +4130,7 @@ app
       getBrowserOpenApprovalMode: () => browserSettingsStore.get().openApprovalMode,
       getComputerUseActionApprovalMode: () => computerUseSettingsStore.get().actionApprovalMode,
       getWebSearchApprovalMode: () => integratedWebSearchSettingsStore.get().approvalMode,
+      getImageGenerationApprovalMode: () => imageGenerationStore.getSettings().approvalMode,
       noteUpcomingImageGenerationTool: (threadId, toolName, toolUseId) => {
         imageGenerationGateway.noteUpcomingTool(threadId, toolName, toolUseId);
         ttsGateway.noteUpcomingTool(threadId, toolName, toolUseId);
@@ -10635,10 +10637,24 @@ async function registerIpcHandlers(): Promise<void> {
     imageGenerationStore.getSettings(),
   );
   registerDesktopCommand(IPC_CHANNELS.imageGenerationSettingsSave, async (payload: unknown) => {
-    if (!isRecord(payload) || typeof payload.enabled !== "boolean") {
+    if (!isRecord(payload)) {
       throw new Error("创意绘画设置无效。");
     }
-    const saved = imageGenerationStore.setEnabled(payload.enabled);
+    const enabled = payload.enabled;
+    const approvalMode = payload.approvalMode;
+    if (enabled === undefined && approvalMode === undefined) {
+      throw new Error("创意绘画设置无效。");
+    }
+    if (enabled !== undefined && typeof enabled !== "boolean") {
+      throw new Error("创意绘画设置无效。");
+    }
+    if (approvalMode !== undefined && !isImageGenerationApprovalMode(approvalMode)) {
+      throw new Error("创意绘画审批模式无效。");
+    }
+    const saved = imageGenerationStore.saveSettings({
+      ...(enabled !== undefined ? { enabled } : {}),
+      ...(approvalMode !== undefined ? { approvalMode } : {}),
+    });
     return saved;
   });
   registerDesktopCommand(IPC_CHANNELS.imageGenerationProfileSave, async (payload: unknown) => {
@@ -14125,6 +14141,7 @@ function acpRuntimeOrchestrationDeps(): import("./acp-runtime-run").AcpRuntimeOr
         },
         getBrowserOpenApprovalMode: () => browserSettingsStore.get().openApprovalMode,
         getComputerUseActionApprovalMode: () => computerUseSettingsStore.get().actionApprovalMode,
+        getImageGenerationApprovalMode: () => imageGenerationStore.getSettings().approvalMode,
         getCwd: () =>
           activeRunRuntimeState.worktreePlan(threadId)?.worktreePath ||
           conversationStore.getThread(threadId)?.sdkCwd ||
@@ -19159,6 +19176,7 @@ function createSdkDriver(
       },
       resolveBrowserOpenApprovalMode: () => browserSettingsStore.get().openApprovalMode,
       resolveWebSearchApprovalMode: () => integratedWebSearchSettingsStore.get().approvalMode,
+      resolveImageGenerationApprovalMode: () => imageGenerationStore.getSettings().approvalMode,
       // "指定子代理执行已批准计划": while armed, rewrite the parent's Agent/Task spawn to
       // the chosen role + canonical task and consume the one-shot attempt.
       resolveForcedPlanDelegation: () => buildForcedPlanDelegationHookConfig(threadId),
@@ -23569,6 +23587,10 @@ function createImageGenerationToolPermissionHandler(
 ): (request: SdkToolPermissionRequest) => Promise<SdkToolPermissionDecision> {
   return async (request) => {
     if (!isEcoImageGenerationToolName(request.toolName)) {
+      return { behavior: "allow", updatedInput: request.input };
+    }
+    const mode = imageGenerationStore.getSettings().approvalMode;
+    if (mode !== "always_ask") {
       return { behavior: "allow", updatedInput: request.input };
     }
     const thread = conversationStore.getThread(threadId);

@@ -834,6 +834,7 @@ const CORE_AVAILABILITY_MAX_AGE_MS = 5 * 60_000;
 
 const emptyImageGenerationSettings: ImageGenerationSettingsSnapshot = {
   enabled: false,
+  approvalMode: "always_ask",
   activeProfileId: "",
   profiles: [],
   apiKeyEncryptionAvailable: false,

@@ -11,7 +11,9 @@ import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import type { CenterServerSyncDomain, CenterServerSyncDomainResult } from "../shared/center-server";
 import {
+  IMAGE_GENERATION_APPROVAL_MODES,
   isImageGenerationLoginProvider,
+  type ImageGenerationApprovalMode,
   type ImageGenerationSource,
   type ImageGenerationLoginRoute,
   defaultImageGenerationEndpoint,
@@ -145,6 +147,35 @@ export function ImageGenerationSettingsPanel({
                 })
               }
             />
+          )}
+        />
+        <SettingsRow
+          label={t("settings.imageGeneration.approvalMode")}
+          description={t("settings.imageGeneration.approvalModeHint")}
+          stackControlOnNarrow
+          control={(controlProps) => (
+            <label className="browser-settings-select">
+              <span className="sr-only">{t("settings.imageGeneration.approvalMode")}</span>
+              <SettingsSelect
+                {...controlProps}
+                variant="inline"
+                value={settings.approvalMode}
+                disabled={busy}
+                onChange={(event) => {
+                  const approvalMode = event.target.value as ImageGenerationApprovalMode;
+                  void run(async () => {
+                    if (!window.eco) throw new Error(t("settings.imageGeneration.desktopOnly"));
+                    onChange(await window.eco.saveImageGenerationSettings({ approvalMode }));
+                  });
+                }}
+              >
+                {IMAGE_GENERATION_APPROVAL_MODES.map((mode) => (
+                  <option key={mode} value={mode}>
+                    {t(`settings.imageGeneration.approvalMode.${mode}`)}
+                  </option>
+                ))}
+              </SettingsSelect>
+            </label>
           )}
         />
       </SettingsGroup>

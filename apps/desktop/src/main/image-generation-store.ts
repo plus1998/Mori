@@ -9,15 +9,18 @@ import {
   defaultSupportsImageToImage,
   type GeneratedImageFile,
   type ImageGenerationAccount,
+  type ImageGenerationApprovalMode,
   type ImageGenerationArtifact,
   type ImageGenerationArtifactStatus,
   type ImageGenerationProfileSaveInput,
   type ImageGenerationProfileSnapshot,
   type ImageGenerationProvider,
+  type ImageGenerationSettingsSaveInput,
   type ImageGenerationSettingsSnapshot,
   type ImageGenerationSourceInput,
   type ImageGenerationToolInput,
   imageGenerationImageModelOptions,
+  isImageGenerationApprovalMode,
   isImageGenerationLoginProvider,
   isImageGenerationProvider,
   remapLegacyImageGenerationModel,
@@ -46,6 +49,7 @@ interface ProfileRow {
 
 interface SettingsRow {
   enabled: number;
+  approval_mode: string;
   active_profile_id: string;
   last_api_profile_id: string | null;
   last_login_profile_id: string | null;
@@ -121,6 +125,7 @@ export class ImageGenerationStore {
       CREATE TABLE IF NOT EXISTS image_generation_settings (
         singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
         enabled INTEGER NOT NULL CHECK(enabled IN (0, 1)),
+        approval_mode TEXT NOT NULL DEFAULT 'always_ask' CHECK(approval_mode IN ('always_ask', 'always_allow')),
         active_profile_id TEXT NOT NULL,
         updated_at TEXT NOT NULL,
         FOREIGN KEY(active_profile_id) REFERENCES image_generation_profiles(id)
@@ -169,6 +174,11 @@ export class ImageGenerationStore {
     for (const column of ["last_api_profile_id", "last_login_profile_id"]) {
       if (!settingsColumns.some((item) => item.name === column))
         this.db.exec(`ALTER TABLE image_generation_settings ADD COLUMN ${column} TEXT`);
+    }
+    if (!settingsColumns.some((item) => item.name === "approval_mode")) {
+      this.db.exec(
+        "ALTER TABLE image_generation_settings ADD COLUMN approval_mode TEXT NOT NULL DEFAULT 'always_ask'",
+      );
     }
     const count = Number(
       (
@@ -243,6 +253,9 @@ export class ImageGenerationStore {
       .all() as unknown as ProfileRow[];
     return {
       enabled: settings.enabled === 1,
+      approvalMode: isImageGenerationApprovalMode(settings.approval_mode)
+        ? settings.approval_mode
+        : "always_ask",
       activeProfileId: settings.active_profile_id,
       profiles: profiles.map((row) => this.toProfileSnapshot(row)),
       apiKeyEncryptionAvailable: this.secretCodec?.isAvailable() ?? false,
@@ -257,6 +270,35 @@ export class ImageGenerationStore {
     this.db
       .prepare("UPDATE image_generation_settings SET enabled = ?, updated_at = ? WHERE singleton = 1")
       .run(enabled ? 1 : 0, new Date().toISOString());
+    return this.getSettings();
+  }
+
+  setApprovalMode(approvalMode: ImageGenerationApprovalMode): ImageGenerationSettingsSnapshot {
+    if (!isImageGenerationApprovalMode(approvalMode)) {
+      throw new Error("创意绘画审批模式无效。");
+    }
+    this.db
+      .prepare("UPDATE image_generation_settings SET approval_mode = ?, updated_at = ? WHERE singleton = 1")
+      .run(approvalMode, new Date().toISOString());
+    return this.getSettings();
+  }
+
+  saveSettings(
+    input: ImageGenerationSettingsSaveInput,
+    options?: { skipApiKeyCheck?: boolean },
+  ): ImageGenerationSettingsSnapshot {
+    if (input.enabled === undefined && input.approvalMode === undefined) {
+      throw new Error("创意绘画设置无效。");
+    }
+    if (input.approvalMode !== undefined && !isImageGenerationApprovalMode(input.approvalMode)) {
+      throw new Error("创意绘画审批模式无效。");
+    }
+    if (input.enabled !== undefined) {
+      this.setEnabled(input.enabled, options);
+    }
+    if (input.approvalMode !== undefined) {
+      this.setApprovalMode(input.approvalMode);
+    }
     return this.getSettings();
   }
 
@@ -677,7 +719,7 @@ export class ImageGenerationStore {
   private readSettingsRow(): SettingsRow | undefined {
     return this.db
       .prepare(
-        "SELECT enabled, active_profile_id, last_api_profile_id, last_login_profile_id FROM image_generation_settings WHERE singleton = 1",
+        "SELECT enabled, approval_mode, active_profile_id, last_api_profile_id, last_login_profile_id FROM image_generation_settings WHERE singleton = 1",
       )
       .get() as SettingsRow | undefined;
   }

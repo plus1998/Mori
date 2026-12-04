@@ -662,3 +662,78 @@ test("Antigravity Plan mode honors auto auxiliary review and always remembered p
     outcome: { outcome: "selected", optionId: "allow" },
   });
 });
+
+test("image generation always_allow skips auxiliary review under ACP auto mode", async () => {
+  const imageReq: AcpPermissionRequest = {
+    sessionId: "sess_cursor_image",
+    toolCall: {
+      toolCallId: "call_create_image",
+      name: "mori_image_generation-create_image",
+      kind: "other",
+      title: "mori_image_generation-create_image: create_image",
+      rawInput: { prompt: "draw a cat" },
+    },
+    options: [
+      { optionId: "allow-once", name: "Allow", kind: "allow_once" },
+      { optionId: "reject-once", name: "Deny", kind: "reject_once" },
+    ],
+  };
+
+  let reviewed = 0;
+  let parked = 0;
+  const allowHandler = createAcpPermissionHandler("thr_img_allow", {
+    getBashReviewMode: () => "auto",
+    getImageGenerationApprovalMode: () => "always_allow",
+    getCwd: () => "/tmp/ws",
+    getWorkspacePath: () => "/tmp/ws",
+    getPlannerAgentId: () => "planner_1",
+    getRememberPrefixes: () => [],
+    evaluateConfirmation: () => {
+      throw new Error("image generation should not hit bash policy");
+    },
+    reviewApproval: async () => {
+      reviewed += 1;
+      return { action: "human_required", rationale: "need approval", policyMatches: [] };
+    },
+    registerPending: async () => {
+      parked += 1;
+      return { decision: "approved" };
+    },
+    rememberPrefix: () => {},
+    emit: () => {},
+  });
+
+  await expect(allowHandler(imageReq)).resolves.toEqual({
+    outcome: { outcome: "selected", optionId: "allow-once" },
+  });
+  expect(reviewed).toBe(0);
+  expect(parked).toBe(0);
+
+  const askHandler = createAcpPermissionHandler("thr_img_ask", {
+    getBashReviewMode: () => "auto",
+    getImageGenerationApprovalMode: () => "always_ask",
+    getCwd: () => "/tmp/ws",
+    getWorkspacePath: () => "/tmp/ws",
+    getPlannerAgentId: () => "planner_1",
+    getRememberPrefixes: () => [],
+    evaluateConfirmation: () => {
+      throw new Error("image generation should not hit bash policy");
+    },
+    reviewApproval: async () => {
+      reviewed += 1;
+      return { action: "human_required", rationale: "need approval", policyMatches: [] };
+    },
+    registerPending: async () => {
+      parked += 1;
+      return { decision: "approved" };
+    },
+    rememberPrefix: () => {},
+    emit: () => {},
+  });
+
+  await expect(askHandler(imageReq)).resolves.toEqual({
+    outcome: { outcome: "selected", optionId: "allow-once" },
+  });
+  expect(reviewed).toBe(1);
+  expect(parked).toBe(1);
+});

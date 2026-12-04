@@ -29,7 +29,10 @@ import {
   isEcoComputerUseToolName,
   requiresComputerUseActionApproval,
 } from "../shared/computer-use";
-import { isEcoImageGenerationToolName } from "../shared/image-generation";
+import {
+  type ImageGenerationApprovalMode,
+  isEcoImageGenerationToolName,
+} from "../shared/image-generation";
 import type { BashApprovalDecision, BashApprovalRequest } from "../shared/ipc";
 import { modelApprovalOutcome } from "./approval-model-outcome";
 import type { BashApprovalResolution } from "./bash-approval-bridge";
@@ -57,6 +60,11 @@ export interface AcpPermissionBridgeDeps {
    * MCP tools skip auxiliary review / human park.
    */
   getComputerUseActionApprovalMode?: () => ComputerUseActionApprovalMode;
+  /**
+   * Creative Drawing approval (settings). When always_allow, eco image-generation
+   * MCP tools skip auxiliary review / human park.
+   */
+  getImageGenerationApprovalMode?: () => ImageGenerationApprovalMode;
   getCwd: () => string;
   getWorkspacePath: () => string;
   getPlannerAgentId: () => string | undefined;
@@ -121,6 +129,20 @@ export function shouldAutoAllowAcpEcoComputerUseTool(input: {
     }
   }
   return true;
+}
+
+/**
+ * Whether ACP should auto-allow an mori_image_generation tool without bash/aux review.
+ * Mirrors Codex: always_allow → auto-allow; always_ask → ask.
+ */
+export function shouldAutoAllowAcpEcoImageGenerationTool(input: {
+  toolName: string;
+  approvalMode: ImageGenerationApprovalMode;
+}): boolean {
+  if (!isEcoImageGenerationToolName(input.toolName)) {
+    return false;
+  }
+  return input.approvalMode === "always_allow";
 }
 
 export function mapAcpPermissionToBashApprovalRequest(input: {
@@ -257,6 +279,23 @@ export function createAcpPermissionHandler(
         threadId,
         toolName,
         actionApprovalMode: computerUseActionMode,
+      });
+      return resolveAcpPermissionAutoAllow({
+        options: request.options,
+        toolCall: request.toolCall,
+      });
+    }
+    const imageGenerationApprovalMode = deps.getImageGenerationApprovalMode?.() ?? "always_ask";
+    if (
+      shouldAutoAllowAcpEcoImageGenerationTool({
+        toolName,
+        approvalMode: imageGenerationApprovalMode,
+      })
+    ) {
+      deps.log?.("acp-permission-image-generation-auto-allow", {
+        threadId,
+        toolName,
+        approvalMode: imageGenerationApprovalMode,
       });
       return resolveAcpPermissionAutoAllow({
         options: request.options,

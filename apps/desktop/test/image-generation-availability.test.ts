@@ -5,6 +5,7 @@ import type { ImageGenerationSettingsSnapshot } from "../src/shared/image-genera
 function settings(provider: "codex" | "chatgpt_web" | "openai" = "codex"): ImageGenerationSettingsSnapshot {
   return {
     enabled: true,
+    approvalMode: "always_ask",
     activeProfileId: "p1",
     apiKeyEncryptionAvailable: false,
     profiles: [

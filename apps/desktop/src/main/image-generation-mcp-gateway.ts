@@ -12,6 +12,7 @@ import {
   type ImageGenerationArtifact,
   ImageGenerationError,
   type ImageGenerationToolInput,
+  shouldAutoApproveEcoImageGenerationTools,
 } from "../shared/image-generation";
 import type { McpSdkConfig } from "../shared/mcp";
 import { BrowserMcpAuthRegistry, createBrowserMcpControlSecret } from "./browser-mcp-auth";
@@ -29,6 +30,7 @@ export interface ImageGenerationMcpInjection {
   serverName: typeof ECO_IMAGE_GENERATION_MCP_SERVER;
   sdkEntry?: Record<string, unknown>;
   codexServer?: CodexMcpServerForConfigSync;
+  autoApproveTools?: boolean;
   promptAppend?: string;
   unavailableReason?: string;
 }
@@ -158,6 +160,7 @@ export class ImageGenerationMcpGateway {
           requestTimeoutMs: IMAGE_GENERATION_MCP_TOOL_TIMEOUT_MS,
         },
         codexServer: http.codexServer,
+        autoApproveTools: shouldAutoApproveEcoImageGenerationTools(settings.approvalMode),
         promptAppend: buildImageGenerationPromptAppend(config),
       };
     } catch (error) {
@@ -171,10 +174,19 @@ export class ImageGenerationMcpGateway {
 
   mergeIntoSdkConfig(base: McpSdkConfig, injection: ImageGenerationMcpInjection): McpSdkConfig {
     if (!injection.enabled || !injection.sdkEntry) return base;
+    const allowedTools = [...base.allowedTools];
+    if (injection.autoApproveTools) {
+      if (!allowedTools.includes(ECO_IMAGE_GENERATION_FULL_TOOL)) {
+        allowedTools.push(ECO_IMAGE_GENERATION_FULL_TOOL);
+      }
+      return {
+        mcpServers: { ...base.mcpServers, [ECO_IMAGE_GENERATION_MCP_SERVER]: injection.sdkEntry },
+        allowedTools: [...new Set(allowedTools)],
+      };
+    }
     return {
       mcpServers: { ...base.mcpServers, [ECO_IMAGE_GENERATION_MCP_SERVER]: injection.sdkEntry },
-      // Intentionally omit from allowedTools: every call must reach Eco's approval UI.
-      allowedTools: base.allowedTools.filter((tool) => tool !== ECO_IMAGE_GENERATION_FULL_TOOL),
+      allowedTools: allowedTools.filter((tool) => tool !== ECO_IMAGE_GENERATION_FULL_TOOL),
     };
   }
 
@@ -232,7 +244,7 @@ export class ImageGenerationMcpGateway {
         {
           serverName: ECO_IMAGE_GENERATION_MCP_SERVER,
           instructions:
-            "Mori Creative Drawing. Create or edit images, save originals to Mori’s image library and return temporary working copies; every call requires user approval.",
+            "Mori Creative Drawing. Create or edit images, save originals to Mori’s image library and return temporary working copies; approvals follow the current Mori settings.",
           listTools: async () => ({ tools: [imageGenerationToolDefinition()] }),
           callTool: async ({ name, arguments: args, authToken, signal }) =>
             this.executeToolCall(name, args, authToken, signal),

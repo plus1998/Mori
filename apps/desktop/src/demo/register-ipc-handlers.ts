@@ -324,6 +324,7 @@ const handlers: Partial<Record<string, DemoHandler>> = {
   [IPC_CHANNELS.integrationAvailabilityGet]: () => demoIntegrationAvailability,
   [IPC_CHANNELS.imageGenerationSettingsGet]: () => ({
     enabled: false,
+    approvalMode: "always_ask",
     profiles: [],
     activeProfileId: "",
     apiKeyEncryptionAvailable: false,

@@ -65,6 +65,7 @@ createRoot(root).render(new URL(document.baseURI).searchParams.has("creative-dra
       <ImageGenerationSettingsPanel
         settings={{
           enabled: true,
+          approvalMode: "always_ask",
           activeProfileId: "web",
           apiKeyEncryptionAvailable: true,
           profiles: [{

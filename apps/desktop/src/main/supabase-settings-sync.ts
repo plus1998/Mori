@@ -13,6 +13,10 @@ import type {
   MainAgentPromptResource,
   SubagentOrchestrationResource,
 } from "../shared/agent-orchestration";
+import {
+  type ImageGenerationApprovalMode,
+  isImageGenerationApprovalMode,
+} from "../shared/image-generation";
 import { isWebSearchApprovalMode } from "../shared/integrated-web-search";
 import type {
   CandidateModelInput,
@@ -97,6 +101,7 @@ export interface EcoSyncedSettingsPayload {
   };
   imageGeneration: {
     enabled: boolean;
+    approvalMode?: ImageGenerationApprovalMode;
     activeProfileId: string;
     profiles: EcoSyncedImageProfile[];
   };
@@ -264,6 +269,8 @@ export function isEcoSyncedSettingsPayload(value: unknown): value is EcoSyncedSe
     Array.isArray(record.imageGeneration.profiles) &&
     typeof record.imageGeneration.activeProfileId === "string" &&
     typeof record.imageGeneration.enabled === "boolean" &&
+    (record.imageGeneration.approvalMode === undefined ||
+      isImageGenerationApprovalMode(record.imageGeneration.approvalMode)) &&
     (record.candidateModels === undefined || Array.isArray(record.candidateModels)) &&
     (record.routeProfiles === undefined || Array.isArray(record.routeProfiles)) &&
     (record.proxyBridge === undefined || isEcoSyncedProxyBridgeSettings(record.proxyBridge)) &&
@@ -1126,6 +1133,9 @@ export function canonicalizeDomainPayloadSlice(domain: EcoSettingsSyncDomain, sl
       const record = slice as EcoSyncedSettingsPayload["imageGeneration"];
       return {
         enabled: record.enabled,
+        approvalMode: isImageGenerationApprovalMode(record.approvalMode)
+          ? record.approvalMode
+          : "always_ask",
         activeProfileId: record.activeProfileId,
         profiles: sortById(record.profiles ?? []),
       };
