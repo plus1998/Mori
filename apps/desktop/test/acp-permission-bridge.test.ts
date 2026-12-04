@@ -536,16 +536,16 @@ test("maps Antigravity subagent-forwarded run_command permission with CommandLin
   expect(reviewedInput?.command).toBe("echo subA_start && sleep 12 && echo subA_done");
 });
 
-test("parks Antigravity write/execute permissions in Plan mode even under allow_all", async () => {
+test("Antigravity Plan mode honors allow_all without parking research commands or plan file writes", async () => {
   const parked: string[] = [];
   const writeReq: AcpPermissionRequest = {
     sessionId: "sess_agy_plan",
     toolCall: {
-      toolCallId: "call_write_src",
+      toolCallId: "call_write_plan",
       name: "write_file",
       kind: "edit",
-      title: "Write src/index.ts",
-      rawInput: { Path: "/repo/src/index.ts", Content: "export const x = 1;" },
+      title: "Write implementation_plan.md",
+      rawInput: { Path: "/repo/implementation_plan.md", Content: "# Plan" },
     },
     options: [
       { optionId: "allow", name: "Allow", kind: "allow_once" },
@@ -558,8 +558,8 @@ test("parks Antigravity write/execute permissions in Plan mode even under allow_
       toolCallId: "call_exec",
       name: "run_command",
       kind: "execute",
-      title: "rm -rf dist",
-      rawInput: { CommandLine: "rm -rf dist" },
+      title: "grep -rn foo src/",
+      rawInput: { CommandLine: "grep -rn foo src/" },
     },
     options: [
       { optionId: "allow", name: "Allow", kind: "allow_once" },
@@ -575,7 +575,9 @@ test("parks Antigravity write/execute permissions in Plan mode even under allow_
     getWorkspacePath: () => "/repo",
     getPlannerAgentId: () => "planner_1",
     getRememberPrefixes: () => [],
-    evaluateConfirmation: () => ({ action: "allow", reason: "allow_all", userMessage: "允许" }),
+    evaluateConfirmation: () => {
+      throw new Error("should not evaluate bash confirmation under allow_all");
+    },
     registerPending: async (_threadId, req) => {
       parked.push(req.toolUseId);
       return { decision: "rejected" };
@@ -585,10 +587,78 @@ test("parks Antigravity write/execute permissions in Plan mode even under allow_
   });
 
   await expect(handler(writeReq)).resolves.toEqual({
-    outcome: { outcome: "selected", optionId: "deny" },
+    outcome: { outcome: "selected", optionId: "allow" },
   });
   await expect(handler(execReq)).resolves.toEqual({
-    outcome: { outcome: "selected", optionId: "deny" },
+    outcome: { outcome: "selected", optionId: "allow" },
   });
-  expect(parked).toEqual(["call_write_src", "call_exec"]);
+  expect(parked).toEqual([]);
+});
+
+test("Antigravity Plan mode honors auto auxiliary review and always remembered prefixes", async () => {
+  const execReq: AcpPermissionRequest = {
+    sessionId: "sess_agy_plan",
+    toolCall: {
+      toolCallId: "call_exec_grep",
+      name: "run_command",
+      kind: "execute",
+      title: "grep -rn foo src/",
+      rawInput: { CommandLine: "grep -rn foo src/" },
+    },
+    options: [
+      { optionId: "allow", name: "Allow", kind: "allow_once" },
+      { optionId: "deny", name: "Deny", kind: "reject_once" },
+    ],
+  };
+
+  let reviewed = 0;
+  const autoHandler = createAcpPermissionHandler("thr_agy_plan_auto", {
+    agentName: "Antigravity",
+    getBashReviewMode: () => "auto",
+    getSessionMode: () => "plan",
+    getCwd: () => "/repo",
+    getWorkspacePath: () => "/repo",
+    getPlannerAgentId: () => "planner_1",
+    getRememberPrefixes: () => [],
+    evaluateConfirmation: () => ({ action: "ask", reason: "auto", userMessage: "需要确认" }),
+    reviewApproval: async () => {
+      reviewed += 1;
+      return { action: "allow", rationale: "read-only grep", policyMatches: [] };
+    },
+    registerPending: async () => {
+      throw new Error("should not park when auxiliary review allows");
+    },
+    rememberPrefix: () => {},
+    emit: () => {},
+  });
+
+  await expect(autoHandler(execReq)).resolves.toEqual({
+    outcome: { outcome: "selected", optionId: "allow" },
+  });
+  expect(reviewed).toBe(1);
+
+  const alwaysHandler = createAcpPermissionHandler("thr_agy_plan_always", {
+    agentName: "Antigravity",
+    getBashReviewMode: () => "always",
+    getSessionMode: () => "plan",
+    getCwd: () => "/repo",
+    getWorkspacePath: () => "/repo",
+    getPlannerAgentId: () => "planner_1",
+    getRememberPrefixes: () => ["grep -rn"],
+    evaluateConfirmation: () => ({
+      action: "allow",
+      reason: "Previously approved for commands with this prefix in the current session.",
+      userMessage: "bash.session.rememberedPrefix",
+      matchedRule: "session_bash_prefix",
+    }),
+    registerPending: async () => {
+      throw new Error("should not park when session prefix is already remembered");
+    },
+    rememberPrefix: () => {},
+    emit: () => {},
+  });
+
+  await expect(alwaysHandler(execReq)).resolves.toEqual({
+    outcome: { outcome: "selected", optionId: "allow" },
+  });
 });

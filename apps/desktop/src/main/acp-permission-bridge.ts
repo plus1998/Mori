@@ -46,7 +46,7 @@ export type AcpPermissionBridgeEmitType =
 export interface AcpPermissionBridgeDeps {
   agentName?: string;
   getBashReviewMode: () => string | undefined;
-  /** Current thread session mode; Antigravity Plan mode disables auto-allow for mutations. */
+  /** Current thread session mode (for diagnostics); Plan mode inherits bashReviewMode. */
   getSessionMode?: () => "agent" | "plan" | "ask" | undefined;
   /**
    * Built-in browser open approval (settings). When always_allow, eco browser MCP
@@ -214,18 +214,12 @@ export function createAcpPermissionHandler(
   return async (request) => {
     const bashReviewMode = deps.getBashReviewMode() ?? "always";
     const sessionMode = deps.getSessionMode?.();
-    const isAntigravityPlanMutation =
-      deps.agentName === "Antigravity" &&
-      sessionMode === "plan" &&
-      (acpPermissionBashKind(request) === "file_change" || acpPermissionIsExecute(request.toolCall));
-    const effectiveBashReviewMode = isAntigravityPlanMutation ? "always" : bashReviewMode;
     const toolName = acpPermissionToolName(request.toolCall);
     const command = acpPermissionCommandPreview(request.toolCall);
     deps.log?.("acp-permission", {
       threadId,
       bashReviewMode,
       ...(sessionMode ? { sessionMode } : {}),
-      ...(isAntigravityPlanMutation ? { effectiveBashReviewMode } : {}),
       kind: request.toolCall.kind ?? null,
       toolName,
       toolCallId: request.toolCall.toolCallId,
@@ -255,7 +249,7 @@ export function createAcpPermissionHandler(
           ?? acpPermissionCancelled();
       }
     }
-    if (shouldHostAutoAllowAcpPermission({ bashReviewMode: effectiveBashReviewMode, request })) {
+    if (shouldHostAutoAllowAcpPermission({ bashReviewMode, request })) {
       return resolveAcpPermissionSelection(request.options, "allow") ?? acpPermissionCancelled();
     }
 
@@ -330,7 +324,7 @@ export function createAcpPermissionHandler(
         command,
         cwd,
         workspacePath,
-        confirmationMode: effectiveBashReviewMode as ThreadToolConfirmationInput["confirmationMode"],
+        confirmationMode: bashReviewMode as ThreadToolConfirmationInput["confirmationMode"],
         sessionBashRememberPrefixes: deps.getRememberPrefixes(),
       });
       if (confirmation.action === "deny") {
@@ -349,8 +343,7 @@ export function createAcpPermissionHandler(
       }
       if (
         confirmation.action === "allow" &&
-        !isAntigravityPlanMutation &&
-        (effectiveBashReviewMode !== "auto" || confirmation.matchedRule === "session_bash_prefix")
+        (bashReviewMode !== "auto" || confirmation.matchedRule === "session_bash_prefix")
       ) {
         deps.log?.("acp-permission-policy-allow", {
           threadId,
@@ -390,7 +383,7 @@ export function createAcpPermissionHandler(
       threadId,
       request,
       approvalRequest,
-      bashReviewMode: effectiveBashReviewMode,
+      bashReviewMode,
       toolName: isExecute ? "Bash" : toolName,
       command,
       toolInput: reviewedToolInput,
