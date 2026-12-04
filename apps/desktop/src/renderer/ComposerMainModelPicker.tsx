@@ -124,7 +124,6 @@ export function ComposerMainModelPicker({
   panelZIndex,
   purpose = "main",
   compactLabel = false,
-  showAccountInTrigger = false,
   showTooltip = true,
   includeOAuth = true,
   allowedCustomProviderIds,
@@ -141,8 +140,6 @@ export function ComposerMainModelPicker({
   purpose?: PickerPurpose;
   /** Composer toolbar reserves its label for the model and thinking effort. */
   compactLabel?: boolean;
-  /** Show the bound account name inline inside the trigger label when available. */
-  showAccountInTrigger?: boolean;
   showTooltip?: boolean;
   includeOAuth?: boolean;
   allowedCustomProviderIds?: ReadonlySet<string> | undefined;
@@ -611,7 +608,6 @@ export function ComposerMainModelPicker({
         {speedLabel ? <span className="composer-model-fast-badge" role="img" aria-label={speedLabel} title={speedLabel}><FastModeIcon enabled ultrafast={model.serviceTier === "ultrafast"} width={14} height={14} /></span> : null}
         {supportsThinking ? <ComposerModelLabel modelId={model.modelId} thinkingEffort={model.thinkingEffort} size="medium" />
           : <span>{formatComposerModelName(model.modelId)}</span>}
-        {showAccountInTrigger && accountName ? <span className="composer-model-account-badge" title={accountName}>· {accountName}</span> : null}
       </span> : <span className="composer-model-empty-label">{t("composer.route.selectModel")}</span>}
       <ChevronDown size={13} className="composer-model-picker-chevron" aria-hidden />
     </button>

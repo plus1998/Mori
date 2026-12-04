@@ -16,6 +16,7 @@ import {
   Globe,
   History,
   ImagePlus,
+  KeyRound,
   LoaderCircle,
   Maximize2,
   MessageCircle,
@@ -97,6 +98,7 @@ import { MoriPetSettings } from "./MoriPetSettings";
 import { MoriPetSprite } from "./MoriPetSprite";
 import { MoriScheduledCards } from "./MoriScheduledCards";
 import { MoriSkillsSettings } from "./MoriSkillsSettings";
+import { MoriVaultSavePromptCard, MoriVaultSettings } from "./MoriVaultSettings";
 import { DEFAULT_MORI_PET } from "./mori-default-pet";
 import "./mori-assistant.css";
 
@@ -243,13 +245,36 @@ export function MoriAssistantSettingsPanel({
   const { conflicts: shortcutConflicts } = useKeyboardShortcuts();
   const { snapshot, error, setError, refresh } = useAssistant();
   const [settings, setSettings] = useState<MoriAssistantSettings>();
-  const [tab, setTab] = useState<"conversation" | "appearance" | "preferences" | "desktop" | "mcp" | "skills" | "browser" | "wechat">("conversation");
+  const [tab, setTab] = useState<"conversation" | "appearance" | "preferences" | "desktop" | "mcp" | "skills" | "vault" | "browser" | "wechat">("conversation");
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
   const [accountsOpen, setAccountsOpen] = useState(false);
   const dirty = !!settings && !!snapshot && JSON.stringify(settings) !== JSON.stringify(snapshot.settings);
   const running = snapshot?.status === "running" || snapshot?.status === "waiting";
   const previousSettings = useRef<MoriAssistantSettings | undefined>(undefined);
+  const settingsTabsRef = useRef<HTMLElement>(null);
+  const settingsPaneScrollRef = useRef<HTMLDivElement>(null);
+  const hasSettingsBody = !accountsOpen && Boolean(settings) && Boolean(snapshot);
+  useEffect(() => {
+    if (settingsPaneScrollRef.current) {
+      settingsPaneScrollRef.current.scrollTop = 0;
+    }
+  }, [tab]);
+  useEffect(() => {
+    const nav = settingsTabsRef.current;
+    if (!hasSettingsBody || !nav) return;
+    const handleWheel = (event: WheelEvent) => {
+      if (!event.cancelable || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      if (nav.scrollWidth <= nav.clientWidth || event.deltaX || !event.deltaY) return;
+      const step = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16
+        : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? nav.clientWidth : 1;
+      const previous = nav.scrollLeft;
+      nav.scrollLeft += event.deltaY * step;
+      if (nav.scrollLeft !== previous) event.preventDefault();
+    };
+    nav.addEventListener("wheel", handleWheel, { passive: false });
+    return () => nav.removeEventListener("wheel", handleWheel);
+  }, [hasSettingsBody]);
   useEffect(() => {
     if (!snapshot) return;
     const previous = previousSettings.current;
@@ -361,46 +386,57 @@ export function MoriAssistantSettingsPanel({
     { id: "preferences", label: t("moriUi.moriAssistant.preferencesTab"), icon: SlidersHorizontal },
     { id: "mcp", label: "MCP", icon: Settings },
     { id: "skills", label: "Skills", icon: BookOpen },
+    { id: "vault", label: t("moriUi.moriAssistant.vaultTab"), icon: KeyRound },
     { id: "browser", label: t("settings.browser"), icon: Globe },
     { id: "wechat", label: "微信", icon: MessageCircle },
   ] as const;
   return (
-    <SettingsPage className="mori-settings" title="Mori" description={t("moriUi.moriAssistant.intro")}>
-      <SettingsGroup>
-        <SettingsRow
-          label={<>{t("moriUi.moriAssistant.enable")}</>}
-          description={<>{t("moriUi.moriAssistant.configureHint")}</>}
-          control={(controlProps) => (
-            <Switch
-              {...controlProps}
-              checked={settings.enabled}
-              disabled={locked}
-              onCheckedChange={(checked) => patch("enabled", checked)}
-              aria-label={t("moriUi.moriAssistant.enable")}
-            />
-          )}
-        />
-      </SettingsGroup>
-      <nav className="mori-settings-tabs" aria-label={t("moriUi.moriAssistant.settingsCategories")}>
-        {tabs.map(({ id, label, icon: Icon }) => (
-          <button
-            type="button"
-            key={id}
-            aria-pressed={tab === id}
-            className={tab === id ? "is-selected" : ""}
-            onClick={() => setTab(id)}
-          >
-            <Icon size={14} strokeWidth={1.75} aria-hidden />
-            {label}
-          </button>
-        ))}
-      </nav>
-      {running ? (
-        <p className="mori-notice" role="status">
-          {t("moriUi.moriAssistant.busySettings")}
-        </p>
-      ) : null}
-      <fieldset disabled={locked}>
+    <SettingsPage
+      className="mori-settings"
+      title="Mori"
+      description={t("moriUi.moriAssistant.intro")}
+      actions={
+        <label
+          className="mori-toggle mori-header-enable"
+          title={t("moriUi.moriAssistant.configureHint")}
+        >
+          <span>{t("moriUi.moriAssistant.enable")}</span>
+          <Switch
+            checked={settings.enabled}
+            disabled={locked}
+            onCheckedChange={(checked) => patch("enabled", checked)}
+            aria-label={t("moriUi.moriAssistant.enable")}
+          />
+        </label>
+      }
+    >
+      <div className="mori-settings-layout">
+        <nav
+          ref={settingsTabsRef}
+          className="mori-settings-tabs"
+          aria-label={t("moriUi.moriAssistant.settingsCategories")}
+        >
+          {tabs.map(({ id, label, icon: Icon }) => (
+            <button
+              type="button"
+              key={id}
+              aria-pressed={tab === id}
+              className={tab === id ? "is-selected" : ""}
+              onClick={() => setTab(id)}
+            >
+              <Icon size={14} strokeWidth={1.75} aria-hidden />
+              <span>{label}</span>
+            </button>
+          ))}
+        </nav>
+        <div className="mori-settings-pane">
+          <div ref={settingsPaneScrollRef} className="mori-settings-pane-scroll">
+            {running ? (
+              <p className="mori-notice" role="status">
+                {t("moriUi.moriAssistant.busySettings")}
+              </p>
+            ) : null}
+            <fieldset disabled={locked}>
         {tab === "conversation" ? (
           <>
             <SettingsSection
@@ -913,6 +949,8 @@ export function MoriAssistantSettingsPanel({
           </section>
         ) : null}
       </fieldset>
+      {tab === "vault" ? <MoriVaultSettings /> : null}
+          </div>
       <div className="mori-settings-savebar">
         {shortcutConflicts?.["mori-floating"] ? (
           <p className="mori-error" role="status">
@@ -975,6 +1013,8 @@ export function MoriAssistantSettingsPanel({
           ) : null}
         </div>
       </div>
+        </div>
+      </div>
     </SettingsPage>
   );
 }
@@ -1007,6 +1047,7 @@ export function MoriAssistantPanel({
   onSettings,
   cardsControl = null,
   browserFullscreen = false,
+  onBrowserEnabledChange,
 }: {
   floating?: boolean;
   layout?: ConversationWorkspaceLayoutOptions;
@@ -1014,10 +1055,15 @@ export function MoriAssistantPanel({
   onSettings?: () => void;
   cardsControl?: ReactNode;
   browserFullscreen?: boolean;
+  onBrowserEnabledChange?: (enabled: boolean) => void;
 }) {
   const { t } = useTranslation();
   useKeyboardShortcuts();
   const { snapshot, error, setError, refresh } = useAssistant(true);
+  const browserEnabled = snapshot?.settings.builtInBrowserEnabled ?? false;
+  useEffect(() => {
+    onBrowserEnabledChange?.(browserEnabled);
+  }, [browserEnabled, onBrowserEnabledChange]);
   const [draft, setDraft] = useState("");
   const [answer, setAnswer] = useState("");
   const [sending, setSending] = useState(false);
@@ -1747,7 +1793,6 @@ export function MoriAssistantPanel({
     <ComposerMainModelPicker
       anchorRef={composer}
       compactLabel
-      showAccountInTrigger
       includeOAuth={false}
       allowedCustomProviderIds={allowedCustomProviderIds}
       coreKind="codex"
@@ -1799,6 +1844,23 @@ export function MoriAssistantPanel({
   const conversationComposer = (
     <>
     {pendingInput ? (
+      pendingInput.kind === "vault_save" && pendingInput.vaultSave ? (
+        <MoriVaultSavePromptCard
+          pendingId={pendingInput.id}
+          title={pendingInput.title}
+          {...(pendingInput.detail ? { detail: pendingInput.detail } : {})}
+          request={pendingInput.vaultSave}
+          disabled={answering}
+          onSubmit={async (payload) => {
+            setAnswering(true);
+            try {
+              await perform(() => desktopApi().moriAssistantVaultSaveRespond(payload));
+            } finally {
+              setAnswering(false);
+            }
+          }}
+        />
+      ) : (
       <form
         className="mori-question"
         onSubmit={(event) => {
@@ -1855,6 +1917,7 @@ export function MoriAssistantPanel({
           </>
         )}
       </form>
+      )
     ) : null}
     {snapshot && !snapshot.settings.enabled ? (
       <div className="mori-disabled-footer">
@@ -2017,7 +2080,11 @@ export function MoriAssistantPanel({
     const floatingStatusText = stopping
       ? "正在停止…"
       : snapshot?.status === "waiting"
-        ? pendingInput?.kind === "approval" ? "等待你确认操作" : "等待你的回答"
+        ? pendingInput?.kind === "approval"
+          ? "等待你确认操作"
+          : pendingInput?.kind === "vault_save"
+            ? t("moriUi.moriAssistant.vaultWaitingPrompt")
+            : "等待你的回答"
         : busy ? "正在处理" : modelSummary;
     const collapseWindow = () => void perform(async () => {
       await flushDraft();
@@ -2233,7 +2300,11 @@ export function MoriAssistantPanel({
                 <small role="status">
                   <span className="mori-presence is-busy" />
                   {stopping ? "正在停止…" : snapshot?.status === "waiting"
-                    ? pendingInput?.kind === "approval" ? "等待你确认操作" : "等待你的回答"
+                    ? pendingInput?.kind === "approval"
+                      ? "等待你确认操作"
+                      : pendingInput?.kind === "vault_save"
+                        ? t("moriUi.moriAssistant.vaultWaitingPrompt")
+                        : "等待你的回答"
                     : "正在处理"}
                 </small>
               ) : null}

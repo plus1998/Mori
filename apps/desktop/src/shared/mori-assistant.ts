@@ -6,6 +6,7 @@ import type { MoriPetActionOverrides } from "./mori-pet-actions";
 import type { ThinkingEffort, ThreadPendingFollowUp, ThreadSummary } from "./ipc";
 import type { OpenAIAccount } from "./openai-account";
 import type { ScheduleDefinition, ScheduleOccurrence } from "./scheduling";
+import type { MoriVaultSavePromptRequest } from "./mori-vault";
 
 export type MoriMcpApprovalMode = "always_ask" | "always_allow";
 export const EGO_LITE_GUIDE_URL = "https://github.com/citrolabs/ego-lite#quick-start";
@@ -60,9 +61,10 @@ export interface MoriAssistantState {
 
 export interface MoriAssistantPendingInput {
   id: string;
-  kind: "question" | "approval";
+  kind: "question" | "approval" | "vault_save";
   title: string;
   detail?: string;
+  vaultSave?: MoriVaultSavePromptRequest;
   questions?: Array<{
     id: string;
     header: string;
@@ -157,6 +159,11 @@ export const MORI_ASSISTANT_CHANNELS = {
   petReaction: "mori-assistant:pet-reaction",
   petHitMap: "mori-assistant:pet-hit-map",
   petDragging: "mori-assistant:pet-dragging",
+  vaultList: "mori-assistant:vault-list",
+  vaultReveal: "mori-assistant:vault-reveal",
+  vaultSave: "mori-assistant:vault-save",
+  vaultDelete: "mori-assistant:vault-delete",
+  vaultSaveRespond: "mori-assistant:vault-save-respond",
 } as const;
 
 export const DEFAULT_MORI_ASSISTANT_SETTINGS: MoriAssistantSettings = {

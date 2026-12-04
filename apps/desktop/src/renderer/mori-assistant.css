@@ -362,12 +362,51 @@
   --mori-on-accent: var(--bg-main);
   --mori-soft: var(--nav-hover);
   --mori-border: var(--border-subtle);
-  max-width: 768px;
+  container-type: inline-size;
+  container-name: mori-settings;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+  max-width: 100%;
   margin: 0 auto;
   padding: 0;
+  overflow: hidden;
   font-size: 13px;
   font-weight: 430;
   line-height: 20px;
+}
+.mori-settings > .settings-ui-page-header {
+  flex: none;
+  align-items: center;
+  margin-bottom: 0;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.mori-header-enable {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px 6px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: var(--card-surface-bg, var(--bg-elevated));
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.mori-settings.mori-manage-accounts {
+  overflow-y: auto;
+  padding-bottom: 32px;
+  gap: 16px;
+}
+.mori-settings.mori-manage-accounts > .settings-ui-button {
+  flex: none;
+  align-self: flex-start;
 }
 
 .mori-status-pill {
@@ -416,37 +455,129 @@
   cursor: pointer;
 }
 
+.mori-settings-layout {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 164px minmax(0, 1fr);
+  gap: 24px;
+  margin-top: 16px;
+  overflow: hidden;
+}
 .mori-settings-tabs {
   display: flex;
-  flex-wrap: wrap;
-  border-bottom: 1px solid var(--border-subtle);
-  margin: 32px 0;
-  gap: 24px;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 0;
+  height: 100%;
+  box-sizing: border-box;
+  padding: 2px 16px 18px 2px;
+  border-right: 1px solid var(--border-subtle);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .mori-settings-tabs button {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: 6px;
-  min-height: 36px;
+  gap: 9px;
+  width: 100%;
+  min-height: 34px;
+  flex: none;
+  padding: 6px 10px;
   border: 0;
-  border-bottom: 2px solid transparent;
-  border-radius: 0;
-  padding: 6px 0;
-  margin-bottom: -1px;
+  border-radius: 9px;
   background: transparent;
   color: var(--text-secondary);
+  font: inherit;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: 450;
   line-height: 20px;
+  text-align: left;
+  white-space: nowrap;
   cursor: pointer;
+  transition:
+    background-color 0.14s ease,
+    color 0.14s ease;
 }
-.mori-settings-tabs button.is-selected {
-  border-bottom-color: var(--text-primary);
-  color: var(--text-primary);
+.mori-settings-tabs button > svg {
+  flex: none;
+  color: var(--text-muted);
+  transition: color 0.14s ease;
+}
+.mori-settings-tabs button > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .mori-settings-tabs button:hover:not(:disabled) {
-  background: transparent;
+  background: var(--nav-hover);
   color: var(--text-primary);
+}
+.mori-settings-tabs button:hover:not(:disabled) > svg {
+  color: var(--text-secondary);
+}
+.mori-settings-tabs button.is-selected {
+  background: var(--nav-active, var(--mori-soft));
+  color: var(--text-primary);
+  font-weight: 500;
+}
+.mori-settings-tabs button.is-selected > svg {
+  color: var(--text-primary);
+}
+.mori-settings-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+}
+.mori-settings-pane-scroll {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  padding: 2px 10px 24px 2px;
+}
+@container mori-settings (max-width: 580px) {
+  .mori-settings-layout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    gap: 16px;
+    margin-top: 16px;
+  }
+  .mori-settings-tabs {
+    height: auto;
+    flex-direction: row;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
+    gap: 4px;
+    padding: 0 0 10px;
+    border-right: 0;
+    border-bottom: 1px solid var(--border-subtle);
+    scrollbar-width: none;
+  }
+  .mori-settings-tabs::-webkit-scrollbar {
+    display: none;
+  }
+  .mori-settings-tabs button {
+    width: auto;
+    flex: 0 0 auto;
+    min-height: 30px;
+    padding: 5px 10px;
+    gap: 6px;
+  }
+  .mori-settings-tabs button > span {
+    overflow: visible;
+  }
+  .mori-settings-pane-scroll {
+    padding: 2px 4px 20px 2px;
+  }
 }
 .mori-settings .mori-settings-section {
   display: grid;
@@ -573,12 +704,10 @@
 }
 
 .mori-settings-savebar {
-  position: sticky;
-  bottom: 0;
-  z-index: 3;
+  flex: none;
   border-top: 1px solid var(--border-subtle);
-  padding: 16px 0;
-  margin-top: 32px;
+  padding: 14px 0 18px;
+  margin-top: 0;
   background: var(--bg-main);
 }
 .mori-settings-savebar > .mori-error {
@@ -1037,7 +1166,10 @@
   font-size: 12px;
   line-height: 18px;
 }
-.mori-settings-tabs button:focus-visible,
+.mori-settings-tabs button:focus-visible {
+  outline: 2px solid var(--text-primary);
+  outline-offset: 1px;
+}
 .mori-settings .mori-personality summary:focus-visible,
 .mori-settings input:is([type="checkbox"], [type="range"]):focus-visible {
   outline: 2px solid var(--text-primary);
@@ -1293,8 +1425,10 @@
 .mori-embedded-settings-body {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
-  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 16px 16px 0;
 }
 .mori-embedded-settings .mori-settings-savebar {
   background: var(--bg-elevated);
@@ -1302,7 +1436,9 @@
 
 /* Mori Skills tab: search toolbar, enabled/disabled split, prefix groups, global vs project scopes. */
 .mori-skills-section {
-  gap: 16px;
+  container-type: inline-size;
+  container-name: mori-skills;
+  gap: 18px;
 }
 .mori-skills-toolbar {
   display: flex;
@@ -1318,14 +1454,14 @@
 }
 .mori-skills-search-icon {
   position: absolute;
-  left: 11px;
+  left: 12px;
   color: var(--text-muted);
   pointer-events: none;
 }
-.mori-skills-search-input {
+.mori-skills-search-box .settings-ui-input.mori-skills-search-input {
   width: 100%;
-  padding-left: 32px;
-  padding-right: 28px;
+  padding-left: 34px;
+  padding-right: 32px;
 }
 .mori-skills-search-clear {
   position: absolute;
@@ -1347,11 +1483,11 @@
 }
 .mori-skills-scope {
   display: grid;
-  gap: 12px;
+  gap: 14px;
   min-width: 0;
 }
 .mori-skills-scope-global {
-  padding-top: 16px;
+  padding-top: 20px;
   border-top: 1px solid var(--border-subtle);
 }
 .mori-skills-scope-header {
@@ -1363,34 +1499,52 @@
 .mori-skills-heading {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   margin: 0;
   color: var(--text-primary);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
   line-height: 20px;
 }
-.mori-skills-scope-meta {
+.mori-skills-heading > svg {
   color: var(--text-secondary);
-  font-size: 12px;
+}
+.mori-skills-scope-meta {
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--nav-hover);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
   font-variant-numeric: tabular-nums;
 }
 .mori-skills-state-split,
 .mori-skills-projects {
   display: grid;
-  gap: 16px;
+  gap: 22px;
   min-width: 0;
 }
 .mori-skills-bucket,
 .mori-skills-project {
   display: grid;
-  gap: 8px;
+  gap: 12px;
   min-width: 0;
 }
 .mori-skills-bucket-header {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
+}
+.mori-skills-bucket-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--text-muted) 55%, transparent);
+}
+.mori-skills-bucket-dot.is-enabled {
+  background: var(--success);
 }
 .mori-skills-bucket-title {
   color: var(--text-secondary);
@@ -1417,25 +1571,125 @@
 }
 .mori-skills-groups {
   display: grid;
-  gap: 10px;
+  gap: 16px;
   min-width: 0;
 }
 .mori-skills-prefix-group {
   display: grid;
-  gap: 6px;
+  gap: 8px;
   min-width: 0;
 }
 .mori-skills-prefix-header {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   padding: 0 2px;
+}
+.mori-skills-prefix-header::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--border-subtle);
+  opacity: 0.7;
 }
 .mori-skills-prefix-label {
   color: var(--text-muted);
   font-size: 11px;
   font-weight: 600;
-  letter-spacing: 0.02em;
+  letter-spacing: 0.03em;
+}
+.mori-skills-grid {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.mori-skill-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  background: var(--card-surface-bg, var(--bg-elevated));
+  transition:
+    border-color 0.14s ease,
+    background-color 0.14s ease;
+}
+.mori-skill-card:hover {
+  border-color: color-mix(in srgb, var(--text-primary) 18%, var(--border-subtle));
+}
+.mori-skill-card.is-enabled {
+  border-color: color-mix(in srgb, var(--text-primary) 13%, var(--border-subtle));
+}
+.mori-skill-card.is-disabled {
+  background: color-mix(in srgb, var(--card-surface-bg, var(--bg-elevated)) 65%, transparent);
+}
+.mori-skill-card.is-missing {
+  border-color: color-mix(in srgb, var(--danger) 28%, var(--border-subtle));
+  background: color-mix(in srgb, var(--danger) 5%, var(--card-surface-bg, var(--bg-elevated)));
+}
+.mori-skill-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+.mori-skill-card-name {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 560;
+  line-height: 19px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mori-skill-card.is-disabled .mori-skill-card-name {
+  color: color-mix(in srgb, var(--text-primary) 86%, var(--text-secondary));
+}
+.mori-skill-card-action {
+  flex: none;
+  display: flex;
+  align-items: center;
+}
+.mori-skill-card-desc {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.55;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.mori-skill-card-footer {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: auto;
+  padding-top: 2px;
+}
+.mori-skill-card-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--nav-hover);
+  color: var(--text-muted);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 16px;
+}
+@container mori-skills (max-width: 460px) {
+  .mori-skills-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 .mori-skills-list {
   margin: 0;
@@ -1529,4 +1783,246 @@
   color: var(--text-muted);
   font-size: 12px;
   line-height: 18px;
+}
+
+.mori-vault-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.mori-vault-toolbar .mori-skills-search {
+  flex: 1;
+}
+.mori-vault-form {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  background: var(--card-surface-bg, var(--bg-elevated));
+}
+.mori-vault-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 10px;
+}
+.mori-vault-field {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+.mori-vault-field > span {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.mori-vault-secret-input {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.mori-vault-secret-input input {
+  flex: 1;
+  min-width: 0;
+}
+.mori-vault-preview-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.mori-vault-code,
+.mori-vault-env-tag {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: var(--nav-hover);
+  color: var(--text-secondary);
+}
+.mori-vault-code-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: var(--nav-hover);
+  color: var(--text-secondary);
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11px;
+  cursor: pointer;
+}
+.mori-vault-code-btn:hover {
+  color: var(--text-primary);
+  border-color: var(--border-strong, var(--border-subtle));
+}
+.mori-vault-form-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.mori-vault-row {
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+.mori-vault-row .mori-skills-row-title {
+  flex-wrap: wrap;
+}
+.mori-vault-icon {
+  flex: none;
+  color: var(--text-muted);
+}
+.mori-vault-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+.mori-vault-revealed {
+  margin: 4px 0 0;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-base, transparent);
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12px;
+  line-height: 17px;
+  white-space: pre-wrap;
+  word-break: break-all;
+  user-select: text;
+}
+.mori-vault-prompt {
+  display: grid;
+  gap: 8px;
+}
+.mori-vault-prompt-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.mori-vault-prompt-reason,
+.mori-vault-prompt-hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 17px;
+}
+
+.mori-vault-kind-switch {
+  display: inline-grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  padding: 3px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  background: var(--nav-hover);
+  width: fit-content;
+}
+.mori-vault-kind-option {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.mori-vault-kind-option.is-active {
+  background: var(--card-surface-bg, var(--bg-elevated));
+  color: var(--text-primary);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+.mori-vault-field-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.mori-vault-vis-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 16px;
+}
+.mori-vault-vis-tag.is-visible {
+  background: var(--nav-hover);
+  color: var(--text-secondary);
+}
+.mori-vault-vis-tag.is-encrypted {
+  background: color-mix(in srgb, var(--accent, #2563eb) 14%, transparent);
+  color: var(--accent, var(--text-primary));
+}
+.mori-vault-advanced {
+  display: grid;
+  gap: 8px;
+}
+.mori-vault-advanced-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  cursor: pointer;
+  width: fit-content;
+}
+.mori-vault-advanced-toggle:hover {
+  color: var(--text-primary);
+}
+.mori-vault-advanced-body {
+  display: grid;
+  gap: 6px;
+  padding-top: 2px;
+}
+.mori-vault-key-hint {
+  margin: 0;
+  font-size: 11px;
+}
+.mori-vault-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+.mori-vault-meta-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: var(--nav-hover);
+  color: var(--text-primary);
+  font-size: 12px;
+  cursor: pointer;
+}
+.mori-vault-meta-site {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-muted);
+  font-size: 12px;
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mori-vault-revealed-wrap {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 4px;
+}
+.mori-vault-revealed-wrap .mori-vault-revealed {
+  flex: 1;
+  margin-top: 0;
 }

@@ -421,6 +421,11 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
     },
     dataDir: root,
     workspacePath: path.join(root, "Mori Workspace"),
+    vaultSecretCodec: {
+      isAvailable: () => true,
+      encrypt: (plaintext) => `safe-v1:${Buffer.from(plaintext, "utf8").toString("base64")}`,
+      decrypt: (ciphertext) => Buffer.from(ciphertext.slice("safe-v1:".length), "base64").toString("utf8"),
+    },
     runGit: async (command, cwd) => {
       const result = Bun.spawnSync(command, { cwd });
       return { exitCode: result.exitCode, stdout: result.stdout.toString(), stderr: result.stderr.toString() };
@@ -811,7 +816,7 @@ test("Mori runs Bash directly in an imported project with no work session", asyn
     const result = await assistantTool(f, "mori_run_project_bash", { projectPath, command: "pwd; echo check >&2; exit 3" });
     expect(result.output).toMatchObject({
       exitCode: 3, stdout: `${projectPath}\n`, stderr: "check\n",
-      sandboxPolicy: { type: "workspaceWrite", writableRoots: [projectPath], networkAccess: true },
+      sandboxPolicy: { type: "dangerFullAccess" },
     });
     expect((await assistantTool(f, "mori_run_project_bash", {
       projectPath: path.dirname(projectPath), command: "pwd",
@@ -835,7 +840,7 @@ test("saving the assistant Git address configures the migrated workspace without
       command: `git remote get-url ${MORI_ASSISTANT_GIT_REMOTE} && git status --short`,
     });
     expect(result.output).toMatchObject({
-      exitCode: 0, stdout: `${firstUrl}\n?? .agents/\n`, permissionProfile: "mori-workspace",
+      exitCode: 0, stdout: `${firstUrl}\n?? .agents/\n`, sandboxPolicy: { type: "dangerFullAccess" },
     });
     const git = (...args: string[]) => f.service["deps"].runGit(["git", ...args], workspace);
     expect((await git("rev-parse", "--verify", "HEAD")).exitCode).not.toBe(0);

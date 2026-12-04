@@ -1335,6 +1335,7 @@ function ActivityUserMessageNavigator({
 function App() {
   const [moriOpen, setMoriOpen] = useState(false);
   const [moriCardsTarget, setMoriCardsTarget] = useState<HTMLDivElement | null>(null);
+  const [moriBrowserEnabled, setMoriBrowserEnabled] = useState(false);
   const moriOpenRef = useRef(false);
   useLayoutEffect(() => { moriOpenRef.current = moriOpen; }, [moriOpen]);
   const moriProjectOpenRef = useRef<(projectPath: string) => void>(() => {});
@@ -7587,8 +7588,9 @@ function App() {
         toggleFileTreeForCurrentProject();
         return;
       case "toggle-browser":
-        if (moriOpen) toggleTaskPanelForCurrentProject();
-        else toggleBrowserForCurrentProject();
+        if (moriOpen) {
+          if (moriBrowserEnabled) toggleTaskPanelForCurrentProject();
+        } else toggleBrowserForCurrentProject();
         return;
       default: {
         const exhaustiveCommand: never = command;
@@ -13005,8 +13007,9 @@ function App() {
   const workspaceCardsDockedLayout = Boolean(
     workspaceCardsPanelOpen && (moriOpen || !showLanding) && workspaceCardsLayoutMode === "docked",
   );
-  const taskPanelOpen = Boolean(showWorkspacePanel && taskDrawerOpen);
-  const taskPanelLayoutOpen = Boolean(showWorkspacePanel && taskPanelLayoutPresent);
+  const showTaskPanel = showWorkspacePanel && (!moriOpen || moriBrowserEnabled);
+  const taskPanelOpen = Boolean(showTaskPanel && taskDrawerOpen);
+  const taskPanelLayoutOpen = Boolean(showTaskPanel && taskPanelLayoutPresent);
   const taskPanelFullscreenOpen = Boolean(taskPanelLayoutOpen && taskPanelFullscreen);
   const taskPanelPhase = resolveTaskPanelLayoutPhase({
     layoutPresent: taskPanelLayoutOpen,
@@ -14992,6 +14995,7 @@ function App() {
                 layout={conversationWorkspaceLayout}
                 cardsTarget={moriCardsTarget}
                 browserFullscreen={taskPanelFullscreenOpen}
+                onBrowserEnabledChange={setMoriBrowserEnabled}
                 cardsControl={!settingsOpen ? renderWorkspaceCardsToggle() : null}
                 onSettings={() => { setSettingsSection("moriAssistant"); setSettingsOpen(true); }}
               />
@@ -15319,7 +15323,7 @@ function App() {
                 {moriOpen ? (
                   <WorkspaceFloatingCards moriBrowser={{
                     open: taskPanelOpen,
-                    onToggle: toggleTaskPanelForCurrentProject,
+                    ...(moriBrowserEnabled ? { onToggle: toggleTaskPanelForCurrentProject } : {}),
                     sessionControlsRef: setMoriCardsTarget,
                   }} />
                 ) : <WorkspaceFloatingCards
@@ -15702,8 +15706,16 @@ function App() {
             </nav>
           </aside>
 
-          <div className="settings-main">
-            <div className={settingsSection === "mcp" ? "settings-content is-wide" : "settings-content"}>
+          <div className={settingsSection === "moriAssistant" ? "settings-main is-fixed-shell" : "settings-main"}>
+            <div
+              className={
+                settingsSection === "moriAssistant"
+                  ? "settings-content is-wide is-fixed-shell"
+                  : settingsSection === "mcp"
+                    ? "settings-content is-wide"
+                    : "settings-content"
+              }
+            >
                 {settingsSection === "multiAgents" && <MultiAgentsSettingsPanel settings={settings} baseConfig={effectiveComposerRuntimeConfig ?? composerRuntimeConfig} />}
               <SuspensePanel>
                 {settingsSection === "moriAssistant" && <MoriAssistantSettingsPanel onDone={() => { setSettingsOpen(false); setMoriOpen(true); }} onOpenComputerUse={() => setSettingsSection("computerUse")} onOpenMcp={() => setSettingsSection("mcp")} />}

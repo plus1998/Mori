@@ -72,6 +72,9 @@ export class MoriAssistantHost {
       receive: async (text, id, images) => {
         const before = await this.service.snapshot();
         if (before.pendingInput && !images.length) {
+          if (before.pendingInput.kind === "vault_save") {
+            return "请回到电脑端 Mori 窗口安全录入密码箱条目，切勿在微信中直接发送密码或密钥。";
+          }
           await this.service.respond(before.pendingInput.id, text, "wechat");
           return "已收到回答，Mori 将继续处理。";
         }
@@ -86,6 +89,9 @@ export class MoriAssistantHost {
       respondIfPending: async (text) => {
         const snapshot = await this.service.snapshot();
         if (!snapshot.pendingInput) return false;
+        if (snapshot.pendingInput.kind === "vault_save") {
+          throw new Error("请回到电脑端 Mori 窗口安全录入密码箱条目，切勿在微信中直接发送密码或密钥。");
+        }
         await this.service.respond(snapshot.pendingInput.id, text, "wechat");
         return true;
       },
@@ -202,6 +208,21 @@ export class MoriAssistantHost {
     handle(C.selectSession, (id: string) => this.service.selectSession(id));
     handle(C.respond, (request: { id: string; answer: string }) =>
       this.service.respond(request.id, request.answer),
+    );
+    handle(C.vaultList, () => this.service.listVaultEntries());
+    handle(C.vaultReveal, (id: string) => {
+      if (typeof id !== "string" || !id.trim()) throw new Error("密码箱条目 ID 无效。");
+      return this.service.revealVaultEntry(id);
+    });
+    handle(C.vaultSave, (input: import("../shared/mori-vault").MoriVaultSaveInput) =>
+      this.service.saveVaultEntry(input),
+    );
+    handle(C.vaultDelete, (id: string) => {
+      if (typeof id !== "string" || !id.trim()) throw new Error("密码箱条目 ID 无效。");
+      return this.service.deleteVaultEntry(id);
+    });
+    handle(C.vaultSaveRespond, (input: import("../shared/mori-vault").MoriVaultSaveRespondInput) =>
+      this.service.respondVaultSave(input),
     );
     handle(C.floating, (visible: boolean) => (visible ? this.windows.showPanel() : this.windows.hidePanel()));
     handle(C.toggleFloating, () => this.windows.togglePanel());

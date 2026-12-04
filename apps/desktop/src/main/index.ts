@@ -712,6 +712,7 @@ import {
 } from "./codex-gateway-usage-billing";
 import { CodexGatewayUsagePendingBuffer } from "./codex-gateway-usage-pending";
 import { MoriAssistantHost } from "./mori-assistant-host";
+import { createElectronSafeStorageMoriVaultCodec } from "./mori-vault-store";
 import { legacyMoriAssistantWorkspace } from "./mori-assistant-workspace";
 import { ECO_WECHAT_MCP_SERVER, WechatMcpGateway } from "./wechat-mcp-gateway";
 import { explicitlyRequestsWechat } from "./mori-assistant-service";
@@ -9067,6 +9068,7 @@ async function registerIpcHandlers(): Promise<void> {
     moriShortcutConflict: (accelerator) => recordKeyboardShortcutConflict("mori-floating", accelerator),
     dataDir: app.getPath("userData"), conversations: conversationStore,
     workspacePath: assistantWorkspacePath,
+    vaultSecretCodec: createElectronSafeStorageMoriVaultCodec(safeStorage),
     runGit: runGitCommand,
     accounts: getOpenAIAccountService, executable: resolveCodexExecutable, onUsage: recordAccountUsage,
     resolveSystemProxy: resolveSystemProxyResolution,

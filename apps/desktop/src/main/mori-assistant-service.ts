@@ -31,6 +31,26 @@ import { moriToolActivity } from "./mori-assistant-activity";
 import type { MoriAssistantMcp } from "./mori-assistant-mcp";
 import { MORI_TODO_TOOLS, MoriAssistantTodos } from "./mori-assistant-todos";
 import { MORI_SKILL_TOOLS, MORI_SKILL_TOOL_NAMES, MoriAssistantSkills, type MoriAssistantSkillsDeps } from "./mori-assistant-skills";
+import {
+  listVaultForAssistant,
+  MORI_VAULT_LIST_TOOL,
+  MORI_VAULT_REQUEST_SAVE_TOOL,
+  MORI_VAULT_TOOLS,
+  parseVaultSavePromptRequest,
+  prepareVaultBashEnv,
+  prepareVaultPlaceholderResolution,
+  redactVaultText,
+  redactVaultValue,
+} from "./mori-vault";
+import { MoriVaultStore, type MoriVaultResolvedSecret, type MoriVaultSecretCodec } from "./mori-vault-store";
+import {
+  MORI_VAULT_MAX_BASH_KEYS,
+  moriVaultEnvVarName,
+  moriVaultPlaceholder,
+  type MoriVaultEntryPublic,
+  type MoriVaultSaveInput,
+  type MoriVaultSaveRespondInput,
+} from "../shared/mori-vault";
 import { MORI_ACCOUNT_QUOTA_TOOL, MORI_ACCOUNT_LIST_TOOL, MORI_MODEL_TOOLS, isMoriModelTool, modelManagementToolInput, modelManagementToolName } from "./mori-assistant-models";
 import { MORI_SCHEDULING_TOOLS, isMoriSchedulingTool, MoriAssistantScheduling } from "./mori-assistant-scheduling";
 import type { ScheduleExecutionProfile } from "../shared/scheduling";
@@ -76,6 +96,7 @@ export const MORI_ASSISTANT_TOOLS: AssistantTool[] = [
   ...MORI_MODEL_TOOLS,
   ...MORI_SCHEDULING_TOOLS,
   ...MORI_SKILL_TOOLS,
+  ...MORI_VAULT_TOOLS,
   tool(
     "mori_mcp_search_tools",
     "搜索 Mori 设置中勾选的 MCP 服务工具，返回真实名称和参数定义。query 可填服务名或关键词；留空列出已授权工具。调用前先搜索。",
@@ -112,8 +133,16 @@ export const MORI_ASSISTANT_TOOLS: AssistantTool[] = [
   ),
   tool(
     "mori_run_project_bash",
-    "执行一条可联网的非交互 Bash 命令，返回退出码和输出。省略 projectPath 时在 Mori 助手自己的工作区执行，可操作文档和 Git 仓库。指定 projectPath 时，仅接受 mori_list_projects 返回的项目目录。",
-    { projectPath: text, command: { ...text, maxLength: 16_000 } },
+    "执行一条可联网的非交互 Bash 命令，返回退出码和输出。省略 projectPath 时在 Mori 助手自己的工作区执行，可操作文档和 Git 仓库。指定 projectPath 时，仅接受 mori_list_projects 返回的项目目录。需要密码箱敏感信息时传 vaultKeys 数组并在命令中通过 \"$MORI_VAULT_...\" 环境变量引用，勿在 command 中内联占位符。",
+    {
+      projectPath: text,
+      command: { ...text, maxLength: 16_000 },
+      vaultKeys: {
+        type: "array",
+        items: { type: "string", minLength: 1, maxLength: 64 },
+        maxItems: MORI_VAULT_MAX_BASH_KEYS,
+      },
+    },
     ["command"],
   ),
   tool("mori_list_models", "读取 Mori 的模型和 Agent 预设配置。创建工作会话前按需读取。", {}),
@@ -196,6 +225,7 @@ export interface MoriAssistantDeps {
   notifyScheduled(threadId: string, notification: MoriScheduledNotification, text: string, id: string): Promise<void>;
   dataDir: string;
   workspacePath: string;
+  vaultSecretCodec: MoriVaultSecretCodec;
   runGit: GitCommandRunner;
   conversations: ConversationStore;
   accounts(): Promise<OpenAIAccountService>;
@@ -275,6 +305,7 @@ export class MoriAssistantService {
   private activeThreadId: string | undefined;
   private activeSchedule: MoriScheduledContext | undefined;
   readonly store: MoriAssistantStore;
+  readonly vault: MoriVaultStore;
   readonly workspacePath: string;
   private settingsSave: Promise<void> = Promise.resolve();
   private runtime: MoriAssistantRuntime | undefined;
@@ -334,6 +365,7 @@ export class MoriAssistantService {
 
   constructor(private readonly deps: MoriAssistantDeps) {
     this.store = new MoriAssistantStore(path.join(deps.dataDir, "mori-assistant.json"));
+    this.vault = new MoriVaultStore(path.join(deps.dataDir, "mori-vault.json"), deps.vaultSecretCodec);
     this.workspacePath = path.resolve(deps.workspacePath);
     this.todos = new MoriAssistantTodos(deps.invoke, (value) => this.taskProjectPath(value));
     this.skills = new MoriAssistantSkills(deps.skills, this.workspacePath, () => this.settings.skillKeys);
@@ -342,7 +374,7 @@ export class MoriAssistantService {
       session: id => this.store.state.sessions.some(item => item.threadId === id) ? deps.conversations.getThread(id) : undefined,
       enabled: () => this.settings.enabled && !this.closed && !this.stopped,
       waiting: id => this.activeSchedule?.occurrence.id === id && this.pendingInput
-        ? `${this.pendingInput.title}\n${this.pendingInput.detail ?? ""}${this.pendingInput.kind === "approval" ? "\n请回复「允许」或「拒绝」。" : "\n请回复所需信息。"}` : undefined,
+        ? `${this.pendingInput.title}\n${this.pendingInput.detail ?? ""}${this.pendingInput.kind === "approval" ? "\n请回复「允许」或「拒绝」。" : this.pendingInput.kind === "vault_save" ? "\n请回到电脑端 Mori 窗口安全录入，请勿在聊天中直接发送密码或密钥。" : "\n请回复所需信息。"}` : undefined,
       pendingTaskInput: id => deps.hasPendingTaskInput?.(id) === true,
       enqueue: (prompt, context) => this.enqueue(prompt, "schedule", `scheduled-${context.occurrence.id}`, context.occurrence.definition.threadId, context),
       notice: (threadId, id, text) => this.scheduledNotice(threadId, id, text),
@@ -366,6 +398,7 @@ export class MoriAssistantService {
 
   async initialize(): Promise<void> {
     await this.store.load();
+    await this.vault.load();
     await migrateMoriAssistantWorkspace(legacyMoriAssistantWorkspace(this.deps.dataDir), this.workspacePath);
     // Existing assistant turns interrupted by process termination are visible, never replayed.
     for (const session of this.store.state.sessions) {
@@ -1553,6 +1586,8 @@ export class MoriAssistantService {
   async respond(id: string, answer: string, source: "desktop" | "wechat" = "desktop"): Promise<void> {
     if (!this.pendingInput || this.pendingInput.id !== id || !this.pendingAnswer)
       throw new Error("这个问题已结束，请刷新后重试。");
+    if (this.pendingInput.kind === "vault_save")
+      throw new Error("请回到电脑端 Mori 窗口安全录入密码箱条目，请勿在聊天或微信中直接发送密码或密钥。");
     if (!answer.trim()) throw new Error("请输入回答。");
     if (this.pendingInput.kind === "approval" && !["允许", "拒绝"].includes(answer.trim()))
       throw new Error("请明确选择或回复「允许」或「拒绝」，操作尚未执行。");
@@ -1576,6 +1611,85 @@ export class MoriAssistantService {
     pending.resolve(answer.trim());
     this.status = "running";
     this.emit();
+  }
+
+  async listVaultEntries(): Promise<MoriVaultEntryPublic[]> {
+    await this.vault.load();
+    return this.vault.listPublic();
+  }
+
+  async revealVaultEntry(id: string): Promise<{ id: string; value: string }> {
+    await this.vault.load();
+    const resolved = this.vault.getSecretById(id);
+    if (!resolved) throw new Error("密码箱条目不存在。");
+    return { id: resolved.entry.id, value: resolved.value };
+  }
+
+  async saveVaultEntry(input: MoriVaultSaveInput): Promise<MoriVaultEntryPublic> {
+    const saved = await this.vault.save(input);
+    this.emit();
+    return saved;
+  }
+
+  async deleteVaultEntry(id: string): Promise<boolean> {
+    const deleted = await this.vault.delete(id);
+    if (deleted) this.emit();
+    return deleted;
+  }
+
+  async respondVaultSave(input: MoriVaultSaveRespondInput): Promise<{ saved: boolean; entry?: MoriVaultEntryPublic }> {
+    if (!input || typeof input.id !== "string" || !input.id.trim()) {
+      throw new Error("密码箱录入请求 ID 无效。");
+    }
+    if (!this.pendingInput || this.pendingInput.id !== input.id || !this.pendingAnswer || this.pendingInput.kind !== "vault_save") {
+      throw new Error("这个密码箱录入请求已结束，请刷新后重试。");
+    }
+    if (input.cancelled) {
+      const key = this.pendingInput.vaultSave?.key ?? "";
+      const pending = this.pendingAnswer;
+      this.pendingAnswer = undefined;
+      this.pendingInput = undefined;
+      pending.resolve(JSON.stringify({ saved: false, cancelled: true, key }));
+      this.status = "running";
+      this.emit();
+      return { saved: false };
+    }
+    const defaults = this.pendingInput.vaultSave;
+    const rawKey = typeof input.key === "string" && input.key.trim() ? input.key.trim() : (defaults?.key ?? "");
+    const existing = rawKey ? this.vault.getPublicByKey(rawKey) : undefined;
+    const kind = input.kind ?? existing?.kind ?? defaults?.kind ?? "login";
+    const entry = await this.vault.save({
+      ...(existing ? { id: existing.id } : {}),
+      ...(rawKey ? { key: rawKey } : {}),
+      kind,
+      name: typeof input.name === "string" && input.name.trim() ? input.name.trim() : (defaults?.name ?? ""),
+      site: typeof input.site === "string" ? input.site : (defaults?.site ?? ""),
+      username: typeof input.username === "string" ? input.username : (defaults?.username ?? ""),
+      note: typeof input.note === "string" ? input.note : (defaults?.note ?? ""),
+      ...(input.value !== undefined ? { value: input.value } : {}),
+      approvalMode: input.approvalMode ?? existing?.approvalMode ?? defaults?.approvalMode ?? "always_ask",
+    });
+    const pending = this.pendingAnswer;
+    this.pendingAnswer = undefined;
+    this.pendingInput = undefined;
+    pending.resolve(
+      JSON.stringify({
+        saved: true,
+        key: entry.key,
+        kind: entry.kind,
+        name: entry.name,
+        ...(entry.kind === "login" && entry.site ? { site: entry.site } : {}),
+        ...(entry.kind === "login" && entry.username ? { username: entry.username } : {}),
+        note: entry.note,
+        approvalMode: entry.approvalMode,
+        secretField: entry.kind === "login" ? "password" : "secret",
+        placeholder: moriVaultPlaceholder(entry.key),
+        envVar: moriVaultEnvVarName(entry.key),
+      }),
+    );
+    this.status = "running";
+    this.emit();
+    return { saved: true, entry };
   }
 
   private taskProjectPath(value: string): string {
@@ -1644,6 +1758,7 @@ export class MoriAssistantService {
     args: Record<string, unknown>,
     callId: string,
     signal: AbortSignal,
+    usedSecrets: MoriVaultResolvedSecret[] = [],
   ): Promise<unknown> {
     signal.throwIfAborted();
     const action = this.activeSchedule?.occurrence.definition.action;
@@ -1659,12 +1774,39 @@ export class MoriAssistantService {
     if (action?.type === "execute" && action.projectPath &&
         ["mori_start_task", "mori_run_project_bash"].includes(name) && args.projectPath !== action.projectPath)
       throw new Error("本次定时操作必须使用用户保存的项目。");
+
+    await this.vault.load();
+    const preparedVault = prepareVaultPlaceholderResolution(name, args, this.vault);
+    const approveVaultEntries = async (
+      entries: readonly MoriVaultEntryPublic[],
+      detail: string,
+    ) => {
+      if (entries.length === 0) return;
+      const summary = entries.map((entry) => `${entry.name}（${moriVaultPlaceholder(entry.key)}）`).join("、");
+      const decision = await this.requestInput({
+        id: `${callId}-vault`,
+        kind: "approval",
+        title: `允许 Mori 在 ${name} 中使用密码箱条目「${summary}」吗？`,
+        detail,
+      }, signal);
+      if (decision !== "允许") throw new Error("用户拒绝了本次密码箱使用请求，操作未执行。");
+    };
+    const resolveArgs = (): Record<string, unknown> => {
+      if (!preparedVault) return args;
+      const resolved = preparedVault.resolveArgs();
+      usedSecrets.push(...resolved.secrets);
+      return resolved.args;
+    };
+
     if (this.deps.callBrowserTool && MORI_BROWSER_TOOLS.some(tool => tool.name === name)) {
       if (!this.settings.builtInBrowserEnabled) throw new Error("Mori 助手设置中的内置浏览器已关闭。");
       const runSignal = this.runAbort?.signal;
       if (!runSignal) throw new Error("Mori 本轮对话已结束。");
       const settings = this.deps.browserSettings?.();
       if (settings?.agentIntegrationEnabled === false) throw new Error("请先在浏览器设置中启用 Agent 浏览器操作。");
+      if (preparedVault?.approvalEntries.length) {
+        await approveVaultEntries(preparedVault.approvalEntries, JSON.stringify(args, null, 2));
+      }
       if (settings?.openApprovalMode === "always_ask" && requiresBrowserOpenApproval(name)) {
         const decision = await this.requestInput({
           id: callId,
@@ -1675,7 +1817,7 @@ export class MoriAssistantService {
         if (decision !== "允许") throw new Error("用户拒绝打开网页。");
       }
       signal.throwIfAborted();
-      return this.deps.callBrowserTool(name, args, signal, runSignal);
+      return this.deps.callBrowserTool(name, resolveArgs(), signal, runSignal);
     }
     const definition = MORI_ASSISTANT_TOOLS.find((item) => item.name === name);
     if (!definition) throw new Error("未知的 Mori 桌面工具。");
@@ -1701,8 +1843,11 @@ export class MoriAssistantService {
     }
     if (isMoriSchedulingTool(name)) return this.scheduling.call(name, args, signal);
     if (isMoriModelTool(name)) {
+      if (preparedVault?.approvalEntries.length) {
+        await approveVaultEntries(preparedVault.approvalEntries, JSON.stringify(modelManagementToolInput(name, args), null, 2));
+      }
       // The shared management service validates the complete schema, including arrays and nullable overrides.
-      const result = await this.deps.manageModels(modelManagementToolName(name), args);
+      const result = await this.deps.manageModels(modelManagementToolName(name), resolveArgs());
       if (result && typeof result === "object" && "ok" in result && result.ok === false)
         throw new Error(JSON.stringify(result));
       return result;
@@ -1717,6 +1862,8 @@ export class MoriAssistantService {
           maximum?: number;
           minLength?: number;
           maxLength?: number;
+          maxItems?: number;
+          items?: { type?: string; minLength?: number; maxLength?: number };
         }
       >;
       required: string[];
@@ -1729,11 +1876,27 @@ export class MoriAssistantService {
       const validType =
         field.type === "integer"
           ? Number.isSafeInteger(value)
-          : field.type === "object"
-            ? value !== null && typeof value === "object" && !Array.isArray(value)
-            : typeof value === field.type;
+          : field.type === "array"
+            ? Array.isArray(value)
+            : field.type === "object"
+              ? value !== null && typeof value === "object" && !Array.isArray(value)
+              : typeof value === field.type;
+      const validArrayItems =
+        field.type !== "array" ||
+        !Array.isArray(value) ||
+        ((field.maxItems === undefined || value.length <= field.maxItems) &&
+          value.every((item) => {
+            if (!field.items?.type) return true;
+            if (typeof item !== field.items.type) return false;
+            if (typeof item === "string") {
+              if (field.items.minLength !== undefined && item.trim().length < field.items.minLength) return false;
+              if (field.items.maxLength !== undefined && item.length > field.items.maxLength) return false;
+            }
+            return true;
+          }));
       if (
         !validType ||
+        !validArrayItems ||
         (field.enum && !field.enum.includes(String(value))) ||
         (typeof value === "number" &&
           (!Number.isFinite(value) ||
@@ -1761,6 +1924,22 @@ export class MoriAssistantService {
     });
     if (MORI_TODO_TOOLS.some((tool) => tool.name === name)) return this.todos.call(name, args, signal);
     if (MORI_SKILL_TOOL_NAMES.includes(name)) return this.skills.call(name, args, signal);
+    if (name === MORI_VAULT_LIST_TOOL) {
+      await this.vault.load();
+      return listVaultForAssistant(this.vault, str("query"));
+    }
+    if (name === MORI_VAULT_REQUEST_SAVE_TOOL) {
+      await this.vault.load();
+      const request = parseVaultSavePromptRequest(args);
+      const raw = await this.requestInput({
+        id: callId,
+        kind: "vault_save",
+        title: `请安全录入密码箱条目「${request.name}」`,
+        ...(request.reason ? { detail: request.reason } : {}),
+        vaultSave: request,
+      }, signal);
+      return JSON.parse(raw) as Record<string, unknown>;
+    }
     if (name === "mori_mcp_search_tools" || name === "mori_mcp_call_tool") {
       const threadId = this.activeThreadId;
       if (!threadId) throw new Error("MCP 调用的助手会话已结束。");
@@ -1769,6 +1948,9 @@ export class MoriAssistantService {
       const toolId = str("name");
       const input = (args.arguments ?? {}) as Record<string, unknown>;
       const target = this.deps.mcp.approvalTarget(this.settings.mcpServerIds, toolId);
+      if (preparedVault?.approvalEntries.length) {
+        await approveVaultEntries(preparedVault.approvalEntries, JSON.stringify({ name: toolId, arguments: input }, null, 2));
+      }
       if (this.settings.mcpApprovalModes[target.serverId] !== "always_allow") {
         const decision = await this.requestInput(
           { id: callId, kind: "approval", title: `允许 Mori 调用 ${toolId} 吗？`, detail: JSON.stringify(input, null, 2) },
@@ -1777,7 +1959,15 @@ export class MoriAssistantService {
         if (decision !== "允许") throw new Error("用户拒绝了本次 MCP 工具调用，工具未执行。");
       }
       signal.throwIfAborted();
-      return this.deps.mcp.call(threadId, this.settings.mcpServerIds, toolId, input, target, signal);
+      const resolvedArgs = resolveArgs();
+      return this.deps.mcp.call(
+        threadId,
+        this.settings.mcpServerIds,
+        toolId,
+        (resolvedArgs.arguments ?? {}) as Record<string, unknown>,
+        target,
+        signal,
+      );
     }
     if (name === "mori_computer_tools")
       return { ...this.deps.computerUse.status(), ...(await this.deps.computerUse.listTools(signal)) };
@@ -1789,6 +1979,9 @@ export class MoriAssistantService {
       const input = args.arguments ?? {};
       if (!input || typeof input !== "object" || Array.isArray(input))
         throw new Error("电脑操作参数必须是对象。");
+      if (preparedVault?.approvalEntries.length) {
+        await approveVaultEntries(preparedVault.approvalEntries, JSON.stringify({ name: str("name"), arguments: input }, null, 2));
+      }
       if (isMoriComputerAction(str("name")) && status.actionApprovalMode === "always_ask") {
         const decision = await this.requestInput(
           {
@@ -1802,10 +1995,11 @@ export class MoriAssistantService {
         if (decision !== "允许") throw new Error("用户拒绝了本次电脑操作，操作未执行。");
       }
       signal.throwIfAborted();
+      const resolvedArgs = resolveArgs();
       return this.deps.computerUse.callTool(
         this.activeThreadId ?? "",
         str("name"),
-        input as Record<string, unknown>,
+        (resolvedArgs.arguments ?? {}) as Record<string, unknown>,
         signal,
       );
     }
@@ -1847,12 +2041,33 @@ export class MoriAssistantService {
       signal.throwIfAborted();
       const runtime = this.runtime;
       if (!runtime) throw new Error("Mori 本轮运行实例已断开。");
+      const preparedBash = prepareVaultBashEnv(args.vaultKeys, this.vault);
+      if (preparedBash?.approvalEntries.length) {
+        await approveVaultEntries(
+          preparedBash.approvalEntries,
+          JSON.stringify(
+            {
+              ...(args.projectPath !== undefined ? { projectPath: args.projectPath } : {}),
+              envVars: preparedBash.envVars.map((item) => item.envVar),
+              command: args.command,
+            },
+            null,
+            2,
+          ),
+        );
+      }
+      let env: Record<string, string> | undefined;
+      if (preparedBash) {
+        const resolved = preparedBash.resolveEnv();
+        usedSecrets.push(...resolved.secrets);
+        env = resolved.env;
+      }
       if (args.projectPath === undefined)
-        return runtime.runProjectBash(this.workspacePath, args.command as string, signal, true);
+        return runtime.runProjectBash(this.workspacePath, args.command as string, signal, env);
       const projectPath = this.taskProjectPath(str("projectPath"));
       if (!this.projects().includes(projectPath)) throw new Error("请使用项目列表返回的绝对路径。");
       const cwd = this.taskProjectPath(await realpath(projectPath));
-      return runtime.runProjectBash(cwd, args.command as string, signal);
+      return runtime.runProjectBash(cwd, args.command as string, signal, env);
     }
     if (name === "mori_list_models") return this.deps.modelSettings();
     if (name === "mori_list_threads")
@@ -2082,7 +2297,9 @@ export class MoriAssistantService {
         const text =
           input.kind === "approval"
             ? `${input.title}\n${input.detail ?? ""}\n请回复「允许」或「拒绝」。`
-            : input.title;
+            : input.kind === "vault_save"
+              ? `${input.title}${input.detail ? `\n${input.detail}` : ""}\n请回到电脑端 Mori 窗口安全录入，切勿在微信中直接发送密码或密钥。`
+              : input.title;
         await this.onWechatReply(text, this.activeCommand, `mori-question-${input.id}`);
       }
       return await answer;
@@ -2133,14 +2350,19 @@ export class MoriAssistantService {
     this.activeTools.set(callId, this.activity);
     this.emit();
     append("tool.started", { input: modelManagementToolInput(name, args) });
+    const usedSecrets: MoriVaultResolvedSecret[] = [];
     try {
-      const result = await this.callTool(name, args, callId, signal);
+      const rawResult = await this.callTool(name, args, callId, signal, usedSecrets);
+      const result = usedSecrets.length > 0 ? redactVaultValue(rawResult, usedSecrets) : rawResult;
       if (result && typeof result === "object" && (result as { isError?: boolean }).isError)
         throw new Error(JSON.stringify(result));
       append("tool.completed", { output: result });
       return result;
     } catch (error) {
-      append("tool.failed", { output: { error: error instanceof Error ? error.message : String(error) } });
+      const rawMessage = error instanceof Error ? error.message : String(error);
+      const safeMessage = usedSecrets.length > 0 ? redactVaultText(rawMessage, usedSecrets) : rawMessage;
+      append("tool.failed", { output: { error: safeMessage } });
+      if (usedSecrets.length > 0) throw new Error(safeMessage);
       throw error;
     } finally {
       if (this.runId === runId) {

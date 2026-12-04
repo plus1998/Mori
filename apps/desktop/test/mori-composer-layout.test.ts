@@ -51,3 +51,50 @@ test("the desktop pet window reuses the floating conversation shell", () => {
   expect(app).toContain('<MoriAssistantSurface mode="panel" />');
   expect(mori).toContain("moriAssistantToggleFloating()");
 });
+
+test("Mori model trigger shows only model and thinking effort inline and keeps account in hover tooltip", () => {
+  const mori = source("MoriAssistant.tsx");
+  const picker = source("ComposerMainModelPicker.tsx");
+  expect(mori).not.toContain("showAccountInTrigger");
+  expect(picker).not.toContain("composer-model-account-badge");
+  expect(picker).toMatch(/const hoverDetails = \[providerName, accountName/);
+  expect(picker).toContain("<ComposerHoverTooltip content={hoverDetails}");
+});
+
+test("Mori settings locks page shell and scrolls only the active tab content", () => {
+  const mori = source("MoriAssistant.tsx");
+  const app = source("App.tsx");
+  const css = source("mori-assistant.css");
+  const styles = source("styles.css");
+  expect(app).toContain('settingsSection === "moriAssistant" ? "settings-main is-fixed-shell" : "settings-main"');
+  expect(app).toContain('"settings-content is-wide is-fixed-shell"');
+  expect(mori).toContain('className="mori-toggle mori-header-enable"');
+  expect(mori).toContain('className="mori-settings-layout"');
+  expect(mori).toContain('className="mori-settings-pane"');
+  expect(mori).toContain('className="mori-settings-pane-scroll"');
+  expect(styles).toMatch(/\.settings-main\.is-fixed-shell\s*\{[^}]*overflow:\s*hidden;/s);
+  expect(css).toMatch(/\.mori-settings\s*\{[^}]*overflow:\s*hidden;/s);
+  expect(css).toMatch(/\.mori-settings-layout\s*\{[^}]*grid-template-columns:\s*164px minmax\(0, 1fr\)/s);
+  expect(css).toMatch(/\.mori-settings-tabs\s*\{[^}]*flex-direction:\s*column;/s);
+  expect(css).toMatch(/\.mori-settings-pane-scroll\s*\{[^}]*overflow-y:\s*auto;/s);
+  expect(css).toMatch(/\.mori-embedded-settings-body\s*\{[^}]*overflow:\s*hidden;/s);
+  expect(css).toMatch(/@container mori-settings \(max-width: 580px\)/);
+});
+
+test("Mori skills search input overrides SettingsInput base padding to clear the search icon", () => {
+  const css = source("mori-assistant.css");
+  expect(css).toMatch(
+    /\.mori-skills-search-box\s+\.settings-ui-input\.mori-skills-search-input\s*\{[^}]*padding-left:\s*34px;[^}]*padding-right:\s*32px;/s,
+  );
+});
+
+test("Mori skills uses a two-column card grid without altering Vault list rows", () => {
+  const skills = source("MoriSkillsSettings.tsx");
+  const css = source("mori-assistant.css");
+  expect(skills).toContain('className="mori-skills-grid"');
+  expect(skills).toContain("mori-skill-card-header");
+  expect(skills).toContain("mori-skill-card-footer");
+  expect(css).toMatch(/\.mori-skills-grid\s*\{[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/s);
+  expect(css).toMatch(/@container mori-skills \(max-width: 460px\)/);
+  expect(css).toContain(".mori-skills-list {");
+});

@@ -99,7 +99,7 @@ export interface ThreadUsageSummary {
 export interface WorkspaceFloatingCardsProps {
   moriBrowser?: {
     open: boolean;
-    onToggle: () => void;
+    onToggle?: () => void;
     sessionControlsRef: (element: HTMLDivElement | null) => void;
   };
   worktreeControl?: ReactNode;
@@ -957,7 +957,7 @@ export function WorkspaceFloatingCards({
     return (
       <section className="workspace-floating-cards" aria-label={t("app.workspacePanel")}>
         <div className="workspace-floating-cards-sections mori-cards-sections">
-          <div className="workspace-panel-section">
+          {moriBrowser.onToggle ? <div className="workspace-panel-section">
             <button type="button" className="workspace-resource-row workspace-mori-card-action"
               aria-expanded={moriBrowser.open}
               aria-controls={moriBrowser.open ? "task-panel" : undefined}
@@ -965,7 +965,7 @@ export function WorkspaceFloatingCards({
               <span className="workspace-resource-row-icon" aria-hidden><Globe size={16} /></span>
               <OverflowFadeText className="workspace-resource-row-title">{label}</OverflowFadeText>
             </button>
-          </div>
+          </div> : null}
           <div className="workspace-panel-section" ref={moriBrowser.sessionControlsRef} />
         </div>
       </section>
