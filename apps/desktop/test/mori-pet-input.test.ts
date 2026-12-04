@@ -1,6 +1,13 @@
 import { afterEach, expect, mock, test } from "bun:test";
 import { EventEmitter } from "node:events";
-import { DEFAULT_MORI_ASSISTANT_SETTINGS, MORI_ASSISTANT_CHANNELS } from "../src/shared/mori-assistant";
+import {
+  DEFAULT_MORI_ASSISTANT_SETTINGS,
+  EGO_LITE_GUIDE_URL,
+  MORI_ASSISTANT_CHANNELS,
+} from "../src/shared/mori-assistant";
+
+type WindowOpenHandler = (details: { url: string }) => { action: string };
+const openedExternal: string[] = [];
 
 let registeredShortcut: (() => void) | undefined;
 let workArea = { x: 0, y: 0, width: 1920, height: 1080 };
@@ -10,9 +17,14 @@ let cursorReads = 0;
 const powerMonitor = Object.assign(new EventEmitter(), { getSystemIdleTime: () => idleSeconds });
 class PetWindow extends EventEmitter {
   messages: Array<{ channel: string; value: unknown }> = [];
+  // Each window installs its own handler with its own `mode` closed over, so the
+  // handler is kept per instance instead of in a shared slot the last window wins.
+  windowOpenHandler: WindowOpenHandler | undefined;
   webContents = Object.assign(new EventEmitter(), {
     id: 42,
-    setWindowOpenHandler() {},
+    setWindowOpenHandler: (handler: WindowOpenHandler) => {
+      this.windowOpenHandler = handler;
+    },
     send: (channel: string, value: unknown) => this.messages.push({ channel, value }),
   });
   options: Record<string, unknown>;
@@ -97,11 +109,17 @@ mock.module("electron", () => ({
     getPrimaryDisplay: () => ({ workArea }),
     getDisplayNearestPoint: () => ({ workArea }),
   },
+  shell: {
+    openExternal: async (url: string) => {
+      openedExternal.push(url);
+    },
+  },
 }));
 const { MoriAssistantWindows } = await import("../src/main/mori-assistant-windows");
 const instances: InstanceType<typeof MoriAssistantWindows>[] = [];
 afterEach(() => {
   for (const instance of instances.splice(0)) instance.close();
+  openedExternal.length = 0;
 });
 async function setup(idle = 0, showMain = async () => {}) {
   cursor = { x: 0, y: 0 };
@@ -281,4 +299,28 @@ test("idle pets pause animation and reduce cursor polling; screen lock stops it 
   windows.close();
   expect(powerMonitor.listenerCount("lock-screen")).toBe(0);
   expect(powerMonitor.listenerCount("resume")).toBe(0);
+});
+
+test("the panel opens the Ego Lite guide outside the app and denies everything else", async () => {
+  const { windows } = await setup();
+  await windows.showPanel();
+  const panel = getPanel(windows);
+  const ball = (windows as unknown as { ball: PetWindow }).ball;
+  expect(panel.windowOpenHandler).toBeDefined();
+  expect(ball.windowOpenHandler).toBeDefined();
+
+  // The guide URL is the one window the panel is allowed to hand to the browser.
+  expect(panel.windowOpenHandler?.({ url: EGO_LITE_GUIDE_URL })).toEqual({ action: "deny" });
+  await Bun.sleep(0);
+  expect(openedExternal).toEqual([EGO_LITE_GUIDE_URL]);
+
+  // Every other target stays denied and never reaches the outside world.
+  expect(panel.windowOpenHandler?.({ url: "https://example.test/elsewhere" })).toEqual({ action: "deny" });
+  await Bun.sleep(0);
+  expect(openedExternal).toEqual([EGO_LITE_GUIDE_URL]);
+
+  // The pet window shares the handler but not the mode, so it opens nothing.
+  expect(ball.windowOpenHandler?.({ url: EGO_LITE_GUIDE_URL })).toEqual({ action: "deny" });
+  await Bun.sleep(0);
+  expect(openedExternal).toEqual([EGO_LITE_GUIDE_URL]);
 });
