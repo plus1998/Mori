@@ -655,15 +655,16 @@ test("Antigravity end_turn with zero-output ⚠ error is unstarted; ordinary ⚠
   });
 });
 
-test("Antigravity executor Bad Gateway ends the run as failed even when ACP returns end_turn", () => {
+test.each([
+  'agent executor error: generating and executing: request failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse": Bad Gateway',
+  "There was a network issue connecting to the server, please try again.",
+])("Antigravity reports %s as failed even when ACP returns end_turn", (error) => {
   const ctx = {
     ...CTX,
     acpAgentId: "antigravity" as const,
     agentMessageText: { value: "" },
     turnProgress: { tools: false, thoughts: false },
   };
-  const error =
-    'agent executor error: generating and executing: request failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse": Bad Gateway';
   mapAcpSessionUpdate(
     {
       sessionId: "sess_agy",

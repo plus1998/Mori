@@ -13904,7 +13904,7 @@ function acpRuntimeOrchestrationDeps(): import("./acp-runtime-run").AcpRuntimeOr
         threadId,
         "thread.event",
         delayMs
-          ? `Antigravity 上游返回 404，将在 ${delayMs / 1000} 秒后自动重试（${attempt}/${maxAttempts - 1}）…`
+          ? `Antigravity 请求中断，将在 ${delayMs / 1000} 秒后自动重试（${attempt}/${maxAttempts - 1}）…`
           : `上游连接中断，正在自动重试（${attempt}/${maxAttempts - 1}）…`,
         "system",
         false,

@@ -17,6 +17,7 @@ import { submitClarification } from "../src/main/clarification-bridge";
 
 const KEEPALIVE_ERROR = "Error: RetriableError: [internal] HTTP/2 keepalive ping timed out after 5000ms";
 const AGY_NOT_FOUND = "NOT_FOUND (code 404): Requested entity was not found.";
+const AGY_NETWORK_ISSUE = "There was a network issue connecting to the server, please try again.";
 
 /** Unstarted retriable failure result (the keepalive ping timeout case). */
 const retriableUnstarted: RequestAttemptResult = {
@@ -374,10 +375,10 @@ test("a durable command dispatch never issues an ACP automatic retry", async () 
   expect((driver as unknown as { state: { runs: number } }).state.runs).toBe(1);
 });
 
-test("AGY continues in the same session after 15 seconds and can retry again on a later turn", async () => {
+test.each([AGY_NOT_FOUND, AGY_NETWORK_ISSUE])("AGY continues in the same session after 15 seconds for %s", async (error) => {
   jest.useFakeTimers();
   try {
-    const failure = { status: "failed", error: AGY_NOT_FOUND } as const;
+    const failure = { status: "failed", error } as const;
     const driver = makeFakeDriver([failure, { status: "completed" }, failure, { status: "completed" }]);
     const run = mock(driver.run.bind(driver));
     driver.run = run;
@@ -424,7 +425,7 @@ test("AGY continues in the same session after 15 seconds and can retry again on 
     }
     expect(dispatch.mock.calls.map(args => args[5])).toEqual([request.runtimeDispatch, undefined, undefined, undefined]);
     expect(calls.retryIndices).toEqual([0, 1, 0, 1]);
-    const notice = { threadId: input.thread.id, attempt: 1, maxAttempts: 2, reason: AGY_NOT_FOUND, delayMs: 15_000 };
+    const notice = { threadId: input.thread.id, attempt: 1, maxAttempts: 2, reason: error, delayMs: 15_000 };
     expect(calls.notify).toEqual([notice, notice]);
     expect(calls.decision).toEqual({ kind: "completed" });
   } finally {
@@ -432,12 +433,17 @@ test("AGY continues in the same session after 15 seconds and can retry again on 
   }
 });
 
-test.each([false, true])("AGY does not retry a second 404 or send after cancellation (cancelled: %s)", async (cancelled) => {
+test.each([
+  [AGY_NOT_FOUND, false],
+  [AGY_NOT_FOUND, true],
+  [AGY_NETWORK_ISSUE, false],
+  [AGY_NETWORK_ISSUE, true],
+] as const)("AGY limits retries for %s (cancelled: %s)", async (error, cancelled) => {
   jest.useFakeTimers();
   try {
     const driver = makeFakeDriver([
-      { status: "failed", error: AGY_NOT_FOUND },
-      { status: "failed", error: AGY_NOT_FOUND, unstarted: true },
+      { status: "failed", error },
+      { status: "failed", error, unstarted: true },
     ]);
     const calls: Calls = { runOnce: 0, retryIndices: [], notify: [], markInterrupted: [], discard: undefined, decision: undefined };
     const deps = makeDeps(calls, driver);
@@ -465,7 +471,7 @@ test.each([false, true])("AGY does not retry a second 404 or send after cancella
     await running;
     expect(calls.runOnce).toBe(cancelled ? 1 : 2);
     expect(calls.notify).toHaveLength(1);
-    expect(calls.markInterrupted).toEqual(cancelled ? [] : [AGY_NOT_FOUND]);
+    expect(calls.markInterrupted).toEqual(cancelled ? [] : [error]);
     expect(calls.discard).toBeUndefined();
     expect(calls.decision).toEqual(cancelled ? { kind: "cancelled", reason: "cancelled by user" } : undefined);
     expect(acpThreadHasInFlightTurn(input.thread.id)).toBe(false);
@@ -476,8 +482,9 @@ test.each([false, true])("AGY does not retry a second 404 or send after cancella
 
 test.each([
   ["cursor", AGY_NOT_FOUND],
+  ["cursor", AGY_NETWORK_ISSUE],
   ["antigravity", "NOT_FOUND (code 404): Another resource was not found."],
-] as const)("ACP does not schedule the AGY 404 recovery for %s reporting %s", async (acpAgentId, error) => {
+] as const)("ACP does not schedule AGY recovery for %s reporting %s", async (acpAgentId, error) => {
   const driver = makeFakeDriver([{ status: "failed", error }]);
   const calls: Calls = { runOnce: 0, retryIndices: [], notify: [], markInterrupted: [], discard: undefined, decision: undefined };
   const deps = makeDeps(calls, driver);

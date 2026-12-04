@@ -12,6 +12,7 @@ import {
   type AgentEvent,
   isAcpProviderExhaustionMessage,
   isAntigravityIndividualQuotaError,
+  isAntigravityNetworkIssueError,
   killTrackedCursorAcpProcesses,
 } from "@eco/runtime";
 import type { AcpAgentId, CoreKind } from "@eco/runtime/core-runtime";
@@ -478,7 +479,7 @@ export async function startAcpThreadRunWithDriver(
         !controller.signal.aborted &&
         !result.aborted &&
         !result.incomplete &&
-        result.reason.trim() === ANTIGRAVITY_NOT_FOUND
+        (result.reason.trim() === ANTIGRAVITY_NOT_FOUND || isAntigravityNetworkIssueError(result.reason))
       ) {
         const session = deps.getThreadCoreSession(input.thread.id);
         if (session?.coreKind !== "acp" || session.cwd !== cwd || !session.externalSessionId.trim()) {

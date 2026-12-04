@@ -74,13 +74,19 @@ export function isAntigravityIndividualQuotaError(error: string): boolean {
   return /^Individual quota reached\.(?:\s|$)/.test(error.trim());
 }
 
+export function isAntigravityNetworkIssueError(error: string): boolean {
+  return error.trim() === "There was a network issue connecting to the server, please try again.";
+}
+
 export function isAntigravityErrorMessage(message: string): boolean {
   const trimmed = message.trim();
   if (trimmed.includes("\n") || !ANTIGRAVITY_WARNING_PREFIX_RE.test(trimmed)) {
     return false;
   }
   const error = stripAntigravityWarningPrefix(trimmed);
-  return ANTIGRAVITY_ERROR_RE.test(error) || isAntigravityIndividualQuotaError(error);
+  return ANTIGRAVITY_ERROR_RE.test(error) ||
+    isAntigravityIndividualQuotaError(error) ||
+    isAntigravityNetworkIssueError(error);
 }
 
 function stripAntigravityWarningPrefix(message: string): string {
