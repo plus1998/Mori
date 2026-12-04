@@ -8,7 +8,7 @@
   z-index: 2;
   pointer-events: none;
   will-change: transform;
-  border-radius: 8px;
+  border-radius: 999px;
   background: var(--terminal-bg);
   box-shadow: 0 1px 6px #0003;
 }

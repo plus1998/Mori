@@ -3986,7 +3986,7 @@ button.sidebar-settings-meta {
   min-width: 0;
   max-width: 200px;
   height: 28px;
-  border-radius: var(--radius-control);
+  border-radius: 999px;
   background: transparent;
   transition: background-color 0.15s ease;
 }
@@ -4002,9 +4002,9 @@ button.sidebar-settings-meta {
   min-width: 0;
   flex: 1 1 auto;
   height: 100%;
-  padding: 0 2px 0 10px;
+  padding: 0 2px 0 12px;
   border: 0;
-  border-radius: var(--radius-control);
+  border-radius: 999px;
   background: transparent;
   color: var(--terminal-muted);
   font-size: 12px;
@@ -4075,9 +4075,12 @@ button.sidebar-settings-meta {
   height: 28px;
   padding: 0;
   border: 0;
-  border-radius: 8px;
+  border-radius: 50%;
   background: transparent;
   color: var(--terminal-muted);
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease;
 }
 
 .terminal-panel-tab-add:hover {
@@ -37916,9 +37919,9 @@ html[data-platform="win32"] .codex-main-pane.is-task-panel-open:not(.has-panel-c
   max-width: 180px;
   height: 28px;
   box-sizing: border-box;
-  padding: 0 10px;
+  padding: 0 12px;
   border: 0;
-  border-radius: 8px;
+  border-radius: 999px;
   background: transparent;
   color: var(--terminal-muted);
   font-size: 13px;
@@ -37994,8 +37997,8 @@ html[data-platform="win32"] .codex-main-pane.is-task-panel-open:not(.has-panel-c
 .subagent-task-panel-tab-shell.is-loading::after {
   content: "";
   position: absolute;
-  left: 10px;
-  right: 10px;
+  left: 14px;
+  right: 14px;
   bottom: 0;
   height: 2px;
   border-radius: 1px;
@@ -38045,10 +38048,21 @@ html[data-platform="win32"] .codex-main-pane.is-task-panel-open:not(.has-panel-c
   height: 28px;
   padding: 0;
   border: 0;
-  border-radius: 8px;
+  border-radius: 50%;
   background: transparent;
   color: var(--terminal-muted);
   opacity: 0.78;
+  cursor: pointer;
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease,
+    opacity 0.15s ease;
+}
+
+.subagent-task-panel-tab-add:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--terminal-fg) 7%, transparent);
+  color: var(--terminal-fg);
+  opacity: 1;
 }
 
 .subagent-task-panel-tab-add:disabled {
@@ -38061,14 +38075,14 @@ html[data-platform="win32"] .codex-main-pane.is-task-panel-open:not(.has-panel-c
   justify-content: center;
   flex: 0 0 auto;
   position: absolute;
-  top: 2px;
+  top: 3px;
   right: 3px;
   z-index: 1;
   width: 22px;
   height: 22px;
   padding: 0;
   border: 0;
-  border-radius: 7px;
+  border-radius: 50%;
   background: transparent;
   color: var(--terminal-muted);
   cursor: pointer;
