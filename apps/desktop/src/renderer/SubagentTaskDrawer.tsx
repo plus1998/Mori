@@ -20,11 +20,13 @@ import {
   ListChecks,
   LoaderCircle,
   Plus,
+  Server,
   Square,
+  SquareTerminal,
   Terminal,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   browserTaskTabId,
@@ -88,7 +90,10 @@ import {
   type TaskPanelActiveTab,
   type TaskPanelHomeTool,
   isNewTaskPanelTabId,
+  parseTerminalTaskTabId,
+  terminalTaskTabId,
 } from "./task-panel-tabs";
+import type { TerminalTabRecord } from "./terminal-panel-storage";
 import "./subagent-task-drawer-home.css";
 
 export {
@@ -664,6 +669,9 @@ export function SubagentTaskDrawer({
   onSshBookmarksChange,
   centerServerSyncVisible,
   onSyncDomain,
+  terminalTabs,
+  terminalPanel,
+  onSelectTerminalTab,
 }: {
   open: boolean;
   /**
@@ -742,6 +750,14 @@ export function SubagentTaskDrawer({
     domain: CenterServerSyncDomain,
     mode: "pull" | "push",
   ) => Promise<CenterServerSyncDomainResult>;
+  /**
+   * Individual interactive terminal tabs for the side-panel placement. Each
+   * terminal session renders as its own top-level task-panel tab rather than a
+   * nested tab strip inside a single terminal tab.
+   */
+  terminalTabs?: readonly TerminalTabRecord[] | undefined;
+  terminalPanel?: ReactNode;
+  onSelectTerminalTab?: (tabId: string) => void;
 }) {
   const { t } = useTranslation();
   const storedBrowserInstances = useBrowserTaskInstances();
@@ -754,6 +770,19 @@ export function SubagentTaskDrawer({
   const terminalTasksSelected = activeTab === TASK_PANEL_BACKGROUND_TERMINAL_TAB_ID;
   const sshBookmarksSelected = activeTab === TASK_PANEL_SSH_BOOKMARKS_TAB_ID;
   const startupScriptsSelected = activeTab === TASK_PANEL_STARTUP_SCRIPTS_TAB_ID;
+  const activeTerminalTabId = parseTerminalTaskTabId(String(activeTab));
+  const openTerminalTabs =
+    browserOnly || !terminalTabs
+      ? []
+      : openTabIds
+          .map((tabId) => parseTerminalTaskTabId(String(tabId)))
+          .filter((id): id is string => Boolean(id))
+          .map((id) => terminalTabs.find((tab) => tab.id === id))
+          .filter((tab): tab is TerminalTabRecord => Boolean(tab));
+  const terminalTabSelected = Boolean(
+    activeTerminalTabId && openTerminalTabs.some((tab) => tab.id === activeTerminalTabId),
+  );
+  const hasOpenTerminalTabs = openTerminalTabs.length > 0;
   const activeBrowserId = parseBrowserTaskTabId(String(activeTab));
   const browserSelected = Boolean(activeBrowserId);
   const newTabIds = openTabIds.filter(isNewTaskPanelTabId);
@@ -820,6 +849,7 @@ export function SubagentTaskDrawer({
     !terminalTasksSelected &&
     !sshBookmarksSelected &&
     !startupScriptsSelected &&
+    !terminalTabSelected &&
     activeTab !== TASK_PANEL_IMAGE_GENERATION_TAB_ID &&
     activeTab !== TASK_PANEL_SPEECH_GENERATION_TAB_ID &&
     !browserSelected &&
@@ -1202,6 +1232,42 @@ export function SubagentTaskDrawer({
               </span>
             );
           })}
+          {openTerminalTabs.map((tab) => {
+            const taskTabId = terminalTaskTabId(tab.id);
+            const isActive = activeTab === taskTabId;
+            const isSsh = tab.kind === "ssh";
+            return (
+              <span
+                key={taskTabId}
+                data-task-panel-tab-id={taskTabId}
+                className={`subagent-task-panel-tab-shell${isActive ? " is-active" : ""}`}
+              >
+                <button
+                  type="button"
+                  className={`subagent-task-panel-tab subagent-task-panel-tab--terminal${isActive ? " is-active" : ""}`}
+                  role="tab"
+                  aria-selected={isActive}
+                  aria-controls={`terminal-panel-tab-${tab.id}`}
+                  title={
+                    isSsh && tab.endpoint ? `${tab.label} · ${tab.endpoint}` : `${tab.label} · ${workspacePath}`
+                  }
+                  onClick={() => onSelectTerminalTab?.(tab.id)}
+                >
+                  {isSsh ? <Server size={15} aria-hidden /> : <SquareTerminal size={15} aria-hidden />}
+                  <span>{tab.label}</span>
+                </button>
+                <button
+                  type="button"
+                  className="subagent-task-panel-tab-close"
+                  aria-label={t("task.closeTab", { label: tab.label })}
+                  title={t("task.closeTabTitle")}
+                  onClick={() => onCloseTab(taskTabId)}
+                >
+                  <X size={13} aria-hidden />
+                </button>
+              </span>
+            );
+          })}
           {terminalTasksOpen ? (
             <span
               data-task-panel-tab-id={TASK_PANEL_BACKGROUND_TERMINAL_TAB_ID}
@@ -1350,6 +1416,14 @@ export function SubagentTaskDrawer({
             />
           </div>
         ))}
+        {hasOpenTerminalTabs ? (
+          <div
+            className={`subagent-task-panel-tab-pane subagent-task-panel-tab-pane--terminal ${terminalTabSelected ? "is-active" : "is-inactive"}`}
+            hidden={!terminalTabSelected}
+          >
+            {terminalPanel}
+          </div>
+        ) : null}
         {newTabIds.map((tabId) => (
           <div
             key={tabId}

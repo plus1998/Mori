@@ -2,11 +2,14 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import {
   createProjectTerminalState,
   createTerminalTab,
+  ensureProjectTerminalOpen,
+  ensureTerminalTabForSession,
   nextTerminalTabLabel,
   type ProjectTerminalState,
   readTerminalWorkspaceState,
   resolveTerminalTabForInjectedSession,
   saveTerminalWorkspaceState,
+  terminalTabIdForSession,
 } from "../src/renderer/terminal-panel-storage";
 import { withTestLanguage } from "./support/test-language";
 
@@ -156,6 +159,126 @@ test("an injected SSH session gets its own labelled tab instead of an idle one",
     endpoint: "root@prod.example.com",
   });
   expect(second.state.tabs.at(-1)?.label).toBe("Prod 2");
+});
+
+test("opening a running session without a known tab creates the restored tab", () => {
+  const state = ensureTerminalTabForSession(undefined, "eco-coding", { sessionId: "session-1" });
+  const tabId = terminalTabIdForSession("session-1");
+  expect(state.open).toBe(true);
+  expect(state.tabs).toHaveLength(1);
+  expect(state.tabs[0]?.id).toBe(tabId);
+  expect(state.tabs[0]?.label).toBe("eco-coding");
+  expect(state.tabs[0]?.kind).toBe("local");
+  expect(state.activeTabId).toBe(tabId);
+
+  // No existing state and no session label: falls back to the locale terminal name.
+  const fallback = ensureTerminalTabForSession(undefined, " ", { sessionId: "session-2" });
+  expect(fallback.tabs[0]?.label).toBe("Terminal");
+});
+
+test("ensureProjectTerminalOpen reopens a live stack and falls back to stored height", () => {
+  const existing = createProjectTerminalState("eco", false);
+
+  // A collapsed stack with live sessions reopens as-is.
+  const reopened = ensureProjectTerminalOpen({
+    existing,
+    stored: undefined,
+    hasLiveSessions: true,
+    label: "eco",
+  });
+  expect(reopened.open).toBe(true);
+  expect(reopened.tabs).toHaveLength(1);
+  expect(reopened.tabs[0]?.id).toBe(existing.tabs[0]?.id);
+
+  // Without live sessions a fresh stack is created; the existing height wins,
+  // then the stored (previous-run) height, then the default.
+  const keptHeight = ensureProjectTerminalOpen({
+    existing,
+    stored: { ...createProjectTerminalState("eco"), height: 320 },
+    hasLiveSessions: false,
+    label: "项目",
+  });
+  expect(keptHeight.height).toBe(existing.height);
+  expect(keptHeight.tabs[0]?.id).not.toBe(existing.tabs[0]?.id);
+
+  const stored: ProjectTerminalState = { ...createProjectTerminalState("eco"), height: 320 };
+  const created = ensureProjectTerminalOpen({
+    existing: undefined,
+    stored,
+    hasLiveSessions: false,
+    label: "项目",
+  });
+  expect(created.open).toBe(true);
+  expect(created.height).toBe(320);
+  expect(created.tabs).toHaveLength(1);
+  expect(created.tabs[0]?.label).toBe("项目");
+
+  // No state at all: created from the workspace label.
+  const fresh = ensureProjectTerminalOpen({
+    existing: undefined,
+    stored: undefined,
+    hasLiveSessions: false,
+    label: "eco",
+  });
+  expect(fresh.open).toBe(true);
+  expect(fresh.tabs).toHaveLength(1);
+});
+
+test("opening a running session reuses its cached tab and activates it", () => {
+  const cached = createTerminalTab("AI", "ssh", "gareth@192.168.31.1");
+  const idle = createTerminalTab("eco");
+  const base: ProjectTerminalState = {
+    open: false,
+    height: 240,
+    tabs: [idle],
+    activeTabId: idle.id,
+  };
+
+  const state = ensureTerminalTabForSession(base, "eco-coding", {
+    sessionId: "session-ssh",
+    tabId: cached.id,
+    kind: "ssh",
+    label: "AI",
+    endpoint: "gareth@192.168.31.1",
+  });
+
+  // The cached tab is not in the state yet: it joins the tabs and becomes active.
+  expect(state.open).toBe(true);
+  expect(state.height).toBe(240);
+  expect(state.tabs).toHaveLength(2);
+  expect(state.tabs[1]?.id).toBe(cached.id);
+  expect(state.tabs[1]?.kind).toBe("ssh");
+  expect(state.tabs[1]?.endpoint).toBe("gareth@192.168.31.1");
+  expect(state.activeTabId).toBe(cached.id);
+  expect(idle.id).not.toBe(state.activeTabId);
+
+  // Re-opening the same session with the same cached tab is idempotent: no duplicate.
+  const again = ensureTerminalTabForSession(state, "eco-coding", {
+    sessionId: "session-ssh",
+    tabId: cached.id,
+  });
+  expect(again.tabs).toHaveLength(2);
+  expect(again.activeTabId).toBe(cached.id);
+});
+
+test("opening a running session keeps an existing tab bound to it", () => {
+  const bound = createTerminalTab("AI", "ssh", "gareth@host");
+  const other = createTerminalTab("eco");
+  const base: ProjectTerminalState = {
+    open: false,
+    height: 280,
+    tabs: [bound, other],
+    activeTabId: other.id,
+  };
+
+  const state = ensureTerminalTabForSession(base, "eco-coding", {
+    sessionId: "session-ssh",
+    tabId: bound.id,
+  });
+
+  expect(state.tabs).toHaveLength(2);
+  expect(state.activeTabId).toBe(bound.id);
+  expect(state.open).toBe(true);
 });
 
 test("uses the active locale for empty and restored terminal labels", () => {

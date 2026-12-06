@@ -1,5 +1,7 @@
+import { PanelBottom, PanelRight } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
+import type { TerminalPlacement } from "./terminal-placement-preferences";
 import type { AppTheme } from "./theme";
 import { SettingsGroup, SettingsRow } from "./components/SettingsRow";
 import {
@@ -15,6 +17,8 @@ interface GeneralSettingsPanelProps {
   onThemeChange: (theme: AppTheme) => void;
   typography: TypographyPreferences;
   onTypographyChange: (preferences: TypographyPreferences) => void;
+  terminalPlacement: TerminalPlacement;
+  onTerminalPlacementChange: (placement: TerminalPlacement) => void;
 }
 
 interface FontSizeControlProps {
@@ -102,6 +106,8 @@ export function GeneralSettingsPanel({
   onThemeChange,
   typography,
   onTypographyChange,
+  terminalPlacement,
+  onTerminalPlacementChange,
 }: GeneralSettingsPanelProps) {
   const { t } = useTranslation();
   const themeOptions = [
@@ -110,6 +116,19 @@ export function GeneralSettingsPanel({
     { id: "dark" as const, label: t("settings.theme.dark") },
   ];
   const themeGroup = useId();
+  const placementGroup = useId();
+  const placementOptions = [
+    {
+      id: "bottom" as const,
+      label: t("settings.terminalPlacementBottom"),
+      Icon: PanelBottom,
+    },
+    {
+      id: "side" as const,
+      label: t("settings.terminalPlacementSide"),
+      Icon: PanelRight,
+    },
+  ];
 
   return (
     <div className="appearance-settings settings-form-page">
@@ -173,6 +192,41 @@ export function GeneralSettingsPanel({
             min={CODE_FONT_SIZE_RANGE.min}
             max={CODE_FONT_SIZE_RANGE.max}
             onChange={(codeFontSize) => onTypographyChange({ ...typography, codeFontSize })}
+          />
+        </SettingsGroup>
+      </section>
+
+      <section className="settings-section">
+        <div className="settings-section-head">
+          <div>
+            <span className="settings-section-label">{t("settings.terminal")}</span>
+            <p className="settings-section-subtitle">{t("settings.terminalSubtitle")}</p>
+          </div>
+        </div>
+
+        <SettingsGroup>
+          <SettingsRow
+            label={t("settings.terminalPlacement")}
+            description={t("settings.terminalPlacementHint")}
+            stackControlOnNarrow
+            control={(controlProps) => (
+              <div {...controlProps} className="terminal-placement-picker" role="radiogroup">
+                {placementOptions.map((option) => (
+                  <label className="terminal-placement-option" key={option.id} title={option.label}>
+                    <input
+                      type="radio"
+                      name={placementGroup}
+                      value={option.id}
+                      aria-label={option.label}
+                      checked={terminalPlacement === option.id}
+                      onChange={() => onTerminalPlacementChange(option.id)}
+                    />
+                    <option.Icon size={14} aria-hidden />
+                    <span>{option.label}</span>
+                  </label>
+                ))}
+              </div>
+            )}
           />
         </SettingsGroup>
       </section>

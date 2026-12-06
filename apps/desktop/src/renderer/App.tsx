@@ -142,7 +142,7 @@ import { I18nextProvider, useTranslation } from "react-i18next";
 import { isAcpSubagentAgentId } from "../shared/acp-subagent";
 import { type BashReviewMode, normalizeBashReviewMode } from "../shared/bash-review-ui";
 import { enrichBillingDisplaySource } from "../shared/billing-display-source";
-import type { BrowserSettingsSnapshot, BrowserViewState } from "../shared/browser";
+import type { BrowserInstanceView, BrowserSettingsSnapshot, BrowserViewState } from "../shared/browser";
 import {
   browserPersonalScopeId,
   browserTaskTabId,
@@ -566,27 +566,41 @@ import {
   TASK_PANEL_REVIEW_TAB_ID,
   TASK_PANEL_SSH_BOOKMARKS_TAB_ID,
   TASK_PANEL_STARTUP_SCRIPTS_TAB_ID,
+  isTerminalTaskTabId,
+  parseTerminalTaskTabId,
+  terminalTaskTabId,
   type TaskPanelActiveTab,
   type TaskPanelHomeTool,
 } from "./task-panel-tabs";
 import {
   createProjectTerminalState,
+  createTerminalTab,
   DEFAULT_TERMINAL_HEIGHT,
+  ensureProjectTerminalOpen,
+  ensureTerminalTabForSession,
   getProjectTerminalState,
   type InjectedTerminalSessionIdentity,
+  nextTerminalTabLabel,
   type ProjectTerminalState,
   readTerminalWorkspaceState,
   resolveTerminalTabForInjectedSession,
   saveTerminalWorkspaceState,
   type TerminalTabRecord,
+  terminalTabIdForSession,
   type TerminalWorkspaceState,
 } from "./terminal-panel-storage";
+import {
+  persistTerminalPlacement,
+  readStoredTerminalPlacement,
+  type TerminalPlacement,
+} from "./terminal-placement-preferences";
 import {
   deleteTerminalSessionId,
   hasTerminalSessionsForProject,
   listTerminalSessionEntriesForProject,
   listTerminalSessionsForProject,
   replaceTerminalSessionsForProject,
+  setTerminalSessionId,
   type TerminalSessionCacheEntry,
 } from "./terminal-session-cache";
 import { type AppTheme, persistAppTheme, readStoredAppTheme, subscribeToSystemTheme } from "./theme";
@@ -623,6 +637,9 @@ import { WebChatListPopover } from "./WebChatListPopover";
 import { RunningResourcesPopover } from "./RunningResourcesPopover";
 import {
   selectPiBashTasksForThread,
+  isOpenableRunningTerminal,
+  resolveRunningPageOpenTarget,
+  resolveRunningTerminalOpenTarget,
   selectClaudeBackgroundTasksForThread,
   selectCodexBackgroundTerminalsForThread,
   type RunningTerminal,
@@ -873,12 +890,6 @@ interface ComposerDraft {
 interface TerminalProjectSyncResult {
   state?: ProjectTerminalState;
   cacheEntries: TerminalSessionCacheEntry[];
-}
-
-const RESTORED_TERMINAL_TAB_PREFIX = "session:";
-
-function terminalTabIdForSession(sessionId: string): string {
-  return `${RESTORED_TERMINAL_TAB_PREFIX}${sessionId}`;
 }
 
 function cacheEntryForTab(tab: TerminalTabRecord, sessionId: string): TerminalSessionCacheEntry {
@@ -1414,6 +1425,9 @@ function App() {
   const [thinkingDisplayPreferences, setThinkingDisplayPreferences] = useState<ThinkingDisplayPreferences>(
     () => readStoredThinkingDisplayPreferences(),
   );
+  const [terminalPlacement, setTerminalPlacement] = useState<TerminalPlacement>(() =>
+    readStoredTerminalPlacement(),
+  );
 
   useEffect(() => {
     const mediaQuery = window.matchMedia(compactSidebarMediaQuery);
@@ -1434,6 +1448,10 @@ function App() {
   useEffect(() => {
     persistTypographyPreferences(typographyPreferences);
   }, [typographyPreferences]);
+
+  useEffect(() => {
+    persistTerminalPlacement(terminalPlacement);
+  }, [terminalPlacement]);
 
   useEffect(() => {
     persistPromptCacheTipPreferences(promptCacheTipPreferences);
@@ -2485,6 +2503,8 @@ function App() {
   const [packageScripts, setPackageScripts] = useState<PackageScriptsListResult>();
   const [storedTerminalByProject] = useState<TerminalWorkspaceState>(() => readTerminalWorkspaceState());
   const [terminalByProject, setTerminalByProject] = useState<TerminalWorkspaceState>({});
+  const terminalByProjectRef = useRef(terminalByProject);
+  terminalByProjectRef.current = terminalByProject;
   const [workspacePanelOpenByScope, setWorkspacePanelOpenByScope] = useState<Record<string, boolean>>({});
   const handledScheduledMessagesRevealRef = useRef<typeof scheduledMessagesReveal>(undefined);
   const [backgroundTerminalTasks, setBackgroundTerminalTasks] = useState<BackgroundTerminalTask[]>([]);
@@ -2583,6 +2603,12 @@ function App() {
   const taskPanelUiThreadIdRef = useRef<string | undefined>(undefined);
   /** After startThread from landing, keep live panel tabs (browsers opened before first send). */
   const adoptLandingTaskPanelUiRef = useRef(false);
+  /**
+   * A side-placed terminal tab id requested while a project/thread switch
+   * re-scopes the task panel; consumed by the scope-restore effect so the
+   * tab survives the restored tab list overwriting this click's updates.
+   */
+  const pendingTerminalTabIdRef = useRef<string | undefined>(undefined);
   const liveTaskPanelUiRef = useRef<TaskPanelSessionUiState>(emptyTaskPanelSessionUiState());
   const refreshReviewDiffRef = useRef<() => Promise<void>>(async () => undefined);
   const [reviewDiff, setReviewDiff] = useState<WorkspaceDiffResult>();
@@ -4469,38 +4495,43 @@ function App() {
       [workspacePath]: next,
     }));
   }, []);
+  // Side-placed terminal tabs are toggled/opened by callbacks defined further
+  // down (they need the task-panel reveal/dismiss machinery); refs bridge the
+  // declaration order without churning these callbacks' dependencies.
+  const toggleTerminalTabRef = useRef<(() => void) | undefined>(undefined);
+  const openTerminalTabRef = useRef<((terminalTabId: string) => void) | undefined>(undefined);
   const toggleTerminalForCurrentProject = useCallback(() => {
+    if (terminalPlacement === "side") {
+      toggleTerminalTabRef.current?.();
+      return;
+    }
     if (!activeWorkspacePath) {
       return;
     }
     setTerminalByProject((current) => {
       const existing = current[activeWorkspacePath];
-      const stored = storedTerminalByProject[activeWorkspacePath];
-      const hasLiveSessions = hasTerminalSessionsForProject(activeWorkspacePath);
       if (existing?.open) {
         return {
           ...current,
           [activeWorkspacePath]: { ...existing, open: false },
         };
       }
-      if (!hasLiveSessions || !existing || existing.tabs.length === 0) {
-        const label =
-          activeWorkspacePath === currentProjectPath ? currentProjectName : pathToName(activeWorkspacePath);
-        const nextState = createProjectTerminalState(label, true);
-        return {
-          ...current,
-          [activeWorkspacePath]: {
-            ...nextState,
-            height: existing?.height ?? stored?.height ?? nextState.height,
-          },
-        };
-      }
+      const stored = storedTerminalByProject[activeWorkspacePath];
+      const hasLiveSessions = hasTerminalSessionsForProject(activeWorkspacePath);
+      const label =
+        activeWorkspacePath === currentProjectPath ? currentProjectName : pathToName(activeWorkspacePath);
       return {
         ...current,
-        [activeWorkspacePath]: { ...existing, open: true },
+        [activeWorkspacePath]: ensureProjectTerminalOpen({ existing, stored, hasLiveSessions, label }),
       };
     });
-  }, [activeWorkspacePath, currentProjectName, currentProjectPath, storedTerminalByProject]);
+  }, [
+    activeWorkspacePath,
+    currentProjectName,
+    currentProjectPath,
+    storedTerminalByProject,
+    terminalPlacement,
+  ]);
   const toggleWorkspacePanelForCurrentProject = useCallback(() => {
     if (!moriOpen && !currentProjectPath) {
       return;
@@ -5086,6 +5117,130 @@ function App() {
     void refreshBackgroundTerminalTasks();
   }, [refreshBackgroundTerminalTasks]);
 
+  // Opening a running terminal from the resources popover: switch to the owning
+  // project when needed, then point its terminal panel at the session's tab. The
+  // tab id is the cached binding when known, otherwise the deterministic restored
+  // id the live-session sync creates, so both paths land on the same tab.
+  function handleOpenRunningTerminal(terminal: RunningTerminal) {
+    if (!isOpenableRunningTerminal(terminal)) {
+      return;
+    }
+    const workspacePath = terminal.workspacePath;
+    const sessionId = terminal.sessionId;
+    if (!workspacePath || !sessionId) {
+      return;
+    }
+    const target = resolveRunningTerminalOpenTarget(terminal, {
+      activeWorkspacePath,
+      projectPaths: projects.map((item) => item.path),
+      threads: threads.map((thread) => ({
+        id: thread.id,
+        worktreePath:
+          thread.workLocation?.mode === "isolated"
+            ? thread.workLocation.worktree?.worktreePath
+            : undefined,
+      })),
+    });
+    if (target.kind === "switch-project") {
+      switchProject(target.projectPath);
+    } else if (target.kind === "select-thread") {
+      const thread = threads.find((item) => item.id === target.threadId);
+      if (thread) {
+        selectSearchThread(thread);
+      }
+    }
+    const cachedTabId = listTerminalSessionEntriesForProject(workspacePath).find(
+      (entry) => entry.sessionId === sessionId,
+    )?.tabId;
+    const tabId = cachedTabId ?? terminalTabIdForSession(sessionId);
+    const identity = {
+      ...(terminal.kind === "ssh" ? { kind: "ssh" as const } : {}),
+      ...(terminal.label ? { label: terminal.label } : {}),
+      ...(terminal.endpoint ? { endpoint: terminal.endpoint } : {}),
+    };
+    setTerminalSessionId(workspacePath, tabId, sessionId, identity);
+    const workspaceLabel =
+      projects.find((item) => item.path === workspacePath)?.name ?? pathToName(workspacePath);
+    setTerminalByProject((current) => ({
+      ...current,
+      [workspacePath]: ensureTerminalTabForSession(
+        current[workspacePath] ?? storedTerminalByProject[workspacePath],
+        workspaceLabel,
+        { sessionId, ...(cachedTabId ? { tabId: cachedTabId } : {}), ...identity },
+      ),
+    }));
+    setRunningResourcesOpen(false);
+    if (terminalPlacement === "side") {
+      if (target.kind === "select-thread") {
+        // Switching to a worktree conversation changes the UI scope; let the
+        // scope-restore effect add and open the terminal tab.
+        pendingTerminalTabIdRef.current = tabId;
+      } else if (target.kind === "switch-project") {
+        // The UI scope only re-runs the task-panel restore (which would rebuild
+        // the tab list) when the thread selection or the personal project changes.
+        const scopeWillChange = Boolean(browserThreadId) || workspacePath !== currentProjectPath;
+        if (scopeWillChange) {
+          pendingTerminalTabIdRef.current = tabId;
+        } else {
+          openTerminalTabRef.current?.(tabId);
+        }
+      } else if (target.kind === "current") {
+        openTerminalTabRef.current?.(tabId);
+      }
+      // Otherwise the session's workspace cannot be surfaced by the side tab;
+      // the state above still applies when that workspace becomes active.
+    }
+  }
+
+  // Jumping to a listed browser page: focus a standalone window directly, or
+  // re-scope the UI (thread / project switch) and defer the open until the new
+  // scope's browser state is ready — main rejects browserFocus across scopes.
+  function handleOpenRunningPage(page: BrowserInstanceView) {
+    const target = resolveRunningPageOpenTarget(page, {
+      browserScopeId,
+      knownThreadIds: new Set(threads.map((thread) => thread.id)),
+      projectPaths: projects.map((project) => project.path),
+    });
+    setRunningResourcesOpen(false);
+    switch (target.kind) {
+      case "focus-window":
+        void window.eco
+          ?.browserFocus?.({ browserId: target.browserId, reveal: true })
+          .catch((error) => showAppMessageError(error instanceof Error ? error.message : String(error)));
+        return;
+      case "select-tab":
+        openBrowserTaskPanel({ browserId: target.browserId });
+        return;
+      case "select-thread": {
+        const thread = threads.find((item) => item.id === target.threadId);
+        if (!thread) {
+          return;
+        }
+        setPendingBrowserPage({ browserId: target.browserId, scopeId: target.threadId });
+        selectSearchThread(thread);
+        return;
+      }
+      case "switch-project":
+        setPendingBrowserPage({
+          browserId: target.browserId,
+          scopeId: browserPersonalScopeId(target.projectPath),
+        });
+        switchProject(target.projectPath);
+        return;
+      case "leave-thread":
+        if (browserThreadId && currentProjectPath) {
+          setPendingBrowserPage({
+            browserId: target.browserId,
+            scopeId: browserPersonalScopeId(currentProjectPath),
+          });
+          switchProject(currentProjectPath);
+        }
+        return;
+      case "unavailable":
+        return;
+    }
+  }
+
   const trackPackageScriptTerminalSession = useCallback(
     (sessionId: string, meta: { command: string; projectName: string }, taskId?: string) => {
       if (!settledPackageScriptTerminalSessionRef.current.has(sessionId)) {
@@ -5193,41 +5348,43 @@ function App() {
 
   const openTerminalSessionTab = useCallback(
     (workspacePath: string, sessionId: string, identity?: InjectedTerminalSessionIdentity) => {
-      setTerminalByProject((current) => {
-        const existing = getProjectTerminalState(current, workspacePath);
-        const stored = storedTerminalByProject[workspacePath];
-        const workspaceLabel =
-          projects.find((item) => item.path === workspacePath)?.name ?? pathToName(workspacePath);
-        // An SSH session always owns its own tab, so with nothing open yet the tab
-        // list starts empty and the SSH tab becomes the first one — no stray shell.
-        const baseState: ProjectTerminalState =
-          existing && existing.tabs.length > 0
-            ? { ...existing, open: true }
-            : identity?.kind === "ssh"
-              ? { open: true, height: DEFAULT_TERMINAL_HEIGHT, tabs: [], activeTabId: "" }
-              : createProjectTerminalState(workspaceLabel, true);
-        const sessionByTabId = listTerminalSessionsForProject(
-          workspacePath,
-          baseState.tabs.map((tab) => tab.id),
-        );
-        const assigned = resolveTerminalTabForInjectedSession({
-          state: {
-            ...baseState,
-            height: existing?.height ?? stored?.height ?? baseState.height,
-          },
-          workspaceLabel,
-          sessionId,
-          sessionByTabId,
-          ...identity,
-        });
-        return {
-          ...current,
-          [workspacePath]: assigned.state,
-        };
+      const existing = getProjectTerminalState(terminalByProjectRef.current, workspacePath);
+      const stored = storedTerminalByProject[workspacePath];
+      const workspaceLabel =
+        projects.find((item) => item.path === workspacePath)?.name ?? pathToName(workspacePath);
+      // An SSH session always owns its own tab, so with nothing open yet the tab
+      // list starts empty and the SSH tab becomes the first one — no stray shell.
+      const baseState: ProjectTerminalState =
+        existing && existing.tabs.length > 0
+          ? { ...existing, open: true }
+          : identity?.kind === "ssh"
+            ? { open: true, height: DEFAULT_TERMINAL_HEIGHT, tabs: [], activeTabId: "" }
+            : createProjectTerminalState(workspaceLabel, true);
+      const sessionByTabId = listTerminalSessionsForProject(
+        workspacePath,
+        baseState.tabs.map((tab) => tab.id),
+      );
+      const assigned = resolveTerminalTabForInjectedSession({
+        state: {
+          ...baseState,
+          height: existing?.height ?? stored?.height ?? baseState.height,
+        },
+        workspaceLabel,
+        sessionId,
+        sessionByTabId,
+        ...identity,
       });
+      setTerminalByProject((current) => ({
+        ...current,
+        [workspacePath]: assigned.state,
+      }));
       setInjectedTerminalSessionId(sessionId);
+      if (terminalPlacement === "side" && workspacePath === activeWorkspacePath) {
+        // Surface the session as its own task-panel terminal tab.
+        openTerminalTabRef.current?.(assigned.tabId);
+      }
     },
-    [projects, storedTerminalByProject],
+    [activeWorkspacePath, projects, storedTerminalByProject, terminalPlacement],
   );
 
   const handleTerminalSessionExit = useCallback(
@@ -6855,8 +7012,23 @@ function App() {
         : emptyTaskPanelSessionUiState();
     }
 
-    setTaskPanelActiveTab(restored.activeTab);
-    setOpenTaskPanelTabIds(restored.openTabIds);
+    // A side-terminal request made during this project/thread switch wins over the
+    // restored tab list: re-add the specific terminal tab and force the panel open.
+    const pendingTerminalTabId =
+      terminalPlacement === "side" ? pendingTerminalTabIdRef.current : undefined;
+    if (pendingTerminalTabIdRef.current) {
+      pendingTerminalTabIdRef.current = undefined;
+    }
+    const pendingTaskTabId = pendingTerminalTabId
+      ? terminalTaskTabId(pendingTerminalTabId)
+      : undefined;
+    const restoredActiveTab = pendingTaskTabId ?? restored.activeTab;
+    const restoredTabIds = pendingTaskTabId
+      ? addOpenTaskPanelTab(restored.openTabIds, pendingTaskTabId)
+      : restored.openTabIds;
+
+    setTaskPanelActiveTab(restoredActiveTab);
+    setOpenTaskPanelTabIds(restoredTabIds);
     setBrowserSplit(restored.browserSplit);
     browserSplitRequestRef.current += 1;
     setBrowserSplitBusy(false);
@@ -6875,13 +7047,13 @@ function App() {
       setFileTarget(undefined);
     }
 
-    taskPanelActiveTabRef.current = restored.activeTab;
-    if (restored.open) {
+    taskPanelActiveTabRef.current = restoredActiveTab;
+    if (restored.open || Boolean(pendingTaskTabId)) {
       taskDrawerOpenRef.current = true;
       taskPanelAnimationControls.set(prefersReducedMotion ? { opacity: 1 } : { opacity: 1, x: 0 });
       setTaskPanelLayoutPresent(true);
       setTaskDrawerOpen(true);
-      if (restored.activeTab === TASK_PANEL_REVIEW_TAB_ID) {
+      if (restoredActiveTab === TASK_PANEL_REVIEW_TAB_ID) {
         void refreshReviewDiffRef.current();
       }
     } else {
@@ -6892,7 +7064,14 @@ function App() {
     }
 
     taskPanelUiThreadIdRef.current = nextThreadId;
-  }, [activeThread?.id, browserScopeId, currentProjectPath, prefersReducedMotion, taskPanelAnimationControls]);
+  }, [
+    activeThread?.id,
+    browserScopeId,
+    currentProjectPath,
+    prefersReducedMotion,
+    taskPanelAnimationControls,
+    terminalPlacement,
+  ]);
 
   useEffect(() => {
     const mediaQuery = window.matchMedia(taskPanelNarrowMediaQuery);
@@ -7250,6 +7429,9 @@ function App() {
         ) {
           return true;
         }
+        if (parseTerminalTaskTabId(String(tabId))) {
+          return true;
+        }
         if (parseTtsTaskTabId(String(tabId))) return true;
         if (parseImageGenerationTaskTabId(String(tabId))) {
           return true;
@@ -7309,17 +7491,263 @@ function App() {
     revealTaskPanel();
   }, [currentProjectPath, dismissTaskPanel, revealTaskPanel, taskDrawerOpen, taskPanelActiveTab]);
 
-  const selectBrowserTaskTab = useCallback((browserId: string) => {
+  // --- Side-placed terminal (设置-常规-终端: right panel) -------------------
+  // Each interactive terminal session renders as its own top-level task-panel
+  // tab (`terminal:<tabId>`); TerminalPanel runs in fill mode without an inner
+  // tab bar so tabs are never nested.
+
+  const ensureOrReuseSideTerminalTab = useCallback((): string | undefined => {
+    if (!activeWorkspacePath) {
+      return undefined;
+    }
+    const existing = terminalByProjectRef.current[activeWorkspacePath];
+    if (existing?.open && existing.tabs.length > 0) {
+      return existing.tabs.some((tab) => tab.id === existing.activeTabId)
+        ? existing.activeTabId
+        : existing.tabs[0]?.id;
+    }
+    const stored = storedTerminalByProject[activeWorkspacePath];
+    const hasLiveSessions = hasTerminalSessionsForProject(activeWorkspacePath);
+    const label =
+      activeWorkspacePath === currentProjectPath ? currentProjectName : pathToName(activeWorkspacePath);
+    const nextState = ensureProjectTerminalOpen({ existing, stored, hasLiveSessions, label });
+    setTerminalByProject((current) => ({
+      ...current,
+      [activeWorkspacePath]: nextState,
+    }));
+    return nextState.activeTabId;
+  }, [activeWorkspacePath, currentProjectName, currentProjectPath, storedTerminalByProject]);
+
+  const createNewSideTerminalTab = useCallback((): string | undefined => {
+    if (!activeWorkspacePath) {
+      return undefined;
+    }
+    const existing = terminalByProjectRef.current[activeWorkspacePath];
+    const stored = storedTerminalByProject[activeWorkspacePath];
+    const label =
+      activeWorkspacePath === currentProjectPath ? currentProjectName : pathToName(activeWorkspacePath);
+    let nextState: ProjectTerminalState;
+    if (existing && existing.tabs.length > 0 && hasTerminalSessionsForProject(activeWorkspacePath)) {
+      const tab = createTerminalTab(nextTerminalTabLabel(label, existing.tabs));
+      nextState = {
+        ...existing,
+        open: true,
+        tabs: [...existing.tabs, tab],
+        activeTabId: tab.id,
+      };
+    } else {
+      const created = createProjectTerminalState(label, true);
+      nextState = {
+        ...created,
+        height: existing?.height ?? stored?.height ?? created.height,
+      };
+    }
+    setTerminalByProject((current) => ({
+      ...current,
+      [activeWorkspacePath]: nextState,
+    }));
+    return nextState.activeTabId;
+  }, [activeWorkspacePath, currentProjectName, currentProjectPath, storedTerminalByProject]);
+
+  const openTerminalTabForSidePanel = useCallback(
+    (terminalTabId: string) => {
+      if (!currentProjectPath && !browserThreadId) {
+        return;
+      }
+      const taskTabId = terminalTaskTabId(terminalTabId);
+      if (activeWorkspacePath) {
+        setTerminalByProject((current) => {
+          const existing = current[activeWorkspacePath];
+          if (!existing || !existing.tabs.some((tab) => tab.id === terminalTabId)) {
+            return current;
+          }
+          if (existing.open && existing.activeTabId === terminalTabId) {
+            return current;
+          }
+          return {
+            ...current,
+            [activeWorkspacePath]: { ...existing, open: true, activeTabId: terminalTabId },
+          };
+        });
+      }
+      if (shouldResetTaskPanelFullscreenOnBrowserOpen(taskDrawerOpenRef.current)) {
+        setTaskPanelFullscreen(false);
+      }
+      setOpenTaskPanelTabIds((current) => addOpenTaskPanelTab(current, taskTabId));
+      setTaskPanelActiveTab(taskTabId);
+      setSelectedSubagentAgentId(undefined);
+      revealTaskPanel();
+    },
+    [activeWorkspacePath, browserThreadId, currentProjectPath, revealTaskPanel],
+  );
+
+  const toggleTerminalTabForCurrentProject = useCallback(() => {
+    if (!currentProjectPath && !browserThreadId) {
+      return;
+    }
+    if (
+      taskDrawerOpen &&
+      isTerminalTaskTabId(String(taskPanelActiveTab)) &&
+      !taskPanelClosingRef.current
+    ) {
+      dismissTaskPanel();
+      return;
+    }
+    const tabId = ensureOrReuseSideTerminalTab();
+    if (tabId) {
+      openTerminalTabForSidePanel(tabId);
+    }
+  }, [
+    browserThreadId,
+    currentProjectPath,
+    dismissTaskPanel,
+    ensureOrReuseSideTerminalTab,
+    openTerminalTabForSidePanel,
+    taskDrawerOpen,
+    taskPanelActiveTab,
+  ]);
+
+  // Bridged to the earlier toggle/open callbacks (declaration order + stable deps).
+  toggleTerminalTabRef.current = toggleTerminalTabForCurrentProject;
+  openTerminalTabRef.current = openTerminalTabForSidePanel;
+
+  const handleSideTerminalStateChange = useCallback(
+    (workspacePath: string, next: ProjectTerminalState) => {
+      updateProjectTerminal(workspacePath, next);
+      const liveIds = new Set(next.tabs.map((tab) => tab.id));
+      setOpenTaskPanelTabIds((current) => {
+        const filtered = current.filter((tabId) => {
+          const innerId = parseTerminalTaskTabId(String(tabId));
+          return !innerId || liveIds.has(innerId);
+        });
+        return filtered.length === current.length ? current : filtered;
+      });
+    },
+    [updateProjectTerminal],
+  );
+
+  const sideTerminalPanel = useMemo(() => {
+    if (terminalPlacement !== "side" || !activeWorkspacePath) {
+      return undefined;
+    }
+    const terminalState = terminalByProject[activeWorkspacePath];
+    if (!terminalState || terminalState.tabs.length === 0) {
+      return undefined;
+    }
+    const activeSideTerminalTabId = parseTerminalTaskTabId(String(taskPanelActiveTab));
+    const hasSelectedTab = Boolean(
+      activeSideTerminalTabId && terminalState.tabs.some((tab) => tab.id === activeSideTerminalTabId),
+    );
+    const effectiveState =
+      hasSelectedTab && activeSideTerminalTabId && terminalState.activeTabId !== activeSideTerminalTabId
+        ? { ...terminalState, activeTabId: activeSideTerminalTabId }
+        : terminalState;
+    const workspaceLabel =
+      projects.find((item) => item.path === activeWorkspacePath)?.name ?? pathToName(activeWorkspacePath);
+    const sideTerminalActive = taskDrawerOpen && hasSelectedTab;
+    return (
+      <SuspensePanel>
+        <LazyTerminalPanel
+          key={activeWorkspacePath}
+          workspacePath={activeWorkspacePath}
+          workspaceLabel={workspaceLabel}
+          state={effectiveState}
+          isCurrentProject
+          fill
+          active={sideTerminalActive}
+          onStateChange={(next) => handleSideTerminalStateChange(activeWorkspacePath, next)}
+          onSessionExit={handleTerminalSessionExit}
+          sessionPresentations={terminalSessionPresentations}
+          injectedSessionId={injectedTerminalSessionId}
+          onInjectedSessionConsumed={() => setInjectedTerminalSessionId(null)}
+        />
+      </SuspensePanel>
+    );
+  }, [
+    activeWorkspacePath,
+    handleSideTerminalStateChange,
+    handleTerminalSessionExit,
+    injectedTerminalSessionId,
+    projects,
+    taskDrawerOpen,
+    taskPanelActiveTab,
+    terminalByProject,
+    terminalPlacement,
+    terminalSessionPresentations,
+  ]);
+
+  // Keep task-panel terminal tabs aligned with live terminal tabs and placement:
+  // strip orphans when switching back to bottom placement or when a terminal exits.
+  useEffect(() => {
+    const liveIds =
+      terminalPlacement === "side"
+        ? new Set((currentTerminalState?.tabs ?? []).map((tab) => tab.id))
+        : undefined;
+    setOpenTaskPanelTabIds((current) => {
+      const next = current.filter((tabId) => {
+        const innerId = parseTerminalTaskTabId(String(tabId));
+        if (!innerId) {
+          return true;
+        }
+        return Boolean(liveIds?.has(innerId));
+      });
+      return next.length === current.length ? current : next;
+    });
+  }, [currentTerminalState, terminalPlacement]);
+
+  // When switching from bottom placement to side placement with open terminals,
+  // carry their tabs over as independent task-panel tabs so they stay reachable.
+  const prevTerminalPlacementRef = useRef(terminalPlacement);
+  useEffect(() => {
+    const prev = prevTerminalPlacementRef.current;
+    prevTerminalPlacementRef.current = terminalPlacement;
+    if (prev === terminalPlacement || terminalPlacement !== "side" || moriOpen) {
+      return;
+    }
+    const terminalState = activeWorkspacePath ? terminalByProjectRef.current[activeWorkspacePath] : undefined;
+    if (!terminalState?.open || terminalState.tabs.length === 0) {
+      return;
+    }
+    setOpenTaskPanelTabIds((current) => {
+      let next = current;
+      for (const tab of terminalState.tabs) {
+        next = addOpenTaskPanelTab(next, terminalTaskTabId(tab.id));
+      }
+      return next;
+    });
+    const targetId =
+      terminalState.tabs.find((tab) => tab.id === terminalState.activeTabId)?.id ??
+      terminalState.tabs[0]?.id;
+    if (targetId) {
+      setTaskPanelActiveTab(terminalTaskTabId(targetId));
+      setSelectedSubagentAgentId(undefined);
+      revealTaskPanel();
+    }
+  }, [activeWorkspacePath, moriOpen, revealTaskPanel, terminalPlacement]);
+
+  // Reselect when an active terminal tab was closed underneath it.
+  useEffect(() => {
+    if (
+      !isTerminalTaskTabId(String(taskPanelActiveTab)) ||
+      openTaskPanelTabIds.includes(taskPanelActiveTab)
+    ) {
+      return;
+    }
+    setTaskPanelActiveTab(openTaskPanelTabIds.at(-1) ?? TASK_PANEL_HOME_TAB_ID);
+  }, [openTaskPanelTabIds, taskPanelActiveTab]);
+
+  const selectBrowserTaskTab = useCallback((browserId: string): boolean => {
     const state = browserStateStore.getState();
     if (
       state?.uiScopeId !== browserScopeIdRef.current ||
       !state.guestInstances.some((g) => g.id === browserId)
-    ) return;
+    ) return false;
     const tabId = browserTaskTabId(browserId);
     setOpenTaskPanelTabIds((current) => addOpenTaskPanelTab(current, tabId));
     setTaskPanelActiveTab(tabId);
     setSelectedSubagentAgentId(undefined);
     void window.eco?.browserFocus?.({ browserId, reveal: true });
+    return true;
   }, []);
 
   const toggleBrowserSplit = useCallback(async (browserId: string) => {
@@ -7373,8 +7801,7 @@ function App() {
         setTaskPanelFullscreen(false);
       }
       if (resolved.browserId) {
-        selectBrowserTaskTab(resolved.browserId);
-        if (!taskDrawerOpenRef.current) {
+        if (selectBrowserTaskTab(resolved.browserId) && !taskDrawerOpenRef.current) {
           revealTaskPanel();
         }
         return;
@@ -7504,6 +7931,23 @@ function App() {
     openBrowserTaskPanel({ url: pendingWebChatItem.url, webChatSiteId: pendingWebChatItem.id });
   }, [browserScopeReady, moriOpen, openBrowserTaskPanel, pendingWebChatItem]);
 
+  // Resources popover: a page owned by another conversation / personal scope
+  // opens once the UI re-scopes to it (same deferral as pendingWebChatItem).
+  const [pendingBrowserPage, setPendingBrowserPage] = useState<{
+    browserId: string;
+    scopeId: string;
+  }>();
+  useEffect(() => {
+    if (moriOpen || !browserScopeReady || !pendingBrowserPage) return;
+    if (pendingBrowserPage.scopeId !== browserScopeId) {
+      setPendingBrowserPage(undefined);
+      return;
+    }
+    const { browserId } = pendingBrowserPage;
+    setPendingBrowserPage(undefined);
+    openBrowserTaskPanel({ browserId });
+  }, [browserScopeId, browserScopeReady, moriOpen, openBrowserTaskPanel, pendingBrowserPage]);
+
   const openWebChatItem = useCallback(
     (item: WebChatItem) => {
       if (moriOpen) {
@@ -7577,6 +8021,14 @@ function App() {
         setSidebarOpen((current) => !current);
         return;
       case "toggle-bottom-panel":
+        if (moriOpen && terminalPlacement === "side") {
+          setMoriOpen(false);
+          const tabId = ensureOrReuseSideTerminalTab();
+          if (tabId) {
+            pendingTerminalTabIdRef.current = tabId;
+          }
+          return;
+        }
         setMoriOpen(false);
         toggleTerminalForCurrentProject();
         return;
@@ -7725,6 +8177,42 @@ function App() {
         // Match tab ×: closing a browser tab destroys its page and Agent target.
         void window.eco?.browserCloseInstance?.({ browserId });
       }
+      const closingTerminalTabIds = closing
+        .map((id) => parseTerminalTaskTabId(String(id)))
+        .filter((id): id is string => Boolean(id));
+      if (closingTerminalTabIds.length > 0 && activeWorkspacePath) {
+        for (const tabId of closingTerminalTabIds) {
+          // Match tab ×: closing a side terminal tab terminates its PTY session.
+          const sessionId = deleteTerminalSessionId(activeWorkspacePath, tabId);
+          if (sessionId && window.eco) {
+            void window.eco.killTerminal(sessionId);
+          }
+        }
+        const closingSet = new Set(closingTerminalTabIds);
+        setTerminalByProject((current) => {
+          const existing = current[activeWorkspacePath];
+          if (!existing) {
+            return current;
+          }
+          const remaining = existing.tabs.filter((tab) => !closingSet.has(tab.id));
+          if (remaining.length === existing.tabs.length) {
+            return current;
+          }
+          if (remaining.length === 0) {
+            return {
+              ...current,
+              [activeWorkspacePath]: { ...existing, tabs: [], activeTabId: "", open: false },
+            };
+          }
+          const activeTabId = closingSet.has(existing.activeTabId)
+            ? (remaining[remaining.length - 1]?.id ?? "")
+            : existing.activeTabId;
+          return {
+            ...current,
+            [activeWorkspacePath]: { ...existing, tabs: remaining, activeTabId },
+          };
+        });
+      }
       if (result.tabs.length === 0) {
         pendingTaskPanelTabsCloseRef.current = closing;
         dismissTaskPanel();
@@ -7739,7 +8227,14 @@ function App() {
         );
       }
     },
-    [activeSubagentCards, browserSplit, dismissTaskPanel, openTaskPanelTabIds, taskPanelActiveTab],
+    [
+      activeSubagentCards,
+      activeWorkspacePath,
+      browserSplit,
+      dismissTaskPanel,
+      openTaskPanelTabIds,
+      taskPanelActiveTab,
+    ],
   );
 
   const closeTaskPanelTab = useCallback(
@@ -10930,11 +11425,26 @@ function App() {
       try {
         setSelectedSubagentAgentId(undefined);
         if (tool === "terminal") {
-          setOpenTaskPanelTabIds((current) => removeOpenTaskPanelTab(current, sourceTabId).tabs);
-          taskPanelActiveTabRef.current = TASK_PANEL_HOME_TAB_ID;
-          setTaskPanelActiveTab(TASK_PANEL_HOME_TAB_ID);
-          toggleTerminalForCurrentProject();
-          dismissTaskPanel();
+          if (terminalPlacement === "side") {
+            // Side placement: open a fresh independent terminal tab in the
+            // task panel, replacing the source new-tab slot.
+            const terminalTabId = createNewSideTerminalTab();
+            if (terminalTabId) {
+              const taskTabId = terminalTaskTabId(terminalTabId);
+              setOpenTaskPanelTabIds((current) =>
+                replaceOpenTaskPanelTab(current, sourceTabId, taskTabId),
+              );
+              taskPanelActiveTabRef.current = taskTabId;
+              setTaskPanelActiveTab(taskTabId);
+              revealTaskPanel();
+            }
+          } else {
+            setOpenTaskPanelTabIds((current) => removeOpenTaskPanelTab(current, sourceTabId).tabs);
+            taskPanelActiveTabRef.current = TASK_PANEL_HOME_TAB_ID;
+            setTaskPanelActiveTab(TASK_PANEL_HOME_TAB_ID);
+            toggleTerminalForCurrentProject();
+            dismissTaskPanel();
+          }
         } else {
           const tabId = {
             review: TASK_PANEL_REVIEW_TAB_ID,
@@ -10960,7 +11470,15 @@ function App() {
         if (browserId) replacingBrowserHomeIdsRef.current.delete(browserId);
       }
     },
-    [dismissTaskPanel, refreshReviewDiff, showAppMessageError, toggleTerminalForCurrentProject],
+    [
+      createNewSideTerminalTab,
+      dismissTaskPanel,
+      refreshReviewDiff,
+      revealTaskPanel,
+      showAppMessageError,
+      terminalPlacement,
+      toggleTerminalForCurrentProject,
+    ],
   );
 
   useEffect(() => window.eco?.onBrowserWindowAction(action => {
@@ -13042,7 +13560,12 @@ function App() {
     "--workspace-cards-panel-width": `${WORKSPACE_CARDS_PANEL_WIDTH_PX}px`,
     "--task-panel-width": `${taskPanelWidth}px`,
     ...taskPanelGeometryCssVariables(),
-    ...(showPanelChromeGroupB ? panelChromeCssVariables({ fullscreenSlotOpen: chromeFsSlotOpen }) : {}),
+    ...(showPanelChromeGroupB
+      ? panelChromeCssVariables({
+          fullscreenSlotOpen: chromeFsSlotOpen,
+          showTerminalButton: !moriOpen && terminalPlacement !== "side",
+        })
+      : {}),
   } as CSSProperties;
   const toggleTaskPanelFullscreen = useCallback(() => {
     if (window.matchMedia(taskPanelNarrowMediaQuery).matches) {
@@ -13092,7 +13615,7 @@ function App() {
             )}
           </button>
         </span>
-        {!moriOpen ? <button
+        {!moriOpen && terminalPlacement !== "side" ? <button
           type="button"
           className={
             currentTerminalState?.open ? "codex-main-toolbar-button is-active" : "codex-main-toolbar-button"
@@ -13174,6 +13697,8 @@ function App() {
               onStopClaudeTask={stopClaudeBackgroundTask}
               onClose={() => setRunningResourcesOpen(false)}
               onTerminalClosed={handleRunningTerminalClosed}
+              onOpenTerminal={handleOpenRunningTerminal}
+              onOpenPage={handleOpenRunningPage}
             />
           ) : null}
           <button
@@ -13253,6 +13778,9 @@ function App() {
             agentDisplayNames={activeRuntimeAgentDisplayNames}
             agentThemes={activeRuntimeAgentThemes}
             backgroundTasks={backgroundTerminalTasks}
+            terminalTabs={terminalPlacement === "side" && !moriOpen ? currentTerminalState?.tabs : undefined}
+            terminalPanel={sideTerminalPanel}
+            onSelectTerminalTab={openTerminalTabForSidePanel}
             ttsArtifacts={activeThread ? (ttsArtifactsByThread[activeThread.id] ?? []) : []}
             onSelectTtsArtifact={openTtsArtifact}
             imageArtifacts={activeThread ? (imageArtifactsByThread[activeThread.id] ?? []) : []}
@@ -15103,7 +15631,7 @@ function App() {
                   {renderWorkspaceTopbarActions()}
                 </header>
               ) : null}
-              belowConversation={Object.entries(terminalByProject).map(([workspacePath, terminalState]) => {
+              belowConversation={terminalPlacement === "side" ? [] : Object.entries(terminalByProject).map(([workspacePath, terminalState]) => {
                 if (terminalState.tabs.length === 0) {
                   return null;
                 }
@@ -15771,6 +16299,8 @@ function App() {
                     onThemeChange={setAppTheme}
                     typography={typographyPreferences}
                     onTypographyChange={setTypographyPreferences}
+                    terminalPlacement={terminalPlacement}
+                    onTerminalPlacementChange={setTerminalPlacement}
                   />
                 )}
 

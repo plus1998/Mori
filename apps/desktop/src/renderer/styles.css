@@ -3960,6 +3960,16 @@ button.sidebar-settings-meta {
   border-top-color: var(--border-sidebar);
 }
 
+/* Task-panel tab placement: stretch to the pane instead of a fixed dock height. */
+.terminal-panel.is-fill {
+  flex: 1 1 auto;
+  height: 100%;
+}
+
+.terminal-panel.is-fill.is-open {
+  border-top-color: transparent;
+}
+
 .terminal-panel-resize-handle {
   flex: 0 0 auto;
   height: 4px;
@@ -42691,6 +42701,36 @@ body.is-resizing-browser-split::before {
 .running-resources-row:hover,
 .running-resources-row:focus-within {
   background: var(--nav-hover);
+}
+
+.running-resources-row.is-openable {
+  grid-template-columns: minmax(0, 1fr) 28px;
+}
+
+.running-resources-row-open {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.running-resources-row-open:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 60%, transparent);
+  outline-offset: 2px;
+}
+
+.running-resources-row-open:disabled {
+  cursor: default;
+  opacity: 0.6;
 }
 
 .running-resources-kind {

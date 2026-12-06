@@ -149,9 +149,13 @@ export const PANEL_CHROME_GEOMETRY = {
   fullscreenSlotButtons: 1,
 } as const;
 
-export function panelChromeButtonsWidthPx(fullscreenSlotOpen: boolean): number {
+export function panelChromeButtonsWidthPx(
+  fullscreenSlotOpen: boolean,
+  showTerminalButton = true,
+): number {
   const { buttonPx, gapPx, baseButtonCount, fullscreenSlotButtons } = PANEL_CHROME_GEOMETRY;
-  const count = baseButtonCount + (fullscreenSlotOpen ? fullscreenSlotButtons : 0);
+  const baseCount = showTerminalButton ? baseButtonCount : Math.max(1, baseButtonCount - 1);
+  const count = baseCount + (fullscreenSlotOpen ? fullscreenSlotButtons : 0);
   return count * buttonPx + Math.max(0, count - 1) * gapPx;
 }
 
@@ -405,8 +409,14 @@ export function shouldResetTaskPanelFullscreenOnBrowserOpen(panelOpen: boolean):
  * CSS custom properties for the MainPane chrome *overlay* strip (top toolbar only).
  * Content columns ignore this width; only topbar padding uses --panel-chrome-strip-width.
  */
-export function panelChromeCssVariables(options: { fullscreenSlotOpen: boolean }): Record<string, string> {
-  const buttons = panelChromeButtonsWidthPx(options.fullscreenSlotOpen);
+export function panelChromeCssVariables(options: {
+  fullscreenSlotOpen: boolean;
+  showTerminalButton?: boolean;
+}): Record<string, string> {
+  const buttons = panelChromeButtonsWidthPx(
+    options.fullscreenSlotOpen,
+    options.showTerminalButton ?? true,
+  );
   return {
     "--panel-chrome-button-size": `${PANEL_CHROME_GEOMETRY.buttonPx}px`,
     "--panel-chrome-gap": `${PANEL_CHROME_GEOMETRY.gapPx}px`,

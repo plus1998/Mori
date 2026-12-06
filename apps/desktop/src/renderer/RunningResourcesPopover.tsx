@@ -16,7 +16,7 @@ import { AgentBrowserProcessesSection } from "./AgentBrowserProcessesSection";
 import { CodexAppServerProcessesSection } from "./CodexAppServerProcessesSection";
 import { DisplayControlsSection } from "./DisplayControlsSection";
 import { browserStateStore, useBrowserStateSelector } from "./browser-state-store";
-import { collectRunningTerminals, type RunningTerminal } from "./running-resources";
+import { collectRunningTerminals, isOpenableRunningTerminal, type RunningTerminal } from "./running-resources";
 import type { TerminalWorkspaceState } from "./terminal-panel-storage";
 import { listTerminalSessionEntriesForProject } from "./terminal-session-cache";
 import { webChatListPopoverBoxForRect } from "./web-chat-list-popover-layout";
@@ -40,6 +40,8 @@ interface RunningResourcesPopoverProps {
   onStopClaudeTask: (task: Pick<ClaudeBackgroundTask, "threadId" | "taskId">) => Promise<void>;
   onClose: () => void;
   onTerminalClosed: (terminal: RunningTerminal) => void;
+  onOpenTerminal: (terminal: RunningTerminal) => void;
+  onOpenPage: (page: BrowserInstanceView) => void;
 }
 
 const EMPTY_PAGES: BrowserInstanceView[] = [];
@@ -66,6 +68,8 @@ export function RunningResourcesPopover({
   onStopClaudeTask,
   onClose,
   onTerminalClosed,
+  onOpenTerminal,
+  onOpenPage,
 }: RunningResourcesPopoverProps) {
   const { t } = useTranslation();
   const panelRef = useRef<HTMLDivElement>(null);
@@ -296,19 +300,28 @@ export function RunningResourcesPopover({
           ) : null}
           <ul className="running-resources-list" aria-label={t("app.running.pages")}>
             {pages.map((page) => (
-              <li key={page.id} className="running-resources-row" aria-busy={closing.has(page.id)}>
-                <span className="running-resources-kind is-browser">
-                  <Globe size={17} aria-hidden />
-                </span>
-                <div className="running-resources-item" title={`${threadLabel(page.threadId)}\n${page.url}`}>
-                  <span className="running-resources-item-title">{page.title || pageLocation(page.url)}</span>
-                  <span className="running-resources-meta">
-                    <span className="running-resources-location">{pageLocation(page.url)}</span>
-                    <span className="running-resources-meta-divider" aria-hidden />
-                    <MessageSquare size={11} aria-hidden />
-                    <span className="running-resources-owner">{threadLabel(page.threadId)}</span>
+              <li key={page.id} className="running-resources-row is-openable" aria-busy={closing.has(page.id)}>
+                <button
+                  type="button"
+                  className="running-resources-row-open"
+                  disabled={closing.has(page.id)}
+                  onClick={() => onOpenPage(page)}
+                  title={`${threadLabel(page.threadId)}\n${page.url}`}
+                  aria-label={t("app.running.openNamed", { title: page.title || pageLocation(page.url) })}
+                >
+                  <span className="running-resources-kind is-browser">
+                    <Globe size={17} aria-hidden />
                   </span>
-                </div>
+                  <span className="running-resources-item">
+                    <span className="running-resources-item-title">{page.title || pageLocation(page.url)}</span>
+                    <span className="running-resources-meta">
+                      <span className="running-resources-location">{pageLocation(page.url)}</span>
+                      <span className="running-resources-meta-divider" aria-hidden />
+                      <MessageSquare size={11} aria-hidden />
+                      <span className="running-resources-owner">{threadLabel(page.threadId)}</span>
+                    </span>
+                  </span>
+                </button>
                 <button
                   type="button"
                   className="running-resources-icon-button is-destructive"
@@ -370,77 +383,100 @@ export function RunningResourcesPopover({
               ]
                 .filter(Boolean)
                 .join(" · ");
+              const openable = isOpenableRunningTerminal(terminal);
+              const rowTitle = [
+                terminal.workspacePath,
+                terminal.codexProcessId
+                  ? `processId ${terminal.codexProcessId}`
+                  : terminal.claudeTaskId
+                    ? `Claude taskId ${terminal.claudeTaskId}`
+                    : terminal.piTaskId
+                      ? `PI taskId ${terminal.piTaskId}`
+                      : undefined,
+                terminal.endpoint || terminal.sessionId,
+              ]
+                .filter(Boolean)
+                .join("\n");
+              const kindIcon = (
+                <span className="running-resources-kind is-terminal">
+                  {terminal.kind === "ssh" ? (
+                    <Server size={17} aria-hidden />
+                  ) : (
+                    <Terminal size={17} aria-hidden />
+                  )}
+                  <span className="running-resources-live-dot" />
+                </span>
+              );
+              const itemBody = (
+                <>
+                  <span className="running-resources-title-line">
+                    <span className="running-resources-item-title">{label}</span>
+                    {terminal.kind === "ssh" ||
+                    terminal.taskId ||
+                    terminal.codexProcessId ||
+                    terminal.claudeTaskId ||
+                    terminal.piTaskId ? (
+                      <span className="running-resources-tag">
+                        {terminal.kind === "ssh"
+                          ? "SSH"
+                          : terminal.codexProcessId || terminal.claudeTaskId || terminal.piTaskId
+                            ? t("app.running.agentBash")
+                            : t("app.running.background")}
+                      </span>
+                    ) : null}
+                  </span>
+                  <span className="running-resources-meta">
+                    {terminal.threadId ? (
+                      <MessageSquare size={11} aria-hidden />
+                    ) : (
+                      <Folder size={11} aria-hidden />
+                    )}
+                    <span className="running-resources-owner">
+                      {terminal.threadId
+                        ? threadLabel(terminal.threadId)
+                        : projectLabel(terminal.workspacePath)}
+                    </span>
+                    {terminal.endpoint ? (
+                      <>
+                        <span className="running-resources-meta-divider" aria-hidden />
+                        <span className="running-resources-endpoint">{terminal.endpoint}</span>
+                      </>
+                    ) : null}
+                    {processDetail ? (
+                      <>
+                        <span className="running-resources-meta-divider" aria-hidden />
+                        <span className="running-resources-endpoint">{processDetail}</span>
+                      </>
+                    ) : null}
+                  </span>
+                </>
+              );
               return (
                 <li
                   key={terminal.sessionId}
-                  className="running-resources-row"
+                  className={openable ? "running-resources-row is-openable" : "running-resources-row"}
                   aria-busy={closing.has(terminal.sessionId)}
                 >
-                  <span className="running-resources-kind is-terminal">
-                    {terminal.kind === "ssh" ? (
-                      <Server size={17} aria-hidden />
-                    ) : (
-                      <Terminal size={17} aria-hidden />
-                    )}
-                    <span className="running-resources-live-dot" />
-                  </span>
-                  <div
-                    className="running-resources-item"
-                    title={[
-                      terminal.workspacePath,
-                      terminal.codexProcessId
-                        ? `processId ${terminal.codexProcessId}`
-                        : terminal.claudeTaskId
-                          ? `Claude taskId ${terminal.claudeTaskId}`
-                          : terminal.piTaskId
-                            ? `PI taskId ${terminal.piTaskId}`
-                            : undefined,
-                      terminal.endpoint || terminal.sessionId,
-                    ]
-                      .filter(Boolean)
-                      .join("\n")}
-                  >
-                    <span className="running-resources-title-line">
-                      <span className="running-resources-item-title">{label}</span>
-                      {terminal.kind === "ssh" ||
-                      terminal.taskId ||
-                      terminal.codexProcessId ||
-                      terminal.claudeTaskId ||
-                      terminal.piTaskId ? (
-                        <span className="running-resources-tag">
-                          {terminal.kind === "ssh"
-                            ? "SSH"
-                            : terminal.codexProcessId || terminal.claudeTaskId || terminal.piTaskId
-                              ? t("app.running.agentBash")
-                              : t("app.running.background")}
-                        </span>
-                      ) : null}
-                    </span>
-                    <span className="running-resources-meta">
-                      {terminal.threadId ? (
-                        <MessageSquare size={11} aria-hidden />
-                      ) : (
-                        <Folder size={11} aria-hidden />
-                      )}
-                      <span className="running-resources-owner">
-                        {terminal.threadId
-                          ? threadLabel(terminal.threadId)
-                          : projectLabel(terminal.workspacePath)}
-                      </span>
-                      {terminal.endpoint ? (
-                        <>
-                          <span className="running-resources-meta-divider" aria-hidden />
-                          <span className="running-resources-endpoint">{terminal.endpoint}</span>
-                        </>
-                      ) : null}
-                      {processDetail ? (
-                        <>
-                          <span className="running-resources-meta-divider" aria-hidden />
-                          <span className="running-resources-endpoint">{processDetail}</span>
-                        </>
-                      ) : null}
-                    </span>
-                  </div>
+                  {openable ? (
+                    <button
+                      type="button"
+                      className="running-resources-row-open"
+                      disabled={closing.has(terminal.sessionId)}
+                      onClick={() => onOpenTerminal(terminal)}
+                      title={rowTitle}
+                      aria-label={t("app.running.openNamed", { title: label })}
+                    >
+                      {kindIcon}
+                      <span className="running-resources-item">{itemBody}</span>
+                    </button>
+                  ) : (
+                    <>
+                      {kindIcon}
+                      <div className="running-resources-item" title={rowTitle}>
+                        {itemBody}
+                      </div>
+                    </>
+                  )}
                   <button
                     type="button"
                     className="running-resources-icon-button is-destructive"
