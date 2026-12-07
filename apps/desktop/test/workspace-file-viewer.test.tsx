@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test";
+import fs from "node:fs";
+import path from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { WorkspaceFilePreview } from "../src/renderer/WorkspaceFilePreview";
 import { WorkspaceFileViewer } from "../src/renderer/WorkspaceFileViewer";
 import "../src/renderer/i18n";
 
@@ -50,4 +53,33 @@ test("an external Feed file exposes breadcrumbs and open actions", () => {
   } finally {
     Object.defineProperty(globalThis, "window", { configurable: true, value: previousWindow });
   }
+});
+
+test("renders an audio player stage with flex-filling media container styles", () => {
+  const html = renderToStaticMarkup(
+    createElement(WorkspaceFilePreview, {
+      file: {
+        path: "/repo/assets/audio/sample.mp3",
+        name: "sample.mp3",
+        size: 1024,
+        kind: "audio",
+        mimeType: "audio/mpeg",
+        url: "eco-workspace://token/assets/audio/sample.mp3",
+        revision: "1:2:1024:100",
+      },
+    }),
+  );
+
+  expect(html).toContain('class="workspace-file-browser__media-wrap workspace-file-browser__media-wrap--audio"');
+  expect(html).toContain('class="workspace-file-browser__audio"');
+  expect(html).toContain('src="eco-workspace://token/assets/audio/sample.mp3"');
+  expect(html).toContain("controls");
+
+  const css = fs.readFileSync(
+    path.resolve(import.meta.dir, "../src/renderer/workspace-file-browser.css"),
+    "utf8",
+  );
+  const mediaWrapRule = css.match(/\.workspace-file-browser__media-wrap\s*\{[^}]*\}/)?.[0] ?? "";
+  expect(mediaWrapRule).toContain("flex: 1 1 auto");
+  expect(mediaWrapRule).toContain("width: 100%");
 });

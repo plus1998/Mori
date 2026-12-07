@@ -1,7 +1,7 @@
 import { shortcutMatches } from "./keyboard-shortcuts";
 import type { Extension } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
-import { Check, Eye, Pencil, TriangleAlert } from "lucide-react";
+import { AudioLines, Check, Eye, Pencil, TriangleAlert } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { WorkspaceFileReadResult } from "../shared/ipc";
@@ -249,13 +249,15 @@ function WorkspaceMediaPreview({ file }: { file: WorkspaceFile }) {
     return <div className="workspace-file-browser__message">{t("fileBrowser.mediaMissing")}</div>;
   }
   const isImage = file.kind === "image";
+  const mediaKey = `${src}:${file.revision ?? ""}`;
   return (
     <div
-      className="workspace-file-browser__media-wrap"
+      className={`workspace-file-browser__media-wrap${file.kind === "audio" ? " workspace-file-browser__media-wrap--audio" : ""}`}
       {...(isImage ? { onContextMenu: copyMenu.openMenu } : {})}
     >
       {isImage ? (
         <img
+          key={mediaKey}
           className="workspace-file-browser__media"
           src={src}
           alt={file.name}
@@ -263,17 +265,22 @@ function WorkspaceMediaPreview({ file }: { file: WorkspaceFile }) {
         />
       ) : null}
       {file.kind === "audio" ? (
-        <audio
-          className="workspace-file-browser__audio"
-          src={src}
-          controls
-          preload="metadata"
-          aria-label={file.name}
-          onError={() => setFailedSource(src)}
-        />
+        <>
+          <AudioLines size={42} className="workspace-file-browser__audio-icon" aria-hidden />
+          <audio
+            key={mediaKey}
+            className="workspace-file-browser__audio"
+            src={src}
+            controls
+            preload="metadata"
+            aria-label={file.name}
+            onError={() => setFailedSource(src)}
+          />
+        </>
       ) : null}
       {file.kind === "video" ? (
         <video
+          key={mediaKey}
           className="workspace-file-browser__media"
           src={src}
           controls

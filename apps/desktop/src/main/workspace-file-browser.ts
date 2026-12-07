@@ -168,6 +168,14 @@ export async function listWorkspaceEntries(
   });
 }
 
+function hasMpegAudioSync(buffer: Buffer): boolean {
+  let offset = 0;
+  while (offset < buffer.length && buffer[offset] === 0x00) {
+    offset += 1;
+  }
+  return offset + 1 < buffer.length && buffer[offset] === 0xff && (buffer[offset + 1]! & 0xe0) === 0xe0;
+}
+
 function hasMediaSignature(kind: "image" | "audio" | "video" | "pdf", buffer: Buffer): boolean {
   const startsWith = (...bytes: number[]): boolean => bytes.every((byte, index) => buffer[index] === byte);
   switch (kind) {
@@ -187,14 +195,15 @@ function hasMediaSignature(kind: "image" | "audio" | "video" | "pdf", buffer: Bu
     case "audio":
       return (
         buffer.subarray(0, 3).toString("ascii") === "ID3" ||
-        (buffer.length >= 2 && buffer[0] === 0xff && (buffer[1]! & 0xe0) === 0xe0) ||
-        (buffer.subarray(0, 4).toString("ascii") === "RIFF" &&
+        hasMpegAudioSync(buffer) ||
+        ((buffer.subarray(0, 4).toString("ascii") === "RIFF" ||
+          buffer.subarray(0, 4).toString("ascii") === "RF64") &&
           buffer.subarray(8, 12).toString("ascii") === "WAVE") ||
         buffer.subarray(0, 4).toString("ascii") === "OggS" ||
         buffer.subarray(0, 4).toString("ascii") === "fLaC" ||
+        buffer.subarray(0, 4).toString("ascii") === "ADIF" ||
         (startsWith(0x1a, 0x45, 0xdf, 0xa3) && buffer.includes(Buffer.from("webm"))) ||
-        (buffer.subarray(4, 8).toString("ascii") === "ftyp" &&
-          buffer.subarray(8, 12).toString("ascii").toLowerCase().startsWith("m4"))
+        buffer.subarray(4, 8).toString("ascii") === "ftyp"
       );
     case "video":
       return (
@@ -387,6 +396,7 @@ export async function readWorkspaceFile(request: WorkspaceFileReadRequest): Prom
         kind: media.kind,
         mimeType: media.mimeType,
         url: workspaceFileStreams.urlForFile(streamRoot, realPath),
+        revision,
       };
     }
     const offset = request.offset ?? 0;

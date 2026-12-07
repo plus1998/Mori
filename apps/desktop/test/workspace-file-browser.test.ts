@@ -139,12 +139,16 @@ test("rejects unknown binary files and supports whitelisted media", async () => 
 test("plays generated and common audio containers in the file browser", async () => {
   const cases: Array<[string, Buffer, string]> = [
     ["speech.mp3", Buffer.from("ID3\x03\x00fake-id3-tag", "latin1"), "audio/mpeg"],
+    ["padded-sync.mp3", Buffer.from([0x00, 0x00, 0xff, 0xfb, 0x90, 0x00]), "audio/mpeg"],
     ["speech.wav", Buffer.from("RIFF\x00\x00\x00\x00WAVEfmt ", "latin1"), "audio/wav"],
+    ["broadcast.wav", Buffer.from("RF64\xff\xff\xff\xffWAVEds64", "latin1"), "audio/wav"],
     ["speech.ogg", Buffer.from("OggS\x00\x02", "latin1"), "audio/ogg"],
     ["speech.opus", Buffer.from("OggS\x00\x02", "latin1"), "audio/ogg"],
     ["speech.flac", Buffer.from("fLaC\x00\x00\x00\x22", "latin1"), "audio/flac"],
     ["speech.aac", Buffer.from([0xff, 0xf1, 0x50, 0x80]), "audio/aac"],
+    ["adif.aac", Buffer.from("ADIF\x00\x00\x00\x00", "latin1"), "audio/aac"],
     ["book.m4b", Buffer.from("\x00\x00\x00\x18ftypM4A \x00\x00\x00\x00", "latin1"), "audio/mp4"],
+    ["ffmpeg.m4a", Buffer.from("\x00\x00\x00\x20ftypisom\x00\x00\x02\x00", "latin1"), "audio/mp4"],
   ];
   for (const [name, bytes, mimeType] of cases) {
     const filePath = path.join(workspacePath, name);
@@ -153,6 +157,7 @@ test("plays generated and common audio containers in the file browser", async ()
     expect(result.kind).toBe("audio");
     expect(result.mimeType).toBe(mimeType);
     expect(result.url).toStartWith("eco-workspace://");
+    expect(result.revision).toBeTruthy();
     expect(result.base64).toBeUndefined();
     const response = await workspaceFileStreams.respond(new Request(result.url!));
     expect(Buffer.from(await response.arrayBuffer())).toEqual(bytes);
