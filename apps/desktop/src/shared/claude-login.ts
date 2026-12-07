@@ -1,3 +1,4 @@
+import type { AccountWebBrowserEngine } from "./cloakbrowser";
 import type { OpenAIAccountProfile } from "./openai-account";
 
 const CLAUDE_LOGIN_ACCOUNT_ID = /^claude-[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/u;
@@ -22,7 +23,8 @@ export interface ClaudeLoginAccount extends Omit<ClaudeLoginProfileInput, "signI
 export type ClaudeLoginAction =
   | { kind: "save"; profile: ClaudeLoginProfileInput; id?: string }
   | { kind: "loginWithSessionKey"; id: string; sessionKey: string }
-  | { kind: "login" | "cancel" | "logout" | "openWeb" | "logoutWeb" | "remove"; id: string };
+  | { kind: "openWeb"; id: string; engine?: AccountWebBrowserEngine }
+  | { kind: "login" | "cancel" | "logout" | "logoutWeb" | "remove"; id: string };
 
 export interface ClaudeLoginResult {
   accountId: string;

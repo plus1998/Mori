@@ -525,8 +525,8 @@ const api = {
   deleteAntigravityAccount(id: string): Promise<void> {
     return ipcRenderer.invoke(IPC_CHANNELS.antigravityAccountDelete, id);
   },
-  openAntigravityWeb(id: string): Promise<void> {
-    return ipcRenderer.invoke(IPC_CHANNELS.antigravityOpenWeb, id);
+  openAntigravityWeb(id: string, engine?: import("../shared/ipc").AccountWebBrowserEngine): Promise<void> {
+    return ipcRenderer.invoke(IPC_CHANNELS.antigravityOpenWeb, id, engine);
   },
   clearAntigravityWeb(id: string): Promise<void> {
     return ipcRenderer.invoke(IPC_CHANNELS.antigravityClearWeb, id);
@@ -575,8 +575,8 @@ const api = {
   queryCursorAccountQuota(id: string): Promise<CursorAccountQuotaResult> {
     return ipcRenderer.invoke(IPC_CHANNELS.cursorAccountQueryQuota, id);
   },
-  openCursorAccountWeb(id: string): Promise<void> {
-    return ipcRenderer.invoke(IPC_CHANNELS.cursorAccountOpenWeb, id);
+  openCursorAccountWeb(id: string, engine?: import("../shared/ipc").AccountWebBrowserEngine): Promise<void> {
+    return ipcRenderer.invoke(IPC_CHANNELS.cursorAccountOpenWeb, id, engine);
   },
   clearAccountBrowserCache(provider: import("../shared/ipc").AccountBrowserProvider, id: string): Promise<void> {
     return ipcRenderer.invoke(IPC_CHANNELS.accountBrowserClearCache, provider, id);
@@ -972,8 +972,14 @@ const api = {
     return ipcRenderer.invoke(IPC_CHANNELS.openAIAccountsCancelLogin, { accountId, loginId });
   },
 
-  openAIAccountsOpenChatGPT(accountId: string): Promise<void> {
-    return ipcRenderer.invoke(IPC_CHANNELS.openAIAccountsOpenChatGPT, { accountId });
+  openAIAccountsOpenChatGPT(
+    accountId: string,
+    engine?: import("../shared/ipc").AccountWebBrowserEngine,
+  ): Promise<void> {
+    return ipcRenderer.invoke(IPC_CHANNELS.openAIAccountsOpenChatGPT, {
+      accountId,
+      ...(engine ? { engine } : {}),
+    });
   },
 
   openAIAccountsOpenAssistant(accountId: string, target: OpenAIAccountAssistantTarget): Promise<void> {
@@ -1251,6 +1257,54 @@ const api = {
   },
   saveBrowserSettings(settings: BrowserSettingsSnapshot): Promise<BrowserSettingsSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.browserSettingsSave, settings);
+  },
+  getCloakBrowserStatus(forceReprobe?: boolean): Promise<import("../shared/ipc").CloakBrowserStatus> {
+    return ipcRenderer.invoke(IPC_CHANNELS.cloakBrowserGetStatus, forceReprobe);
+  },
+  onCloakBrowserStatusChanged(
+    callback: (status: import("../shared/ipc").CloakBrowserStatus) => void,
+  ): () => void {
+    const listener = (
+      _event: Electron.IpcRendererEvent,
+      status: import("../shared/ipc").CloakBrowserStatus,
+    ) => callback(status);
+    ipcRenderer.on(IPC_CHANNELS.cloakBrowserStatusChanged, listener);
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.cloakBrowserStatusChanged, listener);
+  },
+  installCloakBrowser(context?: {
+    provider: import("../shared/ipc").AccountBrowserProvider;
+    accountId: string;
+  }): Promise<import("../shared/ipc").CloakBrowserStatus> {
+    return ipcRenderer.invoke(IPC_CHANNELS.cloakBrowserInstall, context);
+  },
+  cancelCloakBrowserInstall(): Promise<import("../shared/ipc").CloakBrowserStatus> {
+    return ipcRenderer.invoke(IPC_CHANNELS.cloakBrowserCancelInstall);
+  },
+  uninstallCloakBrowser(): Promise<import("../shared/ipc").CloakBrowserStatus> {
+    return ipcRenderer.invoke(IPC_CHANNELS.cloakBrowserUninstall);
+  },
+  setCloakBrowserGlobalLicenseKey(licenseKey: string): Promise<import("../shared/ipc").CloakBrowserStatus> {
+    return ipcRenderer.invoke(IPC_CHANNELS.cloakBrowserSetGlobalLicenseKey, licenseKey);
+  },
+  setCloakBrowserCustomBinaryPath(binaryPath?: string): Promise<import("../shared/ipc").CloakBrowserStatus> {
+    return ipcRenderer.invoke(IPC_CHANNELS.cloakBrowserSetCustomBinaryPath, binaryPath);
+  },
+  getAccountWebBrowserPreferences(): Promise<import("../shared/ipc").AccountWebBrowserPreferencesMap> {
+    return ipcRenderer.invoke(IPC_CHANNELS.accountWebBrowserGetPreferences);
+  },
+  setAccountWebBrowserPreference(
+    provider: import("../shared/ipc").AccountBrowserProvider,
+    accountId: string,
+    engine: import("../shared/ipc").AccountWebBrowserEngine,
+  ): Promise<import("../shared/ipc").AccountWebBrowserPreference> {
+    return ipcRenderer.invoke(IPC_CHANNELS.accountWebBrowserSetPreference, provider, accountId, engine);
+  },
+  setAccountCloakBrowserLicenseKey(
+    provider: import("../shared/ipc").AccountBrowserProvider,
+    accountId: string,
+    licenseKey: string,
+  ): Promise<import("../shared/ipc").AccountWebBrowserPreference> {
+    return ipcRenderer.invoke(IPC_CHANNELS.accountWebBrowserSetAccountLicenseKey, provider, accountId, licenseKey);
   },
   getComputerUseSettings(): Promise<import("../shared/computer-use").ComputerUseSettingsSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.computerUseSettingsGet);

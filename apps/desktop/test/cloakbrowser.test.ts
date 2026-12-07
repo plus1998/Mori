@@ -1,0 +1,445 @@
+import { EventEmitter } from "node:events";
+import fs from "node:fs";
+import fsp from "node:fs/promises";
+import http from "node:http";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { PassThrough } from "node:stream";
+import { afterEach, describe, expect, test } from "bun:test";
+import { buildAccountBrowserUserAgent } from "../src/main/account-login-locale";
+import {
+  buildAcceptLanguageHeader,
+  CloakGeoResolver,
+  parseElectronSystemHttpProxy,
+} from "../src/main/cloakbrowser-geoip";
+import { CloakBrowserManager, type CloakBrowserSecretCodec } from "../src/main/cloakbrowser-manager";
+import {
+  CloakBrowserRuntime,
+  type SimpleCdpClient,
+  classifyCloakBrowserStartupError,
+} from "../src/main/cloakbrowser-runtime";
+import { prepareBrowserProxyBridge, startHttpAuthProxyBridge } from "../src/main/local-proxy-bridge";
+
+const tempDirs: string[] = [];
+
+async function makeTempDir(prefix: string): Promise<string> {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+const testCodec: CloakBrowserSecretCodec = {
+  encrypt: (plain) => `enc:${Buffer.from(plain, "utf8").toString("base64")}`,
+  decrypt: (encoded) => {
+    if (!encoded.startsWith("enc:")) throw new Error("bad format");
+    return Buffer.from(encoded.slice(4), "base64").toString("utf8");
+  },
+};
+
+afterEach(async () => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!;
+    await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+});
+
+describe("local-proxy-bridge", () => {
+  test("forwards HTTP requests and CONNECT tunnels to an authenticated upstream HTTP proxy", async () => {
+    const expectedAuth = `Basic ${Buffer.from("alice:s3cr@t", "utf8").toString("base64")}`;
+
+    // Target origin HTTP server
+    const targetServer = http.createServer((req, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, path: req.url }));
+    });
+    await new Promise<void>((resolve) => targetServer.listen(0, "127.0.0.1", resolve));
+    const targetPort = (targetServer.address() as net.AddressInfo).port;
+
+    // Mock upstream proxy requiring Basic Proxy-Authorization
+    let seenHttpAuth = "";
+    let seenConnectAuth = "";
+    const upstreamProxy = http.createServer((req, res) => {
+      seenHttpAuth = req.headers["proxy-authorization"] ?? "";
+      if (seenHttpAuth !== expectedAuth) {
+        res.writeHead(407).end("Proxy Auth Required");
+        return;
+      }
+      const targetUrl = new URL(req.url ?? "");
+      const proxyReq = http.request(
+        {
+          hostname: targetUrl.hostname,
+          port: targetUrl.port,
+          path: targetUrl.pathname + targetUrl.search,
+          method: req.method,
+        },
+        (proxyRes) => {
+          res.writeHead(proxyRes.statusCode ?? 502, proxyRes.headers);
+          proxyRes.pipe(res);
+        },
+      );
+      req.pipe(proxyReq);
+    });
+    upstreamProxy.on("connect", (req, clientSocket, head) => {
+      seenConnectAuth = req.headers["proxy-authorization"] ?? "";
+      if (seenConnectAuth !== expectedAuth) {
+        clientSocket.end("HTTP/1.1 407 Proxy Authentication Required\r\n\r\n");
+        return;
+      }
+      const [host, portStr] = (req.url ?? "").split(":");
+      const serverSocket = net.connect(Number(portStr), host, () => {
+        clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+        if (head.length > 0) serverSocket.write(head);
+        serverSocket.pipe(clientSocket);
+        clientSocket.pipe(serverSocket);
+      });
+    });
+    await new Promise<void>((resolve) => upstreamProxy.listen(0, "127.0.0.1", resolve));
+    const upstreamPort = (upstreamProxy.address() as net.AddressInfo).port;
+
+    const bridge = await startHttpAuthProxyBridge(
+      `http://alice:${encodeURIComponent("s3cr@t")}@127.0.0.1:${upstreamPort}`,
+    );
+    try {
+      const bridgeUrl = new URL(bridge.proxyServerArg);
+      const bridgePort = Number(bridgeUrl.port);
+
+      // 1. Plain HTTP via bridge (no auth sent by client)
+      const httpBody = await new Promise<string>((resolve, reject) => {
+        const req = http.request(
+          {
+            hostname: "127.0.0.1",
+            port: bridgePort,
+            path: `http://127.0.0.1:${targetPort}/quota`,
+            method: "GET",
+          },
+          (res) => {
+            let data = "";
+            res.on("data", (chunk) => {
+              data += chunk.toString("utf8");
+            });
+            res.on("end", () => resolve(data));
+          },
+        );
+        req.on("error", reject);
+        req.end();
+      });
+      expect(JSON.parse(httpBody)).toEqual({ ok: true, path: "/quota" });
+      expect(seenHttpAuth).toBe(expectedAuth);
+
+      // 2. CONNECT tunnel via bridge
+      const connectResponse = await new Promise<string>((resolve, reject) => {
+        const socket = net.connect(bridgePort, "127.0.0.1", () => {
+          socket.write(`CONNECT 127.0.0.1:${targetPort} HTTP/1.1\r\nHost: 127.0.0.1:${targetPort}\r\n\r\n`);
+        });
+        let phase = 0;
+        let buf = "";
+        socket.on("data", (chunk) => {
+          buf += chunk.toString("utf8");
+          if (phase === 0 && buf.includes("\r\n\r\n")) {
+            phase = 1;
+            buf = "";
+            socket.write(`GET /tunnel HTTP/1.1\r\nHost: 127.0.0.1:${targetPort}\r\nConnection: close\r\n\r\n`);
+          }
+        });
+        socket.on("end", () => resolve(buf));
+        socket.on("error", reject);
+      });
+      expect(connectResponse).toContain('{"ok":true,"path":"/tunnel"}');
+      expect(seenConnectAuth).toBe(expectedAuth);
+    } finally {
+      bridge.close();
+      upstreamProxy.close();
+      targetServer.close();
+    }
+  });
+
+  test("prepareBrowserProxyBridge handles direct, system, and plain HTTP without spawning bridge", async () => {
+    expect(await prepareBrowserProxyBridge("direct")).toBeUndefined();
+    expect(await prepareBrowserProxyBridge("system")).toBeUndefined();
+    const plain = await prepareBrowserProxyBridge("manual", "http://127.0.0.1:8080");
+    expect(plain?.proxyServerArg).toBe("http://127.0.0.1:8080");
+    expect(plain?.isLocalBridge).toBe(false);
+    plain?.close();
+  });
+});
+
+describe("CloakBrowserManager", () => {
+  test("installs binary, encrypts global & account license keys, remembers engine, and uninstalls cleanly", async () => {
+    const userDataDir = await makeTempDir("mori-cloak-userdata-");
+    const homeDir = await makeTempDir("mori-cloak-home-");
+
+    const manager = new CloakBrowserManager({
+      userDataDir,
+      homeDir,
+      platform: "win32",
+      arch: "x64",
+      secretCodec: testCodec,
+      resolveReleaseAsset: async () => ({
+        version: "158.0.8127.36.1",
+        platformTag: "windows-x64",
+        assetName: "cloakbrowser-windows-x64.zip",
+        downloadUrl: "https://example.invalid/cloakbrowser-windows-x64.zip",
+        skipSignatureCheck: true,
+      }),
+      fetchImpl: (async () =>
+        new Response(Buffer.from("fake-zip-bytes"), {
+          status: 200,
+          headers: { "content-length": "14" },
+        })) as unknown as typeof fetch,
+      extractArchive: async (_archivePath, destinationDir) => {
+        const inner = path.join(destinationDir, "cloakbrowser");
+        await fsp.mkdir(inner, { recursive: true });
+        await fsp.writeFile(path.join(inner, "chrome.exe"), "fake-binary");
+      },
+      probeBinary: async () => ({ ok: true, version: "158.0.8127.36.1" }),
+    });
+
+    expect((await manager.getStatus()).phase).toBe("not_installed");
+
+    const installed = await manager.install();
+    expect(installed.phase).toBe("installed");
+    expect(installed.source).toBe("managed");
+    expect(installed.version).toBe("158.0.8127.36.1");
+    expect(installed.binaryPath?.endsWith("chrome.exe")).toBe(true);
+
+    // Keys stored encrypted, never plaintext on disk
+    await manager.setGlobalLicenseKey("cb_global_secret_12345");
+    await manager.setAccountLicenseKey("codex", "acc-1", "cb_account_secret_99999");
+    await manager.setAccountEngine("codex", "acc-1", "cloakbrowser");
+
+    const rawConfig = await fsp.readFile(path.join(manager.rootDir, "config.json"), "utf8");
+    expect(rawConfig).not.toContain("cb_global_secret_12345");
+    expect(rawConfig).not.toContain("cb_account_secret_99999");
+
+    expect(manager.resolveGlobalLicenseKey()).toBe("cb_global_secret_12345");
+    expect(manager.resolveAccountLicenseKey("codex", "acc-1")).toBe("cb_account_secret_99999");
+    expect(manager.resolveAccountLicenseKey("cursor", "acc-2")).toBe("cb_global_secret_12345");
+    expect(manager.getAccountEngine("codex", "acc-1")).toBe("cloakbrowser");
+    expect(manager.getAccountEngine("cursor", "acc-2")).toBe("builtin");
+
+    // Uninstall removes managed files
+    const afterUninstall = await manager.uninstallManaged();
+    expect(afterUninstall.phase).toBe("not_installed");
+  });
+
+  test("auto-detects existing ~/.cloakbrowser cache binary and prefers newest version", async () => {
+    const userDataDir = await makeTempDir("mori-cloak-cache-ud-");
+    const homeDir = await makeTempDir("mori-cloak-cache-home-");
+
+    const oldBin = path.join(homeDir, ".cloakbrowser", "chromium-146.0.1.1", "chrome");
+    const newBin = path.join(homeDir, ".cloakbrowser", "chromium-158.0.8127.36", "chrome");
+    await fsp.mkdir(path.dirname(oldBin), { recursive: true });
+    await fsp.mkdir(path.dirname(newBin), { recursive: true });
+    await fsp.writeFile(oldBin, "old");
+    await fsp.writeFile(newBin, "new");
+
+    const manager = new CloakBrowserManager({
+      userDataDir,
+      homeDir,
+      platform: "linux",
+      arch: "x64",
+      secretCodec: testCodec,
+      probeBinary: async (binPath) => ({
+        ok: true,
+        version: binPath.includes("158") ? "158.0.8127.36" : "146.0.1.1",
+      }),
+    });
+
+    const status = await manager.getStatus();
+    expect(status.phase).toBe("installed");
+    expect(status.source).toBe("cache");
+    expect(status.version).toBe("158.0.8127.36");
+    expect(status.binaryPath).toBe(newBin);
+  });
+});
+
+describe("CloakBrowserRuntime", () => {
+  test("serializes headless CDP tasks sharing the same license key and persists stable fingerprint seed", async () => {
+    const userDataDir = await makeTempDir("mori-cloak-rt-ud-");
+    const homeDir = await makeTempDir("mori-cloak-rt-home-");
+    const fakeBin = path.join(homeDir, "chrome.exe");
+    await fsp.writeFile(fakeBin, "bin");
+
+    const manager = new CloakBrowserManager({
+      userDataDir,
+      homeDir,
+      platform: "win32",
+      arch: "x64",
+      secretCodec: testCodec,
+      probeBinary: async () => ({ ok: true, version: "158.0.0.1" }),
+    });
+    await manager.setCustomBinaryPath(fakeBin);
+    await manager.setGlobalLicenseKey("cb_shared_free_key");
+
+    let activeSpawns = 0;
+    let maxConcurrentSpawns = 0;
+    let gracefulBrowserCloseCalls = 0;
+    const seenFingerprints = new Map<string, string[]>();
+    const activeChildren: Array<EventEmitter & { exitCode: number | null; kill: () => boolean }> = [];
+
+    const fakeSpawn = ((_cmd: string, args: readonly string[]) => {
+      activeSpawns += 1;
+      maxConcurrentSpawns = Math.max(maxConcurrentSpawns, activeSpawns);
+      const userDataArg = args.find((a) => a.startsWith("--user-data-dir=")) ?? "";
+      const fpArg = args.find((a) => a.startsWith("--fingerprint=")) ?? "";
+      const list = seenFingerprints.get(userDataArg) ?? [];
+      list.push(fpArg);
+      seenFingerprints.set(userDataArg, list);
+
+      const child = new EventEmitter() as EventEmitter & {
+        stderr: PassThrough;
+        exitCode: number | null;
+        signalCode: NodeJS.Signals | null;
+        kill: () => boolean;
+      };
+      child.stderr = new PassThrough();
+      child.exitCode = null;
+      child.signalCode = null;
+      child.kill = () => {
+        if (child.exitCode === null) {
+          child.exitCode = 0;
+          activeSpawns -= 1;
+          queueMicrotask(() => child.emit("exit", 0, null));
+        }
+        return true;
+      };
+      activeChildren.push(child);
+      queueMicrotask(() => {
+        child.stderr.write("DevTools listening on ws://127.0.0.1:41234/devtools/browser/fake\n");
+      });
+      return child;
+    }) as unknown as typeof import("node:child_process").spawn;
+
+    const fakeConnectCdp = async () => {
+      const targetChild = activeChildren[activeChildren.length - 1];
+      const client = {
+        send: async (method: string) => {
+          if (method === "Browser.close") {
+            gracefulBrowserCloseCalls += 1;
+            targetChild?.kill();
+          }
+          return {};
+        },
+        on: () => () => {},
+        close: () => {},
+      } as unknown as SimpleCdpClient;
+      return client;
+    };
+
+    const runtime = new CloakBrowserRuntime({
+      userDataDir,
+      manager,
+      spawnProcess: fakeSpawn,
+      connectCdp: fakeConnectCdp,
+    });
+
+    const ctx1 = { provider: "cursor" as const, accountId: "c1", accountName: "Cursor 1", proxyMode: "direct" };
+    const ctx2 = { provider: "cursor" as const, accountId: "c2", accountName: "Cursor 2", proxyMode: "direct" };
+
+    // Fire 3 headless CDP jobs concurrently under the same free key
+    await Promise.all([
+      runtime.withAccountCdp(ctx1, async () => {
+        await new Promise((r) => setTimeout(r, 30));
+      }),
+      runtime.withAccountCdp(ctx2, async () => {
+        await new Promise((r) => setTimeout(r, 30));
+      }),
+      runtime.withAccountCdp(ctx1, async () => {
+        await new Promise((r) => setTimeout(r, 20));
+      }),
+    ]);
+
+    expect(maxConcurrentSpawns).toBe(1);
+    expect(gracefulBrowserCloseCalls).toBe(3);
+
+    // Account c1 ran twice and must have reused the exact same fingerprint seed
+    const c1ProfileDir = runtime.profileDirFor("cursor", "c1");
+    const c1Seeds = seenFingerprints.get(`--user-data-dir=${c1ProfileDir}`);
+    expect(c1Seeds?.length).toBe(2);
+    expect(c1Seeds?.[0]).toBe(c1Seeds?.[1]);
+    expect(fs.existsSync(path.join(c1ProfileDir, ".cloakbrowser-seed"))).toBe(true);
+
+    // Clearing profile removes isolated directory
+    await runtime.clearProfile("cursor", "c1");
+    expect(fs.existsSync(c1ProfileDir)).toBe(false);
+  });
+
+  test("classifies concurrency limit, exit codes 76/77/78/79, and invalid license errors with clear Chinese messages", () => {
+    const code76 = classifyCloakBrowserStartupError("", 76, {
+      provider: "codex",
+      accountId: "a1",
+      accountName: "账号A",
+    });
+    expect(code76).toContain("退出码 76");
+    expect(code76).toContain("账号A");
+
+    expect(classifyCloakBrowserStartupError("", 77)).toContain("退出码 77");
+    expect(classifyCloakBrowserStartupError("", 78)).toContain("退出码 78");
+    expect(classifyCloakBrowserStartupError("", 79)).toContain("退出码 79");
+
+    const concurrentMsg = classifyCloakBrowserStartupError("Error: max sessions concurrent limit reached (429)", 1, {
+      provider: "codex",
+      accountId: "a1",
+      accountName: "账号A",
+    });
+    expect(concurrentMsg).toContain("1 个并发窗口");
+    expect(concurrentMsg).toContain("账号A");
+
+    const licenseMsg = classifyCloakBrowserStartupError("Error: invalid license key (401)", 1);
+    expect(licenseMsg).toContain("密钥无效或未生效");
+  });
+
+  test("buildAccountBrowserUserAgent matches real OS and Chromium version without hardcoding macOS/157", () => {
+    const winUa = buildAccountBrowserUserAgent("win32", "136.0.7103.49");
+    expect(winUa).toContain("Windows NT 10.0; Win64; x64");
+    expect(winUa).toContain("Chrome/136.0.7103.49");
+    expect(winUa).not.toContain("Macintosh");
+    expect(winUa).not.toContain("Electron");
+
+    const macUa = buildAccountBrowserUserAgent("darwin", "136.0.7103.49");
+    expect(macUa).toContain("Macintosh; Intel Mac OS X 10_15_7");
+    expect(macUa).toContain("Chrome/136.0.7103.49");
+  });
+
+  test("CloakGeoResolver resolves timezone, locale, and WebRTC IP through proxy and caches result", async () => {
+    let calls = 0;
+    const resolver = new CloakGeoResolver({
+      fetchJson: async (_url, proxyUrl) => {
+        calls += 1;
+        expect(proxyUrl).toBe("http://127.0.0.1:18888");
+        return {
+          success: true,
+          ip: "203.0.113.42",
+          country_code: "JP",
+          timezone: { id: "Asia/Tokyo" },
+        };
+      },
+    });
+
+    const first = await resolver.resolve({
+      proxyMode: "manual",
+      proxyCacheKey: "manual:jp",
+      httpProxyUrl: "http://127.0.0.1:18888",
+    });
+    const second = await resolver.resolve({
+      proxyMode: "manual",
+      proxyCacheKey: "manual:jp",
+      httpProxyUrl: "http://127.0.0.1:18888",
+    });
+
+    expect(first).toEqual({
+      exitIp: "203.0.113.42",
+      timezone: "Asia/Tokyo",
+      locale: "ja-JP",
+      countryCode: "JP",
+    });
+    expect(second).toEqual(first);
+    expect(calls).toBe(1);
+    expect(parseElectronSystemHttpProxy("PROXY 127.0.0.1:7890; DIRECT")).toBe("http://127.0.0.1:7890");
+    expect(parseElectronSystemHttpProxy("DIRECT")).toBeUndefined();
+    expect(buildAcceptLanguageHeader("en-US")).toBe("en-US,en;q=0.9");
+    expect(buildAcceptLanguageHeader("ja-JP")).toBe("ja-JP,ja;q=0.9,en-US;q=0.8,en;q=0.7");
+    expect(buildAcceptLanguageHeader("en-GB")).toBe("en-GB,en;q=0.9");
+  });
+});

@@ -1,0 +1,334 @@
+import { CheckCircle2, Download, ExternalLink, KeyRound, Loader2, RefreshCw, ShieldAlert } from "lucide-react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { useTranslation } from "react-i18next";
+import type { AccountBrowserProvider } from "../../shared/ipc";
+import {
+  getAccountCloakPreference,
+  isCloakBrowserReadyForAccount,
+  refreshCloakBrowserState,
+  updateAccountPreferenceInStore,
+  useCloakBrowserState,
+} from "../cloakbrowser-store";
+import "./cloakbrowser-ui.css";
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export function CloakBrowserSetupDialog({
+  provider,
+  account,
+  onClose,
+  onReadyToOpen,
+}: {
+  provider: AccountBrowserProvider;
+  account: { id: string; name: string };
+  onClose: () => void;
+  onReadyToOpen?: (() => void | Promise<void>) | undefined;
+}) {
+  const { i18n } = useTranslation();
+  const zh = i18n.language.toLowerCase().startsWith("zh");
+  const dialog = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+  const { status, preferences } = useCloakBrowserState();
+  const accountPref = getAccountCloakPreference(preferences, provider, account.id);
+
+  const [globalKeyInput, setGlobalKeyInput] = useState("");
+  const [accountKeyInput, setAccountKeyInput] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  useLayoutEffect(() => {
+    const element = dialog.current!;
+    element.showModal();
+    void refreshCloakBrowserState();
+    return () => element.close();
+  }, []);
+
+  const installing = status?.phase === "downloading" || status?.phase === "extracting";
+  const hasAnyKey = Boolean(status?.hasGlobalLicenseKey || accountPref.hasCustomLicenseKey);
+  const ready = isCloakBrowserReadyForAccount(status, preferences, provider, account.id);
+
+  async function handleInstall() {
+    if (!window.eco || busy) return;
+    if (!hasAnyKey) {
+      setError(
+        zh
+          ? "下载 CloakBrowser 安装包需要先配置密钥，请先在上方保存密钥后再点一键安装。"
+          : "A license key is required before downloading CloakBrowser. Save a key above first.",
+      );
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      await window.eco.installCloakBrowser({ provider, accountId: account.id });
+      await refreshCloakBrowserState();
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : String(failure));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCancelInstall() {
+    if (!window.eco) return;
+    await window.eco.cancelCloakBrowserInstall();
+    await refreshCloakBrowserState();
+  }
+
+  async function handleSaveGlobalKey(value: string) {
+    if (!window.eco || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      await window.eco.setCloakBrowserGlobalLicenseKey(value);
+      setGlobalKeyInput("");
+      await refreshCloakBrowserState();
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : String(failure));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSaveAccountKey(value: string) {
+    if (!window.eco || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const updated = await window.eco.setAccountCloakBrowserLicenseKey(provider, account.id, value);
+      updateAccountPreferenceInStore(provider, account.id, updated);
+      setAccountKeyInput("");
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : String(failure));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleOpenNow() {
+    if (!onReadyToOpen || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      await onReadyToOpen();
+      onClose();
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : String(failure));
+      setBusy(false);
+    }
+  }
+
+  return createPortal(
+    <dialog
+      ref={dialog}
+      className="codex-catalog-dialog cloakbrowser-setup-dialog"
+      aria-labelledby={titleId}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") event.stopPropagation();
+      }}
+      onCancel={(event) => {
+        event.preventDefault();
+        if (!busy && !installing) onClose();
+      }}
+    >
+      <header className="settings-modal-header">
+        <h2 className="settings-modal-title" id={titleId}>
+          {zh ? `CloakBrowser 配置（${account.name}）` : `CloakBrowser Setup (${account.name})`}
+        </h2>
+      </header>
+      <div className="settings-modal-body">
+        <div className="cloakbrowser-setup-section">
+          <div className="cloakbrowser-setup-section-head">
+            <span>{zh ? "1. CloakBrowser 密钥（安装与启动均必填）" : "1. CloakBrowser License Key (Required)"}</span>
+            <a
+              href="https://cloakbrowser.dev/free"
+              target="_blank"
+              rel="noreferrer"
+              className="cloakbrowser-inline-link"
+            >
+              {zh ? "免费领取密钥" : "Get free key"} <ExternalLink size={11} />
+            </a>
+          </div>
+          <p className="cloakbrowser-meta-note">
+            {zh
+              ? "下载官方安装包和启动浏览器都需要密钥。免费密钥支持 1 个并发窗口，后台刷额度会自动排队执行。"
+              : "Both downloading and launching CloakBrowser require a license key. Free keys allow 1 concurrent window and queue background quota checks serially."}
+          </p>
+
+          <div className="cloakbrowser-meta-note">
+            <strong>{zh ? "全局默认密钥：" : "Global default key: "}</strong>
+            {status?.hasGlobalLicenseKey
+              ? status.licenseKeyPreview || (zh ? "已配置" : "Configured")
+              : zh ? "未配置" : "Not set"}
+          </div>
+          <div className="cloakbrowser-input-row">
+            <input
+              type="password"
+              value={globalKeyInput}
+              placeholder={zh ? "输入全局 CloakBrowser 密钥（cb_...）" : "Enter global CloakBrowser key (cb_...)"}
+              onChange={(event) => setGlobalKeyInput(event.target.value)}
+            />
+            <button
+              type="button"
+              className="settings-modal-cancel"
+              disabled={busy || !globalKeyInput.trim()}
+              onClick={() => void handleSaveGlobalKey(globalKeyInput)}
+            >
+              <KeyRound size={13} /> {zh ? "保存" : "Save"}
+            </button>
+            {status?.hasGlobalLicenseKey ? (
+              <button
+                type="button"
+                className="settings-modal-cancel"
+                disabled={busy}
+                onClick={() => void handleSaveGlobalKey("")}
+              >
+                {zh ? "清除" : "Clear"}
+              </button>
+            ) : null}
+          </div>
+
+          <div className="cloakbrowser-meta-note">
+            <strong>{zh ? `当前账号专属密钥（${account.name}，可选）：` : `Account key (${account.name}, optional): `}</strong>
+            {accountPref.hasCustomLicenseKey
+              ? accountPref.customLicenseKeyPreview || (zh ? "已配置" : "Configured")
+              : zh ? "留空则使用全局默认密钥" : "Inherits global key"}
+          </div>
+          <div className="cloakbrowser-input-row">
+            <input
+              type="password"
+              value={accountKeyInput}
+              placeholder={zh ? "留空则使用全局密钥" : "Leave empty to use global key"}
+              onChange={(event) => setAccountKeyInput(event.target.value)}
+            />
+            <button
+              type="button"
+              className="settings-modal-cancel"
+              disabled={busy || !accountKeyInput.trim()}
+              onClick={() => void handleSaveAccountKey(accountKeyInput)}
+            >
+              {zh ? "保存" : "Save"}
+            </button>
+            {accountPref.hasCustomLicenseKey ? (
+              <button
+                type="button"
+                className="settings-modal-cancel"
+                disabled={busy}
+                onClick={() => void handleSaveAccountKey("")}
+              >
+                {zh ? "清除" : "Clear"}
+              </button>
+            ) : null}
+          </div>
+        </div>
+
+        <div className="cloakbrowser-setup-section">
+          <div className="cloakbrowser-setup-section-head">
+            <span>{zh ? "2. 安装 CloakBrowser" : "2. Install CloakBrowser"}</span>
+            {status?.phase === "installed" ? (
+              <span className="cloakbrowser-status-pill is-installed">
+                <CheckCircle2 size={14} />
+                {zh ? `已安装${status.version ? ` v${status.version}` : ""}` : `Installed${status.version ? ` v${status.version}` : ""}`}
+              </span>
+            ) : status?.phase === "broken" ? (
+              <span className="cloakbrowser-status-pill is-broken">
+                <ShieldAlert size={14} />
+                {zh ? "文件异常" : "Broken"}
+              </span>
+            ) : (
+              <span className="cloakbrowser-status-pill">
+                {installing ? (zh ? "安装中..." : "Installing...") : zh ? "未安装" : "Not installed"}
+              </span>
+            )}
+          </div>
+          {installing && status?.progress ? (
+            <div className="cloakbrowser-progress">
+              <div className="cloakbrowser-progress-bar">
+                <div className="cloakbrowser-progress-fill" style={{ width: `${status.progress.percent}%` }} />
+              </div>
+              <div className="cloakbrowser-progress-meta">
+                <span>
+                  {status.progress.stage === "fetching-release"
+                    ? zh ? "正在获取最新版本..." : "Fetching latest release..."
+                    : status.progress.stage === "extracting"
+                      ? zh ? "正在解压安装包..." : "Extracting..."
+                      : status.progress.stage === "verifying"
+                        ? zh ? "正在校验 Ed25519 签名与 SHA-256..." : "Verifying signature & SHA-256..."
+                        : zh
+                          ? `下载中 ${status.progress.percent}%`
+                          : `Downloading ${status.progress.percent}%`}
+                </span>
+                <span>
+                  {formatBytes(status.progress.downloadedBytes)}
+                  {status.progress.totalBytes ? ` / ${formatBytes(status.progress.totalBytes)}` : ""}
+                </span>
+              </div>
+            </div>
+          ) : null}
+          {!hasAnyKey && status?.phase !== "installed" ? (
+            <p className="cloakbrowser-meta-note">
+              {zh ? "请先在步骤 1 保存密钥后，再点击一键自动安装。" : "Save a license key in step 1 before installing."}
+            </p>
+          ) : null}
+          <div className="cloakbrowser-controls">
+            {installing ? (
+              <button type="button" className="settings-modal-cancel" onClick={() => void handleCancelInstall()}>
+                {zh ? "取消安装" : "Cancel install"}
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className="settings-modal-cancel"
+                  disabled={busy}
+                  onClick={() => void refreshCloakBrowserState(true)}
+                >
+                  <RefreshCw size={13} /> {zh ? "重新检测" : "Re-detect"}
+                </button>
+                <button
+                  type="button"
+                  className="plan-button primary"
+                  disabled={busy || !hasAnyKey}
+                  onClick={() => void handleInstall()}
+                >
+                  {busy ? <Loader2 size={13} className="mcp-spin" /> : <Download size={13} />}
+                  {status?.phase === "installed"
+                    ? zh ? "更新/重装" : "Reinstall"
+                    : zh ? "一键自动安装" : "Install automatically"}
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+
+        {error || status?.error ? (
+          <div className="codex-account-sync-error" role="alert">
+            {error || status?.error}
+          </div>
+        ) : null}
+      </div>
+      <footer className="settings-modal-footer">
+        <button type="button" className="settings-modal-cancel" disabled={busy} onClick={onClose}>
+          {zh ? "关闭" : "Close"}
+        </button>
+        {onReadyToOpen ? (
+          <button
+            type="button"
+            className="plan-button primary"
+            disabled={busy || installing || !ready}
+            onClick={() => void handleOpenNow()}
+          >
+            {busy ? <Loader2 size={14} className="mcp-spin" /> : null}
+            {zh ? "立即用 CloakBrowser 打开" : "Open with CloakBrowser"}
+          </button>
+        ) : null}
+      </footer>
+    </dialog>,
+    document.body,
+  );
+}

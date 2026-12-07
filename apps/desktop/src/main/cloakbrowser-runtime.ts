@@ -1,0 +1,1022 @@
+import { type ChildProcess, spawn } from "node:child_process";
+import { createHash, randomInt } from "node:crypto";
+import fsp from "node:fs/promises";
+import path from "node:path";
+import { CloakGeoResolver, type CloakGeoProfile } from "./cloakbrowser-geoip";
+import type { CloakBrowserManager } from "./cloakbrowser-manager";
+import { prepareBrowserProxyBridge, type LocalProxyBridge } from "./local-proxy-bridge";
+import {
+  type CloakBrowserActiveWindow,
+  accountWebBrowserPreferenceKey,
+} from "../shared/cloakbrowser";
+import type { AccountBrowserProvider } from "../shared/ipc";
+
+const DEFAULT_STARTUP_TIMEOUT_MS = 15_000;
+const HEADED_EARLY_EXIT_WINDOW_MS = 2_500;
+const PROXY_BYPASS_LIST = "localhost;127.0.0.1;<-loopback>";
+
+export interface CloakAccountLaunchContext {
+  provider: AccountBrowserProvider;
+  accountId: string;
+  accountName: string;
+  proxyMode: string;
+  proxyUrl?: string | undefined;
+}
+
+export interface CloakOriginFetchResult {
+  status: number;
+  contentType: string;
+  json: boolean;
+  body: unknown;
+  finalUrl: string;
+}
+
+export interface CloakCdpCookie {
+  name: string;
+  value: string;
+  domain: string;
+  path?: string;
+}
+
+interface RunningHeadedInstance {
+  key: string;
+  provider: AccountBrowserProvider;
+  accountId: string;
+  accountName: string;
+  child: ChildProcess;
+  bridge: LocalProxyBridge | undefined;
+  proxyKey: string;
+  licenseKeyHash: string;
+  wsEndpoint: string | undefined;
+  profileDir: string;
+}
+
+function hashId(value: string): string {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+function licenseKeyBucket(licenseKey: string | undefined): string {
+  return licenseKey ? hashId(`key:${licenseKey}`) : "no-key";
+}
+
+export function classifyCloakBrowserStartupError(
+  stderrText: string,
+  exitCode: number | null,
+  occupyingWindow?: CloakBrowserActiveWindow,
+): string {
+  // CloakBrowser Pro binary emits dedicated numeric exit codes without stderr text.
+  if (exitCode === 76) {
+    if (occupyingWindow) {
+      return `当前 CloakBrowser 密钥已达到并发上限（退出码 76，免费密钥仅支持 1 个并发窗口），正被「${occupyingWindow.accountName}」占用。请先关闭该浏览器窗口，或更换/升级密钥。`;
+    }
+    return "当前 CloakBrowser 密钥已达到并发上限（退出码 76，免费密钥仅支持 1 个并发窗口）。请先关闭已打开的 CloakBrowser 窗口，或等待约 4 分钟释放异常退出的会话。";
+  }
+  if (exitCode === 77) {
+    return "CloakBrowser 密钥无效、已过期或未提供（退出码 77），请在浏览器设置或账号 Web 菜单中检查并更新密钥。";
+  }
+  if (exitCode === 78) {
+    return "CloakBrowser 无法连接密钥验证服务器（退出码 78），请检查网络或代理是否可以访问 cloakbrowser.dev。";
+  }
+  if (exitCode === 79) {
+    return "CloakBrowser 本地配置目录（~/.cloakbrowser）不可写或启动参数异常（退出码 79）。";
+  }
+
+  const lower = stderrText.toLowerCase();
+  const isConcurrency =
+    /concurrent|session limit|max(?:imum)? sessions|already (?:active|running)|too many sessions|\b429\b/u.test(
+      lower,
+    );
+  if (isConcurrency) {
+    if (occupyingWindow) {
+      return `当前 CloakBrowser 密钥已达到并发上限（免费密钥仅支持 1 个并发窗口），正被「${occupyingWindow.accountName}」占用。请先关闭该浏览器窗口，或更换/升级密钥。`;
+    }
+    return "当前 CloakBrowser 密钥已达到并发上限（免费密钥仅支持 1 个并发窗口）。请先关闭已打开的 CloakBrowser 窗口，或更换/升级密钥。";
+  }
+  const isLicenseError =
+    /license|invalid key|missing key|key required|unauthorized|\b401\b|\b403\b|cloakbrowser_license_key/u.test(lower);
+  if (isLicenseError) {
+    return "CloakBrowser 密钥无效或未生效，请在浏览器设置或账号 Web 菜单中检查并更新密钥。";
+  }
+  const snippet = stderrText
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .filter((line) => line && !/^\[?\d+:\d+/u.test(line))
+    .slice(-3)
+    .join(" ");
+  if (occupyingWindow && exitCode !== 0) {
+    return `CloakBrowser 启动失败（退出码 ${exitCode ?? "未知"}）。当前「${occupyingWindow.accountName}」正在使用同一密钥，免费密钥仅支持 1 个并发窗口；请尝试关闭该窗口后重试。${snippet ? ` 详情：${snippet}` : ""}`;
+  }
+  return `CloakBrowser 启动失败（退出码 ${exitCode ?? "未知"}）${snippet ? `：${snippet}` : "。请检查安装状态与密钥配置。"}`;
+}
+
+/** Minimal zero-dependency CDP client over Node's built-in WebSocket. */
+export class SimpleCdpClient {
+  private ws: WebSocket;
+  private nextId = 1;
+  private readonly pending = new Map<
+    number,
+    { resolve: (value: unknown) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }
+  >();
+  private readonly eventListeners = new Map<string, Set<(params: Record<string, unknown>, sessionId?: string) => void>>();
+  private closed = false;
+
+  private constructor(ws: WebSocket) {
+    this.ws = ws;
+    ws.addEventListener("message", (event) => {
+      let msg: {
+        id?: number;
+        result?: unknown;
+        error?: { message?: string };
+        method?: string;
+        params?: Record<string, unknown>;
+        sessionId?: string;
+      };
+      try {
+        msg = JSON.parse(typeof event.data === "string" ? event.data : String(event.data));
+      } catch {
+        return;
+      }
+      if (typeof msg.id === "number") {
+        const entry = this.pending.get(msg.id);
+        if (!entry) return;
+        this.pending.delete(msg.id);
+        clearTimeout(entry.timer);
+        if (msg.error) {
+          entry.reject(new Error(msg.error.message ?? "CDP command failed"));
+        } else {
+          entry.resolve(msg.result);
+        }
+        return;
+      }
+      if (typeof msg.method === "string") {
+        const listeners = this.eventListeners.get(msg.method);
+        if (listeners) {
+          for (const listener of listeners) {
+            listener(msg.params ?? {}, msg.sessionId);
+          }
+        }
+      }
+    });
+    ws.addEventListener("close", () => this.failAll(new Error("CDP connection closed")));
+    ws.addEventListener("error", () => this.failAll(new Error("CDP connection error")));
+  }
+
+  static connect(wsUrl: string, timeoutMs = 10_000): Promise<SimpleCdpClient> {
+    return new Promise((resolve, reject) => {
+      const ws = new WebSocket(wsUrl);
+      const timer = setTimeout(() => {
+        try {
+          ws.close();
+        } catch {
+          // ignore
+        }
+        reject(new Error("连接 CloakBrowser CDP 超时。"));
+      }, timeoutMs);
+      const cleanup = () => clearTimeout(timer);
+      ws.addEventListener(
+        "open",
+        () => {
+          cleanup();
+          resolve(new SimpleCdpClient(ws));
+        },
+        { once: true },
+      );
+      ws.addEventListener(
+        "error",
+        () => {
+          cleanup();
+          reject(new Error("连接 CloakBrowser CDP 失败。"));
+        },
+        { once: true },
+      );
+    });
+  }
+
+  private failAll(error: Error): void {
+    if (this.closed) return;
+    this.closed = true;
+    for (const entry of this.pending.values()) {
+      clearTimeout(entry.timer);
+      entry.reject(error);
+    }
+    this.pending.clear();
+  }
+
+  on(method: string, listener: (params: Record<string, unknown>, sessionId?: string) => void): () => void {
+    let set = this.eventListeners.get(method);
+    if (!set) {
+      set = new Set();
+      this.eventListeners.set(method, set);
+    }
+    set.add(listener);
+    return () => {
+      set?.delete(listener);
+    };
+  }
+
+  send<T = Record<string, unknown>>(
+    method: string,
+    params: Record<string, unknown> = {},
+    sessionId?: string,
+    timeoutMs = 20_000,
+  ): Promise<T> {
+    if (this.closed) return Promise.reject(new Error("CDP connection already closed"));
+    const id = this.nextId++;
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`CDP 命令超时：${method}`));
+      }, timeoutMs);
+      this.pending.set(id, {
+        resolve: resolve as (value: unknown) => void,
+        reject,
+        timer,
+      });
+      const payload: Record<string, unknown> = { id, method, params };
+      if (sessionId) payload.sessionId = sessionId;
+      try {
+        this.ws.send(JSON.stringify(payload));
+      } catch (error) {
+        this.pending.delete(id);
+        clearTimeout(timer);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.failAll(new Error("CDP client closed"));
+    try {
+      this.ws.close();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function waitForExit(child: ChildProcess, timeoutMs: number): Promise<boolean> {
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (exited: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      child.off("exit", onExit);
+      resolve(exited);
+    };
+    const onExit = () => done(true);
+    child.once("exit", onExit);
+    const timer = setTimeout(() => done(false), timeoutMs);
+    timer.unref();
+  });
+}
+
+/**
+ * Gracefully close CloakBrowser via CDP `Browser.close` first so the binary
+ * releases its license seat immediately (on Windows, `child.kill()` terminates
+ * the process abruptly and leaves a free-tier seat locked on the server for ~4 min).
+ */
+async function closeBrowserGracefully(
+  child: ChildProcess,
+  cdpClient?: SimpleCdpClient,
+  wsEndpoint?: string,
+  connectCdp?: (wsUrl: string, timeoutMs?: number) => Promise<SimpleCdpClient>,
+): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  let ownedClient: SimpleCdpClient | undefined;
+  try {
+    const client = cdpClient ?? (wsEndpoint && connectCdp ? (ownedClient = await connectCdp(wsEndpoint, 3_000)) : undefined);
+    if (client) {
+      await client.send("Browser.close", {}, undefined, 3_000).catch(() => {});
+      if (await waitForExit(child, 5_000)) return;
+    }
+  } catch {
+    // fall back to OS termination below
+  } finally {
+    ownedClient?.close();
+  }
+  await killProcessGracefully(child);
+}
+
+function killProcessGracefully(child: ChildProcess): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(forceTimer);
+      resolve();
+    };
+    child.once("exit", done);
+    try {
+      child.kill("SIGTERM");
+    } catch {
+      done();
+      return;
+    }
+    const forceTimer = setTimeout(() => {
+      if (child.exitCode === null && child.signalCode === null) {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          // ignore
+        }
+      }
+      done();
+    }, 3_000);
+    forceTimer.unref();
+  });
+}
+
+export interface CloakBrowserRuntimeDeps {
+  userDataDir: string;
+  manager: CloakBrowserManager;
+  onActiveWindowsChanged?: () => void;
+  spawnProcess?: typeof spawn;
+  prepareProxy?: typeof prepareBrowserProxyBridge;
+  connectCdp?: (wsUrl: string, timeoutMs?: number) => Promise<SimpleCdpClient>;
+  geoResolver?: CloakGeoResolver;
+}
+
+export class CloakBrowserRuntime {
+  private readonly profilesRoot: string;
+  private readonly spawnProcess: typeof spawn;
+  private readonly prepareProxy: typeof prepareBrowserProxyBridge;
+  private readonly connectCdp: (wsUrl: string, timeoutMs?: number) => Promise<SimpleCdpClient>;
+  private readonly geoResolver: CloakGeoResolver;
+
+  private readonly headedInstances = new Map<string, RunningHeadedInstance>();
+  private readonly accountLocks = new Map<string, Promise<unknown>>();
+  /** Per-license-key serial queues for headless quota/session jobs (concurrency = 1). */
+  private readonly headlessKeyQueues = new Map<string, Promise<unknown>>();
+  /** Cached session status flags to avoid spawning headless on every account list refresh. */
+  private readonly cachedWebSessionFlags = new Map<string, boolean>();
+
+  constructor(private readonly deps: CloakBrowserRuntimeDeps) {
+    this.profilesRoot = path.join(deps.userDataDir, "external-browser-profiles", "cloakbrowser");
+    this.spawnProcess = deps.spawnProcess ?? spawn;
+    this.prepareProxy = deps.prepareProxy ?? prepareBrowserProxyBridge;
+    this.connectCdp = deps.connectCdp ?? SimpleCdpClient.connect;
+    this.geoResolver = deps.geoResolver ?? new CloakGeoResolver();
+  }
+
+  getActiveWindows(): CloakBrowserActiveWindow[] {
+    return [...this.headedInstances.values()].map(({ provider, accountId, accountName }) => ({
+      provider,
+      accountId,
+      accountName,
+    }));
+  }
+
+  getCachedWebSessionFlag(provider: AccountBrowserProvider, accountId: string): boolean | undefined {
+    return this.cachedWebSessionFlags.get(accountWebBrowserPreferenceKey(provider, accountId));
+  }
+
+  setCachedWebSessionFlag(provider: AccountBrowserProvider, accountId: string, hasSession: boolean): void {
+    this.cachedWebSessionFlags.set(accountWebBrowserPreferenceKey(provider, accountId), hasSession);
+  }
+
+  profileDirFor(provider: AccountBrowserProvider, accountId: string): string {
+    const key = accountWebBrowserPreferenceKey(provider, accountId);
+    return path.join(this.profilesRoot, hashId(key));
+  }
+
+  private async ensureFingerprintSeed(profileDir: string): Promise<number> {
+    await fsp.mkdir(profileDir, { recursive: true });
+    const seedPath = path.join(profileDir, ".cloakbrowser-seed");
+    try {
+      const raw = (await fsp.readFile(seedPath, "utf8")).trim();
+      const parsed = Number.parseInt(raw, 10);
+      if (Number.isInteger(parsed) && parsed > 0) return parsed;
+    } catch {
+      // create fresh seed
+    }
+    const seed = randomInt(100_000, 999_999_999);
+    await fsp.writeFile(seedPath, `${seed}\n`, { mode: 0o600 });
+    return seed;
+  }
+
+  private runForAccount<T>(key: string, action: () => Promise<T>): Promise<T> {
+    const prev = this.accountLocks.get(key) ?? Promise.resolve();
+    const next = prev.catch(() => {}).then(action);
+    this.accountLocks.set(key, next);
+    void next
+      .finally(() => {
+        if (this.accountLocks.get(key) === next) this.accountLocks.delete(key);
+      })
+      .catch(() => {});
+    return next;
+  }
+
+  private runInLicenseKeyQueue<T>(bucket: string, action: () => Promise<T>): Promise<T> {
+    const prev = this.headlessKeyQueues.get(bucket) ?? Promise.resolve();
+    const next = prev.catch(() => {}).then(action);
+    this.headlessKeyQueues.set(bucket, next);
+    void next
+      .finally(() => {
+        if (this.headlessKeyQueues.get(bucket) === next) this.headlessKeyQueues.delete(bucket);
+      })
+      .catch(() => {});
+    return next;
+  }
+
+  private async resolveBinaryAndKey(provider: AccountBrowserProvider, accountId: string): Promise<{
+    binaryPath: string;
+    licenseKey: string | undefined;
+  }> {
+    const status = await this.deps.manager.getStatus();
+    if (status.phase !== "installed" || !status.binaryPath) {
+      if (status.phase === "downloading" || status.phase === "extracting") {
+        throw new Error("CloakBrowser 正在安装中，请等待安装完成后再打开。");
+      }
+      throw new Error("CloakBrowser 尚未安装，请先在设置中安装 CloakBrowser。");
+    }
+    const licenseKey = this.deps.manager.resolveAccountLicenseKey(provider, accountId);
+    if (!licenseKey) {
+      throw new Error("尚未配置 CloakBrowser 密钥，请先填写全局密钥或该账号专属密钥。");
+    }
+    return { binaryPath: status.binaryPath, licenseKey };
+  }
+
+  private buildLaunchArgs(input: {
+    profileDir: string;
+    seed: number;
+    proxyMode: string;
+    proxyServerArg?: string | undefined;
+    geo?: CloakGeoProfile | undefined;
+    headless: boolean;
+    targetUrl?: string | undefined;
+  }): string[] {
+    const fingerprintPlatform = process.platform === "darwin" ? "macos" : "windows";
+    const args = [
+      `--user-data-dir=${input.profileDir}`,
+      `--fingerprint=${input.seed}`,
+      `--fingerprint-platform=${fingerprintPlatform}`,
+      "--license-route=auto",
+      "--remote-debugging-port=0",
+      "--no-first-run",
+      "--no-default-browser-check",
+    ];
+    if (input.geo?.timezone) {
+      args.push(`--fingerprint-timezone=${input.geo.timezone}`);
+    }
+    if (input.geo?.locale) {
+      args.push(`--fingerprint-locale=${input.geo.locale}`);
+      args.push(`--lang=${input.geo.locale}`);
+    }
+    if (input.geo?.exitIp && input.proxyMode !== "direct") {
+      args.push(`--fingerprint-webrtc-ip=${input.geo.exitIp}`);
+    }
+    if (!input.headless || process.platform === "win32") {
+      args.push("--ignore-gpu-blocklist");
+    }
+    if (input.headless) {
+      args.push("--headless=new");
+    }
+    if (input.proxyMode === "direct") {
+      args.push("--no-proxy-server");
+    } else if (input.proxyServerArg) {
+      args.push(`--proxy-server=${input.proxyServerArg}`);
+      args.push(`--proxy-bypass-list=${PROXY_BYPASS_LIST}`);
+    }
+    if (input.targetUrl) {
+      args.push(input.targetUrl);
+    }
+    return args;
+  }
+
+  private async resolveGeoForLaunch(
+    ctx: CloakAccountLaunchContext,
+    bridge?: LocalProxyBridge,
+  ): Promise<CloakGeoProfile | undefined> {
+    if (ctx.proxyMode === "direct") return undefined;
+    const proxyCacheKey = JSON.stringify([ctx.proxyMode, ctx.proxyUrl ?? ""]);
+    try {
+      return await this.geoResolver.resolve({
+        proxyMode: ctx.proxyMode,
+        proxyCacheKey,
+        httpProxyUrl: bridge?.proxyServerArg,
+      });
+    } catch {
+      return undefined;
+    }
+  }
+
+  private findOtherOccupyingWindow(accountKey: string, bucket: string): CloakBrowserActiveWindow | undefined {
+    for (const instance of this.headedInstances.values()) {
+      if (instance.key !== accountKey && instance.licenseKeyHash === bucket) {
+        return {
+          provider: instance.provider,
+          accountId: instance.accountId,
+          accountName: instance.accountName,
+        };
+      }
+    }
+    return undefined;
+  }
+
+  private spawnWithCdpDiscovery(input: {
+    binaryPath: string;
+    args: string[];
+    licenseKey?: string | undefined;
+    timeoutMs: number;
+    occupyingWindow?: CloakBrowserActiveWindow | undefined;
+    requireWsEndpoint: boolean;
+  }): Promise<{ child: ChildProcess; wsEndpoint?: string | undefined; stderrSnapshot: () => string }> {
+    return new Promise((resolve, reject) => {
+      const env: NodeJS.ProcessEnv = { ...process.env };
+      if (input.licenseKey) {
+        env.CLOAKBROWSER_LICENSE_KEY = input.licenseKey;
+      }
+      const child = this.spawnProcess(input.binaryPath, input.args, {
+        env,
+        stdio: ["ignore", "ignore", "pipe"],
+        detached: false,
+      });
+
+      let stderrBuf = "";
+      let wsEndpoint: string | undefined;
+      let settled = false;
+
+      const finishResolve = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeout);
+        if (earlyTimer) clearTimeout(earlyTimer);
+        resolve({ child, wsEndpoint, stderrSnapshot: () => stderrBuf });
+      };
+      const finishReject = (error: Error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeout);
+        if (earlyTimer) clearTimeout(earlyTimer);
+        reject(error);
+      };
+
+      const timeout = setTimeout(() => {
+        if (input.requireWsEndpoint && !wsEndpoint) {
+          void killProcessGracefully(child);
+          finishReject(new Error("等待 CloakBrowser 启动调试端口超时。"));
+        } else {
+          finishResolve();
+        }
+      }, input.timeoutMs);
+
+      let earlyTimer: ReturnType<typeof setTimeout> | undefined;
+      if (!input.requireWsEndpoint) {
+        earlyTimer = setTimeout(() => finishResolve(), HEADED_EARLY_EXIT_WINDOW_MS);
+      }
+
+      child.stderr?.on("data", (chunk: Buffer) => {
+        stderrBuf = (stderrBuf + chunk.toString("utf8")).slice(-16_384);
+        if (!wsEndpoint) {
+          const match = /DevTools listening on (ws:\/\/127\.0\.0\.1:\d+\/devtools\/browser\/[^\s\r\n]+)/u.exec(
+            stderrBuf,
+          );
+          if (match?.[1]) {
+            wsEndpoint = match[1];
+            if (input.requireWsEndpoint) {
+              finishResolve();
+            }
+          }
+        }
+      });
+
+      child.once("error", (error) => {
+        finishReject(new Error(`无法启动 CloakBrowser：${error.message}`));
+      });
+
+      child.once("exit", (code) => {
+        if (!settled) {
+          finishReject(new Error(classifyCloakBrowserStartupError(stderrBuf, code, input.occupyingWindow)));
+        }
+      });
+    });
+  }
+
+  async openHeaded(
+    ctx: CloakAccountLaunchContext,
+    targetUrl: string,
+    onClosed?: () => void,
+  ): Promise<void> {
+    const key = accountWebBrowserPreferenceKey(ctx.provider, ctx.accountId);
+    return this.runForAccount(key, async () => {
+      const { binaryPath, licenseKey } = await this.resolveBinaryAndKey(ctx.provider, ctx.accountId);
+      const bucket = licenseKeyBucket(licenseKey);
+      const proxyKey = JSON.stringify([ctx.proxyMode, ctx.proxyUrl ?? "", bucket]);
+      const existing = this.headedInstances.get(key);
+
+      if (existing && existing.child.exitCode === null && existing.child.signalCode === null) {
+        if (existing.proxyKey === proxyKey) {
+          if (existing.wsEndpoint) {
+            try {
+              const client = await this.connectCdp(existing.wsEndpoint, 5_000);
+              try {
+                const { targetId } = await client.send<{ targetId: string }>("Target.createTarget", {
+                  url: targetUrl,
+                });
+                await client.send("Target.activateTarget", { targetId });
+                return;
+              } finally {
+                client.close();
+              }
+            } catch {
+              // Fall back to Chromium single-instance handoff via spawn
+            }
+          }
+          // Chromium single-instance process handoff opens a tab in the running window.
+          const handoff = this.spawnProcess(
+            binaryPath,
+            [`--user-data-dir=${existing.profileDir}`, targetUrl],
+            { stdio: "ignore", detached: false },
+          );
+          handoff.on("error", () => {});
+          return;
+        }
+        // Proxy or license key changed: restart this account's browser instance.
+        await this.closeHeadedInstance(existing);
+      }
+
+      const profileDir = this.profileDirFor(ctx.provider, ctx.accountId);
+      const seed = await this.ensureFingerprintSeed(profileDir);
+      const bridge = await this.prepareProxy(ctx.proxyMode, ctx.proxyUrl);
+      const occupying = this.findOtherOccupyingWindow(key, bucket);
+
+      try {
+        const geo = await this.resolveGeoForLaunch(ctx, bridge);
+        const args = this.buildLaunchArgs({
+          profileDir,
+          seed,
+          proxyMode: ctx.proxyMode,
+          proxyServerArg: bridge?.proxyServerArg,
+          geo,
+          headless: false,
+          targetUrl,
+        });
+        const { child, wsEndpoint } = await this.spawnWithCdpDiscovery({
+          binaryPath,
+          args,
+          licenseKey,
+          timeoutMs: DEFAULT_STARTUP_TIMEOUT_MS,
+          occupyingWindow: occupying,
+          requireWsEndpoint: false,
+        });
+
+        const instance: RunningHeadedInstance = {
+          key,
+          provider: ctx.provider,
+          accountId: ctx.accountId,
+          accountName: ctx.accountName,
+          child,
+          bridge,
+          proxyKey,
+          licenseKeyHash: bucket,
+          wsEndpoint,
+          profileDir,
+        };
+        this.headedInstances.set(key, instance);
+        this.deps.onActiveWindowsChanged?.();
+
+        child.once("exit", () => {
+          if (this.headedInstances.get(key) === instance) {
+            this.headedInstances.delete(key);
+            this.deps.onActiveWindowsChanged?.();
+          }
+          bridge?.close();
+          onClosed?.();
+        });
+      } catch (error) {
+        bridge?.close();
+        throw error;
+      }
+    });
+  }
+
+  private async closeHeadedInstance(instance: RunningHeadedInstance): Promise<void> {
+    if (this.headedInstances.get(instance.key) === instance) {
+      this.headedInstances.delete(instance.key);
+      this.deps.onActiveWindowsChanged?.();
+    }
+    try {
+      await closeBrowserGracefully(instance.child, undefined, instance.wsEndpoint, this.connectCdp);
+    } finally {
+      instance.bridge?.close();
+    }
+  }
+
+  async closeAccount(provider: AccountBrowserProvider, accountId: string): Promise<void> {
+    const key = accountWebBrowserPreferenceKey(provider, accountId);
+    const existing = this.headedInstances.get(key);
+    if (existing) {
+      await this.closeHeadedInstance(existing);
+    }
+  }
+
+  /**
+   * Opens an OAuth authorization URL in a headed CloakBrowser instance and
+   * optionally observes target URL changes via CDP (used on Windows where the
+   * OAuth callback redirects to an HTTPS URL carrying `?code=...`).
+   */
+  async openAuthorizationSession(
+    ctx: CloakAccountLaunchContext,
+    authUrl: string,
+    options?: {
+      onUrlObserved?: (url: string) => void;
+      onClosed?: () => void;
+    },
+  ): Promise<{ close: () => Promise<void> }> {
+    const key = accountWebBrowserPreferenceKey(ctx.provider, ctx.accountId);
+    const prev = this.headedInstances.get(key);
+    const wasAlreadyOpen = Boolean(prev && prev.child.exitCode === null && prev.child.signalCode === null);
+
+    let closed = false;
+    let cdpClient: SimpleCdpClient | undefined;
+    let pollTimer: ReturnType<typeof setInterval> | undefined;
+    const stopListeners: Array<() => void> = [];
+
+    const stopObserving = () => {
+      if (pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = undefined;
+      }
+      for (const off of stopListeners) off();
+      stopListeners.length = 0;
+      cdpClient?.close();
+      cdpClient = undefined;
+    };
+
+    await this.openHeaded(ctx, authUrl, () => {
+      stopObserving();
+      if (!closed) {
+        closed = true;
+        options?.onClosed?.();
+      }
+    });
+
+    const instance = this.headedInstances.get(key);
+    if (options?.onUrlObserved && instance?.wsEndpoint) {
+      try {
+        const client = await this.connectCdp(instance.wsEndpoint, 10_000);
+        cdpClient = client;
+        const reportIfUrl = (candidate: unknown) => {
+          if (typeof candidate === "string" && candidate && !closed) {
+            options.onUrlObserved?.(candidate);
+          }
+        };
+        const handleTargetInfo = (params: Record<string, unknown>) => {
+          const info = params.targetInfo as { type?: unknown; url?: unknown } | undefined;
+          if (info?.type === "page") reportIfUrl(info.url);
+        };
+        stopListeners.push(client.on("Target.targetCreated", handleTargetInfo));
+        stopListeners.push(client.on("Target.targetInfoChanged", handleTargetInfo));
+        await client.send("Target.setDiscoverTargets", { discover: true });
+
+        // Poll targets periodically as a fallback in case a fast redirect settles before events fire.
+        pollTimer = setInterval(() => {
+          if (closed || !cdpClient) return;
+          void cdpClient
+            .send<{ targetInfos?: Array<{ type?: string; url?: string }> }>("Target.getTargets")
+            .then((result) => {
+              for (const info of result.targetInfos ?? []) {
+                if (info.type === "page") reportIfUrl(info.url);
+              }
+            })
+            .catch(() => {});
+        }, 700);
+        pollTimer.unref();
+      } catch {
+        // Best-effort observation; POSIX callbacks still work without CDP URL inspection.
+      }
+    }
+
+    return {
+      close: async () => {
+        if (closed) return;
+        closed = true;
+        stopObserving();
+        if (!wasAlreadyOpen) {
+          await this.closeAccount(ctx.provider, ctx.accountId);
+        }
+      },
+    };
+  }
+
+  /**
+   * Executes a CDP callback against the account's CloakBrowser profile.
+   * - Reuses the running headed instance's CDP if that same account is already open.
+   * - Otherwise serializes headless launches per license key (concurrency = 1) so
+   *   free single-concurrency keys queue cleanly without colliding.
+   */
+  async withAccountCdp<T>(
+    ctx: CloakAccountLaunchContext,
+    task: (client: SimpleCdpClient) => Promise<T>,
+  ): Promise<T> {
+    const key = accountWebBrowserPreferenceKey(ctx.provider, ctx.accountId);
+    const { binaryPath, licenseKey } = await this.resolveBinaryAndKey(ctx.provider, ctx.accountId);
+    const bucket = licenseKeyBucket(licenseKey);
+
+    const headed = this.headedInstances.get(key);
+    if (headed && headed.child.exitCode === null && headed.child.signalCode === null && headed.wsEndpoint) {
+      const client = await this.connectCdp(headed.wsEndpoint, 10_000);
+      try {
+        return await task(client);
+      } finally {
+        client.close();
+      }
+    }
+
+    return this.runInLicenseKeyQueue(bucket, () =>
+      this.runForAccount(key, async () => {
+        // Re-check inside lock in case the user opened the headed window while queued.
+        const currentHeaded = this.headedInstances.get(key);
+        if (
+          currentHeaded &&
+          currentHeaded.child.exitCode === null &&
+          currentHeaded.child.signalCode === null &&
+          currentHeaded.wsEndpoint
+        ) {
+          const client = await this.connectCdp(currentHeaded.wsEndpoint, 10_000);
+          try {
+            return await task(client);
+          } finally {
+            client.close();
+          }
+        }
+
+        const profileDir = this.profileDirFor(ctx.provider, ctx.accountId);
+        const seed = await this.ensureFingerprintSeed(profileDir);
+        const bridge = await this.prepareProxy(ctx.proxyMode, ctx.proxyUrl);
+        const occupying = this.findOtherOccupyingWindow(key, bucket);
+        let child: ChildProcess | undefined;
+        let client: SimpleCdpClient | undefined;
+
+        try {
+          const geo = await this.resolveGeoForLaunch(ctx, bridge);
+          const args = this.buildLaunchArgs({
+            profileDir,
+            seed,
+            proxyMode: ctx.proxyMode,
+            proxyServerArg: bridge?.proxyServerArg,
+            geo,
+            headless: true,
+          });
+          const launched = await this.spawnWithCdpDiscovery({
+            binaryPath,
+            args,
+            licenseKey,
+            timeoutMs: DEFAULT_STARTUP_TIMEOUT_MS,
+            occupyingWindow: occupying,
+            requireWsEndpoint: true,
+          });
+          child = launched.child;
+          if (!launched.wsEndpoint) {
+            throw new Error("未能获取 CloakBrowser 调试接口地址。");
+          }
+          client = await this.connectCdp(launched.wsEndpoint, 10_000);
+          return await task(client);
+        } finally {
+          if (child) {
+            await closeBrowserGracefully(child, client);
+          }
+          client?.close();
+          bridge?.close();
+        }
+      }),
+    );
+  }
+
+  /**
+   * Navigates a temporary CDP page target to `originUrl` and performs an in-page
+   * credentialed JSON fetch against `apiUrl`, matching the built-in Electron behavior.
+   */
+  async fetchJsonInOrigin(
+    ctx: CloakAccountLaunchContext,
+    input: { originUrl: string; apiUrl: string; timeoutMs?: number },
+  ): Promise<CloakOriginFetchResult> {
+    const timeoutMs = input.timeoutMs ?? 25_000;
+    return this.withAccountCdp(ctx, async (client) => {
+      const { targetId } = await client.send<{ targetId: string }>("Target.createTarget", {
+        url: "about:blank",
+      });
+      try {
+        const { sessionId } = await client.send<{ sessionId: string }>("Target.attachToTarget", {
+          targetId,
+          flatten: true,
+        });
+        await client.send("Page.enable", {}, sessionId);
+        await client.send("Runtime.enable", {}, sessionId);
+
+        const loadPromise = new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(() => {
+            off();
+            reject(new Error("CloakBrowser 页面加载超时，请检查代理或网络。"));
+          }, timeoutMs);
+          const off = client.on("Page.loadEventFired", (_params, evtSessionId) => {
+            if (evtSessionId !== sessionId) return;
+            clearTimeout(timer);
+            off();
+            resolve();
+          });
+        });
+
+        await client.send("Page.navigate", { url: input.originUrl }, sessionId, timeoutMs);
+        await loadPromise;
+
+        const expr = `(async () => {
+          const finalUrl = location.href;
+          if (location.origin !== ${JSON.stringify(new URL(input.originUrl).origin)}) {
+            return { status: 401, contentType: "", json: false, body: null, finalUrl };
+          }
+          const response = await fetch(${JSON.stringify(input.apiUrl)}, {
+            credentials: "include",
+            mode: "same-origin",
+            cache: "no-store",
+            redirect: "error",
+            signal: AbortSignal.timeout(${Math.max(5_000, timeoutMs - 5_000)}),
+            headers: { Accept: "application/json", "Cache-Control": "no-cache" }
+          });
+          const contentType = response.headers.get("content-type") || "";
+          const json = contentType.includes("application/json");
+          return {
+            status: response.status,
+            contentType,
+            json,
+            body: json ? await response.json().catch(() => null) : null,
+            finalUrl
+          };
+        })()`;
+
+        const evaluated = await client.send<{
+          result?: { value?: CloakOriginFetchResult };
+          exceptionDetails?: { text?: string };
+        }>(
+          "Runtime.evaluate",
+          {
+            expression: expr,
+            awaitPromise: true,
+            returnByValue: true,
+          },
+          sessionId,
+          timeoutMs,
+        );
+
+        if (evaluated.exceptionDetails) {
+          throw new Error(evaluated.exceptionDetails.text ?? "页面内请求执行失败。");
+        }
+        const value = evaluated.result?.value;
+        if (!value || typeof value.status !== "number") {
+          throw new Error("CloakBrowser 未返回有效响应。");
+        }
+        return value;
+      } finally {
+        await client.send("Target.closeTarget", { targetId }).catch(() => {});
+      }
+    });
+  }
+
+  async readCookies(ctx: CloakAccountLaunchContext, urls: string[]): Promise<CloakCdpCookie[]> {
+    return this.withAccountCdp(ctx, async (client) => {
+      const { targetId } = await client.send<{ targetId: string }>("Target.createTarget", {
+        url: "about:blank",
+      });
+      try {
+        const { sessionId } = await client.send<{ sessionId: string }>("Target.attachToTarget", {
+          targetId,
+          flatten: true,
+        });
+        await client.send("Network.enable", {}, sessionId);
+        const result = await client.send<{ cookies?: CloakCdpCookie[] }>(
+          "Network.getCookies",
+          { urls },
+          sessionId,
+        );
+        return Array.isArray(result.cookies) ? result.cookies : [];
+      } finally {
+        await client.send("Target.closeTarget", { targetId }).catch(() => {});
+      }
+    });
+  }
+
+  async clearProfile(provider: AccountBrowserProvider, accountId: string): Promise<void> {
+    const key = accountWebBrowserPreferenceKey(provider, accountId);
+    return this.runForAccount(key, async () => {
+      await this.closeAccount(provider, accountId);
+      const profileDir = this.profileDirFor(provider, accountId);
+      await fsp.rm(profileDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      this.cachedWebSessionFlags.delete(key);
+    });
+  }
+
+  async removeAccount(provider: AccountBrowserProvider, accountId: string): Promise<void> {
+    await this.clearProfile(provider, accountId);
+    await this.deps.manager.removeAccountPreference(provider, accountId);
+  }
+
+  async dispose(): Promise<void> {
+    const instances = [...this.headedInstances.values()];
+    await Promise.all(instances.map((instance) => this.closeHeadedInstance(instance)));
+  }
+}

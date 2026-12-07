@@ -6,6 +6,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { prepareAccountLoginBrowser } from "./account-login-locale";
 import type { AccountBrowserPage } from "./account-browser-page";
+import type { AccountWebBrowserEngine } from "../shared/cloakbrowser";
 import { isClaudeLoginAccountId, type ClaudeLoginAccount, type ClaudeLoginProfileInput } from "../shared/claude-login";
 import { webChatProxyConfig } from "../shared/web-chat-list";
 import { buildCodexProxyEnv } from "./codex-proxy";
@@ -96,7 +97,7 @@ export class ClaudeLoginService {
     },
     private readonly openSessionKeyNetwork: (id: string, proxyUrl?: string) => Promise<ClaudeSessionKeyNetwork>,
     private readonly web: {
-      open: (id: string) => Promise<void>;
+      open: (id: string, engine?: AccountWebBrowserEngine) => Promise<void>;
       hasSession: (id: string) => Promise<boolean>;
       clear: (id: string, replace: boolean) => Promise<void>;
     },
@@ -266,10 +267,10 @@ export class ClaudeLoginService {
     for (const operation of this.operations.values()) operation.controller.abort();
   }
 
-  async openWeb(id: string): Promise<void> {
+  async openWeb(id: string, engine?: AccountWebBrowserEngine): Promise<void> {
     await this.withOperation(id, async () => {
       await this.read(id);
-      await this.web.open(id);
+      await this.web.open(id, engine);
     });
   }
 

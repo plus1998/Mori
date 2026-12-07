@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ChevronDown, Copy, Eraser, Globe2, KeyRound, Link2, Loader2, LogIn, LogOut, MoreHorizontal, Pencil, Plus, RefreshCw, Search, Terminal, Trash2, X } from "lucide-react";
+import { ChevronDown, Copy, Eraser, Globe2, KeyRound, Link2, Loader2, LogIn, LogOut, MoreHorizontal, Pencil, Plus, RefreshCw, Search, Shield, Terminal, Trash2, X } from "lucide-react";
 import "./components/CodexExternalLoginDialog.css";
 import { AccountTerminalDialog } from "./components/AccountTerminalDialog";
 import { LoginAccountEditor } from "./components/LoginAccountEditor";
+import { AccountWebEngineMenuItems } from "./components/AccountWebEngineMenuItems";
 import { ClearAccountBrowserCacheDialog } from "./components/ClearAccountBrowserCacheDialog";
+import { CloakBrowserSetupDialog } from "./components/CloakBrowserSetupDialog";
+import { isCloakBrowserReadyForAccount, useCloakBrowserState } from "./cloakbrowser-store";
 import { AccountQuotaSummary } from "./components/AccountQuotaSummary";
 import { AccountUsageHistoryButton } from "./components/AccountUsageHistoryDialog";
 import type { SchedulingProjectOption } from "./SchedulingProjectField";
@@ -36,6 +39,8 @@ export function AntigravityAccountsPanel({
   const [query, setQuery] = useState("");
   const [menu, setMenu] = useState<AccountMenu>();
   const [clearBrowserAccount, setClearBrowserAccount] = useState<AntigravityAccountView>();
+  const [cloakSetup, setCloakSetup] = useState<{ account: AntigravityAccountView; openAfter: "web" | "cli" | false }>();
+  const { status: cloakStatus, preferences: cloakPreferences } = useCloakBrowserState();
   const [terminalAccount, setTerminalAccount] = useState<AntigravityAccountView>();
   const menuAnchor = useRef<HTMLDivElement>(null);
   const [signOut, setSignOut] = useState<{ account: AntigravityAccountView; kind: "web" | "cli" | "delete" }>();
@@ -326,15 +331,23 @@ export function AntigravityAccountsPanel({
                             <div className="codex-account-status-popover-header">
                               <span>Gemini</span><strong className={`is-${webTone}`}><i />{webStatus}</strong>
                             </div>
-                            <button type="button" role="menuitem" className="codex-account-status-item is-primary"
-                              onClick={() => void mutate(async () => {
-                                await window.eco!.openAntigravityWeb(account.id);
-                                await refresh();
-                              })}>
-                              <Globe2 size={14} />{account.webHasSession
-                                ? (zh ? "打开 Gemini 网页" : "Open Gemini")
-                                : (zh ? "登录 Gemini 网页" : "Sign in to Gemini Web")}
-                            </button>
+                            <AccountWebEngineMenuItems
+                              provider="antigravity"
+                              accountId={account.id}
+                              openLabel={
+                                account.webHasSession
+                                  ? (zh ? "打开 Gemini 网页" : "Open Gemini")
+                                  : (zh ? "登录 Gemini 网页" : "Sign in to Gemini Web")
+                              }
+                              disabled={busy}
+                              onOpen={(engine) =>
+                                void mutate(async () => {
+                                  await window.eco!.openAntigravityWeb(account.id, engine);
+                                  await refresh();
+                                })
+                              }
+                              onConfigureCloak={(openAfter) => setCloakSetup({ account, openAfter: openAfter ? "web" : false })}
+                            />
                             {account.webHasSession && (
                               <button type="button" role="menuitem" className="codex-account-status-item"
                                 onClick={() => { setError(""); setSignOut({ account, kind: "web" }); }}>
@@ -379,8 +392,18 @@ export function AntigravityAccountsPanel({
                             ) : (
                               <>
                                 <button type="button" role="menuitem" className="codex-account-status-item is-primary" disabled={!available || locked}
+                                  onClick={() => {
+                                    if (!isCloakBrowserReadyForAccount(cloakStatus, cloakPreferences, "antigravity", account.id)) {
+                                      setCloakSetup({ account, openAfter: "cli" });
+                                      return;
+                                    }
+                                    signIn(account.id, "cloakbrowser");
+                                  }}>
+                                  <Shield size={14} />{zh ? "用 CloakBrowser 授权" : "Authorize in CloakBrowser"}
+                                </button>
+                                <button type="button" role="menuitem" className="codex-account-status-item" disabled={!available || locked}
                                   onClick={() => signIn(account.id, "browser")}>
-                                  <LogIn size={14} />{zh ? "用账号浏览器授权" : "Authorize in account browser"}
+                                  <LogIn size={14} />{zh ? "用内置浏览器授权" : "Authorize in built-in browser"}
                                 </button>
                                 <button type="button" role="menuitem" className="codex-account-status-item" disabled={!available || locked}
                                   onClick={() => openExternal(account, "code")}>
@@ -460,6 +483,26 @@ export function AntigravityAccountsPanel({
       )}
       {clearBrowserAccount && <ClearAccountBrowserCacheDialog provider="antigravity" account={clearBrowserAccount}
         onClose={() => setClearBrowserAccount(undefined)} onCleared={() => void refresh().catch(report)} />}
+      {cloakSetup && (
+        <CloakBrowserSetupDialog
+          provider="antigravity"
+          account={cloakSetup.account}
+          onClose={() => setCloakSetup(undefined)}
+          onReadyToOpen={
+            cloakSetup.openAfter === "web"
+              ? () =>
+                  mutate(async () => {
+                    await window.eco!.openAntigravityWeb(cloakSetup.account.id, "cloakbrowser");
+                    await refresh();
+                  })
+              : cloakSetup.openAfter === "cli"
+                ? () => {
+                    signIn(cloakSetup.account.id, "cloakbrowser");
+                  }
+                : undefined
+          }
+        />
+      )}
       {terminalAccount && (
         <AccountTerminalDialog
           provider="antigravity"

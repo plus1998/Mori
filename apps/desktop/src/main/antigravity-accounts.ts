@@ -303,6 +303,14 @@ export class AntigravityAccounts {
     private readonly resolveProxyRoute: (profile: AntigravityAccountInput) => Promise<AccountProxyRoute>,
     private readonly createLoginPage: (id: string, allowNavigation: (url: string) => boolean) => Promise<AccountBrowserPage>,
     private readonly onQuotaChange?: (event: AntigravityQuotaChange) => void,
+    private readonly openCloakAuthSession?: (
+      id: string,
+      authUrl: string,
+      options?: {
+        onUrlObserved?: (url: string) => void;
+        onClosed?: () => void;
+      },
+    ) => Promise<{ close: () => Promise<void> }>,
   ) {}
 
   private accountDir(id: unknown): string {
@@ -907,7 +915,10 @@ export class AntigravityAccounts {
 
   start(id: unknown, mode: unknown, input?: unknown): void {
     this.accountDir(id);
-    if (typeof id !== "string" || (mode !== "browser" && mode !== "code" && mode !== "refresh-token")) {
+    if (
+      typeof id !== "string" ||
+      (mode !== "browser" && mode !== "cloakbrowser" && mode !== "code" && mode !== "refresh-token")
+    ) {
       throw new Error("Invalid Antigravity sign-in request.");
     }
     if (this.login?.status.state === "pending" || this.accountMutationBusy(id)) throw new Error("An Antigravity account operation is in progress.");
@@ -960,14 +971,15 @@ export class AntigravityAccounts {
       if (profile.proxyMode === "manual" && !proxyEnv.HTTPS_PROXY) throw new Error("Could not configure this Antigravity account’s manual proxy.");
       const launch = await this.launch(login.id, proxyEnv);
       if (await this.tokenExists(launch.dir)) throw new Error("Sign out before switching this Antigravity account.");
-      if (mode === "browser") {
+      if (mode === "browser" || mode === "cloakbrowser") {
+        const useCloakBrowser = mode === "cloakbrowser";
         attempted = true;
         if (process.platform === "win32") {
           // Verify isolated file storage before starting the Windows browser login process.
           await this.withConnection(launch, async () => {}, signal);
-          await this.windowsBrowserLogin(login, await this.launch(login.id, proxyEnv));
+          await this.windowsBrowserLogin(login, await this.launch(login.id, proxyEnv), useCloakBrowser);
         } else {
-          await this.browserLogin(login, launch);
+          await this.browserLogin(login, launch, useCloakBrowser);
         }
       } else if (mode === "code") {
         attempted = true;
@@ -1030,6 +1042,7 @@ export class AntigravityAccounts {
   private async browserLogin(
     login: Login,
     launch: Awaited<ReturnType<AntigravityAccounts["launch"]>>,
+    useCloakBrowser = false,
   ): Promise<void> {
     const signal = login.controller.signal;
     signal.throwIfAborted();
@@ -1038,6 +1051,7 @@ export class AntigravityAccounts {
     const stop = new AbortController();
     const browserSignal = AbortSignal.any([signal, stop.signal]);
     let page: AccountBrowserPage | undefined;
+    let cloakSession: { close: () => Promise<void> } | undefined;
     let stopWatching: (() => void) | undefined;
     try {
       // agy invokes `open` on macOS and `xdg-open` on Linux via PATH. Route just this login subprocess to Mori.
@@ -1064,6 +1078,20 @@ export class AntigravityAccounts {
               !url.searchParams.get("state")) {
               throw new Error("Antigravity did not provide a valid local authorization callback.");
             }
+            if (useCloakBrowser) {
+              if (!this.openCloakAuthSession) {
+                throw new Error("CloakBrowser 授权服务尚未就绪。");
+              }
+              const session = await this.openCloakAuthSession(login.id, url.href, {
+                onClosed: () => login.controller.abort(),
+              });
+              if (browserSignal.aborted) {
+                await session.close();
+                browserSignal.throwIfAborted();
+              }
+              cloakSession = session;
+              return;
+            }
             const opened = await this.createLoginPage(login.id, target => {
               const destination = URL.parse(target);
               return Boolean(destination && (destination.protocol === "https:" ||
@@ -1085,6 +1113,7 @@ export class AntigravityAccounts {
       stop.abort();
       stopWatching?.();
       try {
+        await cloakSession?.close();
         await page?.close();
       } finally {
         await fs.rm(openerDir, { recursive: true, force: true });
@@ -1095,6 +1124,7 @@ export class AntigravityAccounts {
   private async windowsBrowserLogin(
     login: Login,
     launch: Awaited<ReturnType<AntigravityAccounts["launch"]>>,
+    useCloakBrowser = false,
   ): Promise<void> {
     const signal = login.controller.signal;
     signal.throwIfAborted();
@@ -1111,6 +1141,7 @@ export class AntigravityAccounts {
     const stop = new AbortController();
     const browserSignal = AbortSignal.any([signal, stop.signal]);
     let page: AccountBrowserPage | undefined;
+    let cloakSession: { close: () => Promise<void> } | undefined;
     let stopWatching: (() => void) | undefined;
     let submittedCode = false;
     try {
@@ -1185,6 +1216,36 @@ export class AntigravityAccounts {
           !url.searchParams.get("state")) {
           throw new Error("Antigravity did not provide a valid Google authorization URL.");
         }
+        if (useCloakBrowser) {
+          if (!this.openCloakAuthSession) {
+            throw new Error("CloakBrowser 授权服务尚未就绪。");
+          }
+          const session = await this.openCloakAuthSession(login.id, url.href, {
+            onUrlObserved: destinationUrl => {
+              if (submittedCode) return;
+              const destination = URL.parse(destinationUrl);
+              if (!destination || destination.protocol !== "https:") return;
+              if (destination.origin === redirect.origin && destination.pathname === redirect.pathname) {
+                try {
+                  const code = extractAntigravityCallbackCode(destinationUrl, url.href);
+                  submittedCode = true;
+                  child.stdin!.write(`${code}\n`);
+                } catch (error) {
+                  stop.abort(error instanceof Error ? error : new Error("Google browser authorization did not complete."));
+                }
+              }
+            },
+            onClosed: () => {
+              if (!submittedCode) login.controller.abort();
+            },
+          });
+          if (browserSignal.aborted) {
+            await session.close();
+            browserSignal.throwIfAborted();
+          }
+          cloakSession = session;
+          return;
+        }
         const opened = await this.createLoginPage(login.id, destinationUrl => {
           const destination = URL.parse(destinationUrl);
           if (!destination || destination.protocol !== "https:") return false;
@@ -1224,6 +1285,7 @@ export class AntigravityAccounts {
       stop.abort();
       stopWatching?.();
       try {
+        await cloakSession?.close();
         await page?.close();
       } finally {
         killChildProcessTree(child);

@@ -724,8 +724,17 @@ import { buildAcpThreadRuntimeConfig, buildThreadRuntimeConfigFromDefaults } fro
 import { DEFAULT_CORE_KIND } from "../shared/default-core-kind";
 import { connectCodexImageAccount, disposeCodexImageConnections } from "./codex-image-electron-transport";
 import { ChatGptWebImageModelCatalogService } from "./chatgpt-web-image-model-catalog";
-import { ChatGptWebSessionError, webAuthJson } from "./chatgpt-web-session";
+import { ChatGptWebSessionError, parseChatGptWebSession, webAuthJson } from "./chatgpt-web-session";
 import { ChatGptWebAccountCredentials } from "./chatgpt-web-account-credentials";
+import { CloakGeoResolver, parseElectronSystemHttpProxy } from "./cloakbrowser-geoip";
+import { CloakBrowserManager } from "./cloakbrowser-manager";
+import { CloakBrowserRuntime, type CloakAccountLaunchContext } from "./cloakbrowser-runtime";
+import {
+  type AccountWebBrowserEngine,
+  type CloakBrowserStatus,
+  isAccountWebBrowserEngine,
+} from "../shared/cloakbrowser";
+import type { AccountBrowserProvider } from "../shared/ipc";
 import { CodexImageService } from "./codex-image-service";
 import { consumeCodexQuotaReset } from "./codex-quota-reset";
 import {
@@ -1207,7 +1216,7 @@ import { assertValidWorkspaceDirectory, isExternalTerminalId, launchMacExternalT
 import { loginCursorInBrowser, runCursorBrowserLogin } from "./cursor-browser-login";
 import { CursorOAuthCredentials, renewCursorOAuthToken } from "./cursor-oauth-credentials";
 import { type AccountProxyRoute, CursorAccountProxy } from "./cursor-account-proxy";
-import { queryCursorAccountQuota } from "./cursor-account-quota";
+import { parseCursorUsageSummary, queryCursorAccountQuota } from "./cursor-account-quota";
 import type { OpenAIAccountProxyConfig } from "../shared/openai-account";
 import { buildThreadSessionBootstrap } from "./thread-session-bootstrap";
 import {
@@ -1797,7 +1806,7 @@ function getConversationForkCommands(): ConversationForkCommands {
 let executeThreadDeleteCommand: ReturnType<typeof createThreadDeleteCommandCoordinator>;
 let codexThreadMap: CodexThreadMap;
 let workflowSettingsStore: WorkflowSettingsStore;
-const antigravityAccounts = new AntigravityAccounts(
+const antigravityAccounts: AntigravityAccounts = new AntigravityAccounts(
   path.join(app.getPath("userData"), "antigravity-accounts"),
   antigravityProxyRoute,
   (id, allowNavigation) => {
@@ -1814,6 +1823,21 @@ const antigravityAccounts = new AntigravityAccounts(
       payload: { accountId: event.accountId },
       aggregateKey: "antigravity-accounts",
     });
+  },
+  async (id, authUrl, options) => {
+    if (!cloakBrowserRuntime) throw new Error("CloakBrowser 服务尚未就绪。");
+    const { name, proxyMode, proxyUrl } = await antigravityAccounts.profile(id);
+    return cloakBrowserRuntime.openAuthorizationSession(
+      {
+        provider: "antigravity",
+        accountId: id,
+        accountName: name,
+        proxyMode,
+        ...(proxyUrl ? { proxyUrl } : {}),
+      },
+      authUrl,
+      options,
+    );
   },
 );
 app.on("will-quit", () => antigravityAccounts.cancel());
@@ -2055,6 +2079,8 @@ const codexAccountUsageTracker = new CodexAccountUsageTracker();
 const codexLiveUsageBilling = new CodexLiveUsageBilling();
 let openaiAccountAssistant: OpenAIAccountAssistant | undefined;
 let openaiAccountBrowser: OpenAIAccountBrowser | undefined;
+let cloakBrowserManager: CloakBrowserManager | undefined;
+let cloakBrowserRuntime: CloakBrowserRuntime | undefined;
 let usageLedgerCoordinator: UsageLedgerCoordinator;
 let subagentMetricsRegistry: SubagentMetricsRegistry;
 const persistMetricsTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -4605,6 +4631,8 @@ installApplicationShutdownHook(
     },
     disposeBrowserHost: async () => {
       schedulingService?.stop();
+      cloakBrowserManager?.cancelInstall();
+      await cloakBrowserRuntime?.dispose();
       await browserHost?.dispose();
       void computerUseGateway?.close();
     },
@@ -6689,6 +6717,7 @@ async function registerIpcHandlers(): Promise<void> {
     const browserId = cursorBrowserAccountId(payload);
     await accountBrowser.run(browserId, async () => {
       await accountBrowser.remove(browserId);
+      await cloakBrowserRuntime?.removeAccount("cursor", payload);
       cursorApiKeyStore.remove(payload);
       invalidateAcpAccountProcesses("cursor", payload);
     });
@@ -9165,6 +9194,120 @@ async function registerIpcHandlers(): Promise<void> {
   const accountBrowserStorage = new AccountBrowserStorage(app.getPath("userData"), app.getPath("sessionData"));
   const reportBrowserStorageError = (error: unknown) => logEcoDiag("account-browser-storage.cleanup.failed", { error: errorMessage(error) });
   await accountBrowserStorage.cleanRetiredProfiles(reportBrowserStorageError).catch(reportBrowserStorageError);
+
+  const broadcastCloakBrowserStatus = (status: CloakBrowserStatus) => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed()) {
+        win.webContents.send(IPC_CHANNELS.cloakBrowserStatusChanged, status);
+      }
+    }
+  };
+  const cloakSecretCodec = {
+    encrypt(value: string): string {
+      if (!safeStorage.isEncryptionAvailable()) {
+        throw new Error("系统凭据加密不可用，无法保存 CloakBrowser 密钥。");
+      }
+      return `safe-v1:${safeStorage.encryptString(value).toString("base64")}`;
+    },
+    decrypt(encoded: string): string {
+      if (!encoded.startsWith("safe-v1:")) {
+        throw new Error("CloakBrowser 密钥存储格式无效。");
+      }
+      return safeStorage.decryptString(Buffer.from(encoded.slice("safe-v1:".length), "base64"));
+    },
+  };
+  const cloakManager: CloakBrowserManager = new CloakBrowserManager({
+    userDataDir: app.getPath("userData"),
+    secretCodec: cloakSecretCodec,
+    getActiveWindows: () => cloakRuntime.getActiveWindows(),
+    onStatusChanged: broadcastCloakBrowserStatus,
+  });
+  const cloakRuntime: CloakBrowserRuntime = new CloakBrowserRuntime({
+    userDataDir: app.getPath("userData"),
+    manager: cloakManager,
+    geoResolver: new CloakGeoResolver({
+      resolveSystemProxyUrl: async (targetUrl) =>
+        parseElectronSystemHttpProxy(await session.defaultSession.resolveProxy(targetUrl)),
+    }),
+    onActiveWindowsChanged: () => {
+      void cloakManager.emitStatus().catch(() => {});
+    },
+  });
+  cloakBrowserManager = cloakManager;
+  cloakBrowserRuntime = cloakRuntime;
+
+  const resolveCloakLaunchContext = async (
+    provider: AccountBrowserProvider,
+    accountId: string,
+  ): Promise<CloakAccountLaunchContext> => {
+    switch (provider) {
+      case "antigravity": {
+        const { name, proxyMode, proxyUrl } = await antigravityAccounts.profile(accountId);
+        return {
+          provider,
+          accountId,
+          accountName: name,
+          proxyMode,
+          ...(proxyUrl ? { proxyUrl } : {}),
+        };
+      }
+      case "cursor": {
+        const account = cursorApiKeyStore.list().find((item) => item.id === accountId);
+        if (!account) throw new Error("找不到 Cursor 账号。");
+        return {
+          provider,
+          accountId,
+          accountName: account.name,
+          proxyMode: account.proxyMode ?? "system",
+          ...(account.proxyUrl ? { proxyUrl: account.proxyUrl } : {}),
+        };
+      }
+      case "claude": {
+        const { name, proxy } = await claudeLogin.read(accountId);
+        return {
+          provider,
+          accountId,
+          accountName: name,
+          proxyMode: proxy === "direct" ? "direct" : proxy ? "manual" : "system",
+          ...(proxy && proxy !== "direct" ? { proxyUrl: proxy } : {}),
+        };
+      }
+      case "codex": {
+        const svc = await getOpenAIAccountService();
+        const account = await svc.getAccountDetails(accountId);
+        return {
+          provider,
+          accountId,
+          accountName: account.name,
+          proxyMode: account.proxyMode,
+          ...(account.proxyUrl ? { proxyUrl: account.proxyUrl } : {}),
+        };
+      }
+    }
+  };
+
+  const openAccountWebWithEngine = async (input: {
+    provider: AccountBrowserProvider;
+    accountId: string;
+    targetUrl: string;
+    requestedEngine?: unknown;
+    openBuiltin: () => Promise<void>;
+    onCloakClosed?: () => void;
+  }): Promise<void> => {
+    const engine: AccountWebBrowserEngine = isAccountWebBrowserEngine(input.requestedEngine)
+      ? input.requestedEngine
+      : cloakManager.getAccountEngine(input.provider, input.accountId);
+    if (isAccountWebBrowserEngine(input.requestedEngine)) {
+      await cloakManager.setAccountEngine(input.provider, input.accountId, engine);
+    }
+    if (engine === "cloakbrowser") {
+      const ctx = await resolveCloakLaunchContext(input.provider, input.accountId);
+      await cloakRuntime.openHeaded(ctx, input.targetUrl, input.onCloakClosed);
+      return;
+    }
+    await input.openBuiltin();
+  };
+
   const claudeLogin: ClaudeLoginService = new ClaudeLoginService(
     path.join(app.getPath("userData"), "claude-login"),
     () => {
@@ -9184,17 +9327,30 @@ async function registerIpcHandlers(): Promise<void> {
       },
       clear: id => accountBrowser.run(id, async () => {
         await accountBrowser.remove(id);
+        await cloakRuntime.removeAccount("claude", id);
         requireAccountAssistant().closeAccount(id);
       }),
     },
     openClaudeSessionKeyNetwork,
     {
-      open: id => accountBrowser.open(id, "https://claude.ai/", prepareAccountLoginBrowser),
+      open: (id, engine) =>
+        openAccountWebWithEngine({
+          provider: "claude",
+          accountId: id,
+          targetUrl: "https://claude.ai/",
+          requestedEngine: engine,
+          openBuiltin: () => accountBrowser.open(id, "https://claude.ai/", prepareAccountLoginBrowser),
+        }),
       hasSession: async id => {
+        if (cloakManager.getAccountEngine("claude", id) === "cloakbrowser") {
+          const cached = cloakRuntime.getCachedWebSessionFlag("claude", id);
+          if (cached !== undefined) return cached;
+        }
         const cookies = await accountBrowser.readCookies(id, { name: "sessionKey" });
         return cookies.some(cookie => cookie.value && /^\.?claude\.(?:ai|com)$/u.test(cookie.domain ?? ""));
       },
       clear: (id, replace) => accountBrowser.run(id, async () => {
+        await cloakRuntime.clearProfile("claude", id);
         if (replace) {
           await accountBrowser.replace(id, () => requireAccountAssistant().closeAccount(id));
         } else {
@@ -9303,6 +9459,10 @@ async function registerIpcHandlers(): Promise<void> {
     async () => {
       const accounts = await antigravityAccounts.list();
       return Promise.all(accounts.map(async account => {
+        if (cloakManager.getAccountEngine("antigravity", account.id) === "cloakbrowser") {
+          const cached = cloakRuntime.getCachedWebSessionFlag("antigravity", account.id);
+          if (cached !== undefined) return { ...account, webHasSession: cached };
+        }
         const cookies = await accountBrowser.readCookies(account.id, { url: geminiWebUrl });
         const webHasSession = cookies.some(cookie => Boolean(cookie.value) && /^\.?google\.com$/u.test(cookie.domain ?? "") &&
           ["SID", "__Secure-1PSID", "__Secure-3PSID"].includes(cookie.name));
@@ -9336,15 +9496,25 @@ async function registerIpcHandlers(): Promise<void> {
     await accountBrowser.run(id, () => antigravityAccounts.deleteAccount(id, async () => {
       stopAntigravityAccountRuns(id, "Antigravity account deleted");
       await accountBrowser.remove(id);
+      await cloakRuntime.removeAccount("antigravity", id);
     }));
   });
-  ipcMain.handle(IPC_CHANNELS.antigravityOpenWeb, async (_event, id: unknown) => {
+  ipcMain.handle(IPC_CHANNELS.antigravityOpenWeb, async (_event, id: unknown, engine?: unknown) => {
     if (!isAntigravityAccountId(id)) throw new Error("Antigravity account ID is invalid.");
-    await accountBrowser.open(id, geminiWebUrl, prepareAccountLoginBrowser);
+    await openAccountWebWithEngine({
+      provider: "antigravity",
+      accountId: id,
+      targetUrl: geminiWebUrl,
+      requestedEngine: engine,
+      openBuiltin: () => accountBrowser.open(id, geminiWebUrl, prepareAccountLoginBrowser),
+    });
   });
   ipcMain.handle(IPC_CHANNELS.antigravityClearWeb, async (_event, id: unknown) => {
     if (!isAntigravityAccountId(id)) throw new Error("Antigravity account ID is invalid.");
-    await accountBrowser.run(id, () => accountBrowser.clear(id));
+    await accountBrowser.run(id, async () => {
+      await cloakRuntime.clearProfile("antigravity", id);
+      await accountBrowser.clear(id);
+    });
   });
   registerDesktopCommand(IPC_CHANNELS.accountBrowserClearCache, async (provider: unknown, id: unknown) => {
     if (typeof id !== "string" || !id.trim()) throw new Error("账号 ID 无效。");
@@ -9353,14 +9523,21 @@ async function registerIpcHandlers(): Promise<void> {
         return claudeLogin.logoutWeb(id, true);
       case "cursor": {
         const browserId = cursorBrowserAccountId(id);
-        return accountBrowser.run(browserId, () => accountBrowser.replace(browserId));
+        return accountBrowser.run(browserId, async () => {
+          await cloakRuntime.clearProfile("cursor", id);
+          await accountBrowser.replace(browserId);
+        });
       }
       case "antigravity":
         if (!isAntigravityAccountId(id)) throw new Error("Antigravity account ID is invalid.");
-        return accountBrowser.run(id, () => accountBrowser.replace(id));
+        return accountBrowser.run(id, async () => {
+          await cloakRuntime.clearProfile("antigravity", id);
+          await accountBrowser.replace(id);
+        });
       case "codex": {
         const svc = await getOpenAIAccountService();
         return accountBrowser.run(id, async () => {
+          await cloakRuntime.clearProfile("codex", id);
           await svc.getBrowserDataPath(id);
           await accountBrowser.replace(id, () => {
             requireAccountAssistant().closeAccount(id);
@@ -9374,16 +9551,104 @@ async function registerIpcHandlers(): Promise<void> {
   });
   registerDesktopCommand(IPC_CHANNELS.cursorAccountQueryQuota, async (id: unknown) => {
     if (typeof id !== "string" || !id.trim()) throw new Error("Cursor 账号 ID 无效。");
+    if (cloakManager.getAccountEngine("cursor", id) === "cloakbrowser") {
+      const ctx = await resolveCloakLaunchContext("cursor", id);
+      try {
+        const response = await cloakRuntime.fetchJsonInOrigin(ctx, {
+          originUrl: "https://cursor.com/dashboard",
+          apiUrl: "https://cursor.com/api/usage-summary",
+        });
+        if (response.status === 401) return { ok: false as const, code: "quotaLoginRequired" as const };
+        if (response.status !== 200) return { ok: false as const, code: "quotaHttpError" as const, status: response.status };
+        if (!response.json || response.body === null) return { ok: false as const, code: "quotaInvalidResponse" as const };
+        return parseCursorUsageSummary(JSON.stringify(response.body));
+      } catch (error) {
+        logEcoDiag("cursor-account.cloak-quota.failed", { error: errorMessage(error) });
+        throw error;
+      }
+    }
     const browserId = cursorBrowserAccountId(id);
     return accountBrowser.run(browserId, async () => {
       const ses = await accountBrowser.getSession(browserId);
       return queryCursorAccountQuota(options => net.request(options), ses, info => webChatProxyControllers.get(ses)?.credentials(info));
     });
   });
-  registerDesktopCommand(IPC_CHANNELS.cursorAccountOpenWeb, async (id: unknown) => {
+  registerDesktopCommand(IPC_CHANNELS.cursorAccountOpenWeb, async (id: unknown, engine?: unknown) => {
     if (typeof id !== "string" || !id.trim()) throw new Error("Cursor 账号 ID 无效。");
-    await accountBrowser.open(cursorBrowserAccountId(id), "https://cursor.com/dashboard", prepareAccountLoginBrowser);
+    await openAccountWebWithEngine({
+      provider: "cursor",
+      accountId: id,
+      targetUrl: "https://cursor.com/dashboard",
+      requestedEngine: engine,
+      openBuiltin: () => accountBrowser.open(cursorBrowserAccountId(id), "https://cursor.com/dashboard", prepareAccountLoginBrowser),
+    });
   });
+
+  ipcMain.handle(IPC_CHANNELS.cloakBrowserGetStatus, async (_event, forceReprobe?: unknown) => {
+    return cloakManager.getStatus(forceReprobe === true);
+  });
+  ipcMain.handle(IPC_CHANNELS.cloakBrowserInstall, async (_event, context?: unknown) => {
+    const parsed =
+      isRecord(context) &&
+      (context.provider === "codex" ||
+        context.provider === "claude" ||
+        context.provider === "cursor" ||
+        context.provider === "antigravity") &&
+      typeof context.accountId === "string" &&
+      context.accountId.trim()
+        ? { provider: context.provider as AccountBrowserProvider, accountId: context.accountId }
+        : undefined;
+    return cloakManager.install(parsed);
+  });
+  ipcMain.handle(IPC_CHANNELS.cloakBrowserCancelInstall, async () => {
+    cloakManager.cancelInstall();
+    return cloakManager.getStatus();
+  });
+  ipcMain.handle(IPC_CHANNELS.cloakBrowserUninstall, async () => {
+    await cloakRuntime.dispose();
+    return cloakManager.uninstallManaged();
+  });
+  ipcMain.handle(IPC_CHANNELS.cloakBrowserSetGlobalLicenseKey, async (_event, key: unknown) => {
+    if (typeof key !== "string") throw new Error("CloakBrowser 密钥参数无效。");
+    return cloakManager.setGlobalLicenseKey(key);
+  });
+  ipcMain.handle(IPC_CHANNELS.cloakBrowserSetCustomBinaryPath, async (_event, binaryPath: unknown) => {
+    if (binaryPath !== undefined && binaryPath !== null && typeof binaryPath !== "string") {
+      throw new Error("CloakBrowser 路径参数无效。");
+    }
+    return cloakManager.setCustomBinaryPath(typeof binaryPath === "string" ? binaryPath : undefined);
+  });
+  ipcMain.handle(IPC_CHANNELS.accountWebBrowserGetPreferences, async () => {
+    return cloakManager.getAccountPreferences();
+  });
+  ipcMain.handle(
+    IPC_CHANNELS.accountWebBrowserSetPreference,
+    async (_event, provider: unknown, accountId: unknown, engine: unknown) => {
+      if (
+        (provider !== "codex" && provider !== "claude" && provider !== "cursor" && provider !== "antigravity") ||
+        typeof accountId !== "string" ||
+        !accountId.trim() ||
+        !isAccountWebBrowserEngine(engine)
+      ) {
+        throw new Error("账号浏览器偏好参数无效。");
+      }
+      return cloakManager.setAccountEngine(provider, accountId, engine);
+    },
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.accountWebBrowserSetAccountLicenseKey,
+    async (_event, provider: unknown, accountId: unknown, licenseKey: unknown) => {
+      if (
+        (provider !== "codex" && provider !== "claude" && provider !== "cursor" && provider !== "antigravity") ||
+        typeof accountId !== "string" ||
+        !accountId.trim() ||
+        typeof licenseKey !== "string"
+      ) {
+        throw new Error("账号 CloakBrowser 密钥参数无效。");
+      }
+      return cloakManager.setAccountLicenseKey(provider, accountId, licenseKey);
+    },
+  );
   const cursorExternalLogins = new Map<string, {
     attemptId: string;
     controller: AbortController;
@@ -9471,50 +9736,80 @@ async function registerIpcHandlers(): Promise<void> {
   const webAccountCredentials = new ChatGptWebAccountCredentials({
     run: (id, action) => accountBrowser.run(id, action),
     getAccount: async id => (await getOpenAIAccountService()).getAccountDetails(id),
-    readSession: (id, email) => accountBrowser.readWebSession(id, email),
+    readSession: async (id, email) => {
+      if (cloakManager.getAccountEngine("codex", id) === "cloakbrowser") {
+        const ctx = await resolveCloakLaunchContext("codex", id);
+        const result = await cloakRuntime.fetchJsonInOrigin(ctx, {
+          originUrl: "https://chatgpt.com/",
+          apiUrl: "https://chatgpt.com/api/auth/session",
+        });
+        if (result.status !== 200) {
+          throw new ChatGptWebSessionError(
+            `ChatGPT Web 会话刷新失败（HTTP ${result.status}），请打开 CloakBrowser 检查登录或验证。`,
+            result.status === 401,
+            result.status === 401,
+          );
+        }
+        if (!result.json) {
+          throw new ChatGptWebSessionError("ChatGPT Web 会话接口返回了验证页面，请打开 CloakBrowser 完成验证。");
+        }
+        return parseChatGptWebSession(result.body, email);
+      }
+      return accountBrowser.readWebSession(id, email);
+    },
     saveSession: async (id, auth, error) => (await getOpenAIAccountService()).saveWebAuth(id, auth, error),
     ensureCodex: async id => (await getOpenAIAccountService()).ensureAccountCredentials(id),
   });
-  registerDesktopCommand(IPC_CHANNELS.openAIAccountsOpenChatGPT, async (payload: { accountId: string }) => {
-    const { accountId } = payload;
-    await accountBrowser.open(accountId, "https://chatgpt.com/", async page => {
-      await prepareAccountLoginBrowser(page);
-      const contents = page.webContents;
-      let checking = false;
-      let pending = false;
-      async function check() {
-        pending = true;
-        if (checking) return;
-        checking = true;
-        try {
-          while (pending && !page.isDestroyed()) {
-            pending = false;
-            if (!contents.getURL().startsWith("https://chatgpt.com/")) continue;
-            try {
-              const svc = await getOpenAIAccountService();
-              const account = await svc.getAccountDetails(accountId);
-              if (pending || page.isDestroyed()) continue;
-              const auth = await accountBrowser.readWebSession(accountId, account.email, contents);
-              if (!pending && !page.isDestroyed() && contents.getURL().startsWith("https://chatgpt.com/")) {
-                svc.saveWebAuth(accountId, auth);
-              }
-            } catch (error) {
-              if (!pending && !page.isDestroyed()
-                && !(error instanceof ChatGptWebSessionError && error.waitingForLogin)) {
-                logEcoDiag("openai-accounts.web-session-probe.failed", { error: errorMessage(error) });
+  registerDesktopCommand(
+    IPC_CHANNELS.openAIAccountsOpenChatGPT,
+    async (payload: { accountId: string; engine?: AccountWebBrowserEngine }) => {
+      const { accountId, engine } = payload;
+      await openAccountWebWithEngine({
+        provider: "codex",
+        accountId,
+        targetUrl: "https://chatgpt.com/",
+        requestedEngine: engine,
+        openBuiltin: () =>
+          accountBrowser.open(accountId, "https://chatgpt.com/", async page => {
+            await prepareAccountLoginBrowser(page);
+            const contents = page.webContents;
+            let checking = false;
+            let pending = false;
+            async function check() {
+              pending = true;
+              if (checking) return;
+              checking = true;
+              try {
+                while (pending && !page.isDestroyed()) {
+                  pending = false;
+                  if (!contents.getURL().startsWith("https://chatgpt.com/")) continue;
+                  try {
+                    const svc = await getOpenAIAccountService();
+                    const account = await svc.getAccountDetails(accountId);
+                    if (pending || page.isDestroyed()) continue;
+                    const auth = await accountBrowser.readWebSession(accountId, account.email, contents);
+                    if (!pending && !page.isDestroyed() && contents.getURL().startsWith("https://chatgpt.com/")) {
+                      svc.saveWebAuth(accountId, auth);
+                    }
+                  } catch (error) {
+                    if (!pending && !page.isDestroyed()
+                      && !(error instanceof ChatGptWebSessionError && error.waitingForLogin)) {
+                      logEcoDiag("openai-accounts.web-session-probe.failed", { error: errorMessage(error) });
+                    }
+                  }
+                }
+              } finally {
+                checking = false;
               }
             }
-          }
-        } finally {
-          checking = false;
-        }
-      }
-      contents.on("did-finish-load", () => void check());
-      contents.on("did-navigate-in-page", (_event, _url, isMainFrame) => {
-        if (isMainFrame) void check();
+            contents.on("did-finish-load", () => void check());
+            contents.on("did-navigate-in-page", (_event, _url, isMainFrame) => {
+              if (isMainFrame) void check();
+            });
+          }),
       });
-    });
-  });
+    },
+  );
   registerDesktopCommand(IPC_CHANNELS.openAIAccountsOpenAssistant, async (payload: { accountId: string; target: OpenAIAccountAssistantTarget }) => {
     await accountBrowser.run(payload.accountId, () => requireAccountAssistant().open(payload.accountId, payload.target));
   });
@@ -9584,7 +9879,7 @@ async function registerIpcHandlers(): Promise<void> {
       }
       case "cancel": return claudeLogin.cancel(action.id);
       case "logout": return claudeLogin.logout(action.id);
-      case "openWeb": return claudeLogin.openWeb(action.id);
+      case "openWeb": return claudeLogin.openWeb(action.id, action.engine);
       case "logoutWeb": return claudeLogin.logoutWeb(action.id);
       case "remove": return claudeLogin.logout(action.id, true);
       default: throw new Error("无效的 Claude 登录操作。");
@@ -9642,6 +9937,7 @@ async function registerIpcHandlers(): Promise<void> {
     await codexAccountSharing?.revokeAccount(payload.accountId);
     await accountBrowser.run(payload.accountId, async () => {
       await accountBrowser.remove(payload.accountId);
+      await cloakRuntime.removeAccount("codex", payload.accountId);
       requireAccountAssistant().closeAccount(payload.accountId);
       await svc.deleteAccount(payload.accountId);
       await codexTerminalSessions.close(payload.accountId);

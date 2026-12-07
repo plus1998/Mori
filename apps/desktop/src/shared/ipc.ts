@@ -443,6 +443,16 @@ export const IPC_CHANNELS = {
   storageGetCleanupProgress: "storage:get-cleanup-progress",
   browserSettingsGet: "browser-settings:get",
   browserSettingsSave: "browser-settings:save",
+  cloakBrowserGetStatus: "cloakbrowser:get-status",
+  cloakBrowserStatusChanged: "cloakbrowser:status-changed",
+  cloakBrowserInstall: "cloakbrowser:install",
+  cloakBrowserCancelInstall: "cloakbrowser:cancel-install",
+  cloakBrowserUninstall: "cloakbrowser:uninstall",
+  cloakBrowserSetGlobalLicenseKey: "cloakbrowser:set-global-license-key",
+  cloakBrowserSetCustomBinaryPath: "cloakbrowser:set-custom-binary-path",
+  accountWebBrowserGetPreferences: "account-web-browser:get-preferences",
+  accountWebBrowserSetPreference: "account-web-browser:set-preference",
+  accountWebBrowserSetAccountLicenseKey: "account-web-browser:set-account-license-key",
   computerUseSettingsGet: "computer-use-settings:get",
   computerUseSettingsSave: "computer-use-settings:save",
   computerUseDoctor: "computer-use:doctor",
@@ -590,7 +600,7 @@ export interface AntigravityAccountView extends AntigravityAccount {
   webHasSession: boolean;
 }
 
-export type AntigravityLoginMode = "browser" | "code" | "refresh-token";
+export type AntigravityLoginMode = "browser" | "cloakbrowser" | "code" | "refresh-token";
 
 export type AntigravityLoginStatus =
   | { state: "idle" | "connected" | "cancelled" }
@@ -1722,6 +1732,21 @@ export type {
   BrowserSetVisibleRequest,
   BrowserViewState,
 } from "./browser";
+export type {
+  AccountWebBrowserEngine,
+  AccountWebBrowserPreference,
+  AccountWebBrowserPreferencesMap,
+  CloakBrowserActiveWindow,
+  CloakBrowserInstallPhase,
+  CloakBrowserInstallProgress,
+  CloakBrowserStatus,
+} from "./cloakbrowser";
+export {
+  ACCOUNT_WEB_BROWSER_ENGINES,
+  accountWebBrowserPreferenceKey,
+  isAccountWebBrowserEngine,
+  maskLicenseKey,
+} from "./cloakbrowser";
 export type { BrowserAgentPresenceEvent } from "./browser-agent-presence";
 export { BROWSER_AGENT_PRESENCE_IDLE_MS } from "./browser-agent-presence";
 export type {
