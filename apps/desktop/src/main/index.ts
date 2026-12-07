@@ -11313,7 +11313,8 @@ async function registerIpcHandlers(): Promise<void> {
     if (
       value.apiMode !== undefined &&
       value.apiMode !== "chat_completions" &&
-      value.apiMode !== "audio_transcriptions"
+      value.apiMode !== "audio_transcriptions" &&
+      value.apiMode !== "doubao"
     ) {
       throw new Error("Invalid ASR API mode.");
     }
@@ -11333,7 +11334,8 @@ async function registerIpcHandlers(): Promise<void> {
     if (
       value.apiMode !== undefined &&
       value.apiMode !== "chat_completions" &&
-      value.apiMode !== "audio_transcriptions"
+      value.apiMode !== "audio_transcriptions" &&
+      value.apiMode !== "doubao"
     ) {
       throw new Error("Invalid ASR API mode.");
     }

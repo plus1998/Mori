@@ -273,9 +273,14 @@ export class AsrMcpGateway {
       ".flac": "audio/flac",
       ".ogg": "audio/ogg",
       ".webm": "audio/webm",
+      ".aac": "audio/aac",
+      ".amr": "audio/amr",
+      ".spx": "audio/ogg",
     };
     const mimeType = mimeTypes[path.extname(audioPath).toLowerCase()];
-    if (!mimeType) throw new Error("不支持的音频格式。支持 WAV、MP3、M4A、MP4、FLAC、OGG、WebM。");
+    if (!mimeType) {
+      throw new Error("不支持的音频格式。支持 WAV、MP3、M4A、MP4、FLAC、OGG、WebM、AAC、AMR、SPX。");
+    }
     const file = await fs.open(audioPath, "r");
     let bytes: Buffer;
     try {
@@ -311,7 +316,7 @@ export function asrToolDefinition(): McpToolDefinition {
   return {
     name: ECO_ASR_TOOL,
     description:
-      "Transcribe speech from a local audio file using Mori's active voice input provider. Returns text for analysis. Supports WAV, MP3, M4A, MP4, FLAC, OGG, WebM subject to provider support; base64 request limit 10 MiB. Does not analyze non-speech sounds.",
+      "Transcribe speech from a local audio file using Mori's active voice input provider. Returns text for analysis. Supports WAV, MP3, M4A, MP4, FLAC, OGG, WebM, AAC, AMR, SPX subject to provider support; base64 request limit 10 MiB. Does not analyze non-speech sounds.",
     inputSchema: {
       type: "object",
       additionalProperties: false,

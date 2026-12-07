@@ -1,9 +1,17 @@
 import { expect, test } from "bun:test";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import { createElement } from "react";
+import { WebSocketServer } from "ws";
 import {
   asrRequestPath,
   buildAsrRequestBody,
   buildAsrTranscriptionsFormData,
+  buildDoubaoFileRequestBody,
+  buildDoubaoRealtimeSessionCreate,
+  orderDoubaoTranscriptItems,
+  prepareDoubaoRealtimeAudio,
+  resolveDoubaoRealtimeWsUrl,
   transcribeAsr,
 } from "../src/main/asr-client";
 import {
@@ -11,6 +19,14 @@ import {
   normalizeAsrApiMode,
   normalizeAsrEndpoint,
 } from "../src/main/asr-settings-store";
+import {
+  DOUBAO_ASR_DEFAULT_ENDPOINT,
+  DOUBAO_ASR_FILE_IDLE_MODEL,
+  DOUBAO_ASR_FILE_STANDARD_MODEL,
+  DOUBAO_ASR_FILE_TURBO_MODEL,
+  DOUBAO_ASR_REALTIME_MODEL,
+  resolveDoubaoAsrTransport,
+} from "../src/shared/asr";
 import {
   createAsrCleanupOnce,
   isAsrComposerConfigured,
@@ -107,10 +123,14 @@ test("contains all visible ASR settings catalog keys in both locales", () => {
     "asr.apiMode",
     "asr.apiModeChat",
     "asr.apiModeTranscriptions",
+    "asr.apiModeDoubao",
     "asr.pageSubtitle",
     "asr.subtitleChat",
     "asr.subtitleTranscriptions",
+    "asr.subtitleDoubao",
     "asr.contextPromptNoteTranscriptions",
+    "asr.contextPromptNoteDoubao",
+    "asr.doubaoModelHint",
     "asr.loadError",
     "asr.loadErrorUnknown",
     "asr.saveError",
@@ -657,4 +677,454 @@ test("ASR cancellation preserves caller cancellation instead of reporting timeou
     { audioWavBase64: "YXVkaW8=" },
     { signal: controller.signal, fetch: (async (_url, init) => { init!.signal!.throwIfAborted(); throw new Error("unreachable"); }) as typeof fetch },
   )).rejects.toBe(reason);
+});
+
+test("normalizes Doubao ASR endpoints, models, brand icons, and status lines", () => {
+  expect(normalizeAsrApiMode("doubao")).toBe("doubao");
+  expect(normalizeAsrEndpoint("", "doubao")).toBe(DOUBAO_ASR_DEFAULT_ENDPOINT);
+  expect(
+    normalizeAsrEndpoint("wss://openspeech.bytedance.com/api/v3/speech-to-text/realtime", "doubao"),
+  ).toBe(DOUBAO_ASR_DEFAULT_ENDPOINT);
+  expect(
+    normalizeAsrEndpoint("https://openspeech.bytedance.com/api/v3/auc/bigmodel/submit", "doubao"),
+  ).toBe(DOUBAO_ASR_DEFAULT_ENDPOINT);
+  expect(
+    normalizeAsrEndpoint("https://openspeech.bytedance.com/api/v3/auc/bigmodel/recognize/flash/", "doubao"),
+  ).toBe(DOUBAO_ASR_DEFAULT_ENDPOINT);
+  expect(normalizeAsrEndpoint("ws://127.0.0.1:9000/api/v3/speech-to-text/realtime", "doubao")).toBe(
+    "http://127.0.0.1:9000",
+  );
+  expect(resolveDoubaoRealtimeWsUrl("https://openspeech.bytedance.com")).toBe(
+    "wss://openspeech.bytedance.com/api/v3/speech-to-text/realtime",
+  );
+  expect(resolveDoubaoRealtimeWsUrl("http://127.0.0.1:9000")).toBe(
+    "ws://127.0.0.1:9000/api/v3/speech-to-text/realtime",
+  );
+  expect(resolveDoubaoAsrTransport(DOUBAO_ASR_REALTIME_MODEL)).toBe("realtime");
+  expect(resolveDoubaoAsrTransport(DOUBAO_ASR_FILE_STANDARD_MODEL)).toBe("file_standard");
+  expect(resolveDoubaoAsrTransport(DOUBAO_ASR_FILE_TURBO_MODEL)).toBe("file_flash");
+  expect(resolveDoubaoAsrTransport(DOUBAO_ASR_FILE_IDLE_MODEL)).toBe("file_idle");
+  expect(asrRequestPath("doubao", DOUBAO_ASR_REALTIME_MODEL)).toBe("/api/v3/speech-to-text/realtime");
+  expect(asrRequestPath("doubao", DOUBAO_ASR_FILE_STANDARD_MODEL)).toBe("/api/v3/auc/bigmodel/submit");
+  expect(asrRequestPath("doubao", DOUBAO_ASR_FILE_TURBO_MODEL)).toBe("/api/v3/auc/bigmodel/recognize/flash");
+  expect(asrRequestPath("doubao", DOUBAO_ASR_FILE_IDLE_MODEL)).toBe("/api/v3/auc/bigmodel/idle/submit");
+  expect(resolveProviderBrandLogo({ protocol: "doubao" })?.iconSrc).toBe("./provider-icons/doubao.png");
+  expect(resolveProviderBrandLogo({ model: DOUBAO_ASR_REALTIME_MODEL })?.brand).toBe("doubao");
+  expect(resolveProviderBrandLogo({ model: DOUBAO_ASR_FILE_STANDARD_MODEL })?.brand).toBe("doubao");
+  expect(
+    profileStatusLine(
+      { apiMode: "doubao", model: DOUBAO_ASR_REALTIME_MODEL },
+      { notSet: "Not set", doubao: "豆包语音" },
+    ),
+  ).toBe(`豆包语音 · ${DOUBAO_ASR_REALTIME_MODEL}`);
+});
+
+test("prepares Doubao realtime audio and orders out-of-order transcript items", () => {
+  const wav = Buffer.from(encodePcm16Wav(new Float32Array(320), 16_000));
+  const preparedWav = prepareDoubaoRealtimeAudio(wav, "audio/wav", "clip.wav");
+  expect(preparedWav.formatType).toBe("pcm");
+  expect(preparedWav.sampleRate).toBe(16_000);
+  expect(preparedWav.payload.length).toBe(640);
+  expect(preparedWav.chunkBytes).toBe(3_200);
+
+  const preparedMp3 = prepareDoubaoRealtimeAudio(Buffer.from("mp3-bytes"), "audio/mpeg", "clip.mp3");
+  expect(preparedMp3.formatType).toBe("mp3");
+  expect(() => prepareDoubaoRealtimeAudio(Buffer.from("m4a"), "audio/mp4", "clip.m4a")).toThrow(
+    "仅支持 PCM、WAV、MP3、OGG",
+  );
+
+  const ordered = orderDoubaoTranscriptItems([
+    { id: "item_3", linked: true, previous: "item_2", partial: "", transcript: "第三句。", completed: true },
+    { id: "item_1", linked: true, previous: null, partial: "", transcript: "第一句。", completed: true },
+    { id: "item_2", linked: true, previous: "item_1", partial: "", transcript: "第二句。", completed: true },
+  ]);
+  expect(ordered.map((item) => item.id)).toEqual(["item_1", "item_2", "item_3"]);
+
+  const create = buildDoubaoRealtimeSessionCreate(
+    {
+      endpoint: DOUBAO_ASR_DEFAULT_ENDPOINT,
+      apiMode: "doubao",
+      model: DOUBAO_ASR_REALTIME_MODEL,
+      systemPrompt: "专有名词：Mori",
+      apiKey: "secret",
+    },
+    { type: "pcm", rate: 16_000 },
+  );
+  expect(create.type).toBe("session.create");
+  expect(create.session).toMatchObject({
+    type: "transcription",
+    audio: {
+      input: {
+        format: { type: "pcm", rate: 16_000 },
+        transcription: { model: DOUBAO_ASR_REALTIME_MODEL, delay: "high" },
+        turn_detection: { type: "server_vad", silence_duration_ms: 800 },
+      },
+    },
+  });
+  expect(create.extension).toEqual({
+    request: {
+      enable_itn: true,
+      enable_punc: true,
+      context: [{ role: "user", content: [{ type: "input_text", text: "专有名词：Mori" }] }],
+    },
+  });
+
+  const fileBody = buildDoubaoFileRequestBody(
+    {
+      endpoint: DOUBAO_ASR_DEFAULT_ENDPOINT,
+      apiMode: "doubao",
+      model: DOUBAO_ASR_FILE_STANDARD_MODEL,
+      systemPrompt: "会议术语",
+      apiKey: "secret",
+    },
+    "AQID",
+    "m4a",
+  );
+  expect(fileBody).toEqual({
+    user: { uid: "eco-desktop" },
+    audio: { format: "m4a", data: "AQID" },
+    request: {
+      model_name: "bigmodel",
+      enable_itn: true,
+      enable_punc: true,
+      corpus: {
+        context: JSON.stringify({
+          context_type: "dialog_ctx",
+          context_data: [{ text: "会议术语" }],
+        }),
+      },
+    },
+  });
+});
+
+test("transcribeAsr streams PCM audio over Doubao realtime WebSocket and assembles ordered text", async () => {
+  const receivedTypes: string[] = [];
+  let authHeader = "";
+  let requestPath = "";
+  let audioBytesReceived = 0;
+
+  const wss = new WebSocketServer({ port: 0, host: "127.0.0.1" });
+  await new Promise<void>((resolve) => wss.once("listening", resolve));
+  const port = (wss.address() as AddressInfo).port;
+
+  wss.on("connection", (ws, req) => {
+    authHeader = String(req.headers["x-api-key"] ?? "");
+    requestPath = req.url ?? "";
+    ws.on("message", (raw) => {
+      const event = JSON.parse(raw.toString("utf8")) as Record<string, unknown>;
+      receivedTypes.push(String(event.type));
+      if (event.type === "session.create") {
+        ws.send(JSON.stringify({ type: "session.created", event_id: "srv_1", session: { id: "sess_1" } }));
+      } else if (event.type === "input_audio_buffer.append") {
+        audioBytesReceived += Buffer.from(String(event.audio), "base64").length;
+      } else if (event.type === "session.close") {
+        // Send second sentence committed/completed before first to verify previous_item_id ordering.
+        ws.send(
+          JSON.stringify({
+            type: "input_audio_buffer.committed",
+            item_id: "item_2",
+            previous_item_id: "item_1",
+          }),
+        );
+        ws.send(
+          JSON.stringify({
+            type: "conversation.item.input_audio_transcription.completed",
+            item_id: "item_2",
+            transcript: "世界！",
+          }),
+        );
+        ws.send(
+          JSON.stringify({
+            type: "input_audio_buffer.committed",
+            item_id: "item_1",
+            previous_item_id: null,
+          }),
+        );
+        ws.send(
+          JSON.stringify({
+            type: "conversation.item.input_audio_transcription.completed",
+            item_id: "item_1",
+            transcript: "你好，",
+          }),
+        );
+        ws.send(JSON.stringify({ type: "session.closed", event_id: "srv_close" }));
+      }
+    });
+  });
+
+  try {
+    const wav = Buffer.from(encodePcm16Wav(new Float32Array(2400), 16_000));
+    const result = await transcribeAsr(
+      {
+        endpoint: `http://127.0.0.1:${port}`,
+        apiMode: "doubao",
+        model: DOUBAO_ASR_REALTIME_MODEL,
+        systemPrompt: "问候",
+        apiKey: "doubao-test-key",
+      },
+      { audioWavBase64: wav.toString("base64") },
+    );
+    expect(result).toEqual({ text: "你好，世界！" });
+    expect(authHeader).toBe("doubao-test-key");
+    expect(requestPath).toBe("/api/v3/speech-to-text/realtime");
+    expect(receivedTypes[0]).toBe("session.create");
+    expect(receivedTypes.at(-1)).toBe("session.close");
+    expect(receivedTypes.filter((t) => t === "input_audio_buffer.append").length).toBe(2);
+    expect(audioBytesReceived).toBe(4800);
+  } finally {
+    await new Promise<void>((resolve) => wss.close(() => resolve()));
+  }
+});
+
+test("transcribeAsr surfaces Doubao realtime session.failed and handshake errors", async () => {
+  const wss = new WebSocketServer({ port: 0, host: "127.0.0.1" });
+  await new Promise<void>((resolve) => wss.once("listening", resolve));
+  const port = (wss.address() as AddressInfo).port;
+  wss.on("connection", (ws) => {
+    ws.on("message", () => {
+      ws.send(
+        JSON.stringify({
+          type: "session.failed",
+          error: { type: "authentication_error", code: "invalid_api_key", message: "API Key 无效" },
+        }),
+      );
+    });
+  });
+  try {
+    const wav = Buffer.from(encodePcm16Wav(new Float32Array(160), 16_000));
+    await expect(
+      transcribeAsr(
+        {
+          endpoint: `http://127.0.0.1:${port}`,
+          apiMode: "doubao",
+          model: DOUBAO_ASR_REALTIME_MODEL,
+          systemPrompt: "",
+          apiKey: "bad-key",
+        },
+        { audioWavBase64: wav.toString("base64") },
+      ),
+    ).rejects.toThrow("invalid_api_key");
+  } finally {
+    await new Promise<void>((resolve) => wss.close(() => resolve()));
+  }
+
+  // Non-101 HTTP upgrade rejection (e.g., 401 Unauthorized)
+  const server = http.createServer((_req, res) => {
+    res.writeHead(401, {
+      "Content-Type": "application/json",
+      "X-Tt-Logid": "logid-401-test",
+    });
+    res.end(JSON.stringify({ message: "Invalid X-Api-Key" }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const httpPort = (server.address() as AddressInfo).port;
+  try {
+    const wav = Buffer.from(encodePcm16Wav(new Float32Array(160), 16_000));
+    await expect(
+      transcribeAsr(
+        {
+          endpoint: `http://127.0.0.1:${httpPort}`,
+          apiMode: "doubao",
+          model: DOUBAO_ASR_REALTIME_MODEL,
+          systemPrompt: "",
+          apiKey: "bad-key",
+        },
+        { audioWavBase64: wav.toString("base64") },
+      ),
+    ).rejects.toThrow("Invalid X-Api-Key [logid: logid-401-test]");
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("renders Doubao ASR profile card with Doubao brand icon and localized protocol label", () => {
+  const markup = renderLocalized(
+    createElement(AsrSettingsPanel, {
+      snapshot: {
+        profiles: [
+          {
+            id: "profile-doubao",
+            name: "火山实时识别",
+            endpoint: DOUBAO_ASR_DEFAULT_ENDPOINT,
+            apiMode: "doubao",
+            model: DOUBAO_ASR_REALTIME_MODEL,
+            systemPrompt: "",
+            hasApiKey: true,
+            createdAt: "2026-12-07T00:00:00.000Z",
+            updatedAt: "2026-12-07T00:00:00.000Z",
+          },
+        ],
+        activeProfileId: "profile-doubao",
+        apiKeyEncryptionAvailable: true,
+      },
+      onSave: async () => {
+        throw new Error("not used");
+      },
+      onDelete: async () => {},
+      onActivate: async () => {},
+      onInputDeviceChange: async () => {},
+    }),
+    "zh-CN",
+  );
+  expect(markup).toContain(`豆包语音 · ${DOUBAO_ASR_REALTIME_MODEL}`);
+  expect(markup).toContain('src="./provider-icons/doubao.png"');
+});
+
+test("Doubao realtime and file polling preserve caller AbortSignal cancellation", async () => {
+  const controller = new AbortController();
+  const reason = new Error("doubao cancelled");
+  controller.abort(reason);
+  await expect(
+    transcribeAsr(
+      {
+        endpoint: DOUBAO_ASR_DEFAULT_ENDPOINT,
+        apiMode: "doubao",
+        model: DOUBAO_ASR_REALTIME_MODEL,
+        systemPrompt: "",
+        apiKey: "secret",
+      },
+      { audioWavBase64: "YXVkaW8=" },
+      { signal: controller.signal },
+    ),
+  ).rejects.toBe(reason);
+
+  const pollController = new AbortController();
+  const pollReason = new Error("poll cancelled");
+  await expect(
+    transcribeAsr(
+      {
+        endpoint: DOUBAO_ASR_DEFAULT_ENDPOINT,
+        apiMode: "doubao",
+        model: DOUBAO_ASR_FILE_STANDARD_MODEL,
+        systemPrompt: "",
+        apiKey: "secret",
+      },
+      { audioWavBase64: "YXVkaW8=" },
+      {
+        signal: pollController.signal,
+        pollIntervalMs: 5_000,
+        fetch: async () => {
+          setTimeout(() => pollController.abort(pollReason), 10);
+          return new Response("{}", {
+            status: 200,
+            headers: { "x-api-status-code": "20000000", "x-api-message": "OK" },
+          });
+        },
+      },
+    ),
+  ).rejects.toBe(pollReason);
+});
+
+test("transcribeAsr supports Doubao recorded-file flash (turbo) and standard submit/query polling", async () => {
+  // 1. Flash synchronous endpoint (volc.bigasr.auc_turbo)
+  const flashCalls: { url: string; headers: Headers; body: Record<string, unknown> }[] = [];
+  const flashResult = await transcribeAsr(
+    {
+      endpoint: DOUBAO_ASR_DEFAULT_ENDPOINT,
+      apiMode: "doubao",
+      model: DOUBAO_ASR_FILE_TURBO_MODEL,
+      systemPrompt: "热词提示",
+      apiKey: "flash-key",
+    },
+    { audioWavBase64: "YXVkaW8=", mimeType: "audio/mp4", filename: "meeting.m4a" },
+    {
+      fetch: async (input, init) => {
+        flashCalls.push({
+          url: String(input),
+          headers: new Headers(init?.headers as HeadersInit | undefined),
+          body: JSON.parse(String(init?.body)) as Record<string, unknown>,
+        });
+        return new Response(JSON.stringify({ result: { text: " 极速识别结果 " } }), {
+          status: 200,
+          headers: { "x-api-status-code": "20000000", "x-api-message": "OK" },
+        });
+      },
+    },
+  );
+  expect(flashResult).toEqual({ text: "极速识别结果" });
+  expect(flashCalls).toHaveLength(1);
+  expect(flashCalls[0]?.url).toBe("https://openspeech.bytedance.com/api/v3/auc/bigmodel/recognize/flash");
+  expect(flashCalls[0]?.headers.get("x-api-key")).toBe("flash-key");
+  expect(flashCalls[0]?.headers.get("x-api-resource-id")).toBe(DOUBAO_ASR_FILE_TURBO_MODEL);
+  expect(flashCalls[0]?.headers.get("x-api-sequence")).toBe("-1");
+  expect(flashCalls[0]?.body.audio).toEqual({ format: "m4a", data: "YXVkaW8=" });
+
+  // 2. Standard async submit + query polling (volc.seedasr.auc)
+  let queryCount = 0;
+  let submittedRequestId = "";
+  const standardResult = await transcribeAsr(
+    {
+      endpoint: DOUBAO_ASR_DEFAULT_ENDPOINT,
+      apiMode: "doubao",
+      model: DOUBAO_ASR_FILE_STANDARD_MODEL,
+      systemPrompt: "",
+      apiKey: "std-key",
+    },
+    { audioWavBase64: "YXVkaW8=", mimeType: "audio/mpeg", filename: "call.mp3" },
+    {
+      pollIntervalMs: 0,
+      fetch: async (input, init) => {
+        const url = String(input);
+        const headers = new Headers(init?.headers as HeadersInit | undefined);
+        expect(headers.get("x-api-key")).toBe("std-key");
+        expect(headers.get("x-api-resource-id")).toBe(DOUBAO_ASR_FILE_STANDARD_MODEL);
+        if (url.endsWith("/api/v3/auc/bigmodel/submit")) {
+          submittedRequestId = headers.get("x-api-request-id") ?? "";
+          expect(submittedRequestId).toBeTruthy();
+          expect(headers.get("x-api-sequence")).toBe("-1");
+          return new Response("{}", {
+            status: 200,
+            headers: { "x-api-status-code": "20000000", "x-api-message": "OK" },
+          });
+        }
+        expect(url).toBe("https://openspeech.bytedance.com/api/v3/auc/bigmodel/query");
+        expect(headers.get("x-api-request-id")).toBe(submittedRequestId);
+        queryCount += 1;
+        if (queryCount === 1) {
+          return new Response("{}", {
+            status: 200,
+            headers: { "x-api-status-code": "20000002", "x-api-message": "queued" },
+          });
+        }
+        if (queryCount === 2) {
+          return new Response("{}", {
+            status: 200,
+            headers: { "x-api-status-code": "20000001", "x-api-message": "processing" },
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            result: { utterances: [{ text: "第一段。" }, { text: "第二段。" }] },
+          }),
+          {
+            status: 200,
+            headers: { "x-api-status-code": "20000000", "x-api-message": "OK" },
+          },
+        );
+      },
+    },
+  );
+  expect(standardResult).toEqual({ text: "第一段。第二段。" });
+  expect(queryCount).toBe(3);
+
+  // 3. Silent audio (20000003) reports clear error
+  await expect(
+    transcribeAsr(
+      {
+        endpoint: DOUBAO_ASR_DEFAULT_ENDPOINT,
+        apiMode: "doubao",
+        model: DOUBAO_ASR_FILE_TURBO_MODEL,
+        systemPrompt: "",
+        apiKey: "flash-key",
+      },
+      { audioWavBase64: "YXVkaW8=" },
+      {
+        fetch: async () =>
+          new Response("{}", {
+            status: 200,
+            headers: { "x-api-status-code": "20000003", "x-api-message": "silent audio" },
+          }),
+      },
+    ),
+  ).rejects.toThrow("静音音频");
 });

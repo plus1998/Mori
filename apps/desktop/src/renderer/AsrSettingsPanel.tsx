@@ -1,6 +1,7 @@
 import { SettingsResourceList, SettingsResourceRow } from "./components/SettingsResourceList";
 import { SettingsGroup, SettingsRow } from "./components/SettingsRow";
 import "./capability-settings.css";
+import { CustomCombobox } from "./components/CustomCombobox";
 import {
   SettingsSelect,
   SettingsButton,
@@ -9,9 +10,14 @@ import {
 } from "./components/SettingsControls";
 import { SettingsPage, SettingsSection } from "./components/SettingsPage";
 import { KeyRound, Mic, Pencil, Plus, RefreshCw, Trash2, X } from "lucide-react";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useId, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
+import {
+  DOUBAO_ASR_DEFAULT_ENDPOINT,
+  DOUBAO_ASR_MODELS,
+  DOUBAO_ASR_REALTIME_MODEL,
+} from "../shared/asr";
 import type { CenterServerSyncDomain, CenterServerSyncDomainResult } from "../shared/center-server";
 import type { AsrApiMode, AsrProfileSaveInput, AsrProfileSnapshot, AsrProfilesSnapshot } from "../shared/ipc";
 import { resolveProviderBrandLogo } from "../shared/provider-brand-logo";
@@ -101,12 +107,42 @@ export function isAsrProfileDraftDirty(
 
 export function profileStatusLine(
   profile: Pick<AsrProfileSnapshot, "apiMode" | "model">,
-  labels: { notSet: string },
+  labels: { notSet: string; doubao?: string },
 ): string {
-  return [
-    profile.apiMode === "audio_transcriptions" ? "Audio Transcriptions" : "Chat Completions",
-    profile.model.trim() || labels.notSet,
-  ].join(" · ");
+  const modeLabel =
+    profile.apiMode === "audio_transcriptions"
+      ? "Audio Transcriptions"
+      : profile.apiMode === "doubao"
+        ? (labels.doubao ?? "Doubao")
+        : "Chat Completions";
+  return [modeLabel, profile.model.trim() || labels.notSet].join(" · ");
+}
+
+const DOUBAO_ASR_MODEL_VALUES = new Set<string>(DOUBAO_ASR_MODELS.map((item) => item.value));
+
+function applyApiModeToDraft(draft: ProfileDraft, nextMode: AsrApiMode): ProfileDraft {
+  if (draft.apiMode === nextMode) return draft;
+  if (nextMode === "doubao") {
+    const currentEndpoint = draft.endpoint.trim();
+    const currentModel = draft.model.trim();
+    return {
+      ...draft,
+      apiMode: nextMode,
+      endpoint:
+        !currentEndpoint || currentEndpoint === "https://dashscope.aliyuncs.com/compatible-mode/v1"
+          ? DOUBAO_ASR_DEFAULT_ENDPOINT
+          : draft.endpoint,
+      model: !currentModel || currentModel === "qwen3-asr-flash" ? DOUBAO_ASR_REALTIME_MODEL : draft.model,
+    };
+  }
+  const currentEndpoint = draft.endpoint.trim();
+  const currentModel = draft.model.trim();
+  return {
+    ...draft,
+    apiMode: nextMode,
+    endpoint: currentEndpoint === DOUBAO_ASR_DEFAULT_ENDPOINT ? "" : draft.endpoint,
+    model: DOUBAO_ASR_MODEL_VALUES.has(currentModel) ? "" : draft.model,
+  };
 }
 
 export function AsrSettingsPanel({
@@ -121,6 +157,7 @@ export function AsrSettingsPanel({
   onSyncDomain,
 }: AsrSettingsPanelProps) {
   const { t } = useTranslation();
+  const modelFieldId = useId();
   const [draft, setDraft] = useState<ProfileDraft | null>(null);
   const [editorError, setEditorError] = useState<string>();
   const [confirmingDelete, setConfirmingDelete] = useState(false);
@@ -147,7 +184,15 @@ export function AsrSettingsPanel({
   const contextPromptNote =
     draft?.apiMode === "audio_transcriptions"
       ? t("asr.contextPromptNoteTranscriptions")
-      : t("asr.contextPromptNote");
+      : draft?.apiMode === "doubao"
+        ? t("asr.contextPromptNoteDoubao")
+        : t("asr.contextPromptNote");
+  const apiModeSubtitle =
+    draft?.apiMode === "audio_transcriptions"
+      ? t("asr.subtitleTranscriptions")
+      : draft?.apiMode === "doubao"
+        ? t("asr.subtitleDoubao")
+        : t("asr.subtitleChat");
 
   function openEditor(next: ProfileDraft) {
     if (busy) return;
@@ -338,6 +383,7 @@ export function AsrSettingsPanel({
               const brand = resolveProviderBrandLogo({
                 name: profile.name,
                 model: profile.model,
+                protocol: profile.apiMode,
                 endpoint: profile.endpoint,
               });
               return (
@@ -347,7 +393,10 @@ export function AsrSettingsPanel({
                   description={
                     <>
                       <span className="asr-profile-card-subtitle-text">
-                        {profileStatusLine(profile, { notSet: t("asr.notSet") })}
+                        {profileStatusLine(profile, {
+                          notSet: t("asr.notSet"),
+                          doubao: t("asr.apiModeDoubao"),
+                        })}
                       </span>
                       {/* A saved key is the normal case; only a missing key is worth surfacing. */}
                       {!profile.hasApiKey && (
@@ -473,7 +522,7 @@ export function AsrSettingsPanel({
                         className={draft.apiMode === "chat_completions" ? "active" : undefined}
                         onClick={() => {
                           setConfirmingDelete(false);
-                          setDraft({ ...draft, apiMode: "chat_completions" });
+                          setDraft(applyApiModeToDraft(draft, "chat_completions"));
                         }}
                         disabled={busy}
                       >
@@ -485,18 +534,26 @@ export function AsrSettingsPanel({
                         className={draft.apiMode === "audio_transcriptions" ? "active" : undefined}
                         onClick={() => {
                           setConfirmingDelete(false);
-                          setDraft({ ...draft, apiMode: "audio_transcriptions" });
+                          setDraft(applyApiModeToDraft(draft, "audio_transcriptions"));
                         }}
                         disabled={busy}
                       >
                         {t("asr.apiModeTranscriptions")}
                       </button>
+                      <button
+                        type="button"
+                        aria-pressed={draft.apiMode === "doubao"}
+                        className={draft.apiMode === "doubao" ? "active" : undefined}
+                        onClick={() => {
+                          setConfirmingDelete(false);
+                          setDraft(applyApiModeToDraft(draft, "doubao"));
+                        }}
+                        disabled={busy}
+                      >
+                        {t("asr.apiModeDoubao")}
+                      </button>
                     </div>
-                    <small className="settings-ui-field-hint">
-                      {draft.apiMode === "audio_transcriptions"
-                        ? t("asr.subtitleTranscriptions")
-                        : t("asr.subtitleChat")}
-                    </small>
+                    <small className="settings-ui-field-hint">{apiModeSubtitle}</small>
                   </div>
 
                   <label className="settings-form-field">
@@ -508,7 +565,7 @@ export function AsrSettingsPanel({
                         setDraft({ ...draft, endpoint: event.target.value });
                       }}
                       disabled={busy}
-                      placeholder="https://"
+                      placeholder={draft.apiMode === "doubao" ? DOUBAO_ASR_DEFAULT_ENDPOINT : "https://"}
                       autoComplete="off"
                       spellCheck={false}
                     />
@@ -535,20 +592,41 @@ export function AsrSettingsPanel({
                     </span>
                   </label>
 
-                  <label className="settings-form-field">
-                    <span className="settings-ui-field-label">{t("asr.model")}</span>
-                    <SettingsInput
-                      value={draft.model}
-                      onChange={(event) => {
-                        setConfirmingDelete(false);
-                        setDraft({ ...draft, model: event.target.value });
-                      }}
-                      disabled={busy}
-                      placeholder="qwen3-asr-flash"
-                      autoComplete="off"
-                      spellCheck={false}
-                    />
-                  </label>
+                  <div className="settings-form-field">
+                    <label className="settings-ui-field-label" htmlFor={modelFieldId}>
+                      {t("asr.model")}
+                    </label>
+                    {draft.apiMode === "doubao" ? (
+                      <>
+                        <CustomCombobox
+                          id={modelFieldId}
+                          inputClassName="settings-ui-input"
+                          value={draft.model}
+                          options={DOUBAO_ASR_MODELS}
+                          placeholder={DOUBAO_ASR_REALTIME_MODEL}
+                          disabled={busy}
+                          onChange={(model) => {
+                            setConfirmingDelete(false);
+                            setDraft({ ...draft, model });
+                          }}
+                        />
+                        <small className="settings-ui-field-hint">{t("asr.doubaoModelHint")}</small>
+                      </>
+                    ) : (
+                      <SettingsInput
+                        id={modelFieldId}
+                        value={draft.model}
+                        onChange={(event) => {
+                          setConfirmingDelete(false);
+                          setDraft({ ...draft, model: event.target.value });
+                        }}
+                        disabled={busy}
+                        placeholder="qwen3-asr-flash"
+                        autoComplete="off"
+                        spellCheck={false}
+                      />
+                    )}
+                  </div>
 
                   <label className="settings-form-field">
                     <span className="settings-ui-field-label">{t("asr.contextPrompt")}</span>

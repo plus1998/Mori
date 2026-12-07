@@ -874,8 +874,8 @@ export type ImageViewReadResult =
       code: ImageViewReadFailureCode;
     };
 
-/** ASR upstream protocol: Qwen-style chat completions vs OpenAI audio transcriptions. */
-export type AsrApiMode = "chat_completions" | "audio_transcriptions";
+/** ASR upstream protocol: Qwen-style chat completions, OpenAI audio transcriptions, or Doubao Voice. */
+export type AsrApiMode = "chat_completions" | "audio_transcriptions" | "doubao";
 
 export interface AsrSettingsSnapshot {
   endpoint: string;

@@ -17,6 +17,7 @@
     "smoke:browser-cli": "node scripts/browser-cli-direct-smoke.mjs",
     "smoke:browser-focus-hook": "bun run build:browser-focus-hook && electron scripts/browser-focus-hook-smoke.mjs",
     "smoke:tool-writing-state": "bun run scripts/smoke-tool-writing-state.ts",
+    "smoke:asr-doubao": "bun run scripts/asr-doubao-smoke.ts",
     "smoke:tts-doubao": "bun run scripts/tts-doubao-smoke.ts",
     "smoke:packaged-pi": "node scripts/packaged-pi-smoke.mjs",
     "smoke:cdp-probe": "node scripts/dev-cdp-ui-probe.mjs",
