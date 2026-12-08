@@ -38,6 +38,7 @@ import { showBrowserScreenshot } from "./browser-screenshot-events";
 import { BrowserToolbarMenu, type BrowserToolbarMenuItem } from "./BrowserToolbarMenu";
 
 import "./browser-window.css";
+import "./subagent-task-drawer-home.css";
 
 const ICON_SIZE = 15;
 
@@ -420,7 +421,7 @@ export function BrowserPanel({ active, visible = active, browserId, onOpenTool, 
         </div>
       ) : null}
       <div className="browser-panel-content">
-        {showToolHome && !hideProjectTools && !isMoriBrowser ? (
+        {showToolHome && !standalone && !hideProjectTools && !isMoriBrowser ? (
           <section
             className="task-panel-home-actions browser-panel-tool-home"
             aria-labelledby={toolHomeTitleId}

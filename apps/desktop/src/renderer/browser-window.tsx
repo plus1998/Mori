@@ -59,7 +59,7 @@ function BrowserWindowApp() {
 
   return <div className="browser-window-root">
     {error ? <div className="browser-viewport-error" role="alert">{error}</div> : null}
-    <BrowserPanel standalone browserId={browserId} active visible onOpenTool={(id, tool) => {
+    <BrowserPanel standalone hideProjectTools browserId={browserId} active visible onOpenTool={(id, tool) => {
       void eco.browserWindowAction({ kind: "tool", browserId: id, tool }).catch(error => setError(String(error)));
     }} />
     <BrowserWebviewLayer windowBrowserId={browserId} />
