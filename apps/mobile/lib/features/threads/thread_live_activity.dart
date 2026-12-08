@@ -52,6 +52,17 @@ ThreadSummary? localLiveActivityRecoveryThread(
   return candidate;
 }
 
+String? liveActivityHarnessKey(String? coreKind, String? acpAgentId) {
+  return switch (coreKind) {
+    'claude' => 'claude',
+    'codex' => 'codex',
+    'pi' => 'pi',
+    'cursor' => 'cursor',
+    'acp' => acpAgentId == 'antigravity' ? 'antigravity' : 'cursor',
+    _ => null,
+  };
+}
+
 String? liveActivityReplyPreview(ConversationV2Bootstrap snapshot) {
   final latestRun = snapshot.runs.firstOrNull;
   if (latestRun == null || latestRun.status != 'completed') return null;
@@ -127,9 +138,11 @@ Future<Map<String, Object?>> _readLocalActivity(
       }
     }
   }
+  final harness = liveActivityHarnessKey(thread?.coreKind, thread?.acpAgentId);
   return {
     'phase': phase,
     'preview': ?preview,
+    'harness': ?harness,
     if (title != null && !isThreadTitlePending(title))
       'title': title.replaceAll(RegExp(r'\s+'), ' '),
   };

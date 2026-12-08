@@ -1,3 +1,28 @@
+export type MobileActivityHarness =
+  | "claude"
+  | "codex"
+  | "pi"
+  | "cursor"
+  | "antigravity";
+
+export function resolveMobileActivityHarness(
+  coreKind?: string | null,
+  acpAgentId?: string | null,
+): MobileActivityHarness | undefined {
+  switch (coreKind) {
+    case "claude":
+    case "codex":
+    case "pi":
+      return coreKind;
+    case "cursor":
+      return "cursor";
+    case "acp":
+      return acpAgentId === "antigravity" ? "antigravity" : "cursor";
+    default:
+      return undefined;
+  }
+}
+
 export interface MobileActivitySnapshot {
   phase: "running" | "waiting" | "completed" | "interrupted";
   pendingId?: string;
@@ -12,6 +37,7 @@ interface Options {
   invoke(body: Record<string, unknown>): Promise<unknown>;
   read(threadId: string): MobileActivitySnapshot;
   readTitle?(threadId: string): string | undefined;
+  readHarness?(threadId: string): MobileActivityHarness | undefined;
   onError(error: unknown): void;
 }
 
@@ -126,9 +152,11 @@ export class MobileLiveActivityPublisher {
       }
       try {
         const title = this.showTitles ? this.options.readTitle?.(threadId) : undefined;
+        const harness = this.options.readHarness?.(threadId);
         await this.options.invoke({
           action: "auto-start", threadId, startedAt, ...snapshot,
           ...(title ? { title } : {}),
+          ...(harness ? { harness } : {}),
         });
         if (this.starts.get(threadId) === startedAt) this.starts.delete(threadId);
       } catch (error) {

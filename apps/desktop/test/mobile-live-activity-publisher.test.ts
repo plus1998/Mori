@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   MobileLiveActivityPublisher,
+  resolveMobileActivityHarness,
   type MobileActivitySnapshot,
 } from "../src/main/mobile-live-activity-publisher";
 
@@ -54,6 +55,7 @@ test("a desktop run starts tracking without a mobile session action", async () =
   const publisher = new MobileLiveActivityPublisher({
     read: () => ({ phase: "running" }),
     readTitle: () => "Private conversation",
+    readHarness: () => resolveMobileActivityHarness("acp", "antigravity"),
     invoke: async (body) => {
       if (body.action === "list") return { activities: [], showTitles: false };
       requests.push(body);
@@ -72,8 +74,21 @@ test("a desktop run starts tracking without a mobile session action", async () =
       threadId: "thr_desktop",
       startedAt: Math.floor(started.getTime() / 1_000),
       phase: "running",
+      harness: "antigravity",
     }]);
   } finally {
     publisher.setEnabled(false);
   }
+});
+
+test("resolves canonical harness keys without fabricating unknown cores", () => {
+  expect(resolveMobileActivityHarness("claude")).toBe("claude");
+  expect(resolveMobileActivityHarness("codex")).toBe("codex");
+  expect(resolveMobileActivityHarness("pi")).toBe("pi");
+  expect(resolveMobileActivityHarness("cursor")).toBe("cursor");
+  expect(resolveMobileActivityHarness("acp", "cursor")).toBe("cursor");
+  expect(resolveMobileActivityHarness("acp")).toBe("cursor");
+  expect(resolveMobileActivityHarness("acp", "antigravity")).toBe("antigravity");
+  expect(resolveMobileActivityHarness(undefined)).toBeUndefined();
+  expect(resolveMobileActivityHarness("other")).toBeUndefined();
 });

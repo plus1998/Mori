@@ -33,6 +33,13 @@ type Activity = ApnsTarget & {
 
 const table = "mobile_live_activities";
 const settingsTable = "mobile_live_activity_settings";
+const validHarnesses = new Set([
+  "claude",
+  "codex",
+  "pi",
+  "cursor",
+  "antigravity",
+]);
 
 type Binding = { id: string; mobile_device_id: string };
 
@@ -215,6 +222,10 @@ async function startActivities(
       body.pendingId.length <= 512
     ? body.pendingId
     : null;
+  const harness = typeof body.harness === "string" &&
+      validHarnesses.has(body.harness)
+    ? body.harness
+    : undefined;
   const { data, error } = await admin.from(settingsTable).select().in(
     "mobile_device_id",
     bindings.map((binding) => binding.mobile_device_id),
@@ -278,6 +289,7 @@ async function startActivities(
             ...(setting.show_title && typeof body.title === "string"
               ? { title: body.title.slice(0, 100) }
               : {}),
+            ...(harness ? { harness } : {}),
             threadId,
             desktopId,
             language: setting.language,

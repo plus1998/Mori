@@ -11,34 +11,32 @@ struct MoriLiveActivityWidget: Widget {
       let status = Status(context)
       return DynamicIsland {
         DynamicIslandExpandedRegion(.leading) {
-          MoriMark(size: 22)
-            .padding(.leading, 6)
-            .accessibilityHidden(true)
+          HStack(spacing: 6) {
+            BrandIcon(harness: status.harness, size: 20, dark: true)
+              .accessibilityHidden(true)
+            Text(status.brandLabel)
+              .font(.footnote.weight(.semibold))
+              .lineLimit(1)
+              .minimumScaleFactor(0.85)
+          }
+          .padding(.leading, 6)
         }
         DynamicIslandExpandedRegion(.trailing) {
           status.badge(dark: true)
             .padding(.trailing, 8)
         }
         DynamicIslandExpandedRegion(.bottom) {
-          HStack(spacing: 8) {
-            Text(status.title)
-              .font(.subheadline.weight(.semibold))
-              .lineLimit(2)
-              .truncationMode(.tail)
-              .layoutPriority(1)
-              .frame(maxWidth: .infinity, alignment: .leading)
-            if context.attributes.url != nil {
-              Image(systemName: "chevron.forward")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(Palette.actionText(dark: true))
-                .accessibilityHidden(true)
-            }
-          }
-          .padding(.horizontal, 8)
-          .padding(.top, 2)
+          Text(status.title)
+            .font(.subheadline.weight(.semibold))
+            .lineLimit(2)
+            .truncationMode(.tail)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 8)
+            .padding(.top, 2)
         }
       } compactLeading: {
-        MoriMark(size: 22).accessibilityHidden(true)
+        BrandIcon(harness: status.harness, size: 20, dark: true)
+          .accessibilityHidden(true)
       } compactTrailing: {
         if let start = status.timerStart {
           Text(timerInterval: start...start.addingTimeInterval(8 * 60 * 60), countsDown: false)
@@ -57,11 +55,39 @@ struct MoriLiveActivityWidget: Widget {
             .accessibilityLabel(status.label)
         }
       } minimal: {
-        MoriMark(size: 18).accessibilityLabel("Mori, " + status.label)
+        BrandIcon(harness: status.harness, size: 18, dark: true)
+          .accessibilityLabel(status.brandLabel + ", " + status.label)
       }
       .keylineTint(status.tint(dark: true))
       .widgetURL(context.attributes.url)
     }
+  }
+
+  private enum Harness: String {
+    case claude, codex, pi, cursor, antigravity
+
+    var name: String {
+      switch self {
+      case .claude: return "Claude Code"
+      case .codex: return "Codex"
+      case .pi: return "π"
+      case .cursor: return "Cursor"
+      case .antigravity: return "Antigravity"
+      }
+    }
+
+    var assetName: String {
+      switch self {
+      case .claude: return "HarnessClaude"
+      case .codex: return "HarnessCodex"
+      case .pi: return "HarnessPi"
+      case .cursor: return "HarnessCursor"
+      case .antigravity: return "HarnessAntigravity"
+      }
+    }
+
+    var isTemplate: Bool { self == .codex }
+    var hasDarkPlate: Bool { self == .pi || self == .cursor }
   }
 
   private struct MoriMark: View {
@@ -76,6 +102,45 @@ struct MoriLiveActivityWidget: Widget {
     }
   }
 
+  private struct BrandIcon: View {
+    let harness: Harness?
+    let size: CGFloat
+    let dark: Bool
+
+    var body: some View {
+      if let harness {
+        if harness.isTemplate {
+          Image(harness.assetName)
+            .renderingMode(.template)
+            .resizable()
+            .scaledToFit()
+            .foregroundStyle(dark ? .white : .black)
+            .frame(width: size, height: size)
+        } else if harness.hasDarkPlate {
+          let radius = size * 0.24
+          Image(harness.assetName)
+            .resizable()
+            .scaledToFit()
+            .frame(width: size, height: size)
+            .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+            .overlay {
+              if dark {
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                  .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.75)
+              }
+            }
+        } else {
+          Image(harness.assetName)
+            .resizable()
+            .scaledToFit()
+            .frame(width: size, height: size)
+        }
+      } else {
+        MoriMark(size: size)
+      }
+    }
+  }
+
   private struct LockScreenCard: View {
     @Environment(\.colorScheme) private var colorScheme
     let context: ActivityViewContext<MoriActivityAttributes>
@@ -84,10 +149,19 @@ struct MoriLiveActivityWidget: Widget {
       let dark = colorScheme == .dark
       let status = Status(context)
       VStack(alignment: .leading, spacing: 9) {
-        HStack {
-          MoriMark(size: 24).accessibilityHidden(true)
-          Text("Mori").font(.subheadline.weight(.semibold))
-          Spacer()
+        HStack(spacing: 6) {
+          BrandIcon(harness: status.harness, size: 22, dark: dark)
+            .accessibilityHidden(true)
+          Text(status.brandLabel)
+            .font(.subheadline.weight(.semibold))
+            .lineLimit(1)
+          if status.harness != nil {
+            Text("· Mori")
+              .font(.caption)
+              .foregroundStyle(Palette.secondary(dark: dark))
+              .lineLimit(1)
+          }
+          Spacer(minLength: 8)
           status.badge(dark: dark)
         }
         Text(status.title)
@@ -102,13 +176,6 @@ struct MoriLiveActivityWidget: Widget {
             .foregroundStyle(Palette.secondary(dark: dark))
         } else {
           status.detail.font(.caption).foregroundStyle(Palette.secondary(dark: dark))
-        }
-        if let url = context.attributes.url {
-          Link(status.action, destination: url)
-            .font(.subheadline.weight(.semibold))
-            .frame(maxWidth: .infinity, minHeight: 34)
-            .background(Palette.actionSurface(dark: dark), in: RoundedRectangle(cornerRadius: 10))
-            .foregroundStyle(Palette.actionText(dark: dark))
         }
       }
       .padding(16)
@@ -132,14 +199,6 @@ struct MoriLiveActivityWidget: Widget {
     static func secondary(dark: Bool) -> Color {
       color(dark ? 0xEBEBF5 : 0x3C3C43).opacity(dark ? 0.70 : 0.60)
     }
-
-    static func actionSurface(dark: Bool) -> Color {
-      color(dark ? 0x0A84FF : 0x007AFF).opacity(dark ? 0.20 : 0.12)
-    }
-
-    static func actionText(dark: Bool) -> Color {
-      color(dark ? 0x64D2FF : 0x0066D6)
-    }
   }
 
   private struct Status {
@@ -149,12 +208,14 @@ struct MoriLiveActivityWidget: Widget {
     let updatedAt: Date
     let timerStart: Date?
     let taskTitle: String?
+    let harness: Harness?
 
     init(_ context: ActivityViewContext<MoriActivityAttributes>) {
       taskTitle = context.state.title ?? context.attributes.title
       phase = context.state.phase
       stale = context.isStale
       zh = context.attributes.language == "zh"
+      harness = context.attributes.harness.flatMap(Harness.init(rawValue:))
       updatedAt = Date(timeIntervalSince1970: TimeInterval(context.state.updatedAt))
       if !context.isStale, context.state.phase == .running, let start = context.attributes.startedAt {
         timerStart = Date(timeIntervalSince1970: TimeInterval(start))
@@ -162,6 +223,8 @@ struct MoriLiveActivityWidget: Widget {
         timerStart = nil
       }
     }
+
+    var brandLabel: String { harness?.name ?? "Mori" }
 
     var label: String {
       if stale { return zh ? "待更新" : "Stale" }
@@ -186,16 +249,6 @@ struct MoriLiveActivityWidget: Widget {
       case .waiting: return zh ? "有一项操作需要确认" : "Your input is needed"
       case .completed: return zh ? "任务已完成" : "Task complete"
       case .interrupted: return zh ? "任务运行中断" : "Task interrupted"
-      }
-    }
-
-    var action: String {
-      if stale { return zh ? "打开会话" : "Open conversation" }
-      switch phase {
-      case .running: return zh ? "打开会话" : "Open conversation"
-      case .waiting: return zh ? "查看请求" : "View request"
-      case .completed: return zh ? "查看结果" : "View result"
-      case .interrupted: return zh ? "查看原因" : "View details"
       }
     }
 

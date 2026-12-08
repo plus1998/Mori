@@ -333,10 +333,12 @@ final class MoriLiveActivityBridge {
     }
     guard !terminal, arguments["start"] as? Bool == true,
           UIApplication.shared.applicationState == .active else { return nil }
+    let harness = (arguments["harness"] as? String).flatMap { $0.isEmpty ? nil : $0 }
     let activity = try Activity.request(
       attributes: MoriActivityAttributes(
         threadId: threadId, desktopId: desktopId, language: arguments["language"] as? String ?? "en",
-        startedAt: arguments["startedAt"] as? Int, title: nil, remoteId: nil, uploadKey: nil
+        startedAt: arguments["startedAt"] as? Int, title: nil, remoteId: nil, uploadKey: nil,
+        harness: harness
       ),
       content: content,
       pushType: nil

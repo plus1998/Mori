@@ -21,6 +21,7 @@ struct MoriActivityAttributes: ActivityAttributes {
   let title: String?
   let remoteId: String?
   let uploadKey: String?
+  let harness: String?
 
   var url: URL? {
     let bundle = Bundle.main.bundleIdentifier?

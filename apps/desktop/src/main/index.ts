@@ -1091,6 +1091,7 @@ import { SubagentMetricsRegistry } from "./subagent-metrics-registry";
 import { createSubagentSessionHooks } from "./subagent-session-hooks.js";
 import { buildSubagentSessionTimings } from "./subagent-session-snapshots.js";
 import { reconcileSubagentTerminalTranscript } from "./subagent-terminal-reconciliation.js";
+import { resolveMobileActivityHarness } from "./mobile-live-activity-publisher";
 import { SupabaseCenterDesktopClient } from "./supabase-center-client";
 import { SupabaseCloudDeployment } from "./supabase-cloud-deployment";
 import { readSupabaseDeploymentBundle } from "./supabase-deployment-bundle";
@@ -3398,7 +3399,10 @@ app
         default:
           return { phase: "interrupted" };
       }
-    }, (threadId) => conversationStore.getThread(threadId)?.title);
+    }, (threadId) => conversationStore.getThread(threadId)?.title, (threadId) => {
+      const thread = conversationStore.getThread(threadId);
+      return resolveMobileActivityHarness(thread?.coreKind, thread?.acpAgentId);
+    });
     const { CodexAccountSharing } = await import("./codex-account-sharing");
     codexAccountSharing = new CodexAccountSharing({
       localAccounts: async () => (await getOpenAIAccountService()).listLocalAccounts(),

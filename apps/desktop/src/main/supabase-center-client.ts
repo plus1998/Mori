@@ -69,7 +69,11 @@ import type {
   DesktopEventCenter,
   DesktopEventCenterSink,
 } from "./event-center";
-import { MobileLiveActivityPublisher, type MobileActivitySnapshot } from "./mobile-live-activity-publisher";
+import {
+  MobileLiveActivityPublisher,
+  type MobileActivityHarness,
+  type MobileActivitySnapshot,
+} from "./mobile-live-activity-publisher";
 import { MobileRemoteEventPublisher } from "./mobile-remote-event-publisher";
 import { SupabaseRealtimeRpc } from "./supabase-realtime-rpc";
 import {
@@ -260,11 +264,13 @@ export class SupabaseCenterDesktopClient implements DesktopEventCenterSink {
   setMobileActivityReader(
     read: (threadId: string) => MobileActivitySnapshot,
     readTitle: (threadId: string) => string | undefined,
+    readHarness?: (threadId: string) => MobileActivityHarness | undefined,
   ): void {
     this.mobileActivities?.setEnabled(false);
     this.mobileActivities = new MobileLiveActivityPublisher({
       read,
       readTitle,
+      ...(readHarness ? { readHarness } : {}),
       invoke: (body) => this.invokeMobileActivity(body),
       onError: (error) => this.log(`[eco] mobile activity update failed: ${errorMessage(error)}\n`),
     });
