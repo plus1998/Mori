@@ -41,6 +41,24 @@ export function buildCommitMessageUserMessage(context: CommitDiffContext, instru
       parts.push("", "（unstaged patch 已在上方截断）");
     }
   }
+  if (context.untrackedFiles?.length) {
+    const fileLines = context.untrackedFiles.join("\n");
+    const omittedCount =
+      context.untrackedTotalCount !== undefined && context.untrackedTotalCount > context.untrackedFiles.length
+        ? context.untrackedTotalCount - context.untrackedFiles.length
+        : 0;
+    parts.push(
+      "",
+      "## Untracked files",
+      omittedCount > 0 ? `${fileLines}\n…（其余 ${omittedCount} 个未跟踪文件已省略）` : fileLines,
+    );
+  }
+  if (context.untrackedPatch) {
+    parts.push("", "## Untracked patch", context.untrackedPatch);
+    if (context.untrackedPatchTruncated) {
+      parts.push("", "（untracked patch 已在上方截断）");
+    }
+  }
   if (context.recentCommits) {
     parts.push("", "## Recent commits (style reference)", context.recentCommits);
   }

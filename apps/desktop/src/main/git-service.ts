@@ -165,11 +165,15 @@ export async function handleGitGenerateCommitMessage(
     providerStore: deps.providerStore,
   });
   const run = deps.run ?? defaultGitRunner;
-  // Read staged and unstaged diffs directly. Generation must not run `git add -A`:
+  // Read staged, unstaged, and untracked diffs directly. Generation must not run `git add -A`:
   // large untracked trees can make the dialog appear stuck and it changes the
   // user's index before they have chosen to commit.
   const context = await collectCommitDiffContext(request.workspacePath, request.includeUnstaged, run);
-  if (!context.stagedNameStatus.trim() && !context.unstagedNameStatus?.trim()) {
+  if (
+    !context.stagedNameStatus.trim() &&
+    !context.unstagedNameStatus?.trim() &&
+    !context.untrackedFiles?.length
+  ) {
     throw new Error("没有可提交的变更。");
   }
   const commitInstructions = deps.gitSettingsStore.get().commitMessageInstructions;
@@ -188,6 +192,7 @@ export async function handleGitGenerateCommitMessage(
       provider: route.provider.name,
       stagedFiles: context.stagedNameStatus,
       hasUnstaged: Boolean(context.unstagedNameStatus?.trim()),
+      untrackedFileCount: context.untrackedTotalCount ?? context.untrackedFiles?.length ?? 0,
     });
     throw new Error("模型未能生成有效的提交信息，请手动填写。");
   }
