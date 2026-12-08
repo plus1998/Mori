@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { LoaderCircle, CircleAlert, RotateCw } from "lucide-react";
 import type { DesktopUpdateState } from "../shared/desktop-update";
+import { shouldShowDesktopUpdateNotice } from "./desktop-update-banner-state";
 import { desktopUpdateDetails, updateBytes, updateClock } from "./desktop-update-details";
 import "./desktop-update-notice.css";
 
@@ -20,7 +21,7 @@ export function DesktopUpdateNotice({ state, onInstall, onRetry, onOpenRelease }
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [busy]);
-  if (!state || !["downloading", "preparing", "downloaded", "installing", "error"].includes(state.phase)) return null;
+  if (!state || !shouldShowDesktopUpdateNotice(state)) return null;
   const details = desktopUpdateDetails(state, now);
   const downloading = state.phase === "downloading";
   const ready = state.phase === "downloaded";

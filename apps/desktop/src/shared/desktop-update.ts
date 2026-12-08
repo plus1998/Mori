@@ -39,7 +39,7 @@ export interface DesktopUpdateState {
   progress?: DesktopUpdateProgress;
   phaseStartedAt?: number;
   progressUpdatedAt?: number;
-  reason?: DesktopUpdateDisabledReason | "up-to-date" | "download-failed";
+  reason?: DesktopUpdateDisabledReason | "up-to-date" | "check-failed" | "download-failed";
   error?: string;
   /** Progress UI failure; installation continues independently. */
   monitorError?: string;
