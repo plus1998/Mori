@@ -1067,7 +1067,15 @@ export interface WorkspaceDeletePathRequest {
   path: string;
 }
 
-export type WorkspaceFileKind = "text" | "image" | "audio" | "video" | "pdf" | "spreadsheet" | "unsupported";
+export type WorkspaceFileKind =
+  | "text"
+  | "image"
+  | "audio"
+  | "video"
+  | "pdf"
+  | "spreadsheet"
+  | "docx"
+  | "unsupported";
 
 export interface WorkspaceFileReadResult {
   path: string;

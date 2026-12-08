@@ -1125,6 +1125,7 @@
 }
 
 .workspace-pdf-preview,
+.workspace-docx-preview,
 .workspace-html-preview,
 .workspace-table-preview {
   display: flex;
@@ -1134,11 +1135,32 @@
   min-height: 0;
   height: 100%;
 }
-.workspace-pdf-preview__toolbar {
+.workspace-pdf-preview__toolbar,
+.workspace-docx-preview__toolbar {
   flex: 0 0 auto;
   align-items: center;
   gap: 8px;
   font-variant-numeric: tabular-nums;
+}
+.workspace-docx-preview > .workspace-file-browser__status {
+  position: static;
+  flex: 0 0 auto;
+  padding: 6px 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.workspace-docx-preview__pages {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.workspace-docx-preview__frame {
+  display: block;
+  flex: 1;
+  width: 100%;
+  min-height: 240px;
+  border: 0;
+  background: var(--nav-hover-solid);
 }
 .workspace-pdf-preview__body {
   flex: 1;

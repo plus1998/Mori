@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import JSZip from "jszip";
 import { utils, write } from "xlsx";
 import {
   inspectWorkspacePath,
@@ -10,6 +11,7 @@ import {
   workspaceFileStreams,
   writeWorkspaceFile,
 } from "../src/main/workspace-file-browser";
+import { DOCX_MIME_TYPE, DOCX_PREVIEW_MAX_BYTES } from "../src/shared/docx-preview";
 import { SPREADSHEET_PREVIEW_MAX_BYTES } from "../src/shared/spreadsheet-preview";
 
 let workspacePath = "";
@@ -362,4 +364,42 @@ test("oversized XLSX previews fail explicitly before loading the workbook", asyn
   expect(result.kind).toBe("unsupported");
   expect(result.reason).toContain("20 MiB");
   expect(result.url).toBeUndefined();
+});
+
+test("DOCX files use a read-only binary stream, including files outside the workspace", async () => {
+  const zip = new JSZip();
+  zip.file("word/document.xml", "<w:document><w:body><w:p><w:r><w:t>Hello</w:t></w:r></w:p></w:body></w:document>");
+  const bytes = await zip.generateAsync({ type: "nodebuffer" });
+  const filePath = path.join(outsidePath, "brief.DOCX");
+  await fs.writeFile(filePath, bytes);
+  const result = await readWorkspaceFile({ workspacePath, filePath });
+  expect(result).toMatchObject({
+    kind: "docx",
+    readOnly: true,
+    size: bytes.length,
+    mimeType: DOCX_MIME_TYPE,
+  });
+  expect(result.content).toBeUndefined();
+  expect(result.base64).toBeUndefined();
+  const response = await workspaceFileStreams.respond(new Request(result.url!));
+  expect(response.status).toBe(200);
+  expect(response.headers.get("content-type")).toBe(DOCX_MIME_TYPE);
+  expect(Buffer.from(await response.arrayBuffer())).toEqual(bytes);
+});
+
+test("oversized or invalid DOCX files fail explicitly before streaming", async () => {
+  const largePath = path.join(workspacePath, "large.docx");
+  await fs.writeFile(largePath, "");
+  await fs.truncate(largePath, DOCX_PREVIEW_MAX_BYTES + 1);
+  const largeResult = await readWorkspaceFile({ workspacePath, filePath: largePath });
+  expect(largeResult.kind).toBe("unsupported");
+  expect(largeResult.reason).toContain("20 MiB");
+  expect(largeResult.url).toBeUndefined();
+
+  const fakePath = path.join(workspacePath, "fake.docx");
+  await fs.writeFile(fakePath, "not a zip archive");
+  const fakeResult = await readWorkspaceFile({ workspacePath, filePath: fakePath });
+  expect(fakeResult.kind).toBe("unsupported");
+  expect(fakeResult.reason).toContain("DOCX");
+  expect(fakeResult.url).toBeUndefined();
 });

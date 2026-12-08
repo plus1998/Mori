@@ -3,6 +3,8 @@ import type { FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
 
+import { DOCX_MIME_TYPE } from "../shared/docx-preview";
+
 export const WORKSPACE_FILE_SCHEME = "eco-workspace";
 
 const MIME_TYPES: Record<string, string> = {
@@ -30,6 +32,7 @@ const MIME_TYPES: Record<string, string> = {
   ".mov": "video/mp4",
   ".webm": "video/webm",
   ".pdf": "application/pdf",
+  ".docx": DOCX_MIME_TYPE,
   ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
   ".html": "text/html; charset=utf-8",
   ".htm": "text/html; charset=utf-8",

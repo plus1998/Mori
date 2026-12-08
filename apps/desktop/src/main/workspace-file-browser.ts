@@ -12,6 +12,7 @@ import type {
   WorkspacePathInfo,
   FilePreviewChunk,
 } from "../shared/ipc";
+import { DOCX_MIME_TYPE, DOCX_PREVIEW_MAX_BYTES } from "../shared/docx-preview";
 import { SPREADSHEET_PREVIEW_MAX_BYTES } from "../shared/spreadsheet-preview";
 import { WorkspaceFileStreams } from "./workspace-file-stream";
 
@@ -216,6 +217,16 @@ function hasMediaSignature(kind: "image" | "audio" | "video" | "pdf", buffer: Bu
   }
 }
 
+function hasZipSignature(buffer: Buffer): boolean {
+  return (
+    buffer.length >= 4 &&
+    buffer[0] === 0x50 &&
+    buffer[1] === 0x4b &&
+    buffer[2] === 0x03 &&
+    buffer[3] === 0x04
+  );
+}
+
 function unsupportedResult(
   filePath: string,
   name: string,
@@ -360,6 +371,28 @@ export async function readWorkspaceFile(request: WorkspaceFileReadRequest): Prom
   const media = MEDIA_TYPES.get(extension);
   const { handle, size, revision } = await openPreviewFile(requestedPath, realPath, request.revision);
   try {
+    if (extension === ".docx") {
+      if (size > DOCX_PREVIEW_MAX_BYTES)
+        return unsupportedResult(
+          requestedPath,
+          name,
+          size,
+          "DOCX preview supports files up to 20 MiB.",
+        );
+      const header = await readHandleBytes(handle, Math.min(size, 4));
+      if (!hasZipSignature(header))
+        return unsupportedResult(requestedPath, name, size, "File is not a valid DOCX archive.");
+      return {
+        path: requestedPath,
+        name,
+        size,
+        kind: "docx",
+        mimeType: DOCX_MIME_TYPE,
+        url: workspaceFileStreams.urlForFile(streamRoot, realPath),
+        revision,
+        readOnly: true,
+      };
+    }
     if (extension === ".xlsx") {
       if (size > SPREADSHEET_PREVIEW_MAX_BYTES)
         return unsupportedResult(
