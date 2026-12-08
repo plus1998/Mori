@@ -3030,6 +3030,9 @@ app
     // Rebuild missing links after an interrupted run, including older referenced messages.
     for (const message of conversationStore.conversationV2().listTodoReferenceMessages()) recordTodoMessage(message);
     conversationStore.conversationV2().onCommitted(({ event, effect }) => {
+      if (event.type === "run.started") {
+        centerServerClient?.startMobileActivity(event.conversationId, event.occurredAt);
+      }
       desktopEventCenter.publish({
         kind: "conversation.sync_effect",
         threadId: event.conversationId,
@@ -3372,6 +3375,24 @@ app
       log: (message) => process.stderr.write(message),
       onStatusChange: emitCenterServerStatus,
     });
+    centerServerClient.setMobileActivityReader((threadId) => {
+      const request = getPendingBashApprovalForThread(threadId) ??
+        getPendingPlanApprovalForThread(threadId) ??
+        getPendingClarificationForThread(threadId);
+      if (request) return { phase: "waiting", pendingId: request.toolUseId };
+      const status = conversationStore.getThread(threadId)?.status;
+      switch (status) {
+        case "running":
+        case "queued":
+          return { phase: "running" };
+        case "awaiting_plan":
+          return { phase: "waiting" };
+        case "completed":
+          return { phase: "completed" };
+        default:
+          return { phase: "interrupted" };
+      }
+    }, (threadId) => conversationStore.getThread(threadId)?.title);
     const { CodexAccountSharing } = await import("./codex-account-sharing");
     codexAccountSharing = new CodexAccountSharing({
       localAccounts: async () => (await getOpenAIAccountService()).listLocalAccounts(),
