@@ -1483,5 +1483,17 @@
   "antigravityQuotaTitle": "Antigravity account quota",
   "antigravityQuotaWeekly": "Weekly quota",
   "antigravityQuotaModelUnavailable": "No quota bucket for the current model",
-  "antigravityQuotaOtherModels": "Other model groups"
+  "antigravityQuotaOtherModels": "Other model groups",
+  "liveActivityNotify": "Notify me when input is needed or the task is interrupted",
+  "liveActivityNotifyCompletion": "Also notify me when the task completes",
+  "liveActivityUnavailable": "The Live Activity is unavailable.",
+  "liveActivityAutomatic": "Automatic Live Activities",
+  "liveActivityAutomaticSubtitle": "Track a task automatically when it starts on a paired desktop. One conversation at a time.",
+  "liveActivityStop": "End this Live Activity",
+  "liveActivityStart": "Enable automatic tracking",
+  "liveActivityShowTitle": "Show the conversation title in the Live Activity",
+  "liveActivityLocal": "On-device Live Activities",
+  "liveActivityLocalSubtitle": "Track tasks while Mori is open and connected. The status may become stale after locking your phone.",
+  "liveActivityReplyPreview": "Show Agent reply preview",
+  "liveActivityReplyPreviewSubtitle": "Show up to two lines of the final reply in the Lock Screen Live Activity."
 }

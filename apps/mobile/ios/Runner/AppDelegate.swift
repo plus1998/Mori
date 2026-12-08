@@ -1,5 +1,6 @@
 import Flutter
 import UIKit
+import UserNotifications
 import ImageIO
 import os.signpost
 
@@ -12,6 +13,9 @@ import os.signpost
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
+    UNUserNotificationCenter.current().delegate = self
+    MoriLiveActivityBridge.shared.registerBackgroundRefresh()
+    MoriLiveActivityBridge.shared.observeRemoteActivities()
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 
@@ -22,6 +26,7 @@ import os.signpost
 
     let registrar = engineBridge.applicationRegistrar
     let messenger = registrar.messenger()
+    MoriLiveActivityBridge.shared.install(messenger)
     let performance = FlutterMethodChannel(
       name: "eco_mobile/performance",
       binaryMessenger: messenger
@@ -63,6 +68,28 @@ import os.signpost
       EcoMobileComposerSendButtonFactory(messenger: messenger),
       withId: "eco_mobile/composer_send_button"
     )
+  }
+
+  override func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+    MoriLiveActivityBridge.shared.didRegister(deviceToken)
+    super.application(application, didRegisterForRemoteNotificationsWithDeviceToken: deviceToken)
+  }
+
+  override func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
+    MoriLiveActivityBridge.shared.registrationFailed(error)
+    super.application(application, didFailToRegisterForRemoteNotificationsWithError: error)
+  }
+
+  override func userNotificationCenter(
+    _ center: UNUserNotificationCenter,
+    didReceive response: UNNotificationResponse,
+    withCompletionHandler completionHandler: @escaping () -> Void
+  ) {
+    if MoriLiveActivityBridge.shared.open(notification: response.notification.request.content.userInfo) {
+      completionHandler()
+      return
+    }
+    super.userNotificationCenter(center, didReceive: response, withCompletionHandler: completionHandler)
   }
 
   private func handlePerformance(

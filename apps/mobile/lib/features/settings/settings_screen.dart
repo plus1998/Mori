@@ -22,6 +22,7 @@ import '../../core/widgets/adaptive_nav_bar.dart';
 import '../../core/widgets/eco_grouped_list.dart';
 import '../../core/widgets/shell_toolbar_actions.dart';
 import '../threads/thread_providers.dart';
+import '../threads/thread_live_activity.dart';
 import '../threads/thread_session_app_bar.dart';
 import 'settings_disclosure_row.dart';
 import 'settings_labels.dart';
@@ -127,6 +128,21 @@ class SettingsScreen extends ConsumerWidget {
               credentials.when(
                 data: (creds) {
                   final signedIn = creds.hasUserSession || creds.isProvisioned;
+                  final liveActivityDesktop =
+                      ref.watch(selectedDesktopIdProvider) ??
+                      creds.selectedDesktopId;
+                  final showLiveActivitySettings =
+                      signedIn &&
+                      liveActivityDesktop != null &&
+                      ref.watch(liveActivityAvailableProvider).valueOrNull ==
+                          true;
+                  final showLocalLiveActivitySettings =
+                      signedIn &&
+                      liveActivityDesktop != null &&
+                      ref
+                              .watch(localLiveActivityAvailableProvider)
+                              .valueOrNull ==
+                          true;
                   return ListView(
                     physics: const AlwaysScrollableScrollPhysics(),
                     padding: EdgeInsets.only(
@@ -207,6 +223,18 @@ class SettingsScreen extends ConsumerWidget {
                         topSpacing: 28,
                         child: Column(
                           children: [
+                            if (showLocalLiveActivitySettings) ...[
+                              const LocalLiveActivitySetting(),
+                              const EcoGroupedDivider(),
+                              const LocalLiveActivityReplySetting(),
+                              const EcoGroupedDivider(),
+                            ],
+                            if (showLiveActivitySettings) ...[
+                              AutomaticLiveActivitySetting(
+                                desktopId: liveActivityDesktop,
+                              ),
+                              const EcoGroupedDivider(),
+                            ],
                             SettingsSwitchRow(
                               title: l10n.settingsAutoConnectDesktop,
                               subtitle: l10n.settingsAutoConnectDesktopSubtitle,

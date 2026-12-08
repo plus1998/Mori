@@ -1405,5 +1405,17 @@
   "antigravityQuotaTitle": "Antigravity 账号额度",
   "antigravityQuotaWeekly": "每周额度",
   "antigravityQuotaModelUnavailable": "当前模型暂无对应额度桶",
-  "antigravityQuotaOtherModels": "其他模型分组"
+  "antigravityQuotaOtherModels": "其他模型分组",
+  "liveActivityNotify": "需要确认或运行中断时提醒我",
+  "liveActivityNotifyCompletion": "任务完成时也提醒我",
+  "liveActivityUnavailable": "暂时无法使用实时活动。",
+  "liveActivityAutomatic": "自动显示灵动岛",
+  "liveActivityAutomaticSubtitle": "已配对的电脑开始任务时自动追踪，每次显示一个会话。",
+  "liveActivityStop": "结束本次追踪",
+  "liveActivityStart": "启用自动追踪",
+  "liveActivityShowTitle": "在灵动岛和锁屏卡片显示会话标题",
+  "liveActivityLocal": "本机实时活动",
+  "liveActivityLocalSubtitle": "Mori 在前台连着电脑时自动追踪。锁屏后状态可能过期。",
+  "liveActivityReplyPreview": "显示 Agent 回复预览",
+  "liveActivityReplyPreviewSubtitle": "任务完成后，在锁屏实时活动显示最终回复的前两行。"
 }

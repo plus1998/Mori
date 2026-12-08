@@ -7267,6 +7267,78 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Other model groups'**
   String get antigravityQuotaOtherModels;
+
+  /// No description provided for @liveActivityNotify.
+  ///
+  /// In en, this message translates to:
+  /// **'Notify me when input is needed or the task is interrupted'**
+  String get liveActivityNotify;
+
+  /// No description provided for @liveActivityNotifyCompletion.
+  ///
+  /// In en, this message translates to:
+  /// **'Also notify me when the task completes'**
+  String get liveActivityNotifyCompletion;
+
+  /// No description provided for @liveActivityUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'The Live Activity is unavailable.'**
+  String get liveActivityUnavailable;
+
+  /// No description provided for @liveActivityAutomatic.
+  ///
+  /// In en, this message translates to:
+  /// **'Automatic Live Activities'**
+  String get liveActivityAutomatic;
+
+  /// No description provided for @liveActivityAutomaticSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Track a task automatically when it starts on a paired desktop. One conversation at a time.'**
+  String get liveActivityAutomaticSubtitle;
+
+  /// No description provided for @liveActivityStop.
+  ///
+  /// In en, this message translates to:
+  /// **'End this Live Activity'**
+  String get liveActivityStop;
+
+  /// No description provided for @liveActivityStart.
+  ///
+  /// In en, this message translates to:
+  /// **'Enable automatic tracking'**
+  String get liveActivityStart;
+
+  /// No description provided for @liveActivityShowTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Show the conversation title in the Live Activity'**
+  String get liveActivityShowTitle;
+
+  /// No description provided for @liveActivityLocal.
+  ///
+  /// In en, this message translates to:
+  /// **'On-device Live Activities'**
+  String get liveActivityLocal;
+
+  /// No description provided for @liveActivityLocalSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Track tasks while Mori is open and connected. The status may become stale after locking your phone.'**
+  String get liveActivityLocalSubtitle;
+
+  /// No description provided for @liveActivityReplyPreview.
+  ///
+  /// In en, this message translates to:
+  /// **'Show Agent reply preview'**
+  String get liveActivityReplyPreview;
+
+  /// No description provided for @liveActivityReplyPreviewSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Show up to two lines of the final reply in the Lock Screen Live Activity.'**
+  String get liveActivityReplyPreviewSubtitle;
 }
 
 class _AppLocalizationsDelegate

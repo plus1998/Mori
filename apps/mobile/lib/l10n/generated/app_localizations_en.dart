@@ -4153,4 +4153,46 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get antigravityQuotaOtherModels => 'Other model groups';
+
+  @override
+  String get liveActivityNotify =>
+      'Notify me when input is needed or the task is interrupted';
+
+  @override
+  String get liveActivityNotifyCompletion =>
+      'Also notify me when the task completes';
+
+  @override
+  String get liveActivityUnavailable => 'The Live Activity is unavailable.';
+
+  @override
+  String get liveActivityAutomatic => 'Automatic Live Activities';
+
+  @override
+  String get liveActivityAutomaticSubtitle =>
+      'Track a task automatically when it starts on a paired desktop. One conversation at a time.';
+
+  @override
+  String get liveActivityStop => 'End this Live Activity';
+
+  @override
+  String get liveActivityStart => 'Enable automatic tracking';
+
+  @override
+  String get liveActivityShowTitle =>
+      'Show the conversation title in the Live Activity';
+
+  @override
+  String get liveActivityLocal => 'On-device Live Activities';
+
+  @override
+  String get liveActivityLocalSubtitle =>
+      'Track tasks while Mori is open and connected. The status may become stale after locking your phone.';
+
+  @override
+  String get liveActivityReplyPreview => 'Show Agent reply preview';
+
+  @override
+  String get liveActivityReplyPreviewSubtitle =>
+      'Show up to two lines of the final reply in the Lock Screen Live Activity.';
 }

@@ -37,6 +37,7 @@ import 'features/settings/settings_theme_page.dart';
 import 'features/settings/settings_thinking_content_page.dart';
 import 'features/settings/settings_thumbnail_quality_page.dart';
 import 'features/threads/thread_providers.dart';
+import 'features/threads/thread_live_activity.dart';
 import 'features/threads/thread_session_route.dart';
 import 'features/threads/thread_session_screen.dart';
 import 'features/threads/session_content_boot_loading.dart';
@@ -365,8 +366,11 @@ class EcoApp extends ConsumerWidget {
       builder: (context, child) => AppThemeMediaQuery(
         child: TtsLifecycleBinder(
           child: LaunchSplashHandoff(
-            child: _ConnectionStatusNotice(
-              child: child ?? const SizedBox.shrink(),
+            child: ThreadLiveActivityBinder(
+              router: router,
+              child: _ConnectionStatusNotice(
+                child: child ?? const SizedBox.shrink(),
+              ),
             ),
           ),
         ),

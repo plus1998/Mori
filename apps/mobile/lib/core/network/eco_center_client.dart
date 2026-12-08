@@ -303,6 +303,40 @@ class EcoCenterClient {
     }
   }
 
+  Future<JsonMap> manageLiveActivity(
+    String desktopId,
+    Map<String, Object?> request,
+  ) async {
+    final client = await _ensureSupabaseClient();
+    final accessToken = await _ensureUserAccessToken();
+    final mobileId = _credentials.deviceId;
+    final deviceSecret = _credentials.deviceSecret;
+    if (mobileId == null || deviceSecret == null) {
+      throw EcoCenterException.app(
+        EcoCenterErrorKind.deviceCredentialsRequired,
+      );
+    }
+    try {
+      final response = await client.functions.invoke(
+        'mobile-live-activity',
+        headers: {'authorization': 'Bearer $accessToken'},
+        body: {
+          ...request,
+          'desktopId': desktopId,
+          'mobileId': mobileId,
+          'deviceSecret': deviceSecret,
+        },
+      );
+      return _requireFunctionJson(response);
+    } on FunctionException catch (error) {
+      final details = error.details;
+      final message = details is Map ? details['error'] : null;
+      throw EcoCenterException.native(
+        message is String ? message : error.toString(),
+      );
+    }
+  }
+
   /// Same-account mobile→desktop binding without pairing QR codes.
   Future<DeviceBinding> ensureBinding(String desktopDeviceId) async {
     final trimmed = desktopDeviceId.trim();

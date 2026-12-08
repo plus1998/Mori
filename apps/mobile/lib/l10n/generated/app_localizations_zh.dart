@@ -3917,4 +3917,40 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get antigravityQuotaOtherModels => '其他模型分组';
+
+  @override
+  String get liveActivityNotify => '需要确认或运行中断时提醒我';
+
+  @override
+  String get liveActivityNotifyCompletion => '任务完成时也提醒我';
+
+  @override
+  String get liveActivityUnavailable => '暂时无法使用实时活动。';
+
+  @override
+  String get liveActivityAutomatic => '自动显示灵动岛';
+
+  @override
+  String get liveActivityAutomaticSubtitle => '已配对的电脑开始任务时自动追踪，每次显示一个会话。';
+
+  @override
+  String get liveActivityStop => '结束本次追踪';
+
+  @override
+  String get liveActivityStart => '启用自动追踪';
+
+  @override
+  String get liveActivityShowTitle => '在灵动岛和锁屏卡片显示会话标题';
+
+  @override
+  String get liveActivityLocal => '本机实时活动';
+
+  @override
+  String get liveActivityLocalSubtitle => 'Mori 在前台连着电脑时自动追踪。锁屏后状态可能过期。';
+
+  @override
+  String get liveActivityReplyPreview => '显示 Agent 回复预览';
+
+  @override
+  String get liveActivityReplyPreviewSubtitle => '任务完成后，在锁屏实时活动显示最终回复的前两行。';
 }
