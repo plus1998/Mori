@@ -1489,11 +1489,18 @@
   "liveActivityUnavailable": "The Live Activity is unavailable.",
   "liveActivityAutomatic": "Automatic Live Activities",
   "liveActivityAutomaticSubtitle": "Track a task automatically when it starts on a paired desktop. One conversation at a time.",
-  "liveActivityStop": "End this Live Activity",
+  "liveActivityStop": "Stop Live Activity",
   "liveActivityStart": "Enable automatic tracking",
   "liveActivityShowTitle": "Show the conversation title in the Live Activity",
   "liveActivityLocal": "On-device Live Activities",
   "liveActivityLocalSubtitle": "Track tasks while Mori is open and connected. The status may become stale after locking your phone.",
   "liveActivityReplyPreview": "Show Agent reply preview",
-  "liveActivityReplyPreviewSubtitle": "Show up to two lines of the final reply in the Lock Screen Live Activity."
+  "liveActivityReplyPreviewSubtitle": "Show up to two lines of the final reply in the Lock Screen Live Activity.",
+  "liveActivityAndroidLocal": "Live task notifications",
+  "liveActivityAndroidLocalSubtitle": "Track active tasks on your lock screen and shade via a foreground service (status bar chip on Android 16+).",
+  "liveActivityAndroidPermissionDenied": "Allow Mori notifications first to enable live task updates.",
+  "liveActivityAndroidPromotion": "Status bar Live Updates",
+  "liveActivityAndroidPromotionAction": "Enable",
+  "liveActivityAndroidReplyPreviewSubtitle": "Show a preview of the final reply in the completion notification.",
+  "liveActivityAndroidStop": "Stop live notification"
 }

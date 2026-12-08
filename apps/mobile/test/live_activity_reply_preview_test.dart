@@ -1,6 +1,8 @@
 import 'package:eco_mobile/core/models/conversation_v2_models.dart';
 import 'package:eco_mobile/core/models/thread_models.dart';
+import 'package:eco_mobile/core/widgets/lifecycle_tracker.dart';
 import 'package:eco_mobile/features/threads/thread_live_activity.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -66,6 +68,24 @@ void main() {
     expect(liveActivityHarnessKey('acp', 'antigravity'), 'antigravity');
     expect(liveActivityHarnessKey(null, null), isNull);
     expect(liveActivityHarnessKey('unknown', null), isNull);
+  });
+
+  test('background connection hold keeps network alive only while active', () {
+    AppLifecycleTracker.update(AppLifecycleState.paused);
+    AppLifecycleTracker.setBackgroundConnectionHold(false);
+    expect(AppLifecycleTracker.isForeground, isFalse);
+    expect(AppLifecycleTracker.shouldKeepConnectionAlive, isFalse);
+
+    AppLifecycleTracker.setBackgroundConnectionHold(true);
+    expect(AppLifecycleTracker.isForeground, isFalse);
+    expect(AppLifecycleTracker.shouldKeepConnectionAlive, isTrue);
+
+    AppLifecycleTracker.setBackgroundConnectionHold(false);
+    expect(AppLifecycleTracker.shouldKeepConnectionAlive, isFalse);
+
+    AppLifecycleTracker.update(AppLifecycleState.resumed);
+    expect(AppLifecycleTracker.isForeground, isTrue);
+    expect(AppLifecycleTracker.shouldKeepConnectionAlive, isTrue);
   });
 
   test('omits previews without a finalized reply for this run', () {

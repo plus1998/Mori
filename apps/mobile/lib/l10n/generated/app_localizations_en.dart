@@ -4173,7 +4173,7 @@ class AppLocalizationsEn extends AppLocalizations {
       'Track a task automatically when it starts on a paired desktop. One conversation at a time.';
 
   @override
-  String get liveActivityStop => 'End this Live Activity';
+  String get liveActivityStop => 'Stop Live Activity';
 
   @override
   String get liveActivityStart => 'Enable automatic tracking';
@@ -4195,4 +4195,28 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get liveActivityReplyPreviewSubtitle =>
       'Show up to two lines of the final reply in the Lock Screen Live Activity.';
+
+  @override
+  String get liveActivityAndroidLocal => 'Live task notifications';
+
+  @override
+  String get liveActivityAndroidLocalSubtitle =>
+      'Track active tasks on your lock screen and shade via a foreground service (status bar chip on Android 16+).';
+
+  @override
+  String get liveActivityAndroidPermissionDenied =>
+      'Allow Mori notifications first to enable live task updates.';
+
+  @override
+  String get liveActivityAndroidPromotion => 'Status bar Live Updates';
+
+  @override
+  String get liveActivityAndroidPromotionAction => 'Enable';
+
+  @override
+  String get liveActivityAndroidReplyPreviewSubtitle =>
+      'Show a preview of the final reply in the completion notification.';
+
+  @override
+  String get liveActivityAndroidStop => 'Stop live notification';
 }

@@ -1630,7 +1630,7 @@ class EcoCenterClient {
     );
     _reconnectTimer = Timer(Duration(milliseconds: delay), () {
       if (!_intentionallyStopped) {
-        if (!AppLifecycleTracker.isForeground) {
+        if (!AppLifecycleTracker.shouldKeepConnectionAlive) {
           _scheduleReconnect();
           return;
         }
@@ -1652,10 +1652,9 @@ class EcoCenterClient {
   void _startKeepalive() {
     _clearKeepalive();
     _keepaliveTimer = Timer.periodic(const Duration(seconds: 25), (_) {
-      // Skip probe when app is in background to save battery.
-      // WebSocket protocol-level ping/pong still runs; we only skip the
-      // application-level transport health check.
-      if (!AppLifecycleTracker.isForeground) return;
+      // Skip probe when app is in background to save battery unless an active
+      // foreground service holds a background connection lease.
+      if (!AppLifecycleTracker.shouldKeepConnectionAlive) return;
       MobilePerformanceMonitor.instance.count('keepalive.tick');
       unawaited(_probeTransport());
     });
@@ -1714,7 +1713,9 @@ class EcoCenterClient {
   }
 
   Future<void> _refreshDeviceSessionAuthorization() async {
-    if (_intentionallyStopped || !AppLifecycleTracker.isForeground) return;
+    if (_intentionallyStopped || !AppLifecycleTracker.shouldKeepConnectionAlive) {
+      return;
+    }
     final span = MobilePerformanceMonitor.instance.begin(
       'auth.device_session.refresh',
     );

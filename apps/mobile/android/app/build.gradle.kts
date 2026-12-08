@@ -7,7 +7,7 @@ plugins {
 
 android {
     namespace = "com.eco.eco_mobile"
-    compileSdk = flutter.compileSdkVersion
+    compileSdk = maxOf(flutter.compileSdkVersion, 36)
     ndkVersion = flutter.ndkVersion
 
     compileOptions {

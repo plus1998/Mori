@@ -9,10 +9,20 @@ class AppLifecycleTracker {
   AppLifecycleTracker._();
 
   static bool _foreground = true;
+  static bool _backgroundConnectionHold = false;
 
   /// `true` when the app is in [AppLifecycleState.resumed] or
   /// [AppLifecycleState.inactive].
   static bool get isForeground => _foreground;
+
+  /// `true` when foregrounded or when an active platform foreground service
+  /// requires Realtime keepalive/reconnect to continue tracking a live task.
+  static bool get shouldKeepConnectionAlive =>
+      _foreground || _backgroundConnectionHold;
+
+  static void setBackgroundConnectionHold(bool active) {
+    _backgroundConnectionHold = active;
+  }
 
   /// Update the tracked state. Called from [WidgetsBindingObserver].
   static void update(AppLifecycleState state) {

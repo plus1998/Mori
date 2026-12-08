@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:adaptive_platform_ui/adaptive_platform_ui.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -245,11 +246,14 @@ class ThreadSessionMenuButton extends ConsumerWidget {
         : null;
     final canStop =
         currentActivity != null && currentActivity.threadId == threadId;
+    final isAndroid = !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
     final menuItems = [
       if (canStop)
         AdaptivePopupMenuItem<String>(
-          label: context.l10n.liveActivityStop,
-          icon: adaptivePlatformIcon(Icons.sensors),
+          label: isAndroid
+              ? context.l10n.liveActivityAndroidStop
+              : context.l10n.liveActivityStop,
+          icon: adaptivePlatformIcon(Icons.stop_circle_outlined),
           value: 'live_activity',
         ),
       if (historyFailed)

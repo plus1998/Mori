@@ -7301,7 +7301,7 @@ abstract class AppLocalizations {
   /// No description provided for @liveActivityStop.
   ///
   /// In en, this message translates to:
-  /// **'End this Live Activity'**
+  /// **'Stop Live Activity'**
   String get liveActivityStop;
 
   /// No description provided for @liveActivityStart.
@@ -7339,6 +7339,48 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Show up to two lines of the final reply in the Lock Screen Live Activity.'**
   String get liveActivityReplyPreviewSubtitle;
+
+  /// No description provided for @liveActivityAndroidLocal.
+  ///
+  /// In en, this message translates to:
+  /// **'Live task notifications'**
+  String get liveActivityAndroidLocal;
+
+  /// No description provided for @liveActivityAndroidLocalSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Track active tasks on your lock screen and shade via a foreground service (status bar chip on Android 16+).'**
+  String get liveActivityAndroidLocalSubtitle;
+
+  /// No description provided for @liveActivityAndroidPermissionDenied.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow Mori notifications first to enable live task updates.'**
+  String get liveActivityAndroidPermissionDenied;
+
+  /// No description provided for @liveActivityAndroidPromotion.
+  ///
+  /// In en, this message translates to:
+  /// **'Status bar Live Updates'**
+  String get liveActivityAndroidPromotion;
+
+  /// No description provided for @liveActivityAndroidPromotionAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Enable'**
+  String get liveActivityAndroidPromotionAction;
+
+  /// No description provided for @liveActivityAndroidReplyPreviewSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Show a preview of the final reply in the completion notification.'**
+  String get liveActivityAndroidReplyPreviewSubtitle;
+
+  /// No description provided for @liveActivityAndroidStop.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop live notification'**
+  String get liveActivityAndroidStop;
 }
 
 class _AppLocalizationsDelegate

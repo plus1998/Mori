@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -143,6 +144,17 @@ class SettingsScreen extends ConsumerWidget {
                               .watch(localLiveActivityAvailableProvider)
                               .valueOrNull ==
                           true;
+                  final isAndroidPlatform =
+                      !kIsWeb &&
+                      defaultTargetPlatform == TargetPlatform.android;
+                  final androidLiveUpdateStatus =
+                      showLocalLiveActivitySettings && isAndroidPlatform
+                      ? ref.watch(androidLiveUpdateStatusProvider).valueOrNull
+                      : null;
+                  final showAndroidPromotionSetting =
+                      androidLiveUpdateStatus != null &&
+                      androidLiveUpdateStatus.promotedSupported &&
+                      !androidLiveUpdateStatus.promotedGranted;
                   return ListView(
                     physics: const AlwaysScrollableScrollPhysics(),
                     padding: EdgeInsets.only(
@@ -226,8 +238,16 @@ class SettingsScreen extends ConsumerWidget {
                             if (showLocalLiveActivitySettings) ...[
                               const LocalLiveActivitySetting(),
                               const EcoGroupedDivider(),
+                              if (isAndroidPlatform) ...[
+                                const LocalLiveActivityCompletionNotifySetting(),
+                                const EcoGroupedDivider(),
+                              ],
                               const LocalLiveActivityReplySetting(),
                               const EcoGroupedDivider(),
+                              if (showAndroidPromotionSetting) ...[
+                                const AndroidLiveUpdatePromotionSetting(),
+                                const EcoGroupedDivider(),
+                              ],
                             ],
                             if (showLiveActivitySettings) ...[
                               AutomaticLiveActivitySetting(

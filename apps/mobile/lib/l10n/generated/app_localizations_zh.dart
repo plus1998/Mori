@@ -3934,7 +3934,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get liveActivityAutomaticSubtitle => '已配对的电脑开始任务时自动追踪，每次显示一个会话。';
 
   @override
-  String get liveActivityStop => '结束本次追踪';
+  String get liveActivityStop => '停止实时活动';
 
   @override
   String get liveActivityStart => '启用自动追踪';
@@ -3953,4 +3953,26 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get liveActivityReplyPreviewSubtitle => '任务完成后，在锁屏实时活动显示最终回复的前两行。';
+
+  @override
+  String get liveActivityAndroidLocal => '实时任务通知';
+
+  @override
+  String get liveActivityAndroidLocalSubtitle =>
+      '运行任务时通过前台服务在锁屏与通知栏实时更新状态（Android 16+ 支持状态栏胶囊）。';
+
+  @override
+  String get liveActivityAndroidPermissionDenied => '请先允许 Mori 发送通知，再开启实时任务通知。';
+
+  @override
+  String get liveActivityAndroidPromotion => '状态栏实时胶囊';
+
+  @override
+  String get liveActivityAndroidPromotionAction => '去开启';
+
+  @override
+  String get liveActivityAndroidReplyPreviewSubtitle => '任务完成后，在结果通知中显示最终回复预览。';
+
+  @override
+  String get liveActivityAndroidStop => '停止实时通知';
 }

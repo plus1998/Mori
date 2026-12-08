@@ -1411,11 +1411,18 @@
   "liveActivityUnavailable": "暂时无法使用实时活动。",
   "liveActivityAutomatic": "自动显示灵动岛",
   "liveActivityAutomaticSubtitle": "已配对的电脑开始任务时自动追踪，每次显示一个会话。",
-  "liveActivityStop": "结束本次追踪",
+  "liveActivityStop": "停止实时活动",
   "liveActivityStart": "启用自动追踪",
   "liveActivityShowTitle": "在灵动岛和锁屏卡片显示会话标题",
   "liveActivityLocal": "本机实时活动",
   "liveActivityLocalSubtitle": "Mori 在前台连着电脑时自动追踪。锁屏后状态可能过期。",
   "liveActivityReplyPreview": "显示 Agent 回复预览",
-  "liveActivityReplyPreviewSubtitle": "任务完成后，在锁屏实时活动显示最终回复的前两行。"
+  "liveActivityReplyPreviewSubtitle": "任务完成后，在锁屏实时活动显示最终回复的前两行。",
+  "liveActivityAndroidLocal": "实时任务通知",
+  "liveActivityAndroidLocalSubtitle": "运行任务时通过前台服务在锁屏与通知栏实时更新状态（Android 16+ 支持状态栏胶囊）。",
+  "liveActivityAndroidPermissionDenied": "请先允许 Mori 发送通知，再开启实时任务通知。",
+  "liveActivityAndroidPromotion": "状态栏实时胶囊",
+  "liveActivityAndroidPromotionAction": "去开启",
+  "liveActivityAndroidReplyPreviewSubtitle": "任务完成后，在结果通知中显示最终回复预览。",
+  "liveActivityAndroidStop": "停止实时通知"
 }
