@@ -35,6 +35,7 @@ import 'features/settings/settings_screen.dart';
 import 'features/settings/settings_read_aloud_page.dart';
 import 'features/settings/settings_theme_page.dart';
 import 'features/settings/settings_thinking_content_page.dart';
+import 'features/settings/settings_thumbnail_quality_page.dart';
 import 'features/threads/thread_providers.dart';
 import 'features/threads/thread_session_route.dart';
 import 'features/threads/thread_session_screen.dart';
@@ -233,6 +234,12 @@ final appRouterProvider = Provider<GoRouter>((ref) {
                     parentNavigatorKey: _rootNavigatorKey,
                     builder: (context, state) =>
                         const SettingsThinkingContentPage(),
+                  ),
+                  GoRoute(
+                    path: 'thumbnail-quality',
+                    parentNavigatorKey: _rootNavigatorKey,
+                    builder: (context, state) =>
+                        const SettingsThumbnailQualityPage(),
                   ),
                   GoRoute(
                     path: 'default-bash-review',

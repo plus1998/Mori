@@ -118,6 +118,33 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsShowBillingSubtitle => '在 Composer 中显示对话累计用量和费用。';
 
   @override
+  String get settingsThumbnailQuality => '媒体库缩略图清晰度';
+
+  @override
+  String get settingsThumbnailQualityDataSaver => '省流量';
+
+  @override
+  String get settingsThumbnailQualityBalanced => '均衡';
+
+  @override
+  String get settingsThumbnailQualityHigh => '高清';
+
+  @override
+  String get settingsThumbnailQualityHint =>
+      '会话媒体库的缩略图越清晰，加载时消耗的流量越多。点按图片可查看原图。';
+
+  @override
+  String settingsThumbnailQualityMaxEdge(int pixels) {
+    return '长边最多 $pixels 像素';
+  }
+
+  @override
+  String get settingsThumbnailQualitySaveFailed => '无法保存缩略图清晰度。';
+
+  @override
+  String get settingsThumbnailQualityDesktopUpgrade => '请更新桌面端以加载更清晰的缩略图。';
+
+  @override
   String get settingsThinkingContent => '思考过程';
 
   @override

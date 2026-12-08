@@ -94,6 +94,10 @@ import { isClaudeLoginAccountId, type ClaudeLoginAction, type ClaudeLoginResult 
 import { WebChatProxyController } from "./web-chat-proxy";
 import { isDevFeedReplayFrameUrl } from "../shared/dev-feed-replay";
 import { createImageDisplayThumbnail } from "./image-display-thumbnail";
+import {
+  DEFAULT_IMAGE_DISPLAY_THUMBNAIL_EDGE,
+  isImageDisplayThumbnailEdge,
+} from "../shared/image-display";
 
 const execFileAsync = promisify(execFile);
 
@@ -11184,11 +11188,19 @@ async function registerIpcHandlers(): Promise<void> {
     const length = typeof payload.length === "number" ? payload.length : undefined;
     try {
       if (payload.thumbnail === true) {
+        const maxEdge =
+          payload.thumbnailMaxEdge === undefined
+            ? DEFAULT_IMAGE_DISPLAY_THUMBNAIL_EDGE
+            : payload.thumbnailMaxEdge;
+        if (!isImageDisplayThumbnailEdge(maxEdge)) {
+          return { ok: false as const, code: "invalid_artifact" as const };
+        }
         const file = await imageDisplayStore.readArtifactThumbnail(
           payload.artifactId,
           createImageDisplayThumbnail,
+          maxEdge,
         );
-        return { ok: true as const, ...file };
+        return { ok: true as const, ...file, thumbnailMaxEdge: maxEdge };
       }
       const file = await imageDisplayStore.readArtifactFile(payload.artifactId.trim(), {
         ...(offset !== undefined ? { offset } : {}),

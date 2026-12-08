@@ -36,6 +36,19 @@
   "settingsLanguageEnglish": "English",
   "settingsShowBilling": "Show billing",
   "settingsShowBillingSubtitle": "Show cumulative usage and cost in Composer.",
+  "settingsThumbnailQuality": "Media thumbnail quality",
+  "settingsThumbnailQualityDataSaver": "Data saver",
+  "settingsThumbnailQualityBalanced": "Balanced",
+  "settingsThumbnailQualityHigh": "High",
+  "settingsThumbnailQualityHint": "Sharper thumbnails in the conversation media gallery use more data. Tap an image to open the original.",
+  "settingsThumbnailQualityMaxEdge": "Longest side up to {pixels} px",
+  "@settingsThumbnailQualityMaxEdge": {
+    "placeholders": {
+      "pixels": { "type": "int" }
+    }
+  },
+  "settingsThumbnailQualitySaveFailed": "Could not save thumbnail quality.",
+  "settingsThumbnailQualityDesktopUpgrade": "Update the desktop app to load sharper thumbnails.",
   "settingsThinkingContent": "Thinking content",
   "settingsThinkingContentEphemeral": "Ephemeral",
   "settingsThinkingContentEphemeralHint": "Shown while generating, then auto-hides.",

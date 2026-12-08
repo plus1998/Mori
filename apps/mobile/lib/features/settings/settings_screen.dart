@@ -12,6 +12,7 @@ import '../../core/providers/app_locale_provider.dart';
 import '../../core/providers/app_providers.dart';
 import '../../core/providers/app_theme_provider.dart';
 import '../../core/providers/desktop_auto_connect_provider.dart';
+import '../../core/providers/image_display_thumbnail_provider.dart';
 import '../../core/theme/app_theme_preference.dart';
 import '../../core/theme/eco_icons.dart';
 import '../../core/theme/eco_theme.dart';
@@ -38,6 +39,7 @@ class SettingsScreen extends ConsumerWidget {
     final themePreference = ref.watch(appThemePreferenceProvider);
     final localePreference = ref.watch(appLocalePreferenceProvider);
     final thinkingDisplayMode = ref.watch(thinkingDisplayModeProvider);
+    final thumbnailQuality = ref.watch(imageDisplayThumbnailQualityProvider);
     final autoConnectDesktop = ref.watch(
       desktopAutoConnectPreferenceProvider.select((value) => value.enabled),
     );
@@ -169,6 +171,16 @@ class SettingsScreen extends ConsumerWidget {
                               value: thinkingValue,
                               onTap: () =>
                                   context.push('/settings/thinking-content'),
+                            ),
+                            const EcoGroupedDivider(),
+                            SettingsDisclosureRow(
+                              title: l10n.settingsThumbnailQuality,
+                              value: thumbnailQualityLabel(
+                                thumbnailQuality,
+                                l10n,
+                              ),
+                              onTap: () =>
+                                  context.push('/settings/thumbnail-quality'),
                             ),
                             const EcoGroupedDivider(),
                             SettingsDisclosureRow(

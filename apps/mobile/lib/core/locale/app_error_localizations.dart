@@ -24,6 +24,8 @@ String localizedAppError(Object error, AppLocalizations l10n) {
       ImageViewReadFailureCode.tooLarge => l10n.activityImageViewErrorTooLarge,
       ImageViewReadFailureCode.unsupportedType =>
         l10n.activityImageViewErrorUnsupportedType,
+      ImageViewReadFailureCode.thumbnailQualityUnsupported =>
+        l10n.settingsThumbnailQualityDesktopUpgrade,
       ImageViewReadFailureCode.bridgeUnavailable =>
         l10n.activityImageViewErrorBridgeUnavailable,
       ImageViewReadFailureCode.invalidResponse =>

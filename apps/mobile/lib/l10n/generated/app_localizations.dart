@@ -314,6 +314,54 @@ abstract class AppLocalizations {
   /// **'Show cumulative usage and cost in Composer.'**
   String get settingsShowBillingSubtitle;
 
+  /// No description provided for @settingsThumbnailQuality.
+  ///
+  /// In en, this message translates to:
+  /// **'Media thumbnail quality'**
+  String get settingsThumbnailQuality;
+
+  /// No description provided for @settingsThumbnailQualityDataSaver.
+  ///
+  /// In en, this message translates to:
+  /// **'Data saver'**
+  String get settingsThumbnailQualityDataSaver;
+
+  /// No description provided for @settingsThumbnailQualityBalanced.
+  ///
+  /// In en, this message translates to:
+  /// **'Balanced'**
+  String get settingsThumbnailQualityBalanced;
+
+  /// No description provided for @settingsThumbnailQualityHigh.
+  ///
+  /// In en, this message translates to:
+  /// **'High'**
+  String get settingsThumbnailQualityHigh;
+
+  /// No description provided for @settingsThumbnailQualityHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Sharper thumbnails in the conversation media gallery use more data. Tap an image to open the original.'**
+  String get settingsThumbnailQualityHint;
+
+  /// No description provided for @settingsThumbnailQualityMaxEdge.
+  ///
+  /// In en, this message translates to:
+  /// **'Longest side up to {pixels} px'**
+  String settingsThumbnailQualityMaxEdge(int pixels);
+
+  /// No description provided for @settingsThumbnailQualitySaveFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not save thumbnail quality.'**
+  String get settingsThumbnailQualitySaveFailed;
+
+  /// No description provided for @settingsThumbnailQualityDesktopUpgrade.
+  ///
+  /// In en, this message translates to:
+  /// **'Update the desktop app to load sharper thumbnails.'**
+  String get settingsThumbnailQualityDesktopUpgrade;
+
   /// No description provided for @settingsThinkingContent.
   ///
   /// In en, this message translates to:

@@ -14,6 +14,7 @@ import 'core/providers/app_locale_provider.dart';
 import 'core/providers/app_theme_provider.dart';
 import 'core/providers/desktop_auto_connect_provider.dart';
 import 'core/providers/thinking_display_provider.dart';
+import 'core/providers/image_display_thumbnail_provider.dart';
 import 'core/performance/mobile_performance_monitor.dart';
 import 'core/theme/app_theme_preference.dart';
 import 'core/widgets/progressive_blur.dart';
@@ -59,6 +60,9 @@ Future<void> main() async {
         appLocaleBootstrapProvider.overrideWithValue(initialLocale),
         activityFeedAutoReadBootstrapProvider.overrideWithValue(
           initialAutoRead,
+        ),
+        imageDisplayThumbnailBootstrapProvider.overrideWithValue(
+          readImageDisplayThumbnailQuality(prefs),
         ),
         thinkingDisplayBootstrapProvider.overrideWithValue(
           initialThinkingDisplay,

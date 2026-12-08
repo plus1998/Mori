@@ -7,6 +7,7 @@ enum ImageViewReadFailureCode {
   notFile,
   tooLarge,
   unsupportedType,
+  thumbnailQualityUnsupported,
   bridgeUnavailable,
   invalidResponse,
 }

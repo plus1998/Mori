@@ -125,6 +125,35 @@ class AppLocalizationsEn extends AppLocalizations {
       'Show cumulative usage and cost in Composer.';
 
   @override
+  String get settingsThumbnailQuality => 'Media thumbnail quality';
+
+  @override
+  String get settingsThumbnailQualityDataSaver => 'Data saver';
+
+  @override
+  String get settingsThumbnailQualityBalanced => 'Balanced';
+
+  @override
+  String get settingsThumbnailQualityHigh => 'High';
+
+  @override
+  String get settingsThumbnailQualityHint =>
+      'Sharper thumbnails in the conversation media gallery use more data. Tap an image to open the original.';
+
+  @override
+  String settingsThumbnailQualityMaxEdge(int pixels) {
+    return 'Longest side up to $pixels px';
+  }
+
+  @override
+  String get settingsThumbnailQualitySaveFailed =>
+      'Could not save thumbnail quality.';
+
+  @override
+  String get settingsThumbnailQualityDesktopUpgrade =>
+      'Update the desktop app to load sharper thumbnails.';
+
+  @override
   String get settingsThinkingContent => 'Thinking content';
 
   @override

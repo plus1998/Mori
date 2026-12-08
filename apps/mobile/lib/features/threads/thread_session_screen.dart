@@ -11,6 +11,7 @@ import '../../core/locale/app_error_localizations.dart';
 import '../../core/models/app_error.dart';
 import '../../core/models/conversation_v2_models.dart';
 import '../../core/models/git_models.dart';
+import '../../core/models/image_display_models.dart';
 import '../../core/models/image_view_models.dart';
 import '../../core/models/multi_agents_models.dart';
 import '../../core/models/project_models.dart';
@@ -22,6 +23,7 @@ import '../../core/models/thread_models.dart';
 import '../../core/models/acp_host_ui_features.dart';
 import '../../core/models/acp_models.dart';
 import '../../core/providers/app_providers.dart';
+import '../../core/providers/image_display_thumbnail_provider.dart';
 import '../../core/providers/thinking_display_provider.dart';
 import '../../core/storage/composer_model_preferences.dart';
 import '../../core/widgets/activity_feed_auto_read_listener.dart';
@@ -237,7 +239,7 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
 
   Future<ImageViewReadData> _loadImageDisplayArtifactBytes(
     String artifactId, {
-    bool thumbnail = false,
+    ImageDisplayThumbnailQuality? thumbnailQuality,
     void Function(int receivedBytes, int totalBytes)? onProgress,
   }) async {
     final rpc = ref.read(desktopRpcProvider);
@@ -246,8 +248,8 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
         ImageViewReadFailureCode.bridgeUnavailable,
       );
     }
-    return thumbnail
-        ? rpc.readImageDisplayThumbnail(artifactId)
+    return thumbnailQuality != null
+        ? rpc.readImageDisplayThumbnail(artifactId, quality: thumbnailQuality)
         : rpc.readImageDisplay(artifactId, onProgress: onProgress);
   }
 
@@ -499,6 +501,7 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
             .watch(threadImageDisplayArtifactsProvider(widget.threadId))
             .valueOrNull ??
         const [];
+    final thumbnailQuality = ref.watch(imageDisplayThumbnailQualityProvider);
     final floatingComposer =
         hasFloatingComposerContent || conversationV2.error != null
         ? Column(
@@ -634,8 +637,11 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
                   artifacts: imageDisplayArtifacts,
                   controller: _imageDisplayGalleryController,
                   bottomInset: controlsBottomInset,
-                  loadThumbnail: (id) =>
-                      _loadImageDisplayArtifactBytes(id, thumbnail: true),
+                  thumbnailQuality: thumbnailQuality,
+                  loadThumbnail: (id) => _loadImageDisplayArtifactBytes(
+                    id,
+                    thumbnailQuality: thumbnailQuality,
+                  ),
                   loadBytes: _loadImageDisplayArtifactBytes,
                   onDeleteArtifact: (id) async {
                     final rpc = ref.read(desktopRpcProvider);

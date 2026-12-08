@@ -29,6 +29,7 @@ class ImageDisplayFloatingGallery extends StatefulWidget {
     required this.artifacts,
     required this.loadThumbnail,
     required this.loadBytes,
+    this.thumbnailQuality = ImageDisplayThumbnailQuality.dataSaver,
     this.controller,
     this.onDeleteArtifact,
     this.bottomInset = 0,
@@ -37,6 +38,7 @@ class ImageDisplayFloatingGallery extends StatefulWidget {
   final List<ImageDisplayArtifact> artifacts;
   final Future<ImageViewReadData> Function(String artifactId) loadThumbnail;
   final ImageDisplayBytesLoader loadBytes;
+  final ImageDisplayThumbnailQuality thumbnailQuality;
   final ImageDisplayFloatingGalleryController? controller;
   final double bottomInset;
   final Future<void> Function(String artifactId)? onDeleteArtifact;
@@ -71,7 +73,6 @@ class _ThumbLoadState {
   ImageViewReadData? data;
   Object? error;
   double? progress;
-  var generation = 0;
 }
 
 class _ImageDisplayFloatingGalleryState
@@ -116,6 +117,11 @@ class _ImageDisplayFloatingGalleryState
     }
     final liveIds = widget.artifacts.map((item) => item.id).toSet();
     _loads.removeWhere((id, _) => !liveIds.contains(id));
+    if (oldWidget.thumbnailQuality != widget.thumbnailQuality) {
+      for (final artifact in widget.artifacts) {
+        if (artifact.isImage) _loads.remove(artifact.id);
+      }
+    }
     if (_expanded) _loadThumbnails();
   }
 
@@ -170,18 +176,15 @@ class _ImageDisplayFloatingGalleryState
     if (!force && existing != null && existing.future != null) {
       return existing;
     }
-    final state = existing ?? _ThumbLoadState();
+    final state = _ThumbLoadState();
     _loads[artifactId] = state;
-    final generation = ++state.generation;
-    state.error = null;
-    state.data = null;
     state.progress = artifact.isImage ? null : 0;
     final future = artifact.isImage
         ? widget.loadThumbnail(artifactId)
         : widget.loadBytes(
             artifactId,
             onProgress: (received, total) {
-              if (!mounted || state.generation != generation) return;
+              if (!mounted || _loads[artifactId] != state) return;
               final denominator = total > 0 ? total : 1;
               setState(() {
                 state.progress = (received / denominator).clamp(0.0, 1.0);
@@ -192,7 +195,7 @@ class _ImageDisplayFloatingGalleryState
     unawaited(
       future.then(
         (data) {
-          if (!mounted || state.generation != generation) return;
+          if (!mounted || _loads[artifactId] != state) return;
           setState(() {
             state.data = data;
             state.error = null;
@@ -200,7 +203,7 @@ class _ImageDisplayFloatingGalleryState
           });
         },
         onError: (Object error, StackTrace _) {
-          if (!mounted || state.generation != generation) return;
+          if (!mounted || _loads[artifactId] != state) return;
           setState(() {
             state.error = error;
             state.data = null;
@@ -605,6 +608,20 @@ class _ArtifactThumbRow extends StatelessWidget {
         data!.bytes,
         fit: BoxFit.contain,
         filterQuality: FilterQuality.medium,
+      );
+    }
+    final failure = error;
+    if (failure is ImageViewReadException &&
+        failure.code == ImageViewReadFailureCode.thumbnailQualityUnsupported) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(8),
+          child: Text(
+            localizedAppError(failure, l10n),
+            textAlign: TextAlign.center,
+            style: TextStyle(color: eco.textMuted),
+          ),
+        ),
       );
     }
     if (error != null) {

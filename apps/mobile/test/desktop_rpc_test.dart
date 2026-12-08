@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:eco_mobile/core/models/image_display_models.dart';
 import 'package:eco_mobile/core/models/image_view_models.dart';
 import 'package:eco_mobile/core/models/project_orchestration_settings.dart';
 import 'package:eco_mobile/core/models/thread_models.dart';
@@ -845,6 +846,48 @@ void main() {
       rpc.readImageDisplayThumbnail('artifact_1'),
       throwsA(isA<ImageViewReadException>()),
     );
+  });
+
+  test('requests sharper thumbnails and detects a legacy desktop', () async {
+    final client = _RecordingEcoCenterClient();
+    final rpc = DesktopRpc(client, 'desktop_1');
+    Future<ImageViewReadData> loadHigh() => rpc.readImageDisplayThumbnail(
+      'artifact_1',
+      quality: ImageDisplayThumbnailQuality.high,
+    );
+
+    await expectLater(
+      loadHigh(),
+      throwsA(
+        isA<ImageViewReadException>().having(
+          (error) => error.code,
+          'code',
+          ImageViewReadFailureCode.thumbnailQualityUnsupported,
+        ),
+      ),
+    );
+    expect(client.args, [
+      {
+        'artifactId': 'artifact_1',
+        'thumbnail': true,
+        'thumbnailMaxEdge': 192,
+        'offset': 0,
+        'length': 1,
+      },
+    ]);
+
+    client.imageViewResponse = {
+      'ok': true,
+      'dataBase64': 'AQID',
+      'mimeType': 'image/png',
+      'path': '/tmp/preview.png',
+      'fileName': 'preview.png',
+      'bytes': 3,
+      'width': 192,
+      'height': 96,
+      'thumbnailMaxEdge': 192,
+    };
+    expect((await loadHigh()).bytes, [1, 2, 3]);
   });
 
   test(

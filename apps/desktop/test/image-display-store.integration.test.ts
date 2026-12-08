@@ -180,7 +180,7 @@ test("readArtifactFile supports byte-range chunks", async () => {
   ).toBe(true);
 });
 
-test("history thumbnails share in-flight work and preserve original image reads", async () => {
+test("history thumbnails share in-flight work at the same size and preserve original image reads", async () => {
   const { store, root } = await createStore();
   const sourcePath = path.join(root, "original.png");
   await fs.writeFile(sourcePath, PNG);
@@ -189,10 +189,10 @@ test("history thumbnails share in-flight work and preserve original image reads"
     toolInput: { source: "path", path: sourcePath },
   });
   await fs.rm(sourcePath);
-  let encodes = 0;
-  const encode = (bytes: Buffer) => {
+  const encodedEdges: number[] = [];
+  const encode = (bytes: Buffer, maxEdge: number) => {
     expect(bytes.equals(PNG)).toBe(true);
-    encodes++;
+    encodedEdges.push(maxEdge);
     return { data: PNG, width: 1, height: 1 };
   };
   const [first, second] = await Promise.all([
@@ -203,7 +203,14 @@ test("history thumbnails share in-flight work and preserve original image reads"
   expect(first).toMatchObject({ mimeType: "image/png", width: 1, height: 1, bytes: PNG.length });
   expect(first.dataBase64).toBe(PNG.toString("base64"));
   await store.readArtifactThumbnail(artifact.id, encode);
-  expect(encodes).toBe(1);
+  expect(encodedEdges).toEqual([64]);
+  await Promise.all([
+    store.readArtifactThumbnail(artifact.id, encode, 192),
+    store.readArtifactThumbnail(artifact.id, encode, 192),
+  ]);
+  expect(encodedEdges).toEqual([64, 192]);
+  await store.readArtifactThumbnail(artifact.id, encode, 64);
+  expect(encodedEdges).toEqual([64, 192, 64]);
   expect((await store.readArtifactFile(artifact.id)).dataBase64).toBe(PNG.toString("base64"));
 });
 

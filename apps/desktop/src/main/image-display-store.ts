@@ -6,9 +6,10 @@ import type {
   ImageDisplayArtifact,
   ImageDisplayArtifactReadResult,
   ImageDisplaySourceKind,
+  ImageDisplayThumbnailEdge,
   ImageDisplayToolInput,
 } from "../shared/image-display";
-import { MEDIA_DISPLAY_MAX_BYTES } from "../shared/image-display";
+import { DEFAULT_IMAGE_DISPLAY_THUMBNAIL_EDGE, MEDIA_DISPLAY_MAX_BYTES } from "../shared/image-display";
 import { IMAGE_VIEW_MAX_BYTES, ImageViewReadError } from "./image-view-reader";
 import { inspectDisplayMedia, readDisplayMediaFile } from "./media-display-reader";
 import { fetchImageDisplayUrl } from "./image-display-fetch";
@@ -50,7 +51,10 @@ export async function createImageDisplayStore(dbPath: string, rootDir: string): 
 }
 
 export class ImageDisplayStore {
-  private readonly thumbnailCache = new Map<string, Promise<ImageDisplayArtifactReadResult>>();
+  private readonly thumbnailCache = new Map<
+    string,
+    { maxEdge: ImageDisplayThumbnailEdge; preview: Promise<ImageDisplayArtifactReadResult> }
+  >();
 
   constructor(
     private readonly db: DatabaseSyncType,
@@ -234,11 +238,15 @@ export class ImageDisplayStore {
 
   readArtifactThumbnail(
     artifactId: string,
-    createThumbnail: (bytes: Buffer) => { data: Buffer; width: number; height: number },
+    createThumbnail: (
+      bytes: Buffer,
+      maxEdge: ImageDisplayThumbnailEdge,
+    ) => { data: Buffer; width: number; height: number },
+    maxEdge: ImageDisplayThumbnailEdge = DEFAULT_IMAGE_DISPLAY_THUMBNAIL_EDGE,
   ): Promise<ImageDisplayArtifactReadResult> {
     const id = artifactId.trim();
     const cached = this.thumbnailCache.get(id);
-    if (cached) return cached;
+    if (cached?.maxEdge === maxEdge) return cached.preview;
     const preview = (async () => {
       const artifact = this.getArtifact(id);
       if (!artifact.mimeType.startsWith("image/"))
@@ -250,7 +258,7 @@ export class ImageDisplayStore {
       const bytes = await fs.readFile(artifact.filePath);
       if (bytes.length > IMAGE_VIEW_MAX_BYTES)
         throw new ImageDisplayError("too_large", "图片超过 20 MB，无法生成缩略图。");
-      const thumbnail = createThumbnail(bytes);
+      const thumbnail = createThumbnail(bytes, maxEdge);
       return {
         dataBase64: thumbnail.data.toString("base64"),
         mimeType: "image/png",
@@ -261,13 +269,13 @@ export class ImageDisplayStore {
         height: thumbnail.height,
       };
     })();
-    this.thumbnailCache.set(id, preview);
+    this.thumbnailCache.set(id, { maxEdge, preview });
     if (this.thumbnailCache.size > 64) {
       const oldest = this.thumbnailCache.keys().next().value;
       if (oldest) this.thumbnailCache.delete(oldest);
     }
     void preview.catch(() => {
-      if (this.thumbnailCache.get(id) === preview) this.thumbnailCache.delete(id);
+      if (this.thumbnailCache.get(id)?.preview === preview) this.thumbnailCache.delete(id);
     });
     return preview;
   }

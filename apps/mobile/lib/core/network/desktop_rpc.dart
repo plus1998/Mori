@@ -707,23 +707,43 @@ class DesktopRpc implements ReadAloudRemote {
     return _decodeImageViewResponse(result);
   }
 
-  Future<ImageViewReadData> readImageDisplayThumbnail(String artifactId) async {
+  Future<ImageViewReadData> readImageDisplayThumbnail(
+    String artifactId, {
+    ImageDisplayThumbnailQuality quality =
+        ImageDisplayThumbnailQuality.dataSaver,
+  }) async {
     final result = await _client.invoke<dynamic>(
       desktopDeviceId,
       'image-display:read',
       [
         // Desktop builds that only support chunked originals return at most
         // one byte when they ignore the thumbnail flag.
-        {'artifactId': artifactId, 'thumbnail': true, 'offset': 0, 'length': 1},
+        {
+          'artifactId': artifactId,
+          'thumbnail': true,
+          if (quality != ImageDisplayThumbnailQuality.dataSaver)
+            'thumbnailMaxEdge': quality.maxEdge,
+          'offset': 0,
+          'length': 1,
+        },
       ],
     );
     if (result is Map &&
         (result.containsKey('chunkBytes') || result.containsKey('offset'))) {
-      throw const ImageViewReadException(
-        ImageViewReadFailureCode.unsupportedType,
+      throw ImageViewReadException(
+        quality == ImageDisplayThumbnailQuality.dataSaver
+            ? ImageViewReadFailureCode.unsupportedType
+            : ImageViewReadFailureCode.thumbnailQualityUnsupported,
       );
     }
-    return _decodeImageViewResponse(result);
+    final data = _decodeImageViewResponse(result);
+    if (quality != ImageDisplayThumbnailQuality.dataSaver &&
+        result['thumbnailMaxEdge'] != quality.maxEdge) {
+      throw const ImageViewReadException(
+        ImageViewReadFailureCode.thumbnailQualityUnsupported,
+      );
+    }
+    return data;
   }
 
   ImageViewReadData _decodeImageViewResponse(Object? result) {
