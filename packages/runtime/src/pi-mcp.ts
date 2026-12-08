@@ -49,6 +49,11 @@ export function toPiMcpServerConfig(entry: unknown): PiMcpServerMapResult {
   const record = entry as Record<string, unknown>;
   const timeoutSeconds = resolveTimeoutSeconds(record);
   const description = readNonEmptyString(record.description);
+  const protocolResult = resolveMcpProtocol(record.protocol);
+  if (!protocolResult.ok) {
+    return protocolResult;
+  }
+  const protocol = protocolResult.protocol;
 
   if (typeof record.command === "string" && record.command.trim()) {
     const args = stringArray(record.args);
@@ -63,6 +68,7 @@ export function toPiMcpServerConfig(entry: unknown): PiMcpServerMapResult {
       ...(cwd ? { cwd } : {}),
       ...(description ? { description } : {}),
       ...(timeoutSeconds !== undefined ? { timeout: timeoutSeconds } : {}),
+      ...(protocol ? { protocol } : {}),
     };
     return { ok: true, config };
   }
@@ -83,6 +89,7 @@ export function toPiMcpServerConfig(entry: unknown): PiMcpServerMapResult {
       ...(headers && Object.keys(headers).length > 0 ? { headers } : {}),
       ...(description ? { description } : {}),
       ...(timeoutSeconds !== undefined ? { timeout: timeoutSeconds } : {}),
+      ...(protocol ? { protocol } : {}),
     };
     return { ok: true, config };
   }
@@ -242,4 +249,23 @@ function resolveTimeoutSeconds(record: Record<string, unknown>): number | undefi
     }
   }
   return undefined;
+}
+
+function resolveMcpProtocol(
+  value: unknown,
+): { ok: true; protocol?: "2026-07-28" | "auto" } | { ok: false; error: string } {
+  if (value === undefined || value === null) {
+    return { ok: true };
+  }
+  if (typeof value !== "string") {
+    return { ok: false, error: 'invalid MCP protocol (expected "2026-07-28" or "auto")' };
+  }
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return { ok: true };
+  }
+  if (trimmed === "2026-07-28" || trimmed === "auto") {
+    return { ok: true, protocol: trimmed };
+  }
+  return { ok: false, error: `unsupported MCP protocol "${trimmed}" (expected "2026-07-28" or "auto")` };
 }

@@ -212,7 +212,14 @@ export function buildCodexConfigToml(input: SyncCodexConfigFromEcoProvidersInput
   // Codex also loads the built-in Apps catalog independently of plugins/MCP selection.
   // Disable it so cached account tools do not enter Eco sessions without being selected.
   // Role definitions stay thread-scoped via thread/start.config & thread/resume.config.
-  lines.push("[features]", "remote_plugin = false", "plugins = false", "apps = false");
+  lines.push(
+    "[features]",
+    "remote_plugin = false",
+    "plugins = false",
+    "apps = false",
+    // Mori bundles a pinned Codex binary; prevent the background daemon from self-updating.
+    "daemon_updates = false",
+  );
   if (enableMultiAgent) {
     // V1 is on by default; keep explicit V1/V2 selection in thread overrides.
     lines.push("hooks = true", "", "[agents]", "enabled = true", "max_threads = 16", "max_depth = 1");

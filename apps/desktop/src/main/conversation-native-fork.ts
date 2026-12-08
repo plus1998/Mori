@@ -2,14 +2,25 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { ensurePiSessionsDir, resolvePiAgentDir } from "@eco/runtime";
+import { createInterface } from "node:readline";
+import {
+  AcpClient,
+  AcpJsonRpcPeer,
+  type AcpProcessLaunch,
+  agentSupportsSessionFork,
+  ensurePiSessionsDir,
+  killChildProcessTree,
+  resolvePiAgentDir,
+  spawnManagedProcess,
+  wrapForWindowsShellScript,
+} from "@eco/runtime";
 import { CodexAppServerClient } from "@eco/runtime/codex-app-server-client";
 import { encodeClaudeProjectDirName, resolveClaudeProjectsDir } from "./claude-session-paths";
 import { moriCodexClientInfo } from "./codex-client-info";
 import type { ConversationForkHistory } from "./conversation-fork-history";
 
 export interface NativeConversationFork {
-  coreKind: "claude" | "codex" | "pi";
+  coreKind: "claude" | "codex" | "pi" | "acp";
   externalSessionId: string;
   cwd: string;
   empty?: boolean;
@@ -31,6 +42,12 @@ export interface NativeConversationForkInput {
   /** Explicit Codex settings for a provider-switch fork. */
   codexModelProvider?: string;
   codexModel?: string;
+  /** Antigravity ACP whole-session tail fork runtime launcher. */
+  antigravity?: {
+    accountId: string;
+    loginGeneration?: string;
+    prepareRuntime: () => Promise<AcpProcessLaunch>;
+  };
   resolveClaudeUserId?: (activityLineId: string) => Promise<string>;
   /** Called synchronously when the provider returns its new identity. */
   onCreated: (result: NativeConversationFork) => void;
@@ -42,6 +59,92 @@ export async function forkNativeConversation(
   const afterAssistant = input.history.target.role === "assistant";
   const boundaryUser = afterAssistant ? input.history.boundaryUser : input.history.target;
   if (!boundaryUser || boundaryUser.role !== "user") throw new Error("分叉缺少已验证的用户轮次边界。");
+  if (input.coreKind === "acp") {
+    if (!afterAssistant || !input.history.isLatestAssistantTail) {
+      throw new Error(
+        "Antigravity ACP 目前仅支持从最后一条已完成回复创建整会话分支（上游 session/fork 暂不支持任意历史消息截断）。",
+      );
+    }
+    if (!input.antigravity) {
+      throw new Error("缺少 Antigravity ACP 运行时配置，无法创建原生分支。");
+    }
+    if (!input.sessionId.trim()) {
+      throw new Error("Antigravity 源会话 ID 无效，无法创建原生分支。");
+    }
+    const launch = await input.antigravity.prepareRuntime();
+    const target = wrapForWindowsShellScript(launch.executable, launch.args);
+    const { child } = spawnManagedProcess({
+      command: target.command,
+      args: target.args,
+      env: launch.env,
+      cwd: input.cwd,
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+      ...(target.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+    });
+    let stderr = "";
+    child.stderr?.setEncoding("utf8");
+    child.stderr?.on("data", (chunk: string) => {
+      if (stderr.length < 4096) stderr += chunk;
+    });
+    const lines = createInterface({ input: child.stdout! });
+    const peer = new AcpJsonRpcPeer({
+      write: (line) => child.stdin!.write(line),
+      onLine: (callback) => {
+        lines.on("line", callback);
+      },
+    });
+    const cancel = () => peer.dispose();
+    child.stdin!.on("error", cancel);
+    child.once("error", cancel);
+    child.once("exit", cancel);
+    const client = new AcpClient({ peer, clientInfo: { name: "Mori", version: "1" } });
+    try {
+      const init = await client.initialize();
+      await launch.verifyStorage(peer);
+      if (!agentSupportsSessionFork(init)) {
+        throw new Error("当前安装的 Antigravity CLI 不支持 session/fork（需要 1.5.23 或更高版本）。");
+      }
+      const forked = await client.forkSession({
+        sessionId: input.sessionId,
+        cwd: input.cwd,
+        mcpServers: [],
+      });
+      if (!forked.sessionId || forked.sessionId === input.sessionId) {
+        throw new Error("Antigravity 未返回独立的分支会话 ID。");
+      }
+      const result: NativeConversationFork = {
+        coreKind: "acp",
+        externalSessionId: forked.sessionId,
+        cwd: input.cwd,
+        metadata: {
+          acpAgentId: "antigravity",
+          antigravityAccountId: input.antigravity.accountId,
+          ...(input.antigravity.loginGeneration
+            ? { antigravityLoginGeneration: input.antigravity.loginGeneration }
+            : {}),
+        },
+        userIds: {},
+      };
+      input.onCreated(result);
+      return result;
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new Error(
+        detail.startsWith("Antigravity") || detail.startsWith("当前安装的 Antigravity")
+          ? detail
+          : `Antigravity 分叉失败：${detail}`,
+        { cause: error },
+      );
+    } finally {
+      peer.dispose();
+      lines.close();
+      killChildProcessTree(child);
+      if (stderr && child.exitCode && child.exitCode !== 0) {
+        console.error(`[eco] agy fork control plane: ${stderr}`);
+      }
+    }
+  }
   let nativeTarget = boundaryUser.historyTarget?.userMessageId;
   if (!nativeTarget) throw new Error("所选消息缺少原生节点 ID，无法安全分叉。");
   if (input.coreKind === "claude") {

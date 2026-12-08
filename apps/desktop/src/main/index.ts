@@ -216,6 +216,7 @@ import {
   type WebContents,
 } from "electron";
 import { ClaudeMidTurnPortRegistry } from "./claude-mid-turn-port";
+import { resolveAcpThreadAgentId } from "./resolve-acp-thread-agent-id";
 import { decideClaudeResume, snapshotClaudeResumeRoutes } from "./claude-resume-decision";
 import {
   type ClaudePromptSessionLine,
@@ -1750,7 +1751,9 @@ function getConversationForkCommands(): ConversationForkCommands {
     },
     forkNative: async (thread, history, childThreadId, onCreated) => {
       const binding = conversationStore.getThreadCoreSession(thread.id);
-      if (!binding || !["claude", "codex", "pi"].includes(binding.coreKind))
+      const isAntigravityAcp =
+        binding?.coreKind === "acp" && resolveAcpThreadAgentId(thread) === "antigravity";
+      if (!binding || (!["claude", "codex", "pi"].includes(binding.coreKind) && !isAntigravityAcp))
         throw new Error("源会话缺少可恢复的原生绑定。");
       let codexModelProvider: string | undefined;
       let codexModel: string | undefined;
@@ -1776,10 +1779,41 @@ function getConversationForkCommands(): ConversationForkCommands {
                 );
         }
       }
+      let antigravity:
+        | {
+            accountId: string;
+            loginGeneration?: string;
+            prepareRuntime: () => ReturnType<AntigravityAccounts["runtime"]>;
+          }
+        | undefined;
+      if (isAntigravityAcp) {
+        const accountId =
+          thread.runtimeConfig?.antigravityAccountId ??
+          (typeof binding.metadata?.antigravityAccountId === "string"
+            ? binding.metadata.antigravityAccountId
+            : "");
+        if (!accountId) {
+          throw new Error("Antigravity 会话缺少绑定的账号信息，无法创建原生分支。");
+        }
+        const loginGeneration =
+          thread.runtimeConfig?.antigravityLoginGeneration ??
+          (typeof binding.metadata?.antigravityLoginGeneration === "string"
+            ? binding.metadata.antigravityLoginGeneration
+            : undefined);
+        const proxyRoute = await antigravityAccounts.proxyRoute(accountId);
+        antigravity = {
+          accountId,
+          ...(loginGeneration ? { loginGeneration } : {}),
+          prepareRuntime: () =>
+            antigravityAccounts.runtime(accountId, proxyRoute.env, loginGeneration, {
+              processPerSession: true,
+            }),
+        };
+      }
       return forkNativeConversation({
         history,
         childThreadId,
-        coreKind: binding.coreKind as "claude" | "codex" | "pi",
+        coreKind: binding.coreKind as "claude" | "codex" | "pi" | "acp",
         sessionId: binding.externalSessionId,
         cwd: binding.cwd,
         ...(typeof binding.metadata?.sessionFile === "string"
@@ -1791,6 +1825,7 @@ function getConversationForkCommands(): ConversationForkCommands {
         codexHome: resolveCodexHomeDir(app.getPath("userData")),
         ...(codexModelProvider ? { codexModelProvider } : {}),
         ...(codexModel ? { codexModel } : {}),
+        ...(antigravity ? { antigravity } : {}),
         resolveClaudeUserId: (activityLineId) => resolveCurrentClaudeUserMessageId(thread.id, activityLineId),
         onCreated,
       });
@@ -1800,10 +1835,28 @@ function getConversationForkCommands(): ConversationForkCommands {
         await (await ensureCodexControlPlaneClient()).request("thread/archive", {
           threadId: result.externalSessionId,
         });
+      } else if (result.coreKind === "acp") {
+        const accountId =
+          typeof result.metadata?.antigravityAccountId === "string"
+            ? result.metadata.antigravityAccountId
+            : "";
+        const loginGeneration =
+          typeof result.metadata?.antigravityLoginGeneration === "string"
+            ? result.metadata.antigravityLoginGeneration
+            : undefined;
+        if (accountId && result.externalSessionId) {
+          await antigravityAccounts.deleteSession(accountId, loginGeneration, result.externalSessionId);
+        }
       } else await cleanupNativeConversationFork(result);
     },
     validateRecoveredNative: (result) => {
       if (result.empty) return;
+      if (result.coreKind === "acp") {
+        if (!result.externalSessionId.trim()) {
+          throw new Error("Antigravity 原生分支会话 ID 缺失，无法恢复该分叉。");
+        }
+        return;
+      }
       const file = result.coreKind === "codex" ? result.metadata?.rolloutPath : result.metadata?.sessionFile;
       if (typeof file !== "string" || !existsSync(file))
         throw new Error("原生分支历史文件缺失，无法恢复该分叉。");

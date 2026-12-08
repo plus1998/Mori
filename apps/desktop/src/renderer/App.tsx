@@ -15763,7 +15763,8 @@ function App() {
                                   onLoadUserMessageEdit={activityLoadUserMessageEdit}
                                   onRewriteUserMessage={activityRewriteUserMessage}
                                   {...(activeThread &&
-                                  activeThread.coreKind !== "acp"
+                                  (activeThread.coreKind !== "acp" ||
+                                    activeThread.acpAgentId === "antigravity")
                                     ? { onForkMessage: activityForkMessage }
                                     : {})}
                                   onRetryFailedRequest={activityRetryFailedRequest}

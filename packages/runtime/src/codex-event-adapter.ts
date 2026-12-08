@@ -1715,6 +1715,9 @@ function readImageGenerationMetadata(item: Record<string, unknown>): {
   generationId?: string;
   revisedPrompt?: string;
   inputImageCount?: number;
+  savedPath?: string;
+  transparentBackground?: boolean;
+  imageMetadata?: Record<string, unknown>;
 } {
   const result = isRecord(item.result) ? item.result : undefined;
   const fileId =
@@ -1731,11 +1734,27 @@ function readImageGenerationMetadata(item: Record<string, unknown>): {
     (result ? readString(result, "revisedPrompt") ?? readString(result, "revised_prompt") : undefined);
   const inputImages = item.inputImages ?? item.input_images ?? result?.inputImages ?? result?.input_images;
   const inputImageCount = Array.isArray(inputImages) ? inputImages.length : undefined;
+  const savedPath =
+    readString(item, "savedPath") ??
+    readString(item, "saved_path") ??
+    (result ? readString(result, "savedPath") ?? readString(result, "saved_path") : undefined);
+  const transparentBackground =
+    typeof item.transparentBackground === "boolean"
+      ? item.transparentBackground
+      : typeof item.transparent_background === "boolean"
+        ? item.transparent_background
+        : undefined;
+  const rawImageMetadata = item.imageMetadata ?? item.image_metadata ?? result?.imageMetadata ?? result?.image_metadata;
+  const imageMetadata =
+    isRecord(rawImageMetadata) && Object.keys(rawImageMetadata).length > 0 ? rawImageMetadata : undefined;
   return {
     ...(fileId ? { fileId } : {}),
     ...(generationId ? { generationId } : {}),
     ...(revisedPrompt ? { revisedPrompt } : {}),
     ...(inputImageCount !== undefined ? { inputImageCount } : {}),
+    ...(savedPath ? { savedPath } : {}),
+    ...(transparentBackground !== undefined ? { transparentBackground } : {}),
+    ...(imageMetadata ? { imageMetadata } : {}),
   };
 }
 

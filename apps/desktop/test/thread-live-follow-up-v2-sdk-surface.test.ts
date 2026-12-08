@@ -24,7 +24,7 @@ test("installed Claude Agent SDK exposes the streaming input control surface Eco
   const sdkRuntime = readSdkFile("sdk.mjs");
 
   expect(packageJson.name).toBe("@anthropic-ai/claude-agent-sdk");
-  expect(packageJson.version).toBe("0.3.330");
+  expect(packageJson.version).toBe("0.3.339");
   expect(typeof packageJson.claudeCodeVersion).toBe("string");
   expectContainsAll(sdkTypes, [
     "prompt: string | AsyncIterable<SDKUserMessage>",
@@ -33,6 +33,9 @@ test("installed Claude Agent SDK exposes the streaming input control surface Eco
     "export declare type SDKControlInterruptResponse",
     "still_queued: string[]",
     "streamInput(stream: AsyncIterable<SDKUserMessage>): Promise<void>",
+    "setPermissionMode(mode: PermissionMode): Promise<SDKControlSetPermissionModeResponse | undefined>;",
+    "aborted?: true;",
+    "export declare type SDKStartupFailureReason =",
     "close(): void",
     "resume?: string;",
     "resumeSessionAt?: string;",
@@ -74,7 +77,7 @@ test("bridge surface is alpha remote-control glue, not Eco's default V2 runtime 
     "sendControlRequest(req: SDKControlRequest): void;",
     "sendControlResponse(res: SDKControlResponse): void;",
     "sendControlCancelRequest(requestId: string): void;",
-    "onInterrupt?: () => void;",
+    "onInterrupt?: (interrupt: {",
     "export declare function attachBridgeSession(opts: AttachBridgeSessionOptions): Promise<BridgeSessionHandle>;",
   ]);
 });

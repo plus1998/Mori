@@ -3,6 +3,7 @@ import type { ThreadForkFromMessageRequest, ThreadForkFromMessageResult, ThreadS
 import type { ConversationForkHistory } from "./conversation-fork-history";
 import type { NativeConversationFork } from "./conversation-native-fork";
 import type { ConversationStore } from "./conversation-store";
+import { resolveAcpThreadAgentId } from "./resolve-acp-thread-agent-id";
 
 export interface ConversationForkCommandDeps {
   store: ConversationStore;
@@ -64,7 +65,11 @@ export class ConversationForkCommands {
     let requested = false;
     try {
       const source = store.getThread(request.threadId);
-      if (!source || !["claude", "codex", "pi"].includes(source.coreKind ?? ""))
+      const supportsFork =
+        Boolean(source) &&
+        (["claude", "codex", "pi"].includes(source?.coreKind ?? "") ||
+          (source?.coreKind === "acp" && resolveAcpThreadAgentId(source) === "antigravity"));
+      if (!source || !supportsFork)
         throw new Error("该 Harness 暂不支持原生会话分叉。");
       if (request.runtimeConfig && source.coreKind !== "codex")
         throw new Error("只有 Codex 会话支持通过分支切换 provider。");
@@ -81,6 +86,11 @@ export class ConversationForkCommands {
         request.activityLineId,
         store.listConversationRuntimeSources(source.id, { historyOrder: true }),
       );
+      if (source.coreKind === "acp" && !history.isLatestAssistantTail) {
+        throw new Error(
+          "Antigravity ACP 目前仅支持从最后一条已完成回复创建整会话分支（上游 session/fork 暂不支持任意历史消息截断）。",
+        );
+      }
       if (this.deps.prepareHistory) await this.deps.prepareHistory(thread, history);
       if (v2.head(source.id).lastSeq !== history.sourceHeadSeq)
         throw new Error("源历史在准备分叉期间已变化，请刷新后重试。");

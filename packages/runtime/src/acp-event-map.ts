@@ -11,6 +11,7 @@ import {
   splitAcpProviderExhaustion,
   splitAntigravityErrorMessage,
 } from "./acp-provider-exhaustion.js";
+import { parseAcpAutoReviewMeta } from "./acp-permission.js";
 import type { AcpAgentId } from "./core-runtime.js";
 import { resolveAntigravityMcpHubToolName } from "./mori-mcp-hub-tool.js";
 
@@ -228,6 +229,9 @@ export function mapAcpSessionUpdate(params: unknown, ctx: AcpEventMapContext): A
     if (openSubagent) {
       return [];
     }
+    const autoReview =
+      parseAcpAutoReviewMeta(update?._meta) ??
+      parseAcpAutoReviewMeta(params._meta);
     const events: AgentEvent[] = [
       createAgentEvent({
         id,
@@ -238,6 +242,7 @@ export function mapAcpSessionUpdate(params: unknown, ctx: AcpEventMapContext): A
           tool_name: mapped.tool_name,
           ...(toolCallId && { tool_use_id: toolCallId }),
           ...(forwarded && { subagent_conversation_id: forwarded.subagentConversationId }),
+          ...(autoReview && { auto_review: autoReview }),
           input: mapped.input,
           raw: params,
         },

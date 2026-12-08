@@ -37,7 +37,7 @@ import path from "node:path";
 import process from "node:process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-const EXPECTED_PI_VERSION = "1.6.0";
+const EXPECTED_PI_VERSION = "1.8.0";
 const MAX_SEARCH_DEPTH = 8;
 
 const args = process.argv.slice(2);
@@ -127,7 +127,6 @@ const piPackages = [
   "pi-ai",
   "pi-agent-core",
   "pi-tui",
-  "pi-telemetry",
   "pi-schema",
 ];
 const piVersions = {};

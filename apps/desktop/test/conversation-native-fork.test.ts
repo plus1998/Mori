@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { encodeClaudeProjectDirName } from "../src/main/claude-session-paths";
-import type { ConversationForkHistory } from "../src/main/conversation-fork-history";
+import { buildForkHistoryEvents, type ConversationForkHistory } from "../src/main/conversation-fork-history";
 import {
   cleanupNativeConversationFork,
   forkNativeConversation,
@@ -116,10 +116,13 @@ test("real Claude SDK forks before a user node, remaps UUIDs and preserves the s
     .trim()
     .split("\n")
     .map((line) => JSON.parse(line));
+  // Claude Agent SDK >= 0.3.337 prepends an `api-request-route` metadata entry before the first user row.
+  const firstUserRow = childRows.find((row) => row.type === "user");
+  expect(firstUserRow).toBeDefined();
   const nextId = randomUUID();
   await fs.appendFile(
     childFile,
-    `${JSON.stringify({ ...childRows[0], uuid: nextId, parentUuid: messages.at(-1)?.uuid, message: { role: "user", content: "child-only" } })}\n`,
+    `${JSON.stringify({ ...firstUserRow, uuid: nextId, parentUuid: messages.at(-1)?.uuid, message: { role: "user", content: "child-only" } })}\n`,
   );
   const again = await forkNativeConversation({
     history: history(result.userIds.u1!, nextId),
@@ -513,3 +516,190 @@ test("real Pi assistant fork continues with that answer and excludes later turns
     await source.dispose();
   }
 }, 30_000);
+
+function agyTailHistory(options?: { isLatestAssistantTail?: boolean; targetRole?: "assistant" | "user" }): ConversationForkHistory {
+  const user1 = {
+    conversationId: "source-agy",
+    messageId: "u1",
+    turnId: "turn1",
+    createdSeq: 1,
+    versionSeq: 1,
+    contentVersion: 0,
+    role: "user" as const,
+    channel: "answer" as const,
+    status: "completed" as const,
+    body: "remember BANANA_77",
+    historyTarget: { activityLineId: "line-u1" },
+  };
+  const assistant1 = {
+    conversationId: "source-agy",
+    messageId: "a1",
+    turnId: "turn1",
+    runId: "run1",
+    createdSeq: 2,
+    versionSeq: 2,
+    contentVersion: 0,
+    role: "assistant" as const,
+    channel: "answer" as const,
+    status: "completed" as const,
+    body: "OK BANANA_77",
+  };
+  const targetRole = options?.targetRole ?? "assistant";
+  return {
+    sourceThreadId: "source-agy",
+    sourceHeadSeq: 2,
+    target: targetRole === "assistant" ? assistant1 : user1,
+    ...(targetRole === "assistant" ? { boundaryUser: user1 } : {}),
+    isLatestAssistantTail: options?.isLatestAssistantTail ?? targetRole === "assistant",
+    messages: targetRole === "assistant" ? [user1, assistant1] : [],
+    runs: [],
+    runPayloads: {},
+    tools: [],
+    details: [],
+    agents: [],
+    sources: [],
+  };
+}
+
+async function writeFakeAgyAcpScript(dir: string, options: { supportsFork: boolean; forkedSessionId?: string }): Promise<string> {
+  const scriptPath = path.join(dir, `fake-agy-${randomUUID()}.mjs`);
+  const script = [
+    'import readline from "node:readline";',
+    "const rl = readline.createInterface({ input: process.stdin });",
+    "rl.on('line', (line) => {",
+    "  if (!line.trim()) return;",
+    "  const msg = JSON.parse(line);",
+    "  if (msg.method === 'initialize') {",
+    `    const result = { protocolVersion: 1, agentCapabilities: { loadSession: true, sessionCapabilities: { list: {}, ${options.supportsFork ? "fork: {}, " : ""}close: {} } } };`,
+    "    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result }) + '\\n');",
+    "  } else if (msg.method === 'session/list') {",
+    "    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { sessions: [] } }) + '\\n');",
+    "  } else if (msg.method === 'session/fork') {",
+    `    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { sessionId: ${JSON.stringify(options.forkedSessionId ?? "agy-fork-session-2")} } }) + '\\n');`,
+    "  } else {",
+    "    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'Method not found' } }) + '\\n');",
+    "  }",
+    "});",
+  ].join("\n");
+  await fs.writeFile(scriptPath, script, "utf8");
+  return scriptPath;
+}
+
+test("Antigravity ACP tail fork calls session/fork and preserves acpAgentId metadata", async () => {
+  const scriptPath = await writeFakeAgyAcpScript(cwd, {
+    supportsFork: true,
+    forkedSessionId: "agy-forked-uuid-1",
+  });
+  let created: NativeConversationFork | undefined;
+  let storageVerified = false;
+  const result = await forkNativeConversation({
+    history: agyTailHistory(),
+    childThreadId: "child-agy-1",
+    coreKind: "acp",
+    sessionId: "agy-source-uuid-1",
+    cwd,
+    ecoDataDir: cwd,
+    recoveryTitle: "eco-fork:child-agy-1",
+    antigravity: {
+      accountId: "agy_11111111-1111-1111-1111-111111111111",
+      loginGeneration: "gen-1",
+      prepareRuntime: async () => ({
+        executable: process.execPath,
+        args: [scriptPath],
+        env: { ...process.env },
+        verifyStorage: async (peer) => {
+          await peer.request("session/list", {});
+          storageVerified = true;
+        },
+      }),
+    },
+    onCreated: (fork) => {
+      created = fork;
+    },
+  });
+  expect(storageVerified).toBe(true);
+  expect(created).toEqual(result);
+  expect(result.coreKind).toBe("acp");
+  expect(result.externalSessionId).toBe("agy-forked-uuid-1");
+  expect(result.metadata).toEqual({
+    acpAgentId: "antigravity",
+    antigravityAccountId: "agy_11111111-1111-1111-1111-111111111111",
+    antigravityLoginGeneration: "gen-1",
+  });
+  expect(result.userIds).toEqual({});
+
+  const events = buildForkHistoryEvents(agyTailHistory(), "child-agy-1", result.userIds, {
+    requireUserMessageIds: false,
+  });
+  const userEvent = events.find((event) => event.type === "message.created" && event.payload?.role === "user");
+  expect(userEvent?.payload?.historyTarget).toEqual({
+    activityLineId: expect.any(String),
+  });
+});
+
+test("Antigravity ACP fork fails explicitly when CLI does not advertise sessionCapabilities.fork", async () => {
+  const scriptPath = await writeFakeAgyAcpScript(cwd, { supportsFork: false });
+  await expect(
+    forkNativeConversation({
+      history: agyTailHistory(),
+      childThreadId: "child-agy-old",
+      coreKind: "acp",
+      sessionId: "agy-source-uuid-old",
+      cwd,
+      ecoDataDir: cwd,
+      recoveryTitle: "eco-fork:child-agy-old",
+      antigravity: {
+        accountId: "agy_11111111-1111-1111-1111-111111111111",
+        prepareRuntime: async () => ({
+          executable: process.execPath,
+          args: [scriptPath],
+          env: { ...process.env },
+          verifyStorage: async () => {},
+        }),
+      },
+      onCreated: () => {
+        throw new Error("must not create");
+      },
+    }),
+  ).rejects.toThrow("1.5.23");
+});
+
+test("Antigravity ACP fork rejects non-tail assistant and user messages explicitly", async () => {
+  const dummyLauncher = {
+    accountId: "agy_11111111-1111-1111-1111-111111111111",
+    prepareRuntime: async () => {
+      throw new Error("must not spawn");
+    },
+  };
+  await expect(
+    forkNativeConversation({
+      history: agyTailHistory({ isLatestAssistantTail: false }),
+      childThreadId: "child-agy-mid",
+      coreKind: "acp",
+      sessionId: "agy-source-uuid-mid",
+      cwd,
+      ecoDataDir: cwd,
+      recoveryTitle: "eco-fork:child-agy-mid",
+      antigravity: dummyLauncher,
+      onCreated: () => {
+        throw new Error("must not create");
+      },
+    }),
+  ).rejects.toThrow("最后一条已完成回复");
+
+  await expect(
+    forkNativeConversation({
+      history: agyTailHistory({ targetRole: "user" }),
+      childThreadId: "child-agy-user",
+      coreKind: "acp",
+      sessionId: "agy-source-uuid-user",
+      cwd,
+      ecoDataDir: cwd,
+      recoveryTitle: "eco-fork:child-agy-user",
+      antigravity: dummyLauncher,
+      onCreated: () => {
+        throw new Error("must not create");
+      },
+    }),
+  ).rejects.toThrow("最后一条已完成回复");
+});

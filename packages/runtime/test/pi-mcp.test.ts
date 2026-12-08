@@ -100,6 +100,41 @@ test("toPiMcpServerConfig maps http with headers, description and timeout", () =
   });
 });
 
+test("toPiMcpServerConfig passes through PI 1.8.0 stateless protocol option and rejects invalid values", () => {
+  expect(
+    mappedConfig({
+      type: "http",
+      url: "https://mcp.example.com/mcp",
+      protocol: "2026-07-28",
+    }),
+  ).toEqual({
+    type: "http",
+    url: "https://mcp.example.com/mcp",
+    protocol: "2026-07-28",
+    exposure: "direct",
+  });
+  expect(
+    mappedConfig({
+      command: "node",
+      args: ["server.mjs"],
+      protocol: "auto",
+    }),
+  ).toEqual({
+    type: "stdio",
+    command: "node",
+    args: ["server.mjs"],
+    protocol: "auto",
+    exposure: "direct",
+  });
+  expect(
+    mapError({
+      type: "http",
+      url: "https://mcp.example.com/mcp",
+      protocol: "invalid-rev",
+    }),
+  ).toContain("unsupported MCP protocol");
+});
+
 test("toPiMcpServerConfig rejects SSE with an explicit error instead of dropping it", () => {
   const byType = mapError({ type: "sse", url: "https://mcp.example.com/sse" });
   expect(byType).toContain("SSE transport is not supported");

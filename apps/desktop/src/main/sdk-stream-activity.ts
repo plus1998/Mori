@@ -1147,11 +1147,12 @@ function resolveSdkToolProgressMetadata(payload: unknown): ThreadRunToolMetadata
   const mcpDiscovery = identity.mcpDiscovery ?? imageMcpDiscovery;
   const elapsedSeconds =
     typeof record.elapsed_time_seconds === "number" ? record.elapsed_time_seconds : undefined;
+  const progressDescription = readString(record.description);
   const toolUseId = readString(record.tool_use_id);
+  const detail = imageViewCall?.path ?? imageViewCall?.ref ?? progressDescription;
   return {
     name: displayName,
-    ...(imageViewCall?.path && { detail: imageViewCall.path }),
-    ...(imageViewCall?.ref && !imageViewCall.path && { detail: imageViewCall.ref }),
+    ...(detail && { detail }),
     ...(toolUseId && { toolUseId }),
     ...(elapsedSeconds !== undefined &&
       Number.isFinite(elapsedSeconds) && { durationMs: elapsedSeconds * 1000 }),

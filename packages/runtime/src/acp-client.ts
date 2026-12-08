@@ -31,6 +31,7 @@ import {
   ACP_LOAD_SESSION_UNSUPPORTED,
   ACP_PROTOCOL,
   ACP_SESSION_DELETE_UNSUPPORTED,
+  ACP_SESSION_FORK_UNSUPPORTED,
   type AcpAskQuestionHandler,
   type AcpAskQuestionOutcome,
   type AcpAskQuestionRequest,
@@ -56,6 +57,23 @@ const DEFAULT_CLIENT_INFO: AcpClientInfo = {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** True when `initialize` advertised standard ACP `sessionCapabilities.fork`. */
+export function agentSupportsSessionFork(initializeResult: {
+  agentCapabilities?: { sessionCapabilities?: unknown };
+}): boolean {
+  const caps = initializeResult.agentCapabilities?.sessionCapabilities;
+  return isRecord(caps) && isRecord(caps.fork);
+}
+
+/** True when `initialize` advertised Antigravity `_meta.antigravity.autoReview`. */
+export function agentSupportsAutoReview(initializeResult: {
+  agentCapabilities?: Record<string, unknown>;
+}): boolean {
+  const meta = initializeResult.agentCapabilities?._meta;
+  if (!isRecord(meta) || !isRecord(meta.antigravity)) return false;
+  return meta.antigravity.autoReview === true;
 }
 
 export class AcpClient {
@@ -110,10 +128,12 @@ export class AcpClient {
   async newSession(input: {
     cwd: string;
     mcpServers?: readonly AcpMcpServer[];
+    meta?: Record<string, unknown>;
   }): Promise<{ sessionId: string } & Record<string, unknown>> {
     const result = await this.peer.request(ACP_PROTOCOL.methods.sessionNew, {
       cwd: input.cwd,
       mcpServers: input.mcpServers ?? [],
+      ...(input.meta ? { _meta: input.meta } : {}),
     });
     if (!isRecord(result) || typeof result.sessionId !== "string") {
       throw new Error("ACP session/new returned no sessionId");
@@ -132,6 +152,7 @@ export class AcpClient {
     sessionId: string;
     cwd: string;
     mcpServers?: readonly AcpMcpServer[];
+    meta?: Record<string, unknown>;
   }): Promise<Record<string, unknown>> {
     const caps = this.initializeResult?.agentCapabilities;
     if (!caps || caps.loadSession !== true) {
@@ -144,6 +165,7 @@ export class AcpClient {
           sessionId: input.sessionId,
           cwd: input.cwd,
           mcpServers: input.mcpServers ?? [],
+          ...(input.meta ? { _meta: input.meta } : {}),
         },
         { idleTimeoutMs: ACP_IDLE_TIMEOUT_MS },
       );
@@ -153,6 +175,47 @@ export class AcpClient {
       const message = error instanceof Error ? error.message : String(error);
       if (/method not found/i.test(message)) {
         throw new Error(`${ACP_LOAD_SESSION_UNSUPPORTED}: session/load not available (${message})`);
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Fork an existing session into a new active ACP session (whole-session tail fork).
+   * Requires `agentCapabilities.sessionCapabilities.fork` (e.g. Antigravity CLI >= 1.5.23).
+   */
+  async forkSession(input: {
+    sessionId: string;
+    cwd: string;
+    mcpServers?: readonly AcpMcpServer[];
+    meta?: Record<string, unknown>;
+  }): Promise<{ sessionId: string } & Record<string, unknown>> {
+    if (!agentSupportsSessionFork(this.initializeResult ?? {})) {
+      throw new Error(
+        `${ACP_SESSION_FORK_UNSUPPORTED}: agent did not advertise sessionCapabilities.fork`,
+      );
+    }
+    try {
+      const result = await this.peer.request(
+        ACP_PROTOCOL.methods.sessionFork,
+        {
+          sessionId: input.sessionId,
+          cwd: input.cwd,
+          mcpServers: input.mcpServers ?? [],
+          ...(input.meta ? { _meta: input.meta } : {}),
+        },
+        { idleTimeoutMs: ACP_IDLE_TIMEOUT_MS },
+      );
+      if (!isRecord(result) || typeof result.sessionId !== "string" || !result.sessionId.trim()) {
+        throw new Error("ACP session/fork returned no sessionId");
+      }
+      const session = { ...(result as AcpNewSessionResult) };
+      this.activeSessionId = session.sessionId;
+      return session;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (/method not found/i.test(message)) {
+        throw new Error(`${ACP_SESSION_FORK_UNSUPPORTED}: session/fork not available (${message})`);
       }
       throw error;
     }

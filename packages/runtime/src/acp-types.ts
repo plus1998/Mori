@@ -91,10 +91,20 @@ export type AcpPermissionToolCall = {
   [key: string]: unknown;
 };
 
+export type AcpAutoReviewMeta = {
+  approved?: boolean;
+  decision?: string;
+  trigger?: string;
+  reason?: string;
+  [key: string]: unknown;
+};
+
 export type AcpPermissionRequest = {
   sessionId?: string;
   toolCall: AcpPermissionToolCall;
   options: AcpPermissionOption[];
+  /** Optional Antigravity 1.5.25+ `_meta.antigravity.autoReview` escalation metadata. */
+  autoReview?: AcpAutoReviewMeta;
 };
 
 export type AcpPermissionOutcome =
@@ -191,6 +201,7 @@ export const ACP_PROTOCOL = {
     initialize: "initialize",
     sessionNew: "session/new",
     sessionLoad: "session/load",
+    sessionFork: "session/fork",
     sessionDelete: "session/delete",
     sessionPrompt: "session/prompt",
     sessionSetMode: "session/set_mode",
@@ -223,6 +234,7 @@ export const ACP_PROTOCOL = {
 } as const;
 
 export const ACP_LOAD_SESSION_UNSUPPORTED = "ACP_LOAD_SESSION_UNSUPPORTED";
+export const ACP_SESSION_FORK_UNSUPPORTED = "ACP_SESSION_FORK_UNSUPPORTED";
 export const ACP_SESSION_DELETE_UNSUPPORTED = "ACP_SESSION_DELETE_UNSUPPORTED";
 
 /** Default handshake RPC timeout (`initialize`, `session/new`, …). */

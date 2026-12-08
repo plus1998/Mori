@@ -416,6 +416,7 @@ export function StorageSettingsPanel() {
     if (typeof result.skippedCount === "number" && result.skippedCount > 0) {
       setStatusMessage(
         t("settings.storage.freedAndSkipped", {
+          count: result.deletedCount ?? 0,
           deleted: result.deletedCount ?? 0,
           size: formatBytes(result.freedBytes ?? 0, i18n.language),
           skipped: result.skippedCount,

@@ -3157,8 +3157,8 @@ export class ConversationStore {
       if (!current || current.status === "running" || current.status === "queued")
         throw new Error("源会话正在执行，无法提交分支。");
       this.db
-        .prepare(`INSERT INTO threads (id, title, prompt, workspace_path, status, message, created_at, updated_at, core_kind, core_locked_at, runtime_config_json, sdk_session_id, sdk_cwd)
-        VALUES (?, ?, ?, ?, 'idle', '', ?, ?, ?, ?, ?, ?, ?)`)
+        .prepare(`INSERT INTO threads (id, title, prompt, workspace_path, status, message, created_at, updated_at, core_kind, acp_agent_id, core_locked_at, runtime_config_json, sdk_session_id, sdk_cwd)
+        VALUES (?, ?, ?, ?, 'idle', '', ?, ?, ?, ?, ?, ?, ?, ?)`)
         .run(
           childThreadId,
           `${source.title} · 分支`,
@@ -3167,6 +3167,7 @@ export class ConversationStore {
           now,
           now,
           native.coreKind,
+          native.coreKind === "acp" ? resolveAcpThreadAgentId(source) : null,
           now,
           source.runtimeConfig ? serializeThreadRuntimeConfig(source.runtimeConfig) : null,
           native.coreKind === "claude" ? native.externalSessionId : null,
@@ -3189,7 +3190,9 @@ export class ConversationStore {
         },
         now,
       );
-      for (const event of buildForkHistoryEvents(history, childThreadId, native.userIds))
+      for (const event of buildForkHistoryEvents(history, childThreadId, native.userIds, {
+        requireUserMessageIds: native.coreKind !== "acp",
+      }))
         results.push(this.v2.appendInCurrentTransaction(event));
       results.push(
         this.v2.appendInCurrentTransaction({

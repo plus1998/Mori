@@ -71,6 +71,7 @@ test("buildCodexConfigToml maps enabled providers to eco_* model_providers", () 
   expect(toml).toContain("remote_plugin = false");
   expect(toml).toContain("plugins = false");
   expect(toml).toContain("apps = false");
+  expect(toml).toContain("daemon_updates = false");
   expect(toml).not.toContain("view_image = false");
   expect(toml).toContain("[tools.update_plan]");
   expect(toml).toContain("enabled = true");

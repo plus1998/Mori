@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { AcpClient } from "../src/acp-client";
+import { AcpClient, agentSupportsAutoReview, agentSupportsSessionFork } from "../src/acp-client";
 import { AcpJsonRpcPeer, encodeJsonRpcLine } from "../src/acp-jsonrpc";
 import { ACP_IDLE_TIMEOUT_MS } from "../src/acp-types";
 
@@ -1060,4 +1060,54 @@ test("elicitation cancellation ignores late handler rejections without unhandled
     process.off("unhandledRejection", onUnhandled);
     peer.dispose();
   }
+});
+
+test("newSession, loadSession, and forkSession forward _meta and negotiate session/fork", async () => {
+  const { io, peer, client } = createClient();
+  const initPromise = client.initialize();
+  const initReq = parseWrites(io.writes).at(-1)!;
+  const initPayload = {
+    ...INIT_RESULT,
+    agentCapabilities: {
+      ...INIT_RESULT.agentCapabilities,
+      sessionCapabilities: { list: {}, load: {}, fork: {} },
+      _meta: { antigravity: { autoReview: true } },
+    },
+  };
+  io.emit(encodeJsonRpcLine({ jsonrpc: "2.0", id: initReq.id, result: initPayload }));
+  const init = await initPromise;
+  expect(agentSupportsSessionFork(init)).toBe(true);
+  expect(agentSupportsAutoReview(init)).toBe(true);
+  client.confInitialized();
+
+  const meta = { antigravity: { eagerMcpServers: ["mori_mcp"] } };
+  const createdPromise = client.newSession({ cwd: "/tmp/ws", mcpServers: [], meta });
+  const createdReq = parseWrites(io.writes).at(-1)!;
+  expect(createdReq.params).toEqual({ cwd: "/tmp/ws", mcpServers: [], _meta: meta });
+  io.emit(encodeJsonRpcLine({ jsonrpc: "2.0", id: createdReq.id, result: { sessionId: "sess-orig" } }));
+  await expect(createdPromise).resolves.toEqual({ sessionId: "sess-orig" });
+
+  const forkPromise = client.forkSession({ sessionId: "sess-orig", cwd: "/tmp/ws", mcpServers: [], meta });
+  const forkReq = parseWrites(io.writes).at(-1)!;
+  expect(forkReq.method).toBe("session/fork");
+  expect(forkReq.params).toEqual({
+    sessionId: "sess-orig",
+    cwd: "/tmp/ws",
+    mcpServers: [],
+    _meta: meta,
+  });
+  io.emit(encodeJsonRpcLine({ jsonrpc: "2.0", id: forkReq.id, result: { sessionId: "sess-forked" } }));
+  await expect(forkPromise).resolves.toEqual({ sessionId: "sess-forked" });
+  peer.dispose();
+});
+
+test("forkSession rejects without sending RPC when sessionCapabilities.fork is absent", async () => {
+  const { io, peer, client } = createClient();
+  await handshake(io, client);
+  const writesBefore = io.writes.length;
+  await expect(client.forkSession({ sessionId: "sess-1", cwd: "/tmp/ws" })).rejects.toThrow(
+    /ACP_SESSION_FORK_UNSUPPORTED/,
+  );
+  expect(io.writes.length).toBe(writesBefore);
+  peer.dispose();
 });

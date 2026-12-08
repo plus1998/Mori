@@ -18,11 +18,12 @@ test("syncCodexSpawnAgentHook writes hooks.json and injects fork_turns=none", as
     await syncCodexSpawnAgentHook(codexHomeDir);
 
   const hooks = JSON.parse(await fs.readFile(hooksPath, "utf8")) as {
-    hooks: { PreToolUse: Array<{ matcher: string }> };
+    hooks: { PreToolUse: Array<{ matcher: string; hooks: Array<{ onFailure?: string }> }> };
   };
   expect(hooks.hooks.PreToolUse[0]?.matcher).toBe(
     "spawn_agent|collaborationspawn_agent|collaboration__spawn_agent",
   );
+  expect(hooks.hooks.PreToolUse[0]?.hooks[0]?.onFailure).toBe("block");
   expect(await fs.readFile(scriptPath, "utf8")).toContain('fork_turns = "none"');
   expect(trustKey.endsWith(":pre_tool_use:0:0")).toBe(true);
   expect(trustHash.startsWith("sha256:")).toBe(true);

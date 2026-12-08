@@ -3819,11 +3819,21 @@ export class ConversationV2Store {
         agents.some((agent) => !AGENT_TERMINAL_STATUSES.has(agent.status))
       )
         throw new Error("分叉节点之前仍有未结束的消息或工具执行。");
+      const isLatestAssistantTail =
+        afterAssistant &&
+        cutoff === Number.POSITIVE_INFINITY &&
+        !allMessages.some(
+          (message) =>
+            (message.role === "user" || message.role === "assistant") &&
+            !message.agentInstanceId &&
+            message.createdSeq > targetMessage.createdSeq,
+        );
       return {
         sourceThreadId: conversationId,
         sourceHeadSeq: this.head(conversationId).lastSeq,
         target: targetMessage,
         ...(boundaryUser ? { boundaryUser } : {}),
+        isLatestAssistantTail,
         messages,
         runs,
         runPayloads,

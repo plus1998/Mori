@@ -55,6 +55,7 @@ import type {
 import { parseAntigravityPromptUsage } from "./antigravity-usage.js";
 import type { AcpAgentId } from "./core-runtime.js";
 import { spawnManagedProcess } from "./managed-process.js";
+import { ECO_MCP_HUB_MCP_SERVER } from "./mori-mcp-hub-tool.js";
 
 /**
  * After cursor/create_plan is accepted, Cursor often ends the planning turn without
@@ -1707,6 +1708,16 @@ export class AcpAgentDriver {
     const resumeId = input.resumeSessionId?.trim();
     const mcpServers = input.mcpServers ?? [];
     const turn = connection.turn;
+    const eagerMcpServers =
+      input.acpAgentId === "antigravity"
+        ? mcpServers
+            .map((server) => server.name)
+            .filter((name) => name === ECO_MCP_HUB_MCP_SERVER)
+        : [];
+    const sessionMeta =
+      eagerMcpServers.length > 0
+        ? { antigravity: { eagerMcpServers } }
+        : undefined;
 
     if (connection.sessionId && (!resumeId || resumeId === connection.sessionId)) {
       return connection.sessionId;
@@ -1719,6 +1730,7 @@ export class AcpAgentDriver {
           sessionId: resumeId,
           cwd: input.workspacePath,
           mcpServers,
+          ...(sessionMeta ? { meta: sessionMeta } : {}),
         });
         connection.availableModels = parseAcpAvailableModels(loaded);
         connection.sessionConfig = loaded;
@@ -1735,6 +1747,7 @@ export class AcpAgentDriver {
       const created = await connection.client.newSession({
         cwd: input.workspacePath,
         mcpServers,
+        ...(sessionMeta ? { meta: sessionMeta } : {}),
       });
       connection.availableModels = parseAcpAvailableModels(created);
       connection.sessionConfig = created;

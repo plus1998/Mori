@@ -4,7 +4,11 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { createElement } from "react";
-import { AntigravityAccounts } from "../src/main/antigravity-accounts";
+import {
+  AntigravityAccounts,
+  buildAntigravityQuotaArgs,
+  isAntigravityVersionAtLeast,
+} from "../src/main/antigravity-accounts";
 import { parseAntigravityQuota, parseCachedAntigravityQuota } from "../src/main/antigravity-quota";
 import { AntigravityQuotaControl } from "../src/renderer/AntigravityQuotaControl";
 import { renderLocalized } from "./i18n-test";
@@ -243,4 +247,29 @@ test("refresh drops old model catalogs after earlier thinking queries finish", a
     releaseEarlierQuery.resolve();
     await fs.rm(root, { recursive: true, force: true });
   }
+});
+
+test("selects dedicated agy usage --json subcommand on >= 1.5.22 and keeps -p /usage for older CLIs", () => {
+  expect(isAntigravityVersionAtLeast("1.5.22", "1.5.22")).toBe(true);
+  expect(isAntigravityVersionAtLeast("1.5.26", "1.5.22")).toBe(true);
+  expect(isAntigravityVersionAtLeast("1.5.21", "1.5.22")).toBe(false);
+  expect(isAntigravityVersionAtLeast(undefined, "1.5.22")).toBe(false);
+
+  expect(buildAntigravityQuotaArgs("/tmp/usage.log", "1.5.26")).toEqual([
+    "--log-file",
+    "/tmp/usage.log",
+    "usage",
+    "--json",
+  ]);
+  expect(buildAntigravityQuotaArgs("/tmp/usage.log", "1.5.21")).toEqual([
+    "-p",
+    "/usage",
+    "--output-format",
+    "json",
+    "--print-timeout",
+    "30s",
+    "--sandbox",
+    "--log-file",
+    "/tmp/usage.log",
+  ]);
 });

@@ -22,6 +22,41 @@ import type { AccountProxyRoute } from "./cursor-account-proxy";
 import { webChatProxyConfig } from "../shared/web-chat-list";
 import type { AntigravityAccountInput, AntigravityAccount, AntigravityAccountQuota, AntigravityLoginMode, AntigravityLoginStatus, AntigravityModelCatalog, AntigravityQuotaChange } from "../shared/ipc";
 import { parseAntigravityQuota, parseCachedAntigravityQuota } from "./antigravity-quota";
+import { readCliVersionOutputAsync } from "./packaged-runtime-executables";
+
+const AGY_USAGE_SUBCOMMAND_MIN_VERSION = "1.5.22";
+
+function parseNumericSemver(version: string | undefined): [number, number, number] | undefined {
+  if (!version) return undefined;
+  const match = version.match(/(\d+)\.(\d+)\.(\d+)/);
+  if (!match) return undefined;
+  return [Number(match[1]), Number(match[2]), Number(match[3])];
+}
+
+export function isAntigravityVersionAtLeast(
+  version: string | undefined,
+  minimum: string,
+): boolean {
+  const actual = parseNumericSemver(version);
+  const target = parseNumericSemver(minimum);
+  if (!actual || !target) return false;
+  for (let i = 0; i < 3; i += 1) {
+    if (actual[i]! !== target[i]!) return actual[i]! > target[i]!;
+  }
+  return true;
+}
+
+/**
+ * AGY >= 1.5.22 provides a dedicated `agy usage --json` subcommand that queries
+ * account quota without creating a conversation while still honoring pre-subcommand
+ * `--log-file` and `HOME` / `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` isolation.
+ */
+export function buildAntigravityQuotaArgs(logPath: string, cliVersion?: string): string[] {
+  if (isAntigravityVersionAtLeast(cliVersion, AGY_USAGE_SUBCOMMAND_MIN_VERSION)) {
+    return ["--log-file", logPath, "usage", "--json"];
+  }
+  return ["-p", "/usage", "--output-format", "json", "--print-timeout", "30s", "--sandbox", "--log-file", logPath];
+}
 
 const ACCOUNT_ID = /^agy_[0-9a-f-]{36}$/u;
 const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
@@ -854,9 +889,12 @@ export class AntigravityAccounts {
       if (process.platform !== "win32") await fs.chmod(tokenPath, 0o600);
       await this.assertThreadReady(id, generation);
       const logPath = path.join(home, "usage.log");
-      const target = wrapForWindowsShellScript(executable, [
-        "-p", "/usage", "--output-format", "json", "--print-timeout", "30s", "--sandbox", "--log-file", logPath,
-      ]);
+      const versionProbe = await readCliVersionOutputAsync(executable).catch(() => undefined);
+      const cliVersion = versionProbe?.ok ? versionProbe.version : undefined;
+      const target = wrapForWindowsShellScript(
+        executable,
+        buildAntigravityQuotaArgs(logPath, cliVersion),
+      );
       let stdout: string;
       try {
         ({ stdout } = await execFileAsync(target.command, target.args, {

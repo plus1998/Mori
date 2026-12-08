@@ -376,6 +376,10 @@ export class McpHub {
           {
             name: "search_tools",
             description: `Search tools authorized for this Mori session. ${ECO_MCP_HUB_SEARCH_QUERY_DESCRIPTION}`,
+            // Antigravity CLI 1.5.26+ defaults client-configured ACP MCP servers to lazy loading
+            // via `call_mcp_tool`. Mark the Hub's two fixed entrypoints as always-loaded so AGY
+            // keeps exposing `mcp_mori_mcp_search_tools` / `mcp_mori_mcp_call_tool` eagerly.
+            _meta: { "antigravity/alwaysLoad": true },
             inputSchema: {
               type: "object",
               properties: {
@@ -388,6 +392,7 @@ export class McpHub {
           {
             name: "call_tool",
             description: "Call an authorized tool returned by search_tools.",
+            _meta: { "antigravity/alwaysLoad": true },
             inputSchema: {
               type: "object",
               required: ["name"],

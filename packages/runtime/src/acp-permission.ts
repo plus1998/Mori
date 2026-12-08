@@ -1,4 +1,5 @@
 import type {
+  AcpAutoReviewMeta,
   AcpPermissionOption,
   AcpPermissionOutcome,
   AcpPermissionRequest,
@@ -18,6 +19,41 @@ export function shouldHostAutoAllowAcpPermission(input: {
     return true;
   }
   return input.bashReviewMode === "allow_all";
+}
+
+export function parseAcpAutoReviewMeta(value: unknown): AcpAutoReviewMeta | undefined {
+  if (!isRecord(value)) return undefined;
+  const candidate = isRecord(value.antigravity) && isRecord(value.antigravity.autoReview)
+    ? value.antigravity.autoReview
+    : isRecord(value.autoReview)
+      ? value.autoReview
+      : undefined;
+  if (!candidate) return undefined;
+  const parsed: AcpAutoReviewMeta = { ...candidate };
+  if (typeof candidate.approved === "boolean") parsed.approved = candidate.approved;
+  if (typeof candidate.decision === "string" && candidate.decision.trim()) {
+    parsed.decision = candidate.decision.trim();
+  }
+  if (typeof candidate.trigger === "string" && candidate.trigger.trim()) {
+    parsed.trigger = candidate.trigger.trim();
+  }
+  if (typeof candidate.reason === "string" && candidate.reason.trim()) {
+    parsed.reason = candidate.reason.trim();
+  }
+  return parsed;
+}
+
+export function acpPermissionAutoReviewReason(request: AcpPermissionRequest): string | undefined {
+  const meta = request.autoReview;
+  if (!meta) return undefined;
+  const parts: string[] = [];
+  if (typeof meta.trigger === "string" && meta.trigger.trim()) {
+    parts.push(meta.trigger.trim());
+  }
+  if (typeof meta.reason === "string" && meta.reason.trim()) {
+    parts.push(meta.reason.trim());
+  }
+  return parts.length > 0 ? parts.join(": ") : undefined;
 }
 
 export function parseAcpPermissionRequest(params: unknown): AcpPermissionRequest | undefined {
@@ -51,10 +87,15 @@ export function parseAcpPermissionRequest(params: unknown): AcpPermissionRequest
     ...(isRecord(params.toolCall.rawInput) ? { rawInput: params.toolCall.rawInput } : {}),
     ...("locations" in params.toolCall ? { locations: params.toolCall.locations } : {}),
   };
+  const autoReview =
+    parseAcpAutoReviewMeta(params._meta) ??
+    parseAcpAutoReviewMeta(params.toolCall._meta) ??
+    parseAcpAutoReviewMeta(params);
   return {
     toolCall,
     options,
     ...(typeof params.sessionId === "string" ? { sessionId: params.sessionId } : {}),
+    ...(autoReview ? { autoReview } : {}),
   };
 }
 
