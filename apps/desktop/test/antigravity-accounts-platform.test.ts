@@ -27,6 +27,17 @@ test("native session deletion requires a full ID and never targets another login
       .rejects.toThrow("A full Antigravity session ID is required.");
     await expect(accounts.deleteSession(account.id, "old-generation", sessionId))
       .rejects.toThrow("previous Antigravity CLI sign-in");
+    // Storage cleanup may opt into retiring stale generation links without ever invoking `agy`
+    // against the active login profile (verified by the proxy resolver still throwing if called).
+    await expect(
+      accounts.deleteSessionsBatch(account.id, "old-generation", [sessionId], {
+        allowRetiredGeneration: true,
+      }),
+    ).resolves.toEqual({ deletedIds: [sessionId], skippedRetiredGeneration: true });
+    await fs.mkdir(path.join(root, account.id, "antigravity-cli", "brain", sessionId), {
+      recursive: true,
+    });
+    expect([...(await accounts.listNativeSessionIds(account.id))]).toEqual([sessionId]);
     await accounts.deleteAccount(account.id, async () => {});
     await expect(accounts.deleteSession(account.id, "new-generation", sessionId)).resolves.toBeUndefined();
   } finally {

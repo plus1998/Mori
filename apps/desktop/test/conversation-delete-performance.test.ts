@@ -94,6 +94,11 @@ test("deletion uses indexed lookups across conversations, including after upgrad
     expect(store.getThread("unrelated")).toBeDefined();
     expect(store.hasForkImageDependents("source")).toBe(false);
     expect(store.conversationV2().head("unrelated").lastSeq).toBe(1);
+
+    // Maintenance garbage pruning clears completed receipts and measures freelist safely.
+    const pruned = store.pruneMaintenanceGarbage({ keepRecentReceiptMs: 0 });
+    expect(pruned.deletedReceipts).toBeGreaterThanOrEqual(1);
+    expect(store.measureReclaimableBytes()).toBeGreaterThanOrEqual(0);
   } finally {
     db.close();
   }

@@ -95,6 +95,15 @@ export class AgentBrowserProcesses {
   beginShutdown(root: string): void {
     this.closingRoots.add(root);
   }
+
+  hasTrackedThread(threadId: string, sessionKey?: string): boolean {
+    for (const session of this.sessions.values()) {
+      if (session.threadId === threadId || (sessionKey && session.sessionKey === sessionKey)) {
+        return true;
+      }
+    }
+    return false;
+  }
   constructor(
     private readonly deps = {
       inspect: inspectProcesses,

@@ -555,8 +555,33 @@ export class AntigravityAccounts {
     return launch;
   }
 
-  async deleteSession(id: string, generation: string | undefined, sessionId: string): Promise<void> {
-    if (!SESSION_ID.test(sessionId)) throw new Error("A full Antigravity session ID is required.");
+  async deleteSession(
+    id: string,
+    generation: string | undefined,
+    sessionId: string,
+    options?: { allowRetiredGeneration?: boolean },
+  ): Promise<void> {
+    await this.deleteSessionsBatch(id, generation, [sessionId], options);
+  }
+
+  /**
+   * Batch-delete Antigravity CLI sessions for a single account/generation using
+   * `agy conversations clean --yes <id...>` in chunks instead of spawning one
+   * CLI process per conversation.
+   */
+  async deleteSessionsBatch(
+    id: string,
+    generation: string | undefined,
+    sessionIds: readonly string[],
+    options?: { allowRetiredGeneration?: boolean; chunkSize?: number },
+  ): Promise<{ deletedIds: string[]; skippedRetiredGeneration: boolean }> {
+    const uniqueIds = [...new Set(sessionIds.map((value) => value.trim()))];
+    if (uniqueIds.length === 0) {
+      return { deletedIds: [], skippedRetiredGeneration: false };
+    }
+    for (const sessionId of uniqueIds) {
+      if (!SESSION_ID.test(sessionId)) throw new Error("A full Antigravity session ID is required.");
+    }
     const dir = this.accountDir(id);
     if (this.accountMutationBusy(id)) {
       throw new Error("Wait for the Antigravity account operation to finish.");
@@ -568,13 +593,18 @@ export class AntigravityAccounts {
         throw error;
       });
       // Account deletion removes the entire native session store.
-      if (!account) return;
+      if (!account) return { deletedIds: uniqueIds, skippedRetiredGeneration: false };
       if (!account.isDirectory()) throw new Error("Antigravity account directory is invalid.");
       const currentGeneration = await fs.readFile(path.join(dir, PROFILE_READY), "utf8").catch((error: NodeJS.ErrnoException) => {
         if (error.code === "ENOENT") return undefined;
         throw error;
       });
       if (currentGeneration === undefined || currentGeneration !== (generation ?? "")) {
+        if (options?.allowRetiredGeneration) {
+          // Never invoke `agy` against a newer login generation; allow Mori to
+          // remove its stale thread metadata while keeping the active login isolated.
+          return { deletedIds: uniqueIds, skippedRetiredGeneration: true };
+        }
         throw new Error("This conversation belongs to a previous Antigravity CLI sign-in. Its native history cannot be deleted from the current account profile.");
       }
       const executable = await findAntigravityExecutableAsync();
@@ -584,35 +614,146 @@ export class AntigravityAccounts {
       if (profile.proxyMode === "manual" && !proxyEnv.HTTPS_PROXY) {
         throw new Error("Could not configure this Antigravity account’s manual proxy.");
       }
-      const target = wrapForWindowsShellScript(executable, [
-        "--gemini_dir", dir, "--app_data_dir", "antigravity-cli",
-        "conversations", "clean", "--yes", sessionId,
-      ]);
-      let output: string;
-      try {
-        const result = await execFileAsync(target.command, target.args, {
-          cwd: dir,
-          env: { ...this.processEnv(dir, proxyEnv), AGY_CLI_DISABLE_AUTO_UPDATE: "true" },
-          timeout: 15_000,
-          windowsHide: true,
-          ...(target.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
-          maxBuffer: 1024 * 1024,
-        });
-        output = result.stdout;
-      } catch (error) {
-        const failure = error as { code?: unknown; killed?: boolean; stderr?: string };
-        // An accepted delete can be replayed after the CLI already removed the session.
-        if (failure.code === 1 && failure.stderr?.trim() === `Error: conversation "${sessionId}" not found`) return;
-        if (failure.killed) throw new Error("Antigravity session deletion timed out.");
-        const exitCode = typeof failure.code === "number" ? ` (exit code ${failure.code})` : "";
-        throw new Error(`Antigravity CLI could not delete the session${exitCode}.`);
+      const env = { ...this.processEnv(dir, proxyEnv), AGY_CLI_DISABLE_AUTO_UPDATE: "true" };
+      const chunkSize = Math.max(1, Math.min(50, options?.chunkSize ?? 50));
+      const deletedIds: string[] = [];
+
+      // Partition into sessions visible on disk vs not visible on disk so a
+      // chunk of live sessions usually succeeds in a single `agy` invocation.
+      const onDisk = await this.listNativeSessionIds(id);
+      const orderedIds = onDisk.size > 0
+        ? [
+            ...uniqueIds.filter((sessionId) => onDisk.has(sessionId)),
+            ...uniqueIds.filter((sessionId) => !onDisk.has(sessionId)),
+          ]
+        : uniqueIds;
+
+      for (let offset = 0; offset < orderedIds.length; offset += chunkSize) {
+        let remaining = orderedIds.slice(offset, offset + chunkSize);
+        while (remaining.length > 0) {
+          const target = wrapForWindowsShellScript(executable, [
+            "--gemini_dir", dir, "--app_data_dir", "antigravity-cli",
+            "conversations", "clean", "--yes", ...remaining,
+          ]);
+          let output: string;
+          try {
+            const result = await execFileAsync(target.command, target.args, {
+              cwd: dir,
+              env,
+              timeout: Math.min(60_000, Math.max(15_000, remaining.length * 1000)),
+              windowsHide: true,
+              ...(target.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+              maxBuffer: 2 * 1024 * 1024,
+            });
+            output = result.stdout;
+          } catch (error) {
+            const failure = error as { code?: unknown; killed?: boolean; stderr?: string };
+            const notFoundMatch = failure.code === 1
+              ? /^Error: conversation "([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})" not found$/u.exec(
+                  failure.stderr?.trim() ?? "",
+                )
+              : null;
+            if (notFoundMatch && remaining.includes(notFoundMatch[1]!)) {
+              // An accepted delete can be replayed after the CLI already removed this session.
+              const missingId = notFoundMatch[1]!;
+              deletedIds.push(missingId);
+              remaining = remaining.filter((entry) => entry !== missingId);
+              continue;
+            }
+            if (failure.killed) throw new Error("Antigravity session deletion timed out.");
+            const exitCode = typeof failure.code === "number" ? ` (exit code ${failure.code})` : "";
+            throw new Error(`Antigravity CLI could not delete the session${exitCode}.`);
+          }
+          if (!/^Deleted [1-9]\d* conversation\(s\), reclaimed /mu.test(output)) {
+            throw new Error("Antigravity CLI did not confirm deletion. Close the session in Antigravity and retry.");
+          }
+          deletedIds.push(...remaining);
+          break;
+        }
       }
-      if (!/^Deleted [1-9]\d* conversation\(s\), reclaimed /mu.test(output)) {
-        throw new Error("Antigravity CLI did not confirm deletion. Close the session in Antigravity and retry.");
-      }
+      return { deletedIds, skippedRetiredGeneration: false };
     } finally {
       this.deletingSessions.delete(id);
     }
+  }
+
+  /** Scan native `antigravity-cli` session UUIDs on disk for an account. */
+  async listNativeSessionIds(id: string): Promise<Set<string>> {
+    const cliDir = path.join(this.accountDir(id), "antigravity-cli");
+    const ids = new Set<string>();
+    const brainEntries = await fs.readdir(path.join(cliDir, "brain"), { withFileTypes: true }).catch(
+      (error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return [];
+        throw error;
+      },
+    );
+    for (const entry of brainEntries) {
+      if (entry.isDirectory() && SESSION_ID.test(entry.name)) {
+        ids.add(entry.name);
+      }
+    }
+    const convEntries = await fs.readdir(path.join(cliDir, "conversations"), { withFileTypes: true }).catch(
+      (error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return [];
+        throw error;
+      },
+    );
+    for (const entry of convEntries) {
+      if (!entry.isFile()) continue;
+      const base = entry.name.replace(/\.[^.]+$/u, "");
+      if (SESSION_ID.test(base)) {
+        ids.add(base);
+      }
+    }
+    return ids;
+  }
+
+  /**
+   * Delete native Antigravity CLI sessions that are no longer linked to any
+   * Mori conversation, using `agy conversations clean --yes` per idle account.
+   */
+  async cleanOrphanSessions(
+    linkedSessionIdsByAccount: ReadonlyMap<string, ReadonlySet<string>>,
+    allLinkedSessionIds: ReadonlySet<string>,
+  ): Promise<{ deletedCount: number; errors: string[] }> {
+    let topEntries: string[];
+    try {
+      topEntries = await fs.readdir(this.root);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        return { deletedCount: 0, errors: [] };
+      }
+      throw error;
+    }
+
+    let deletedCount = 0;
+    const errors: string[] = [];
+    for (const accountId of topEntries) {
+      if (!isAntigravityAccountId(accountId) || this.isAccountBusy(accountId)) {
+        continue;
+      }
+      const dir = this.accountDir(accountId);
+      const currentGeneration = await fs.readFile(path.join(dir, PROFILE_READY), "utf8").catch(
+        (error: NodeJS.ErrnoException) => {
+          if (error.code === "ENOENT") return undefined;
+          throw error;
+        },
+      );
+      if (!currentGeneration) continue;
+      try {
+        const nativeIds = await this.listNativeSessionIds(accountId);
+        const keepForAccount = linkedSessionIdsByAccount.get(accountId);
+        const orphanIds = [...nativeIds].filter(
+          (sessionId) => !keepForAccount?.has(sessionId) && !allLinkedSessionIds.has(sessionId),
+        );
+        if (orphanIds.length === 0) continue;
+        const result = await this.deleteSessionsBatch(accountId, currentGeneration, orphanIds);
+        deletedCount += result.deletedIds.length;
+      } catch (error) {
+        errors.push(`${accountId}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    return { deletedCount, errors };
   }
 
   private quotaCacheFile(id: string, generation: string): string {

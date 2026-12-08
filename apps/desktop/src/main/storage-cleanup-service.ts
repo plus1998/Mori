@@ -46,7 +46,7 @@ export function createStorageCleanupService(publish: (progress: StorageCleanupPr
         status: "completed",
         result,
         deletedCount: result.deletedCount ?? current.deletedCount,
-        skippedCount: result.skippedThreadIds?.length ?? current.skippedCount,
+        skippedCount: result.skippedCount ?? result.skippedThreadIds?.length ?? current.skippedCount,
         failedCount: result.errors?.length ?? 0,
       });
       return result;

@@ -4424,6 +4424,27 @@ export class ConversationV2Store {
   }
 
   /**
+   * Delete native audit/facts rows when a conversation is explicitly deleted.
+   * Kept separate from `deleteConversationInCurrentTransaction` so maintenance
+   * V1->V2 rebuilds can still reconstruct from native facts.
+   */
+  deleteNativeFactsInCurrentTransaction(conversationId: string): void {
+    this.ensureInitialized();
+    this.db.prepare(`DELETE FROM conversation_native_facts_v2 WHERE conversation_id = ?`).run(conversationId);
+  }
+
+  pruneOrphanNativeFactsInCurrentTransaction(): number {
+    this.ensureInitialized();
+    const result = this.db
+      .prepare(
+        `DELETE FROM conversation_native_facts_v2
+          WHERE conversation_id NOT IN (SELECT id FROM threads)`,
+      )
+      .run() as { changes?: number };
+    return result.changes ?? 0;
+  }
+
+  /**
    * Preserve an already-written native V2 event before a maintenance rebuild.
    *
    * The canonical event log is intentionally rebuilt from the immutable V1 input,

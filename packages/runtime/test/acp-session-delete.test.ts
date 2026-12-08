@@ -13,6 +13,7 @@ import {
   acpSessionIdToDelete,
   agentSupportsSessionDelete,
   deleteCursorAcpSession,
+  deleteCursorAcpSessionsBatch,
   isAcpSessionDeleteMethodNotFound,
   removeCursorAcpSessionDir,
   resolveCursorAcpSessionDir,
@@ -208,5 +209,33 @@ test("deleteCursorAcpSession default spawn ENOENT falls back to disk without thr
     expect(unhandled).toEqual([]);
   } finally {
     process.off("unhandledRejection", onUnhandled);
+  }
+});
+
+test("deleteCursorAcpSessionsBatch probes once on fallback and deletes valid dirs while reporting invalid ids", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "eco-acp-batch-"));
+  const env = {
+    ...process.env,
+    HOME: root,
+    USERPROFILE: "",
+    CURSOR_AGENT_EXECUTABLE: path.join(root, "no-such-agent"),
+  };
+  const validIds = ["sess-a", "sess-b", "sess-c"];
+  for (const id of validIds) {
+    const dir = resolveCursorAcpSessionDir(id, env);
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, "meta.json"), id);
+  }
+  const logs: string[] = [];
+  const res = await deleteCursorAcpSessionsBatch({
+    sessionIds: [...validIds, "../escape"],
+    env,
+    log: (line) => logs.push(line),
+  });
+  expect(res.deletedIds.sort()).toEqual(validIds);
+  expect(res.errors["../escape"]).toBe(ACP_SESSION_ID_INVALID);
+  expect(logs).toEqual([ACP_SESSION_DELETE_FALLBACK_LOG]);
+  for (const id of validIds) {
+    expect(existsSync(resolveCursorAcpSessionDir(id, env))).toBe(false);
   }
 });

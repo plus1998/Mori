@@ -272,10 +272,16 @@ export class BrowserHost {
   }
 
   private async stopThreadAgentBrowserProcesses(threadId: string): Promise<void> {
+    const scope = this.scopes.get(threadId);
+    const sessionKey = browserAgentSessionKey(threadId);
+    const socketDir = path.join(resolveAgentBrowserSocketDir(), sessionKey);
+    if (!scope && !agentBrowserProcesses.hasTrackedThread(threadId, sessionKey) && !fs.existsSync(socketDir)) {
+      return;
+    }
     const processes = await this.getAgentBrowserProcesses([threadId]);
-    const ids = new Set([browserAgentSessionKey(threadId)]);
+    const ids = new Set([sessionKey]);
     for (const resource of processes) if (resource.threadId === threadId) ids.add(resource.id);
-    for (const browser of this.scopes.get(threadId)?.browsers.values() ?? []) {
+    for (const browser of scope?.browsers.values() ?? []) {
       ids.add(browserAgentSessionKey(`reference:${browser.id}`));
       ids.add(browserAgentSessionKey(`tab:${browser.id}`));
     }

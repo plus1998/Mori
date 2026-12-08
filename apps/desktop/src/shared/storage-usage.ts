@@ -1,14 +1,23 @@
 export type StorageCategoryId =
   | "database"
-  | "logs"
+  | "worktrees"
   | "claudeSessions"
   | "codexHome"
   | "piAgent"
   | "cursorSessions"
   | "antigravityData"
+  | "mediaAttachments"
+  | "imageLibrary"
+  | "browserCaches"
+  | "logs"
   | "otherUserData";
 
 export type StorageUnmeteredId = never;
+
+export interface StorageSubEntryUsage {
+  name: string;
+  bytes: number;
+}
 
 export interface StorageCategoryUsage {
   id: StorageCategoryId;
@@ -18,6 +27,11 @@ export interface StorageCategoryUsage {
   detail?: {
     threadCount?: number;
     fileCount?: number;
+    reclaimableBytes?: number;
+    worktreeCount?: number;
+    trashedCount?: number;
+    trashedBytes?: number;
+    topEntries?: StorageSubEntryUsage[];
   };
 }
 
@@ -37,11 +51,17 @@ export type StorageCleanupOlderThanUnit = "hours" | "days";
 export type StorageCleanupAction =
   | "clearLogs"
   | "clearCodexHomeCaches"
+  | "clearCodexSessions"
   | "clearClaudeSessions"
   | "clearPiAgent"
   | "clearCursorSessions"
   | "clearAntigravityCaches"
+  | "clearAntigravityOrphanSessions"
   | "clearAntigravitySessions"
+  | "clearMediaAttachments"
+  | "purgeImageLibraryTrash"
+  | "clearBrowserCaches"
+  | "clearOrphanWorktrees"
   | "clearOldConversations"
   | "clearAllConversations"
   | "vacuumDatabase";
@@ -59,11 +79,13 @@ export interface StorageCleanupRequest {
     /** For clearOldConversations: hours or days. Required with olderThanValue. */
     olderThanUnit?: StorageCleanupOlderThanUnit;
     /**
-     * For clearClaudeSessions: remove only Eco worktree project dirs with no active Eco session.
+     * For clearClaudeSessions: remove only Eco worktree project dirs with no active Eco session and orphan file-history.
+     * For clearCodexSessions: remove only rollout files not linked to any live Eco conversation.
      * For clearPiAgent orphansOnly: remove pi-agent/<threadId> dirs with no matching Eco thread.
      * Full clearPiAgent also deletes Eco threads whose coreKind is pi.
      * For clearCursorSessions orphansOnly: remove ~/.cursor/acp-sessions/<sessionId> dirs not linked to any Eco thread.
      * Full clearCursorSessions also deletes Eco Cursor ACP threads and wipes remaining session dirs.
+     * For clearMediaAttachments: true cleans orphan/expired caches only; false also wipes temporary screenshots/uploads/selections.
      */
     orphansOnly?: boolean;
   };
@@ -73,6 +95,7 @@ export interface StorageCleanupResult {
   ok: boolean;
   freedBytes?: number;
   deletedCount?: number;
+  skippedCount?: number;
   skippedThreadIds?: string[];
   errors?: string[];
   message?: string;
@@ -82,7 +105,7 @@ export interface StorageCleanupResult {
 export interface StorageCleanupProgress {
   request: StorageCleanupRequest;
   status: "running" | "completed";
-  phase: "preparing" | "conversations" | "files";
+  phase: "preparing" | "conversations" | "files" | "compacting";
   processedCount: number;
   totalCount: number;
   deletedCount: number;

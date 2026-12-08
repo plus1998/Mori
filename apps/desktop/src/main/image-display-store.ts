@@ -174,6 +174,50 @@ export class ImageDisplayStore {
     return artifact;
   }
 
+  async deleteThreadArtifacts(threadId: string): Promise<number> {
+    const id = threadId.trim();
+    if (!id) return 0;
+    const rows = this.db
+      .prepare("SELECT id, file_path FROM image_display_artifacts WHERE thread_id = ?")
+      .all(id) as unknown as Array<{ id: string; file_path: string }>;
+    for (const row of rows) {
+      this.thumbnailCache.delete(row.id);
+      if (row.file_path) {
+        await fs.rm(row.file_path, { force: true }).catch(() => {});
+      }
+    }
+    const threadDir = path.join(this.rootDir, encodeURIComponent(id));
+    await fs.rm(threadDir, { recursive: true, force: true }).catch(() => {});
+    const res = this.db.prepare("DELETE FROM image_display_artifacts WHERE thread_id = ?").run(id) as {
+      changes?: number;
+    };
+    return res.changes ?? rows.length;
+  }
+
+  async pruneOrphanArtifacts(activeThreadIds: ReadonlySet<string>): Promise<number> {
+    const rows = this.db
+      .prepare("SELECT id, thread_id, file_path FROM image_display_artifacts")
+      .all() as unknown as Array<{ id: string; thread_id: string; file_path: string }>;
+    let deleted = 0;
+    const orphanThreadIds = new Set<string>();
+    for (const row of rows) {
+      if (row.thread_id.startsWith("personal:") || activeThreadIds.has(row.thread_id)) {
+        continue;
+      }
+      this.thumbnailCache.delete(row.id);
+      if (row.file_path) {
+        await fs.rm(row.file_path, { force: true }).catch(() => {});
+      }
+      this.db.prepare("DELETE FROM image_display_artifacts WHERE id = ?").run(row.id);
+      orphanThreadIds.add(row.thread_id);
+      deleted += 1;
+    }
+    for (const threadId of orphanThreadIds) {
+      await fs.rm(path.join(this.rootDir, encodeURIComponent(threadId)), { recursive: true, force: true }).catch(() => {});
+    }
+    return deleted;
+  }
+
   getLatestArtifact(threadId: string): ImageDisplayArtifact | undefined {
     return this.listArtifacts(threadId)[0];
   }

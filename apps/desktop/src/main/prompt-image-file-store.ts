@@ -58,6 +58,11 @@ export function collectPromptImageContentRefs(
 
 export class PromptImageFileStore {
   private readonly rootDir: string;
+  private inFlightSweep: Promise<PromptImageObjectGcResult> | null = null;
+  private pendingSweepInput: {
+    resolveReferencedContentRefs: () => Iterable<string> | Promise<Iterable<string>>;
+    minAgeMs?: number;
+  } | null = null;
 
   constructor(userDataDir: string, options?: { rootDir?: string }) {
     this.rootDir = path.resolve(options?.rootDir ?? path.join(userDataDir, STORE_DIR_NAME));
@@ -295,6 +300,39 @@ export class PromptImageFileStore {
    * payload and is the expensive half of the sweep — is called only when such
    * an object exists. Callers use dryRun for maintenance previews.
    */
+  /**
+   * Coalesce concurrent background GC sweeps so bulk thread deletions never pile
+   * up dozens of overlapping full-table SQLite scans on the main thread.
+   */
+  scheduleSweepUnreferencedContentObjects(input: {
+    resolveReferencedContentRefs: () => Iterable<string> | Promise<Iterable<string>>;
+    minAgeMs?: number;
+  }): Promise<PromptImageObjectGcResult> {
+    if (this.inFlightSweep) {
+      this.pendingSweepInput = input;
+      return this.inFlightSweep;
+    }
+    const run = async (): Promise<PromptImageObjectGcResult> => {
+      let currentInput = input;
+      let latest!: PromptImageObjectGcResult;
+      while (true) {
+        this.pendingSweepInput = null;
+        latest = await this.sweepUnreferencedContentObjects(currentInput);
+        if (!this.pendingSweepInput) {
+          return latest;
+        }
+        currentInput = this.pendingSweepInput;
+      }
+    };
+    const promise = run().finally(() => {
+      if (this.inFlightSweep === promise) {
+        this.inFlightSweep = null;
+      }
+    });
+    this.inFlightSweep = promise;
+    return promise;
+  }
+
   async sweepUnreferencedContentObjects(input: {
     resolveReferencedContentRefs: () => Iterable<string> | Promise<Iterable<string>>;
     minAgeMs?: number;

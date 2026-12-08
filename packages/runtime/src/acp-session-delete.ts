@@ -192,3 +192,142 @@ export async function deleteCursorAcpSession(input: {
   log(ACP_SESSION_DELETE_FALLBACK_LOG);
   await removeDir(input.sessionId);
 }
+
+export interface BatchCursorSessionDeleteResult {
+  deletedIds: string[];
+  errors: Record<string, string>;
+}
+
+/**
+ * Delete multiple Cursor ACP sessions while reusing a single ACP process probe
+ * and JSON-RPC connection instead of spawning one CLI process per conversation.
+ */
+export async function deleteCursorAcpSessionsBatch(input: {
+  sessionIds: readonly string[];
+  env?: NodeJS.ProcessEnv;
+  removeLocalSessionDir?: (sessionId: string) => Promise<void>;
+  log?: (line: string) => void;
+  concurrency?: number;
+}): Promise<BatchCursorSessionDeleteResult> {
+  const uniqueIds = [...new Set(input.sessionIds.map((id) => id.trim()).filter(Boolean))];
+  const deletedIds: string[] = [];
+  const errors: Record<string, string> = {};
+  if (uniqueIds.length === 0) {
+    return { deletedIds, errors };
+  }
+
+  const env = input.env;
+  const removeDir = input.removeLocalSessionDir ?? ((id) => removeCursorAcpSessionDir(id, env));
+  const log = input.log ?? ((line) => process.stderr.write(`[eco] ${line}\n`));
+  const validIds: string[] = [];
+  for (const id of uniqueIds) {
+    try {
+      resolveCursorAcpSessionDir(id, env);
+      validIds.push(id);
+    } catch (error) {
+      errors[id] = error instanceof Error ? error.message : String(error);
+    }
+  }
+  if (validIds.length === 0) {
+    return { deletedIds, errors };
+  }
+
+  // Probe protocol capability once with a single ACP process.
+  const child = spawnCursorAcpProcess({ ...(env ? { env } : {}) });
+  const spawnFailure = cursorAcpSpawnError(child);
+  let peer: AcpJsonRpcPeer | undefined;
+  let readlineClosed = false;
+  let protocolSupported = false;
+  let fallbackIds: string[] = [];
+
+  try {
+    if (!child.stdin || !child.stdout) {
+      throw new Error("ACP process requires piped stdin/stdout");
+    }
+    const rl = createInterface({ input: child.stdout, crlfDelay: Infinity });
+    peer = new AcpJsonRpcPeer({
+      write: (line) => {
+        child.stdin!.write(line);
+      },
+      onLine: (cb) => {
+        rl.on("line", cb);
+      },
+    });
+    const closeRl = () => {
+      if (readlineClosed) return;
+      readlineClosed = true;
+      rl.close();
+    };
+    child.once("exit", () => {
+      peer?.dispose();
+      closeRl();
+    });
+    const client = new AcpClient({
+      peer,
+      clientInfo: { name: "eco", version: "0.0.0" },
+    });
+    const handshake = (async () => {
+      const init = await client.initialize();
+      client.confInitialized();
+      return init;
+    })();
+    handshake.catch(() => {});
+    const init = await Promise.race([handshake, spawnFailure]);
+    protocolSupported = agentSupportsSessionDelete(init);
+    if (!protocolSupported) {
+      fallbackIds = [...validIds];
+    } else {
+      for (let index = 0; index < validIds.length; index += 1) {
+        const sessionId = validIds[index]!;
+        try {
+          await client.deleteSession({ sessionId });
+          deletedIds.push(sessionId);
+        } catch (error) {
+          if (isAcpSessionDeleteMethodNotFound(error)) {
+            fallbackIds = validIds.slice(index);
+            break;
+          }
+          const message = error instanceof Error ? error.message : String(error);
+          errors[sessionId] = `${ACP_SESSION_DELETE_FAILED_PREFIX}${message}`;
+        }
+      }
+    }
+  } catch (error) {
+    if (isAcpSessionDeleteMethodNotFound(error) || !protocolSupported) {
+      fallbackIds = [...validIds];
+    } else {
+      const message = error instanceof Error ? error.message : String(error);
+      for (const id of validIds) {
+        if (!deletedIds.includes(id) && !(id in errors)) {
+          errors[id] = message.startsWith(ACP_SESSION_DELETE_FAILED_PREFIX)
+            ? message
+            : `${ACP_SESSION_DELETE_FAILED_PREFIX}${message}`;
+        }
+      }
+    }
+  } finally {
+    peer?.dispose();
+    killChildProcessTree(child);
+  }
+
+  if (fallbackIds.length > 0) {
+    log(ACP_SESSION_DELETE_FALLBACK_LOG);
+    const maxConcurrency = Math.max(1, Math.min(16, input.concurrency ?? 8));
+    let cursor = 0;
+    const workers = Array.from({ length: Math.min(maxConcurrency, fallbackIds.length) }, async () => {
+      while (cursor < fallbackIds.length) {
+        const id = fallbackIds[cursor]!;
+        cursor += 1;
+        try {
+          await removeDir(id);
+          deletedIds.push(id);
+        } catch (error) {
+          errors[id] = error instanceof Error ? error.message : String(error);
+        }
+      }
+    });
+    await Promise.all(workers);
+  }
+
+  return { deletedIds, errors };
+}

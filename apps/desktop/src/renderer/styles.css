@@ -25738,6 +25738,7 @@ html[data-platform="win32"][data-windows-backdrop="win11"] .settings-nav {
 .storage-panel {
   --storage-spring: cubic-bezier(0.32, 0.72, 0, 1);
   --storage-tone-database: #3b82f6;
+  --storage-tone-worktrees: #059669;
   --storage-tone-logs: #64748b;
   --storage-tone-claude: #ea580c;
   --storage-tone-checkpoints: #0d9488;
@@ -25745,12 +25746,18 @@ html[data-platform="win32"][data-windows-backdrop="win11"] .settings-nav {
   --storage-tone-pi: #0284c7;
   --storage-tone-cursor: #10b981;
   --storage-tone-antigravity: #6366f1;
+  --storage-tone-media: #db2777;
+  --storage-tone-image-library: #f59e0b;
+  --storage-tone-browser: #0ea5e9;
   --storage-tone-other: #8b5cf6;
   max-width: 560px;
 }
 
 .storage-tone-database {
   --storage-tone: var(--storage-tone-database);
+}
+.storage-tone-worktrees {
+  --storage-tone: var(--storage-tone-worktrees);
 }
 .storage-tone-logs {
   --storage-tone: var(--storage-tone-logs);
@@ -25772,6 +25779,15 @@ html[data-platform="win32"][data-windows-backdrop="win11"] .settings-nav {
 }
 .storage-tone-antigravity {
   --storage-tone: var(--storage-tone-antigravity);
+}
+.storage-tone-media {
+  --storage-tone: var(--storage-tone-media);
+}
+.storage-tone-image-library {
+  --storage-tone: var(--storage-tone-image-library);
+}
+.storage-tone-browser {
+  --storage-tone: var(--storage-tone-browser);
 }
 .storage-tone-other {
   --storage-tone: var(--storage-tone-other);

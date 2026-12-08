@@ -173,12 +173,16 @@
 .storage-panel {
   /* Color distinguishes the storage segments; controls and icons stay neutral. */
   --storage-tone-database: #7c8fa8;
+  --storage-tone-worktrees: #7a9a8b;
   --storage-tone-logs: #9aa1aa;
   --storage-tone-claude: #bd9981;
   --storage-tone-codex: #9b9874;
   --storage-tone-pi: #7e9e99;
   --storage-tone-cursor: #84a59d;
   --storage-tone-antigravity: #8b8eb8;
+  --storage-tone-media: #b28c9c;
+  --storage-tone-image-library: #b89872;
+  --storage-tone-browser: #7d96ad;
   --storage-tone-other: #a095b1;
 
   & .storage-icon-button {

@@ -3485,6 +3485,8 @@ export class ConversationStore {
         }
       }
       this.v2.deleteConversationInCurrentTransaction(id);
+      this.v2.deleteNativeFactsInCurrentTransaction(id);
+      this.deleteAuxiliaryThreadRowsInCurrentTransaction(id);
       this.db.prepare(`DELETE FROM threads WHERE id = ?`).run(id);
       this.planExecutions.threadDeleted(id);
       this.db.exec("COMMIT");
@@ -3670,6 +3672,8 @@ export class ConversationStore {
         }
       }
       this.v2.deleteConversationInCurrentTransaction(receipt.threadId);
+      this.v2.deleteNativeFactsInCurrentTransaction(receipt.threadId);
+      this.deleteAuxiliaryThreadRowsInCurrentTransaction(receipt.threadId);
       this.db.prepare(`DELETE FROM threads WHERE id = ?`).run(receipt.threadId);
       this.planExecutions.threadDeleted(receipt.threadId);
       const changed = this.db
@@ -9291,6 +9295,93 @@ export class ConversationStore {
           }
         : {}),
     };
+  }
+
+  private deleteAuxiliaryThreadRowsInCurrentTransaction(threadId: string): void {
+    if (this.tableExists("eco_thread_codex_map")) {
+      this.db.prepare(`DELETE FROM eco_thread_codex_map WHERE eco_thread_id = ?`).run(threadId);
+    }
+    if (this.tableExists("codex_thread_attribution")) {
+      this.db.prepare(`DELETE FROM codex_thread_attribution WHERE parent_thread_id = ?`).run(threadId);
+    }
+    if (this.tableExists("tts_artifacts")) {
+      this.db.prepare(`DELETE FROM tts_artifacts WHERE thread_id = ?`).run(threadId);
+    }
+    if (this.tableExists("image_display_artifacts")) {
+      this.db.prepare(`DELETE FROM image_display_artifacts WHERE thread_id = ?`).run(threadId);
+    }
+  }
+
+  /** Estimate reclaimable bytes currently held on the SQLite freelist. */
+  measureReclaimableBytes(): number {
+    const freelist = this.db.prepare(`PRAGMA freelist_count;`).get() as { freelist_count?: number } | undefined;
+    const pageSize = this.db.prepare(`PRAGMA page_size;`).get() as { page_size?: number } | undefined;
+    const pages = Number(freelist?.freelist_count ?? 0);
+    const bytesPerPage = Number(pageSize?.page_size ?? 0);
+    return Number.isFinite(pages) && Number.isFinite(bytesPerPage) && pages > 0 && bytesPerPage > 0
+      ? pages * bytesPerPage
+      : 0;
+  }
+
+  /**
+   * Prune completed storage-cleanup receipts and orphan rows left behind by
+   * historical deletions before reclaiming pages with VACUUM.
+   */
+  pruneMaintenanceGarbage(options?: { keepRecentReceiptMs?: number }): {
+    deletedReceipts: number;
+    deletedOrphanRows: number;
+  } {
+    const keepRecentMs = Math.max(0, options?.keepRecentReceiptMs ?? 24 * 60 * 60 * 1000);
+    const cutoffIso = new Date(Date.now() - keepRecentMs).toISOString();
+    let deletedReceipts = 0;
+    let deletedOrphanRows = 0;
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      if (this.tableExists("thread_delete_receipts_v2")) {
+        const res = this.db
+          .prepare(
+            `DELETE FROM thread_delete_receipts_v2
+              WHERE status = 'completed'
+                AND (principal_id = 'desktop-storage-cleanup' OR updated_at < ?)`,
+          )
+          .run(cutoffIso) as { changes?: number };
+        deletedReceipts += res.changes ?? 0;
+      }
+      deletedOrphanRows += this.v2.pruneOrphanNativeFactsInCurrentTransaction();
+      if (this.tableExists("eco_thread_codex_map")) {
+        const res = this.db
+          .prepare(`DELETE FROM eco_thread_codex_map WHERE eco_thread_id NOT IN (SELECT id FROM threads)`)
+          .run() as { changes?: number };
+        deletedOrphanRows += res.changes ?? 0;
+      }
+      if (this.tableExists("codex_thread_attribution")) {
+        const res = this.db
+          .prepare(`DELETE FROM codex_thread_attribution WHERE parent_thread_id NOT IN (SELECT id FROM threads)`)
+          .run() as { changes?: number };
+        deletedOrphanRows += res.changes ?? 0;
+      }
+      if (this.tableExists("tts_artifacts")) {
+        const res = this.db
+          .prepare(`DELETE FROM tts_artifacts WHERE thread_id NOT IN (SELECT id FROM threads)`)
+          .run() as { changes?: number };
+        deletedOrphanRows += res.changes ?? 0;
+      }
+      if (this.tableExists("image_display_artifacts")) {
+        const res = this.db
+          .prepare(
+            `DELETE FROM image_display_artifacts
+              WHERE thread_id NOT LIKE 'personal:%'
+                AND thread_id NOT IN (SELECT id FROM threads)`,
+          )
+          .run() as { changes?: number };
+        deletedOrphanRows += res.changes ?? 0;
+      }
+      this.db.exec("COMMIT");
+    } catch (error) {
+      rollbackConversationTransaction(this.db);
+      throw error;
+    }
+    return { deletedReceipts, deletedOrphanRows };
   }
 
   /** Compact free pages after bulk deletes. */

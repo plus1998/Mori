@@ -82,16 +82,41 @@
   background: transparent;
 }
 
+.cs-selfhost-picker > .settings-modal-header,
+.cs-selfhost-picker > .settings-modal-footer {
+  flex-shrink: 0;
+}
+
 .cs-selfhost-picker-body {
   display: flex;
+  flex: 1 1 auto;
   flex-direction: column;
   gap: 20px;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .cs-selfhost-picker .ssh-bookmarks-panel {
+  flex: 1 1 auto;
+  height: auto;
   min-height: 0;
   padding: 0;
-  overflow: visible;
+  overflow: hidden;
+}
+
+.cs-selfhost-picker .ssh-bookmarks-panel-error,
+.cs-selfhost-picker .ssh-bookmarks-row,
+.cs-selfhost-picker-hint,
+.cs-selfhost-error {
+  flex-shrink: 0;
+}
+
+.cs-selfhost-picker .ssh-bookmarks-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--workspace-panel-scrollbar-thumb) transparent;
 }
 
 .cs-selfhost-picker .ssh-bookmarks-add-btn {
@@ -141,5 +166,21 @@
 
   .cs-selfhost-open {
     margin-left: 52px;
+  }
+}
+
+@media (max-height: 480px) {
+  .cs-selfhost-picker-body {
+    overflow: auto;
+  }
+
+  .cs-selfhost-picker .ssh-bookmarks-panel {
+    flex: 0 0 auto;
+    overflow: visible;
+  }
+
+  .cs-selfhost-picker .ssh-bookmarks-list {
+    flex: 0 0 auto;
+    overflow-y: visible;
   }
 }

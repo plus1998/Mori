@@ -3790,11 +3790,17 @@ export function isStorageCleanupRequest(
   if (
     action !== "clearLogs" &&
     action !== "clearCodexHomeCaches" &&
+    action !== "clearCodexSessions" &&
     action !== "clearClaudeSessions" &&
     action !== "clearPiAgent" &&
     action !== "clearCursorSessions" &&
     action !== "clearAntigravityCaches" &&
+    action !== "clearAntigravityOrphanSessions" &&
     action !== "clearAntigravitySessions" &&
+    action !== "clearMediaAttachments" &&
+    action !== "purgeImageLibraryTrash" &&
+    action !== "clearBrowserCaches" &&
+    action !== "clearOrphanWorktrees" &&
     action !== "clearOldConversations" &&
     action !== "clearAllConversations" &&
     action !== "vacuumDatabase"

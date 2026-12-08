@@ -115,6 +115,7 @@ import {
   createAskUserQuestionHandler,
   defaultSubagentAvailability,
   deleteCursorAcpSession,
+  deleteCursorAcpSessionsBatch,
   removeCursorAcpSessionDir,
   type EcoAgentRuntimeConfig,
   type EcoPlanningContext,
@@ -1078,8 +1079,9 @@ import { linkAgentsSkillsToClaude } from "./skills-symlink";
 import { uninstallDiscoveredSkill } from "./skills-uninstall";
 import { createSshBookmarkStore, type SshBookmarkStore } from "./ssh-bookmark-store";
 import { connectSshBookmark, type SshConnectSecrets } from "./ssh-connect";
+import type { ThreadDeleteOptions } from "./storage-cleanup";
 import { createStorageCleanupService } from "./storage-cleanup-service";
-import { buildStorageUsageSnapshot } from "./storage-inventory";
+import { buildStorageUsageSnapshot, measurePathBytes } from "./storage-inventory";
 import { SubagentConcurrencyGate } from "./subagent-concurrency-gate";
 import {
   clearThreadSubagentLaunchRegistry,
@@ -1808,6 +1810,7 @@ function getConversationForkCommands(): ConversationForkCommands {
   }));
 }
 let executeThreadDeleteCommand: ReturnType<typeof createThreadDeleteCommandCoordinator>;
+const pendingThreadDeleteOptions = new Map<string, ThreadDeleteOptions>();
 let codexThreadMap: CodexThreadMap;
 let workflowSettingsStore: WorkflowSettingsStore;
 const antigravityAccounts: AntigravityAccounts = new AntigravityAccounts(
@@ -2996,20 +2999,23 @@ app
     logStartupStage("conversation-reconciliation.completed");
     executeThreadDeleteCommand = createThreadDeleteCommandCoordinator({
       conversationStore,
-      cleanupExternalState: cleanupThreadExternalState,
+      cleanupExternalState: (threadId) =>
+        cleanupThreadExternalState(threadId, pendingThreadDeleteOptions.get(threadId)),
       onDeleted: ({ threadId, workspacePath }) => {
+        const options = pendingThreadDeleteOptions.get(threadId);
         schedulingService?.threadDeleted(threadId);
         clearThreadRuntimeMemory(threadId);
-        // The thread's V2 records (and therefore its image content references)
-        // have been deleted by the coordinator. Reclaim unreferenced shared
-        // image objects now instead of waiting for the next app launch.
-        void promptImageFileStore
-          .sweepUnreferencedContentObjects({
-            resolveReferencedContentRefs: () => conversationStore.listReferencedPromptImageContentRefs(),
-          })
-          .catch((error) => {
-            process.stderr.write(`[eco] prompt image cleanup after thread deletion failed: ${errorMessage(error)}\n`);
-          });
+        if (!options?.deferPostDeleteHousekeeping) {
+          // Coalesce prompt-image CAS GC so rapid or bulk deletions never pile up
+          // overlapping full-table SQLite scans on the main thread.
+          void promptImageFileStore
+            .scheduleSweepUnreferencedContentObjects({
+              resolveReferencedContentRefs: () => conversationStore.listReferencedPromptImageContentRefs(),
+            })
+            .catch((error) => {
+              process.stderr.write(`[eco] prompt image cleanup after thread deletion failed: ${errorMessage(error)}\n`);
+            });
+        }
         void requireBrowserHost().disposeThreadScope(threadId).catch((error) => {
           console.error("[browser] Deleted conversation cleanup failed", error);
         });
@@ -11729,12 +11735,22 @@ async function registerIpcHandlers(): Promise<void> {
 
   registerDesktopCommand(IPC_CHANNELS.storageGetUsage, async () => {
     const userDataDir = app.getPath("userData");
+    const worktreesDir = worktreeSettingsStore.resolvedRootPath();
+    const activeWorktreeCount = conversationStore
+      .listWorktrees()
+      .filter((record) => record.state !== "removed").length;
     return buildStorageUsageSnapshot({
       paths: {
         userDataDir,
         databasePath: path.join(userDataDir, "eco-coding.sqlite"),
+        appLogsDir: app.getPath("logs"),
+        worktreesDir,
+        imageLibraryDir: path.join(userDataDir, "image-library"),
       },
       threadCount: conversationStore.listThreads().length,
+      databaseReclaimableBytes: conversationStore.measureReclaimableBytes(),
+      worktreeCount: activeWorktreeCount,
+      imageLibraryTrash: imageLibraryStore.trashSummary(),
     });
   });
 
@@ -11749,60 +11765,264 @@ async function registerIpcHandlers(): Promise<void> {
       throw new Error("Invalid storage cleanup request.");
     }
     const userDataDir = app.getPath("userData");
+    const worktreesDir = worktreeSettingsStore.resolvedRootPath();
     return storageCleanupService.run(
       {
         userDataDir,
         databasePath: path.join(userDataDir, "eco-coding.sqlite"),
+        appLogsDir: app.getPath("logs"),
+        worktreesDir,
         conversationStore,
         isAntigravityAccountBusy: (accountId) => antigravityAccounts.isAccountBusy(accountId),
         hasActiveAntigravityAccountMutations: () => antigravityAccounts.hasActiveAccountMutations(),
         onAntigravityAccountCachesCleared: (accountId) => antigravityAccounts.clearAccountCaches(accountId),
-        deleteThreadWithExternalState: async (threadId) => {
-          // A stale thread row can survive after its V2 stream was removed.
-          // The normal delete command intentionally requires a V2 head for
-          // optimistic concurrency, but cleanup must also be able to remove
-          // these unreopenable rows.
-          if (!conversationStore.conversationV2().hasConversation(threadId)) {
-            const migrator = conversationStore.conversationV2LegacyMigrator();
-            if (migrator.hasLegacySourceData(threadId)) {
-              // Preserve V1 data until it has either been migrated or
-              // explicitly reported as invalid. A missing V2 row alone is
-              // never sufficient evidence that the conversation is safe to
-              // delete.
-              migrator.migrate(threadId);
-              const head = conversationStore.conversationV2().head(threadId);
-              await executeThreadDeleteCommand({
-                principalId: "desktop-storage-cleanup",
-                clientCommandId: `thread_delete_${stableHash({
+        cleanAntigravityOrphanSessions: (linkedByAccount, allLinked) =>
+          antigravityAccounts.cleanOrphanSessions(linkedByAccount, allLinked),
+        listLinkedCodexThreadIds: () => {
+          const linked = new Set<string>();
+          for (const thread of conversationStore.listThreads()) {
+            const mapped = codexThreadMap.getCodexThreadId(thread.id);
+            if (mapped) linked.add(mapped);
+            const coreSession = conversationStore.getThreadCoreSession(thread.id);
+            if (coreSession?.coreKind === "codex" && coreSession.externalSessionId.trim()) {
+              linked.add(coreSession.externalSessionId.trim());
+            }
+          }
+          return linked;
+        },
+        sweepPromptImages: async (options) =>
+          options?.minAgeMs !== undefined
+            ? promptImageFileStore.sweepUnreferencedContentObjects({
+                resolveReferencedContentRefs: () => conversationStore.listReferencedPromptImageContentRefs(),
+                minAgeMs: options.minAgeMs,
+              })
+            : promptImageFileStore.scheduleSweepUnreferencedContentObjects({
+                resolveReferencedContentRefs: () => conversationStore.listReferencedPromptImageContentRefs(),
+              }),
+        pruneOrphanImageDisplayArtifacts: (activeThreadIds) =>
+          imageDisplayStore.pruneOrphanArtifacts(activeThreadIds),
+        purgeImageLibraryTrash: async () => {
+          const result = await imageLibraryStore.purgeAllTrash();
+          if (result.succeededIds.length > 0) {
+            notifyImageLibraryChanged();
+          }
+          return {
+            deletedCount: result.succeededIds.length,
+            freedBytes: result.freedBytes,
+            errors: result.errors.map((entry) => `${entry.id}: ${entry.message}`),
+          };
+        },
+        clearOrphanWorktrees: async () => {
+          const beforeBytes = (await measurePathBytes(worktreesDir)).bytes;
+          const managed = await threadWorktrees.listManaged();
+          let deletedCount = 0;
+          let skippedCount = 0;
+          const errors: string[] = [];
+          for (const item of managed) {
+            if (item.threadExists) continue;
+            if (item.busy || !item.canClean) {
+              skippedCount += 1;
+              continue;
+            }
+            try {
+              await threadWorktrees.cleanupManaged({
+                threadId: item.record.threadId,
+                worktreeId: item.record.id,
+                ...(item.branchCommit !== undefined ? { expectedBranchCommit: item.branchCommit } : {}),
+                ...(item.targetCommit !== undefined ? { expectedTargetCommit: item.targetCommit } : {}),
+              });
+              deletedCount += 1;
+            } catch (error) {
+              errors.push(`${item.record.worktreePath}: ${errorMessage(error)}`);
+            }
+          }
+          const afterBytes = (await measurePathBytes(worktreesDir)).bytes;
+          return {
+            deletedCount,
+            skippedCount,
+            freedBytes: Math.max(0, beforeBytes - afterBytes),
+            errors,
+          };
+        },
+        prepareBatchDeleteThreads: async (candidates) => {
+          const predeletedAntigravityThreadIds = new Set<string>();
+          const predeletedCursorThreadIds = new Set<string>();
+          const failedThreadErrors = new Map<string, string>();
+
+          // 1. Group Antigravity sessions by (accountId, generation) so each group
+          // runs `agy conversations clean --yes <id...>` in batches of 50.
+          const agyGroups = new Map<
+            string,
+            {
+              accountId: string;
+              generation: string | undefined;
+              entries: Array<{ threadId: string; sessionId: string }>;
+            }
+          >();
+          // 2. Group Cursor ACP sessions so we probe the ACP process at most once per credential.
+          const cursorExpired: Array<{ threadId: string; sessionId: string }> = [];
+          const cursorProtocolGroups = new Map<
+            string,
+            {
+              env: NodeJS.ProcessEnv;
+              entries: Array<{ threadId: string; sessionId: string }>;
+            }
+          >();
+
+          for (const candidate of candidates) {
+            const thread = conversationStore.getThread(candidate.id);
+            if (!thread) continue;
+            const acpSessionId = acpSessionIdToDelete(conversationStore.getThreadCoreSession(thread.id));
+            if (!acpSessionId) continue;
+
+            if (thread.acpAgentId === "antigravity") {
+              const accountId = thread.runtimeConfig?.antigravityAccountId ?? "";
+              const generation = thread.runtimeConfig?.antigravityLoginGeneration;
+              const groupKey = `${accountId}\u0000${generation ?? ""}`;
+              let group = agyGroups.get(groupKey);
+              if (!group) {
+                group = { accountId, generation, entries: [] };
+                agyGroups.set(groupKey, group);
+              }
+              group.entries.push({ threadId: thread.id, sessionId: acpSessionId });
+            } else {
+              const credential = cursorApiKeyStore.credentialForThread(thread.id, false);
+              if (credential?.kind === "oauth" && credential.expiresAt <= Date.now()) {
+                cursorExpired.push({ threadId: thread.id, sessionId: acpSessionId });
+              } else {
+                const envExtra = await cursorCredentialEnv(credential);
+                const credKey = stableHash(envExtra);
+                let group = cursorProtocolGroups.get(credKey);
+                if (!group) {
+                  group = { env: { ...process.env, ...envExtra }, entries: [] };
+                  cursorProtocolGroups.set(credKey, group);
+                }
+                group.entries.push({ threadId: thread.id, sessionId: acpSessionId });
+              }
+            }
+          }
+
+          for (const group of agyGroups.values()) {
+            for (const entry of group.entries) {
+              disposeAcpThread(entry.threadId);
+            }
+            try {
+              const res = await antigravityAccounts.deleteSessionsBatch(
+                group.accountId,
+                group.generation,
+                group.entries.map((entry) => entry.sessionId),
+                { allowRetiredGeneration: true },
+              );
+              const deletedSessionSet = new Set(res.deletedIds);
+              for (const entry of group.entries) {
+                if (deletedSessionSet.has(entry.sessionId)) {
+                  predeletedAntigravityThreadIds.add(entry.threadId);
+                }
+              }
+            } catch (error) {
+              const message = errorMessage(error);
+              for (const entry of group.entries) {
+                failedThreadErrors.set(entry.threadId, message);
+              }
+            }
+          }
+
+          if (cursorExpired.length > 0) {
+            await Promise.all(
+              cursorExpired.map(async (entry) => {
+                disposeAcpThread(entry.threadId);
+                try {
+                  await removeCursorAcpSessionDir(entry.sessionId);
+                  predeletedCursorThreadIds.add(entry.threadId);
+                } catch (error) {
+                  failedThreadErrors.set(entry.threadId, errorMessage(error));
+                }
+              }),
+            );
+          }
+
+          for (const group of cursorProtocolGroups.values()) {
+            for (const entry of group.entries) {
+              disposeAcpThread(entry.threadId);
+            }
+            const res = await deleteCursorAcpSessionsBatch({
+              sessionIds: group.entries.map((entry) => entry.sessionId),
+              env: group.env,
+            });
+            const deletedSessionSet = new Set(res.deletedIds);
+            for (const entry of group.entries) {
+              if (deletedSessionSet.has(entry.sessionId)) {
+                predeletedCursorThreadIds.add(entry.threadId);
+              } else if (res.errors[entry.sessionId]) {
+                failedThreadErrors.set(entry.threadId, res.errors[entry.sessionId]!);
+              }
+            }
+          }
+
+          return {
+            predeletedAntigravityThreadIds,
+            predeletedCursorThreadIds,
+            failedThreadErrors,
+          };
+        },
+        runPostBatchHousekeeping: async () => {
+          await promptImageFileStore.scheduleSweepUnreferencedContentObjects({
+            resolveReferencedContentRefs: () => conversationStore.listReferencedPromptImageContentRefs(),
+          });
+        },
+        deleteThreadWithExternalState: async (threadId, options) => {
+          if (options) {
+            pendingThreadDeleteOptions.set(threadId, options);
+          }
+          try {
+            // A stale thread row can survive after its V2 stream was removed.
+            // The normal delete command intentionally requires a V2 head for
+            // optimistic concurrency, but cleanup must also be able to remove
+            // these unreopenable rows.
+            if (!conversationStore.conversationV2().hasConversation(threadId)) {
+              const migrator = conversationStore.conversationV2LegacyMigrator();
+              if (migrator.hasLegacySourceData(threadId)) {
+                // Preserve V1 data until it has either been migrated or
+                // explicitly reported as invalid. A missing V2 row alone is
+                // never sufficient evidence that the conversation is safe to
+                // delete.
+                migrator.migrate(threadId);
+                const head = conversationStore.conversationV2().head(threadId);
+                await executeThreadDeleteCommand({
+                  principalId: "desktop-storage-cleanup",
+                  clientCommandId: `thread_delete_${stableHash({
+                    threadId,
+                    expectedHistoryRevision: head.historyRevision,
+                  })}`,
                   threadId,
                   expectedHistoryRevision: head.historyRevision,
-                })}`,
-                threadId,
-                expectedHistoryRevision: head.historyRevision,
-              });
+                });
+                return;
+              }
+              const thread = conversationStore.getThread(threadId);
+              await cleanupThreadExternalState(threadId, options);
+              conversationStore.deleteThread(threadId);
+              schedulingService?.threadDeleted(threadId);
+              clearThreadRuntimeMemory(threadId);
+              emitThreadEvent(
+                threadId, "thread.deleted", "对话已删除。", "system", false,
+                thread ? { workspacePath: thread.workspacePath } : undefined,
+              );
               return;
             }
-            const thread = conversationStore.getThread(threadId);
-            await cleanupThreadExternalState(threadId);
-            conversationStore.deleteThread(threadId);
-            schedulingService?.threadDeleted(threadId);
-            clearThreadRuntimeMemory(threadId);
-            emitThreadEvent(
-              threadId, "thread.deleted", "对话已删除。", "system", false,
-              thread ? { workspacePath: thread.workspacePath } : undefined,
-            );
-            return;
-          }
-          const head = conversationStore.conversationV2().head(threadId);
-          await executeThreadDeleteCommand({
-            principalId: "desktop-storage-cleanup",
-            clientCommandId: `thread_delete_${stableHash({
+            const head = conversationStore.conversationV2().head(threadId);
+            await executeThreadDeleteCommand({
+              principalId: "desktop-storage-cleanup",
+              clientCommandId: `thread_delete_${stableHash({
+                threadId,
+                expectedHistoryRevision: head.historyRevision,
+              })}`,
               threadId,
               expectedHistoryRevision: head.historyRevision,
-            })}`,
-            threadId,
-            expectedHistoryRevision: head.historyRevision,
-          });
+            });
+          } finally {
+            pendingThreadDeleteOptions.delete(threadId);
+          }
         },
       },
       payload,
@@ -19670,15 +19890,19 @@ async function cleanupPendingClaudeFork(threadId: string): Promise<void> {
   }
 }
 
-async function cleanupThreadExternalState(threadId: string): Promise<void> {
+async function cleanupThreadExternalState(
+  threadId: string,
+  options?: ThreadDeleteOptions,
+): Promise<void> {
   const thread = conversationStore.getThread(threadId);
   const acpSessionId = acpSessionIdToDelete(conversationStore.getThreadCoreSession(threadId));
   disposeAcpThread(threadId);
-  if (acpSessionId && thread?.acpAgentId === "antigravity") {
+  if (acpSessionId && thread?.acpAgentId === "antigravity" && !options?.skipAntigravitySessionDelete) {
     await antigravityAccounts.deleteSession(
       thread.runtimeConfig?.antigravityAccountId ?? "",
       thread.runtimeConfig?.antigravityLoginGeneration,
       acpSessionId,
+      { allowRetiredGeneration: options?.allowRetiredAntigravityGeneration ?? true },
     );
   }
   await cleanupPendingClaudeFork(threadId);
@@ -19699,7 +19923,9 @@ async function cleanupThreadExternalState(threadId: string): Promise<void> {
   modelManagementGateway.disposeThread(threadId);
   computerUseGateway.disposeThread(threadId);
   integratedWebSearchGateway.disposeThread(threadId);
-  if (acpSessionId && thread?.acpAgentId !== "antigravity") {
+  await imageDisplayStore?.deleteThreadArtifacts(threadId);
+  ttsStore?.deleteThreadArtifacts(threadId);
+  if (acpSessionId && thread?.acpAgentId !== "antigravity" && !options?.skipCursorSessionDelete) {
     const credential = cursorApiKeyStore.credentialForThread(threadId, false);
     if (credential?.kind === "oauth" && credential.expiresAt <= Date.now()) {
       await removeCursorAcpSessionDir(acpSessionId);
