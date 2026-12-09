@@ -1,17 +1,26 @@
 import { expect, test } from "bun:test";
 import { MoriAssistantToolGateway } from "../src/main/mori-assistant-tool-gateway";
-import { MoriComputerUse } from "../src/main/mori-computer-use";
+import { isMoriComputerAction, MoriComputerUse } from "../src/main/mori-computer-use";
+import type { ComputerUseEngine } from "../src/shared/computer-use";
 
-function fixture() {
+function fixture(initialEngine: ComputerUseEngine = "cua") {
   let enabled = true;
+  let engine: ComputerUseEngine = initialEngine;
   const calls: string[] = [];
   const viewed: string[] = [];
   const computer = new MoriComputerUse({
-    settings: () => ({ agentIntegrationEnabled: enabled, actionApprovalMode: "always_ask" }),
+    settings: () => ({ agentIntegrationEnabled: enabled, engine, actionApprovalMode: "always_ask" }),
     gateway: {
       isFeatureAvailableQuick: () =>
         enabled ? { available: true } : { available: false, reason: "电脑操作未开启" },
-      listTools: async () => ({ tools: [{ name: "get_app_state", inputSchema: { type: "object" } }] }),
+      listTools: async () => ({
+        tools: [
+          {
+            name: engine === "cua" ? "get_window_state" : "get_app_state",
+            inputSchema: { type: "object" },
+          },
+        ],
+      }),
       callTool: async (name, _args, signal) => {
         signal?.throwIfAborted();
         calls.push(name);
@@ -39,11 +48,14 @@ function fixture() {
     setEnabled: (value: boolean) => {
       enabled = value;
     },
+    setEngine: (value: ComputerUseEngine) => {
+      engine = value;
+    },
   };
 }
 
-test("Mori computer tools obey the global switch, tool allowlist and cancellation", async () => {
-  const { computer, calls, setEnabled } = fixture();
+test("Mori computer tools obey the global switch, engine allowlist and cancellation", async () => {
+  const { computer, calls, setEnabled, setEngine } = fixture("cua");
   const signal = new AbortController().signal;
   setEnabled(false);
   await expect(computer.listTools(signal)).rejects.toThrow("未开启");
@@ -51,16 +63,26 @@ test("Mori computer tools obey the global switch, tool allowlist and cancellatio
   expect(calls).toEqual([]);
   setEnabled(true);
   await expect(computer.callTool("one", "shell", {}, signal)).rejects.toThrow("未知");
+  await expect(computer.callTool("one", "browser_navigate", {}, signal)).rejects.toThrow("未知");
+  await expect(computer.callTool("one", "get_app_state", {}, signal)).rejects.toThrow("未知");
+  setEngine("open_computer_use");
+  await expect(computer.callTool("one", "get_window_state", {}, signal)).rejects.toThrow("未知");
   const aborted = new AbortController();
   aborted.abort(new Error("stopped"));
   await expect(computer.callTool("one", "click", {}, aborted.signal)).rejects.toThrow("stopped");
   expect(calls).toEqual([]);
+  expect(isMoriComputerAction("list_windows")).toBe(false);
+  expect(isMoriComputerAction("get_window_state")).toBe(false);
+  expect(isMoriComputerAction("get_app_state")).toBe(false);
+  expect(isMoriComputerAction("hotkey")).toBe(true);
+  expect(isMoriComputerAction("clipboard_read")).toBe(true);
+  expect(isMoriComputerAction("run_steps")).toBe(true);
 });
 
 test("screenshot analysis is bound to the observing Mori thread and preserves the requested question", async () => {
-  const { computer, viewed } = fixture();
+  const { computer, viewed } = fixture("cua");
   const signal = new AbortController().signal;
-  const observed = await computer.callTool("one", "get_app_state", {}, signal);
+  const observed = await computer.callTool("one", "get_window_state", {}, signal);
   expect(JSON.stringify(observed)).toContain("mori_computer_view");
   expect(JSON.stringify(observed)).not.toContain("mori_image_view");
   await expect(

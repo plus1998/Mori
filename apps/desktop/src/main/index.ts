@@ -289,6 +289,7 @@ import { listEnabledGlobalMcpServerKeys } from "../shared/composer-mcp";
 import type { SkillsEnabledSettings } from "../shared/composer-skills-settings";
 import {
   ECO_COMPUTER_USE_MCP_SERVER,
+  isComputerUseEngine,
   isEcoComputerUseToolName,
   requiresComputerUseActionApproval,
 } from "../shared/computer-use";
@@ -790,6 +791,12 @@ import { applyCodexSubagentLifecycleEvent } from "./codex-subagent-lifecycle";
 import { CodexSubagentRuntimeLimitController } from "./codex-subagent-runtime-limit";
 import { type CodexThreadMap, resolveCodexThreadAttribution } from "./codex-thread-map";
 import { applyCodexTurnPlanProgress } from "./codex-turn-plan-progress";
+import {
+  closeCuaDragHelperWindow,
+  openCuaDragHelperWindow,
+  primeCuaDragAsset,
+  startCuaAppNativeDrag,
+} from "./cua-drag-helper";
 import { ComputerUseMcpGateway } from "./computer-use-mcp-gateway";
 import { detectScreenRecordingAppLabel } from "./computer-use-screen-host-native";
 import {
@@ -3219,6 +3226,17 @@ app
       path.join(app.getPath("userData"), "computer-use-screenshots"),
       undefined,
       threadId => conversationStore.getThread(threadId)?.coreKind === "acp",
+      {
+        openCuaDragHelper: async (appBundlePath) => {
+          await openCuaDragHelperWindow({
+            preloadPath: path.join(__dirname, "../preload/index.cjs"),
+            appBundlePath,
+          });
+        },
+        closeCuaDragHelper: () => {
+          closeCuaDragHelperWindow();
+        },
+      },
     );
     webChatListStore = await createWebChatListStore(dbPath);
     app.on("web-contents-created", (_event, contents) => {
@@ -11039,61 +11057,61 @@ async function registerIpcHandlers(): Promise<void> {
 
   registerDesktopCommand(IPC_CHANNELS.computerUseSettingsGet, async () => computerUseSettingsStore.get());
 
-  registerDesktopCommand(IPC_CHANNELS.computerUseDoctor, async () => {
-    const resolved = computerUseGateway.resolveBinary();
-    if (!resolved.available || !resolved.binaryPath) {
-      return {
-        ok: false,
-        onboardingLaunched: false,
-        reason: resolved.reason ?? "open-computer-use 不可用",
-      };
-    }
-    const {
-      probeOpenComputerUsePermissionStatus,
-      remediateMacOsComputerUsePermissions,
-      openComputerUseUsesMacOsPrivacyGate,
-    } = await import("./computer-use-mcp-gateway");
-    const probe = await probeOpenComputerUsePermissionStatus(resolved.binaryPath);
-    if (probe.ok) {
-      return {
-        ok: true,
-        onboardingLaunched: false,
-        ...(probe.output ? { output: probe.output } : {}),
-      };
-    }
-    if (!openComputerUseUsesMacOsPrivacyGate()) {
-      return {
-        ok: false,
-        onboardingLaunched: false,
-        reason: probe.reason ?? "电脑操控运行时未就绪",
-        ...(probe.output ? { output: probe.output } : {}),
-      };
-    }
-    const remediation = await remediateMacOsComputerUsePermissions(
-      resolved.binaryPath,
-      resolved.appBundlePath,
-      probe.missing,
-    );
-    return {
-      ok: false,
-      onboardingLaunched: remediation.onboardingLaunched,
-      screenPromptOpened: remediation.screenPromptOpened,
-      screenRecordingAppLabel: remediation.screenRecordingAppLabel,
-      reason: remediation.reason,
-      missing: probe.missing,
-      ...(remediation.onboardingError ? { onboardingError: remediation.onboardingError } : {}),
-      ...(probe.output ? { output: probe.output } : {}),
-    };
+  registerDesktopCommand(IPC_CHANNELS.computerUseDoctor, async (enginePayload?: unknown) => {
+    const engine = isComputerUseEngine(enginePayload) ? enginePayload : undefined;
+    return computerUseGateway.runDoctor(engine);
   });
 
-  registerDesktopCommand(IPC_CHANNELS.computerUsePermissionStatus, async () => {
-    const resolved = computerUseGateway.resolveBinary();
-    if (!resolved.available || !resolved.binaryPath) {
-      return { ok: false, missing: [] as string[] };
+  registerDesktopCommand(IPC_CHANNELS.computerUsePermissionStatus, async (enginePayload?: unknown) => {
+    const engine = isComputerUseEngine(enginePayload) ? enginePayload : undefined;
+    return computerUseGateway.getPermissionStatus(engine);
+  });
+
+  registerDesktopCommand(IPC_CHANNELS.computerUseCuaStatus, async () => {
+    const { getCuaDriverInstallStatus } = await import("./cua-driver-install");
+    const status = getCuaDriverInstallStatus();
+    if (status.installed && process.platform === "darwin") {
+      void primeCuaDragAsset().catch(() => undefined);
     }
-    const { probeOpenComputerUsePermissionStatus } = await import("./computer-use-mcp-gateway");
-    const probe = await probeOpenComputerUsePermissionStatus(resolved.binaryPath);
-    return { ok: probe.ok, missing: probe.missing };
+    return status;
+  });
+
+  registerDesktopCommand(IPC_CHANNELS.computerUseCuaDownload, async () => {
+    const { downloadAndInstallCuaDriver } = await import("./cua-driver-install");
+    const status = await downloadAndInstallCuaDriver({
+      onProgress: (progress) => {
+        for (const window of BrowserWindow.getAllWindows()) {
+          if (!window.isDestroyed()) {
+            window.webContents.send(IPC_CHANNELS.computerUseCuaDownloadProgress, progress);
+          }
+        }
+      },
+    });
+    if (status.installed && process.platform === "darwin") {
+      void primeCuaDragAsset().catch(() => undefined);
+    }
+    return status;
+  });
+
+  registerDesktopCommand(IPC_CHANNELS.computerUseCuaReveal, async () => {
+    const { resolveCuaDriverBinary } = await import("./cua-driver-resolve");
+    const resolved = resolveCuaDriverBinary();
+    const targetPath = resolved.appBundlePath ?? resolved.binaryPath;
+    if (!resolved.available || !targetPath) {
+      return { revealed: false };
+    }
+    shell.showItemInFolder(targetPath);
+    return { revealed: true, path: targetPath };
+  });
+
+  registerDesktopCommand(IPC_CHANNELS.computerUseCuaFloatingOpen, async () => {
+    return openCuaDragHelperWindow({
+      preloadPath: path.join(__dirname, "../preload/index.cjs"),
+    });
+  });
+
+  ipcMain.on(IPC_CHANNELS.computerUseCuaDragStart, (event) => {
+    startCuaAppNativeDrag(event.sender);
   });
 
   registerDesktopCommand(IPC_CHANNELS.integrationAvailabilityGet, async () => {
@@ -11492,15 +11510,23 @@ async function registerIpcHandlers(): Promise<void> {
     if (!isComputerUseSettingsSnapshot(payload)) {
       throw new Error("Invalid computer use settings.");
     }
+    const prev = computerUseSettingsStore.get();
     const next = normalizeComputerUseSettingsSnapshot(payload);
+    const engineChanged = prev.engine !== next.engine;
     if (next.agentIntegrationEnabled) {
-      const feature = await computerUseGateway.checkFeatureAvailable();
+      const feature = await computerUseGateway.checkFeatureAvailable(next.engine);
       if (!feature.available) {
         throw new Error(`无法启用电脑操控 Agent 能力：${feature.reason ?? "未知原因"}`);
+      }
+      if (engineChanged) {
+        await computerUseGateway.resetUpstream();
       }
       const saved = computerUseSettingsStore.save(next);
       moriAssistantHost?.service.capabilitiesChanged();
       return saved;
+    }
+    if (engineChanged || prev.agentIntegrationEnabled) {
+      await computerUseGateway.resetUpstream();
     }
     const saved = computerUseSettingsStore.save(next);
     moriAssistantHost?.service.capabilitiesChanged();

@@ -27,6 +27,8 @@ import {
 import {
   type ComputerUseActionApprovalMode,
   ECO_COMPUTER_USE_ACTION_TOOLS,
+  extractComputerUseToolLeafName,
+  isComputerUseReadToolLeaf,
   isEcoComputerUseToolName,
   requiresComputerUseActionApproval,
 } from "../shared/computer-use";
@@ -129,7 +131,8 @@ export function shouldAutoAllowAcpEcoComputerUseTool(input: {
       return false;
     }
   }
-  return true;
+  const leaf = extractComputerUseToolLeafName(lower);
+  return isComputerUseReadToolLeaf(leaf);
 }
 
 /**

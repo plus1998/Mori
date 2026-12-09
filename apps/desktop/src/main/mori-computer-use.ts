@@ -1,7 +1,8 @@
 import {
+  computerUseToolsForEngine,
   type ComputerUseSettingsSnapshot,
-  ECO_COMPUTER_USE_ACTION_TOOLS,
-  ECO_COMPUTER_USE_TOOLS,
+  DEFAULT_COMPUTER_USE_ENGINE,
+  isComputerUseReadToolLeaf,
 } from "../shared/computer-use";
 import type { MoriComputerUseStatus } from "../shared/mori-assistant";
 import type { ComputerUseMcpGateway } from "./computer-use-mcp-gateway";
@@ -40,6 +41,7 @@ export class MoriComputerUse implements MoriComputerUseAccess {
     const settings = this.deps.settings();
     return {
       enabled: settings.agentIntegrationEnabled,
+      engine: settings.engine ?? DEFAULT_COMPUTER_USE_ENGINE,
       ...this.deps.gateway.isFeatureAvailableQuick(),
       actionApprovalMode: settings.actionApprovalMode,
     };
@@ -50,7 +52,8 @@ export class MoriComputerUse implements MoriComputerUseAccess {
   }
   async callTool(threadId: string, name: string, args: Record<string, unknown>, signal: AbortSignal) {
     this.requireAvailable(signal);
-    if (!(ECO_COMPUTER_USE_TOOLS as readonly string[]).includes(name))
+    const engine = this.deps.settings().engine ?? DEFAULT_COMPUTER_USE_ENGINE;
+    if (!computerUseToolsForEngine(engine).includes(name))
       throw new Error(`未知电脑操作工具：${name}`);
     const result = await this.deps.gateway.callTool(name, args, signal);
     const paths = this.screenshots.get(threadId) ?? new Set<string>();
@@ -79,7 +82,9 @@ export class MoriComputerUse implements MoriComputerUseAccess {
 }
 
 export function isMoriComputerAction(name: string): boolean {
-  return (ECO_COMPUTER_USE_ACTION_TOOLS as readonly string[]).includes(name);
+  const leaf = name.trim().toLowerCase();
+  if (!leaf) return true;
+  return !isComputerUseReadToolLeaf(leaf);
 }
 
 function bindScreenshotReferences(value: unknown, paths: Set<string>): void {

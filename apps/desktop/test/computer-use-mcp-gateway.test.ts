@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   assessLinuxComputerUseSession,
+  buildCuaDriverMcpLaunch,
   buildOpenComputerUseDoctorOpenArgs,
   ComputerUseMcpGateway,
   describeMacOsComputerUsePermissionGap,
@@ -13,6 +14,7 @@ import {
   probeOpenComputerUsePermissionStatus,
   resolveEcoScreenRecordingAppLabel,
 } from "../src/main/computer-use-mcp-gateway";
+import { resolveCuaDriverBinary } from "../src/main/cua-driver-resolve";
 
 /** 跨平台的路径 fixture：POSIX 上保持原样，Windows 上是 `<当前盘>` 下的同一路径。 */
 const APP_PATH = path.resolve(path.parse(process.cwd()).root, "tmp", "Open Computer Use.app");
@@ -49,6 +51,44 @@ test("describeMacOsComputerUsePermissionGap uses provided screen host label", ()
   expect(text).toContain("Terminal");
   expect(text).not.toContain("Electron");
   expect(text).not.toContain("辅助功能");
+
+  const cuaBoth = describeMacOsComputerUsePermissionGap(["accessibility", "screenRecording"], "Mori", "cua");
+  expect(cuaBoth).toContain("CuaDriver");
+  expect(cuaBoth).toContain("辅助功能");
+  expect(cuaBoth).toContain("录屏");
+  expect(cuaBoth).not.toContain("Open Computer Use");
+
+  const cuaHost = describeMacOsComputerUsePermissionGap(["accessibility"], "Mori", "cua", false);
+  expect(cuaHost).toContain("Mori");
+});
+
+test("resolveCuaDriverBinary fails explicitly when MORI_CUA_DRIVER_PATH is missing or not yet downloaded", () => {
+  const missingEnv = resolveCuaDriverBinary({
+    env: { MORI_CUA_DRIVER_PATH: "/nonexistent/cua-driver" },
+  });
+  expect(missingEnv.available).toBe(false);
+  expect(missingEnv.reason).toContain("MORI_CUA_DRIVER_PATH");
+
+  const notDownloaded = resolveCuaDriverBinary({
+    env: { PATH: "" },
+    installRoot: "/nonexistent/mori-cua-install-root",
+  });
+  expect(notDownloaded.available).toBe(false);
+  expect(notDownloaded.reason).toContain("GitHub Releases");
+});
+
+test("buildCuaDriverMcpLaunch disables telemetry and supports daemon socket or embedded direct flags", () => {
+  const daemonLaunch = buildCuaDriverMcpLaunch("/tmp/CuaDriver.app/Contents/MacOS/cua-driver", "darwin", "/tmp/mori-cua.sock");
+  expect(daemonLaunch.args).toEqual(["mcp", "--socket", "/tmp/mori-cua.sock"]);
+  expect(daemonLaunch.env).toEqual({ DO_NOT_TRACK: "1", CUA_TELEMETRY_ENABLED: "0" });
+
+  const macLaunch = buildCuaDriverMcpLaunch("/tmp/cua-driver", "darwin");
+  expect(macLaunch.args).toEqual(["mcp", "--direct", "--embedded", "--host-bundle-id", "com.eco.coding"]);
+  expect(macLaunch.env).toEqual({ DO_NOT_TRACK: "1", CUA_TELEMETRY_ENABLED: "0" });
+
+  const winLaunch = buildCuaDriverMcpLaunch("C:\\cua-driver.exe", "win32");
+  expect(winLaunch.args).toEqual(["mcp", "--direct", "--embedded"]);
+  expect(winLaunch.env.DO_NOT_TRACK).toBe("1");
 });
 
 test("assessLinuxComputerUseSession requires display or XDG_RUNTIME_DIR", () => {
@@ -91,6 +131,7 @@ test("resolveInjection uses shared HTTP MCP (no per-session Electron stdio)", as
   const gateway = new ComputerUseMcpGateway(
     () => ({
       agentIntegrationEnabled: true,
+      engine: "cua",
       actionApprovalMode: "always_allow",
     }),
     directory,
@@ -137,13 +178,14 @@ test("resolveInjection uses shared HTTP MCP (no per-session Electron stdio)", as
           jsonrpc: "2.0",
           id: "screenshot",
           method: "tools/call",
-          params: { name: "get_app_state", arguments: {} },
+          params: { name: "get_window_state", arguments: {} },
         }),
       });
       const payload = await response.json() as { result: { content: unknown[] } };
       return payload.result.content;
     };
     expect(first.promptAppend).not.toContain("mori_image_view");
+    expect(first.promptAppend).toContain("get_window_state");
     expect(await screenshot(first.sdkEntry)).toEqual([image]);
     expect(await screenshot(second.sdkEntry)).toEqual([
       { type: "text", text: expect.stringContaining("截图已保存") },
@@ -163,6 +205,73 @@ test("resolveInjection uses shared HTTP MCP (no per-session Electron stdio)", as
       }),
     });
     expect(response.ok).toBe(true);
+  } finally {
+    await gateway.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("real cua-driver upstream filters out browser/admin tools over HTTP MCP and switches cleanly to open_computer_use", async () => {
+  const cuaResolved = resolveCuaDriverBinary();
+  if (!cuaResolved.available) {
+    return;
+  }
+  const directory = await mkdtemp(path.join(tmpdir(), "eco-computer-use-cua-live-"));
+  let engine: "cua" | "open_computer_use" = "cua";
+  const gateway = new ComputerUseMcpGateway(
+    () => ({
+      agentIntegrationEnabled: true,
+      engine,
+      actionApprovalMode: "always_ask",
+    }),
+    directory,
+  );
+  try {
+    const injection = await gateway.resolveInjection({
+      threadId: "thr_cua_live",
+      sessionEnabled: true,
+    });
+    expect(injection.enabled).toBe(true);
+    expect(injection.sdkEntry).toBeDefined();
+
+    const entry = injection.sdkEntry as { url: string; headers: Record<string, string> };
+    const rpc = async (id: string, method: string, params: Record<string, unknown> = {}) => {
+      const res = await fetch(entry.url, {
+        method: "POST",
+        headers: {
+          ...entry.headers,
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
+      });
+      return res.json() as Promise<Record<string, unknown>>;
+    };
+
+    const listed = (await rpc("list", "tools/list")) as {
+      result: { tools: Array<{ name: string }> };
+    };
+    const names = listed.result.tools.map((tool) => tool.name);
+    expect(names).toContain("list_windows");
+    expect(names).toContain("get_window_state");
+    expect(names).toContain("click");
+    expect(names).toContain("run_steps");
+    expect(names).not.toContain("browser_navigate");
+    expect(names).not.toContain("install_extension");
+    expect(names).not.toContain("set_config");
+    expect(names).not.toContain("replay_trajectory");
+
+    const blocked = (await rpc("blocked", "tools/call", {
+      name: "browser_navigate",
+      arguments: {},
+    })) as { error?: { message?: string }; result?: { isError?: boolean; content?: Array<{ text?: string }> } };
+    const blockedText =
+      blocked.error?.message ?? blocked.result?.content?.[0]?.text ?? "";
+    expect(blockedText).toContain("未知电脑操作工具");
+
+    engine = "open_computer_use";
+    await gateway.resetUpstream();
+    expect(gateway.resolveBinary().engine).toBe("open_computer_use");
   } finally {
     await gateway.close();
     await rm(directory, { recursive: true, force: true });

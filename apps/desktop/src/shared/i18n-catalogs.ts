@@ -953,7 +953,32 @@ export const i18nCatalogs = {
       "settings.computerUse.pageDesc":
         "通过 accessibility API 操控本机桌面应用。对话可单独开启；多对话共享同一桌面，无浏览器式隔离。",
       "settings.computerUse.masterTitle": "电脑操作",
-      "settings.computerUse.masterHint": "让 Agent 使用 open-computer-use 操控本机应用",
+      "settings.computerUse.masterHint": "让 Agent 操控本机桌面应用（默认内置 Open Computer Use，可选 Cua Driver）",
+      "settings.computerUse.engine": "操控引擎",
+      "settings.computerUse.engine.open_computer_use": "Open Computer Use（默认）",
+      "settings.computerUse.engine.cua": "Cua Driver（按需下载）",
+      "settings.computerUse.engineHint.open_computer_use":
+        "内置轻量运行时（约 2–3.6 MB），开箱即用，通过辅助功能树操控本机应用。",
+      "settings.computerUse.engineHint.cua":
+        "来自 trycua/cua，支持按窗口后台操控并减少焦点/鼠标干扰；需从 GitHub Releases 按需下载。",
+      "settings.computerUse.engineHint.cuaInstalled":
+        "已安装 Cua Driver v{{version}}，支持按窗口后台操控并减少焦点/鼠标干扰。",
+      "settings.computerUse.cuaDownloadRequired":
+        "切换到 Cua Driver 需要从 GitHub Releases 下载运行时（v{{version}}，压缩包约 {{sizeMb}} MB），校验 SHA-256 后保存在本机。",
+      "settings.computerUse.cuaDownloadButton": "从 GitHub Releases 下载",
+      "settings.computerUse.cuaDownloadAndSwitch": "下载并切换到 Cua Driver",
+      "settings.computerUse.cuaDownloadingButton": "正在下载…",
+      "settings.computerUse.cuaDownloading": "正在连接 GitHub Releases 下载 Cua Driver…",
+      "settings.computerUse.cuaDownloadingProgress":
+        "正在从 GitHub Releases 下载 Cua Driver… {{percent}}%（{{received}} / {{total}} MB）",
+      "settings.computerUse.cuaDownloadingBytes":
+        "正在从 GitHub Releases 下载 Cua Driver… 已下载 {{received}} MB",
+      "settings.computerUse.cuaVerifying": "正在校验 Cua Driver 完整性（SHA-256）…",
+      "settings.computerUse.cuaExtracting": "正在解压并准备 Cua Driver 可执行文件…",
+      "settings.computerUse.cuaDownloadFailed": "下载 Cua Driver 失败，请稍后重试。",
+      "settings.computerUse.cuaUnsupported": "当前平台暂不支持 Cua Driver。",
+      "settings.computerUse.revealCuaApp": "在访达中显示",
+      "settings.computerUse.openCuaFloatingHelper": "悬浮拖拽 CuaDriver.app",
       "settings.computerUse.agentUnknownReason": "未知原因",
       "settings.computerUse.statusUnavailable": "不可用 · {{reason}}",
       "settings.computerUse.sharedDesktopWarning":
@@ -961,7 +986,7 @@ export const i18nCatalogs = {
       "settings.computerUse.permissions": "权限",
       "settings.computerUse.actionApproval": "操作审批",
       "settings.computerUse.actionApprovalHint":
-        "选择 Agent 在点击、输入等操控动作前是否请求批准。列出应用 / 读取状态始终允许。",
+        "选择 Agent 在点击、输入等操控动作前是否请求批准。列出应用 / 窗口与读取状态始终允许。",
       "settings.computerUse.actionApproval.always_allow": "始终允许",
       "settings.computerUse.actionApproval.always_ask": "始终询问",
       "settings.computerUse.runDoctor": "检查系统权限",
@@ -975,6 +1000,16 @@ export const i18nCatalogs = {
         "系统权限未就绪：辅助功能请给「Open Computer Use」；录屏请打开「{{screenApp}}」。",
       "settings.computerUse.doctorOnboardingHint":
         "系统权限未就绪。辅助功能请给「Open Computer Use」；录屏请打开「{{screenApp}}」。未签名本地包每次重装后需重新授权录屏。",
+      "settings.computerUse.cuaDoctorHintAccessibility":
+        "系统权限未就绪：请在系统设置中为「CuaDriver」开启辅助功能（设备控制和数据访问）权限。",
+      "settings.computerUse.cuaDoctorHintScreen":
+        "系统权限未就绪：请在系统设置中为「CuaDriver」开启录屏与系统录音权限。",
+      "settings.computerUse.cuaDoctorHintBoth":
+        "系统权限未就绪：请在系统设置中为「CuaDriver」开启辅助功能（设备控制和数据访问）与录屏与系统录音权限。",
+      "settings.computerUse.cuaDoctorOnboardingHint":
+        "系统权限未就绪。请在系统设置中为「CuaDriver」开启辅助功能（设备控制和数据访问）与录屏与系统录音权限。",
+      "settings.computerUse.cuaHostPermissionNote":
+        "macOS 上 Cua Driver 通过官方公证的「CuaDriver」独立运行，辅助功能（设备控制和数据访问）与录屏与系统录音权限均授权给「CuaDriver」（不受 Mori 重装影响）。",
       "settings.computerUse.screenRecordingHostNote": "当前环境录屏权限对应「{{screenApp}}」。",
       "settings.computerUse.doctorHintWindows":
         "Windows 无需辅助功能/录屏授权。请在已登录的交互式桌面会话中运行 Mori（不要作为服务运行）；电脑操作通过 UI Automation 工作。",
@@ -5230,7 +5265,33 @@ export const i18nCatalogs = {
       "settings.computerUse.pageDesc":
         "Control desktop apps via accessibility APIs. Enable per session; the OS desktop is shared across sessions (not isolated like the built-in browser).",
       "settings.computerUse.masterTitle": "Computer Use",
-      "settings.computerUse.masterHint": "Let agents drive local apps with open-computer-use",
+      "settings.computerUse.masterHint":
+        "Let agents drive local apps (Open Computer Use bundled by default; Cua Driver optional)",
+      "settings.computerUse.engine": "Engine",
+      "settings.computerUse.engine.open_computer_use": "Open Computer Use (Default)",
+      "settings.computerUse.engine.cua": "Cua Driver (Download on demand)",
+      "settings.computerUse.engineHint.open_computer_use":
+        "Bundled lightweight runtime (~2–3.6 MB) ready out of the box via accessibility APIs.",
+      "settings.computerUse.engineHint.cua":
+        "Powered by trycua/cua with window-level background delivery; downloads on demand from GitHub Releases.",
+      "settings.computerUse.engineHint.cuaInstalled":
+        "Cua Driver v{{version}} is installed with window-level background delivery.",
+      "settings.computerUse.cuaDownloadRequired":
+        "Switching to Cua Driver requires downloading the runtime from GitHub Releases (v{{version}}, ~{{sizeMb}} MB archive) with SHA-256 verification.",
+      "settings.computerUse.cuaDownloadButton": "Download from GitHub Releases",
+      "settings.computerUse.cuaDownloadAndSwitch": "Download & switch to Cua Driver",
+      "settings.computerUse.cuaDownloadingButton": "Downloading…",
+      "settings.computerUse.cuaDownloading": "Connecting to GitHub Releases to download Cua Driver…",
+      "settings.computerUse.cuaDownloadingProgress":
+        "Downloading Cua Driver from GitHub Releases… {{percent}}% ({{received}} / {{total}} MB)",
+      "settings.computerUse.cuaDownloadingBytes":
+        "Downloading Cua Driver from GitHub Releases… {{received}} MB received",
+      "settings.computerUse.cuaVerifying": "Verifying Cua Driver integrity (SHA-256)…",
+      "settings.computerUse.cuaExtracting": "Extracting and preparing Cua Driver binary…",
+      "settings.computerUse.cuaDownloadFailed": "Failed to download Cua Driver. Please try again.",
+      "settings.computerUse.cuaUnsupported": "Cua Driver is not supported on this platform.",
+      "settings.computerUse.revealCuaApp": "Reveal in Finder",
+      "settings.computerUse.openCuaFloatingHelper": "Float CuaDriver.app to drag",
       "settings.computerUse.agentUnknownReason": "Unknown reason",
       "settings.computerUse.statusUnavailable": "Unavailable · {{reason}}",
       "settings.computerUse.sharedDesktopWarning":
@@ -5238,7 +5299,7 @@ export const i18nCatalogs = {
       "settings.computerUse.permissions": "Permissions",
       "settings.computerUse.actionApproval": "Action approval",
       "settings.computerUse.actionApprovalHint":
-        "Choose whether the agent must ask before click, type, and other mutating actions. list_apps / get_app_state always allow.",
+        "Choose whether the agent must ask before click, type, and other mutating actions. Read-only inspection tools always allow.",
       "settings.computerUse.actionApproval.always_allow": "Always allow",
       "settings.computerUse.actionApproval.always_ask": "Always ask",
       "settings.computerUse.runDoctor": "Check permissions",
@@ -5252,6 +5313,16 @@ export const i18nCatalogs = {
         "System permissions are not ready. Grant Accessibility to Open Computer Use; grant Screen Recording to “{{screenApp}}”.",
       "settings.computerUse.doctorOnboardingHint":
         "System permissions are not ready. Grant Accessibility to Open Computer Use; grant Screen Recording to “{{screenApp}}”. Unsigned local builds need Screen Recording re-granted after each reinstall.",
+      "settings.computerUse.cuaDoctorHintAccessibility":
+        "System permissions are not ready. Grant Accessibility (Device Control and Data Access) to “CuaDriver” in System Settings.",
+      "settings.computerUse.cuaDoctorHintScreen":
+        "System permissions are not ready. Grant Screen & System Audio Recording to “CuaDriver” in System Settings.",
+      "settings.computerUse.cuaDoctorHintBoth":
+        "System permissions are not ready. Grant Accessibility (Device Control and Data Access) and Screen & System Audio Recording to “CuaDriver” in System Settings.",
+      "settings.computerUse.cuaDoctorOnboardingHint":
+        "System permissions are not ready. Grant Accessibility (Device Control and Data Access) and Screen & System Audio Recording to “CuaDriver” in System Settings.",
+      "settings.computerUse.cuaHostPermissionNote":
+        "On macOS, Cua Driver runs through the notarized “CuaDriver” app bundle; grant Accessibility (Device Control and Data Access) and Screen Recording to “CuaDriver” (survives Mori reinstalls).",
       "settings.computerUse.screenRecordingHostNote":
         "In this environment, Screen Recording must be granted to “{{screenApp}}”.",
       "settings.computerUse.doctorHintWindows":

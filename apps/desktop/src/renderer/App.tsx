@@ -152,7 +152,7 @@ import {
   MORI_BROWSER_SCOPE_ID,
 } from "../shared/browser";
 import { deriveSkillsEnabled, type ProjectSkillsSettingsSnapshot } from "../shared/composer-skills-settings";
-import type { ComputerUseSettingsSnapshot } from "../shared/computer-use";
+import type { ComputerUseEngine, ComputerUseSettingsSnapshot } from "../shared/computer-use";
 import type { DesktopUpdateState } from "../shared/desktop-update";
 import { DesktopUpdateNotice } from "./DesktopUpdateNotice";
 import {
@@ -2471,6 +2471,7 @@ function App() {
   const [browserSettings, setBrowserSettings] = useState(defaultBrowserSettings);
   const [computerUseSettings, setComputerUseSettings] = useState<ComputerUseSettingsSnapshot>({
     agentIntegrationEnabled: false,
+    engine: "open_computer_use",
     actionApprovalMode: "always_ask",
   });
   const [ttsSettings, setTtsSettings] = useState<TtsSettingsSnapshot>({
@@ -11040,18 +11041,18 @@ function App() {
     setIntegrationAvailability(await window.eco.getIntegrationAvailability());
   }
 
-  async function runComputerUseDoctor() {
+  async function runComputerUseDoctor(engine?: ComputerUseEngine) {
     if (!window.eco?.runComputerUseDoctor) {
       return { ok: false, onboardingLaunched: false, reason: "电脑操控 doctor 不可用。" };
     }
-    return window.eco.runComputerUseDoctor();
+    return window.eco.runComputerUseDoctor(engine);
   }
 
-  async function checkComputerUsePermissionStatus() {
+  async function checkComputerUsePermissionStatus(engine?: ComputerUseEngine) {
     if (!window.eco?.checkComputerUsePermissionStatus) {
       return { ok: false, missing: [] as string[] };
     }
-    return window.eco.checkComputerUsePermissionStatus();
+    return window.eco.checkComputerUsePermissionStatus(engine);
   }
 
   async function saveNotificationSettingsSnapshot(snapshot: NotificationSettingsSnapshot) {

@@ -1325,7 +1325,7 @@ const api = {
   ): Promise<import("../shared/computer-use").ComputerUseSettingsSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.computerUseSettingsSave, settings);
   },
-  runComputerUseDoctor(): Promise<{
+  runComputerUseDoctor(engine?: import("../shared/computer-use").ComputerUseEngine): Promise<{
     ok: boolean;
     onboardingLaunched: boolean;
     screenPromptOpened?: boolean;
@@ -1335,10 +1335,41 @@ const api = {
     onboardingError?: string;
     missing?: string[];
   }> {
-    return ipcRenderer.invoke(IPC_CHANNELS.computerUseDoctor);
+    return ipcRenderer.invoke(IPC_CHANNELS.computerUseDoctor, engine);
   },
-  checkComputerUsePermissionStatus(): Promise<{ ok: boolean; missing: string[] }> {
-    return ipcRenderer.invoke(IPC_CHANNELS.computerUsePermissionStatus);
+  checkComputerUsePermissionStatus(
+    engine?: import("../shared/computer-use").ComputerUseEngine,
+  ): Promise<{ ok: boolean; missing: string[] }> {
+    return ipcRenderer.invoke(IPC_CHANNELS.computerUsePermissionStatus, engine);
+  },
+  getComputerUseCuaStatus(): Promise<import("../shared/computer-use").CuaDriverInstallStatus> {
+    return ipcRenderer.invoke(IPC_CHANNELS.computerUseCuaStatus);
+  },
+  downloadComputerUseCua(): Promise<import("../shared/computer-use").CuaDriverInstallStatus> {
+    return ipcRenderer.invoke(IPC_CHANNELS.computerUseCuaDownload);
+  },
+  revealComputerUseCuaApp(): Promise<{ revealed: boolean; path?: string }> {
+    return ipcRenderer.invoke(IPC_CHANNELS.computerUseCuaReveal);
+  },
+  openComputerUseCuaFloatingHelper(): Promise<{ opened: boolean; appBundlePath?: string }> {
+    return ipcRenderer.invoke(IPC_CHANNELS.computerUseCuaFloatingOpen);
+  },
+  startComputerUseCuaDrag(): void {
+    ipcRenderer.send(IPC_CHANNELS.computerUseCuaDragStart);
+  },
+  onComputerUseCuaDownloadProgress(
+    callback: (progress: import("../shared/computer-use").CuaDriverDownloadProgress) => void,
+  ): () => void {
+    const listener = (
+      _event: Electron.IpcRendererEvent,
+      progress: import("../shared/computer-use").CuaDriverDownloadProgress,
+    ) => {
+      callback(progress);
+    };
+    ipcRenderer.on(IPC_CHANNELS.computerUseCuaDownloadProgress, listener);
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.computerUseCuaDownloadProgress, listener);
+    };
   },
   getIntegrationAvailability(): Promise<IntegrationAvailabilitySnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.integrationAvailabilityGet);

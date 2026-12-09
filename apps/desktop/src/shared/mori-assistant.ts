@@ -77,6 +77,7 @@ export interface MoriComputerUseStatus {
   enabled: boolean;
   available: boolean;
   reason?: string;
+  engine?: import("./computer-use").ComputerUseEngine;
   actionApprovalMode: ComputerUseActionApprovalMode;
 }
 

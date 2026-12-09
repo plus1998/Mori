@@ -396,6 +396,36 @@ test("shouldAutoAllowAcpEcoBrowserTool mirrors settings always_allow / always_as
       actionApprovalMode: "always_allow",
     }),
   ).toBe(true);
+  expect(
+    shouldAutoAllowAcpEcoComputerUseTool({
+      toolName: "mori_computer_use-list_windows: list_windows",
+      actionApprovalMode: "always_ask",
+    }),
+  ).toBe(true);
+  expect(
+    shouldAutoAllowAcpEcoComputerUseTool({
+      toolName: "mori_computer_use-get_window_state: get_window_state",
+      actionApprovalMode: "always_ask",
+    }),
+  ).toBe(true);
+  expect(
+    shouldAutoAllowAcpEcoComputerUseTool({
+      toolName: "mori_computer_use-hotkey: hotkey",
+      actionApprovalMode: "always_ask",
+    }),
+  ).toBe(false);
+  expect(
+    shouldAutoAllowAcpEcoComputerUseTool({
+      toolName: "mori_computer_use-clipboard_read: clipboard_read",
+      actionApprovalMode: "always_ask",
+    }),
+  ).toBe(false);
+  expect(
+    shouldAutoAllowAcpEcoComputerUseTool({
+      toolName: "mori_computer_use-run_steps: run_steps",
+      actionApprovalMode: "always_ask",
+    }),
+  ).toBe(false);
 });
 
 test("browser always_allow skips auxiliary review under ACP auto mode", async () => {

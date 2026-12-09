@@ -67,12 +67,28 @@ export { explicitlyRequestsWechat } from "./wechat-notification-policy";
 
 const COMPUTER_ACTION_LABELS: Record<string, string> = {
   click: "点击界面",
+  double_click: "双击界面",
+  right_click: "右键点击界面",
   perform_secondary_action: "执行辅助操作",
   scroll: "滚动界面",
   drag: "拖动",
+  move_cursor: "移动光标",
   type_text: "输入文字",
   press_key: "发送按键",
+  hotkey: "发送快捷键",
   set_value: "修改控件内容",
+  invoke_menu: "触发应用菜单",
+  launch_app: "启动应用",
+  kill_app: "结束应用进程",
+  bring_to_front: "切换窗口到前台",
+  set_window_frame: "调整窗口位置与大小",
+  agent_display: "管理虚拟显示器",
+  clipboard_read: "读取系统剪贴板",
+  clipboard_write: "写入系统剪贴板",
+  run_steps: "批量执行桌面操作",
+  run_script: "运行桌面自动化脚本",
+  start_session: "开始操控会话",
+  end_session: "结束操控会话",
 };
 
 class AccountSelectionError extends Error {}
