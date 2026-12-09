@@ -14,6 +14,7 @@ import {
   parseElectronSystemHttpProxy,
 } from "../src/main/cloakbrowser-geoip";
 import { CloakBrowserManager, type CloakBrowserSecretCodec } from "../src/main/cloakbrowser-manager";
+import { getCloakBrowserFreeReleaseGuide } from "../src/shared/cloakbrowser";
 import {
   CloakBrowserRuntime,
   type SimpleCdpClient,
@@ -280,6 +281,64 @@ describe("CloakBrowserManager", () => {
     await fsp.unlink(executable);
     expect(await manager.getStatus(true)).toMatchObject({ phase: "broken", source: "custom", binaryPath: executable });
     expect(await manager.setCustomBinaryPath()).toMatchObject({ phase: "installed", source: "cache", binaryPath: cachedExecutable });
+  });
+
+  test("exposes platformTag in status and maps each platform to its last keyless GitHub release", async () => {
+    const cases = [
+      {
+        platform: "darwin" as const,
+        arch: "arm64",
+        platformTag: "darwin-arm64" as const,
+        tag: "chromium-v145.0.7632.109.2",
+        assetName: "cloakbrowser-darwin-arm64.tar.gz",
+      },
+      {
+        platform: "darwin" as const,
+        arch: "x64",
+        platformTag: "darwin-x64" as const,
+        tag: "chromium-v145.0.7632.109.2",
+        assetName: "cloakbrowser-darwin-x64.tar.gz",
+      },
+      {
+        platform: "win32" as const,
+        arch: "x64",
+        platformTag: "windows-x64" as const,
+        tag: "chromium-v146.0.7680.177.5",
+        assetName: "cloakbrowser-windows-x64.zip",
+      },
+      {
+        platform: "linux" as const,
+        arch: "x64",
+        platformTag: "linux-x64" as const,
+        tag: "chromium-v146.0.7680.177.5",
+        assetName: "cloakbrowser-linux-x64.tar.gz",
+      },
+      {
+        platform: "linux" as const,
+        arch: "arm64",
+        platformTag: "linux-arm64" as const,
+        tag: "chromium-v146.0.7680.177.4",
+        assetName: "cloakbrowser-linux-arm64.tar.gz",
+      },
+    ];
+
+    for (const item of cases) {
+      const userDataDir = await makeTempDir("mori-cloak-plat-ud-");
+      const homeDir = await makeTempDir("mori-cloak-plat-home-");
+      const manager = new CloakBrowserManager({
+        userDataDir,
+        homeDir,
+        platform: item.platform,
+        arch: item.arch,
+        secretCodec: testCodec,
+      });
+      const status = await manager.getStatus();
+      expect(status.platformTag).toBe(item.platformTag);
+      const guide = getCloakBrowserFreeReleaseGuide(status.platformTag);
+      expect(guide?.tag).toBe(item.tag);
+      expect(guide?.assetName).toBe(item.assetName);
+      expect(guide?.releaseUrl).toBe(`https://github.com/CloakHQ/CloakBrowser/releases/tag/${item.tag}`);
+    }
   });
 });
 

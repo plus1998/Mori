@@ -13,6 +13,7 @@ import {
   type AccountWebBrowserPreferencesMap,
   type CloakBrowserActiveWindow,
   type CloakBrowserInstallProgress,
+  type CloakBrowserPlatformTag,
   type CloakBrowserStatus,
   accountWebBrowserPreferenceKey,
   isAccountWebBrowserEngine,
@@ -95,7 +96,10 @@ export interface CloakBrowserManagerDeps {
   onStatusChanged?: (status: CloakBrowserStatus) => void;
 }
 
-export function resolveCloakPlatformTag(platform: NodeJS.Platform, arch: string): string | undefined {
+export function resolveCloakPlatformTag(
+  platform: NodeJS.Platform,
+  arch: string,
+): CloakBrowserPlatformTag | undefined {
   if (platform === "win32" && (arch === "x64" || arch === "x86_64")) return "windows-x64";
   if (platform === "darwin" && arch === "arm64") return "darwin-arm64";
   if (platform === "darwin" && (arch === "x64" || arch === "x86_64")) return "darwin-x64";
@@ -589,7 +593,9 @@ export class CloakBrowserManager {
     const config = this.readConfigSync();
     const activeWindows = this.deps.getActiveWindows?.() ?? [];
     const globalKey = this.resolveGlobalLicenseKey();
+    const platformTag = resolveCloakPlatformTag(this.platform, this.arch);
     const base = {
+      ...(platformTag ? { platformTag } : {}),
       ...(config.customBinaryPath ? { customBinaryPath: config.customBinaryPath } : {}),
       hasGlobalLicenseKey: Boolean(globalKey),
       ...(config.globalLicenseKeyPreview

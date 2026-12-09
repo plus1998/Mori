@@ -8,6 +8,7 @@ import { Switch } from "./components/Switch";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { BrowserOpenApprovalMode, BrowserSettingsSnapshot } from "../shared/browser";
+import { getCloakBrowserFreeReleaseGuide } from "../shared/cloakbrowser";
 import { useBrowserIntegrationStatus } from "./browser-state-store";
 import { refreshCloakBrowserState, useCloakBrowserState } from "./cloakbrowser-store";
 
@@ -32,6 +33,7 @@ export function BrowserSettingsPanel({ settings, onSave }: BrowserSettingsPanelP
   const unavailable = settings.agentIntegrationEnabled && browserIntegration.available === false;
   const unavailableReason = browserIntegration.unavailableReason ?? t("settings.browser.agentUnknownReason");
   const cloakInstalling = cloakStatus?.phase === "downloading" || cloakStatus?.phase === "extracting";
+  const cloakFreeRelease = getCloakBrowserFreeReleaseGuide(cloakStatus?.platformTag);
 
   async function runCloakAction(action: () => Promise<unknown>) {
     if (cloakBusy) return;
@@ -299,13 +301,32 @@ export function BrowserSettingsPanel({ settings, onSave }: BrowserSettingsPanelP
           <SettingsRow
             label={zh ? "自定义二进制路径（可选）" : "Custom Binary Path (Optional)"}
             description={
-              cloakStatus?.customBinaryPath
-                ? zh
-                  ? `当前使用自定义路径：${cloakStatus.customBinaryPath}`
-                  : `Using custom path: ${cloakStatus.customBinaryPath}`
-                : zh
-                  ? "可填本地 Chromium.app 或可执行文件路径。免密钥版本可直接启动，留空时自动检测已安装版本。"
-                  : "Enter a local Chromium.app or executable path. Keyless builds can launch directly. Leave empty to detect installed versions."
+              <>
+                {cloakStatus?.customBinaryPath
+                  ? zh
+                    ? `当前使用自定义路径：${cloakStatus.customBinaryPath}`
+                    : `Using custom path: ${cloakStatus.customBinaryPath}`
+                  : zh
+                    ? "可填本地 Chromium.app 或可执行文件路径。免密钥版本可直接启动，留空时自动检测已安装版本。"
+                    : "Enter a local Chromium.app or executable path. Keyless builds can launch directly. Leave empty to detect installed versions."}
+                {cloakFreeRelease ? (
+                  <>
+                    {" "}
+                    <a
+                      href={cloakFreeRelease.releaseUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="cloakbrowser-inline-link"
+                    >
+                      {zh
+                        ? `下载当前平台最后免密钥版（${cloakFreeRelease.tag} · ${cloakFreeRelease.assetName}）`
+                        : `Download last keyless build (${cloakFreeRelease.tag} · ${cloakFreeRelease.assetName})`}
+                      {" "}
+                      <ExternalLink size={11} />
+                    </a>
+                  </>
+                ) : null}
+              </>
             }
             stackControlOnNarrow
             control={() => (
@@ -313,7 +334,7 @@ export function BrowserSettingsPanel({ settings, onSave }: BrowserSettingsPanelP
                 <input
                   type="text"
                   value={customPathInput}
-                  placeholder={cloakStatus?.customBinaryPath ?? "/Applications/Chromium.app"}
+                  placeholder={cloakStatus?.customBinaryPath ?? cloakFreeRelease?.examplePath ?? "/Applications/Chromium.app"}
                   onChange={(event) => setCustomPathInput(event.target.value)}
                 />
                 <button

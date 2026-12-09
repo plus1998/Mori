@@ -3,6 +3,7 @@ import { useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import type { AccountBrowserProvider } from "../../shared/ipc";
+import { getCloakBrowserFreeReleaseGuide } from "../../shared/cloakbrowser";
 import {
   getAccountCloakPreference,
   isCloakBrowserReadyForAccount,
@@ -62,6 +63,7 @@ export function CloakBrowserSetupDialog({
   const hasAnyKey = Boolean(status?.hasGlobalLicenseKey || accountPref.hasCustomLicenseKey);
   const ready = (activeTab === "local") === usingLocalBuild
     && isCloakBrowserReadyForAccount(status, preferences, provider, account.id);
+  const freeRelease = getCloakBrowserFreeReleaseGuide(status?.platformTag);
 
   async function handleSaveCustomPath(value: string) {
     if (!window.eco || busy || installing) return;
@@ -218,10 +220,35 @@ export function CloakBrowserSetupDialog({
                   <CheckCircle2 size={14} />
                   {zh ? "已就绪" : "Ready"}{status.version ? ` v${status.version}` : ""}
                 </span>
+              ) : freeRelease ? (
+                <a
+                  href={freeRelease.releaseUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="cloakbrowser-inline-link"
+                >
+                  {zh ? `下载最后免密钥版（${freeRelease.tag}）` : `Download last keyless build (${freeRelease.tag})`}{" "}
+                  <ExternalLink size={11} />
+                </a>
               ) : null}
             </div>
             <p className="cloakbrowser-meta-note">
-              {zh
+              {freeRelease ? (
+                <>
+                  {zh
+                    ? `请前往 GitHub Releases 下载 ${freeRelease.assetName} 并解压，再填入解压后的应用或可执行文件路径。自定义路径适用于所有使用 CloakBrowser 的账号。`
+                    : `Download and extract ${freeRelease.assetName} from GitHub Releases, then enter the app or executable path below. This path applies to all accounts using CloakBrowser.`}
+                  {" "}
+                  <a
+                    href={freeRelease.releaseUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="cloakbrowser-inline-link"
+                  >
+                    {zh ? `GitHub Releases（${freeRelease.tag}）` : `GitHub Releases (${freeRelease.tag})`} <ExternalLink size={11} />
+                  </a>
+                </>
+              ) : zh
                 ? "已有免密钥版本时，填入应用或可执行文件路径即可。自定义路径适用于所有使用 CloakBrowser 的账号。"
                 : "Enter the app or executable path for an existing keyless build. This path applies to all accounts using CloakBrowser."}
             </p>
@@ -230,7 +257,7 @@ export function CloakBrowserSetupDialog({
                 type="text"
                 aria-label={zh ? "本地 CloakBrowser 路径" : "Local CloakBrowser path"}
                 value={customPathInput}
-                placeholder={status?.customBinaryPath ?? "/Applications/Chromium.app"}
+                placeholder={status?.customBinaryPath ?? freeRelease?.examplePath ?? "/Applications/Chromium.app"}
                 onChange={(event) => setCustomPathInput(event.target.value)}
               />
               <button
