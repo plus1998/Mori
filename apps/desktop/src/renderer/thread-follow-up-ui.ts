@@ -3,6 +3,7 @@ import {
   formatCodexAsyncQuestionReplySummary,
   parseCodexAsyncQuestionReplyText,
 } from "../shared/codex-async-questions";
+import { parseMultiAgentsHostNotification } from "../shared/multi-agents-host-notification";
 import { i18n } from "./i18n";
 
 export function isLiveFollowUpThreadStatus(status?: ThreadStatus): boolean {
@@ -93,7 +94,16 @@ function isTerminalFollowUp(item: ThreadPendingFollowUp): boolean {
 
 export function formatThreadFollowUpPreview(followUp: ThreadPendingFollowUp, maxLength = 120): string {
   const replies = parseCodexAsyncQuestionReplyText(followUp.prompt);
-  const prompt = replies ? formatCodexAsyncQuestionReplySummary(replies) : followUp.prompt.trim();
+  const hostNotification = replies ? undefined : parseMultiAgentsHostNotification(followUp.prompt);
+  const prompt = replies
+    ? formatCodexAsyncQuestionReplySummary(replies)
+    : hostNotification
+      ? `${i18n.t("activity.multiAgentsNotification.badge")} · ${i18n.t(
+          hostNotification.kind === "results"
+            ? "activity.multiAgentsNotification.resultsTitle"
+            : "activity.multiAgentsNotification.resumedTitle",
+        )}`
+      : followUp.prompt.trim();
   const imageCount = followUp.attachments?.length ?? 0;
   const clipped = prompt.length > maxLength ? `${prompt.slice(0, maxLength - 3)}...` : prompt;
   const imageLabel = i18n.t("thread.followUpImages", { count: imageCount });

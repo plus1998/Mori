@@ -24,6 +24,7 @@ import type { ModelRef } from "../shared/agent-orchestration";
 import type { ModelSettingsSnapshot, ThreadRuntimeConfig } from "../shared/ipc";
 import {
   MULTI_AGENTS_CHANGED,
+  resolveMultiAgentsTaskDisplayStatus,
   type MultiAgentsConfig,
   type MultiAgentsMember,
   type MultiAgentsRun,
@@ -667,10 +668,14 @@ function StatusBadge({
 
 export function MultiAgentsRunPanel({
   runs,
+  currentThreadId,
+  sourceThreadTitles,
   onNavigate,
   loadError,
 }: {
   runs: MultiAgentsRun[];
+  currentThreadId?: string | undefined;
+  sourceThreadTitles?: Readonly<Record<string, string>> | undefined;
   onNavigate?: (id: string) => void;
   loadError?: string | undefined;
 }) {
@@ -703,11 +708,16 @@ export function MultiAgentsRunPanel({
       )}
       {runs.map((run) => {
         const succeeded = run.tasks.filter((task) => task.status === "succeeded").length;
+        const isMemberView = Boolean(currentThreadId && currentThreadId !== run.sourceThreadId);
+        const sourceTitle = sourceThreadTitles?.[run.sourceThreadId]?.trim();
+        const mainSessionLabel = sourceTitle
+          ? t("multiAgents.openMainSessionNamed", { title: sourceTitle })
+          : t("multiAgents.openMainSession");
         return (
           <details
             key={run.id}
             className="multi-agents-run"
-            open={run.status !== "completed" && run.status !== "cancelled"}
+            open={isMemberView || (run.status !== "completed" && run.status !== "cancelled")}
           >
             <summary className="multi-agents-run-summary">
               <div className="multi-agents-run-summary-top">
@@ -727,6 +737,26 @@ export function MultiAgentsRunPanel({
               </div>
             </summary>
             <div className="multi-agents-run-body">
+              {isMemberView && onNavigate && (
+                <div className="multi-agents-source-row">
+                  <SettingsButton
+                    variant="ghost"
+                    className="multi-agents-open-main"
+                    title={mainSessionLabel}
+                    aria-label={mainSessionLabel}
+                    onClick={() => onNavigate(run.sourceThreadId)}
+                  >
+                    <ArrowLeft size={13} className="multi-agents-open-main-back" aria-hidden />
+                    <span className="multi-agents-open-main-label">
+                      <span className="multi-agents-open-main-kicker">{t("multiAgents.openMainSession")}</span>
+                      {sourceTitle ? (
+                        <span className="multi-agents-open-main-title">{sourceTitle}</span>
+                      ) : null}
+                    </span>
+                    <ArrowUpRight size={13} className="multi-agents-open-main-arrow" aria-hidden />
+                  </SettingsButton>
+                </div>
+              )}
               {run.tasks.length > 0 && (
                 <div className="multi-agents-progress">
                   <span>
@@ -762,14 +792,18 @@ export function MultiAgentsRunPanel({
                     const member = run.config.members.find((member) => member.id === task.memberId);
                     const model = task.model ?? member?.runtimeConfig.orchestrationSelection?.mainModel;
                     const integrated = task.integratedCommit && task.integratedCommit === task.resultCommit;
+                    const isCurrentTask = Boolean(currentThreadId && task.threadId === currentThreadId);
                     return (
-                      <section className="multi-agents-task" key={task.id}>
+                      <section
+                        className={isCurrentTask ? "multi-agents-task is-current" : "multi-agents-task"}
+                        key={task.id}
+                      >
                         <div className="multi-agents-task-heading">
                           {member && (
                             <img src={`./agent-icons/${harnessIcons[member.coreKind]}`} alt="" aria-hidden />
                           )}
                           <strong>{task.title}</strong>
-                          {task.threadId && onNavigate && (
+                          {task.threadId && onNavigate && !isCurrentTask && (
                             <SettingsButton
                               variant="ghost"
                               className="multi-agents-open-thread"
@@ -782,7 +816,10 @@ export function MultiAgentsRunPanel({
                           )}
                         </div>
                         <div className="multi-agents-task-meta">
-                          <StatusBadge status={task.status} />
+                          <StatusBadge status={resolveMultiAgentsTaskDisplayStatus(run.status, task.status)} />
+                          {isCurrentTask && (
+                            <span className="multi-agents-current-session">{t("multiAgents.currentSession")}</span>
+                          )}
                           {member?.name && <span>{member.name}</span>}
                           {member && <span>{harnessLabels[member.coreKind]}</span>}
                           <span>{t("multiAgents.attempt", { attempt: task.attempt })}</span>

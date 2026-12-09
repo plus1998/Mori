@@ -105,6 +105,13 @@ export const MULTI_AGENTS_STATUS_LABELS: Record<MultiAgentsRun["status"] | Multi
   blocked: "阻塞",
 };
 
+export function resolveMultiAgentsTaskDisplayStatus(
+  runStatus: MultiAgentsRun["status"],
+  taskStatus: MultiAgentsTaskStatus,
+): MultiAgentsRun["status"] | MultiAgentsTaskStatus {
+  return runStatus === "completed" && taskStatus === "succeeded" ? "completed" : taskStatus;
+}
+
 export function validateMultiAgentsTasks(tasks: MultiAgentsTaskInput[], config: MultiAgentsConfig): void {
   if (!Array.isArray(tasks) || !tasks.length || tasks.length > 64) throw new Error("每次提交 1–64 个任务。");
   const ids = new Set<string>();

@@ -8,6 +8,8 @@ import { parseApprovalFeedback } from "../shared/approval-feedback";
 import { ApprovalFeedbackCard } from "./ApprovalFeedbackCard";
 import { parseMultiAgentsTaskPrompt } from "../shared/multi-agents-task-prompt";
 import { MultiAgentsTaskPromptCard } from "./MultiAgentsTaskPromptCard";
+import { parseMultiAgentsHostNotification } from "../shared/multi-agents-host-notification";
+import { MultiAgentsHostNotificationCard } from "./MultiAgentsHostNotificationCard";
 import {
   clarificationHistoryRows,
   readClarificationHistoryContent,
@@ -6620,6 +6622,7 @@ function UserPromptBlock({
   const asyncQuestionReplies = useMemo(() => parseCodexAsyncQuestionReplyText(text), [text]);
   const approvalFeedback = useMemo(() => parseApprovalFeedback(text), [text]);
   const multiAgentsTask = useMemo(() => parseMultiAgentsTaskPrompt(text), [text]);
+  const multiAgentsHostNotification = useMemo(() => parseMultiAgentsHostNotification(text), [text]);
   const copyText = approvalFeedback?.feedback ?? (asyncQuestionReplies ? formatCodexAsyncQuestionReplySummary(asyncQuestionReplies) : text);
   const bodyRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -6997,6 +7000,12 @@ function UserPromptBlock({
         </div>
       ) : multiAgentsTask ? (
         <MultiAgentsTaskPromptCard key={text} task={multiAgentsTask} prompt={text} />
+      ) : multiAgentsHostNotification ? (
+        <MultiAgentsHostNotificationCard
+          key={text}
+          notification={multiAgentsHostNotification}
+          prompt={text}
+        />
       ) : (
         <div className={contentClassName}>
           <div className="run-log-user-prompt-bubble">

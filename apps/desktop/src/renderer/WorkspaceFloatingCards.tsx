@@ -182,6 +182,8 @@ export interface WorkspaceFloatingCardsProps {
   onOpenHtmlHostArtifact?: (artifactId: string) => void;
   subagentRunCards?: readonly ThreadRunProjectionSubagentCard[];
   multiAgentsRuns?: MultiAgentsRun[];
+  multiAgentsCurrentThreadId?: string;
+  multiAgentsSourceThreadTitles?: Readonly<Record<string, string>>;
   multiAgentsLoadError?: string;
   onNavigateMultiAgentsThread?: (id: string) => void;
   selectedSubagentAgentId?: string;
@@ -880,6 +882,8 @@ export function WorkspaceFloatingCards({
   onOpenHtmlHostArtifact,
   subagentRunCards = [],
   multiAgentsRuns = [],
+  multiAgentsCurrentThreadId,
+  multiAgentsSourceThreadTitles,
   multiAgentsLoadError,
   onNavigateMultiAgentsThread,
   selectedSubagentAgentId,
@@ -1191,6 +1195,8 @@ export function WorkspaceFloatingCards({
           >
             <MultiAgentsRunPanel
               runs={multiAgentsRuns}
+              currentThreadId={multiAgentsCurrentThreadId}
+              sourceThreadTitles={multiAgentsSourceThreadTitles}
               loadError={multiAgentsLoadError}
               {...(onNavigateMultiAgentsThread ? { onNavigate: onNavigateMultiAgentsThread } : {})}
             />

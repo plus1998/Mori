@@ -306,6 +306,8 @@ import {
 import { pruneThreadRuntimeConfigReferences } from "../shared/thread-runtime-config-references";
 import { canRegenerateThreadTitle } from "../shared/thread-title-pending";
 import { buildThreadUsageSummary } from "../shared/thread-usage-summary";
+import { parseMultiAgentsHostNotification } from "../shared/multi-agents-host-notification";
+import { parseMultiAgentsTaskPrompt } from "../shared/multi-agents-task-prompt";
 import { parseTtsTaskTabId, type TtsArtifact, type TtsSettingsSnapshot, ttsTaskTabId } from "../shared/tts";
 import type { WebChatItem, WebChatListView } from "../shared/web-chat-list";
 import { defaultWebChatListSnapshot, mergeWebChatList } from "../shared/web-chat-list";
@@ -1118,9 +1120,20 @@ function buildActivityUserMessageNavItem(
   text: string,
   index: number,
 ): ActivityUserMessageNavItemDraft {
+  const multiAgentsHost = parseMultiAgentsHostNotification(text);
+  const multiAgentsTask = multiAgentsHost ? undefined : parseMultiAgentsTaskPrompt(text);
+  const summary = multiAgentsHost
+    ? `${i18n.t("activity.multiAgentsNotification.badge")} · ${i18n.t(
+        multiAgentsHost.kind === "results"
+          ? "activity.multiAgentsNotification.resultsTitle"
+          : "activity.multiAgentsNotification.resumedTitle",
+      )}`
+    : multiAgentsTask
+      ? `${i18n.t("activity.multiAgentsTask.title")} · ${multiAgentsTask.title}`
+      : normalizeActivityUserMessageText(text);
   return {
     id,
-    userMessage: normalizeActivityUserMessageText(text) || i18n.t("app.userMessage", { count: index + 1 }),
+    userMessage: summary || i18n.t("app.userMessage", { count: index + 1 }),
     index,
     fileNames: new Set(),
   };
@@ -6946,6 +6959,30 @@ function App() {
     () => activeProjectionViewModel?.subagentCards ?? [],
     [activeProjectionViewModel?.subagentCards],
   );
+  const activeMultiAgentsRuns = useMemo(
+    () =>
+      selectedThreadId
+        ? multiAgents.snapshot.runs.filter(
+            (run) =>
+              run.sourceThreadId === selectedThreadId ||
+              run.tasks.some((task) => task.threadId === selectedThreadId),
+          )
+        : [],
+    [multiAgents.snapshot.runs, selectedThreadId],
+  );
+  const multiAgentsSourceThreadTitles = useMemo(() => {
+    const titles: Record<string, string> = {};
+    for (const group of multiAgents.snapshot.groups ?? []) {
+      const title = group.source.title?.trim();
+      if (title) titles[group.source.id] = title;
+    }
+    for (const run of activeMultiAgentsRuns) {
+      if (titles[run.sourceThreadId]) continue;
+      const title = threads.find((thread) => thread.id === run.sourceThreadId)?.title?.trim();
+      if (title) titles[run.sourceThreadId] = title;
+    }
+    return titles;
+  }, [activeMultiAgentsRuns, multiAgents.snapshot.groups, threads]);
   const activityUserMessageNavItems = useMemo(() => {
     if (!activeThread || !activeProjectionViewModel) {
       return [];
@@ -15926,7 +15963,9 @@ function App() {
                       }
                     : {})}
                   subagentRunCards={activeSubagentCards}
-                  multiAgentsRuns={multiAgents.snapshot.runs.filter(run => run.sourceThreadId === selectedThreadId)}
+                  multiAgentsRuns={activeMultiAgentsRuns}
+                  {...(selectedThreadId ? { multiAgentsCurrentThreadId: selectedThreadId } : {})}
+                  multiAgentsSourceThreadTitles={multiAgentsSourceThreadTitles}
                   multiAgentsLoadError={multiAgents.error}
                   onNavigateMultiAgentsThread={(id) => void navigatePlanConversation(id)}
                   {...(selectedSubagentAgentId && { selectedSubagentAgentId })}
