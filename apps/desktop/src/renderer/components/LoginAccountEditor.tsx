@@ -181,11 +181,12 @@ export function LoginAccountProfileFields({
   email,
   pickupUrl,
   secrets,
+  hint,
   onEmailChange,
   onPickupUrlChange,
 }: {
   email: string;
-  pickupUrl: string;
+  pickupUrl?: string;
   secrets?: {
     password: string;
     twoFactorSecret: string;
@@ -193,8 +194,9 @@ export function LoginAccountProfileFields({
     onPasswordChange: (value: string) => void;
     onTwoFactorSecretChange: (value: string) => void;
   };
+  hint?: string;
   onEmailChange: (value: string) => void;
-  onPickupUrlChange: (value: string) => void;
+  onPickupUrlChange?: (value: string) => void;
 }) {
   const { t } = useTranslation();
   return (
@@ -202,7 +204,7 @@ export function LoginAccountProfileFields({
       <legend>
         {t("settings.openaiAccounts.profileLegend")} <span>{t("settings.openaiAccounts.optionalBadge")}</span>
       </legend>
-      {secrets && <p>{t("settings.openaiAccounts.profileHint")}</p>}
+      {secrets && <p>{hint ?? t("settings.openaiAccounts.profileHint")}</p>}
       <div className="openai-profile-grid">
       <label className="mcp-field openai-profile-wide">
         <span className="mcp-field-label">{t("settings.openaiAccounts.emailField")}</span>
@@ -212,10 +214,12 @@ export function LoginAccountProfileFields({
         <ProfileSecretInput key={`password-${secrets.instanceKey}`} label={t("settings.openaiAccounts.passwordField")} value={secrets.password} onChange={secrets.onPasswordChange} />
         <ProfileSecretInput key={`twofa-${secrets.instanceKey}`} label={t("settings.openaiAccounts.twoFactorField")} value={secrets.twoFactorSecret} onChange={secrets.onTwoFactorSecretChange} placeholder="Base32" />
       </>}
-      <label className="mcp-field openai-profile-wide">
-        <span className="mcp-field-label">{t("settings.openaiAccounts.pickupField")}</span>
-        <input className="mcp-field-input" type="url" value={pickupUrl} onChange={(event) => onPickupUrlChange(event.target.value)} placeholder="https://example.com" />
-      </label>
+      {onPickupUrlChange ? (
+        <label className="mcp-field openai-profile-wide">
+          <span className="mcp-field-label">{t("settings.openaiAccounts.pickupField")}</span>
+          <input className="mcp-field-input" type="url" value={pickupUrl ?? ""} onChange={(event) => onPickupUrlChange(event.target.value)} placeholder="https://example.com" />
+        </label>
+      ) : null}
       </div>
     </fieldset>
   );

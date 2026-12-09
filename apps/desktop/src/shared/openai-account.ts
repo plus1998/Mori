@@ -150,7 +150,7 @@ export interface OpenAIAccount {
   quotaRefresh?: OpenAIAccountQuotaRefreshState;
 }
 
-export const openAIAccountAssistantTargets = ["web", "codex", "claude"] as const;
+export const openAIAccountAssistantTargets = ["web", "codex", "claude", "antigravity"] as const;
 export type OpenAIAccountAssistantTarget = typeof openAIAccountAssistantTargets[number];
 
 export function isOpenAIAccountAssistantTarget(value: unknown): value is OpenAIAccountAssistantTarget {
@@ -161,11 +161,13 @@ export const openAIAccountAssistantTitleKeys = {
   web: "assistant.webWindowTitle",
   codex: "assistant.codexWindowTitle",
   claude: "settings.claudeLogin.assistantTitle",
+  antigravity: "assistant.antigravityWindowTitle",
 } as const;
 
 export interface OpenAIAccountAssistantState {
   target: OpenAIAccountAssistantTarget;
-  provider?: "claude";
+  provider?: "claude" | "antigravity";
+  copyOnly?: boolean;
   accountId: string;
   name: string;
   email?: string;

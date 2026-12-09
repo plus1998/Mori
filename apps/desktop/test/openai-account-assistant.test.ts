@@ -161,3 +161,42 @@ test("the login helper window title follows the app locale", () => {
   expect(renderAssistant(emptyState, "en-US")).toContain("ChatGPT Web login helper");
   expect(translateCatalog("en-US", "assistant.inboxWindowTitle", { name: "Test" })).toBe("Inbox · Test");
 });
+
+test("Antigravity login helper renders in copy-only mode without fill, inbox, or login-page controls", () => {
+  const antigravityState = {
+    accountId: "agy_00000000-0000-4000-8000-000000000001",
+    target: "antigravity",
+    provider: "antigravity",
+    copyOnly: true,
+    name: "Google Work",
+    email: "alice@gmail.com",
+    hasPassword: true,
+    hasPickupUrl: false,
+    hasTwoFactorSecret: true,
+    code: "654321",
+    remainingSeconds: 18,
+    canFill: false,
+    hasLoginWindow: false,
+    pinned: true,
+  } satisfies OpenAIAccountAssistantState;
+
+  const chinese = renderAssistant(antigravityState, "zh-CN");
+  expect(chinese).toContain("Antigravity 登录助手");
+  expect(chinese).toContain("alice@gmail.com");
+  expect(chinese).toContain("654");
+  expect(chinese).toContain("321");
+  expect(chinese).toContain("复制");
+  expect(chinese).toContain("CloakBrowser");
+  expect(chinese).not.toContain("填入");
+  expect(chinese).not.toContain("打开收件箱");
+  expect(chinese).not.toContain("打开登录页");
+
+  const english = renderAssistant(antigravityState, "en-US");
+  expect(english).toContain("Antigravity login helper");
+  expect(english).toContain("Copy Code");
+  expect(english).toContain("CloakBrowser");
+  expect(english).not.toContain(">Fill<");
+  expect(english).not.toContain("Open inbox");
+  expect(english).not.toContain("Open sign-in page");
+  expect(english).not.toMatch(/[\u3400-\u9fff]/u);
+});

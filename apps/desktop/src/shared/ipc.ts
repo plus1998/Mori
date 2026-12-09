@@ -141,8 +141,11 @@ export const IPC_CHANNELS = {
   antigravityQuotaQuery: "antigravity:quota-query",
   antigravityQuotaChanged: "antigravity:quota-changed",
   antigravityAccountSave: "antigravity:account-save",
+  antigravityAccountDetails: "antigravity:account-details",
   antigravityAccountDelete: "antigravity:account-delete",
   antigravityOpenWeb: "antigravity:open-web",
+  antigravityRefreshWebSession: "antigravity:refresh-web-session",
+  antigravityWebSessionChanged: "antigravity:web-session-changed",
   antigravityClearWeb: "antigravity:clear-web",
   antigravityLoginStart: "antigravity:login-start",
   antigravityLoginStatus: "antigravity:login-status",
@@ -582,25 +585,50 @@ export type {
 
 export { parseEcoConnectDeepLink } from "./center-server";
 
+export interface AntigravityAccountProfileFields {
+  email: boolean;
+  password: boolean;
+  twoFactorSecret: boolean;
+}
+
 export interface AntigravityAccountInput {
   id?: string;
   name: string;
   proxyMode: import("./openai-account").OpenAIAccountProxyMode;
   proxyUrl?: string;
+  email?: string;
+  password?: string;
+  twoFactorSecret?: string;
 }
 
-export interface AntigravityAccount extends AntigravityAccountInput {
+export interface AntigravityAccount {
   id: string;
+  name: string;
+  proxyMode: import("./openai-account").OpenAIAccountProxyMode;
+  proxyUrl?: string;
+  email?: string;
+  hasProfileData?: boolean;
+  profileFields?: AntigravityAccountProfileFields;
   connected: boolean;
   loginGeneration?: string;
   quota?: AntigravityAccountQuota;
+}
+
+export interface AntigravityAccountDetails {
+  id: string;
+  name: string;
+  proxyMode: import("./openai-account").OpenAIAccountProxyMode;
+  proxyUrl?: string;
+  email?: string;
+  password?: string;
+  twoFactorSecret?: string;
 }
 
 export interface AntigravityAccountView extends AntigravityAccount {
   webHasSession: boolean;
 }
 
-export type AntigravityLoginMode = "browser" | "cloakbrowser" | "code" | "refresh-token";
+export type AntigravityLoginMode = "cloakbrowser" | "code" | "refresh-token";
 
 export type AntigravityLoginStatus =
   | { state: "idle" | "connected" | "cancelled" }

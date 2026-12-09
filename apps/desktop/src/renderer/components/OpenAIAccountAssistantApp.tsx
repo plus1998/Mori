@@ -52,11 +52,13 @@ export function OpenAIAccountAssistantApp() {
       setError(result.success ? "" : result.message);
       void refresh();
     };
-    const unsubscribeLogin = {
+    const subscribeLogin = {
       claude: eco.onClaudeLoginResult,
       codex: eco.onCodexOauthLoginResult,
       web: eco.onOpenAIAccountsWebLoginResult,
-    }[target](onResult);
+      antigravity: undefined,
+    }[target];
+    const unsubscribeLogin = subscribeLogin ? subscribeLogin(onResult) : () => {};
     return () => { clearInterval(timer); unsubscribe(); unsubscribeLogin(); };
   }, [eco, accountId, target, refresh]);
   useEffect(() => {
@@ -81,7 +83,7 @@ export function OpenAIAccountAssistantApp() {
     finally { setBusy(false); }
   };
   const login = async () => {
-    if (!eco || !accountId || !target) return;
+    if (!eco || !accountId || !target || target === "antigravity") return;
     setBusy(true); setError(""); setNotice("");
     try {
       if (target === "claude") {

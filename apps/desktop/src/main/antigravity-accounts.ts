@@ -16,13 +16,35 @@ import {
   spawnManagedProcess,
   wrapForWindowsShellScript,
 } from "@eco/runtime";
-import type { AccountBrowserPage } from "./account-browser-page";
-import { prepareAccountLoginBrowser } from "./account-login-locale";
 import type { AccountProxyRoute } from "./cursor-account-proxy";
 import { webChatProxyConfig } from "../shared/web-chat-list";
-import type { AntigravityAccountInput, AntigravityAccount, AntigravityAccountQuota, AntigravityLoginMode, AntigravityLoginStatus, AntigravityModelCatalog, AntigravityQuotaChange } from "../shared/ipc";
+import type {
+  AntigravityAccount,
+  AntigravityAccountDetails,
+  AntigravityAccountInput,
+  AntigravityAccountProfileFields,
+  AntigravityAccountQuota,
+  AntigravityLoginMode,
+  AntigravityLoginStatus,
+  AntigravityModelCatalog,
+  AntigravityQuotaChange,
+} from "../shared/ipc";
 import { parseAntigravityQuota, parseCachedAntigravityQuota } from "./antigravity-quota";
 import { readCliVersionOutputAsync } from "./packaged-runtime-executables";
+
+export interface AntigravitySecretCodec {
+  encrypt(plain: string): string;
+  decrypt(encoded: string): string;
+}
+
+interface StoredAntigravityProfile {
+  name: string;
+  proxyMode: AntigravityAccountInput["proxyMode"];
+  proxyUrl?: string;
+  email?: string;
+  encryptedPassword?: string;
+  encryptedTwoFactorSecret?: string;
+}
 
 const AGY_USAGE_SUBCOMMAND_MIN_VERSION = "1.5.22";
 
@@ -336,7 +358,6 @@ export class AntigravityAccounts {
   constructor(
     private readonly root: string,
     private readonly resolveProxyRoute: (profile: AntigravityAccountInput) => Promise<AccountProxyRoute>,
-    private readonly createLoginPage: (id: string, allowNavigation: (url: string) => boolean) => Promise<AccountBrowserPage>,
     private readonly onQuotaChange?: (event: AntigravityQuotaChange) => void,
     private readonly openCloakAuthSession?: (
       id: string,
@@ -346,6 +367,7 @@ export class AntigravityAccounts {
         onClosed?: () => void;
       },
     ) => Promise<{ close: () => Promise<void> }>,
+    private readonly secretCodec?: AntigravitySecretCodec,
   ) {}
 
   private accountDir(id: unknown): string {
@@ -380,14 +402,59 @@ export class AntigravityAccounts {
     }
   }
 
-  async profile(id: unknown): Promise<AntigravityAccountInput> {
+  private async readStoredProfile(id: unknown): Promise<StoredAntigravityProfile> {
     const dir = this.accountDir(id);
-    const profile = await fs.readFile(path.join(dir, "profile.json"), "utf8").catch((error: NodeJS.ErrnoException) => {
+    const raw = await fs.readFile(path.join(dir, "profile.json"), "utf8").catch((error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT") return undefined;
       throw error;
     });
-    if (profile !== undefined) return this.parseProfile(JSON.parse(profile));
+    if (raw !== undefined) return this.parseStoredProfile(JSON.parse(raw));
     return { name: await fs.readFile(path.join(dir, "name"), "utf8"), proxyMode: "system" };
+  }
+
+  private profileFieldsFor(stored: StoredAntigravityProfile): AntigravityAccountProfileFields {
+    return {
+      email: Boolean(stored.email),
+      password: Boolean(stored.encryptedPassword),
+      twoFactorSecret: Boolean(stored.encryptedTwoFactorSecret),
+    };
+  }
+
+  private toPublicProfile(stored: StoredAntigravityProfile): AntigravityAccountInput {
+    return {
+      name: stored.name,
+      proxyMode: stored.proxyMode,
+      ...(stored.proxyMode === "manual" && stored.proxyUrl ? { proxyUrl: stored.proxyUrl } : {}),
+      ...(stored.email ? { email: stored.email } : {}),
+    };
+  }
+
+  async profile(id: unknown): Promise<AntigravityAccountInput> {
+    return this.toPublicProfile(await this.readStoredProfile(id));
+  }
+
+  async details(id: unknown): Promise<AntigravityAccountDetails> {
+    this.accountDir(id);
+    const accountId = id as string;
+    const stored = await this.readStoredProfile(accountId);
+    const decryptSecret = (encoded: string | undefined): string | undefined => {
+      if (!encoded) return undefined;
+      if (!this.secretCodec) {
+        throw new Error("系统凭据加密不可用，无法读取账号密码或 2FA 密钥。");
+      }
+      return this.secretCodec.decrypt(encoded);
+    };
+    const password = decryptSecret(stored.encryptedPassword);
+    const twoFactorSecret = decryptSecret(stored.encryptedTwoFactorSecret);
+    return {
+      id: accountId,
+      name: stored.name,
+      proxyMode: stored.proxyMode,
+      ...(stored.proxyMode === "manual" && stored.proxyUrl ? { proxyUrl: stored.proxyUrl } : {}),
+      ...(stored.email ? { email: stored.email } : {}),
+      ...(password ? { password } : {}),
+      ...(twoFactorSecret ? { twoFactorSecret } : {}),
+    };
   }
 
   /** Full outbound route: env for the CLI plus the upstream it really traverses. */
@@ -406,7 +473,9 @@ export class AntigravityAccounts {
     });
     return Promise.all(entries.filter(entry => entry.isDirectory() && ACCOUNT_ID.test(entry.name)).sort((a, b) =>
       a.name.localeCompare(b.name)).map(async ({ name: id }) => {
-      const profile = await this.profile(id);
+      const stored = await this.readStoredProfile(id);
+      const profileFields = this.profileFieldsFor(stored);
+      const hasProfileData = profileFields.email || profileFields.password || profileFields.twoFactorSecret;
       const dir = this.accountDir(id);
       const loginGeneration = !this.removingCredentials.has(id) && await this.connected(dir)
         ? await fs.readFile(path.join(dir, PROFILE_READY), "utf8").catch((error: NodeJS.ErrnoException) => {
@@ -416,8 +485,13 @@ export class AntigravityAccounts {
         : undefined;
       const quota = loginGeneration ? await this.readCachedQuota(id, loginGeneration) : undefined;
       return {
-        ...profile,
         id,
+        name: stored.name,
+        proxyMode: stored.proxyMode,
+        ...(stored.proxyMode === "manual" && stored.proxyUrl ? { proxyUrl: stored.proxyUrl } : {}),
+        ...(stored.email ? { email: stored.email } : {}),
+        hasProfileData,
+        profileFields,
         connected: loginGeneration !== undefined,
         ...(loginGeneration ? { loginGeneration } : {}),
         ...(quota ? { quota } : {}),
@@ -425,7 +499,7 @@ export class AntigravityAccounts {
     }));
   }
 
-  private parseProfile(input: unknown): AntigravityAccountInput {
+  private parseBaseProfile(input: unknown): { name: string; proxyMode: AntigravityAccountInput["proxyMode"]; proxyUrl?: string } {
     if (!input || typeof input !== "object") throw new Error("Invalid Antigravity account.");
     const { name, proxyMode, proxyUrl } = input as Partial<AntigravityAccountInput>;
     if (typeof name !== "string" || !name.trim() || name.trim().length > 80) throw new Error("Enter an account name (1–80 characters).");
@@ -437,8 +511,71 @@ export class AntigravityAccounts {
     return { name: name.trim(), proxyMode, proxyUrl: proxyUrl.trim() };
   }
 
+  private parseStoredProfile(input: unknown): StoredAntigravityProfile {
+    const base = this.parseBaseProfile(input);
+    const candidate = input as Partial<StoredAntigravityProfile>;
+    const email = typeof candidate.email === "string" && candidate.email.trim() ? candidate.email.trim() : undefined;
+    const encryptedPassword = typeof candidate.encryptedPassword === "string" && candidate.encryptedPassword
+      ? candidate.encryptedPassword
+      : undefined;
+    const encryptedTwoFactorSecret = typeof candidate.encryptedTwoFactorSecret === "string" && candidate.encryptedTwoFactorSecret
+      ? candidate.encryptedTwoFactorSecret
+      : undefined;
+    return {
+      ...base,
+      ...(email ? { email } : {}),
+      ...(encryptedPassword ? { encryptedPassword } : {}),
+      ...(encryptedTwoFactorSecret ? { encryptedTwoFactorSecret } : {}),
+    };
+  }
+
+  private buildStoredProfileForSave(
+    input: unknown,
+    existing?: StoredAntigravityProfile,
+  ): StoredAntigravityProfile {
+    const base = this.parseBaseProfile(input);
+    const raw = input as Partial<AntigravityAccountInput>;
+
+    let email = existing?.email;
+    if (raw.email !== undefined) {
+      if (typeof raw.email !== "string") throw new Error("Invalid Antigravity email.");
+      const trimmed = raw.email.trim();
+      if (trimmed.length > 320) throw new Error("Antigravity email is too long.");
+      email = trimmed || undefined;
+    }
+
+    const encryptSecret = (plain: string): string => {
+      if (!this.secretCodec) {
+        throw new Error("系统凭据加密不可用，无法保存账号密码或 2FA 密钥。");
+      }
+      return this.secretCodec.encrypt(plain);
+    };
+
+    let encryptedPassword = existing?.encryptedPassword;
+    if (raw.password !== undefined) {
+      if (typeof raw.password !== "string") throw new Error("Invalid Antigravity password.");
+      if (raw.password.length > 1024) throw new Error("Antigravity password is too long.");
+      encryptedPassword = raw.password ? encryptSecret(raw.password) : undefined;
+    }
+
+    let encryptedTwoFactorSecret = existing?.encryptedTwoFactorSecret;
+    if (raw.twoFactorSecret !== undefined) {
+      if (typeof raw.twoFactorSecret !== "string") throw new Error("Invalid Antigravity 2FA secret.");
+      const trimmed = raw.twoFactorSecret.trim();
+      if (trimmed.length > 512) throw new Error("Antigravity 2FA secret is too long.");
+      encryptedTwoFactorSecret = trimmed ? encryptSecret(trimmed) : undefined;
+    }
+
+    return {
+      ...base,
+      ...(email ? { email } : {}),
+      ...(encryptedPassword ? { encryptedPassword } : {}),
+      ...(encryptedTwoFactorSecret ? { encryptedTwoFactorSecret } : {}),
+    };
+  }
+
   async save(input: unknown): Promise<AntigravityAccount> {
-    const profile = this.parseProfile(input);
+    if (!input || typeof input !== "object") throw new Error("Invalid Antigravity account.");
     const id = (input as AntigravityAccountInput).id;
     if (id !== undefined) {
       const dir = this.accountDir(id);
@@ -446,20 +583,43 @@ export class AntigravityAccounts {
       this.saving.add(id);
       const temp = path.join(dir, `.profile-${randomUUID()}`);
       try {
-        await fs.writeFile(temp, JSON.stringify(profile), { flag: "wx", mode: 0o600 });
+        const existing = await this.readStoredProfile(id);
+        const stored = this.buildStoredProfileForSave(input, existing);
+        await fs.writeFile(temp, JSON.stringify(stored), { flag: "wx", mode: 0o600 });
         await fs.rename(temp, path.join(dir, "profile.json"));
-        return { ...profile, id, connected: await this.connected(dir) };
+        const profileFields = this.profileFieldsFor(stored);
+        return {
+          id,
+          name: stored.name,
+          proxyMode: stored.proxyMode,
+          ...(stored.proxyMode === "manual" && stored.proxyUrl ? { proxyUrl: stored.proxyUrl } : {}),
+          ...(stored.email ? { email: stored.email } : {}),
+          hasProfileData: profileFields.email || profileFields.password || profileFields.twoFactorSecret,
+          profileFields,
+          connected: await this.connected(dir),
+        };
       } finally {
         this.saving.delete(id);
         await fs.rm(temp, { force: true });
       }
     }
-    const account = { ...profile, id: `agy_${randomUUID()}`, connected: false };
+    const stored = this.buildStoredProfileForSave(input);
+    const profileFields = this.profileFieldsFor(stored);
+    const account: AntigravityAccount = {
+      id: `agy_${randomUUID()}`,
+      name: stored.name,
+      proxyMode: stored.proxyMode,
+      ...(stored.proxyMode === "manual" && stored.proxyUrl ? { proxyUrl: stored.proxyUrl } : {}),
+      ...(stored.email ? { email: stored.email } : {}),
+      hasProfileData: profileFields.email || profileFields.password || profileFields.twoFactorSecret,
+      profileFields,
+      connected: false,
+    };
     const dir = this.accountDir(account.id);
     await fs.mkdir(this.root, { recursive: true, mode: 0o700 });
     const pending = await fs.mkdtemp(path.join(this.root, ".new-"));
     try {
-      await fs.writeFile(path.join(pending, "profile.json"), JSON.stringify(profile), { mode: 0o600 });
+      await fs.writeFile(path.join(pending, "profile.json"), JSON.stringify(stored), { mode: 0o600 });
       await fs.rename(pending, dir);
     } finally {
       await fs.rm(pending, { recursive: true, force: true });
@@ -1094,9 +1254,12 @@ export class AntigravityAccounts {
 
   start(id: unknown, mode: unknown, input?: unknown): void {
     this.accountDir(id);
+    if (mode === "browser") {
+      throw new Error("Antigravity 不支持内置浏览器登录，请使用 CloakBrowser 授权。");
+    }
     if (
       typeof id !== "string" ||
-      (mode !== "browser" && mode !== "cloakbrowser" && mode !== "code" && mode !== "refresh-token")
+      (mode !== "cloakbrowser" && mode !== "code" && mode !== "refresh-token")
     ) {
       throw new Error("Invalid Antigravity sign-in request.");
     }
@@ -1150,15 +1313,14 @@ export class AntigravityAccounts {
       if (profile.proxyMode === "manual" && !proxyEnv.HTTPS_PROXY) throw new Error("Could not configure this Antigravity account’s manual proxy.");
       const launch = await this.launch(login.id, proxyEnv);
       if (await this.tokenExists(launch.dir)) throw new Error("Sign out before switching this Antigravity account.");
-      if (mode === "browser" || mode === "cloakbrowser") {
-        const useCloakBrowser = mode === "cloakbrowser";
+      if (mode === "cloakbrowser") {
         attempted = true;
         if (process.platform === "win32") {
           // Verify isolated file storage before starting the Windows browser login process.
           await this.withConnection(launch, async () => {}, signal);
-          await this.windowsBrowserLogin(login, await this.launch(login.id, proxyEnv), useCloakBrowser);
+          await this.windowsBrowserLogin(login, await this.launch(login.id, proxyEnv));
         } else {
-          await this.browserLogin(login, launch, useCloakBrowser);
+          await this.browserLogin(login, launch);
         }
       } else if (mode === "code") {
         attempted = true;
@@ -1221,7 +1383,6 @@ export class AntigravityAccounts {
   private async browserLogin(
     login: Login,
     launch: Awaited<ReturnType<AntigravityAccounts["launch"]>>,
-    useCloakBrowser = false,
   ): Promise<void> {
     const signal = login.controller.signal;
     signal.throwIfAborted();
@@ -1229,9 +1390,7 @@ export class AntigravityAccounts {
     const urlFile = path.join(openerDir, "url");
     const stop = new AbortController();
     const browserSignal = AbortSignal.any([signal, stop.signal]);
-    let page: AccountBrowserPage | undefined;
     let cloakSession: { close: () => Promise<void> } | undefined;
-    let stopWatching: (() => void) | undefined;
     try {
       // agy invokes `open` on macOS and `xdg-open` on Linux via PATH. Route just this login subprocess to Mori.
       const openerName = resolveAntigravityPosixBrowserOpener();
@@ -1257,43 +1416,24 @@ export class AntigravityAccounts {
               !url.searchParams.get("state")) {
               throw new Error("Antigravity did not provide a valid local authorization callback.");
             }
-            if (useCloakBrowser) {
-              if (!this.openCloakAuthSession) {
-                throw new Error("CloakBrowser 授权服务尚未就绪。");
-              }
-              const session = await this.openCloakAuthSession(login.id, url.href, {
-                onClosed: () => login.controller.abort(),
-              });
-              if (browserSignal.aborted) {
-                await session.close();
-                browserSignal.throwIfAborted();
-              }
-              cloakSession = session;
-              return;
+            if (!this.openCloakAuthSession) {
+              throw new Error("CloakBrowser 授权服务尚未就绪。");
             }
-            const opened = await this.createLoginPage(login.id, target => {
-              const destination = URL.parse(target);
-              return Boolean(destination && (destination.protocol === "https:" ||
-                (destination.origin === redirect.origin && destination.pathname === redirect.pathname)));
+            const session = await this.openCloakAuthSession(login.id, url.href, {
+              onClosed: () => login.controller.abort(),
             });
             if (browserSignal.aborted) {
-              await opened.close();
+              await session.close();
               browserSignal.throwIfAborted();
             }
-            page = opened;
-            stopWatching = opened.onClosed(() => login.controller.abort());
-            await prepareAccountLoginBrowser(opened);
-            browserSignal.throwIfAborted();
-            await opened.webContents.loadURL(url.href);
+            cloakSession = session;
           })(),
         ]);
       }, browserSignal);
     } finally {
       stop.abort();
-      stopWatching?.();
       try {
         await cloakSession?.close();
-        await page?.close();
       } finally {
         await fs.rm(openerDir, { recursive: true, force: true });
       }
@@ -1303,7 +1443,6 @@ export class AntigravityAccounts {
   private async windowsBrowserLogin(
     login: Login,
     launch: Awaited<ReturnType<AntigravityAccounts["launch"]>>,
-    useCloakBrowser = false,
   ): Promise<void> {
     const signal = login.controller.signal;
     signal.throwIfAborted();
@@ -1319,9 +1458,7 @@ export class AntigravityAccounts {
     });
     const stop = new AbortController();
     const browserSignal = AbortSignal.any([signal, stop.signal]);
-    let page: AccountBrowserPage | undefined;
     let cloakSession: { close: () => Promise<void> } | undefined;
-    let stopWatching: (() => void) | undefined;
     let submittedCode = false;
     try {
       let resolveUrl!: (url: URL) => void;
@@ -1395,41 +1532,15 @@ export class AntigravityAccounts {
           !url.searchParams.get("state")) {
           throw new Error("Antigravity did not provide a valid Google authorization URL.");
         }
-        if (useCloakBrowser) {
-          if (!this.openCloakAuthSession) {
-            throw new Error("CloakBrowser 授权服务尚未就绪。");
-          }
-          const session = await this.openCloakAuthSession(login.id, url.href, {
-            onUrlObserved: destinationUrl => {
-              if (submittedCode) return;
-              const destination = URL.parse(destinationUrl);
-              if (!destination || destination.protocol !== "https:") return;
-              if (destination.origin === redirect.origin && destination.pathname === redirect.pathname) {
-                try {
-                  const code = extractAntigravityCallbackCode(destinationUrl, url.href);
-                  submittedCode = true;
-                  child.stdin!.write(`${code}\n`);
-                } catch (error) {
-                  stop.abort(error instanceof Error ? error : new Error("Google browser authorization did not complete."));
-                }
-              }
-            },
-            onClosed: () => {
-              if (!submittedCode) login.controller.abort();
-            },
-          });
-          if (browserSignal.aborted) {
-            await session.close();
-            browserSignal.throwIfAborted();
-          }
-          cloakSession = session;
-          return;
+        if (!this.openCloakAuthSession) {
+          throw new Error("CloakBrowser 授权服务尚未就绪。");
         }
-        const opened = await this.createLoginPage(login.id, destinationUrl => {
-          const destination = URL.parse(destinationUrl);
-          if (!destination || destination.protocol !== "https:") return false;
-          if (destination.origin === redirect.origin && destination.pathname === redirect.pathname) {
-            if (!submittedCode) {
+        const session = await this.openCloakAuthSession(login.id, url.href, {
+          onUrlObserved: destinationUrl => {
+            if (submittedCode) return;
+            const destination = URL.parse(destinationUrl);
+            if (!destination || destination.protocol !== "https:") return;
+            if (destination.origin === redirect.origin && destination.pathname === redirect.pathname) {
               try {
                 const code = extractAntigravityCallbackCode(destinationUrl, url.href);
                 submittedCode = true;
@@ -1438,21 +1549,16 @@ export class AntigravityAccounts {
                 stop.abort(error instanceof Error ? error : new Error("Google browser authorization did not complete."));
               }
             }
-            return false;
-          }
-          return true;
+          },
+          onClosed: () => {
+            if (!submittedCode) login.controller.abort();
+          },
         });
         if (browserSignal.aborted) {
-          await opened.close();
+          await session.close();
           browserSignal.throwIfAborted();
         }
-        page = opened;
-        stopWatching = opened.onClosed(() => {
-          if (!submittedCode) login.controller.abort();
-        });
-        await prepareAccountLoginBrowser(opened);
-        browserSignal.throwIfAborted();
-        await opened.webContents.loadURL(url.href);
+        cloakSession = session;
       })();
       openBrowserTask.catch(error => {
         stop.abort(error instanceof Error ? error : new Error("Google browser authorization did not complete."));
@@ -1462,10 +1568,8 @@ export class AntigravityAccounts {
       await launch.verifyStorage();
     } finally {
       stop.abort();
-      stopWatching?.();
       try {
         await cloakSession?.close();
-        await page?.close();
       } finally {
         killChildProcessTree(child);
       }

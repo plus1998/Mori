@@ -146,6 +146,10 @@
   width: min(500px, calc(100vw - 32px));
 }
 
+.models-settings-tabs.cloakbrowser-build-tabs {
+  margin-bottom: 12px;
+}
+
 .cloakbrowser-setup-section {
   display: flex;
   flex-direction: column;

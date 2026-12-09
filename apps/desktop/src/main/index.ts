@@ -734,7 +734,13 @@ import { ChatGptWebSessionError, parseChatGptWebSession, webAuthJson } from "./c
 import { ChatGptWebAccountCredentials } from "./chatgpt-web-account-credentials";
 import { CloakGeoResolver, parseElectronSystemHttpProxy } from "./cloakbrowser-geoip";
 import { CloakBrowserManager } from "./cloakbrowser-manager";
-import { CloakBrowserRuntime, type CloakAccountLaunchContext } from "./cloakbrowser-runtime";
+import {
+  CloakBrowserRuntime,
+  hasClaudeWebSessionCookies,
+  hasGeminiWebSessionCookies,
+  type CloakAccountLaunchContext,
+  type CloakWebSessionObserver,
+} from "./cloakbrowser-runtime";
 import {
   type AccountWebBrowserEngine,
   type CloakBrowserStatus,
@@ -1867,14 +1873,34 @@ let executeThreadDeleteCommand: ReturnType<typeof createThreadDeleteCommandCoord
 const pendingThreadDeleteOptions = new Map<string, ThreadDeleteOptions>();
 let codexThreadMap: CodexThreadMap;
 let workflowSettingsStore: WorkflowSettingsStore;
+const GEMINI_WEB_URL = "https://gemini.google.com/app";
+const broadcastAntigravityWebSessionChanged = (accountId: string, webHasSession: boolean) => {
+  for (const window of BrowserWindow.getAllWindows()) {
+    if (!window.isDestroyed()) {
+      window.webContents.send(IPC_CHANNELS.antigravityWebSessionChanged, { accountId, webHasSession });
+    }
+  }
+};
+const antigravitySecretCodec = {
+  encrypt(value: string): string {
+    if (!safeStorage.isEncryptionAvailable()) {
+      throw new Error("系统凭据加密不可用，无法保存账号密码或 2FA 密钥。");
+    }
+    return `safe-v1:${safeStorage.encryptString(value).toString("base64")}`;
+  },
+  decrypt(encoded: string): string {
+    if (!encoded.startsWith("safe-v1:")) {
+      throw new Error("账号凭据存储格式无效。");
+    }
+    if (!safeStorage.isEncryptionAvailable()) {
+      throw new Error("系统凭据加密不可用，无法读取账号密码或 2FA 密钥。");
+    }
+    return safeStorage.decryptString(Buffer.from(encoded.slice("safe-v1:".length), "base64"));
+  },
+};
 const antigravityAccounts: AntigravityAccounts = new AntigravityAccounts(
   path.join(app.getPath("userData"), "antigravity-accounts"),
   antigravityProxyRoute,
-  (id, allowNavigation) => {
-    const browser = openaiAccountBrowser;
-    if (!browser) throw new Error("账号浏览器尚未就绪。");
-    return browser.run(id, () => browser.createPage(id, true, allowNavigation));
-  },
   event => {
     for (const window of BrowserWindow.getAllWindows()) {
       if (!window.isDestroyed()) window.webContents.send(IPC_CHANNELS.antigravityQuotaChanged, event);
@@ -1897,9 +1923,17 @@ const antigravityAccounts: AntigravityAccounts = new AntigravityAccounts(
         ...(proxyUrl ? { proxyUrl } : {}),
       },
       authUrl,
-      options,
+      {
+        ...options,
+        observeWebSession: {
+          urls: [GEMINI_WEB_URL],
+          checkCookies: hasGeminiWebSessionCookies,
+          onChanged: webHasSession => broadcastAntigravityWebSessionChanged(id, webHasSession),
+        },
+      },
     );
   },
+  antigravitySecretCodec,
 );
 app.on("will-quit", () => antigravityAccounts.cancel());
 
@@ -9276,7 +9310,7 @@ async function registerIpcHandlers(): Promise<void> {
   });
   void moriAssistantHost.initialize().then(() => { moriAssistantReady = true; }, error => logEcoDiag("mori-assistant.initialize.failed", { error: errorMessage(error) }));
 
-  const geminiWebUrl = "https://gemini.google.com/app";
+  const geminiWebUrl = GEMINI_WEB_URL;
   const antigravityWebPartition = (id: string) => `persist:mori-gemini-web-${id}`;
   const claudeBrowserPartition = (id: string) => `persist:mori-${id}`;
   const accountBrowserStorage = new AccountBrowserStorage(app.getPath("userData"), app.getPath("sessionData"));
@@ -9381,6 +9415,7 @@ async function registerIpcHandlers(): Promise<void> {
     requestedEngine?: unknown;
     openBuiltin: () => Promise<void>;
     onCloakClosed?: () => void;
+    observeWebSession?: CloakWebSessionObserver;
   }): Promise<void> => {
     const engine: AccountWebBrowserEngine = isAccountWebBrowserEngine(input.requestedEngine)
       ? input.requestedEngine
@@ -9390,7 +9425,7 @@ async function registerIpcHandlers(): Promise<void> {
     }
     if (engine === "cloakbrowser") {
       const ctx = await resolveCloakLaunchContext(input.provider, input.accountId);
-      await cloakRuntime.openHeaded(ctx, input.targetUrl, input.onCloakClosed);
+      await cloakRuntime.openHeaded(ctx, input.targetUrl, input.onCloakClosed, input.observeWebSession);
       return;
     }
     await input.openBuiltin();
@@ -9428,11 +9463,21 @@ async function registerIpcHandlers(): Promise<void> {
           targetUrl: "https://claude.ai/",
           requestedEngine: engine,
           openBuiltin: () => accountBrowser.open(id, "https://claude.ai/", prepareAccountLoginBrowser),
+          observeWebSession: {
+            urls: ["https://claude.ai/", "https://claude.com/"],
+            checkCookies: hasClaudeWebSessionCookies,
+          },
         }),
       hasSession: async id => {
         if (cloakManager.getAccountEngine("claude", id) === "cloakbrowser") {
-          const cached = cloakRuntime.getCachedWebSessionFlag("claude", id);
-          if (cached !== undefined) return cached;
+          const live = await cloakRuntime.syncRunningWebSessionFlag(
+            "claude",
+            id,
+            ["https://claude.ai/", "https://claude.com/"],
+            hasClaudeWebSessionCookies,
+          );
+          if (live !== undefined) return live;
+          return cloakRuntime.getCachedWebSessionFlag("claude", id) ?? false;
         }
         const cookies = await accountBrowser.readCookies(id, { name: "sessionKey" });
         return cookies.some(cookie => cookie.value && /^\.?claude\.(?:ai|com)$/u.test(cookie.domain ?? ""));
@@ -9453,12 +9498,27 @@ async function registerIpcHandlers(): Promise<void> {
       return accountBrowser.getSession(accountId);
     },
     getDetails: async (accountId, target) => {
-      if (!isOpenAIAccountAssistantTarget(target) || (target === "claude") !== isClaudeLoginAccountId(accountId)) {
+      if (!isOpenAIAccountAssistantTarget(target)) {
         throw new Error(mainText("assistant.invalidTarget"));
       }
-      if (isClaudeLoginAccountId(accountId)) {
+      if (target === "claude") {
+        if (!isClaudeLoginAccountId(accountId)) throw new Error(mainText("assistant.invalidTarget"));
         const account = await claudeLogin.read(accountId);
         return { ...account.signInProfile, name: account.name, provider: "claude" as const };
+      }
+      if (target === "antigravity") {
+        if (!isAntigravityAccountId(accountId)) throw new Error(mainText("assistant.invalidTarget"));
+        const account = await antigravityAccounts.details(accountId);
+        return {
+          name: account.name,
+          ...(account.email ? { email: account.email } : {}),
+          ...(account.password ? { password: account.password } : {}),
+          ...(account.twoFactorSecret ? { twoFactorSecret: account.twoFactorSecret } : {}),
+          provider: "antigravity" as const,
+        };
+      }
+      if (isClaudeLoginAccountId(accountId) || isAntigravityAccountId(accountId)) {
+        throw new Error(mainText("assistant.invalidTarget"));
       }
       return (await getOpenAIAccountService()).getAccountDetails(accountId);
     },
@@ -9547,13 +9607,13 @@ async function registerIpcHandlers(): Promise<void> {
     async () => {
       const accounts = await antigravityAccounts.list();
       return Promise.all(accounts.map(async account => {
-        if (cloakManager.getAccountEngine("antigravity", account.id) === "cloakbrowser") {
-          const cached = cloakRuntime.getCachedWebSessionFlag("antigravity", account.id);
-          if (cached !== undefined) return { ...account, webHasSession: cached };
-        }
-        const cookies = await accountBrowser.readCookies(account.id, { url: geminiWebUrl });
-        const webHasSession = cookies.some(cookie => Boolean(cookie.value) && /^\.?google\.com$/u.test(cookie.domain ?? "") &&
-          ["SID", "__Secure-1PSID", "__Secure-3PSID"].includes(cookie.name));
+        const live = await cloakRuntime.syncRunningWebSessionFlag(
+          "antigravity",
+          account.id,
+          [geminiWebUrl],
+          hasGeminiWebSessionCookies,
+        );
+        const webHasSession = live ?? cloakRuntime.getCachedWebSessionFlag("antigravity", account.id) ?? false;
         return { ...account, webHasSession };
       }));
     },
@@ -9569,6 +9629,10 @@ async function registerIpcHandlers(): Promise<void> {
       }));
     },
   );
+  ipcMain.handle(IPC_CHANNELS.antigravityAccountDetails, async (_event, id: unknown) => {
+    if (!isAntigravityAccountId(id)) throw new Error("Antigravity account ID is invalid.");
+    return antigravityAccounts.details(id);
+  });
   ipcMain.handle(IPC_CHANNELS.antigravityAccountSave, (_event, input: unknown) => {
     const id = isRecord(input) && isAntigravityAccountId(input.id) ? input.id : undefined;
     if (!id) return antigravityAccounts.save(input);
@@ -9583,25 +9647,37 @@ async function registerIpcHandlers(): Promise<void> {
     if (!isAntigravityAccountId(id)) throw new Error("Antigravity account ID is invalid.");
     await accountBrowser.run(id, () => antigravityAccounts.deleteAccount(id, async () => {
       stopAntigravityAccountRuns(id, "Antigravity account deleted");
+      requireAccountAssistant().closeAccount(id);
       await accountBrowser.remove(id);
       await cloakRuntime.removeAccount("antigravity", id);
     }));
   });
   ipcMain.handle(IPC_CHANNELS.antigravityOpenWeb, async (_event, id: unknown, engine?: unknown) => {
     if (!isAntigravityAccountId(id)) throw new Error("Antigravity account ID is invalid.");
-    await openAccountWebWithEngine({
-      provider: "antigravity",
-      accountId: id,
-      targetUrl: geminiWebUrl,
-      requestedEngine: engine,
-      openBuiltin: () => accountBrowser.open(id, geminiWebUrl, prepareAccountLoginBrowser),
+    if (engine === "builtin") {
+      throw new Error("Antigravity 不支持内置浏览器登录，请使用 CloakBrowser。");
+    }
+    await cloakManager.setAccountEngine("antigravity", id, "cloakbrowser");
+    const ctx = await resolveCloakLaunchContext("antigravity", id);
+    await cloakRuntime.openHeaded(ctx, geminiWebUrl, undefined, {
+      urls: [geminiWebUrl],
+      checkCookies: hasGeminiWebSessionCookies,
+      onChanged: webHasSession => broadcastAntigravityWebSessionChanged(id, webHasSession),
     });
+  });
+  ipcMain.handle(IPC_CHANNELS.antigravityRefreshWebSession, async (_event, id: unknown) => {
+    if (!isAntigravityAccountId(id)) throw new Error("Antigravity account ID is invalid.");
+    const ctx = await resolveCloakLaunchContext("antigravity", id);
+    const webHasSession = await cloakRuntime.refreshWebSessionFlag(ctx, [geminiWebUrl], hasGeminiWebSessionCookies);
+    broadcastAntigravityWebSessionChanged(id, webHasSession);
+    return webHasSession;
   });
   ipcMain.handle(IPC_CHANNELS.antigravityClearWeb, async (_event, id: unknown) => {
     if (!isAntigravityAccountId(id)) throw new Error("Antigravity account ID is invalid.");
     await accountBrowser.run(id, async () => {
       await cloakRuntime.clearProfile("antigravity", id);
       await accountBrowser.clear(id);
+      broadcastAntigravityWebSessionChanged(id, false);
     });
   });
   registerDesktopCommand(IPC_CHANNELS.accountBrowserClearCache, async (provider: unknown, id: unknown) => {
@@ -9899,6 +9975,10 @@ async function registerIpcHandlers(): Promise<void> {
     },
   );
   registerDesktopCommand(IPC_CHANNELS.openAIAccountsOpenAssistant, async (payload: { accountId: string; target: OpenAIAccountAssistantTarget }) => {
+    if (payload.target === "antigravity") {
+      await requireAccountAssistant().open(payload.accountId, payload.target);
+      return;
+    }
     await accountBrowser.run(payload.accountId, () => requireAccountAssistant().open(payload.accountId, payload.target));
   });
   registerDesktopCommand(
@@ -9910,6 +9990,9 @@ async function registerIpcHandlers(): Promise<void> {
   registerDesktopCommand(
     IPC_CHANNELS.openAIAccountsAssistantAction,
     async (payload: { accountId: string; target: OpenAIAccountAssistantTarget; action: OpenAIAccountAssistantAction }) => {
+      if (payload.target === "antigravity") {
+        return requireAccountAssistant().action(payload.accountId, payload.target, payload.action);
+      }
       return accountBrowser.run(payload.accountId, () => requireAccountAssistant().action(payload.accountId, payload.target, payload.action));
     },
   );

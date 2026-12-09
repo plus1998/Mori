@@ -23,7 +23,7 @@ export class OpenAIAccountAssistant {
   private readonly pickupAccountNames = new Map<string, string>();
 
   constructor(private readonly deps: {
-    getDetails: (accountId: string, target: OpenAIAccountAssistantTarget) => Promise<OpenAIAccountProfile & { name: string; provider?: "claude" }>;
+    getDetails: (accountId: string, target: OpenAIAccountAssistantTarget) => Promise<OpenAIAccountProfile & { name: string; provider?: "claude" | "antigravity" }>;
     getClaudeBrowserSession: (accountId: string) => Promise<Session>;
     preloadPath: string;
     loadRenderer: (window: BrowserWindow, accountId: string, target: OpenAIAccountAssistantTarget) => Promise<void>;
@@ -41,8 +41,10 @@ export class OpenAIAccountAssistant {
       existing.focus();
       return;
     }
+    const copyOnly = target === "antigravity";
+    const height = copyOnly ? 484 : 592;
     const window = new BrowserWindow({
-      width: 352, height: 592, minWidth: 352, minHeight: 592,
+      width: 352, height, minWidth: 352, minHeight: height,
       title: this.deps.text(openAIAccountAssistantTitleKeys[target]), alwaysOnTop: true, resizable: false, show: false,
       ...(process.platform === "darwin" ? { type: "panel" as const, titleBarStyle: "hiddenInset" as const, trafficLightPosition: { x: 14, y: 15 } } : { autoHideMenuBar: true }),
       // The helper remains useful while the login page or another app has focus.
@@ -104,22 +106,26 @@ export class OpenAIAccountAssistant {
   async state(accountId: string, target: OpenAIAccountAssistantTarget): Promise<OpenAIAccountAssistantState> {
     const account = await this.deps.getDetails(accountId, target);
     const key = assistantKey(accountId, target);
-    const login = this.logins.get(key);
+    const copyOnly = target === "antigravity" || account.provider === "antigravity";
+    const login = copyOnly ? undefined : this.logins.get(key);
     const assistant = this.windows.get(key)?.window;
     const hasLoginWindow = Boolean(login && !login.page.isDestroyed());
-    const contents = this.loginContents(login?.page);
+    const contents = copyOnly ? undefined : this.loginContents(login?.page);
     const state: OpenAIAccountAssistantState = {
-      accountId, target, ...(account.provider ? { provider: account.provider } : {}), name: account.name, ...(account.email ? { email: account.email } : {}),
-      hasPassword: Boolean(account.password), hasPickupUrl: Boolean(account.pickupUrl),
+      accountId, target,
+      ...(account.provider ? { provider: account.provider } : {}),
+      ...(copyOnly ? { copyOnly: true } : {}),
+      name: account.name, ...(account.email ? { email: account.email } : {}),
+      hasPassword: Boolean(account.password), hasPickupUrl: !copyOnly && Boolean(account.pickupUrl),
       hasTwoFactorSecret: Boolean(account.twoFactorSecret),
-      canFill: Boolean(contents && isAccountLoginPage(contents.getURL(), account.provider)),
+      canFill: !copyOnly && Boolean(contents && isAccountLoginPage(contents.getURL(), account.provider === "claude" ? "claude" : undefined)),
       hasLoginWindow,
       pinned: assistant?.isAlwaysOnTop() ?? true,
     };
     if (hasLoginWindow && login?.expiresAt !== undefined) {
       state.loginRemainingSeconds = Math.max(0, Math.ceil((login.expiresAt - Date.now()) / 1_000));
     }
-    if (account.pickupUrl) state.pickupHost = new URL(account.pickupUrl).hostname;
+    if (!copyOnly && account.pickupUrl) state.pickupHost = new URL(account.pickupUrl).hostname;
     if (account.twoFactorSecret) {
       try {
         const otp = generateAccountTotp(account.twoFactorSecret);
@@ -150,6 +156,7 @@ export class OpenAIAccountAssistant {
   async action(accountId: string, target: OpenAIAccountAssistantTarget, action: OpenAIAccountAssistantAction): Promise<OpenAIAccountAssistantActionResult> {
     const account = await this.deps.getDetails(accountId, target);
     const key = assistantKey(accountId, target);
+    const copyOnly = target === "antigravity" || account.provider === "antigravity";
     if (action.type === "togglePin") {
       const window = this.windows.get(key)?.window;
       if (!window || window.isDestroyed()) throw new Error(this.deps.text("assistant.windowClosed"));
@@ -162,6 +169,7 @@ export class OpenAIAccountAssistant {
       return { message: this.deps.text("assistant.passwordRevealed"), value: account.password };
     }
     if (action.type === "openPickup") {
+      if (copyOnly) throw new Error(this.deps.text("assistant.invalidAction"));
       if (!account.pickupUrl) throw new Error(this.deps.text("assistant.noPickupUrlSaved"));
       const url = new URL(account.pickupUrl);
       if (!["https:", "http:"].includes(url.protocol)) throw new Error(this.deps.text("assistant.pickupUrlInvalid"));
@@ -210,10 +218,13 @@ export class OpenAIAccountAssistant {
       clipboard.writeText(value);
       return { message: this.deps.text("assistant.copiedNamed", { name: label }) };
     }
+    if (copyOnly) {
+      throw new Error(this.deps.text("assistant.invalidAction"));
+    }
     const login = this.logins.get(key)?.page;
     const contents = this.loginContents(login);
     const url = contents?.getURL();
-    if (!login || !contents || !url || !isAccountLoginPage(url, account.provider)) {
+    if (!login || !contents || !url || !isAccountLoginPage(url, account.provider === "claude" ? "claude" : undefined)) {
       throw new Error(this.deps.text("assistant.fillNeedsLoginPage"));
     }
     const { origin, pathname } = new URL(url);

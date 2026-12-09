@@ -522,11 +522,22 @@ const api = {
   saveAntigravityAccount(input: import("../shared/ipc").AntigravityAccountInput): Promise<import("../shared/ipc").AntigravityAccount> {
     return ipcRenderer.invoke(IPC_CHANNELS.antigravityAccountSave, input);
   },
+  getAntigravityAccountDetails(id: string): Promise<import("../shared/ipc").AntigravityAccountDetails> {
+    return ipcRenderer.invoke(IPC_CHANNELS.antigravityAccountDetails, id);
+  },
   deleteAntigravityAccount(id: string): Promise<void> {
     return ipcRenderer.invoke(IPC_CHANNELS.antigravityAccountDelete, id);
   },
   openAntigravityWeb(id: string, engine?: import("../shared/ipc").AccountWebBrowserEngine): Promise<void> {
     return ipcRenderer.invoke(IPC_CHANNELS.antigravityOpenWeb, id, engine);
+  },
+  refreshAntigravityWebSession(id: string): Promise<boolean> {
+    return ipcRenderer.invoke(IPC_CHANNELS.antigravityRefreshWebSession, id);
+  },
+  onAntigravityWebSessionChanged(callback: (event: { accountId: string; webHasSession: boolean }) => void): () => void {
+    const listener = (_event: Electron.IpcRendererEvent, payload: { accountId: string; webHasSession: boolean }) => callback(payload);
+    ipcRenderer.on(IPC_CHANNELS.antigravityWebSessionChanged, listener);
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.antigravityWebSessionChanged, listener);
   },
   clearAntigravityWeb(id: string): Promise<void> {
     return ipcRenderer.invoke(IPC_CHANNELS.antigravityClearWeb, id);

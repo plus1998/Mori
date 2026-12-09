@@ -228,7 +228,7 @@ function defaultProbeBinary(
     child.once("error", (error) => {
       finish({ ok: false, reason: `无法运行 CloakBrowser：${error.message}` });
     });
-    child.once("close", (code) => {
+    child.once("close", (code, signal) => {
       const combined = `${stdout}\n${stderr}`.trim();
       const version = extractVersionFromText(combined);
       if (code === 0 || (platform === "win32" && code !== null)) {
@@ -237,7 +237,7 @@ function defaultProbeBinary(
       }
       finish({
         ok: false,
-        reason: combined || `CloakBrowser 检测退出（code=${code ?? "unknown"}）`,
+        reason: combined || `CloakBrowser 检测退出（${signal ?? `code=${code ?? "unknown"}`}）`,
       });
     });
   });
@@ -514,7 +514,11 @@ export class CloakBrowserManager {
 
     const custom = config.customBinaryPath || process.env.CLOAKBROWSER_BINARY_PATH?.trim();
     if (custom) {
-      candidates.push({ binaryPath: custom, source: "custom" });
+      const extension = path.extname(custom);
+      const binaryPath = this.platform === "darwin" && extension.toLowerCase() === ".app"
+        ? path.join(custom, "Contents", "MacOS", path.basename(custom, extension))
+        : custom;
+      return [{ binaryPath, source: "custom" }];
     }
 
     const manifest = this.readManifestSync();

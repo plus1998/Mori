@@ -15,6 +15,7 @@ export function AccountWebEngineMenuItems({
   accountId,
   disabled,
   primaryOpen = true,
+  allowBuiltin = true,
   onOpen,
   onConfigureCloak,
 }: {
@@ -23,13 +24,14 @@ export function AccountWebEngineMenuItems({
   openLabel?: string;
   disabled?: boolean;
   primaryOpen?: boolean;
+  allowBuiltin?: boolean;
   onOpen: (engine: AccountWebBrowserEngine) => void;
   onConfigureCloak: (openAfterSetup: boolean) => void;
 }) {
   const { i18n } = useTranslation();
   const zh = i18n.language.toLowerCase().startsWith("zh");
   const { status, preferences } = useCloakBrowserState();
-  const remembered = getRememberedEngine(preferences, provider, accountId);
+  const remembered = allowBuiltin ? getRememberedEngine(preferences, provider, accountId) : "cloakbrowser";
   const cloakReady = isCloakBrowserReadyForAccount(status, preferences, provider, accountId);
 
   const launchWith = (engine: AccountWebBrowserEngine) => {
@@ -48,19 +50,21 @@ export function AccountWebEngineMenuItems({
 
   return (
     <>
-      <button
-        type="button"
-        role="menuitem"
-        className={`codex-account-status-item${primaryOpen && remembered === "builtin" ? " is-primary" : ""}`}
-        disabled={disabled}
-        onClick={() => launchWith("builtin")}
-      >
-        <Globe2 size={14} />
-        <span>{zh ? "内置浏览器打开" : "Open in Built-in"}</span>
-        {remembered === "builtin" ? (
-          <Check size={13} className="account-web-engine-check" aria-hidden="true" />
-        ) : null}
-      </button>
+      {allowBuiltin ? (
+        <button
+          type="button"
+          role="menuitem"
+          className={`codex-account-status-item${primaryOpen && remembered === "builtin" ? " is-primary" : ""}`}
+          disabled={disabled}
+          onClick={() => launchWith("builtin")}
+        >
+          <Globe2 size={14} />
+          <span>{zh ? "内置浏览器打开" : "Open in Built-in"}</span>
+          {remembered === "builtin" ? (
+            <Check size={13} className="account-web-engine-check" aria-hidden="true" />
+          ) : null}
+        </button>
+      ) : null}
 
       <div className="account-web-engine-row">
         <button
@@ -74,7 +78,7 @@ export function AccountWebEngineMenuItems({
           <span>{zh ? "CloakBrowser 打开" : "Open in CloakBrowser"}</span>
           {!cloakReady ? (
             <span className="account-web-engine-hint">{zh ? "未配置" : "Setup"}</span>
-          ) : remembered === "cloakbrowser" ? (
+          ) : allowBuiltin && remembered === "cloakbrowser" ? (
             <Check size={13} className="account-web-engine-check" aria-hidden="true" />
           ) : null}
         </button>

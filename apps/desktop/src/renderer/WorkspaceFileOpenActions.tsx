@@ -1,8 +1,9 @@
-import { ChevronDown, ExternalLink, FolderOpen } from "lucide-react";
+import { ChevronDown, Copy, ExternalLink, FolderOpen } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { BrowserOpenRequest } from "../shared/browser";
 import { formatIpcInvokeError } from "./AppMessage";
+import { copyTextToClipboard } from "./clipboard";
 
 interface AssociatedApp {
   name: string;
@@ -91,18 +92,30 @@ export function WorkspaceFileOpenActions({ filePath, requestId, workspacePath, t
     };
   }, [open]);
 
-  async function runAction(action: (api: NonNullable<Window["eco"]>) => Promise<unknown>) {
+  async function runAction(action: () => Promise<unknown>) {
     if (busy) return;
     setOpen(false);
     setBusy(true);
     setActionError(undefined);
     try {
-      if (!window.eco) throw new Error(t("fileBrowser.apiUnavailable"));
-      await action(window.eco);
+      await action();
     } catch (error) {
       setActionError(formatIpcInvokeError(error, t("fileBrowser.unknownError")));
     } finally {
       setBusy(false);
+    }
+  }
+
+  function runOpenAction(action: (api: NonNullable<Window["eco"]>) => Promise<unknown>) {
+    return runAction(() => {
+      if (!window.eco) throw new Error(t("fileBrowser.apiUnavailable"));
+      return action(window.eco);
+    });
+  }
+
+  async function copyPath() {
+    if (!(await copyTextToClipboard(filePath))) {
+      throw new Error(t("fileViewer.copyPathFailed"));
     }
   }
 
@@ -111,7 +124,7 @@ export function WorkspaceFileOpenActions({ filePath, requestId, workspacePath, t
       <div className="workspace-file-header__open-group" aria-busy={busy}>
         <button type="button" className="workspace-file-header__action-btn workspace-file-header__open-btn"
           disabled={busy || pending} title={t(html ? "fileViewer.openInBrowser" : "fileViewer.open")}
-          onClick={() => void runAction(api => openWorkspaceFileDefault(filePath, api, { workspacePath, kind, ...(threadId ? { threadId } : {}) }))}>
+          onClick={() => void runOpenAction(api => openWorkspaceFileDefault(filePath, api, { workspacePath, kind, ...(threadId ? { threadId } : {}) }))}>
           {kind === "directory" ? <FolderOpen size={14} aria-hidden /> : html ? <img src="./icon.png" alt="" className="workspace-file-header__app-icon" /> : defaultApp?.iconBase64 ? (
             <img src={defaultApp.iconBase64} alt="" className="workspace-file-header__app-icon" />
           ) : <ExternalLink size={14} aria-hidden />}
@@ -129,14 +142,18 @@ export function WorkspaceFileOpenActions({ filePath, requestId, workspacePath, t
           {appsError ? <p className="workspace-file-header__menu-message is-error" role="alert">{t("fileViewer.appsLoadFailed", { error: appsError })}</p> : null}
           {apps.filter(app => html || !app.isDefault).map(app => (
             <button key={app.bundleId} type="button" role="menuitem"
-              onClick={() => void runAction(api => api.openFileWithApp(filePath, app.bundleId))}>
+              onClick={() => void runOpenAction(api => api.openFileWithApp(filePath, app.bundleId))}>
               {app.iconBase64 ? <img src={app.iconBase64} alt="" className="workspace-file-header__app-icon" /> : <ExternalLink size={14} aria-hidden />}
               <span>{app.name}</span>
             </button>
           ))}
-          <button type="button" role="menuitem" onClick={() => void runAction(api => kind === "directory" ? api.openWorkspaceInFileManager(filePath) : api.openContainingFolder(filePath))}>
+          <button type="button" role="menuitem" onClick={() => void runOpenAction(api => kind === "directory" ? api.openWorkspaceInFileManager(filePath) : api.openContainingFolder(filePath))}>
             <FolderOpen size={14} aria-hidden />
             <span>{t(kind === "directory" ? "fileViewer.openInFileManager" : "fileViewer.openContainingFolder")}</span>
+          </button>
+          <button type="button" role="menuitem" onClick={() => void runAction(copyPath)}>
+            <Copy size={14} aria-hidden />
+            <span>{t("fileViewer.copyPath")}</span>
           </button>
         </div>
       ) : null}

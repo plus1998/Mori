@@ -182,16 +182,16 @@ export function BrowserSettingsPanel({ settings, onSave }: BrowserSettingsPanelP
                     <button
                       type="button"
                       className="plan-button primary"
-                      disabled={cloakBusy || (!cloakStatus?.hasGlobalLicenseKey && cloakStatus?.phase !== "installed")}
+                      disabled={cloakBusy || !cloakStatus?.hasGlobalLicenseKey}
                       title={
-                        !cloakStatus?.hasGlobalLicenseKey && cloakStatus?.phase !== "installed"
+                        !cloakStatus?.hasGlobalLicenseKey
                           ? zh ? "请先在下方保存全局密钥" : "Save a global license key below first"
                           : undefined
                       }
                       onClick={() => void runCloakAction(() => window.eco!.installCloakBrowser())}
                     >
                       {cloakBusy ? <Loader2 size={13} className="mcp-spin" /> : <Download size={13} />}
-                      {cloakStatus?.phase === "installed"
+                      {cloakStatus?.source !== "custom" && cloakStatus?.phase === "installed"
                         ? zh ? "重装/更新" : "Update"
                         : zh ? "一键安装" : "Install"}
                     </button>
@@ -239,7 +239,7 @@ export function BrowserSettingsPanel({ settings, onSave }: BrowserSettingsPanelP
           ) : null}
 
           <SettingsRow
-            label={zh ? "全局默认 License Key" : "Global License Key"}
+            label={zh ? "授权版全局密钥" : "Global Key for Licensed Build"}
             description={
               <>
                 {cloakStatus?.hasGlobalLicenseKey
@@ -304,8 +304,8 @@ export function BrowserSettingsPanel({ settings, onSave }: BrowserSettingsPanelP
                   ? `当前使用自定义路径：${cloakStatus.customBinaryPath}`
                   : `Using custom path: ${cloakStatus.customBinaryPath}`
                 : zh
-                  ? "留空时自动识别 Mori 托管目录及本机 ~/.cloakbrowser 缓存目录。"
-                  : "Leave empty to auto-detect Mori managed install or ~/.cloakbrowser cache."
+                  ? "可填本地 Chromium.app 或可执行文件路径。免密钥版本可直接启动，留空时自动检测已安装版本。"
+                  : "Enter a local Chromium.app or executable path. Keyless builds can launch directly. Leave empty to detect installed versions."
             }
             stackControlOnNarrow
             control={() => (
@@ -313,7 +313,7 @@ export function BrowserSettingsPanel({ settings, onSave }: BrowserSettingsPanelP
                 <input
                   type="text"
                   value={customPathInput}
-                  placeholder={cloakStatus?.customBinaryPath ?? (zh ? "例如 C:\\...\\chrome.exe" : "e.g. /path/to/Chromium")}
+                  placeholder={cloakStatus?.customBinaryPath ?? "/Applications/Chromium.app"}
                   onChange={(event) => setCustomPathInput(event.target.value)}
                 />
                 <button

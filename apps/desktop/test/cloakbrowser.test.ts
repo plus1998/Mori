@@ -18,6 +18,8 @@ import {
   CloakBrowserRuntime,
   type SimpleCdpClient,
   classifyCloakBrowserStartupError,
+  hasClaudeWebSessionCookies,
+  hasGeminiWebSessionCookies,
 } from "../src/main/cloakbrowser-runtime";
 import { prepareBrowserProxyBridge, startHttpAuthProxyBridge } from "../src/main/local-proxy-bridge";
 
@@ -252,6 +254,33 @@ describe("CloakBrowserManager", () => {
     expect(status.version).toBe("158.0.8127.36");
     expect(status.binaryPath).toBe(newBin);
   });
+
+  test("resolves a custom macOS app and reports a broken custom path even when a cache exists", async () => {
+    const homeDir = await makeTempDir("mori-cloak-custom-home-");
+    const userDataDir = await makeTempDir("mori-cloak-custom-ud-");
+    const appPath = path.join(homeDir, "Chromium.app");
+    const executable = path.join(appPath, "Contents", "MacOS", "Chromium");
+    const cachedExecutable = path.join(homeDir, ".cloakbrowser", "chromium-145.0.7632.109", "Chromium.app", "Contents", "MacOS", "Chromium");
+    for (const file of [executable, cachedExecutable]) {
+      await fsp.mkdir(path.dirname(file), { recursive: true });
+      await fsp.writeFile(file, "bin");
+    }
+    const manager = new CloakBrowserManager({
+      userDataDir,
+      homeDir,
+      platform: "darwin",
+      arch: "arm64",
+      secretCodec: testCodec,
+      probeBinary: async () => ({ ok: true, version: "145.0.7632.109" }),
+    });
+
+    const status = await manager.setCustomBinaryPath(`${appPath}/`);
+    expect(status).toMatchObject({ phase: "installed", source: "custom", binaryPath: executable });
+
+    await fsp.unlink(executable);
+    expect(await manager.getStatus(true)).toMatchObject({ phase: "broken", source: "custom", binaryPath: executable });
+    expect(await manager.setCustomBinaryPath()).toMatchObject({ phase: "installed", source: "cache", binaryPath: cachedExecutable });
+  });
 });
 
 describe("CloakBrowserRuntime", () => {
@@ -441,5 +470,179 @@ describe("CloakBrowserRuntime", () => {
     expect(buildAcceptLanguageHeader("en-US")).toBe("en-US,en;q=0.9");
     expect(buildAcceptLanguageHeader("ja-JP")).toBe("ja-JP,ja;q=0.9,en-US;q=0.8,en;q=0.7");
     expect(buildAcceptLanguageHeader("en-GB")).toBe("en-GB,en;q=0.9");
+  });
+
+  test("detects Gemini and Claude web session cookies and rejects expired or empty values", () => {
+    const future = Math.floor(Date.now() / 1_000) + 3_600;
+    const past = Math.floor(Date.now() / 1_000) - 60;
+
+    expect(
+      hasGeminiWebSessionCookies([
+        { name: "__Secure-1PSID", value: "token-123", domain: ".google.com", expires: future },
+      ]),
+    ).toBe(true);
+    expect(
+      hasGeminiWebSessionCookies([
+        { name: "SID", value: "token-session", domain: "google.com", expires: -1 },
+      ]),
+    ).toBe(true);
+    expect(
+      hasGeminiWebSessionCookies([
+        { name: "SID", value: "", domain: ".google.com", expires: future },
+        { name: "__Secure-3PSID", value: "expired", domain: ".google.com", expires: past },
+        { name: "SID", value: "wrong-host", domain: ".evilgoogle.com", expires: future },
+      ]),
+    ).toBe(false);
+
+    expect(
+      hasClaudeWebSessionCookies([
+        { name: "sessionKey", value: "sk-ant-sid01-abc", domain: ".claude.ai", expires: future },
+      ]),
+    ).toBe(true);
+    expect(
+      hasClaudeWebSessionCookies([
+        { name: "sessionKey", value: "sk-ant-sid01-abc", domain: ".claude.ai", expires: past },
+      ]),
+    ).toBe(false);
+  });
+
+  test("observes and persists Gemini web session via running headed CDP without creating tabs", async () => {
+    const userDataDir = await makeTempDir("mori-cloak-web-session-ud-");
+    const homeDir = await makeTempDir("mori-cloak-web-session-home-");
+    const fakeBin = path.join(homeDir, "chrome");
+    await fsp.writeFile(fakeBin, "bin");
+
+    const manager = new CloakBrowserManager({
+      userDataDir,
+      homeDir,
+      platform: "darwin",
+      arch: "arm64",
+      secretCodec: testCodec,
+      probeBinary: async () => ({ ok: true, version: "158.0.0.1" }),
+    });
+    await manager.setCustomBinaryPath(fakeBin);
+
+    let cookiesState: Array<{ name: string; value: string; domain: string; path: string; expires: number }> = [];
+    let createTargetCalls = 0;
+    const observedChanges: boolean[] = [];
+    let currentChild: (EventEmitter & {
+      stderr: PassThrough;
+      exitCode: number | null;
+      signalCode: NodeJS.Signals | null;
+      kill: () => boolean;
+    }) | undefined;
+
+    const fakeSpawn = (() => {
+      const child = new EventEmitter() as EventEmitter & {
+        stderr: PassThrough;
+        exitCode: number | null;
+        signalCode: NodeJS.Signals | null;
+        kill: () => boolean;
+      };
+      child.stderr = new PassThrough();
+      child.exitCode = null;
+      child.signalCode = null;
+      child.kill = () => {
+        if (child.exitCode === null) {
+          child.exitCode = 0;
+          queueMicrotask(() => child.emit("exit", 0, null));
+        }
+        return true;
+      };
+      currentChild = child;
+      queueMicrotask(() => {
+        child.stderr.write("DevTools listening on ws://127.0.0.1:42222/devtools/browser/headed\n");
+      });
+      return child;
+    }) as unknown as typeof import("node:child_process").spawn;
+
+    const fakeConnectCdp = async () => {
+      return {
+        send: async (method: string) => {
+          if (method === "Storage.getCookies") {
+            return { cookies: cookiesState };
+          }
+          if (method === "Target.createTarget") {
+            createTargetCalls += 1;
+            return { targetId: "t1" };
+          }
+          if (method === "Browser.close") {
+            currentChild?.kill();
+            return {};
+          }
+          return {};
+        },
+        on: () => () => {},
+        close: () => {},
+      } as unknown as SimpleCdpClient;
+    };
+
+    const runtime = new CloakBrowserRuntime({
+      userDataDir,
+      manager,
+      spawnProcess: fakeSpawn,
+      connectCdp: fakeConnectCdp,
+    });
+
+    const ctx = {
+      provider: "antigravity" as const,
+      accountId: "agy_00000000-0000-4000-8000-000000000001",
+      accountName: "Google Test",
+      proxyMode: "direct",
+    };
+
+    await runtime.openHeaded(
+      ctx,
+      "https://gemini.google.com/app",
+      undefined,
+      {
+        urls: ["https://gemini.google.com/app"],
+        checkCookies: hasGeminiWebSessionCookies,
+        intervalMs: 500,
+        onChanged: (value) => observedChanges.push(value),
+      },
+    );
+
+    // Initially signed out -> observed false.
+    await new Promise((r) => setTimeout(r, 80));
+    expect(runtime.getCachedWebSessionFlag("antigravity", ctx.accountId)).toBe(false);
+    expect(observedChanges).toEqual([false]);
+
+    // Simulate user signing into Gemini inside the running CloakBrowser window.
+    cookiesState = [
+      {
+        name: "__Secure-1PSID",
+        value: "valid-google-cookie",
+        domain: ".google.com",
+        path: "/",
+        expires: Math.floor(Date.now() / 1_000) + 3_600,
+      },
+    ];
+
+    const synced = await runtime.syncRunningWebSessionFlag(
+      "antigravity",
+      ctx.accountId,
+      ["https://gemini.google.com/app"],
+      hasGeminiWebSessionCookies,
+    );
+    expect(synced).toBe(true);
+    expect(createTargetCalls).toBe(0);
+
+    // A fresh runtime instance (simulating app restart) reads the persisted state from disk.
+    const restartedRuntime = new CloakBrowserRuntime({
+      userDataDir,
+      manager,
+      spawnProcess: fakeSpawn,
+      connectCdp: fakeConnectCdp,
+    });
+    expect(restartedRuntime.getCachedWebSessionFlag("antigravity", ctx.accountId)).toBe(true);
+
+    // Clearing the profile removes both memory and disk session flags.
+    await runtime.clearProfile("antigravity", ctx.accountId);
+    expect(runtime.getCachedWebSessionFlag("antigravity", ctx.accountId)).toBeUndefined();
+    expect(restartedRuntime.getCachedWebSessionFlag("antigravity", ctx.accountId)).toBe(true);
+    // A clean runtime after profile deletion sees no persisted state.
+    const cleanRuntime = new CloakBrowserRuntime({ userDataDir, manager });
+    expect(cleanRuntime.getCachedWebSessionFlag("antigravity", ctx.accountId)).toBeUndefined();
   });
 });

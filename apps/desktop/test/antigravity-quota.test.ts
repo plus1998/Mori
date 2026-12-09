@@ -145,7 +145,6 @@ test("loads persisted quota in list() and serves aged cache on non-forced queryQ
     const manager = new AntigravityAccounts(
       root,
       async () => ({ env: {} }),
-      async () => { throw new Error("unexpected login page"); },
     );
 
     const listed = await manager.list();
@@ -181,7 +180,6 @@ test("uses the catalog cache for an explicitly selected default model", async ()
     const accounts = new AntigravityAccounts(
       root,
       async () => { throw new Error("unexpected ACP launch"); },
-      async () => { throw new Error("unexpected login page"); },
     );
     accounts.assertReady = async () => generation;
 
@@ -209,9 +207,7 @@ test("refresh drops old model catalogs after earlier thinking queries finish", a
   let refreshFails = false;
   try {
     await fs.mkdir(dir, { recursive: true });
-    const accounts = new AntigravityAccounts(root, async () => ({ env: {} }), async () => {
-      throw new Error("unexpected login page");
-    });
+    const accounts = new AntigravityAccounts(root, async () => ({ env: {} }));
     accounts.assertReady = async () => "gen-1";
     const catalogFetcher = accounts as unknown as {
       fetchModelCatalog: (

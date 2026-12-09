@@ -1,5 +1,6 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { createHash, randomInt } from "node:crypto";
+import { createHash, randomInt, randomUUID } from "node:crypto";
+import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { CloakGeoResolver, type CloakGeoProfile } from "./cloakbrowser-geoip";
@@ -36,7 +37,18 @@ export interface CloakCdpCookie {
   value: string;
   domain: string;
   path?: string;
+  expires?: number;
 }
+
+export interface CloakWebSessionObserver {
+  urls: string[];
+  checkCookies: (cookies: CloakCdpCookie[]) => boolean;
+  onChanged?: (hasSession: boolean) => void;
+  intervalMs?: number;
+}
+
+const WEB_SESSION_STATE_FILE = ".mori-web-session.json";
+const DEFAULT_WEB_SESSION_POLL_MS = 2_000;
 
 interface RunningHeadedInstance {
   key: string;
@@ -49,6 +61,54 @@ interface RunningHeadedInstance {
   licenseKeyHash: string;
   wsEndpoint: string | undefined;
   profileDir: string;
+  sessionObserver?: CloakWebSessionObserver | undefined;
+  sessionPollTimer?: ReturnType<typeof setInterval> | undefined;
+  sessionPollInFlight?: boolean | undefined;
+}
+
+function cookieMatchesUrl(cookie: CloakCdpCookie, rawUrl: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  const host = parsed.hostname.toLowerCase();
+  const domain = (cookie.domain ?? "").toLowerCase();
+  if (!domain) return false;
+  const domainMatches = domain.startsWith(".")
+    ? host === domain.slice(1) || host.endsWith(domain)
+    : host === domain;
+  if (!domainMatches) return false;
+  if (cookie.path && cookie.path !== "/" && !parsed.pathname.startsWith(cookie.path)) {
+    return false;
+  }
+  if (typeof cookie.expires === "number" && cookie.expires > 0 && cookie.expires * 1_000 <= Date.now()) {
+    return false;
+  }
+  return true;
+}
+
+export function hasGeminiWebSessionCookies(cookies: readonly CloakCdpCookie[]): boolean {
+  const nowSec = Date.now() / 1_000;
+  return cookies.some(
+    (cookie) =>
+      Boolean(cookie.value) &&
+      /^\.?google\.com$/u.test(cookie.domain ?? "") &&
+      ["SID", "__Secure-1PSID", "__Secure-3PSID"].includes(cookie.name) &&
+      !(typeof cookie.expires === "number" && cookie.expires > 0 && cookie.expires <= nowSec),
+  );
+}
+
+export function hasClaudeWebSessionCookies(cookies: readonly CloakCdpCookie[]): boolean {
+  const nowSec = Date.now() / 1_000;
+  return cookies.some(
+    (cookie) =>
+      Boolean(cookie.value) &&
+      cookie.name === "sessionKey" &&
+      /^\.?claude\.(?:ai|com)$/u.test(cookie.domain ?? "") &&
+      !(typeof cookie.expires === "number" && cookie.expires > 0 && cookie.expires <= nowSec),
+  );
 }
 
 function hashId(value: string): string {
@@ -372,11 +432,55 @@ export class CloakBrowserRuntime {
   }
 
   getCachedWebSessionFlag(provider: AccountBrowserProvider, accountId: string): boolean | undefined {
-    return this.cachedWebSessionFlags.get(accountWebBrowserPreferenceKey(provider, accountId));
+    const key = accountWebBrowserPreferenceKey(provider, accountId);
+    const inMemory = this.cachedWebSessionFlags.get(key);
+    if (inMemory !== undefined) return inMemory;
+    const statePath = path.join(this.profileDirFor(provider, accountId), WEB_SESSION_STATE_FILE);
+    try {
+      const raw = JSON.parse(fs.readFileSync(statePath, "utf8")) as { hasSession?: unknown };
+      if (typeof raw?.hasSession === "boolean") {
+        this.cachedWebSessionFlags.set(key, raw.hasSession);
+        return raw.hasSession;
+      }
+    } catch {
+      // No persisted session state yet.
+    }
+    return undefined;
   }
 
   setCachedWebSessionFlag(provider: AccountBrowserProvider, accountId: string, hasSession: boolean): void {
-    this.cachedWebSessionFlags.set(accountWebBrowserPreferenceKey(provider, accountId), hasSession);
+    const key = accountWebBrowserPreferenceKey(provider, accountId);
+    this.cachedWebSessionFlags.set(key, hasSession);
+    const profileDir = this.profileDirFor(provider, accountId);
+    const statePath = path.join(profileDir, WEB_SESSION_STATE_FILE);
+    const tmpPath = path.join(profileDir, `${WEB_SESSION_STATE_FILE}.${randomUUID()}.tmp`);
+    const payload = JSON.stringify({ hasSession, updatedAt: Date.now() });
+    void fsp
+      .mkdir(profileDir, { recursive: true })
+      .then(() => fsp.writeFile(tmpPath, payload, { mode: 0o600 }))
+      .then(() => fsp.rename(tmpPath, statePath))
+      .catch(() => fsp.rm(tmpPath, { force: true }).catch(() => {}));
+  }
+
+  private async persistWebSessionFlag(
+    provider: AccountBrowserProvider,
+    accountId: string,
+    hasSession: boolean,
+  ): Promise<void> {
+    const key = accountWebBrowserPreferenceKey(provider, accountId);
+    this.cachedWebSessionFlags.set(key, hasSession);
+    const profileDir = this.profileDirFor(provider, accountId);
+    const statePath = path.join(profileDir, WEB_SESSION_STATE_FILE);
+    const tmpPath = path.join(profileDir, `${WEB_SESSION_STATE_FILE}.${randomUUID()}.tmp`);
+    const payload = JSON.stringify({ hasSession, updatedAt: Date.now() });
+    await fsp.mkdir(profileDir, { recursive: true });
+    try {
+      await fsp.writeFile(tmpPath, payload, { mode: 0o600 });
+      await fsp.rename(tmpPath, statePath);
+    } catch (error) {
+      await fsp.rm(tmpPath, { force: true }).catch(() => {});
+      throw error;
+    }
   }
 
   profileDirFor(provider: AccountBrowserProvider, accountId: string): string {
@@ -432,10 +536,10 @@ export class CloakBrowserRuntime {
       if (status.phase === "downloading" || status.phase === "extracting") {
         throw new Error("CloakBrowser 正在安装中，请等待安装完成后再打开。");
       }
-      throw new Error("CloakBrowser 尚未安装，请先在设置中安装 CloakBrowser。");
+      throw new Error(status.error ?? "CloakBrowser 尚未就绪，请在设置中指定本地路径或下载安装。");
     }
     const licenseKey = this.deps.manager.resolveAccountLicenseKey(provider, accountId);
-    if (!licenseKey) {
+    if (!licenseKey && status.source !== "custom") {
       throw new Error("尚未配置 CloakBrowser 密钥，请先填写全局密钥或该账号专属密钥。");
     }
     return { binaryPath: status.binaryPath, licenseKey };
@@ -447,6 +551,7 @@ export class CloakBrowserRuntime {
     proxyMode: string;
     proxyServerArg?: string | undefined;
     geo?: CloakGeoProfile | undefined;
+    licenseKey?: string | undefined;
     headless: boolean;
     targetUrl?: string | undefined;
   }): string[] {
@@ -455,11 +560,13 @@ export class CloakBrowserRuntime {
       `--user-data-dir=${input.profileDir}`,
       `--fingerprint=${input.seed}`,
       `--fingerprint-platform=${fingerprintPlatform}`,
-      "--license-route=auto",
       "--remote-debugging-port=0",
       "--no-first-run",
       "--no-default-browser-check",
     ];
+    if (input.licenseKey) {
+      args.push("--license-route=auto");
+    }
     if (input.geo?.timezone) {
       args.push(`--fingerprint-timezone=${input.geo.timezone}`);
     }
@@ -525,6 +632,7 @@ export class CloakBrowserRuntime {
     timeoutMs: number;
     occupyingWindow?: CloakBrowserActiveWindow | undefined;
     requireWsEndpoint: boolean;
+    onWsEndpoint?: (wsEndpoint: string) => void;
   }): Promise<{ child: ChildProcess; wsEndpoint?: string | undefined; stderrSnapshot: () => string }> {
     return new Promise((resolve, reject) => {
       const env: NodeJS.ProcessEnv = { ...process.env };
@@ -578,6 +686,7 @@ export class CloakBrowserRuntime {
           );
           if (match?.[1]) {
             wsEndpoint = match[1];
+            input.onWsEndpoint?.(wsEndpoint);
             if (input.requireWsEndpoint) {
               finishResolve();
             }
@@ -597,20 +706,71 @@ export class CloakBrowserRuntime {
     });
   }
 
+  private stopSessionObserver(instance: RunningHeadedInstance): void {
+    if (instance.sessionPollTimer) {
+      clearInterval(instance.sessionPollTimer);
+      instance.sessionPollTimer = undefined;
+    }
+    instance.sessionPollInFlight = false;
+  }
+
+  private async pollHeadedWebSession(instance: RunningHeadedInstance): Promise<boolean | undefined> {
+    const observer = instance.sessionObserver;
+    if (!observer || !instance.wsEndpoint || instance.sessionPollInFlight) return undefined;
+    if (instance.child.exitCode !== null || instance.child.signalCode !== null) return undefined;
+    instance.sessionPollInFlight = true;
+    try {
+      const client = await this.connectCdp(instance.wsEndpoint, 5_000);
+      try {
+        const cookies = await this.readCookiesFromClient(client, observer.urls, false);
+        const hasSession = observer.checkCookies(cookies);
+        const prev = this.getCachedWebSessionFlag(instance.provider, instance.accountId);
+        if (prev !== hasSession) {
+          await this.persistWebSessionFlag(instance.provider, instance.accountId, hasSession);
+          observer.onChanged?.(hasSession);
+        }
+        return hasSession;
+      } finally {
+        client.close();
+      }
+    } catch {
+      return undefined;
+    } finally {
+      instance.sessionPollInFlight = false;
+    }
+  }
+
+  private attachSessionObserver(instance: RunningHeadedInstance, observer: CloakWebSessionObserver): void {
+    this.stopSessionObserver(instance);
+    instance.sessionObserver = observer;
+    if (!instance.wsEndpoint) return;
+    const intervalMs = Math.max(500, observer.intervalMs ?? DEFAULT_WEB_SESSION_POLL_MS);
+    void this.pollHeadedWebSession(instance);
+    const timer = setInterval(() => {
+      void this.pollHeadedWebSession(instance);
+    }, intervalMs);
+    timer.unref();
+    instance.sessionPollTimer = timer;
+  }
+
   async openHeaded(
     ctx: CloakAccountLaunchContext,
     targetUrl: string,
     onClosed?: () => void,
+    observeWebSession?: CloakWebSessionObserver,
   ): Promise<void> {
     const key = accountWebBrowserPreferenceKey(ctx.provider, ctx.accountId);
     return this.runForAccount(key, async () => {
       const { binaryPath, licenseKey } = await this.resolveBinaryAndKey(ctx.provider, ctx.accountId);
       const bucket = licenseKeyBucket(licenseKey);
-      const proxyKey = JSON.stringify([ctx.proxyMode, ctx.proxyUrl ?? "", bucket]);
+      const proxyKey = JSON.stringify([binaryPath, ctx.proxyMode, ctx.proxyUrl ?? "", bucket]);
       const existing = this.headedInstances.get(key);
 
       if (existing && existing.child.exitCode === null && existing.child.signalCode === null) {
         if (existing.proxyKey === proxyKey) {
+          if (observeWebSession) {
+            this.attachSessionObserver(existing, observeWebSession);
+          }
           if (existing.wsEndpoint) {
             try {
               const client = await this.connectCdp(existing.wsEndpoint, 5_000);
@@ -636,14 +796,15 @@ export class CloakBrowserRuntime {
           handoff.on("error", () => {});
           return;
         }
-        // Proxy or license key changed: restart this account's browser instance.
+        // The executable, proxy or license changed.
         await this.closeHeadedInstance(existing);
       }
 
       const profileDir = this.profileDirFor(ctx.provider, ctx.accountId);
       const seed = await this.ensureFingerprintSeed(profileDir);
       const bridge = await this.prepareProxy(ctx.proxyMode, ctx.proxyUrl);
-      const occupying = this.findOtherOccupyingWindow(key, bucket);
+      const occupying = licenseKey ? this.findOtherOccupyingWindow(key, bucket) : undefined;
+      let lateInstance: RunningHeadedInstance | undefined;
 
       try {
         const geo = await this.resolveGeoForLaunch(ctx, bridge);
@@ -653,6 +814,7 @@ export class CloakBrowserRuntime {
           proxyMode: ctx.proxyMode,
           proxyServerArg: bridge?.proxyServerArg,
           geo,
+          licenseKey,
           headless: false,
           targetUrl,
         });
@@ -663,6 +825,14 @@ export class CloakBrowserRuntime {
           timeoutMs: DEFAULT_STARTUP_TIMEOUT_MS,
           occupyingWindow: occupying,
           requireWsEndpoint: false,
+          onWsEndpoint: (discovered) => {
+            if (lateInstance && !lateInstance.wsEndpoint) {
+              lateInstance.wsEndpoint = discovered;
+              if (lateInstance.sessionObserver && !lateInstance.sessionPollTimer) {
+                this.attachSessionObserver(lateInstance, lateInstance.sessionObserver);
+              }
+            }
+          },
         });
 
         const instance: RunningHeadedInstance = {
@@ -676,11 +846,17 @@ export class CloakBrowserRuntime {
           licenseKeyHash: bucket,
           wsEndpoint,
           profileDir,
+          sessionObserver: observeWebSession,
         };
+        lateInstance = instance;
         this.headedInstances.set(key, instance);
         this.deps.onActiveWindowsChanged?.();
+        if (observeWebSession) {
+          this.attachSessionObserver(instance, observeWebSession);
+        }
 
         child.once("exit", () => {
+          this.stopSessionObserver(instance);
           if (this.headedInstances.get(key) === instance) {
             this.headedInstances.delete(key);
             this.deps.onActiveWindowsChanged?.();
@@ -696,6 +872,10 @@ export class CloakBrowserRuntime {
   }
 
   private async closeHeadedInstance(instance: RunningHeadedInstance): Promise<void> {
+    this.stopSessionObserver(instance);
+    if (instance.sessionObserver && instance.wsEndpoint) {
+      await this.pollHeadedWebSession(instance).catch(() => {});
+    }
     if (this.headedInstances.get(instance.key) === instance) {
       this.headedInstances.delete(instance.key);
       this.deps.onActiveWindowsChanged?.();
@@ -726,6 +906,7 @@ export class CloakBrowserRuntime {
     options?: {
       onUrlObserved?: (url: string) => void;
       onClosed?: () => void;
+      observeWebSession?: CloakWebSessionObserver;
     },
   ): Promise<{ close: () => Promise<void> }> {
     const key = accountWebBrowserPreferenceKey(ctx.provider, ctx.accountId);
@@ -748,13 +929,18 @@ export class CloakBrowserRuntime {
       cdpClient = undefined;
     };
 
-    await this.openHeaded(ctx, authUrl, () => {
-      stopObserving();
-      if (!closed) {
-        closed = true;
-        options?.onClosed?.();
-      }
-    });
+    await this.openHeaded(
+      ctx,
+      authUrl,
+      () => {
+        stopObserving();
+        if (!closed) {
+          closed = true;
+          options?.onClosed?.();
+        }
+      },
+      options?.observeWebSession,
+    );
 
     const instance = this.headedInstances.get(key);
     if (options?.onUrlObserved && instance?.wsEndpoint) {
@@ -828,7 +1014,7 @@ export class CloakBrowserRuntime {
       }
     }
 
-    return this.runInLicenseKeyQueue(bucket, () =>
+    const run = () =>
       this.runForAccount(key, async () => {
         // Re-check inside lock in case the user opened the headed window while queued.
         const currentHeaded = this.headedInstances.get(key);
@@ -849,7 +1035,7 @@ export class CloakBrowserRuntime {
         const profileDir = this.profileDirFor(ctx.provider, ctx.accountId);
         const seed = await this.ensureFingerprintSeed(profileDir);
         const bridge = await this.prepareProxy(ctx.proxyMode, ctx.proxyUrl);
-        const occupying = this.findOtherOccupyingWindow(key, bucket);
+        const occupying = licenseKey ? this.findOtherOccupyingWindow(key, bucket) : undefined;
         let child: ChildProcess | undefined;
         let client: SimpleCdpClient | undefined;
 
@@ -861,6 +1047,7 @@ export class CloakBrowserRuntime {
             proxyMode: ctx.proxyMode,
             proxyServerArg: bridge?.proxyServerArg,
             geo,
+            licenseKey,
             headless: true,
           });
           const launched = await this.spawnWithCdpDiscovery({
@@ -884,8 +1071,8 @@ export class CloakBrowserRuntime {
           client?.close();
           bridge?.close();
         }
-      }),
-    );
+      });
+    return licenseKey ? this.runInLicenseKeyQueue(bucket, run) : run();
   }
 
   /**
@@ -977,27 +1164,114 @@ export class CloakBrowserRuntime {
     });
   }
 
-  async readCookies(ctx: CloakAccountLaunchContext, urls: string[]): Promise<CloakCdpCookie[]> {
-    return this.withAccountCdp(ctx, async (client) => {
-      const { targetId } = await client.send<{ targetId: string }>("Target.createTarget", {
+  private async readCookiesFromClient(
+    client: SimpleCdpClient,
+    urls: string[],
+    allowCreateTarget: boolean,
+  ): Promise<CloakCdpCookie[]> {
+    try {
+      const storageResult = await client.send<{ cookies?: CloakCdpCookie[] }>("Storage.getCookies", {});
+      if (Array.isArray(storageResult.cookies)) {
+        if (urls.length === 0) return storageResult.cookies;
+        return storageResult.cookies.filter((cookie) => urls.some((url) => cookieMatchesUrl(cookie, url)));
+      }
+    } catch {
+      // Fall back to page-scoped Network.getCookies below if Storage.getCookies is unavailable.
+    }
+
+    let targetId: string | undefined;
+    let createdTarget = false;
+    try {
+      const targets = await client.send<{ targetInfos?: Array<{ targetId?: string; type?: string }> }>(
+        "Target.getTargets",
+        {},
+      );
+      targetId = targets.targetInfos?.find((info) => info.type === "page" && info.targetId)?.targetId;
+    } catch {
+      // ignore
+    }
+
+    if (!targetId) {
+      if (!allowCreateTarget) return [];
+      const created = await client.send<{ targetId: string }>("Target.createTarget", {
         url: "about:blank",
       });
-      try {
-        const { sessionId } = await client.send<{ sessionId: string }>("Target.attachToTarget", {
-          targetId,
-          flatten: true,
-        });
-        await client.send("Network.enable", {}, sessionId);
-        const result = await client.send<{ cookies?: CloakCdpCookie[] }>(
-          "Network.getCookies",
-          { urls },
-          sessionId,
-        );
-        return Array.isArray(result.cookies) ? result.cookies : [];
-      } finally {
+      targetId = created.targetId;
+      createdTarget = true;
+    }
+
+    try {
+      const { sessionId } = await client.send<{ sessionId: string }>("Target.attachToTarget", {
+        targetId,
+        flatten: true,
+      });
+      await client.send("Network.enable", {}, sessionId);
+      const result = await client.send<{ cookies?: CloakCdpCookie[] }>(
+        "Network.getCookies",
+        { urls },
+        sessionId,
+      );
+      return Array.isArray(result.cookies) ? result.cookies : [];
+    } finally {
+      if (createdTarget && targetId) {
         await client.send("Target.closeTarget", { targetId }).catch(() => {});
       }
-    });
+    }
+  }
+
+  /**
+   * Reads cookies from an already-running headed CloakBrowser instance without
+   * spawning any headless process or opening any visible tab.
+   */
+  async readCookiesIfRunning(
+    provider: AccountBrowserProvider,
+    accountId: string,
+    urls: string[],
+  ): Promise<CloakCdpCookie[] | undefined> {
+    const key = accountWebBrowserPreferenceKey(provider, accountId);
+    const headed = this.headedInstances.get(key);
+    if (!headed || headed.child.exitCode !== null || headed.child.signalCode !== null || !headed.wsEndpoint) {
+      return undefined;
+    }
+    const client = await this.connectCdp(headed.wsEndpoint, 5_000);
+    try {
+      return await this.readCookiesFromClient(client, urls, false);
+    } finally {
+      client.close();
+    }
+  }
+
+  async readCookies(ctx: CloakAccountLaunchContext, urls: string[]): Promise<CloakCdpCookie[]> {
+    const running = await this.readCookiesIfRunning(ctx.provider, ctx.accountId, urls).catch(() => undefined);
+    if (running !== undefined) return running;
+    return this.withAccountCdp(ctx, async (client) => this.readCookiesFromClient(client, urls, true));
+  }
+
+  async refreshWebSessionFlag(
+    ctx: CloakAccountLaunchContext,
+    urls: string[],
+    checkCookies: (cookies: CloakCdpCookie[]) => boolean,
+  ): Promise<boolean> {
+    const cookies = await this.readCookies(ctx, urls);
+    const hasSession = checkCookies(cookies);
+    await this.persistWebSessionFlag(ctx.provider, ctx.accountId, hasSession);
+    return hasSession;
+  }
+
+  async syncRunningWebSessionFlag(
+    provider: AccountBrowserProvider,
+    accountId: string,
+    urls: string[],
+    checkCookies: (cookies: CloakCdpCookie[]) => boolean,
+  ): Promise<boolean | undefined> {
+    const cookies = await this.readCookiesIfRunning(provider, accountId, urls).catch(() => undefined);
+    if (cookies === undefined) return undefined;
+    const hasSession = checkCookies(cookies);
+    const prev = this.getCachedWebSessionFlag(provider, accountId);
+    if (prev !== hasSession) {
+      await this.persistWebSessionFlag(provider, accountId, hasSession).catch(() => {});
+    }
+    return hasSession;
   }
 
   async clearProfile(provider: AccountBrowserProvider, accountId: string): Promise<void> {

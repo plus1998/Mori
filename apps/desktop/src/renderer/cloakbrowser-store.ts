@@ -99,7 +99,7 @@ export function isCloakBrowserReadyForAccount(
 ): boolean {
   if (!status || status.phase !== "installed") return false;
   const pref = getAccountCloakPreference(preferences, provider, accountId);
-  return status.hasGlobalLicenseKey || pref.hasCustomLicenseKey;
+  return status.source === "custom" || status.hasGlobalLicenseKey || pref.hasCustomLicenseKey;
 }
 
 export function useCloakBrowserState(): CloakBrowserUiState {
