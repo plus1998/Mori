@@ -432,11 +432,8 @@ export class OperatorKnowledgeService {
    * Never calls remote Feishu APIs.
    */
   searchLocal(input: OperatorSearchKnowledgeInput): KnowledgeDocRecord[] {
-    const principal = input.principalId
-      ? this.deps.store.getPrincipal(input.principalId)
-      : this.deps.store.getPrincipal("owner");
-    const effectivePrincipal: Pick<PrincipalRecord, "id" | "role" | "allowedProjects"> =
-      principal ?? { id: "owner", role: "owner", allowedProjects: [] };
+    const effectivePrincipal = this.deps.store.getPrincipal(input.principalId ?? "owner");
+    if (!effectivePrincipal) throw new Error("知识库查询的成员身份已失效。");
     const trimmed = input.query.trim();
     const limit = Math.max(1, Math.min(20, input.limit ?? 10));
     if (!trimmed) {

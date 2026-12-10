@@ -190,5 +190,6 @@ export interface IMChannelAdapter {
   ): Promise<{ messageId: string }>;
   syncMembers?(): Promise<MemberSyncResult>;
   listChats?(): Promise<ChannelChatSummary[]>;
+  getChat?(chatId: string): Promise<ChannelChatSummary | undefined>;
   testConnection?(): Promise<{ ok: true; botName?: string; botOpenId?: string; detail: string }>;
 }

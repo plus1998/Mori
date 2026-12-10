@@ -140,6 +140,7 @@ export interface EnqueueDispatchInput {
   todoId?: string;
   principal: PrincipalRecord;
   approvedByPrincipalId: string;
+  ownerIdentity?: DispatchJobRecord["ownerIdentity"];
   originChannelId: string;
   originAddress: ChannelAddress;
   projectPath: string;
@@ -171,12 +172,22 @@ export class OperatorDispatchService {
 
   constructor(private readonly deps: OperatorDispatchServiceDeps) {}
 
-  async enqueueAndMaybeStart(input: EnqueueDispatchInput): Promise<DispatchJobRecord> {
-    const profile = this.deps.getProjectProfile(input.projectPath);
-    if (profile && !profile.enabledForOperator) {
-      throw new Error(`项目「${shortProjectName(input.projectPath, profile)}」已禁用接线员调度。`);
+  requireEnabledProject(projectPath: string): ProjectProfileRecord {
+    const profile = this.deps.getProjectProfile(projectPath);
+    if (!profile?.enabledForOperator) {
+      throw new Error(`项目「${shortProjectName(projectPath, profile)}」未接入接线员，请先在「项目与描述」中添加。`);
     }
+    return profile;
+  }
 
+  async enqueueAndMaybeStart(input: EnqueueDispatchInput): Promise<DispatchJobRecord> {
+    const ownerIdentity = input.ownerIdentity;
+    if (
+      ownerIdentity &&
+      this.deps.store.findPrincipalByIdentity(ownerIdentity.channelId, ownerIdentity.platformUserId)?.role !== "owner"
+    ) {
+      throw new Error("授权该任务的账号已解除主人绑定。");
+    }
     // Defense-in-depth authorization check
     if (input.principal.role !== "owner") {
       const allowed = new Set(input.principal.allowedProjects);
@@ -187,6 +198,7 @@ export class OperatorDispatchService {
       }
     }
 
+    const profile = this.requireEnabledProject(input.projectPath);
     const policy = this.deps.getPolicy();
     const isGroup = input.originAddress.chatType === "group";
     const defaultAutoDeliver =
@@ -205,6 +217,7 @@ export class OperatorDispatchService {
       ...(input.todoId ? { todoId: input.todoId } : {}),
       principalId: input.principal.id,
       approvedByPrincipalId: input.approvedByPrincipalId,
+      ...(ownerIdentity ? { ownerIdentity } : {}),
       originChannelId: input.originChannelId,
       originAddress: input.originAddress,
       projectPath: input.projectPath,
@@ -319,8 +332,7 @@ export class OperatorDispatchService {
   }
 
   private async startJob(job: DispatchJobRecord): Promise<void> {
-    const profile = this.deps.getProjectProfile(job.projectPath);
-    const projectName = shortProjectName(job.projectPath, profile);
+    const projectName = shortProjectName(job.projectPath, this.deps.getProjectProfile(job.projectPath));
 
     let current: DispatchJobRecord = {
       ...job,
@@ -343,6 +355,10 @@ export class OperatorDispatchService {
     }
 
     try {
+      if (this.deps.store.getDispatchJob(current.id)?.principalId !== current.principalId) {
+        throw new Error("授权该任务的账号已解除主人绑定。");
+      }
+      const profile = this.requireEnabledProject(current.projectPath);
       const promptWithTodo =
         current.todoId && this.deps.projectTodos?.appendReference
           ? this.deps.projectTodos.appendReference(current.promptBrief, current.todoId)

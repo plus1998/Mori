@@ -256,6 +256,7 @@ interface DispatchJobRow {
   todo_id: string | null;
   principal_id: string;
   approved_by_principal_id: string;
+  owner_identity_json: string | null;
   origin_channel_id: string;
   origin_address_json: string;
   status_card_message_id: string | null;
@@ -511,7 +512,7 @@ export class OperatorStore {
         default_model_id TEXT,
         bound_chat_ids_json TEXT NOT NULL DEFAULT '[]',
         use_worktree_for_im INTEGER NOT NULL DEFAULT 1,
-        enabled_for_operator INTEGER NOT NULL DEFAULT 1,
+        enabled_for_operator INTEGER NOT NULL DEFAULT 0,
         updated_at TEXT NOT NULL
       );
 
@@ -619,6 +620,7 @@ export class OperatorStore {
         todo_id TEXT,
         principal_id TEXT NOT NULL,
         approved_by_principal_id TEXT NOT NULL,
+        owner_identity_json TEXT,
         origin_channel_id TEXT NOT NULL,
         origin_address_json TEXT NOT NULL,
         status_card_message_id TEXT,
@@ -805,6 +807,16 @@ export class OperatorStore {
         UNIQUE(channel_id, platform_message_id)
       );
       CREATE INDEX IF NOT EXISTS idx_outbound_messages_chat ON im_outbound_messages(channel_id, chat_id, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS im_chat_directory (
+        channel_id TEXT NOT NULL,
+        chat_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        is_external INTEGER NOT NULL DEFAULT 0,
+        tenant_key TEXT,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (channel_id, chat_id)
+      );
     `);
 
     // Safe additive migrations for existing SQLite databases
@@ -833,6 +845,11 @@ export class OperatorStore {
     );
     if (!knowledgeCols.has("write_policy")) {
       this.db.exec("ALTER TABLE operator_knowledge_docs ADD COLUMN write_policy TEXT NOT NULL DEFAULT 'owner_confirm'");
+    }
+
+    const dispatchCols = this.db.prepare("PRAGMA table_info(dispatch_jobs)").all() as Array<{ name: string }>;
+    if (!dispatchCols.some((col) => col.name === "owner_identity_json")) {
+      this.db.exec("ALTER TABLE dispatch_jobs ADD COLUMN owner_identity_json TEXT");
     }
   }
 
@@ -1142,6 +1159,88 @@ export class OperatorStore {
     });
   }
 
+  unbindIdentityFromOwner(
+    channelId: string,
+    platformUserId: string,
+    targetRole?: Exclude<PrincipalRole, "owner">,
+  ): PrincipalRecord {
+    return this.transaction(() => {
+      const existing = this.db
+        .prepare("SELECT * FROM principal_identities WHERE channel_id = ? AND platform_user_id = ?")
+        .get(channelId, platformUserId) as IdentityRow | undefined;
+      if (!existing) {
+        throw new Error(`未找到平台身份：${platformUserId}`);
+      }
+      if (existing.principal_id !== OWNER_PRINCIPAL_ID) {
+        throw new Error("该平台账号当前未绑定为主人。");
+      }
+
+      const restoredRole: Exclude<PrincipalRole, "owner"> =
+        targetRole === "trusted" || targetRole === "colleague" || targetRole === "guest"
+          ? targetRole
+          : existing.is_external_tenant === 1
+            ? "guest"
+            : "colleague";
+
+      const now = nowIso();
+      const restoredPrincipalId = `prn_${randomUUID()}`;
+      this.db
+        .prepare(
+          `INSERT INTO principals(
+            id, role, display_name, note, allowed_projects_json, allowed_doc_scopes_json,
+            auto_deliver_reply, rate_limit_rpm, created_at, updated_at
+          ) VALUES (?, ?, ?, '', '[]', '[]', 0, NULL, ?, ?)`,
+        )
+        .run(restoredPrincipalId, restoredRole, existing.raw_name.trim(), now, now);
+
+      this.db
+        .prepare(
+          `UPDATE principal_identities
+           SET principal_id = ?, last_seen_at = ?
+           WHERE channel_id = ? AND platform_user_id = ?`,
+        )
+        .run(restoredPrincipalId, now, channelId, platformUserId);
+
+      this.db
+        .prepare("UPDATE principals SET updated_at = ? WHERE id = ?")
+        .run(now, OWNER_PRINCIPAL_ID);
+
+      const downgradeJob = this.db.prepare(
+        `UPDATE dispatch_jobs
+         SET principal_id = ?, auto_deliver_reply = 0, updated_at = ?,
+             completed_at = CASE WHEN status = 'queued' THEN ? ELSE completed_at END,
+             progress_text = CASE WHEN status = 'queued' THEN '授权账号已解除主人绑定，任务已取消' ELSE progress_text END,
+             status = CASE WHEN status = 'queued' THEN 'cancelled' ELSE status END
+         WHERE id = ?`,
+      );
+      for (const job of this.listDispatchJobsByStatus([
+        "queued", "starting", "running", "waiting_owner", "awaiting_reply_review",
+      ])) {
+        if (job.principalId !== OWNER_PRINCIPAL_ID) continue;
+        if (job.ownerIdentity) {
+          if (
+            job.ownerIdentity.channelId !== channelId || job.ownerIdentity.platformUserId !== platformUserId
+          ) continue;
+        } else {
+          if (job.originChannelId !== channelId) continue;
+          // Legacy jobs may only have the source message. Ambiguous jobs in this channel
+          // cannot safely retain the shared owner grant after revocation.
+          const messageId = job.originAddress.replyToMessageId;
+          const sender = messageId && this.findInboundEventByPlatformMessageId(channelId, messageId);
+          if (
+            sender && sender.senderPlatformId !== platformUserId &&
+            this.findPrincipalByIdentity(channelId, sender.senderPlatformId)?.role === "owner"
+          ) continue;
+        }
+        downgradeJob.run(restoredPrincipalId, now, now, job.id);
+      }
+
+      const owner = this.getPrincipal(OWNER_PRINCIPAL_ID);
+      if (!owner) throw new Error("主人身份记录不存在。");
+      return owner;
+    });
+  }
+
   upsertSyncedMembers(
     channelId: string,
     platform: IMPlatform,
@@ -1396,7 +1495,7 @@ export class OperatorStore {
       ...new Set((input.boundChatIds ?? existing?.boundChatIds ?? []).map((c) => c.trim()).filter(Boolean)),
     ];
     const useWorktreeForIm = input.useWorktreeForIm ?? existing?.useWorktreeForIm ?? true;
-    const enabledForOperator = input.enabledForOperator ?? existing?.enabledForOperator ?? true;
+    const enabledForOperator = input.enabledForOperator ?? existing?.enabledForOperator ?? false;
 
     const indexedText = buildFtsIndexedText(
       [displayName, aliases.join(" "), description, techStack, path.basename(projectPath)].join(" "),
@@ -1618,6 +1717,97 @@ export class OperatorStore {
       createdAt: row.created_at,
       ...(row.published_at ? { publishedAt: row.published_at } : {}),
     };
+  }
+
+  // ---------- Chat Directory ----------
+
+  upsertChatSummaries(
+    channelId: string,
+    chats: ReadonlyArray<{
+      chatId: string;
+      name: string;
+      isExternal?: boolean;
+      tenantKey?: string;
+    }>,
+  ): boolean {
+    const trimmedChannelId = channelId.trim();
+    if (!trimmedChannelId || chats.length === 0) return false;
+    const now = nowIso();
+    const selectStmt = this.db.prepare(
+      "SELECT name, is_external, tenant_key FROM im_chat_directory WHERE channel_id = ? AND chat_id = ?",
+    );
+    const upsertStmt = this.db.prepare(
+      `INSERT INTO im_chat_directory(channel_id, chat_id, name, is_external, tenant_key, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(channel_id, chat_id) DO UPDATE SET
+         name = excluded.name,
+         is_external = excluded.is_external,
+         tenant_key = COALESCE(excluded.tenant_key, im_chat_directory.tenant_key),
+         updated_at = excluded.updated_at`,
+    );
+    let changed = false;
+    for (const chat of chats) {
+      const chatId = chat.chatId?.trim();
+      const name = chat.name?.trim();
+      if (!chatId || !name) continue;
+      const isExternal = chat.isExternal ? 1 : 0;
+      const tenantKey = chat.tenantKey?.trim() || null;
+      const existing = selectStmt.get(trimmedChannelId, chatId) as
+        | { name: string; is_external: number; tenant_key: string | null }
+        | undefined;
+      if (
+        !existing ||
+        existing.name !== name ||
+        existing.is_external !== isExternal ||
+        (tenantKey !== null && existing.tenant_key !== tenantKey)
+      ) {
+        changed = true;
+      }
+      upsertStmt.run(trimmedChannelId, chatId, name, isExternal, tenantKey, now);
+    }
+    return changed;
+  }
+
+  seedChatNames(channelId: string, namesByChatId: Record<string, string>): boolean {
+    const trimmedChannelId = channelId.trim();
+    const entries = Object.entries(namesByChatId);
+    if (!trimmedChannelId || entries.length === 0) return false;
+    const now = nowIso();
+    const stmt = this.db.prepare(
+      `INSERT OR IGNORE INTO im_chat_directory(channel_id, chat_id, name, is_external, tenant_key, updated_at)
+       VALUES (?, ?, ?, 0, NULL, ?)`,
+    );
+    let changed = false;
+    for (const [rawChatId, rawName] of entries) {
+      const chatId = rawChatId.trim();
+      const name = rawName.trim();
+      if (!chatId || !name) continue;
+      const info = stmt.run(trimmedChannelId, chatId, name, now);
+      if (info.changes > 0) changed = true;
+    }
+    return changed;
+  }
+
+  getChatName(channelId: string, chatId: string): string | undefined {
+    const row = this.db
+      .prepare("SELECT name FROM im_chat_directory WHERE channel_id = ? AND chat_id = ?")
+      .get(channelId.trim(), chatId.trim()) as { name?: string } | undefined;
+    const trimmed = row?.name?.trim();
+    return trimmed || undefined;
+  }
+
+  listChatNames(): Record<string, string> {
+    const rows = this.db
+      .prepare("SELECT channel_id, chat_id, name FROM im_chat_directory")
+      .all() as Array<{ channel_id: string; chat_id: string; name: string }>;
+    const result: Record<string, string> = {};
+    for (const row of rows) {
+      const name = row.name?.trim();
+      if (row.channel_id && row.chat_id && name) {
+        result[`${row.channel_id}:${row.chat_id}`] = name;
+      }
+    }
+    return result;
   }
 
   // ---------- Inbound Events, Batches, Triage Runs & Decision Trace ----------
@@ -1944,11 +2134,11 @@ export class OperatorStore {
     this.db
       .prepare(
         `INSERT INTO dispatch_jobs(
-          id, batch_id, request_card_id, todo_id, principal_id, approved_by_principal_id,
+          id, batch_id, request_card_id, todo_id, principal_id, approved_by_principal_id, owner_identity_json,
           origin_channel_id, origin_address_json, status_card_message_id, project_path,
           thread_id, target_turn_id, worktree_path, mode, auto_deliver_reply, prompt_brief,
           status, progress_text, result_summary, error_diagnostics_json, created_at, updated_at, completed_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           status_card_message_id = excluded.status_card_message_id,
           thread_id = excluded.thread_id,
@@ -1968,6 +2158,7 @@ export class OperatorStore {
         job.todoId ?? null,
         job.principalId,
         job.approvedByPrincipalId,
+        job.ownerIdentity ? JSON.stringify(job.ownerIdentity) : null,
         job.originChannelId,
         JSON.stringify(job.originAddress),
         job.statusCardMessageId ?? null,
@@ -2019,6 +2210,9 @@ export class OperatorStore {
       ...(row.todo_id ? { todoId: row.todo_id } : {}),
       principalId: row.principal_id,
       approvedByPrincipalId: row.approved_by_principal_id,
+      ...(row.owner_identity_json
+        ? { ownerIdentity: JSON.parse(row.owner_identity_json) as NonNullable<DispatchJobRecord["ownerIdentity"]> }
+        : {}),
       originChannelId: row.origin_channel_id,
       originAddress: JSON.parse(row.origin_address_json) as ChannelAddress,
       ...(row.status_card_message_id ? { statusCardMessageId: row.status_card_message_id } : {}),

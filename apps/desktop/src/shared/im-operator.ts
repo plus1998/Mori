@@ -287,9 +287,15 @@ export interface FeishuChannelConfig {
   /** Default "allowlist": only chats explicitly listed in allowedChatIds are processed. */
   groupScopeMode: FeishuGroupScopeMode;
   allowedChatIds: string[];
+  /**
+   * Display names keyed by chatId, kept so the allowlist UI can render group names
+   * without re-fetching the chat list. Purely cosmetic: gating only ever reads
+   * allowedChatIds, so a missing or wrong name can never widen access.
+   */
+  allowedChatNames?: Record<string, string>;
   /** Whether group messages must @mention the bot (unless replying to an active thread). */
   groupRequireMention: boolean;
-  /** Controls which private DMs are processed. */
+  /** Default "disabled": private DMs are rejected at the gate. */
   directMessageMode: FeishuDirectMessageMode;
 }
 
@@ -300,7 +306,7 @@ export const DEFAULT_FEISHU_CHANNEL_CONFIG: FeishuChannelConfig = {
   groupScopeMode: "allowlist",
   allowedChatIds: [],
   groupRequireMention: true,
-  directMessageMode: "owner_only",
+  directMessageMode: "disabled",
 };
 
 export type InboundEventIngestStatus =
@@ -319,6 +325,7 @@ export interface InboundEventRecord {
   platformMessageId: string;
   chatType: IMChatType;
   chatId: string;
+  chatName?: string;
   threadKey: string;
   replyToMessageId?: string;
   senderPlatformId: string;
@@ -348,6 +355,7 @@ export interface MessageBatchRecord {
   channelId: string;
   chatType: IMChatType;
   chatId: string;
+  chatName?: string;
   threadKey: string;
   principalId: string;
   priority: 0 | 1 | 2 | 3;
@@ -428,6 +436,7 @@ export interface DispatchJobRecord {
   todoId?: string;
   principalId: string;
   approvedByPrincipalId: string;
+  ownerIdentity?: Pick<PrincipalIdentityRecord, "channelId" | "platformUserId">;
   originChannelId: string;
   originAddress: ChannelAddress;
   statusCardMessageId?: string;
@@ -549,6 +558,7 @@ export const MORI_OPERATOR_CHANNELS = {
   syncMembers: "mori-operator:sync-members",
   updatePrincipal: "mori-operator:update-principal",
   bindOwnerIdentity: "mori-operator:bind-owner-identity",
+  unbindOwnerIdentity: "mori-operator:unbind-owner-identity",
   listProjects: "mori-operator:list-projects",
   saveProjectProfile: "mori-operator:save-project-profile",
   listBatches: "mori-operator:list-batches",
@@ -934,6 +944,13 @@ export interface OperatorBindOwnerIdentityInput {
   platformUserId: string;
 }
 
+export interface OperatorUnbindOwnerIdentityInput {
+  channelId: string;
+  platformUserId: string;
+  /** Role assigned to the restored standalone member (defaults to guest for external, colleague for internal). */
+  targetRole?: Exclude<PrincipalRole, "owner">;
+}
+
 export interface OperatorSaveProjectProfileInput {
   projectPath: string;
   displayName: string;
@@ -1048,6 +1065,8 @@ export interface OperatorSetActivationInput {
 export interface OperatorSnapshot {
   activation: OperatorActivationState;
   channels: IMChannelPublicRecord[];
+  /** Known human-readable group chat names keyed by `${channelId}:${chatId}`. */
+  chatNames?: Record<string, string>;
   policy: OperatorPolicyState;
   recentEvents: InboundEventRecord[];
   recentBatches: MessageBatchRecord[];

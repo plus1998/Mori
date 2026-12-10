@@ -218,7 +218,10 @@ export function MoriOperatorApprovalsTab({
             const meta = CARD_STATUS_META[card.status] ?? CARD_STATUS_META.pending_owner;
             const isPending = card.status === "pending_owner";
             const isBusy = busyId === card.id;
-            const selectedProject = projectOverrideByCard[card.id] ?? card.projectPath;
+            const requestedProject = projectOverrideByCard[card.id] ?? card.projectPath;
+            const selectedProject = snapshot.projects.some((project) => project.projectPath === requestedProject)
+              ? requestedProject
+              : "";
             return (
               <div
                 key={card.id}

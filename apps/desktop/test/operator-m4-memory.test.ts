@@ -455,6 +455,7 @@ describe("M4 4-Layer Global Memory, SQL Visibility Filtering & Frozen Snapshot",
     });
     try {
       await host.initialize();
+      host.saveProjectProfile({ projectPath: "/work/pay", displayName: "Pay", enabledForOperator: true });
 
       // 1. Owner says "记住：..." -> mori_memory_add -> search -> replace -> remove
       const added = (await host.executeMoriMemoryTool("mori_memory_add", {
@@ -643,6 +644,7 @@ describe("M4 4-Layer Global Memory, SQL Visibility Filtering & Frozen Snapshot",
 
     try {
       await host.initialize();
+      host.saveProjectProfile({ projectPath: "/work/pay", displayName: "Pay", enabledForOperator: true });
       // Configure triageModel in published policy so background reflection can use it
       host.publishPolicy({
         bundle: {

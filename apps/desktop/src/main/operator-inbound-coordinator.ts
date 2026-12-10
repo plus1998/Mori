@@ -142,6 +142,7 @@ export class OperatorInboundCoordinator {
       input.message.address.chatId,
       input.message.address.threadKey,
       input.principal.id,
+      input.message.senderPlatformId,
     ].join("::");
 
     const existing = this.buckets.get(key);

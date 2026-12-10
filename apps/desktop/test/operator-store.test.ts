@@ -208,6 +208,31 @@ describe("OperatorStore", () => {
     // Missing name reason is surfaced explicitly.
     const missing = store.findPrincipalByIdentity("feishu:default", "ou_missing_name");
     expect(missing?.identities[0]?.nameMissingReason).toBe("missing_user_base_scope");
+
+    // Unbind one identity from multi-identity Owner back into a standalone member
+    const ownerAfterFirstUnbind = store.unbindIdentityFromOwner("feishu:default", "ou_owner_feishu");
+    expect(ownerAfterFirstUnbind.identities.map((i) => i.platformUserId)).toEqual(["wx_owner_1"]);
+    const restoredFeishu = store.findPrincipalByIdentity("feishu:default", "ou_owner_feishu");
+    expect(restoredFeishu).toBeDefined();
+    expect(restoredFeishu?.id).not.toBe(OWNER_PRINCIPAL_ID);
+    expect(restoredFeishu?.role).toBe("colleague");
+    expect(restoredFeishu?.displayName).toBe("刘老板");
+
+    // Unbind an external-tenant member bound to Owner -> defaults to guest, or respects explicit targetRole
+    store.bindIdentityToOwner("feishu:default", "feishu", "ou_ext_alice", { rawName: "孙敏" });
+    store.unbindIdentityFromOwner("feishu:default", "ou_ext_alice");
+    const restoredExt = store.findPrincipalByIdentity("feishu:default", "ou_ext_alice");
+    expect(restoredExt?.role).toBe("guest");
+    expect(restoredExt?.identities[0]?.sourceChatIds).toEqual(["oc_ext_1", "oc_ext_2"]);
+
+    // Explicit targetRole override when demoting owner identity
+    store.unbindIdentityFromOwner("wechat:default", "wx_owner_1", "trusted");
+    const restoredWechat = store.findPrincipalByIdentity("wechat:default", "wx_owner_1");
+    expect(restoredWechat?.role).toBe("trusted");
+    expect(store.getPrincipal(OWNER_PRINCIPAL_ID)?.identities).toEqual([]);
+
+    // Attempting to unbind a non-owner identity fails loudly
+    expect(() => store.unbindIdentityFromOwner("feishu:default", "ou_ext_alice")).toThrow(/未绑定为主人/);
   });
 
   test("searches project profiles with 2-char Chinese FTS5 terms and updates index on edit", () => {

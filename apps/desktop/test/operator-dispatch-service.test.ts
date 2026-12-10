@@ -204,6 +204,8 @@ describe("OperatorDispatchService", () => {
 
     try {
       const owner = store.getPrincipal(OWNER_PRINCIPAL_ID)!;
+      store.saveProjectProfile({ projectPath: "/work/a", displayName: "A", enabledForOperator: true });
+      store.saveProjectProfile({ projectPath: "/work/b", displayName: "B", enabledForOperator: true });
       const job1 = await dispatcher.enqueueAndMaybeStart({
         principal: owner,
         approvedByPrincipalId: owner.id,
@@ -225,6 +227,20 @@ describe("OperatorDispatchService", () => {
 
       expect(job1.status).toBe("running");
       expect(job2.status).toBe("queued"); // capped by maxRunningAgents = 1
+      const removedProjectRequest = {
+        principal: owner,
+        approvedByPrincipalId: owner.id,
+        originChannelId: "feishu:default",
+        originAddress: SAMPLE_ADDRESS,
+        projectPath: "/work/c",
+        mode: "readonly" as const,
+        promptBrief: "任务 3",
+      };
+      await expect(dispatcher.enqueueAndMaybeStart(removedProjectRequest)).rejects.toThrow(/未接入接线员/);
+      store.saveProjectProfile({ projectPath: "/work/c", displayName: "C", enabledForOperator: true });
+      const job3 = await dispatcher.enqueueAndMaybeStart(removedProjectRequest);
+      expect(job3.status).toBe("queued");
+      store.saveProjectProfile({ projectPath: "/work/c", displayName: "C", enabledForOperator: false });
 
       // Fail job1 -> notifies red card AND drains queue to start job2 (which hits blocked worktree)
       threads.set("thr_1", {
@@ -238,6 +254,8 @@ describe("OperatorDispatchService", () => {
       const job2After = store.getDispatchJob(job2.id);
       expect(job2After?.status).toBe("failed");
       expect(job2After?.progressText).toContain("目录不是 Git 仓库");
+      expect(store.getDispatchJob(job3.id)?.progressText).toContain("未接入接线员");
+      expect(seq).toBe(2);
       expect(adapter.sentCards.some((c) => c.card.title.includes("排队中"))).toBe(true);
       expect(
         adapter.sentCards.some((c) => c.card.tone === "red") ||
@@ -285,6 +303,7 @@ describe("OperatorDispatchService", () => {
     });
 
     try {
+      store.saveProjectProfile({ projectPath: "/work/public", displayName: "Public", enabledForOperator: true });
       const [colleague] = store.upsertSyncedMembers("feishu:default", "feishu", [
         {
           platformUserId: "ou_ext_1",
@@ -384,6 +403,7 @@ describe("OperatorDispatchService", () => {
 
     try {
       const owner = store.getPrincipal(OWNER_PRINCIPAL_ID)!;
+      store.saveProjectProfile({ projectPath: "/work/default-acp", displayName: "ACP", enabledForOperator: true });
 
       // 1. Project without overrides inherits global ACP + Antigravity account + model + allow_all
       await dispatcher.enqueueAndMaybeStart({
@@ -424,6 +444,7 @@ describe("OperatorDispatchService", () => {
       const codexSaved = store.saveProjectProfile({
         projectPath: "/work/codex-proj",
         displayName: "Codex Proj",
+        enabledForOperator: true,
         defaultCoreKind: "codex",
         defaultProviderId: "openai",
         defaultModelId: "gpt-5.3-codex",

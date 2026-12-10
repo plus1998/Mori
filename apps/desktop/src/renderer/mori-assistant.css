@@ -2030,3 +2030,468 @@
   flex: 1;
   margin-top: 0;
 }
+
+/* Mori Operator Feishu tab: allowlist picker — divider list instead of per-row cards. */
+.mori-feishu-allowlist {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+}
+.mori-feishu-allowlist-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.mori-feishu-allowlist-title {
+  font-size: 13px;
+}
+.mori-feishu-allowlist-hint {
+  margin: 0;
+  font-size: 12px;
+}
+.mori-feishu-allowlist-head .mori-feishu-allowlist-hint {
+  margin-top: 2px;
+}
+
+.mori-feishu-chat-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  overflow: hidden auto;
+  max-height: 232px;
+}
+.mori-feishu-chat-list > li + li {
+  border-top: 1px solid var(--border-subtle);
+}
+/* mori-check on the <label> opts out of the .mori-settings column-label rule above;
+   flex-direction is restated here so the row stays horizontal regardless of that rule. */
+.mori-feishu-chat-row {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 7px 10px;
+  cursor: pointer;
+}
+.mori-feishu-chat-row:hover {
+  background: var(--bg-elevated-hover);
+}
+.mori-feishu-chat-row.is-checked {
+  background: var(--accent-soft);
+}
+.mori-feishu-chat-name {
+  min-width: 0;
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mori-feishu-chat-tag {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(34, 197, 94, 0.14);
+  color: #16a34a;
+  font-size: 11px;
+}
+.mori-feishu-chat-tag.is-external {
+  background: rgba(245, 158, 11, 0.16);
+  color: #d97706;
+}
+.mori-feishu-chat-count {
+  flex: none;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+.mori-feishu-chat-id {
+  flex: 1;
+  /* Keep a floor so a long group name truncates instead of squeezing the id out of the row. */
+  min-width: 80px;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mori-feishu-chat-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.mori-feishu-chat-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--text-primary);
+  font-size: 12px;
+}
+.mori-feishu-chat-chip-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mori-feishu-chat-chip button {
+  flex: none;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+}
+.mori-feishu-chat-manual {
+  display: flex;
+  gap: 8px;
+}
+
+/* Mori Operator Feishu tab: read-only connection probe row (saving lives in the shared save bar). */
+.mori-feishu-testbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Mori Operator inspector — inbound stream and decision trace, written in the same
+   card + tinted-badge language as MoriOperatorMemoryTab so the two tabs read as one family. */
+
+/* Light values mirror MoriOperatorMemoryTab's VISIBILITY_META on purpose. The dark values
+   are re-tuned because those hexes are 700-weight and turn to mud on a #272727 card. */
+.mori-operator-inspector {
+  --op-pass: #15803d;
+  --op-pass-bg: rgba(34, 197, 94, 0.14);
+  --op-block: #b45309;
+  --op-block-bg: rgba(245, 158, 11, 0.16);
+  --op-wait: #0369a1;
+  --op-wait-bg: rgba(14, 165, 233, 0.14);
+  --op-fail: #b91c1c;
+  --op-fail-bg: rgba(239, 68, 68, 0.14);
+  --op-hold: #6d28d9;
+  --op-hold-bg: rgba(139, 92, 246, 0.14);
+  --op-muted: #57606a;
+  --op-muted-bg: rgba(107, 114, 128, 0.14);
+}
+[data-theme="dark"] .mori-operator-inspector {
+  --op-pass: #4ade80;
+  --op-pass-bg: rgba(34, 197, 94, 0.18);
+  --op-block: #fbbf24;
+  --op-block-bg: rgba(245, 158, 11, 0.18);
+  --op-wait: #38bdf8;
+  --op-wait-bg: rgba(14, 165, 233, 0.2);
+  --op-fail: #f87171;
+  --op-fail-bg: rgba(239, 68, 68, 0.2);
+  --op-hold: #a78bfa;
+  --op-hold-bg: rgba(139, 92, 246, 0.2);
+  --op-muted: #9ca3af;
+  --op-muted-bg: rgba(107, 114, 128, 0.2);
+}
+[data-tone="pass"] {
+  --op-tone: var(--op-pass);
+  --op-tone-bg: var(--op-pass-bg);
+}
+[data-tone="block"] {
+  --op-tone: var(--op-block);
+  --op-tone-bg: var(--op-block-bg);
+}
+[data-tone="wait"] {
+  --op-tone: var(--op-wait);
+  --op-tone-bg: var(--op-wait-bg);
+}
+[data-tone="fail"] {
+  --op-tone: var(--op-fail);
+  --op-tone-bg: var(--op-fail-bg);
+}
+[data-tone="hold"] {
+  --op-tone: var(--op-hold);
+  --op-tone-bg: var(--op-hold-bg);
+}
+[data-tone="muted"] {
+  --op-tone: var(--op-muted);
+  --op-tone-bg: var(--op-muted-bg);
+}
+
+/* Machine-generated data reads as data; human-written text stays in the sans face. */
+.mori-op-mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+.mori-op-section-title {
+  color: var(--text-primary);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 20px;
+}
+.mori-op-empty {
+  max-width: 46ch;
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+/* Same card as the memory tab: 10px padding, radius 8, 1px hairline, 12px body. */
+.mori-op-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  font-size: 12px;
+}
+.mori-op-card.is-clickable {
+  cursor: pointer;
+}
+/* Selection is a border, never a fill — the memory tab marks selection the same way. */
+.mori-op-card.is-selected {
+  border-color: var(--accent);
+}
+.mori-op-badge {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--op-tone-bg);
+  color: var(--op-tone);
+  font-size: 10px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.mori-op-chat-source {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  max-width: 100%;
+}
+.mori-op-chat-name {
+  display: inline-block;
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+.mori-op-event-text {
+  color: var(--text-primary);
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+/* Two panes that each fill the tab and scroll on their own, so the page itself never
+   scrolls. min-height: 0 is what lets a grid child shrink below its content. */
+.mori-op-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  gap: 14px;
+  height: 100%;
+  min-height: 0;
+}
+.mori-op-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  overflow-y: auto;
+}
+.mori-op-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mori-op-batch-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.mori-op-batch-state {
+  color: var(--op-tone);
+  font-weight: 500;
+}
+
+.mori-op-timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.mori-op-timeline-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.mori-op-timeline-seq {
+  flex: none;
+  min-width: 12px;
+  color: var(--text-muted);
+  font-size: 11px;
+  text-align: right;
+}
+.mori-op-timeline-stage {
+  color: var(--text-primary);
+  font-size: 12px;
+}
+.mori-op-timeline-duration {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.mori-op-timeline-summary {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.6;
+}
+/* A failed step is why the user opened this panel, so its diagnosis takes the outcome colour. */
+.mori-op-timeline-item[data-tone="fail"] .mori-op-timeline-summary {
+  color: var(--op-tone);
+}
+.mori-op-timeline-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+/* Nested section inside the trace pane: hairline plus a smaller title mark the level below. */
+.mori-op-triage {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+.mori-op-triage .mori-op-section-title {
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+/* Mori Operator inspector — identifier hover popup. Rendered instead of a native `title`,
+   which does not surface in this app's windows. Portalled to <body>, so it uses global
+   theme tokens only and cannot inherit the inspector-scoped --op-* variables. */
+.mori-op-idinfo {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: help;
+}
+.mori-op-idinfo:hover,
+.mori-op-idinfo:focus-visible {
+  color: var(--text-primary);
+}
+.mori-op-idinfo:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+/* Three levels, because a flat run of labels-and-values is unreadable: the group heading
+   and the field label are both quiet, and only the value speaks. */
+.mori-op-idinfo-popup {
+  position: fixed;
+  z-index: 1000;
+  /* body sets user-select: none globally, and this is portalled onto body, so the
+     identifiers would be unselectable without re-enabling it here. */
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
+  padding: 10px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-menu);
+  font-family: var(--font-sans);
+}
+.mori-op-idinfo-group + .mori-op-idinfo-group {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
+}
+.mori-op-idinfo-heading {
+  margin-bottom: 6px;
+  color: var(--text-secondary);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+}
+.mori-op-idinfo-field + .mori-op-idinfo-field {
+  margin-top: 8px;
+}
+.mori-op-idinfo-label {
+  color: var(--text-muted);
+  font-size: 10px;
+  line-height: 1.4;
+}
+.mori-op-idinfo-value {
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  /* The ids are unbroken 36+ char runs; break them rather than let them overflow. */
+  word-break: break-all;
+}
+
+/* Mori Operator inspector — identity row: brand mark plus icon-and-count facts. */
+.mori-op-identity-facts {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.mori-op-platform-icon {
+  display: block;
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+.mori-op-shared-chats {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+.mori-op-identity-warning {
+  color: #d97706;
+}
+
+/* Prose inside the identifier/hint popup — the id values stay monospaced, this does not. */
+.mori-op-idinfo-prose {
+  margin: 0;
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+/* Mori Operator inspector — role marker next to a name. */
+.mori-op-role-tag {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--nav-hover);
+  color: var(--text-secondary);
+  font-size: 11px;
+}

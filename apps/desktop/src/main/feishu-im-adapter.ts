@@ -821,6 +821,35 @@ export class FeishuIMAdapter implements IMChannelAdapter {
     }
   }
 
+  async getChat(chatId: string): Promise<ChannelChatSummary | undefined> {
+    const trimmed = chatId.trim();
+    if (!trimmed) return undefined;
+    try {
+      const res = await this.client.im.v1.chat.get({
+        path: { chat_id: trimmed },
+      });
+      if (res?.code !== undefined && res.code !== 0) {
+        throw new Error(`获取飞书群信息失败 (${res.code})：${res.msg ?? "未知错误"}`);
+      }
+      const data = res?.data;
+      if (!data) return undefined;
+      const name =
+        data.name?.trim() ||
+        data.i18n_names?.zh_cn?.trim() ||
+        data.i18n_names?.en_us?.trim() ||
+        data.i18n_names?.ja_jp?.trim() ||
+        "";
+      if (!name) return undefined;
+      return {
+        chatId: trimmed,
+        name,
+        isExternal: Boolean(data.external),
+      };
+    } catch (error) {
+      throw new Error(formatFeishuApiError(error, [this.config.appSecret]));
+    }
+  }
+
   /**
    * Dual-source member discovery (validated in M0 live probe):
    * 1) Shared (including external) group members via im.v1.chatMembers.get -> real name + open_id + tenant_key.

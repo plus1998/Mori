@@ -129,6 +129,8 @@ describe("M2/M3 Resilience, Bidirectional Ask-Owner & Desktop Takeover Loops", (
 
     try {
       await host.initialize();
+      host.saveProjectProfile({ projectPath: "/repo/alpha", displayName: "Alpha", enabledForOperator: true });
+      host.saveProjectProfile({ projectPath: "/repo/beta", displayName: "Beta", enabledForOperator: true });
       await host.saveFeishuChannel({
         channelId: DEFAULT_FEISHU_CHANNEL_ID,
         appSecret: "sec",
@@ -254,6 +256,7 @@ describe("M2/M3 Resilience, Bidirectional Ask-Owner & Desktop Takeover Loops", (
 
     try {
       await host.initialize();
+      host.saveProjectProfile({ projectPath: "/repo/pay", displayName: "Pay", enabledForOperator: true });
       const policy = {
         ...DEFAULT_OPERATOR_POLICY_BUNDLE,
         triageModel: { providerId: "p1", modelId: "m1", candidateModelId: "cand_1" },

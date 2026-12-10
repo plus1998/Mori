@@ -1,32 +1,49 @@
+import type { CoreKind } from "@eco/runtime/core-runtime";
 import {
   Activity,
   AlertTriangle,
   BookOpen,
   Brain,
+  CircleHelp,
   ClipboardCheck,
   Crown,
   FolderGit2,
+  Info,
   LoaderCircle,
+  Plus,
   Power,
   RefreshCw,
   Save,
   Sliders,
   Users,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import type { CoreKind } from "@eco/runtime/core-runtime";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { createPortal } from "react-dom";
 import type { BashReviewMode } from "../shared/bash-review-ui";
 import type { IMPlatform } from "../shared/im-channel";
 import {
-  OWNER_PRINCIPAL_ID,
-  PRINCIPAL_ROLES,
+  type DecisionTraceStage,
+  type DecisionTraceStatus,
   type InboundEventIngestStatus,
+  type MessageBatchStatus,
   type OperatorBatchTraceDetail,
   type OperatorProjectView,
   type OperatorSnapshot,
+  OWNER_PRINCIPAL_ID,
+  PRINCIPAL_ROLES,
   type PrincipalRecord,
   type PrincipalRole,
 } from "../shared/im-operator";
+import { AppMessage, useAppMessage } from "./AppMessage";
 import {
   SettingsButton,
   SettingsInput,
@@ -34,21 +51,16 @@ import {
   SettingsTextarea,
 } from "./components/SettingsControls";
 import { Switch } from "./components/Switch";
+import { ICON_STROKE } from "./icon-metrics";
 import { MoriOperatorApprovalsTab } from "./MoriOperatorApprovalsTab";
-import { MoriOperatorOnboarding } from "./MoriOperatorOnboarding";
 import { MoriOperatorKnowledgeTab } from "./MoriOperatorKnowledgeTab";
 import { MoriOperatorMemoryTab } from "./MoriOperatorMemoryTab";
+import { MoriOperatorOnboarding } from "./MoriOperatorOnboarding";
 import { MoriOperatorPolicyTab, TriageRunWhiteboxCard } from "./MoriOperatorPolicyTab";
 
 type InspectorTab = "messages" | "approvals" | "memory" | "knowledge" | "policy" | "projects" | "members";
-type EventFilter =
-  | "all"
-  | "accepted"
-  | "ignored_chat_not_allowed"
-  | "ignored_no_mention"
-  | "ignored_dm_not_allowed"
-  | "rate_limited"
-  | "backlog_held";
+// Derived from the enum rather than restated, so a new ingest status stays filterable.
+type EventFilter = "all" | InboundEventIngestStatus;
 type MemberFilter = "all" | "owner" | "external" | "internal" | "guest";
 
 function desktopApi() {
@@ -56,21 +68,268 @@ function desktopApi() {
   return window.eco;
 }
 
-const INGEST_STATUS_META: Record<InboundEventIngestStatus, { label: string; color: string; bg: string }> = {
-  accepted: { label: "已接入", color: "#16a34a", bg: "rgba(34, 197, 94, 0.14)" },
-  ignored_chat_not_allowed: { label: "非白名单群已拦截", color: "#d97706", bg: "rgba(245, 158, 11, 0.16)" },
-  ignored_dm_not_allowed: { label: "私聊范围已拦截", color: "#d97706", bg: "rgba(245, 158, 11, 0.16)" },
-  ignored_no_mention: { label: "未@机器人已忽略", color: "#6b7280", bg: "rgba(107, 114, 128, 0.14)" },
-  ignored_self: { label: "自身消息已忽略", color: "#6b7280", bg: "rgba(107, 114, 128, 0.14)" },
-  rate_limited: { label: "频率限流", color: "#dc2626", bg: "rgba(239, 68, 68, 0.14)" },
-  backlog_held: { label: "休眠积压挂起", color: "#7c3aed", bg: "rgba(124, 58, 237, 0.14)" },
+/** The name a person is known by on their IM platform beats the local label ("主人"). */
+function principalDisplayName(principal: PrincipalRecord | undefined, fallback: string): string {
+  if (!principal) return fallback;
+  // Prefer the Feishu identity, but keep looking when it has no name — an empty rawName on
+  // the Feishu row must not hide a name that another identity does carry.
+  const named =
+    principal.identities.find((item) => item.platform === "feishu" && item.rawName?.trim()) ??
+    principal.identities.find((item) => item.rawName?.trim());
+  return named?.rawName || principal.displayName || fallback;
+}
+
+function RoleTag({ role }: { role: PrincipalRole }) {
+  return <span className="mori-op-role-tag">{ROLE_SHORT_LABELS[role]}</span>;
+}
+
+const ID_POPUP_MAX_WIDTH = 300;
+const POPUP_VIEWPORT_MARGIN = 8;
+/** Long enough to cross the 6px gap onto the popup, short enough to feel immediate. */
+const POPUP_CLOSE_DELAY_MS = 160;
+
+interface OperatorIdField {
+  label: string;
+  value: string;
+}
+interface OperatorIdGroup {
+  /** Stable list key; identities can share a platform, so the heading is not unique. */
+  id: string;
+  heading: string;
+  fields: OperatorIdField[];
+}
+
+/**
+ * Hover/focus popup for long identifiers.
+ *
+ * A native `title` was tried first and does not surface in this app's windows, so the
+ * affordance is rendered instead. Portalled to <body> because the row clips its overflow.
+ *
+ * Closing is delayed rather than immediate on purpose: the popup is a sibling of the
+ * trigger in the DOM, so leaving the icon would otherwise unmount it before the pointer
+ * arrives, and the identifiers exist to be selected and copied.
+ */
+function OperatorHintPopup({
+  label,
+  icon: Icon = Info,
+  children,
+}: {
+  label: string;
+  /** Info for "what is this value", help for "what does this do". */
+  icon?: typeof Info;
+  children: ReactNode;
+}) {
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const popupRef = useRef<HTMLDivElement>(null);
+  const closeTimerRef = useRef<number | null>(null);
+  const anchorRef = useRef<DOMRect | null>(null);
+  /** Guards the flip against re-running: correcting `pos` re-triggers the layout effect. */
+  const placedRef = useRef(false);
+  const popupId = useId();
+  const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState({ top: 0, left: 0 });
+
+  const cancelClose = useCallback(() => {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  }, []);
+
+  const closeNow = useCallback(() => {
+    cancelClose();
+    setOpen(false);
+  }, [cancelClose]);
+
+  const scheduleClose = useCallback(
+    (buttons?: number) => {
+      // A drag-selection still holds a button; closing mid-drag would drop the selection.
+      if (buttons !== undefined && buttons !== 0) return;
+      cancelClose();
+      closeTimerRef.current = window.setTimeout(() => {
+        closeTimerRef.current = null;
+        setOpen(false);
+      }, POPUP_CLOSE_DELAY_MS);
+    },
+    [cancelClose],
+  );
+
+  const show = useCallback(() => {
+    const el = triggerRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const width = Math.min(ID_POPUP_MAX_WIDTH, window.innerWidth - POPUP_VIEWPORT_MARGIN * 2);
+    anchorRef.current = rect;
+    placedRef.current = false;
+    setPos({
+      top: rect.bottom + 6,
+      left: Math.max(
+        POPUP_VIEWPORT_MARGIN,
+        Math.min(rect.left, window.innerWidth - width - POPUP_VIEWPORT_MARGIN),
+      ),
+    });
+    cancelClose();
+    setOpen(true);
+  }, [cancelClose]);
+
+  // A trigger near the bottom edge would push the popup past the viewport, so it is placed
+  // provisionally below and then flipped above once its real height is known. Runs before
+  // paint, so the wrong placement is never visible.
+  useLayoutEffect(() => {
+    if (!open || placedRef.current) return;
+    const popup = popupRef.current;
+    const anchor = anchorRef.current;
+    if (!popup || !anchor) return;
+    placedRef.current = true;
+    const height = popup.offsetHeight;
+    const fitsBelow = anchor.bottom + 6 + height <= window.innerHeight - POPUP_VIEWPORT_MARGIN;
+    if (fitsBelow) return;
+    const above = anchor.top - 6 - height;
+    setPos((current) => ({
+      ...current,
+      // Flip up when there is room; otherwise pin the bottom edge inside the viewport.
+      top:
+        above >= POPUP_VIEWPORT_MARGIN
+          ? above
+          : Math.max(POPUP_VIEWPORT_MARGIN, window.innerHeight - POPUP_VIEWPORT_MARGIN - height),
+    }));
+    // `placedRef` is what stops this re-running after the correction; `pos` must stay out.
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") closeNow();
+    };
+    const onMouseDown = (event: MouseEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (triggerRef.current?.contains(target)) return;
+      if (target instanceof Element && target.closest(".mori-op-idinfo-popup")) return;
+      closeNow();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("mousedown", onMouseDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("mousedown", onMouseDown);
+    };
+  }, [open, closeNow]);
+
+  useEffect(() => cancelClose, [cancelClose]);
+
+  return (
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        className="mori-op-idinfo"
+        aria-label={label}
+        aria-describedby={open ? popupId : undefined}
+        onPointerEnter={show}
+        onPointerLeave={(event) => scheduleClose(event.buttons)}
+        onFocus={show}
+        onBlur={() => scheduleClose()}
+      >
+        <Icon size={13} strokeWidth={ICON_STROKE} />
+      </button>
+      {open
+        ? createPortal(
+            // No role="tooltip": that role is for non-interactive content, and this is
+            // meant to be hovered into and text-selected.
+            <div
+              ref={popupRef}
+              id={popupId}
+              className="mori-op-idinfo-popup"
+              style={{ top: pos.top, left: pos.left, maxWidth: ID_POPUP_MAX_WIDTH }}
+              onPointerEnter={cancelClose}
+              onPointerLeave={(event) => scheduleClose(event.buttons)}
+            >
+              {children}
+            </div>,
+            document.body,
+          )
+        : null}
+    </>
+  );
+}
+
+/**
+ * Outcome tones map to the --op-* tokens in mori-assistant.css, which are re-declared per
+ * theme. Every value clears WCAG AA (4.5:1) on both the card and hover surfaces of both
+ * themes; the hexes this replaced were tuned for neither.
+ */
+type OpTone = "pass" | "block" | "wait" | "fail" | "hold" | "muted";
+
+const INGEST_STATUS_META: Record<InboundEventIngestStatus, { label: string; tone: OpTone }> = {
+  accepted: { label: "已接入", tone: "pass" },
+  ignored_chat_not_allowed: { label: "非白名单群", tone: "block" },
+  ignored_dm_not_allowed: { label: "私聊超范围", tone: "block" },
+  ignored_no_mention: { label: "未@机器人", tone: "muted" },
+  ignored_self: { label: "自身消息", tone: "muted" },
+  rate_limited: { label: "限流", tone: "fail" },
+  backlog_held: { label: "积压挂起", tone: "hold" },
 };
 
-const ROLE_LABELS: Record<PrincipalRole, string> = {
-  owner: "主人 (owner)",
-  trusted: "信任协作者 (trusted)",
-  colleague: "内部同事 (colleague)",
-  guest: "外部/陌生人 (guest)",
+/** Chip order is fixed on purpose: it follows the funnel, so chips never reorder under you. */
+const EVENT_FILTER_ORDER: InboundEventIngestStatus[] = [
+  "accepted",
+  "ignored_chat_not_allowed",
+  "ignored_dm_not_allowed",
+  "ignored_no_mention",
+  "ignored_self",
+  "rate_limited",
+  "backlog_held",
+];
+
+const TRACE_STAGE_LABELS: Record<DecisionTraceStage, string> = {
+  stage0_ingest: "入站采集",
+  stage1_identity_rule: "身份与规则门禁",
+  context_assemble: "上下文组装",
+  gate1_triage: "第一关分诊",
+  gate2_operator: "第二关接线员",
+  dispatch: "派发",
+  agent_exec: "Agent 执行",
+  outbox: "回执发送",
+};
+
+const TRACE_STATUS_META: Record<DecisionTraceStatus, { label: string; tone: OpTone }> = {
+  ok: { label: "通过", tone: "pass" },
+  skipped: { label: "跳过", tone: "muted" },
+  blocked: { label: "已阻断", tone: "block" },
+  waiting: { label: "等待中", tone: "wait" },
+  error: { label: "失败", tone: "fail" },
+};
+
+const BATCH_STATUS_META: Record<MessageBatchStatus, { label: string; tone: OpTone }> = {
+  debouncing: { label: "合批等待", tone: "muted" },
+  queued: { label: "排队中", tone: "muted" },
+  triaging: { label: "分诊中", tone: "wait" },
+  operating: { label: "接线员处理中", tone: "wait" },
+  dispatched: { label: "已派发", tone: "pass" },
+  replied: { label: "已回复", tone: "pass" },
+  awaiting_owner: { label: "等待主人", tone: "block" },
+  ignored: { label: "已忽略", tone: "muted" },
+  failed: { label: "失败", tone: "fail" },
+};
+
+/** Group headings in the identifier popup read as prose, so the raw enum stays out of them. */
+const PLATFORM_LABELS: Record<IMPlatform, string> = {
+  feishu: "飞书",
+  wechat: "微信",
+};
+
+/** Brand mark per platform, shipped under public/ and served from the renderer root. */
+const PLATFORM_ICONS: Partial<Record<IMPlatform, string>> = {
+  feishu: "./platform-icons/feishu.png",
+};
+
+/** Role names as the interface should say them: Chinese only, no enum leaked into the label. */
+const ROLE_SHORT_LABELS: Record<PrincipalRole, string> = {
+  owner: "主人",
+  trusted: "信任协作者",
+  colleague: "内部同事",
+  guest: "外部/陌生人",
 };
 
 const NAME_MISSING_LABELS: Record<string, string> = {
@@ -94,7 +353,6 @@ interface ProjectEditorDraft {
   defaultBashReviewMode: BashReviewMode | "";
   boundChatIdsText: string;
   useWorktreeForIm: boolean;
-  enabledForOperator: boolean;
 }
 
 function toProjectDraft(project: OperatorProjectView): ProjectEditorDraft {
@@ -114,7 +372,6 @@ function toProjectDraft(project: OperatorProjectView): ProjectEditorDraft {
     defaultBashReviewMode: project.defaultBashReviewMode ?? "",
     boundChatIdsText: project.boundChatIds.join(", "),
     useWorktreeForIm: project.useWorktreeForIm,
-    enabledForOperator: project.enabledForOperator,
   };
 }
 
@@ -129,29 +386,33 @@ function splitCommaList(value: string): string[] {
   ];
 }
 
-export function MoriOperatorInspector({
-  onOpenFeishuSettings,
-}: {
-  onOpenFeishuSettings?: () => void;
-}) {
+export function MoriOperatorInspector({ onOpenFeishuSettings }: { onOpenFeishuSettings?: () => void }) {
   const [tab, setTab] = useState<InspectorTab>("messages");
   const [snapshot, setSnapshot] = useState<OperatorSnapshot>();
   const [loading, setLoading] = useState(false);
   const [activationBusy, setActivationBusy] = useState(false);
   const [confirmDeactivate, setConfirmDeactivate] = useState(false);
   const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
+  const { state: appMessage, dismiss: dismissAppMessage, showSuccess } = useAppMessage();
 
   // Tab 1: Messages & Trace
   const [eventFilter, setEventFilter] = useState<EventFilter>("all");
   const [selectedBatchId, setSelectedBatchId] = useState<string | null>(null);
   const [traceDetail, setTraceDetail] = useState<OperatorBatchTraceDetail | null>(null);
+  const batchStatusMeta = traceDetail
+    ? (BATCH_STATUS_META[traceDetail.batch.status as MessageBatchStatus] ?? {
+        label: traceDetail.batch.status,
+        tone: "muted" as OpTone,
+      })
+    : undefined;
   const [loadingTrace, setLoadingTrace] = useState(false);
 
   // Tab 3: Projects
-  const [selectedProjectPath, setSelectedProjectPath] = useState<string | null>(null);
   const [projectDraft, setProjectDraft] = useState<ProjectEditorDraft | null>(null);
   const [savingProject, setSavingProject] = useState(false);
+  const [projectCandidates, setProjectCandidates] = useState<OperatorProjectView[] | null>(null);
+  const [projectToAdd, setProjectToAdd] = useState("");
+  const selectedProject = snapshot?.projects.find((project) => project.projectPath === projectDraft?.projectPath);
 
   // Tab 4: Members
   const [memberFilter, setMemberFilter] = useState<MemberFilter>("all");
@@ -202,19 +463,44 @@ export function MoriOperatorInspector({
     }
   }, [selectedBatchId, snapshot?.recentBatches, loadTrace]);
 
-  const principalMap = useMemo(() => {
-    const map = new Map<string, PrincipalRecord>();
+  const senderNames = useMemo(() => {
+    const names = new Map<string, string>();
     for (const member of snapshot?.members ?? []) {
-      map.set(member.id, member);
+      for (const identity of member.identities) {
+        const name = identity.rawName.trim() || (member.role === "owner" ? "" : member.displayName.trim());
+        if (name) names.set(`${identity.channelId}:${identity.platformUserId}`, name);
+      }
     }
-    return map;
+    return names;
   }, [snapshot?.members]);
 
+  const resolveGroupChatName = useCallback(
+    (channelId: string, chatId: string, directName?: string): string | undefined => {
+      const explicit = directName?.trim();
+      if (explicit) return explicit;
+      const fromSnapshot = snapshot?.chatNames?.[`${channelId}:${chatId}`]?.trim();
+      if (fromSnapshot) return fromSnapshot;
+      return undefined;
+    },
+    [snapshot?.chatNames],
+  );
+
+  // Memoised so the `?? []` fallback does not hand the memos a fresh array every render.
+  const recentEvents = snapshot?.recentEvents;
+  const events = useMemo(() => recentEvents ?? [], [recentEvents]);
+
+  const eventCounts = useMemo(() => {
+    const map = new Map<InboundEventIngestStatus, number>();
+    for (const event of events) {
+      map.set(event.ingestStatus, (map.get(event.ingestStatus) ?? 0) + 1);
+    }
+    return map;
+  }, [events]);
+
   const filteredEvents = useMemo(() => {
-    const list = snapshot?.recentEvents ?? [];
-    if (eventFilter === "all") return list;
-    return list.filter((item) => item.ingestStatus === eventFilter);
-  }, [snapshot?.recentEvents, eventFilter]);
+    if (eventFilter === "all") return events;
+    return events.filter((item) => item.ingestStatus === eventFilter);
+  }, [events, eventFilter]);
 
   const filteredMembers = useMemo(() => {
     const list = snapshot?.members ?? [];
@@ -230,17 +516,56 @@ export function MoriOperatorInspector({
   }, [snapshot?.members, memberFilter]);
 
   const selectProject = (project: OperatorProjectView) => {
-    setSelectedProjectPath(project.projectPath);
     setProjectDraft(toProjectDraft(project));
-    setNotice("");
+    dismissAppMessage();
     setError("");
+  };
+
+  const openProjectPicker = async () => {
+    setSavingProject(true);
+    setError("");
+    try {
+      const projects = await desktopApi().moriOperatorListProjects();
+      setProjectCandidates(projects.filter((project) => project.inDesktopWorkspace && !project.enabledForOperator));
+      setProjectToAdd("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingProject(false);
+    }
+  };
+
+  const setProjectEnabled = async (project: OperatorProjectView, enabled: boolean) => {
+    setSavingProject(true);
+    setError("");
+    dismissAppMessage();
+    try {
+      const saved = await desktopApi().moriOperatorSaveProjectProfile({
+        projectPath: project.projectPath,
+        displayName: project.displayName,
+        enabledForOperator: enabled,
+      });
+      if (enabled) {
+        setProjectCandidates(null);
+        selectProject(saved);
+      } else {
+        setProjectDraft(null);
+        setProjectCandidates(null);
+      }
+      showSuccess(enabled ? `已接入项目「${saved.displayName}」。` : `已移除项目「${saved.displayName}」的接线。`);
+      await loadSnapshot();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingProject(false);
+    }
   };
 
   const handleSaveProject = async () => {
     if (!projectDraft) return;
     setSavingProject(true);
     setError("");
-    setNotice("");
+    dismissAppMessage();
     try {
       const saved = await desktopApi().moriOperatorSaveProjectProfile({
         projectPath: projectDraft.projectPath,
@@ -258,10 +583,9 @@ export function MoriOperatorInspector({
         defaultBashReviewMode: projectDraft.defaultBashReviewMode || null,
         boundChatIds: splitCommaList(projectDraft.boundChatIdsText),
         useWorktreeForIm: projectDraft.useWorktreeForIm,
-        enabledForOperator: projectDraft.enabledForOperator,
       });
       setProjectDraft(toProjectDraft(saved));
-      setNotice(`已保存项目「${saved.displayName}」的接线员描述与路由配置。`);
+      showSuccess(`已保存项目「${saved.displayName}」的接线员描述与路由配置。`);
       await loadSnapshot();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -273,11 +597,11 @@ export function MoriOperatorInspector({
   const handleSyncMembers = async () => {
     setSyncingMembers(true);
     setError("");
-    setNotice("");
+    dismissAppMessage();
     try {
       const res = await desktopApi().moriOperatorSyncMembers("feishu:default");
       setSyncWarnings(res.warnings);
-      setNotice(`已同步 ${res.syncedCount} 条飞书成员身份记录。`);
+      showSuccess(`已同步 ${res.syncedCount} 条飞书成员身份记录。`);
       await loadSnapshot();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -292,10 +616,10 @@ export function MoriOperatorInspector({
   ) => {
     setMemberBusyId(id);
     setError("");
-    setNotice("");
+    dismissAppMessage();
     try {
       await desktopApi().moriOperatorUpdatePrincipal({ id, ...patch });
-      setNotice("成员权限与备注已更新。");
+      showSuccess("成员权限与备注已更新。");
       await loadSnapshot();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -307,10 +631,38 @@ export function MoriOperatorInspector({
   const handleBindOwner = async (channelId: string, platformUserId: string) => {
     setMemberBusyId(platformUserId);
     setError("");
-    setNotice("");
+    dismissAppMessage();
     try {
       await desktopApi().moriOperatorBindOwnerIdentity({ channelId, platformUserId });
-      setNotice("已将该飞书身份绑定为主人（owner）账号。");
+      showSuccess("已将该飞书身份绑定为主人（owner）账号。");
+      await loadSnapshot();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setMemberBusyId(null);
+    }
+  };
+
+  const handleUnbindOwner = async (
+    channelId: string,
+    platformUserId: string,
+    targetRole?: Exclude<PrincipalRole, "owner">,
+    displayLabel?: string,
+  ) => {
+    if (typeof desktopApi().moriOperatorUnbindOwnerIdentity !== "function") {
+      setError("主进程/Preload 尚未重启以加载取消主人接口，请重启应用后重试。");
+      return;
+    }
+    setMemberBusyId(platformUserId);
+    setError("");
+    dismissAppMessage();
+    try {
+      await desktopApi().moriOperatorUnbindOwnerIdentity({
+        channelId,
+        platformUserId,
+        ...(targetRole ? { targetRole } : {}),
+      });
+      showSuccess(`已取消「${displayLabel?.trim() || platformUserId}」的主人身份，已恢复为普通成员。`);
       await loadSnapshot();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -326,14 +678,14 @@ export function MoriOperatorInspector({
     }
     setActivationBusy(true);
     setError("");
-    setNotice("");
+    dismissAppMessage();
     try {
       await desktopApi().moriOperatorSetActivation({
         enabled: true,
         enabledPlatforms: platforms,
       });
       await loadSnapshot();
-      setNotice("接线员功能已开通（飞书）。可点击右上角「配置飞书与白名单」完成应用接入。");
+      showSuccess("接线员功能已开通（飞书）。可点击右上角「配置飞书与白名单」完成应用接入。");
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -348,7 +700,7 @@ export function MoriOperatorInspector({
     }
     setActivationBusy(true);
     setError("");
-    setNotice("");
+    dismissAppMessage();
     try {
       await desktopApi().moriOperatorSetActivation({ enabled: false });
       setConfirmDeactivate(false);
@@ -369,15 +721,16 @@ export function MoriOperatorInspector({
     return pendingCards + (snapshot.pendingDraftJobs ?? []).length;
   }, [snapshot]);
 
-  const tabs: Array<{ id: InspectorTab; label: string; icon: typeof Activity; badge?: number | undefined }> = [
-    { id: "messages", label: "最近消息与追踪", icon: Activity, badge: snapshot?.recentEvents?.length },
-    { id: "approvals", label: "审批与草稿", icon: ClipboardCheck, badge: pendingApprovalCount },
-    { id: "memory", label: "记忆库", icon: Brain, badge: snapshot?.memories?.length },
-    { id: "knowledge", label: "知识库", icon: BookOpen, badge: snapshot?.knowledgeDocs?.length },
-    { id: "policy", label: "策略配置", icon: Sliders },
-    { id: "projects", label: "项目与描述", icon: FolderGit2, badge: snapshot?.projects?.length },
-    { id: "members", label: "飞书/IM 成员", icon: Users, badge: snapshot?.members?.length },
-  ];
+  const tabs: Array<{ id: InspectorTab; label: string; icon: typeof Activity; badge?: number | undefined }> =
+    [
+      { id: "messages", label: "消息与追踪", icon: Activity, badge: snapshot?.recentEvents?.length },
+      { id: "approvals", label: "审批与草稿", icon: ClipboardCheck, badge: pendingApprovalCount },
+      { id: "memory", label: "记忆库", icon: Brain, badge: snapshot?.memories?.length },
+      { id: "knowledge", label: "知识库", icon: BookOpen, badge: snapshot?.knowledgeDocs?.length },
+      { id: "policy", label: "策略配置", icon: Sliders },
+      { id: "projects", label: "项目与描述", icon: FolderGit2, badge: snapshot?.projects?.length },
+      { id: "members", label: "成员", icon: Users, badge: snapshot?.members?.length },
+    ];
 
   if (!snapshot) {
     return (
@@ -410,13 +763,7 @@ export function MoriOperatorInspector({
   }
 
   if (!isActivated) {
-    return (
-      <MoriOperatorOnboarding
-        busy={activationBusy}
-        error={error}
-        onActivate={handleActivateOperator}
-      />
-    );
+    return <MoriOperatorOnboarding busy={activationBusy} error={error} onActivate={handleActivateOperator} />;
   }
 
   return (
@@ -462,9 +809,7 @@ export function MoriOperatorInspector({
                 <Icon size={14} />
                 <span>{label}</span>
                 {badge !== undefined ? (
-                  <small style={{ opacity: 0.78, fontVariantNumeric: "tabular-nums" }}>
-                    ({badge})
-                  </small>
+                  <small style={{ opacity: 0.78, fontVariantNumeric: "tabular-nums" }}>({badge})</small>
                 ) : null}
               </SettingsButton>
             );
@@ -528,158 +873,174 @@ export function MoriOperatorInspector({
           {error}
         </p>
       ) : null}
-      {notice ? (
-        <p role="status" style={{ margin: 0, color: "#16a34a", fontSize: 13 }}>
-          {notice}
-        </p>
+      {appMessage ? (
+        <AppMessage kind={appMessage.kind} message={appMessage.message} onDismiss={dismissAppMessage} />
       ) : null}
 
       {/* Main scrollable content area */}
       <div style={{ flex: 1, minHeight: 0, overflow: "auto" }}>
         {tab === "messages" ? (
-          <div
-            style={{
-              display: "grid",
-              gridTemplateColumns: "minmax(280px, 1fr) minmax(320px, 1.3fr)",
-              gap: 14,
-              height: "100%",
-              minHeight: 360,
-            }}
-          >
+          <div className="mori-op-columns">
             {/* Left pane: Inbound event stream */}
-            <div
-              style={{
-                display: "flex",
-                flexDirection: "column",
-                gap: 8,
-                minHeight: 0,
-                overflow: "auto",
-                paddingRight: 4,
-              }}
-            >
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                <strong style={{ fontSize: 13 }}>最近入站消息流（{filteredEvents.length}）</strong>
-                <SettingsSelect
-                  value={eventFilter}
-                  onChange={(event) => setEventFilter(event.target.value as EventFilter)}
+            <div className="mori-op-pane">
+              <span className="mori-op-section-title">入站消息流</span>
+              {/* Same ghost/primary pill filters the memory tab uses. The counts stay: a
+                  filtering pipeline's story is its drop-off. */}
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                <SettingsButton
+                  type="button"
+                  variant={eventFilter === "all" ? "primary" : "ghost"}
+                  onClick={() => setEventFilter("all")}
                 >
-                  <option value="all">全部状态</option>
-                  <option value="accepted">已接入</option>
-                  <option value="ignored_chat_not_allowed">非白名单群已拦截</option>
-                  <option value="ignored_no_mention">未@机器人已忽略</option>
-                  <option value="ignored_dm_not_allowed">私聊范围已拦截</option>
-                  <option value="rate_limited">频率限流</option>
-                  <option value="backlog_held">休眠积压挂起</option>
-                </SettingsSelect>
+                  全部 ({events.length})
+                </SettingsButton>
+                {EVENT_FILTER_ORDER.map((status) => {
+                  const count = eventCounts.get(status) ?? 0;
+                  if (count === 0) return null;
+                  return (
+                    <SettingsButton
+                      key={status}
+                      type="button"
+                      variant={eventFilter === status ? "primary" : "ghost"}
+                      onClick={() => setEventFilter(status)}
+                    >
+                      {INGEST_STATUS_META[status].label} ({count})
+                    </SettingsButton>
+                  );
+                })}
               </div>
 
               {filteredEvents.length === 0 ? (
-                <p className="mori-muted" style={{ fontSize: 13 }}>
-                  暂无入站消息记录。可在「飞书设置」中勾选 1 个测试群并开启「仅观察模式」进行无副作用入站验证。
+                <p className="mori-op-empty">
+                  暂无入站消息记录。可在「飞书设置」中勾选 1
+                  个测试群并开启「仅观察模式」进行无副作用入站验证。
                 </p>
               ) : null}
 
-              {filteredEvents.map((ev) => {
-                const statusMeta = INGEST_STATUS_META[ev.ingestStatus] ?? {
-                  label: ev.ingestStatus,
-                  color: "#6b7280",
-                  bg: "rgba(107,114,128,0.14)",
-                };
-                const sender = ev.principalId ? principalMap.get(ev.principalId) : undefined;
-                const isSelected = Boolean(ev.batchId && ev.batchId === selectedBatchId);
-                return (
-                  <div
-                    key={ev.id}
-                    onClick={() => {
-                      if (ev.batchId) void loadTrace(ev.batchId);
-                    }}
-                    style={{
-                      padding: "10px 12px",
-                      borderRadius: 10,
-                      cursor: ev.batchId ? "pointer" : "default",
-                      border: isSelected
-                        ? "1px solid #3b82f6"
-                        : "1px solid var(--border-subtle, rgba(128,128,128,0.22))",
-                      background: isSelected ? "rgba(59, 130, 246, 0.08)" : "transparent",
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: 5,
-                    }}
-                  >
-                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
-                      <span
-                        style={{
-                          fontSize: 11,
-                          padding: "2px 7px",
-                          borderRadius: 999,
-                          color: statusMeta.color,
-                          background: statusMeta.bg,
-                          fontWeight: 500,
+              {filteredEvents.length > 0 ? (
+                <div className="mori-op-list">
+                  {filteredEvents.map((ev) => {
+                    const statusMeta = INGEST_STATUS_META[ev.ingestStatus] ?? {
+                      label: ev.ingestStatus,
+                      tone: "muted" as OpTone,
+                    };
+                    const senderName = senderNames.get(`${ev.channelId}:${ev.senderPlatformId}`);
+                    const isSelected = Boolean(ev.batchId && ev.batchId === selectedBatchId);
+                    const groupChatName =
+                      ev.chatType === "group"
+                        ? resolveGroupChatName(ev.channelId, ev.chatId, ev.chatName)
+                        : undefined;
+                    const cardTitle =
+                      ev.chatType === "group"
+                        ? groupChatName
+                          ? `群 ${groupChatName} (${ev.chatId})`
+                          : `群（暂未获取到群名） ${ev.chatId}`
+                        : `私聊 ${ev.chatId}`;
+                    return (
+                      <div
+                        key={ev.id}
+                        data-tone={statusMeta.tone}
+                        className={["mori-op-card", "is-clickable", isSelected ? "is-selected" : ""]
+                          .filter(Boolean)
+                          .join(" ")}
+                        onClick={() => {
+                          if (ev.batchId) void loadTrace(ev.batchId);
                         }}
+                        title={cardTitle}
                       >
-                        {statusMeta.label}
-                      </span>
-                      <small className="mori-muted">
-                        {new Date(ev.receivedAt).toLocaleTimeString("zh-CN")}
-                      </small>
-                    </div>
-                    <div style={{ fontSize: 12, display: "flex", gap: 6, flexWrap: "wrap" }}>
-                      <strong>{sender?.displayName || ev.senderPlatformId}</strong>
-                      <span className="mori-muted">
-                        · {ev.chatType === "group" ? `群 ${ev.chatId}` : `私聊 ${ev.chatId}`}
-                        {ev.mentionedBot ? " · @机器人" : ""}
-                      </span>
-                    </div>
-                    <div
-                      style={{
-                        fontSize: 13,
-                        whiteSpace: "pre-wrap",
-                        wordBreak: "break-word",
-                        opacity: ev.textContent ? 1 : 0.65,
-                      }}
-                    >
-                      {ev.textContent ||
-                        (ev.attachments.length
-                          ? `[附件 × ${ev.attachments.length}: ${ev.attachments.map((a) => a.unsupportedReason || a.fileName || a.kind).join(", ")}]`
-                          : "（空文本）")}
-                    </div>
-                  </div>
-                );
-              })}
+                        <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                          <span className="mori-op-badge">{statusMeta.label}</span>
+                          <strong>{senderName ?? ev.senderPlatformId}</strong>
+                          {/* The owner is the one sender whose standing matters while reading a
+                              stream; tagging every sender would put a second pill on each row. */}
+                          {ev.principalId === OWNER_PRINCIPAL_ID ? <RoleTag role="owner" /> : null}
+                          <small className="mori-muted mori-op-chat-source">
+                            {ev.chatType === "group" ? (
+                              <>
+                                群聊 ·{" "}
+                                {groupChatName ? (
+                                  <span className="mori-op-chat-name">{groupChatName}</span>
+                                ) : (
+                                  <code className="mori-op-mono">{ev.chatId}</code>
+                                )}
+                              </>
+                            ) : (
+                              "私聊"
+                            )}
+                            {ev.mentionedBot ? " · @机器人" : ""}
+                          </small>
+                          <small className="mori-muted mori-op-mono" style={{ marginLeft: "auto" }}>
+                            {new Date(ev.receivedAt).toLocaleTimeString("zh-CN")}
+                          </small>
+                        </div>
+                        <div className="mori-op-event-text" style={{ opacity: ev.textContent ? 1 : 0.65 }}>
+                          {ev.textContent ||
+                            (ev.attachments.length
+                              ? `[附件 × ${ev.attachments.length}: ${ev.attachments.map((a) => a.unsupportedReason || a.fileName || a.kind).join(", ")}]`
+                              : "（空文本）")}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : null}
             </div>
 
             {/* Right pane: Trace detail & Gate 1 prompt preview slot */}
-            <div
-              style={{
-                border: "1px solid var(--border-subtle, rgba(128,128,128,0.22))",
-                borderRadius: 10,
-                padding: 12,
-                display: "flex",
-                flexDirection: "column",
-                gap: 12,
-                minHeight: 0,
-                overflow: "auto",
-              }}
-            >
-              <strong style={{ fontSize: 13 }}>端到端决策轨迹与分诊白盒</strong>
+            <div className="mori-op-pane">
+              <span className="mori-op-section-title">决策轨迹与分诊白盒</span>
               {loadingTrace ? (
-                <p className="mori-muted" style={{ fontSize: 13 }}>正在加载追踪详情…</p>
+                <p className="mori-op-empty">正在加载追踪详情…</p>
               ) : !traceDetail ? (
-                <p className="mori-muted" style={{ fontSize: 13 }}>
+                <p className="mori-op-empty">
                   点击左侧任意「已接入」消息查看其处理轨迹；被白名单或私聊门禁拦截的消息不会进入分诊与执行链路。
                 </p>
               ) : (
                 <>
-                  <div style={{ fontSize: 12, display: "flex", flexWrap: "wrap", gap: 8 }}>
-                    <span>批次：<code>{traceDetail.batch.id}</code></span>
-                    <span>状态：<strong>{traceDetail.batch.status}</strong></span>
-                    <span>优先级：P{traceDetail.batch.priority}</span>
+                  <div className="mori-op-batch-meta" data-tone={batchStatusMeta?.tone ?? "muted"}>
+                    <span>
+                      批次 <code className="mori-op-mono">{traceDetail.batch.id}</code>
+                    </span>
+                    <span
+                      title={
+                        traceDetail.batch.chatType === "group"
+                          ? `群 ${traceDetail.batch.chatId}`
+                          : `私聊 ${traceDetail.batch.chatId}`
+                      }
+                    >
+                      来源{" "}
+                      {traceDetail.batch.chatType === "group" ? (
+                        (() => {
+                          const batchChatName = resolveGroupChatName(
+                            traceDetail.batch.channelId,
+                            traceDetail.batch.chatId,
+                            traceDetail.batch.chatName,
+                          );
+                          return batchChatName ? (
+                            <strong>群聊 · {batchChatName}</strong>
+                          ) : (
+                            <>
+                              群聊 · <code className="mori-op-mono">{traceDetail.batch.chatId}</code>
+                            </>
+                          );
+                        })()
+                      ) : (
+                        <strong>私聊</strong>
+                      )}
+                    </span>
+                    <span>
+                      状态{" "}
+                      <strong className="mori-op-batch-state">
+                        {batchStatusMeta?.label ?? traceDetail.batch.status}
+                      </strong>
+                    </span>
+                    <span>优先级 P{traceDetail.batch.priority}</span>
                     {traceDetail.batch.policyRevision !== undefined ? (
-                      <span>策略版本：v{traceDetail.batch.policyRevision}</span>
+                      <span>策略版本 v{traceDetail.batch.policyRevision}</span>
                     ) : null}
                   </div>
 
-                  <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                  <div className="mori-op-timeline">
                     {traceDetail.steps.map((step) => {
                       const stepThreadId =
                         typeof step.detail.threadId === "string" && step.detail.threadId.trim()
@@ -689,82 +1050,88 @@ export function MoriOperatorInspector({
                               step.detail.targetThreadId !== "new_thread"
                             ? step.detail.targetThreadId.trim()
                             : undefined;
+                      const stepMeta = TRACE_STATUS_META[step.status] ?? {
+                        label: step.status,
+                        tone: "muted" as OpTone,
+                      };
                       return (
-                      <div
-                        key={step.id}
-                        style={{
-                          padding: "8px 10px",
-                          borderRadius: 8,
-                          border: "1px solid var(--border-subtle, rgba(128,128,128,0.18))",
-                          fontSize: 12,
-                        }}
-                      >
-                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                          <strong>
-                            #{step.seq} [{step.stage}] · {step.status}
-                          </strong>
-                          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                            {stepThreadId && typeof window.eco?.moriAssistantOpenTask === "function" ? (
-                              <SettingsButton
-                                type="button"
-                                variant="ghost"
-                                onClick={() => {
-                                  void window.eco!.moriAssistantOpenTask(stepThreadId).catch((err) => {
-                                    setError(err instanceof Error ? err.message : String(err));
-                                  });
+                        <div
+                          key={step.id}
+                          data-tone={stepMeta.tone}
+                          className="mori-op-card mori-op-timeline-item"
+                        >
+                          <div className="mori-op-timeline-head">
+                            <span className="mori-op-mono mori-op-timeline-seq">{step.seq}</span>
+                            <strong className="mori-op-timeline-stage">
+                              {TRACE_STAGE_LABELS[step.stage] ?? step.stage}
+                            </strong>
+                            <span className="mori-op-badge">{stepMeta.label}</span>
+                            {step.durationMs !== undefined ? (
+                              <span className="mori-muted mori-op-mono mori-op-timeline-duration">
+                                {step.durationMs} ms
+                              </span>
+                            ) : null}
+                            <div className="mori-op-timeline-actions">
+                              {stepThreadId && typeof window.eco?.moriAssistantOpenTask === "function" ? (
+                                <SettingsButton
+                                  type="button"
+                                  variant="ghost"
+                                  onClick={() => {
+                                    void window.eco!.moriAssistantOpenTask(stepThreadId).catch((err) => {
+                                      setError(err instanceof Error ? err.message : String(err));
+                                    });
+                                  }}
+                                >
+                                  打开关联工作会话
+                                </SettingsButton>
+                              ) : null}
+                              <small className="mori-muted mori-op-mono">
+                                {new Date(step.occurredAt).toLocaleTimeString("zh-CN")}
+                              </small>
+                            </div>
+                          </div>
+                          <p className="mori-op-timeline-summary">{step.summary}</p>
+                          {step.error ? (
+                            <p className="mori-error" style={{ margin: 0 }}>
+                              {step.error}
+                            </p>
+                          ) : null}
+                          {Object.keys(step.detail).length > 0 ? (
+                            <details>
+                              <summary
+                                className="mori-muted"
+                                style={{ cursor: "pointer", fontSize: 11, userSelect: "none" }}
+                              >
+                                查看技术参数
+                              </summary>
+                              <pre
+                                style={{
+                                  margin: "6px 0 0",
+                                  padding: 8,
+                                  borderRadius: 6,
+                                  background: "rgba(128,128,128,0.08)",
+                                  fontSize: 11,
+                                  overflowX: "auto",
                                 }}
                               >
-                                打开关联工作会话
-                              </SettingsButton>
-                            ) : null}
-                            <small className="mori-muted">
-                              {new Date(step.occurredAt).toLocaleTimeString("zh-CN")}
-                            </small>
-                          </div>
+                                {JSON.stringify(step.detail, null, 2)}
+                              </pre>
+                            </details>
+                          ) : null}
                         </div>
-                        <p style={{ margin: "4px 0 0" }}>{step.summary}</p>
-                        {step.error ? (
-                          <p className="mori-error" style={{ margin: "4px 0 0" }}>
-                            {step.error}
-                          </p>
-                        ) : null}
-                        {Object.keys(step.detail).length > 0 ? (
-                          <details style={{ marginTop: 6 }}>
-                            <summary
-                              className="mori-muted"
-                              style={{ cursor: "pointer", fontSize: 11, userSelect: "none" }}
-                            >
-                              查看技术参数
-                            </summary>
-                            <pre
-                              style={{
-                                margin: "6px 0 0",
-                                padding: 8,
-                                borderRadius: 6,
-                                background: "rgba(128,128,128,0.08)",
-                                fontSize: 11,
-                                overflowX: "auto",
-                              }}
-                            >
-                              {JSON.stringify(step.detail, null, 2)}
-                            </pre>
-                          </details>
-                        ) : null}
-                      </div>
                       );
                     })}
                   </div>
 
-                  <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                    <strong style={{ fontSize: 13 }}>第一关分诊白盒详情</strong>
+                  <div className="mori-op-triage">
+                    <span className="mori-op-section-title">第一关分诊</span>
                     {traceDetail.triageRuns.length === 0 ? (
-                      <p className="mori-muted" style={{ margin: 0, fontSize: 12 }}>
-                        当前批次尚未执行第一关分诊调用（例如处于「仅观察模式」）。可在「策略配置」Tab 中配置模型后直接用 Dry-Run 测试。
+                      <p className="mori-op-empty">
+                        当前批次尚未执行第一关分诊调用（例如处于「仅观察模式」）。可在「策略配置」Tab
+                        中配置模型后直接用 Dry-Run 测试。
                       </p>
                     ) : (
-                      traceDetail.triageRuns.map((run) => (
-                        <TriageRunWhiteboxCard key={run.id} run={run} />
-                      ))
+                      traceDetail.triageRuns.map((run) => <TriageRunWhiteboxCard key={run.id} run={run} />)
                     )}
                   </div>
                 </>
@@ -799,20 +1166,59 @@ export function MoriOperatorInspector({
             }}
           >
             <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-              <strong style={{ fontSize: 13 }}>
-                全部本地项目（{snapshot?.projects.length ?? 0}）
-              </strong>
-              {(snapshot?.projects ?? []).length === 0 ? (
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                <strong style={{ fontSize: 13 }}>已接入项目（{snapshot.projects.length}）</strong>
+                <SettingsButton
+                  disabled={savingProject}
+                  aria-expanded={projectCandidates !== null}
+                  onClick={() => projectCandidates ? setProjectCandidates(null) : void openProjectPicker()}
+                >
+                  {projectCandidates ? "取消" : <><Plus size={14} /> 添加项目</>}
+                </SettingsButton>
+              </div>
+              {projectCandidates ? (
+                projectCandidates.length > 0 ? (
+                  <div style={{ display: "grid", gap: 6 }}>
+                    <SettingsSelect
+                      aria-label="选择要接入的本地项目"
+                      disabled={savingProject}
+                      value={projectToAdd}
+                      onChange={(event) => setProjectToAdd(event.target.value)}
+                    >
+                      <option value="">选择要接入的本地项目</option>
+                      {projectCandidates.map((project) => (
+                        <option key={project.projectPath} value={project.projectPath}>
+                          {project.displayName} ({project.projectPath})
+                        </option>
+                      ))}
+                    </SettingsSelect>
+                    <SettingsButton
+                      variant="primary"
+                      disabled={savingProject || !projectToAdd}
+                      onClick={() => {
+                        const project = projectCandidates.find((item) => item.projectPath === projectToAdd);
+                        if (project) void setProjectEnabled(project, true);
+                      }}
+                    >
+                      确认接入
+                    </SettingsButton>
+                  </div>
+                ) : (
+                  <p className="mori-muted" style={{ fontSize: 12 }}>当前没有可添加的本地项目。</p>
+                )
+              ) : null}
+              {snapshot.projects.length === 0 && !projectCandidates ? (
                 <p className="mori-muted" style={{ fontSize: 12 }}>
-                  当前未检测到桌面工作区项目。请先在 Mori 主界面打开或添加项目目录。
+                  暂无已接入项目。点击「添加项目」选择接线员可以路由到的项目。
                 </p>
               ) : null}
-              {(snapshot?.projects ?? []).map((proj) => {
-                const active = selectedProjectPath === proj.projectPath;
+              {snapshot.projects.map((proj) => {
+                const active = selectedProject?.projectPath === proj.projectPath;
                 return (
                   <button
                     key={proj.projectPath}
                     type="button"
+                    disabled={savingProject}
                     onClick={() => selectProject(proj)}
                     style={{
                       textAlign: "left",
@@ -829,14 +1235,24 @@ export function MoriOperatorInspector({
                       gap: 4,
                     }}
                   >
-                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 6,
+                      }}
+                    >
                       <strong style={{ fontSize: 13 }}>{proj.displayName}</strong>
                       <small className="mori-muted">
                         会话 {proj.threadCount}
                         {proj.runningThreadCount ? ` · 运行中 ${proj.runningThreadCount}` : ""}
                       </small>
                     </div>
-                    <small className="mori-muted" style={{ fontFamily: "monospace", fontSize: 11, wordBreak: "break-all" }}>
+                    <small
+                      className="mori-muted"
+                      style={{ fontFamily: "monospace", fontSize: 11, wordBreak: "break-all" }}
+                    >
                       {proj.projectPath}
                     </small>
                     <small className="mori-muted" style={{ fontSize: 12 }}>
@@ -859,9 +1275,9 @@ export function MoriOperatorInspector({
                 gap: 10,
               }}
             >
-              {!projectDraft ? (
+              {!projectDraft || !selectedProject ? (
                 <p className="mori-muted" style={{ fontSize: 13 }}>
-                  点击左侧任意项目以编辑其别名、职责描述、绑定飞书群 ID 和 Worktree 隔离开关。
+                  选择已接入的项目，编辑项目描述和路由配置。
                 </p>
               ) : (
                 <>
@@ -1004,7 +1420,10 @@ export function MoriOperatorInspector({
                                 );
                               }}
                             >
-                              <option value="">继承全局默认 ({snapshot?.policy.published.bundle.dispatchDefaults?.coreKind ?? "codex"})</option>
+                              <option value="">
+                                继承全局默认 (
+                                {snapshot?.policy.published.bundle.dispatchDefaults?.coreKind ?? "codex"})
+                              </option>
                               <option value="codex">Codex (codex)</option>
                               <option value="claude">Claude Code (claude)</option>
                               <option value="pi">Pi (pi)</option>
@@ -1025,7 +1444,10 @@ export function MoriOperatorInspector({
                               }
                             >
                               <option value="">
-                                继承全局默认 ({snapshot?.policy.published.bundle.dispatchDefaults?.bashReviewMode ?? "allow_all"})
+                                继承全局默认 (
+                                {snapshot?.policy.published.bundle.dispatchDefaults?.bashReviewMode ??
+                                  "allow_all"}
+                                )
                               </option>
                               <option value="allow_all">完全访问 (allow_all)</option>
                               <option value="auto">AI 自动审批 (auto)</option>
@@ -1070,9 +1492,7 @@ export function MoriOperatorInspector({
                                 value={projectDraft.defaultModelId}
                                 placeholder="留空继承全局/账号默认"
                                 onChange={(e) =>
-                                  setProjectDraft((d) =>
-                                    d ? { ...d, defaultModelId: e.target.value } : d,
-                                  )
+                                  setProjectDraft((d) => (d ? { ...d, defaultModelId: e.target.value } : d))
                                 }
                               />
                             </label>
@@ -1084,9 +1504,7 @@ export function MoriOperatorInspector({
                               <SettingsSelect
                                 value={projectDraft.defaultAccountId}
                                 onChange={(e) =>
-                                  setProjectDraft((d) =>
-                                    d ? { ...d, defaultAccountId: e.target.value } : d,
-                                  )
+                                  setProjectDraft((d) => (d ? { ...d, defaultAccountId: e.target.value } : d))
                                 }
                               >
                                 <option value="">继承全局默认账号</option>
@@ -1144,7 +1562,14 @@ export function MoriOperatorInspector({
                     );
                   })()}
 
-                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 12 }}>
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      fontSize: 12,
+                    }}
+                  >
                     <span>IM 写任务自动开启 Git Worktree 隔离（保留工作 Agent 全权限）</span>
                     <Switch
                       checked={projectDraft.useWorktreeForIm}
@@ -1154,14 +1579,14 @@ export function MoriOperatorInspector({
                     />
                   </div>
 
-                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 12 }}>
-                    <span>允许接线员路由到此项目</span>
-                    <Switch
-                      checked={projectDraft.enabledForOperator}
-                      onCheckedChange={(checked) =>
-                        setProjectDraft((d) => (d ? { ...d, enabledForOperator: checked } : d))
-                      }
-                    />
+                  <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                    <SettingsButton
+                      variant="danger"
+                      disabled={savingProject}
+                      onClick={() => void setProjectEnabled(selectedProject, false)}
+                    >
+                      移除接线
+                    </SettingsButton>
                   </div>
                 </>
               )}
@@ -1171,29 +1596,47 @@ export function MoriOperatorInspector({
 
         {tab === "members" ? (
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                flexWrap: "wrap",
+                gap: 8,
+              }}
+            >
               <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <strong style={{ fontSize: 13 }}>飞书 / IM 成员与权限映射（{filteredMembers.length}）</strong>
+                <strong style={{ fontSize: 13 }}>成员（{filteredMembers.length}）</strong>
                 <SettingsSelect
                   value={memberFilter}
                   onChange={(e) => setMemberFilter(e.target.value as MemberFilter)}
                 >
                   <option value="all">全部成员</option>
-                  <option value="owner">主人 (owner)</option>
-                  <option value="external">外部租户成员</option>
-                  <option value="internal">内部租户成员</option>
-                  <option value="guest">陌生人 (guest)</option>
+                  <option value="owner">主人</option>
+                  <option value="external">外部成员</option>
+                  <option value="internal">内部成员</option>
+                  <option value="guest">陌生人</option>
                 </SettingsSelect>
               </div>
-              <SettingsButton
-                variant="primary"
-                type="button"
-                disabled={syncingMembers}
-                onClick={() => void handleSyncMembers()}
-              >
-                {syncingMembers ? <LoaderCircle size={14} className="spinning" /> : <RefreshCw size={14} />}
-                <span>{syncingMembers ? "同步中…" : "同步飞书成员（群聊 + 通讯录）"}</span>
-              </SettingsButton>
+              {/* Wrapped so the space-between row keeps the action and its hint together
+                  instead of spreading three children to both edges. */}
+              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                <SettingsButton
+                  variant="primary"
+                  type="button"
+                  disabled={syncingMembers}
+                  onClick={() => void handleSyncMembers()}
+                >
+                  {syncingMembers ? <LoaderCircle size={14} className="spinning" /> : <RefreshCw size={14} />}
+                  <span>{syncingMembers ? "同步中…" : "同步会话"}</span>
+                </SettingsButton>
+                {/* The label no longer carries the scope, so the question mark does. */}
+                <OperatorHintPopup label="同步会话说明" icon={CircleHelp}>
+                  <p className="mori-op-idinfo-prose">
+                    从飞书拉取群聊与通讯录，补齐成员姓名、所属租户与共同群关系。只读操作，不会向任何会话发送消息。
+                  </p>
+                </OperatorHintPopup>
+              </div>
             </div>
 
             {syncWarnings.length > 0 ? (
@@ -1223,8 +1666,40 @@ export function MoriOperatorInspector({
             <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
               {filteredMembers.map((member) => {
                 const isOwner = member.id === OWNER_PRINCIPAL_ID;
+                const singleOwnerIdentity =
+                  isOwner && member.identities.length === 1 ? member.identities[0] : undefined;
+                const hasMultipleOwnerIdentities = isOwner && member.identities.length > 1;
                 const noteValue = editingNoteById[member.id] ?? member.note;
                 const firstFeishuIdentity = member.identities.find((id) => id.platform === "feishu");
+                // The name a person is known by on the IM platform is what the owner recognises,
+                // so it leads the row; when owner has multiple bound accounts, avoid naming the
+                // shared owner card after only one of them.
+                const primaryIdentity = firstFeishuIdentity ?? member.identities[0];
+                const memberTitle = hasMultipleOwnerIdentities
+                  ? `主人（已绑定 ${member.identities.length} 个账号）`
+                  : principalDisplayName(member, primaryIdentity?.platformUserId || member.id);
+                const memberIdGroups: OperatorIdGroup[] = [
+                  { id: member.id, heading: "成员", fields: [{ label: "成员 ID", value: member.id }] },
+                  ...member.identities.map((ident) => ({
+                    id: `${ident.channelId}:${ident.platformUserId}`,
+                    heading:
+                      member.identities.length > 1 && ident.platform === "feishu"
+                        ? "飞书账号"
+                        : (PLATFORM_LABELS[ident.platform] ?? ident.platform),
+                    fields: [
+                      { label: "用户 ID", value: ident.platformUserId },
+                      // A bare `false` does not prove "same tenant": the contact-list path
+                      // writes it as a default, and the chat path only compares when both
+                      // tenant keys are known. Without a key there is nothing to state.
+                      ...(ident.isExternalTenant
+                        ? [{ label: "租户", value: "外部" }]
+                        : ident.tenantKey
+                          ? [{ label: "租户", value: "内部" }]
+                          : []),
+                      ...(ident.tenantKey ? [{ label: "租户 ID", value: ident.tenantKey }] : []),
+                    ],
+                  })),
+                ];
                 return (
                   <div
                     key={member.id}
@@ -1237,15 +1712,41 @@ export function MoriOperatorInspector({
                       gap: 8,
                     }}
                   >
-                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
-                      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                        {isOwner ? <Crown size={15} color="#eab308" /> : null}
-                        <strong style={{ fontSize: 13 }}>
-                          {member.displayName || firstFeishuIdentity?.platformUserId || member.id}
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        flexWrap: "wrap",
+                        gap: 8,
+                      }}
+                    >
+                      {/* flex-basis 0 + min-width 0 is what keeps the title from evicting the
+                        controls: a member without a platform name falls back to a 36-char
+                        `ou_…` id that cannot break, and with basis auto it wrapped the whole
+                        row instead of truncating. Wrapping now only happens when the controls
+                        alone cannot fit. */}
+                      <div
+                        style={{ display: "flex", alignItems: "center", gap: 8, flex: "1 1 0", minWidth: 0 }}
+                      >
+                        {isOwner ? <Crown size={15} color="#eab308" style={{ flex: "none" }} /> : null}
+                        <strong
+                          style={{
+                            fontSize: 13,
+                            minWidth: 0,
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            whiteSpace: "nowrap",
+                          }}
+                          title={memberTitle}
+                        >
+                          {memberTitle}
                         </strong>
+                        <RoleTag role={member.role} />
                         {member.identities.some((i) => i.isExternalTenant) ? (
                           <span
                             style={{
+                              flex: "none",
                               fontSize: 11,
                               padding: "1px 6px",
                               borderRadius: 999,
@@ -1253,30 +1754,79 @@ export function MoriOperatorInspector({
                               color: "#d97706",
                             }}
                           >
-                            外部租户
+                            外部
                           </span>
                         ) : null}
-                        <small className="mori-muted" style={{ fontFamily: "monospace", fontSize: 11 }}>
-                          {member.id}
-                        </small>
+                        {/* Identifiers are 36+ unbroken chars each and nobody reads them inline;
+                            they live behind one hover affordance for the whole card. */}
+                        <OperatorHintPopup label="查看成员标识符">
+                          {memberIdGroups.map((group) => (
+                            <div key={group.id} className="mori-op-idinfo-group">
+                              <div className="mori-op-idinfo-heading">{group.heading}</div>
+                              {group.fields.map((field) => (
+                                <div key={field.label} className="mori-op-idinfo-field">
+                                  <div className="mori-op-idinfo-label">{field.label}</div>
+                                  <div className="mori-op-idinfo-value">{field.value}</div>
+                                </div>
+                              ))}
+                            </div>
+                          ))}
+                        </OperatorHintPopup>
                       </div>
 
-                      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, flex: "0 0 auto" }}>
                         <SettingsSelect
                           value={member.role}
-                          disabled={isOwner || memberBusyId === member.id}
-                          onChange={(e) =>
-                            void handleUpdateMember(member.id, {
-                              role: e.target.value as PrincipalRole,
-                            })
+                          disabled={
+                            (isOwner && !singleOwnerIdentity) ||
+                            memberBusyId === member.id ||
+                            (singleOwnerIdentity
+                              ? memberBusyId === singleOwnerIdentity.platformUserId
+                              : false)
                           }
+                          title={
+                            hasMultipleOwnerIdentities
+                              ? "当前主人绑定了多个平台账号，请在下方逐个取消主人"
+                              : undefined
+                          }
+                          onChange={(e) => {
+                            const nextRole = e.target.value as PrincipalRole;
+                            if (isOwner && singleOwnerIdentity && nextRole !== "owner") {
+                              void handleUnbindOwner(
+                                singleOwnerIdentity.channelId,
+                                singleOwnerIdentity.platformUserId,
+                                nextRole,
+                                singleOwnerIdentity.rawName,
+                              );
+                              return;
+                            }
+                            void handleUpdateMember(member.id, { role: nextRole });
+                          }}
                         >
                           {PRINCIPAL_ROLES.map((role) => (
                             <option key={role} value={role} disabled={role === "owner" && !isOwner}>
-                              {ROLE_LABELS[role]}
+                              {ROLE_SHORT_LABELS[role]}
                             </option>
                           ))}
                         </SettingsSelect>
+
+                        {singleOwnerIdentity ? (
+                          <SettingsButton
+                            variant="ghost"
+                            type="button"
+                            disabled={memberBusyId === singleOwnerIdentity.platformUserId}
+                            onClick={() =>
+                              void handleUnbindOwner(
+                                singleOwnerIdentity.channelId,
+                                singleOwnerIdentity.platformUserId,
+                                undefined,
+                                singleOwnerIdentity.rawName,
+                              )
+                            }
+                          >
+                            <span>取消主人</span>
+                          </SettingsButton>
+                        ) : null}
 
                         {!isOwner && firstFeishuIdentity ? (
                           <SettingsButton
@@ -1300,23 +1850,74 @@ export function MoriOperatorInspector({
                     {member.identities.length > 0 ? (
                       <div style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
                         {member.identities.map((ident) => (
-                          <div key={`${ident.channelId}:${ident.platformUserId}`} className="mori-muted">
-                            <span>
-                              [{ident.platform}] <code>{ident.platformUserId}</code>
-                              {ident.rawName ? ` · 平台名：${ident.rawName}` : ""}
-                              {ident.tenantKey ? ` · 租户：${ident.tenantKey}` : ""}
-                              {ident.sourceChatIds.length ? ` · 共同群：${ident.sourceChatIds.length} 个` : ""}
+                          <div
+                            key={`${ident.channelId}:${ident.platformUserId}`}
+                            className="mori-muted"
+                            style={{
+                              display: "flex",
+                              alignItems: "center",
+                              justifyContent: "space-between",
+                              gap: 8,
+                              flexWrap: "wrap",
+                            }}
+                          >
+                            {/* Platform reads as a brand mark and shared chats as icon + count;
+                                both keep a text label, because a glyph alone says nothing. */}
+                            <span className="mori-op-identity-facts">
+                              {PLATFORM_ICONS[ident.platform] ? (
+                                <img
+                                  className="mori-op-platform-icon"
+                                  src={PLATFORM_ICONS[ident.platform]}
+                                  alt={PLATFORM_LABELS[ident.platform] ?? ident.platform}
+                                  width={14}
+                                  height={14}
+                                />
+                              ) : (
+                                <span>{PLATFORM_LABELS[ident.platform] ?? ident.platform}</span>
+                              )}
+                              {ident.sourceChatIds.length > 0 ? (
+                                <span
+                                  className="mori-op-shared-chats"
+                                  title={`共同群 ${ident.sourceChatIds.length} 个`}
+                                >
+                                  <Users size={12} strokeWidth={ICON_STROKE} />
+                                  <span className="mori-op-mono">{ident.sourceChatIds.length}</span>
+                                </span>
+                              ) : null}
+                              {ident.rawName &&
+                              (hasMultipleOwnerIdentities || ident.rawName !== primaryIdentity?.rawName) ? (
+                                <span>{ident.rawName}</span>
+                              ) : null}
+                              {ident.nameMissingReason ? (
+                                <span className="mori-op-identity-warning">
+                                  ⚠ {NAME_MISSING_LABELS[ident.nameMissingReason] ?? ident.nameMissingReason}
+                                </span>
+                              ) : null}
                             </span>
-                            {ident.nameMissingReason ? (
-                              <span style={{ color: "#d97706", marginLeft: 6 }}>
-                                ⚠ {NAME_MISSING_LABELS[ident.nameMissingReason] ?? ident.nameMissingReason}
-                              </span>
+                            {hasMultipleOwnerIdentities ? (
+                              <SettingsButton
+                                variant="ghost"
+                                type="button"
+                                disabled={memberBusyId === ident.platformUserId}
+                                onClick={() =>
+                                  void handleUnbindOwner(
+                                    ident.channelId,
+                                    ident.platformUserId,
+                                    undefined,
+                                    ident.rawName,
+                                  )
+                                }
+                              >
+                                <span>取消主人</span>
+                              </SettingsButton>
                             ) : null}
                           </div>
                         ))}
                       </div>
                     ) : (
-                      <small className="mori-muted">尚未绑定任何飞书/微信平台账号</small>
+                      <small className="mori-muted">
+                        尚未绑定任何飞书/微信平台账号，可在下方成员列表点击「设为主人账号」绑定
+                      </small>
                     )}
 
                     <div style={{ display: "flex", gap: 8, alignItems: "center" }}>

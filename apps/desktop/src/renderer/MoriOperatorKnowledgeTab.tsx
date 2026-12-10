@@ -402,40 +402,52 @@ export function MoriOperatorKnowledgeTab({
           gap: 10,
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
+        <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
             <BookOpen size={15} />
             <strong style={{ fontSize: 13 }}>用户投喂外链文档 → 本地无损 Markdown 知识库</strong>
           </div>
-          <span className="mori-muted" style={{ fontSize: 12 }}>
-            日常问答仅检索本地 SQLite FTS5 + Markdown，绝不主动搜索飞书云盘；仅显式刷新时才重拉远端。
+          {/* Full-width under the title: sharing a row with the title left the right edge ragged. */}
+          <span className="mori-muted" style={{ fontSize: 12, lineHeight: 1.6 }}>
+            日常问答仅检索本地 SQLite FTS5 + Markdown，绝不主动搜索飞书云盘；仅显式刷新时才重拉远端。旧版 doc 与表格会明确提示不支持。
           </span>
         </div>
 
-        <div
-          style={{
-            display: "grid",
-            gridTemplateColumns: "minmax(240px, 2fr) minmax(140px, 1fr) 150px 180px auto",
-            gap: 8,
-            alignItems: "center",
-          }}
-        >
+        {/* Two rows instead of one five-column grid: the fixed columns used to total 710px,
+            which squeezed the trailing `auto` column down to a single CJK character per line
+            and turned the button into a vertical strip. */}
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           <SettingsInput
-            placeholder="粘贴飞书 /docx/... 或 /wiki/... 链接（旧版 doc/表格将明确提示不支持）"
+            placeholder="粘贴飞书文档链接，如 /docx/… 或 /wiki/…"
             value={urlInput}
             onChange={(e) => setUrlInput(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter") void handleIngest();
             }}
+            style={{ flex: 1, minWidth: 0 }}
           />
+          <SettingsButton
+            type="button"
+            variant="primary"
+            disabled={ingesting || !urlInput.trim()}
+            onClick={() => void handleIngest()}
+          >
+            {ingesting ? <LoaderCircle size={14} className="spinning" /> : <Download size={14} />}
+            <span>拉取并入库</span>
+          </SettingsButton>
+        </div>
+
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           <SettingsInput
             placeholder="用途备注（可选，如：发布规范）"
             value={purposeInput}
             onChange={(e) => setPurposeInput(e.target.value)}
+            style={{ flex: 1, minWidth: 200 }}
           />
           <SettingsSelect
             value={ingestVisibility}
             onChange={(e) => setIngestVisibility(e.target.value as MemoryVisibilityScope)}
+            style={{ flex: "0 0 auto", width: "auto" }}
           >
             {MEMORY_VISIBILITY_SCOPES.map((scope) => (
               <option key={scope} value={scope}>
@@ -446,6 +458,7 @@ export function MoriOperatorKnowledgeTab({
           <SettingsSelect
             value={ingestProjectPath}
             onChange={(e) => setIngestProjectPath(e.target.value)}
+            style={{ flex: "0 0 auto", width: "auto", maxWidth: 240 }}
           >
             <option value="">不绑定项目（全局）</option>
             {snapshot.projects.map((proj) => (
@@ -454,15 +467,6 @@ export function MoriOperatorKnowledgeTab({
               </option>
             ))}
           </SettingsSelect>
-          <SettingsButton
-            type="button"
-            variant="primary"
-            disabled={ingesting || !urlInput.trim()}
-            onClick={() => void handleIngest()}
-          >
-            {ingesting ? <LoaderCircle size={14} className="spinning" /> : <Download size={14} />}
-            <span>拉取并入库</span>
-          </SettingsButton>
         </div>
 
         {error ? (

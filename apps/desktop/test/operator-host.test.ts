@@ -39,6 +39,7 @@ class FakeFeishuAdapter implements IMChannelAdapter {
     { chatId: "oc_test_group_1", name: "Mori 测试群", isExternal: false, memberCount: 3 },
     { chatId: "oc_prod_group_999", name: "客户生产群", isExternal: true, memberCount: 42 },
   ];
+  singleChatsToReturn = new Map<string, ChannelChatSummary>();
   syncResult: MemberSyncResult = {
     members: [
       {
@@ -102,6 +103,10 @@ class FakeFeishuAdapter implements IMChannelAdapter {
 
   async listChats(): Promise<ChannelChatSummary[]> {
     return this.chatsToReturn;
+  }
+
+  async getChat(chatId: string): Promise<ChannelChatSummary | undefined> {
+    return this.singleChatsToReturn.get(chatId);
   }
 
   async syncMembers(): Promise<MemberSyncResult> {
@@ -408,6 +413,8 @@ describe("OperatorHost", () => {
       expect(alpha?.threadCount).toBe(2);
       expect(alpha?.runningThreadCount).toBe(1);
       expect(alpha?.useWorktreeForIm).toBe(true);
+      expect(alpha?.enabledForOperator).toBe(false);
+      expect(host.getSnapshot().projects).toEqual([]);
 
       const savedProfile = host.saveProjectProfile({
         projectPath: "/work/alpha",
@@ -420,6 +427,16 @@ describe("OperatorHost", () => {
       });
       expect(savedProfile.displayName).toBe("Alpha 支付中心");
       expect(savedProfile.aliases).toEqual(["支付", "billing"]);
+      expect(host.getSnapshot().projects.map((project) => project.projectPath)).toEqual(["/work/alpha"]);
+
+      const enrollment = { projectPath: savedProfile.projectPath, displayName: savedProfile.displayName };
+      host.saveProjectProfile({ ...enrollment, enabledForOperator: false });
+      expect(host.getSnapshot().projects).toEqual([]);
+      expect(host.listProjects().find((project) => project.projectPath === enrollment.projectPath)?.enabledForOperator)
+        .toBe(false);
+      const restoredProfile = host.saveProjectProfile({ ...enrollment, enabledForOperator: true });
+      expect(restoredProfile.description).toBe(savedProfile.description);
+      expect(restoredProfile.boundChatIds).toEqual(savedProfile.boundChatIds);
 
       // Sync members surfaces warnings explicitly
       await host.saveFeishuChannel({
@@ -515,6 +532,8 @@ describe("OperatorHost", () => {
       await host.initialize();
 
       // Create an external colleague who is ONLY allowed to see /work/public-api
+      host.saveProjectProfile({ projectPath: "/work/public-api", displayName: "Public API", enabledForOperator: true });
+      host.saveProjectProfile({ projectPath: "/work/private-finance", displayName: "Private Finance", enabledForOperator: true });
       const [colleague] = host.store.upsertSyncedMembers(DEFAULT_FEISHU_CHANNEL_ID, "feishu", [
         {
           platformUserId: "ou_colleague_1",
@@ -616,6 +635,284 @@ describe("OperatorHost", () => {
       expect(deactivated.enabled).toBe(false);
       expect(fakeAdapter?.getStatus().state).toBe("disconnected");
       expect(host.store.getChannelPublic(DEFAULT_FEISHU_CHANNEL_ID)?.hasSecret).toBe(true);
+    } finally {
+      await host.close();
+    }
+  });
+
+  test("resolves and persists group chat names for accepted, blocked, and single-lookup events in snapshot and trace detail", async () => {
+    let fakeAdapter: FakeFeishuAdapter | undefined;
+    const host = new OperatorHost({
+      dataDir: "/tmp",
+      dbPath: ":memory:",
+      secretCodec: createTestSecretCodec(true),
+      desktopProjects: () => [],
+      createFeishuAdapter: (cfg) => {
+        fakeAdapter = new FakeFeishuAdapter(cfg);
+        fakeAdapter.singleChatsToReturn.set("oc_overflow_group", {
+          chatId: "oc_overflow_group",
+          name: "超分页单查群",
+          isExternal: false,
+        });
+        return fakeAdapter;
+      },
+    });
+
+    try {
+      await host.initialize();
+      await host.saveFeishuChannel({
+        channelId: DEFAULT_FEISHU_CHANNEL_ID,
+        appSecret: "sec_chat_names",
+        config: {
+          ...DEFAULT_FEISHU_CHANNEL_CONFIG,
+          appId: "cli_chat_names",
+          processingMode: "observe_only",
+          groupScopeMode: "allowlist",
+          allowedChatIds: ["oc_test_group_1"],
+          allowedChatNames: { oc_test_group_1: "旧配置群名" },
+        },
+      });
+
+      // Wait a tick for async warmChatNamesForChannel triggered by saveFeishuChannel
+      await new Promise((r) => setTimeout(r, 20));
+
+      // 1. Accepted group message (in allowlist & in listChats -> live name supersedes seeded name)
+      await host.handleInboundMessage(
+        makeInbound({
+          platformEventId: "ev_chat_allowed",
+          address: {
+            channelId: DEFAULT_FEISHU_CHANNEL_ID,
+            platform: "feishu",
+            chatType: "group",
+            chatId: "oc_test_group_1",
+            threadKey: "om_chat_allowed",
+            replyToMessageId: "om_chat_allowed",
+          },
+          mentionedBot: true,
+          text: "白名单群测试",
+        }),
+      );
+
+      // 2. Blocked non-allowlist group message (still resolved via listChats)
+      await host.handleInboundMessage(
+        makeInbound({
+          platformEventId: "ev_chat_blocked",
+          address: {
+            channelId: DEFAULT_FEISHU_CHANNEL_ID,
+            platform: "feishu",
+            chatType: "group",
+            chatId: "oc_prod_group_999",
+            threadKey: "om_chat_blocked",
+            replyToMessageId: "om_chat_blocked",
+          },
+          mentionedBot: true,
+          text: "非白名单群消息",
+        }),
+      );
+
+      // 3. Group missing from listChats -> resolved via getChat(chatId)
+      await host.handleInboundMessage(
+        makeInbound({
+          platformEventId: "ev_chat_overflow",
+          address: {
+            channelId: DEFAULT_FEISHU_CHANNEL_ID,
+            platform: "feishu",
+            chatType: "group",
+            chatId: "oc_overflow_group",
+            threadKey: "om_chat_overflow",
+            replyToMessageId: "om_chat_overflow",
+          },
+          mentionedBot: true,
+          text: "超过 200 群分页的消息",
+        }),
+      );
+
+      // 4. Unknown group (neither listChats nor getChat returns it) -> stays undefined honestly
+      await host.handleInboundMessage(
+        makeInbound({
+          platformEventId: "ev_chat_unknown",
+          address: {
+            channelId: DEFAULT_FEISHU_CHANNEL_ID,
+            platform: "feishu",
+            chatType: "group",
+            chatId: "oc_removed_group",
+            threadKey: "om_chat_unknown",
+            replyToMessageId: "om_chat_unknown",
+          },
+          mentionedBot: true,
+          text: "已退群的历史消息",
+        }),
+      );
+
+      await new Promise((r) => setTimeout(r, 20));
+
+      const snapshot = host.getSnapshot();
+      const byEventId = new Map(snapshot.recentEvents.map((ev) => [ev.platformEventId, ev]));
+
+      expect(byEventId.get("ev_chat_allowed")?.chatName).toBe("Mori 测试群");
+      expect(byEventId.get("ev_chat_blocked")?.chatName).toBe("客户生产群");
+      expect(byEventId.get("ev_chat_overflow")?.chatName).toBe("超分页单查群");
+      expect(byEventId.get("ev_chat_unknown")?.chatName).toBeUndefined();
+
+      expect(snapshot.chatNames?.[`${DEFAULT_FEISHU_CHANNEL_ID}:oc_test_group_1`]).toBe("Mori 测试群");
+      expect(snapshot.chatNames?.[`${DEFAULT_FEISHU_CHANNEL_ID}:oc_prod_group_999`]).toBe("客户生产群");
+      expect(snapshot.chatNames?.[`${DEFAULT_FEISHU_CHANNEL_ID}:oc_overflow_group`]).toBe("超分页单查群");
+      expect(snapshot.chatNames?.[`${DEFAULT_FEISHU_CHANNEL_ID}:oc_removed_group`]).toBeUndefined();
+
+      // Persisted in im_chat_directory and seedChatNames does not overwrite live name
+      expect(host.store.seedChatNames(DEFAULT_FEISHU_CHANNEL_ID, { oc_test_group_1: "过期名" })).toBe(false);
+      expect(host.store.getChatName(DEFAULT_FEISHU_CHANNEL_ID, "oc_test_group_1")).toBe("Mori 测试群");
+
+      // Trace detail also carries chatName on batch and events
+      const acceptedBatchId = byEventId.get("ev_chat_allowed")?.batchId;
+      expect(acceptedBatchId).toBeTruthy();
+      const trace = host.getTraceDetail(acceptedBatchId!);
+      expect(trace?.batch.chatName).toBe("Mori 测试群");
+      expect(trace?.events[0]?.chatName).toBe("Mori 测试群");
+    } finally {
+      await host.close();
+    }
+  });
+
+  test("keeps draft Feishu group previews out of the saved chat directory", async () => {
+    const host = new OperatorHost({
+      dataDir: "/tmp",
+      dbPath: ":memory:",
+      secretCodec: createTestSecretCodec(),
+      desktopProjects: () => [],
+      createFeishuAdapter: (cfg) => {
+        const adapter = new FakeFeishuAdapter(cfg);
+        if (cfg.appId === "cli_draft" || cfg.domain === "lark" || cfg.appSecret === "draft_secret") {
+          adapter.chatsToReturn = [{ chatId: "oc_draft", name: "草稿应用的群", isExternal: false }];
+        }
+        return adapter;
+      },
+    });
+
+    try {
+      await host.saveFeishuChannel({
+        config: { ...DEFAULT_FEISHU_CHANNEL_CONFIG, appId: "cli_saved" },
+        appSecret: "saved_secret",
+      });
+
+      for (const draft of [{ appId: "cli_draft" }, { domain: "lark" }, { appSecret: "draft_secret" }] as const) {
+        const chats = await host.listFeishuChats(draft);
+        expect(chats[0]?.chatId).toBe("oc_draft");
+      }
+      expect(host.store.getChatName(DEFAULT_FEISHU_CHANNEL_ID, "oc_draft")).toBeUndefined();
+      expect(host.getSnapshot().chatNames?.[`${DEFAULT_FEISHU_CHANNEL_ID}:oc_draft`]).toBeUndefined();
+      await host.listFeishuChats();
+      expect(host.store.getChatName(DEFAULT_FEISHU_CHANNEL_ID, "oc_test_group_1")).toBe("Mori 测试群");
+    } finally {
+      await host.close();
+    }
+  });
+
+  test("supports binding multiple identities to owner and revokes their dispatch grants on unbind", async () => {
+    const host = new OperatorHost({
+      dataDir: "/tmp",
+      dbPath: ":memory:",
+      secretCodec: createTestSecretCodec(true),
+      desktopProjects: () => [],
+      createFeishuAdapter: (cfg) => new FakeFeishuAdapter(cfg),
+    });
+
+    try {
+      await host.initialize();
+      await host.saveFeishuChannel({
+        channelId: DEFAULT_FEISHU_CHANNEL_ID,
+        appSecret: "sec_unbind",
+        config: {
+          ...DEFAULT_FEISHU_CHANNEL_CONFIG,
+          appId: "cli_unbind",
+          processingMode: "observe_only",
+        },
+      });
+      await host.syncMembers(DEFAULT_FEISHU_CHANNEL_ID);
+
+      // Bind two Feishu users to owner (reproducing accidental double-bind)
+      host.bindOwnerIdentity({
+        channelId: DEFAULT_FEISHU_CHANNEL_ID,
+        platformUserId: "ou_owner_001",
+      });
+      host.bindOwnerIdentity({
+        channelId: DEFAULT_FEISHU_CHANNEL_ID,
+        platformUserId: "ou_ext_002",
+      });
+
+      const ownerWithTwo = host.store.getPrincipal("owner");
+      expect(ownerWithTwo?.identities.map((i) => i.platformUserId).sort()).toEqual([
+        "ou_ext_002",
+        "ou_owner_001",
+      ]);
+
+      const channelId = DEFAULT_FEISHU_CHANNEL_ID;
+      const now = new Date().toISOString();
+      const legacyOrigin = makeInbound({ senderPlatformId: "ou_ext_002" });
+      host.store.recordInboundEvent(legacyOrigin, "accepted", { principalId: "owner" });
+
+      for (const id of ["owned", "other", "queued", "legacy"] as const) {
+        const platformUserId = id === "other" ? "ou_owner_001" : "ou_ext_002";
+        host.store.saveDispatchJob({
+          id,
+          principalId: "owner",
+          approvedByPrincipalId: "owner",
+          ...(id === "legacy" ? {} : { ownerIdentity: { channelId, platformUserId } }),
+          originChannelId: channelId,
+          originAddress: id === "legacy" ? legacyOrigin.address : makeInbound().address,
+          projectPath: "/work/pay",
+          threadId: `thr_${id}`,
+          mode: "readonly",
+          autoDeliverReply: true,
+          promptBrief: "检查任务权限",
+          status: id === "queued" ? "queued" : "running",
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
+
+      const catalog = (id: string) => host.executeWorkAgentBridgeTool({
+        name: "doc_list_catalog",
+        threadId: `thr_${id}`,
+        args: {},
+      });
+      expect(await catalog("owned")).toMatchObject({ principalRole: "owner" });
+
+      // Unbind the mistakenly bound external user -> restored as standalone guest while keeping real owner
+      host.unbindOwnerIdentity({
+        channelId: DEFAULT_FEISHU_CHANNEL_ID,
+        platformUserId: "ou_ext_002",
+      });
+      expect(host.store.getPrincipal("owner")?.identities.map((i) => i.platformUserId)).toEqual([
+        "ou_owner_001",
+      ]);
+      const restoredExternal = host.store.findPrincipalByIdentity(
+        DEFAULT_FEISHU_CHANNEL_ID,
+        "ou_ext_002",
+      );
+      expect(restoredExternal?.role).toBe("guest");
+      expect(restoredExternal?.displayName).toBe("李协作者");
+      expect(await catalog("owned")).toMatchObject({ principalRole: "guest" });
+      expect(await catalog("legacy")).toMatchObject({ principalRole: "guest" });
+      expect(await catalog("other")).toMatchObject({ principalRole: "owner" });
+      expect(host.store.getDispatchJob("owned")?.autoDeliverReply).toBe(false);
+      expect(host.store.getDispatchJob("other")?.autoDeliverReply).toBe(true);
+      expect(host.store.getDispatchJob("queued")?.status).toBe("cancelled");
+      expect(await catalog("queued")).toMatchObject({ principalRole: "guest" });
+
+      // Unbind the remaining owner identity with explicit targetRole
+      host.unbindOwnerIdentity({
+        channelId: DEFAULT_FEISHU_CHANNEL_ID,
+        platformUserId: "ou_owner_001",
+        targetRole: "trusted",
+      });
+      expect(host.store.getPrincipal("owner")?.identities).toEqual([]);
+      const restoredOwner = host.store.findPrincipalByIdentity(
+        DEFAULT_FEISHU_CHANNEL_ID,
+        "ou_owner_001",
+      );
+      expect(restoredOwner?.role).toBe("trusted");
+      expect(restoredOwner?.displayName).toBe("张主人");
     } finally {
       await host.close();
     }

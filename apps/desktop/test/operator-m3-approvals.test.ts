@@ -188,6 +188,7 @@ describe("M3 RequestCards, ProjectTodo sync, Isolated Reception & Multi-Card Tex
 
     try {
       await host.initialize();
+      host.saveProjectProfile({ projectPath: "/work/pay", displayName: "Pay", enabledForOperator: true });
       await host.saveFeishuChannel({
         config: {
           appId: "cli_m3",
@@ -280,6 +281,13 @@ describe("M3 RequestCards, ProjectTodo sync, Isolated Reception & Multi-Card Tex
         "拒绝",
         "设为信任协作者",
       ]);
+
+      host.saveProjectProfile({ projectPath: "/work/pay", displayName: "Pay", enabledForOperator: false });
+      await expect(host.resolveRequestCard({ requestCardId: "RC-001", action: "approve_review" }))
+        .rejects.toThrow(/未接入接线员/);
+      expect(host.store.getRequestCard("RC-001")?.status).toBe("pending_owner");
+      expect(todos.get("todo_1")?.status).toBe("pending");
+      host.saveProjectProfile({ projectPath: "/work/pay", displayName: "Pay", enabledForOperator: true });
 
       // Owner clicks "同意（完成后审草稿）" via Feishu card action
       const cardResp = await adapter.handlers!.onCardAction!({
@@ -374,6 +382,7 @@ describe("M3 RequestCards, ProjectTodo sync, Isolated Reception & Multi-Card Tex
 
     try {
       await host.initialize();
+      host.saveProjectProfile({ projectPath: "/work/pay", displayName: "Pay", enabledForOperator: true });
       await host.saveFeishuChannel({
         config: {
           appId: "cli_multi",
@@ -557,6 +566,7 @@ describe("M3 RequestCards, ProjectTodo sync, Isolated Reception & Multi-Card Tex
       host.saveProjectProfile({
         projectPath: "/work/pay",
         displayName: "支付服务",
+        enabledForOperator: true,
         boundChatIds: ["oc_proj_pay"],
       });
 
@@ -729,6 +739,7 @@ describe("M3 RequestCards, ProjectTodo sync, Isolated Reception & Multi-Card Tex
     });
 
     try {
+      host.saveProjectProfile({ projectPath: "/work/pay", displayName: "Pay", enabledForOperator: true });
       await host.saveFeishuChannel({
         config: {
           appId: "cli_bridge",

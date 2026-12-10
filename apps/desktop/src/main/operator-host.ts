@@ -27,6 +27,7 @@ import {
   type FeishuChannelConfig,
   type IMChannelPublicRecord,
   type InboundEventIngestStatus,
+  type InboundEventRecord,
   type KnowledgeDocDetail,
   type KnowledgeDocRecord,
   type MemoryLayer,
@@ -68,6 +69,7 @@ import {
   type OperatorTestChannelResult,
   type OperatorToggleChannelInput,
   type OperatorTriageModelOption,
+  type OperatorUnbindOwnerIdentityInput,
   type OperatorUpdateKnowledgeMetaInput,
   type OperatorUpdatePrincipalInput,
   type OperatorWriteKnowledgeFeishuInput,
@@ -269,6 +271,18 @@ export function normalizeFeishuChannelConfig(raw: unknown): FeishuChannelConfig 
     input.directMessageMode === "disabled"
       ? input.directMessageMode
       : DEFAULT_FEISHU_CHANNEL_CONFIG.directMessageMode;
+  // Display-only: keep names for chats that are actually allowlisted, so stale entries
+  // cannot accumulate and nothing here feeds the access decision.
+  const allowedSet = new Set(allowedChatIds);
+  const allowedChatNames: Record<string, string> = {};
+  if (input.allowedChatNames && typeof input.allowedChatNames === "object") {
+    for (const [chatId, name] of Object.entries(input.allowedChatNames as Record<string, unknown>)) {
+      if (!allowedSet.has(chatId)) continue;
+      if (typeof name !== "string") continue;
+      const trimmed = name.trim().slice(0, 120);
+      if (trimmed) allowedChatNames[chatId] = trimmed;
+    }
+  }
 
   return {
     appId,
@@ -276,6 +290,7 @@ export function normalizeFeishuChannelConfig(raw: unknown): FeishuChannelConfig 
     processingMode,
     groupScopeMode,
     allowedChatIds,
+    allowedChatNames,
     groupRequireMention,
     directMessageMode,
   };
@@ -307,6 +322,9 @@ export class OperatorHost {
   private readonly pendingReflectionTasks = new Set<Promise<void>>();
   private readonly chatNameCache = new Map<string, { name: string; fetchedAt: number }>();
   private readonly chatNameChannelFetchedAt = new Map<string, number>();
+  private readonly chatNameSingleFetchedAt = new Map<string, number>();
+  private readonly inFlightChannelChatList = new Map<string, Promise<void>>();
+  private readonly inFlightSingleChatLookup = new Map<string, Promise<string | undefined>>();
   private readonly pendingOwnerQuestions = new Map<
     string,
     {
@@ -349,18 +367,30 @@ export class OperatorHost {
 
   constructor(deps: OperatorHostDeps) {
     this.deps = deps;
+    const { searchConversationHistory } = deps;
     const dbPath = deps.dbPath ?? path.join(deps.dataDir, "mori-operator.sqlite");
     this.store = new OperatorStore(dbPath, deps.secretCodec);
     this.memory = new OperatorMemoryService({
       store: this.store,
       listVisibleProjects: (principal) => {
-        const all = this.listProjects().filter((p) => p.enabledForOperator);
+        const all = this.listEnabledProjects();
         if (principal.role === "owner") return all;
         const allowed = new Set(principal.allowedProjects);
         return all.filter((p) => allowed.has(p.projectPath));
       },
-      ...(deps.searchConversationHistory
-        ? { searchConversationHistory: deps.searchConversationHistory }
+      ...(searchConversationHistory
+        ? {
+            searchConversationHistory: (input) => {
+              const permitted = input.allowedProjects ? new Set(input.allowedProjects) : undefined;
+              const allowedProjects = this.store.listProjectProfiles()
+                .filter((project) => project.enabledForOperator && (!permitted || permitted.has(project.projectPath)))
+                .map((project) => project.projectPath);
+              if (!allowedProjects.length || (input.projectPath && !allowedProjects.includes(input.projectPath))) {
+                return [];
+              }
+              return searchConversationHistory({ ...input, allowedProjects });
+            },
+          }
         : {}),
     });
     this.knowledge = new OperatorKnowledgeService({
@@ -451,8 +481,7 @@ export class OperatorHost {
           ? { cancelProjectThread: deps.projectDispatch.cancelProjectThread }
           : {}),
         getThreadSnapshot: deps.projectDispatch.getThreadSnapshot,
-        getEnabledProjectCount: () =>
-          this.listProjects().filter((project) => project.enabledForOperator).length,
+        getEnabledProjectCount: () => this.listEnabledProjects().length,
         ...(deps.projectTodos
           ? {
               projectTodos: {
@@ -610,6 +639,9 @@ export class OperatorHost {
     for (const channel of this.store.listChannelsPublic()) {
       if (channel.platform !== "feishu") continue;
       const cfg = normalizeFeishuChannelConfig(channel.config);
+      if (cfg.allowedChatNames && Object.keys(cfg.allowedChatNames).length > 0) {
+        this.store.seedChatNames(channel.id, cfg.allowedChatNames);
+      }
       if (!cfg.appId || !channel.hasSecret) continue;
       try {
         this.registerFeishuAdapterFromStore(channel.id, cfg);
@@ -624,6 +656,7 @@ export class OperatorHost {
         try {
           this.assertChannelCanEnable(cfg);
           await this.registry.startChannel(channel.id);
+          void this.warmChatNamesForChannel(channel.id);
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
           this.store.updateChannelRuntimeStatus(channel.id, "error", { error: message });
@@ -672,6 +705,7 @@ export class OperatorHost {
           }
           this.assertChannelCanEnable(cfg);
           await this.registry.startChannel(channel.id);
+          void this.warmChatNamesForChannel(channel.id);
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
           this.store.updateChannelRuntimeStatus(channel.id, "error", { error: message });
@@ -741,12 +775,33 @@ export class OperatorHost {
   }
 
   getSnapshot(): OperatorSnapshot {
+    const channels = this.listChannelsWithLiveStatus();
+    const chatNames = this.buildKnownChatNamesMap(channels);
+    const rawEvents = this.store.listRecentInboundEvents(60);
+    const rawBatches = this.store.listMessageBatches(60);
+    const recentEvents = rawEvents.map((ev) => this.attachEventChatName(ev, chatNames));
+    const recentBatches = rawBatches.map((batch) => this.attachBatchChatName(batch, chatNames));
+
+    const missingGroupChats: Array<{ channelId: string; chatId: string }> = [];
+    const seenMissing = new Set<string>();
+    for (const ev of recentEvents) {
+      if (ev.chatType !== "group" || ev.chatName) continue;
+      const key = `${ev.channelId}:${ev.chatId}`;
+      if (seenMissing.has(key)) continue;
+      seenMissing.add(key);
+      missingGroupChats.push({ channelId: ev.channelId, chatId: ev.chatId });
+    }
+    if (missingGroupChats.length > 0) {
+      void this.backfillMissingGroupChatNames(missingGroupChats);
+    }
+
     return {
       activation: this.store.getActivationState(),
-      channels: this.listChannelsWithLiveStatus(),
+      channels,
+      chatNames,
       policy: this.getPolicyState(),
-      recentEvents: this.store.listRecentInboundEvents(60),
-      recentBatches: this.store.listMessageBatches(60),
+      recentEvents,
+      recentBatches,
       recentTriageRuns: this.store.listRecentTriageRuns(30, { includeDryRuns: true }),
       requestCards: this.store.listRequestCards(50),
       pendingDraftJobs: this.store.listDispatchJobsByStatus(["awaiting_reply_review"]),
@@ -756,7 +811,7 @@ export class OperatorHost {
       knowledgeDocs: this.store.listKnowledgeDocs(100),
       pendingDocWriteRequests: this.store.listDocWriteRequests("pending_owner", 30),
       members: this.store.listPrincipals(),
-      projects: this.listProjects(),
+      projects: this.listEnabledProjects(),
       triageModelOptions: this.deps.listTriageModelOptions?.() ?? [],
       dispatchModelOptions: this.deps.listDispatchModelOptions?.() ?? [],
       dispatchAccountOptions: this.cachedDispatchAccounts,
@@ -804,6 +859,9 @@ export class OperatorHost {
       ...(appSecret ? { secrets: { appSecret } } : {}),
       capabilities: FEISHU_CAPABILITIES,
     });
+    if (nextConfig.allowedChatNames && Object.keys(nextConfig.allowedChatNames).length > 0) {
+      this.store.seedChatNames(channelId, nextConfig.allowedChatNames);
+    }
 
     const credentialsChanged =
       prevConfig.appId !== nextConfig.appId ||
@@ -822,6 +880,7 @@ export class OperatorHost {
           await this.registry.startChannel(channelId);
         }
       }
+      void this.warmChatNamesForChannel(channelId);
     }
 
     this.notifyChanged();
@@ -855,24 +914,172 @@ export class OperatorHost {
       throw new Error("当前通道适配器不支持拉取群聊列表。");
     }
     const chats = await adapter.listChats();
-    this.cacheChatSummaries(channelId, chats);
+    if (!this.closed && this.registry.get(channelId) === adapter && this.cacheChatSummaries(channelId, chats)) {
+      this.notifyChanged();
+    }
     return chats;
   }
 
-  private cacheChatSummaries(channelId: string, chats: ChannelChatSummary[]): void {
+  private buildKnownChatNamesMap(channels?: IMChannelPublicRecord[]): Record<string, string> {
+    const result: Record<string, string> = {};
+    const channelList = channels ?? this.store.listChannelsPublic();
+    for (const channel of channelList) {
+      if (channel.platform !== "feishu") continue;
+      const cfg = normalizeFeishuChannelConfig(channel.config);
+      for (const [chatId, name] of Object.entries(cfg.allowedChatNames ?? {})) {
+        const trimmed = name.trim();
+        if (chatId && trimmed) {
+          result[`${channel.id}:${chatId}`] = trimmed;
+        }
+      }
+    }
+    for (const [key, name] of Object.entries(this.store.listChatNames())) {
+      if (name.trim()) {
+        result[key] = name.trim();
+      }
+    }
+    for (const [key, entry] of this.chatNameCache.entries()) {
+      const trimmed = entry.name.trim();
+      if (trimmed) {
+        result[key] = trimmed;
+      }
+    }
+    return result;
+  }
+
+  private attachEventChatName(
+    ev: InboundEventRecord,
+    chatNames: Record<string, string>,
+  ): InboundEventRecord {
+    if (ev.chatType !== "group") return ev;
+    const resolved = chatNames[`${ev.channelId}:${ev.chatId}`];
+    return resolved ? { ...ev, chatName: resolved } : ev;
+  }
+
+  private attachBatchChatName(
+    batch: MessageBatchRecord,
+    chatNames: Record<string, string>,
+  ): MessageBatchRecord {
+    if (batch.chatType !== "group") return batch;
+    const resolved = chatNames[`${batch.channelId}:${batch.chatId}`];
+    return resolved ? { ...batch, chatName: resolved } : batch;
+  }
+
+  private cacheChatSummaries(channelId: string, chats: ChannelChatSummary[]): boolean {
     const now = Date.now();
     this.chatNameChannelFetchedAt.set(channelId, now);
+    let memChanged = false;
     for (const chat of chats) {
       const name = chat.name?.trim();
       if (chat.chatId && name) {
-        this.chatNameCache.set(`${channelId}:${chat.chatId}`, { name, fetchedAt: now });
+        const key = `${channelId}:${chat.chatId}`;
+        if (this.chatNameCache.get(key)?.name !== name) {
+          memChanged = true;
+        }
+        this.chatNameCache.set(key, { name, fetchedAt: now });
       }
+    }
+    if (this.closed) return false;
+    const storeChanged = this.store.upsertChatSummaries(channelId, chats);
+    return memChanged || storeChanged;
+  }
+
+  private async refreshChannelChatNames(channelId: string): Promise<void> {
+    if (this.closed) return;
+    const existing = this.inFlightChannelChatList.get(channelId);
+    if (existing) return existing;
+
+    const adapter = this.registry.get(channelId);
+    if (!adapter?.listChats) return;
+
+    const task = (async () => {
+      const now = Date.now();
+      try {
+        const chats = await adapter.listChats!();
+        if (this.closed || this.registry.get(channelId) !== adapter) return;
+        const changed = this.cacheChatSummaries(channelId, chats);
+        if (changed) {
+          this.notifyChanged();
+        }
+      } catch {
+        if (this.registry.get(channelId) === adapter) this.chatNameChannelFetchedAt.set(channelId, now);
+      } finally {
+        this.inFlightChannelChatList.delete(channelId);
+      }
+    })();
+
+    this.inFlightChannelChatList.set(channelId, task);
+    return task;
+  }
+
+  private async warmChatNamesForChannel(channelId: string): Promise<void> {
+    if (this.closed) return;
+    const lastChannelFetch = this.chatNameChannelFetchedAt.get(channelId) ?? 0;
+    if (Date.now() - lastChannelFetch < 60_000) return;
+    await this.refreshChannelChatNames(channelId);
+  }
+
+  private async fetchSingleChatName(channelId: string, chatId: string): Promise<string | undefined> {
+    if (this.closed) return undefined;
+    const cacheKey = `${channelId}:${chatId}`;
+    const existing = this.inFlightSingleChatLookup.get(cacheKey);
+    if (existing) return existing;
+
+    const adapter = this.registry.get(channelId);
+    if (!adapter?.getChat) return undefined;
+
+    const now = Date.now();
+    const lastSingleFetch = this.chatNameSingleFetchedAt.get(cacheKey) ?? 0;
+    if (now - lastSingleFetch < 60_000) return undefined;
+
+    const task = (async () => {
+      this.chatNameSingleFetchedAt.set(cacheKey, Date.now());
+      try {
+        const summary = await adapter.getChat!(chatId);
+        if (this.closed || this.registry.get(channelId) !== adapter) return undefined;
+        const name = summary?.name?.trim();
+        if (!name || !summary) return undefined;
+        const prev = this.chatNameCache.get(cacheKey)?.name;
+        this.chatNameCache.set(cacheKey, { name, fetchedAt: Date.now() });
+        const storeChanged = this.store.upsertChatSummaries(channelId, [summary]);
+        if (prev !== name || storeChanged) {
+          this.notifyChanged();
+        }
+        return name;
+      } catch {
+        return undefined;
+      } finally {
+        this.inFlightSingleChatLookup.delete(cacheKey);
+      }
+    })();
+
+    this.inFlightSingleChatLookup.set(cacheKey, task);
+    return task;
+  }
+
+  private async backfillMissingGroupChatNames(
+    pairs: ReadonlyArray<{ channelId: string; chatId: string }>,
+  ): Promise<void> {
+    if (this.closed || pairs.length === 0) return;
+    const channelIds = [...new Set(pairs.map((p) => p.channelId))];
+    for (const channelId of channelIds) {
+      await this.warmChatNamesForChannel(channelId);
+    }
+    if (this.closed) return;
+    for (const { channelId, chatId } of pairs) {
+      if (this.closed) return;
+      const cacheKey = `${channelId}:${chatId}`;
+      if (this.chatNameCache.has(cacheKey) || this.store.getChatName(channelId, chatId)) {
+        continue;
+      }
+      await this.fetchSingleChatName(channelId, chatId);
     }
   }
 
   /**
-   * Resolves a human-readable group chat name from cache or a single best-effort
-   * `adapter.listChats()` refresh (10-minute TTL). Returns undefined honestly if unknown.
+   * Resolves a human-readable group chat name from cache, `adapter.listChats()` refresh
+   * (10-minute TTL / 60s cooldown), single-chat `adapter.getChat(chatId)` lookup, or
+   * persisted `im_chat_directory` history. Returns undefined honestly if unknown.
    */
   async resolveChatName(channelId: string, chatId: string): Promise<string | undefined> {
     const trimmedChatId = chatId.trim();
@@ -886,22 +1093,18 @@ export class OperatorHost {
     }
 
     const lastChannelFetch = this.chatNameChannelFetchedAt.get(channelId) ?? 0;
-    if (now - lastChannelFetch < 60_000) {
-      return cached?.name;
+    if (now - lastChannelFetch >= 60_000 && this.registry.get(channelId)?.listChats) {
+      await this.refreshChannelChatNames(channelId);
+      const afterList = this.chatNameCache.get(cacheKey)?.name;
+      if (afterList) return afterList;
     }
 
-    const adapter = this.registry.get(channelId);
-    if (!adapter?.listChats) {
-      return cached?.name;
-    }
-    try {
-      const chats = await adapter.listChats();
-      this.cacheChatSummaries(channelId, chats);
-      return this.chatNameCache.get(cacheKey)?.name;
-    } catch {
-      this.chatNameChannelFetchedAt.set(channelId, now);
-      return cached?.name;
-    }
+    const single = await this.fetchSingleChatName(channelId, trimmedChatId);
+    if (single) return single;
+
+    if (cached?.name) return cached.name;
+    if (this.closed) return undefined;
+    return this.store.getChatName(channelId, trimmedChatId);
   }
 
   async toggleChannel(input: OperatorToggleChannelInput): Promise<IMChannelPublicRecord> {
@@ -921,6 +1124,7 @@ export class OperatorHost {
           this.registerFeishuAdapterFromStore(channel.id, cfg);
         }
         await this.registry.startChannel(channel.id);
+        void this.warmChatNamesForChannel(channel.id);
       } else {
         await this.registry.stopChannel(channel.id);
         this.store.updateChannelRuntimeStatus(channel.id, "disconnected", { error: null });
@@ -958,6 +1162,7 @@ export class OperatorHost {
 
     const result = await this.registry.syncMembers(channelId);
     this.store.upsertSyncedMembers(channelId, channel.platform, result.members);
+    void this.warmChatNamesForChannel(channelId);
     this.notifyChanged();
     return {
       channelId,
@@ -997,6 +1202,17 @@ export class OperatorHost {
         ...(existingIdentity?.avatarUrl ? { avatarUrl: existingIdentity.avatarUrl } : {}),
       },
     );
+    this.notifyChanged();
+    return owner;
+  }
+
+  unbindOwnerIdentity(input: OperatorUnbindOwnerIdentityInput): PrincipalRecord {
+    const channelId = input.channelId?.trim();
+    const platformUserId = input.platformUserId?.trim();
+    if (!channelId || !platformUserId) {
+      throw new Error("缺少 channelId 或 platformUserId，无法取消主人绑定。");
+    }
+    const owner = this.store.unbindIdentityFromOwner(channelId, platformUserId, input.targetRole);
     this.notifyChanged();
     return owner;
   }
@@ -1044,7 +1260,7 @@ export class OperatorHost {
         defaultBranch: "",
         boundChatIds: [],
         useWorktreeForIm: true,
-        enabledForOperator: true,
+        enabledForOperator: false,
         updatedAt: "",
         inDesktopWorkspace: true,
         threadCount: stats.total,
@@ -1060,10 +1276,14 @@ export class OperatorHost {
     });
   }
 
+  private listEnabledProjects(): OperatorProjectView[] {
+    return this.listProjects().filter((project) => project.enabledForOperator);
+  }
+
   saveProjectProfile(input: OperatorSaveProjectProfileInput): OperatorProjectView {
-    this.store.saveProjectProfile(input);
+    const saved = this.store.saveProjectProfile(input);
     this.notifyChanged();
-    const match = this.listProjects().find((item) => item.projectPath === input.projectPath);
+    const match = this.listProjects().find((item) => item.projectPath === saved.projectPath);
     if (!match) {
       throw new Error(`保存项目描述后未找到项目：${input.projectPath}`);
     }
@@ -1073,9 +1293,12 @@ export class OperatorHost {
   getTraceDetail(batchId: string): OperatorBatchTraceDetail | null {
     const batch = this.store.getMessageBatch(batchId);
     if (!batch) return null;
+    const chatNames = this.buildKnownChatNamesMap();
     return {
-      batch,
-      events: this.store.listInboundEventsByBatch(batchId),
+      batch: this.attachBatchChatName(batch, chatNames),
+      events: this.store
+        .listInboundEventsByBatch(batchId)
+        .map((ev) => this.attachEventChatName(ev, chatNames)),
       triageRuns: this.store.listTriageRunsForBatch(batchId),
       steps: this.store.listTraceSteps(batchId),
     };
@@ -1120,11 +1343,7 @@ export class OperatorHost {
   }): TriageState {
     const isOwner = input.principal.role === "owner";
     const allowedSet = new Set(input.principal.allowedProjects);
-    const visibleProjects = this.listProjects().filter((proj) => {
-      if (!proj.enabledForOperator) return false;
-      if (isOwner) return true;
-      return allowedSet.has(proj.projectPath);
-    });
+    const visibleProjects = this.listEnabledProjects().filter((proj) => isOwner || allowedSet.has(proj.projectPath));
     const visibleProjectPathSet = new Set(visibleProjects.map((p) => p.projectPath));
 
     const allThreads = this.deps.listThreads?.() ?? [];
@@ -1181,7 +1400,7 @@ export class OperatorHost {
         role: input.principal.role,
         displayName: input.principal.displayName || input.principal.id,
         isExternalTenant,
-        allowedProjects: isOwner ? visibleProjects.map((p) => p.projectPath) : input.principal.allowedProjects,
+        allowedProjects: visibleProjects.map((p) => p.projectPath),
       },
       message: {
         batchId: input.batchId,
@@ -1701,17 +1920,20 @@ export class OperatorHost {
     const num = (key: string): number | undefined =>
       typeof args[key] === "number" && Number.isFinite(args[key]) ? args[key] : undefined;
 
-    const activeJob = this.store.listDispatchJobsByThread(threadId, true)[0];
+    const activeJobs = this.store.listDispatchJobsByThread(threadId, true);
+    const activeJob = activeJobs[0];
     const effectiveProjectPath = activeJob?.projectPath || (workspacePath ? path.resolve(workspacePath) : undefined);
 
     const resolveEffectivePrincipal = (): Pick<PrincipalRecord, "id" | "role" | "allowedProjects"> => {
-      if (activeJob && activeJob.principalId !== OWNER_PRINCIPAL_ID) {
-        const requester = this.store.getPrincipal(activeJob.principalId);
+      const principalJob = activeJobs.find((job) => job.principalId !== OWNER_PRINCIPAL_ID) ??
+        activeJob ?? this.store.listDispatchJobsByThread(threadId)[0];
+      if (principalJob && principalJob.principalId !== OWNER_PRINCIPAL_ID) {
+        const requester = this.store.getPrincipal(principalJob.principalId);
         if (requester) return requester;
         return {
-          id: activeJob.principalId,
+          id: principalJob.principalId,
           role: "colleague",
-          allowedProjects: effectiveProjectPath ? [effectiveProjectPath] : [],
+          allowedProjects: [],
         };
       }
       return {
@@ -2974,7 +3196,7 @@ export class OperatorHost {
           displayName: input.senderDisplayName?.trim() || `模拟用户(${fallbackRole})`,
           note: "",
           allowedProjects:
-            fallbackRole === "owner" ? this.listProjects().map((p) => p.projectPath) : [],
+            fallbackRole === "owner" ? this.listEnabledProjects().map((p) => p.projectPath) : [],
           allowedDocScopes: [],
           autoDeliverReply: false,
           createdAt: nowIso(),
@@ -3071,6 +3293,13 @@ export class OperatorHost {
     if (this.closed) return;
 
     const channel = this.store.getChannelPublic(message.channelId);
+    if (message.address.chatType === "group" && message.address.chatId.trim()) {
+      const cacheKey = `${message.channelId}:${message.address.chatId.trim()}`;
+      const cached = this.chatNameCache.get(cacheKey);
+      if (!cached || Date.now() - cached.fetchedAt >= 10 * 60_000) {
+        void this.resolveChatName(message.channelId, message.address.chatId);
+      }
+    }
     const principal = this.store.resolveOrCreatePrincipalForInbound(
       message.channelId,
       message.platform,
@@ -3289,6 +3518,14 @@ export class OperatorHost {
     principal: PrincipalRecord,
   ): Promise<void> {
     if (this.closed) return;
+    const assertOwnerStillBound = () => {
+      if (
+        principal.role === "owner" &&
+        this.store.findPrincipalByIdentity(message.channelId, message.senderPlatformId)?.role !== "owner"
+      ) {
+        throw new Error("消息发送账号已解除主人绑定。");
+      }
+    };
 
     // Optional test override hook
     if (this.deps.onAcceptedBatch) {
@@ -3325,6 +3562,7 @@ export class OperatorHost {
     this.notifyChanged();
 
     try {
+      assertOwnerStillBound();
       const { policy, policyRevision, route, providerId, modelId } =
         this.resolveValidatedPolicyAndRoute();
 
@@ -3449,6 +3687,7 @@ export class OperatorHost {
       this.store.saveMessageBatch(updatedBatch);
 
       if (run.gateOutcome !== "error" && run.gateOutcome !== "drop_ignore" && run.gateOutcome !== "block_injection") {
+        assertOwnerStillBound();
         if (this.deps.onGate1Decision) {
           await this.deps.onGate1Decision(updatedBatch, run, message, principal);
         } else {
@@ -3505,6 +3744,7 @@ export class OperatorHost {
         batchId: batch.id,
         principal,
         approvedByPrincipalId: OWNER_PRINCIPAL_ID,
+        ownerIdentity: { channelId: message.channelId, platformUserId: message.senderPlatformId },
         originChannelId: message.channelId,
         originAddress: message.address,
         projectPath: decision.targetProjectPath,
@@ -3632,6 +3872,9 @@ export class OperatorHost {
     }
 
     // Non-owner (colleague / trusted / guest): NEVER touch privileged Owner Mori runtime!
+    const resolvedProjectPath = this.store.getProjectProfile(decision.targetProjectPath)?.enabledForOperator
+      ? decision.targetProjectPath
+      : "";
     // 10-minute active clarification window: merge follow-up details into the pending RequestCard instead of creating duplicates.
     const existingClarificationCard = this.findActiveClarificationCard(
       principal.id,
@@ -3641,11 +3884,7 @@ export class OperatorHost {
     );
     if (existingClarificationCard && decision.workScope !== "ignore") {
       const mergedRaw = `${existingClarificationCard.rawMessage}\n\n[补充澄清] ${batch.combinedText}`;
-      const nextProjectPath =
-        existingClarificationCard.projectPath ||
-        (decision.targetProjectPath !== "ambiguous" && decision.targetProjectPath !== "none"
-          ? decision.targetProjectPath
-          : "");
+      const nextProjectPath = existingClarificationCard.projectPath || resolvedProjectPath;
       const nextMode =
         existingClarificationCard.mode === "execute" || decision.workScope === "project_agent_mutate"
           ? "execute"
@@ -3694,10 +3933,6 @@ export class OperatorHost {
       decision.workScope === "project_agent_readonly"
     ) {
       const mode = decision.workScope === "project_agent_mutate" ? "execute" : "readonly";
-      const resolvedProjectPath =
-        decision.targetProjectPath !== "ambiguous" && decision.targetProjectPath !== "none"
-          ? decision.targetProjectPath
-          : "";
       const allCards = this.store.listRequestCards(200);
       const hourlyLimit = Math.max(1, policy.flowControl.nonOwnerHourlyCardLimit ?? 6);
       const oneHourAgoIso = new Date(Date.now() - 60 * 60_000).toISOString();
@@ -3933,6 +4168,7 @@ export class OperatorHost {
     if (!this.dispatcher) {
       throw new Error("项目调度服务（OperatorDispatchService）尚未就绪，无法派发。");
     }
+    this.dispatcher.requireEnabledProject(targetProjectPath);
 
     let todoId = card.todoId;
     if (!todoId && this.deps.projectTodos) {
@@ -4739,8 +4975,8 @@ export class OperatorHost {
       if (!job) {
         return { toast: { type: "error", content: `未找到任务 ${jobId}。` } };
       }
-      const others = this.listProjects()
-        .filter((p) => p.enabledForOperator && p.projectPath !== job.projectPath)
+      const others = this.listEnabledProjects()
+        .filter((p) => p.projectPath !== job.projectPath)
         .slice(0, 6);
       if (others.length === 0) {
         return { toast: { type: "warning", content: "当前没有其他已启用的候选项目可供改派。" } };
@@ -4776,11 +5012,13 @@ export class OperatorHost {
         return { toast: { type: "error", content: `未找到原任务 ${jobId}。` } };
       }
       try {
+        this.dispatcher.requireEnabledProject(projectPath);
         await this.dispatcher.cancelJob(oldJob.id, `主人已改派至 ${path.basename(projectPath)}`);
         const newJob = await this.dispatcher.enqueueAndMaybeStart({
           ...(oldJob.batchId ? { batchId: oldJob.batchId } : {}),
           principal: operator,
           approvedByPrincipalId: OWNER_PRINCIPAL_ID,
+          ownerIdentity: { channelId: action.channelId, platformUserId: action.operatorPlatformId },
           originChannelId: oldJob.originChannelId,
           originAddress: oldJob.originAddress,
           projectPath,
@@ -5084,6 +5322,9 @@ export class OperatorHost {
           batchId: batch.id,
           principal: operator,
           approvedByPrincipalId: operator.id,
+          ...(operator.role === "owner"
+            ? { ownerIdentity: { channelId: action.channelId, platformUserId: action.operatorPlatformId } }
+            : {}),
           originChannelId: batch.channelId,
           originAddress: {
             channelId: batch.channelId,
@@ -5197,7 +5438,6 @@ export class OperatorHost {
       ? explicitSecret
       : this.store.getChannelSecrets(channelId)?.appSecret?.trim() ?? "";
 
-    // Reuse registered adapter only when caller did not override credentials
     if (!input.appId && !explicitSecret && !input.domain) {
       const existing = this.registry.get(channelId);
       if (existing) {
@@ -5276,6 +5516,9 @@ export class OperatorHost {
     );
     this.handle(C.bindOwnerIdentity, (input) =>
       this.bindOwnerIdentity(input as OperatorBindOwnerIdentityInput),
+    );
+    this.handle(C.unbindOwnerIdentity, (input) =>
+      this.unbindOwnerIdentity(input as OperatorUnbindOwnerIdentityInput),
     );
     this.handle(C.listProjects, () => this.listProjects());
     this.handle(C.saveProjectProfile, (input) =>
