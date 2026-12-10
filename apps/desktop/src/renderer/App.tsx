@@ -8535,6 +8535,7 @@ function App() {
     cursor: composerCursor,
     inputRef: composerRef,
     onChange: setComposerEditorText,
+    onCursorChange: setComposerCursor,
     capabilities: composerCapabilityReferences,
     projects,
   });

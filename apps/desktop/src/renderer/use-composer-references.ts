@@ -27,6 +27,7 @@ export function useComposerReferences({
   cursor,
   inputRef,
   onChange,
+  onCursorChange,
   capabilities,
   projects,
   browserScopeId,
@@ -35,6 +36,7 @@ export function useComposerReferences({
   cursor: number;
   inputRef: RefObject<ComposerSkillsInputHandle | null>;
   onChange(value: string): void;
+  onCursorChange(cursor: number): void;
   capabilities: readonly ComposerCapabilityReference[];
   projects: readonly { path: string; name: string; searchTerms?: readonly string[] }[];
   browserScopeId: string;
@@ -135,6 +137,7 @@ export function useComposerReferences({
     const nextCursor = query.start + replacement.length;
     pendingSelection.current = { prompt: next, cursor: nextCursor };
     onChange(next);
+    onCursorChange(nextCursor);
   };
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>): boolean => {
     if (!open) return false;

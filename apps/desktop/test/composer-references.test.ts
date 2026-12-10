@@ -97,6 +97,23 @@ test("inline mention boundaries still exclude email and SSH usernames", () => {
     expect(parseMentionQuery(text, text.length)).toBeNull();
   }
 });
+test("mention queries ignore cursors inside existing reference tokens", () => {
+  const ssh = {
+    kind: "ssh" as const,
+    id: "ssh-1",
+    label: "企微管理系统",
+    detail: "root@8.138.129.96",
+  };
+  const token = composerReferenceToken(ssh);
+  const draft = `${token} `;
+  expect(parseMentionQuery(draft, 1)).toBeNull();
+  expect(parseMentionQuery(draft, 4)).toBeNull();
+  expect(parseMentionQuery(`前缀 ${draft}`, 4)).toBeNull();
+  expect(parseMentionQuery(`前缀 ${draft}`, 7)).toBeNull();
+  expect(parseMentionQuery(`${draft}@`, draft.length + 1)).toEqual({ start: draft.length, query: "" });
+  expect(parseMentionQuery("@ssh{%broken}", 4)).toEqual({ start: 0, kind: "ssh", query: "" });
+});
+
 test("malformed reference encodings are not upgraded into chips", () => {
   expect(composerReferences("@ssh{%broken} @web{%7B%7D}")).toEqual([]);
 });
