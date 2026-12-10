@@ -38,6 +38,18 @@ export function deriveSkillsEnabled(
   return result;
 }
 
+export function setAllSkillsEnabled(
+  skills: readonly SkillInfo[],
+  existing: SkillsEnabledSettings,
+  enabled: boolean,
+): SkillsEnabledSettings {
+  const result: SkillsEnabledSettings = { ...existing };
+  for (const skill of skills) {
+    result[skill.settingsKey ?? skill.skillFilePath] = enabled;
+  }
+  return result;
+}
+
 export function normalizeSkillsEnabled(value: unknown): SkillsEnabledSettings | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const result: SkillsEnabledSettings = {};

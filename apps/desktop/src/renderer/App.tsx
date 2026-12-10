@@ -151,7 +151,12 @@ import {
   parseBrowserTaskTabId,
   MORI_BROWSER_SCOPE_ID,
 } from "../shared/browser";
-import { deriveSkillsEnabled, type ProjectSkillsSettingsSnapshot } from "../shared/composer-skills-settings";
+import {
+  deriveSkillsEnabled,
+  setAllSkillsEnabled,
+  type ProjectSkillsSettingsSnapshot,
+  type SkillsEnabledSettings,
+} from "../shared/composer-skills-settings";
 import type { ComputerUseEngine, ComputerUseSettingsSnapshot } from "../shared/computer-use";
 import type { DesktopUpdateState } from "../shared/desktop-update";
 import { DesktopUpdateNotice } from "./DesktopUpdateNotice";
@@ -12059,9 +12064,8 @@ function App() {
     }
   }
 
-  async function toggleComposerSkill(settingsKey: string, enabled: boolean) {
+  async function updateComposerSkillsEnabled(nextSkillsEnabled: SkillsEnabledSettings) {
     if (!composerRuntimeConfig || !currentProjectPath) return;
-    const nextSkillsEnabled = { ...composerSkillsEnabled, [settingsKey]: enabled };
     const persisted = await persistComposerRuntimeConfig(
       { ...composerRuntimeConfig, skillsEnabled: nextSkillsEnabled },
       { persistWhileRunning: true },
@@ -12077,6 +12081,17 @@ function App() {
     } catch (caught) {
       setError(errorMessage(caught));
     }
+  }
+
+  async function toggleComposerSkill(settingsKey: string, enabled: boolean) {
+    await updateComposerSkillsEnabled({ ...composerSkillsEnabled, [settingsKey]: enabled });
+  }
+
+  async function toggleAllComposerSkills(enabled: boolean) {
+    if (composerAvailableSkills.length === 0) return;
+    await updateComposerSkillsEnabled(
+      setAllSkillsEnabled(composerAvailableSkills, composerSkillsEnabled, enabled),
+    );
   }
 
   async function selectComposerSessionMode(sessionMode: SessionMode) {
@@ -14292,6 +14307,7 @@ function App() {
         saving={isSavingSettings}
         compact={composerCompact}
         onToggleSkill={(settingsKey, enabled) => void toggleComposerSkill(settingsKey, enabled)}
+        onToggleAllSkills={(enabled) => void toggleAllComposerSkills(enabled)}
       />
     </div>
   );
@@ -16006,6 +16022,7 @@ function App() {
                   onToggleComposerSkill={(settingsKey, enabled) =>
                     void toggleComposerSkill(settingsKey, enabled)
                   }
+                  onToggleAllComposerSkills={(enabled) => void toggleAllComposerSkills(enabled)}
                   {...(approvedPlan && { approvedPlan })}
                   onOpenPlan={openPlanTaskDrawer}
                   onOpenBrowser={(browserId) => openBrowserTaskPanel(browserId)}

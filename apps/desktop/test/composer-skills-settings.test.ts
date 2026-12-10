@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { deriveSkillsEnabled } from "../src/shared/composer-skills-settings";
+import { deriveSkillsEnabled, setAllSkillsEnabled } from "../src/shared/composer-skills-settings";
 import type { SkillInfo } from "../src/shared/skills";
 
 function skill(source: SkillInfo["source"], key: string): SkillInfo {
@@ -46,4 +46,26 @@ test("complete thread Skill choices preserve their reference", () => {
   };
 
   expect(deriveSkillsEnabled(currentSkills, { existing })).toBe(existing);
+});
+
+test("setAllSkillsEnabled turns all listed skills on or off without mutating existing", () => {
+  const listed = [skill("project", "project:a"), skill("user", "user:b"), skill("user", "user:c")];
+  const existing = { "project:a": true, "user:b": false, "other:d": true };
+
+  const allOn = setAllSkillsEnabled(listed, existing, true);
+  expect(allOn).toEqual({
+    "project:a": true,
+    "user:b": true,
+    "user:c": true,
+    "other:d": true,
+  });
+  expect(existing["user:b"]).toBe(false);
+
+  const allOff = setAllSkillsEnabled(listed, allOn, false);
+  expect(allOff).toEqual({
+    "project:a": false,
+    "user:b": false,
+    "user:c": false,
+    "other:d": true,
+  });
 });

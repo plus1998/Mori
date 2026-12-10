@@ -9,6 +9,8 @@ import { ComposerHoverTooltip } from "./ComposerHoverTooltip";
 import { composerFloatingStyleForAnchor } from "./composer-floating";
 import { COMPOSER_TOOLBAR_ICON_PX, COMPOSER_TOOLBAR_ICON_STROKE } from "./composer-icon-metrics";
 
+const SKILLS_POPOVER_MAX_HEIGHT = 440;
+
 interface ComposerSkillsControlProps {
   skills: readonly SkillInfo[];
   enabledSettings: SkillsEnabledSettings;
@@ -16,6 +18,7 @@ interface ComposerSkillsControlProps {
   saving?: boolean;
   compact?: boolean;
   onToggleSkill: (settingsKey: string, enabled: boolean) => void;
+  onToggleAllSkills?: (enabled: boolean) => void;
 }
 
 interface ComposerSkillsRowsProps {
@@ -24,6 +27,7 @@ interface ComposerSkillsRowsProps {
   canEdit: boolean;
   saving?: boolean;
   onToggleSkill?: (settingsKey: string, enabled: boolean) => void;
+  onToggleAllSkills?: (enabled: boolean) => void;
 }
 
 function ComposerSkillsRows({
@@ -82,9 +86,25 @@ export function ComposerSkillsCardBody(props: ComposerSkillsRowsProps) {
   if (props.skills.length === 0) {
     return <p className="floating-workspace-card-empty">{t("composer.skills.empty")}</p>;
   }
+  const enabledCount = props.skills.filter(
+    (skill) => props.enabledSettings[skill.settingsKey ?? skill.skillFilePath],
+  ).length;
+  const allEnabled = enabledCount === props.skills.length;
 
   return (
     <div className="composer-skills-card-body is-embedded">
+      {props.onToggleAllSkills ? (
+        <div className="composer-skills-card-actions">
+          <button
+            type="button"
+            className="composer-skills-toggle-all-btn"
+            disabled={!props.canEdit || props.saving}
+            onClick={() => props.onToggleAllSkills?.(!allEnabled)}
+          >
+            {t(allEnabled ? "composer.skills.disableAll" : "composer.skills.enableAll")}
+          </button>
+        </div>
+      ) : null}
       <ComposerSkillsRows {...props} />
     </div>
   );
@@ -97,6 +117,7 @@ export function ComposerSkillsControl({
   saving,
   compact,
   onToggleSkill,
+  onToggleAllSkills,
 }: ComposerSkillsControlProps) {
   const { t } = useTranslation();
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -106,26 +127,35 @@ export function ComposerSkillsControl({
   const enabledCount = skills.filter(
     (skill) => enabledSettings[skill.settingsKey ?? skill.skillFilePath],
   ).length;
+  const allEnabled = skills.length > 0 && enabledCount === skills.length;
   const summary = `${enabledCount}/${skills.length}`;
   const updatePosition = useCallback(() => {
     if (!triggerRef.current) return;
-    setPanelStyle(
-      composerFloatingStyleForAnchor(triggerRef.current, {
-        width: 340,
-        minHeight: 140,
-        prefer: "above",
-      }),
-    );
+    const floating = composerFloatingStyleForAnchor(triggerRef.current, {
+      width: 340,
+      minHeight: 140,
+      prefer: "above",
+    });
+    const availableMaxHeight =
+      typeof floating.maxHeight === "number" ? floating.maxHeight : SKILLS_POPOVER_MAX_HEIGHT;
+    setPanelStyle({
+      ...floating,
+      maxHeight: Math.min(SKILLS_POPOVER_MAX_HEIGHT, availableMaxHeight),
+    });
   }, []);
 
   useLayoutEffect(() => {
     if (!open) return;
     updatePosition();
+    const handleScroll = (event: Event) => {
+      if (event.target instanceof Node && panelRef.current?.contains(event.target)) return;
+      updatePosition();
+    };
     window.addEventListener("resize", updatePosition);
-    window.addEventListener("scroll", updatePosition, true);
+    window.addEventListener("scroll", handleScroll, true);
     return () => {
       window.removeEventListener("resize", updatePosition);
-      window.removeEventListener("scroll", updatePosition, true);
+      window.removeEventListener("scroll", handleScroll, true);
     };
   }, [open, updatePosition]);
 
@@ -156,7 +186,19 @@ export function ComposerSkillsControl({
         >
           <div className="composer-agents-popover-header">
             <span>{t("composer.skills.title")}</span>
-            <span>{summary}</span>
+            <div className="composer-skills-popover-header-actions">
+              {onToggleAllSkills ? (
+                <button
+                  type="button"
+                  className="composer-skills-toggle-all-btn"
+                  disabled={!canEdit || saving}
+                  onClick={() => onToggleAllSkills(!allEnabled)}
+                >
+                  {t(allEnabled ? "composer.skills.disableAll" : "composer.skills.enableAll")}
+                </button>
+              ) : null}
+              <span className="composer-skills-popover-summary">{summary}</span>
+            </div>
           </div>
           <div className="composer-skills-popover-scroll">
             <ComposerSkillsRows
