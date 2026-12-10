@@ -531,7 +531,11 @@ import {
   persistPromptCacheTipPreferences,
   readStoredPromptCacheTipPreferences,
 } from "./prompt-cache-tip-preferences";
-import { type RequestFailureRetryTarget, readUserPromptRetryIdentity } from "./request-failure-retry";
+import {
+  type RequestFailureRetryTarget,
+  readUserPromptRetryIdentity,
+  resolveInterruptedCodexTurnOpeningPrompt,
+} from "./request-failure-retry";
 import { buildRuntimeAgentDisplayNames } from "./runtime-agent-display";
 import { buildRuntimeAgentThemes } from "./runtime-agent-theme";
 import { SettingsSyncControl } from "./SettingsSyncControl";
@@ -6880,6 +6884,13 @@ function App() {
     }
     return undefined;
   }, [lastRunInterrupted, activeThread, threadAcceptsInput, displayProjection, latestContinueAttempt]);
+  const interruptedCodexForkTarget = useMemo(() => {
+    if (!lastRunInterrupted || !activeThread || !latestContinueAttempt) return undefined;
+    return resolveInterruptedCodexTurnOpeningPrompt(
+      displayProjection?.timeline ?? [],
+      latestContinueAttempt,
+    );
+  }, [lastRunInterrupted, activeThread, displayProjection?.timeline, latestContinueAttempt]);
   const latestCodexForkTarget = useMemo(() => {
     const timeline = displayProjection?.timeline ?? [];
     for (let i = timeline.length - 1; i >= 0; i -= 1) {
@@ -11783,7 +11794,7 @@ function App() {
       Boolean(currentMainProvider && nextMainProvider && currentMainProvider !== nextMainProvider);
     if (providerChanged && activeThread) {
       const forkTarget = lastRunInterrupted
-        ? composerContinueTarget?.activityLineId
+        ? interruptedCodexForkTarget?.activityLineId
         : latestCodexForkTarget;
       if (!forkTarget) {
         setError(

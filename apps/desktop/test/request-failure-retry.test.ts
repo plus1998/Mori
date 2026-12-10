@@ -3,6 +3,7 @@ import {
   buildRequestFailureRetryTargets,
   isRetryableRequestFailureItem,
   readUserPromptRetryIdentity,
+  resolveInterruptedCodexTurnOpeningPrompt,
 } from "../src/renderer/request-failure-retry";
 import type { ThreadRunProjectionTimelineItem } from "../src/shared/ipc";
 import {
@@ -515,4 +516,94 @@ test("Pi has no one-click retry target", () => {
     ],
   });
   expect(targets.size).toBe(0);
+});
+
+test("resolveInterruptedCodexTurnOpeningPrompt selects the failed turn opening prompt instead of a mid-turn steered prompt", () => {
+  const u1 = item({
+    id: "u1",
+    sequence: 1,
+    at: "2026-12-10T15:48:00Z",
+    eventType: "thread.status",
+    role: "user",
+    text: "第一轮",
+    metadata: { liveType: "thread.user_prompt", conversationV2MessageId: "msg-u1" },
+  });
+  const a1 = item({
+    id: "a1",
+    sequence: 2,
+    at: "2026-12-10T15:53:00Z",
+    eventType: "message.final",
+    role: "assistant",
+    runAttemptId: "run-1",
+    text: "第一轮回复",
+  });
+  const u2 = item({
+    id: "u2",
+    sequence: 3,
+    at: "2026-12-10T15:53:05Z",
+    eventType: "thread.status",
+    role: "user",
+    text: "以及这个怎么让虎虎用呢",
+    metadata: { liveType: "thread.user_prompt", conversationV2MessageId: "msg-u2" },
+  });
+  const staleCacheDrop = item({
+    id: "drop-1",
+    sequence: 4,
+    at: "2026-12-10T15:53:06Z",
+    eventType: "billing.cache_hit_dropped",
+    runAttemptId: "run-1",
+    text: "cache hit dropped",
+  });
+  const toolR2 = item({
+    id: "tool-2",
+    sequence: 5,
+    at: "2026-12-10T15:54:00Z",
+    eventType: "tool.started",
+    role: "tool",
+    runAttemptId: "run-2",
+    text: "running tool",
+  });
+  const u3Steered = item({
+    id: "u3",
+    sequence: 6,
+    at: "2026-12-10T15:58:00Z",
+    eventType: "thread.status",
+    role: "user",
+    text: "https://example.com/wiki",
+    metadata: { liveType: "thread.user_prompt", conversationV2MessageId: "msg-u3" },
+  });
+  const errR2 = item({
+    id: "err-2",
+    sequence: 7,
+    at: "2026-12-10T15:58:51Z",
+    eventType: "api.error",
+    runAttemptId: "run-2",
+    text: "quota exceeded",
+  });
+
+  expect(
+    resolveInterruptedCodexTurnOpeningPrompt([u1, a1, u2, staleCacheDrop, toolR2, u3Steered, errR2], {
+      attemptId: "run-2",
+      startedAt: "2026-12-10T15:53:06Z",
+    }),
+  ).toEqual({
+    activityLineId: "msg-u2",
+    prompt: "以及这个怎么让虎虎用呢",
+    hasImages: false,
+    sourceAttemptId: "run-2",
+  });
+
+  // Even when the failed turn produced no visible item before the mid-turn prompt,
+  // attempt.startedAt distinguishes the opening prompt (15:53) from the steered one (15:58).
+  expect(
+    resolveInterruptedCodexTurnOpeningPrompt([u1, a1, u2, u3Steered, errR2], {
+      attemptId: "run-2",
+      startedAt: "2026-12-10T15:53:06Z",
+    }),
+  ).toEqual({
+    activityLineId: "msg-u2",
+    prompt: "以及这个怎么让虎虎用呢",
+    hasImages: false,
+    sourceAttemptId: "run-2",
+  });
 });

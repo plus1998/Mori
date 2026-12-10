@@ -4426,7 +4426,9 @@ app
         appendConversationRuntimeEvent: (event) => conversationStore.appendConversationRuntimeEvent(event),
         scheduleProjectionUpdated: (threadId) => scheduleThreadRunProjectionUpdated(threadId),
         emitThreadEvent: (threadId, type, message) => emitThreadEvent(threadId, type, message, "system"),
-        resolveCurrentRunAttemptId: (threadId) => resolveCurrentRunAttemptId(threadId),
+        // Config drift and pre-run cache audits between turns do not belong to the
+        // previous completed attempt; hit-drop calls pass their billed runAttemptId explicitly.
+        resolveCurrentRunAttemptId: (threadId) => agentLifecycle.currentRunAttemptId(threadId),
         writeStderr: (message) => process.stderr.write(message),
       },
       threadPromptCacheEpisodeMonitor,

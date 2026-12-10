@@ -59,8 +59,41 @@ import {
 import { conversationV2EventHash } from "./conversation-v2-event-integrity";
 import { logEcoDiag } from "./eco-diag-log";
 import { collectPromptImageContentRefs, isPromptImageContentRef } from "./prompt-image-file-store";
-import type { ThreadRunEvent } from "../shared/thread-run-events";
+import type { ThreadRunEvent, ThreadRunEventType } from "../shared/thread-run-events";
 import type { ConversationForkHistory } from "./conversation-fork-history";
+
+const FORK_BOUNDARY_NON_WORK_EVENT_TYPES = new Set<ThreadRunEventType>([
+  "thread.status",
+  "agent.started",
+  "agent.stopped",
+  "agent.abandoned",
+  "context.compaction.started",
+  "context.compaction.completed",
+  "context.compaction.failed",
+  "context.compaction.suspended",
+  "context.cache_config_drift",
+  "context.cache_invalidated",
+  "billing.cache_hit_dropped",
+  "diagnostic",
+]);
+
+const FORK_BOUNDARY_TERMINAL_RUN_EVENT_TYPES = new Set<ThreadRunEventType>([
+  "request.completed",
+  "request.failed",
+  "request.cancelled",
+  "run.attempt.completed",
+  "run.attempt.failed",
+  "run.attempt.cancelled",
+]);
+
+function isMainProviderWorkSource(source: ThreadRunEvent): boolean {
+  return (
+    source.role !== "user" &&
+    source.scope !== "agent" &&
+    Boolean(source.runAttemptId) &&
+    !FORK_BOUNDARY_NON_WORK_EVENT_TYPES.has(source.eventType)
+  );
+}
 
 const META_KEY = "conversation_v2_store_epoch";
 const STORAGE_MODE_KEY = "conversation_v2_storage_mode";
@@ -3757,15 +3790,35 @@ export class ConversationV2Store {
           source.role !== "user" && source.runAttemptId ? [source.runAttemptId] : [],
         ),
       );
-      // A continuation's user receipt can still carry the previous (completed) run id.
-      // Only actual provider work crossing the boundary proves a mid-run selection.
+      const providerWorkRunIds = new Set(
+        keptSources.flatMap((source) =>
+          isMainProviderWorkSource(source) && source.runAttemptId ? [source.runAttemptId] : [],
+        ),
+      );
+      const terminatedWorkRunIds = new Set(
+        keptSources.flatMap((source) =>
+          isMainProviderWorkSource(source) &&
+          source.runAttemptId &&
+          FORK_BOUNDARY_TERMINAL_RUN_EVENT_TYPES.has(source.eventType)
+            ? [source.runAttemptId]
+            : [],
+        ),
+      );
+      // A continuation's user receipt, cross-turn subagent lifecycle rows (rewritten to
+      // the agent's original run by ConversationV2RuntimeWriter), local diagnostics/cache
+      // notices, and background tool completions from an already-terminated run do not
+      // prove a mid-run selection.
       if (
         sources.some(
           (source) =>
             source.sequence >= cutoff &&
-            source.role !== "user" &&
+            isMainProviderWorkSource(source) &&
             source.runAttemptId &&
-            runIds.has(source.runAttemptId),
+            providerWorkRunIds.has(source.runAttemptId) &&
+            !(
+              (source.eventType === "tool.completed" || source.eventType === "tool.failed") &&
+              terminatedWorkRunIds.has(source.runAttemptId)
+            ),
         )
       )
         throw new Error("该消息在同一执行轮中追加，无法在完整轮次边界之前分叉。");
