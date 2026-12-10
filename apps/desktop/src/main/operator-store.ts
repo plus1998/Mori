@@ -1853,6 +1853,12 @@ export class OperatorStore {
     return { inserted: info.changes > 0, record: this.mapInboundRow(row) };
   }
 
+  hasInboundEvent(channelId: string, platformEventId: string): boolean {
+    return Boolean(this.db
+      .prepare("SELECT 1 FROM im_inbound_events WHERE channel_id = ? AND platform_event_id = ?")
+      .get(channelId, platformEventId));
+  }
+
   listRecentInboundEvents(limit = 50): InboundEventRecord[] {
     const rows = this.db
       .prepare("SELECT * FROM im_inbound_events ORDER BY received_at DESC LIMIT ?")

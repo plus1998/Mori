@@ -35,6 +35,12 @@ class FakeFeishuAdapter implements IMChannelAdapter {
   started = false;
   sentTexts: Array<{ address: ChannelAddress; text: string }> = [];
   reactions: Array<{ messageId: string; emoji: string }> = [];
+  cardReads: string[] = [];
+
+  async readInboundCardText(messageId: string): Promise<string> {
+    this.cardReads.push(messageId);
+    return "飞书卡片正文";
+  }
   chatsToReturn: ChannelChatSummary[] = [
     { chatId: "oc_test_group_1", name: "Mori 测试群", isExternal: false, memberCount: 3 },
     { chatId: "oc_prod_group_999", name: "客户生产群", isExternal: true, memberCount: 42 },
@@ -211,7 +217,8 @@ describe("OperatorHost", () => {
             threadKey: "om_prod_1",
           },
           mentionedBot: true,
-          text: "生产群不要乱回",
+          text: "",
+          rawMeta: { messageType: "interactive" },
         }),
       );
 
@@ -225,13 +232,17 @@ describe("OperatorHost", () => {
       );
 
       // 3. Message from allowlisted group WITH @mention -> accepted (observe_only -> batch ignored, no outbound)
-      await fakeAdapter!.handlers!.onMessage(
-        makeInbound({
-          platformEventId: "ev_test_ok",
-          mentionedBot: true,
-          text: "@Mori 测试一下白名单采集",
-        }),
-      );
+      const allowedCard = makeInbound({
+        platformEventId: "ev_test_ok",
+        mentionedBot: true,
+        text: "",
+        rawMeta: { messageType: "interactive" },
+      });
+      await Promise.all([
+        fakeAdapter!.handlers!.onMessage(allowedCard),
+        fakeAdapter!.handlers!.onMessage(allowedCard),
+      ]);
+      await fakeAdapter!.handlers!.onMessage(allowedCard);
 
       // 4. Direct message from non-owner -> ignored_dm_not_allowed
       await fakeAdapter!.handlers!.onMessage(
@@ -277,6 +288,8 @@ describe("OperatorHost", () => {
       expect(byEvent.get("ev_prod_1")?.batchId).toBeUndefined();
       expect(byEvent.get("ev_test_nomention")?.ingestStatus).toBe("ignored_no_mention");
       expect(byEvent.get("ev_test_ok")?.ingestStatus).toBe("accepted");
+      expect(byEvent.get("ev_test_ok")?.textContent).toBe("飞书卡片正文");
+      expect(fakeAdapter!.cardReads).toEqual([allowedCard.platformMessageId]);
       expect(byEvent.get("ev_dm_stranger")?.ingestStatus).toBe("ignored_dm_not_allowed");
       expect(byEvent.get("ev_dm_owner")?.ingestStatus).toBe("accepted");
 

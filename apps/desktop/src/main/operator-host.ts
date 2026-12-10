@@ -319,6 +319,7 @@ export class OperatorHost {
   private readonly ipcChannels: string[] = [];
   private cachedDispatchAccounts: OperatorDispatchAccountOption[] = [];
   private readonly deliveredJobIds = new Set<string>();
+  private readonly readingInboundCards = new Set<string>();
   private readonly pendingReflectionTasks = new Set<Promise<void>>();
   private readonly chatNameCache = new Map<string, { name: string; fetchedAt: number }>();
   private readonly chatNameChannelFetchedAt = new Map<string, number>();
@@ -3343,6 +3344,34 @@ export class OperatorHost {
       });
       this.notifyChanged();
       return;
+    }
+
+    if (isFeishu && message.rawMeta?.messageType === "interactive") {
+      const eventKey = JSON.stringify([message.channelId, message.platformEventId]);
+      if (
+        this.readingInboundCards.has(eventKey) ||
+        this.store.hasInboundEvent(message.channelId, message.platformEventId)
+      ) return;
+
+      this.readingInboundCards.add(eventKey);
+      try {
+        const adapter = this.registry.get(message.channelId);
+        if (!adapter?.readInboundCardText) throw new Error("飞书通道无法读取卡片内容");
+        const text = await adapter.readInboundCardText(message.platformMessageId);
+        message = { ...message, text };
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        message = {
+          ...message,
+          attachments: [...message.attachments, {
+            kind: "unsupported",
+            unsupportedReason: `读取飞书卡片失败：${reason}`,
+          }],
+        };
+      } finally {
+        this.readingInboundCards.delete(eventKey);
+      }
+      if (this.closed) return;
     }
 
     const observeOnly =

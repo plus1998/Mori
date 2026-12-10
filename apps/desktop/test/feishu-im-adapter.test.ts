@@ -2,11 +2,40 @@ import { describe, expect, test } from "bun:test";
 import {
   buildFeishuCardJson,
   createRedactedFeishuLogger,
+  parseFeishuCardText,
   parseFeishuMessageContent,
   redactFeishuLogValue,
 } from "../src/main/feishu-im-adapter";
 
 describe("feishu-im-adapter utilities", () => {
+  test("extracts card 1.0 and 2.0 text in display order", () => {
+    const header = { title: { tag: "plain_text", content: "退群报告" } };
+    expect(parseFeishuCardText(JSON.stringify({
+      header,
+      elements: [{ tag: "div", text: { tag: "lark_md", content: "跟进记录" } }],
+    }))).toBe("退群报告\n\n跟进记录");
+    expect(parseFeishuCardText(JSON.stringify({
+      schema: "2.0",
+      header,
+      body: {
+        elements: [{
+          tag: "collapsible_panel",
+          header: { title: { tag: "plain_text", content: "详情" } },
+          elements: [{ tag: "markdown", content: "**跟进记录**" }],
+        }, {
+          tag: "button",
+          text: { tag: "plain_text", content: "查看详情" },
+          behaviors: [{ type: "open_url", default_url: "https://example.com/detail" }],
+          value: { tag: "plain_text", content: "回调参数" },
+        }],
+      },
+    }))).toBe("退群报告\n\n详情\n\n**跟进记录**\n\n查看详情\n\nhttps://example.com/detail");
+
+    expect(() => parseFeishuCardText(JSON.stringify({
+      title: "退群报告",
+      elements: [[{ tag: "text", text: "请升级至最新版本客户端，以查看内容" }]],
+    }))).toThrow("缺少原始内容");
+  });
   test("redacts plaintext app_secret and bearer tokens from Axios-like error objects and strings", () => {
     const secret = "super-secret-feishu-key-987654";
     const fakeAxiosError = Object.assign(new Error(`Request failed with app_secret=${secret}`), {

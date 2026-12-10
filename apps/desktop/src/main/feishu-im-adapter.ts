@@ -313,6 +313,59 @@ export function parseFeishuMessageContent(
   };
 }
 
+export function parseFeishuCardText(rawContent: string): string {
+  let content: unknown;
+  try {
+    content = JSON.parse(rawContent);
+  } catch {
+    throw new Error("飞书返回的卡片内容不是有效的 JSON");
+  }
+  if (!content || typeof content !== "object" || Array.isArray(content)) {
+    throw new Error("飞书返回的卡片结构无法识别");
+  }
+  const card = content as Record<string, unknown>;
+  if (Array.isArray(card.elements) && card.elements.some(Array.isArray)) {
+    throw new Error("飞书返回了简化卡片，缺少原始内容");
+  }
+
+  const lines: string[] = [];
+  const append = (value: unknown): void => {
+    if (typeof value === "string" && value.trim()) lines.push(value.trim());
+  };
+  const visit = (value: unknown): void => {
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item);
+      return;
+    }
+    if (!value || typeof value !== "object") return;
+    const node = value as Record<string, unknown>;
+    if (["markdown", "lark_md", "plain_text", "text"].includes(String(node.tag))) {
+      append(node.content ?? node.text);
+      return;
+    }
+    if (node.tag === "a" || node.tag === "button") {
+      append(node.text);
+      visit(node.text);
+      append(node.href ?? node.url);
+      if (Array.isArray(node.behaviors)) {
+        for (const behavior of node.behaviors) {
+          if (behavior?.type === "open_url") append(behavior.default_url);
+        }
+      }
+      return;
+    }
+
+    append(node.title);
+    for (const key of ["header", "title", "subtitle", "body", "text", "fields", "columns", "elements", "actions"]) {
+      visit(node[key]);
+    }
+  };
+  visit(card);
+
+  if (lines.length === 0) throw new Error("飞书卡片没有可解析的文本内容");
+  return lines.join("\n\n");
+}
+
 export function buildFeishuCardJson(spec: OutboundCardSpec): Record<string, unknown> {
   const elements: Array<Record<string, unknown>> = [
     { tag: "markdown", content: spec.markdownBody },
@@ -475,7 +528,10 @@ export class FeishuIMAdapter implements IMChannelAdapter {
           const id = m.id as Record<string, unknown> | undefined;
           return Boolean(this.botOpenId && id?.open_id === this.botOpenId);
         });
-        const parsed = parseFeishuMessageContent(messageType, rawContent);
+        // The receive event may only contain a client upgrade notice for a card.
+        const parsed = messageType === "interactive"
+          ? { text: "", attachments: [] }
+          : parseFeishuMessageContent(messageType, rawContent);
         let cleanedText = parsed.text;
         for (const m of mentions) {
           const key = typeof m.key === "string" ? m.key : "";
@@ -816,6 +872,25 @@ export class FeishuIMAdapter implements IMChannelAdapter {
         pageToken = res?.data?.has_more ? res?.data?.page_token : undefined;
       } while (pageToken && results.length < 200);
       return results;
+    } catch (error) {
+      throw new Error(formatFeishuApiError(error, [this.config.appSecret]));
+    }
+  }
+
+  async readInboundCardText(messageId: string): Promise<string> {
+    try {
+      const result = await this.client.im.v1.message.get({
+        path: { message_id: messageId },
+        params: { card_msg_content_type: "user_card_content" },
+      });
+      if (result.code !== undefined && result.code !== 0) {
+        throw new Error(`飞书接口错误 (${result.code})：${result.msg ?? "请求失败"}`);
+      }
+      const item = result.data?.items?.find(
+        (entry) => entry.message_id === messageId && entry.msg_type === "interactive",
+      );
+      if (!item?.body?.content) throw new Error("飞书未返回该消息的卡片内容");
+      return parseFeishuCardText(item.body.content);
     } catch (error) {
       throw new Error(formatFeishuApiError(error, [this.config.appSecret]));
     }
