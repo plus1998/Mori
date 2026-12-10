@@ -733,6 +733,7 @@ import { MoriNotificationUncertainError } from "../shared/mori-scheduled-action"
 import { buildAcpThreadRuntimeConfig, buildThreadRuntimeConfigFromDefaults } from "../shared/thread-runtime-config";
 import { DEFAULT_CORE_KIND } from "../shared/default-core-kind";
 import { connectCodexImageAccount, disposeCodexImageConnections } from "./codex-image-electron-transport";
+import { connectCodexImageCloakAccount } from "./codex-image-cloak-transport";
 import { ChatGptWebImageModelCatalogService } from "./chatgpt-web-image-model-catalog";
 import { ChatGptWebSessionError, parseChatGptWebSession, webAuthJson } from "./chatgpt-web-session";
 import { ChatGptWebAccountCredentials } from "./chatgpt-web-account-credentials";
@@ -740,9 +741,11 @@ import { CloakGeoResolver, parseElectronSystemHttpProxy } from "./cloakbrowser-g
 import { CloakBrowserManager } from "./cloakbrowser-manager";
 import {
   CloakBrowserRuntime,
+  hasChatGptWebSessionCookies,
   hasClaudeWebSessionCookies,
   hasGeminiWebSessionCookies,
   type CloakAccountLaunchContext,
+  type CloakCdpCookie,
   type CloakWebSessionObserver,
 } from "./cloakbrowser-runtime";
 import {
@@ -10451,29 +10454,81 @@ async function registerIpcHandlers(): Promise<void> {
     });
   });
   openaiAccountBrowser = accountBrowser;
+  const CHATGPT_WEB_COOKIE_URLS = ["https://chatgpt.com/"];
+  const chatGptSessionCookieSignature = (cookies: readonly CloakCdpCookie[]): string =>
+    cookies
+      .filter(cookie => /^__Secure-next-auth\.session-token(?:\.\d+)?$/u.test(cookie.name) && /^\.?chatgpt\.com$/u.test(cookie.domain ?? ""))
+      .map(cookie => `${cookie.name}=${cookie.value}`)
+      .sort()
+      .join(";");
+  const parseCloakChatGptWebSessionResult = (
+    result: { status: number; json: boolean; body: unknown },
+    email?: string,
+  ) => {
+    if (result.status !== 200) {
+      throw new ChatGptWebSessionError(
+        `ChatGPT Web 会话刷新失败（HTTP ${result.status}），请打开 CloakBrowser 检查登录或验证。`,
+        result.status === 401,
+        result.status === 401,
+      );
+    }
+    if (!result.json) {
+      throw new ChatGptWebSessionError("ChatGPT Web 会话接口返回了验证页面，请打开 CloakBrowser 完成验证。");
+    }
+    return { ...parseChatGptWebSession(result.body, email), engine: "cloakbrowser" as const };
+  };
+  const syncRunningCloakChatGptWebAuth = async (accountId: string): Promise<boolean> => {
+    const svc = await getOpenAIAccountService();
+    const account = await svc.getAccountDetails(accountId);
+    const hasSession = await cloakRuntime.syncRunningWebSessionFlag(
+      "codex",
+      accountId,
+      CHATGPT_WEB_COOKIE_URLS,
+      hasChatGptWebSessionCookies,
+    );
+    if (hasSession === undefined) return false;
+    if (!hasSession) {
+      if (account.webAuth?.engine === "cloakbrowser") {
+        svc.saveWebAuth(accountId, undefined);
+      }
+      return false;
+    }
+    const result = await cloakRuntime.fetchJsonFromRunningOrigin("codex", accountId, {
+      originUrl: "https://chatgpt.com/",
+      apiUrl: "https://chatgpt.com/api/auth/session",
+    });
+    if (!result) return false;
+    const auth = parseCloakChatGptWebSessionResult(result, account.email);
+    svc.saveWebAuth(accountId, auth);
+    return true;
+  };
   const webAccountCredentials = new ChatGptWebAccountCredentials({
     run: (id, action) => accountBrowser.run(id, action),
     getAccount: async id => (await getOpenAIAccountService()).getAccountDetails(id),
     readSession: async (id, email) => {
       if (cloakManager.getAccountEngine("codex", id) === "cloakbrowser") {
+        const svc = await getOpenAIAccountService();
+        const account = await svc.getAccountDetails(id);
+        const liveSession = await cloakRuntime.syncRunningWebSessionFlag(
+          "codex",
+          id,
+          CHATGPT_WEB_COOKIE_URLS,
+          hasChatGptWebSessionCookies,
+        );
+        const cachedSession = liveSession ?? cloakRuntime.getCachedWebSessionFlag("codex", id);
+        if (!account.webAuth && !account.webAuthError && account.authJson && cachedSession !== true) {
+          throw new ChatGptWebSessionError("请在 CloakBrowser 中完成 ChatGPT Web 登录。", true, true);
+        }
         const ctx = await resolveCloakLaunchContext("codex", id);
         const result = await cloakRuntime.fetchJsonInOrigin(ctx, {
           originUrl: "https://chatgpt.com/",
           apiUrl: "https://chatgpt.com/api/auth/session",
         });
-        if (result.status !== 200) {
-          throw new ChatGptWebSessionError(
-            `ChatGPT Web 会话刷新失败（HTTP ${result.status}），请打开 CloakBrowser 检查登录或验证。`,
-            result.status === 401,
-            result.status === 401,
-          );
-        }
-        if (!result.json) {
-          throw new ChatGptWebSessionError("ChatGPT Web 会话接口返回了验证页面，请打开 CloakBrowser 完成验证。");
-        }
-        return parseChatGptWebSession(result.body, email);
+        const auth = parseCloakChatGptWebSessionResult(result, email);
+        cloakRuntime.setCachedWebSessionFlag("codex", id, true);
+        return auth;
       }
-      return accountBrowser.readWebSession(id, email);
+      return { ...(await accountBrowser.readWebSession(id, email)), engine: "builtin" as const };
     },
     saveSession: async (id, auth, error) => (await getOpenAIAccountService()).saveWebAuth(id, auth, error),
     ensureCodex: async id => (await getOpenAIAccountService()).ensureAccountCredentials(id),
@@ -10482,11 +10537,59 @@ async function registerIpcHandlers(): Promise<void> {
     IPC_CHANNELS.openAIAccountsOpenChatGPT,
     async (payload: { accountId: string; engine?: AccountWebBrowserEngine }) => {
       const { accountId, engine } = payload;
+      let lastSyncedCookieSig = "";
+      let lastFailedCookieSig = "";
+      let lastFailureAt = 0;
       await openAccountWebWithEngine({
         provider: "codex",
         accountId,
         targetUrl: "https://chatgpt.com/",
         requestedEngine: engine,
+        observeWebSession: {
+          urls: CHATGPT_WEB_COOKIE_URLS,
+          checkCookies: hasChatGptWebSessionCookies,
+          onPoll: async (hasSession, cookies) => {
+            try {
+              const svc = await getOpenAIAccountService();
+              const account = await svc.getAccountDetails(accountId);
+              if (!hasSession) {
+                lastSyncedCookieSig = "";
+                lastFailedCookieSig = "";
+                if (account.webAuth?.engine === "cloakbrowser") {
+                  svc.saveWebAuth(accountId, undefined);
+                }
+                return;
+              }
+              const sig = chatGptSessionCookieSignature(cookies);
+              if (
+                account.webAuth?.engine === "cloakbrowser" &&
+                !account.webAuthError &&
+                account.webAuth.expiresAt > Date.now() + 60_000 &&
+                lastSyncedCookieSig === sig
+              ) {
+                return;
+              }
+              if (lastFailedCookieSig === sig && Date.now() - lastFailureAt < 15_000) {
+                return;
+              }
+              const result = await cloakRuntime.fetchJsonFromRunningOrigin("codex", accountId, {
+                originUrl: "https://chatgpt.com/",
+                apiUrl: "https://chatgpt.com/api/auth/session",
+              });
+              if (!result) return;
+              const auth = parseCloakChatGptWebSessionResult(result, account.email);
+              svc.saveWebAuth(accountId, auth);
+              lastSyncedCookieSig = sig;
+              lastFailedCookieSig = "";
+            } catch (error) {
+              if (!(error instanceof ChatGptWebSessionError && error.waitingForLogin)) {
+                lastFailedCookieSig = chatGptSessionCookieSignature(cookies);
+                lastFailureAt = Date.now();
+                logEcoDiag("openai-accounts.cloak-web-session-probe.failed", { error: errorMessage(error) });
+              }
+            }
+          },
+        },
         openBuiltin: () =>
           accountBrowser.open(accountId, "https://chatgpt.com/", async page => {
             await prepareAccountLoginBrowser(page);
@@ -10507,7 +10610,7 @@ async function registerIpcHandlers(): Promise<void> {
                     if (pending || page.isDestroyed()) continue;
                     const auth = await accountBrowser.readWebSession(accountId, account.email, contents);
                     if (!pending && !page.isDestroyed() && contents.getURL().startsWith("https://chatgpt.com/")) {
-                      svc.saveWebAuth(accountId, auth);
+                      svc.saveWebAuth(accountId, { ...auth, engine: "builtin" });
                     }
                   } catch (error) {
                     if (!pending && !page.isDestroyed()
@@ -10687,6 +10790,89 @@ async function registerIpcHandlers(): Promise<void> {
     if (payload.engine !== undefined && !isAccountWebBrowserEngine(payload.engine)) throw new Error("Codex 登录浏览器无效。");
     const svc = await getOpenAIAccountService();
     if (payload.mode === "web") {
+      const webEngine = payload.engine ?? cloakManager.getAccountEngine("codex", payload.accountId);
+      if (payload.engine) await cloakManager.setAccountEngine("codex", payload.accountId, webEngine);
+      if (webEngine === "cloakbrowser") {
+        const { accountId } = payload;
+        if (codexCloakLogins.has(accountId)) {
+          return { success: false, message: "该账号正在使用 CloakBrowser 登录，请完成登录或关闭浏览器窗口。" };
+        }
+        const cloakContext = await resolveCloakLaunchContext("codex", accountId);
+        const account = await svc.getAccountDetails(accountId);
+        const expiresAt = Date.now() + 10 * 60_000;
+        let done = false;
+        let checking = false;
+        let timer: ReturnType<typeof setInterval> | undefined;
+        let browser: { close: () => Promise<void> } | undefined;
+        const finish = (success: boolean, message: string, shouldCloseBrowser = false) => {
+          if (done) return;
+          done = true;
+          if (timer) clearInterval(timer);
+          codexCloakLogins.delete(accountId);
+          const closePromise = shouldCloseBrowser && browser
+            ? browser.close().catch(error => {
+                logEcoDiag("codex-web-login.cloak-close.failed", { error: errorMessage(error) });
+              })
+            : Promise.resolve();
+          void closePromise.finally(() => {
+            for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) {
+              win.webContents.send(IPC_CHANNELS.openAIAccountsWebLoginResult, { accountId, success, message });
+            }
+          });
+        };
+        const check = () => {
+          if (done || checking) return;
+          if (Date.now() >= expiresAt) {
+            finish(false, "Web 登录超时，请重试。", true);
+            return;
+          }
+          checking = true;
+          void (async () => {
+            const hasSession = await cloakRuntime.syncRunningWebSessionFlag(
+              "codex",
+              accountId,
+              CHATGPT_WEB_COOKIE_URLS,
+              hasChatGptWebSessionCookies,
+            );
+            if (!hasSession || done) return;
+            const result = await cloakRuntime.fetchJsonFromRunningOrigin("codex", accountId, {
+              originUrl: "https://chatgpt.com/",
+              apiUrl: "https://chatgpt.com/api/auth/session",
+            });
+            if (!result || done) return;
+            const auth = parseCloakChatGptWebSessionResult(result, account.email);
+            if (done) return;
+            svc.saveWebAuth(accountId, auth);
+            cloakRuntime.setCachedWebSessionFlag("codex", accountId, true);
+            finish(true, "Web 已登录，可用于 Web 生图。Codex 需单独授权。", true);
+          })().catch(error => {
+            if (!(error instanceof ChatGptWebSessionError && error.waitingForLogin)) {
+              finish(false, errorMessage(error));
+            }
+          }).finally(() => {
+            checking = false;
+          });
+        };
+        try {
+          browser = await cloakRuntime.openAuthorizationSession(cloakContext, "https://chatgpt.com/", {
+            onClosed: () => finish(false, "Web 登录已取消。"),
+            observeWebSession: {
+              urls: CHATGPT_WEB_COOKIE_URLS,
+              checkCookies: hasChatGptWebSessionCookies,
+            },
+          });
+          if (!done) {
+            codexCloakLogins.add(accountId);
+            timer = setInterval(check, 2_000);
+            timer.unref();
+            check();
+          }
+        } catch (error) {
+          finish(false, `打开 CloakBrowser 登录页面失败：${errorMessage(error)}`);
+          return { success: false, message: `打开 CloakBrowser 登录页面失败：${errorMessage(error)}` };
+        }
+        return { success: true, message: "Web 登录已在 CloakBrowser 打开", expiresAt };
+      }
       const page = await accountBrowser.createPage(payload.accountId, true);
       const account = await svc.getAccountDetails(payload.accountId);
       const contents = page.webContents;
@@ -10711,7 +10897,7 @@ async function registerIpcHandlers(): Promise<void> {
         checking = true;
         void accountBrowser.readWebSession(payload.accountId, account.email, contents).then(async auth => {
           if (done) return;
-          svc.saveWebAuth(payload.accountId, auth);
+          svc.saveWebAuth(payload.accountId, { ...auth, engine: "builtin" });
           finish(true, "Web 已登录，可用于 Web 生图。Codex 需单独授权。");
           await page.close();
         }, error => {
@@ -10774,7 +10960,14 @@ async function registerIpcHandlers(): Promise<void> {
         });
         codexCloakLogins.add(accountId);
         void result.then(async res => {
-          if (res.success) closeCodexTerminalAfterLogin(accountId);
+          if (res.success) {
+            closeCodexTerminalAfterLogin(accountId);
+            await syncRunningCloakChatGptWebAuth(accountId).catch(error => {
+              if (!(error instanceof ChatGptWebSessionError && error.waitingForLogin)) {
+                logEcoDiag("codex-oauth.cloak-web-sync.failed", { error: errorMessage(error) });
+              }
+            });
+          }
           try {
             await browser.close();
           } catch (error) {
@@ -10971,9 +11164,22 @@ async function registerIpcHandlers(): Promise<void> {
       saveImageQuota: async (id, authJson, quota) =>
         (await getOpenAIAccountService()).saveImageQuota(id, authJson, quota),
     },
-    async account => connectCodexImageAccount(account,
-      account.webAuth && account.authJson === webAuthJson(account.webAuth)
-        ? await accountBrowser.run(account.id, () => accountBrowser.getSession(account.id)) : undefined),
+    async account => {
+      const isWebAuth = Boolean(account.webAuth && account.authJson === webAuthJson(account.webAuth));
+      if (isWebAuth && (account.webAuth?.engine ?? "builtin") === "cloakbrowser") {
+        const launchContext = await resolveCloakLaunchContext("codex", account.id);
+        return connectCodexImageCloakAccount({
+          account,
+          launchContext,
+          runtime: cloakRuntime,
+          connectExternal: externalAccount => connectCodexImageAccount(externalAccount),
+        });
+      }
+      return connectCodexImageAccount(
+        account,
+        isWebAuth ? await accountBrowser.run(account.id, () => accountBrowser.getSession(account.id)) : undefined,
+      );
+    },
   );
   app.once("before-quit", () => {
     void disposeCodexImageConnections();

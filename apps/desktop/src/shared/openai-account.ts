@@ -116,6 +116,8 @@ export interface OpenAIAccountWebAuth {
   accountId: string;
   email?: string;
   expiresAt: number;
+  /** Browser engine that owns the ChatGPT Web session cookies for this token. */
+  engine?: import("./cloakbrowser").AccountWebBrowserEngine;
 }
 
 export function canUseOpenAIAccountWebCredentials(account: {

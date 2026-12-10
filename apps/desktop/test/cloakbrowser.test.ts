@@ -19,6 +19,7 @@ import {
   CloakBrowserRuntime,
   type SimpleCdpClient,
   classifyCloakBrowserStartupError,
+  hasChatGptWebSessionCookies,
   hasClaudeWebSessionCookies,
   hasGeminiWebSessionCookies,
 } from "../src/main/cloakbrowser-runtime";
@@ -563,6 +564,24 @@ describe("CloakBrowserRuntime", () => {
         { name: "sessionKey", value: "sk-ant-sid01-abc", domain: ".claude.ai", expires: past },
       ]),
     ).toBe(false);
+
+    expect(
+      hasChatGptWebSessionCookies([
+        { name: "__Secure-next-auth.session-token", value: "jwt-token", domain: ".chatgpt.com", expires: future },
+      ]),
+    ).toBe(true);
+    expect(
+      hasChatGptWebSessionCookies([
+        { name: "__Secure-next-auth.session-token.0", value: "chunk-0", domain: "chatgpt.com", expires: future },
+      ]),
+    ).toBe(true);
+    expect(
+      hasChatGptWebSessionCookies([
+        { name: "__Secure-next-auth.session-token", value: "", domain: ".chatgpt.com", expires: future },
+        { name: "__Secure-next-auth.session-token", value: "expired", domain: ".chatgpt.com", expires: past },
+        { name: "__Secure-next-auth.session-token", value: "wrong-host", domain: ".evilchatgpt.com", expires: future },
+      ]),
+    ).toBe(false);
   });
 
   test("observes and persists Gemini web session via running headed CDP without creating tabs", async () => {
@@ -715,5 +734,135 @@ describe("CloakBrowserRuntime", () => {
     // A clean runtime after profile deletion sees no persisted state.
     const cleanRuntime = new CloakBrowserRuntime({ userDataDir, manager });
     expect(cleanRuntime.getCachedWebSessionFlag("antigravity", ctx.accountId)).toBeUndefined();
+  });
+
+  test("openAccountCdpLease holds license queue until close() and fetchJsonFromRunningOrigin reuses open ChatGPT tab", async () => {
+    const userDataDir = await makeTempDir("mori-cloak-lease-ud-");
+    const homeDir = await makeTempDir("mori-cloak-lease-home-");
+    const fakeBin = path.join(homeDir, "chrome");
+    await fsp.writeFile(fakeBin, "bin");
+
+    const manager = new CloakBrowserManager({
+      userDataDir,
+      homeDir,
+      platform: "darwin",
+      arch: "arm64",
+      secretCodec: testCodec,
+      probeBinary: async () => ({ ok: true, version: "158.0.0.1" }),
+    });
+    await manager.setCustomBinaryPath(fakeBin);
+    await manager.setGlobalLicenseKey("cb_shared_key");
+
+    const events: string[] = [];
+    let createTargetCalls = 0;
+    const activeChildren: Array<EventEmitter & { exitCode: number | null; kill: () => boolean }> = [];
+
+    const fakeSpawn = ((_cmd: string, args: readonly string[]) => {
+      const headless = args.includes("--headless=new");
+      events.push(headless ? "spawn:headless" : "spawn:headed");
+      const child = new EventEmitter() as EventEmitter & {
+        stderr: PassThrough;
+        exitCode: number | null;
+        signalCode: NodeJS.Signals | null;
+        kill: () => boolean;
+      };
+      child.stderr = new PassThrough();
+      child.exitCode = null;
+      child.signalCode = null;
+      child.kill = () => {
+        if (child.exitCode === null) {
+          child.exitCode = 0;
+          events.push(headless ? "exit:headless" : "exit:headed");
+          queueMicrotask(() => child.emit("exit", 0, null));
+        }
+        return true;
+      };
+      activeChildren.push(child);
+      queueMicrotask(() => {
+        child.stderr.write(`DevTools listening on ws://127.0.0.1:${43000 + activeChildren.length}/devtools/browser/fake\n`);
+      });
+      return child;
+    }) as unknown as typeof import("node:child_process").spawn;
+
+    const fakeConnectCdp = async () => {
+      const targetChild = activeChildren[activeChildren.length - 1];
+      return {
+        send: async (method: string) => {
+          if (method === "Target.getTargets") {
+            return {
+              targetInfos: [
+                { targetId: "chatgpt-tab-1", type: "page", url: "https://chatgpt.com/c/abc" },
+              ],
+            };
+          }
+          if (method === "Target.createTarget") {
+            createTargetCalls += 1;
+            return { targetId: "temp-tab" };
+          }
+          if (method === "Target.attachToTarget") {
+            return { sessionId: "sess-1" };
+          }
+          if (method === "Runtime.evaluate") {
+            return {
+              result: {
+                value: {
+                  status: 200,
+                  contentType: "application/json",
+                  json: true,
+                  body: { accessToken: "web-tok" },
+                  finalUrl: "https://chatgpt.com/c/abc",
+                },
+              },
+            };
+          }
+          if (method === "Browser.close") {
+            targetChild?.kill();
+            return {};
+          }
+          return {};
+        },
+        on: () => () => {},
+        close: () => {},
+      } as unknown as SimpleCdpClient;
+    };
+
+    const runtime = new CloakBrowserRuntime({
+      userDataDir,
+      manager,
+      spawnProcess: fakeSpawn,
+      connectCdp: fakeConnectCdp,
+    });
+
+    const ctx1 = { provider: "codex" as const, accountId: "oa_1", accountName: "Codex 1", proxyMode: "direct" };
+    const ctx2 = { provider: "codex" as const, accountId: "oa_2", accountName: "Codex 2", proxyMode: "direct" };
+
+    // Hold lease1 while lease2 waits in the per-license-key queue
+    const lease1 = await runtime.openAccountCdpLease(ctx1);
+    expect(lease1.isHeaded).toBe(false);
+    let lease2Acquired = false;
+    const lease2Promise = runtime.openAccountCdpLease(ctx2).then((lease) => {
+      lease2Acquired = true;
+      return lease;
+    });
+    await new Promise((r) => setTimeout(r, 40));
+    expect(lease2Acquired).toBe(false);
+
+    await lease1.close();
+    const lease2 = await lease2Promise;
+    expect(lease2Acquired).toBe(true);
+    await lease2.close();
+    expect(events).toEqual(["spawn:headless", "exit:headless", "spawn:headless", "exit:headless"]);
+
+    // When a headed ChatGPT window is open, fetchJsonFromRunningOrigin reuses its tab without creating new ones
+    await runtime.openHeaded(ctx1, "https://chatgpt.com/");
+    const runningResult = await runtime.fetchJsonFromRunningOrigin("codex", "oa_1", {
+      originUrl: "https://chatgpt.com/",
+      apiUrl: "https://chatgpt.com/api/auth/session",
+    });
+    expect(runningResult?.status).toBe(200);
+    expect(runningResult?.body).toEqual({ accessToken: "web-tok" });
+    expect(createTargetCalls).toBe(0);
+
+    await runtime.closeAccount("codex", "oa_1");
   });
 });

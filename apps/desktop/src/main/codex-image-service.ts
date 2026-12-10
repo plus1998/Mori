@@ -18,8 +18,9 @@ export interface CodexImageAccountPort {
 }
 
 export interface CodexImageConnection {
+  userAgent?: string;
   fetch(path: string, init: RequestInit): Promise<Response>;
-  close(): void;
+  close(): void | Promise<void>;
 }
 
 export type CodexImageConnect = (account: OpenAIAccountDetails) => Promise<CodexImageConnection>;
@@ -53,11 +54,12 @@ function credentials(account: OpenAIAccountDetails, allowExpired = false): { tok
   return { token, plan: claims["https://api.openai.com/auth"]?.chatgpt_plan_type ?? account.quota?.planType };
 }
 
-function headers(token: string, path: string): Record<string, string> {
+function headers(token: string, path: string, userAgent?: string): Record<string, string> {
   return {
     Authorization: `Bearer ${token}`,
     "Content-Type": "application/json",
     "User-Agent":
+      userAgent ||
       "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0",
     Origin: "https://chatgpt.com",
     Referer: "https://chatgpt.com/",
@@ -105,12 +107,12 @@ export class CodexImageService {
     try {
       const response = await connection.fetch(CHATGPT_WEB_IMAGE_MODELS_PATH, {
         signal,
-        headers: headers(token, CHATGPT_WEB_IMAGE_MODELS_PATH),
+        headers: headers(token, CHATGPT_WEB_IMAGE_MODELS_PATH, connection.userAgent),
       });
       if (!response.ok) throw new Error(`Web 生图模型列表获取失败（HTTP ${response.status}）。`);
       return await response.json();
     } finally {
-      connection.close();
+      await connection.close();
     }
   }
 
@@ -125,7 +127,7 @@ export class CodexImageService {
       const path = "/backend-api/conversation/init";
       const response = await connection.fetch(path, {
         method: "POST",
-        headers: headers(token, path),
+        headers: headers(token, path, connection.userAgent),
         signal: AbortSignal.timeout(30_000),
         body: JSON.stringify({
           gizmo_id: null,
@@ -162,7 +164,7 @@ export class CodexImageService {
         error: error instanceof Error ? error.message : String(error),
       };
     } finally {
-      connection?.close();
+      await connection?.close();
     }
     await this.accounts.saveImageQuota(id, account.authJson, quota);
     return quota;
@@ -200,6 +202,7 @@ export class CodexImageService {
         const account = await this.nextAccount(route);
         const identity = { id: account.id, name: account.name, ...(account.email ? { email: account.email } : {}) };
         options.onAccountSelected?.(identity);
+        let generatedWeb = false;
         const connection = await this.connect(account);
         try {
           const { token } = credentials(account);
@@ -207,7 +210,7 @@ export class CodexImageService {
             result.push({
               ...await generateChatGptWebImage(
                 connection,
-                headers(token, "/"),
+                headers(token, "/", connection.userAgent),
                 input,
                 requestSignal,
                 chatModel,
@@ -215,51 +218,51 @@ export class CodexImageService {
               ),
               account: identity,
             });
-            await this.queryQuota(account.id);
-            continue;
+            generatedWeb = true;
+          } else {
+            const path = "/backend-api/codex/responses";
+            const response = await connection.fetch(path, {
+              method: "POST",
+              headers: headers(token, path, connection.userAgent),
+              signal: requestSignal,
+              body: JSON.stringify({
+                model: chatModel,
+                instructions:
+                  "Use the image_generation tool to create exactly one image for the user's request. Return the generated image result.",
+                store: false,
+                stream: true,
+                input: [
+                  {
+                    role: "user",
+                    content: [
+                      { type: "input_text", text: input.prompt },
+                      ...images.map((image) => ({
+                        type: "input_image",
+                        image_url: `data:${image.mimeType};base64,${image.bytes.toString("base64")}`,
+                      })),
+                    ],
+                  },
+                ],
+                tools: [
+                  {
+                    type: "image_generation",
+                    model: imageModel,
+                    action: images.length ? "edit" : "generate",
+                    size: input.size ?? "1024x1024",
+                    quality: input.quality ?? "auto",
+                    output_format: "png",
+                  },
+                ],
+                tool_choice: { type: "image_generation" },
+              }),
+            });
+            await requireOk(response);
+            result.push({
+              account: identity,
+              bytes: await readCodexImageResponse(response, requestSignal),
+              mimeType: "image/png",
+            });
           }
-          const path = "/backend-api/codex/responses";
-          const response = await connection.fetch(path, {
-            method: "POST",
-            headers: headers(token, path),
-            signal: requestSignal,
-            body: JSON.stringify({
-              model: chatModel,
-              instructions:
-                "Use the image_generation tool to create exactly one image for the user's request. Return the generated image result.",
-              store: false,
-              stream: true,
-              input: [
-                {
-                  role: "user",
-                  content: [
-                    { type: "input_text", text: input.prompt },
-                    ...images.map((image) => ({
-                      type: "input_image",
-                      image_url: `data:${image.mimeType};base64,${image.bytes.toString("base64")}`,
-                    })),
-                  ],
-                },
-              ],
-              tools: [
-                {
-                  type: "image_generation",
-                  model: imageModel,
-                  action: images.length ? "edit" : "generate",
-                  size: input.size ?? "1024x1024",
-                  quality: input.quality ?? "auto",
-                  output_format: "png",
-                },
-              ],
-              tool_choice: { type: "image_generation" },
-            }),
-          });
-          await requireOk(response);
-          result.push({
-            account: identity,
-            bytes: await readCodexImageResponse(response, requestSignal),
-            mimeType: "image/png",
-          });
         } catch (error) {
           if (error instanceof ImageGenerationError)
             throw new ImageGenerationError(
@@ -270,7 +273,10 @@ export class CodexImageService {
             );
           throw error;
         } finally {
-          connection.close();
+          await connection.close();
+        }
+        if (generatedWeb) {
+          await this.queryQuota(account.id);
         }
       }
       return result;
