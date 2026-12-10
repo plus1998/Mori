@@ -244,32 +244,42 @@ function MoriAppearanceSettings({
   );
 }
 
+export type MoriAssistantSettingsTab =
+  | "conversation"
+  | "appearance"
+  | "preferences"
+  | "desktop"
+  | "mcp"
+  | "skills"
+  | "vault"
+  | "browser"
+  | "wechat"
+  | "feishu";
+
 export function MoriAssistantSettingsPanel({
   onDone,
   onOpenComputerUse,
   onOpenMcp,
+  initialTab,
+  tabRequestNonce,
 }: {
-  onDone?: () => void;
-  onOpenComputerUse?: () => void;
-  onOpenMcp?: () => void;
+  onDone?: (() => void) | undefined;
+  onOpenComputerUse?: (() => void) | undefined;
+  onOpenMcp?: (() => void) | undefined;
+  initialTab?: MoriAssistantSettingsTab | undefined;
+  tabRequestNonce?: number | undefined;
 }) {
   const { t } = useTranslation();
   const { conflicts: shortcutConflicts } = useKeyboardShortcuts();
   const { snapshot, error, setError, refresh } = useAssistant();
   const [settings, setSettings] = useState<MoriAssistantSettings>();
-  const [tab, setTab] = useState<
-    | "conversation"
-    | "appearance"
-    | "preferences"
-    | "desktop"
-    | "mcp"
-    | "skills"
-    | "vault"
-    | "browser"
-    | "wechat"
-    | "feishu"
-  >("conversation");
+  const [tab, setTab] = useState<MoriAssistantSettingsTab>(initialTab ?? "conversation");
   const [operatorFeishuActivated, setOperatorFeishuActivated] = useState(false);
+  useEffect(() => {
+    if (initialTab) {
+      setTab(initialTab);
+    }
+  }, [initialTab, tabRequestNonce]);
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
   // The Feishu tab keeps its own form state; the shared save bar drives it through this handle.
@@ -1165,6 +1175,9 @@ export function MoriAssistantPanel({
   layout = FLOATING_WINDOW_LAYOUT,
   cardsTarget = null,
   onSettings,
+  onOpenFeishuSettings,
+  onOpenModelProviders,
+  settingsOpen = false,
   cardsControl = null,
   browserFullscreen = false,
   onBrowserEnabledChange,
@@ -1173,6 +1186,9 @@ export function MoriAssistantPanel({
   layout?: ConversationWorkspaceLayoutOptions;
   cardsTarget?: HTMLElement | null;
   onSettings?: () => void;
+  onOpenFeishuSettings?: () => void;
+  onOpenModelProviders?: () => void;
+  settingsOpen?: boolean;
   cardsControl?: ReactNode;
   browserFullscreen?: boolean;
   onBrowserEnabledChange?: (enabled: boolean) => void;
@@ -2685,7 +2701,13 @@ export function MoriAssistantPanel({
         {operatorConsoleOpen ? (
           <ConversationChatShell style={{ maxWidth: "none", width: "100%", paddingInline: 0 }}>
             <div className="codex-feed-stack" style={{ height: "100%", minHeight: 0, width: "100%" }}>
-              <MoriOperatorInspector onOpenFeishuSettings={openSettings} />
+              <MoriOperatorInspector
+                assistantSnapshot={snapshot}
+                onRefreshAssistant={refresh}
+                onOpenFeishuSettings={onOpenFeishuSettings ?? openSettings}
+                onOpenModelProviders={onOpenModelProviders}
+                settingsOpen={settingsOpen}
+              />
             </div>
           </ConversationChatShell>
         ) : (

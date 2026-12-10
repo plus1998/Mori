@@ -6,6 +6,7 @@ import {
   Brain,
   CircleHelp,
   ClipboardCheck,
+  Compass,
   Crown,
   FolderGit2,
   Info,
@@ -43,6 +44,11 @@ import {
   type PrincipalRecord,
   type PrincipalRole,
 } from "../shared/im-operator";
+import type { MoriAssistantSnapshot } from "../shared/mori-assistant";
+import {
+  evaluateOperatorSetupReadiness,
+  type OperatorSetupStepId,
+} from "../shared/operator-setup-readiness";
 import { AppMessage, useAppMessage } from "./AppMessage";
 import {
   SettingsButton,
@@ -57,6 +63,7 @@ import { MoriOperatorKnowledgeTab } from "./MoriOperatorKnowledgeTab";
 import { MoriOperatorMemoryTab } from "./MoriOperatorMemoryTab";
 import { MoriOperatorOnboarding } from "./MoriOperatorOnboarding";
 import { MoriOperatorPolicyTab, TriageRunWhiteboxCard } from "./MoriOperatorPolicyTab";
+import { MoriOperatorSetupWizard } from "./MoriOperatorSetupWizard";
 
 type InspectorTab = "messages" | "approvals" | "memory" | "knowledge" | "policy" | "projects" | "members";
 // Derived from the enum rather than restated, so a new ingest status stays filterable.
@@ -386,14 +393,51 @@ function splitCommaList(value: string): string[] {
   ];
 }
 
-export function MoriOperatorInspector({ onOpenFeishuSettings }: { onOpenFeishuSettings?: () => void }) {
+const FEISHU_STATUS_LABELS: Record<string, string> = {
+  connected: "已连接",
+  connecting: "连接中…",
+  reconnecting: "重连中…",
+  disconnected: "未连接",
+  error: "连接异常",
+};
+
+export function MoriOperatorInspector({
+  assistantSnapshot,
+  onRefreshAssistant,
+  onOpenFeishuSettings,
+  onOpenModelProviders,
+  settingsOpen = false,
+}: {
+  assistantSnapshot?: MoriAssistantSnapshot | undefined;
+  onRefreshAssistant?: (() => Promise<void>) | undefined;
+  onOpenFeishuSettings?: (() => void) | undefined;
+  onOpenModelProviders?: (() => void) | undefined;
+  settingsOpen?: boolean | undefined;
+}) {
   const [tab, setTab] = useState<InspectorTab>("messages");
   const [snapshot, setSnapshot] = useState<OperatorSnapshot>();
+  const [localAssistantSnapshot, setLocalAssistantSnapshot] = useState<MoriAssistantSnapshot>();
   const [loading, setLoading] = useState(false);
   const [activationBusy, setActivationBusy] = useState(false);
   const [confirmDeactivate, setConfirmDeactivate] = useState(false);
+  const [wizardOpen, setWizardOpen] = useState(false);
+  const [wizardInitialStep, setWizardInitialStep] = useState<OperatorSetupStepId | undefined>(
+    undefined,
+  );
   const [error, setError] = useState("");
   const { state: appMessage, dismiss: dismissAppMessage, showSuccess } = useAppMessage();
+
+  const effectiveAssistantSnapshot = assistantSnapshot ?? localAssistantSnapshot;
+
+  const loadLocalAssistant = useCallback(async () => {
+    if (assistantSnapshot !== undefined) return;
+    try {
+      const next = await desktopApi().moriAssistantSnapshot(undefined, false);
+      setLocalAssistantSnapshot(next);
+    } catch {
+      // Surface operator snapshot errors separately; assistant snapshot retries on refresh.
+    }
+  }, [assistantSnapshot]);
 
   // Tab 1: Messages & Trace
   const [eventFilter, setEventFilter] = useState<EventFilter>("all");
@@ -434,13 +478,39 @@ export function MoriOperatorInspector({ onOpenFeishuSettings }: { onOpenFeishuSe
     }
   }, []);
 
+  const reloadAll = useCallback(async () => {
+    await Promise.all([
+      loadSnapshot(),
+      onRefreshAssistant ? onRefreshAssistant() : loadLocalAssistant(),
+    ]);
+  }, [loadSnapshot, onRefreshAssistant, loadLocalAssistant]);
+
   useEffect(() => {
     void loadSnapshot();
-    const off = desktopApi().onMoriOperatorChanged(() => {
+    void loadLocalAssistant();
+    const offOperator = desktopApi().onMoriOperatorChanged(() => {
       void loadSnapshot();
     });
-    return off;
-  }, [loadSnapshot]);
+    const offAssistant =
+      assistantSnapshot === undefined
+        ? desktopApi().onMoriAssistantChanged(() => {
+            void loadLocalAssistant();
+          })
+        : undefined;
+    return () => {
+      offOperator();
+      offAssistant?.();
+    };
+  }, [loadSnapshot, loadLocalAssistant, assistantSnapshot]);
+
+  // Reload both snapshots immediately after user returns from the Settings overlay (e.g. adding a model provider).
+  const prevSettingsOpenRef = useRef(settingsOpen);
+  useEffect(() => {
+    if (prevSettingsOpenRef.current && !settingsOpen) {
+      void reloadAll();
+    }
+    prevSettingsOpenRef.current = settingsOpen;
+  }, [settingsOpen, reloadAll]);
 
   const loadTrace = useCallback(async (batchId: string) => {
     setSelectedBatchId(batchId);
@@ -684,8 +754,10 @@ export function MoriOperatorInspector({ onOpenFeishuSettings }: { onOpenFeishuSe
         enabled: true,
         enabledPlatforms: platforms,
       });
-      await loadSnapshot();
-      showSuccess("接线员功能已开通（飞书）。可点击右上角「配置飞书与白名单」完成应用接入。");
+      await reloadAll();
+      setWizardInitialStep("models");
+      setWizardOpen(true);
+      showSuccess("接线员功能已开通，已为你打开快速引导。");
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -720,6 +792,16 @@ export function MoriOperatorInspector({ onOpenFeishuSettings }: { onOpenFeishuSe
     const pendingCards = (snapshot.requestCards ?? []).filter((c) => c.status === "pending_owner").length;
     return pendingCards + (snapshot.pendingDraftJobs ?? []).length;
   }, [snapshot]);
+
+  const readiness = useMemo(
+    () => (snapshot ? evaluateOperatorSetupReadiness(snapshot, effectiveAssistantSnapshot) : undefined),
+    [snapshot, effectiveAssistantSnapshot],
+  );
+
+  const openWizard = (stepId?: OperatorSetupStepId) => {
+    setWizardInitialStep(stepId ?? readiness?.firstIncompleteStepId ?? "models");
+    setWizardOpen(true);
+  };
 
   const tabs: Array<{ id: InspectorTab; label: string; icon: typeof Activity; badge?: number | undefined }> =
     [
@@ -764,6 +846,22 @@ export function MoriOperatorInspector({ onOpenFeishuSettings }: { onOpenFeishuSe
 
   if (!isActivated) {
     return <MoriOperatorOnboarding busy={activationBusy} error={error} onActivate={handleActivateOperator} />;
+  }
+
+  if (wizardOpen && readiness) {
+    return (
+      <div className="mori-operator-inspector" style={{ flex: "1 1 auto", width: "100%", height: "100%", minHeight: 0, overflow: "hidden" }}>
+        <MoriOperatorSetupWizard
+          operatorSnapshot={snapshot}
+          assistantSnapshot={effectiveAssistantSnapshot}
+          readiness={readiness}
+          initialStep={wizardInitialStep}
+          onReloadAll={reloadAll}
+          onClose={() => setWizardOpen(false)}
+          onOpenModelProviders={onOpenModelProviders}
+        />
+      </div>
+    );
   }
 
   return (
@@ -816,20 +914,32 @@ export function MoriOperatorInspector({ onOpenFeishuSettings }: { onOpenFeishuSe
           })}
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           <span className={`mori-status-pill ${feishuChannel?.status === "connected" ? "is-ready" : ""}`}>
-            飞书：{feishuChannel ? feishuChannel.status : "未配置"}
+            飞书：{feishuChannel ? (FEISHU_STATUS_LABELS[feishuChannel.status] ?? feishuChannel.status) : "未配置"}
           </span>
+          <SettingsButton
+            variant={readiness?.hasBlockingIssues ? "primary" : "secondary"}
+            type="button"
+            onClick={() => openWizard()}
+          >
+            <Compass size={14} />
+            <span>
+              {readiness?.hasBlockingIssues
+                ? `快速引导 (${readiness.requiredDoneCount}/${readiness.requiredTotalCount})`
+                : "快速引导"}
+            </span>
+          </SettingsButton>
           {onOpenFeishuSettings ? (
-            <SettingsButton variant="secondary" type="button" onClick={onOpenFeishuSettings}>
-              配置飞书与白名单
+            <SettingsButton variant="ghost" type="button" onClick={onOpenFeishuSettings}>
+              飞书设置
             </SettingsButton>
           ) : null}
           <SettingsButton
             variant="ghost"
             type="button"
             disabled={loading}
-            onClick={() => void loadSnapshot()}
+            onClick={() => void reloadAll()}
           >
             {loading ? <LoaderCircle size={14} className="spinning" /> : <RefreshCw size={14} />}
             <span>刷新</span>
@@ -867,6 +977,47 @@ export function MoriOperatorInspector({ onOpenFeishuSettings }: { onOpenFeishuSe
           )}
         </div>
       </div>
+
+      {readiness && (readiness.hasBlockingIssues || readiness.hasRecommendedIssues) ? (
+        <div
+          className="mori-op-setup-banner"
+          data-tone={readiness.hasBlockingIssues ? "fail" : "block"}
+        >
+          <div className="mori-op-setup-banner-copy">
+            <div className="mori-op-setup-banner-head">
+              <AlertTriangle size={15} style={{ flexShrink: 0 }} />
+              <strong>
+                {readiness.hasBlockingIssues
+                  ? `还有 ${readiness.blockingItems.length} 项必配设置未完成（${readiness.requiredDoneCount}/${readiness.requiredTotalCount}）`
+                  : `基础已连通，还有 ${readiness.recommendedItems.length} 项建议完善`}
+              </strong>
+            </div>
+            <div className="mori-op-setup-banner-items">
+              {[...readiness.blockingItems, ...readiness.recommendedItems].slice(0, 3).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className="mori-op-setup-banner-chip"
+                  data-tone={item.status === "blocked" ? "fail" : "block"}
+                  onClick={() => openWizard(item.stepId)}
+                  title={item.detail}
+                >
+                  <span>{item.title}</span>
+                  <small>· {item.status === "blocked" ? "缺口" : "提示"}</small>
+                </button>
+              ))}
+            </div>
+          </div>
+          <SettingsButton
+            variant={readiness.hasBlockingIssues ? "primary" : "secondary"}
+            type="button"
+            onClick={() => openWizard(readiness.firstIncompleteStepId)}
+          >
+            <Compass size={14} />
+            <span>继续快速引导</span>
+          </SettingsButton>
+        </div>
+      ) : null}
 
       {error ? (
         <p role="alert" className="mori-error" style={{ margin: 0 }}>
@@ -912,8 +1063,9 @@ export function MoriOperatorInspector({ onOpenFeishuSettings }: { onOpenFeishuSe
 
               {filteredEvents.length === 0 ? (
                 <p className="mori-op-empty">
-                  暂无入站消息记录。可在「飞书设置」中勾选 1
-                  个测试群并开启「仅观察模式」进行无副作用入站验证。
+                  {readiness?.hasBlockingIssues
+                    ? "尚未完成全部必配项，请先点击上方「继续快速引导」完成模型、飞书应用与长连接配置。"
+                    : "暂无入站消息记录。在飞书白名单群中 @机器人 或私聊发送一条消息即可在此查看完整分诊轨迹。"}
                 </p>
               ) : null}
 

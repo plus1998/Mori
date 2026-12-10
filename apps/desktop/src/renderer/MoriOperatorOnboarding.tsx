@@ -306,7 +306,7 @@ export function MoriOperatorOnboarding({
           >
             <span style={{ fontSize: 12, opacity: 0.72, display: "inline-flex", alignItems: "center", gap: 6 }}>
               <ShieldCheck size={14} />
-              <span>开通后将开放接线员工作台、飞书通道设置与 IM 工具，可随时在右上角停用。</span>
+              <span>开通后将进入 4 步快速引导，一站式完成模型、飞书应用、门禁与主人绑定；可随时停用。</span>
             </span>
             <SettingsButton
               type="button"
@@ -319,8 +319,8 @@ export function MoriOperatorOnboarding({
                 {busy
                   ? "正在开通…"
                   : selectedPlatforms.includes("feishu")
-                    ? "确认开通（飞书）"
-                    : "确认开通接线员"}
+                    ? "开通并开始快速引导（飞书）"
+                    : "开通并开始快速引导"}
               </span>
             </SettingsButton>
           </div>

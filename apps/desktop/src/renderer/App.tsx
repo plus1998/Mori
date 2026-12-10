@@ -11,7 +11,7 @@ import type { ThreadDevelopmentMode, ThreadWorkLocation, ThreadWorktreeRecord } 
 import { formatAccelerator } from "../shared/keyboard-shortcuts";
 import { useKeyboardShortcuts, shortcutMatches } from "./keyboard-shortcuts";
 import { MoriAssistantAvatar } from "./MoriAvatar";
-import { MoriAssistantPanel, MoriAssistantSettingsPanel, MoriAssistantSurface } from "./MoriAssistant";
+import { MoriAssistantPanel, MoriAssistantSettingsPanel, type MoriAssistantSettingsTab, MoriAssistantSurface } from "./MoriAssistant";
 import {
   loadSidebarTools,
   sidebarPinnedToolCount,
@@ -1377,6 +1377,7 @@ function App() {
   }, []);
   const { t } = useTranslation();
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [moriSettingsTabRequest, setMoriSettingsTabRequest] = useState<{ tab: MoriAssistantSettingsTab; nonce: number } | null>(null);
   const [modelPickerOpenRequest, setModelPickerOpenRequest] = useState(0);
   const [schedulingOpen, setSchedulingOpen] = useState(false);
   const [imageLibraryOpen, setImageLibraryOpen] = useState(false);
@@ -15569,7 +15570,21 @@ function App() {
                 browserFullscreen={taskPanelFullscreenOpen}
                 onBrowserEnabledChange={setMoriBrowserEnabled}
                 cardsControl={!settingsOpen ? renderWorkspaceCardsToggle() : null}
-                onSettings={() => { setSettingsSection("moriAssistant"); setSettingsOpen(true); }}
+                settingsOpen={settingsOpen}
+                onSettings={() => {
+                  setMoriSettingsTabRequest((curr) => ({ tab: "conversation", nonce: (curr?.nonce ?? 0) + 1 }));
+                  setSettingsSection("moriAssistant");
+                  setSettingsOpen(true);
+                }}
+                onOpenFeishuSettings={() => {
+                  setMoriSettingsTabRequest((curr) => ({ tab: "feishu", nonce: (curr?.nonce ?? 0) + 1 }));
+                  setSettingsSection("moriAssistant");
+                  setSettingsOpen(true);
+                }}
+                onOpenModelProviders={() => {
+                  setSettingsSection("providers");
+                  setSettingsOpen(true);
+                }}
               />
             ) : null}
             <AnimatePresence>
@@ -16293,7 +16308,15 @@ function App() {
             >
                 {settingsSection === "multiAgents" && <MultiAgentsSettingsPanel settings={settings} baseConfig={effectiveComposerRuntimeConfig ?? composerRuntimeConfig} />}
               <SuspensePanel>
-                {settingsSection === "moriAssistant" && <MoriAssistantSettingsPanel onDone={() => { setSettingsOpen(false); setMoriOpen(true); }} onOpenComputerUse={() => setSettingsSection("computerUse")} onOpenMcp={() => setSettingsSection("mcp")} />}
+                {settingsSection === "moriAssistant" && (
+                  <MoriAssistantSettingsPanel
+                    initialTab={moriSettingsTabRequest?.tab}
+                    tabRequestNonce={moriSettingsTabRequest?.nonce}
+                    onDone={() => { setSettingsOpen(false); setMoriOpen(true); }}
+                    onOpenComputerUse={() => setSettingsSection("computerUse")}
+                    onOpenMcp={() => setSettingsSection("mcp")}
+                  />
+                )}
                 {settingsSection === "preferences" && (
                   <LazyNotificationPreferencesPanel
                     settings={notificationSettings}

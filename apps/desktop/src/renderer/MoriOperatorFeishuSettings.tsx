@@ -14,11 +14,11 @@ import {
   type FeishuChannelConfig,
   type FeishuDirectMessageMode,
   type FeishuGroupScopeMode,
-  type IMChannelPublicRecord,
   type OperatorChannelProcessingMode,
   type OperatorSnapshot,
   type OperatorTestChannelResult,
 } from "../shared/im-operator";
+import { readFeishuChannelConfig } from "../shared/operator-setup-readiness";
 import {
   SettingsButton,
   SettingsInput,
@@ -35,42 +35,7 @@ function desktopApi() {
   return window.eco;
 }
 
-function readAllowedChatNames(raw: unknown, allowedChatIds: string[]): Record<string, string> {
-  const names: Record<string, string> = {};
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return names;
-  for (const [chatId, name] of Object.entries(raw as Record<string, unknown>)) {
-    if (!allowedChatIds.includes(chatId)) continue;
-    if (typeof name !== "string") continue;
-    const trimmed = name.trim();
-    if (trimmed) names[chatId] = trimmed;
-  }
-  return names;
-}
-
-function readFeishuConfig(channel?: IMChannelPublicRecord): FeishuChannelConfig {
-  const raw = (channel?.config ?? {}) as Record<string, unknown>;
-  const allowedChatIds = Array.isArray(raw.allowedChatIds)
-    ? raw.allowedChatIds.filter((item): item is string => typeof item === "string" && Boolean(item.trim()))
-    : [];
-  return {
-    appId: typeof raw.appId === "string" ? raw.appId : DEFAULT_FEISHU_CHANNEL_CONFIG.appId,
-    domain: raw.domain === "lark" ? "lark" : "feishu",
-    processingMode: raw.processingMode === "active" ? "active" : "observe_only",
-    groupScopeMode: raw.groupScopeMode === "all" ? "all" : "allowlist",
-    allowedChatIds,
-    allowedChatNames: readAllowedChatNames(raw.allowedChatNames, allowedChatIds),
-    groupRequireMention:
-      typeof raw.groupRequireMention === "boolean"
-        ? raw.groupRequireMention
-        : DEFAULT_FEISHU_CHANNEL_CONFIG.groupRequireMention,
-    directMessageMode:
-      raw.directMessageMode === "all" ||
-      raw.directMessageMode === "owner_only" ||
-      raw.directMessageMode === "disabled"
-        ? raw.directMessageMode
-        : DEFAULT_FEISHU_CHANNEL_CONFIG.directMessageMode,
-  };
-}
+const readFeishuConfig = readFeishuChannelConfig;
 
 const STATUS_LABELS: Record<string, string> = {
   connected: "长连接已建立",
