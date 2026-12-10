@@ -21804,6 +21804,8 @@ function initializeSdkStreamActivityPipeline(): void {
     metricsRegistry: subagentMetricsRegistry,
     liveRequestRegistry: threadLiveRequestRegistry,
     resolveCurrentRunAttemptId,
+    resolvePersistedToolOwner: (threadId, toolUseId) =>
+      conversationStore.conversationV2().findTool(threadId, toolUseId),
     resolveAgentIdByParentToolUseId,
     buildBashApprovalMetadata: buildBashApprovalRunMetadataFromRequest,
     emitRequestTerminalEvent,

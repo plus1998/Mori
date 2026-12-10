@@ -170,7 +170,8 @@ type AcpLiveTurn = {
   sessionRunId: string;
   mapCtx: AcpEventMapContext;
   enqueue: (events: AgentEvent[]) => void;
-  openToolCalls: number;
+  openToolCallIds: Set<string>;
+  openAnonymousToolCalls: number;
   suppressSessionUpdates: boolean;
   pendingContextUpdate?: { sessionId: string; events: AgentEvent[] };
   planAcceptedThisRun: boolean;
@@ -464,12 +465,26 @@ export class AcpAgentDriver {
     const trackToolEvent = (event: AgentEvent): void => {
       const turn = connection?.turn;
       if (!turn) return;
+      const toolCallId =
+        event.payload &&
+        typeof event.payload === "object" &&
+        typeof (event.payload as { tool_use_id?: unknown }).tool_use_id === "string"
+          ? (event.payload as { tool_use_id: string }).tool_use_id.trim()
+          : "";
       if (event.type === "tool.started") {
-        turn.openToolCalls += 1;
+        if (toolCallId) {
+          turn.openToolCallIds.add(toolCallId);
+        } else {
+          turn.openAnonymousToolCalls += 1;
+        }
         return;
       }
       if (event.type === "tool.completed" || event.type === "tool.failed") {
-        turn.openToolCalls = Math.max(0, turn.openToolCalls - 1);
+        if (toolCallId) {
+          turn.openToolCallIds.delete(toolCallId);
+        } else {
+          turn.openAnonymousToolCalls = Math.max(0, turn.openAnonymousToolCalls - 1);
+        }
       }
     };
     const enqueue = (events: AgentEvent[]) => {
@@ -545,7 +560,8 @@ export class AcpAgentDriver {
         sessionRunId,
         mapCtx,
         enqueue,
-        openToolCalls: 0,
+        openToolCallIds: new Set<string>(),
+        openAnonymousToolCalls: 0,
         suppressSessionUpdates: false,
         planAcceptedThisRun: false,
         acceptingMidTurn: false,
@@ -1555,7 +1571,10 @@ export class AcpAgentDriver {
       },
     });
 
-    peer.setToolActiveSignal(() => (connectionHolder.current?.turn?.openToolCalls ?? 0) > 0);
+    peer.setToolActiveSignal(() => {
+      const turn = connectionHolder.current?.turn;
+      return Boolean(turn && (turn.openToolCallIds.size > 0 || turn.openAnonymousToolCalls > 0));
+    });
 
     client.onSessionUpdate((params) => {
       const connection = connectionHolder.current;

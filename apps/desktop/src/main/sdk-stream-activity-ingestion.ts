@@ -123,6 +123,10 @@ export function createSdkStreamActivityIngestion(
         return undefined;
       }
     },
+    resolvePersistedToolOwner: (threadId, toolUseId) =>
+      typeof deps.store.conversationV2 === "function"
+        ? deps.store.conversationV2().findTool(threadId, toolUseId)
+        : undefined,
     resolveAgentIdByParentToolUseId: (threadId, parentToolUseId) => {
       const linked = deps.metricsRegistry.resolveAgentIdByParentToolUse(threadId, parentToolUseId);
       if (linked) {
