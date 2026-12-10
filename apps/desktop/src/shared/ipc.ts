@@ -28,7 +28,12 @@ import type {
   TtsSettingsSnapshot,
 } from "./tts";
 
-export type AccountBrowserProvider = "codex" | "claude" | "cursor" | "antigravity";
+const ACCOUNT_BROWSER_PROVIDERS = ["codex", "claude", "cursor", "antigravity", "chatgpt-subscription"] as const;
+export type AccountBrowserProvider = typeof ACCOUNT_BROWSER_PROVIDERS[number];
+
+export function isAccountBrowserProvider(value: unknown): value is AccountBrowserProvider {
+  return ACCOUNT_BROWSER_PROVIDERS.some(provider => provider === value);
+}
 
 export const IPC_CHANNELS = {
   imageLibraryList: "image-library:list",
@@ -173,6 +178,7 @@ export const IPC_CHANNELS = {
   chatGptSubscriptionAccountCreate: "chatgpt-subscription:account-create",
   chatGptSubscriptionAccountDelete: "chatgpt-subscription:account-delete",
   chatGptSubscriptionAccountLogin: "chatgpt-subscription:account-login",
+  chatGptSubscriptionAccountCancelLogin: "chatgpt-subscription:account-cancel-login",
   chatGptSubscriptionAccountAuthorizationUrl: "chatgpt-subscription:account-authorization-url",
   chatGptSubscriptionAccountSetEnabled: "chatgpt-subscription:account-set-enabled",
   chatGptSubscriptionAccountResetAvailability: "chatgpt-subscription:account-reset-availability",

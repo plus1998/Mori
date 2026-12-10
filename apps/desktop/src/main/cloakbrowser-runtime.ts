@@ -14,7 +14,8 @@ import type { AccountBrowserProvider } from "../shared/ipc";
 
 const DEFAULT_STARTUP_TIMEOUT_MS = 15_000;
 const HEADED_EARLY_EXIT_WINDOW_MS = 2_500;
-const PROXY_BYPASS_LIST = "localhost;127.0.0.1;<-loopback>";
+// Chromium applies these rules in order. Restore explicit bypasses for local OAuth callbacks.
+const PROXY_BYPASS_LIST = "<-loopback>;localhost;127.0.0.1";
 
 export interface CloakAccountLaunchContext {
   provider: AccountBrowserProvider;
@@ -911,7 +912,6 @@ export class CloakBrowserRuntime {
   ): Promise<{ close: () => Promise<void> }> {
     const key = accountWebBrowserPreferenceKey(ctx.provider, ctx.accountId);
     const prev = this.headedInstances.get(key);
-    const wasAlreadyOpen = Boolean(prev && prev.child.exitCode === null && prev.child.signalCode === null);
 
     let closed = false;
     let cdpClient: SimpleCdpClient | undefined;
@@ -929,20 +929,22 @@ export class CloakBrowserRuntime {
       cdpClient = undefined;
     };
 
-    await this.openHeaded(
-      ctx,
-      authUrl,
-      () => {
-        stopObserving();
-        if (!closed) {
-          closed = true;
-          options?.onClosed?.();
-        }
-      },
-      options?.observeWebSession,
-    );
+    const handleClosed = () => {
+      stopObserving();
+      if (!closed) {
+        closed = true;
+        options?.onClosed?.();
+      }
+    };
+    await this.openHeaded(ctx, authUrl, handleClosed, options?.observeWebSession);
 
     const instance = this.headedInstances.get(key);
+    const reused = Boolean(instance && instance === prev);
+    if (reused && instance) {
+      // The exit handler installed by openHeaded belongs to the original launch.
+      instance.child.once("exit", handleClosed);
+      stopListeners.push(() => instance.child.removeListener("exit", handleClosed));
+    }
     if (options?.onUrlObserved && instance?.wsEndpoint) {
       try {
         const client = await this.connectCdp(instance.wsEndpoint, 10_000);
@@ -983,8 +985,8 @@ export class CloakBrowserRuntime {
         if (closed) return;
         closed = true;
         stopObserving();
-        if (!wasAlreadyOpen) {
-          await this.closeAccount(ctx.provider, ctx.accountId);
+        if (!reused && instance && this.headedInstances.get(key) === instance) {
+          await this.closeHeadedInstance(instance);
         }
       },
     };

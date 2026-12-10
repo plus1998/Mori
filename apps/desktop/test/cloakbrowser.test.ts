@@ -696,6 +696,18 @@ describe("CloakBrowserRuntime", () => {
     });
     expect(restartedRuntime.getCachedWebSessionFlag("antigravity", ctx.accountId)).toBe(true);
 
+    // OAuth can reuse an already open account window. Finishing the attempt leaves that
+    // window open, but closing the browser while authorizing must still cancel the attempt.
+    let closedAuthorizations = 0;
+    const onClosed = () => { closedAuthorizations += 1; };
+    const firstAuthorization = await runtime.openAuthorizationSession(ctx, "https://example.com/authorize", { onClosed });
+    await firstAuthorization.close();
+    expect(runtime.getActiveWindows()).toHaveLength(1);
+    const secondAuthorization = await runtime.openAuthorizationSession(ctx, "https://example.com/authorize", { onClosed });
+    await runtime.closeAccount(ctx.provider, ctx.accountId);
+    await secondAuthorization.close();
+    expect(closedAuthorizations).toBe(1);
+
     // Clearing the profile removes both memory and disk session flags.
     await runtime.clearProfile("antigravity", ctx.accountId);
     expect(runtime.getCachedWebSessionFlag("antigravity", ctx.accountId)).toBeUndefined();

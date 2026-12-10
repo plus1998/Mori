@@ -27286,7 +27286,7 @@ html[data-platform="win32"][data-windows-backdrop="win11"] .settings-nav {
   color: var(--success);
 }
 .chatgpt-action-menu {
-  width: 180px;
+  width: 220px;
   z-index: 12000;
 }
 .chatgpt-action-menu .account-action-item {

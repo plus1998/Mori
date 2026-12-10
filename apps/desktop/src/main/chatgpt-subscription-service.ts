@@ -19,6 +19,7 @@ const ISSUER = "https://auth.openai.com";
 const RESOURCE = "https://api.openai.com/v1";
 const REQUIRED_SCOPE = "chatgpt.tokens.use.direct";
 const ACCESS_TOKEN_SKEW_MS = 60_000;
+const LOGIN_TIMEOUT_MS = 10 * 60_000;
 const GENERAL_RATE_LIMIT_COOLDOWN_MS = 5 * 60_000;
 const UNAVAILABLE_COOLDOWN_MS = 30_000;
 const SAFE_UPSTREAM_DIAGNOSTIC_HEADERS = [
@@ -171,6 +172,7 @@ export interface ChatGptSubscriptionAccountView {
   subscriptionUsagePausedAt?: number;
   subscriptionUsagePause?: ChatGptSubscriptionUsagePauseEvidence;
   hasCredentials: boolean;
+  loginPending?: boolean;
   createdAt: number;
   updatedAt: number;
 }
@@ -241,11 +243,16 @@ interface PendingLogin {
   codeVerifier: string;
   redirectUri: string;
   server: Server;
+  timeout: ReturnType<typeof setTimeout>;
+  exchanging: boolean;
+  resolve: (account: ChatGptSubscriptionAccountView) => void;
+  reject: (error: unknown) => void;
 }
 
 export interface ChatGptSubscriptionLogin {
   authorizationUrl: string;
   result: Promise<ChatGptSubscriptionAccountView>;
+  cancel: (reason?: string) => void;
 }
 
 export class ChatGptSubscriptionService {
@@ -335,6 +342,7 @@ export class ChatGptSubscriptionService {
 
   async deleteAccount(accountId: string): Promise<void> {
     this.assertInitialized();
+    this.cancelLogin(accountId);
     const account = this.findAccount(accountId);
     if (account?.refreshToken && account.clientId) {
       try {
@@ -344,6 +352,7 @@ export class ChatGptSubscriptionService {
       }
     }
     this.state.accounts = this.state.accounts.filter((entry) => entry.accountId !== accountId);
+    this.cancelLogin(accountId);
     await this.persist();
   }
 
@@ -382,21 +391,24 @@ export class ChatGptSubscriptionService {
   async beginLogin(accountId: string, options: { includeAccountHints?: boolean } = {}): Promise<ChatGptSubscriptionLogin> {
     this.assertInitialized();
     const account = this.findRequiredAccount(accountId);
-    if (this.pendingLogins.has(accountId)) {
-      throw new Error("该账号已有进行中的 ChatGPT OAuth 授权，请先完成或取消当前授权");
-    }
+    const loginInProgress = "该账号已有进行中的 ChatGPT OAuth 授权，请先完成或取消当前授权";
+    if (this.pendingLogins.has(accountId)) throw new Error(loginInProgress);
     const state = randomBase64Url(32);
     const nonce = randomBase64Url(32);
     const codeVerifier = randomBase64Url(64);
     const codeChallenge = createHash("sha256").update(codeVerifier).digest("base64url");
     const clientId = account.clientId || "dynamic_agent_client";
     const server = createServer((request, response) => {
-      void this.handleCallback(request.url, account.accountId, response).catch((error) => {
+      void this.handleCallback(request.url, pending, response).catch((error) => {
         response.statusCode = 500;
         response.end("ChatGPT 登录失败，请返回 Mori 重试。");
-        this.rejectPending(account.accountId, error);
+        if (this.releaseLogin(pending)) pending.reject(error);
       });
     });
+    if (this.pendingLogins.has(accountId) || this.findAccount(accountId) !== account) {
+      server.close();
+      throw new Error(this.pendingLogins.has(accountId) ? loginInProgress : "找不到 ChatGPT 账号");
+    }
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
       server.listen(0, "127.0.0.1", () => resolve());
@@ -407,8 +419,6 @@ export class ChatGptSubscriptionService {
       throw new Error("无法启动本地 OAuth 回调端口");
     }
     const redirectUri = `http://127.0.0.1:${address.port}/auth/callback`;
-    const pending: PendingLogin = { accountId, clientId, state, nonce, codeVerifier, redirectUri, server };
-    this.pendingLogins.set(accountId, pending);
     const params = new URLSearchParams({
       client_id: clientId,
       ext_agent_host_id: this.state.extAgentHostId,
@@ -433,14 +443,24 @@ export class ChatGptSubscriptionService {
       resolveResult = resolve;
       rejectResult = reject;
     });
-    (pending as PendingLogin & { resolve?: typeof resolveResult; reject?: typeof rejectResult }).resolve = resolveResult;
-    (pending as PendingLogin & { resolve?: typeof resolveResult; reject?: typeof rejectResult }).reject = rejectResult;
-    return { authorizationUrl: `${AUTHORIZATION_ENDPOINT}?${params.toString()}`, result };
+    const cancel = (reason = "ChatGPT OAuth 登录已取消") => {
+      if (this.releaseLogin(pending)) pending.reject(new Error(reason));
+    };
+    const timeout = setTimeout(() => cancel("ChatGPT OAuth 授权已超时，请重新授权"), LOGIN_TIMEOUT_MS);
+    timeout.unref();
+    const pending: PendingLogin = {
+      accountId, clientId, state, nonce, codeVerifier, redirectUri, server, timeout,
+      exchanging: false,
+      resolve: resolveResult,
+      reject: rejectResult,
+    };
+    this.pendingLogins.set(accountId, pending);
+    return { authorizationUrl: `${AUTHORIZATION_ENDPOINT}?${params.toString()}`, result, cancel };
   }
 
-  /** Cancel a pending login when the embedded OAuth window is closed. */
   cancelLogin(accountId: string, reason = "ChatGPT OAuth 登录已取消"): void {
-    this.rejectPending(accountId, new Error(reason));
+    const pending = this.pendingLogins.get(accountId);
+    if (pending && this.releaseLogin(pending)) pending.reject(new Error(reason));
   }
 
   async resolveCredential(provider: GatewayProvider, accountId?: string): Promise<{ accessToken: string; accountId: string; upstreamProxyUrl?: string }> {
@@ -984,16 +1004,20 @@ export class ChatGptSubscriptionService {
     return account;
   }
 
-  private async handleCallback(urlValue: string | undefined, accountId: string, response: import("node:http").ServerResponse) {
-    const pending = this.pendingLogins.get(accountId);
-    if (!pending) throw new Error("OAuth 登录已过期");
+  private async handleCallback(urlValue: string | undefined, pending: PendingLogin, response: import("node:http").ServerResponse) {
+    const { accountId } = pending;
+    if (this.pendingLogins.get(accountId) !== pending) throw new Error("OAuth 登录已过期");
     const url = new URL(urlValue || "/", pending.redirectUri);
     if (url.pathname !== "/auth/callback") {
       response.statusCode = 404;
       response.end("Not found");
       return;
     }
-    if (url.searchParams.get("state") !== pending.state) throw new Error("OAuth state 校验失败");
+    if (url.searchParams.get("state") !== pending.state || pending.exchanging) {
+      response.statusCode = 400;
+      response.end("无效或重复的 OAuth 回调。");
+      return;
+    }
     const oauthError = url.searchParams.get("error");
     if (oauthError) throw new Error(`ChatGPT 授权失败：${oauthError}`);
     const code = url.searchParams.get("code");
@@ -1007,6 +1031,7 @@ export class ChatGptSubscriptionService {
     }
     const clientId = callbackClientId || pending.clientId;
     const account = this.findRequiredAccount(accountId);
+    pending.exchanging = true;
     const tokenResponse = await this.fetchFor(account)(TOKEN_ENDPOINT, {
       method: "POST",
       headers: { accept: "application/json", "content-type": "application/x-www-form-urlencoded" },
@@ -1033,6 +1058,7 @@ export class ChatGptSubscriptionService {
     }
     const scopes = (token.scope || "").split(/\s+/).filter(Boolean);
     if (!scopes.includes(REQUIRED_SCOPE)) throw new Error("ChatGPT 订阅使用权限未授予");
+    if (this.pendingLogins.get(accountId) !== pending) throw new Error("OAuth 登录已过期");
     account.clientId = clientId;
     account.subject = verified.payload.sub;
     account.issuer = ISSUER;
@@ -1047,7 +1073,7 @@ export class ChatGptSubscriptionService {
     response.statusCode = 200;
     response.setHeader("content-type", "text/html; charset=utf-8");
     response.end("<h1>Mori 登录成功</h1><p>可以关闭此窗口并返回 Mori。</p>");
-    this.resolvePending(accountId, this.toView(account));
+    if (this.releaseLogin(pending)) pending.resolve(this.toView(account));
   }
 
   private applyTokenResponse(account: StoredAccount, token: TokenResponse): void {
@@ -1103,6 +1129,7 @@ export class ChatGptSubscriptionService {
       ...(account.subject ? { subject: account.subject } : {}),
       status: account.status,
       enabled: account.enabled,
+      ...(this.pendingLogins.has(account.accountId) ? { loginPending: true } : {}),
       ...(account.cooldownUntil ? { cooldownUntil: account.cooldownUntil } : {}),
       ...(account.lastUsedAt ? { lastUsedAt: account.lastUsedAt } : {}),
       ...(account.lastSuccessAt ? { lastSuccessAt: account.lastSuccessAt } : {}),
@@ -1132,20 +1159,12 @@ export class ChatGptSubscriptionService {
     return this.fetchImpl;
   }
 
-  private resolvePending(accountId: string, value: ChatGptSubscriptionAccountView): void {
-    const pending = this.pendingLogins.get(accountId);
-    if (!pending) return;
-    this.pendingLogins.delete(accountId);
+  private releaseLogin(pending: PendingLogin): boolean {
+    if (this.pendingLogins.get(pending.accountId) !== pending) return false;
+    this.pendingLogins.delete(pending.accountId);
+    clearTimeout(pending.timeout);
     pending.server.close();
-    (pending as PendingLogin & { resolve?: (value: ChatGptSubscriptionAccountView) => void }).resolve?.(value);
-  }
-
-  private rejectPending(accountId: string, error: unknown): void {
-    const pending = this.pendingLogins.get(accountId);
-    if (!pending) return;
-    this.pendingLogins.delete(accountId);
-    pending.server.close();
-    (pending as PendingLogin & { reject?: (reason?: unknown) => void }).reject?.(error);
+    return true;
   }
 }
 

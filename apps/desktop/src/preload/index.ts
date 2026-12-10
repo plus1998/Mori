@@ -1007,8 +1007,11 @@ const api = {
   chatGptSubscriptionAccountTest(accountId: string, modelId: string): Promise<{ success: boolean; message: string }> {
     return ipcRenderer.invoke(IPC_CHANNELS.chatGptSubscriptionAccountTest, { accountId, modelId });
   },
-  chatGptSubscriptionAccountLogin(accountId: string): Promise<{ success: boolean; message: string }> {
-    return ipcRenderer.invoke(IPC_CHANNELS.chatGptSubscriptionAccountLogin, { accountId });
+  chatGptSubscriptionAccountLogin(accountId: string, engine?: import("../shared/cloakbrowser").AccountWebBrowserEngine): Promise<{ success: boolean; message: string }> {
+    return ipcRenderer.invoke(IPC_CHANNELS.chatGptSubscriptionAccountLogin, { accountId, engine });
+  },
+  chatGptSubscriptionAccountCancelLogin(accountId: string): Promise<void> {
+    return ipcRenderer.invoke(IPC_CHANNELS.chatGptSubscriptionAccountCancelLogin, { accountId });
   },
   chatGptSubscriptionAccountAuthorizationUrl(accountId: string): Promise<{ success: boolean; message: string; authorizationUrl?: string }> {
     return ipcRenderer.invoke(IPC_CHANNELS.chatGptSubscriptionAccountAuthorizationUrl, { accountId });
@@ -1062,8 +1065,8 @@ const api = {
     return ipcRenderer.invoke(IPC_CHANNELS.openAIAccountsDelete, { accountId });
   },
 
-  openAIAccountsStartLogin(accountId: string, mode?: "codex" | "external" | "web"): Promise<{ success: boolean; message: string; authUrl?: string; loginId?: string; expiresAt?: number }> {
-    return ipcRenderer.invoke(IPC_CHANNELS.openAIAccountsStartLogin, { accountId, mode });
+  openAIAccountsStartLogin(accountId: string, mode?: "codex" | "external" | "web", engine?: import("../shared/cloakbrowser").AccountWebBrowserEngine): Promise<{ success: boolean; message: string; authUrl?: string; loginId?: string; expiresAt?: number }> {
+    return ipcRenderer.invoke(IPC_CHANNELS.openAIAccountsStartLogin, { accountId, mode, engine });
   },
 
   openAIAccountsSubmitLoginCallback(accountId: string, loginId: string, callbackUrl: string): Promise<void> {

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import fs from "node:fs/promises";
+import { get } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import type { GatewayCredentialResult, GatewayProvider } from "@eco/gateway";
@@ -98,6 +99,42 @@ describe("ChatGptSubscriptionService", () => {
     expect(params.has("login_hint")).toBe(false);
     service.cancelLogin(account.accountId);
     await expect(login.result).rejects.toThrow("已取消");
+  });
+
+  test("cancels a copied OAuth attempt and isolates its listener from the retry", async () => {
+    const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-chatgpt-"));
+    const service = new ChatGptSubscriptionService(dataDir, codec);
+    await service.initialize();
+    const { accountId } = await service.createAccount("OAuth account");
+    try {
+      const first = await service.beginLogin(accountId, { includeAccountHints: false });
+      const firstResult = first.result.catch((error: unknown) => error);
+      expect(service.listAccounts()[0]?.loginPending).toBe(true);
+      await expect(service.beginLogin(accountId)).rejects.toThrow("已有进行中的");
+      service.cancelLogin(accountId);
+      expect(await firstResult).toEqual(new Error("ChatGPT OAuth 登录已取消"));
+
+      const retry = await service.beginLogin(accountId);
+      const retryResult = retry.result.catch((error: unknown) => error);
+      first.cancel();
+      expect(service.listAccounts()[0]?.loginPending).toBe(true);
+      const params = new URL(retry.authorizationUrl).searchParams;
+      const callback = new URL(params.get("redirect_uri")!);
+      callback.searchParams.set("state", params.get("state")!);
+      callback.searchParams.set("error", "access_denied");
+      const status = await new Promise<number | undefined>((resolve, reject) => {
+        get(callback, { agent: false, timeout: 1_000 }, response => {
+          response.resume();
+          response.on("end", () => resolve(response.statusCode));
+        }).on("error", reject).on("timeout", function () { this.destroy(new Error("OAuth callback timed out")); });
+      });
+      expect(status).toBe(500);
+      expect(await retryResult).toEqual(new Error("ChatGPT 授权失败：access_denied"));
+      expect(service.listAccounts()[0]?.loginPending).toBeUndefined();
+    } finally {
+      service.cancelLogin(accountId);
+      await fs.rm(dataDir, { recursive: true, force: true });
+    }
   });
 
   test("selects a ready account and refreshes an expired access token", async () => {
