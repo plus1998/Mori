@@ -1,10 +1,23 @@
-import { Activity, CornerDownRight, GripVertical, ListTodo, LoaderCircle, MoreHorizontal, Pause, Pencil, Play, Trash2 } from "lucide-react";
-import { useState } from "react";
+import { Activity, ChevronDown, ChevronUp, CornerDownRight, GripVertical, ListTodo, LoaderCircle, MoreHorizontal, Pause, Pencil, Play, Trash2 } from "lucide-react";
+import { type CSSProperties, useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { ThreadPendingFollowUp } from "../shared/ipc";
 import { BrowserToolbarMenu } from "./BrowserToolbarMenu";
 import { FollowUpPromptPreview } from "./FollowUpPromptPreview";
 import { canEscalateThreadFollowUp, isThreadFollowUpGuidancePending } from "./thread-follow-up-ui";
+
+const EXPANDABLE_ROW_THRESHOLD = 3;
+const EXPAND_TRANSITION_MS = 220;
+
+type ExpandPhase = "collapsed" | "expanding" | "expanded" | "collapsing";
+
+function maxExpandedRowsHeight(variant: "default" | "floating"): number {
+  const viewportHeight = typeof window === "undefined" ? 800 : window.innerHeight;
+  if (variant === "floating") {
+    return Math.max(160, Math.min(360, viewportHeight - 220));
+  }
+  return Math.max(180, Math.min(460, viewportHeight - 280));
+}
 
 export function FollowUpQueuePanel({
   variant = "default",
@@ -42,14 +55,123 @@ export function FollowUpQueuePanel({
   onTogglePause: (paused: boolean) => void;
 }) {
   const { t } = useTranslation();
+  const slotRef = useRef<HTMLDivElement>(null);
+  const rowsRef = useRef<HTMLDivElement>(null);
+  const collapsedRowsHeightRef = useRef<number | undefined>(undefined);
+  const transitionRafRef = useRef<[number?, number?]>([]);
+  const transitionTimerRef = useRef<number | undefined>(undefined);
   const [draggedId, setDraggedId] = useState<string>();
+  const [phase, setPhase] = useState<ExpandPhase>("collapsed");
+  const [collapsedHeight, setCollapsedHeight] = useState<number>();
+  const [animatedRowsHeight, setAnimatedRowsHeight] = useState<number>();
   const editingPaused = Boolean(editingFollowUpId);
   const showPauseHint = queuePaused || editingPaused;
+  const canExpand = followUps.length > EXPANDABLE_ROW_THRESHOLD;
+  const isElevated = canExpand && phase !== "collapsed";
+  const isExpanded = canExpand && (phase === "expanding" || phase === "expanded");
+  const showHeader = variant !== "floating" || showPauseHint || canExpand;
+  const queueThreadId = followUps[0]?.threadId;
   const pauseHint = editingPaused
     ? t("thread.followUpQueuePausedEditing")
     : queuePaused
       ? t("thread.followUpQueuePaused")
       : null;
+
+  const clearPendingTransition = useCallback(() => {
+    const [firstRaf, secondRaf] = transitionRafRef.current;
+    if (firstRaf !== undefined) cancelAnimationFrame(firstRaf);
+    if (secondRaf !== undefined) cancelAnimationFrame(secondRaf);
+    transitionRafRef.current = [];
+    if (transitionTimerRef.current !== undefined) {
+      window.clearTimeout(transitionTimerRef.current);
+      transitionTimerRef.current = undefined;
+    }
+  }, []);
+
+  const resetExpandedState = useCallback(() => {
+    clearPendingTransition();
+    collapsedRowsHeightRef.current = undefined;
+    setPhase("collapsed");
+    setCollapsedHeight(undefined);
+    setAnimatedRowsHeight(undefined);
+  }, [clearPendingTransition]);
+
+  useEffect(() => clearPendingTransition, [clearPendingTransition]);
+
+  useEffect(() => {
+    if (!canExpand && phase !== "collapsed") {
+      resetExpandedState();
+    }
+  }, [canExpand, phase, resetExpandedState]);
+
+  useEffect(() => {
+    resetExpandedState();
+  }, [queueThreadId, resetExpandedState]);
+
+  const finishTransition = useCallback((targetPhase: "expanded" | "collapsed") => {
+    clearPendingTransition();
+    setAnimatedRowsHeight(undefined);
+    if (targetPhase === "collapsed") {
+      collapsedRowsHeightRef.current = undefined;
+      setCollapsedHeight(undefined);
+    }
+    setPhase(targetPhase);
+  }, [clearPendingTransition]);
+
+  const startHeightTransition = useCallback((fromHeight: number, toHeight: number, targetPhase: "expanded" | "collapsed") => {
+    clearPendingTransition();
+    const prefersReducedMotion =
+      typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    if (prefersReducedMotion || Math.abs(toHeight - fromHeight) <= 1) {
+      finishTransition(targetPhase);
+      return;
+    }
+    setAnimatedRowsHeight(fromHeight);
+    setPhase(targetPhase === "expanded" ? "expanding" : "collapsing");
+    const firstRaf = requestAnimationFrame(() => {
+      const secondRaf = requestAnimationFrame(() => {
+        setAnimatedRowsHeight(toHeight);
+        transitionTimerRef.current = window.setTimeout(() => {
+          finishTransition(targetPhase);
+        }, EXPAND_TRANSITION_MS + 60);
+      });
+      transitionRafRef.current[1] = secondRaf;
+    });
+    transitionRafRef.current[0] = firstRaf;
+  }, [clearPendingTransition, finishTransition]);
+
+  const collapseQueue = useCallback(() => {
+    const rows = rowsRef.current;
+    const targetHeight = collapsedRowsHeightRef.current;
+    if (!rows || targetHeight === undefined) {
+      resetExpandedState();
+      return;
+    }
+    const currentHeight = Math.ceil(rows.getBoundingClientRect().height);
+    startHeightTransition(currentHeight, targetHeight, "collapsed");
+  }, [resetExpandedState, startHeightTransition]);
+
+  const toggleExpanded = () => {
+    if (isExpanded) {
+      collapseQueue();
+      return;
+    }
+    const slot = slotRef.current;
+    const rows = rowsRef.current;
+    if (!slot || !rows) {
+      setPhase("expanded");
+      return;
+    }
+    if (phase === "collapsed") {
+      const measuredSlot = Math.ceil(slot.getBoundingClientRect().height);
+      const measuredRows = Math.ceil(rows.getBoundingClientRect().height);
+      if (measuredSlot > 0) setCollapsedHeight(measuredSlot);
+      if (measuredRows > 0) collapsedRowsHeightRef.current = measuredRows;
+    }
+    const currentRowsHeight = Math.ceil(rows.getBoundingClientRect().height);
+    const targetRowsHeight = Math.min(Math.ceil(rows.scrollHeight), maxExpandedRowsHeight(variant));
+    startHeightTransition(currentRowsHeight, Math.max(currentRowsHeight, targetRowsHeight), "expanded");
+  };
 
   const moveDraggedBefore = (targetId: string) => {
     if (!draggedId || draggedId === targetId || draggedId === editingFollowUpId) return;
@@ -60,11 +182,28 @@ export function FollowUpQueuePanel({
     next.splice(to, 0, next.splice(from, 1)[0]!);
     onReorder(next);
   };
+  const rowsStyle: CSSProperties | undefined =
+    animatedRowsHeight !== undefined ? { height: `${animatedRowsHeight}px` } : undefined;
   return (
-    <div className={`follow-up-queue${variant === "floating" ? " is-floating" : ""}`} aria-label={t("app.queuedGuidance")}>
-      {variant !== "floating" || showPauseHint ? <div className="follow-up-queue-header">
+    <div
+      ref={slotRef}
+      className={`follow-up-queue-slot${variant === "floating" ? " is-floating" : ""}${isElevated ? " is-elevated" : ""}`}
+      style={isElevated && collapsedHeight !== undefined ? { height: `${collapsedHeight}px` } : undefined}
+    >
+      <div
+        className={`follow-up-queue${variant === "floating" ? " is-floating" : ""}${isElevated ? " is-elevated" : ""}${isExpanded ? " is-expanded" : ""}`}
+        aria-label={t("app.queuedGuidance")}
+        onKeyDown={(event) => {
+          if (isExpanded && event.key === "Escape") {
+            event.preventDefault();
+            event.stopPropagation();
+            collapseQueue();
+          }
+        }}
+      >
+      {showHeader ? <div className={`follow-up-queue-header${canExpand ? " has-expand-toggle" : ""}`}>
         {showPauseHint && pauseHint ? (
-          <div className="follow-up-queue-pause-hint" role="status">
+          <div className="follow-up-queue-pause-hint" role="status" title={pauseHint}>
             {pauseHint}
           </div>
         ) : (
@@ -72,6 +211,19 @@ export function FollowUpQueuePanel({
             {t("thread.followUpQueueActive", { count: followUps.length })}
           </div>
         )}
+        {canExpand ? (
+          <button
+            type="button"
+            className={`follow-up-queue-expand-toggle${isExpanded ? " is-expanded" : ""}`}
+            aria-expanded={isExpanded}
+            aria-label={isExpanded ? t("thread.followUpQueueCollapseAria") : t("thread.followUpQueueExpandAria")}
+            title={isExpanded ? t("thread.followUpQueueCollapse") : t("thread.followUpQueueExpand")}
+            onClick={toggleExpanded}
+          >
+            {isExpanded ? <ChevronDown size={12} aria-hidden /> : <ChevronUp size={12} aria-hidden />}
+            <span>{isExpanded ? t("thread.followUpQueueCollapse") : t("thread.followUpQueueExpand")}</span>
+          </button>
+        ) : null}
         <button
           type="button"
           className="follow-up-queue-pause-toggle"
@@ -90,7 +242,16 @@ export function FollowUpQueuePanel({
           <span>{queuePaused ? t("thread.followUpQueueResume") : t("thread.followUpQueuePause")}</span>
         </button>
       </div> : null}
-      <div className="follow-up-queue-rows">
+      <div
+        ref={rowsRef}
+        className={`follow-up-queue-rows${animatedRowsHeight !== undefined ? " is-animating" : ""}`}
+        style={rowsStyle}
+        onTransitionEnd={(event) => {
+          if (event.target !== event.currentTarget || event.propertyName !== "height") return;
+          if (phase === "expanding") finishTransition("expanded");
+          else if (phase === "collapsing") finishTransition("collapsed");
+        }}
+      >
         {followUps.map((followUp) => {
           const isEditing = editingFollowUpId === followUp.id;
           const actionBusy = cancelBusyId === followUp.id || escalateBusyId === followUp.id || moveToTodoBusyId === followUp.id || isEditing;
@@ -241,6 +402,7 @@ export function FollowUpQueuePanel({
             </div>
           );
         })}
+      </div>
       </div>
     </div>
   );
