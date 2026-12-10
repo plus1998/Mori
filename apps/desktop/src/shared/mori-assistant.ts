@@ -6,7 +6,7 @@ import type { MoriPetActionOverrides } from "./mori-pet-actions";
 import type { ThinkingEffort, ThreadPendingFollowUp, ThreadSummary } from "./ipc";
 import type { OpenAIAccount } from "./openai-account";
 import type { ScheduleDefinition, ScheduleOccurrence } from "./scheduling";
-import type { MoriVaultSavePromptRequest } from "./mori-vault";
+import type { MoriVaultApprovalMode, MoriVaultSavePromptRequest } from "./mori-vault";
 
 export type MoriMcpApprovalMode = "always_ask" | "always_allow";
 export const EGO_LITE_GUIDE_URL = "https://github.com/citrolabs/ego-lite#quick-start";
@@ -28,6 +28,8 @@ export interface MoriAssistantSettings {
   mcpServerIds: string[];
   /** Mori-only server permissions. Missing entries require confirmation for every call. */
   mcpApprovalModes: Record<string, MoriMcpApprovalMode>;
+  /** Controls whether Mori Assistant must prompt before writing or updating vault entries. */
+  vaultWriteApprovalMode: MoriVaultApprovalMode;
   /** Settings keys of user-level Skills explicitly assigned to Mori (SkillInfo.settingsKey). */
   skillKeys: string[];
   autoSwitchAccounts: boolean;
@@ -46,6 +48,23 @@ export interface MoriAssistantSession {
   createdAt: string;
 }
 
+export type MoriAssistantMessageSource = "desktop" | "wechat" | "feishu" | "task" | "schedule";
+
+export interface MoriAssistantImMessageMeta {
+  platform: "feishu" | "wechat" | string;
+  channelId?: string;
+  chatType: "group" | "direct";
+  chatId?: string;
+  chatName?: string;
+  senderDisplayName?: string;
+  mentionedBot?: boolean;
+  gateOutcome?: string;
+  workScope?: string;
+  targetProjectName?: string;
+  recalledMemoryCount?: number;
+  recalledKnowledgeCount?: number;
+}
+
 export interface MoriAssistantState {
   version: 1;
   settings: MoriAssistantSettings;
@@ -55,7 +74,8 @@ export interface MoriAssistantState {
   taskIds: string[];
   taskOrigins?: Record<string, { channel: "desktop" | "wechat"; messageId?: string }>;
   wechatCompletionReceipts?: Record<string, string>;
-  sourceByMessage: Record<string, "desktop" | "wechat" | "task" | "schedule">;
+  sourceByMessage: Record<string, MoriAssistantMessageSource>;
+  imMessageMetaByMessage?: Record<string, MoriAssistantImMessageMeta>;
   ballPosition?: { x: number; y: number };
 }
 
@@ -94,6 +114,7 @@ export interface MoriAssistantSnapshot {
   hasMoreMessages: boolean;
   messageCursor?: string;
   sourceByMessage: MoriAssistantState["sourceByMessage"];
+  imMessageMetaByMessage?: Record<string, MoriAssistantImMessageMeta>;
   status: "idle" | "running" | "waiting" | "error";
   hasRunningTasks: boolean;
   hasPendingTasks: boolean;
@@ -181,6 +202,7 @@ export const DEFAULT_MORI_ASSISTANT_SETTINGS: MoriAssistantSettings = {
   accountIds: [],
   mcpServerIds: [],
   mcpApprovalModes: {},
+  vaultWriteApprovalMode: "always_ask",
   skillKeys: [],
   autoSwitchAccounts: false,
   floatingEnabled: false,

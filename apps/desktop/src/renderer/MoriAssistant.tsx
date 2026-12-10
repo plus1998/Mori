@@ -24,7 +24,9 @@ import {
   Monitor,
   Palette,
   Plus,
+  Radio,
   Search,
+  Send,
   Settings,
   SlidersHorizontal,
   Sparkles,
@@ -99,6 +101,8 @@ import { MoriPetSprite } from "./MoriPetSprite";
 import { MoriScheduledCards } from "./MoriScheduledCards";
 import { MoriSkillsSettings } from "./MoriSkillsSettings";
 import { MoriVaultSavePromptCard, MoriVaultSettings } from "./MoriVaultSettings";
+import { MoriOperatorFeishuSettings } from "./MoriOperatorFeishuSettings";
+import { MoriOperatorInspector } from "./MoriOperatorInspector";
 import { DEFAULT_MORI_PET } from "./mori-default-pet";
 import "./mori-assistant.css";
 
@@ -245,7 +249,8 @@ export function MoriAssistantSettingsPanel({
   const { conflicts: shortcutConflicts } = useKeyboardShortcuts();
   const { snapshot, error, setError, refresh } = useAssistant();
   const [settings, setSettings] = useState<MoriAssistantSettings>();
-  const [tab, setTab] = useState<"conversation" | "appearance" | "preferences" | "desktop" | "mcp" | "skills" | "vault" | "browser" | "wechat">("conversation");
+  const [tab, setTab] = useState<"conversation" | "appearance" | "preferences" | "desktop" | "mcp" | "skills" | "vault" | "browser" | "wechat" | "feishu">("conversation");
+  const [operatorFeishuActivated, setOperatorFeishuActivated] = useState(false);
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
   const [accountsOpen, setAccountsOpen] = useState(false);
@@ -275,6 +280,32 @@ export function MoriAssistantSettingsPanel({
     nav.addEventListener("wheel", handleWheel, { passive: false });
     return () => nav.removeEventListener("wheel", handleWheel);
   }, [hasSettingsBody]);
+  useEffect(() => {
+    let active = true;
+    const syncOperatorActivation = () => {
+      if (typeof window.eco?.moriOperatorSnapshot !== "function") return;
+      void window.eco
+        .moriOperatorSnapshot()
+        .then((opSnap) => {
+          if (!active) return;
+          const enabled = Boolean(
+            opSnap.activation?.enabled && opSnap.activation.enabledPlatforms.includes("feishu"),
+          );
+          setOperatorFeishuActivated(enabled);
+          if (!enabled) {
+            setTab((curr) => (curr === "feishu" ? "conversation" : curr));
+          }
+        })
+        .catch(() => undefined);
+    };
+    syncOperatorActivation();
+    const off = window.eco?.onMoriOperatorChanged?.(syncOperatorActivation);
+    return () => {
+      active = false;
+      off?.();
+    };
+  }, []);
+
   useEffect(() => {
     if (!snapshot) return;
     const previous = previousSettings.current;
@@ -389,6 +420,7 @@ export function MoriAssistantSettingsPanel({
     { id: "vault", label: t("moriUi.moriAssistant.vaultTab"), icon: KeyRound },
     { id: "browser", label: t("settings.browser"), icon: Globe },
     { id: "wechat", label: "微信", icon: MessageCircle },
+    ...(operatorFeishuActivated ? ([{ id: "feishu", label: "飞书", icon: Send }] as const) : []),
   ] as const;
   return (
     <SettingsPage
@@ -949,7 +981,14 @@ export function MoriAssistantSettingsPanel({
           </section>
         ) : null}
       </fieldset>
-      {tab === "vault" ? <MoriVaultSettings /> : null}
+      {tab === "vault" ? (
+        <MoriVaultSettings
+          writeApprovalMode={settings.vaultWriteApprovalMode}
+          writeApprovalDisabled={locked}
+          onWriteApprovalModeChange={(mode) => patch("vaultWriteApprovalMode", mode)}
+        />
+      ) : null}
+      {tab === "feishu" ? <MoriOperatorFeishuSettings /> : null}
           </div>
       <div className="mori-settings-savebar">
         {shortcutConflicts?.["mori-floating"] ? (
@@ -1085,6 +1124,7 @@ export function MoriAssistantPanel({
   const savedDraftBeforeEditRef = useRef<string>("");
   const [historyQuery, setHistoryQuery] = useState("");
   const [embeddedSettingsOpen, setEmbeddedSettingsOpen] = useState(false);
+  const [operatorConsoleOpen, setOperatorConsoleOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const historyRef = useRef<HTMLDivElement>(null);
   const historyTriggerRef = useRef<HTMLButtonElement>(null);
@@ -1105,7 +1145,15 @@ export function MoriAssistantPanel({
   const draftWrite = useRef<Promise<void>>(Promise.resolve());
   const end = useRef<HTMLDivElement>(null);
   const feed = useRef<HTMLDivElement>(null);
+  const [feedContainer, setFeedContainer] = useState<HTMLDivElement | null>(null);
+  const setFeedRef = useCallback((node: HTMLDivElement | null) => {
+    feed.current = node;
+    setFeedContainer(node);
+  }, []);
   const feedEndAnchored = useRef(false);
+  const handleFeedEndAnchorChange = useCallback((endAnchored: boolean) => {
+    feedEndAnchored.current = endAnchored;
+  }, []);
   const followEnd = useRef(true);
   const feedCacheRef = useRef<{ signature: string; state: ConversationV2RendererState } | undefined>(undefined);
   const remoteDraft = snapshot?.draft;
@@ -1165,16 +1213,24 @@ export function MoriAssistantPanel({
     if (pendingInput?.id) setAnswer("");
   }, [pendingInput?.id]);
   useEffect(() => {
+    if (operatorConsoleOpen || embeddedSettingsOpen) {
+      setFeedDetached(false);
+    }
+  }, [operatorConsoleOpen, embeddedSettingsOpen, setFeedDetached]);
+  useEffect(() => {
     if (latestMessageBody !== undefined && followEnd.current && !feedEndAnchored.current) end.current?.scrollIntoView({ block: "end" });
   }, [latestMessageBody]);
   /* Mirror App.tsx's immediate user-gesture detach so small upward wheel/touch/keyboard
    * moves immediately release virtual-core's end-anchor instead of fighting a 100px band. */
   useEffect(() => {
-    const container = feed.current;
+    const container = feedContainer;
     if (!container) return;
+    container.classList.toggle("is-reading-detached", !followEnd.current);
     let lastScrollTop = container.scrollTop;
     let touchStartY: number | undefined;
     let scrollbarDragging = false;
+    let userScrollUntil = 0;
+    let userScrollDirection: "up" | "down" | null = null;
     const detachNow = () => {
       if (!followEnd.current) return;
       flushSync(() => setFeedDetached(true));
@@ -1183,18 +1239,28 @@ export function MoriAssistantPanel({
       const currentTop = container.scrollTop;
       const distanceFromBottom = container.scrollHeight - currentTop - container.clientHeight;
       const movingDown = currentTop > lastScrollTop;
+      const movingUp = currentTop < lastScrollTop;
       lastScrollTop = currentTop;
       if (!followEnd.current) {
-        if ((movingDown || scrollbarDragging) && distanceFromBottom <= 24) {
+        const activeUserDown =
+          performance.now() < userScrollUntil && userScrollDirection === "down" && movingDown;
+        if ((activeUserDown || scrollbarDragging) && distanceFromBottom <= 24) {
+          userScrollDirection = null;
           setFeedDetached(false);
         }
-      } else if (scrollbarDragging && distanceFromBottom > 24) {
-        setFeedDetached(true);
+      } else if (scrollbarDragging && (movingUp || distanceFromBottom > 24)) {
+        userScrollDirection = "up";
+        detachNow();
       }
     };
     const onWheel = (event: WheelEvent) => {
+      if (event.deltaY === 0) return;
+      userScrollUntil = performance.now() + 500;
       if (event.deltaY < 0) {
+        userScrollDirection = "up";
         detachNow();
+      } else {
+        userScrollDirection = "down";
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
@@ -1206,12 +1272,18 @@ export function MoriAssistantPanel({
       }
       if (event.key === "End") {
         event.preventDefault();
+        userScrollDirection = null;
         setFeedDetached(false);
         end.current?.scrollIntoView({ block: "end", behavior: "smooth" });
         return;
       }
       if (["ArrowUp", "PageUp", "Home"].includes(event.key) || (event.key === " " && event.shiftKey)) {
+        userScrollUntil = performance.now() + 500;
+        userScrollDirection = "up";
         detachNow();
+      } else if (["ArrowDown", "PageDown", " "].includes(event.key)) {
+        userScrollUntil = performance.now() + 500;
+        userScrollDirection = "down";
       }
     };
     const onPointerDown = (event: PointerEvent) => {
@@ -1227,7 +1299,15 @@ export function MoriAssistantPanel({
     const onPointerMove = (event: PointerEvent) => {
       if (event.pointerType === "mouse" && (event.buttons & 1) === 0) scrollbarDragging = false;
       if (touchStartY === undefined) return;
-      if (event.clientY - touchStartY > 2) detachNow();
+      const deltaY = event.clientY - touchStartY;
+      if (deltaY > 2) {
+        userScrollUntil = performance.now() + 500;
+        userScrollDirection = "up";
+        detachNow();
+      } else if (deltaY < -2) {
+        userScrollUntil = performance.now() + 500;
+        userScrollDirection = "down";
+      }
     };
     const onPointerUp = () => {
       scrollbarDragging = false;
@@ -1251,7 +1331,7 @@ export function MoriAssistantPanel({
       window.removeEventListener("pointercancel", onPointerUp);
       window.removeEventListener("blur", onPointerUp);
     };
-  }, [sessionId, embeddedSettingsOpen, setFeedDetached]);
+  }, [feedContainer, sessionId, setFeedDetached]);
   /* The pet window has no workspace card for the session list, so its history
    * popover owns its own outside-click and Escape dismissal. */
   useEffect(() => {
@@ -1511,7 +1591,7 @@ export function MoriAssistantPanel({
     const height = feed.current?.scrollHeight ?? 0;
     const top = feed.current?.scrollTop ?? 0;
     setOlderLoading(true);
-    followEnd.current = false;
+    setFeedDetached(true);
     await perform(async () => {
       const page = await desktopApi().moriAssistantSnapshot(cursor, true);
       if (!page.feed || page.feed.conversationId !== sessionRef.current) return;
@@ -1606,6 +1686,7 @@ export function MoriAssistantPanel({
       if (message.role !== "user") continue;
       const source = snapshot?.sourceByMessage[message.messageId];
       const origin = source === "wechat" ? t("moriUi.moriAssistant.wechatMessageOrigin")
+        : source === "feishu" ? "来自飞书"
         : source === "schedule" ? t("scheduling.messageOrigin") : undefined;
       const status = message.status === "queued" ? t("moriUi.moriAssistant.messageQueued")
         : message.status === "cancelled" ? t("moriUi.moriAssistant.messageStopped") : undefined;
@@ -1640,7 +1721,7 @@ export function MoriAssistantPanel({
       <div className="activity-messages-shell">
         <div
           className="activity-messages mori-messages"
-          ref={feed}
+          ref={setFeedRef}
           tabIndex={0}
         >
           <div className="activity-feed-content">
@@ -1758,10 +1839,11 @@ export function MoriAssistantPanel({
             key={sessionId}
             conversationV2={conversationFeed}
             userMessageLabels={messageLabels}
+            userMessageImMeta={snapshot?.imMessageMetaByMessage}
             thinkingDisplayMode={thinkingDisplayMode}
-            feedUserDetached={awayFromEnd}
+            feedUserDetached={awayFromEnd || !followEnd.current}
             onComposerAgentSilenceChange={setComposerAgentSilenceVisible}
-            onFeedEndAnchorChange={endAnchored => { feedEndAnchored.current = endAnchored; }}
+            onFeedEndAnchorChange={handleFeedEndAnchorChange}
           />
         </Suspense>
       ) : null}
@@ -2221,6 +2303,15 @@ export function MoriAssistantPanel({
             <Settings size={ICON_SIZE.md} strokeWidth={ICON_STROKE} aria-hidden />
             {t("moriUi.moriAssistant.assistantSettings")}
           </button>
+          <button
+            type="button"
+            className="workspace-resource-row workspace-mori-card-action"
+            aria-current={operatorConsoleOpen ? "page" : undefined}
+            onClick={() => setOperatorConsoleOpen((open) => !open)}
+          >
+            <Radio size={ICON_SIZE.md} strokeWidth={ICON_STROKE} aria-hidden />
+            {operatorConsoleOpen ? "返回 Mori 对话" : "接线员"}
+          </button>
           <WorkspacePanelSection id="mori-conversation-history"
             title={t("moriUi.moriAssistant.history")} defaultExpanded={false} persistExpanded={false}
             maxBodyHeight={240}>
@@ -2311,16 +2402,32 @@ export function MoriAssistantPanel({
             </div>
             <div className="codex-main-topbar-actions">
               <div className="codex-main-topbar-action-group" data-group="workspace">
+                <SettingsButton
+                  variant={operatorConsoleOpen ? "primary" : "ghost"}
+                  type="button"
+                  onClick={() => setOperatorConsoleOpen((open) => !open)}
+                >
+                  <Radio size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} aria-hidden />
+                  <span>{operatorConsoleOpen ? "返回对话" : "接线员"}</span>
+                </SettingsButton>
                 {cardsControl}
               </div>
             </div>
           </header>
         )}
       >
-        <ConversationChatShell>
-          <div className="codex-feed-stack">{conversationFeedContent}</div>
-          {conversationComposer}
-        </ConversationChatShell>
+        {operatorConsoleOpen ? (
+          <ConversationChatShell style={{ maxWidth: "none", width: "100%", paddingInline: 0 }}>
+            <div className="codex-feed-stack" style={{ height: "100%", minHeight: 0, width: "100%" }}>
+              <MoriOperatorInspector onOpenFeishuSettings={openSettings} />
+            </div>
+          </ConversationChatShell>
+        ) : (
+          <ConversationChatShell>
+            <div className="codex-feed-stack">{conversationFeedContent}</div>
+            {conversationComposer}
+          </ConversationChatShell>
+        )}
       </ConversationWorkspaceLayout>
     </>
   );

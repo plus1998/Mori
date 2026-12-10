@@ -104,6 +104,22 @@ test("Mori MCP permissions default to asking, validate modes and revoke deselect
   expect(parseAssistantSettings({ ...settings, mcpServerIds: [] }).mcpApprovalModes).toEqual({});
 });
 
+test("Mori vault write approval mode defaults to always_ask, validates modes, and persists", async () => {
+  const { vaultWriteApprovalMode: _omitted, ...legacy } = DEFAULT_MORI_ASSISTANT_SETTINGS;
+  expect(parseAssistantSettings(legacy).vaultWriteApprovalMode).toBe("always_ask");
+  const allowed = parseAssistantSettings({ vaultWriteApprovalMode: "always_allow" });
+  expect(allowed.vaultWriteApprovalMode).toBe("always_allow");
+  for (const mode of [null, true, "allow", "auto"]) {
+    expect(() => parseAssistantSettings({ vaultWriteApprovalMode: mode })).toThrow("密码箱写入权限");
+  }
+  const store = new MoriAssistantStore(path.join(await temp(), "assistant-vault-write.json"));
+  store.state.settings = allowed;
+  await store.save();
+  const restored = new MoriAssistantStore(store.filePath);
+  await restored.load();
+  expect(restored.state.settings.vaultWriteApprovalMode).toBe("always_allow");
+});
+
 test("pet sizes migrate with a default and remain separate per selected pet", () => {
   const { petSizes: _omitted, ...oldSettings } = DEFAULT_MORI_ASSISTANT_SETTINGS;
   const migrated = parseAssistantSettings(oldSettings);

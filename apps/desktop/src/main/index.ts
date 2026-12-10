@@ -29,7 +29,7 @@ import { ProjectTodoStore } from "./project-todo-store";
 import { moveQueuedFollowUpToTodo } from "./thread-follow-up-todo";
 import { ProjectTodoAgentService } from "./project-todo-agent-service";
 import { resolveProjectTodoUploads } from "./project-todo-uploads";
-import type { ProjectTodoCompose, ProjectTodoSave, ProjectTodoTrash } from "../shared/project-todos";
+import { appendProjectTodoReference, type ProjectTodoCompose, type ProjectTodoSave, type ProjectTodoTrash } from "../shared/project-todos";
 import { TtsReadAloudService } from "./tts-read-aloud";
 import { synthesizeSpeech } from "./tts-client";
 import { execFile, spawn } from "node:child_process";
@@ -62,6 +62,7 @@ import {
   isEcoTtsToolName,
   type TtsProfileSaveInput,
 } from "../shared/tts";
+import { withCodexLoginAccount } from "../shared/codex-auth-thread";
 import { webChatProxyConfig, webChatSitePartition } from "../shared/web-chat-list";
 import { ComposerReferenceService } from "./composer-reference-service";
 import { BrowserSelectionService } from "./browser-selection-service";
@@ -720,6 +721,8 @@ import {
 } from "./codex-gateway-usage-billing";
 import { CodexGatewayUsagePendingBuffer } from "./codex-gateway-usage-pending";
 import { MoriAssistantHost } from "./mori-assistant-host";
+import { MORI_OPERATOR_CHANNELS } from "../shared/im-operator";
+import { OperatorHost } from "./operator-host";
 import { createElectronSafeStorageMoriVaultCodec } from "./mori-vault-store";
 import { legacyMoriAssistantWorkspace } from "./mori-assistant-workspace";
 import { ECO_WECHAT_MCP_SERVER, WechatMcpGateway } from "./wechat-mcp-gateway";
@@ -1382,6 +1385,8 @@ let pendingEcoDeepLink: string | undefined;
 // True once the renderer reports ready (it then subscribes to deep-link events).
 let desktopRendererReady = false;
 let moriAssistantHost: MoriAssistantHost | undefined;
+let operatorHost: OperatorHost | undefined;
+let unsubscribeOperatorThreads: (() => void) | undefined;
 let wechatMcpGateway: WechatMcpGateway | undefined;
 let moriAssistantReady = false;
 const startupSplashWindows = new WeakSet<BrowserWindow>();
@@ -4688,6 +4693,7 @@ app
     powerMonitor.on("resume", () => {
       syncSystemSleepBlocker({ refresh: true });
       void centerServerClient?.recoverAfterIdle("resume");
+      void operatorHost?.onSystemResume().catch((error) => logEcoDiag("mori-operator.resume.failed", { error: errorMessage(error) }));
     });
     powerMonitor.on("unlock-screen", () => {
       syncSystemSleepBlocker();
@@ -4805,6 +4811,10 @@ installApplicationShutdownHook(
       await stopGlobalCodexRuntimeLifecycle();
     },
     closeOpenAIAccountService: async () => {
+      unsubscribeOperatorThreads?.();
+      unsubscribeOperatorThreads = undefined;
+      await operatorHost?.close();
+      operatorHost = undefined;
       await moriAssistantHost?.close();
       moriAssistantHost = undefined;
       await wechatMcpGateway?.close();
@@ -8588,6 +8598,11 @@ async function registerIpcHandlers(): Promise<void> {
         `[eco] failed to schedule accepted V2 message (${accepted.conversationId}): ${errorMessage(error)}\n`,
       );
     });
+    if (request.principalId !== "mori-operator" && request.principalId !== "mori-assistant") {
+      void operatorHost
+        ?.onDesktopTakeover(request.conversationId, "message", request.text)
+        .catch((error) => logEcoDiag("mori-operator.desktop-takeover.failed", { error: errorMessage(error) }));
+    }
     return accepted;
   });
 
@@ -9230,6 +9245,7 @@ async function registerIpcHandlers(): Promise<void> {
         [...names].some(([projectPath, name]) => desktopProjectNames.get(projectPath) !== name)) {
       desktopProjectNames = names;
       desktopEventCenter.publish({ kind: "workspace.project_names_changed", payload: {} });
+      operatorHost?.notifyChanged();
     }
   });
   moriAssistantHost = new MoriAssistantHost({
@@ -9327,6 +9343,527 @@ async function registerIpcHandlers(): Promise<void> {
     },
   });
   void moriAssistantHost.initialize().then(() => { moriAssistantReady = true; }, error => logEcoDiag("mori-assistant.initialize.failed", { error: errorMessage(error) }));
+  operatorHost = new OperatorHost({
+    dataDir: app.getPath("userData"),
+    secretCodec: createElectronSafeStorageMoriVaultCodec(safeStorage),
+    desktopProjects: () => desktopProjects ?? [],
+    listThreads: () =>
+      conversationStore.listThreads().map((thread) => ({
+        id: thread.id,
+        workspacePath: thread.workspacePath,
+        status: thread.status,
+        ...(thread.title ? { title: thread.title } : {}),
+        ...(thread.updatedAt ? { updatedAt: thread.updatedAt } : {}),
+      })),
+    getThreadRollingSummary: (threadId) => {
+      const thread = conversationStore.getThread(threadId);
+      if (!thread) return "";
+      const transcript = conversationStore.conversationV2().transcriptPage(threadId, undefined, 6);
+      const compact = (text: string, max: number) => {
+        const oneLine = text.replace(/\s+/g, " ").trim();
+        return oneLine.length > max ? `${oneLine.slice(0, max - 1)}…` : oneLine;
+      };
+      const lastUser = [...transcript.messages].reverse().find((m) => m.role === "user" && m.body.trim());
+      const lastAssistant = [...transcript.messages].reverse().find((m) => m.role === "assistant" && m.body.trim());
+      const parts: string[] = [];
+      if (lastUser) parts.push(`需求：${compact(lastUser.body, 70)}`);
+      if (lastAssistant) parts.push(`进展：${compact(lastAssistant.body, 110)}`);
+      if ((thread.status === "failed" || thread.status === "blocked") && thread.message.trim()) {
+        parts.push(`异常：${compact(thread.message, 60)}`);
+      }
+      return parts.join("；");
+    },
+    listTriageModelOptions: () => {
+      const options: import("../shared/im-operator").OperatorTriageModelOption[] = [];
+      for (const provider of providerStore.listProviders()) {
+        if (!provider.enabled) continue;
+        const candidates = providerStore.listCandidateModels(provider.id);
+        for (const candidate of candidates) {
+          const compat = candidate.apiCompat ?? provider.apiCompat;
+          options.push({
+            providerId: provider.id,
+            providerName: provider.name,
+            modelId: candidate.modelId,
+            displayName: candidate.displayName || candidate.modelId,
+            candidateModelId: candidate.id,
+            backend: compat === "system_one" ? "system_one" : "llm",
+          });
+        }
+      }
+      return options;
+    },
+    listDispatchModelOptions: () => {
+      const options: import("../shared/im-operator").OperatorDispatchModelOption[] = [];
+      for (const provider of providerStore.listProviders()) {
+        if (!provider.enabled) continue;
+        const candidates = providerStore.listCandidateModels(provider.id);
+        for (const candidate of candidates) {
+          const compat = candidate.apiCompat ?? provider.apiCompat;
+          if (compat === "system_one") continue;
+          options.push({
+            providerId: provider.id,
+            providerName: provider.name,
+            modelId: candidate.modelId,
+            displayName: candidate.displayName || candidate.modelId,
+            apiCompat: compat,
+          });
+        }
+      }
+      return options;
+    },
+    listDispatchAccountOptions: async () => {
+      const options: import("../shared/im-operator").OperatorDispatchAccountOption[] = [];
+      try {
+        const openAiService = await getOpenAIAccountService();
+        for (const acc of openAiService.listAccountChoicesReadonly()) {
+          options.push({
+            kind: "codex_chatgpt",
+            id: acc.accountId,
+            label: `Codex: ${acc.label || acc.accountId}${acc.selectable ? "" : ` (${acc.authState})`}`,
+          });
+        }
+      } catch {
+        // Ignore if OpenAI account store is uninitialized
+      }
+      try {
+        const agyList = await antigravityAccounts.list();
+        for (const acc of agyList) {
+          options.push({
+            kind: "antigravity",
+            id: acc.id,
+            label: `Antigravity: ${acc.name || acc.email || acc.id}${acc.connected ? " (已登录)" : " (未登录)"}`,
+          });
+        }
+      } catch {
+        // Ignore if Antigravity accounts unavailable
+      }
+      try {
+        for (const acc of cursorApiKeyStore.list()) {
+          options.push({
+            kind: "cursor",
+            id: acc.id,
+            label: `Cursor: ${acc.name || acc.id}`,
+          });
+        }
+      } catch {
+        // Ignore if Cursor accounts unavailable
+      }
+      return options;
+    },
+    resolveTriageModelRoute: (selection) => resolveApprovalModelRoute(selection, providerStore),
+    resolveAuxiliaryChatRoute: () => {
+      const tryResolve = (providerId: string, modelId: string): AnthropicProxyRoute | undefined => {
+        const provider = providerStore
+          .listProvidersWithSecrets()
+          .find((p) => p.id === providerId && p.enabled && p.apiCompat !== "system_one");
+        if (!provider) return undefined;
+        const candidates = providerStore
+          .listCandidateModels(provider.id)
+          .filter((c) => c.apiCompat !== "system_one");
+        const matched =
+          candidates.find((c) => c.modelId === modelId || c.id === modelId) ?? candidates[0];
+        if (!matched) return undefined;
+        try {
+          return resolveAuxiliaryModelRoute(
+            {
+              providerId: provider.id,
+              modelId: matched.modelId,
+              candidateModelId: matched.id,
+            },
+            providerStore,
+          );
+        } catch {
+          return undefined;
+        }
+      };
+
+      // 1. Mori Assistant's configured custom chat model
+      const assistantSettings = moriAssistantHost?.service.settings;
+      if (
+        assistantSettings?.modelSource === "custom" &&
+        assistantSettings.providerId &&
+        assistantSettings.model
+      ) {
+        const route = tryResolve(assistantSettings.providerId, assistantSettings.model);
+        if (route) return route;
+      }
+
+      // 2. Operator policy dispatchDefaults chat model
+      const dispatchDefaults = operatorHost?.store.getPublishedPolicy().bundle.dispatchDefaults;
+      if (dispatchDefaults?.providerId && dispatchDefaults.modelId) {
+        const route = tryResolve(dispatchDefaults.providerId, dispatchDefaults.modelId);
+        if (route) return route;
+      }
+
+      // 3. First enabled non-system_one provider with a valid chat candidate model
+      const providers = providerStore
+        .listProvidersWithSecrets()
+        .filter((p) => p.enabled && p.apiCompat !== "system_one");
+      for (const provider of providers) {
+        const route = tryResolve(provider.id, provider.defaultModel || "");
+        if (route) return route;
+      }
+      return undefined;
+    },
+    getGlobalProxyUrl: () => resolveOutboundProxyUrl(proxyBridgeSettingsStore.get()),
+    projectDispatch: {
+      startProjectThread: async (request) => {
+        const baseConfig = buildTaskRuntimeDefaults(request.coreKind, request.workspacePath);
+        let runtimeConfig: ThreadRuntimeConfig = {
+          ...baseConfig,
+          bashReviewMode: request.bashReviewMode,
+        };
+        if (request.coreKind === "acp") {
+          if (request.antigravityAccountId) {
+            runtimeConfig = {
+              ...runtimeConfig,
+              antigravityAccountId: request.antigravityAccountId,
+              ...(request.modelId ? { antigravityModelId: request.modelId } : {}),
+            };
+            delete runtimeConfig.cursorAccountId;
+            delete runtimeConfig.cursorModelId;
+          } else if (request.cursorAccountId) {
+            runtimeConfig = {
+              ...runtimeConfig,
+              cursorAccountId: request.cursorAccountId,
+              ...(request.modelId ? { cursorModelId: request.modelId } : {}),
+            };
+            delete runtimeConfig.antigravityAccountId;
+            delete runtimeConfig.antigravityModelId;
+          } else if (request.modelId) {
+            runtimeConfig = runtimeConfig.antigravityAccountId
+              ? { ...runtimeConfig, antigravityModelId: request.modelId }
+              : { ...runtimeConfig, cursorModelId: request.modelId };
+          }
+        } else {
+          if (request.accountId && request.coreKind === "codex") {
+            const selection =
+              runtimeConfig.orchestrationSelection ??
+              runtimeConfig.resolvedOrchestrationSnapshot?.selection;
+            const targetModel =
+              request.providerId && request.modelId
+                ? { providerId: request.providerId, modelId: request.modelId }
+                : selection?.mainModel ?? runtimeConfig.resolvedOrchestrationSnapshot?.mainAgent.modelRef;
+            if (selection && targetModel && targetModel.providerId === "openai") {
+              runtimeConfig = {
+                ...runtimeConfig,
+                orchestrationSelection: {
+                  ...selection,
+                  mainModel: withCodexLoginAccount(targetModel, request.accountId),
+                },
+              };
+            } else if (request.providerId && request.modelId) {
+              runtimeConfig.mainAgentModelOverride = {
+                providerId: request.providerId,
+                modelId: request.modelId,
+              };
+            }
+          } else if (request.providerId && request.modelId) {
+            runtimeConfig.mainAgentModelOverride = {
+              providerId: request.providerId,
+              modelId: request.modelId,
+            };
+          }
+        }
+        const result = await startNewThread({
+          workspacePath: request.workspacePath,
+          prompt: request.prompt,
+          coreKind: request.coreKind,
+          ...(request.developmentMode ? { developmentMode: request.developmentMode } : {}),
+          runtimeConfig,
+        });
+        const worktreePath = result.thread.workLocation?.worktree?.worktreePath;
+        return {
+          threadId: result.thread.id,
+          title: result.thread.title,
+          status: result.thread.status,
+          ...(result.thread.message ? { message: result.thread.message } : {}),
+          ...(worktreePath ? { worktreePath } : {}),
+        };
+      },
+      sendToProjectThread: async ({ threadId, text, clientCommandId }) => {
+        const response = await desktopEventCenter.handleJsonRpcMessage({
+          jsonrpc: "2.0",
+          id: randomUUID(),
+          method: "eco.invoke",
+          params: {
+            channel: "conversation:send-message",
+            args: [
+              {
+                principalId: "mori-operator",
+                clientCommandId,
+                conversationId: threadId,
+                text,
+              },
+            ],
+          },
+        });
+        if (!response) throw new Error("向项目会话发送消息未收到回执。");
+        if ("error" in response) throw new Error(response.error.message);
+        const result = (response.result as { result?: { messageId?: string } }).result;
+        return {
+          ...(result?.messageId ? { messageId: result.messageId } : {}),
+        };
+      },
+      cancelProjectThread: async (threadId) => {
+        const head = conversationStore.conversationV2().head(threadId);
+        const response = await desktopEventCenter.handleJsonRpcMessage({
+          jsonrpc: "2.0",
+          id: randomUUID(),
+          method: "eco.invoke",
+          params: {
+            channel: IPC_CHANNELS.threadCancel,
+            args: [
+              {
+                principalId: "mori-operator",
+                clientCommandId: `op-cancel-${randomUUID()}`,
+                threadId,
+                expectedHistoryRevision: head.historyRevision,
+              },
+            ],
+          },
+        });
+        if (response && "error" in response) {
+          throw new Error(response.error.message);
+        }
+      },
+      getThreadSnapshot: (threadId) => {
+        const thread = conversationStore.getThread(threadId);
+        if (!thread) return undefined;
+        const transcript = conversationStore.conversationV2().transcriptPage(threadId, undefined, 6);
+        const latestAssistantText = transcript.messages
+          .filter((msg) => msg.role === "assistant" && msg.body.trim())
+          .map((msg) => msg.body.trim())
+          .slice(-2)
+          .join("\n\n");
+        const worktreePath = thread.workLocation?.worktree?.worktreePath;
+        return {
+          id: thread.id,
+          workspacePath: thread.workspacePath,
+          title: thread.title,
+          status: thread.status,
+          message: thread.message,
+          ...(worktreePath ? { worktreePath } : {}),
+          ...(latestAssistantText ? { latestAssistantText } : {}),
+        };
+      },
+    },
+    projectTodos: {
+      createTodo: ({ projectPath, text }) => {
+        const saved = projectTodoStore.save({
+          projectPath,
+          text,
+          images: [],
+          completed: false,
+          status: "pending",
+        });
+        desktopEventCenter.publish({
+          kind: "project-todo.changed",
+          payload: {},
+          aggregateKey: "project-todos:global",
+        });
+        return { id: saved.id };
+      },
+      updateStatus: (todoId, status) => {
+        const current = projectTodoStore.get(todoId, false);
+        if (!current || current.status === status) return;
+        projectTodoStore.updateStatus({
+          id: current.id,
+          revision: current.revision,
+          status,
+        });
+        desktopEventCenter.publish({
+          kind: "project-todo.changed",
+          payload: {},
+          aggregateKey: "project-todos:global",
+        });
+      },
+      appendReference: (prompt, todoId) => {
+        try {
+          const todo = projectTodoStore.get(todoId, false);
+          return appendProjectTodoReference(prompt, todo);
+        } catch {
+          return prompt;
+        }
+      },
+    },
+    searchConversationHistory: ({ query, allowedProjects, projectPath, limit }) =>
+      conversationStore.searchConversationHistoryFts({
+        query,
+        ...(allowedProjects ? { allowedProjects } : {}),
+        ...(projectPath ? { projectPath } : {}),
+        limit,
+      }),
+    resolveThreadApproval: async ({ threadId, toolUseId, decision, feedback }) => {
+      requireConversationV2Thread(threadId);
+      const bashDecision: import("../shared/ipc").BashApprovalDecision =
+        decision === "approved" ? "approved" : "denied";
+      const head = conversationStore.conversationV2().head(threadId);
+      const outcome = executeBashApprovalResolutionCommand(
+        {
+          principalId: "mori-operator-owner",
+          clientCommandId: `op-approval-${toolUseId}-${bashDecision}`,
+          conversationId: threadId,
+          toolUseId,
+          decision: bashDecision,
+          expectedHistoryRevision: head.historyRevision,
+          ...(feedback ? { feedback } : {}),
+        },
+        {
+          v2: conversationStore.conversationV2(),
+          getPending: getPendingBashApprovalByToolUseId,
+          resolve: resolvePendingBashApproval,
+          rememberMcpToolApproval: (target) => mcpStore.rememberToolApproval(target),
+          errorMessage,
+        },
+      );
+      if (outcome.alreadyResolved) {
+        return { ok: true, alreadyResolved: true };
+      }
+      const threadPatch = buildResolvedBashApprovalThreadPatch(bashDecision);
+      patchThreadSummary(outcome.request.threadId, threadPatch);
+      desktopEventCenter.publishThreadLiveEvent({
+        threadId: outcome.request.threadId,
+        type: "bash_approval.resolved",
+        message: threadPatch.message,
+        role: "tool",
+        stream: false,
+        bashApproval: outcome.request,
+      });
+      retryGuidedThreadFollowUp(outcome.request.threadId);
+      return { ok: true, alreadyResolved: false };
+    },
+    runOwnerOperator: async ({ batch, triageRun, message, principal }) => {
+      if (!moriAssistantReady || !moriAssistantHost || !moriAssistantHost.service.settings.enabled) {
+        throw new Error("Mori 主人助手尚未启用或未就绪，请先在桌面端开启 Mori 助手。");
+      }
+      const commandId = `op-owner-${batch.id}`;
+      const targetProjectPath = triageRun.decision?.targetProjectPath ?? "none";
+      const targetProjectName =
+        targetProjectPath && targetProjectPath !== "none" && targetProjectPath !== "ambiguous"
+          ? operatorHost?.store.getProjectProfile(targetProjectPath)?.displayName ||
+            path.basename(targetProjectPath)
+          : undefined;
+      const chatName =
+        message.address.chatType === "group"
+          ? await operatorHost?.resolveChatName(message.channelId, message.address.chatId)
+          : undefined;
+      const imContext = {
+        channelId: message.channelId,
+        platform: message.platform,
+        chatType: message.address.chatType,
+        chatId: message.address.chatId,
+        ...(chatName ? { chatName } : {}),
+        inThread: Boolean(message.address.inThread),
+        platformMessageId: message.platformMessageId,
+        senderPlatformId: message.senderPlatformId,
+        senderDisplayName: principal.displayName,
+        mentionedBot: message.mentionedBot,
+        gateOutcome: triageRun.gateOutcome,
+        workScope: triageRun.decision?.workScope ?? "unknown",
+        targetProjectPath,
+      };
+      const recalledMemoryLines = triageRun.state.recalledMemories.map(
+        (m) => `- (${m.memoryId} / ${m.layer}) ${m.summary}`,
+      );
+      const recalledKnowledgeLines = triageRun.state.recalledKnowledge.map(
+        (k) => `- (${k.docId}) ${k.title}${k.purpose ? ` — ${k.purpose}` : ""}${k.snippet ? `：${k.snippet}` : ""}`,
+      );
+      const prompt = [
+        "[来自 IM 机器人的主人消息]",
+        `通道上下文：${JSON.stringify(imContext)}`,
+        "重要提醒（必读）：这条消息来自飞书，主人正在飞书里等待你的回复。程序仅在收到消息时点了一个收到表情（Get），绝不会把你输出的桌面端文字自动转发回飞书！",
+        `回复要求：除非主人明确说无需在飞书回复，否则请务必主动调用 mori_im_send_message 或 mori_im_send_card 将回复发回飞书（推荐传 channelId="${message.channelId}"、chatId="${message.address.chatId}"、chatType="${message.address.chatType}"、replyToMessageId="${message.platformMessageId}"，${message.address.inThread ? "原消息在话题内，请传 replyInThread=true 回复在原话题里" : "原消息在群/私聊主消息流内，请勿主动创建话题，留空或传 replyInThread=false 直接回复"}；如需更新/撤回卡片可用 mori_im_update_card / mori_im_recall_message），发送成功后再在桌面端做简短记录。`,
+        ...(recalledMemoryLines.length > 0
+          ? ["", "[本轮动态召回记忆]", ...recalledMemoryLines]
+          : []),
+        ...(recalledKnowledgeLines.length > 0
+          ? ["", "[本轮召回本地知识文档]", ...recalledKnowledgeLines]
+          : []),
+        "",
+        "主人消息内容：",
+        batch.combinedText,
+      ].join("\n");
+      const imMeta: import("../shared/mori-assistant").MoriAssistantImMessageMeta = {
+        platform: message.platform,
+        channelId: message.channelId,
+        chatType: message.address.chatType,
+        chatId: message.address.chatId,
+        ...(chatName ? { chatName } : {}),
+        ...(principal.displayName ? { senderDisplayName: principal.displayName } : {}),
+        mentionedBot: message.mentionedBot,
+        gateOutcome: triageRun.gateOutcome,
+        ...(triageRun.decision?.workScope ? { workScope: triageRun.decision.workScope } : {}),
+        ...(targetProjectName ? { targetProjectName } : {}),
+        ...(recalledMemoryLines.length > 0 ? { recalledMemoryCount: recalledMemoryLines.length } : {}),
+        ...(recalledKnowledgeLines.length > 0 ? { recalledKnowledgeCount: recalledKnowledgeLines.length } : {}),
+      };
+      await moriAssistantHost.service.send(
+        prompt,
+        message.platform === "feishu" ? "feishu" : "desktop",
+        commandId,
+        [],
+        {
+          displayBody: batch.combinedText,
+          imMeta,
+        },
+      );
+      const snap = await moriAssistantHost.service.snapshot();
+      const reply = snap.messages
+        .filter((msg) => msg.role === "assistant" && msg.runId === `mori-run-${commandId}`)
+        .map((msg) => msg.body.trim())
+        .filter(Boolean)
+        .join("\n\n");
+      return reply;
+    },
+    wechat: moriAssistantHost.wechat,
+    ipcMain,
+    broadcastChanged: () => {
+      for (const win of BrowserWindow.getAllWindows()) {
+        if (!win.isDestroyed()) {
+          win.webContents.send(MORI_OPERATOR_CHANNELS.changed);
+        }
+      }
+    },
+    reportError: (error) => logEcoDiag("mori-operator.error", { error: errorMessage(error) }),
+    onDiagLog: (level, message) => logEcoDiag(`mori-operator.feishu.${level}`, { message }),
+  });
+  moriAssistantHost.service.isOperatorActivated = () =>
+    operatorHost?.getActivation().enabled ?? false;
+  moriAssistantHost.service.onImToolCall = (name, args) => {
+    if (!operatorHost) throw new Error("IM 机器人工具宿主尚未初始化。");
+    return operatorHost.executeMoriImTool(name, args);
+  };
+  moriAssistantHost.service.onMemoryToolCall = (name, args) => {
+    if (!operatorHost) throw new Error("全局记忆服务尚未初始化。");
+    return operatorHost.executeMoriMemoryTool(name, args);
+  };
+  moriAssistantHost.service.getFrozenMemorySnapshot = (sessionKey) =>
+    operatorHost?.getFrozenMemorySnapshotForOwnerSession(sessionKey) ?? "";
+  moriAssistantHost.service.recallDynamicMemories = (query) =>
+    operatorHost?.recallDynamicMemoriesForOwner(query) ?? [];
+  moriAssistantHost.service.resolveTaskDispatchDefaults = (projectPath) =>
+    operatorHost?.resolveDispatchDefaultsForProject(projectPath);
+  contextReferenceGateway.setOperatorBridge(({ threadId, name, args }) => {
+    if (!operatorHost) throw new Error("IM 接线员服务尚未初始化。");
+    const thread = conversationStore.getThread(threadId);
+    return operatorHost.executeWorkAgentBridgeTool({
+      threadId,
+      ...(thread?.workspacePath ? { workspacePath: thread.workspacePath } : {}),
+      name,
+      args,
+    });
+  });
+  unsubscribeOperatorThreads = desktopEventCenter.subscribe({
+    publish: (envelope) => {
+      if (envelope.threadId) {
+        void operatorHost
+          ?.onThreadChanged(envelope.threadId)
+          .catch((error) => logEcoDiag("mori-operator.thread-changed.failed", { error: errorMessage(error) }));
+      }
+    },
+  });
+  void operatorHost.initialize().catch((error) => logEcoDiag("mori-operator.initialize.failed", { error: errorMessage(error) }));
 
   const geminiWebUrl = GEMINI_WEB_URL;
   const antigravityWebPartition = (id: string) => `persist:mori-gemini-web-${id}`;
@@ -13406,6 +13943,11 @@ function registerRemainingDesktopCommands(): void {
         autoPauseFollowUpQueueWhenQueuedRemain(threadId);
         const owner = conversationStore.getThread(threadId)?.coreKind;
         const hadActiveRun = activeRunRuntimeState.hasRun(threadId);
+        if (request.principalId !== "mori-operator") {
+          void operatorHost
+            ?.onDesktopTakeover(threadId, "cancel")
+            .catch((error) => logEcoDiag("mori-operator.desktop-cancel-sync.failed", { error: errorMessage(error) }));
+        }
         if (hadActiveRun) {
           markThreadCancelling(threadId);
           updateThread(threadId, { status: "running", message: "" });
@@ -23123,6 +23665,20 @@ function emitThreadEvent(
   }
   if (extras?.bashApproval) {
     payload.bashApproval = extras.bashApproval;
+    if (type === "bash_approval.requested" && operatorHost) {
+      const req = extras.bashApproval;
+      const toolName = req.filesystemTool ?? "Bash";
+      const detail = req.filesystemPath ?? req.command ?? message;
+      void operatorHost
+        .onThreadApprovalRequested({
+          threadId,
+          toolUseId: req.toolUseId,
+          toolName,
+          detail,
+          ...(req.description ? { reason: req.description } : {}),
+        })
+        .catch((err) => logEcoDiag("mori-operator.approval-forward.failed", { error: errorMessage(err) }));
+    }
   }
   if (extras?.planApproval) {
     payload.planApproval = extras.planApproval;

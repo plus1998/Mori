@@ -40,5 +40,10 @@ if (/CodemodeSandbox|getCodemodeWorkerSpecifier|MCP_TYPESCRIPT_PREAMBLE/.test(bu
     "Main bundle contains inlined PI SDK internals; the PI closure must stay external and ship unpacked.",
   );
 }
+if (/oapi-node-sdk\/1\.77|LarkChannelError/.test(bundle)) {
+  throw new Error(
+    "Main bundle contains inlined @larksuiteoapi/node-sdk internals; keep --external @larksuiteoapi/node-sdk in build:main.",
+  );
+}
 
-console.log("Verified main bundle CommonJS interoperability and the external PI SDK boundary.");
+console.log("Verified main bundle CommonJS interoperability and external SDK boundaries.");

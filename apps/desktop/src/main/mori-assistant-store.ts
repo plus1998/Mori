@@ -110,6 +110,8 @@ export function parseAssistantSettings(value: unknown): MoriAssistantSettings {
   result.mcpApprovalModes = Object.fromEntries(
     Object.entries(result.mcpApprovalModes).filter(([id]) => result.mcpServerIds.includes(id)),
   );
+  if (result.vaultWriteApprovalMode !== "always_ask" && result.vaultWriteApprovalMode !== "always_allow")
+    throw new Error("助手密码箱写入权限无效。");
   if (!Array.isArray(result.skillKeys) || result.skillKeys.some(key => typeof key !== "string" || !key.trim()))
     throw new Error("助手 Skills 列表无效。");
   result.skillKeys = [...new Set(result.skillKeys.map(key => key.trim()))];

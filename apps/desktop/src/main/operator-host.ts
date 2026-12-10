@@ -1,0 +1,5369 @@
+import { randomUUID } from "node:crypto";
+import path from "node:path";
+import type { ApprovalModelSelection } from "../shared/approval-model";
+import type {
+  CardActionResponse,
+  ChannelAddress,
+  ChannelChatSummary,
+  ChannelRuntimeStatus,
+  IMChannelAdapter,
+  NormalizedCardAction,
+  NormalizedInboundMessage,
+  OutboundCardButton,
+  OutboundCardSpec,
+  OutboundCardTone,
+  OutboundMention,
+} from "../shared/im-channel";
+import type {
+  ExternalDocumentWriteRequest,
+  ExternalDocumentWriteResult,
+} from "../shared/external-document";
+import {
+  DEFAULT_FEISHU_CHANNEL_CONFIG,
+  MORI_OPERATOR_CHANNELS as C,
+  OWNER_PRINCIPAL_ID,
+  type DispatchJobRecord,
+  type DocWriteRequestRecord,
+  type FeishuChannelConfig,
+  type IMChannelPublicRecord,
+  type InboundEventIngestStatus,
+  type KnowledgeDocDetail,
+  type KnowledgeDocRecord,
+  type MemoryLayer,
+  type MemoryProposalStatus,
+  type MemoryVisibilityScope,
+  type MessageBatchRecord,
+  type OperatorActivationState,
+  type OperatorBatchTraceDetail,
+  type OperatorBindOwnerIdentityInput,
+  type OperatorDispatchAccountOption,
+  type OperatorDispatchDefaults,
+  type OperatorDispatchModelOption,
+  type OperatorDryRunTriageInput,
+  type OperatorIngestKnowledgeUrlInput,
+  type OperatorListChatsInput,
+  type OperatorMemberSyncResponse,
+  type OperatorMemoryProposalRecord,
+  type OperatorMemoryRecord,
+  type OperatorMergeMemoriesInput,
+  type OperatorPolicyBundle,
+  type OperatorPolicyRevisionRecord,
+  type OperatorPolicyState,
+  type OperatorProjectView,
+  type OperatorReplayTriageDiffInput,
+  type OperatorReplayTriageDiffResult,
+  type OperatorResolveDraftReplyInput,
+  type OperatorResolveDocWriteRequestInput,
+  type OperatorResolveMemoryProposalInput,
+  type OperatorResolveRequestCardInput,
+  type OperatorSaveFeishuChannelInput,
+  type OperatorSaveMemoryInput,
+  type OperatorSaveProjectProfileInput,
+  type OperatorSearchKnowledgeInput,
+  type OperatorSearchMemoriesInput,
+  type OperatorSetActivationInput,
+  type OperatorSnapshot,
+  type OperatorSubmitMemoryProposalInput,
+  type OperatorTestChannelInput,
+  type OperatorTestChannelResult,
+  type OperatorToggleChannelInput,
+  type OperatorTriageModelOption,
+  type OperatorUpdateKnowledgeMetaInput,
+  type OperatorUpdatePrincipalInput,
+  type OperatorWriteKnowledgeFeishuInput,
+  type OperatorWriteKnowledgeFeishuResult,
+  type PrincipalRecord,
+  type PrincipalRole,
+  type RequestCardRecord,
+  type TriageRunRecord,
+  type TriageState,
+} from "../shared/im-operator";
+import type { ProjectTodoStatus } from "../shared/project-todos";
+import { validateOperatorPolicyBundle } from "../shared/im-operator-policy-validator";
+import type { AnthropicProxyRoute } from "./anthropic-proxy";
+import type { ApprovalModelRoute } from "./approval-model-route";
+import { postAuxiliaryBridgeRequest } from "./bridge-auxiliary-request";
+import {
+  FEISHU_CAPABILITIES,
+  FeishuIMAdapter,
+  type FeishuAdapterConfig,
+  type FetchedFeishuDocument,
+} from "./feishu-im-adapter";
+import { extractFeishuDocUrlsFromText, parseFeishuDocumentUrl } from "./feishu-docx-markdown";
+import { IMChannelRegistry } from "./im-channel-registry";
+import type { MoriAssistantWechat } from "./mori-assistant-wechat";
+import {
+  extractFlowControl,
+  OperatorInboundCoordinator,
+} from "./operator-inbound-coordinator";
+import {
+  OperatorDispatchService,
+  resolveProjectDispatchDefaults,
+  type DispatchSendToThreadResult,
+  type DispatchStartThreadRequest,
+  type DispatchStartThreadResult,
+  type DispatchThreadSnapshot,
+} from "./operator-dispatch-service";
+import { runIsolatedExternalReception } from "./operator-external-reception";
+import {
+  OperatorKnowledgeService,
+  type OperatorKnowledgeIngestResult,
+} from "./operator-knowledge-service";
+import {
+  OperatorMemoryService,
+  type ConversationHistoryHit,
+} from "./operator-memory-service";
+import { OperatorOutboxWorker } from "./operator-outbox-worker";
+import { OperatorStore, type OperatorSecretCodec } from "./operator-store";
+import {
+  replayTriageRunsWithPolicy,
+  runTriageOnce,
+} from "./operator-triage-engine";
+import { WECHAT_CAPABILITIES, WeChatIMAdapter } from "./wechat-im-adapter";
+
+export const DEFAULT_FEISHU_CHANNEL_ID = "feishu:default";
+export const DEFAULT_WECHAT_CHANNEL_ID = "wechat:default";
+
+export interface OperatorDesktopProjectSummary {
+  path: string;
+  name?: string;
+}
+
+export interface OperatorThreadSummary {
+  id: string;
+  workspacePath: string;
+  status: string;
+  title?: string;
+  rollingSummary?: string;
+  updatedAt?: string;
+}
+
+export interface OperatorIpcMainLike {
+  handle(channel: string, listener: (event: unknown, ...args: unknown[]) => unknown): void;
+  removeHandler(channel: string): void;
+}
+
+export interface OperatorHostDeps {
+  dataDir: string;
+  /** Optional explicit SQLite path (e.g. ":memory:" in unit tests). */
+  dbPath?: string;
+  secretCodec: OperatorSecretCodec;
+  desktopProjects(): OperatorDesktopProjectSummary[];
+  listThreads?: () => OperatorThreadSummary[];
+  /** Lazily computes a short rolling summary for a candidate thread (only called for Top-8 triage candidates). */
+  getThreadRollingSummary?: (threadId: string) => string;
+  wechat?: MoriAssistantWechat;
+  /** Electron ipcMain instance to bind IPC handlers (omit in unit tests). */
+  ipcMain?: OperatorIpcMainLike;
+  /** Optional custom change notifier (e.g. broadcasting MORI_OPERATOR_CHANNELS.changed to BrowserWindows). */
+  broadcastChanged?: () => void;
+  reportError?: (error: unknown) => void;
+  onDiagLog?: (level: "error" | "warn" | "info", message: string) => void;
+  createFeishuAdapter?: (config: FeishuAdapterConfig) => IMChannelAdapter;
+  /** Optional Feishu document fetcher override (used in unit tests; defaults to FeishuIMAdapter.fetchFeishuDocument). */
+  fetchFeishuDocument?: (url: string, channelId?: string) => Promise<FetchedFeishuDocument>;
+  /** Optional Feishu document writer override (used in unit tests; defaults to FeishuIMAdapter.writeFeishuDocument). */
+  writeFeishuDocument?: (
+    request: ExternalDocumentWriteRequest,
+    channelId?: string,
+  ) => Promise<ExternalDocumentWriteResult>;
+  /** List enabled SystemOne (Jev) and LLM models selectable for Gate 1 triage. */
+  listTriageModelOptions?: () => OperatorTriageModelOption[];
+  /** List enabled chat-capable providers/models selectable for dispatching work Agents. */
+  listDispatchModelOptions?: () => OperatorDispatchModelOption[];
+  /** List logged-in Codex ChatGPT / Antigravity / Cursor accounts selectable for dispatching work Agents. */
+  listDispatchAccountOptions?: () => Promise<OperatorDispatchAccountOption[]> | OperatorDispatchAccountOption[];
+  /** Resolve an ApprovalModelSelection into an executable SystemOne or LLM route. */
+  resolveTriageModelRoute?: (selection: ApprovalModelSelection) => ApprovalModelRoute;
+  /** Resolve a stateless chat LLM route (never SystemOne) for external reception & async memory reflection. */
+  resolveAuxiliaryChatRoute?: () => AnthropicProxyRoute | undefined;
+  getGlobalProxyUrl?: () => string | undefined;
+  /** Optional custom fetch for unit tests. */
+  triageFetcher?: typeof fetch;
+  /** Optional low-level override hook (bypassing default Gate 1 triage, mainly for tests). */
+  onAcceptedBatch?: (
+    batch: MessageBatchRecord,
+    message: NormalizedInboundMessage,
+    principal: PrincipalRecord,
+  ) => Promise<void>;
+  /** Project Agent execution hooks powering OperatorDispatchService (Worktree + allow_all). */
+  projectDispatch?: {
+    startProjectThread(request: DispatchStartThreadRequest): Promise<DispatchStartThreadResult>;
+    sendToProjectThread(input: {
+      threadId: string;
+      text: string;
+      clientCommandId: string;
+    }): Promise<DispatchSendToThreadResult>;
+    cancelProjectThread?(threadId: string): Promise<void>;
+    getThreadSnapshot(threadId: string): DispatchThreadSnapshot | undefined;
+  };
+  /** Real Mori ProjectTodoStore lifecycle bridge for external RequestCards & dispatched tasks. */
+  projectTodos?: {
+    createTodo(input: { projectPath: string; text: string }): { id: string };
+    updateStatus(todoId: string, status: ProjectTodoStatus): void;
+    appendReference(prompt: string, todoId: string): string;
+  };
+  /** Optional Conversation V2 FTS5 history recall scoped by principal authorization. */
+  searchConversationHistory?: (input: {
+    query: string;
+    allowedProjects?: readonly string[];
+    projectPath?: string;
+    limit: number;
+  }) => ConversationHistoryHit[];
+  /** Cross-process approval bridge: resolves a pending work-Agent sensitive tool approval from Owner IM card. */
+  resolveThreadApproval?: (input: {
+    threadId: string;
+    toolUseId: string;
+    decision: "approved" | "rejected";
+    feedback?: string;
+  }) => Promise<{ ok: boolean; alreadyResolved?: boolean }>;
+  /** Privileged Owner Mori Operator runtime (ONLY invoked for principal.role === "owner"). */
+  runOwnerOperator?: (input: {
+    batch: MessageBatchRecord;
+    triageRun: TriageRunRecord;
+    message: NormalizedInboundMessage;
+    principal: PrincipalRecord;
+  }) => Promise<string>;
+  /** Physically isolated unprivileged External Reception runtime (ZERO Mori privileged tools). */
+  runExternalReception?: (input: {
+    batch: MessageBatchRecord;
+    triageRun: TriageRunRecord;
+    message: NormalizedInboundMessage;
+    principal: PrincipalRecord;
+    policy: OperatorPolicyBundle;
+  }) => Promise<string>;
+  /** Optional custom hook overriding default Gate 1 outcome handling. */
+  onGate1Decision?: (
+    batch: MessageBatchRecord,
+    triageRun: TriageRunRecord,
+    message: NormalizedInboundMessage,
+    principal: PrincipalRecord,
+  ) => Promise<void>;
+}
+
+export function normalizeFeishuChannelConfig(raw: unknown): FeishuChannelConfig {
+  const input =
+    raw && typeof raw === "object" && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : {};
+  const appId = typeof input.appId === "string" ? input.appId.trim() : "";
+  const domain = input.domain === "lark" ? "lark" : "feishu";
+  const processingMode = input.processingMode === "active" ? "active" : "observe_only";
+  const groupScopeMode = input.groupScopeMode === "all" ? "all" : "allowlist";
+  const allowedChatIds = Array.isArray(input.allowedChatIds)
+    ? [
+        ...new Set(
+          input.allowedChatIds
+            .map((item) => (typeof item === "string" ? item.trim() : ""))
+            .filter(Boolean),
+        ),
+      ]
+    : [];
+  const groupRequireMention =
+    typeof input.groupRequireMention === "boolean"
+      ? input.groupRequireMention
+      : DEFAULT_FEISHU_CHANNEL_CONFIG.groupRequireMention;
+  const directMessageMode =
+    input.directMessageMode === "all" ||
+    input.directMessageMode === "owner_only" ||
+    input.directMessageMode === "disabled"
+      ? input.directMessageMode
+      : DEFAULT_FEISHU_CHANNEL_CONFIG.directMessageMode;
+
+  return {
+    appId,
+    domain,
+    processingMode,
+    groupScopeMode,
+    allowedChatIds,
+    groupRequireMention,
+    directMessageMode,
+  };
+}
+
+function priorityForRole(role: PrincipalRole): 0 | 1 | 2 | 3 {
+  if (role === "owner") return 0;
+  if (role === "trusted") return 1;
+  if (role === "colleague") return 2;
+  return 3;
+}
+
+function nowIso(): string {
+  return new Date().toISOString();
+}
+
+export class OperatorHost {
+  readonly store: OperatorStore;
+  readonly memory: OperatorMemoryService;
+  readonly knowledge: OperatorKnowledgeService;
+  readonly registry: IMChannelRegistry;
+  readonly coordinator: OperatorInboundCoordinator;
+  readonly outboxWorker: OperatorOutboxWorker;
+  readonly dispatcher?: OperatorDispatchService;
+  private readonly deps: OperatorHostDeps;
+  private readonly ipcChannels: string[] = [];
+  private cachedDispatchAccounts: OperatorDispatchAccountOption[] = [];
+  private readonly deliveredJobIds = new Set<string>();
+  private readonly pendingReflectionTasks = new Set<Promise<void>>();
+  private readonly chatNameCache = new Map<string, { name: string; fetchedAt: number }>();
+  private readonly chatNameChannelFetchedAt = new Map<string, number>();
+  private readonly pendingOwnerQuestions = new Map<
+    string,
+    {
+      id: string;
+      threadId: string;
+      jobId?: string;
+      batchId?: string;
+      projectName: string;
+      question: string;
+      channelId: string;
+      cardMessageId?: string;
+      createdAt: string;
+    }
+  >();
+  private readonly heldBacklogItems: Array<{
+    eventId: string;
+    message: NormalizedInboundMessage;
+    principal: PrincipalRecord;
+    reason: string;
+  }> = [];
+  private backlogFlushTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly rateLimitNotifiedAt = new Map<string, number>();
+  private readonly triageCircuit = {
+    consecutiveFailures: 0,
+    openUntilMs: 0,
+    alertedAtMs: 0,
+  };
+  private readonly progressCardLastPatchedAt = new Map<string, number>();
+  private readonly progressCardPendingPatch = new Map<
+    string,
+    {
+      timer: ReturnType<typeof setTimeout>;
+      channelId: string;
+      cardMessageId: string;
+      card: OutboundCardSpec;
+    }
+  >();
+  private closed = false;
+  private initialized = false;
+
+  constructor(deps: OperatorHostDeps) {
+    this.deps = deps;
+    const dbPath = deps.dbPath ?? path.join(deps.dataDir, "mori-operator.sqlite");
+    this.store = new OperatorStore(dbPath, deps.secretCodec);
+    this.memory = new OperatorMemoryService({
+      store: this.store,
+      listVisibleProjects: (principal) => {
+        const all = this.listProjects().filter((p) => p.enabledForOperator);
+        if (principal.role === "owner") return all;
+        const allowed = new Set(principal.allowedProjects);
+        return all.filter((p) => allowed.has(p.projectPath));
+      },
+      ...(deps.searchConversationHistory
+        ? { searchConversationHistory: deps.searchConversationHistory }
+        : {}),
+    });
+    this.knowledge = new OperatorKnowledgeService({
+      dataDir: deps.dataDir,
+      store: this.store,
+      fetchFeishuDocument: (url, channelId) => this.fetchFeishuDocumentViaAdapter(url, channelId),
+      writeFeishuDocument: (req, channelId) => this.writeFeishuDocumentViaAdapter(req, channelId),
+      onChanged: () => this.notifyChanged(),
+    });
+    this.registry = new IMChannelRegistry({
+      onMessage: (message) => this.handleInboundMessage(message),
+      onCardAction: (action) => this.handleCardAction(action),
+      onStatusChanged: (status) => this.handleChannelStatusChanged(status),
+      onOutboundAudit: (event) => {
+        if (event.action === "recall") {
+          this.store.markOutboundMessageRecalled(event.channelId, event.platformMessageId);
+          return;
+        }
+        this.store.recordOutboundMessage({
+          channelId: event.channelId,
+          platformMessageId: event.platformMessageId,
+          ...(event.chatType ? { chatType: event.chatType } : {}),
+          ...(event.chatId ? { chatId: event.chatId } : {}),
+          ...(event.replyToMessageId ? { replyToMessageId: event.replyToMessageId } : {}),
+          ...(event.msgType ? { msgType: event.msgType } : {}),
+          ...(event.contentPreview ? { contentPreview: event.contentPreview } : {}),
+        });
+      },
+    });
+    this.coordinator = new OperatorInboundCoordinator({
+      getFlowControl: () => extractFlowControl(this.store.getPublishedPolicy().bundle),
+      getPolicyRevision: () => this.store.getPublishedPolicy().revision,
+      onBatchUpdated: (batch) => {
+        this.store.saveMessageBatch(batch);
+        this.notifyChanged();
+      },
+      onDispatchBatch: (batch, message, principal) =>
+        this.executeReadyBatch(batch, message, principal),
+    });
+    this.outboxWorker = new OperatorOutboxWorker({
+      store: this.store,
+      registry: this.registry,
+      onCardSentForJob: (jobId, messageId) => {
+        const job = this.store.getDispatchJob(jobId);
+        if (job && !job.statusCardMessageId) {
+          this.store.saveDispatchJob({
+            ...job,
+            statusCardMessageId: messageId,
+            updatedAt: nowIso(),
+          });
+          this.notifyChanged();
+        }
+      },
+      onPermanentFailure: (record, errorMessage) => {
+        const batchId =
+          typeof record.payload.batchId === "string" && record.payload.batchId.trim()
+            ? record.payload.batchId.trim()
+            : undefined;
+        if (batchId) {
+          this.store.appendTraceStep({
+            batchId,
+            stage: "outbox",
+            status: "error",
+            summary: `出站重试 ${record.attempts} 次后仍失败（${record.opType}）`,
+            detail: {
+              outboxId: record.id,
+              channelId: record.channelId,
+              opType: record.opType,
+              attempts: record.attempts,
+            },
+            error: errorMessage,
+          });
+          this.notifyChanged();
+        }
+      },
+      ...(deps.reportError ? { reportError: deps.reportError } : {}),
+    });
+
+    if (deps.projectDispatch) {
+      this.dispatcher = new OperatorDispatchService({
+        store: this.store,
+        registry: this.registry,
+        getPolicy: () => this.store.getPublishedPolicy().bundle,
+        getProjectProfile: (projectPath) => this.store.getProjectProfile(projectPath),
+        startProjectThread: deps.projectDispatch.startProjectThread,
+        sendToProjectThread: deps.projectDispatch.sendToProjectThread,
+        ...(deps.projectDispatch.cancelProjectThread
+          ? { cancelProjectThread: deps.projectDispatch.cancelProjectThread }
+          : {}),
+        getThreadSnapshot: deps.projectDispatch.getThreadSnapshot,
+        getEnabledProjectCount: () =>
+          this.listProjects().filter((project) => project.enabledForOperator).length,
+        ...(deps.projectTodos
+          ? {
+              projectTodos: {
+                updateStatus: deps.projectTodos.updateStatus,
+                appendReference: deps.projectTodos.appendReference,
+              },
+            }
+          : {}),
+        notifyOwner: (payload) => this.notifyOwnerAlert(payload).then(() => undefined),
+        onJobCompleted: (payload) => this.handleCompletedDispatchMemory(payload),
+        onOutboxEnqueued: () => this.outboxWorker.triggerSoon(5_000),
+        onChanged: () => this.notifyChanged(),
+        ...(deps.reportError ? { reportError: deps.reportError } : {}),
+      });
+    }
+
+    if (deps.ipcMain) {
+      this.registerIpcHandlers();
+    }
+  }
+
+  async onThreadChanged(threadId: string): Promise<void> {
+    if (this.closed || !this.dispatcher) return;
+    await this.dispatcher.onThreadChanged(threadId);
+  }
+
+  async onDesktopTakeover(
+    threadId: string,
+    action: "message" | "cancel",
+    note?: string,
+  ): Promise<boolean> {
+    if (this.closed || !this.dispatcher) return false;
+    return this.dispatcher.onDesktopTakeover(threadId, action, note);
+  }
+
+  /**
+   * Forward pending sensitive tool/MCP/Bash approvals from an IM-dispatched work Agent
+   * directly to the Owner's IM channel as an interactive 2-button Feishu card.
+   */
+  async onThreadApprovalRequested(input: {
+    threadId: string;
+    toolUseId: string;
+    toolName: string;
+    detail: string;
+    reason?: string;
+  }): Promise<boolean> {
+    if (this.closed) return false;
+    const activeJob = this.store.listDispatchJobsByThread(input.threadId, true)[0];
+    if (!activeJob) return false;
+
+    const projectName =
+      this.store.getProjectProfile(activeJob.projectPath)?.displayName ||
+      path.basename(activeJob.projectPath);
+    const bodyLines = [
+      `**项目**：${projectName} (\`${activeJob.projectPath}\`)`,
+      `**工作会话**：\`${input.threadId}\` · 任务 \`${activeJob.id}\``,
+      `**待审工具**：\`${input.toolName}\``,
+      input.reason ? `**触发原因**：${input.reason}` : "",
+      `**操作详情**：\n\`\`\`\n${input.detail.slice(0, 800)}\n\`\`\``,
+    ].filter(Boolean);
+
+    const card: OutboundCardSpec = {
+      title: `敏感操作审批 · ${projectName}`,
+      tone: "red",
+      markdownBody: bodyLines.join("\n"),
+      buttons: [
+        {
+          label: "允许本次操作",
+          style: "primary",
+          actionName: "thread_approval_decision",
+          value: {
+            threadId: input.threadId,
+            toolUseId: input.toolUseId,
+            decision: "approved",
+            jobId: activeJob.id,
+          },
+        },
+        {
+          label: "拒绝操作",
+          style: "danger",
+          actionName: "thread_approval_decision",
+          value: {
+            threadId: input.threadId,
+            toolUseId: input.toolUseId,
+            decision: "rejected",
+            jobId: activeJob.id,
+          },
+        },
+      ],
+    };
+
+    const sent = await this.notifyOwnerAlert({
+      originChannelId: activeJob.originChannelId,
+      title: card.title,
+      body: card.markdownBody,
+      card,
+      jobId: activeJob.id,
+    });
+
+    if (activeJob.batchId) {
+      this.store.appendTraceStep({
+        batchId: activeJob.batchId,
+        stage: "agent_exec",
+        status: "waiting",
+        summary: `工作 Agent 触发敏感操作审批（${input.toolName}），${sent ? `已推送主人 ${sent.channelId}` : "未找到可达主人通道，请在桌面端审批"}。`,
+        detail: {
+          jobId: activeJob.id,
+          threadId: input.threadId,
+          toolUseId: input.toolUseId,
+          toolName: input.toolName,
+          notifiedChannelId: sent?.channelId,
+          notifiedMessageId: sent?.messageId,
+        },
+      });
+    }
+    this.notifyChanged();
+    return Boolean(sent);
+  }
+
+  get activePipelineReady(): boolean {
+    return (
+      typeof this.deps.onAcceptedBatch === "function" ||
+      typeof this.deps.resolveTriageModelRoute === "function"
+    );
+  }
+
+  async initialize(): Promise<void> {
+    if (this.initialized || this.closed) return;
+    this.initialized = true;
+
+    // Ensure WeChat adapter is registered if MoriAssistantWechat is available.
+    if (this.deps.wechat) {
+      const wechatAdapter = new WeChatIMAdapter(this.deps.wechat, DEFAULT_WECHAT_CHANNEL_ID);
+      this.registry.register(wechatAdapter);
+      const existingWechat = this.store.getChannelPublic(DEFAULT_WECHAT_CHANNEL_ID);
+      if (!existingWechat) {
+        this.store.saveChannel({
+          id: DEFAULT_WECHAT_CHANNEL_ID,
+          platform: "wechat",
+          displayName: "微信个人通道",
+          enabled: false,
+          config: {},
+          capabilities: WECHAT_CAPABILITIES,
+        });
+      }
+      const status = wechatAdapter.getStatus();
+      this.store.updateChannelRuntimeStatus(DEFAULT_WECHAT_CHANNEL_ID, status.state, {
+        error: status.error ?? null,
+        ...(status.lastConnectedAt ? { lastConnectedAt: status.lastConnectedAt } : {}),
+      });
+    }
+
+    // Rehydrate saved Feishu channels and auto-start enabled ones ONLY when Operator is activated.
+    const activation = this.store.getActivationState();
+    for (const channel of this.store.listChannelsPublic()) {
+      if (channel.platform !== "feishu") continue;
+      const cfg = normalizeFeishuChannelConfig(channel.config);
+      if (!cfg.appId || !channel.hasSecret) continue;
+      try {
+        this.registerFeishuAdapterFromStore(channel.id, cfg);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        this.store.updateChannelRuntimeStatus(channel.id, "error", { error: message });
+        this.deps.reportError?.(error);
+        continue;
+      }
+
+      if (activation.enabled && activation.enabledPlatforms.includes("feishu") && channel.enabled) {
+        try {
+          this.assertChannelCanEnable(cfg);
+          await this.registry.startChannel(channel.id);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          this.store.updateChannelRuntimeStatus(channel.id, "error", { error: message });
+          this.deps.reportError?.(error);
+        }
+      }
+    }
+
+    await this.refreshDispatchAccountOptions();
+    if (activation.enabled) {
+      this.outboxWorker.start();
+    }
+    this.notifyChanged();
+  }
+
+  getActivation(): OperatorActivationState {
+    return this.store.getActivationState();
+  }
+
+  async setActivation(input: OperatorSetActivationInput): Promise<OperatorActivationState> {
+    const current = this.store.getActivationState();
+    if (input.enabled) {
+      const requested = input.enabledPlatforms && input.enabledPlatforms.length > 0
+        ? input.enabledPlatforms
+        : current.enabledPlatforms.length > 0
+          ? current.enabledPlatforms
+          : (["feishu"] as const);
+      const platforms = [...new Set(requested.filter((p) => p === "feishu"))];
+      if (platforms.length === 0) {
+        throw new Error("请至少选择一个已支持的平台（目前支持：飞书）再开通接线员。");
+      }
+      const saved = this.store.setActivationState({
+        enabled: true,
+        enabledPlatforms: platforms,
+        activatedAt: current.activatedAt ?? nowIso(),
+      });
+      this.outboxWorker.start();
+
+      for (const channel of this.store.listChannelsPublic()) {
+        if (channel.platform !== "feishu" || !channel.enabled) continue;
+        const cfg = normalizeFeishuChannelConfig(channel.config);
+        if (!cfg.appId || !channel.hasSecret) continue;
+        try {
+          if (!this.registry.get(channel.id)) {
+            this.registerFeishuAdapterFromStore(channel.id, cfg);
+          }
+          this.assertChannelCanEnable(cfg);
+          await this.registry.startChannel(channel.id);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          this.store.updateChannelRuntimeStatus(channel.id, "error", { error: message });
+          this.deps.reportError?.(error);
+        }
+      }
+      this.notifyChanged();
+      return saved;
+    }
+
+    // Deactivating Operator: cleanly stop all Feishu channels while preserving saved config/data
+    for (const channel of this.store.listChannelsPublic()) {
+      if (channel.platform !== "feishu") continue;
+      await this.registry.stopChannel(channel.id);
+      this.store.updateChannelRuntimeStatus(channel.id, "disconnected", { error: null });
+    }
+    const saved = this.store.setActivationState({
+      enabled: false,
+      enabledPlatforms: current.enabledPlatforms,
+      ...(current.activatedAt ? { activatedAt: current.activatedAt } : {}),
+    });
+    this.notifyChanged();
+    return saved;
+  }
+
+  async refreshDispatchAccountOptions(): Promise<OperatorDispatchAccountOption[]> {
+    if (!this.deps.listDispatchAccountOptions) return this.cachedDispatchAccounts;
+    try {
+      this.cachedDispatchAccounts = await this.deps.listDispatchAccountOptions();
+    } catch (error) {
+      this.deps.reportError?.(error);
+    }
+    return this.cachedDispatchAccounts;
+  }
+
+  resolveDispatchDefaultsForProject(projectPath: string): OperatorDispatchDefaults {
+    const policy = this.store.getPublishedPolicy().bundle;
+    const profile = projectPath ? this.store.getProjectProfile(projectPath) : undefined;
+    return resolveProjectDispatchDefaults(policy, profile);
+  }
+
+  async onSystemResume(): Promise<void> {
+    if (this.closed) return;
+    await this.registry.notifySystemResume();
+    this.outboxWorker.triggerSoon(500);
+  }
+
+  async close(): Promise<void> {
+    if (this.closed) return;
+    this.closed = true;
+    if (this.backlogFlushTimer) {
+      clearTimeout(this.backlogFlushTimer);
+      this.backlogFlushTimer = null;
+    }
+    for (const pending of this.progressCardPendingPatch.values()) {
+      clearTimeout(pending.timer);
+    }
+    this.progressCardPendingPatch.clear();
+    this.outboxWorker.stop();
+    this.coordinator.close();
+    for (const channel of this.ipcChannels) {
+      this.deps.ipcMain?.removeHandler(channel);
+    }
+    this.ipcChannels.length = 0;
+    await this.registry.stopAll();
+    this.store.close();
+  }
+
+  getSnapshot(): OperatorSnapshot {
+    return {
+      activation: this.store.getActivationState(),
+      channels: this.listChannelsWithLiveStatus(),
+      policy: this.getPolicyState(),
+      recentEvents: this.store.listRecentInboundEvents(60),
+      recentBatches: this.store.listMessageBatches(60),
+      recentTriageRuns: this.store.listRecentTriageRuns(30, { includeDryRuns: true }),
+      requestCards: this.store.listRequestCards(50),
+      pendingDraftJobs: this.store.listDispatchJobsByStatus(["awaiting_reply_review"]),
+      memories: this.store.listMemories({ limit: 150 }),
+      memoryStats: this.store.getMemoryQuotaStats(),
+      memoryProposals: this.store.listMemoryProposals({ limit: 80 }),
+      knowledgeDocs: this.store.listKnowledgeDocs(100),
+      pendingDocWriteRequests: this.store.listDocWriteRequests("pending_owner", 30),
+      members: this.store.listPrincipals(),
+      projects: this.listProjects(),
+      triageModelOptions: this.deps.listTriageModelOptions?.() ?? [],
+      dispatchModelOptions: this.deps.listDispatchModelOptions?.() ?? [],
+      dispatchAccountOptions: this.cachedDispatchAccounts,
+      activePipelineReady: this.activePipelineReady,
+      secretStorageAvailable: this.deps.secretCodec.isAvailable(),
+    };
+  }
+
+  getPolicyState(): OperatorPolicyState {
+    const published = this.store.getPublishedPolicy();
+    const draft = this.store.getDraftPolicy();
+    const revisions = this.store.listPolicyRevisions(30);
+    return {
+      published,
+      ...(draft ? { draft } : {}),
+      revisions,
+    };
+  }
+
+  async saveFeishuChannel(input: OperatorSaveFeishuChannelInput): Promise<IMChannelPublicRecord> {
+    const channelId = input.channelId?.trim() || DEFAULT_FEISHU_CHANNEL_ID;
+    const existing = this.store.getChannelPublic(channelId);
+    const prevConfig = normalizeFeishuChannelConfig(existing?.config);
+    const nextConfig = normalizeFeishuChannelConfig({
+      ...prevConfig,
+      ...input.config,
+    });
+    const appSecret = typeof input.appSecret === "string" ? input.appSecret.trim() : "";
+
+    if (appSecret && !this.deps.secretCodec.isAvailable()) {
+      throw new Error("当前系统安全加密存储不可用，无法保存飞书 App Secret（拒绝明文落盘）。");
+    }
+
+    // If channel is currently enabled and user switches to active mode, enforce Gate 1 mandatory check immediately.
+    if (existing?.enabled && nextConfig.processingMode === "active") {
+      this.assertChannelCanEnable(nextConfig);
+    }
+
+    const saved = this.store.saveChannel({
+      id: channelId,
+      platform: "feishu",
+      displayName: input.displayName?.trim() || existing?.displayName || "飞书企业应用",
+      enabled: existing?.enabled ?? false,
+      config: nextConfig as unknown as Record<string, unknown>,
+      ...(appSecret ? { secrets: { appSecret } } : {}),
+      capabilities: FEISHU_CAPABILITIES,
+    });
+
+    const credentialsChanged =
+      prevConfig.appId !== nextConfig.appId ||
+      prevConfig.domain !== nextConfig.domain ||
+      Boolean(appSecret);
+
+    if (nextConfig.appId && saved.hasSecret) {
+      if (credentialsChanged || !this.registry.get(channelId)) {
+        const wasEnabled = saved.enabled;
+        if (this.registry.get(channelId)) {
+          await this.registry.stopChannel(channelId);
+          this.registry.unregister(channelId);
+        }
+        this.registerFeishuAdapterFromStore(channelId, nextConfig);
+        if (wasEnabled) {
+          await this.registry.startChannel(channelId);
+        }
+      }
+    }
+
+    this.notifyChanged();
+    return this.store.getChannelPublic(channelId) ?? saved;
+  }
+
+  async testFeishuChannel(input: OperatorTestChannelInput = {}): Promise<OperatorTestChannelResult> {
+    try {
+      const { adapter } = this.createEphemeralOrRegisteredFeishuAdapter(input);
+      if (!adapter.testConnection) {
+        return { ok: false, error: "当前通道适配器不支持连接探测。" };
+      }
+      const res = await adapter.testConnection();
+      return {
+        ok: true,
+        ...(res.botName ? { botName: res.botName } : {}),
+        ...(res.botOpenId ? { botOpenId: res.botOpenId } : {}),
+        detail: res.detail,
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+  }
+
+  async listFeishuChats(input: OperatorListChatsInput = {}): Promise<ChannelChatSummary[]> {
+    const { adapter, channelId } = this.createEphemeralOrRegisteredFeishuAdapter(input);
+    if (!adapter.listChats) {
+      throw new Error("当前通道适配器不支持拉取群聊列表。");
+    }
+    const chats = await adapter.listChats();
+    this.cacheChatSummaries(channelId, chats);
+    return chats;
+  }
+
+  private cacheChatSummaries(channelId: string, chats: ChannelChatSummary[]): void {
+    const now = Date.now();
+    this.chatNameChannelFetchedAt.set(channelId, now);
+    for (const chat of chats) {
+      const name = chat.name?.trim();
+      if (chat.chatId && name) {
+        this.chatNameCache.set(`${channelId}:${chat.chatId}`, { name, fetchedAt: now });
+      }
+    }
+  }
+
+  /**
+   * Resolves a human-readable group chat name from cache or a single best-effort
+   * `adapter.listChats()` refresh (10-minute TTL). Returns undefined honestly if unknown.
+   */
+  async resolveChatName(channelId: string, chatId: string): Promise<string | undefined> {
+    const trimmedChatId = chatId.trim();
+    if (!trimmedChatId) return undefined;
+    const ttlMs = 10 * 60_000;
+    const now = Date.now();
+    const cacheKey = `${channelId}:${trimmedChatId}`;
+    const cached = this.chatNameCache.get(cacheKey);
+    if (cached && now - cached.fetchedAt < ttlMs) {
+      return cached.name;
+    }
+
+    const lastChannelFetch = this.chatNameChannelFetchedAt.get(channelId) ?? 0;
+    if (now - lastChannelFetch < 60_000) {
+      return cached?.name;
+    }
+
+    const adapter = this.registry.get(channelId);
+    if (!adapter?.listChats) {
+      return cached?.name;
+    }
+    try {
+      const chats = await adapter.listChats();
+      this.cacheChatSummaries(channelId, chats);
+      return this.chatNameCache.get(cacheKey)?.name;
+    } catch {
+      this.chatNameChannelFetchedAt.set(channelId, now);
+      return cached?.name;
+    }
+  }
+
+  async toggleChannel(input: OperatorToggleChannelInput): Promise<IMChannelPublicRecord> {
+    const channel = this.store.getChannelPublic(input.channelId);
+    if (!channel) {
+      throw new Error(`未找到通道配置：${input.channelId}`);
+    }
+
+    if (channel.platform === "feishu") {
+      const cfg = normalizeFeishuChannelConfig(channel.config);
+      if (input.enabled) {
+        if (!cfg.appId || !channel.hasSecret) {
+          throw new Error("请先填写并保存飞书 App ID 与 App Secret。");
+        }
+        this.assertChannelCanEnable(cfg);
+        if (!this.registry.get(channel.id)) {
+          this.registerFeishuAdapterFromStore(channel.id, cfg);
+        }
+        await this.registry.startChannel(channel.id);
+      } else {
+        await this.registry.stopChannel(channel.id);
+        this.store.updateChannelRuntimeStatus(channel.id, "disconnected", { error: null });
+      }
+    } else if (input.enabled) {
+      await this.registry.startChannel(channel.id);
+    } else {
+      await this.registry.stopChannel(channel.id);
+    }
+
+    const updated = this.store.saveChannel({
+      id: channel.id,
+      platform: channel.platform,
+      displayName: channel.displayName,
+      enabled: input.enabled,
+      config: channel.config,
+      capabilities: channel.capabilities,
+    });
+    this.notifyChanged();
+    return this.store.getChannelPublic(channel.id) ?? updated;
+  }
+
+  async syncMembers(channelId = DEFAULT_FEISHU_CHANNEL_ID): Promise<OperatorMemberSyncResponse> {
+    const channel = this.store.getChannelPublic(channelId);
+    if (!channel) {
+      throw new Error(`未找到通道配置：${channelId}，请先保存飞书应用凭据。`);
+    }
+    if (channel.platform === "feishu" && !this.registry.get(channelId)) {
+      const cfg = normalizeFeishuChannelConfig(channel.config);
+      if (!cfg.appId || !channel.hasSecret) {
+        throw new Error("请先填写并保存飞书 App ID 与 App Secret 后再同步成员。");
+      }
+      this.registerFeishuAdapterFromStore(channelId, cfg);
+    }
+
+    const result = await this.registry.syncMembers(channelId);
+    this.store.upsertSyncedMembers(channelId, channel.platform, result.members);
+    this.notifyChanged();
+    return {
+      channelId,
+      syncedCount: result.members.length,
+      warnings: result.warnings,
+      members: this.store.listPrincipals(),
+    };
+  }
+
+  updatePrincipal(input: OperatorUpdatePrincipalInput): PrincipalRecord {
+    const updated = this.store.updatePrincipal(input);
+    this.notifyChanged();
+    return updated;
+  }
+
+  bindOwnerIdentity(input: OperatorBindOwnerIdentityInput): PrincipalRecord {
+    const channel = this.store.getChannelPublic(input.channelId);
+    if (!channel) {
+      throw new Error(`未找到通道：${input.channelId}`);
+    }
+    const existingPrincipal = this.store.findPrincipalByIdentity(
+      input.channelId,
+      input.platformUserId,
+    );
+    const existingIdentity = existingPrincipal?.identities.find(
+      (item) =>
+        item.channelId === input.channelId && item.platformUserId === input.platformUserId,
+    );
+    const owner = this.store.bindIdentityToOwner(
+      input.channelId,
+      channel.platform,
+      input.platformUserId,
+      {
+        rawName: existingIdentity?.rawName ?? existingPrincipal?.displayName ?? input.platformUserId,
+        ...(existingIdentity?.unionId ? { unionId: existingIdentity.unionId } : {}),
+        ...(existingIdentity?.tenantKey ? { tenantKey: existingIdentity.tenantKey } : {}),
+        ...(existingIdentity?.avatarUrl ? { avatarUrl: existingIdentity.avatarUrl } : {}),
+      },
+    );
+    this.notifyChanged();
+    return owner;
+  }
+
+  listProjects(): OperatorProjectView[] {
+    const desktopList = this.deps.desktopProjects();
+    const desktopMap = new Map<string, OperatorDesktopProjectSummary>();
+    for (const item of desktopList) {
+      if (item.path) desktopMap.set(item.path, item);
+    }
+
+    const profiles = this.store.listProjectProfiles();
+    const profileMap = new Map(profiles.map((profile) => [profile.projectPath, profile]));
+
+    const threads = this.deps.listThreads?.() ?? [];
+    const threadStats = new Map<string, { total: number; running: number }>();
+    for (const thread of threads) {
+      const current = threadStats.get(thread.workspacePath) ?? { total: 0, running: 0 };
+      current.total += 1;
+      if (thread.status === "running" || thread.status === "awaiting_plan" || thread.status === "waiting") {
+        current.running += 1;
+      }
+      threadStats.set(thread.workspacePath, current);
+    }
+
+    const allPaths = [...new Set([...desktopMap.keys(), ...profileMap.keys()])];
+    const result: OperatorProjectView[] = allPaths.map((projectPath) => {
+      const desktop = desktopMap.get(projectPath);
+      const profile = profileMap.get(projectPath);
+      const stats = threadStats.get(projectPath) ?? { total: 0, running: 0 };
+      if (profile) {
+        return {
+          ...profile,
+          inDesktopWorkspace: Boolean(desktop),
+          threadCount: stats.total,
+          runningThreadCount: stats.running,
+        };
+      }
+      return {
+        projectPath,
+        displayName: desktop?.name?.trim() || path.basename(projectPath) || projectPath,
+        aliases: [],
+        description: "",
+        techStack: "",
+        defaultBranch: "",
+        boundChatIds: [],
+        useWorktreeForIm: true,
+        enabledForOperator: true,
+        updatedAt: "",
+        inDesktopWorkspace: true,
+        threadCount: stats.total,
+        runningThreadCount: stats.running,
+      };
+    });
+
+    return result.sort((a, b) => {
+      if (a.inDesktopWorkspace !== b.inDesktopWorkspace) {
+        return a.inDesktopWorkspace ? -1 : 1;
+      }
+      return a.displayName.localeCompare(b.displayName, "zh-CN");
+    });
+  }
+
+  saveProjectProfile(input: OperatorSaveProjectProfileInput): OperatorProjectView {
+    this.store.saveProjectProfile(input);
+    this.notifyChanged();
+    const match = this.listProjects().find((item) => item.projectPath === input.projectPath);
+    if (!match) {
+      throw new Error(`保存项目描述后未找到项目：${input.projectPath}`);
+    }
+    return match;
+  }
+
+  getTraceDetail(batchId: string): OperatorBatchTraceDetail | null {
+    const batch = this.store.getMessageBatch(batchId);
+    if (!batch) return null;
+    return {
+      batch,
+      events: this.store.listInboundEventsByBatch(batchId),
+      triageRuns: this.store.listTriageRunsForBatch(batchId),
+      steps: this.store.listTraceSteps(batchId),
+    };
+  }
+
+  savePolicyDraft(bundle: unknown, changeNote = ""): OperatorPolicyRevisionRecord {
+    const draft = this.store.savePolicyDraft(bundle, changeNote);
+    this.notifyChanged();
+    return draft;
+  }
+
+  publishPolicy(options?: {
+    bundle?: unknown;
+    requireTriageModel?: boolean;
+    changeNote?: string;
+  }): OperatorPolicyRevisionRecord {
+    const published = this.store.publishPolicy(
+      options?.bundle,
+      options?.changeNote ?? "",
+      { requireTriageModel: options?.requireTriageModel ?? false },
+    );
+    this.notifyChanged();
+    return published;
+  }
+
+  rollbackPolicy(targetRevision: number): OperatorPolicyRevisionRecord {
+    const published = this.store.rollbackPolicy(targetRevision);
+    this.notifyChanged();
+    return published;
+  }
+
+  assembleTriageState(input: {
+    policyRevision: number;
+    platform: "feishu" | "wechat";
+    chatType: "direct" | "group";
+    chatId: string;
+    threadKey: string;
+    principal: PrincipalRecord;
+    batchId: string;
+    combinedText: string;
+    attachmentSummary: string[];
+  }): TriageState {
+    const isOwner = input.principal.role === "owner";
+    const allowedSet = new Set(input.principal.allowedProjects);
+    const visibleProjects = this.listProjects().filter((proj) => {
+      if (!proj.enabledForOperator) return false;
+      if (isOwner) return true;
+      return allowedSet.has(proj.projectPath);
+    });
+    const visibleProjectPathSet = new Set(visibleProjects.map((p) => p.projectPath));
+
+    const allThreads = this.deps.listThreads?.() ?? [];
+    const candidateThreads = allThreads
+      .filter((t) => visibleProjectPathSet.has(t.workspacePath))
+      .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""))
+      .slice(0, 8)
+      .map((t) => {
+        let rollingSummary = t.rollingSummary?.trim() || "";
+        if (!rollingSummary && this.deps.getThreadRollingSummary) {
+          try {
+            rollingSummary = this.deps.getThreadRollingSummary(t.id).trim();
+          } catch {
+            rollingSummary = "";
+          }
+        }
+        if (!rollingSummary) {
+          const latestJob = this.store.listDispatchJobsByThread(t.id, false)[0];
+          const jobSnippet = (latestJob?.resultSummary || latestJob?.progressText || "").trim();
+          if (jobSnippet) {
+            rollingSummary = jobSnippet.replace(/\s+/g, " ").slice(0, 180);
+          }
+        }
+        return {
+          threadId: t.id,
+          projectPath: t.workspacePath,
+          title: t.title?.trim() || t.id,
+          status: t.status,
+          rollingSummary,
+          updatedAt: t.updatedAt ?? "",
+        };
+      });
+
+    const isExternalTenant = input.principal.identities.some((i) => i.isExternalTenant);
+    const activeClarificationCard = !isOwner
+      ? this.findActiveClarificationCard(
+          input.principal.id,
+          input.chatId,
+          input.threadKey,
+          input.chatType,
+        )
+      : undefined;
+
+    return {
+      policyRevision: input.policyRevision,
+      channel: {
+        platform: input.platform,
+        chatType: input.chatType,
+        chatId: input.chatId,
+        threadKey: input.threadKey,
+      },
+      sender: {
+        principalId: input.principal.id,
+        role: input.principal.role,
+        displayName: input.principal.displayName || input.principal.id,
+        isExternalTenant,
+        allowedProjects: isOwner ? visibleProjects.map((p) => p.projectPath) : input.principal.allowedProjects,
+      },
+      message: {
+        batchId: input.batchId,
+        combinedText: input.combinedText,
+        attachmentSummary: input.attachmentSummary,
+        ...(activeClarificationCard
+          ? { isInClarificationWindow: { requestCardId: activeClarificationCard.id } }
+          : {}),
+      },
+      projects: visibleProjects.map((p) => ({
+        projectPath: p.projectPath,
+        displayName: p.displayName,
+        aliases: p.aliases,
+        description: p.description,
+        techStack: p.techStack,
+        boundToCurrentChat: Boolean(input.chatId && p.boundChatIds.includes(input.chatId)),
+      })),
+      candidateThreads,
+      recalledKnowledge: this.knowledge.recallForTriage(input.principal, input.combinedText, 4),
+      recalledMemories: this.memory.recallForTriage(input.principal, input.combinedText, {
+        limit: 8,
+      }),
+    };
+  }
+
+  listKnowledgeDocs(limit = 100): KnowledgeDocRecord[] {
+    return this.knowledge.listDocs(limit);
+  }
+
+  readKnowledgeDoc(docId: string): KnowledgeDocDetail {
+    return this.knowledge.readDocDetail(docId);
+  }
+
+  async ingestKnowledgeUrl(
+    input: OperatorIngestKnowledgeUrlInput,
+  ): Promise<OperatorKnowledgeIngestResult> {
+    return this.knowledge.ingestUrl(input);
+  }
+
+  async refreshKnowledgeDoc(
+    docId: string,
+    channelId?: string,
+  ): Promise<OperatorKnowledgeIngestResult> {
+    return this.knowledge.refreshDoc(docId, channelId);
+  }
+
+  updateKnowledgeDocMeta(input: OperatorUpdateKnowledgeMetaInput): KnowledgeDocDetail {
+    return this.knowledge.updateDocMeta(input);
+  }
+
+  deleteKnowledgeDoc(docId: string): { deleted: boolean } {
+    return this.knowledge.deleteDoc(docId);
+  }
+
+  searchKnowledgeDocs(input: OperatorSearchKnowledgeInput): KnowledgeDocRecord[] {
+    return this.knowledge.searchLocal(input);
+  }
+
+  async writeKnowledgeFeishu(
+    input: OperatorWriteKnowledgeFeishuInput,
+  ): Promise<OperatorWriteKnowledgeFeishuResult> {
+    return this.knowledge.writeToFeishu(input);
+  }
+
+  async resolveDocWriteRequest(
+    input: OperatorResolveDocWriteRequestInput,
+  ): Promise<{
+    request: DocWriteRequestRecord;
+    writeResult?: OperatorWriteKnowledgeFeishuResult;
+  }> {
+    const existing = this.store.getDocWriteRequest(input.requestId);
+    if (!existing) {
+      throw new Error(`未找到待确认的云文档写回申请：${input.requestId}`);
+    }
+    if (existing.status !== "pending_owner") {
+      return { request: existing };
+    }
+
+    const now = nowIso();
+    if (input.decision === "reject") {
+      const rejected = this.store.saveDocWriteRequest({
+        ...existing,
+        status: "rejected",
+        updatedAt: now,
+      });
+      if (existing.batchId) {
+        this.store.appendTraceStep({
+          batchId: existing.batchId,
+          stage: "agent_exec",
+          status: "skipped",
+          summary: `主人已拒绝云文档写回申请 ${existing.id}（《${existing.title}》）。`,
+          detail: { requestId: existing.id, mode: existing.mode, docId: existing.docId },
+        });
+      }
+      this.notifyChanged();
+      return { request: rejected };
+    }
+
+    try {
+      const writeResult = await this.knowledge.writeToFeishu({
+        mode: existing.mode,
+        ...(existing.docId ? { docId: existing.docId } : {}),
+        ...(existing.targetUrl ? { targetUrl: existing.targetUrl } : {}),
+        ...(existing.folderToken ? { folderToken: existing.folderToken } : {}),
+        title: existing.title,
+        markdownContent: existing.markdownContent,
+        ...(existing.expectedRevisionId !== undefined
+          ? { expectedRevisionId: existing.expectedRevisionId }
+          : {}),
+        ...(existing.purpose ? { purpose: existing.purpose } : {}),
+        visibilityScope: existing.visibilityScope,
+        projectPath: existing.projectPath ?? null,
+        ...(input.channelId ? { channelId: input.channelId } : {}),
+      });
+      const updated = this.store.saveDocWriteRequest({
+        ...existing,
+        status: "approved_written",
+        resultUrl: writeResult.sourceUrl,
+        resultRevisionId: writeResult.revisionId,
+        updatedAt: nowIso(),
+      });
+      if (existing.batchId) {
+        this.store.appendTraceStep({
+          batchId: existing.batchId,
+          stage: "agent_exec",
+          status: "ok",
+          summary: `主人已确认并写回飞书文档《${writeResult.doc.title}》（rev.${writeResult.revisionId}）`,
+          detail: {
+            requestId: existing.id,
+            docId: writeResult.doc.id,
+            sourceUrl: writeResult.sourceUrl,
+            revisionId: writeResult.revisionId,
+            blocksWritten: writeResult.blocksWritten,
+          },
+        });
+      }
+      this.notifyChanged();
+      return { request: updated, writeResult };
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      this.store.saveDocWriteRequest({
+        ...existing,
+        status: "failed",
+        errorMessage,
+        updatedAt: nowIso(),
+      });
+      this.notifyChanged();
+      throw error;
+    }
+  }
+
+  private async writeFeishuDocumentViaAdapter(
+    request: ExternalDocumentWriteRequest,
+    channelId?: string,
+  ): Promise<ExternalDocumentWriteResult> {
+    if (this.deps.writeFeishuDocument) {
+      return this.deps.writeFeishuDocument(request, channelId);
+    }
+    const { adapter } = this.createEphemeralOrRegisteredFeishuAdapter(
+      channelId ? { channelId } : {},
+    );
+    if (adapter instanceof FeishuIMAdapter) {
+      return adapter.writeFeishuDocument(request);
+    }
+    throw new Error("当前飞书通道适配器不支持云文档写回（writeFeishuDocument）。");
+  }
+
+  private async fetchFeishuDocumentViaAdapter(
+    url: string,
+    channelId?: string,
+  ): Promise<FetchedFeishuDocument> {
+    if (this.deps.fetchFeishuDocument) {
+      return this.deps.fetchFeishuDocument(url, channelId);
+    }
+    const { adapter } = this.createEphemeralOrRegisteredFeishuAdapter(
+      channelId ? { channelId } : {},
+    );
+    if (adapter instanceof FeishuIMAdapter) {
+      return adapter.fetchFeishuDocument(url);
+    }
+    const maybeCustom = adapter as IMChannelAdapter & {
+      fetchFeishuDocument?: (rawUrl: string) => Promise<FetchedFeishuDocument>;
+    };
+    if (typeof maybeCustom.fetchFeishuDocument === "function") {
+      return maybeCustom.fetchFeishuDocument(url);
+    }
+    throw new Error("当前飞书通道适配器不支持文档拉取接口（fetchFeishuDocument）。");
+  }
+
+  /**
+   * Privileged Owner-only IM Bot Tool execution surface for MoriAssistantService.
+   * Allows Mori to actively list chats/members/messages, reply with @mentions,
+   * create/update interactive cards, and recall messages sent by the bot.
+   */
+  async executeMoriImTool(name: string, args: Record<string, unknown>): Promise<unknown> {
+    if (!this.store.getActivationState().enabled) {
+      throw new Error("接线员功能尚未开通，请先在 Mori 界面点击「接线员」开通后再使用 IM 机器人工具。");
+    }
+    const str = (key: string): string => (typeof args[key] === "string" ? args[key].trim() : "");
+    const bool = (key: string): boolean | undefined =>
+      typeof args[key] === "boolean" ? args[key] : undefined;
+    const num = (key: string): number | undefined =>
+      typeof args[key] === "number" && Number.isFinite(args[key]) ? args[key] : undefined;
+
+    const resolveChannelId = (): string => str("channelId") || DEFAULT_FEISHU_CHANNEL_ID;
+
+    if (name === "mori_im_list_channels") {
+      return this.listChannelsWithLiveStatus().map((ch) => {
+        const cfg = ch.platform === "feishu" ? normalizeFeishuChannelConfig(ch.config) : undefined;
+        return {
+          channelId: ch.id,
+          platform: ch.platform,
+          displayName: ch.displayName,
+          enabled: ch.enabled,
+          status: ch.status,
+          ...(cfg
+            ? {
+                processingMode: cfg.processingMode,
+                groupScopeMode: cfg.groupScopeMode,
+                allowedChatIds: cfg.allowedChatIds,
+                directMessageMode: cfg.directMessageMode,
+              }
+            : {}),
+          capabilities: ch.capabilities,
+          ...(ch.lastError ? { lastError: ch.lastError } : {}),
+        };
+      });
+    }
+
+    if (name === "mori_im_list_chats") {
+      const channelId = resolveChannelId();
+      const channel = this.store.getChannelPublic(channelId);
+      const cfg = channel?.platform === "feishu" ? normalizeFeishuChannelConfig(channel.config) : undefined;
+      const chats = await this.listFeishuChats({ channelId });
+      return chats.map((chat) => ({
+        ...chat,
+        allowedByPolicy:
+          !cfg || cfg.groupScopeMode === "all" || cfg.allowedChatIds.includes(chat.chatId),
+      }));
+    }
+
+    if (name === "mori_im_list_members") {
+      const channelId = str("channelId");
+      const query = str("query").toLowerCase();
+      const chatId = str("chatId");
+      const limit = Math.max(1, Math.min(100, num("limit") ?? 40));
+      const members = this.store.listPrincipals();
+      const results: Array<{
+        principalId: string;
+        displayName: string;
+        role: PrincipalRole;
+        note: string;
+        identities: Array<{
+          channelId: string;
+          platform: string;
+          platformUserId: string;
+          rawName: string;
+          isExternalTenant: boolean;
+          sourceChatIds: string[];
+        }>;
+      }> = [];
+      for (const m of members) {
+        const matchedIdentities = m.identities.filter((id) => {
+          if (channelId && id.channelId !== channelId) return false;
+          if (chatId && !id.sourceChatIds.includes(chatId)) return false;
+          return true;
+        });
+        if ((channelId || chatId) && matchedIdentities.length === 0) continue;
+        if (query) {
+          const hay = [
+            m.id,
+            m.displayName,
+            m.note,
+            ...matchedIdentities.map((i) => `${i.rawName} ${i.platformUserId}`),
+          ]
+            .join(" ")
+            .toLowerCase();
+          if (!hay.includes(query)) continue;
+        }
+        results.push({
+          principalId: m.id,
+          displayName: m.displayName,
+          role: m.role,
+          note: m.note,
+          identities: matchedIdentities.map((i) => ({
+            channelId: i.channelId,
+            platform: i.platform,
+            platformUserId: i.platformUserId,
+            rawName: i.rawName,
+            isExternalTenant: i.isExternalTenant,
+            sourceChatIds: i.sourceChatIds,
+          })),
+        });
+        if (results.length >= limit) break;
+      }
+      return results;
+    }
+
+    if (name === "mori_im_list_recent_messages") {
+      const channelId = str("channelId") || undefined;
+      const chatId = str("chatId") || undefined;
+      const limit = Math.max(1, Math.min(50, num("limit") ?? 20));
+      const inbound = this.store
+        .listRecentInboundEvents(limit * 2)
+        .filter((ev) => (!channelId || ev.channelId === channelId) && (!chatId || ev.chatId === chatId))
+        .slice(0, limit)
+        .map((ev) => ({
+          direction: "inbound" as const,
+          channelId: ev.channelId,
+          platformMessageId: ev.platformMessageId,
+          chatType: ev.chatType,
+          chatId: ev.chatId,
+          inThread: Boolean(ev.rawMeta?.inThread || ev.rawMeta?.threadId),
+          senderPlatformId: ev.senderPlatformId,
+          principalId: ev.principalId,
+          mentionedBot: ev.mentionedBot,
+          ingestStatus: ev.ingestStatus,
+          text: ev.textContent,
+          receivedAt: ev.receivedAt,
+        }));
+      const outbound = this.store
+        .listRecentOutboundMessages({
+          ...(channelId ? { channelId } : {}),
+          ...(chatId ? { chatId } : {}),
+          limit,
+        })
+        .map((ev) => ({
+          direction: "outbound" as const,
+          channelId: ev.channelId,
+          platformMessageId: ev.platformMessageId,
+          chatType: ev.chatType,
+          chatId: ev.chatId,
+          ...(ev.replyToMessageId ? { replyToMessageId: ev.replyToMessageId } : {}),
+          msgType: ev.msgType,
+          contentPreview: ev.contentPreview,
+          ...(ev.recalledAt ? { recalledAt: ev.recalledAt } : {}),
+          createdAt: ev.createdAt,
+        }));
+      return { inbound, outbound };
+    }
+
+    // Mutating IM operations below require an active, non-observe_only channel
+    const channelId = resolveChannelId();
+    const channel = this.assertImChannelReadyForOutbound(channelId);
+    const resolveReplyInThread = (
+      targetMessageId: string,
+      explicitArg: boolean | undefined,
+    ): boolean => {
+      if (!targetMessageId) return false;
+      const inbound = this.store.findInboundEventByPlatformMessageId(channelId, targetMessageId);
+      if (inbound) {
+        // Strictly match the source message location: never create a new topic for normal group/DM messages,
+        // and stay in-topic when replying to a message already inside a topic.
+        return Boolean(inbound.rawMeta?.inThread || inbound.rawMeta?.threadId);
+      }
+      return explicitArg === true;
+    };
+
+    if (name === "mori_im_send_message") {
+      const text = str("text");
+      if (!text) throw new Error("发送 IM 消息失败：text 不能为空。");
+      const mentions = this.parseMoriImMentions(args.mentions, channelId);
+      const replyToMessageId = str("replyToMessageId");
+      const replyInThread = resolveReplyInThread(replyToMessageId, bool("replyInThread"));
+      const platformUserId = str("platformUserId");
+      const chatId = str("chatId");
+
+      if (platformUserId && !chatId && !replyToMessageId) {
+        const res = await this.registry.sendDirectToUser(channelId, platformUserId, { text });
+        return {
+          sent: true,
+          channelId,
+          messageId: res.messageId,
+          target: { platformUserId },
+        };
+      }
+
+      if (!chatId && !replyToMessageId) {
+        throw new Error("发送 IM 消息失败：请提供 chatId、replyToMessageId 或 platformUserId。");
+      }
+
+      const chatType: "direct" | "group" = args.chatType === "direct" ? "direct" : "group";
+      const address: ChannelAddress = {
+        channelId,
+        platform: channel.platform,
+        chatType,
+        chatId,
+        threadKey: replyToMessageId ? `reply:${replyToMessageId}` : `${chatType}:${chatId}`,
+        ...(replyToMessageId ? { replyToMessageId } : {}),
+      };
+      const res = await this.registry.sendText(address, text, {
+        replyInThread,
+        ...(mentions.length > 0 ? { mentions } : {}),
+      });
+      return {
+        sent: true,
+        channelId,
+        messageId: res.messageId,
+        chatId,
+        ...(replyToMessageId ? { replyToMessageId } : {}),
+        mentionCount: mentions.length,
+      };
+    }
+
+    if (name === "mori_im_send_card") {
+      const title = str("title");
+      const markdownBody = str("markdownBody");
+      if (!title || !markdownBody) {
+        throw new Error("发送卡片失败：title 和 markdownBody 均不能为空。");
+      }
+      const tone = this.parseMoriCardTone(args.tone);
+      const buttons = this.parseMoriCardButtons(args.buttons);
+      const card: OutboundCardSpec = {
+        title,
+        tone,
+        markdownBody,
+        ...(buttons.length > 0 ? { buttons } : {}),
+      };
+      const mentions = this.parseMoriImMentions(args.mentions, channelId);
+      const replyToMessageId = str("replyToMessageId");
+      const replyInThread = resolveReplyInThread(replyToMessageId, bool("replyInThread"));
+      const platformUserId = str("platformUserId");
+      const chatId = str("chatId");
+
+      if (platformUserId && !chatId && !replyToMessageId) {
+        const res = await this.registry.sendDirectToUser(channelId, platformUserId, { card });
+        return {
+          sent: true,
+          channelId,
+          messageId: res.messageId,
+          cardMessageId: res.messageId,
+          target: { platformUserId },
+        };
+      }
+
+      if (!chatId && !replyToMessageId) {
+        throw new Error("发送卡片失败：请提供 chatId、replyToMessageId 或 platformUserId。");
+      }
+
+      const chatType: "direct" | "group" = args.chatType === "direct" ? "direct" : "group";
+      const address: ChannelAddress = {
+        channelId,
+        platform: channel.platform,
+        chatType,
+        chatId,
+        threadKey: replyToMessageId ? `reply:${replyToMessageId}` : `${chatType}:${chatId}`,
+        ...(replyToMessageId ? { replyToMessageId } : {}),
+      };
+      const res = await this.registry.sendCard(address, card, {
+        replyInThread,
+        ...(mentions.length > 0 ? { mentions } : {}),
+      });
+      return {
+        sent: true,
+        channelId,
+        messageId: res.messageId,
+        cardMessageId: res.messageId,
+        chatId,
+        ...(replyToMessageId ? { replyToMessageId } : {}),
+        mentionCount: mentions.length,
+      };
+    }
+
+    if (name === "mori_im_update_card") {
+      const cardMessageId = str("cardMessageId");
+      const title = str("title");
+      const markdownBody = str("markdownBody");
+      if (!cardMessageId || !title || !markdownBody) {
+        throw new Error("更新卡片失败：cardMessageId、title 和 markdownBody 均不能为空。");
+      }
+      const tone = this.parseMoriCardTone(args.tone);
+      const buttons = this.parseMoriCardButtons(args.buttons);
+      const card: OutboundCardSpec = {
+        title,
+        tone,
+        markdownBody,
+        ...(buttons.length > 0 ? { buttons } : {}),
+      };
+      await this.registry.patchCard(channelId, cardMessageId, card);
+      return {
+        updated: true,
+        channelId,
+        cardMessageId,
+      };
+    }
+
+    if (name === "mori_im_recall_message") {
+      const messageId = str("messageId");
+      if (!messageId) {
+        throw new Error("撤回消息失败：messageId 不能为空。");
+      }
+      await this.registry.recallMessage(channelId, messageId);
+      return {
+        recalled: true,
+        channelId,
+        messageId,
+      };
+    }
+
+    throw new Error(`未知的 Mori IM 工具：${name}`);
+  }
+
+  /**
+   * M3 Bidirectional Operator Bridge tools exposed to project work Agents via `mori_context` MCP.
+   * - `operator_report_progress`: updates active IM DispatchJob progress & patches status card in place.
+   * - `operator_ask_owner`: escalates a structured question/confirmation to the Owner's IM channel.
+   * - `doc_list_catalog` & `doc_read`: strictly local SQLite/Markdown knowledge access with hard visibility isolation.
+   */
+  async executeWorkAgentBridgeTool(input: {
+    threadId: string;
+    workspacePath?: string;
+    name: string;
+    args: Record<string, unknown>;
+  }): Promise<unknown> {
+    const { threadId, workspacePath, name, args } = input;
+    const str = (key: string): string => (typeof args[key] === "string" ? args[key].trim() : "");
+    const num = (key: string): number | undefined =>
+      typeof args[key] === "number" && Number.isFinite(args[key]) ? args[key] : undefined;
+
+    const activeJob = this.store.listDispatchJobsByThread(threadId, true)[0];
+    const effectiveProjectPath = activeJob?.projectPath || (workspacePath ? path.resolve(workspacePath) : undefined);
+
+    const resolveEffectivePrincipal = (): Pick<PrincipalRecord, "id" | "role" | "allowedProjects"> => {
+      if (activeJob && activeJob.principalId !== OWNER_PRINCIPAL_ID) {
+        const requester = this.store.getPrincipal(activeJob.principalId);
+        if (requester) return requester;
+        return {
+          id: activeJob.principalId,
+          role: "colleague",
+          allowedProjects: effectiveProjectPath ? [effectiveProjectPath] : [],
+        };
+      }
+      return {
+        id: OWNER_PRINCIPAL_ID,
+        role: "owner",
+        allowedProjects: effectiveProjectPath ? [effectiveProjectPath] : [],
+      };
+    };
+
+    if (name === "operator_report_progress") {
+      const summary = str("summary");
+      if (!summary) throw new Error("上报进度失败：summary 不能为空。");
+      if (!activeJob) {
+        throw new Error("当前工作会话未关联进行中的 IM 派发任务（可能由桌面端直接发起或任务已结束）。");
+      }
+      const stage = str("stage");
+      const rawPercent = num("percent");
+      const percent =
+        rawPercent !== undefined ? Math.max(0, Math.min(100, Math.round(rawPercent))) : undefined;
+      const progressLine = [
+        stage ? `[${stage}]` : "",
+        percent !== undefined ? `(${percent}%)` : "",
+        summary,
+      ]
+        .filter(Boolean)
+        .join(" ");
+
+      const updatedJob = this.store.saveDispatchJob({
+        ...activeJob,
+        progressText: progressLine,
+        updatedAt: nowIso(),
+      });
+
+      if (activeJob.batchId) {
+        this.store.appendTraceStep({
+          batchId: activeJob.batchId,
+          stage: "agent_exec",
+          status: "ok",
+          summary: `工作 Agent 主动上报进度：${progressLine.slice(0, 200)}`,
+          detail: {
+            jobId: activeJob.id,
+            threadId,
+            ...(stage ? { stage } : {}),
+            ...(percent !== undefined ? { percent } : {}),
+          },
+        });
+      }
+
+      let patchedStatusCard = false;
+      if (activeJob.statusCardMessageId) {
+        const adapter = this.registry.get(activeJob.originChannelId);
+        if (adapter?.capabilities.cardUpdateInPlace) {
+          const projectName =
+            this.store.getProjectProfile(activeJob.projectPath)?.displayName ||
+            path.basename(activeJob.projectPath);
+          const progressCard: OutboundCardSpec = {
+            title: `任务执行中 · ${projectName}`,
+            tone: "blue",
+            markdownBody: [
+              `**会话**：\`${threadId}\``,
+              stage ? `**当前阶段**：${stage}` : "",
+              percent !== undefined ? `**进度**：${percent}%` : "",
+              `**最新进展**：${summary}`,
+            ]
+              .filter(Boolean)
+              .join("\n"),
+            buttons: [
+              {
+                label: "取消任务",
+                style: "danger",
+                actionName: "dispatch_job_cancel",
+                value: { jobId: activeJob.id },
+              },
+            ],
+          };
+          const nowMs = Date.now();
+          const lastPatched = this.progressCardLastPatchedAt.get(activeJob.id) ?? 0;
+          const throttleWindowMs = 1_500;
+          const existingPending = this.progressCardPendingPatch.get(activeJob.id);
+
+          if (nowMs - lastPatched >= throttleWindowMs && !existingPending) {
+            this.progressCardLastPatchedAt.set(activeJob.id, nowMs);
+            await this.registry.patchCard(
+              activeJob.originChannelId,
+              activeJob.statusCardMessageId,
+              progressCard,
+            );
+            patchedStatusCard = true;
+          } else {
+            // Latest-Wins coalescing within 1.5s window to respect Feishu 3 QPS card edit limit
+            if (existingPending) {
+              clearTimeout(existingPending.timer);
+            }
+            const delayMs = Math.max(150, throttleWindowMs - (nowMs - lastPatched));
+            const channelId = activeJob.originChannelId;
+            const cardMessageId = activeJob.statusCardMessageId;
+            const jobKey = activeJob.id;
+            const timer = setTimeout(() => {
+              const latest = this.progressCardPendingPatch.get(jobKey);
+              this.progressCardPendingPatch.delete(jobKey);
+              if (!latest || this.closed) return;
+              // Do not overwrite terminal status cards with an older progress update
+              const freshJob = this.store.getDispatchJob(jobKey);
+              if (!freshJob || ["completed", "failed", "cancelled"].includes(freshJob.status)) return;
+              this.progressCardLastPatchedAt.set(jobKey, Date.now());
+              void this.registry
+                .patchCard(latest.channelId, latest.cardMessageId, latest.card)
+                .catch((error) => this.deps.reportError?.(error));
+            }, delayMs);
+            timer.unref?.();
+            this.progressCardPendingPatch.set(jobKey, {
+              timer,
+              channelId,
+              cardMessageId,
+              card: progressCard,
+            });
+            patchedStatusCard = true;
+          }
+        }
+      }
+      this.notifyChanged();
+      return {
+        reported: true,
+        jobId: updatedJob.id,
+        patchedStatusCard,
+        progressText: progressLine,
+      };
+    }
+
+    if (name === "operator_ask_owner") {
+      const question = str("question");
+      if (!question) throw new Error("向主人请示失败：question 不能为空。");
+      const urgency = args.urgency === "high" ? "high" : "normal";
+      const options = Array.isArray(args.options)
+        ? args.options
+            .map((item) => (typeof item === "string" ? item.trim() : ""))
+            .filter(Boolean)
+            .slice(0, 6)
+        : [];
+      const projectName = effectiveProjectPath
+        ? this.store.getProjectProfile(effectiveProjectPath)?.displayName ||
+          path.basename(effectiveProjectPath)
+        : "未知项目";
+      const primaryChannelId =
+        activeJob?.originChannelId ||
+        this.store.getPublishedPolicy().bundle.operatorGuidance.ownerPrimaryAlertChannelId ||
+        DEFAULT_FEISHU_CHANNEL_ID;
+      const questionId = `q_${randomUUID().slice(0, 8)}`;
+      const bodyLines = [
+        `**项目**：${projectName}${effectiveProjectPath ? ` (\`${effectiveProjectPath}\`)` : ""}`,
+        `**工作会话**：\`${threadId}\`${activeJob ? ` · 任务 \`${activeJob.id}\`` : ""} · 请示编号 \`${questionId}\``,
+        urgency === "high" ? "**优先级**：高（需要尽快确认）" : "",
+        `**请示问题**：\n${question}`,
+        options.length > 0
+          ? `**可选方案**：\n${options.map((opt, i) => `${i + 1}. ${opt}`).join("\n")}`
+          : "请直接引用回复本卡片（或私聊发送「回复 " + questionId + " 你的指示」），回复将自动转回给工作 Agent。",
+      ].filter(Boolean);
+
+      const optionButtons: OutboundCardButton[] = options.map((opt, idx) => ({
+        label: opt.length > 26 ? `${idx + 1}. ${opt.slice(0, 24)}…` : opt,
+        style: idx === 0 ? "primary" : "default",
+        actionName: "ask_owner_reply",
+        value: { questionId, answer: opt },
+      }));
+
+      const sent = await this.notifyOwnerAlert({
+        originChannelId: primaryChannelId,
+        title: `工作 Agent 请示 · ${projectName}`,
+        body: bodyLines.join("\n"),
+        card: {
+          title: `工作 Agent 请示 · ${projectName}`,
+          tone: urgency === "high" ? "red" : "orange",
+          markdownBody: bodyLines.join("\n"),
+          ...(optionButtons.length > 0 ? { buttons: optionButtons } : {}),
+        },
+        jobId: activeJob?.id ?? threadId,
+      });
+
+      if (!sent) {
+        throw new Error(
+          "未能送达主人 IM 通道：当前没有已连接且绑定主人身份的飞书或微信通道。",
+        );
+      }
+
+      this.pendingOwnerQuestions.set(questionId, {
+        id: questionId,
+        threadId,
+        ...(activeJob ? { jobId: activeJob.id } : {}),
+        ...(activeJob?.batchId ? { batchId: activeJob.batchId } : {}),
+        projectName,
+        question,
+        channelId: sent.channelId,
+        ...(sent.messageId ? { cardMessageId: sent.messageId } : {}),
+        createdAt: nowIso(),
+      });
+
+      if (activeJob) {
+        this.store.saveDispatchJob({
+          ...activeJob,
+          status: "waiting_owner",
+          progressText: `等待主人回复（${questionId}）：${question.slice(0, 150)}`,
+          updatedAt: nowIso(),
+        });
+        if (activeJob.batchId) {
+          this.store.appendTraceStep({
+            batchId: activeJob.batchId,
+            stage: "agent_exec",
+            status: "waiting",
+            summary: `工作 Agent 向主人发起 IM 请示（${questionId}）：${question.slice(0, 160)}`,
+            detail: {
+              questionId,
+              jobId: activeJob.id,
+              threadId,
+              channelId: sent.channelId,
+              messageId: sent.messageId,
+              urgency,
+              optionsCount: options.length,
+            },
+          });
+        }
+        this.notifyChanged();
+      }
+
+      return {
+        sent: true,
+        questionId,
+        status: "waiting_owner",
+        channelId: sent.channelId,
+        ...(sent.messageId ? { messageId: sent.messageId } : {}),
+        ...(activeJob ? { jobId: activeJob.id } : {}),
+      };
+    }
+
+    if (name === "operator_deliver") {
+      const technicalSummary = str("technicalSummary");
+      if (!technicalSummary) {
+        throw new Error("提交结构化交付失败：technicalSummary 不能为空。");
+      }
+      const externalReplySuggestion = str("externalReplySuggestion");
+      const artifactPaths = Array.isArray(args.artifactPaths)
+        ? args.artifactPaths
+            .map((item) => (typeof item === "string" ? item.trim() : ""))
+            .filter(Boolean)
+            .slice(0, 20)
+        : [];
+      const docWriteProposals = Array.isArray(args.docWriteProposals)
+        ? args.docWriteProposals
+            .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
+            .slice(0, 10)
+            .map((item) => ({
+              title: typeof item.title === "string" ? item.title.trim() : "",
+              summary: typeof item.summary === "string" ? item.summary.trim() : "",
+              ...(typeof item.targetDocId === "string" && item.targetDocId.trim()
+                ? { targetDocId: item.targetDocId.trim() }
+                : {}),
+              ...(typeof item.localMarkdownPath === "string" && item.localMarkdownPath.trim()
+                ? { localMarkdownPath: item.localMarkdownPath.trim() }
+                : {}),
+            }))
+            .filter((item) => item.title && item.summary)
+        : [];
+
+      const principal = resolveEffectivePrincipal();
+      const rawMemoryProposals = Array.isArray(args.memoryProposals)
+        ? args.memoryProposals.slice(0, 10)
+        : [];
+      const autoArchivedMemories: Array<{ proposalId: string; memoryId: string; title: string }> = [];
+      const pendingOwnerProposals: Array<{
+        proposalId: string;
+        title: string;
+        sensitivityReason?: string;
+      }> = [];
+      const rejectedProposals: Array<{ title: string; error: string }> = [];
+
+      for (const rawItem of rawMemoryProposals) {
+        if (!rawItem || typeof rawItem !== "object" || Array.isArray(rawItem)) continue;
+        const item = rawItem as Record<string, unknown>;
+        const pLayer =
+          item.layer === "people" ||
+          item.layer === "projects" ||
+          item.layer === "owner_facts" ||
+          item.layer === "episodic"
+            ? (item.layer as MemoryLayer)
+            : "episodic";
+        const defaultScope: MemoryVisibilityScope =
+          principal.role === "owner" ? "owner_only" : "project_shared";
+        const pScope: MemoryVisibilityScope =
+          item.visibilityScope === "owner_only" ||
+          item.visibilityScope === "project_shared" ||
+          item.visibilityScope === "external_safe"
+            ? (item.visibilityScope as MemoryVisibilityScope)
+            : defaultScope;
+        const pTitle = typeof item.title === "string" ? item.title.trim() : "";
+        const pContent = typeof item.content === "string" ? item.content.trim() : "";
+        const pReason = typeof item.reason === "string" ? item.reason.trim() : "";
+        const pImportance =
+          typeof item.importance === "number" && Number.isFinite(item.importance)
+            ? item.importance
+            : 3;
+        const pPinned = item.pinned === true;
+
+        try {
+          const outcome = await this.submitMemoryProposalAndNotifyOwner({
+            ...(activeJob ? { sourceJobId: activeJob.id } : {}),
+            sourceThreadId: threadId,
+            ...(activeJob?.batchId ? { sourceBatchId: activeJob.batchId } : {}),
+            ...(effectiveProjectPath ? { projectPath: effectiveProjectPath } : {}),
+            layer: pLayer,
+            visibilityScope: pScope,
+            title: pTitle,
+            content: pContent,
+            importance: pImportance,
+            pinned: pPinned,
+            ...(pReason ? { reason: pReason } : {}),
+            ...(activeJob?.originChannelId ? { originChannelId: activeJob.originChannelId } : {}),
+          });
+          if (outcome.autoArchived && outcome.savedMemory) {
+            autoArchivedMemories.push({
+              proposalId: outcome.proposal.id,
+              memoryId: outcome.savedMemory.id,
+              title: outcome.savedMemory.title,
+            });
+          } else {
+            pendingOwnerProposals.push({
+              proposalId: outcome.proposal.id,
+              title: outcome.proposal.title,
+              ...(outcome.proposal.sensitivityReason
+                ? { sensitivityReason: outcome.proposal.sensitivityReason }
+                : {}),
+            });
+          }
+        } catch (error) {
+          rejectedProposals.push({
+            title: pTitle || "(未命名提议)",
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+
+      if (activeJob) {
+        this.deliveredJobIds.add(activeJob.id);
+        const preferredSummary =
+          activeJob.principalId === OWNER_PRINCIPAL_ID
+            ? technicalSummary
+            : externalReplySuggestion || technicalSummary;
+        const summaryWithArtifacts =
+          artifactPaths.length > 0
+            ? `${preferredSummary}\n\n产物路径：\n${artifactPaths.map((p) => `- \`${p}\``).join("\n")}`
+            : preferredSummary;
+        this.store.saveDispatchJob({
+          ...activeJob,
+          resultSummary: summaryWithArtifacts.slice(0, 4000),
+          progressText: "工作 Agent 已提交结构化交付",
+          updatedAt: nowIso(),
+        });
+        if (activeJob.batchId) {
+          this.store.appendTraceStep({
+            batchId: activeJob.batchId,
+            stage: "agent_exec",
+            status: "ok",
+            summary: `工作 Agent 已通过 operator_deliver 交付（自动归档记忆 ${autoArchivedMemories.length} 条，待主人确认提议 ${pendingOwnerProposals.length} 条）。`,
+            detail: {
+              jobId: activeJob.id,
+              threadId,
+              artifactPaths,
+              autoArchivedMemories,
+              pendingOwnerProposals,
+              rejectedProposals,
+              docWriteProposalsCount: docWriteProposals.length,
+            },
+          });
+        }
+      }
+
+      // If no explicit memory proposal was archived, still record a concise episodic summary of this delivery
+      if (autoArchivedMemories.length === 0 && effectiveProjectPath) {
+        const projectName =
+          this.store.getProjectProfile(effectiveProjectPath)?.displayName ||
+          path.basename(effectiveProjectPath);
+        const episode = this.memory.recordCompletedDispatchEpisode({
+          projectPath: effectiveProjectPath,
+          title: `${projectName} 交付摘要`,
+          summary: technicalSummary,
+          principalRole: principal.role,
+          ...(activeJob?.batchId ? { batchId: activeJob.batchId } : {}),
+        });
+        if (episode) {
+          autoArchivedMemories.push({
+            proposalId: "direct_delivery_episode",
+            memoryId: episode.id,
+            title: episode.title,
+          });
+        }
+      }
+
+      this.notifyChanged();
+      return {
+        delivered: true,
+        ...(activeJob ? { jobId: activeJob.id } : {}),
+        autoArchivedMemories,
+        pendingOwnerProposals,
+        rejectedProposals,
+        docWriteProposalsRecorded: docWriteProposals.length,
+      };
+    }
+
+    if (name === "doc_list_catalog") {
+      const principal = resolveEffectivePrincipal();
+      const query = str("query");
+      const limit = Math.max(1, Math.min(30, num("limit") ?? 15));
+      const docs = this.knowledge.searchLocal({
+        query,
+        principalId: principal.id,
+        limit,
+      });
+      return {
+        source: "local_only",
+        principalRole: principal.role,
+        count: docs.length,
+        docs: docs.map((d) => ({
+          docId: d.id,
+          title: d.title,
+          purpose: d.purpose,
+          summary: d.summary,
+          visibilityScope: d.visibilityScope,
+          ...(d.projectPath ? { projectPath: d.projectPath } : {}),
+          sourceType: d.sourceType,
+          contentCharCount: d.contentCharCount,
+          syncedAt: d.syncedAt,
+        })),
+      };
+    }
+
+    if (name === "doc_read") {
+      const docId = str("docId");
+      if (!docId) throw new Error("读取知识库文档失败：docId 不能为空。");
+      const principal = resolveEffectivePrincipal();
+      const detail = this.knowledge.readDocDetail(docId);
+
+      // Enforce hard visibility isolation for non-owner dispatched threads
+      if (principal.role !== "owner") {
+        const allowed =
+          detail.visibilityScope === "external_safe" ||
+          (detail.visibilityScope === "project_shared" &&
+            detail.projectPath !== undefined &&
+            principal.allowedProjects.includes(detail.projectPath));
+        if (!allowed) {
+          throw new Error(`无权读取知识库文档 ${docId}（可见范围：${detail.visibilityScope}）。`);
+        }
+      }
+
+      const offset = Math.max(0, Math.floor(num("offset") ?? 0));
+      const limit = Math.max(1, Math.min(16_000, Math.floor(num("limit") ?? 8_000)));
+      const full = detail.markdownContent;
+      const chunk = full.slice(offset, offset + limit);
+      const nextOffset = offset + chunk.length;
+      return {
+        source: "local_only",
+        docId: detail.id,
+        title: detail.title,
+        purpose: detail.purpose,
+        sourceUrl: detail.sourceUrl,
+        visibilityScope: detail.visibilityScope,
+        syncedAt: detail.syncedAt,
+        offset,
+        nextOffset,
+        hasMore: nextOffset < full.length,
+        totalLength: full.length,
+        content: chunk,
+      };
+    }
+
+    if (name === "doc_write") {
+      const modeRaw = str("mode");
+      if (modeRaw !== "create" && modeRaw !== "replace" && modeRaw !== "append") {
+        throw new Error("写回飞书文档失败：mode 必须是 create / replace / append。");
+      }
+      const markdownContent = str("markdownContent");
+      if (!markdownContent) {
+        throw new Error("写回飞书文档失败：markdownContent 不能为空。");
+      }
+      const docId = str("docId") || undefined;
+      const targetUrl = str("targetUrl") || undefined;
+      const folderToken = str("folderToken") || undefined;
+      const expectedRevisionId = num("expectedRevisionId");
+      const purpose = str("purpose") || undefined;
+      const principal = resolveEffectivePrincipal();
+
+      const existingDoc = docId ? this.store.getKnowledgeDoc(docId) : undefined;
+      if (docId && !existingDoc) {
+        throw new Error(`未找到本地知识库文档：${docId}`);
+      }
+      if (existingDoc && existingDoc.writePolicy === "read_only") {
+        throw new Error(
+          `文档《${existingDoc.title}》写回策略为只读（read_only），禁止写回飞书。`,
+        );
+      }
+      if (modeRaw !== "create" && !targetUrl && !existingDoc?.sourceUrl) {
+        throw new Error(`模式为 ${modeRaw} 时必须提供 targetUrl 或已绑定远端链接的 docId。`);
+      }
+
+      const rawVis = str("visibilityScope");
+      const visibilityScope: MemoryVisibilityScope =
+        rawVis === "owner_only" || rawVis === "project_shared" || rawVis === "external_safe"
+          ? rawVis
+          : existingDoc?.visibilityScope ?? (effectiveProjectPath ? "project_shared" : "owner_only");
+      const effectiveTitle = str("title") || existingDoc?.title || "Mori 整理文档";
+
+      // Policy gate:
+      // - Auto-write ONLY when (a) updating a doc explicitly marked auto_draft, OR
+      //   (b) owner-dispatched thread creating a brand-new draft doc.
+      // - Updating existing shared/owner_confirm docs, or any non-owner write, requires Owner confirmation card!
+      const canAutoWrite =
+        principal.role === "owner" &&
+        ((modeRaw === "create" && visibilityScope === "owner_only") ||
+          existingDoc?.writePolicy === "auto_draft");
+
+      if (canAutoWrite) {
+        const written = await this.knowledge.writeToFeishu({
+          mode: modeRaw,
+          ...(docId ? { docId } : {}),
+          ...(targetUrl ? { targetUrl } : {}),
+          ...(folderToken ? { folderToken } : {}),
+          title: effectiveTitle,
+          markdownContent,
+          ...(expectedRevisionId !== undefined ? { expectedRevisionId } : {}),
+          ...(purpose ? { purpose } : {}),
+          visibilityScope,
+          projectPath: existingDoc?.projectPath ?? effectiveProjectPath ?? null,
+        });
+        return {
+          status: "written",
+          docId: written.doc.id,
+          sourceUrl: written.sourceUrl,
+          documentId: written.documentId,
+          revisionId: written.revisionId,
+          blocksWritten: written.blocksWritten,
+          warnings: written.warnings,
+        };
+      }
+
+      const now = nowIso();
+      const requestId = `dwr_${randomUUID().slice(0, 10)}`;
+      const resolvedTargetUrl = targetUrl || existingDoc?.sourceUrl;
+      const resolvedProjectPath = existingDoc?.projectPath ?? effectiveProjectPath;
+      const requesterDisplay = this.store.getPrincipal(principal.id)?.displayName || principal.id;
+      const savedReq = this.store.saveDocWriteRequest({
+        id: requestId,
+        threadId,
+        ...(activeJob ? { jobId: activeJob.id } : {}),
+        ...(activeJob?.batchId ? { batchId: activeJob.batchId } : {}),
+        requestedByPrincipalId: principal.id,
+        mode: modeRaw,
+        ...(docId ? { docId } : {}),
+        ...(resolvedTargetUrl ? { targetUrl: resolvedTargetUrl } : {}),
+        ...(folderToken ? { folderToken } : {}),
+        title: effectiveTitle,
+        markdownContent,
+        ...(expectedRevisionId !== undefined
+          ? { expectedRevisionId }
+          : existingDoc?.remoteRevision !== undefined
+            ? { expectedRevisionId: existingDoc.remoteRevision }
+            : {}),
+        visibilityScope,
+        ...(resolvedProjectPath ? { projectPath: resolvedProjectPath } : {}),
+        ...(purpose ? { purpose } : {}),
+        status: "pending_owner",
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      const modeLabel =
+        modeRaw === "create" ? "新建飞书文档" : modeRaw === "replace" ? "覆写已有飞书文档" : "向飞书文档追加内容";
+      const confirmCard: OutboundCardSpec = {
+        title: `云文档写回确认 · ${effectiveTitle}`,
+        tone: "orange",
+        markdownBody: [
+          `**操作类型**：${modeLabel}`,
+          savedReq.targetUrl ? `**目标链接**：${savedReq.targetUrl}` : "",
+          savedReq.expectedRevisionId !== undefined
+            ? `**乐观锁版本**：rev.${savedReq.expectedRevisionId}`
+            : "",
+          `**来源会话**：\`${threadId}\`（发起人：${requesterDisplay} / ${principal.role}）`,
+          `**正文预览**（共 ${markdownContent.length} 字）：\n> ${markdownContent.replace(/\s+/g, " ").slice(0, 260)}`,
+        ]
+          .filter(Boolean)
+          .join("\n"),
+        buttons: [
+          {
+            label: "确认写回飞书",
+            style: "primary",
+            actionName: "doc_write_decision",
+            value: { requestId, decision: "approve" },
+          },
+          {
+            label: "拒绝写回",
+            style: "danger",
+            actionName: "doc_write_decision",
+            value: { requestId, decision: "reject" },
+          },
+        ],
+      };
+
+      const notified = await this.notifyOwnerAlert({
+        originChannelId:
+          activeJob?.originChannelId ||
+          this.store.getPublishedPolicy().bundle.operatorGuidance.ownerPrimaryAlertChannelId ||
+          DEFAULT_FEISHU_CHANNEL_ID,
+        title: confirmCard.title,
+        body: confirmCard.markdownBody,
+        card: confirmCard,
+        jobId: activeJob?.id ?? requestId,
+      });
+
+      if (activeJob?.batchId) {
+        this.store.appendTraceStep({
+          batchId: activeJob.batchId,
+          stage: "agent_exec",
+          status: "waiting",
+          summary: `工作 Agent 请求写回飞书文档《${effectiveTitle}》（${modeLabel}），已等待主人确认（${requestId}）。`,
+          detail: {
+            requestId,
+            mode: modeRaw,
+            docId,
+            targetUrl: savedReq.targetUrl,
+            notifiedChannelId: notified?.channelId,
+          },
+        });
+      }
+      this.notifyChanged();
+
+      return {
+        status: "pending_owner",
+        requestId,
+        notifiedOwnerChannel: notified?.channelId,
+        message: "该文档写回需要主人确认，已生成确认单并推送主人（也可在桌面端「知识库」Tab 审批）。",
+      };
+    }
+
+    throw new Error(`未知的 Operator Bridge 工具：${name}`);
+  }
+
+  private assertImChannelReadyForOutbound(channelId: string): IMChannelPublicRecord {
+    const channel = this.store.getChannelPublic(channelId);
+    if (!channel) {
+      throw new Error(`未找到 IM 通道配置：${channelId}，请先在 Mori 飞书设置中保存配置。`);
+    }
+    if (channel.platform === "feishu") {
+      const cfg = normalizeFeishuChannelConfig(channel.config);
+      if (cfg.processingMode === "observe_only") {
+        throw new Error(
+          "飞书通道当前处于「仅观察模式」，禁止主动发送、更新或撤回消息；请先在 Mori 飞书设置中切换为「自动处理模式」。",
+        );
+      }
+      if (!this.registry.get(channelId)) {
+        this.registerFeishuAdapterFromStore(channelId, cfg);
+      }
+    }
+    if (!this.registry.get(channelId)) {
+      throw new Error(`IM 通道 ${channelId} 尚未启用或未连接。`);
+    }
+    return channel;
+  }
+
+  private parseMoriImMentions(raw: unknown, channelId: string): OutboundMention[] {
+    if (!Array.isArray(raw) || raw.length === 0) return [];
+    const principals = this.store.listPrincipals();
+    const mentions: OutboundMention[] = [];
+    for (const item of raw) {
+      if (item === "all") {
+        mentions.push({ all: true });
+        continue;
+      }
+      if (!item || typeof item !== "object") continue;
+      const obj = item as Record<string, unknown>;
+      if (obj.all === true) {
+        mentions.push({ all: true });
+        continue;
+      }
+      const principalId = typeof obj.principalId === "string" ? obj.principalId.trim() : "";
+      let platformUserId = typeof obj.platformUserId === "string" ? obj.platformUserId.trim() : "";
+      let displayName = typeof obj.displayName === "string" ? obj.displayName.trim() : "";
+
+      if (principalId && !platformUserId) {
+        const principal = principals.find((p) => p.id === principalId);
+        const ident = principal?.identities.find((i) => i.channelId === channelId);
+        if (!ident) {
+          throw new Error(`无法 @提及成员 ${principalId}：未找到该成员在通道 ${channelId} 下的平台账号 ID。`);
+        }
+        platformUserId = ident.platformUserId;
+        if (!displayName) displayName = principal?.displayName || ident.rawName;
+      } else if (platformUserId && !displayName) {
+        const ownerMatch = this.store.findPrincipalByIdentity(channelId, platformUserId);
+        if (ownerMatch?.displayName) displayName = ownerMatch.displayName;
+      }
+
+      if (!platformUserId) {
+        throw new Error("mentions 中的非全员项必须提供 platformUserId 或 principalId。");
+      }
+      mentions.push({
+        platformUserId,
+        ...(displayName ? { displayName } : {}),
+      });
+    }
+    return mentions;
+  }
+
+  private parseMoriCardTone(raw: unknown): OutboundCardTone {
+    if (raw === "blue" || raw === "green" || raw === "orange" || raw === "red" || raw === "grey") {
+      return raw;
+    }
+    return "blue";
+  }
+
+  private parseMoriCardButtons(raw: unknown): OutboundCardButton[] {
+    if (!Array.isArray(raw) || raw.length === 0) return [];
+    const buttons: OutboundCardButton[] = [];
+    for (const item of raw) {
+      if (!item || typeof item !== "object") continue;
+      const obj = item as Record<string, unknown>;
+      const label = typeof obj.label === "string" ? obj.label.trim() : "";
+      const actionName = typeof obj.actionName === "string" ? obj.actionName.trim() : "";
+      if (!label || !actionName) continue;
+      const style =
+        obj.style === "primary" || obj.style === "danger" || obj.style === "default"
+          ? obj.style
+          : "default";
+      const value =
+        obj.value && typeof obj.value === "object" && !Array.isArray(obj.value)
+          ? (obj.value as Record<string, unknown>)
+          : {};
+      buttons.push({ label, style, actionName, value });
+    }
+    return buttons;
+  }
+
+  saveMemory(input: OperatorSaveMemoryInput): { record: OperatorMemoryRecord; evictedCount: number } {
+    const res = this.memory.saveMemory(input);
+    this.notifyChanged();
+    return res;
+  }
+
+  deleteMemory(id: string): boolean {
+    const ok = this.memory.deleteMemory(id);
+    if (ok) this.notifyChanged();
+    return ok;
+  }
+
+  mergeMemories(
+    input: OperatorMergeMemoriesInput,
+  ): { record: OperatorMemoryRecord; removedIds: string[]; evictedCount: number } {
+    const res = this.memory.mergeMemories(input);
+    this.notifyChanged();
+    return res;
+  }
+
+  listMemoryProposals(status?: MemoryProposalStatus, limit = 80): OperatorMemoryProposalRecord[] {
+    return this.store.listMemoryProposals({ ...(status ? { status } : {}), limit });
+  }
+
+  async submitMemoryProposalAndNotifyOwner(
+    input: OperatorSubmitMemoryProposalInput & { originChannelId?: string },
+  ): Promise<{
+    proposal: OperatorMemoryProposalRecord;
+    autoArchived: boolean;
+    savedMemory?: OperatorMemoryRecord;
+  }> {
+    const outcome = this.memory.submitMemoryProposal(input);
+    if (!outcome.autoArchived) {
+      const originChannelId =
+        input.originChannelId ||
+        this.store.getPublishedPolicy().bundle.operatorGuidance.ownerPrimaryAlertChannelId ||
+        DEFAULT_FEISHU_CHANNEL_ID;
+      const projectName = input.projectPath
+        ? this.store.getProjectProfile(input.projectPath)?.displayName ||
+          path.basename(input.projectPath)
+        : "全局";
+      const cardBody = [
+        `**提议编号**：\`${outcome.proposal.id}\``,
+        `**来源**：${projectName}${input.sourceThreadId ? `（会话 \`${input.sourceThreadId}\`）` : ""}`,
+        `**层级 / 可见域**：\`${outcome.proposal.layer}\` / \`${outcome.proposal.visibilityScope}\``,
+        outcome.proposal.sensitivityReason
+          ? `**需确认原因**：${outcome.proposal.sensitivityReason}`
+          : "",
+        `**标题**：${outcome.proposal.title}`,
+        `**内容**：\n${outcome.proposal.content}`,
+      ]
+        .filter(Boolean)
+        .join("\n");
+      await this.notifyOwnerAlert({
+        originChannelId,
+        title: `敏感记忆提议待审批 · ${outcome.proposal.title}`,
+        body: cardBody,
+        card: {
+          title: `敏感记忆提议待审批 · ${outcome.proposal.title}`,
+          tone: "orange",
+          markdownBody: cardBody,
+          buttons: [
+            {
+              label: "批准入库",
+              style: "primary",
+              actionName: "memory_proposal_decision",
+              value: { proposalId: outcome.proposal.id, action: "approve" },
+            },
+            {
+              label: "拒绝",
+              style: "danger",
+              actionName: "memory_proposal_decision",
+              value: { proposalId: outcome.proposal.id, action: "reject" },
+            },
+          ],
+        },
+        jobId: outcome.proposal.id,
+      });
+    }
+    this.notifyChanged();
+    return outcome;
+  }
+
+  resolveMemoryProposal(
+    input: OperatorResolveMemoryProposalInput,
+  ): { proposal: OperatorMemoryProposalRecord; savedMemory?: OperatorMemoryRecord } {
+    const res = this.memory.resolveMemoryProposal(input);
+    this.notifyChanged();
+    return res;
+  }
+
+  /**
+   * Returns the session-scoped immutable Hermes Frozen Snapshot for Owner Mori Assistant.
+   * Mid-session memory writes persist immediately to SQLite/FTS5 WITHOUT mutating this frozen prefix.
+   */
+  getFrozenMemorySnapshotForOwnerSession(sessionKey: string): string {
+    const owner = this.store.getPrincipal(OWNER_PRINCIPAL_ID);
+    if (!owner) return "";
+    return this.memory.getOrFreezeSessionSnapshot(sessionKey, owner, {
+      includeMicroIndex: true,
+    }).text;
+  }
+
+  /**
+   * Dynamic per-turn FTS5 recall for Owner Mori Assistant (injected on the user-message side).
+   */
+  recallDynamicMemoriesForOwner(
+    query: string,
+    limit = 6,
+  ): Array<{ memoryId: string; layer: string; summary: string }> {
+    const owner = this.store.getPrincipal(OWNER_PRINCIPAL_ID);
+    if (!owner || !query.trim()) return [];
+    return this.memory.recallForTriage(owner, query, { limit });
+  }
+
+  /**
+   * Privileged Owner Memory & Conversation V2 FTS5 tool executor for MoriAssistantService.
+   */
+  async executeMoriMemoryTool(
+    name: string,
+    args: Record<string, unknown>,
+  ): Promise<unknown> {
+    const str = (key: string): string => (typeof args[key] === "string" ? args[key].trim() : "");
+    const bool = (key: string): boolean | undefined =>
+      typeof args[key] === "boolean" ? args[key] : undefined;
+    const num = (key: string): number | undefined =>
+      typeof args[key] === "number" && Number.isFinite(args[key]) ? args[key] : undefined;
+    const owner = this.store.getPrincipal(OWNER_PRINCIPAL_ID)!;
+
+    if (name === "mori_memory_search") {
+      const query = str("query");
+      const rawLayer = str("layer");
+      const layer =
+        rawLayer === "people" ||
+        rawLayer === "projects" ||
+        rawLayer === "owner_facts" ||
+        rawLayer === "episodic"
+          ? (rawLayer as MemoryLayer)
+          : undefined;
+      const projectPath = str("projectPath") || undefined;
+      const limit = Math.max(1, Math.min(30, Math.round(num("limit") ?? 12)));
+      const hits = this.store.recallMemoriesForPrincipal(owner, query, {
+        ...(layer ? { layer } : {}),
+        ...(projectPath ? { projectPath } : {}),
+        limit,
+        includePinned: !query,
+      });
+      return {
+        count: hits.length,
+        memories: hits,
+        quotaStats: this.store.getMemoryQuotaStats(),
+      };
+    }
+
+    if (name === "mori_memory_add") {
+      const rawLayer = str("layer");
+      if (
+        rawLayer !== "people" &&
+        rawLayer !== "projects" &&
+        rawLayer !== "owner_facts" &&
+        rawLayer !== "episodic"
+      ) {
+        throw new Error("写入记忆失败：layer 必须是 people / projects / owner_facts / episodic。");
+      }
+      const rawScope = str("visibilityScope");
+      const visibilityScope: MemoryVisibilityScope =
+        rawScope === "project_shared" || rawScope === "external_safe" || rawScope === "owner_only"
+          ? rawScope
+          : "owner_only";
+      const title = str("title");
+      const content = str("content");
+      const projectPath = str("projectPath") || undefined;
+      const subjectPrincipalId = str("subjectPrincipalId") || undefined;
+      const pinned = bool("pinned") ?? false;
+      const importance = num("importance") ?? 3;
+      const result = this.saveMemory({
+        layer: rawLayer,
+        visibilityScope,
+        ...(projectPath ? { projectPath } : {}),
+        ...(subjectPrincipalId ? { subjectPrincipalId } : {}),
+        title,
+        content,
+        pinned,
+        importance,
+      });
+      return {
+        saved: true,
+        memory: result.record,
+        evictedCount: result.evictedCount,
+        note: "已持久化写入 SQLite 并更新 FTS5 索引（当前会话 Frozen Snapshot 保持冻结以保护 Prompt Cache）。",
+      };
+    }
+
+    if (name === "mori_memory_replace") {
+      const id = str("id");
+      if (!id) throw new Error("更新记忆失败：id 不能为空。");
+      const existing = this.store.getMemory(id);
+      if (!existing) throw new Error(`未找到要更新的记忆条目：${id}`);
+      const rawLayer = str("layer");
+      const layer: MemoryLayer =
+        rawLayer === "people" ||
+        rawLayer === "projects" ||
+        rawLayer === "owner_facts" ||
+        rawLayer === "episodic"
+          ? rawLayer
+          : existing.layer;
+      const rawScope = str("visibilityScope");
+      const visibilityScope: MemoryVisibilityScope =
+        rawScope === "owner_only" || rawScope === "project_shared" || rawScope === "external_safe"
+          ? rawScope
+          : existing.visibilityScope;
+      const hasProjectArg = typeof args.projectPath === "string";
+      const nextProjectPath = hasProjectArg
+        ? (args.projectPath as string).trim() || null
+        : existing.projectPath ?? null;
+      const hasSubjectArg = typeof args.subjectPrincipalId === "string";
+      const nextSubjectId = hasSubjectArg
+        ? (args.subjectPrincipalId as string).trim() || null
+        : existing.subjectPrincipalId ?? null;
+      const result = this.saveMemory({
+        id,
+        layer,
+        visibilityScope,
+        projectPath: nextProjectPath,
+        subjectPrincipalId: nextSubjectId,
+        title: str("title") || existing.title,
+        content: str("content") || existing.content,
+        pinned: bool("pinned") ?? existing.pinned,
+        importance: num("importance") ?? existing.importance,
+      });
+      return {
+        replaced: true,
+        memory: result.record,
+        evictedCount: result.evictedCount,
+      };
+    }
+
+    if (name === "mori_memory_remove") {
+      const id = str("id");
+      if (!id) throw new Error("删除记忆失败：id 不能为空。");
+      const deleted = this.deleteMemory(id);
+      if (!deleted) {
+        throw new Error(`未找到要删除的记忆条目：${id}`);
+      }
+      return { deleted: true, id };
+    }
+
+    if (name === "mori_session_search") {
+      const query = str("query");
+      if (!query) throw new Error("检索历史会话失败：query 不能为空。");
+      const projectPath = str("projectPath") || undefined;
+      const limit = Math.max(1, Math.min(20, Math.round(num("limit") ?? 8)));
+      const hits = this.memory.searchConversationHistoryForPrincipal(owner, query, {
+        ...(projectPath ? { projectPath } : {}),
+        limit,
+      });
+      return {
+        engine: "conversation_v2_fts5",
+        count: hits.length,
+        hits,
+      };
+    }
+
+    throw new Error(`未知的记忆工具：${name}`);
+  }
+
+  /**
+   * Post-dispatch memory capture + non-blocking async background reflection.
+   */
+  private handleCompletedDispatchMemory(payload: {
+    job: DispatchJobRecord;
+    thread: DispatchThreadSnapshot;
+    summary: string;
+  }): void {
+    const { job, thread, summary } = payload;
+    const principal = this.store.getPrincipal(job.principalId);
+    const principalRole: PrincipalRole = principal?.role ?? (job.principalId === OWNER_PRINCIPAL_ID ? "owner" : "colleague");
+    const projectName =
+      this.store.getProjectProfile(job.projectPath)?.displayName || path.basename(job.projectPath);
+
+    // 1. Always capture concise episodic memory if operator_deliver didn't already handle this job
+    if (!this.deliveredJobIds.has(job.id)) {
+      const recorded = this.memory.recordCompletedDispatchEpisode({
+        projectPath: job.projectPath,
+        title: `${projectName}：${thread.title.slice(0, 50) || "任务完成"}`,
+        summary: `需求：${job.promptBrief.slice(0, 120)}；结论：${summary.slice(0, 260)}`,
+        principalRole,
+        ...(job.batchId ? { batchId: job.batchId } : {}),
+      });
+      if (recorded) {
+        this.notifyChanged();
+      }
+    } else {
+      this.deliveredJobIds.delete(job.id);
+    }
+
+    // 2. Schedule non-blocking background reflection (never blocks foreground IM reply)
+    this.scheduleBackgroundReflection({
+      job,
+      thread,
+      summary,
+      principalRole,
+      projectName,
+    });
+  }
+
+  private resolveStatelessChatRoute(policy: OperatorPolicyBundle): AnthropicProxyRoute | undefined {
+    const selection = policy.triageModel;
+    if (selection && this.deps.resolveTriageModelRoute) {
+      try {
+        const route = this.deps.resolveTriageModelRoute(selection);
+        if (!("kind" in route && route.kind === "system_one")) {
+          return route as AnthropicProxyRoute;
+        }
+      } catch {
+        // Fall through to auxiliary chat route
+      }
+    }
+    try {
+      return this.deps.resolveAuxiliaryChatRoute?.();
+    } catch {
+      return undefined;
+    }
+  }
+
+  private scheduleBackgroundReflection(input: {
+    job: DispatchJobRecord;
+    thread: DispatchThreadSnapshot;
+    summary: string;
+    principalRole: PrincipalRole;
+    projectName: string;
+  }): void {
+    if (this.closed) return;
+    const llmRoute = this.resolveStatelessChatRoute(this.store.getPublishedPolicy().bundle);
+    if (!llmRoute) return;
+
+    const task = (async () => {
+      try {
+        await this.runBackgroundReflectionWithLlm(llmRoute, input);
+      } catch (error) {
+        this.deps.reportError?.(error);
+      }
+    })();
+    this.pendingReflectionTasks.add(task);
+    void task.finally(() => {
+      this.pendingReflectionTasks.delete(task);
+    });
+  }
+
+  /** Wait for all scheduled background reflection tasks (used in tests and graceful shutdown). */
+  async flushPendingReflections(): Promise<void> {
+    if (this.pendingReflectionTasks.size === 0) return;
+    await Promise.allSettled([...this.pendingReflectionTasks]);
+  }
+
+  private async runBackgroundReflectionWithLlm(
+    route: AnthropicProxyRoute,
+    input: {
+      job: DispatchJobRecord;
+      thread: DispatchThreadSnapshot;
+      summary: string;
+      principalRole: PrincipalRole;
+      projectName: string;
+    },
+  ): Promise<void> {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 20_000);
+    try {
+      const response = await postAuxiliaryBridgeRequest({
+        route,
+        prompt: {
+          temperature: 0,
+          disableThinking: true,
+          maxTokens: Math.min(route.maxOutputTokens ?? 600, 600),
+          system: [
+            "你是 Mori 后台异步复盘助手。从刚完成的项目任务中提炼 0~2 条真正值得长期记住的精炼经验（项目架构事实、踩坑排障经验或长期结论）。",
+            "规则：",
+            "1. 如果任务只是琐碎一次性操作没有长期沉淀价值，返回 {\"proposals\":[]}。",
+            "2. 严禁写入任何密钥、Token、密码或临时日志噪音。",
+            "3. 输出严格 JSON：{\"proposals\":[{\"layer\":\"projects|episodic|owner_facts|people\",\"visibilityScope\":\"owner_only|project_shared|external_safe\",\"title\":\"...\",\"content\":\"...\",\"importance\":1-5,\"reason\":\"...\"}]}。",
+          ].join("\n"),
+          messages: [
+            {
+              role: "user",
+              content: JSON.stringify(
+                {
+                  projectName: input.projectName,
+                  projectPath: input.job.projectPath,
+                  threadTitle: input.thread.title,
+                  requesterRole: input.principalRole,
+                  taskBrief: input.job.promptBrief.slice(0, 600),
+                  resultSummary: input.summary.slice(0, 1500),
+                },
+                null,
+                2,
+              ),
+            },
+          ],
+        },
+        signal: controller.signal,
+        logEventPrefix: "mori-operator-memory-reflection",
+        ...(this.deps.triageFetcher ? { fetcher: this.deps.triageFetcher } : {}),
+      });
+
+      if (!response.ok || !response.text?.trim()) return;
+      const raw = response.text.trim();
+      const fenced = raw.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+      const parsed = JSON.parse((fenced?.[1] ?? raw).trim()) as {
+        proposals?: Array<Record<string, unknown>>;
+      };
+      if (!Array.isArray(parsed?.proposals) || parsed.proposals.length === 0) return;
+
+      for (const item of parsed.proposals.slice(0, 2)) {
+        const layer: MemoryLayer =
+          item.layer === "projects" ||
+          item.layer === "episodic" ||
+          item.layer === "owner_facts" ||
+          item.layer === "people"
+            ? (item.layer as MemoryLayer)
+            : "projects";
+        const defaultScope: MemoryVisibilityScope =
+          input.principalRole === "owner" ? "owner_only" : "project_shared";
+        const visibilityScope: MemoryVisibilityScope =
+          item.visibilityScope === "owner_only" ||
+          item.visibilityScope === "project_shared" ||
+          item.visibilityScope === "external_safe"
+            ? (item.visibilityScope as MemoryVisibilityScope)
+            : defaultScope;
+        const title = typeof item.title === "string" ? item.title.trim() : "";
+        const content = typeof item.content === "string" ? item.content.trim() : "";
+        if (!title || !content) continue;
+        try {
+          await this.submitMemoryProposalAndNotifyOwner({
+            sourceJobId: input.job.id,
+            sourceThreadId: input.thread.id,
+            ...(input.job.batchId ? { sourceBatchId: input.job.batchId } : {}),
+            projectPath: input.job.projectPath,
+            layer,
+            visibilityScope,
+            title,
+            content,
+            importance:
+              typeof item.importance === "number" && Number.isFinite(item.importance)
+                ? item.importance
+                : 3,
+            reason:
+              typeof item.reason === "string" && item.reason.trim()
+                ? `后台异步复盘：${item.reason.trim()}`
+                : "后台异步复盘自动提炼",
+            originChannelId: input.job.originChannelId,
+          });
+        } catch {
+          // Secret violation or invalid proposal — safely skipped
+        }
+      }
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  searchMemories(input: OperatorSearchMemoriesInput): OperatorMemoryRecord[] {
+    const principal =
+      (input.principalId ? this.store.getPrincipal(input.principalId) : undefined) ??
+      this.store.getPrincipal(OWNER_PRINCIPAL_ID)!;
+    return this.store.recallMemoriesForPrincipal(principal, input.query, {
+      ...(input.layer ? { layer: input.layer } : {}),
+      ...(input.projectPath ? { projectPath: input.projectPath } : {}),
+      limit: input.limit ?? 20,
+      includePinned: !input.query.trim(),
+    });
+  }
+
+  private resolveValidatedPolicyAndRoute(bundleOverride?: unknown): {
+    policy: OperatorPolicyBundle;
+    policyRevision: number;
+    route: ApprovalModelRoute;
+    providerId: string;
+    modelId: string;
+  } {
+    if (!this.deps.resolveTriageModelRoute) {
+      throw new Error("第一关分诊模型路由尚未配置（resolveTriageModelRoute 未注入）。");
+    }
+    const published = this.store.getPublishedPolicy();
+    const candidateBundle = bundleOverride ?? published.bundle;
+    const validation = validateOperatorPolicyBundle(candidateBundle, {
+      requireTriageModel: true,
+    });
+    if (!validation.ok || !validation.normalized || !validation.normalized.triageModel) {
+      const msg = validation.issues.map((i) => `${i.field}: ${i.message}`).join("；");
+      throw new Error(`策略校验未通过，无法执行分诊：${msg || "请先配置第一关分诊模型。"}`);
+    }
+    const selection = validation.normalized.triageModel;
+    const route = this.deps.resolveTriageModelRoute(selection);
+    return {
+      policy: validation.normalized,
+      policyRevision: published.revision,
+      route,
+      providerId: selection.providerId,
+      modelId: selection.modelId,
+    };
+  }
+
+  async dryRunTriage(input: OperatorDryRunTriageInput): Promise<TriageRunRecord> {
+    const text = typeof input.text === "string" ? input.text.trim() : "";
+    if (!text) {
+      throw new Error("请输入用于 Dry-Run 模拟分诊的测试消息内容。");
+    }
+
+    const { policy, policyRevision, route, providerId, modelId } =
+      this.resolveValidatedPolicyAndRoute(input.bundleOverride);
+
+    let principal: PrincipalRecord | undefined = input.principalId
+      ? this.store.getPrincipal(input.principalId)
+      : undefined;
+    if (!principal) {
+      const fallbackRole: PrincipalRole = input.senderRole ?? "owner";
+      const owner = this.store.getPrincipal(OWNER_PRINCIPAL_ID);
+      if (fallbackRole === "owner" && owner) {
+        principal = owner;
+      } else {
+        principal = {
+          id: input.principalId ?? `sim_${fallbackRole}`,
+          role: fallbackRole,
+          displayName: input.senderDisplayName?.trim() || `模拟用户(${fallbackRole})`,
+          note: "",
+          allowedProjects:
+            fallbackRole === "owner" ? this.listProjects().map((p) => p.projectPath) : [],
+          allowedDocScopes: [],
+          autoDeliverReply: false,
+          createdAt: nowIso(),
+          updatedAt: nowIso(),
+          identities: [],
+        };
+      }
+    }
+
+    const state = this.assembleTriageState({
+      policyRevision,
+      platform: "feishu",
+      chatType: input.chatType ?? "group",
+      chatId: input.chatId?.trim() || "oc_dry_run_sim",
+      threadKey: `dry_${randomUUID().slice(0, 8)}`,
+      principal,
+      batchId: `dry_batch_${randomUUID().slice(0, 8)}`,
+      combinedText: text,
+      attachmentSummary: [],
+    });
+
+    const proxyUrl = this.deps.getGlobalProxyUrl?.();
+    const run = await runTriageOnce({
+      route,
+      providerId,
+      modelId,
+      state,
+      policy,
+      policyRevision,
+      isDryRun: true,
+      ...(proxyUrl ? { globalProxyUrl: proxyUrl } : {}),
+      ...(this.deps.triageFetcher ? { fetcher: this.deps.triageFetcher } : {}),
+    });
+
+    this.store.saveTriageRun(run);
+    this.notifyChanged();
+    return run;
+  }
+
+  async replayTriageDiff(
+    input: OperatorReplayTriageDiffInput = {},
+  ): Promise<OperatorReplayTriageDiffResult> {
+    const targetBundle = input.bundleOverride ?? this.store.getDraftPolicy()?.bundle;
+    const { policy, policyRevision, route, providerId, modelId } =
+      this.resolveValidatedPolicyAndRoute(targetBundle);
+
+    const limit = Math.min(30, Math.max(1, input.limit ?? 10));
+    let sourceRuns: TriageRunRecord[];
+    if (input.triageRunIds && input.triageRunIds.length > 0) {
+      sourceRuns = input.triageRunIds
+        .map((id) => this.store.getTriageRun(id))
+        .filter((run): run is TriageRunRecord => Boolean(run));
+    } else {
+      sourceRuns = this.store.listRecentTriageRuns(limit, { includeDryRuns: false });
+      if (sourceRuns.length === 0) {
+        // Fallback to recent dry-run history (excluding prior replays) so user can diff draft changes immediately.
+        sourceRuns = this.store
+          .listRecentTriageRuns(limit * 2, { includeDryRuns: true })
+          .filter((run) => !run.replayOfTriageId)
+          .slice(0, limit);
+      }
+    }
+
+    if (sourceRuns.length === 0) {
+      throw new Error("暂无可供重放的历史分诊样本，请先执行一次 Dry-Run 测试或接收一条消息。");
+    }
+
+    const proxyUrl = this.deps.getGlobalProxyUrl?.();
+    const result = await replayTriageRunsWithPolicy({
+      runs: sourceRuns,
+      route,
+      providerId,
+      modelId,
+      policy,
+      policyRevision,
+      ...(proxyUrl ? { globalProxyUrl: proxyUrl } : {}),
+      ...(this.deps.triageFetcher ? { fetcher: this.deps.triageFetcher } : {}),
+    });
+
+    for (const item of result.items) {
+      this.store.saveTriageRun(item.newRun);
+    }
+    this.notifyChanged();
+    return result;
+  }
+
+  /**
+   * Core Stage 0 inbound pipeline:
+   * - Enforces group allowlist, @mention gate, and DM scope gate BEFORE any model call or outbound action.
+   * - Applies sleep backlog guard & non-owner RPM rate limit in active mode.
+   * - Persists every event honestly into im_inbound_events so the Inspector shows both accepted and ignored traffic.
+   */
+  async handleInboundMessage(message: NormalizedInboundMessage): Promise<void> {
+    if (this.closed) return;
+
+    const channel = this.store.getChannelPublic(message.channelId);
+    const principal = this.store.resolveOrCreatePrincipalForInbound(
+      message.channelId,
+      message.platform,
+      message.senderPlatformId,
+      {
+        ...(message.senderTenantKey ? { tenantKey: message.senderTenantKey } : {}),
+        chatId: message.address.chatId,
+      },
+    );
+
+    const isFeishu = message.platform === "feishu";
+    const feishuConfig = isFeishu ? normalizeFeishuChannelConfig(channel?.config) : undefined;
+
+    // 1. Evaluate Stage 0 scope gates
+    let rejectedStatus: InboundEventIngestStatus | undefined;
+    if (feishuConfig) {
+      if (message.address.chatType === "group") {
+        if (
+          feishuConfig.groupScopeMode === "allowlist" &&
+          !feishuConfig.allowedChatIds.includes(message.address.chatId)
+        ) {
+          rejectedStatus = "ignored_chat_not_allowed";
+        } else if (feishuConfig.groupRequireMention && !message.mentionedBot) {
+          rejectedStatus = "ignored_no_mention";
+        }
+      } else if (message.address.chatType === "direct") {
+        if (feishuConfig.directMessageMode === "disabled") {
+          rejectedStatus = "ignored_dm_not_allowed";
+        } else if (
+          feishuConfig.directMessageMode === "owner_only" &&
+          principal.role !== "owner"
+        ) {
+          rejectedStatus = "ignored_dm_not_allowed";
+        }
+      }
+    }
+
+    if (rejectedStatus) {
+      this.store.recordInboundEvent(message, rejectedStatus, {
+        principalId: principal.id,
+      });
+      this.notifyChanged();
+      return;
+    }
+
+    const observeOnly =
+      (feishuConfig?.processingMode ?? "observe_only") === "observe_only" ||
+      !this.activePipelineReady;
+
+    // 2. Active-mode pre-guards (sleep backlog & non-owner RPM)
+    if (!observeOnly) {
+      const preGuard = this.coordinator.checkPreGuards(message, principal);
+      if (!preGuard.allowed) {
+        const heldRec = this.store.recordInboundEvent(message, preGuard.ingestStatus, {
+          principalId: principal.id,
+        });
+        if (heldRec.inserted) {
+          if (preGuard.ingestStatus === "backlog_held") {
+            this.enqueueHeldBacklogItem({
+              eventId: heldRec.record.id,
+              message,
+              principal,
+              reason: preGuard.reason,
+            });
+          } else if (preGuard.ingestStatus === "rate_limited") {
+            const nowMs = Date.now();
+            const lastNotice = this.rateLimitNotifiedAt.get(principal.id) ?? 0;
+            if (nowMs - lastNotice >= 60_000) {
+              this.rateLimitNotifiedAt.set(principal.id, nowMs);
+              void this.registry
+                .sendText(
+                  message.address,
+                  `当前发送消息频率较快，已触发限流保护（${preGuard.reason}），请稍候 1 分钟后再试。`,
+                  { replyInThread: Boolean(message.address.inThread) },
+                )
+                .catch((error) => this.deps.reportError?.(error));
+            }
+          }
+        }
+        this.notifyChanged();
+        return;
+      }
+    }
+
+    // 3. Passed Stage 0: persist inbound event idempotently
+    const pendingBatchId = `batch_${randomUUID()}`;
+    const recorded = this.store.recordInboundEvent(message, "accepted", {
+      principalId: principal.id,
+      batchId: pendingBatchId,
+    });
+    if (!recorded.inserted) {
+      // Duplicate platform event ID — idempotent drop
+      return;
+    }
+
+    const ts = nowIso();
+    const publishedPolicy = this.store.getPublishedPolicy();
+
+    if (observeOnly) {
+      const batch: MessageBatchRecord = {
+        id: pendingBatchId,
+        channelId: message.channelId,
+        chatType: message.address.chatType,
+        chatId: message.address.chatId,
+        threadKey: message.address.threadKey,
+        principalId: principal.id,
+        priority: priorityForRole(principal.role),
+        combinedText: message.text,
+        attachments: message.attachments,
+        eventIds: [recorded.record.id],
+        status: "ignored",
+        policyRevision: publishedPolicy.revision,
+        createdAt: ts,
+        updatedAt: ts,
+      };
+      this.store.saveMessageBatch(batch);
+
+      this.store.appendTraceStep({
+        batchId: pendingBatchId,
+        stage: "stage0_ingest",
+        status: "ok",
+        summary: `已通过接入范围门禁（${message.address.chatType === "group" ? "白名单群聊" : "私聊"} · ${principal.displayName} / ${principal.role}）`,
+        detail: {
+          channelId: message.channelId,
+          chatType: message.address.chatType,
+          chatId: message.address.chatId,
+          mentionedBot: message.mentionedBot,
+          principalId: principal.id,
+          principalRole: principal.role,
+          attachmentCount: message.attachments.length,
+        },
+      });
+
+      const reason = !this.activePipelineReady
+        ? "当前阶段为仅观察/采集模式（分诊与调度管线尚未启用），未发送任何回复或表情。"
+        : "飞书通道处于「仅观察模式」，已记录消息但未触发分诊模型或回复。";
+      this.store.appendTraceStep({
+        batchId: pendingBatchId,
+        stage: "stage1_identity_rule",
+        status: "skipped",
+        summary: reason,
+        detail: {
+          processingMode: feishuConfig?.processingMode ?? "observe_only",
+          activePipelineReady: this.activePipelineReady,
+        },
+      });
+      this.notifyChanged();
+      return;
+    }
+
+    // 4. Active mode: immediately acknowledge accepted message with "Get" reaction (best-effort, non-blocking)
+    void this.registry
+      .addReactionIfSupported(message.channelId, message.platformMessageId, "get")
+      .catch((error) => this.deps.reportError?.(error));
+
+    // 4.5 Deterministic Owner shortcuts: pending ask-owner reply, RequestCard text approval, Feishu doc link ingest
+    if (principal.role === "owner") {
+      const questionHandled = await this.tryHandleOwnerQuestionReply(message);
+      if (questionHandled) return;
+      const handled = await this.tryHandleOwnerTextApproval(message, pendingBatchId, recorded.record.id);
+      if (handled) return;
+      const docHandled = await this.tryHandleOwnerDocLinkIngest(message, pendingBatchId, recorded.record.id);
+      if (docHandled) return;
+    } else if (principal.role === "trusted" || principal.role === "colleague") {
+      // Non-owner shared Feishu doc link: never auto-overwrite Owner's library; send Owner confirmation card while letting message continue as context
+      const sharedUrls = extractFeishuDocUrlsFromText(message.text);
+      if (sharedUrls.length > 0) {
+        void this.notifyOwnerExternalDocLinks(sharedUrls, principal, message).catch((error) =>
+          this.deps.reportError?.(error),
+        );
+      }
+    }
+
+    // 5. Submit into debounce coalescing & P0-P3 priority queue
+    const { batch, coalesced } = this.coordinator.submit({
+      eventId: recorded.record.id,
+      message,
+      principal,
+      batchId: pendingBatchId,
+    });
+
+    if (!coalesced) {
+      this.store.appendTraceStep({
+        batchId: batch.id,
+        stage: "stage0_ingest",
+        status: "ok",
+        summary: `已通过接入范围与流控门禁，进入 P${batch.priority} 优先级队列（${principal.displayName} / ${principal.role}）`,
+        detail: {
+          channelId: message.channelId,
+          chatType: message.address.chatType,
+          chatId: message.address.chatId,
+          mentionedBot: message.mentionedBot,
+          principalId: principal.id,
+          principalRole: principal.role,
+          priority: batch.priority,
+        },
+      });
+    } else {
+      this.store.appendTraceStep({
+        batchId: batch.id,
+        stage: "stage0_ingest",
+        status: "ok",
+        summary: `防抖窗口内合并第 ${batch.eventIds.length} 条连发消息`,
+        detail: {
+          eventCount: batch.eventIds.length,
+          combinedLength: batch.combinedText.length,
+        },
+      });
+    }
+    this.notifyChanged();
+  }
+
+  private async executeReadyBatch(
+    batch: MessageBatchRecord,
+    message: NormalizedInboundMessage,
+    principal: PrincipalRecord,
+  ): Promise<void> {
+    if (this.closed) return;
+
+    // Optional test override hook
+    if (this.deps.onAcceptedBatch) {
+      try {
+        await this.deps.onAcceptedBatch(batch, message, principal);
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        this.store.saveMessageBatch({
+          ...batch,
+          status: "failed",
+          error: msg,
+          updatedAt: nowIso(),
+        });
+        this.store.appendTraceStep({
+          batchId: batch.id,
+          stage: "gate1_triage",
+          status: "error",
+          summary: "入站批处理执行失败",
+          detail: {},
+          error: msg,
+        });
+        this.deps.reportError?.(error);
+        this.notifyChanged();
+      }
+      return;
+    }
+
+    const triagingBatch: MessageBatchRecord = {
+      ...batch,
+      status: "triaging",
+      updatedAt: nowIso(),
+    };
+    this.store.saveMessageBatch(triagingBatch);
+    this.notifyChanged();
+
+    try {
+      const { policy, policyRevision, route, providerId, modelId } =
+        this.resolveValidatedPolicyAndRoute();
+
+      const attachmentSummary = batch.attachments.map(
+        (att) => att.fileName || att.unsupportedReason || att.kind,
+      );
+      const state = this.assembleTriageState({
+        policyRevision,
+        platform: message.platform,
+        chatType: batch.chatType,
+        chatId: batch.chatId,
+        threadKey: batch.threadKey,
+        principal,
+        batchId: batch.id,
+        combinedText: batch.combinedText,
+        attachmentSummary,
+      });
+
+      this.store.appendTraceStep({
+        batchId: batch.id,
+        stage: "context_assemble",
+        status: "ok",
+        summary: `已组装第一关状态上下文（可见项目 ${state.projects.length} 个，候选会话 ${state.candidateThreads.length} 条）`,
+        detail: {
+          policyRevision,
+          visibleProjectCount: state.projects.length,
+          candidateThreadCount: state.candidateThreads.length,
+          senderRole: principal.role,
+        },
+      });
+
+      const nowMs = Date.now();
+      if (nowMs < this.triageCircuit.openUntilMs) {
+        const remainSec = Math.max(1, Math.ceil((this.triageCircuit.openUntilMs - nowMs) / 1000));
+        const circuitError = `第一关分诊模型连续失败，熔断保护中（剩余 ${remainSec} 秒后自动恢复）。`;
+        this.store.appendTraceStep({
+          batchId: batch.id,
+          stage: "gate1_triage",
+          status: "error",
+          summary: circuitError,
+          detail: {
+            consecutiveFailures: this.triageCircuit.consecutiveFailures,
+            openUntil: new Date(this.triageCircuit.openUntilMs).toISOString(),
+          },
+          error: circuitError,
+        });
+        this.store.saveMessageBatch({ ...batch, status: "failed", updatedAt: nowIso() });
+        this.notifyChanged();
+        return;
+      }
+
+      const proxyUrl = this.deps.getGlobalProxyUrl?.();
+      const run = await runTriageOnce({
+        route,
+        providerId,
+        modelId,
+        state,
+        policy,
+        policyRevision,
+        batchId: batch.id,
+        isDryRun: false,
+        ...(proxyUrl ? { globalProxyUrl: proxyUrl } : {}),
+        ...(this.deps.triageFetcher ? { fetcher: this.deps.triageFetcher } : {}),
+      });
+      this.store.saveTriageRun(run);
+
+      if (run.error) {
+        this.triageCircuit.consecutiveFailures += 1;
+        if (this.triageCircuit.consecutiveFailures >= 3) {
+          this.triageCircuit.openUntilMs = Date.now() + 60_000;
+          if (Date.now() - this.triageCircuit.alertedAtMs >= 60_000) {
+            this.triageCircuit.alertedAtMs = Date.now();
+            void this.notifyOwnerAlert({
+              originChannelId: message.channelId,
+              title: "第一关分诊模型熔断告警",
+              body: `第一关分诊模型连续 ${this.triageCircuit.consecutiveFailures} 次异常，已开启 60 秒短时熔断保护（避免雪崩重试）。最近错误：${run.error}`,
+              jobId: batch.id,
+            }).catch((error) => this.deps.reportError?.(error));
+          }
+        }
+      } else {
+        this.triageCircuit.consecutiveFailures = 0;
+        this.triageCircuit.openUntilMs = 0;
+      }
+
+      this.store.appendTraceStep({
+        batchId: batch.id,
+        stage: "gate1_triage",
+        status: run.gateOutcome === "error" ? "error" : run.gateOutcome === "block_injection" ? "blocked" : "ok",
+        summary: `[${run.backend}] ${run.gateOutcome} — ${run.gateReason}`,
+        detail: {
+          triageRunId: run.id,
+          backend: run.backend,
+          providerId: run.providerId,
+          modelId: run.modelId,
+          gateOutcome: run.gateOutcome,
+          workScope: run.decision?.workScope,
+          workScopeConfidence: run.decision?.workScopeConfidence,
+          targetProjectPath: run.decision?.targetProjectPath,
+          targetProjectConfidence: run.decision?.targetProjectConfidence,
+          latencyMs: run.latencyMs,
+        },
+        durationMs: run.latencyMs,
+        ...(run.error ? { error: run.error } : {}),
+      });
+
+      const updatedBatch: MessageBatchRecord = {
+        ...triagingBatch,
+        triageRunId: run.id,
+        policyRevision,
+        status:
+          run.gateOutcome === "error"
+            ? "failed"
+            : run.gateOutcome === "drop_ignore" || run.gateOutcome === "block_injection"
+              ? "ignored"
+              : this.deps.onGate1Decision
+                ? "operating"
+                : "awaiting_owner",
+        ...(run.error ? { error: run.error } : {}),
+        updatedAt: nowIso(),
+      };
+      this.store.saveMessageBatch(updatedBatch);
+
+      if (run.gateOutcome !== "error" && run.gateOutcome !== "drop_ignore" && run.gateOutcome !== "block_injection") {
+        if (this.deps.onGate1Decision) {
+          await this.deps.onGate1Decision(updatedBatch, run, message, principal);
+        } else {
+          await this.handleGate1Outcome(updatedBatch, run, message, principal, policy);
+        }
+      }
+      this.notifyChanged();
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      this.store.saveMessageBatch({
+        ...triagingBatch,
+        status: "failed",
+        error: msg,
+        updatedAt: nowIso(),
+      });
+      this.store.appendTraceStep({
+        batchId: batch.id,
+        stage: "gate1_triage",
+        status: "error",
+        summary: "第一关分诊执行失败",
+        detail: {},
+        error: msg,
+      });
+      this.deps.reportError?.(error);
+      this.notifyChanged();
+    }
+  }
+
+  private async handleGate1Outcome(
+    batch: MessageBatchRecord,
+    run: TriageRunRecord,
+    message: NormalizedInboundMessage,
+    principal: PrincipalRecord,
+    policy: OperatorPolicyBundle,
+  ): Promise<void> {
+    const decision = run.decision;
+    if (!decision) return;
+
+    // 1. Owner high-confidence fast-dispatch shortcut
+    if (run.gateOutcome === "fast_dispatch_owner" && principal.role === "owner") {
+      if (!this.dispatcher) {
+        this.store.appendTraceStep({
+          batchId: batch.id,
+          stage: "dispatch",
+          status: "error",
+          summary: "项目调度器尚未接入，无法执行主人直发任务。",
+          detail: { targetProjectPath: decision.targetProjectPath },
+          error: "OperatorDispatchService 未初始化",
+        });
+        return;
+      }
+      const mode = decision.workScope === "project_agent_mutate" ? "execute" : "readonly";
+      const job = await this.dispatcher.enqueueAndMaybeStart({
+        batchId: batch.id,
+        principal,
+        approvedByPrincipalId: OWNER_PRINCIPAL_ID,
+        originChannelId: message.channelId,
+        originAddress: message.address,
+        projectPath: decision.targetProjectPath,
+        ...(decision.targetThreadId !== "new_thread" && decision.targetThreadId !== "none"
+          ? { targetThreadId: decision.targetThreadId }
+          : {}),
+        mode,
+        promptBrief: batch.combinedText,
+        autoDeliverReply: true,
+      });
+      this.store.saveMessageBatch({
+        ...batch,
+        dispatchJobId: job.id,
+        status: "dispatched",
+        updatedAt: nowIso(),
+      });
+      return;
+    }
+
+    // 2. Ambiguous project -> interactive project picker card (or text fallback)
+    if (run.gateOutcome === "ask_project_picker") {
+      const candidates = run.state.projects.slice(0, 6);
+      const adapter = this.registry.get(message.channelId);
+      if (adapter?.capabilities.interactiveCards && candidates.length > 0) {
+        await this.registry.sendCard(
+          message.address,
+          {
+            title: "请选择目标项目",
+            tone: "blue",
+            markdownBody: `这条消息匹配到多个候选项目，请点选要派发的项目：\n\n> ${batch.combinedText.slice(0, 200)}`,
+            buttons: candidates.map((proj) => ({
+              label: proj.displayName,
+              style: "default",
+              actionName: "pick_project",
+              value: {
+                batchId: batch.id,
+                projectPath: proj.projectPath,
+                mode: decision.workScope === "project_agent_mutate" ? "execute" : "readonly",
+              },
+            })),
+          },
+          { replyInThread: Boolean(message.address.inThread) },
+        );
+      } else if (adapter) {
+        const lines = candidates.map((p, idx) => `${idx + 1}. ${p.displayName} (${p.projectPath})`);
+        await this.registry.sendText(
+          message.address,
+          `这条消息可能对应多个项目，请回复具体项目名：\n${lines.join("\n")}`,
+          { replyInThread: Boolean(message.address.inThread) },
+        );
+      }
+      this.store.saveMessageBatch({
+        ...batch,
+        status: "awaiting_owner",
+        updatedAt: nowIso(),
+      });
+      this.store.appendTraceStep({
+        batchId: batch.id,
+        stage: "gate2_operator",
+        status: "waiting",
+        summary: `已发送项目选择交互（候选 ${candidates.length} 个项目），等待确认。`,
+        detail: { candidates: candidates.map((c) => c.projectPath) },
+      });
+      return;
+    }
+
+    // 3. Physically isolated Gate 2 handling: Owner vs External Reception Pool
+    if (principal.role === "owner") {
+      if (decision.workScope === "doc_ingest") {
+        const urls = extractFeishuDocUrlsFromText(batch.combinedText);
+        if (urls.length > 0) {
+          await this.ingestOwnerUrlsAndReply({
+            batch,
+            message,
+            urls,
+            rawText: batch.combinedText,
+          });
+          return;
+        }
+      }
+      if (this.deps.runOwnerOperator) {
+        const startedAt = nowIso();
+        const desktopSummary = await this.deps.runOwnerOperator({
+          batch,
+          triageRun: run,
+          message,
+          principal,
+        });
+        // IM replies are actively executed by Mori via mori_im_* tools (never auto-echoed by program).
+        const sentOutbound = this.store.listRecentOutboundMessages({
+          channelId: message.channelId,
+          sinceIso: startedAt,
+          limit: 20,
+        });
+        this.store.saveMessageBatch({
+          ...batch,
+          status: sentOutbound.length > 0 ? "replied" : "ignored",
+          updatedAt: nowIso(),
+        });
+        this.store.appendTraceStep({
+          batchId: batch.id,
+          stage: "gate2_operator",
+          status: "ok",
+          summary:
+            sentOutbound.length > 0
+              ? `Mori 已主动向 IM 发送 ${sentOutbound.length} 条消息/卡片（未由程序自动转发桌面文本）。`
+              : "Mori 已完成处理（本轮主动选择不向 IM 发送回复）。",
+          detail: {
+            runtime: "owner",
+            activeOutboundCount: sentOutbound.length,
+            outboundMessageIds: sentOutbound.map((item) => item.platformMessageId),
+            desktopSummaryLength: desktopSummary.length,
+          },
+        });
+        return;
+      }
+      this.store.appendTraceStep({
+        batchId: batch.id,
+        stage: "gate2_operator",
+        status: "waiting",
+        summary: `第一关判定为 ${run.gateOutcome}，主人 Mori 对话桥接未配置，已保留在白盒控制台。`,
+        detail: { gateOutcome: run.gateOutcome },
+      });
+      return;
+    }
+
+    // Non-owner (colleague / trusted / guest): NEVER touch privileged Owner Mori runtime!
+    // 10-minute active clarification window: merge follow-up details into the pending RequestCard instead of creating duplicates.
+    const existingClarificationCard = this.findActiveClarificationCard(
+      principal.id,
+      message.address.chatId,
+      message.address.threadKey,
+      message.address.chatType,
+    );
+    if (existingClarificationCard && decision.workScope !== "ignore") {
+      const mergedRaw = `${existingClarificationCard.rawMessage}\n\n[补充澄清] ${batch.combinedText}`;
+      const nextProjectPath =
+        existingClarificationCard.projectPath ||
+        (decision.targetProjectPath !== "ambiguous" && decision.targetProjectPath !== "none"
+          ? decision.targetProjectPath
+          : "");
+      const nextMode =
+        existingClarificationCard.mode === "execute" || decision.workScope === "project_agent_mutate"
+          ? "execute"
+          : "readonly";
+      const updatedCard = this.store.saveRequestCard({
+        ...existingClarificationCard,
+        projectPath: nextProjectPath,
+        mode: nextMode,
+        rawMessage: mergedRaw,
+        summary: mergedRaw.slice(0, 300),
+        updatedAt: nowIso(),
+      });
+      const isFirstForRequester =
+        this.store.listRequestCards(200).filter((c) => c.requesterPrincipalId === principal.id).length <= 1;
+      const patchedSpec = this.buildOwnerRequestCardSpec(updatedCard, principal, isFirstForRequester);
+      await this.patchOwnerRequestCard(updatedCard, patchedSpec);
+
+      if (this.registry.get(message.channelId)) {
+        await this.registry.sendText(
+          message.address,
+          `已将你的补充说明合并到需求 ${updatedCard.id}，并已同步更新给负责人等待确认。`,
+          { replyInThread: Boolean(message.address.inThread) },
+        );
+      }
+      this.store.saveMessageBatch({
+        ...batch,
+        status: "awaiting_owner",
+        updatedAt: nowIso(),
+      });
+      this.store.appendTraceStep({
+        batchId: batch.id,
+        stage: "gate2_operator",
+        status: "waiting",
+        summary: `已将补充澄清合并到 10 分钟活跃需求卡 ${updatedCard.id}（未重复建卡），并已刷新主人审批卡片。`,
+        detail: {
+          runtime: "external_isolated",
+          mergedIntoRequestCardId: updatedCard.id,
+          principalRole: principal.role,
+        },
+      });
+      return;
+    }
+
+    if (
+      decision.workScope === "project_agent_mutate" ||
+      decision.workScope === "project_agent_readonly"
+    ) {
+      const mode = decision.workScope === "project_agent_mutate" ? "execute" : "readonly";
+      const resolvedProjectPath =
+        decision.targetProjectPath !== "ambiguous" && decision.targetProjectPath !== "none"
+          ? decision.targetProjectPath
+          : "";
+      const allCards = this.store.listRequestCards(200);
+      const hourlyLimit = Math.max(1, policy.flowControl.nonOwnerHourlyCardLimit ?? 6);
+      const oneHourAgoIso = new Date(Date.now() - 60 * 60_000).toISOString();
+      const recentCardsBySender = allCards.filter(
+        (c) => c.requesterPrincipalId === principal.id && c.createdAt >= oneHourAgoIso,
+      );
+      if (recentCardsBySender.length >= hourlyLimit) {
+        const limitMsg = `你在最近 1 小时内已提交 ${recentCardsBySender.length} 张需求卡（每小时上限 ${hourlyLimit} 张），请稍后再提交或直接联系主人处理。`;
+        this.store.appendTraceStep({
+          batchId: batch.id,
+          stage: "gate2_operator",
+          status: "skipped",
+          summary: `触发非主人每小时建需求卡上限（${recentCardsBySender.length}/${hourlyLimit}），已拦截建卡。`,
+          detail: { principalId: principal.id, hourlyLimit, recentCount: recentCardsBySender.length },
+        });
+        await this.registry.sendText(message.address, limitMsg, {
+          replyInThread: Boolean(message.address.inThread),
+        });
+        this.store.saveMessageBatch({ ...batch, status: "ignored", updatedAt: nowIso() });
+        return;
+      }
+      const isFirstCardForRequester = !allCards.some(
+        (c) => c.requesterPrincipalId === principal.id,
+      );
+      const { id: cardId, seq } = this.store.allocateRequestCardId();
+      const requesterName = principal.displayName || principal.id;
+      const title = `${requesterName} 的${mode === "execute" ? "代码/修改" : "排查"}请求`;
+
+      // Link to real Mori ProjectTodoStore when projectPath is resolved
+      let todoId: string | undefined;
+      if (resolvedProjectPath && this.deps.projectTodos) {
+        try {
+          const created = this.deps.projectTodos.createTodo({
+            projectPath: resolvedProjectPath,
+            text: `[IM 外部需求 ${cardId}] 来自 ${requesterName}（${message.channelId} / ${message.address.chatId}）：\n${batch.combinedText}`,
+          });
+          todoId = created.id;
+        } catch (error) {
+          this.deps.reportError?.(error);
+        }
+      }
+
+      const now = nowIso();
+      let cardRecord: RequestCardRecord = this.store.saveRequestCard(
+        {
+          id: cardId,
+          batchId: batch.id,
+          channelId: message.channelId,
+          originAddress: message.address,
+          requesterPrincipalId: principal.id,
+          requesterName,
+          projectPath: resolvedProjectPath,
+          mode,
+          title,
+          summary: batch.combinedText.slice(0, 300),
+          rawMessage: batch.combinedText,
+          ...(todoId ? { todoId } : {}),
+          status: "pending_owner",
+          createdAt: now,
+          updatedAt: now,
+        },
+        seq,
+      );
+
+      // Send interactive approval card to Owner (plus quick-promotion button on requester's first card)
+      const ownerCardSpec = this.buildOwnerRequestCardSpec(
+        cardRecord,
+        principal,
+        isFirstCardForRequester,
+      );
+
+      const sentOwner = await this.notifyOwnerAlert({
+        originChannelId: message.channelId,
+        title: ownerCardSpec.title,
+        body: ownerCardSpec.markdownBody,
+        card: ownerCardSpec,
+        jobId: cardRecord.id,
+      });
+      if (sentOwner) {
+        cardRecord = this.store.saveRequestCard({
+          ...cardRecord,
+          ownerCardChannelId: sentOwner.channelId,
+          ...(sentOwner.messageId ? { ownerCardMessageId: sentOwner.messageId } : {}),
+          updatedAt: nowIso(),
+        });
+      }
+
+      const ackText = await this.invokeIsolatedExternalReception({
+        batch,
+        triageRun: run,
+        message,
+        principal,
+        policy,
+        createdRequestCardId: cardRecord.id,
+      });
+      if (ackText.trim() && this.registry.get(message.channelId)) {
+        await this.registry.sendText(message.address, ackText.trim(), {
+          replyInThread: Boolean(message.address.inThread),
+        });
+      }
+      this.store.saveMessageBatch({
+        ...batch,
+        status: "awaiting_owner",
+        updatedAt: nowIso(),
+      });
+      this.store.appendTraceStep({
+        batchId: batch.id,
+        stage: "gate2_operator",
+        status: "waiting",
+        summary: `已创建外部需求审批卡 ${cardRecord.id}${todoId ? `（联动待办 ${todoId}）` : ""} 并通知主人确认。`,
+        detail: {
+          runtime: "external_isolated",
+          requestCardId: cardRecord.id,
+          todoId,
+          principalRole: principal.role,
+          targetProjectPath: resolvedProjectPath || "ambiguous",
+        },
+      });
+      return;
+    }
+
+    // External non-engineering message (clarify / direct_answer / general): physically isolated zero-privilege pool
+    const reply = await this.invokeIsolatedExternalReception({
+      batch,
+      triageRun: run,
+      message,
+      principal,
+      policy,
+    });
+    if (reply.trim() && this.registry.get(message.channelId)) {
+      await this.registry.sendText(message.address, reply.trim(), {
+        replyInThread: Boolean(message.address.inThread),
+      });
+    }
+    this.store.saveMessageBatch({
+      ...batch,
+      status: "replied",
+      updatedAt: nowIso(),
+    });
+    this.store.appendTraceStep({
+      batchId: batch.id,
+      stage: "gate2_operator",
+      status: "ok",
+      summary: "已由物理隔离的无特权外部接待池回复。",
+      detail: { runtime: "external_isolated", replyLength: reply.length },
+    });
+  }
+
+  private async invokeIsolatedExternalReception(input: {
+    batch: MessageBatchRecord;
+    triageRun: TriageRunRecord;
+    message: NormalizedInboundMessage;
+    principal: PrincipalRecord;
+    policy: OperatorPolicyBundle;
+    createdRequestCardId?: string;
+  }): Promise<string> {
+    if (this.deps.runExternalReception) {
+      return this.deps.runExternalReception(input);
+    }
+    // Use triage chat LLM if available, otherwise fall back to configured auxiliary chat LLM (so SystemOne-first setups still get natural LLM replies)
+    const llmRoute = this.resolveStatelessChatRoute(input.policy);
+    return runIsolatedExternalReception({
+      messageText: input.batch.combinedText,
+      principal: input.principal,
+      triageRun: input.triageRun,
+      policy: input.policy,
+      ...(input.createdRequestCardId ? { createdRequestCardId: input.createdRequestCardId } : {}),
+      ...(llmRoute ? { llmRoute } : {}),
+      ...(this.deps.triageFetcher ? { fetcher: this.deps.triageFetcher } : {}),
+    });
+  }
+
+  async resolveRequestCard(input: OperatorResolveRequestCardInput): Promise<RequestCardRecord> {
+    const cardId = input.requestCardId.trim().toUpperCase();
+    const card = this.store.getRequestCard(cardId);
+    if (!card) {
+      throw new Error(`未找到需求审批卡：${cardId}`);
+    }
+    if (card.status !== "pending_owner") {
+      throw new Error(`需求审批卡 ${card.id} 已处理（当前状态：${card.status}），请勿重复操作。`);
+    }
+
+    const resolverId = input.resolvedByPrincipalId || OWNER_PRINCIPAL_ID;
+    const now = nowIso();
+
+    if (input.action === "reject") {
+      const note = input.note?.trim() || "负责人暂未批准此请求。";
+      const rejected = this.store.saveRequestCard({
+        ...card,
+        status: "rejected",
+        resolutionNote: note,
+        resolvedByPrincipalId: resolverId,
+        resolvedAt: now,
+        updatedAt: now,
+      });
+
+      await this.patchOwnerRequestCard(rejected, {
+        title: `已拒绝 · ${rejected.id}`,
+        tone: "grey",
+        markdownBody: `**请求人**：${rejected.requesterName}\n**处理结果**：已拒绝\n**说明**：${note}`,
+      });
+
+      if (this.registry.get(rejected.channelId)) {
+        await this.registry
+          .sendText(
+            rejected.originAddress,
+            `关于请求 ${rejected.id}：负责人暂未安排处理（${note}）。`,
+            { replyInThread: Boolean(rejected.originAddress.inThread) },
+          )
+          .catch((error) => this.deps.reportError?.(error));
+      }
+
+      const batch = this.store.getMessageBatch(rejected.batchId);
+      if (batch) {
+        this.store.saveMessageBatch({ ...batch, status: "replied", updatedAt: now });
+      }
+      this.store.appendTraceStep({
+        batchId: rejected.batchId,
+        stage: "gate2_operator",
+        status: "blocked",
+        summary: `主人已拒绝需求卡 ${rejected.id}：${note}`,
+        detail: { requestCardId: rejected.id, action: "reject" },
+      });
+      this.notifyChanged();
+      return rejected;
+    }
+
+    // Approve (direct or review)
+    const targetProjectPath = (input.projectPathOverride ?? card.projectPath).trim();
+    if (!targetProjectPath || targetProjectPath === "ambiguous" || targetProjectPath === "none") {
+      throw new Error(`批准需求卡 ${card.id} 前必须先指定明确的目标本地项目路径。`);
+    }
+    if (!this.dispatcher) {
+      throw new Error("项目调度服务（OperatorDispatchService）尚未就绪，无法派发。");
+    }
+
+    let todoId = card.todoId;
+    if (!todoId && this.deps.projectTodos) {
+      try {
+        const created = this.deps.projectTodos.createTodo({
+          projectPath: targetProjectPath,
+          text: `[IM 外部需求 ${card.id}] 来自 ${card.requesterName}：\n${card.rawMessage}`,
+        });
+        todoId = created.id;
+      } catch (error) {
+        this.deps.reportError?.(error);
+      }
+    }
+
+    const requester = this.store.getPrincipal(card.requesterPrincipalId);
+    const effectivePrincipal: PrincipalRecord = requester
+      ? {
+          ...requester,
+          // Explicit owner approval authorizes this single dispatch target project
+          allowedProjects: [...new Set([...requester.allowedProjects, targetProjectPath])],
+        }
+      : {
+          id: card.requesterPrincipalId,
+          role: "colleague",
+          displayName: card.requesterName,
+          note: "",
+          allowedProjects: [targetProjectPath],
+          allowedDocScopes: [],
+          autoDeliverReply: false,
+          createdAt: now,
+          updatedAt: now,
+          identities: [],
+        };
+
+    const autoDeliverReply = input.action === "approve_direct";
+    const job = await this.dispatcher.enqueueAndMaybeStart({
+      batchId: card.batchId,
+      requestCardId: card.id,
+      ...(todoId ? { todoId } : {}),
+      principal: effectivePrincipal,
+      approvedByPrincipalId: resolverId,
+      originChannelId: card.channelId,
+      originAddress: card.originAddress,
+      projectPath: targetProjectPath,
+      mode: card.mode,
+      promptBrief: card.rawMessage,
+      autoDeliverReply,
+    });
+
+    const approved = this.store.saveRequestCard({
+      ...card,
+      projectPath: targetProjectPath,
+      ...(todoId ? { todoId } : {}),
+      dispatchJobId: job.id,
+      status: autoDeliverReply ? "approved_direct" : "approved_review",
+      ...(input.note?.trim() ? { resolutionNote: input.note.trim() } : {}),
+      resolvedByPrincipalId: resolverId,
+      resolvedAt: now,
+      updatedAt: now,
+    });
+
+    const batch = this.store.getMessageBatch(approved.batchId);
+    if (batch) {
+      this.store.saveMessageBatch({
+        ...batch,
+        dispatchJobId: job.id,
+        status: "dispatched",
+        updatedAt: now,
+      });
+    }
+
+    await this.patchOwnerRequestCard(approved, {
+      title: `已同意并派发 · ${approved.id}`,
+      tone: "green",
+      markdownBody: [
+        `**请求人**：${approved.requesterName}`,
+        `**交付方式**：${autoDeliverReply ? "完成后直接发回原通道" : "完成后生成草稿等待主人审核"}`,
+        `**目标项目**：\`${targetProjectPath}\``,
+        `**调度任务**：\`${job.id}\`${job.threadId ? `（会话 \`${job.threadId}\`）` : ""}`,
+        todoId ? `**关联待办**：\`${todoId}\`（已标记进行中）` : "",
+      ]
+        .filter(Boolean)
+        .join("\n"),
+    });
+
+    this.notifyChanged();
+    return approved;
+  }
+
+  async resolveDraftReply(input: OperatorResolveDraftReplyInput): Promise<DispatchJobRecord> {
+    if (!this.dispatcher) {
+      throw new Error("项目调度服务尚未就绪。");
+    }
+    const result = await this.dispatcher.resolveDraftReply(input);
+    this.notifyChanged();
+    return result;
+  }
+
+  private async deliverOwnerQuestionReply(
+    questionId: string,
+    answer: string,
+  ): Promise<{ threadId: string; projectName: string }> {
+    const pending = this.pendingOwnerQuestions.get(questionId);
+    if (!pending) {
+      throw new Error(`该请示（${questionId}）不存在或已回复完成。`);
+    }
+    if (!this.deps.projectDispatch?.sendToProjectThread) {
+      throw new Error("项目调度桥接未配置，无法将回复转交工作会话。");
+    }
+
+    await this.deps.projectDispatch.sendToProjectThread({
+      threadId: pending.threadId,
+      text: `[主人回复请示 ${pending.id}]\n原问题：${pending.question}\n主人指示：${answer}`,
+      clientCommandId: `op-owner-reply-${pending.id}-${Date.now()}`,
+    });
+
+    this.pendingOwnerQuestions.delete(questionId);
+
+    if (pending.jobId) {
+      const job = this.store.getDispatchJob(pending.jobId);
+      if (job && job.status === "waiting_owner") {
+        this.store.saveDispatchJob({
+          ...job,
+          status: "running",
+          progressText: `主人已回复请示（${pending.id}），工作 Agent 继续执行中`,
+          updatedAt: nowIso(),
+        });
+      }
+    }
+    if (pending.batchId) {
+      this.store.appendTraceStep({
+        batchId: pending.batchId,
+        stage: "agent_exec",
+        status: "ok",
+        summary: `主人已回复工作 Agent 请示（${pending.id}）：${answer.slice(0, 140)}`,
+        detail: {
+          questionId: pending.id,
+          threadId: pending.threadId,
+          jobId: pending.jobId,
+        },
+      });
+    }
+    this.notifyChanged();
+    return { threadId: pending.threadId, projectName: pending.projectName };
+  }
+
+  private async tryHandleOwnerQuestionReply(
+    message: NormalizedInboundMessage,
+  ): Promise<boolean> {
+    if (this.pendingOwnerQuestions.size === 0) return false;
+    const trimmed = message.text.trim();
+    if (!trimmed) return false;
+
+    // 1. Direct quote-reply to the ask-owner card message
+    if (message.address.replyToMessageId) {
+      const byCard = [...this.pendingOwnerQuestions.values()].find(
+        (q) => q.cardMessageId && q.cardMessageId === message.address.replyToMessageId,
+      );
+      if (byCard) {
+        await this.deliverOwnerQuestionReply(byCard.id, trimmed);
+        await this.registry.sendText(
+          message.address,
+          `已将你的回复转交给《${byCard.projectName}》工作会话（${byCard.threadId}）继续执行。`,
+          { replyInThread: Boolean(message.address.inThread) },
+        );
+        return true;
+      }
+    }
+
+    // 2. Explicit command: "回复 q_xxxxxxxx 你的指示"
+    const explicit = trimmed.match(/^回复\s+(q_[A-Za-z0-9_-]+)\s+([\s\S]+)$/i);
+    if (explicit) {
+      const qId = explicit[1]!.trim();
+      const answer = explicit[2]!.trim();
+      if (this.pendingOwnerQuestions.has(qId) && answer) {
+        const res = await this.deliverOwnerQuestionReply(qId, answer);
+        await this.registry.sendText(
+          message.address,
+          `已将你的回复转交给《${res.projectName}》工作会话（${res.threadId}）继续执行。`,
+          { replyInThread: Boolean(message.address.inThread) },
+        );
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  private enqueueHeldBacklogItem(item: {
+    eventId: string;
+    message: NormalizedInboundMessage;
+    principal: PrincipalRecord;
+    reason: string;
+  }): void {
+    this.heldBacklogItems.push(item);
+    if (this.heldBacklogItems.length > 50) {
+      this.heldBacklogItems.splice(0, this.heldBacklogItems.length - 50);
+    }
+    if (this.backlogFlushTimer) return;
+    this.backlogFlushTimer = setTimeout(() => {
+      this.backlogFlushTimer = null;
+      void this.flushHeldBacklogSummaryCard().catch((error) => this.deps.reportError?.(error));
+    }, 2_000);
+    this.backlogFlushTimer.unref?.();
+  }
+
+  async flushHeldBacklogSummaryCard(): Promise<boolean> {
+    if (this.closed || this.heldBacklogItems.length === 0) return false;
+    const count = this.heldBacklogItems.length;
+    const previewLines = this.heldBacklogItems.slice(0, 8).map((item, idx) => {
+      const sender = item.principal.displayName || item.principal.id;
+      const snippet = item.message.text.replace(/\s+/g, " ").trim().slice(0, 80);
+      return `${idx + 1}. **${sender}**（${item.message.address.chatType === "group" ? "群聊" : "私聊"}）：${snippet}`;
+    });
+    if (count > 8) {
+      previewLines.push(`… 其余 ${count - 8} 条已折叠`);
+    }
+
+    const card: OutboundCardSpec = {
+      title: `离线积压汇总确认（${count} 条）`,
+      tone: "orange",
+      markdownBody: [
+        `检测到 ${count} 条超过休眠/断线保护阈值的积压消息，已暂缓自动执行以防误触发：`,
+        "",
+        ...previewLines,
+      ].join("\n"),
+      buttons: [
+        {
+          label: `全部放行处理 (${count})`,
+          style: "primary",
+          actionName: "backlog_decision",
+          value: { decision: "release" },
+        },
+        {
+          label: "忽略这些积压",
+          style: "danger",
+          actionName: "backlog_decision",
+          value: { decision: "ignore" },
+        },
+      ],
+    };
+
+    const originChannelId =
+      this.heldBacklogItems[0]?.message.channelId ||
+      this.store.getPublishedPolicy().bundle.operatorGuidance.ownerPrimaryAlertChannelId ||
+      DEFAULT_FEISHU_CHANNEL_ID;
+    const sent = await this.notifyOwnerAlert({
+      originChannelId,
+      title: card.title,
+      body: card.markdownBody,
+      card,
+      jobId: `backlog_${Date.now()}`,
+    });
+    return Boolean(sent);
+  }
+
+  private async notifyOwnerExternalDocLinks(
+    urls: string[],
+    principal: PrincipalRecord,
+    message: NormalizedInboundMessage,
+  ): Promise<void> {
+    for (const url of urls.slice(0, 3)) {
+      const existing = (() => {
+        try {
+          const parsed = parseFeishuDocumentUrl(url);
+          return this.store.findKnowledgeDocByRemote("feishu", parsed.token);
+        } catch {
+          return undefined;
+        }
+      })();
+      if (existing) continue;
+
+      const card: OutboundCardSpec = {
+        title: "外部成员分享飞书文档 · 收录确认",
+        tone: "blue",
+        markdownBody: [
+          `**分享人**：${principal.displayName || principal.id}（${principal.role}）`,
+          `**文档链接**：${url}`,
+          "非主人发送的文档链接不会自动覆盖本地知识库。是否批准拉取并收录为本地 Markdown 知识文档（默认仅主人可见，收录后可调整可见范围）？",
+        ].join("\n"),
+        buttons: [
+          {
+            label: "批准收录进知识库",
+            style: "primary",
+            actionName: "doc_ingest_decision",
+            value: { url, decision: "approve" },
+          },
+          {
+            label: "忽略",
+            style: "default",
+            actionName: "doc_ingest_decision",
+            value: { url, decision: "ignore" },
+          },
+        ],
+      };
+
+      await this.notifyOwnerAlert({
+        originChannelId: message.channelId,
+        title: card.title,
+        body: card.markdownBody,
+        card,
+        jobId: `ext_doc_${randomUUID().slice(0, 8)}`,
+      });
+    }
+  }
+
+  private async tryHandleOwnerTextApproval(
+    message: NormalizedInboundMessage,
+    batchId: string,
+    eventId: string,
+  ): Promise<boolean> {
+    const trimmed = message.text.trim();
+    const match = trimmed.match(/^(同意并直发|直发|同意|批准|拒绝)(?:\s+(RC-\d+))?(?:\s+([\s\S]+))?$/i);
+    if (!match) return false;
+
+    const verb = match[1]!;
+    const explicitId = match[2]?.toUpperCase();
+    const extraNote = match[3]?.trim();
+    const pendingCards = this.store.listRequestCards(20, "pending_owner");
+    if (pendingCards.length === 0) return false;
+
+    // Multi-card safety: NEVER guess which card the owner meant when multiple cards are pending!
+    if (!explicitId && pendingCards.length > 1) {
+      const listLines = pendingCards.map(
+        (c) => `• ${c.id}（${c.requesterName}）：${c.summary.slice(0, 60)}`,
+      );
+      if (this.registry.get(message.channelId)) {
+        await this.registry.sendText(
+          message.address,
+          `当前有 ${pendingCards.length} 张待审需求卡，请指定编号后再确认（避免误批）：\n${listLines.join("\n")}\n\n示例：\`直发 ${pendingCards[0]!.id}\` / \`同意 ${pendingCards[0]!.id}\` / \`拒绝 ${pendingCards[0]!.id} 原因\``,
+          { replyInThread: Boolean(message.address.inThread) },
+        );
+      }
+      this.recordApprovalBatch(batchId, eventId, message, "replied", "多卡文本审批缺少编号，已要求主人指定明确 ID（绝不猜测）。");
+      return true;
+    }
+
+    const targetCardId = explicitId ?? pendingCards[0]!.id;
+    const action =
+      verb === "拒绝"
+        ? "reject"
+        : verb === "同意并直发" || verb === "直发"
+          ? "approve_direct"
+          : "approve_review";
+
+    try {
+      const resolved = await this.resolveRequestCard({
+        requestCardId: targetCardId,
+        action,
+        ...(extraNote ? { note: extraNote } : {}),
+        resolvedByPrincipalId: OWNER_PRINCIPAL_ID,
+      });
+      const replyText =
+        action === "reject"
+          ? `已拒绝需求卡 ${resolved.id}。`
+          : `已批准需求卡 ${resolved.id}（${action === "approve_direct" ? "完成后直发结果" : "完成后等待审草稿"}），调度任务：${resolved.dispatchJobId ?? "已入队"}。`;
+      if (this.registry.get(message.channelId)) {
+        await this.registry.sendText(message.address, replyText, {
+          replyInThread: Boolean(message.address.inThread),
+        });
+      }
+      this.recordApprovalBatch(batchId, eventId, message, "replied", replyText);
+    } catch (error) {
+      const errMsg = error instanceof Error ? error.message : String(error);
+      if (this.registry.get(message.channelId)) {
+        await this.registry.sendText(message.address, `审批操作未完成：${errMsg}`, {
+          replyInThread: Boolean(message.address.inThread),
+        });
+      }
+      this.recordApprovalBatch(batchId, eventId, message, "failed", errMsg);
+    }
+    return true;
+  }
+
+  private recordApprovalBatch(
+    batchId: string,
+    eventId: string,
+    message: NormalizedInboundMessage,
+    status: MessageBatchRecord["status"],
+    summary: string,
+  ): void {
+    const now = nowIso();
+    this.store.saveMessageBatch({
+      id: batchId,
+      channelId: message.channelId,
+      chatType: message.address.chatType,
+      chatId: message.address.chatId,
+      threadKey: message.address.threadKey,
+      principalId: OWNER_PRINCIPAL_ID,
+      priority: 0,
+      combinedText: message.text,
+      attachments: message.attachments,
+      eventIds: [eventId],
+      status,
+      policyRevision: this.store.getPublishedPolicy().revision,
+      createdAt: now,
+      updatedAt: now,
+    });
+    this.store.appendTraceStep({
+      batchId,
+      stage: "stage1_identity_rule",
+      status: status === "failed" ? "error" : "ok",
+      summary,
+      detail: { shortcut: "owner_text_approval" },
+    });
+    this.notifyChanged();
+  }
+
+  private async tryHandleOwnerDocLinkIngest(
+    message: NormalizedInboundMessage,
+    batchId: string,
+    eventId: string,
+  ): Promise<boolean> {
+    const urls = extractFeishuDocUrlsFromText(message.text);
+    if (urls.length === 0) return false;
+
+    const textWithoutUrls = urls
+      .reduce((acc, url) => acc.split(url).join(" "), message.text)
+      .replace(/@\S+/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+
+    const hasExplicitIngestCue =
+      /(收录|存入|整理|学习|同步|刷新|更新|重拉|知识库|文档库|归档|读取这篇|看下这篇|看看这篇)/.test(
+        textWithoutUrls,
+      );
+    const isBareLinkFeed = textWithoutUrls.length <= 40;
+    if (!hasExplicitIngestCue && !isBareLinkFeed) {
+      return false;
+    }
+
+    const now = nowIso();
+    const batch: MessageBatchRecord = {
+      id: batchId,
+      channelId: message.channelId,
+      chatType: message.address.chatType,
+      chatId: message.address.chatId,
+      threadKey: message.address.threadKey,
+      principalId: OWNER_PRINCIPAL_ID,
+      priority: 0,
+      combinedText: message.text,
+      attachments: message.attachments,
+      eventIds: [eventId],
+      status: "operating",
+      policyRevision: this.store.getPublishedPolicy().revision,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.store.saveMessageBatch(batch);
+
+    await this.ingestOwnerUrlsAndReply({
+      batch,
+      message,
+      urls,
+      rawText: textWithoutUrls,
+    });
+    return true;
+  }
+
+  private async ingestOwnerUrlsAndReply(input: {
+    batch: MessageBatchRecord;
+    message: NormalizedInboundMessage;
+    urls: string[];
+    rawText: string;
+  }): Promise<void> {
+    const forceRefresh = /(刷新|重新拉取|重拉|强制更新|同步最新|更新文档|重新同步)/.test(
+      input.rawText,
+    );
+    const purpose = input.rawText
+      .replace(/(帮我|请|麻烦|把这个|把这篇|这篇文档|文档|收录|存入|整理|学习|同步|刷新|更新|重拉|重新拉取|强制更新|重新同步|到知识库|进知识库|知识库|一下)/g, "")
+      .replace(/[：:，,。！？!?\s]+/g, " ")
+      .trim();
+
+    const replyLines: string[] = [];
+    let anySuccess = false;
+    let anyError = false;
+
+    for (const url of input.urls.slice(0, 3)) {
+      try {
+        const res = await this.knowledge.ingestUrl({
+          url,
+          channelId: input.message.channelId,
+          ...(purpose ? { purpose } : {}),
+          forceRefresh,
+        });
+        anySuccess = true;
+        const doc = res.doc;
+        const statusTag = res.fetchedRemote
+          ? res.alreadyExisted
+            ? "已从飞书重新拉取并刷新本地 Markdown"
+            : "已拉取并整理入库为本地 Markdown"
+          : "本地知识库已有该文档（未重复请求飞书；如需拉取最新内容请回复「刷新 + 链接」）";
+        const warnLine =
+          doc.unsupportedBlockCount > 0
+            ? `\n  - 注意：含 ${doc.unsupportedBlockCount} 个未支持块类型，已在 Markdown 中显式标注占位。`
+            : "";
+        replyLines.push(
+          `• 《${doc.title}》（${doc.sourceType}${doc.remoteRevision !== undefined ? ` rev.${doc.remoteRevision}` : ""}，${doc.contentCharCount} 字）\n  - 状态：${statusTag}\n  - 可见范围：${doc.visibilityScope}\n  - 本地文件：${doc.localMarkdownPath}${warnLine}`,
+        );
+      } catch (error) {
+        anyError = true;
+        const msg = error instanceof Error ? error.message : String(error);
+        replyLines.push(`• ${url}\n  - 收录失败：${msg}`);
+      }
+    }
+
+    const finalReply = replyLines.join("\n\n");
+    const adapter = this.registry.get(input.message.channelId);
+    if (adapter && finalReply) {
+      await this.registry.sendText(input.message.address, finalReply, {
+        replyInThread: Boolean(input.message.address.inThread),
+      });
+    }
+
+    this.store.saveMessageBatch({
+      ...input.batch,
+      status: anySuccess ? "replied" : "failed",
+      ...(anyError && !anySuccess ? { error: finalReply.slice(0, 400) } : {}),
+      updatedAt: nowIso(),
+    });
+    this.store.appendTraceStep({
+      batchId: input.batch.id,
+      stage: "gate2_operator",
+      status: anyError && !anySuccess ? "error" : "ok",
+      summary: anySuccess
+        ? `已完成主人飞书文档链接入库（成功 ${anySuccess ? "是" : "否"}，强制刷新=${forceRefresh}）`
+        : "主人飞书文档链接入库失败",
+      detail: {
+        urls: input.urls.slice(0, 3),
+        forceRefresh,
+        anySuccess,
+        anyError,
+      },
+      ...(anyError && !anySuccess ? { error: finalReply.slice(0, 400) } : {}),
+    });
+    this.notifyChanged();
+  }
+
+  private findActiveClarificationCard(
+    principalId: string,
+    chatId: string,
+    threadKey: string,
+    chatType: "direct" | "group",
+    windowMs = 10 * 60_000,
+  ): RequestCardRecord | undefined {
+    const nowMs = Date.now();
+    const pending = this.store
+      .listRequestCards(50)
+      .filter((card) => card.status === "pending_owner" && card.requesterPrincipalId === principalId);
+    for (const card of pending) {
+      if (card.originAddress.chatId !== chatId) continue;
+      if (chatType === "group" && card.originAddress.threadKey !== threadKey) continue;
+      const updatedMs = Date.parse(card.updatedAt || card.createdAt);
+      if (Number.isFinite(updatedMs) && nowMs - updatedMs <= windowMs) {
+        return card;
+      }
+    }
+    return undefined;
+  }
+
+  private buildOwnerRequestCardSpec(
+    cardRecord: RequestCardRecord,
+    principal: PrincipalRecord,
+    includeFirstCardQuickRoleButton: boolean,
+  ): OutboundCardSpec {
+    const projectLabel = cardRecord.projectPath
+      ? this.store.getProjectProfile(cardRecord.projectPath)?.displayName ||
+        path.basename(cardRecord.projectPath)
+      : "待主人指定项目";
+    const buttons: OutboundCardButton[] = [
+      {
+        label: "同意并直发结果",
+        style: "primary",
+        actionName: "request_card_decision",
+        value: { requestCardId: cardRecord.id, decision: "approve_direct" },
+      },
+      {
+        label: "同意（完成后审草稿）",
+        style: "default",
+        actionName: "request_card_decision",
+        value: { requestCardId: cardRecord.id, decision: "approve_review" },
+      },
+      {
+        label: "拒绝",
+        style: "danger",
+        actionName: "request_card_decision",
+        value: { requestCardId: cardRecord.id, decision: "reject" },
+      },
+    ];
+    if (
+      includeFirstCardQuickRoleButton &&
+      (principal.role === "colleague" || principal.role === "guest")
+    ) {
+      buttons.push({
+        label: "设为信任协作者",
+        style: "default",
+        actionName: "promote_principal",
+        value: {
+          principalId: principal.id,
+          targetRole: "trusted",
+          requestCardId: cardRecord.id,
+          ...(cardRecord.projectPath ? { projectPath: cardRecord.projectPath } : {}),
+        },
+      });
+    }
+    return {
+      title: `外部需求审批 · ${cardRecord.id}`,
+      tone: "orange",
+      markdownBody: [
+        `**请求编号**：\`${cardRecord.id}\``,
+        `**请求人**：${cardRecord.requesterName}（${principal.role}）`,
+        `**目标项目**：${projectLabel}${cardRecord.projectPath ? ` (\`${cardRecord.projectPath}\`)` : ""}`,
+        `**任务类型**：${cardRecord.mode === "execute" ? "工程修改（将自动使用 Git Worktree 隔离）" : "只读排查"}`,
+        cardRecord.todoId ? `**已建项目待办**：\`${cardRecord.todoId}\`` : "",
+        `**需求内容**：\n> ${cardRecord.rawMessage.slice(0, 700)}`,
+        `\n> 微信/文字审批请回复：\`直发 ${cardRecord.id}\`、\`同意 ${cardRecord.id}\` 或 \`拒绝 ${cardRecord.id} 理由\``,
+      ]
+        .filter(Boolean)
+        .join("\n"),
+      buttons,
+    };
+  }
+
+  private async patchOwnerRequestCard(
+    card: RequestCardRecord,
+    spec: OutboundCardSpec,
+  ): Promise<void> {
+    if (!card.ownerCardChannelId || !card.ownerCardMessageId) return;
+    const adapter = this.registry.get(card.ownerCardChannelId);
+    if (!adapter?.capabilities.cardUpdateInPlace) return;
+    try {
+      await this.registry.patchCard(card.ownerCardChannelId, card.ownerCardMessageId, spec);
+    } catch (error) {
+      this.deps.reportError?.(error);
+    }
+  }
+
+  private async notifyOwnerAlert(payload: {
+    originChannelId: string;
+    title: string;
+    body: string;
+    card?: OutboundCardSpec;
+    jobId: string;
+  }): Promise<{ channelId: string; messageId?: string } | undefined> {
+    const owner = this.store.getPrincipal(OWNER_PRINCIPAL_ID);
+    const primaryChannelId =
+      this.store.getPublishedPolicy().bundle.operatorGuidance.ownerPrimaryAlertChannelId ||
+      DEFAULT_FEISHU_CHANNEL_ID;
+
+    // Origin-channel routing first, then configured owner primary channel
+    const candidateChannels = [...new Set([payload.originChannelId, primaryChannelId, DEFAULT_WECHAT_CHANNEL_ID])];
+    for (const channelId of candidateChannels) {
+      const adapter = this.registry.get(channelId);
+      if (!adapter) continue;
+      if (adapter.capabilities.directMessageByUser) {
+        const ownerIdentity = owner?.identities.find((i) => i.channelId === channelId);
+        if (!ownerIdentity) continue;
+        try {
+          if (adapter.capabilities.interactiveCards) {
+            const sent = await this.registry.sendDirectToUser(channelId, ownerIdentity.platformUserId, {
+              card: payload.card ?? {
+                title: payload.title,
+                tone: "orange",
+                markdownBody: payload.body,
+              },
+            });
+            return { channelId, messageId: sent.messageId };
+          }
+          const sent = await this.registry.sendDirectToUser(channelId, ownerIdentity.platformUserId, {
+            text: `${payload.title}\n${payload.body}`,
+          });
+          return { channelId, messageId: sent.messageId };
+        } catch (error) {
+          this.deps.reportError?.(error);
+        }
+      } else if (channelId === DEFAULT_WECHAT_CHANNEL_ID && adapter.getStatus().state === "connected") {
+        try {
+          const sent = await this.registry.sendText(
+            {
+              channelId,
+              platform: "wechat",
+              chatType: "direct",
+              chatId: "owner",
+              threadKey: "dm",
+            },
+            `${payload.title}\n${payload.body}`,
+          );
+          return { channelId, messageId: sent.messageId };
+        } catch (error) {
+          this.deps.reportError?.(error);
+        }
+      }
+    }
+    return undefined;
+  }
+
+  private async handleCardAction(action: NormalizedCardAction): Promise<CardActionResponse> {
+    if (action.actionName === "request_card_decision") {
+      const requestCardId =
+        typeof action.value.requestCardId === "string" ? action.value.requestCardId : "";
+      const decision = action.value.decision;
+      if (
+        decision !== "approve_direct" &&
+        decision !== "approve_review" &&
+        decision !== "reject"
+      ) {
+        return { toast: { type: "error", content: "无效的审批动作。" } };
+      }
+      const operator = this.store.findPrincipalByIdentity(action.channelId, action.operatorPlatformId);
+      if (!operator || operator.role !== "owner") {
+        return { toast: { type: "warning", content: "仅主人可审批外部需求卡片。" } };
+      }
+      try {
+        const resolved = await this.resolveRequestCard({
+          requestCardId,
+          action: decision,
+          resolvedByPrincipalId: operator.id,
+        });
+        return {
+          toast: {
+            type: "success",
+            content:
+              decision === "reject"
+                ? `已拒绝 ${resolved.id}`
+                : `已批准 ${resolved.id} 并开始处理`,
+          },
+        };
+      } catch (error) {
+        return {
+          toast: {
+            type: "error",
+            content: error instanceof Error ? error.message : String(error),
+          },
+        };
+      }
+    }
+
+    const patchActionCard = async (card: OutboundCardSpec): Promise<void> => {
+      const adapter = this.registry.get(action.channelId);
+      if (adapter?.capabilities.cardUpdateInPlace && action.cardMessageId) {
+        await this.registry
+          .patchCard(action.channelId, action.cardMessageId, card)
+          .catch((error) => this.deps.reportError?.(error));
+      }
+    };
+
+    if (action.actionName === "ask_owner_reply") {
+      const questionId = typeof action.value.questionId === "string" ? action.value.questionId.trim() : "";
+      const answer = typeof action.value.answer === "string" ? action.value.answer.trim() : "";
+      if (!questionId || !answer) {
+        return { toast: { type: "error", content: "无效的请示回复参数。" } };
+      }
+      const operator = this.store.findPrincipalByIdentity(action.channelId, action.operatorPlatformId);
+      if (!operator || operator.role !== "owner") {
+        return { toast: { type: "warning", content: "仅主人可回复工作 Agent 的请示。" } };
+      }
+      try {
+        const result = await this.deliverOwnerQuestionReply(questionId, answer);
+        await patchActionCard({
+          title: `已回复请示 · ${result.projectName}`,
+          tone: "green",
+          markdownBody: `**主人选择/回复**：${answer}\n\n已转回工作会话 \`${result.threadId}\` 继续推进。`,
+        });
+        return {
+          toast: { type: "success", content: `已回复并继续执行（${result.projectName}）` },
+        };
+      } catch (error) {
+        return {
+          toast: { type: "error", content: error instanceof Error ? error.message : String(error) },
+        };
+      }
+    }
+
+    if (action.actionName === "dispatch_job_cancel") {
+      const jobId = typeof action.value.jobId === "string" ? action.value.jobId.trim() : "";
+      if (!jobId || !this.dispatcher) {
+        return { toast: { type: "error", content: "无法取消任务：任务 ID 或调度器不可用。" } };
+      }
+      const operator = this.store.findPrincipalByIdentity(action.channelId, action.operatorPlatformId);
+      const job = this.store.getDispatchJob(jobId);
+      if (!job) {
+        return { toast: { type: "error", content: `未找到任务 ${jobId}。` } };
+      }
+      if (!operator || (operator.role !== "owner" && operator.id !== job.principalId)) {
+        return { toast: { type: "warning", content: "仅主人或任务发起人可取消该任务。" } };
+      }
+      try {
+        await this.dispatcher.cancelJob(jobId, `由 ${operator.displayName || operator.id} 在 IM 卡片上手动取消`);
+        return { toast: { type: "info", content: "任务已取消" } };
+      } catch (error) {
+        return {
+          toast: { type: "error", content: error instanceof Error ? error.message : String(error) },
+        };
+      }
+    }
+
+    if (action.actionName === "dispatch_job_reassign_picker") {
+      const jobId = typeof action.value.jobId === "string" ? action.value.jobId.trim() : "";
+      const operator = this.store.findPrincipalByIdentity(action.channelId, action.operatorPlatformId);
+      if (!operator || operator.role !== "owner") {
+        return { toast: { type: "warning", content: "仅主人可改派任务目标项目。" } };
+      }
+      const job = jobId ? this.store.getDispatchJob(jobId) : undefined;
+      if (!job) {
+        return { toast: { type: "error", content: `未找到任务 ${jobId}。` } };
+      }
+      const others = this.listProjects()
+        .filter((p) => p.enabledForOperator && p.projectPath !== job.projectPath)
+        .slice(0, 6);
+      if (others.length === 0) {
+        return { toast: { type: "warning", content: "当前没有其他已启用的候选项目可供改派。" } };
+      }
+      await patchActionCard({
+        title: "改派任务到其他项目",
+        tone: "orange",
+        markdownBody: `原任务 \`${job.id}\` 将被取消并在所选项目重新启动：\n\n> ${job.promptBrief.slice(0, 200)}`,
+        buttons: others.map((proj) => ({
+          label: proj.displayName,
+          style: "primary",
+          actionName: "dispatch_job_reassign",
+          value: { jobId: job.id, projectPath: proj.projectPath },
+        })),
+      });
+      return {
+        toast: { type: "info", content: "请选择要改派的目标项目" },
+      };
+    }
+
+    if (action.actionName === "dispatch_job_reassign") {
+      const jobId = typeof action.value.jobId === "string" ? action.value.jobId.trim() : "";
+      const projectPath = typeof action.value.projectPath === "string" ? action.value.projectPath.trim() : "";
+      const operator = this.store.findPrincipalByIdentity(action.channelId, action.operatorPlatformId);
+      if (!operator || operator.role !== "owner") {
+        return { toast: { type: "warning", content: "仅主人可改派任务。" } };
+      }
+      if (!jobId || !projectPath || !this.dispatcher) {
+        return { toast: { type: "error", content: "无效的改派参数。" } };
+      }
+      const oldJob = this.store.getDispatchJob(jobId);
+      if (!oldJob) {
+        return { toast: { type: "error", content: `未找到原任务 ${jobId}。` } };
+      }
+      try {
+        await this.dispatcher.cancelJob(oldJob.id, `主人已改派至 ${path.basename(projectPath)}`);
+        const newJob = await this.dispatcher.enqueueAndMaybeStart({
+          ...(oldJob.batchId ? { batchId: oldJob.batchId } : {}),
+          principal: operator,
+          approvedByPrincipalId: OWNER_PRINCIPAL_ID,
+          originChannelId: oldJob.originChannelId,
+          originAddress: oldJob.originAddress,
+          projectPath,
+          mode: oldJob.mode,
+          promptBrief: oldJob.promptBrief,
+          autoDeliverReply: oldJob.autoDeliverReply,
+        });
+        const newProjName = this.store.getProjectProfile(projectPath)?.displayName || path.basename(projectPath);
+        await patchActionCard({
+          title: `已改派 · ${newProjName}`,
+          tone: "blue",
+          markdownBody: `原任务 \`${oldJob.id}\` 已取消，新任务 \`${newJob.id}\` 已派发至 **${newProjName}**。`,
+        });
+        return {
+          toast: { type: "success", content: `已改派到 ${newProjName}` },
+        };
+      } catch (error) {
+        return {
+          toast: { type: "error", content: error instanceof Error ? error.message : String(error) },
+        };
+      }
+    }
+
+    if (action.actionName === "backlog_decision") {
+      const decision = action.value.decision;
+      const operator = this.store.findPrincipalByIdentity(action.channelId, action.operatorPlatformId);
+      if (!operator || operator.role !== "owner") {
+        return { toast: { type: "warning", content: "仅主人可处理离线积压消息。" } };
+      }
+      const items = this.heldBacklogItems.splice(0, this.heldBacklogItems.length);
+      if (decision === "ignore") {
+        await patchActionCard({
+          title: "已忽略离线积压消息",
+          tone: "grey",
+          markdownBody: `主人已忽略 ${items.length} 条离线期间的积压消息。`,
+        });
+        return {
+          toast: { type: "info", content: `已忽略 ${items.length} 条离线积压消息` },
+        };
+      }
+      if (decision === "release") {
+        for (const item of items) {
+          this.coordinator.submit({
+            eventId: item.eventId,
+            message: item.message,
+            principal: item.principal,
+          });
+        }
+        await patchActionCard({
+          title: "已放行离线积压消息",
+          tone: "green",
+          markdownBody: `已将 ${items.length} 条离线积压消息依次放行进入分诊队列。`,
+        });
+        return {
+          toast: { type: "success", content: `已放行 ${items.length} 条离线积压消息进入队列` },
+        };
+      }
+      return { toast: { type: "error", content: "无效的积压处理操作。" } };
+    }
+
+    if (action.actionName === "doc_ingest_decision") {
+      const url = typeof action.value.url === "string" ? action.value.url.trim() : "";
+      const decision = action.value.decision;
+      const operator = this.store.findPrincipalByIdentity(action.channelId, action.operatorPlatformId);
+      if (!operator || operator.role !== "owner") {
+        return { toast: { type: "warning", content: "仅主人可决定是否将外部成员分享的文档收录进知识库。" } };
+      }
+      if (decision === "ignore" || !url) {
+        await patchActionCard({
+          title: "已忽略外链文档收录",
+          tone: "grey",
+          markdownBody: `主人已忽略收录该链接：${url || "（空）"}`,
+        });
+        return {
+          toast: { type: "info", content: "已忽略该文档收录建议" },
+        };
+      }
+      try {
+        const res = await this.ingestKnowledgeUrl({
+          url,
+          channelId: action.channelId,
+          visibilityScope: "owner_only",
+        });
+        await patchActionCard({
+          title: `已收录 · ${res.doc.title}`,
+          tone: "green",
+          markdownBody: `已将外部成员分享的文档落盘到本地知识库（\`${res.doc.id}\`，共 ${res.doc.contentCharCount} 字，当前默认仅主人可见）。`,
+        });
+        return {
+          toast: { type: "success", content: `已收录《${res.doc.title}》` },
+        };
+      } catch (error) {
+        return {
+          toast: { type: "error", content: error instanceof Error ? error.message : String(error) },
+        };
+      }
+    }
+
+    if (action.actionName === "doc_write_decision") {
+      const requestId = typeof action.value.requestId === "string" ? action.value.requestId.trim() : "";
+      const decision = action.value.decision;
+      if (!requestId || (decision !== "approve" && decision !== "reject")) {
+        return { toast: { type: "error", content: "无效的云文档写回审批参数。" } };
+      }
+      const operator = this.store.findPrincipalByIdentity(action.channelId, action.operatorPlatformId);
+      if (!operator || operator.role !== "owner") {
+        return { toast: { type: "warning", content: "仅主人可确认或拒绝云文档写回操作。" } };
+      }
+      try {
+        const res = await this.resolveDocWriteRequest({
+          requestId,
+          decision,
+          channelId: action.channelId,
+        });
+        if (decision === "reject") {
+          await patchActionCard({
+            title: `已拒绝写回 · ${res.request.title}`,
+            tone: "grey",
+            markdownBody: `主人已拒绝本次飞书文档写回申请（\`${requestId}\`）。`,
+          });
+          return {
+            toast: { type: "info", content: `已拒绝写回《${res.request.title}》` },
+          };
+        }
+        await patchActionCard({
+          title: `已写回飞书 · ${res.writeResult?.doc.title ?? res.request.title}`,
+          tone: "green",
+          markdownBody: [
+            `已成功写回并同步本地知识库（共写入 ${res.writeResult?.blocksWritten ?? 0} 个文档块，版本 rev.${res.writeResult?.revisionId ?? "?"}）。`,
+            res.writeResult?.sourceUrl ? `**文档链接**：${res.writeResult.sourceUrl}` : "",
+          ]
+            .filter(Boolean)
+            .join("\n"),
+        });
+        return {
+          toast: {
+            type: "success",
+            content: `已写回飞书（rev.${res.writeResult?.revisionId ?? "?"}）`,
+          },
+        };
+      } catch (error) {
+        return {
+          toast: {
+            type: "error",
+            content: error instanceof Error ? error.message : String(error),
+          },
+        };
+      }
+    }
+
+    if (action.actionName === "thread_approval_decision") {
+      const threadId = typeof action.value.threadId === "string" ? action.value.threadId.trim() : "";
+      const toolUseId = typeof action.value.toolUseId === "string" ? action.value.toolUseId.trim() : "";
+      const decision = action.value.decision;
+      if (!threadId || !toolUseId || (decision !== "approved" && decision !== "rejected")) {
+        return { toast: { type: "error", content: "无效的敏感操作审批参数。" } };
+      }
+      const operator = this.store.findPrincipalByIdentity(action.channelId, action.operatorPlatformId);
+      if (!operator || operator.role !== "owner") {
+        return { toast: { type: "warning", content: "仅主人可审批工作 Agent 的敏感操作。" } };
+      }
+      if (!this.deps.resolveThreadApproval) {
+        return { toast: { type: "error", content: "跨进程审批桥接未配置，请在桌面端手动审批。" } };
+      }
+      try {
+        const res = await this.deps.resolveThreadApproval({
+          threadId,
+          toolUseId,
+          decision,
+          ...(decision === "rejected" ? { feedback: "主人通过飞书卡片拒绝了该操作。" } : {}),
+        });
+        const adapter = this.registry.get(action.channelId);
+        if (adapter?.capabilities.cardUpdateInPlace && action.cardMessageId) {
+          await this.registry
+            .patchCard(action.channelId, action.cardMessageId, {
+              title:
+                decision === "approved"
+                  ? "敏感操作审批 · 已允许"
+                  : "敏感操作审批 · 已拒绝",
+              tone: decision === "approved" ? "green" : "grey",
+              markdownBody: [
+                `**工作会话**：\`${threadId}\``,
+                `**工具调用**：\`${toolUseId}\``,
+                `**结果**：${
+                  res.alreadyResolved
+                    ? "该审批已在其他端处理完毕"
+                    : decision === "approved"
+                      ? "主人已允许本次操作，Agent 继续执行中"
+                      : "主人已拒绝本次操作"
+                }`,
+              ].join("\n"),
+            })
+            .catch(() => {});
+        }
+        return {
+          toast: {
+            type: "success",
+            content: res.alreadyResolved
+              ? "该审批已被处理过"
+              : decision === "approved"
+                ? "已允许本次操作"
+                : "已拒绝本次操作",
+          },
+        };
+      } catch (error) {
+        return {
+          toast: {
+            type: "error",
+            content: error instanceof Error ? error.message : String(error),
+          },
+        };
+      }
+    }
+
+    if (action.actionName === "promote_principal") {
+      const targetPrincipalId =
+        typeof action.value.principalId === "string" ? action.value.principalId.trim() : "";
+      const targetRole = action.value.targetRole;
+      const projectPath =
+        typeof action.value.projectPath === "string" ? action.value.projectPath.trim() : "";
+      if (targetRole !== "trusted" && targetRole !== "colleague" && targetRole !== "guest") {
+        return { toast: { type: "error", content: "无效的成员定级目标角色。" } };
+      }
+      const operator = this.store.findPrincipalByIdentity(action.channelId, action.operatorPlatformId);
+      if (!operator || operator.role !== "owner") {
+        return { toast: { type: "warning", content: "仅主人可执行快捷定级操作。" } };
+      }
+      const target = this.store.getPrincipal(targetPrincipalId);
+      if (!target || target.role === "owner") {
+        return { toast: { type: "error", content: "未找到可定级的目标成员。" } };
+      }
+      const nextAllowedProjects = projectPath
+        ? [...new Set([...target.allowedProjects, path.resolve(projectPath)])]
+        : target.allowedProjects;
+      const updated = this.updatePrincipal({
+        id: target.id,
+        role: targetRole,
+        allowedProjects: nextAllowedProjects,
+      });
+      return {
+        toast: {
+          type: "success",
+          content: `已将 ${updated.displayName || updated.id} 定级为 ${targetRole}${projectPath ? " 并授权该项目" : ""}`,
+        },
+      };
+    }
+
+    if (action.actionName === "memory_proposal_decision") {
+      const proposalId = typeof action.value.proposalId === "string" ? action.value.proposalId : "";
+      const decisionAction = action.value.action === "approve" ? "approve" : action.value.action === "reject" ? "reject" : undefined;
+      const operator = this.store.findPrincipalByIdentity(action.channelId, action.operatorPlatformId);
+      if (!operator || operator.role !== "owner") {
+        return { toast: { type: "warning", content: "仅主人可审批敏感记忆提议。" } };
+      }
+      if (!proposalId || !decisionAction) {
+        return { toast: { type: "error", content: "记忆提议审批参数不完整。" } };
+      }
+      try {
+        const result = this.resolveMemoryProposal({
+          proposalId,
+          action: decisionAction,
+          resolvedByPrincipalId: operator.id,
+        });
+        return {
+          toast: {
+            type: "success",
+            content:
+              decisionAction === "approve"
+                ? `已批准并入库：${result.savedMemory?.title ?? result.proposal.title}`
+                : `已拒绝记忆提议 ${result.proposal.id}`,
+          },
+        };
+      } catch (error) {
+        return {
+          toast: {
+            type: "error",
+            content: error instanceof Error ? error.message : String(error),
+          },
+        };
+      }
+    }
+
+    if (action.actionName === "pick_project") {
+      const batchId = typeof action.value.batchId === "string" ? action.value.batchId : "";
+      const projectPath = typeof action.value.projectPath === "string" ? action.value.projectPath : "";
+      const mode = action.value.mode === "execute" ? "execute" : "readonly";
+
+      const operator = this.store.findPrincipalByIdentity(action.channelId, action.operatorPlatformId);
+      if (!operator || (operator.role !== "owner" && operator.role !== "trusted")) {
+        return { toast: { type: "warning", content: "仅主人或授权协作者可确认项目派发。" } };
+      }
+      const batch = this.store.getMessageBatch(batchId);
+      if (!batch || !projectPath) {
+        return { toast: { type: "error", content: "未找到对应的待派发消息或项目路径。" } };
+      }
+      if (!this.dispatcher) {
+        return { toast: { type: "error", content: "项目调度服务尚未就绪。" } };
+      }
+      try {
+        const job = await this.dispatcher.enqueueAndMaybeStart({
+          batchId: batch.id,
+          principal: operator,
+          approvedByPrincipalId: operator.id,
+          originChannelId: batch.channelId,
+          originAddress: {
+            channelId: batch.channelId,
+            platform: action.platform,
+            chatType: batch.chatType,
+            chatId: batch.chatId,
+            threadKey: batch.threadKey,
+          },
+          projectPath,
+          mode,
+          promptBrief: batch.combinedText,
+          autoDeliverReply: operator.role === "owner",
+        });
+        this.store.saveMessageBatch({
+          ...batch,
+          dispatchJobId: job.id,
+          status: "dispatched",
+          updatedAt: nowIso(),
+        });
+        this.notifyChanged();
+        return { toast: { type: "success", content: `已派发至项目 ${path.basename(projectPath)}` } };
+      } catch (error) {
+        return {
+          toast: {
+            type: "error",
+            content: error instanceof Error ? error.message : String(error),
+          },
+        };
+      }
+    }
+
+    return {
+      toast: {
+        type: "info",
+        content: `未识别的卡片动作：${action.actionName}`,
+      },
+    };
+  }
+
+  private handleChannelStatusChanged(status: ChannelRuntimeStatus): void {
+    if (this.closed) return;
+    this.store.updateChannelRuntimeStatus(status.channelId, status.state, {
+      error: status.error ?? null,
+      ...(status.lastConnectedAt ? { lastConnectedAt: status.lastConnectedAt } : {}),
+    });
+    if (status.state === "connected") {
+      this.outboxWorker.triggerSoon(150);
+    }
+    this.notifyChanged();
+  }
+
+  private assertChannelCanEnable(config: FeishuChannelConfig): void {
+    if (config.processingMode === "observe_only") {
+      return;
+    }
+    if (!this.activePipelineReady) {
+      throw new Error(
+        "自动处理管线（第一关分诊与第二关接线员）尚未接入，当前仅支持「仅观察模式」用于白名单群采集验证。",
+      );
+    }
+    const published = this.store.getPublishedPolicy();
+    const validation = validateOperatorPolicyBundle(published.bundle, {
+      requireTriageModel: true,
+    });
+    if (!validation.ok) {
+      const firstError = validation.issues[0];
+      throw new Error(
+        firstError
+          ? `启用自动处理前必须通过策略校验（${firstError.field}）：${firstError.message}`
+          : "启用自动处理前必须先配置第一关分诊模型并发布有效策略。",
+      );
+    }
+  }
+
+  private createFeishuAdapter(config: FeishuAdapterConfig): IMChannelAdapter {
+    if (this.deps.createFeishuAdapter) {
+      return this.deps.createFeishuAdapter(config);
+    }
+    return new FeishuIMAdapter(config);
+  }
+
+  private registerFeishuAdapterFromStore(channelId: string, cfg: FeishuChannelConfig): void {
+    const secrets = this.store.getChannelSecrets(channelId);
+    const appSecret = secrets?.appSecret?.trim() ?? "";
+    if (!cfg.appId || !appSecret) {
+      throw new Error(`通道 ${channelId} 缺少飞书 App ID 或已加密保存的 App Secret。`);
+    }
+    const adapter = this.createFeishuAdapter({
+      channelId,
+      appId: cfg.appId,
+      appSecret,
+      domain: cfg.domain,
+      ...(this.deps.onDiagLog ? { onDiagLog: this.deps.onDiagLog } : {}),
+    });
+    this.registry.register(adapter);
+  }
+
+  private createEphemeralOrRegisteredFeishuAdapter(input: {
+    channelId?: string;
+    appId?: string;
+    appSecret?: string;
+    domain?: "feishu" | "lark";
+  }): { adapter: IMChannelAdapter; channelId: string } {
+    const channelId = input.channelId?.trim() || DEFAULT_FEISHU_CHANNEL_ID;
+    const saved = this.store.getChannelPublic(channelId);
+    const savedCfg = normalizeFeishuChannelConfig(saved?.config);
+    const appId = input.appId?.trim() || savedCfg.appId;
+    const domain = input.domain ?? savedCfg.domain;
+    const explicitSecret = input.appSecret?.trim();
+    const storedSecret = explicitSecret
+      ? explicitSecret
+      : this.store.getChannelSecrets(channelId)?.appSecret?.trim() ?? "";
+
+    // Reuse registered adapter only when caller did not override credentials
+    if (!input.appId && !explicitSecret && !input.domain) {
+      const existing = this.registry.get(channelId);
+      if (existing) {
+        return { adapter: existing, channelId };
+      }
+    }
+
+    if (!appId || !storedSecret) {
+      throw new Error("请先填写飞书 App ID 与 App Secret（或先保存凭据）。");
+    }
+
+    return {
+      channelId,
+      adapter: this.createFeishuAdapter({
+        channelId,
+        appId,
+        appSecret: storedSecret,
+        domain,
+        ...(this.deps.onDiagLog ? { onDiagLog: this.deps.onDiagLog } : {}),
+      }),
+    };
+  }
+
+  private listChannelsWithLiveStatus(): IMChannelPublicRecord[] {
+    return this.store.listChannelsPublic().map((channel) => {
+      const adapter = this.registry.get(channel.id);
+      if (!adapter) return channel;
+      const live = adapter.getStatus();
+      return {
+        ...channel,
+        status: live.state,
+        ...(live.error ? { lastError: live.error } : {}),
+        ...(live.lastConnectedAt ? { lastConnectedAt: live.lastConnectedAt } : {}),
+      };
+    });
+  }
+
+  notifyChanged(): void {
+    if (this.closed) return;
+    this.deps.broadcastChanged?.();
+  }
+
+  private handle(channel: string, handler: (...args: unknown[]) => unknown): void {
+    if (!this.deps.ipcMain) return;
+    this.deps.ipcMain.removeHandler(channel);
+    this.deps.ipcMain.handle(channel, (_event, ...args) => handler(...args));
+    this.ipcChannels.push(channel);
+  }
+
+  private registerIpcHandlers(): void {
+    this.handle(C.snapshot, async () => {
+      await this.refreshDispatchAccountOptions();
+      return this.getSnapshot();
+    });
+    this.handle(C.setActivation, (input) =>
+      this.setActivation(input as OperatorSetActivationInput),
+    );
+    this.handle(C.saveChannel, (input) =>
+      this.saveFeishuChannel(input as OperatorSaveFeishuChannelInput),
+    );
+    this.handle(C.testChannel, (input) =>
+      this.testFeishuChannel((input as OperatorTestChannelInput | undefined) ?? {}),
+    );
+    this.handle(C.toggleChannel, (input) =>
+      this.toggleChannel(input as OperatorToggleChannelInput),
+    );
+    this.handle(C.listChats, (input) =>
+      this.listFeishuChats((input as OperatorListChatsInput | undefined) ?? {}),
+    );
+    this.handle(C.listMembers, () => this.store.listPrincipals());
+    this.handle(C.syncMembers, (channelId) =>
+      this.syncMembers(typeof channelId === "string" && channelId ? channelId : DEFAULT_FEISHU_CHANNEL_ID),
+    );
+    this.handle(C.updatePrincipal, (input) =>
+      this.updatePrincipal(input as OperatorUpdatePrincipalInput),
+    );
+    this.handle(C.bindOwnerIdentity, (input) =>
+      this.bindOwnerIdentity(input as OperatorBindOwnerIdentityInput),
+    );
+    this.handle(C.listProjects, () => this.listProjects());
+    this.handle(C.saveProjectProfile, (input) =>
+      this.saveProjectProfile(input as OperatorSaveProjectProfileInput),
+    );
+    this.handle(C.listBatches, (limit) =>
+      this.store.listMessageBatches(typeof limit === "number" ? limit : 60),
+    );
+    this.handle(C.getTraceDetail, (batchId) =>
+      this.getTraceDetail(String(batchId)),
+    );
+    this.handle(C.getPolicyState, () => this.getPolicyState());
+    this.handle(C.savePolicyDraft, (payload) => {
+      const { bundle, changeNote } = (payload ?? {}) as { bundle?: unknown; changeNote?: string };
+      return this.savePolicyDraft(bundle, changeNote ?? "");
+    });
+    this.handle(C.publishPolicy, (payload) =>
+      this.publishPolicy(
+        payload as { bundle?: unknown; requireTriageModel?: boolean; changeNote?: string } | undefined,
+      ),
+    );
+    this.handle(C.rollbackPolicy, (targetRevision) =>
+      this.rollbackPolicy(Number(targetRevision)),
+    );
+    this.handle(C.dryRunTriage, (input) =>
+      this.dryRunTriage(input as OperatorDryRunTriageInput),
+    );
+    this.handle(C.replayTriageDiff, (input) =>
+      this.replayTriageDiff((input as OperatorReplayTriageDiffInput | undefined) ?? {}),
+    );
+    this.handle(C.listRequestCards, (limit) =>
+      this.store.listRequestCards(typeof limit === "number" ? limit : 50),
+    );
+    this.handle(C.resolveRequestCard, (input) =>
+      this.resolveRequestCard(input as OperatorResolveRequestCardInput),
+    );
+    this.handle(C.resolveDraftReply, (input) =>
+      this.resolveDraftReply(input as OperatorResolveDraftReplyInput),
+    );
+    this.handle(C.listMemories, () => this.store.listMemories({ limit: 150 }));
+    this.handle(C.saveMemory, (input) =>
+      this.saveMemory(input as OperatorSaveMemoryInput),
+    );
+    this.handle(C.deleteMemory, (id) => this.deleteMemory(String(id)));
+    this.handle(C.mergeMemories, (input) =>
+      this.mergeMemories(input as OperatorMergeMemoriesInput),
+    );
+    this.handle(C.searchMemories, (input) =>
+      this.searchMemories(input as OperatorSearchMemoriesInput),
+    );
+    this.handle(C.listMemoryProposals, (status) =>
+      this.listMemoryProposals(
+        typeof status === "string" ? (status as MemoryProposalStatus) : undefined,
+      ),
+    );
+    this.handle(C.resolveMemoryProposal, (input) =>
+      this.resolveMemoryProposal(input as OperatorResolveMemoryProposalInput),
+    );
+    this.handle(C.listKnowledgeDocs, (limit) =>
+      this.listKnowledgeDocs(typeof limit === "number" ? limit : 100),
+    );
+    this.handle(C.readKnowledgeDoc, (docId) =>
+      this.readKnowledgeDoc(String(docId)),
+    );
+    this.handle(C.ingestKnowledgeUrl, (input) =>
+      this.ingestKnowledgeUrl(input as OperatorIngestKnowledgeUrlInput),
+    );
+    this.handle(C.refreshKnowledgeDoc, (payload) => {
+      if (typeof payload === "string") {
+        return this.refreshKnowledgeDoc(payload);
+      }
+      const { id, channelId } = (payload ?? {}) as { id?: string; channelId?: string };
+      return this.refreshKnowledgeDoc(String(id ?? ""), channelId);
+    });
+    this.handle(C.updateKnowledgeDocMeta, (input) =>
+      this.updateKnowledgeDocMeta(input as OperatorUpdateKnowledgeMetaInput),
+    );
+    this.handle(C.deleteKnowledgeDoc, (docId) =>
+      this.deleteKnowledgeDoc(String(docId)),
+    );
+    this.handle(C.searchKnowledgeDocs, (input) =>
+      this.searchKnowledgeDocs(input as OperatorSearchKnowledgeInput),
+    );
+    this.handle(C.writeKnowledgeFeishu, (input) =>
+      this.writeKnowledgeFeishu(input as OperatorWriteKnowledgeFeishuInput),
+    );
+    this.handle(C.resolveDocWriteRequest, (input) =>
+      this.resolveDocWriteRequest(input as OperatorResolveDocWriteRequestInput),
+    );
+  }
+}

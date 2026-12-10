@@ -1958,6 +1958,10 @@
   background: color-mix(in srgb, var(--accent, #2563eb) 14%, transparent);
   color: var(--accent, var(--text-primary));
 }
+.mori-vault-vis-tag.is-prefilled {
+  background: color-mix(in srgb, var(--success, #16a34a) 15%, transparent);
+  color: var(--success, #15803d);
+}
 .mori-vault-advanced {
   display: grid;
   gap: 8px;

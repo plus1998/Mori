@@ -1,0 +1,194 @@
+export const IM_PLATFORMS = ["feishu", "wechat"] as const;
+export type IMPlatform = (typeof IM_PLATFORMS)[number];
+
+export type IMChatType = "direct" | "group";
+
+export interface IMChannelCapabilities {
+  reactions: boolean;
+  typingIndicator: boolean;
+  threads: boolean;
+  interactiveCards: boolean;
+  cardUpdateInPlace: boolean;
+  groupChat: boolean;
+  mentions: boolean;
+  directMessageByUser: boolean;
+  userDirectory: boolean;
+  /** Pull member names & tenant_key from shared (including external) group chats. */
+  sharedChatMembers: boolean;
+  richAttachments: boolean;
+  /** Recall / delete a message previously sent by the bot. */
+  recallMessage: boolean;
+}
+
+export type OutboundMention =
+  | { all: true }
+  | { platformUserId: string; displayName?: string };
+
+export interface OutboundSendOptions {
+  replyInThread?: boolean;
+  mentions?: OutboundMention[];
+}
+
+export interface ChannelAddress {
+  channelId: string;
+  platform: IMPlatform;
+  chatType: IMChatType;
+  chatId: string;
+  /** Platform thread grouping key (e.g., Feishu thread_id || root_id || message_id; WeChat "dm"). */
+  threadKey: string;
+  replyToMessageId?: string;
+  /**
+   * True ONLY when the inbound message itself originated inside an existing
+   * platform topic/thread (e.g. Feishu `message.thread_id` is non-empty).
+   * Replies stay inside a topic ONLY when this is true and NEVER create a new topic.
+   */
+  inThread?: boolean;
+  /** Platform-native topic/thread identifier (e.g. Feishu `omt_...`) when `inThread` is true. */
+  platformThreadId?: string;
+}
+
+export type InboundAttachmentKind = "image" | "file" | "audio" | "unsupported";
+
+export interface NormalizedInboundAttachment {
+  kind: InboundAttachmentKind;
+  platformFileKey?: string;
+  fileName?: string;
+  mimeType?: string;
+  localPath?: string;
+  unsupportedReason?: string;
+}
+
+export interface NormalizedInboundMessage {
+  channelId: string;
+  platform: IMPlatform;
+  platformEventId: string;
+  platformMessageId: string;
+  address: ChannelAddress;
+  senderPlatformId: string;
+  senderTenantKey?: string;
+  mentionedBot: boolean;
+  text: string;
+  attachments: NormalizedInboundAttachment[];
+  occurredAt: string;
+  rawMeta: Record<string, unknown>;
+}
+
+export interface NormalizedCardAction {
+  channelId: string;
+  platform: IMPlatform;
+  operatorPlatformId: string;
+  cardMessageId: string;
+  chatId: string;
+  actionName: string;
+  value: Record<string, unknown>;
+  occurredAt: string;
+}
+
+export type OutboundCardTone = "blue" | "green" | "orange" | "red" | "grey";
+export type OutboundCardButtonStyle = "primary" | "default" | "danger";
+
+export interface OutboundCardButton {
+  label: string;
+  style: OutboundCardButtonStyle;
+  actionName: string;
+  value: Record<string, unknown>;
+}
+
+export interface OutboundCardSpec {
+  title: string;
+  tone: OutboundCardTone;
+  markdownBody: string;
+  buttons?: OutboundCardButton[];
+}
+
+export interface CardActionResponse {
+  toast?: {
+    type: "info" | "success" | "warning" | "error";
+    content: string;
+  };
+}
+
+export type ChannelConnectionState =
+  | "disconnected"
+  | "connecting"
+  | "connected"
+  | "reconnecting"
+  | "error";
+
+export interface ChannelRuntimeStatus {
+  channelId: string;
+  platform: IMPlatform;
+  state: ChannelConnectionState;
+  lastConnectedAt?: string;
+  error?: string;
+  reconnectAttempts?: number;
+}
+
+export type MemberNameMissingReason =
+  | "missing_user_base_scope"
+  | "external_dm_no_shared_chat";
+
+export interface SyncedChannelMember {
+  platformUserId: string;
+  unionId?: string;
+  tenantKey?: string;
+  isExternalTenant: boolean;
+  rawName: string;
+  avatarUrl?: string;
+  departmentLabel?: string;
+  sourceChatIds: string[];
+  nameMissingReason?: MemberNameMissingReason;
+}
+
+export interface MemberSyncResult {
+  members: SyncedChannelMember[];
+  warnings: string[];
+}
+
+export interface ChannelChatSummary {
+  chatId: string;
+  name: string;
+  isExternal: boolean;
+  tenantKey?: string;
+  memberCount?: number;
+}
+
+export type ReactionEmoji = "get" | "eyes" | "ok" | "done";
+
+export interface IMChannelHandlers {
+  onMessage(message: NormalizedInboundMessage): Promise<void>;
+  onCardAction?(action: NormalizedCardAction): Promise<CardActionResponse>;
+  onStatusChanged(status: ChannelRuntimeStatus): void;
+}
+
+export interface IMChannelAdapter {
+  readonly id: string;
+  readonly platform: IMPlatform;
+  readonly capabilities: IMChannelCapabilities;
+
+  start(handlers: IMChannelHandlers): Promise<void>;
+  stop(): Promise<void>;
+  onSystemResume?(): Promise<void>;
+  getStatus(): ChannelRuntimeStatus;
+
+  addReaction?(messageId: string, emoji: ReactionEmoji): Promise<void>;
+  sendText(
+    address: ChannelAddress,
+    text: string,
+    opts?: OutboundSendOptions,
+  ): Promise<{ messageId: string }>;
+  sendCard?(
+    address: ChannelAddress,
+    card: OutboundCardSpec,
+    opts?: OutboundSendOptions,
+  ): Promise<{ messageId: string }>;
+  patchCard?(cardMessageId: string, card: OutboundCardSpec): Promise<void>;
+  recallMessage?(messageId: string): Promise<void>;
+  sendDirectToUser?(
+    platformUserId: string,
+    payload: { text?: string; card?: OutboundCardSpec },
+  ): Promise<{ messageId: string }>;
+  syncMembers?(): Promise<MemberSyncResult>;
+  listChats?(): Promise<ChannelChatSummary[]>;
+  testConnection?(): Promise<{ ok: true; botName?: string; botOpenId?: string; detail: string }>;
+}

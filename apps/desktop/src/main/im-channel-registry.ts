@@ -1,0 +1,261 @@
+import type {
+  CardActionResponse,
+  ChannelAddress,
+  ChannelChatSummary,
+  ChannelRuntimeStatus,
+  IMChannelAdapter,
+  IMChannelHandlers,
+  MemberSyncResult,
+  NormalizedCardAction,
+  NormalizedInboundMessage,
+  OutboundCardSpec,
+  OutboundSendOptions,
+  ReactionEmoji,
+} from "../shared/im-channel";
+
+export interface OutboundAuditEvent {
+  action: "send_text" | "send_card" | "patch_card" | "send_direct" | "recall";
+  channelId: string;
+  platformMessageId: string;
+  chatType?: "direct" | "group";
+  chatId?: string;
+  replyToMessageId?: string;
+  msgType?: "text" | "card";
+  contentPreview?: string;
+}
+
+export interface IMChannelRegistryCallbacks {
+  onMessage(message: NormalizedInboundMessage): Promise<void>;
+  onCardAction(action: NormalizedCardAction): Promise<CardActionResponse>;
+  onStatusChanged(status: ChannelRuntimeStatus): void;
+  onOutboundAudit?(event: OutboundAuditEvent): void;
+}
+
+/**
+ * Platform-agnostic registry of IMChannelAdapters.
+ * Enforces explicit capability checks without faking unsupported platform features.
+ */
+export class IMChannelRegistry {
+  private readonly adapters = new Map<string, IMChannelAdapter>();
+  private readonly started = new Set<string>();
+
+  constructor(private readonly callbacks: IMChannelRegistryCallbacks) {}
+
+  register(adapter: IMChannelAdapter): void {
+    if (this.adapters.has(adapter.id)) {
+      throw new Error(`IM 通道已注册：${adapter.id}`);
+    }
+    this.adapters.set(adapter.id, adapter);
+  }
+
+  unregister(channelId: string): void {
+    if (this.started.has(channelId)) {
+      throw new Error(`请先停止 IM 通道 ${channelId} 再注销。`);
+    }
+    this.adapters.delete(channelId);
+  }
+
+  get(channelId: string): IMChannelAdapter | undefined {
+    return this.adapters.get(channelId);
+  }
+
+  require(channelId: string): IMChannelAdapter {
+    const adapter = this.adapters.get(channelId);
+    if (!adapter) throw new Error(`IM 通道未注册：${channelId}`);
+    return adapter;
+  }
+
+  list(): IMChannelAdapter[] {
+    return [...this.adapters.values()];
+  }
+
+  async startChannel(channelId: string): Promise<void> {
+    const adapter = this.require(channelId);
+    if (this.started.has(channelId)) return;
+    const handlers: IMChannelHandlers = {
+      onMessage: (message) => this.callbacks.onMessage(message),
+      onCardAction: (action) => this.callbacks.onCardAction(action),
+      onStatusChanged: (status) => this.callbacks.onStatusChanged(status),
+    };
+    await adapter.start(handlers);
+    this.started.add(channelId);
+  }
+
+  async stopChannel(channelId: string): Promise<void> {
+    const adapter = this.adapters.get(channelId);
+    if (!adapter || !this.started.has(channelId)) return;
+    try {
+      await adapter.stop();
+    } finally {
+      this.started.delete(channelId);
+    }
+  }
+
+  async stopAll(): Promise<void> {
+    const ids = [...this.started];
+    await Promise.allSettled(ids.map((id) => this.stopChannel(id)));
+  }
+
+  async notifySystemResume(): Promise<void> {
+    const active = [...this.started]
+      .map((id) => this.adapters.get(id))
+      .filter((adapter): adapter is IMChannelAdapter => Boolean(adapter?.onSystemResume));
+    await Promise.allSettled(active.map((adapter) => adapter.onSystemResume!()));
+  }
+
+  async addReactionIfSupported(
+    channelId: string,
+    messageId: string,
+    emoji: ReactionEmoji,
+  ): Promise<boolean> {
+    const adapter = this.require(channelId);
+    if (!adapter.capabilities.reactions || !adapter.addReaction) return false;
+    await adapter.addReaction(messageId, emoji);
+    return true;
+  }
+
+  async sendText(
+    address: ChannelAddress,
+    text: string,
+    opts?: OutboundSendOptions,
+  ): Promise<{ messageId: string }> {
+    const adapter = this.require(address.channelId);
+    if (opts?.mentions && opts.mentions.length > 0 && !adapter.capabilities.mentions) {
+      throw new Error(`通道 ${address.channelId}（${adapter.platform}）不支持 @提及成员能力。`);
+    }
+    const replyInThread =
+      (opts?.replyInThread ?? address.inThread === true) && adapter.capabilities.threads;
+    const res = await adapter.sendText(address, text, {
+      replyInThread,
+      ...(opts?.mentions && opts.mentions.length > 0 ? { mentions: opts.mentions } : {}),
+    });
+    if (res.messageId) {
+      this.callbacks.onOutboundAudit?.({
+        action: "send_text",
+        channelId: address.channelId,
+        platformMessageId: res.messageId,
+        chatType: address.chatType,
+        chatId: address.chatId,
+        ...(address.replyToMessageId ? { replyToMessageId: address.replyToMessageId } : {}),
+        msgType: "text",
+        contentPreview: text.slice(0, 300),
+      });
+    }
+    return res;
+  }
+
+  async sendCard(
+    address: ChannelAddress,
+    card: OutboundCardSpec,
+    opts?: OutboundSendOptions,
+  ): Promise<{ messageId: string }> {
+    const adapter = this.require(address.channelId);
+    if (!adapter.capabilities.interactiveCards || !adapter.sendCard) {
+      throw new Error(`通道 ${address.channelId}（${adapter.platform}）不支持交互卡片能力。`);
+    }
+    if (opts?.mentions && opts.mentions.length > 0 && !adapter.capabilities.mentions) {
+      throw new Error(`通道 ${address.channelId}（${adapter.platform}）不支持 @提及成员能力。`);
+    }
+    const replyInThread =
+      (opts?.replyInThread ?? address.inThread === true) && adapter.capabilities.threads;
+    const res = await adapter.sendCard(address, card, {
+      replyInThread,
+      ...(opts?.mentions && opts.mentions.length > 0 ? { mentions: opts.mentions } : {}),
+    });
+    if (res.messageId) {
+      this.callbacks.onOutboundAudit?.({
+        action: "send_card",
+        channelId: address.channelId,
+        platformMessageId: res.messageId,
+        chatType: address.chatType,
+        chatId: address.chatId,
+        ...(address.replyToMessageId ? { replyToMessageId: address.replyToMessageId } : {}),
+        msgType: "card",
+        contentPreview: `[卡片] ${card.title}: ${card.markdownBody}`.slice(0, 300),
+      });
+    }
+    return res;
+  }
+
+  async patchCard(channelId: string, cardMessageId: string, card: OutboundCardSpec): Promise<void> {
+    const adapter = this.require(channelId);
+    if (!adapter.capabilities.cardUpdateInPlace || !adapter.patchCard) {
+      throw new Error(`通道 ${channelId}（${adapter.platform}）不支持原地更新卡片能力。`);
+    }
+    await adapter.patchCard(cardMessageId, card);
+    this.callbacks.onOutboundAudit?.({
+      action: "patch_card",
+      channelId,
+      platformMessageId: cardMessageId,
+      msgType: "card",
+      contentPreview: `[更新卡片] ${card.title}: ${card.markdownBody}`.slice(0, 300),
+    });
+  }
+
+  async recallMessage(channelId: string, messageId: string): Promise<void> {
+    const adapter = this.require(channelId);
+    if (!adapter.capabilities.recallMessage || !adapter.recallMessage) {
+      throw new Error(`通道 ${channelId}（${adapter.platform}）不支持撤回消息能力。`);
+    }
+    await adapter.recallMessage(messageId);
+    this.callbacks.onOutboundAudit?.({
+      action: "recall",
+      channelId,
+      platformMessageId: messageId,
+    });
+  }
+
+  async sendDirectToUser(
+    channelId: string,
+    platformUserId: string,
+    payload: { text?: string; card?: OutboundCardSpec },
+  ): Promise<{ messageId: string }> {
+    const adapter = this.require(channelId);
+    if (!adapter.capabilities.directMessageByUser || !adapter.sendDirectToUser) {
+      throw new Error(`通道 ${channelId}（${adapter.platform}）不支持主动私聊指定用户。`);
+    }
+    if (payload.card && !adapter.capabilities.interactiveCards) {
+      throw new Error(`通道 ${channelId}（${adapter.platform}）不支持交互卡片能力。`);
+    }
+    const res = await adapter.sendDirectToUser(platformUserId, payload);
+    if (res.messageId) {
+      this.callbacks.onOutboundAudit?.({
+        action: "send_direct",
+        channelId,
+        platformMessageId: res.messageId,
+        chatType: "direct",
+        chatId: platformUserId,
+        msgType: payload.card ? "card" : "text",
+        contentPreview: (payload.card
+          ? `[私聊卡片] ${payload.card.title}: ${payload.card.markdownBody}`
+          : payload.text ?? ""
+        ).slice(0, 300),
+      });
+    }
+    return res;
+  }
+
+  async syncMembers(channelId: string): Promise<MemberSyncResult> {
+    const adapter = this.require(channelId);
+    if ((!adapter.capabilities.userDirectory && !adapter.capabilities.sharedChatMembers) || !adapter.syncMembers) {
+      throw new Error(`通道 ${channelId}（${adapter.platform}）不支持成员同步能力。`);
+    }
+    return adapter.syncMembers();
+  }
+
+  async listChats(channelId: string): Promise<ChannelChatSummary[]> {
+    const adapter = this.require(channelId);
+    if (!adapter.capabilities.groupChat || !adapter.listChats) {
+      throw new Error(`通道 ${channelId}（${adapter.platform}）不支持群列表查询能力。`);
+    }
+    return adapter.listChats();
+  }
+
+  async testConnection(channelId: string): Promise<{ ok: true; botName?: string; botOpenId?: string; detail: string }> {
+    const adapter = this.require(channelId);
+    if (!adapter.testConnection) {
+      throw new Error(`通道 ${channelId}（${adapter.platform}）未实现连接测试。`);
+    }
+    return adapter.testConnection();
+  }
+}

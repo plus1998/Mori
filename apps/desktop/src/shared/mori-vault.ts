@@ -35,6 +35,7 @@ export interface MoriVaultSavePromptRequest {
   note: string;
   reason?: string;
   approvalMode: MoriVaultApprovalMode;
+  hasPrefilledValue?: boolean;
 }
 
 export interface MoriVaultSaveRespondInput {

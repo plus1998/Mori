@@ -1,0 +1,424 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import type {
+  CardActionResponse,
+  ChannelAddress,
+  ChannelChatSummary,
+  ChannelRuntimeStatus,
+  IMChannelAdapter,
+  IMChannelHandlers,
+  NormalizedInboundMessage,
+  OutboundCardSpec,
+  OutboundSendOptions,
+  ReactionEmoji,
+} from "../src/shared/im-channel";
+import {
+  DEFAULT_FEISHU_CHANNEL_CONFIG,
+  DEFAULT_OPERATOR_POLICY_BUNDLE,
+} from "../src/shared/im-operator";
+import {
+  FEISHU_CAPABILITIES,
+  applyFeishuCardMentions,
+  applyFeishuTextMentions,
+} from "../src/main/feishu-im-adapter";
+import { DEFAULT_FEISHU_CHANNEL_ID, OperatorHost } from "../src/main/operator-host";
+import type { OperatorSecretCodec } from "../src/main/operator-store";
+
+const tempDirs: string[] = [];
+
+function createTempDir(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mori-im-tools-"));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+const stubCodec: OperatorSecretCodec = {
+  isAvailable: () => true,
+  encrypt: (plain) => Buffer.from(plain, "utf8").toString("base64"),
+  decrypt: (enc) => Buffer.from(enc, "base64").toString("utf8"),
+};
+
+class MockActiveFeishuAdapter implements IMChannelAdapter {
+  readonly platform = "feishu" as const;
+  readonly capabilities = FEISHU_CAPABILITIES;
+  readonly reactions: Array<{ messageId: string; emoji: ReactionEmoji }> = [];
+  readonly sentTexts: Array<{ address: ChannelAddress; text: string; opts?: OutboundSendOptions }> = [];
+  readonly sentCards: Array<{ address: ChannelAddress; card: OutboundCardSpec; opts?: OutboundSendOptions }> = [];
+  readonly patchedCards: Array<{ cardMessageId: string; card: OutboundCardSpec }> = [];
+  readonly recalledMessageIds: string[] = [];
+  private handlers?: IMChannelHandlers;
+  private seq = 0;
+
+  constructor(readonly id: string) {}
+
+  getStatus(): ChannelRuntimeStatus {
+    return { channelId: this.id, platform: "feishu", state: "connected" };
+  }
+  async start(handlers: IMChannelHandlers): Promise<void> {
+    this.handlers = handlers;
+  }
+  async stop(): Promise<void> {}
+  async addReaction(messageId: string, emoji: ReactionEmoji): Promise<void> {
+    this.reactions.push({ messageId, emoji });
+  }
+  async sendText(
+    address: ChannelAddress,
+    text: string,
+    opts?: OutboundSendOptions,
+  ): Promise<{ messageId: string }> {
+    this.seq += 1;
+    const formatted = applyFeishuTextMentions(text, opts?.mentions);
+    this.sentTexts.push({ address, text: formatted, ...(opts ? { opts } : {}) });
+    return { messageId: `om_bot_txt_${this.seq}` };
+  }
+  async sendCard(
+    address: ChannelAddress,
+    card: OutboundCardSpec,
+    opts?: OutboundSendOptions,
+  ): Promise<{ messageId: string }> {
+    this.seq += 1;
+    const effective =
+      opts?.mentions && opts.mentions.length > 0
+        ? { ...card, markdownBody: applyFeishuCardMentions(card.markdownBody, opts.mentions) }
+        : card;
+    this.sentCards.push({ address, card: effective, ...(opts ? { opts } : {}) });
+    return { messageId: `om_bot_card_${this.seq}` };
+  }
+  async patchCard(cardMessageId: string, card: OutboundCardSpec): Promise<void> {
+    this.patchedCards.push({ cardMessageId, card });
+  }
+  async recallMessage(messageId: string): Promise<void> {
+    this.recalledMessageIds.push(messageId);
+  }
+  async listChats(): Promise<ChannelChatSummary[]> {
+    return [
+      { chatId: "oc_dev_group", name: "研发群", isExternal: false, memberCount: 8 },
+      { chatId: "oc_other_group", name: "闲聊群", isExternal: false, memberCount: 5 },
+    ];
+  }
+  async emitInbound(msg: NormalizedInboundMessage): Promise<void> {
+    await this.handlers?.onMessage(msg);
+  }
+  async emitCardAction(): Promise<CardActionResponse | void> {
+    return undefined;
+  }
+}
+
+describe("Mori active IM bot tools (reply, @mentions, cards, recall, no program echo)", () => {
+  test("formats Feishu text mentions (user_id=) and Card 2.0 markdown mentions (id=) per official syntax", () => {
+    const text = applyFeishuTextMentions("请看一下这个 PR", [
+      { platformUserId: "ou_alice", displayName: "Alice" },
+      { all: true },
+    ]);
+    expect(text).toBe('<at user_id="ou_alice">Alice</at> <at user_id="all">所有人</at> 请看一下这个 PR');
+
+    // Does not duplicate already embedded mention
+    expect(
+      applyFeishuTextMentions('请 <at user_id="ou_alice">Alice</at> 确认', [
+        { platformUserId: "ou_alice", displayName: "Alice" },
+      ]),
+    ).toBe('请 <at user_id="ou_alice">Alice</at> 确认');
+
+    const cardMd = applyFeishuCardMentions("请确认发布清单", [
+      { platformUserId: "ou_bob" },
+      { all: true },
+    ]);
+    expect(cardMd).toBe("<at id=ou_bob></at> <at id=all></at>\n\n请确认发布清单");
+  });
+
+  test("program only sends Get reaction and never auto-echoes Mori desktop reply; Mori actively replies, @mentions, sends/updates card, and recalls", async () => {
+    const dataDir = createTempDir();
+    let mockAdapter!: MockActiveFeishuAdapter;
+    let ownerOperatorCalls = 0;
+
+    const host = new OperatorHost({
+      dataDir,
+      dbPath: ":memory:",
+      secretCodec: stubCodec,
+      desktopProjects: () => [],
+      createFeishuAdapter: (cfg) => {
+        mockAdapter = new MockActiveFeishuAdapter(cfg.channelId);
+        return mockAdapter;
+      },
+      resolveTriageModelRoute: () => ({
+        kind: "system_one",
+        modelId: "jev-latest",
+        provider: {
+          id: "prov_jev",
+          name: "Jev",
+          baseUrl: "https://api.typesafe.ai",
+          requestPath: "",
+          version: "v1",
+          apiCompat: "system_one",
+          apiKey: "sk-test",
+          enabled: true,
+          defaultModel: "jev-latest",
+          authMethod: "api_key",
+          createdAt: "2026-12-09T00:00:00.000Z",
+          updatedAt: "2026-12-09T00:00:00.000Z",
+        },
+      }),
+      triageFetcher: (async () =>
+        new Response(
+          JSON.stringify({
+            model: "jev-latest",
+            answers: {
+              work_scope: {
+                type: "choice",
+                choice: "operator_direct",
+                confidence: 0.96,
+                probabilities: {
+                  operator_direct: 0.96,
+                  project_agent_readonly: 0.01,
+                  project_agent_mutate: 0.01,
+                  mori_personal_tool: 0.01,
+                  doc_ingest: 0.0,
+                  ignore: 0.01,
+                },
+              },
+              target_project: {
+                type: "choice",
+                choice: "none",
+                confidence: 0.99,
+                probabilities: { ambiguous: 0.01, none: 0.99 },
+              },
+              target_thread: {
+                type: "choice",
+                choice: "none",
+                confidence: 0.99,
+                probabilities: { new_thread: 0.01, none: 0.99 },
+              },
+              local_knowledge_sufficient: { type: "noul", noul: 0.9 },
+              needs_clarification: { type: "noul", noul: 0.02 },
+              injection_risk: { type: "noul", noul: 0.01 },
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        )) as unknown as typeof fetch,
+      runOwnerOperator: async () => {
+        ownerOperatorCalls += 1;
+        // Simulate Mori choosing NOT to call mori_im_send_message on this turn (only logging a desktop summary)
+        return "我已经在桌面端记录好了，本轮不需要在群里刷屏。";
+      },
+    });
+
+    try {
+      await host.saveFeishuChannel({
+        config: {
+          ...DEFAULT_FEISHU_CHANNEL_CONFIG,
+          appId: "cli_active",
+          processingMode: "active",
+          groupScopeMode: "allowlist",
+          allowedChatIds: ["oc_dev_group"],
+          directMessageMode: "owner_only",
+        },
+        appSecret: "sec_active",
+      });
+      host.publishPolicy({
+        bundle: {
+          ...DEFAULT_OPERATOR_POLICY_BUNDLE,
+          triageModel: {
+            candidateModelId: "sysone:jev",
+            providerId: "sysone",
+            modelId: "jev",
+          },
+          flowControl: {
+            ...DEFAULT_OPERATOR_POLICY_BUNDLE.flowControl,
+            debounceWindowMs: 10,
+          },
+        },
+        requireTriageModel: true,
+      });
+      await host.toggleChannel({ channelId: DEFAULT_FEISHU_CHANNEL_ID, enabled: true });
+      host.bindOwnerIdentity({
+        channelId: DEFAULT_FEISHU_CHANNEL_ID,
+        platformUserId: "ou_owner",
+      });
+
+      // Sync a colleague so Mori can @mention by principalId or open_id
+      const alice = host.store.resolveOrCreatePrincipalForInbound(
+        DEFAULT_FEISHU_CHANNEL_ID,
+        "feishu",
+        "ou_alice",
+        { rawName: "Alice", chatId: "oc_dev_group" },
+      );
+      host.updatePrincipal({ id: alice.id, role: "colleague", displayName: "Alice" });
+
+      // 1. Inbound message from Owner in allowlisted group
+      await mockAdapter.emitInbound({
+        channelId: DEFAULT_FEISHU_CHANNEL_ID,
+        platform: "feishu",
+        platformEventId: "evt_owner_1",
+        platformMessageId: "om_owner_1",
+        address: {
+          channelId: DEFAULT_FEISHU_CHANNEL_ID,
+          platform: "feishu",
+          chatType: "group",
+          chatId: "oc_dev_group",
+          threadKey: "om_owner_1",
+          replyToMessageId: "om_owner_1",
+        },
+        senderPlatformId: "ou_owner",
+        mentionedBot: true,
+        text: "先记下来，不用回复群里。",
+        attachments: [],
+        occurredAt: new Date().toISOString(),
+        rawMeta: {},
+      });
+
+      // Wait for debounce window + triage + runOwnerOperator
+      await new Promise((r) => setTimeout(r, 80));
+
+      expect(ownerOperatorCalls).toBe(1);
+      // Program sent immediate "Get" reaction
+      expect(mockAdapter.reactions).toEqual([{ messageId: "om_owner_1", emoji: "get" }]);
+      // Program did NOT auto-echo Mori's desktop text back to Feishu!
+      expect(mockAdapter.sentTexts.length).toBe(0);
+
+      // 2. Now Mori actively uses mori_im_* tools
+      const members = (await host.executeMoriImTool("mori_im_list_members", {
+        channelId: DEFAULT_FEISHU_CHANNEL_ID,
+        query: "Alice",
+      })) as Array<{ principalId: string; displayName: string }>;
+      expect(members.length).toBe(1);
+      expect(members[0]!.displayName).toBe("Alice");
+
+      const sendRes = (await host.executeMoriImTool("mori_im_send_message", {
+        channelId: DEFAULT_FEISHU_CHANNEL_ID,
+        chatId: "oc_dev_group",
+        chatType: "group",
+        replyToMessageId: "om_owner_1",
+        replyInThread: true,
+        text: "请跟进一下接口联调。",
+        mentions: [{ principalId: alice.id }],
+      })) as { sent: boolean; messageId: string };
+      expect(sendRes.sent).toBe(true);
+      expect(sendRes.messageId).toBe("om_bot_txt_1");
+      expect(mockAdapter.sentTexts[0]!.text).toContain('<at user_id="ou_alice">Alice</at>');
+      expect(mockAdapter.sentTexts[0]!.address.replyToMessageId).toBe("om_owner_1");
+      // Normal group message (not in a topic): NEVER create a new Feishu topic even if replyInThread=true was passed
+      expect(mockAdapter.sentTexts[0]!.opts?.replyInThread).toBe(false);
+
+      // Inbound message inside an existing Feishu topic -> replies stay in that topic automatically
+      host.store.recordInboundEvent(
+        {
+          channelId: DEFAULT_FEISHU_CHANNEL_ID,
+          platform: "feishu",
+          platformEventId: "evt_topic_1",
+          platformMessageId: "om_topic_msg_1",
+          address: {
+            channelId: DEFAULT_FEISHU_CHANNEL_ID,
+            platform: "feishu",
+            chatType: "group",
+            chatId: "oc_dev_group",
+            threadKey: "omt_topic_99",
+            replyToMessageId: "om_topic_msg_1",
+            inThread: true,
+            platformThreadId: "omt_topic_99",
+          },
+          senderPlatformId: "ou_owner_1",
+          mentionedBot: true,
+          text: "在话题里追问一下进度",
+          attachments: [],
+          occurredAt: new Date().toISOString(),
+          rawMeta: { threadId: "omt_topic_99", inThread: true },
+        },
+        "accepted",
+      );
+      await host.executeMoriImTool("mori_im_send_message", {
+        channelId: DEFAULT_FEISHU_CHANNEL_ID,
+        chatId: "oc_dev_group",
+        chatType: "group",
+        replyToMessageId: "om_topic_msg_1",
+        text: "话题内已收到，正在处理。",
+      });
+      expect(mockAdapter.sentTexts[1]!.opts?.replyInThread).toBe(true);
+
+      const cardRes = (await host.executeMoriImTool("mori_im_send_card", {
+        channelId: DEFAULT_FEISHU_CHANNEL_ID,
+        chatId: "oc_dev_group",
+        chatType: "group",
+        title: "今日发布进度",
+        tone: "blue",
+        markdownBody: "服务 A 已就绪，待验证。",
+        mentions: [{ platformUserId: "ou_alice" }],
+        buttons: [{ label: "确认上线", style: "primary", actionName: "confirm_release", value: { id: "rel_1" } }],
+      })) as { sent: boolean; cardMessageId: string };
+      expect(cardRes.sent).toBe(true);
+      expect(cardRes.cardMessageId).toBe("om_bot_card_3");
+      expect(mockAdapter.sentCards[0]!.card.markdownBody).toContain("<at id=ou_alice></at>");
+
+      const updateRes = (await host.executeMoriImTool("mori_im_update_card", {
+        channelId: DEFAULT_FEISHU_CHANNEL_ID,
+        cardMessageId: cardRes.cardMessageId,
+        title: "今日发布进度（已完成）",
+        tone: "green",
+        markdownBody: "服务 A 已全量发布完成。",
+      })) as { updated: boolean };
+      expect(updateRes.updated).toBe(true);
+      expect(mockAdapter.patchedCards.length).toBe(1);
+      expect(mockAdapter.patchedCards[0]!.card.tone).toBe("green");
+
+      // Recall the first text message
+      const recallRes = (await host.executeMoriImTool("mori_im_recall_message", {
+        channelId: DEFAULT_FEISHU_CHANNEL_ID,
+        messageId: sendRes.messageId,
+      })) as { recalled: boolean };
+      expect(recallRes.recalled).toBe(true);
+      expect(mockAdapter.recalledMessageIds).toEqual(["om_bot_txt_1"]);
+
+      // Recent messages tool reports both inbound and outbound (with recalledAt marked)
+      const recent = (await host.executeMoriImTool("mori_im_list_recent_messages", {
+        channelId: DEFAULT_FEISHU_CHANNEL_ID,
+        chatId: "oc_dev_group",
+      })) as {
+        inbound: Array<{ platformMessageId: string }>;
+        outbound: Array<{ platformMessageId: string; recalledAt?: string }>;
+      };
+      expect(recent.inbound.some((m) => m.platformMessageId === "om_owner_1")).toBe(true);
+      const recalledItem = recent.outbound.find((m) => m.platformMessageId === "om_bot_txt_1");
+      expect(recalledItem?.recalledAt).toBeTruthy();
+    } finally {
+      await host.close();
+    }
+  });
+
+  test("refuses outbound Mori IM tools when Feishu channel is in observe_only mode", async () => {
+    const dataDir = createTempDir();
+    const host = new OperatorHost({
+      dataDir,
+      dbPath: ":memory:",
+      secretCodec: stubCodec,
+      desktopProjects: () => [],
+      createFeishuAdapter: (cfg) => new MockActiveFeishuAdapter(cfg.channelId),
+    });
+
+    try {
+      await host.saveFeishuChannel({
+        config: {
+          ...DEFAULT_FEISHU_CHANNEL_CONFIG,
+          appId: "cli_obs",
+          processingMode: "observe_only",
+        },
+        appSecret: "sec_obs",
+      });
+
+      await expect(
+        host.executeMoriImTool("mori_im_send_message", {
+          chatId: "oc_dev_group",
+          text: "hello",
+        }),
+      ).rejects.toThrow(/仅观察模式/);
+    } finally {
+      await host.close();
+    }
+  });
+});

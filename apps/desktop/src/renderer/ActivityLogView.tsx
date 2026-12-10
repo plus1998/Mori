@@ -10,6 +10,9 @@ import { parseMultiAgentsTaskPrompt } from "../shared/multi-agents-task-prompt";
 import { MultiAgentsTaskPromptCard } from "./MultiAgentsTaskPromptCard";
 import { parseMultiAgentsHostNotification } from "../shared/multi-agents-host-notification";
 import { MultiAgentsHostNotificationCard } from "./MultiAgentsHostNotificationCard";
+import { resolveImInboundMessageDisplay } from "../shared/im-inbound-message-display";
+import { FeishuInboundMessageCard } from "./FeishuInboundMessageCard";
+import type { MoriAssistantImMessageMeta } from "../shared/mori-assistant";
 import {
   clarificationHistoryRows,
   readClarificationHistoryContent,
@@ -699,6 +702,7 @@ export interface ActivityLogViewProps {
   billing?: ThreadBillingSnapshot;
   conversationV2?: ConversationV2RendererState;
   userMessageLabels?: Readonly<Record<string, string>> | undefined;
+  userMessageImMeta?: Readonly<Record<string, MoriAssistantImMessageMeta>> | undefined;
   showQueuedUserMessages?: boolean | undefined;
   /** The host's projection of the same V2 state, shared with its navigator/panels. */
   conversationV2Projection?: ThreadRunProjectionSnapshot;
@@ -736,6 +740,7 @@ function conversationV2MessageToTimelineItem(
   at: string,
   requestId?: string,
   userMessageLabel?: string,
+  userMessageImMeta?: MoriAssistantImMessageMeta,
 ): ThreadRunProjectionTimelineItem {
   const isThinking = message.channel === "thinking";
   // A subagent's narration belongs to that agent's transcript, not to the main
@@ -801,6 +806,7 @@ function conversationV2MessageToTimelineItem(
       conversationV2Status: message.status,
       ...(message.origin ? { messageOrigin: message.origin } : {}),
       ...(userMessageLabel ? { userMessageLabel } : {}),
+      ...(userMessageImMeta ? { userMessageImMeta } : {}),
       ...(isRetryNotice
         ? { liveType: "request.retry_scheduled", activityOrigin: "sdk.api_retry", willRetry: true }
         : {}),
@@ -975,7 +981,7 @@ export function buildConversationV2OnlyProjection(
     | "historyRevision"
   >,
   thread?: Pick<ThreadSummary, "createdAt" | "status">,
-  options?: Pick<ActivityLogViewProps, "userMessageLabels" | "showQueuedUserMessages">,
+  options?: Pick<ActivityLogViewProps, "userMessageLabels" | "userMessageImMeta" | "showQueuedUserMessages">,
 ): ThreadRunProjectionSnapshot {
   const at = thread?.createdAt ?? "1970-01-01T00:00:00.000Z";
   const runs = [...conversationV2.runs.values()].sort((left, right) => left.versionSeq - right.versionSeq);
@@ -1056,6 +1062,7 @@ export function buildConversationV2OnlyProjection(
       message.occurredAt ?? at,
       conversationV2.projectionExtras?.answerRequestIds?.[message.messageId],
       options?.userMessageLabels?.[message.messageId],
+      options?.userMessageImMeta?.[message.messageId],
     );
     if (!agentId) {
       mainTimeline.push(item);
@@ -2020,12 +2027,13 @@ export const ActivityLogView = memo(function ActivityLogView(props: ActivityLogV
             props.conversationV2Projection ??
               buildConversationV2OnlyProjection(props.conversationV2, props.thread, {
                 userMessageLabels: props.userMessageLabels,
+                userMessageImMeta: props.userMessageImMeta,
                 showQueuedUserMessages: props.showQueuedUserMessages,
               }),
             props.thread,
           )
         : undefined,
-    [props.conversationV2, props.conversationV2Projection, props.thread?.createdAt, props.thread?.status, props.userMessageLabels, props.showQueuedUserMessages],
+    [props.conversationV2, props.conversationV2Projection, props.thread?.createdAt, props.thread?.status, props.userMessageLabels, props.userMessageImMeta, props.showQueuedUserMessages],
   );
   if (!projection?.sourceEventCount) {
     if (props.thread?.prompt && !isThreadStoppedForFinalSummary(props.thread.status)) {
@@ -5167,6 +5175,11 @@ function ProjectionTimelineEntry({
         text={item.text}
         deliveryFailed={item.metadata?.conversationV2Status === "failed"}
         originLabel={typeof item.metadata?.userMessageLabel === "string" ? item.metadata.userMessageLabel : undefined}
+        imMeta={
+          item.metadata?.userMessageImMeta && typeof item.metadata.userMessageImMeta === "object"
+            ? (item.metadata.userMessageImMeta as MoriAssistantImMessageMeta)
+            : undefined
+        }
         {...(isConversationMessageOrigin(item.metadata?.messageOrigin)
           ? { origin: item.metadata.messageOrigin }
           : {})}
@@ -6589,6 +6602,7 @@ function UserPromptBlock({
   originLabel,
   images = [],
   imageContextKey,
+  imMeta,
   className,
   anchorId,
   createdAt,
@@ -6607,6 +6621,7 @@ function UserPromptBlock({
   originLabel?: string | undefined;
   images?: readonly PromptImagePreview[];
   imageContextKey?: string | undefined;
+  imMeta?: MoriAssistantImMessageMeta | undefined;
   className?: string;
   anchorId?: string;
   createdAt?: string;
@@ -6623,7 +6638,11 @@ function UserPromptBlock({
   const approvalFeedback = useMemo(() => parseApprovalFeedback(text), [text]);
   const multiAgentsTask = useMemo(() => parseMultiAgentsTaskPrompt(text), [text]);
   const multiAgentsHostNotification = useMemo(() => parseMultiAgentsHostNotification(text), [text]);
-  const copyText = approvalFeedback?.feedback ?? (asyncQuestionReplies ? formatCodexAsyncQuestionReplySummary(asyncQuestionReplies) : text);
+  const imInboundDisplay = useMemo(() => resolveImInboundMessageDisplay(text, imMeta), [text, imMeta]);
+  const copyText =
+    imInboundDisplay?.body ??
+    approvalFeedback?.feedback ??
+    (asyncQuestionReplies ? formatCodexAsyncQuestionReplySummary(asyncQuestionReplies) : text);
   const bodyRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const editRequestRef = useRef(0);
@@ -6876,7 +6895,7 @@ function UserPromptBlock({
       className={["run-log-user-prompt", className].filter(Boolean).join(" ")}
       {...(anchorId && { "data-user-message-anchor-id": anchorId })}
     >
-      {origin || originLabel ? (
+      {!imInboundDisplay && (origin || originLabel) ? (
         <span className="run-log-user-prompt-origin">
           {origin ? <Clock3 size={12} aria-hidden /> : null}
           {originLabel ?? i18n.t("scheduling.messageOrigin")}
@@ -7006,6 +7025,36 @@ function UserPromptBlock({
           notification={multiAgentsHostNotification}
           prompt={text}
         />
+      ) : imInboundDisplay ? (
+        (() => {
+          const strippedStatus = originLabel
+            ?.replace(/^来自飞书(?:\s*·\s*)?/, "")
+            .trim();
+          return (
+            <FeishuInboundMessageCard
+              display={imInboundDisplay}
+              {...(strippedStatus ? { statusLabel: strippedStatus } : {})}
+              {...(images.length > 0
+                ? {
+                    imagesSlot: (
+                      <div className="run-log-user-prompt-images">
+                        {images.map((image, index) => (
+                          <UserPromptImage
+                            key={image.id}
+                            image={image}
+                            index={index}
+                            contextKey={imageContextKey}
+                            onOpen={(loaded, alt, label) => setLightboxImage({ image: loaded, alt, label })}
+                          />
+                        ))}
+                      </div>
+                    ),
+                  }
+                : {})}
+              renderBody={(body) => <MarkdownContent text={body} userPrompt />}
+            />
+          );
+        })()
       ) : (
         <div className={contentClassName}>
           <div className="run-log-user-prompt-bubble">

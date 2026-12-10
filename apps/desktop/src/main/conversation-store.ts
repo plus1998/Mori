@@ -1,5 +1,6 @@
 import type { ThreadWorkLocation, ThreadWorktreeRecord } from "../shared/thread-worktree";
 import { PlanExecutionStore, planReferenceId } from "./plan-execution-store";
+import { buildFtsIndexedText, buildFtsMatchQuery } from "./operator-fts-tokenizer";
 import type { PlanExecutionLink, PlanReferenceSnapshot } from "../shared/plan-execution";
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
@@ -756,6 +757,242 @@ export class ConversationStore {
 
   getConversationStorageMode(): ConversationV2StorageMode {
     return this.storageMode;
+  }
+
+  private conversationFtsInitialized = false;
+
+  private ensureConversationHistoryFtsTables(): void {
+    if (this.conversationFtsInitialized) return;
+    this.v2.initialize();
+    this.db.exec(`
+      CREATE VIRTUAL TABLE IF NOT EXISTS conversation_messages_v2_fts USING fts5(
+        message_id UNINDEXED,
+        conversation_id UNINDEXED,
+        search_tokens,
+        tokenize = 'unicode61'
+      );
+      CREATE TABLE IF NOT EXISTS conversation_fts_sync_state (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+    `);
+    this.conversationFtsInitialized = true;
+  }
+
+  /**
+   * Incrementally indexes Conversation V2 user/assistant messages into SQLite FTS5
+   * (using the zero-dependency zh-CN Intl.Segmenter + CJK bigram/trigram tokenizer)
+   * without touching the Conversation V2 event log or hash chain.
+   */
+  syncConversationHistoryFts(): { indexedCount: number; deletedCount: number } {
+    this.ensureConversationHistoryFtsTables();
+    const stateRow = this.db
+      .prepare("SELECT value FROM conversation_fts_sync_state WHERE key = 'last_version_seq'")
+      .get() as { value: string } | undefined;
+    const lastSeq = stateRow ? Number(stateRow.value) || 0 : 0;
+
+    const changedRows = this.db
+      .prepare(
+        `SELECT m.message_id, m.conversation_id, m.body, m.is_deleted, m.version_seq,
+                COALESCE(t.title, '') AS thread_title
+         FROM conversation_messages_v2 m
+         LEFT JOIN threads t ON t.id = m.conversation_id
+         WHERE m.version_seq > ?
+           AND m.role IN ('user', 'assistant')
+           AND m.channel IN ('answer', 'commentary')
+         ORDER BY m.version_seq ASC`,
+      )
+      .all(lastSeq) as Array<{
+      message_id: string;
+      conversation_id: string;
+      body: string;
+      is_deleted: number;
+      version_seq: number;
+      thread_title: string;
+    }>;
+
+    // Also prune orphan FTS entries whose parent thread was deleted
+    const orphanCountRow = this.db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM conversation_messages_v2_fts f
+         WHERE NOT EXISTS (
+           SELECT 1 FROM conversation_messages_v2 m
+           JOIN threads t ON t.id = m.conversation_id
+           WHERE m.message_id = f.message_id AND m.is_deleted = 0
+         )`,
+      )
+      .get() as { cnt: number };
+    const hasOrphans = Number(orphanCountRow.cnt) > 0;
+
+    if (changedRows.length === 0 && !hasOrphans) {
+      return { indexedCount: 0, deletedCount: 0 };
+    }
+
+    let indexedCount = 0;
+    let deletedCount = 0;
+    let maxSeq = lastSeq;
+
+    const deleteFts = this.db.prepare(
+      "DELETE FROM conversation_messages_v2_fts WHERE message_id = ?",
+    );
+    const insertFts = this.db.prepare(
+      "INSERT INTO conversation_messages_v2_fts(message_id, conversation_id, search_tokens) VALUES (?, ?, ?)",
+    );
+
+    this.db.exec("BEGIN");
+    try {
+      if (hasOrphans) {
+        const info = this.db
+          .prepare(
+            `DELETE FROM conversation_messages_v2_fts
+             WHERE NOT EXISTS (
+               SELECT 1 FROM conversation_messages_v2 m
+               JOIN threads t ON t.id = m.conversation_id
+               WHERE m.message_id = conversation_messages_v2_fts.message_id AND m.is_deleted = 0
+             )`,
+          )
+          .run();
+        deletedCount += Number(info.changes ?? 0);
+      }
+
+      for (const row of changedRows) {
+        if (row.version_seq > maxSeq) maxSeq = row.version_seq;
+        deleteFts.run(row.message_id);
+        const body = row.body.trim();
+        if (row.is_deleted === 1 || !body) {
+          deletedCount += 1;
+          continue;
+        }
+        const tokens = buildFtsIndexedText(`${row.thread_title} ${body.slice(0, 6000)}`);
+        if (!tokens) continue;
+        insertFts.run(row.message_id, row.conversation_id, tokens);
+        indexedCount += 1;
+      }
+
+      if (maxSeq !== lastSeq) {
+        this.db
+          .prepare(
+            `INSERT INTO conversation_fts_sync_state(key, value) VALUES ('last_version_seq', ?)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+          )
+          .run(String(maxSeq));
+      }
+      this.db.exec("COMMIT");
+    } catch (error) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        // ignore rollback error
+      }
+      throw error;
+    }
+
+    return { indexedCount, deletedCount };
+  }
+
+  /**
+   * BM25 full-text search across ALL Conversation V2 threads with SQL-level workspace authorization.
+   */
+  searchConversationHistoryFts(input: {
+    query: string;
+    allowedProjects?: readonly string[];
+    projectPath?: string;
+    limit?: number;
+  }): Array<{
+    conversationId: string;
+    title: string;
+    snippet: string;
+    workspacePath: string;
+    occurredAt?: string;
+    role: string;
+  }> {
+    const matchExpr = buildFtsMatchQuery(input.query, "or");
+    if (!matchExpr) return [];
+
+    if (input.allowedProjects && input.allowedProjects.length === 0) {
+      return [];
+    }
+    const projectFilter = input.projectPath?.trim() || undefined;
+    if (projectFilter && input.allowedProjects && !input.allowedProjects.includes(projectFilter)) {
+      return [];
+    }
+
+    this.syncConversationHistoryFts();
+
+    const limit = Math.max(1, Math.min(30, input.limit ?? 8));
+    const where: string[] = [
+      "conversation_messages_v2_fts MATCH ?",
+      "m.is_deleted = 0",
+      "m.role IN ('user', 'assistant')",
+      "m.channel IN ('answer', 'commentary')",
+    ];
+    const params: Array<string | number> = [matchExpr];
+
+    if (projectFilter) {
+      where.push("t.workspace_path = ?");
+      params.push(projectFilter);
+    } else if (input.allowedProjects) {
+      const placeholders = input.allowedProjects.map(() => "?").join(", ");
+      where.push(`t.workspace_path IN (${placeholders})`);
+      params.push(...input.allowedProjects);
+    }
+    params.push(limit * 4);
+
+    const rows = this.db
+      .prepare(
+        `SELECT m.conversation_id, m.role, m.body, m.occurred_at,
+                t.title, t.workspace_path
+         FROM conversation_messages_v2_fts f
+         JOIN conversation_messages_v2 m ON m.message_id = f.message_id
+         JOIN threads t ON t.id = m.conversation_id
+         WHERE ${where.join(" AND ")}
+         ORDER BY bm25(conversation_messages_v2_fts), m.created_seq DESC
+         LIMIT ?`,
+      )
+      .all(...params) as Array<{
+      conversation_id: string;
+      role: string;
+      body: string;
+      occurred_at: string | null;
+      title: string;
+      workspace_path: string;
+    }>;
+
+    const seenThreads = new Set<string>();
+    const results: Array<{
+      conversationId: string;
+      title: string;
+      snippet: string;
+      workspacePath: string;
+      occurredAt?: string;
+      role: string;
+    }> = [];
+
+    const firstKeyword = input.query.trim().split(/\s+/)[0]?.toLowerCase() ?? "";
+    for (const row of rows) {
+      if (seenThreads.has(row.conversation_id)) continue;
+      seenThreads.add(row.conversation_id);
+      const cleanBody = row.body.replace(/\s+/g, " ").trim();
+      let snippet = cleanBody.slice(0, 240);
+      if (firstKeyword && cleanBody.length > 240) {
+        const idx = cleanBody.toLowerCase().indexOf(firstKeyword);
+        if (idx > 60) {
+          const start = Math.max(0, idx - 60);
+          snippet = `${start > 0 ? "…" : ""}${cleanBody.slice(start, start + 240)}`;
+        }
+      }
+      results.push({
+        conversationId: row.conversation_id,
+        title: row.title,
+        snippet,
+        workspacePath: row.workspace_path,
+        ...(row.occurred_at ? { occurredAt: row.occurred_at } : {}),
+        role: row.role,
+      });
+      if (results.length >= limit) break;
+    }
+
+    return results;
   }
 
   /**
