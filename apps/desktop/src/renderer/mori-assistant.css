@@ -2495,3 +2495,17 @@
   color: var(--text-secondary);
   font-size: 11px;
 }
+
+/* Mori Operator — Beta marker on the workspace nav entry. */
+.workspace-mori-beta {
+  flex: none;
+  padding: 0 5px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  color: var(--text-muted);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  line-height: 14px;
+  text-transform: uppercase;
+}

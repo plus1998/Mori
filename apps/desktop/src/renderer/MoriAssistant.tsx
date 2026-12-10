@@ -1,6 +1,7 @@
 import {
   ArrowDown,
   ArrowLeft,
+  Bot,
   ArrowUp,
   BookOpen,
   Check,
@@ -20,7 +21,6 @@ import {
   Monitor,
   Palette,
   Plus,
-  Radio,
   Search,
   Send,
   Settings,
@@ -2539,8 +2539,15 @@ export function MoriAssistantPanel({
               aria-current={operatorConsoleOpen ? "page" : undefined}
               onClick={() => setOperatorConsoleOpen((open) => !open)}
             >
-              <Radio size={ICON_SIZE.md} strokeWidth={ICON_STROKE} aria-hidden />
-              {operatorConsoleOpen ? "返回 Mori 对话" : "工作伙伴"}
+              <Bot size={ICON_SIZE.md} strokeWidth={ICON_STROKE} aria-hidden />
+              {operatorConsoleOpen ? (
+                "返回 Mori 对话"
+              ) : (
+                <>
+                  <span>工作伙伴</span>
+                  <span className="workspace-mori-beta">Beta</span>
+                </>
+              )}
             </button>
             <WorkspacePanelSection
               id="mori-conversation-history"
@@ -2666,7 +2673,7 @@ export function MoriAssistantPanel({
                   type="button"
                   onClick={() => setOperatorConsoleOpen((open) => !open)}
                 >
-                  <Radio size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} aria-hidden />
+                  <Bot size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} aria-hidden />
                   <span>{operatorConsoleOpen ? "返回对话" : "工作伙伴"}</span>
                 </SettingsButton>
                 {cardsControl}

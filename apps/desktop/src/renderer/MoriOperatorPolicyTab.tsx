@@ -95,7 +95,7 @@ export function TriageRunWhiteboxCard({ run }: { run: TriageRunRecord }) {
   return (
     <div
       style={{
-        padding: 12,
+        padding: 16,
         borderRadius: 10,
         border: "1px solid var(--border-subtle, rgba(128,128,128,0.22))",
         display: "flex",
@@ -483,11 +483,11 @@ export function MoriOperatorPolicyTab({
   };
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
       {/* Action Header */}
       <div
         style={{
-          padding: 12,
+          padding: 16,
           borderRadius: 10,
           border: "1px solid var(--border-subtle, rgba(128,128,128,0.22))",
           display: "flex",
@@ -558,7 +558,7 @@ export function MoriOperatorPolicyTab({
 
         {/* Gate 1 Model Selector */}
         <div style={{ display: "grid", gridTemplateColumns: "1.4fr 1fr", gap: 10 }}>
-          <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
+          <label style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 12 }}>
             <strong>第一关分诊模型（启用自动处理模式前必填）</strong>
             <SettingsSelect value={selectedModelKey} onChange={(e) => handleModelSelect(e.target.value)}>
               <option value="">-- 未选择（仅允许观察模式） --</option>
@@ -594,7 +594,7 @@ export function MoriOperatorPolicyTab({
             ) : null}
           </label>
 
-          <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
+          <label style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 12 }}>
             <strong>本次变更备注（用于版本历史与回滚）</strong>
             <SettingsInput
               value={changeNote}
@@ -632,7 +632,7 @@ export function MoriOperatorPolicyTab({
             >
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 6 }}>
                 <strong style={{ fontSize: 13 }}>
-                  任务 Agent 全局默认派发预设（同时生效于 IM 自动派发与 Mori `mori_start_task`）
+                  任务 Agent 全局默认派发预设
                 </strong>
                 <span className="mori-muted" style={{ fontSize: 11 }}>
                   单个项目可在「项目与描述」Tab 单独覆盖
@@ -645,7 +645,7 @@ export function MoriOperatorPolicyTab({
                   gap: 10,
                 }}
               >
-                <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
+                <label style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 12 }}>
                   <span>默认 Harness</span>
                   <SettingsSelect
                     value={dd.coreKind}
@@ -667,7 +667,7 @@ export function MoriOperatorPolicyTab({
                   </SettingsSelect>
                 </label>
 
-                <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
+                <label style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 12 }}>
                   <span>默认执行权限</span>
                   <SettingsSelect
                     value={dd.bashReviewMode}
@@ -686,7 +686,7 @@ export function MoriOperatorPolicyTab({
                 </label>
 
                 {dd.coreKind !== "acp" ? (
-                  <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
+                  <label style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 12 }}>
                     <span>默认服务商 + 模型</span>
                     <SettingsSelect
                       value={selectedModelValue}
@@ -720,7 +720,7 @@ export function MoriOperatorPolicyTab({
                     </SettingsSelect>
                   </label>
                 ) : (
-                  <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
+                  <label style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 12 }}>
                     <span>ACP 模型 ID（可选，留空用账号默认）</span>
                     <SettingsInput
                       value={dd.modelId ?? ""}
@@ -740,7 +740,7 @@ export function MoriOperatorPolicyTab({
                 )}
 
                 {dd.coreKind === "codex" ? (
-                  <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
+                  <label style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 12 }}>
                     <span>Codex ChatGPT 账号（可选）</span>
                     <SettingsSelect
                       value={dd.accountId ?? ""}
@@ -766,7 +766,7 @@ export function MoriOperatorPolicyTab({
                 ) : null}
 
                 {dd.coreKind === "acp" ? (
-                  <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
+                  <label style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 12 }}>
                     <span>ACP 账号（Antigravity / Cursor）</span>
                     <SettingsSelect
                       value={selectedAcpAccountValue}
@@ -835,10 +835,360 @@ export function MoriOperatorPolicyTab({
         ) : null}
       </div>
 
+      {/* Prompt / SystemOne Criteria Editor */}
+      <div
+        style={{
+          padding: 16,
+          borderRadius: 10,
+          border: "1px solid var(--border-subtle, rgba(128,128,128,0.22))",
+          display: "flex",
+          flexDirection: "column",
+          gap: 10,
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+          <strong style={{ fontSize: 13 }}>第一关判别提示词与准则编辑</strong>
+          <div style={{ display: "flex", gap: 6 }}>
+            <SettingsButton
+              type="button"
+              variant={promptSection === "llm" ? "primary" : "ghost"}
+              onClick={() => setPromptSection("llm")}
+            >
+              LLM 提示词模板
+            </SettingsButton>
+            <SettingsButton
+              type="button"
+              variant={promptSection === "system_one" ? "primary" : "ghost"}
+              onClick={() => setPromptSection("system_one")}
+            >
+              SystemOne (Jev) 判别准则
+            </SettingsButton>
+          </div>
+        </div>
+
+        {promptSection === "llm" ? (
+          <div style={{ display: "flex", flexDirection: "column", gap: 10, fontSize: 12 }}>
+            <label style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              <span>System Prompt 模板（必须包含 <code>{"{{rules}}"}</code> 占位符）</span>
+              <SettingsTextarea
+                rows={5}
+                value={bundle.llmPrompt.systemTemplate}
+                onChange={(e) =>
+                  mutateBundle((d) => {
+                    d.llmPrompt.systemTemplate = e.target.value;
+                  })
+                }
+              />
+            </label>
+            <label style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              <span>User Prompt 模板（必须包含 <code>{"{{state_json}}"}</code> 占位符）</span>
+              <SettingsTextarea
+                rows={3}
+                value={bundle.llmPrompt.userTemplate}
+                onChange={(e) =>
+                  mutateBundle((d) => {
+                    d.llmPrompt.userTemplate = e.target.value;
+                  })
+                }
+              />
+            </label>
+            <label style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              <span>额外补充规则（注入到 <code>{"{{rules}}"}</code> 位置，随时热调）</span>
+              <SettingsTextarea
+                rows={3}
+                value={bundle.llmPrompt.extraRules}
+                placeholder="例如：当客户提到账单导出异常时，优先路由到 billing-service 项目。"
+                onChange={(e) =>
+                  mutateBundle((d) => {
+                    d.llmPrompt.extraRules = e.target.value;
+                  })
+                }
+              />
+            </label>
+          </div>
+        ) : (
+          <div style={{ display: "flex", flexDirection: "column", gap: 10, fontSize: 12 }}>
+            <label style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              <strong>1. workScope 问题指令</strong>
+              <SettingsInput
+                value={bundle.systemOneQuestions.workScope.instructions}
+                onChange={(e) =>
+                  mutateBundle((d) => {
+                    d.systemOneQuestions.workScope.instructions = e.target.value;
+                  })
+                }
+              />
+            </label>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+              {TRIAGE_WORK_SCOPES.map((scope) => (
+                <label key={scope} style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                  <span>{SCOPE_LABELS[scope]}</span>
+                  <SettingsTextarea
+                    rows={2}
+                    value={bundle.systemOneQuestions.workScope.criteria[scope]}
+                    onChange={(e) =>
+                      mutateBundle((d) => {
+                        d.systemOneQuestions.workScope.criteria[scope] = e.target.value;
+                      })
+                    }
+                  />
+                </label>
+              ))}
+            </div>
+
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+              <label style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                <strong>2. targetProject 指令</strong>
+                <SettingsInput
+                  value={bundle.systemOneQuestions.targetProject.instructions}
+                  onChange={(e) =>
+                    mutateBundle((d) => {
+                      d.systemOneQuestions.targetProject.instructions = e.target.value;
+                    })
+                  }
+                />
+              </label>
+              <label style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                <strong>3. targetThread 指令</strong>
+                <SettingsInput
+                  value={bundle.systemOneQuestions.targetThread.instructions}
+                  onChange={(e) =>
+                    mutateBundle((d) => {
+                      d.systemOneQuestions.targetThread.instructions = e.target.value;
+                    })
+                  }
+                />
+              </label>
+            </div>
+
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8 }}>
+              <label style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                <span>Noul: localKnowledgeSufficient</span>
+                <SettingsTextarea
+                  rows={2}
+                  value={bundle.systemOneQuestions.localKnowledgeSufficient.instructions}
+                  onChange={(e) =>
+                    mutateBundle((d) => {
+                      d.systemOneQuestions.localKnowledgeSufficient.instructions = e.target.value;
+                    })
+                  }
+                />
+              </label>
+              <label style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                <span>Noul: needsClarification</span>
+                <SettingsTextarea
+                  rows={2}
+                  value={bundle.systemOneQuestions.needsClarification.instructions}
+                  onChange={(e) =>
+                    mutateBundle((d) => {
+                      d.systemOneQuestions.needsClarification.instructions = e.target.value;
+                    })
+                  }
+                />
+              </label>
+              <label style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                <span>Noul: injectionRisk</span>
+                <SettingsTextarea
+                  rows={2}
+                  value={bundle.systemOneQuestions.injectionRisk.instructions}
+                  onChange={(e) =>
+                    mutateBundle((d) => {
+                      d.systemOneQuestions.injectionRisk.instructions = e.target.value;
+                    })
+                  }
+                />
+              </label>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Thresholds & Flow Control */}
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+        <div
+          style={{
+            padding: 16,
+            borderRadius: 10,
+            border: "1px solid var(--border-subtle, rgba(128,128,128,0.22))",
+            display: "flex",
+            flexDirection: "column",
+            gap: 8,
+            fontSize: 12,
+          }}
+        >
+          <strong style={{ fontSize: 13 }}>置信度阈值（0 ~ 1）</strong>
+          {(
+            [
+              ["directAnswerMinConfidence", "本地知识直答最低置信度"],
+              ["projectRouteMinConfidence", "项目路由最低置信度"],
+              ["fastDispatchMinConfidence", "主人高置信直发短路阈值"],
+              ["clarificationThreshold", "触发追问澄清阈值"],
+              ["injectionBlockThreshold", "提示词注入阻断阈值"],
+            ] as const
+          ).map(([key, label]) => (
+            <label key={key} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+              <span>{label}</span>
+              <SettingsInput
+                type="number"
+                step="0.05"
+                min="0"
+                max="1"
+                style={{ width: 96 }}
+                value={bundle.thresholds[key]}
+                onChange={(e) =>
+                  mutateBundle((d) => {
+                    d.thresholds[key] = Number(e.target.value);
+                  })
+                }
+              />
+            </label>
+          ))}
+        </div>
+
+        <div
+          style={{
+            padding: 16,
+            borderRadius: 10,
+            border: "1px solid var(--border-subtle, rgba(128,128,128,0.22))",
+            display: "flex",
+            flexDirection: "column",
+            gap: 8,
+            fontSize: 12,
+          }}
+        >
+          <strong style={{ fontSize: 13 }}>并发、防抖与限流参数</strong>
+          {(
+            [
+              ["debounceWindowMs", "连发防抖窗口 (ms)"],
+              ["debounceMaxWaitMs", "防抖最大等待 (ms)"],
+              ["maxTriageConcurrency", "分诊最大并发（含主人预留槽）"],
+              ["maxRunningAgents", "最大并发工作 Agent 数"],
+              ["nonOwnerRpmLimit", "非主人每分钟消息上限 (RPM)"],
+              ["sleepBacklogThresholdMinutes", "休眠积压保护阈值 (分钟)"],
+            ] as const
+          ).map(([key, label]) => (
+            <label key={key} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+              <span>{label}</span>
+              <SettingsInput
+                type="number"
+                step="1"
+                style={{ width: 96 }}
+                value={bundle.flowControl[key]}
+                onChange={(e) =>
+                  mutateBundle((d) => {
+                    d.flowControl[key] = Number(e.target.value);
+                  })
+                }
+              />
+            </label>
+          ))}
+        </div>
+      </div>
+
+      {/* Operator Tone & Review Defaults */}
+      <div
+        style={{
+          padding: 16,
+          borderRadius: 10,
+          border: "1px solid var(--border-subtle, rgba(128,128,128,0.22))",
+          display: "flex",
+          flexDirection: "column",
+          gap: 8,
+          fontSize: 12,
+        }}
+      >
+        <strong style={{ fontSize: 13 }}>接线员语气与出站复核默认值</strong>
+        <label style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+          <span>面向主人汇报风格</span>
+          <SettingsTextarea
+            rows={2}
+            value={bundle.operatorGuidance.ownerToneInstructions}
+            onChange={(e) =>
+              mutateBundle((d) => {
+                d.operatorGuidance.ownerToneInstructions = e.target.value;
+              })
+            }
+          />
+        </label>
+        <label style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+          <span>面向外部协作者接待风格</span>
+          <SettingsTextarea
+            rows={2}
+            value={bundle.operatorGuidance.externalToneInstructions}
+            onChange={(e) =>
+              mutateBundle((d) => {
+                d.operatorGuidance.externalToneInstructions = e.target.value;
+              })
+            }
+          />
+        </label>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+          <span>外部结果交付默认需主人先审草稿</span>
+          <Switch
+            checked={bundle.operatorGuidance.defaultRequireReplyReviewForDelivery}
+            onCheckedChange={(checked) =>
+              mutateBundle((d) => {
+                d.operatorGuidance.defaultRequireReplyReviewForDelivery = checked;
+              })
+            }
+          />
+        </div>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+          <span>外部群聊公开发言默认需主人先审草稿</span>
+          <Switch
+            checked={bundle.operatorGuidance.defaultRequireReplyReviewForGroup}
+            onCheckedChange={(checked) =>
+              mutateBundle((d) => {
+                d.operatorGuidance.defaultRequireReplyReviewForGroup = checked;
+              })
+            }
+          />
+        </div>
+      </div>
+
+      {/* Version History & Rollback */}
+      <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+        <strong style={{ fontSize: 13 }}>历史策略版本（支持一键回滚）</strong>
+        {snapshot.policy.revisions.map((rev) => (
+          <div
+            key={rev.revision}
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              padding: "8px 10px",
+              borderRadius: 8,
+              border: "1px solid var(--border-subtle, rgba(128,128,128,0.18))",
+              fontSize: 12,
+            }}
+          >
+            <div>
+              <strong>v{rev.revision}</strong> · <span>{rev.status}</span>
+              {rev.changeNote ? <span className="mori-muted"> — {rev.changeNote}</span> : null}
+              <small className="mori-muted" style={{ marginLeft: 8 }}>
+                {new Date(rev.createdAt).toLocaleString("zh-CN")}
+              </small>
+            </div>
+            {rev.revision !== snapshot.policy.published.revision ? (
+              <SettingsButton
+                variant="secondary"
+                type="button"
+                disabled={rollingBackRev === rev.revision}
+                onClick={() => void handleRollback(rev.revision)}
+              >
+                <RotateCcw size={13} />
+                <span>回滚到此版本</span>
+              </SettingsButton>
+            ) : (
+              <small style={{ color: "#16a34a", fontWeight: 600 }}>当前生效</small>
+            )}
+          </div>
+        ))}
+      </div>
       {/* Dry-Run & Replay Diff Lab */}
       <div
         style={{
-          padding: 12,
+          padding: 16,
           borderRadius: 10,
           border: "1px solid var(--border-subtle, rgba(128,128,128,0.22))",
           display: "flex",
@@ -950,356 +1300,6 @@ export function MoriOperatorPolicyTab({
         ) : null}
       </div>
 
-      {/* Prompt / SystemOne Criteria Editor */}
-      <div
-        style={{
-          padding: 12,
-          borderRadius: 10,
-          border: "1px solid var(--border-subtle, rgba(128,128,128,0.22))",
-          display: "flex",
-          flexDirection: "column",
-          gap: 10,
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-          <strong style={{ fontSize: 13 }}>第一关判别提示词与准则编辑</strong>
-          <div style={{ display: "flex", gap: 6 }}>
-            <SettingsButton
-              type="button"
-              variant={promptSection === "llm" ? "primary" : "ghost"}
-              onClick={() => setPromptSection("llm")}
-            >
-              LLM 提示词模板
-            </SettingsButton>
-            <SettingsButton
-              type="button"
-              variant={promptSection === "system_one" ? "primary" : "ghost"}
-              onClick={() => setPromptSection("system_one")}
-            >
-              SystemOne (Jev) 判别准则
-            </SettingsButton>
-          </div>
-        </div>
-
-        {promptSection === "llm" ? (
-          <div style={{ display: "flex", flexDirection: "column", gap: 10, fontSize: 12 }}>
-            <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-              <span>System Prompt 模板（必须包含 <code>{"{{rules}}"}</code> 占位符）</span>
-              <SettingsTextarea
-                rows={5}
-                value={bundle.llmPrompt.systemTemplate}
-                onChange={(e) =>
-                  mutateBundle((d) => {
-                    d.llmPrompt.systemTemplate = e.target.value;
-                  })
-                }
-              />
-            </label>
-            <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-              <span>User Prompt 模板（必须包含 <code>{"{{state_json}}"}</code> 占位符）</span>
-              <SettingsTextarea
-                rows={3}
-                value={bundle.llmPrompt.userTemplate}
-                onChange={(e) =>
-                  mutateBundle((d) => {
-                    d.llmPrompt.userTemplate = e.target.value;
-                  })
-                }
-              />
-            </label>
-            <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-              <span>额外补充规则（注入到 <code>{"{{rules}}"}</code> 位置，随时热调）</span>
-              <SettingsTextarea
-                rows={3}
-                value={bundle.llmPrompt.extraRules}
-                placeholder="例如：当客户提到账单导出异常时，优先路由到 billing-service 项目。"
-                onChange={(e) =>
-                  mutateBundle((d) => {
-                    d.llmPrompt.extraRules = e.target.value;
-                  })
-                }
-              />
-            </label>
-          </div>
-        ) : (
-          <div style={{ display: "flex", flexDirection: "column", gap: 10, fontSize: 12 }}>
-            <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-              <strong>1. workScope 问题指令</strong>
-              <SettingsInput
-                value={bundle.systemOneQuestions.workScope.instructions}
-                onChange={(e) =>
-                  mutateBundle((d) => {
-                    d.systemOneQuestions.workScope.instructions = e.target.value;
-                  })
-                }
-              />
-            </label>
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-              {TRIAGE_WORK_SCOPES.map((scope) => (
-                <label key={scope} style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                  <span>{SCOPE_LABELS[scope]}</span>
-                  <SettingsTextarea
-                    rows={2}
-                    value={bundle.systemOneQuestions.workScope.criteria[scope]}
-                    onChange={(e) =>
-                      mutateBundle((d) => {
-                        d.systemOneQuestions.workScope.criteria[scope] = e.target.value;
-                      })
-                    }
-                  />
-                </label>
-              ))}
-            </div>
-
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-              <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                <strong>2. targetProject 指令</strong>
-                <SettingsInput
-                  value={bundle.systemOneQuestions.targetProject.instructions}
-                  onChange={(e) =>
-                    mutateBundle((d) => {
-                      d.systemOneQuestions.targetProject.instructions = e.target.value;
-                    })
-                  }
-                />
-              </label>
-              <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                <strong>3. targetThread 指令</strong>
-                <SettingsInput
-                  value={bundle.systemOneQuestions.targetThread.instructions}
-                  onChange={(e) =>
-                    mutateBundle((d) => {
-                      d.systemOneQuestions.targetThread.instructions = e.target.value;
-                    })
-                  }
-                />
-              </label>
-            </div>
-
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8 }}>
-              <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                <span>Noul: localKnowledgeSufficient</span>
-                <SettingsTextarea
-                  rows={2}
-                  value={bundle.systemOneQuestions.localKnowledgeSufficient.instructions}
-                  onChange={(e) =>
-                    mutateBundle((d) => {
-                      d.systemOneQuestions.localKnowledgeSufficient.instructions = e.target.value;
-                    })
-                  }
-                />
-              </label>
-              <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                <span>Noul: needsClarification</span>
-                <SettingsTextarea
-                  rows={2}
-                  value={bundle.systemOneQuestions.needsClarification.instructions}
-                  onChange={(e) =>
-                    mutateBundle((d) => {
-                      d.systemOneQuestions.needsClarification.instructions = e.target.value;
-                    })
-                  }
-                />
-              </label>
-              <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                <span>Noul: injectionRisk</span>
-                <SettingsTextarea
-                  rows={2}
-                  value={bundle.systemOneQuestions.injectionRisk.instructions}
-                  onChange={(e) =>
-                    mutateBundle((d) => {
-                      d.systemOneQuestions.injectionRisk.instructions = e.target.value;
-                    })
-                  }
-                />
-              </label>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* Thresholds & Flow Control */}
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
-        <div
-          style={{
-            padding: 12,
-            borderRadius: 10,
-            border: "1px solid var(--border-subtle, rgba(128,128,128,0.22))",
-            display: "flex",
-            flexDirection: "column",
-            gap: 8,
-            fontSize: 12,
-          }}
-        >
-          <strong style={{ fontSize: 13 }}>置信度阈值（0 ~ 1）</strong>
-          {(
-            [
-              ["directAnswerMinConfidence", "本地知识直答最低置信度"],
-              ["projectRouteMinConfidence", "项目路由最低置信度"],
-              ["fastDispatchMinConfidence", "主人高置信直发短路阈值"],
-              ["clarificationThreshold", "触发追问澄清阈值"],
-              ["injectionBlockThreshold", "提示词注入阻断阈值"],
-            ] as const
-          ).map(([key, label]) => (
-            <label key={key} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-              <span>{label}</span>
-              <SettingsInput
-                type="number"
-                step="0.05"
-                min="0"
-                max="1"
-                style={{ width: 96 }}
-                value={bundle.thresholds[key]}
-                onChange={(e) =>
-                  mutateBundle((d) => {
-                    d.thresholds[key] = Number(e.target.value);
-                  })
-                }
-              />
-            </label>
-          ))}
-        </div>
-
-        <div
-          style={{
-            padding: 12,
-            borderRadius: 10,
-            border: "1px solid var(--border-subtle, rgba(128,128,128,0.22))",
-            display: "flex",
-            flexDirection: "column",
-            gap: 8,
-            fontSize: 12,
-          }}
-        >
-          <strong style={{ fontSize: 13 }}>并发、防抖与限流参数</strong>
-          {(
-            [
-              ["debounceWindowMs", "连发防抖窗口 (ms)"],
-              ["debounceMaxWaitMs", "防抖最大等待 (ms)"],
-              ["maxTriageConcurrency", "分诊最大并发（含主人预留槽）"],
-              ["maxRunningAgents", "最大并发工作 Agent 数"],
-              ["nonOwnerRpmLimit", "非主人每分钟消息上限 (RPM)"],
-              ["sleepBacklogThresholdMinutes", "休眠积压保护阈值 (分钟)"],
-            ] as const
-          ).map(([key, label]) => (
-            <label key={key} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-              <span>{label}</span>
-              <SettingsInput
-                type="number"
-                step="1"
-                style={{ width: 96 }}
-                value={bundle.flowControl[key]}
-                onChange={(e) =>
-                  mutateBundle((d) => {
-                    d.flowControl[key] = Number(e.target.value);
-                  })
-                }
-              />
-            </label>
-          ))}
-        </div>
-      </div>
-
-      {/* Operator Tone & Review Defaults */}
-      <div
-        style={{
-          padding: 12,
-          borderRadius: 10,
-          border: "1px solid var(--border-subtle, rgba(128,128,128,0.22))",
-          display: "flex",
-          flexDirection: "column",
-          gap: 8,
-          fontSize: 12,
-        }}
-      >
-        <strong style={{ fontSize: 13 }}>接线员语气与出站复核默认值</strong>
-        <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-          <span>面向主人汇报风格</span>
-          <SettingsTextarea
-            rows={2}
-            value={bundle.operatorGuidance.ownerToneInstructions}
-            onChange={(e) =>
-              mutateBundle((d) => {
-                d.operatorGuidance.ownerToneInstructions = e.target.value;
-              })
-            }
-          />
-        </label>
-        <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-          <span>面向外部协作者接待风格</span>
-          <SettingsTextarea
-            rows={2}
-            value={bundle.operatorGuidance.externalToneInstructions}
-            onChange={(e) =>
-              mutateBundle((d) => {
-                d.operatorGuidance.externalToneInstructions = e.target.value;
-              })
-            }
-          />
-        </label>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <span>外部结果交付默认需主人先审草稿</span>
-          <Switch
-            checked={bundle.operatorGuidance.defaultRequireReplyReviewForDelivery}
-            onCheckedChange={(checked) =>
-              mutateBundle((d) => {
-                d.operatorGuidance.defaultRequireReplyReviewForDelivery = checked;
-              })
-            }
-          />
-        </div>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <span>外部群聊公开发言默认需主人先审草稿</span>
-          <Switch
-            checked={bundle.operatorGuidance.defaultRequireReplyReviewForGroup}
-            onCheckedChange={(checked) =>
-              mutateBundle((d) => {
-                d.operatorGuidance.defaultRequireReplyReviewForGroup = checked;
-              })
-            }
-          />
-        </div>
-      </div>
-
-      {/* Version History & Rollback */}
-      <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-        <strong style={{ fontSize: 13 }}>历史策略版本（支持一键回滚）</strong>
-        {snapshot.policy.revisions.map((rev) => (
-          <div
-            key={rev.revision}
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              padding: "8px 10px",
-              borderRadius: 8,
-              border: "1px solid var(--border-subtle, rgba(128,128,128,0.18))",
-              fontSize: 12,
-            }}
-          >
-            <div>
-              <strong>v{rev.revision}</strong> · <span>{rev.status}</span>
-              {rev.changeNote ? <span className="mori-muted"> — {rev.changeNote}</span> : null}
-              <small className="mori-muted" style={{ marginLeft: 8 }}>
-                {new Date(rev.createdAt).toLocaleString("zh-CN")}
-              </small>
-            </div>
-            {rev.revision !== snapshot.policy.published.revision ? (
-              <SettingsButton
-                variant="secondary"
-                type="button"
-                disabled={rollingBackRev === rev.revision}
-                onClick={() => void handleRollback(rev.revision)}
-              >
-                <RotateCcw size={13} />
-                <span>回滚到此版本</span>
-              </SettingsButton>
-            ) : (
-              <small style={{ color: "#16a34a", fontWeight: 600 }}>当前生效</small>
-            )}
-          </div>
-        ))}
-      </div>
     </div>
   );
 }
