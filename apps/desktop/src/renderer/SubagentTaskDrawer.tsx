@@ -880,6 +880,7 @@ export function SubagentTaskDrawer({
       <header className="subagent-task-panel-topbar">
         <TaskPanelTabOrder
           openTabIds={openTabIds}
+          activeTab={activeTab}
           label={t("task.tabs")}
           dragEnabled={surfaceActive}
           onReorder={onReorderTabs}
@@ -1384,16 +1385,16 @@ export function SubagentTaskDrawer({
               </button>
             </span>
           ))}
-          <button
-            type="button"
-            className="subagent-task-panel-tab-add"
-            aria-label={t("browser.newTab")}
-            title={t("browser.newTab")}
-            onClick={onNewBrowserTab}
-          >
-            <Plus size={17} aria-hidden />
-          </button>
         </TaskPanelTabOrder>
+        <button
+          type="button"
+          className="subagent-task-panel-tab-add"
+          aria-label={t("browser.newTab")}
+          title={t("browser.newTab")}
+          onClick={onNewBrowserTab}
+        >
+          <Plus size={17} aria-hidden />
+        </button>
       </header>
 
       <div className="subagent-task-panel-body">

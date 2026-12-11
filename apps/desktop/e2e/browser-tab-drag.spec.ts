@@ -1,5 +1,36 @@
 import { expect, test } from "./fixtures/electron-app";
 
+test("overflowing task tabs scroll with a mouse wheel and keep the add button visible", async ({
+  ecoPage: page,
+}) => {
+  const panel = page.locator("#task-panel");
+  await page.getByRole("button", { name: /^(打开任务侧栏|Open task sidebar)$/u }).click();
+  const tabList = panel.getByRole("tablist");
+  const addTab = panel.getByRole("button", { name: /^(新标签页|New tab)$/u, exact: true });
+  const isOverflowing = () => tabList.evaluate(list => list.scrollWidth > list.clientWidth);
+
+  for (let i = 0; i < 24 && !(await isOverflowing()); i += 1) {
+    await addTab.click();
+  }
+  await expect.poll(isOverflowing).toBe(true);
+  await expect(addTab).toBeInViewport({ ratio: 1 });
+  await addTab.click();
+  await expect(tabList.getByRole("tab", { selected: true })).toBeInViewport({ ratio: 0.9 });
+
+  const scrollLeft = () => tabList.evaluate(list => list.scrollLeft);
+  const end = await scrollLeft();
+  const addButtonX = await addTab.evaluate(button => button.getBoundingClientRect().x);
+  await tabList.hover();
+  await page.mouse.wheel(0, -240);
+  await expect.poll(scrollLeft).toBeLessThan(end);
+  const afterScrollLeft = await scrollLeft();
+  await expect(addTab).toBeInViewport({ ratio: 1 });
+  expect(await addTab.evaluate(button => button.getBoundingClientRect().x)).toBe(addButtonX);
+
+  await page.mouse.wheel(0, 240);
+  await expect.poll(scrollLeft).toBeGreaterThan(afterScrollLeft);
+});
+
 test("new tabs reorder and stay docked while browser pages detach outside the window", async ({
   ecoPage: page,
   electronApp,
