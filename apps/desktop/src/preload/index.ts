@@ -245,6 +245,7 @@ import {
   type ListUpstreamModelsRequest,
   type ListUpstreamModelsResult,
   type MainAgentPromptResource,
+  type McpServerCheckProgress,
   type McpServerCheckResult,
   type McpServerConfigInput,
   type McpServerConfigView,
@@ -1308,8 +1309,18 @@ const api = {
   deleteMcpServer(serverId: string): Promise<{ ok: true }> {
     return ipcRenderer.invoke(IPC_CHANNELS.mcpServerDelete, serverId);
   },
-  checkMcpServer(server: McpServerConfigInput): Promise<McpServerCheckResult> {
-    return ipcRenderer.invoke(IPC_CHANNELS.mcpServerCheck, server);
+  checkMcpServer(server: McpServerConfigInput, checkId?: string): Promise<McpServerCheckResult> {
+    return ipcRenderer.invoke(IPC_CHANNELS.mcpServerCheck, server, checkId);
+  },
+  cancelMcpServerCheck(checkId: string): Promise<{ ok: true }> {
+    return ipcRenderer.invoke(IPC_CHANNELS.mcpServerCheckCancel, checkId);
+  },
+  onMcpServerCheckProgress(callback: (progress: McpServerCheckProgress) => void): () => void {
+    const listener = (_event: Electron.IpcRendererEvent, progress: McpServerCheckProgress) => {
+      callback(progress);
+    };
+    ipcRenderer.on(IPC_CHANNELS.mcpServerCheckProgress, listener);
+    return () => ipcRenderer.off(IPC_CHANNELS.mcpServerCheckProgress, listener);
   },
   listSkills(workspacePath?: string): Promise<SkillsListResult> {
     return ipcRenderer.invoke(IPC_CHANNELS.skillsList, workspacePath);

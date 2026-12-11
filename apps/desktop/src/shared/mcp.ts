@@ -57,8 +57,18 @@ export interface McpSettingsSnapshot {
   servers: McpServerConfigView[];
 }
 
+export type McpServerCheckPhase = "installing" | "handshaking" | "listing_tools";
+
+export interface McpServerCheckProgress {
+  checkId: string;
+  phase: McpServerCheckPhase;
+  detail?: string | undefined;
+  timeoutMs?: number | undefined;
+}
+
 export interface McpServerCheckResult {
   ok: boolean;
+  cancelled?: boolean;
   serverName: string;
   transport: McpTransport;
   checkedAt: string;

@@ -344,6 +344,8 @@ export const IPC_CHANNELS = {
   mcpServerSave: "mcp-server:save",
   mcpServerDelete: "mcp-server:delete",
   mcpServerCheck: "mcp-server:check",
+  mcpServerCheckCancel: "mcp-server:check-cancel",
+  mcpServerCheckProgress: "mcp-server:check-progress",
   skillsList: "skills:list",
   skillsLinkAgents: "skills:link-agents",
   skillsUninstall: "skills:uninstall",
@@ -786,6 +788,8 @@ export {
   isThreadPlanLiveEvent,
 } from "./event-center";
 export type {
+  McpServerCheckPhase,
+  McpServerCheckProgress,
   McpServerCheckResult,
   McpServerConfigInput,
   McpServerConfigView,

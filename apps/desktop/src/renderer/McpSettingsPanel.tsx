@@ -38,6 +38,8 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 import type {
+  McpServerCheckPhase,
+  McpServerCheckProgress,
   McpServerCheckResult,
   McpServerConfigInput,
   McpServerConfigView,
@@ -66,7 +68,9 @@ interface McpSettingsPanelProps {
   busy?: boolean | undefined;
   onSave: (input: McpServerConfigInput) => Promise<void>;
   onDelete: (serverId: string) => Promise<void>;
-  onCheck: (input: McpServerConfigInput) => Promise<McpServerCheckResult>;
+  onCheck: (input: McpServerConfigInput, checkId?: string) => Promise<McpServerCheckResult>;
+  onCancelCheck?: ((checkId: string) => Promise<void> | void) | undefined;
+  onCheckProgress?: ((callback: (progress: McpServerCheckProgress) => void) => () => void) | undefined;
 }
 
 const emptyForm: McpServerConfigInput = {
@@ -85,8 +89,14 @@ type McpPanelView = "list" | "edit";
 
 type McpEditorMode = "form" | "json";
 
-type McpCheckState =
-  | { status: "checking" }
+export type McpCheckState =
+  | {
+      status: "checking";
+      checkId: string;
+      phase?: McpServerCheckPhase | undefined;
+      detail?: string | undefined;
+      timeoutMs?: number | undefined;
+    }
   | { status: "ok"; result: McpServerCheckResult }
   | { status: "error"; result: McpServerCheckResult };
 
@@ -108,7 +118,15 @@ const IMPORT_JSON_PLACEHOLDER = `{
   }
 }`;
 
-export function McpSettingsPanel({ servers, busy, onSave, onDelete, onCheck }: McpSettingsPanelProps) {
+export function McpSettingsPanel({
+  servers,
+  busy,
+  onSave,
+  onDelete,
+  onCheck,
+  onCancelCheck,
+  onCheckProgress,
+}: McpSettingsPanelProps) {
   const { t } = useTranslation();
   const [view, setView] = useState<McpPanelView>("list");
   const [form, setForm] = useState<McpServerConfigInput>(emptyForm);
@@ -120,6 +138,45 @@ export function McpSettingsPanel({ servers, busy, onSave, onDelete, onCheck }: M
   const [mode, setMode] = useState<McpEditorMode>("form");
   const [jsonText, setJsonText] = useState("");
   const [importOpen, setImportOpen] = useState(false);
+  const activeCheckKeysRef = useRef<Map<string, string>>(new Map());
+  const checkSeqRef = useRef(0);
+
+  useEffect(() => {
+    if (!onCheckProgress) {
+      return;
+    }
+    return onCheckProgress((progress) => {
+      const key = activeCheckKeysRef.current.get(progress.checkId);
+      if (!key) {
+        return;
+      }
+      setCheckStates((current) => {
+        const existing = current[key];
+        if (!existing || existing.status !== "checking" || existing.checkId !== progress.checkId) {
+          return current;
+        }
+        return {
+          ...current,
+          [key]: {
+            status: "checking",
+            checkId: existing.checkId,
+            phase: progress.phase,
+            detail: progress.detail,
+            timeoutMs: progress.timeoutMs ?? existing.timeoutMs,
+          },
+        };
+      });
+    });
+  }, [onCheckProgress]);
+
+  useEffect(() => {
+    return () => {
+      for (const checkId of activeCheckKeysRef.current.keys()) {
+        void onCancelCheck?.(checkId);
+      }
+      activeCheckKeysRef.current.clear();
+    };
+  }, [onCancelCheck]);
 
   useEffect(() => {
     if (view !== "edit") {
@@ -152,6 +209,7 @@ export function McpSettingsPanel({ servers, busy, onSave, onDelete, onCheck }: M
   }
 
   function closeEditor() {
+    cancelCheckForKey(editorCheckKey);
     setError(undefined);
     setMode("form");
     setJsonText("");
@@ -337,16 +395,56 @@ export function McpSettingsPanel({ servers, busy, onSave, onDelete, onCheck }: M
     }
   }
 
+  function cancelCheckForKey(key: string) {
+    let cancelledCheckId: string | undefined;
+    for (const [checkId, mappedKey] of activeCheckKeysRef.current.entries()) {
+      if (mappedKey === key) {
+        cancelledCheckId = checkId;
+        activeCheckKeysRef.current.delete(checkId);
+      }
+    }
+    if (cancelledCheckId) {
+      void onCancelCheck?.(cancelledCheckId);
+    }
+    setCheckStates((current) => {
+      if (current[key]?.status !== "checking") {
+        return current;
+      }
+      const next = { ...current };
+      delete next[key];
+      return next;
+    });
+  }
+
   async function handleCheck(key: string, input: McpServerConfigInput) {
+    cancelCheckForKey(key);
     setError(undefined);
-    setCheckStates((current) => ({ ...current, [key]: { status: "checking" } }));
+    const checkId = `mcp_check_${++checkSeqRef.current}_${Date.now()}`;
+    activeCheckKeysRef.current.set(checkId, key);
+    setCheckStates((current) => ({ ...current, [key]: { status: "checking", checkId } }));
     try {
-      const result = await onCheck(input);
+      const result = await onCheck(input, checkId);
+      if (activeCheckKeysRef.current.get(checkId) !== key) {
+        return;
+      }
+      activeCheckKeysRef.current.delete(checkId);
+      if (result.cancelled) {
+        setCheckStates((current) => {
+          const next = { ...current };
+          delete next[key];
+          return next;
+        });
+        return;
+      }
       setCheckStates((current) => ({
         ...current,
         [key]: { status: result.ok ? "ok" : "error", result },
       }));
     } catch (caught) {
+      if (activeCheckKeysRef.current.get(checkId) !== key) {
+        return;
+      }
+      activeCheckKeysRef.current.delete(checkId);
       const result: McpServerCheckResult = {
         ok: false,
         serverName: input.name.trim() || t("settings.mcp.unnamed"),
@@ -378,6 +476,7 @@ export function McpSettingsPanel({ servers, busy, onSave, onDelete, onCheck }: M
         onSave={handleSave}
         onDelete={handleDelete}
         onCheck={handleEditorCheck}
+        onCancelCheck={() => cancelCheckForKey(editorCheckKey)}
         checkState={checkStates[editorCheckKey]}
         mode={mode}
         onModeChange={switchMode}
@@ -459,10 +558,24 @@ export function McpSettingsPanel({ servers, busy, onSave, onDelete, onCheck }: M
                     <SettingsButton
                       variant="ghost"
                       type="button"
-                      onClick={() => void handleCheck(server.id, mcpServerToInput(server))}
-                      aria-label={t("settings.mcp.checkAria", { name: server.name })}
-                      title={t("settings.mcp.check")}
-                      disabled={busy || checkStates[server.id]?.status === "checking"}
+                      onClick={() => {
+                        if (checkStates[server.id]?.status === "checking") {
+                          cancelCheckForKey(server.id);
+                          return;
+                        }
+                        void handleCheck(server.id, mcpServerToInput(server));
+                      }}
+                      aria-label={
+                        checkStates[server.id]?.status === "checking"
+                          ? t("settings.mcp.cancelCheckAria", { name: server.name })
+                          : t("settings.mcp.checkAria", { name: server.name })
+                      }
+                      title={
+                        checkStates[server.id]?.status === "checking"
+                          ? t("settings.mcp.cancelCheck")
+                          : t("settings.mcp.check")
+                      }
+                      disabled={busy}
                     >
                       {checkStates[server.id]?.status === "checking" ? (
                         <LoaderCircle size={18} className="mcp-spin" />
@@ -522,6 +635,7 @@ function McpServerEditor({
   onSave,
   onDelete,
   onCheck,
+  onCancelCheck,
   checkState,
   mode,
   onModeChange,
@@ -546,6 +660,7 @@ function McpServerEditor({
   onSave: () => void;
   onDelete: () => void;
   onCheck: () => void;
+  onCancelCheck: () => void;
   checkState?: McpCheckState | undefined;
   mode: McpEditorMode;
   onModeChange: (mode: McpEditorMode) => void;
@@ -807,21 +922,27 @@ function McpServerEditor({
 
         {error && <p className="settings-form-error">{error}</p>}
 
-        {checkState && <McpCheckCard state={checkState} />}
+        {checkState && <McpCheckCard state={checkState} onCancel={onCancelCheck} />}
 
         <div className="mcp-editor-actions">
           <SettingsButton
             variant="secondary"
             type="button"
-            onClick={() => void onCheck()}
-            disabled={busy || checkState?.status === "checking"}
+            onClick={() => {
+              if (checkState?.status === "checking") {
+                onCancelCheck();
+                return;
+              }
+              void onCheck();
+            }}
+            disabled={busy}
           >
             {checkState?.status === "checking" ? (
               <LoaderCircle size={16} className="mcp-spin" />
             ) : (
               <Radar size={16} />
             )}
-            {t("settings.mcp.check")}
+            {checkState?.status === "checking" ? t("settings.mcp.cancelCheck") : t("settings.mcp.check")}
           </SettingsButton>
           <SettingsButton
             variant="primary"
@@ -843,10 +964,16 @@ function McpCheckStatus({ state }: { state?: McpCheckState | undefined }) {
     return null;
   }
   if (state.status === "checking") {
+    const label =
+      state.phase === "installing"
+        ? t("settings.mcp.installingShort")
+        : state.phase === "listing_tools"
+          ? t("settings.mcp.listingToolsShort")
+          : t("settings.mcp.checking");
     return (
-      <span className="mcp-check-status is-checking">
+      <span className="mcp-check-status is-checking" title={state.detail || label}>
         <LoaderCircle size={13} className="mcp-spin" />
-        {t("settings.mcp.checking")}
+        {label}
       </span>
     );
   }
@@ -862,13 +989,35 @@ function McpCheckStatus({ state }: { state?: McpCheckState | undefined }) {
   );
 }
 
-function McpCheckCard({ state }: { state: McpCheckState }) {
+export function McpCheckCard({
+  state,
+  onCancel,
+}: {
+  state: McpCheckState;
+  onCancel?: (() => void) | undefined;
+}) {
   const { t } = useTranslation();
   if (state.status === "checking") {
+    const heading =
+      state.phase === "installing"
+        ? t("settings.mcp.installing")
+        : state.phase === "listing_tools"
+          ? t("settings.mcp.listingTools")
+          : t("settings.mcp.handshaking");
     return (
       <div className="mcp-check-card is-checking">
-        <LoaderCircle size={16} className="mcp-spin" />
-        <span>{t("settings.mcp.handshaking")}</span>
+        <div className="mcp-check-card-checking-row">
+          <div className="mcp-check-card-heading">
+            <LoaderCircle size={16} className="mcp-spin" />
+            <span>{heading}</span>
+          </div>
+          {onCancel && (
+            <SettingsButton variant="ghost" type="button" onClick={onCancel}>
+              {t("common.cancel")}
+            </SettingsButton>
+          )}
+        </div>
+        {state.detail && <p className="mcp-check-card-detail">{state.detail}</p>}
       </div>
     );
   }

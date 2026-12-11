@@ -1749,6 +1749,7 @@ let chatgptSubscriptionServicePromise: Promise<ChatGptSubscriptionService> | und
 let agentOrchestrationStore: AgentOrchestrationStore;
 let multiAgentsService: MultiAgentsService;
 let mcpStore: McpStore;
+const activeMcpChecks = new Map<string, AbortController>();
 let mcpHubGateway: McpHubGateway;
 let conversationStore: ConversationStore;
 function createProjectTodoThumbnail(bytes: Buffer): string {
@@ -11575,8 +11576,47 @@ async function registerIpcHandlers(): Promise<void> {
     return server;
   });
 
-  registerDesktopCommand(IPC_CHANNELS.mcpServerCheck, async (payload: McpServerConfigInput) => {
-    return checkMcpServerConnection(payload);
+  registerDesktopCommand(
+    IPC_CHANNELS.mcpServerCheck,
+    async (payload: McpServerConfigInput, checkId?: string) => {
+      const normalizedCheckId = typeof checkId === "string" && checkId.trim() ? checkId.trim() : undefined;
+      if (!normalizedCheckId) {
+        return checkMcpServerConnection(payload);
+      }
+      activeMcpChecks.get(normalizedCheckId)?.abort();
+      const controller = new AbortController();
+      activeMcpChecks.set(normalizedCheckId, controller);
+      try {
+        return await checkMcpServerConnection(payload, {
+          signal: controller.signal,
+          onProgress: (progress) => {
+            if (controller.signal.aborted) {
+              return;
+            }
+            const event = { checkId: normalizedCheckId, ...progress };
+            BrowserWindow.getAllWindows().forEach((window) => {
+              if (!window.isDestroyed()) {
+                window.webContents.send(IPC_CHANNELS.mcpServerCheckProgress, event);
+              }
+            });
+          },
+        });
+      } finally {
+        if (activeMcpChecks.get(normalizedCheckId) === controller) {
+          activeMcpChecks.delete(normalizedCheckId);
+        }
+      }
+    },
+  );
+
+  registerDesktopCommand(IPC_CHANNELS.mcpServerCheckCancel, async (checkId: string) => {
+    const normalizedCheckId = typeof checkId === "string" ? checkId.trim() : "";
+    const controller = normalizedCheckId ? activeMcpChecks.get(normalizedCheckId) : undefined;
+    if (controller) {
+      controller.abort();
+      activeMcpChecks.delete(normalizedCheckId);
+    }
+    return { ok: true as const };
   });
 
   registerDesktopCommand(IPC_CHANNELS.skillsList, async (workspacePath: unknown) => {

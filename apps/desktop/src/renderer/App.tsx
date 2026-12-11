@@ -219,6 +219,7 @@ import {
   type LinkAgentsSkillsResult,
   listEnabledGlobalMcpServerKeys,
   type MainAgentPromptSelection,
+  type McpServerCheckProgress,
   type McpServerCheckResult,
   type McpServerConfigInput,
   type McpSettingsSnapshot,
@@ -12415,11 +12416,30 @@ function App() {
     }
   }
 
-  async function checkMcpServer(input: McpServerConfigInput): Promise<McpServerCheckResult> {
+  async function checkMcpServer(
+    input: McpServerConfigInput,
+    checkId?: string,
+  ): Promise<McpServerCheckResult> {
     if (!window.eco) {
       throw new Error("Mori desktop API is not available.");
     }
-    return window.eco.checkMcpServer(input);
+    return window.eco.checkMcpServer(input, checkId);
+  }
+
+  async function cancelMcpServerCheck(checkId: string): Promise<void> {
+    if (!window.eco?.cancelMcpServerCheck) {
+      return;
+    }
+    await window.eco.cancelMcpServerCheck(checkId);
+  }
+
+  function subscribeMcpServerCheckProgress(
+    callback: (progress: McpServerCheckProgress) => void,
+  ): () => void {
+    if (!window.eco?.onMcpServerCheckProgress) {
+      return () => undefined;
+    }
+    return window.eco.onMcpServerCheckProgress(callback);
   }
 
   async function saveCenterServerSettings(input: CenterServerSettingsInput) {
@@ -16593,6 +16613,8 @@ function App() {
                     onSave={saveMcpServer}
                     onDelete={deleteMcpServer}
                     onCheck={checkMcpServer}
+                    onCancelCheck={cancelMcpServerCheck}
+                    onCheckProgress={subscribeMcpServerCheckProgress}
                   />
                 )}
 

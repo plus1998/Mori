@@ -12958,8 +12958,14 @@ button.integrated-web-search-clear-key:disabled {
 }
 
 .mcp-check-card.is-checking {
-  flex-direction: row;
+  gap: 6px;
+}
+
+.mcp-check-card-checking-row {
+  display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: 10px;
 }
 
 .mcp-check-card-heading {

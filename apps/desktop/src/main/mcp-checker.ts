@@ -1,6 +1,7 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { once } from "node:events";
 import {
+  type McpServerCheckPhase,
   type McpServerCheckResult,
   type McpServerConfigInput,
   parseMcpArgsList,
@@ -10,9 +11,20 @@ import {
 import { resolveCommandExecutable, toSpawnEnv } from "./resolve-command-executable";
 
 const MCP_PROTOCOL_VERSION = "2025-06-18";
-const DEFAULT_CHECK_TIMEOUT_MS = 10_000;
+export const DEFAULT_CHECK_TIMEOUT_MS = 10_000;
+export const PACKAGE_RUNNER_CHECK_TIMEOUT_MS = 60_000;
 const MAX_CAPTURED_TEXT = 4_000;
+const MAX_PROGRESS_DETAIL_LENGTH = 160;
 const JSON_RPC_VERSION = "2.0";
+
+const DIRECT_PACKAGE_RUNNERS = new Set(["npx", "uvx", "bunx", "pnpx"]);
+
+class CheckCancelledError extends Error {
+  constructor() {
+    super("已取消检测。");
+    this.name = "CheckCancelledError";
+  }
+}
 
 type JsonRpcId = number | string;
 
@@ -58,8 +70,61 @@ interface CheckSuccessInput extends InitializeSummary {
   tools?: ToolSummary[];
 }
 
+interface CheckProgressUpdate {
+  phase: McpServerCheckPhase;
+  detail?: string | undefined;
+  timeoutMs?: number | undefined;
+}
+
 interface CheckOptions {
   timeoutMs?: number;
+  signal?: AbortSignal;
+  onProgress?: (progress: CheckProgressUpdate) => void;
+}
+
+export function isPackageRunnerMcpCommand(command: string, args: readonly string[]): boolean {
+  const trimmed = command.trim();
+  if (!trimmed) {
+    return false;
+  }
+  const base = trimmed
+    .split(/[\\/]/)
+    .pop()
+    ?.replace(/\.(exe|cmd|bat)$/i, "")
+    .toLowerCase();
+  if (!base) {
+    return false;
+  }
+  if (DIRECT_PACKAGE_RUNNERS.has(base)) {
+    return true;
+  }
+  const nonEmptyArgs = args.map((entry) => entry.trim().toLowerCase()).filter(Boolean);
+  if (base === "npm" && nonEmptyArgs[0] === "exec") {
+    return true;
+  }
+  if ((base === "pnpm" || base === "yarn") && nonEmptyArgs[0] === "dlx") {
+    return true;
+  }
+  if (base === "uv" && nonEmptyArgs[0] === "tool" && nonEmptyArgs[1] === "run") {
+    return true;
+  }
+  return false;
+}
+
+export function resolveCheckTimeoutMs(input: McpServerConfigInput, explicitTimeoutMs?: number): number {
+  if (explicitTimeoutMs !== undefined) {
+    return explicitTimeoutMs;
+  }
+  if (input.timeoutSec !== undefined) {
+    return input.timeoutSec * 1000;
+  }
+  if (
+    input.transport === "stdio" &&
+    isPackageRunnerMcpCommand(input.command ?? "", parseMcpArgsList(input.argsJson ?? "[]"))
+  ) {
+    return PACKAGE_RUNNER_CHECK_TIMEOUT_MS;
+  }
+  return DEFAULT_CHECK_TIMEOUT_MS;
 }
 
 interface SseEvent {
@@ -74,17 +139,20 @@ export async function checkMcpServerConnection(
   const startedAt = Date.now();
 
   try {
+    throwIfCheckAborted(options.signal);
     validateMcpServerInput(input);
-    const timeoutMs =
-      options.timeoutMs ?? (input.timeoutSec !== undefined ? input.timeoutSec * 1000 : DEFAULT_CHECK_TIMEOUT_MS);
+    const timeoutMs = resolveCheckTimeoutMs(input, options.timeoutMs);
     if (input.transport === "stdio") {
-      return await checkStdioServer(input, startedAt, timeoutMs);
+      return await checkStdioServer(input, startedAt, timeoutMs, options);
     }
     if (input.transport === "http") {
-      return await checkStreamableHttpServer(input, startedAt, timeoutMs);
+      return await checkStreamableHttpServer(input, startedAt, timeoutMs, options);
     }
-    return await checkLegacySseServer(input, startedAt, timeoutMs);
+    return await checkLegacySseServer(input, startedAt, timeoutMs, options);
   } catch (caught) {
+    if (caught instanceof CheckCancelledError || options.signal?.aborted) {
+      return cancelledResult(input, startedAt);
+    }
     return failureResult(input, startedAt, errorMessage(caught));
   }
 }
@@ -93,6 +161,7 @@ async function checkStdioServer(
   input: McpServerConfigInput,
   startedAt: number,
   timeoutMs: number,
+  options: CheckOptions,
 ): Promise<McpServerCheckResult> {
   const command = input.command?.trim();
   if (!command) {
@@ -100,6 +169,27 @@ async function checkStdioServer(
   }
 
   const args = parseMcpArgsList(input.argsJson ?? "[]");
+  const packageRunner = isPackageRunnerMcpCommand(command, args);
+  const initialPhase: McpServerCheckPhase = packageRunner ? "installing" : "handshaking";
+  let currentPhase: McpServerCheckPhase = initialPhase;
+  let lastProgressDetail: string | undefined;
+
+  const emitProgress = (phase: McpServerCheckPhase, detail?: string) => {
+    const normalized = detail?.trim() || undefined;
+    if (phase === currentPhase && normalized !== undefined && normalized === lastProgressDetail) {
+      return;
+    }
+    currentPhase = phase;
+    lastProgressDetail = normalized;
+    options.onProgress?.({
+      phase,
+      ...(normalized ? { detail: normalized } : {}),
+      timeoutMs,
+    });
+  };
+
+  emitProgress(initialPhase);
+
   const envEntries = Object.fromEntries(
     parseMcpEnvEntries(input.envJson ?? "{}").map((entry) => [entry.key, entry.value]),
   );
@@ -109,9 +199,18 @@ async function checkStdioServer(
     stdio: ["pipe", "pipe", "pipe"],
   });
 
-  const client = new StdioMcpClient(child, timeoutMs);
+  const client = new StdioMcpClient(child, timeoutMs, {
+    packageRunner,
+    ...(options.signal ? { signal: options.signal } : {}),
+    onStderrLine: (line) => {
+      if (currentPhase !== "listing_tools") {
+        emitProgress(currentPhase, line);
+      }
+    },
+  });
   try {
     const initialized = await initializeMcpClient(client);
+    emitProgress("listing_tools");
     const tools = await maybeListTools(client, initialized.capabilities);
     return successResult(input, startedAt, { ...initialized, ...(tools ? { tools } : {}) });
   } finally {
@@ -123,15 +222,18 @@ async function checkStreamableHttpServer(
   input: McpServerConfigInput,
   startedAt: number,
   timeoutMs: number,
+  options: CheckOptions,
 ): Promise<McpServerCheckResult> {
   const url = input.url?.trim();
   if (!url) {
     throw new Error(`${input.transport} transport requires a URL.`);
   }
 
+  options.onProgress?.({ phase: "handshaking", timeoutMs });
   const headers = parsedHeaderEntries(input.headersJson ?? "{}");
-  const client = new StreamableHttpMcpClient(url, headers, timeoutMs);
+  const client = new StreamableHttpMcpClient(url, headers, timeoutMs, options.signal);
   const initialized = await initializeMcpClient(client);
+  options.onProgress?.({ phase: "listing_tools", timeoutMs });
   const tools = await maybeListTools(client, initialized.capabilities);
   return successResult(input, startedAt, { ...initialized, ...(tools ? { tools } : {}) });
 }
@@ -140,16 +242,19 @@ async function checkLegacySseServer(
   input: McpServerConfigInput,
   startedAt: number,
   timeoutMs: number,
+  options: CheckOptions,
 ): Promise<McpServerCheckResult> {
   const url = input.url?.trim();
   if (!url) {
     throw new Error(`${input.transport} transport requires a URL.`);
   }
 
+  options.onProgress?.({ phase: "handshaking", timeoutMs });
   const headers = parsedHeaderEntries(input.headersJson ?? "{}");
-  const client = await LegacySseMcpClient.connect(url, headers, timeoutMs);
+  const client = await LegacySseMcpClient.connect(url, headers, timeoutMs, options.signal);
   try {
     const initialized = await initializeMcpClient(client);
+    options.onProgress?.({ phase: "listing_tools", timeoutMs });
     const tools = await maybeListTools(client, initialized.capabilities);
     return successResult(input, startedAt, { ...initialized, ...(tools ? { tools } : {}) });
   } finally {
@@ -192,6 +297,7 @@ class StdioMcpClient implements McpClientLike {
   private stdout = "";
   private stderr = "";
   private closed = false;
+  private readonly onAbort?: () => void;
   private readonly pending = new Map<
     JsonRpcId,
     {
@@ -205,12 +311,21 @@ class StdioMcpClient implements McpClientLike {
   constructor(
     private readonly child: ChildProcessWithoutNullStreams,
     private readonly timeoutMs: number,
+    private readonly options: {
+      packageRunner?: boolean;
+      signal?: AbortSignal;
+      onStderrLine?: (line: string) => void;
+    } = {},
   ) {
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => this.handleStdout(chunk));
     child.stderr.on("data", (chunk: string) => {
       this.stderr = truncateTail(this.stderr + chunk, MAX_CAPTURED_TEXT);
+      const latestLine = extractLatestProgressLine(chunk);
+      if (latestLine) {
+        this.options.onStderrLine?.(latestLine);
+      }
     });
     child.on("error", (error) => this.rejectAll(new Error(`MCP 进程启动失败: ${error.message}`)));
     child.on("exit", (code, signal) => {
@@ -223,9 +338,21 @@ class StdioMcpClient implements McpClientLike {
         new Error(`MCP 进程提前退出（code=${code ?? "null"}, signal=${signal ?? "null"}）。${suffix}`),
       );
     });
+    if (options.signal) {
+      const abortHandler = () => {
+        this.rejectAll(new CheckCancelledError());
+      };
+      this.onAbort = abortHandler;
+      if (options.signal.aborted) {
+        abortHandler();
+      } else {
+        options.signal.addEventListener("abort", abortHandler, { once: true });
+      }
+    }
   }
 
   async request(method: string, params?: unknown): Promise<unknown> {
+    throwIfCheckAborted(this.options.signal);
     const id = this.nextId++;
     const request: JsonRpcRequest = {
       jsonrpc: JSON_RPC_VERSION,
@@ -238,8 +365,12 @@ class StdioMcpClient implements McpClientLike {
     const response = await new Promise<JsonRpcResponse>((resolve, reject) => {
       const timeout = setTimeout(() => {
         this.pending.delete(id);
+        const hint =
+          method === "initialize" && this.options.packageRunner
+            ? "首次下载或安装依赖可能耗时较长，可在高级选项中调大超时时间（秒）。"
+            : "";
         const suffix = this.stderr ? ` stderr: ${this.stderr.trim()}` : "";
-        reject(new Error(`等待 ${method} 响应超时（${this.timeoutMs}ms）。${suffix}`));
+        reject(new Error(`等待 ${method} 响应超时（${this.timeoutMs}ms）。${hint}${suffix}`));
       }, this.timeoutMs);
       this.pending.set(id, { method, resolve, reject, timeout });
     });
@@ -256,6 +387,9 @@ class StdioMcpClient implements McpClientLike {
   }
 
   async close(): Promise<void> {
+    if (this.onAbort && this.options.signal) {
+      this.options.signal.removeEventListener("abort", this.onAbort);
+    }
     for (const pending of this.pending.values()) {
       clearTimeout(pending.timeout);
     }
@@ -366,6 +500,7 @@ class StreamableHttpMcpClient implements McpClientLike {
     private readonly url: string,
     private readonly headers: Record<string, string>,
     private readonly timeoutMs: number,
+    private readonly externalSignal?: AbortSignal,
   ) {}
 
   async request(method: string, params?: unknown): Promise<unknown> {
@@ -401,8 +536,11 @@ class StreamableHttpMcpClient implements McpClientLike {
   private async postJsonRpc(
     message: JsonRpcRequest | JsonRpcNotification,
   ): Promise<{ message: JsonRpcResponse; headers: Headers }> {
+    throwIfCheckAborted(this.externalSignal);
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), this.timeoutMs);
+    const onExternalAbort = () => controller.abort(new CheckCancelledError());
+    this.externalSignal?.addEventListener("abort", onExternalAbort, { once: true });
     try {
       const includeProtocolHeaders = message.method !== "initialize";
       const response = await fetch(this.url, {
@@ -431,12 +569,16 @@ class StreamableHttpMcpClient implements McpClientLike {
         `HTTP 响应 Content-Type 不是 MCP 支持的 application/json 或 text/event-stream: ${contentType || "空"}`,
       );
     } catch (caught) {
+      if (this.externalSignal?.aborted || caught instanceof CheckCancelledError) {
+        throw new CheckCancelledError();
+      }
       if (isAbortError(caught)) {
         throw new Error(`HTTP MCP 请求超时（${this.timeoutMs}ms）。`);
       }
       throw caught;
     } finally {
       clearTimeout(timeout);
+      this.externalSignal?.removeEventListener("abort", onExternalAbort);
     }
   }
 
@@ -469,15 +611,32 @@ class LegacySseMcpClient implements McpClientLike {
     private readonly headers: Record<string, string>,
     private readonly controller: AbortController,
     private readonly timeoutMs: number,
-  ) {}
+    private readonly externalSignal?: AbortSignal,
+  ) {
+    if (externalSignal) {
+      const onExternalAbort = () => {
+        this.rejectAll(new CheckCancelledError());
+        this.controller.abort(new CheckCancelledError());
+      };
+      if (externalSignal.aborted) {
+        onExternalAbort();
+      } else {
+        externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+      }
+    }
+  }
 
   static async connect(
     url: string,
     headers: Record<string, string>,
     timeoutMs: number,
+    externalSignal?: AbortSignal,
   ): Promise<LegacySseMcpClient> {
+    throwIfCheckAborted(externalSignal);
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), timeoutMs);
+    const onExternalAbort = () => controller.abort(new CheckCancelledError());
+    externalSignal?.addEventListener("abort", onExternalAbort, { once: true });
     try {
       const response = await fetch(url, {
         method: "GET",
@@ -497,17 +656,21 @@ class LegacySseMcpClient implements McpClientLike {
 
       const reader = response.body.getReader();
       const endpoint = await readLegacyEndpoint(reader, url, timeoutMs);
-      const client = new LegacySseMcpClient(endpoint, headers, controller, timeoutMs);
+      const client = new LegacySseMcpClient(endpoint, headers, controller, timeoutMs, externalSignal);
       client.readMessages(reader);
       return client;
     } catch (caught) {
       controller.abort();
+      if (externalSignal?.aborted || caught instanceof CheckCancelledError) {
+        throw new CheckCancelledError();
+      }
       if (isAbortError(caught)) {
         throw new Error(`SSE MCP 连接超时（${timeoutMs}ms）。`);
       }
       throw caught;
     } finally {
       clearTimeout(timeout);
+      externalSignal?.removeEventListener("abort", onExternalAbort);
     }
   }
 
@@ -769,6 +932,42 @@ function failureResult(
     ...(details ? { details } : {}),
     capabilities: [],
   };
+}
+
+function cancelledResult(input: McpServerConfigInput, startedAt: number): McpServerCheckResult {
+  return {
+    ok: false,
+    cancelled: true,
+    serverName: input.name.trim() || "未命名 MCP",
+    transport: input.transport,
+    checkedAt: new Date().toISOString(),
+    durationMs: Date.now() - startedAt,
+    message: "已取消检测。",
+    capabilities: [],
+  };
+}
+
+function throwIfCheckAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw new CheckCancelledError();
+  }
+}
+
+function extractLatestProgressLine(chunk: string): string | undefined {
+  const cleaned = chunk
+    .replace(/\u001B\[[0-9;?]*[ -/]*[@-~]/g, "")
+    .replace(/\r/g, "\n");
+  const lines = cleaned
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const latest = lines[lines.length - 1];
+  if (!latest) {
+    return undefined;
+  }
+  return latest.length <= MAX_PROGRESS_DETAIL_LENGTH
+    ? latest
+    : `${latest.slice(0, MAX_PROGRESS_DETAIL_LENGTH - 1)}…`;
 }
 
 function unwrapJsonRpcResponse(response: JsonRpcResponse, method: string): unknown {
