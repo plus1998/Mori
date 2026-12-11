@@ -39,11 +39,13 @@ import {
 } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
 import {
+  type CSSProperties,
   type ReactNode,
   Suspense,
   useCallback,
   useEffect,
   useEffectEvent,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -109,6 +111,7 @@ import {
 } from "./conversation-v2-renderer-state";
 import { FloatingConversationShell } from "./FloatingConversation";
 import { FollowUpQueuePanel } from "./FollowUpQueuePanel";
+import { useComposerInputOverlaysHeight } from "./use-composer-input-overlays-height";
 import { ICON_SIZE, ICON_STROKE } from "./icon-metrics";
 import { shortcutMatches, useKeyboardShortcuts } from "./keyboard-shortcuts";
 import { LazyActivityLogView, LazyOpenAIAccountsPanel } from "./lazy-app-panels";
@@ -2049,6 +2052,15 @@ export function MoriAssistantPanel({
   const historyTriggerRef = useRef<HTMLButtonElement>(null);
   const editor = useRef<ComposerSkillsInputHandle>(null);
   const composer = useRef<HTMLDivElement>(null);
+  const { ref: composerInputOverlaysRef, height: composerInputOverlaysHeight } =
+    useComposerInputOverlaysHeight();
+  const composerInputOverlaysStyle = useMemo(
+    () =>
+      ({
+        "--composer-input-overlays-height": `${floating ? 0 : composerInputOverlaysHeight}px`,
+      }) as CSSProperties,
+    [composerInputOverlaysHeight, floating],
+  );
   const imageInput = useRef<HTMLInputElement>(null);
   const [attachments, setAttachments] = useState<ComposerImageAttachment[]>([]);
   const attachmentsRef = useRef<ComposerImageAttachment[]>([]);
@@ -2148,6 +2160,15 @@ export function MoriAssistantPanel({
     if (latestMessageBody !== undefined && followEnd.current && !feedEndAnchored.current)
       end.current?.scrollIntoView({ block: "end" });
   }, [latestMessageBody]);
+  useLayoutEffect(() => {
+    if (floating || !composerInputOverlaysHeight || !followEnd.current || feedEndAnchored.current) return;
+    const container = feed.current;
+    if (!container) return;
+    const maxScrollTop = Math.max(0, container.scrollHeight - container.clientHeight);
+    if (Math.abs(container.scrollTop - maxScrollTop) > 1) {
+      container.scrollTop = maxScrollTop;
+    }
+  }, [composerInputOverlaysHeight, floating]);
   /* Mirror App.tsx's immediate user-gesture detach so small upward wheel/touch/keyboard
    * moves immediately release virtual-core's end-anchor instead of fighting a 100px band. */
   useEffect(() => {
@@ -3023,6 +3044,7 @@ export function MoriAssistantPanel({
       ) : (
         <div
           className="codex-composer-wrap mori-composer-wrap"
+          style={composerInputOverlaysStyle}
           onFocus={() => {
             editorFocused.current = true;
           }}
@@ -3035,7 +3057,7 @@ export function MoriAssistantPanel({
               <ComposerFloatingLoading />
             ) : null}
             {queuedFollowUps.length > 0 ? (
-              <div className="composer-input-overlays">
+              <div ref={composerInputOverlaysRef} className="composer-input-overlays">
                 <FollowUpQueuePanel
                   variant={floating ? "floating" : "default"}
                   followUps={queuedFollowUps}
@@ -3267,6 +3289,7 @@ export function MoriAssistantPanel({
             variant="window"
             active
             feedOpen
+            shellProps={{ style: composerInputOverlaysStyle }}
             title={currentSession?.title ?? snapshot?.settings.name ?? "Mori"}
             leading={
               <span className="mori-mark is-compact">
@@ -3773,7 +3796,7 @@ export function MoriAssistantPanel({
             </div>
           </ConversationChatShell>
         ) : (
-          <ConversationChatShell>
+          <ConversationChatShell style={composerInputOverlaysStyle}>
             <div className="codex-feed-stack">{conversationFeedContent}</div>
             {conversationComposer}
           </ConversationChatShell>

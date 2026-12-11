@@ -98,3 +98,17 @@ test("expanded queue grows upward behind the composer while keeping its surface 
   expect(floatingElevatedRule).toContain("position: absolute;");
   expect(floatingElevatedRule).toContain("bottom: 0;");
 });
+
+test("both main conversation and Mori assistant wire composer overlay height to the shared chat shell", () => {
+  const appSource = readFileSync(fileURLToPath(new URL("../src/renderer/App.tsx", import.meta.url)), "utf8");
+  const moriSource = readFileSync(fileURLToPath(new URL("../src/renderer/MoriAssistant.tsx", import.meta.url)), "utf8");
+
+  expect(appSource).toContain("useComposerInputOverlaysHeight()");
+  expect(appSource).toContain('<div ref={composerInputOverlaysRef} className="composer-input-overlays">');
+  expect(appSource).toContain('"--composer-input-overlays-height": `${composerInputOverlaysHeight}px`');
+
+  expect(moriSource).toContain("useComposerInputOverlaysHeight()");
+  expect(moriSource).toContain('<div ref={composerInputOverlaysRef} className="composer-input-overlays">');
+  expect(moriSource).toContain('"--composer-input-overlays-height": `${floating ? 0 : composerInputOverlaysHeight}px`');
+  expect(moriSource).toContain("<ConversationChatShell style={composerInputOverlaysStyle}>");
+});

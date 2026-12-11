@@ -26,6 +26,7 @@ import { ThreadNotificationControls, ReadAloudThreadContext } from "./ReadAloud"
 import { buildComposerCapabilityReferences } from "../shared/composer-capability-references";
 import { ComposerReferencesMenu } from "./ComposerReferencesMenu";
 import { useComposerReferences } from "./use-composer-references";
+import { useComposerInputOverlaysHeight } from "./use-composer-input-overlays-height";
 import { useRevealSelectedThread } from "./use-reveal-selected-thread";
 import { composerReferences, composerReferenceToken } from "../shared/composer-references";
 import { CONVERSATION_REFERENCE_DRAG_MIME, readConversationReferenceDrag } from "./conversation-reference-drag";
@@ -1855,8 +1856,8 @@ function App() {
   const composerImageInputRef = useRef<HTMLInputElement>(null);
   const composerAnchorRef = useRef<HTMLDivElement>(null);
   const planModelAnchorRef = useRef<HTMLDivElement>(null);
-  const composerInputOverlaysRef = useRef<HTMLDivElement>(null);
-  const [composerInputOverlaysHeight, setComposerInputOverlaysHeight] = useState(0);
+  const { ref: composerInputOverlaysRef, height: composerInputOverlaysHeight } =
+    useComposerInputOverlaysHeight();
   const [composerCursor, setComposerCursor] = useState(0);
   const [composerSkillActiveIndex, setComposerSkillActiveIndex] = useState(0);
   const [isLoadingSkills, setIsLoadingSkills] = useState(false);
@@ -14433,20 +14434,6 @@ function App() {
   // and nothing visible has changed for half a second — the gap while the agent writes its
   // next tool call. See `composer-floating-loading.ts`.
   const [composerAgentSilenceVisible, setComposerAgentSilenceVisible] = useState(false);
-
-  useLayoutEffect(() => {
-    const overlays = composerInputOverlaysRef.current;
-    if (!overlays) {
-      setComposerInputOverlaysHeight(0);
-      return;
-    }
-    const updateHeight = () =>
-      setComposerInputOverlaysHeight(Math.ceil(overlays.getBoundingClientRect().height));
-    updateHeight();
-    const observer = new ResizeObserver(updateHeight);
-    observer.observe(overlays);
-    return () => observer.disconnect();
-  }, [queuedFollowUps.length, showComposerContextOverlays]);
 
   const renderComposer = () => (
     <div
