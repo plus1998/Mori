@@ -31,6 +31,40 @@ test("user prompt markdown preserves inline references and code", () => {
   expect(renderFeedMarkdownHtml(`**重点** ${token}`, true)).toContain("@页面");
 });
 
+test("a pasted SVG after user message text remains a complete code block", () => {
+  const svg = [
+    '<?xml version="1.0"?>',
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">',
+    '  <!-- Keep the outer </svg> intact. -->',
+    '  <svg><path d="M0 0h24v24H0z"/></svg>',
+    '',
+    '</svg>',
+  ].join("\n");
+  const message = `看下这个\n${svg}\n**补充说明**`;
+  const doc = createFeedMarkdownDoc(message, true);
+
+  expect(doc.childCount).toBe(3);
+  expect(doc.firstChild?.textContent).toBe("看下这个");
+  expect(doc.child(1).type.name).toBe("code_block");
+  expect(doc.child(1).attrs.params).toBe("svg");
+  expect(doc.child(1).textContent).toBe(svg);
+  const html = renderFeedMarkdownHtml(message, true);
+  expect(html).toContain('<code class="language-svg">');
+  expect(html).toContain("&lt;svg");
+  expect(html).toContain("<strong>补充说明</strong>");
+  expect(html).not.toContain("<svg");
+});
+
+test("single-line SVG remains literal inside user prose and dedicated code fences", () => {
+  const svg = '<svg><text>**原文** &amp; `code`</text></svg>';
+  const doc = createFeedMarkdownDoc(`请检查 ${svg} **这里**`, true);
+  const inline = doc.firstChild?.child(1);
+  expect(inline?.text).toBe(svg);
+  expect(inline?.marks[0]?.type.name).toBe("code");
+  expect(doc.firstChild?.lastChild?.marks[0]?.type.name).toBe("strong");
+  expect(createFeedMarkdownDoc(`\`\`\`svg\n${svg}\n\`\`\``, true).firstChild?.textContent).toBe(svg);
+});
+
 test("user prompt markdown renders @multi_agents chip with SVG namespace and clean title", () => {
   const reference = {
     kind: "multi_agents" as const,
