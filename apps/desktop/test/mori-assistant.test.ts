@@ -3543,3 +3543,129 @@ test("Mori 设置支持扩展思考强度且支持重排首选 Codex 账号", ()
   }
   expect(() => parseAssistantSettings({ reasoningEffort: "invalid" })).toThrow("思考强度");
 });
+
+test("IM 多群独立会话按 chatKey 持久化隔离且不抢占桌面端当前对话", async () => {
+  const f = await fixture();
+  try {
+    // 先在桌面端发一条消息，确保已有桌面 currentThreadId
+    const desktopRun = await f.service.sendDesktop("桌面端对话", "desk-iso-1");
+    await desktopRun.completion;
+    const desktopThreadId = (await f.service.snapshot()).currentThreadId;
+    expect(desktopThreadId).toBeTruthy();
+
+    // 两个不同的飞书群各自创建独立会话，且不篡改桌面 currentThreadId
+    const groupAThreadId = await f.service.resolveOrCreateImSession(
+      "feishu:work_default::oc_group_a",
+      "飞书群：oc_group_a",
+    );
+    const groupBThreadId = await f.service.resolveOrCreateImSession(
+      "feishu:work_default::oc_group_b",
+      "飞书群：前端研发群",
+    );
+    expect(groupAThreadId).not.toBe(desktopThreadId);
+    expect(groupBThreadId).not.toBe(desktopThreadId);
+    expect(groupAThreadId).not.toBe(groupBThreadId);
+    expect((await f.service.snapshot()).currentThreadId).toBe(desktopThreadId);
+
+    // 同一 chatKey 再次解析会复用同一 threadId，并将原始 oc_ 标题升级为真实群名
+    const groupAReused = await f.service.resolveOrCreateImSession(
+      "feishu:work_default::oc_group_a",
+      "飞书群：后端运维群",
+    );
+    expect(groupAReused).toBe(groupAThreadId);
+    const upgradedMeta = f.conversations.listThreads().find((t) => t.id === groupAThreadId);
+    expect(upgradedMeta?.title).toBe("飞书群：后端运维群");
+
+    // 分别往两个群的独立 threadId 发送消息，通过 getRunAnswerText 读取且互不串台
+    await f.service.send("A群排查任务", "feishu", "im-a-1", [], {
+      targetThreadId: groupAThreadId,
+    });
+    await f.service.send("B群发布任务", "feishu", "im-b-1", [], {
+      targetThreadId: groupBThreadId,
+    });
+
+    expect(f.service.getRunAnswerText("im-a-1")).toContain("A群排查任务");
+    expect(f.service.getRunAnswerText("im-b-1")).toContain("B群发布任务");
+    const snap = await f.service.snapshot();
+    expect(snap.currentThreadId).toBe(desktopThreadId);
+    expect(snap.sessions.find((s) => s.threadId === desktopThreadId)?.imPlatform).toBeUndefined();
+    expect(snap.sessions.find((s) => s.threadId === groupAThreadId)?.imPlatform).toBe("feishu");
+    expect(snap.sessions.find((s) => s.threadId === groupBThreadId)?.imPlatform).toBe("feishu");
+
+    // imSessionByKey 持久化落盘并在重新加载后保持完整
+    const reloaded = new MoriAssistantStore(path.join(f.root, "mori-assistant.json"));
+    await reloaded.load();
+    expect(reloaded.state.imSessionByKey).toEqual({
+      "feishu:work_default::oc_group_a": groupAThreadId,
+      "feishu:work_default::oc_group_b": groupBThreadId,
+    });
+  } finally {
+    await f.service.close();
+    f.db.close();
+  }
+});
+
+test("飞书原图作为本地图片交给 Mori，后续可以将原图转交新建或已有的工作 Agent", async () => {
+  const { service, db, root, commands } = await fixture({ realTaskMessages: true });
+  const bytes = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAD0lEQVR4nGNgKP+EQMRxADvSFpGmw3yXAAAAAElFTkSuQmCC",
+    "base64",
+  );
+  const imageStore = new PromptImageFileStore(root);
+  const { path: localPath, ...storedImage } = await imageStore.persistImageBytes(bytes, "image/png");
+  const feishuImageMessageId = "mori-user-feishu-image-1";
+  try {
+    const feishuThreadId = await service.resolveOrCreateImSession(
+      "feishu:work_default::oc_img_group",
+      "飞书群 · 排查群",
+      "feishu",
+    );
+    await service.send(
+      "[来自 IM 机器人的主人消息]\n主人最新消息内容：\n帮我按截图修一下按钮",
+      "feishu",
+      "feishu-image-1",
+      [{ path: localPath, ...storedImage }],
+      { targetThreadId: feishuThreadId, displayBody: "[飞书图片]" },
+    );
+
+    const [firstRequest] = (await fs.readFile(path.join(root, "runtime-inputs.jsonl"), "utf8")).trim().split("\n");
+    const { input } = JSON.parse(firstRequest!);
+    expect(input).toContainEqual({ type: "localImage", path: localPath });
+    expect(input.some((item: { text?: string }) => item.text?.includes(feishuImageMessageId))).toBe(true);
+
+    await service.send(
+      `mcp-tool:${JSON.stringify({
+        name: "mori_start_task",
+        args: { projectPath: root, prompt: "按飞书截图修复按钮", wechatImageMessageId: feishuImageMessageId },
+      })}`,
+      "feishu",
+      "feishu-task-1",
+      [],
+      { targetThreadId: feishuThreadId },
+    );
+    const startIdx = commands.findIndex((command) => command.channel === IPC_CHANNELS.threadStart);
+    expect(startIdx).toBeGreaterThanOrEqual(0);
+    expect(commands[startIdx]?.args[0]).toMatchObject({
+      prompt: "按飞书截图修复按钮",
+      attachments: [storedImage],
+    });
+
+    const workId = (await service.snapshot()).tasks[0]?.id;
+    expect(workId).toBeDefined();
+    await service.send(
+      `mcp-tool:${JSON.stringify({
+        name: "mori_send_to_task",
+        args: { threadId: workId, wechatImageMessageId: feishuImageMessageId },
+      })}`,
+      "feishu",
+      "feishu-task-2",
+      [],
+      { targetThreadId: feishuThreadId },
+    );
+    const sendReq = commands.find((command) => command.channel === "conversation:send-message");
+    expect(sendReq?.args[0]).toMatchObject({ conversationId: workId, text: "", attachments: [storedImage] });
+  } finally {
+    await service.close();
+    db.close();
+  }
+});

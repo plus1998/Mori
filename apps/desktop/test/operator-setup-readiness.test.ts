@@ -215,7 +215,7 @@ describe("operator-setup-readiness", () => {
     expect(readiness.steps.every((step) => step.status === "done")).toBe(true);
   });
 
-  test("flags disabled Mori Assistant and missing triage model on step 1", () => {
+  test("flags disabled Mori Assistant on step 1 without blocking on missing optional triage model", () => {
     const op = makeOperatorSnapshot({
       policy: {
         published: {
@@ -233,17 +233,19 @@ describe("operator-setup-readiness", () => {
 
     expect(readiness.hasBlockingIssues).toBe(true);
     expect(readiness.firstIncompleteStepId).toBe("models");
-    expect(readiness.blockingItems.map((i) => i.id)).toEqual(["assistant", "triage_model"]);
+    expect(readiness.blockingItems.map((i) => i.id)).toEqual(["assistant"]);
+    expect(readiness.checks.find((i) => i.id === "triage_model")?.status).toBe("done");
   });
 
-  test("flags stale triage model when its provider is disabled or deleted", () => {
+  test("warns honestly on stale optional triage model without blocking direct Agent mode", () => {
     const op = makeOperatorSnapshot({
       triageModelOptions: [],
     });
     const readiness = evaluateOperatorSetupReadiness(op, makeAssistantSnapshot());
 
-    expect(readiness.hasBlockingIssues).toBe(true);
-    expect(readiness.blockingItems.some((i) => i.id === "triage_model")).toBe(true);
+    expect(readiness.hasBlockingIssues).toBe(false);
+    expect(readiness.hasRecommendedIssues).toBe(true);
+    expect(readiness.recommendedItems.some((i) => i.id === "triage_model")).toBe(true);
     expect(readiness.checks.find((i) => i.id === "triage_model")?.detail).toContain("当前不可用");
   });
 

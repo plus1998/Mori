@@ -200,6 +200,10 @@ export class MoriAssistantStore {
       (!value.wechatCompletionReceipts || typeof value.wechatCompletionReceipts !== "object" ||
         Array.isArray(value.wechatCompletionReceipts) || Object.values(value.wechatCompletionReceipts).some(id => typeof id !== "string")))
       throw new Error("微信完工通知回执无效，原文件已保留。");
+    if (value.imSessionByKey !== undefined &&
+      (!value.imSessionByKey || typeof value.imSessionByKey !== "object" ||
+        Array.isArray(value.imSessionByKey) || Object.values(value.imSessionByKey).some(id => typeof id !== "string")))
+      throw new Error("IM 独立会话映射无效，原文件已保留。");
     this.state = { ...value, settings: parseAssistantSettings(value.settings, this.defaultSettings) };
     // Older versions exposed a task project preference. Mori's own workspace is managed locally.
     if (Object.hasOwn(value.settings, "defaultProject")) await this.save();

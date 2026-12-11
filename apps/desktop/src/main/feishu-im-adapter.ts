@@ -1,4 +1,6 @@
 import * as Lark from "@larksuiteoapi/node-sdk";
+import type { Readable } from "node:stream";
+import { PROMPT_IMAGE_UPLOAD_MAX_BYTES } from "./prompt-image-file-store";
 import {
   parseFeishuDocumentUrl,
   prepareFeishuConvertedBlocksForInsert,
@@ -18,6 +20,7 @@ import type {
   IMChannelAdapter,
   IMChannelCapabilities,
   IMChannelHandlers,
+  InboundMessageDetail,
   MemberSyncResult,
   NormalizedCardAction,
   NormalizedInboundAttachment,
@@ -217,6 +220,47 @@ export function formatFeishuApiError(error: unknown, knownSecrets: readonly stri
   return redactFeishuLogValue(error instanceof Error ? error.message : String(error), knownSecrets);
 }
 
+export function detectFeishuBotMention(input: {
+  botOpenId?: string;
+  mentions?: ReadonlyArray<Record<string, unknown>>;
+  messageType: string;
+  rawContent: string;
+}): boolean {
+  const botOpenId = input.botOpenId?.trim();
+  if (!botOpenId) return false;
+  if (
+    input.mentions?.some((m) => {
+      const id = m.id as Record<string, unknown> | undefined;
+      return id?.open_id === botOpenId;
+    })
+  ) {
+    return true;
+  }
+  if (input.messageType !== "post") return false;
+  try {
+    const val = JSON.parse(input.rawContent) as unknown;
+    if (!val || typeof val !== "object" || Array.isArray(val)) return false;
+    const postBody = resolveFeishuPostBody(val as Record<string, unknown>);
+    const contentRows = Array.isArray(postBody.content) ? postBody.content : [];
+    for (const row of contentRows) {
+      if (!Array.isArray(row)) continue;
+      for (const node of row) {
+        if (!node || typeof node !== "object") continue;
+        const item = node as Record<string, unknown>;
+        if (
+          item.tag === "at" &&
+          (item.user_id === botOpenId || item.open_id === botOpenId)
+        ) {
+          return true;
+        }
+      }
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
 export function parseFeishuMessageContent(
   messageType: string,
   rawContent: string,
@@ -245,9 +289,10 @@ export function parseFeishuMessageContent(
   if (messageType === "post") {
     const lines: string[] = [];
     const attachments: NormalizedInboundAttachment[] = [];
-    const title = typeof parsed.title === "string" ? parsed.title.trim() : "";
+    const postBody = resolveFeishuPostBody(parsed);
+    const title = typeof postBody.title === "string" ? postBody.title.trim() : "";
     if (title) lines.push(title);
-    const contentRows = Array.isArray(parsed.content) ? parsed.content : [];
+    const contentRows = Array.isArray(postBody.content) ? postBody.content : [];
     for (const row of contentRows) {
       if (!Array.isArray(row)) continue;
       const parts: string[] = [];
@@ -532,9 +577,11 @@ export class FeishuIMAdapter implements IMChannelAdapter {
         const messageType = typeof message?.message_type === "string" ? message.message_type : "unknown";
         const rawContent = typeof message?.content === "string" ? message.content : "";
         const mentions = Array.isArray(message?.mentions) ? (message.mentions as Array<Record<string, unknown>>) : [];
-        const mentionedBot = mentions.some((m) => {
-          const id = m.id as Record<string, unknown> | undefined;
-          return Boolean(this.botOpenId && id?.open_id === this.botOpenId);
+        const mentionedBot = detectFeishuBotMention({
+          ...(this.botOpenId ? { botOpenId: this.botOpenId } : {}),
+          mentions,
+          messageType,
+          rawContent,
         });
         // The receive event may only contain a client upgrade notice for a card.
         const parsed = messageType === "interactive"
@@ -582,7 +629,10 @@ export class FeishuIMAdapter implements IMChannelAdapter {
           senderType,
           mentionedBot,
           text: cleanedText,
-          attachments: parsed.attachments,
+          attachments: parsed.attachments.map((att) => ({
+            ...att,
+            platformMessageId: messageId,
+          })),
           occurredAt,
           rawMeta: {
             messageType,
@@ -906,6 +956,124 @@ export class FeishuIMAdapter implements IMChannelAdapter {
       return parseFeishuCardText(item.body.content);
     } catch (error) {
       throw new Error(formatFeishuApiError(error, [this.config.appSecret]));
+    }
+  }
+
+  async readInboundMessage(messageId: string): Promise<InboundMessageDetail> {
+    const trimmed = messageId.trim();
+    if (!trimmed) {
+      throw new Error("读取飞书消息失败：缺少 message_id。");
+    }
+    try {
+      const result = await this.client.im.v1.message.get({
+        path: { message_id: trimmed },
+        params: { card_msg_content_type: "user_card_content" },
+      });
+      if (result.code !== undefined && result.code !== 0) {
+        throw new Error(`飞书接口错误 (${result.code})：${result.msg ?? "请求失败"}`);
+      }
+      const item =
+        result.data?.items?.find((entry) => entry.message_id === trimmed) ??
+        result.data?.items?.[0];
+      if (!item) {
+        throw new Error("飞书未返回该消息内容。");
+      }
+      const messageType = typeof item.msg_type === "string" ? item.msg_type : "unknown";
+      const rawContent = typeof item.body?.content === "string" ? item.body.content : "";
+      if (messageType === "interactive") {
+        if (!rawContent) {
+          return {
+            messageId: trimmed,
+            messageType,
+            text: "",
+            attachments: [{ kind: "unsupported", platformMessageId: trimmed, unsupportedReason: "飞书未返回该卡片消息的正文内容" }],
+          };
+        }
+        return {
+          messageId: trimmed,
+          messageType,
+          text: parseFeishuCardText(rawContent),
+          attachments: [],
+        };
+      }
+      const parsed = parseFeishuMessageContent(messageType, rawContent);
+      return {
+        messageId: trimmed,
+        messageType,
+        text: parsed.text,
+        attachments: parsed.attachments.map((att) => ({
+          ...att,
+          platformMessageId: trimmed,
+        })),
+      };
+    } catch (error) {
+      throw new Error(formatFeishuApiError(error, [this.config.appSecret]));
+    }
+  }
+
+  async downloadInboundImage(
+    messageId: string,
+    fileKey: string,
+  ): Promise<{ bytes: Buffer; mimeType?: string }> {
+    const trimmedMessageId = messageId.trim();
+    const trimmedFileKey = fileKey.trim();
+    if (!trimmedMessageId || !trimmedFileKey) {
+      throw new Error("下载飞书图片失败：缺少 message_id 或 image_key。");
+    }
+    try {
+      const res = await this.client.im.v1.messageResource.get({
+        path: {
+          message_id: trimmedMessageId,
+          file_key: trimmedFileKey,
+        },
+        params: {
+          type: "image",
+        },
+      });
+      const stream = res?.getReadableStream?.();
+      if (!stream) {
+        throw new Error("飞书接口未返回图片数据流。");
+      }
+      const bytes = await readFeishuResourceStream(stream, PROMPT_IMAGE_UPLOAD_MAX_BYTES);
+      const rawHeaders =
+        res.headers && typeof res.headers === "object"
+          ? (res.headers as Record<string, unknown>)
+          : undefined;
+      const contentTypeHeader = rawHeaders?.["content-type"] ?? rawHeaders?.["Content-Type"];
+      const contentType =
+        typeof contentTypeHeader === "string"
+          ? contentTypeHeader.split(";")[0]?.trim().toLowerCase()
+          : undefined;
+
+      // Feishu gateways may return a JSON error body with HTTP 200 on stream endpoints.
+      if (
+        (contentType && contentType.includes("json")) ||
+        (bytes.length > 0 && bytes.length < 8192 && bytes[0] === 0x7b)
+      ) {
+        const parsedErr = parseFeishuStreamErrorJson(bytes);
+        if (parsedErr) {
+          throw new Error(formatFeishuImageResourceError(parsedErr.code, parsedErr.msg));
+        }
+      }
+      if (bytes.length === 0) {
+        throw new Error("飞书返回了空的图片内容。");
+      }
+      return {
+        bytes,
+        ...(contentType && contentType.startsWith("image/") ? { mimeType: contentType } : {}),
+      };
+    } catch (error) {
+      const streamDetail = await extractFeishuStreamAxiosError(error);
+      if (streamDetail) {
+        throw new Error(formatFeishuImageResourceError(streamDetail.code, streamDetail.msg));
+      }
+      const detail = formatFeishuApiError(error, [this.config.appSecret]);
+      if (detail.includes("99991672") || detail.includes("234009") || detail.includes("im:resource")) {
+        throw new Error(
+          `飞书应用缺少读取消息图片权限（im:resource / im:message），请在飞书开放平台开通并重新发布版本。原始错误：${detail}`,
+        );
+      }
+      throw new Error(`下载飞书图片失败：${detail}`);
     }
   }
 
@@ -1452,4 +1620,103 @@ export class FeishuIMAdapter implements IMChannelAdapter {
       warnings,
     };
   }
+}
+
+function resolveFeishuPostBody(parsed: Record<string, unknown>): Record<string, unknown> {
+  if (Array.isArray(parsed.content) || typeof parsed.title === "string") {
+    return parsed;
+  }
+  const preferredLocales = ["zh_cn", "en_us", "ja_jp"];
+  for (const locale of preferredLocales) {
+    const candidate = parsed[locale];
+    if (candidate && typeof candidate === "object" && !Array.isArray(candidate)) {
+      return candidate as Record<string, unknown>;
+    }
+  }
+  for (const candidate of Object.values(parsed)) {
+    if (
+      candidate &&
+      typeof candidate === "object" &&
+      !Array.isArray(candidate) &&
+      Array.isArray((candidate as Record<string, unknown>).content)
+    ) {
+      return candidate as Record<string, unknown>;
+    }
+  }
+  return parsed;
+}
+
+async function readFeishuResourceStream(stream: Readable, maxBytes: number): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  let totalBytes = 0;
+  for await (const rawChunk of stream) {
+    const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk as Uint8Array);
+    totalBytes += chunk.byteLength;
+    if (totalBytes > maxBytes) {
+      stream.destroy();
+      throw new Error(`图片体积超过上限（最大 ${Math.floor(maxBytes / (1024 * 1024))} MB）。`);
+    }
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks, totalBytes);
+}
+
+function parseFeishuStreamErrorJson(bytes: Buffer): { code: number; msg: string } | undefined {
+  try {
+    const obj = JSON.parse(bytes.toString("utf8")) as unknown;
+    if (
+      obj &&
+      typeof obj === "object" &&
+      !Array.isArray(obj) &&
+      typeof (obj as { code?: unknown }).code === "number" &&
+      (obj as { code: number }).code !== 0
+    ) {
+      const msg = typeof (obj as { msg?: unknown }).msg === "string" ? (obj as { msg: string }).msg : "请求失败";
+      return { code: (obj as { code: number }).code, msg };
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+function formatFeishuImageResourceError(code: number, msg: string): string {
+  if (code === 99991672 || code === 234009 || msg.includes("im:resource")) {
+    return `飞书应用缺少读取消息图片权限（im:resource / im:message），请在飞书开放平台开通并重新发布版本。原始错误：飞书接口错误 (${code})：${msg}`;
+  }
+  if (code === 234003) {
+    return `飞书图片资源不属于对应消息（message_id 与 file_key 不匹配，${code}：${msg}）。`;
+  }
+  if (code === 234004) {
+    return `机器人不在该图片消息所在的会话中，无法读取图片（${code}：${msg}）。`;
+  }
+  if (code === 234043) {
+    return `飞书暂不支持通过消息资源接口读取合并转发子消息或卡片内的图片（${code}：${msg}）。`;
+  }
+  return `下载飞书图片失败：飞书接口错误 (${code})：${msg}`;
+}
+
+async function extractFeishuStreamAxiosError(
+  error: unknown,
+): Promise<{ code: number; msg: string } | undefined> {
+  if (!error || typeof error !== "object") return undefined;
+  const data = (error as { response?: { data?: unknown } }).response?.data;
+  if (!data) return undefined;
+  if (typeof data === "object" && !Array.isArray(data) && typeof (data as { code?: unknown }).code === "number") {
+    const code = (data as { code: number }).code;
+    if (code !== 0) {
+      const msg = typeof (data as { msg?: unknown }).msg === "string" ? (data as { msg: string }).msg : "请求失败";
+      return { code, msg };
+    }
+    return undefined;
+  }
+  if (typeof (data as { [Symbol.asyncIterator]?: unknown })[Symbol.asyncIterator] === "function") {
+    try {
+      const bytes = await readFeishuResourceStream(data as Readable, 32 * 1024);
+      return parseFeishuStreamErrorJson(bytes);
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
 }

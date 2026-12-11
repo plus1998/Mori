@@ -356,6 +356,7 @@ export class OperatorHost {
   private cachedDispatchAccounts: OperatorDispatchAccountOption[] = [];
   private readonly deliveredJobIds = new Set<string>();
   private readonly readingInboundCards = new Set<string>();
+  private readonly readingInboundQuotes = new Set<string>();
   private readonly pendingReflectionTasks = new Set<Promise<void>>();
   private readonly chatNameCache = new Map<string, { name: string; fetchedAt: number }>();
   private readonly chatNameChannelFetchedAt = new Map<string, number>();
@@ -1170,6 +1171,14 @@ export class OperatorHost {
    * (10-minute TTL / 60s cooldown), single-chat `adapter.getChat(chatId)` lookup, or
    * persisted `im_chat_directory` history. Returns undefined honestly if unknown.
    */
+  async downloadInboundImage(
+    channelId: string,
+    messageId: string,
+    fileKey: string,
+  ): Promise<{ bytes: Buffer; mimeType?: string }> {
+    return this.registry.downloadInboundImage(channelId, messageId, fileKey);
+  }
+
   async resolveChatName(channelId: string, chatId: string): Promise<string | undefined> {
     const trimmedChatId = chatId.trim();
     if (!trimmedChatId) return undefined;
@@ -1194,6 +1203,97 @@ export class OperatorHost {
     if (cached?.name) return cached.name;
     if (this.closed) return undefined;
     return this.store.getChatName(channelId, trimmedChatId);
+  }
+
+  /**
+   * Builds a chronological transcript of recent inbound + outbound messages in the exact
+   * (channelId, chatId) conversation, excluding the current in-flight message(s).
+   * Used to ground Agent replies in the live IM conversation (including deterministic shortcuts
+   * such as failed Feishu doc ingests) instead of drifting into unrelated desktop/project history.
+   */
+  buildRecentChatTranscript(options: {
+    channelId: string;
+    chatId: string;
+    excludeEventIds?: readonly string[];
+    excludePlatformMessageId?: string;
+    limit?: number;
+  }): string[] {
+    const channelId = options.channelId.trim();
+    const chatId = options.chatId.trim();
+    if (!channelId || !chatId) return [];
+
+    const limit = Math.max(1, Math.min(24, options.limit ?? 12));
+    const excludeEventIdSet = new Set(options.excludeEventIds ?? []);
+    const excludePlatformMsgId = options.excludePlatformMessageId?.trim();
+
+    const principalNameById = new Map<string, string>();
+    for (const principal of this.store.listPrincipals()) {
+      principalNameById.set(principal.id, principal.displayName || principal.id);
+    }
+
+    type Entry = { ts: number; tsLabel: string; line: string };
+    const entries: Entry[] = [];
+
+    const formatClock = (iso: string): { ts: number; label: string } => {
+      const parsed = Date.parse(iso);
+      if (Number.isNaN(parsed)) return { ts: 0, label: iso.slice(11, 19) || iso };
+      const d = new Date(parsed);
+      const pad = (n: number) => String(n).padStart(2, "0");
+      return {
+        ts: parsed,
+        label: `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`,
+      };
+    };
+
+    const inbound = this.store.listRecentInboundEventsForChat(channelId, chatId, limit + 4);
+    for (const ev of inbound) {
+      if (ev.ingestStatus !== "accepted") continue;
+      if (excludeEventIdSet.has(ev.id)) continue;
+      if (excludePlatformMsgId && ev.platformMessageId === excludePlatformMsgId) continue;
+      const textPart = ev.textContent.trim();
+      const imageCount = ev.attachments.filter((att) => att.kind === "image").length;
+      const otherLabels = ev.attachments
+        .filter((att) => att.kind !== "image")
+        .map((att) => (att.fileName ? `[${att.kind}: ${att.fileName}]` : `[${att.kind}]`));
+      const attPart = [
+        ...(imageCount > 0 ? [imageCount > 1 ? `[图片×${imageCount}]` : "[图片]"] : []),
+        ...otherLabels,
+      ].join(" ");
+      const body = [textPart, attPart].filter(Boolean).join(" ").trim();
+      if (!body) continue;
+      const { ts, label } = formatClock(ev.receivedAt);
+      const sender =
+        (ev.principalId ? principalNameById.get(ev.principalId) : undefined) ||
+        ev.senderPlatformId ||
+        "用户";
+      const replyTag = ev.replyToMessageId ? `，引用 msg=${ev.replyToMessageId}` : "";
+      entries.push({
+        ts,
+        tsLabel: label,
+        line: `- [${label}] ${sender}（用户，msg=${ev.platformMessageId}${replyTag}）：${body.slice(0, 800)}`,
+      });
+    }
+
+    const outbound = this.store.listRecentOutboundMessages({
+      channelId,
+      chatId,
+      limit: limit + 4,
+    });
+    for (const out of outbound) {
+      if (out.recalledAt) continue;
+      const body = out.contentPreview.trim();
+      if (!body) continue;
+      const { ts, label } = formatClock(out.createdAt);
+      const replyTag = out.replyToMessageId ? `，回复 msg=${out.replyToMessageId}` : "";
+      entries.push({
+        ts,
+        tsLabel: label,
+        line: `- [${label}] 本助理（${out.msgType === "card" ? "卡片" : "消息"}，msg=${out.platformMessageId}${replyTag}）：${body.slice(0, 800)}`,
+      });
+    }
+
+    entries.sort((a, b) => a.ts - b.ts || a.tsLabel.localeCompare(b.tsLabel));
+    return entries.slice(-limit).map((item) => item.line);
   }
 
   async toggleChannel(input: OperatorToggleChannelInput): Promise<IMChannelPublicRecord> {
@@ -1971,16 +2071,23 @@ export class OperatorHost {
       const channelId = str("channelId") || undefined;
       const chatId = str("chatId") || undefined;
       const limit = Math.max(1, Math.min(50, num("limit") ?? 20));
-      const inbound = this.store
-        .listRecentInboundEvents(limit * 2)
-        .filter((ev) => (!channelId || ev.channelId === channelId) && (!chatId || ev.chatId === chatId))
-        .slice(0, limit)
-        .map((ev) => ({
+      const chatNames = this.buildKnownChatNamesMap(this.listChannelsWithLiveStatus());
+      const rawInbound =
+        channelId && chatId
+          ? this.store.listRecentInboundEventsForChat(channelId, chatId, limit)
+          : this.store
+              .listRecentInboundEvents(limit * 2)
+              .filter((ev) => (!channelId || ev.channelId === channelId) && (!chatId || ev.chatId === chatId))
+              .slice(0, limit);
+      const inbound = rawInbound.map((ev) => {
+        const resolvedChatName = chatNames[`${ev.channelId}:${ev.chatId}`];
+        return {
           direction: "inbound" as const,
           channelId: ev.channelId,
           platformMessageId: ev.platformMessageId,
           chatType: ev.chatType,
           chatId: ev.chatId,
+          ...(resolvedChatName ? { chatName: resolvedChatName } : {}),
           inThread: Boolean(ev.rawMeta?.inThread || ev.rawMeta?.threadId),
           senderPlatformId: ev.senderPlatformId,
           principalId: ev.principalId,
@@ -1988,26 +2095,106 @@ export class OperatorHost {
           ingestStatus: ev.ingestStatus,
           text: ev.textContent,
           receivedAt: ev.receivedAt,
-        }));
+        };
+      });
       const outbound = this.store
         .listRecentOutboundMessages({
           ...(channelId ? { channelId } : {}),
           ...(chatId ? { chatId } : {}),
           limit,
         })
-        .map((ev) => ({
-          direction: "outbound" as const,
-          channelId: ev.channelId,
-          platformMessageId: ev.platformMessageId,
-          chatType: ev.chatType,
-          chatId: ev.chatId,
-          ...(ev.replyToMessageId ? { replyToMessageId: ev.replyToMessageId } : {}),
-          msgType: ev.msgType,
-          contentPreview: ev.contentPreview,
-          ...(ev.recalledAt ? { recalledAt: ev.recalledAt } : {}),
-          createdAt: ev.createdAt,
-        }));
+        .map((ev) => {
+          const resolvedChatName = chatNames[`${ev.channelId}:${ev.chatId}`];
+          return {
+            direction: "outbound" as const,
+            channelId: ev.channelId,
+            platformMessageId: ev.platformMessageId,
+            chatType: ev.chatType,
+            chatId: ev.chatId,
+            ...(resolvedChatName ? { chatName: resolvedChatName } : {}),
+            ...(ev.replyToMessageId ? { replyToMessageId: ev.replyToMessageId } : {}),
+            msgType: ev.msgType,
+            contentPreview: ev.contentPreview,
+            ...(ev.recalledAt ? { recalledAt: ev.recalledAt } : {}),
+            createdAt: ev.createdAt,
+          };
+        });
       return { inbound, outbound };
+    }
+
+    if (name === "mori_im_list_pending_approvals") {
+      const limit = Math.max(1, Math.min(50, num("limit") ?? 20));
+      const chatNames = this.buildKnownChatNamesMap(this.listChannelsWithLiveStatus());
+      const requestCards = this.store.listRequestCards(limit, "pending_owner").map((card) => {
+        const resolvedChatName = chatNames[`${card.channelId}:${card.originAddress.chatId}`];
+        return {
+          requestCardId: card.id,
+          status: card.status,
+          mode: card.mode,
+          title: card.title,
+          summary: card.summary,
+          rawMessage: card.rawMessage,
+          requesterPrincipalId: card.requesterPrincipalId,
+          requesterName: card.requesterName,
+          channelId: card.channelId,
+          chatType: card.originAddress.chatType,
+          chatId: card.originAddress.chatId,
+          ...(resolvedChatName ? { chatName: resolvedChatName } : {}),
+          ...(card.projectPath ? { projectPath: card.projectPath } : {}),
+          ...(card.todoId ? { todoId: card.todoId } : {}),
+          createdAt: card.createdAt,
+        };
+      });
+      const ownerQuestions = [...this.pendingOwnerQuestions.values()].slice(0, limit).map((q) => ({
+        questionId: q.id,
+        threadId: q.threadId,
+        ...(q.jobId ? { jobId: q.jobId } : {}),
+        projectName: q.projectName,
+        question: q.question,
+        createdAt: q.createdAt,
+      }));
+      return { requestCards, ownerQuestions };
+    }
+
+    if (name === "mori_im_resolve_request_card") {
+      const requestCardId = str("requestCardId").toUpperCase();
+      const action = str("action");
+      if (!requestCardId) {
+        throw new Error("审批需求卡失败：requestCardId 不能为空。");
+      }
+      if (action !== "approve_review" && action !== "approve_direct" && action !== "reject") {
+        throw new Error("审批需求卡失败：action 必须为 approve_review、approve_direct 或 reject。");
+      }
+      const note = str("note");
+      const updated = await this.resolveRequestCard({
+        requestCardId,
+        action,
+        ...(note ? { note } : {}),
+        resolvedByPrincipalId: OWNER_PRINCIPAL_ID,
+      });
+      return {
+        resolved: true,
+        requestCardId: updated.id,
+        status: updated.status,
+        ...(updated.dispatchJobId ? { dispatchJobId: updated.dispatchJobId } : {}),
+        ...(updated.projectPath ? { projectPath: updated.projectPath } : {}),
+        ...(updated.resolutionNote ? { resolutionNote: updated.resolutionNote } : {}),
+      };
+    }
+
+    if (name === "mori_im_reply_owner_question") {
+      const questionId = str("questionId");
+      const answer = str("answer");
+      if (!questionId || !answer) {
+        throw new Error("转交工作请示回复失败：questionId 和 answer 均不能为空。");
+      }
+      const result = await this.deliverOwnerQuestionReply(questionId, answer);
+      return {
+        delivered: true,
+        questionId,
+        threadId: result.threadId,
+        projectName: result.projectName,
+      };
     }
 
     // Mutating IM operations below require an active, non-observe_only channel
@@ -3693,6 +3880,65 @@ export class OperatorHost {
       if (this.closed) return;
     }
 
+    const quotedParentId =
+      isFeishu && typeof message.rawMeta?.parentId === "string"
+        ? message.rawMeta.parentId.trim()
+        : "";
+    if (quotedParentId && quotedParentId !== message.platformMessageId) {
+      const eventKey = JSON.stringify([message.channelId, message.platformEventId]);
+      if (
+        this.readingInboundQuotes.has(eventKey) ||
+        this.store.hasInboundEvent(message.channelId, message.platformEventId)
+      ) return;
+
+      const adapter = this.registry.get(message.channelId);
+      if (adapter?.readInboundMessage) {
+        this.readingInboundQuotes.add(eventKey);
+        try {
+          const quoted = await adapter.readInboundMessage(quotedParentId);
+          const existingKeys = new Set(
+            message.attachments
+              .filter((att) => att.kind === "image" && att.platformFileKey)
+              .map((att) => `${att.platformMessageId ?? message.platformMessageId}:${att.platformFileKey}`),
+          );
+          const quotedImages = quoted.attachments
+            .filter((att) => att.kind === "image" && att.platformFileKey)
+            .map((att) => ({
+              ...att,
+              platformMessageId: att.platformMessageId || quoted.messageId || quotedParentId,
+            }))
+            .filter((att) => !existingKeys.has(`${att.platformMessageId}:${att.platformFileKey}`));
+          const quotedText = quoted.text.trim();
+          message = {
+            ...message,
+            ...(quotedImages.length > 0
+              ? { attachments: [...message.attachments, ...quotedImages] }
+              : {}),
+            rawMeta: {
+              ...message.rawMeta,
+              quotedMessageId: quotedParentId,
+              quotedMessageType: quoted.messageType,
+              ...(quotedText ? { quotedText: quotedText.slice(0, 600) } : {}),
+              ...(quotedImages.length > 0 ? { quotedImageCount: quotedImages.length } : {}),
+            },
+          };
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : String(error);
+          message = {
+            ...message,
+            rawMeta: {
+              ...message.rawMeta,
+              quotedMessageId: quotedParentId,
+              quotedReadError: reason,
+            },
+          };
+        } finally {
+          this.readingInboundQuotes.delete(eventKey);
+        }
+        if (this.closed) return;
+      }
+    }
+
     const observeOnly =
       (feishuConfig?.processingMode ?? "observe_only") === "observe_only" ||
       !this.activePipelineReady;
@@ -3803,16 +4049,9 @@ export class OperatorHost {
       .addReactionIfSupported(message.channelId, message.platformMessageId, "get")
       .catch((error) => this.deps.reportError?.(error));
 
-    // 4.5 Deterministic Owner shortcuts: pending ask-owner reply, RequestCard text approval, Feishu doc link ingest
-    if (principal.role === "owner") {
-      const questionHandled = await this.tryHandleOwnerQuestionReply(message);
-      if (questionHandled) return;
-      const handled = await this.tryHandleOwnerTextApproval(message, pendingBatchId, recorded.record.id);
-      if (handled) return;
-      const docHandled = await this.tryHandleOwnerDocLinkIngest(message, pendingBatchId, recorded.record.id);
-      if (docHandled) return;
-    } else if (principal.role === "trusted" || principal.role === "colleague") {
-      // Non-owner shared Feishu doc link: never auto-overwrite Owner's library; send Owner confirmation card while letting message continue as context
+    // 4.5 Non-owner shared Feishu doc links: send Owner confirmation card while letting message continue normally.
+    // Owner messages NEVER use regex shortcuts — they always go directly into the main Agent (Codex).
+    if (principal.role === "trusted" || principal.role === "colleague") {
       const sharedUrls = extractFeishuDocUrlsFromText(message.text);
       if (sharedUrls.length > 0) {
         void this.notifyOwnerExternalDocLinks(sharedUrls, principal, message).catch((error) =>
@@ -3901,9 +4140,9 @@ export class OperatorHost {
       return;
     }
 
-    // Direct routing mode for Owner: skip Gate 1 triage and route directly into this assistant's runtime
-    // (still recalling scoped memories and local knowledge docs honestly).
-    if (principal.role === "owner" && this.getRoutingMode() === "direct" && this.deps.runOwnerOperator) {
+    // Direct Agent-first path for Owner: all Owner messages go straight into this assistant's main Agent (Codex)
+    // without Jev/Gate 1 triage or deterministic shortcuts, while still recalling scoped memories & local knowledge.
+    if (principal.role === "owner" && this.deps.runOwnerOperator) {
       try {
         assertOwnerStillBound();
         const startedAt = nowIso();
@@ -3927,7 +4166,9 @@ export class OperatorHost {
           message: {
             batchId: batch.id,
             combinedText: batch.combinedText,
-            attachmentSummary: [],
+            attachmentSummary: batch.attachments.map(
+              (att) => att.fileName || att.unsupportedReason || att.kind,
+            ),
           },
           projects: [],
           candidateThreads: [],
@@ -3958,10 +4199,10 @@ export class OperatorHost {
             needsClarificationProb: 0,
             injectionRisk: false,
             injectionRiskProb: 0,
-            rationale: "direct_routing_mode",
+            rationale: "direct_agent_first",
           },
           gateOutcome: "to_operator",
-          gateReason: "直进模式：跳过第一关分诊，直接进入本助理 Agent。",
+          gateReason: "直进主 Agent：主人消息直接交由助理决定如何处理。",
           latencyMs: 0,
           createdAt: startedAt,
         };
@@ -3969,7 +4210,7 @@ export class OperatorHost {
           batchId: batch.id,
           stage: "gate1_triage",
           status: "skipped",
-          summary: "助理处于直进模式（direct），跳过第一关分诊直接进入 Agent。",
+          summary: "主人消息直接进入主 Agent（不经第一关分诊或快捷拦截）。",
           detail: { routingMode: "direct" },
         });
         const desktopSummary = await this.deps.runOwnerOperator({
@@ -4015,6 +4256,91 @@ export class OperatorHost {
           stage: "gate2_operator",
           status: "error",
           summary: "直进助理处理失败",
+          detail: {},
+          error: msg,
+        });
+        this.deps.reportError?.(error);
+      } finally {
+        this.notifyChanged();
+      }
+      return;
+    }
+
+    // Non-owner direct isolated reception when no optional triage model is configured (or routingMode === "direct"):
+    // strictly enforces SQL visibility isolation and never touches Owner's privileged runtime.
+    const currentPolicy = this.store.getPublishedPolicy();
+    if (
+      principal.role !== "owner" &&
+      (this.getRoutingMode() === "direct" || !currentPolicy.bundle.triageModel)
+    ) {
+      try {
+        const startedAt = nowIso();
+        const attachmentSummary = batch.attachments.map(
+          (att) => att.fileName || att.unsupportedReason || att.kind,
+        );
+        const state = this.assembleTriageState({
+          policyRevision: currentPolicy.revision,
+          platform: message.platform,
+          chatType: batch.chatType,
+          chatId: batch.chatId,
+          threadKey: batch.threadKey,
+          principal,
+          batchId: batch.id,
+          combinedText: batch.combinedText,
+          attachmentSummary,
+        });
+        const syntheticRun: TriageRunRecord = {
+          id: `trg_ext_direct_${batch.id}`,
+          batchId: batch.id,
+          isDryRun: false,
+          policyRevision: currentPolicy.revision,
+          backend: "llm",
+          providerId: "direct",
+          modelId: "direct",
+          state,
+          renderedPrompt: {},
+          decision: {
+            backend: "llm",
+            workScope: "operator_direct",
+            workScopeConfidence: 1,
+            targetProjectPath: "none",
+            targetProjectConfidence: 1,
+            targetThreadId: "none",
+            targetThreadConfidence: 1,
+            localKnowledgeSufficient: state.recalledKnowledge.length > 0,
+            localKnowledgeSufficientProb: state.recalledKnowledge.length > 0 ? 1 : 0,
+            needsClarification: false,
+            needsClarificationProb: 0,
+            injectionRisk: false,
+            injectionRiskProb: 0,
+            rationale: "direct_external_reception",
+          },
+          gateOutcome: "to_operator",
+          gateReason: "直进外部隔离接待：跳过第一关分诊，由隔离接待池按权限边界回复。",
+          latencyMs: 0,
+          createdAt: startedAt,
+        };
+        this.store.appendTraceStep({
+          batchId: batch.id,
+          stage: "gate1_triage",
+          status: "skipped",
+          summary: "未启用第一关分诊，非主人消息直接进入隔离外部接待池。",
+          detail: { principalRole: principal.role },
+        });
+        await this.handleGate1Outcome(batch, syntheticRun, message, principal, currentPolicy.bundle);
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        this.store.saveMessageBatch({
+          ...batch,
+          status: "failed",
+          error: msg,
+          updatedAt: nowIso(),
+        });
+        this.store.appendTraceStep({
+          batchId: batch.id,
+          stage: "gate2_operator",
+          status: "error",
+          summary: "外部隔离接待处理失败",
           detail: {},
           error: msg,
         });
@@ -4285,18 +4611,6 @@ export class OperatorHost {
 
     // 3. Physically isolated Gate 2 handling: Owner vs External Reception Pool
     if (principal.role === "owner") {
-      if (decision.workScope === "doc_ingest") {
-        const urls = extractFeishuDocUrlsFromText(batch.combinedText);
-        if (urls.length > 0) {
-          await this.ingestOwnerUrlsAndReply({
-            batch,
-            message,
-            urls,
-            rawText: batch.combinedText,
-          });
-          return;
-        }
-      }
       if (this.deps.runOwnerOperator) {
         const startedAt = nowIso();
         const desktopSummary = await this.deps.runOwnerOperator({
@@ -4787,48 +5101,6 @@ export class OperatorHost {
     return { threadId: pending.threadId, projectName: pending.projectName };
   }
 
-  private async tryHandleOwnerQuestionReply(
-    message: NormalizedInboundMessage,
-  ): Promise<boolean> {
-    if (this.pendingOwnerQuestions.size === 0) return false;
-    const trimmed = message.text.trim();
-    if (!trimmed) return false;
-
-    // 1. Direct quote-reply to the ask-owner card message
-    if (message.address.replyToMessageId) {
-      const byCard = [...this.pendingOwnerQuestions.values()].find(
-        (q) => q.cardMessageId && q.cardMessageId === message.address.replyToMessageId,
-      );
-      if (byCard) {
-        await this.deliverOwnerQuestionReply(byCard.id, trimmed);
-        await this.registry.sendText(
-          message.address,
-          `已将你的回复转交给《${byCard.projectName}》工作会话（${byCard.threadId}）继续执行。`,
-          { replyInThread: Boolean(message.address.inThread) },
-        );
-        return true;
-      }
-    }
-
-    // 2. Explicit command: "回复 q_xxxxxxxx 你的指示"
-    const explicit = trimmed.match(/^回复\s+(q_[A-Za-z0-9_-]+)\s+([\s\S]+)$/i);
-    if (explicit) {
-      const qId = explicit[1]!.trim();
-      const answer = explicit[2]!.trim();
-      if (this.pendingOwnerQuestions.has(qId) && answer) {
-        const res = await this.deliverOwnerQuestionReply(qId, answer);
-        await this.registry.sendText(
-          message.address,
-          `已将你的回复转交给《${res.projectName}》工作会话（${res.threadId}）继续执行。`,
-          { replyInThread: Boolean(message.address.inThread) },
-        );
-        return true;
-      }
-    }
-
-    return false;
-  }
-
   private enqueueHeldBacklogItem(item: {
     eventId: string;
     message: NormalizedInboundMessage;
@@ -4945,238 +5217,6 @@ export class OperatorHost {
         jobId: `ext_doc_${randomUUID().slice(0, 8)}`,
       });
     }
-  }
-
-  private async tryHandleOwnerTextApproval(
-    message: NormalizedInboundMessage,
-    batchId: string,
-    eventId: string,
-  ): Promise<boolean> {
-    const trimmed = message.text.trim();
-    const match = trimmed.match(/^(同意并直发|直发|同意|批准|拒绝)(?:\s+(RC-\d+))?(?:\s+([\s\S]+))?$/i);
-    if (!match) return false;
-
-    const verb = match[1]!;
-    const explicitId = match[2]?.toUpperCase();
-    const extraNote = match[3]?.trim();
-    const pendingCards = this.store.listRequestCards(20, "pending_owner");
-    if (pendingCards.length === 0) return false;
-
-    // Multi-card safety: NEVER guess which card the owner meant when multiple cards are pending!
-    if (!explicitId && pendingCards.length > 1) {
-      const listLines = pendingCards.map(
-        (c) => `• ${c.id}（${c.requesterName}）：${c.summary.slice(0, 60)}`,
-      );
-      if (this.registry.get(message.channelId)) {
-        await this.registry.sendText(
-          message.address,
-          `当前有 ${pendingCards.length} 张待审需求卡，请指定编号后再确认（避免误批）：\n${listLines.join("\n")}\n\n示例：\`直发 ${pendingCards[0]!.id}\` / \`同意 ${pendingCards[0]!.id}\` / \`拒绝 ${pendingCards[0]!.id} 原因\``,
-          { replyInThread: Boolean(message.address.inThread) },
-        );
-      }
-      this.recordApprovalBatch(batchId, eventId, message, "replied", "多卡文本审批缺少编号，已要求主人指定明确 ID（绝不猜测）。");
-      return true;
-    }
-
-    const targetCardId = explicitId ?? pendingCards[0]!.id;
-    const action =
-      verb === "拒绝"
-        ? "reject"
-        : verb === "同意并直发" || verb === "直发"
-          ? "approve_direct"
-          : "approve_review";
-
-    try {
-      const resolved = await this.resolveRequestCard({
-        requestCardId: targetCardId,
-        action,
-        ...(extraNote ? { note: extraNote } : {}),
-        resolvedByPrincipalId: OWNER_PRINCIPAL_ID,
-      });
-      const replyText =
-        action === "reject"
-          ? `已拒绝需求卡 ${resolved.id}。`
-          : `已批准需求卡 ${resolved.id}（${action === "approve_direct" ? "完成后直发结果" : "完成后等待审草稿"}），调度任务：${resolved.dispatchJobId ?? "已入队"}。`;
-      if (this.registry.get(message.channelId)) {
-        await this.registry.sendText(message.address, replyText, {
-          replyInThread: Boolean(message.address.inThread),
-        });
-      }
-      this.recordApprovalBatch(batchId, eventId, message, "replied", replyText);
-    } catch (error) {
-      const errMsg = error instanceof Error ? error.message : String(error);
-      if (this.registry.get(message.channelId)) {
-        await this.registry.sendText(message.address, `审批操作未完成：${errMsg}`, {
-          replyInThread: Boolean(message.address.inThread),
-        });
-      }
-      this.recordApprovalBatch(batchId, eventId, message, "failed", errMsg);
-    }
-    return true;
-  }
-
-  private recordApprovalBatch(
-    batchId: string,
-    eventId: string,
-    message: NormalizedInboundMessage,
-    status: MessageBatchRecord["status"],
-    summary: string,
-  ): void {
-    const now = nowIso();
-    this.store.saveMessageBatch({
-      id: batchId,
-      channelId: message.channelId,
-      chatType: message.address.chatType,
-      chatId: message.address.chatId,
-      threadKey: message.address.threadKey,
-      principalId: OWNER_PRINCIPAL_ID,
-      priority: 0,
-      combinedText: message.text,
-      attachments: message.attachments,
-      eventIds: [eventId],
-      status,
-      policyRevision: this.store.getPublishedPolicy().revision,
-      createdAt: now,
-      updatedAt: now,
-    });
-    this.store.appendTraceStep({
-      batchId,
-      stage: "stage1_identity_rule",
-      status: status === "failed" ? "error" : "ok",
-      summary,
-      detail: { shortcut: "owner_text_approval" },
-    });
-    this.notifyChanged();
-  }
-
-  private async tryHandleOwnerDocLinkIngest(
-    message: NormalizedInboundMessage,
-    batchId: string,
-    eventId: string,
-  ): Promise<boolean> {
-    const urls = extractFeishuDocUrlsFromText(message.text);
-    if (urls.length === 0) return false;
-
-    const textWithoutUrls = urls
-      .reduce((acc, url) => acc.split(url).join(" "), message.text)
-      .replace(/@\S+/g, "")
-      .replace(/\s+/g, " ")
-      .trim();
-
-    const hasExplicitIngestCue =
-      /(收录|存入|整理|学习|同步|刷新|更新|重拉|知识库|文档库|归档|读取这篇|看下这篇|看看这篇)/.test(
-        textWithoutUrls,
-      );
-    const isBareLinkFeed = textWithoutUrls.length <= 40;
-    if (!hasExplicitIngestCue && !isBareLinkFeed) {
-      return false;
-    }
-
-    const now = nowIso();
-    const batch: MessageBatchRecord = {
-      id: batchId,
-      channelId: message.channelId,
-      chatType: message.address.chatType,
-      chatId: message.address.chatId,
-      threadKey: message.address.threadKey,
-      principalId: OWNER_PRINCIPAL_ID,
-      priority: 0,
-      combinedText: message.text,
-      attachments: message.attachments,
-      eventIds: [eventId],
-      status: "operating",
-      policyRevision: this.store.getPublishedPolicy().revision,
-      createdAt: now,
-      updatedAt: now,
-    };
-    this.store.saveMessageBatch(batch);
-
-    await this.ingestOwnerUrlsAndReply({
-      batch,
-      message,
-      urls,
-      rawText: textWithoutUrls,
-    });
-    return true;
-  }
-
-  private async ingestOwnerUrlsAndReply(input: {
-    batch: MessageBatchRecord;
-    message: NormalizedInboundMessage;
-    urls: string[];
-    rawText: string;
-  }): Promise<void> {
-    const forceRefresh = /(刷新|重新拉取|重拉|强制更新|同步最新|更新文档|重新同步)/.test(
-      input.rawText,
-    );
-    const purpose = input.rawText
-      .replace(/(帮我|请|麻烦|把这个|把这篇|这篇文档|文档|收录|存入|整理|学习|同步|刷新|更新|重拉|重新拉取|强制更新|重新同步|到知识库|进知识库|知识库|一下)/g, "")
-      .replace(/[：:，,。！？!?\s]+/g, " ")
-      .trim();
-
-    const replyLines: string[] = [];
-    let anySuccess = false;
-    let anyError = false;
-
-    for (const url of input.urls.slice(0, 3)) {
-      try {
-        const res = await this.knowledge.ingestUrl({
-          url,
-          channelId: input.message.channelId,
-          ...(purpose ? { purpose } : {}),
-          forceRefresh,
-        });
-        anySuccess = true;
-        const doc = res.doc;
-        const statusTag = res.fetchedRemote
-          ? res.alreadyExisted
-            ? "已从飞书重新拉取并刷新本地 Markdown"
-            : "已拉取并整理入库为本地 Markdown"
-          : "本地知识库已有该文档（未重复请求飞书；如需拉取最新内容请回复「刷新 + 链接」）";
-        const warnLine =
-          doc.unsupportedBlockCount > 0
-            ? `\n  - 注意：含 ${doc.unsupportedBlockCount} 个未支持块类型，已在 Markdown 中显式标注占位。`
-            : "";
-        replyLines.push(
-          `• 《${doc.title}》（${doc.sourceType}${doc.remoteRevision !== undefined ? ` rev.${doc.remoteRevision}` : ""}，${doc.contentCharCount} 字）\n  - 状态：${statusTag}\n  - 可见范围：${doc.visibilityScope}\n  - 本地文件：${doc.localMarkdownPath}${warnLine}`,
-        );
-      } catch (error) {
-        anyError = true;
-        const msg = error instanceof Error ? error.message : String(error);
-        replyLines.push(`• ${url}\n  - 收录失败：${msg}`);
-      }
-    }
-
-    const finalReply = replyLines.join("\n\n");
-    const adapter = this.registry.get(input.message.channelId);
-    if (adapter && finalReply) {
-      await this.registry.sendText(input.message.address, finalReply, {
-        replyInThread: Boolean(input.message.address.inThread),
-      });
-    }
-
-    this.store.saveMessageBatch({
-      ...input.batch,
-      status: anySuccess ? "replied" : "failed",
-      ...(anyError && !anySuccess ? { error: finalReply.slice(0, 400) } : {}),
-      updatedAt: nowIso(),
-    });
-    this.store.appendTraceStep({
-      batchId: input.batch.id,
-      stage: "gate2_operator",
-      status: anyError && !anySuccess ? "error" : "ok",
-      summary: anySuccess
-        ? `已完成主人飞书文档链接入库（成功 ${anySuccess ? "是" : "否"}，强制刷新=${forceRefresh}）`
-        : "主人飞书文档链接入库失败",
-      detail: {
-        urls: input.urls.slice(0, 3),
-        forceRefresh,
-        anySuccess,
-        anyError,
-      },
-      ...(anyError && !anySuccess ? { error: finalReply.slice(0, 400) } : {}),
-    });
-    this.notifyChanged();
   }
 
   private findActiveClarificationCard(
@@ -5836,29 +5876,9 @@ export class OperatorHost {
     if (config.processingMode === "observe_only") {
       return;
     }
-    // Personal assistant in direct mode only accepts bound Owner DMs and bypasses Gate 1 triage,
-    // so it only requires its own assistant runtime hook rather than a separate triage model.
-    if (this.assistantKind === "personal" && this.getRoutingMode() === "direct") {
-      if (!this.deps.runOwnerOperator && !this.deps.onAcceptedBatch) {
-        throw new Error("个人助理运行时未连接，无法启用个人飞书自动处理。");
-      }
-      return;
-    }
-    if (!this.activePipelineReady) {
+    if (!this.activePipelineReady && !this.deps.runOwnerOperator && !this.deps.onAcceptedBatch) {
       throw new Error(
-        "自动处理管线（第一关分诊与第二关接线员）尚未接入，当前仅支持「仅观察模式」用于白名单群采集验证。",
-      );
-    }
-    const published = this.store.getPublishedPolicy();
-    const validation = validateOperatorPolicyBundle(published.bundle, {
-      requireTriageModel: true,
-    });
-    if (!validation.ok) {
-      const firstError = validation.issues[0];
-      throw new Error(
-        firstError
-          ? `启用自动处理前必须通过策略校验（${firstError.field}）：${firstError.message}`
-          : "启用自动处理前必须先配置第一关分诊模型并发布有效策略。",
+        "自动处理运行时尚未就绪，当前仅支持「仅观察模式」用于消息采集验证。",
       );
     }
   }

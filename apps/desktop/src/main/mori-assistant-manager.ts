@@ -56,7 +56,12 @@ import { MoriAssistantMcp } from "./mori-assistant-mcp";
 import { type MoriAssistantDeps, MoriAssistantService } from "./mori-assistant-service";
 import type { McpStore } from "./mcp-store";
 import { OperatorHost, type OperatorHostDeps, type OperatorIpcMainLike } from "./operator-host";
-import { isPromptImageAttachmentRecord, PromptImageFileStore } from "./prompt-image-file-store";
+import type { PromptImageAttachment } from "../shared/ipc";
+import {
+  isPromptImageAttachmentRecord,
+  PromptImageFileStore,
+  type PersistedPromptImage,
+} from "./prompt-image-file-store";
 import type { ConversationHistoryHit } from "./operator-memory-service";
 
 export interface ManagedAssistantInstance {
@@ -189,6 +194,7 @@ export interface MoriAssistantManagerDeps {
 export class MoriAssistantManager {
   readonly registry: AssistantRegistry;
   private readonly instances = new Map<string, ManagedAssistantInstance>();
+  private readonly promptImageStore: PromptImageFileStore;
   private readonly peerBotByOpenId = new Map<string, { assistantId: string; channelId: string; botName?: string }>();
   private readonly peerHopState = new Map<string, PeerHopState>();
   private readonly registeredIpcChannels: string[] = [];
@@ -200,6 +206,7 @@ export class MoriAssistantManager {
       dataDir: deps.dataDir,
       personalWorkspaceDir: deps.personalWorkspaceDir,
     });
+    this.promptImageStore = new PromptImageFileStore(deps.dataDir);
   }
 
   get personal(): ManagedAssistantInstance {
@@ -390,22 +397,121 @@ export class MoriAssistantManager {
           workScope: triageRun.decision?.workScope ?? "unknown",
           targetProjectPath,
         };
+        const recentChatLines = operator.buildRecentChatTranscript({
+          channelId: message.channelId,
+          chatId: message.address.chatId,
+          excludeEventIds: batch.eventIds,
+          excludePlatformMessageId: message.platformMessageId,
+          limit: 12,
+        });
         const recalledMemoryLines = triageRun.state.recalledMemories.map(
           (m) => `- (${m.memoryId} / ${m.layer}) ${m.summary}`,
         );
         const recalledKnowledgeLines = triageRun.state.recalledKnowledge.map(
           (k) => `- (${k.docId}) ${k.title}${k.purpose ? ` — ${k.purpose}` : ""}${k.snippet ? `：${k.snippet}` : ""}`,
         );
+        const persistedImages: PersistedPromptImage[] = [];
+        const imageErrors: string[] = [];
+        const imageAttachments = batch.attachments.filter((att) => att.kind === "image");
+        const maxImImages = 5;
+        for (const att of imageAttachments.slice(0, maxImImages)) {
+          const fileKey = att.platformFileKey?.trim();
+          const sourceMessageId = att.platformMessageId?.trim() || message.platformMessageId;
+          if (!fileKey) {
+            imageErrors.push("图片附件缺少 platformFileKey，无法下载。");
+            continue;
+          }
+          try {
+            const downloaded = await operator.downloadInboundImage(
+              message.channelId,
+              sourceMessageId,
+              fileKey,
+            );
+            const mediaType = detectInboundImageMediaType(downloaded.bytes);
+            const saved = await this.promptImageStore.persistImageBytes(downloaded.bytes, mediaType);
+            persistedImages.push(saved);
+          } catch (error) {
+            const reason = error instanceof Error ? error.message : String(error);
+            imageErrors.push(reason);
+            this.deps.reportError?.(error);
+          }
+        }
+        if (imageAttachments.length > maxImImages) {
+          imageErrors.push(
+            `本批消息共包含 ${imageAttachments.length} 张图片，已下载前 ${maxImImages} 张，其余 ${imageAttachments.length - maxImImages} 张超出单轮图片上限未加载。`,
+          );
+        }
+        const otherAttachmentNotes = batch.attachments
+          .filter((att) => att.kind !== "image")
+          .map((att) =>
+            att.kind === "unsupported"
+              ? `- 未支持的附件：${att.unsupportedReason || "未知类型"}`
+              : `- ${att.kind} 附件${att.fileName ? `（${att.fileName}）` : ""}（当前仅自动加载图片，非图片文件暂未自动下载）`,
+          );
+        const attachmentStatusLines: string[] = [];
+        const quotedMessageId =
+          typeof message.rawMeta?.quotedMessageId === "string"
+            ? message.rawMeta.quotedMessageId.trim()
+            : "";
+        const quotedText =
+          typeof message.rawMeta?.quotedText === "string"
+            ? message.rawMeta.quotedText.trim()
+            : "";
+        const quotedImageCount =
+          typeof message.rawMeta?.quotedImageCount === "number"
+            ? message.rawMeta.quotedImageCount
+            : 0;
+        const quotedReadError =
+          typeof message.rawMeta?.quotedReadError === "string"
+            ? message.rawMeta.quotedReadError.trim()
+            : "";
+        if (quotedMessageId && (quotedText || quotedImageCount > 0)) {
+          const parts = [
+            quotedImageCount > 0 ? `包含 ${quotedImageCount} 张图片` : "",
+            quotedText ? `正文：「${quotedText}」` : "",
+          ].filter(Boolean);
+          attachmentStatusLines.push(
+            `- 本条消息引用了历史飞书消息（msg=${quotedMessageId}，${parts.join("，")}）。`,
+          );
+        }
+        if (quotedReadError) {
+          attachmentStatusLines.push(
+            `- 读取被引用飞书消息（msg=${quotedMessageId || "unknown"}）失败（如主人询问被引用消息中的图片或内容，请如实告知失败原因）：${quotedReadError}`,
+          );
+        }
+        if (persistedImages.length > 0) {
+          attachmentStatusLines.push(
+            `- 已成功下载并附带 ${persistedImages.length} 张飞书图片作为本轮视觉输入，请直接查看图片内容并结合上下文回复。`,
+          );
+        }
+        for (const err of imageErrors) {
+          attachmentStatusLines.push(`- 飞书图片下载/读取失败（请如实告知主人，切勿假装看到了图片）：${err}`);
+        }
+        attachmentStatusLines.push(...otherAttachmentNotes);
+        const ownerLatestText =
+          batch.combinedText.trim() ||
+          (persistedImages.length > 0
+            ? `[主人发送了 ${persistedImages.length} 张图片，未附带文字]`
+            : imageErrors.length > 0
+              ? "[主人发送了图片，但图片下载失败，请按上方错误原因如实说明]"
+              : "[无文字内容]");
         const prompt = [
           "[来自 IM 机器人的主人消息]",
           `通道上下文：${JSON.stringify(imContext)}`,
           "重要提醒（必读）：这条消息来自飞书，主人正在飞书里等待你的回复。程序仅在收到消息时点了一个收到表情（Get），绝不会把你输出的桌面端文字自动转发回飞书！",
           `回复要求：除非主人明确说无需在飞书回复，否则请务必主动调用 mori_im_send_message 或 mori_im_send_card 将回复发回飞书（推荐传 channelId="${message.channelId}"、chatId="${message.address.chatId}"、chatType="${message.address.chatType}"、replyToMessageId="${message.platformMessageId}"，${message.address.inThread ? "原消息在话题内，请传 replyInThread=true 回复在原话题里" : "原消息在群/私聊主消息流内，请勿主动创建话题，留空或传 replyInThread=false 直接回复"}；如需更新/撤回卡片可用 mori_im_update_card / mori_im_recall_message），发送成功后再在桌面端做简短记录。`,
-          ...(recalledMemoryLines.length > 0 ? ["", "[本轮动态召回记忆]", ...recalledMemoryLines] : []),
+          "上下文优先级规则（必读）：理解「再试试」「继续」「刚才那个」「这个」「你在做什么」等指代或追问时，必须优先依据下方「当前 IM 会话最近消息」判断上下文；严禁忽略当前 IM 聊天记录而把不相关的旧桌面会话/跨项目历史会话当作当前话题。若当前 IM 聊天记录中仍无法确定指代对象，先简短向主人确认，切勿猜错答非所问。若最近消息显示刚刚某条飞书文档收录失败且主人要求重试，请直接重新读取/收录该文档链接并完成主人原意。",
+          ...(recentChatLines.length > 0
+            ? ["", "[当前 IM 会话最近消息（按时间正序，最高优先级上下文）]", ...recentChatLines]
+            : []),
+          ...(recalledMemoryLines.length > 0
+            ? ["", "[本轮动态召回记忆（仅供参考，优先级低于当前 IM 会话最近消息）]", ...recalledMemoryLines]
+            : []),
           ...(recalledKnowledgeLines.length > 0 ? ["", "[本轮召回本地知识文档]", ...recalledKnowledgeLines] : []),
+          ...(attachmentStatusLines.length > 0 ? ["", "[本轮消息附件状态]", ...attachmentStatusLines] : []),
           "",
-          "主人消息内容：",
-          batch.combinedText,
+          "主人最新消息内容：",
+          ownerLatestText,
         ].join("\n");
         const imMeta: MoriAssistantImMessageMeta = {
           platform: message.platform,
@@ -421,10 +527,34 @@ export class MoriAssistantManager {
           ...(recalledMemoryLines.length > 0 ? { recalledMemoryCount: recalledMemoryLines.length } : {}),
           ...(recalledKnowledgeLines.length > 0 ? { recalledKnowledgeCount: recalledKnowledgeLines.length } : {}),
         };
-        await service.send(prompt, message.platform === "feishu" ? "feishu" : "desktop", commandId, [], {
-          displayBody: batch.combinedText,
-          imMeta,
-        });
+        const chatKey = `${message.channelId}::${message.address.chatId}`;
+        const sessionTitle =
+          message.address.chatType === "group"
+            ? `飞书群 · ${chatName || message.address.chatId}`
+            : `飞书私聊 · ${principal.displayName || message.senderPlatformId}`;
+        const imPlatform =
+          message.platform === "feishu" || message.platform === "wechat" ? message.platform : undefined;
+        const targetThreadId = await service.resolveOrCreateImSession(chatKey, sessionTitle, imPlatform);
+        const displayBody =
+          batch.combinedText.trim() ||
+          (persistedImages.length > 0
+            ? "[飞书图片]"
+            : imageErrors.length > 0
+              ? "[飞书图片（读取失败）]"
+              : "[飞书消息]");
+        await service.send(
+          prompt,
+          message.platform === "feishu" ? "feishu" : "desktop",
+          commandId,
+          persistedImages,
+          {
+            targetThreadId,
+            displayBody,
+            imMeta,
+          },
+        );
+        const runReply = service.getRunAnswerText(commandId);
+        if (runReply) return runReply;
         const snap = await service.snapshot();
         return snap.messages
           .filter((msg) => msg.role === "assistant" && msg.runId === `mori-run-${commandId}`)
@@ -1147,4 +1277,15 @@ export class MoriAssistantManager {
       op(assistantId).resolveDocWriteRequest(input as OperatorResolveDocWriteRequestInput),
     );
   }
+}
+
+function detectInboundImageMediaType(bytes: Buffer): PromptImageAttachment["mediaType"] {
+  if (bytes.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff]))) return "image/jpeg";
+  if (bytes.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex"))) return "image/png";
+  const gifHeader = bytes.toString("latin1", 0, 6);
+  if (gifHeader === "GIF87a" || gifHeader === "GIF89a") return "image/gif";
+  if (bytes.toString("latin1", 0, 4) === "RIFF" && bytes.toString("latin1", 8, 12) === "WEBP") {
+    return "image/webp";
+  }
+  throw new Error("飞书图片格式无法识别；目前支持 JPEG、PNG、GIF 和 WebP。");
 }

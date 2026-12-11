@@ -51,6 +51,7 @@ export type InboundAttachmentKind = "image" | "file" | "audio" | "unsupported";
 
 export interface NormalizedInboundAttachment {
   kind: InboundAttachmentKind;
+  platformMessageId?: string;
   platformFileKey?: string;
   fileName?: string;
   mimeType?: string;
@@ -163,6 +164,13 @@ export interface IMChannelHandlers {
   onStatusChanged(status: ChannelRuntimeStatus): void;
 }
 
+export interface InboundMessageDetail {
+  messageId: string;
+  messageType: string;
+  text: string;
+  attachments: NormalizedInboundAttachment[];
+}
+
 export interface IMChannelAdapter {
   readonly id: string;
   readonly platform: IMPlatform;
@@ -196,5 +204,10 @@ export interface IMChannelAdapter {
   listChats?(): Promise<ChannelChatSummary[]>;
   getChat?(chatId: string): Promise<ChannelChatSummary | undefined>;
   readInboundCardText?(messageId: string): Promise<string>;
+  readInboundMessage?(messageId: string): Promise<InboundMessageDetail>;
+  downloadInboundImage?(
+    messageId: string,
+    fileKey: string,
+  ): Promise<{ bytes: Buffer; mimeType?: string }>;
   testConnection?(): Promise<{ ok: true; botName?: string; botOpenId?: string; detail: string }>;
 }

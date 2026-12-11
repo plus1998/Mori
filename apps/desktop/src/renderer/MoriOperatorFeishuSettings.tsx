@@ -445,12 +445,16 @@ export const MoriOperatorFeishuSettings = forwardRef<
                   }
                 >
                   <option value="observe_only">仅观察模式（不发回复）</option>
-                  <option value="active">自动处理模式（需先配置分诊模型）</option>
+                  <option value="active">自动处理模式（消息直接交由助理处理）</option>
                 </SettingsSelect>
               )}
             />
           ) : null}
         </SettingsGroup>
+        <p className="mori-muted" style={{ margin: 0 }}>
+          图片权限提示：如需让助理查看飞书发来的图片（含引用回复图片），请在飞书开放平台开通{" "}
+          <code>im:resource</code> 与 <code>im:message</code> 权限并重新发布应用版本。
+        </p>
         {isPersonal ? (
           <p className="mori-muted" style={{ margin: 0 }}>
             隐私说明：个人飞书仅响应你本人发来的私聊消息，所有群聊与陌生人私聊都会自动忽略。开启连接后，请在「成员与权限」中将你的飞书账号设为本人。

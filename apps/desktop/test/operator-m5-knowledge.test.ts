@@ -492,9 +492,10 @@ describe("M5 External Document Ingestion & Local Knowledge Library", () => {
     }
   });
 
-  test("Owner IM Feishu link message auto-ingests and honestly reports unsupported document types", async () => {
+  test("Owner IM Feishu link message routes directly to Agent (no shortcut hijack) and Agent ingests via mori_knowledge_ingest_url", async () => {
     const dataDir = createTempDir();
     let mockAdapter!: MockFeishuAdapter;
+    const forwardedToAgent: string[] = [];
 
     const host = new OperatorHost({
       dataDir,
@@ -505,7 +506,9 @@ describe("M5 External Document Ingestion & Local Knowledge Library", () => {
         mockAdapter = new MockFeishuAdapter(cfg.channelId);
         return mockAdapter;
       },
-      onAcceptedBatch: async () => {},
+      onAcceptedBatch: async (batch) => {
+        forwardedToAgent.push(batch.combinedText);
+      },
       fetchFeishuDocument: async (url) => ({
         sourceType: "docx",
         sourceUrl: url,
@@ -530,13 +533,12 @@ describe("M5 External Document Ingestion & Local Knowledge Library", () => {
       host.publishPolicy({
         bundle: {
           ...DEFAULT_OPERATOR_POLICY_BUNDLE,
-          triageModel: {
-            candidateModelId: "sysone:default",
-            providerId: "sysone",
-            modelId: "jev",
+          flowControl: {
+            ...DEFAULT_OPERATOR_POLICY_BUNDLE.flowControl,
+            debounceWindowMs: 0,
           },
         },
-        requireTriageModel: true,
+        requireTriageModel: false,
       });
       await host.toggleChannel({ channelId: DEFAULT_FEISHU_CHANNEL_ID, enabled: true });
       host.bindOwnerIdentity({
@@ -544,7 +546,7 @@ describe("M5 External Document Ingestion & Local Knowledge Library", () => {
         platformUserId: "ou_owner_1",
       });
 
-      // 1. Valid docx link sent by Owner -> auto-ingested & summarized
+      // 1. Owner sends Feishu doc link -> NOT hijacked by regex shortcut; routed directly to Agent
       await mockAdapter.emitInbound({
         channelId: DEFAULT_FEISHU_CHANNEL_ID,
         platform: "feishu",
@@ -565,36 +567,27 @@ describe("M5 External Document Ingestion & Local Knowledge Library", () => {
         receivedAt: new Date().toISOString(),
       });
 
-      expect(host.listKnowledgeDocs().length).toBe(1);
-      expect(mockAdapter.sentTexts.length).toBe(1);
-      expect(mockAdapter.sentTexts[0]!.text).toContain("《值班应急手册》");
-      expect(mockAdapter.sentTexts[0]!.text).toContain("rev.7");
-      expect(mockAdapter.sentTexts[0]!.text).toContain("1 个未支持块类型");
+      expect(forwardedToAgent).toEqual(["帮我收录这篇值班文档 https://acme.feishu.cn/docx/doxcnImFeed00001"]);
+      expect(mockAdapter.sentTexts.length).toBe(0);
 
-      // 2. Unsupported Feishu sheet link sent by Owner -> honest rejection reply
-      await mockAdapter.emitInbound({
-        channelId: DEFAULT_FEISHU_CHANNEL_ID,
-        platform: "feishu",
-        platformEventId: "evt_doc_2",
-        platformMessageId: "om_doc_2",
-        address: {
-          channelId: DEFAULT_FEISHU_CHANNEL_ID,
-          platform: "feishu",
-          chatType: "direct",
-          chatId: "oc_dm_owner",
-          threadKey: "direct:oc_dm_owner",
-        },
-        senderPlatformId: "ou_owner_1",
-        mentionedBot: true,
-        text: "收录一下 https://acme.feishu.cn/sheets/shtcnUnsupported01",
-        attachments: [],
-        rawMeta: {},
-        receivedAt: new Date().toISOString(),
-      });
+      // 2. Agent decides to ingest via mori_knowledge_ingest_url -> succeeds & records doc
+      const ingested = (await host.executeMoriKnowledgeTool("mori_knowledge_ingest_url", {
+        url: "https://acme.feishu.cn/docx/doxcnImFeed00001",
+        purpose: "值班文档",
+      })) as { id: string; title: string; fetchedRemote: boolean };
+      const docs = host.listKnowledgeDocs();
+      expect(docs.length).toBe(1);
+      expect(ingested.title).toBe("值班应急手册");
+      expect(ingested.fetchedRemote).toBe(true);
+      expect(docs[0]?.remoteRevision).toBe(7);
+      expect(docs[0]?.unsupportedBlockCount).toBe(1);
 
-      expect(mockAdapter.sentTexts.length).toBe(2);
-      expect(mockAdapter.sentTexts[1]!.text).toContain("收录失败");
-      expect(mockAdapter.sentTexts[1]!.text).toContain("电子表格");
+      // 3. Unsupported Feishu sheet link via Agent tool -> honest rejection error
+      await expect(
+        host.executeMoriKnowledgeTool("mori_knowledge_ingest_url", {
+          url: "https://acme.feishu.cn/sheets/shtcnUnsupported01",
+        }),
+      ).rejects.toThrow(/电子表格/);
     } finally {
       await host.close();
     }

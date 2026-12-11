@@ -138,7 +138,7 @@ export class IMChannelRegistry {
         chatId: address.chatId,
         ...(address.replyToMessageId ? { replyToMessageId: address.replyToMessageId } : {}),
         msgType: "text",
-        contentPreview: text.slice(0, 300),
+        contentPreview: text.slice(0, 1200),
       });
     }
     return res;
@@ -171,7 +171,7 @@ export class IMChannelRegistry {
         chatId: address.chatId,
         ...(address.replyToMessageId ? { replyToMessageId: address.replyToMessageId } : {}),
         msgType: "card",
-        contentPreview: `[卡片] ${card.title}: ${card.markdownBody}`.slice(0, 300),
+        contentPreview: `[卡片] ${card.title}: ${card.markdownBody}`.slice(0, 1200),
       });
     }
     return res;
@@ -188,7 +188,7 @@ export class IMChannelRegistry {
       channelId,
       platformMessageId: cardMessageId,
       msgType: "card",
-      contentPreview: `[更新卡片] ${card.title}: ${card.markdownBody}`.slice(0, 300),
+      contentPreview: `[更新卡片] ${card.title}: ${card.markdownBody}`.slice(0, 1200),
     });
   }
 
@@ -229,7 +229,7 @@ export class IMChannelRegistry {
         contentPreview: (payload.card
           ? `[私聊卡片] ${payload.card.title}: ${payload.card.markdownBody}`
           : payload.text ?? ""
-        ).slice(0, 300),
+        ).slice(0, 1200),
       });
     }
     return res;
@@ -249,6 +249,18 @@ export class IMChannelRegistry {
       throw new Error(`通道 ${channelId}（${adapter.platform}）不支持群列表查询能力。`);
     }
     return adapter.listChats();
+  }
+
+  async downloadInboundImage(
+    channelId: string,
+    messageId: string,
+    fileKey: string,
+  ): Promise<{ bytes: Buffer; mimeType?: string }> {
+    const adapter = this.require(channelId);
+    if (!adapter.downloadInboundImage) {
+      throw new Error(`通道 ${channelId}（${adapter.platform}）暂不支持下载入站图片。`);
+    }
+    return adapter.downloadInboundImage(messageId, fileKey);
   }
 
   async testConnection(channelId: string): Promise<{ ok: true; botName?: string; botOpenId?: string; detail: string }> {

@@ -448,18 +448,28 @@ export class OperatorMemoryService {
       summary: `${m.title}：${m.content.slice(0, 220)}`,
     }));
 
-    // Augment with Conversation V2 FTS5 history strictly scoped to authorized projects
-    if (this.deps.searchConversationHistory && query.trim() && items.length < limit) {
+    // Augment with Conversation V2 FTS5 history strictly scoped to authorized projects.
+    // Skip ultra-short / generic follow-up phrases ("再试试", "继续", "你在做什么", "好的")
+    // so they never hijack live IM context with stale unrelated project threads.
+    if (
+      this.deps.searchConversationHistory &&
+      shouldQueryConversationHistoryFts(query) &&
+      items.length < limit
+    ) {
       const remaining = Math.min(3, limit - items.length);
       const hits = this.searchConversationHistoryForPrincipal(principal, query, {
         ...(options?.projectPath ? { projectPath: options.projectPath } : {}),
         limit: remaining,
       });
       for (const hit of hits) {
+        const projectTag = hit.workspacePath
+          ? hit.workspacePath.split(/[\\/]/).filter(Boolean).pop() ?? hit.workspacePath
+          : "未知项目";
+        const dateTag = hit.occurredAt ? ` · ${hit.occurredAt.slice(0, 10)}` : "";
         items.push({
           memoryId: `conv:${hit.conversationId}`,
           layer: "episodic",
-          summary: `[历史会话 ${hit.title}] ${hit.snippet.slice(0, 200)}`,
+          summary: `[跨项目历史会话 · ${projectTag}${dateTag} · ${hit.title}] ${hit.snippet.slice(0, 200)}`,
         });
       }
     }
@@ -663,4 +673,25 @@ export class OperatorMemoryService {
       ...(input.batchId ? { sourceBatchId: input.batchId } : {}),
     }).record;
   }
+}
+
+const GENERIC_FOLLOWUP_QUERY_RE =
+  /^(再试试|再试一次|再试下|试一下|试试看|重新试试|重试一下|再来一次|继续|继续吧|好的|好吧|可以|收到|嗯|谢谢|感谢|你在做什么|你在干嘛|你在干什么|这是什么|怎么了|为什么|好了吗|好了没|怎么样了|进展如何|完成了吗|看下这个|看看这个|try\s*again|retry|continue|ok|okay|thanks|thank\s*you|what\s+are\s+you\s+doing)$/i;
+
+/**
+ * Prevents ultra-short or generic conversational follow-ups ("再试试", "你在做什么", etc.)
+ * from matching stale unrelated project threads via Conversation V2 FTS5.
+ */
+export function shouldQueryConversationHistoryFts(rawQuery: string): boolean {
+  const normalized = rawQuery
+    .replace(/@\S+/g, " ")
+    .replace(/[\p{P}\p{S}\s]+/gu, " ")
+    .trim();
+  if (!normalized) return false;
+  const compact = normalized.replace(/\s+/g, "");
+  if (compact.length < 4) return false;
+  if (GENERIC_FOLLOWUP_QUERY_RE.test(normalized) || GENERIC_FOLLOWUP_QUERY_RE.test(compact)) {
+    return false;
+  }
+  return true;
 }

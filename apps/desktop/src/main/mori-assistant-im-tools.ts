@@ -146,6 +146,36 @@ export const MORI_IM_TOOLS: AssistantTool[] = [
     },
     ["messageId"],
   ),
+  imTool(
+    "mori_im_list_pending_approvals",
+    "列出当前助理下所有待主人审批的需求卡（RequestCard）和待主人回复的工作 Agent 请示（pendingOwnerQuestions），返回完整编号、来源群、发起人、摘要与创建时间，用于全局调度和按主人指令处理审批。",
+    {
+      limit: { type: "integer", minimum: 1, maximum: 50, description: "最多返回条数，默认 20。" },
+    },
+  ),
+  imTool(
+    "mori_im_resolve_request_card",
+    "按主人明确指示审批指定编号（如 RC-001）的需求卡。若同时存在多张待审批卡片且主人未指明编号，请先调用 mori_im_list_pending_approvals 核对并向主人确认，切勿盲目猜测。",
+    {
+      requestCardId: { type: "string", description: "需求卡编号（如 RC-001）。" },
+      action: {
+        type: "string",
+        enum: ["approve_review", "approve_direct", "reject"],
+        description: "审批动作：approve_review（批准，完成后审草稿）、approve_direct（批准并自动直发结果）、reject（拒绝）。",
+      },
+      note: { type: "string", description: "可选，主人附带的补充指示或拒绝原因。" },
+    },
+    ["requestCardId", "action"],
+  ),
+  imTool(
+    "mori_im_reply_owner_question",
+    "将主人的答复或决策转交给指定待回复的工作 Agent 请示（questionId，如 q_xxx），让对应项目会话继续执行。",
+    {
+      questionId: { type: "string", description: "待回复请示 ID（可从 mori_im_list_pending_approvals 获取）。" },
+      answer: { type: "string", minLength: 1, maxLength: 10_000, description: "要转交给工作会话的主人答复内容。" },
+    },
+    ["questionId", "answer"],
+  ),
 ];
 
 export const MORI_IM_TOOL_NAMES: readonly string[] = MORI_IM_TOOLS.map((t) => t.name);
@@ -155,5 +185,6 @@ export const MORI_IM_INSTRUCTIONS =
   "IM 机器人（飞书等）通过 mori_tasks MCP 的 mori_im_* 工具主动操作。收到飞书/IM 通道传来的主人消息时，程序仅会在收到瞬间给原消息点一个收到表情，绝不会把你的桌面端回复文字自动转发回飞书。" +
   "因此，凡是来自飞书的消息，除非用户明确说明不用在飞书回复，否则必须主动调用 mori_im_send_message 或 mori_im_send_card 把回复发回原飞书会话（优先带上 channelId、chatId、chatType 与 replyToMessageId），不要只在桌面端输出文字就结束回合。" +
   "回复位置规则：严禁主动为普通群消息创建新话题！如果用户是在群主消息流直接发消息（inThread=false），请直接在群里回复（不传 replyInThread 或传 false）；只有当用户本身在话题内发消息（inThread=true）时，才回复到该话题中。" +
+  "多群独立会话与全局调度规则：每个飞书群聊/私聊拥有各自独立的短期对话上下文；当主人要求汇总多个群动态、跨群同步通知、跟进其他群消息、审批需求卡或回复工作请示时，请主动调用 mori_im_list_chats / mori_im_list_recent_messages（不传 chatId 可跨群查询）/ mori_im_list_pending_approvals / mori_im_resolve_request_card / mori_im_reply_owner_question / mori_im_send_message 完成全局调度。" +
   "如需 @提及成员、原地更新交互卡片或撤回机器人发出的消息，调用 mori_im_update_card / mori_im_recall_message；" +
-  "不知道目标 chatId、成员 open_id 或历史 messageId 时，先调用 mori_im_list_chats / mori_im_list_members / mori_im_list_recent_messages 查询真实数据，严禁编造 ID。工具报错时必须如实说明原因，绝不得声称已发送或已撤回。";
+  "不知道目标 chatId、成员 open_id、需求卡编号或历史 messageId 时，先调用对应查询工具获取真实数据，严禁编造 ID。工具报错时必须如实说明原因，绝不得声称已发送、已审批或已撤回。";

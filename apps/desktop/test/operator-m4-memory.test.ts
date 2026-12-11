@@ -31,7 +31,10 @@ function makeTestLlmRoute(providerId = "p1", modelId = "m1"): AnthropicProxyRout
 }
 import { runIsolatedExternalReception } from "../src/main/operator-external-reception";
 import { OperatorHost } from "../src/main/operator-host";
-import { OperatorMemoryService } from "../src/main/operator-memory-service";
+import {
+  OperatorMemoryService,
+  shouldQueryConversationHistoryFts,
+} from "../src/main/operator-memory-service";
 import { OperatorStore, type OperatorSecretCodec } from "../src/main/operator-store";
 
 function createTestSecretCodec(): OperatorSecretCodec {
@@ -758,6 +761,46 @@ describe("M4 4-Layer Global Memory, SQL Visibility Filtering & Frozen Snapshot",
       expect(projectList.some((m) => m.title.includes("后台复盘：重试幂等键规范"))).toBe(true);
     } finally {
       await host.close();
+    }
+  });
+
+  test("skips Conversation V2 FTS5 cross-project recall for generic follow-ups like '再试试' and '你在做什么'", () => {
+    expect(shouldQueryConversationHistoryFts("再试试")).toBe(false);
+    expect(shouldQueryConversationHistoryFts("你在做什么")).toBe(false);
+    expect(shouldQueryConversationHistoryFts("继续")).toBe(false);
+    expect(shouldQueryConversationHistoryFts("好的！")).toBe(false);
+    expect(shouldQueryConversationHistoryFts("@Kai 再试试")).toBe(false);
+    expect(shouldQueryConversationHistoryFts("帮我查一下淘宝商品接口 301 问题")).toBe(true);
+    expect(shouldQueryConversationHistoryFts("仓库服务器数据库整理")).toBe(true);
+
+    const store = new OperatorStore(":memory:", createTestSecretCodec());
+    let historyQueryCalls = 0;
+    try {
+      const memory = new OperatorMemoryService({
+        store,
+        searchConversationHistory: () => {
+          historyQueryCalls += 1;
+          return [
+            {
+              conversationId: "thr_old_taobao",
+              title: "商品接口调试",
+              workspacePath: "/work/taobao",
+              snippet: "商品 ID 1010064864231 V8 返回 301",
+              occurredAt: "2026-12-02T10:00:00.000Z",
+            },
+          ];
+        },
+      });
+      const owner = makePrincipal(OWNER_PRINCIPAL_ID, "owner");
+      const recalledOnFollowup = memory.recallForTriage(owner, "再试试");
+      expect(historyQueryCalls).toBe(0);
+      expect(recalledOnFollowup.some((m) => m.memoryId.startsWith("conv:"))).toBe(false);
+
+      const recalledOnEntity = memory.recallForTriage(owner, "商品接口 1010064864231");
+      expect(historyQueryCalls).toBe(1);
+      expect(recalledOnEntity.some((m) => m.memoryId === "conv:thr_old_taobao")).toBe(true);
+    } finally {
+      store.close();
     }
   });
 });

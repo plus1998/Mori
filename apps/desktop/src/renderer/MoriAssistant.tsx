@@ -3380,8 +3380,19 @@ export function MoriAssistantPanel({
                   className={item.threadId === sessionId ? "is-selected" : ""}
                   onClick={() => void switchSession(item.threadId)}
                 >
-                  <span>
-                    {item.title}
+                  <span className="mori-history-item-copy">
+                    <span className="mori-history-item-title">
+                      {item.imPlatform === "feishu" ? (
+                        <img
+                          className="mori-session-platform-icon"
+                          src="./platform-icons/feishu.png"
+                          alt="飞书"
+                          width={14}
+                          height={14}
+                        />
+                      ) : null}
+                      <span className="mori-history-item-title-text">{item.title}</span>
+                    </span>
                     <small>
                       {new Date(item.createdAt).toLocaleDateString("zh-CN", {
                         month: "short",
@@ -3636,6 +3647,15 @@ export function MoriAssistantPanel({
                       aria-current={item.threadId === sessionId ? "page" : undefined}
                       onClick={() => void switchSession(item.threadId)}
                     >
+                      {item.imPlatform === "feishu" ? (
+                        <img
+                          className="mori-session-platform-icon"
+                          src="./platform-icons/feishu.png"
+                          alt="飞书"
+                          width={14}
+                          height={14}
+                        />
+                      ) : null}
                       <span className="workspace-resource-row-title">{item.title}</span>
                       {item.threadId === sessionId ? <Check size={ICON_SIZE.sm} aria-hidden /> : null}
                     </button>

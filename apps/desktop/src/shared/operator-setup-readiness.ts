@@ -234,7 +234,7 @@ export function evaluateOperatorSetupReadiness(
     }
   }
 
-  // 2. Gate 1 Triage Model (required to enable active processing mode)
+  // 2. Optional triage model (no longer required — messages route directly into Agent by default)
   const triageModel = publishedBundle.triageModel;
   const matchedTriageOption = triageModel
     ? operatorSnapshot.triageModelOptions.find(
@@ -249,31 +249,28 @@ export function evaluateOperatorSetupReadiness(
     checks.push({
       id: "triage_model",
       stepId: "models",
-      severity: "required",
-      status: "blocked",
-      title: "第一关分诊模型",
-      detail:
-        operatorSnapshot.triageModelOptions.length === 0
-          ? "未检测到已启用的模型服务商，请先在「模型服务商」中添加并启用至少一个模型。"
-          : "尚未选择并发布第一关分诊模型（启用自动处理模式前必填）。",
+      severity: "optional",
+      status: "done",
+      title: "消息处理方式",
+      detail: "直进助理模式：消息直接进入助理处理，无需额外配置分诊模型。",
     });
   } else if (!matchedTriageOption) {
     checks.push({
       id: "triage_model",
       stepId: "models",
-      severity: "required",
-      status: "blocked",
-      title: "第一关分诊模型",
-      detail: `已发布分诊模型（${triageModel.providerId} / ${triageModel.modelId}）当前不可用或对应服务商已停用，请重新选择并发布。`,
+      severity: "recommended",
+      status: "warn",
+      title: "已选分诊模型（可选）",
+      detail: `已选分诊模型（${triageModel.providerId} / ${triageModel.modelId}）当前不可用或对应服务商已停用，不影响直进助理使用。`,
     });
   } else {
     checks.push({
       id: "triage_model",
       stepId: "models",
-      severity: "required",
+      severity: "optional",
       status: "done",
-      title: "第一关分诊模型",
-      detail: `已发布（${matchedTriageOption.backend === "system_one" ? "SystemOne" : "LLM"} · ${matchedTriageOption.providerName} / ${matchedTriageOption.displayName}）`,
+      title: "可选分诊模型",
+      detail: `已配置（${matchedTriageOption.backend === "system_one" ? "SystemOne" : "LLM"} · ${matchedTriageOption.providerName} / ${matchedTriageOption.displayName}）`,
     });
   }
 
@@ -490,7 +487,7 @@ export function evaluateOperatorSetupReadiness(
   }
 
   const steps: OperatorSetupStepSummary[] = [
-    summarizeStep("models", "1. 角色与模型", "设定工作角色、启用助理与分诊模型", checks),
+    summarizeStep("models", "1. 角色与模型", "设定工作角色、启用助理与对话模型", checks),
     summarizeStep("feishu_app", "2. 专属飞书应用", "填写独立 App ID / Secret 并测试连通", checks),
     summarizeStep("scope_connect", "3. 群范围与多 Bot 协作", "配置群白名单、多助理防环与启动长连接", checks),
     summarizeStep("owner_verify", "4. 主人、项目与验收", "绑定主人、授权项目并验证跑通", checks),

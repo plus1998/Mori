@@ -340,6 +340,7 @@ describe("M3 RequestCards, ProjectTodo sync, Isolated Reception & Multi-Card Tex
   test("multi-card owner text approval refuses to guess without explicit RC-xxx ID and approves exact ID when specified", async () => {
     let adapter!: RecordingFeishuAdapter;
     const startedPrompts: string[] = [];
+    const ownerPrompts: string[] = [];
 
     const host = new OperatorHost({
       dataDir: "/tmp",
@@ -370,6 +371,10 @@ describe("M3 RequestCards, ProjectTodo sync, Isolated Reception & Multi-Card Tex
         },
       }),
       triageFetcher: fakeJevMutateFetch(),
+      runOwnerOperator: async ({ batch }) => {
+        ownerPrompts.push(batch.combinedText);
+        return { replyText: "当前有 2 张待审批需求卡，请确认要批准哪一张。" };
+      },
       projectDispatch: {
         startProjectThread: async (req) => {
           startedPrompts.push(req.prompt);
@@ -452,7 +457,7 @@ describe("M3 RequestCards, ProjectTodo sync, Isolated Reception & Multi-Card Tex
         updatedAt: now,
       }, 2);
 
-      // Owner replies "同意" without ID -> MUST refuse to guess!
+      // Owner replies "同意" -> NO regex shortcut auto-approves blindly; routes directly to Agent
       await adapter.handlers!.onMessage({
         channelId: DEFAULT_FEISHU_CHANNEL_ID,
         platform: "feishu",
@@ -472,34 +477,27 @@ describe("M3 RequestCards, ProjectTodo sync, Isolated Reception & Multi-Card Tex
         occurredAt: now,
         rawMeta: {},
       });
+      await new Promise((r) => setTimeout(r, 30));
 
+      expect(ownerPrompts).toEqual(["同意"]);
       expect(host.store.getRequestCard("RC-001")?.status).toBe("pending_owner");
       expect(host.store.getRequestCard("RC-002")?.status).toBe("pending_owner");
       expect(startedPrompts.length).toBe(0);
-      expect(adapter.sentTexts.at(-1)?.text).toContain("RC-001");
-      expect(adapter.sentTexts.at(-1)?.text).toContain("RC-002");
 
-      // Owner replies with explicit ID "直发 RC-002" -> approves ONLY RC-002 as approved_direct
-      await adapter.handlers!.onMessage({
-        channelId: DEFAULT_FEISHU_CHANNEL_ID,
-        platform: "feishu",
-        platformEventId: "ev_exact",
-        platformMessageId: "om_exact",
-        address: {
-          channelId: DEFAULT_FEISHU_CHANNEL_ID,
-          platform: "feishu",
-          chatType: "direct",
-          chatId: "oc_dm_owner",
-          threadKey: "om_exact",
-        },
-        senderPlatformId: "ou_owner",
-        mentionedBot: false,
-        text: "直发 RC-002",
-        attachments: [],
-        occurredAt: now,
-        rawMeta: {},
-      });
+      // Agent queries pending approvals via mori_im_list_pending_approvals and sees both RC-001 and RC-002
+      const pending = (await host.executeMoriImTool("mori_im_list_pending_approvals", {})) as {
+        requestCards: Array<{ requestCardId: string }>;
+      };
+      expect(pending.requestCards.map((c) => c.requestCardId).sort()).toEqual(["RC-001", "RC-002"]);
 
+      // Agent explicitly approves ONLY RC-002 via mori_im_resolve_request_card
+      const resolved = (await host.executeMoriImTool("mori_im_resolve_request_card", {
+        requestCardId: "RC-002",
+        action: "approve_direct",
+      })) as { resolved: boolean; requestCardId: string; status: string };
+      expect(resolved.resolved).toBe(true);
+      expect(resolved.requestCardId).toBe("RC-002");
+      expect(resolved.status).toBe("approved_direct");
       expect(host.store.getRequestCard("RC-001")?.status).toBe("pending_owner");
       expect(host.store.getRequestCard("RC-002")?.status).toBe("approved_direct");
       expect(startedPrompts).toEqual(["修 bug B"]);

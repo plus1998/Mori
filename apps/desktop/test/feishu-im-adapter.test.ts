@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test";
+import { Readable } from "node:stream";
 import {
   buildFeishuCardJson,
   createRedactedFeishuLogger,
+  detectFeishuBotMention,
+  FeishuIMAdapter,
   parseFeishuCardText,
   parseFeishuMessageContent,
   redactFeishuLogValue,
@@ -136,5 +139,130 @@ describe("feishu-im-adapter utilities", () => {
     expect(body.elements.length).toBe(2);
     expect(body.elements[0]?.tag).toBe("markdown");
     expect(body.elements[1]?.tag).toBe("column_set");
+  });
+
+  test("parses localized zh_cn post images and detects bot mentions from post at nodes when top-level mentions are absent", () => {
+    const rawPost = JSON.stringify({
+      zh_cn: {
+        title: "截图反馈",
+        content: [
+          [
+            { tag: "at", user_id: "ou_bot_123", user_name: "Mori" },
+            { tag: "text", text: " 帮我看下这张图" },
+          ],
+          [{ tag: "img", image_key: "img_v3_locale_01" }],
+        ],
+      },
+    });
+    const parsed = parseFeishuMessageContent("post", rawPost);
+    expect(parsed.text).toBe("截图反馈\n@Mori 帮我看下这张图");
+    expect(parsed.attachments).toEqual([{ kind: "image", platformFileKey: "img_v3_locale_01" }]);
+
+    expect(
+      detectFeishuBotMention({
+        botOpenId: "ou_bot_123",
+        mentions: [],
+        messageType: "post",
+        rawContent: rawPost,
+      }),
+    ).toBe(true);
+    expect(
+      detectFeishuBotMention({
+        botOpenId: "ou_other_bot",
+        mentions: [],
+        messageType: "post",
+        rawContent: rawPost,
+      }),
+    ).toBe(false);
+  });
+
+  test("downloads inbound image bytes and surfaces permission / resource errors honestly", async () => {
+    const adapter = new FeishuIMAdapter({
+      channelId: "feishu:default",
+      appId: "cli_test",
+      appSecret: "sec_test_123456",
+      domain: "feishu",
+    });
+    const pngBytes = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAD0lEQVR4nGNgKP+EQMRxADvSFpGmw3yXAAAAAElFTkSuQmCC",
+      "base64",
+    );
+    const fakeClient = (adapter as unknown as {
+      client: {
+        im: {
+          v1: {
+            messageResource: { get: (req: unknown) => Promise<unknown> };
+            message: { get: (req: unknown) => Promise<unknown> };
+          };
+        };
+      };
+    }).client;
+
+    const getCalls: unknown[] = [];
+    fakeClient.im.v1.messageResource.get = async (req: unknown) => {
+      getCalls.push(req);
+      return {
+        headers: { "content-type": "image/png; charset=binary" },
+        getReadableStream: () => Readable.from([pngBytes]),
+      };
+    };
+
+    const downloaded = await adapter.downloadInboundImage("om_img_1", "img_v3_abc");
+    expect(downloaded.bytes.equals(pngBytes)).toBe(true);
+    expect(downloaded.mimeType).toBe("image/png");
+    expect(getCalls).toEqual([
+      {
+        path: { message_id: "om_img_1", file_key: "img_v3_abc" },
+        params: { type: "image" },
+      },
+    ]);
+
+    // Stream Axios error with Feishu 234009 permission error
+    fakeClient.im.v1.messageResource.get = async () => {
+      throw Object.assign(new Error("Request failed with status code 400"), {
+        response: {
+          status: 400,
+          data: Readable.from([
+            Buffer.from(JSON.stringify({ code: 234009, msg: "Lack of necessary permissions" })),
+          ]),
+        },
+      });
+    };
+    await expect(adapter.downloadInboundImage("om_img_1", "img_v3_abc")).rejects.toThrow(/im:resource|234009/);
+
+    // HTTP 200 JSON error body with 234003 mismatch
+    fakeClient.im.v1.messageResource.get = async () => ({
+      headers: { "content-type": "application/json" },
+      getReadableStream: () =>
+        Readable.from([Buffer.from(JSON.stringify({ code: 234003, msg: "File not in message" }))]),
+    });
+    await expect(adapter.downloadInboundImage("om_wrong", "img_v3_abc")).rejects.toThrow(/234003/);
+
+    // readInboundMessage attaches the quoted message's own platformMessageId for resource downloads
+    fakeClient.im.v1.message.get = async () => ({
+      code: 0,
+      data: {
+        items: [
+          {
+            message_id: "om_parent_img",
+            msg_type: "image",
+            body: { content: JSON.stringify({ image_key: "img_v3_parent" }) },
+          },
+        ],
+      },
+    });
+    const detail = await adapter.readInboundMessage("om_parent_img");
+    expect(detail).toEqual({
+      messageId: "om_parent_img",
+      messageType: "image",
+      text: "",
+      attachments: [
+        {
+          kind: "image",
+          platformMessageId: "om_parent_img",
+          platformFileKey: "img_v3_parent",
+        },
+      ],
+    });
   });
 });

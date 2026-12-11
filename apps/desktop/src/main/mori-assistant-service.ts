@@ -618,6 +618,15 @@ export class MoriAssistantService {
     const customProviders = this.deps.customProviders();
     const threads = this.deps.conversations.listThreads();
     const scheduled = id ? this.deps.schedules.assistantSnapshot(id) : { schedules: [], occurrences: [] };
+    const platformByThreadId = new Map<string, "feishu" | "wechat">();
+    for (const [chatKey, mappedThreadId] of Object.entries(state.imSessionByKey ?? {})) {
+      const inferred = inferImPlatformFromChatKey(chatKey);
+      if (inferred) platformByThreadId.set(mappedThreadId, inferred);
+    }
+    const sessions = state.sessions.map((item) => {
+      const imPlatform = item.imPlatform ?? platformByThreadId.get(item.threadId);
+      return imPlatform ? { ...item, imPlatform } : { ...item };
+    });
     return {
       assistantId: this.assistantId,
       assistantKind: this.assistantKind,
@@ -626,7 +635,7 @@ export class MoriAssistantService {
       schedules: scheduled.schedules,
       scheduledOccurrences: scheduled.occurrences,
       settings: { ...state.settings },
-      sessions: [...state.sessions],
+      sessions,
       ...(id ? { currentThreadId: id } : {}),
       draft: state.draft,
       ...(feed ? { feed } : {}),
@@ -779,14 +788,118 @@ export class MoriAssistantService {
     this.emit();
   }
 
+  /**
+   * Resolves or creates a dedicated Codex conversation thread for a specific IM chat
+   * (keyed by `channelId::chatId`) so each Feishu group / DM keeps an isolated,
+   * continuous conversation context without disturbing the user's current desktop session.
+   */
+  async resolveOrCreateImSession(
+    chatKey: string,
+    title: string,
+    imPlatform?: "feishu" | "wechat",
+  ): Promise<string> {
+    const trimmedKey = chatKey.trim();
+    if (!trimmedKey) {
+      throw new Error("IM 会话标识不能为空。");
+    }
+    const cleanTitle = title.trim().slice(0, 80) || "飞书会话";
+    const resolvedPlatform = imPlatform ?? inferImPlatformFromChatKey(trimmedKey);
+    const work = this.prepareQueue.then(async () => {
+      const mapping = this.store.state.imSessionByKey ?? {};
+      const existingId = mapping[trimmedKey];
+      if (
+        existingId &&
+        this.store.state.sessions.some((item) => item.threadId === existingId) &&
+        this.deps.conversations.getThread(existingId)
+      ) {
+        const existingSession = this.store.state.sessions.find((item) => item.threadId === existingId);
+        let dirty = false;
+        if (existingSession && resolvedPlatform && existingSession.imPlatform !== resolvedPlatform) {
+          existingSession.imPlatform = resolvedPlatform;
+          dirty = true;
+        }
+        if (
+          existingSession &&
+          cleanTitle !== existingSession.title &&
+          /\b(?:oc|ou)_[A-Za-z0-9]+/.test(existingSession.title) &&
+          !/\b(?:oc|ou)_[A-Za-z0-9]+/.test(cleanTitle)
+        ) {
+          existingSession.title = cleanTitle;
+          const existingThread = this.deps.conversations.getThread(existingId);
+          if (existingThread) {
+            this.deps.conversations.saveThread({
+              ...existingThread,
+              title: cleanTitle,
+              updatedAt: new Date().toISOString(),
+            });
+          }
+          dirty = true;
+        }
+        if (dirty) {
+          await this.store.save();
+          this.emit();
+        }
+        return existingId;
+      }
+
+      const now = new Date().toISOString();
+      const threadId = `thr_${randomUUID()}`;
+      this.deps.conversations.saveThread({
+        id: threadId,
+        title: cleanTitle,
+        prompt: cleanTitle,
+        workspacePath: this.workspacePath,
+        status: "idle",
+        message: "",
+        createdAt: now,
+        updatedAt: now,
+        coreKind: "codex",
+        coreLockedAt: now,
+      });
+      this.store.state.sessions.unshift({
+        threadId,
+        title: cleanTitle,
+        createdAt: now,
+        ...(resolvedPlatform ? { imPlatform: resolvedPlatform } : {}),
+      });
+      this.store.state.imSessionByKey = {
+        ...mapping,
+        [trimmedKey]: threadId,
+      };
+      if (!this.store.state.currentThreadId) {
+        this.store.state.currentThreadId = threadId;
+      }
+      await this.store.save();
+      this.emit();
+      return threadId;
+    });
+    this.prepareQueue = work.then(
+      () => {},
+      () => {},
+    );
+    return work;
+  }
+
+  getRunAnswerText(commandId: string): string {
+    return this.formatRunReply(`mori-run-${commandId}`).reply.trim();
+  }
+
   async send(
     value: unknown,
     source: MoriAssistantMessageSource = "desktop",
     commandId: string = randomUUID(),
     images: readonly PersistedPromptImage[] = [],
-    options?: { displayBody?: string; imMeta?: MoriAssistantImMessageMeta },
+    options?: { targetThreadId?: string; displayBody?: string; imMeta?: MoriAssistantImMessageMeta },
   ): Promise<void> {
-    const accepted = await this.enqueue(value, source, commandId, undefined, undefined, images, options);
+    const accepted = await this.enqueue(
+      value,
+      source,
+      commandId,
+      options?.targetThreadId,
+      undefined,
+      images,
+      options,
+    );
     await accepted.completion;
   }
 
@@ -1375,9 +1488,11 @@ export class MoriAssistantService {
           const runtime = this.runtime;
           if (!runtime) throw new Error("助手运行实例已断开。");
           let modelPrompt = prompt;
+          const isPreEnrichedImPrompt = prompt.startsWith("[来自 IM 机器人的主人消息]");
           if (
             this.recallDynamicMemories &&
-            !prompt.includes("[本轮动态召回记忆]") &&
+            !isPreEnrichedImPrompt &&
+            !prompt.includes("[本轮动态召回记忆") &&
             prompt.trim().length > 0
           ) {
             try {
@@ -1394,7 +1509,8 @@ export class MoriAssistantService {
           }
           if (
             this.recallDynamicKnowledge &&
-            !prompt.includes("[本轮召回本地知识文档]") &&
+            !isPreEnrichedImPrompt &&
+            !prompt.includes("[本轮召回本地知识文档") &&
             prompt.trim().length > 0
           ) {
             try {
@@ -1905,7 +2021,7 @@ export class MoriAssistantService {
     if (!messageId) return [];
     const threadId = this.activeThreadId;
     const source = this.store.state.sourceByMessage[messageId];
-    const message = threadId && (source === "wechat" || source === "desktop")
+    const message = threadId && (source === "wechat" || source === "feishu" || source === "desktop")
       ? this.deps.conversations.conversationV2().getMessage(threadId, messageId)
       : undefined;
     if (!message || message.role !== "user" || message.isDeleted || !message.attachments?.length)
@@ -2880,4 +2996,11 @@ export class MoriAssistantService {
     await this.scheduledActions.close();
     await this.store.save();
   }
+}
+
+function inferImPlatformFromChatKey(chatKey: string): "feishu" | "wechat" | undefined {
+  const lower = chatKey.trim().toLowerCase();
+  if (lower.startsWith("feishu:") || lower.startsWith("feishu_")) return "feishu";
+  if (lower.startsWith("wechat:") || lower.startsWith("wechat_")) return "wechat";
+  return undefined;
 }

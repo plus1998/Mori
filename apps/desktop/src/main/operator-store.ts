@@ -557,6 +557,7 @@ export class OperatorStore {
         UNIQUE(channel_id, platform_event_id)
       );
       CREATE INDEX IF NOT EXISTS idx_inbound_recent ON im_inbound_events(received_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_inbound_chat_recent ON im_inbound_events(channel_id, chat_id, received_at DESC);
       CREATE INDEX IF NOT EXISTS idx_inbound_batch ON im_inbound_events(batch_id);
 
       CREATE TABLE IF NOT EXISTS im_message_batches (
@@ -1872,6 +1873,23 @@ export class OperatorStore {
     const rows = this.db
       .prepare("SELECT * FROM im_inbound_events ORDER BY received_at DESC LIMIT ?")
       .all(limit) as unknown as InboundEventRow[];
+    return rows.map((row) => this.mapInboundRow(row));
+  }
+
+  listRecentInboundEventsForChat(
+    channelId: string,
+    chatId: string,
+    limit = 20,
+  ): InboundEventRecord[] {
+    const safeLimit = Math.max(1, Math.min(100, limit));
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM im_inbound_events
+         WHERE channel_id = ? AND chat_id = ?
+         ORDER BY received_at DESC
+         LIMIT ?`,
+      )
+      .all(channelId, chatId, safeLimit) as unknown as InboundEventRow[];
     return rows.map((row) => this.mapInboundRow(row));
   }
 
@@ -3214,7 +3232,7 @@ export class OperatorStore {
         input.chatId ?? "",
         input.replyToMessageId ?? null,
         input.msgType ?? "text",
-        (input.contentPreview ?? "").slice(0, 400),
+        (input.contentPreview ?? "").slice(0, 1200),
         now,
         now,
       );

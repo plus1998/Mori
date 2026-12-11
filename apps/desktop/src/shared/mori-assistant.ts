@@ -67,6 +67,7 @@ export interface MoriAssistantSession {
   threadId: string;
   title: string;
   createdAt: string;
+  imPlatform?: "feishu" | "wechat";
 }
 
 export type MoriAssistantMessageSource = "desktop" | "wechat" | "feishu" | "task" | "schedule";
@@ -97,6 +98,8 @@ export interface MoriAssistantState {
   wechatCompletionReceipts?: Record<string, string>;
   sourceByMessage: Record<string, MoriAssistantMessageSource>;
   imMessageMetaByMessage?: Record<string, MoriAssistantImMessageMeta>;
+  /** Maps an IM chat key (`channelId::chatId`) to its dedicated Codex conversation threadId. */
+  imSessionByKey?: Record<string, string>;
   ballPosition?: { x: number; y: number };
 }
 
@@ -269,7 +272,7 @@ export function createDefaultWorkAssistantSettings(overrides?: {
     instructions:
       overrides?.instructions?.trim() ||
       "使用中文，专业、清晰、简洁地协作。基于授权知识库、记忆和项目边界开展工作；涉及写代码或敏感操作严格遵守审批规范，只有工具执行成功后才能确认完成。",
-    routingMode: "triage",
+    routingMode: "direct",
     projectScopeMode: "allowlist",
     ...(overrides?.modelSource ? { modelSource: overrides.modelSource } : {}),
     ...(overrides?.providerId !== undefined ? { providerId: overrides.providerId } : {}),

@@ -429,12 +429,7 @@ export function MoriOperatorSetupWizard({
       return;
     }
     if (!effectiveAsst.model.trim()) {
-      setError("请为 Mori 主人助手选择或填写模型 ID。");
-      return;
-    }
-
-    if (!allowSkipTriage && !matchedSelectedTriage) {
-      setError("请选择第一关分诊模型后继续；如果只需「仅观察模式」可点击下方跳过分诊模型。");
+      setError("请为工作伙伴选择或填写模型 ID。");
       return;
     }
 
@@ -583,10 +578,6 @@ export function MoriOperatorSetupWizard({
   const handleSaveAndConnectStep3 = async () => {
     if (!canQueryFeishu) {
       setError("尚未配置飞书 App ID 与 App Secret，请先完成第 2 步。");
-      return;
-    }
-    if (feishuForm.processingMode === "active" && !publishedTriageReady) {
-      setError("开启「自动处理模式」前必须先在第 1 步发布有效的第一关分诊模型。");
       return;
     }
     const groupAllowsAny =
@@ -1135,16 +1126,13 @@ export function MoriOperatorSetupWizard({
                   <div>
                     <div className="mori-op-wizard-card-title-row">
                       <ShieldCheck size={15} />
-                      <strong>路由模式与第一关分诊模型（开启自动处理模式必填）</strong>
-                      <span
-                        className="mori-op-badge"
-                        data-tone={publishedTriageReady ? "pass" : "fail"}
-                      >
-                        {publishedTriageReady ? "已发布" : "未发布"}
+                      <strong>消息处理方式（默认直进助理）</strong>
+                      <span className="mori-op-badge" data-tone="pass">
+                        开箱即用
                       </span>
                     </div>
                     <p className="mori-muted mori-op-wizard-card-desc">
-                      工作伙伴默认采用「第一关分诊」做项目路由与外部需求审批；也可让主人消息选择「直通 Agent」。
+                      主人消息直接进入工作伙伴主 Agent，每个飞书群/私聊独立维护上下文并支持跨群全局调度；非主人消息自动走隔离接待，无需额外配置分诊模型。
                     </p>
                   </div>
                   <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
@@ -1388,6 +1376,7 @@ export function MoriOperatorSetupWizard({
                   <li>
                     <strong>开通核心权限：</strong>
                     在「权限管理」开通 <code>im:message</code>（收发消息）、
+                    <code>im:resource</code>（读取消息中的图片与附件）、
                     <code>im:chat:readonly</code>（读取群列表）、
                     <code>contact:user.base:readonly</code>（读取成员姓名，推荐）；如需读写云文档可追加{" "}
                     <code>docx:document:readonly</code> / <code>wiki:wiki:readonly</code> /{" "}
@@ -1553,12 +1542,12 @@ export function MoriOperatorSetupWizard({
                   >
                     <div className="mori-op-wizard-mode-head">
                       <strong>自动处理模式（推荐）</strong>
-                      <span className="mori-op-badge" data-tone={publishedTriageReady ? "pass" : "block"}>
-                        {publishedTriageReady ? "模型就绪" : "需先配分诊模型"}
+                      <span className="mori-op-badge" data-tone="pass">
+                        开箱即用
                       </span>
                     </div>
                     <small className="mori-muted">
-                      自动执行第一关分诊、主人直答/派发任务、外部需求卡审批并回复回飞书。
+                      主人消息直接交由工作伙伴处理并按群独立保留上下文；非主人消息自动进入安全隔离接待。
                     </small>
                   </button>
 
@@ -1576,22 +1565,6 @@ export function MoriOperatorSetupWizard({
                     </small>
                   </button>
                 </div>
-
-                {feishuForm.processingMode === "active" && !publishedTriageReady ? (
-                  <div className="mori-op-wizard-inline-warn">
-                    <AlertTriangle size={14} style={{ flexShrink: 0 }} />
-                    <span>
-                      第 1 步的分诊模型尚未发布，无法启用自动处理模式。
-                      <button
-                        type="button"
-                        className="mori-op-wizard-link-btn"
-                        onClick={() => goStep("models")}
-                      >
-                        返回第 1 步配置分诊模型
-                      </button>
-                    </span>
-                  </div>
-                ) : null}
               </section>
 
               {/* Scope Gate */}
@@ -2228,30 +2201,18 @@ export function MoriOperatorSetupWizard({
 
           <div className="mori-op-wizard-footer-right">
             {step === "models" ? (
-              <>
-                {!matchedSelectedTriage ? (
-                  <SettingsButton
-                    variant="ghost"
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void handleSaveStep1(true)}
-                  >
-                    暂不配分诊模型（仅观察模式）
-                  </SettingsButton>
-                ) : null}
-                <SettingsButton
-                  variant="primary"
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleSaveStep1(false)}
-                >
-                  {busy ? <LoaderCircle size={14} className="spinning" /> : null}
-                  <span>
-                    {asstForm?.enabled ? "保存并发布，下一步" : "启用助手并发布，下一步"}
-                  </span>
-                  <ArrowRight size={14} />
-                </SettingsButton>
-              </>
+              <SettingsButton
+                variant="primary"
+                type="button"
+                disabled={busy}
+                onClick={() => void handleSaveStep1(true)}
+              >
+                {busy ? <LoaderCircle size={14} className="spinning" /> : null}
+                <span>
+                  {asstForm?.enabled ? "保存并继续" : "启用工作伙伴，下一步"}
+                </span>
+                <ArrowRight size={14} />
+              </SettingsButton>
             ) : null}
 
             {step === "feishu_app" ? (

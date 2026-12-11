@@ -273,9 +273,18 @@
 }
 .mori-card-history .workspace-resource-row-title,
 .mori-card-tasks .workspace-resource-row-title {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.mori-session-platform-icon {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+  object-fit: contain;
+  display: block;
 }
 .mori-card-task-copy {
   display: flex;
@@ -1506,6 +1515,18 @@
   font-size: 12px;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+.mori-floating-window .mori-history-item-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+}
+.mori-floating-window .mori-history-item-title-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .mori-floating-window .mori-history-list button small {
   display: block;
