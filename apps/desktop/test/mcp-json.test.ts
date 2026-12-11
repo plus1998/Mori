@@ -174,3 +174,41 @@ test("prettify re-indents pasted JSON without inventing app-specific keys", () =
   expect(pretty).toBe('{\n  "command": "uvx",\n  "args": ["mcp-server-fetch"]\n}\n');
   expect(prettifyMcpJson('{"command":')).toBeUndefined();
 });
+
+test("parses, validates, and round-trips per-server timeout in JSON configs", () => {
+  const parsed = parseMcpJson(`{
+  "mcpServers": {
+    "alibaba-cloud-ops-mcp-server": {
+      "timeout": 600,
+      "command": "uvx",
+      "args": ["alibaba-cloud-ops-mcp-server"]
+    },
+    "ms-server": {
+      "type": "http",
+      "url": "https://example.com/mcp",
+      "timeoutMs": 90500
+    }
+  }
+}`);
+
+  expect(parsed.ok).toBe(true);
+  expect(parsed.warnings).toEqual([]);
+  expect(parsed.servers[0]?.timeoutSec).toBe(600);
+  expect(parsed.servers[1]?.timeoutSec).toBe(91);
+
+  const serialized = serializeMcpServersJson([parsed.servers[0]!]);
+  expect(serialized).toContain('"timeout": 600');
+  const reparsed = parseMcpJson(serialized, { singleServer: true });
+  expect(reparsed.ok).toBe(true);
+  expect(reparsed.servers[0]?.timeoutSec).toBe(600);
+
+  const outOfRange = parseMcpJson('{"mcpServers":{"slow":{"command":"uvx","timeout":60000}}}');
+  expect(outOfRange.ok).toBe(false);
+  expect(outOfRange.errors[0]?.code).toBe("invalidTimeout");
+
+  const conflicting = parseMcpJson(
+    '{"mcpServers":{"slow":{"command":"uvx","timeout":60,"timeoutMs":120000}}}',
+  );
+  expect(conflicting.ok).toBe(false);
+  expect(conflicting.errors[0]?.code).toBe("invalidTimeout");
+});

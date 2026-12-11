@@ -1,4 +1,11 @@
-import { type McpServerConfigInput, type McpTransport, parseMcpArgsList, parseMcpEnvEntries } from "./mcp";
+import {
+  MAX_MCP_TIMEOUT_SEC,
+  MIN_MCP_TIMEOUT_SEC,
+  type McpServerConfigInput,
+  type McpTransport,
+  parseMcpArgsList,
+  parseMcpEnvEntries,
+} from "./mcp";
 
 /**
  * Raw-JSON editing for MCP servers.
@@ -26,6 +33,7 @@ export type McpJsonIssueCode =
   | "invalidEnv"
   | "invalidHeaders"
   | "invalidAllowedTools"
+  | "invalidTimeout"
   | "invalidTransport"
   | "unknownField"
   | "ignoredTopLevel";
@@ -64,6 +72,10 @@ const KNOWN_ENTRY_KEYS = new Set([
   "headers",
   "httpHeaders",
   "allowedTools",
+  "timeout",
+  "timeoutSec",
+  "timeoutMs",
+  "requestTimeoutMs",
   "enabled",
   "name",
 ]);
@@ -227,6 +239,7 @@ function buildEntryObject(server: McpServerConfigInput): Record<string, unknown>
 
   const allowedTools = splitAllowedTools(server.allowedTools);
   if (allowedTools.length > 0) entry.allowedTools = allowedTools;
+  if (server.timeoutSec !== undefined) entry.timeout = server.timeoutSec;
   if (server.enabled === false) entry.enabled = false;
   return entry;
 }
@@ -318,6 +331,21 @@ function parseEntry(
       },
     };
   }
+  const timeoutSec = readTimeoutSec(value);
+  if (timeoutSec.error) {
+    return {
+      error: {
+        code: "invalidTimeout",
+        serverName: name,
+        detail: timeoutSec.error,
+        params: {
+          name,
+          min: String(MIN_MCP_TIMEOUT_SEC),
+          max: String(MAX_MCP_TIMEOUT_SEC),
+        },
+      },
+    };
+  }
 
   const input: McpServerConfigInput = {
     name,
@@ -327,6 +355,7 @@ function parseEntry(
     envJson: JSON.stringify(env.values ?? {}),
     headersJson: JSON.stringify(headers.values ?? {}),
     allowedTools: allowedTools.value ?? "",
+    ...(timeoutSec.value !== undefined ? { timeoutSec: timeoutSec.value } : {}),
   };
 
   if (transport === "stdio") {
@@ -432,6 +461,56 @@ function readAllowedTools(value: unknown): { value?: string; error?: string } {
     };
   }
   return { error: "expected a string or an array of strings" };
+}
+
+function readTimeoutSec(entry: Record<string, unknown>): { value?: number; error?: string } {
+  const candidates: Array<{ field: string; seconds: number }> = [];
+
+  for (const field of ["timeout", "timeoutSec"] as const) {
+    const raw = entry[field];
+    if (raw === undefined || raw === null) {
+      continue;
+    }
+    if (
+      typeof raw !== "number" ||
+      !Number.isInteger(raw) ||
+      raw < MIN_MCP_TIMEOUT_SEC ||
+      raw > MAX_MCP_TIMEOUT_SEC
+    ) {
+      return {
+        error: `${field} must be an integer in seconds between ${MIN_MCP_TIMEOUT_SEC} and ${MAX_MCP_TIMEOUT_SEC}`,
+      };
+    }
+    candidates.push({ field, seconds: raw });
+  }
+
+  for (const field of ["timeoutMs", "requestTimeoutMs"] as const) {
+    const raw = entry[field];
+    if (raw === undefined || raw === null) {
+      continue;
+    }
+    if (typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0) {
+      return { error: `${field} must be a positive number of milliseconds` };
+    }
+    const seconds = Math.ceil(raw / 1000);
+    if (seconds < MIN_MCP_TIMEOUT_SEC || seconds > MAX_MCP_TIMEOUT_SEC) {
+      return {
+        error: `${field} must convert to between ${MIN_MCP_TIMEOUT_SEC} and ${MAX_MCP_TIMEOUT_SEC} seconds`,
+      };
+    }
+    candidates.push({ field, seconds });
+  }
+
+  if (candidates.length === 0) {
+    return {};
+  }
+  const first = candidates[0]!;
+  for (const other of candidates.slice(1)) {
+    if (other.seconds !== first.seconds) {
+      return { error: `conflicting timeout fields: ${first.field} and ${other.field}` };
+    }
+  }
+  return { value: first.seconds };
 }
 
 function splitAllowedTools(raw: string | undefined): string[] {

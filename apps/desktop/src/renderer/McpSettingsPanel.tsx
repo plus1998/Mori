@@ -44,6 +44,8 @@ import type {
   McpTransport,
 } from "../shared/ipc";
 import {
+  MAX_MCP_TIMEOUT_SEC,
+  MIN_MCP_TIMEOUT_SEC,
   mcpServerToInput,
   parseMcpArgsList,
   parseMcpEnvEntries,
@@ -112,6 +114,7 @@ export function McpSettingsPanel({ servers, busy, onSave, onDelete, onCheck }: M
   const [form, setForm] = useState<McpServerConfigInput>(emptyForm);
   const [args, setArgs] = useState<string[]>([]);
   const [envEntries, setEnvEntries] = useState<Array<{ key: string; value: string }>>([]);
+  const [timeoutInput, setTimeoutInput] = useState("");
   const [error, setError] = useState<string>();
   const [checkStates, setCheckStates] = useState<Record<string, McpCheckState>>({});
   const [mode, setMode] = useState<McpEditorMode>("form");
@@ -124,7 +127,8 @@ export function McpSettingsPanel({ servers, busy, onSave, onDelete, onCheck }: M
     }
     setArgs(parseMcpArgsList(form.argsJson ?? "[]"));
     setEnvEntries(parseMcpEnvEntries(form.envJson ?? "{}"));
-  }, [view, form.id, form.argsJson, form.envJson]);
+    setTimeoutInput(form.timeoutSec !== undefined ? String(form.timeoutSec) : "");
+  }, [view, form.id, form.argsJson, form.envJson, form.timeoutSec]);
 
   const jsonParse = useMemo(
     () => parseMcpJson(jsonText, { singleServer: true, fallbackName: form.name }),
@@ -201,12 +205,43 @@ export function McpSettingsPanel({ servers, busy, onSave, onDelete, onCheck }: M
     }
   }
 
-  function buildCurrentFormPayload(): McpServerConfigInput {
-    return {
+  function parseFormTimeoutSec(): { value?: number } | { error: string } {
+    const trimmed = timeoutInput.trim();
+    if (!trimmed) {
+      return {};
+    }
+    if (!/^\d+$/.test(trimmed)) {
+      return {
+        error: t("settings.mcp.timeoutInvalid", {
+          min: MIN_MCP_TIMEOUT_SEC,
+          max: MAX_MCP_TIMEOUT_SEC,
+        }),
+      };
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isInteger(parsed) || parsed < MIN_MCP_TIMEOUT_SEC || parsed > MAX_MCP_TIMEOUT_SEC) {
+      return {
+        error: t("settings.mcp.timeoutInvalid", {
+          min: MIN_MCP_TIMEOUT_SEC,
+          max: MAX_MCP_TIMEOUT_SEC,
+        }),
+      };
+    }
+    return { value: parsed };
+  }
+
+  function buildCurrentFormPayload(timeoutSec?: number): McpServerConfigInput {
+    const payload: McpServerConfigInput = {
       ...form,
       argsJson: serializeMcpArgsList(args),
       envJson: serializeMcpEnvEntries(envEntries),
     };
+    if (timeoutSec !== undefined) {
+      payload.timeoutSec = timeoutSec;
+    } else {
+      delete payload.timeoutSec;
+    }
+    return payload;
   }
 
   /**
@@ -218,8 +253,13 @@ export function McpSettingsPanel({ servers, busy, onSave, onDelete, onCheck }: M
       return;
     }
     if (next === "json") {
+      const parsedTimeout = parseFormTimeoutSec();
+      if ("error" in parsedTimeout) {
+        setError(parsedTimeout.error);
+        return;
+      }
       setError(undefined);
-      const draft = buildCurrentFormPayload();
+      const draft = buildCurrentFormPayload(parsedTimeout.value);
       const blankDraft = !draft.name.trim() && !draft.command?.trim() && !draft.url?.trim();
       // A blank new server is better served by the placeholder example than by an
       // `{"mcpServers": {"server": {"command": ""}}}` skeleton that is already invalid.
@@ -250,7 +290,11 @@ export function McpSettingsPanel({ servers, busy, onSave, onDelete, onCheck }: M
 
   function resolveEditorPayload(): { payload: McpServerConfigInput } | { error: string } {
     if (mode === "form") {
-      return { payload: buildCurrentFormPayload() };
+      const parsedTimeout = parseFormTimeoutSec();
+      if ("error" in parsedTimeout) {
+        return { error: parsedTimeout.error };
+      }
+      return { payload: buildCurrentFormPayload(parsedTimeout.value) };
     }
     const input = jsonParse.servers[0];
     if (!jsonParse.ok || !input) {
@@ -326,6 +370,8 @@ export function McpSettingsPanel({ servers, busy, onSave, onDelete, onCheck }: M
         setArgs={setArgs}
         envEntries={envEntries}
         setEnvEntries={setEnvEntries}
+        timeoutInput={timeoutInput}
+        setTimeoutInput={setTimeoutInput}
         error={error}
         busy={busy}
         onBack={closeEditor}
@@ -339,7 +385,15 @@ export function McpSettingsPanel({ servers, busy, onSave, onDelete, onCheck }: M
         onJsonTextChange={setJsonText}
         jsonParse={jsonParse}
         onFormatJson={handleFormatJson}
-        onRegenerateJson={() => setJsonText(serializeMcpServersJson([buildCurrentFormPayload()]))}
+        onRegenerateJson={() => {
+          const parsedTimeout = parseFormTimeoutSec();
+          if ("error" in parsedTimeout) {
+            setError(parsedTimeout.error);
+            return;
+          }
+          setError(undefined);
+          setJsonText(serializeMcpServersJson([buildCurrentFormPayload(parsedTimeout.value)]));
+        }}
       />
     );
   }
@@ -460,6 +514,8 @@ function McpServerEditor({
   setArgs,
   envEntries,
   setEnvEntries,
+  timeoutInput,
+  setTimeoutInput,
   error,
   busy,
   onBack,
@@ -482,6 +538,8 @@ function McpServerEditor({
   setArgs: Dispatch<SetStateAction<string[]>>;
   envEntries: Array<{ key: string; value: string }>;
   setEnvEntries: Dispatch<SetStateAction<Array<{ key: string; value: string }>>>;
+  timeoutInput: string;
+  setTimeoutInput: (value: string) => void;
   error?: string | undefined;
   busy?: boolean | undefined;
   onBack: () => void;
@@ -729,6 +787,19 @@ function McpServerEditor({
                 value={form.allowedTools ?? ""}
                 onChange={(event) => setForm((current) => ({ ...current, allowedTools: event.target.value }))}
                 placeholder="mcp__github__*"
+              />
+            </label>
+            <label className="mcp-field">
+              <span className="settings-ui-field-label">{t("settings.mcp.timeoutSec")}</span>
+              <SettingsInput
+                type="number"
+                min={MIN_MCP_TIMEOUT_SEC}
+                max={MAX_MCP_TIMEOUT_SEC}
+                step={1}
+                inputMode="numeric"
+                value={timeoutInput}
+                onChange={(event) => setTimeoutInput(event.target.value)}
+                placeholder={t("settings.mcp.timeoutSecPlaceholder")}
               />
             </label>
           </details>
@@ -1122,6 +1193,7 @@ const ISSUE_KEYS: Record<McpJsonIssueCode, string> = {
   invalidEnv: "settings.mcp.json.error.invalidEnv",
   invalidHeaders: "settings.mcp.json.error.invalidHeaders",
   invalidAllowedTools: "settings.mcp.json.error.invalidAllowedTools",
+  invalidTimeout: "settings.mcp.json.error.invalidTimeout",
   invalidTransport: "settings.mcp.json.error.invalidTransport",
   unknownField: "settings.mcp.json.warn.unknownField",
   ignoredTopLevel: "settings.mcp.json.warn.ignoredTopLevel",

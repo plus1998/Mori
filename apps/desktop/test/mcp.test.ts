@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test";
 import {
+  buildCodexMcpServersForConfigSync,
   buildMcpSdkConfig,
   filterMcpSdkConfigByAssignedServers,
+  mcpServerToInput,
   parseAllowedToolPatterns,
   parseMcpArgsList,
   sanitizeMcpServerName,
@@ -123,4 +125,49 @@ test("filterMcpSdkConfigByAssignedServers keeps only assigned servers", () => {
   const docsOnly = filterMcpSdkConfigByAssignedServers(full, ["docs"]);
   expect(Object.keys(docsOnly.mcpServers)).toEqual(["docs"]);
   expect(docsOnly.allowedTools).toEqual(["mcp__docs__search"]);
+});
+
+test("propagates optional timeoutSec into SDK config, Codex config sync, and input conversion", () => {
+  const server = {
+    id: "1",
+    name: "aliyun-ops",
+    transport: "stdio" as const,
+    enabled: true,
+    command: "uvx",
+    argsJson: '["alibaba-cloud-ops-mcp-server"]',
+    envJson: "{}",
+    headersJson: "{}",
+    allowedTools: "",
+    timeoutSec: 600,
+    createdAt: "",
+    updatedAt: "",
+  };
+
+  const sdkConfig = buildMcpSdkConfig([server]);
+  expect(sdkConfig.mcpServers["aliyun-ops"]).toEqual({
+    command: "uvx",
+    args: ["alibaba-cloud-ops-mcp-server"],
+    env: {},
+    timeout: 600_000,
+    requestTimeoutMs: 600_000,
+  });
+
+  const codexServers = buildCodexMcpServersForConfigSync([server], ["aliyun-ops"]);
+  expect(codexServers[0]).toMatchObject({
+    name: "aliyun-ops",
+    startupTimeoutSec: 600,
+    toolTimeoutSec: 600,
+  });
+
+  expect(mcpServerToInput(server).timeoutSec).toBe(600);
+
+  expect(() =>
+    validateMcpServerInput({ name: "ok", transport: "stdio", enabled: true, command: "uvx", timeoutSec: 0 }),
+  ).toThrow();
+  expect(() =>
+    validateMcpServerInput({ name: "ok", transport: "stdio", enabled: true, command: "uvx", timeoutSec: 3601 }),
+  ).toThrow();
+  expect(() =>
+    validateMcpServerInput({ name: "ok", transport: "stdio", enabled: true, command: "uvx", timeoutSec: 1.5 }),
+  ).toThrow();
 });

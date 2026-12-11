@@ -72,10 +72,11 @@ export async function checkMcpServerConnection(
   options: CheckOptions = {},
 ): Promise<McpServerCheckResult> {
   const startedAt = Date.now();
-  const timeoutMs = options.timeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS;
 
   try {
     validateMcpServerInput(input);
+    const timeoutMs =
+      options.timeoutMs ?? (input.timeoutSec !== undefined ? input.timeoutSec * 1000 : DEFAULT_CHECK_TIMEOUT_MS);
     if (input.transport === "stdio") {
       return await checkStdioServer(input, startedAt, timeoutMs);
     }
@@ -238,7 +239,7 @@ class StdioMcpClient implements McpClientLike {
       const timeout = setTimeout(() => {
         this.pending.delete(id);
         const suffix = this.stderr ? ` stderr: ${this.stderr.trim()}` : "";
-        reject(new Error(`等待 ${method} 响应超时。${suffix}`));
+        reject(new Error(`等待 ${method} 响应超时（${this.timeoutMs}ms）。${suffix}`));
       }, this.timeoutMs);
       this.pending.set(id, { method, resolve, reject, timeout });
     });
@@ -515,7 +516,7 @@ class LegacySseMcpClient implements McpClientLike {
     const responsePromise = new Promise<JsonRpcResponse>((resolve, reject) => {
       const timeout = setTimeout(() => {
         this.pending.delete(id);
-        reject(new Error(`等待 ${method} SSE 响应超时。`));
+        reject(new Error(`等待 ${method} SSE 响应超时（${this.timeoutMs}ms）。`));
       }, this.timeoutMs);
       this.pending.set(id, { method, resolve, reject, timeout });
     });

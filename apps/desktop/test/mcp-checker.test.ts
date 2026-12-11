@@ -99,3 +99,19 @@ function serverInput(serverPath: string): McpServerConfigInput {
     allowedTools: "",
   };
 }
+
+test("honors input.timeoutSec when checking stdio MCP server", async () => {
+  const tempDir = await mkdtemp(path.join(os.tmpdir(), "eco-mcp-check-timeout-"));
+  try {
+    const serverPath = path.join(tempDir, "hanging-server.js");
+    await writeFile(serverPath, "setTimeout(() => {}, 10_000);\n");
+
+    const result = await checkMcpServerConnection({ ...serverInput(serverPath), timeoutSec: 1 });
+    expect(result.ok).toBe(false);
+    expect(result.message).toContain("1000ms");
+    expect(result.durationMs).toBeGreaterThanOrEqual(900);
+    expect(result.durationMs).toBeLessThan(5_000);
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});

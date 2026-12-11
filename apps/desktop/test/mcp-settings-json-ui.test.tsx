@@ -123,3 +123,20 @@ test("import preview separates new connectors from the ones that would be update
   expect(markup).toContain(">新建<");
   expect(markup).toContain("https://example.com/mcp");
 });
+
+test("JSON editor surfaces out-of-range timeout as a clear seconds validation error", () => {
+  const value = '{"mcpServers":{"slow":{"command":"uvx","timeout":60000}}}';
+  const markup = renderLocalized(
+    createElement(McpJsonField, {
+      value,
+      onChange: () => undefined,
+      parse: parseMcpJson(value, { singleServer: true }),
+      placeholder: "{}",
+      onFormat: () => undefined,
+    }),
+    "zh-CN",
+  );
+
+  expect(markup).toContain("mcp-json-editor has-error");
+  expect(markup).toContain("timeout 需为 1-3600 之间的整数秒");
+});

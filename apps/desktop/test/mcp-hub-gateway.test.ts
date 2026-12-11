@@ -503,3 +503,71 @@ test("MCP Hub carries ASR timeout and preserves longer speech generation timeout
     expect(both.sdkEntry).toMatchObject({ timeout: 600_000, requestTimeoutMs: 600_000 });
   } finally { await gateway.close(); }
 });
+
+test("MCP Hub propagates configured external server timeout to directory discovery and runtime wrapper", async () => {
+  const upstream = http.createServer(async (req, res) => {
+    if (req.method !== "POST") {
+      res.statusCode = 405;
+      res.end();
+      return;
+    }
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(Buffer.from(c));
+    const message = JSON.parse(Buffer.concat(chunks).toString()) as { id?: string; method?: string };
+    res.setHeader("content-type", "application/json");
+    if (message.method === "initialize") {
+      res.setHeader("mcp-session-id", "slow-session");
+      res.end(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: message.id,
+          result: {
+            protocolVersion: "2025-03-26",
+            capabilities: { tools: {} },
+            serverInfo: { name: "slow-remote", version: "1" },
+          },
+        }),
+      );
+      return;
+    }
+    if (message.method === "notifications/initialized") {
+      res.statusCode = 202;
+      res.end();
+      return;
+    }
+    res.end(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: message.id,
+        result: { tools: [{ name: "ping", inputSchema: { type: "object" } }] },
+      }),
+    );
+  });
+  await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+  const port = (upstream.address() as { port: number }).port;
+  const gateway = new McpHubGateway();
+  try {
+    const prepared = (await gateway.prepareThreadFromSdkConfig({
+      threadId: "slow-external-thread",
+      config: {
+        mcpServers: {
+          slow_remote: {
+            type: "http",
+            url: `http://127.0.0.1:${port}/mcp`,
+            timeout: 180_000,
+            requestTimeoutMs: 180_000,
+          },
+        },
+        allowedTools: ["mcp__slow_remote__*"],
+      },
+      allowedServers: ["slow_remote"],
+      runtimeName: "mori_mcp_slow_external",
+    }))!;
+    expect(prepared.sdkEntry).toMatchObject({ timeout: 180_000, requestTimeoutMs: 180_000 });
+    expect(prepared.codexServer.toolTimeoutSec).toBe(180);
+    expect(prepared.promptAppend).toContain('"name":"slow_remote:ping"');
+  } finally {
+    await gateway.close();
+    await new Promise<void>((resolve) => upstream.close(() => resolve()));
+  }
+});
