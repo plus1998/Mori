@@ -150,6 +150,7 @@ import {
   isBrowserTaskTabId,
   parseBrowserTaskTabId,
   MORI_BROWSER_SCOPE_ID,
+  moriBrowserScopeId,
 } from "../shared/browser";
 import {
   deriveSkillsEnabled,
@@ -1368,8 +1369,14 @@ function ActivityUserMessageNavigator({
 
 function App() {
   const [moriOpen, setMoriOpen] = useState(false);
+  const [activeMoriAssistantId, setActiveMoriAssistantId] = useState<string>("personal");
   const [moriCardsTarget, setMoriCardsTarget] = useState<HTMLDivElement | null>(null);
   const [moriBrowserEnabled, setMoriBrowserEnabled] = useState(false);
+  useEffect(() => {
+    void window.eco?.moriAssistantsActiveGet?.().then((id) => {
+      if (typeof id === "string" && id.trim()) setActiveMoriAssistantId(id);
+    }).catch(() => {});
+  }, []);
   const moriOpenRef = useRef(false);
   useLayoutEffect(() => { moriOpenRef.current = moriOpen; }, [moriOpen]);
   const moriProjectOpenRef = useRef<(projectPath: string) => void>(() => {});
@@ -1386,7 +1393,11 @@ function App() {
   }, []);
   const { t } = useTranslation();
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [moriSettingsTabRequest, setMoriSettingsTabRequest] = useState<{ tab: MoriAssistantSettingsTab; nonce: number } | null>(null);
+  const [moriSettingsTabRequest, setMoriSettingsTabRequest] = useState<{
+    tab?: MoriAssistantSettingsTab;
+    wizardOpen?: boolean;
+    nonce: number;
+  } | null>(null);
   const [modelPickerOpenRequest, setModelPickerOpenRequest] = useState(0);
   const [schedulingOpen, setSchedulingOpen] = useState(false);
   const [imageLibraryOpen, setImageLibraryOpen] = useState(false);
@@ -4256,7 +4267,7 @@ function App() {
     }
     return getProjectTerminalState(terminalByProject, activeWorkspacePath);
   }, [activeWorkspacePath, terminalByProject]);
-  const browserThreadId = moriOpen ? MORI_BROWSER_SCOPE_ID : activeThread?.id;
+  const browserThreadId = moriOpen ? moriBrowserScopeId(activeMoriAssistantId) : activeThread?.id;
   const browserScopeId = browserThreadId ?? browserPersonalScopeId(currentProjectPath);
   const browserScopeIdRef = useRef(browserScopeId);
   browserScopeIdRef.current = browserScopeId;
@@ -15592,6 +15603,8 @@ function App() {
           >
             {moriOpen ? (
               <MoriAssistantPanel
+                assistantId={activeMoriAssistantId}
+                onActiveAssistantChange={setActiveMoriAssistantId}
                 layout={conversationWorkspaceLayout}
                 cardsTarget={moriCardsTarget}
                 browserFullscreen={taskPanelFullscreenOpen}
@@ -15599,12 +15612,29 @@ function App() {
                 cardsControl={!settingsOpen ? renderWorkspaceCardsToggle() : null}
                 settingsOpen={settingsOpen}
                 onSettings={() => {
-                  setMoriSettingsTabRequest((curr) => ({ tab: "conversation", nonce: (curr?.nonce ?? 0) + 1 }));
+                  setMoriSettingsTabRequest((curr) => ({ tab: "conversation", wizardOpen: false, nonce: (curr?.nonce ?? 0) + 1 }));
+                  setSettingsSection("moriAssistant");
+                  setSettingsOpen(true);
+                }}
+                onOpenSettingsTab={(targetTab) => {
+                  setMoriSettingsTabRequest((curr) => ({
+                    tab: targetTab ?? "conversation",
+                    wizardOpen: false,
+                    nonce: (curr?.nonce ?? 0) + 1,
+                  }));
+                  setSettingsSection("moriAssistant");
+                  setSettingsOpen(true);
+                }}
+                onOpenWizard={() => {
+                  setMoriSettingsTabRequest((curr) => ({
+                    wizardOpen: true,
+                    nonce: (curr?.nonce ?? 0) + 1,
+                  }));
                   setSettingsSection("moriAssistant");
                   setSettingsOpen(true);
                 }}
                 onOpenFeishuSettings={() => {
-                  setMoriSettingsTabRequest((curr) => ({ tab: "feishu", nonce: (curr?.nonce ?? 0) + 1 }));
+                  setMoriSettingsTabRequest((curr) => ({ tab: "feishu", wizardOpen: false, nonce: (curr?.nonce ?? 0) + 1 }));
                   setSettingsSection("moriAssistant");
                   setSettingsOpen(true);
                 }}
@@ -16338,11 +16368,19 @@ function App() {
               <SuspensePanel>
                 {settingsSection === "moriAssistant" && (
                   <MoriAssistantSettingsPanel
+                    assistantId={activeMoriAssistantId}
+                    onSelectAssistant={(nextId) => {
+                      setActiveMoriAssistantId(nextId);
+                      void window.eco?.moriAssistantsActiveSet?.(nextId).catch(() => {});
+                    }}
                     initialTab={moriSettingsTabRequest?.tab}
                     tabRequestNonce={moriSettingsTabRequest?.nonce}
+                    initialWizardOpen={moriSettingsTabRequest?.wizardOpen}
+                    wizardRequestNonce={moriSettingsTabRequest?.nonce}
                     onDone={() => { setSettingsOpen(false); setMoriOpen(true); }}
                     onOpenComputerUse={() => setSettingsSection("computerUse")}
                     onOpenMcp={() => setSettingsSection("mcp")}
+                    onOpenModelProviders={() => setSettingsSection("providers")}
                   />
                 )}
                 {settingsSection === "preferences" && (

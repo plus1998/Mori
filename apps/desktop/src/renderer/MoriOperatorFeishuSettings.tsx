@@ -18,6 +18,10 @@ import {
   type OperatorSnapshot,
   type OperatorTestChannelResult,
 } from "../shared/im-operator";
+import {
+  type AssistantKind,
+  defaultFeishuChannelIdForAssistant,
+} from "../shared/mori-assistants";
 import { readFeishuChannelConfig } from "../shared/operator-setup-readiness";
 import {
   SettingsButton,
@@ -52,6 +56,8 @@ export interface FeishuSettingsHandle {
 }
 
 interface MoriOperatorFeishuSettingsProps {
+  assistantId?: string;
+  assistantKind?: AssistantKind;
   disabled?: boolean;
   /** Lets the save bar light up 保存设置 while this tab has unsaved edits. */
   onStateChange?: (state: { canSave: boolean; saving: boolean }) => void;
@@ -60,7 +66,12 @@ interface MoriOperatorFeishuSettingsProps {
 export const MoriOperatorFeishuSettings = forwardRef<
   FeishuSettingsHandle,
   MoriOperatorFeishuSettingsProps
->(function MoriOperatorFeishuSettings({ disabled, onStateChange }, ref) {
+>(function MoriOperatorFeishuSettings({ assistantId, assistantKind, disabled, onStateChange }, ref) {
+  const channelId = useMemo(
+    () => (assistantId ? defaultFeishuChannelIdForAssistant(assistantId) : FEISHU_CHANNEL_ID),
+    [assistantId],
+  );
+  const isPersonal = assistantKind === "personal" || assistantId === "personal";
   const [snapshot, setSnapshot] = useState<OperatorSnapshot>();
   const [form, setForm] = useState<FeishuChannelConfig>(DEFAULT_FEISHU_CHANNEL_CONFIG);
   const [appSecret, setAppSecret] = useState("");
@@ -83,30 +94,39 @@ export const MoriOperatorFeishuSettings = forwardRef<
   const [error, setError] = useState("");
 
   const feishuChannel = useMemo(
-    () => snapshot?.channels.find((item) => item.id === FEISHU_CHANNEL_ID),
-    [snapshot?.channels],
+    () =>
+      snapshot?.channels.find((item) => item.id === channelId) ??
+      snapshot?.channels.find((item) => item.platform === "feishu"),
+    [snapshot?.channels, channelId],
   );
 
   const loadSnapshot = useCallback(async (syncForm = false) => {
     try {
-      const next = await desktopApi().moriOperatorSnapshot();
+      const next = await desktopApi().moriOperatorSnapshot(assistantId);
       setSnapshot(next);
-      const ch = next.channels.find((item) => item.id === FEISHU_CHANNEL_ID);
+      const ch =
+        next.channels.find((item) => item.id === channelId) ??
+        next.channels.find((item) => item.platform === "feishu");
       if (syncForm || !dirtyRef.current) {
         setForm(readFeishuConfig(ch));
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
-  }, []);
+  }, [assistantId, channelId]);
 
   useEffect(() => {
+    markDirty(false);
+    setAppSecret("");
+    setTestResult(null);
     void loadSnapshot(true);
-    const off = desktopApi().onMoriOperatorChanged(() => {
-      void loadSnapshot(false);
+    const off = desktopApi().onMoriOperatorChanged((changedId) => {
+      if (!changedId || !assistantId || changedId === assistantId) {
+        void loadSnapshot(false);
+      }
     });
     return off;
-  }, [loadSnapshot]);
+  }, [loadSnapshot, assistantId, markDirty]);
 
   const resetChatList = () => {
     chatListRequest.current += 1;
@@ -168,10 +188,12 @@ export const MoriOperatorFeishuSettings = forwardRef<
     setNotice("");
     try {
       await desktopApi().moriOperatorSaveChannel({
-        channelId: FEISHU_CHANNEL_ID,
-        config: form,
+        channelId,
+        config: isPersonal
+          ? { ...form, directMessageMode: "owner_only", groupScopeMode: "allowlist", allowedChatIds: [] }
+          : form,
         ...(appSecret.trim() ? { appSecret: appSecret.trim() } : {}),
-      });
+      }, assistantId);
       setAppSecret("");
       markDirty(false);
       setNotice("飞书配置已保存。");
@@ -199,11 +221,11 @@ export const MoriOperatorFeishuSettings = forwardRef<
     try {
       const trimmedAppId = form.appId.trim();
       const res = await desktopApi().moriOperatorTestChannel({
-        channelId: FEISHU_CHANNEL_ID,
+        channelId,
         ...(trimmedAppId ? { appId: trimmedAppId } : {}),
         ...(appSecret.trim() ? { appSecret: appSecret.trim() } : {}),
         domain: form.domain,
-      });
+      }, assistantId);
       setTestResult(res);
       if (!res.ok && res.error) {
         setError(res.error);
@@ -226,7 +248,7 @@ export const MoriOperatorFeishuSettings = forwardRef<
       const hasDraftCredentials =
         trimmedAppId !== savedConfig.appId || form.domain !== savedConfig.domain || Boolean(trimmedSecret);
       const list = await desktopApi().moriOperatorListChats({
-        channelId: FEISHU_CHANNEL_ID,
+        channelId,
         ...(hasDraftCredentials
           ? {
               appId: trimmedAppId,
@@ -234,7 +256,7 @@ export const MoriOperatorFeishuSettings = forwardRef<
               ...(trimmedSecret ? { appSecret: trimmedSecret } : {}),
             }
           : {}),
-      });
+      }, assistantId);
       if (request === chatListRequest.current) {
         setChats(list);
         setChatsLoadedOnce(true);
@@ -255,17 +277,25 @@ export const MoriOperatorFeishuSettings = forwardRef<
     try {
       if (dirty || appSecret.trim()) {
         await desktopApi().moriOperatorSaveChannel({
-          channelId: FEISHU_CHANNEL_ID,
-          config: form,
+          channelId,
+          config: isPersonal
+            ? { ...form, directMessageMode: "owner_only", groupScopeMode: "allowlist", allowedChatIds: [] }
+            : form,
           ...(appSecret.trim() ? { appSecret: appSecret.trim() } : {}),
-        });
+        }, assistantId);
         setAppSecret("");
         markDirty(false);
       }
+      if (nextEnabled && snapshot && !snapshot.activation?.enabled) {
+        await desktopApi().moriOperatorSetActivation(
+          { enabled: true, enabledPlatforms: ["feishu"] },
+          assistantId,
+        );
+      }
       await desktopApi().moriOperatorToggleChannel({
-        channelId: FEISHU_CHANNEL_ID,
+        channelId,
         enabled: nextEnabled,
-      });
+      }, assistantId);
       setNotice(nextEnabled ? "飞书通道已启动。" : "飞书通道已停用。");
       await loadSnapshot(true);
     } catch (err) {
@@ -294,8 +324,12 @@ export const MoriOperatorFeishuSettings = forwardRef<
     >
       <SettingsSection
         className="mori-settings-section"
-        title="飞书企业自建应用"
-        description="官方 WebSocket 长连接，无需公网 Webhook。"
+        title={isPersonal ? "个人飞书私聊" : "工作伙伴飞书应用"}
+        description={
+          isPersonal
+            ? "绑定你的个人飞书应用后，可在飞书里直接私聊个人助理。仅回复你本人发来的私聊消息，不接收群聊和他人消息（请使用与工作伙伴不同的飞书应用）。"
+            : "通过飞书长连接收发消息，无需公网地址。每个工作伙伴需绑定各自独立的飞书应用，可拉入同一个飞书群协作。"
+        }
       >
         {snapshot && !snapshot.secretStorageAvailable ? (
           <div
@@ -391,32 +425,40 @@ export const MoriOperatorFeishuSettings = forwardRef<
             )}
           />
 
-          <SettingsRow
-            label="处理模式"
-            description={
-              snapshot?.activePipelineReady
-                ? undefined
-                : "自动处理管线尚未接入，当前只能使用「仅观察模式」。"
-            }
-            control={(controlProps) => (
-              <SettingsSelect
-                {...controlProps}
-                value={form.processingMode}
-                onChange={(event) =>
-                  updateForm(
-                    "processingMode",
-                    event.target.value as OperatorChannelProcessingMode,
-                  )
-                }
-              >
-                <option value="observe_only">仅观察模式（不发回复）</option>
-                <option value="active">自动处理模式（需先配置分诊模型）</option>
-              </SettingsSelect>
-            )}
-          />
+          {!isPersonal ? (
+            <SettingsRow
+              label="处理模式"
+              description={
+                snapshot?.activePipelineReady
+                  ? undefined
+                  : "自动回复功能尚未就绪，当前仅记录消息。"
+              }
+              control={(controlProps) => (
+                <SettingsSelect
+                  {...controlProps}
+                  value={form.processingMode}
+                  onChange={(event) =>
+                    updateForm(
+                      "processingMode",
+                      event.target.value as OperatorChannelProcessingMode,
+                    )
+                  }
+                >
+                  <option value="observe_only">仅观察模式（不发回复）</option>
+                  <option value="active">自动处理模式（需先配置分诊模型）</option>
+                </SettingsSelect>
+              )}
+            />
+          ) : null}
         </SettingsGroup>
+        {isPersonal ? (
+          <p className="mori-muted" style={{ margin: 0 }}>
+            隐私说明：个人飞书仅响应你本人发来的私聊消息，所有群聊与陌生人私聊都会自动忽略。开启连接后，请在「成员与权限」中将你的飞书账号设为本人。
+          </p>
+        ) : null}
       </SettingsSection>
 
+      {!isPersonal ? (
       <SettingsSection
         className="mori-settings-section"
         title="安全门禁"
@@ -590,6 +632,7 @@ export const MoriOperatorFeishuSettings = forwardRef<
           </div>
         ) : null}
       </SettingsSection>
+      ) : null}
 
       {/* Saving lives in the shared settings save bar (保存设置); only the read-only probe stays here. */}
       <div className="mori-feishu-testbar">
@@ -619,7 +662,7 @@ export const MoriOperatorFeishuSettings = forwardRef<
 
       {feishuChannel?.lastError ? (
         <p role="alert" className="mori-error">
-          最近通道错误：{feishuChannel.lastError}
+          连接失败原因：{feishuChannel.lastError}
         </p>
       ) : null}
       {error ? (

@@ -26,9 +26,11 @@ const CARD_STATUS_META: Record<RequestCardStatus, { label: string; color: string
 };
 
 export function MoriOperatorApprovalsTab({
+  assistantId,
   snapshot,
   onReload,
 }: {
+  assistantId?: string | undefined;
   snapshot: OperatorSnapshot;
   onReload: () => Promise<void>;
 }) {
@@ -57,7 +59,7 @@ export function MoriOperatorApprovalsTab({
         action,
         ...(override ? { projectPathOverride: override } : {}),
         ...(note ? { note } : {}),
-      });
+      }, assistantId);
       setNotice(
         action === "reject"
           ? `已拒绝需求卡 ${resolved.id} 并通知请求方。`
@@ -81,7 +83,7 @@ export function MoriOperatorApprovalsTab({
         jobId,
         action,
         ...(action === "send" ? { editedReplyText: text } : {}),
-      });
+      }, assistantId);
       setNotice(action === "send" ? `已发送回复草稿（任务 ${jobId}）。` : `已放弃外发草稿（任务 ${jobId}）。`);
       await onReload();
     } catch (err) {

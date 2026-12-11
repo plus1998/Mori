@@ -13,6 +13,7 @@ import {
 } from "../src/shared/mori-assistant";
 import {
   evaluateOperatorSetupReadiness,
+  evaluatePersonalSetupReadiness,
   readFeishuChannelConfig,
 } from "../src/shared/operator-setup-readiness";
 
@@ -363,5 +364,121 @@ describe("operator-setup-readiness", () => {
     expect(cfg.appId).toBe("cli_abc");
     expect(cfg.allowedChatIds).toEqual(["oc_1"]);
     expect(cfg.allowedChatNames).toEqual({ oc_1: "测试群" });
+  });
+
+  test("work assistant readiness matches assistant-specific Feishu channel id", () => {
+    const op = makeOperatorSnapshot({
+      channels: [
+        makeFeishuChannel({
+          id: "feishu:work_dev",
+          config: {
+            appId: "cli_work_dev",
+            processingMode: "active",
+            groupScopeMode: "allowlist",
+            allowedChatIds: ["oc_dev_group"],
+            directMessageMode: "owner_only",
+          },
+        }),
+      ],
+    });
+    const readiness = evaluateOperatorSetupReadiness(op, makeAssistantSnapshot(), {
+      assistantId: "work_dev",
+    });
+
+    expect(readiness.hasBlockingIssues).toBe(false);
+    expect(readiness.feishuChannel?.id).toBe("feishu:work_dev");
+    expect(readiness.feishuConfig.appId).toBe("cli_work_dev");
+  });
+});
+
+describe("evaluatePersonalSetupReadiness", () => {
+  test("personal direct mode does not require Feishu or triage model", () => {
+    const asst = makeAssistantSnapshot({
+      wechat: { status: "connected" },
+      settings: {
+        enabled: true,
+        routingMode: "direct",
+        wechatEnabled: true,
+      },
+    });
+    const op = makeOperatorSnapshot({
+      channels: [],
+      policy: {
+        ...makeOperatorSnapshot().policy,
+        published: {
+          ...makeOperatorSnapshot().policy.published,
+          bundle: {
+            ...DEFAULT_OPERATOR_POLICY_BUNDLE,
+            triageModel: null,
+          },
+        },
+      },
+    });
+
+    const readiness = evaluatePersonalSetupReadiness(asst, op);
+    expect(readiness.hasBlockingIssues).toBe(false);
+    expect(readiness.hasRecommendedIssues).toBe(false);
+    expect(readiness.requiredDoneCount).toBe(1);
+    expect(readiness.requiredTotalCount).toBe(1);
+    expect(readiness.checks.find((c) => c.id === "personal_feishu")?.status).toBe("done");
+    expect(readiness.checks.find((c) => c.id === "wechat_channel")?.status).toBe("done");
+  });
+
+  test("personal triage mode blocks when triage model is missing", () => {
+    const asst = makeAssistantSnapshot({
+      wechat: { status: "connected" },
+      settings: {
+        enabled: true,
+        routingMode: "triage",
+        wechatEnabled: true,
+      },
+    });
+    const op = makeOperatorSnapshot({
+      channels: [],
+      policy: {
+        ...makeOperatorSnapshot().policy,
+        published: {
+          ...makeOperatorSnapshot().policy.published,
+          bundle: {
+            ...DEFAULT_OPERATOR_POLICY_BUNDLE,
+            triageModel: null,
+          },
+        },
+      },
+    });
+
+    const readiness = evaluatePersonalSetupReadiness(asst, op);
+    expect(readiness.hasBlockingIssues).toBe(true);
+    expect(readiness.firstIncompleteStepId).toBe("identity_model");
+    expect(readiness.blockingItems.map((i) => i.id)).toContain("personal_routing_triage");
+  });
+
+  test("personal Feishu warns honestly when connected without owner binding", () => {
+    const asst = makeAssistantSnapshot({
+      wechat: { status: "connected" },
+      settings: { enabled: true, routingMode: "direct", wechatEnabled: true },
+    });
+    const op = makeOperatorSnapshot({
+      channels: [
+        makeFeishuChannel({
+          id: "feishu:personal",
+          config: {
+            appId: "cli_personal_1",
+            processingMode: "active",
+            groupScopeMode: "allowlist",
+            allowedChatIds: [],
+            directMessageMode: "owner_only",
+          },
+        }),
+      ],
+      members: [makeOwnerPrincipal(false)],
+    });
+
+    const readiness = evaluatePersonalSetupReadiness(asst, op);
+    expect(readiness.hasBlockingIssues).toBe(false);
+    expect(readiness.hasRecommendedIssues).toBe(true);
+    const feishuCheck = readiness.checks.find((c) => c.id === "personal_feishu");
+    expect(feishuCheck?.status).toBe("warn");
+    expect(feishuCheck?.detail).toContain("绑定");
   });
 });

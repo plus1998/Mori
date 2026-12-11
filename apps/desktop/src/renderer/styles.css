@@ -159,7 +159,9 @@ button {
    Content panes exclude their whole subtree; marking every feed link / button
    separately makes Chromium collect and map redundant regions on layout. */
 :where(.codex-main-topbar, .codex-main-pane-panel-actions, .mori-panel-header)
-  :is(button, input, textarea, select, a, [role="button"], [contenteditable="true"]) {
+  :is(button, input, textarea, select, a, [role="button"], [contenteditable="true"]),
+:where(.codex-main-topbar, .codex-main-pane-panel-actions, .mori-panel-header)
+  :is(button, input, textarea, select, a, [role="button"], [contenteditable="true"]) * {
   -webkit-app-region: no-drag;
 }
 
@@ -488,9 +490,10 @@ html[data-platform="linux"] .settings-nav {
   -webkit-app-region: drag !important;
 }
 
-.codex-main-pane-panel-actions .codex-main-toolbar-button,
-.codex-main-pane-panel-actions .codex-main-toolbar-button * {
+.codex-main-pane-panel-actions :is(.codex-main-toolbar-button, button, a, [role="button"]),
+.codex-main-pane-panel-actions :is(.codex-main-toolbar-button, button, a, [role="button"]) * {
   pointer-events: auto;
+  -webkit-app-region: no-drag !important;
 }
 
 .codex-main-pane-panel-action-slot {
@@ -31570,8 +31573,12 @@ html[data-platform="win32"][data-windows-backdrop="win11"] .settings-nav {
   -webkit-app-region: drag !important;
 }
 
-.codex-main:not(.codex-main-landing) .codex-main-topbar-actions .codex-main-toolbar-button,
-.codex-main:not(.codex-main-landing) .codex-main-topbar-actions .codex-main-toolbar-button * {
+.codex-main:not(.codex-main-landing)
+  .codex-main-topbar-actions
+  :is(.codex-main-toolbar-button, button, a, input, select, [role="button"]),
+.codex-main:not(.codex-main-landing)
+  .codex-main-topbar-actions
+  :is(.codex-main-toolbar-button, button, a, input, select, [role="button"]) * {
   pointer-events: auto;
   -webkit-app-region: no-drag !important;
 }
@@ -31696,8 +31703,12 @@ html:not([data-platform="darwin"])
   -webkit-app-region: drag !important;
 }
 
-.codex-main-landing .codex-main-topbar-actions .codex-main-toolbar-button,
-.codex-main-landing .codex-main-topbar-actions .codex-main-toolbar-button * {
+.codex-main-landing
+  .codex-main-topbar-actions
+  :is(.codex-main-toolbar-button, button, a, input, select, [role="button"]),
+.codex-main-landing
+  .codex-main-topbar-actions
+  :is(.codex-main-toolbar-button, button, a, input, select, [role="button"]) * {
   pointer-events: auto;
   -webkit-app-region: no-drag !important;
 }

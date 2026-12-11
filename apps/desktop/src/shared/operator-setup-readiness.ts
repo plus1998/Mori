@@ -1,6 +1,7 @@
 import type { IMChannelPublicRecord, FeishuChannelConfig, OperatorSnapshot } from "./im-operator";
 import { DEFAULT_FEISHU_CHANNEL_CONFIG, OWNER_PRINCIPAL_ID } from "./im-operator";
 import type { MoriAssistantSnapshot } from "./mori-assistant";
+import { defaultFeishuChannelIdForAssistant, PERSONAL_ASSISTANT_ID } from "./mori-assistants";
 
 export type OperatorSetupStepId = "models" | "feishu_app" | "scope_connect" | "owner_verify";
 
@@ -133,24 +134,34 @@ function summarizeStep(
 export function evaluateOperatorSetupReadiness(
   operatorSnapshot: OperatorSnapshot,
   assistantSnapshot?: MoriAssistantSnapshot,
+  options?: { assistantId?: string | undefined },
 ): OperatorSetupReadiness {
-  const feishuChannel = operatorSnapshot.channels.find((ch) => ch.id === DEFAULT_FEISHU_CHANNEL_ID);
+  const preferredChannelId = options?.assistantId
+    ? defaultFeishuChannelIdForAssistant(options.assistantId)
+    : DEFAULT_FEISHU_CHANNEL_ID;
+  const feishuChannel =
+    operatorSnapshot.channels.find((ch) => ch.id === preferredChannelId) ??
+    operatorSnapshot.channels.find((ch) => ch.id === DEFAULT_FEISHU_CHANNEL_ID) ??
+    operatorSnapshot.channels.find((ch) => ch.platform === "feishu");
   const feishuConfig = readFeishuChannelConfig(feishuChannel);
   const publishedBundle = operatorSnapshot.policy.published.bundle;
   const owner = operatorSnapshot.members.find((m) => m.id === OWNER_PRINCIPAL_ID);
   const ownerFeishuIdentities = (owner?.identities ?? []).filter((ident) => ident.platform === "feishu");
 
   const checks: OperatorSetupCheckItem[] = [];
+  const assistantLabel = assistantSnapshot?.settings.name?.trim()
+    ? `助理「${assistantSnapshot.settings.name.trim()}」`
+    : "当前工作助理";
 
-  // 1. Mori Assistant readiness (required for runOwnerOperator)
+  // 1. Current assistant runtime readiness (completely independent of the personal assistant!)
   if (!assistantSnapshot) {
     checks.push({
       id: "assistant",
       stepId: "models",
       severity: "required",
       status: "warn",
-      title: "Mori 主人助手",
-      detail: "正在读取 Mori 助手配置状态…",
+      title: assistantLabel,
+      detail: "正在读取助理配置状态…",
     });
   } else {
     const asst = assistantSnapshot.settings;
@@ -169,8 +180,8 @@ export function evaluateOperatorSetupReadiness(
         stepId: "models",
         severity: "required",
         status: "blocked",
-        title: "Mori 主人助手",
-        detail: "Mori 助手尚未启用，收到你的飞书消息时无法回复。",
+        title: assistantLabel,
+        detail: `${assistantLabel}尚未启用，收到主人飞书消息时无法回复。`,
       });
     } else if (missingAccount) {
       checks.push({
@@ -178,8 +189,8 @@ export function evaluateOperatorSetupReadiness(
         stepId: "models",
         severity: "required",
         status: "blocked",
-        title: "Mori 主人助手",
-        detail: "Mori 助手使用 ChatGPT 账号模式，但未选择任何账号。",
+        title: assistantLabel,
+        detail: `${assistantLabel}使用 ChatGPT 账号模式，但未选择任何账号。`,
       });
     } else if (unavailableAccounts.length > 0) {
       checks.push({
@@ -187,8 +198,8 @@ export function evaluateOperatorSetupReadiness(
         stepId: "models",
         severity: "required",
         status: "blocked",
-        title: "Mori 主人助手",
-        detail: "Mori 助手绑定的 ChatGPT 账号已不可用，请重新选择或登录。",
+        title: assistantLabel,
+        detail: `${assistantLabel}绑定的 ChatGPT 账号已不可用，请重新选择或登录。`,
       });
     } else if (missingProvider) {
       checks.push({
@@ -196,8 +207,8 @@ export function evaluateOperatorSetupReadiness(
         stepId: "models",
         severity: "required",
         status: "blocked",
-        title: "Mori 主人助手",
-        detail: "Mori 助手使用自定义服务商模式，但所选服务商未启用或不存在。",
+        title: assistantLabel,
+        detail: `${assistantLabel}使用自定义服务商模式，但所选服务商未启用或不存在。`,
       });
     } else if (missingModel) {
       checks.push({
@@ -205,8 +216,8 @@ export function evaluateOperatorSetupReadiness(
         stepId: "models",
         severity: "required",
         status: "blocked",
-        title: "Mori 主人助手",
-        detail: "Mori 助手尚未填写或选择具体模型。",
+        title: assistantLabel,
+        detail: `${assistantLabel}尚未填写或选择具体模型。`,
       });
     } else {
       const sourceLabel = isCustom
@@ -217,7 +228,7 @@ export function evaluateOperatorSetupReadiness(
         stepId: "models",
         severity: "required",
         status: "done",
-        title: "Mori 主人助手",
+        title: assistantLabel,
         detail: `已启用（${sourceLabel}）`,
       });
     }
@@ -479,10 +490,370 @@ export function evaluateOperatorSetupReadiness(
   }
 
   const steps: OperatorSetupStepSummary[] = [
-    summarizeStep("models", "1. 模型与助手", "启用 Mori 助手并选择分诊模型", checks),
-    summarizeStep("feishu_app", "2. 飞书应用", "填写 App ID / Secret 并测试连通", checks),
-    summarizeStep("scope_connect", "3. 范围与启动", "配置群白名单/私聊并启动长连接", checks),
-    summarizeStep("owner_verify", "4. 主人与验收", "绑定主人账号、接入项目并验证跑通", checks),
+    summarizeStep("models", "1. 角色与模型", "设定工作角色、启用助理与分诊模型", checks),
+    summarizeStep("feishu_app", "2. 专属飞书应用", "填写独立 App ID / Secret 并测试连通", checks),
+    summarizeStep("scope_connect", "3. 群范围与多 Bot 协作", "配置群白名单、多助理防环与启动长连接", checks),
+    summarizeStep("owner_verify", "4. 主人、项目与验收", "绑定主人、授权项目并验证跑通", checks),
+  ];
+
+  const requiredChecks = checks.filter((item) => item.severity === "required");
+  const requiredDoneCount = requiredChecks.filter((item) => item.status === "done").length;
+  const blockingItems = checks.filter((item) => item.status === "blocked");
+  const recommendedItems = checks.filter((item) => item.status === "warn");
+
+  const firstIncompleteStep =
+    steps.find((step) => step.status === "blocked") ??
+    steps.find((step) => step.status === "warn") ??
+    steps[0]!;
+
+  return {
+    steps,
+    checks,
+    requiredDoneCount,
+    requiredTotalCount: requiredChecks.length,
+    hasBlockingIssues: blockingItems.length > 0,
+    hasRecommendedIssues: recommendedItems.length > 0,
+    blockingItems,
+    recommendedItems,
+    firstIncompleteStepId: firstIncompleteStep.id,
+    feishuChannel,
+    feishuConfig,
+    ownerFeishuBoundCount: ownerFeishuIdentities.length,
+  };
+}
+
+export type PersonalSetupStepId = "identity_model" | "channels" | "capabilities" | "verify";
+
+export type PersonalSetupCheckId =
+  | "personal_assistant"
+  | "personal_routing_triage"
+  | "wechat_channel"
+  | "personal_feishu"
+  | "personal_capabilities";
+
+export interface PersonalSetupCheckItem {
+  id: PersonalSetupCheckId;
+  stepId: PersonalSetupStepId;
+  severity: OperatorSetupCheckSeverity;
+  status: OperatorSetupStatus;
+  title: string;
+  detail: string;
+}
+
+export interface PersonalSetupStepSummary {
+  id: PersonalSetupStepId;
+  title: string;
+  subtitle: string;
+  status: OperatorSetupStatus;
+  blockingCount: number;
+  warningCount: number;
+  summary: string;
+}
+
+export interface PersonalSetupReadiness {
+  steps: PersonalSetupStepSummary[];
+  checks: PersonalSetupCheckItem[];
+  requiredDoneCount: number;
+  requiredTotalCount: number;
+  hasBlockingIssues: boolean;
+  hasRecommendedIssues: boolean;
+  blockingItems: PersonalSetupCheckItem[];
+  recommendedItems: PersonalSetupCheckItem[];
+  firstIncompleteStepId: PersonalSetupStepId;
+  feishuChannel: IMChannelPublicRecord | undefined;
+  feishuConfig: FeishuChannelConfig;
+  ownerFeishuBoundCount: number;
+}
+
+function summarizePersonalStep(
+  id: PersonalSetupStepId,
+  title: string,
+  subtitle: string,
+  checks: PersonalSetupCheckItem[],
+): PersonalSetupStepSummary {
+  const stepChecks = checks.filter((item) => item.stepId === id);
+  const blocking = stepChecks.filter((item) => item.status === "blocked");
+  const warnings = stepChecks.filter((item) => item.status === "warn");
+
+  let status: OperatorSetupStatus = "done";
+  if (blocking.length > 0) status = "blocked";
+  else if (warnings.length > 0) status = "warn";
+
+  const firstIssue = blocking[0] ?? warnings[0];
+  const summary = firstIssue ? firstIssue.detail : "已完成";
+
+  return {
+    id,
+    title,
+    subtitle,
+    status,
+    blockingCount: blocking.length,
+    warningCount: warnings.length,
+    summary,
+  };
+}
+
+/**
+ * Computes honest readiness diagnostics for the Personal Assistant.
+ * Unlike Work Assistants, WeChat is exclusive to Personal, Feishu is optional and locked
+ * to bound Owner DMs only, and Gate 1 triage is only required if routingMode === "triage".
+ */
+export function evaluatePersonalSetupReadiness(
+  assistantSnapshot?: MoriAssistantSnapshot,
+  operatorSnapshot?: OperatorSnapshot,
+): PersonalSetupReadiness {
+  const personalChannelId = defaultFeishuChannelIdForAssistant(PERSONAL_ASSISTANT_ID);
+  const feishuChannel =
+    operatorSnapshot?.channels.find((ch) => ch.id === personalChannelId) ??
+    operatorSnapshot?.channels.find((ch) => ch.platform === "feishu");
+  const feishuConfig = readFeishuChannelConfig(feishuChannel);
+  const owner = operatorSnapshot?.members.find((m) => m.id === OWNER_PRINCIPAL_ID);
+  const ownerFeishuIdentities = (owner?.identities ?? []).filter((ident) => ident.platform === "feishu");
+
+  const checks: PersonalSetupCheckItem[] = [];
+  const label = assistantSnapshot?.settings.name?.trim()
+    ? `个人助理「${assistantSnapshot.settings.name.trim()}」`
+    : "个人助理";
+
+  // 1. Personal Assistant runtime & model readiness
+  if (!assistantSnapshot) {
+    checks.push({
+      id: "personal_assistant",
+      stepId: "identity_model",
+      severity: "required",
+      status: "warn",
+      title: label,
+      detail: "正在读取个人助理配置…",
+    });
+  } else {
+    const asst = assistantSnapshot.settings;
+    const isCustom = asst.modelSource === "custom";
+    const selectedProvider = assistantSnapshot.customProviders.find((p) => p.id === asst.providerId);
+    const missingAccount = !isCustom && asst.accountIds.length === 0;
+    const unavailableAccounts = !isCustom
+      ? asst.accountIds.filter((id) => !assistantSnapshot.accounts.some((acc) => acc.id === id))
+      : [];
+    const missingProvider = isCustom && !selectedProvider;
+    const missingModel = !asst.model.trim();
+
+    if (!asst.enabled) {
+      checks.push({
+        id: "personal_assistant",
+        stepId: "identity_model",
+        severity: "required",
+        status: "blocked",
+        title: label,
+        detail: `${label}尚未启用，启用后即可在桌面端和微信中随时对话。`,
+      });
+    } else if (missingAccount) {
+      checks.push({
+        id: "personal_assistant",
+        stepId: "identity_model",
+        severity: "required",
+        status: "blocked",
+        title: label,
+        detail: `${label}当前为 ChatGPT 账号模式，但尚未勾选任何已登录账号。`,
+      });
+    } else if (unavailableAccounts.length > 0) {
+      checks.push({
+        id: "personal_assistant",
+        stepId: "identity_model",
+        severity: "required",
+        status: "blocked",
+        title: label,
+        detail: `${label}绑定的 ChatGPT 账号已不可用，请重新选择或登录。`,
+      });
+    } else if (missingProvider) {
+      checks.push({
+        id: "personal_assistant",
+        stepId: "identity_model",
+        severity: "required",
+        status: "blocked",
+        title: label,
+        detail: `${label}使用自定义服务商模式，但所选服务商未启用或不存在。`,
+      });
+    } else if (missingModel) {
+      checks.push({
+        id: "personal_assistant",
+        stepId: "identity_model",
+        severity: "required",
+        status: "blocked",
+        title: label,
+        detail: `${label}尚未填写或选择具体模型。`,
+      });
+    } else {
+      const sourceLabel = isCustom
+        ? `${selectedProvider?.name ?? asst.providerId} / ${asst.model}`
+        : `ChatGPT 账号 / ${asst.model}`;
+      checks.push({
+        id: "personal_assistant",
+        stepId: "identity_model",
+        severity: "required",
+        status: "done",
+        title: label,
+        detail: `已启用（${sourceLabel}）`,
+      });
+    }
+  }
+
+  // 2. Routing mode & optional Gate 1 Triage model
+  const routingMode = assistantSnapshot?.settings.routingMode ?? "direct";
+  if (routingMode === "triage") {
+    const triageModel = operatorSnapshot?.policy.published.bundle.triageModel;
+    const matchedTriage =
+      triageModel && operatorSnapshot
+        ? operatorSnapshot.triageModelOptions.find(
+            (opt) =>
+              opt.providerId === triageModel.providerId &&
+              opt.candidateModelId === triageModel.candidateModelId &&
+              opt.modelId === triageModel.modelId,
+          )
+        : undefined;
+    if (!triageModel || !matchedTriage) {
+      checks.push({
+        id: "personal_routing_triage",
+        stepId: "identity_model",
+        severity: "required",
+        status: "blocked",
+        title: "智能分流模型（分流模式必填）",
+        detail: !triageModel
+          ? "已选择「智能分流」模式，但尚未选择分流模型。"
+          : `已选分流模型（${triageModel.providerId} / ${triageModel.modelId}）当前不可用，请重新选择。`,
+      });
+    } else {
+      checks.push({
+        id: "personal_routing_triage",
+        stepId: "identity_model",
+        severity: "required",
+        status: "done",
+        title: "智能分流模型",
+        detail: `已就绪（${matchedTriage.providerName} / ${matchedTriage.displayName}）`,
+      });
+    }
+  } else {
+    checks.push({
+      id: "personal_routing_triage",
+      stepId: "identity_model",
+      severity: "optional",
+      status: "done",
+      title: "消息处理方式",
+      detail: "直接响应（消息直接回复，无需额外配置分流模型）",
+    });
+  }
+
+  // 3. WeChat personal direct channel (exclusive to Personal Assistant)
+  if (!assistantSnapshot) {
+    checks.push({
+      id: "wechat_channel",
+      stepId: "channels",
+      severity: "recommended",
+      status: "warn",
+      title: "微信个人直连（个人专属）",
+      detail: "正在读取微信连接状态…",
+    });
+  } else if (assistantSnapshot.settings.wechatEnabled && assistantSnapshot.wechat.status === "connected") {
+    checks.push({
+      id: "wechat_channel",
+      stepId: "channels",
+      severity: "recommended",
+      status: "done",
+      title: "微信个人直连（个人专属）",
+      detail: "已连接个人微信（绝不接收任何工作助理的审批或通知）",
+    });
+  } else if (assistantSnapshot.settings.wechatEnabled) {
+    checks.push({
+      id: "wechat_channel",
+      stepId: "channels",
+      severity: "recommended",
+      status: "warn",
+      title: "微信个人直连（个人专属）",
+      detail:
+        assistantSnapshot.wechat.status === "waiting"
+          ? "二维码已就绪，请用个人微信扫码完成连接。"
+          : assistantSnapshot.wechat.error
+            ? `微信连接异常：${assistantSnapshot.wechat.error}`
+            : "已开启微信直连，尚未扫码登录；可现在扫码或稍后在微信设置页连接。",
+    });
+  } else {
+    checks.push({
+      id: "wechat_channel",
+      stepId: "channels",
+      severity: "optional",
+      status: "done",
+      title: "微信个人直连（可选）",
+      detail: "未开启微信直连（可仅在桌面端使用；开启后可在手机微信随时找个人助理）",
+    });
+  }
+
+  // 4. Optional Personal Feishu (strictly locked to bound Owner DM only)
+  const hasPersonalFeishuCreds = Boolean(feishuConfig.appId && feishuChannel?.hasSecret);
+  if (!hasPersonalFeishuCreds && !feishuChannel?.enabled) {
+    checks.push({
+      id: "personal_feishu",
+      stepId: "channels",
+      severity: "optional",
+      status: "done",
+      title: "个人飞书私聊（可选）",
+      detail: "未配置（可选；如需用个人飞书私聊，可随时绑定并仅限你本人私聊）",
+    });
+  } else if (!feishuChannel?.enabled || feishuChannel.status !== "connected") {
+    checks.push({
+      id: "personal_feishu",
+      stepId: "channels",
+      severity: "optional",
+      status: "warn",
+      title: "个人飞书私聊（可选）",
+      detail: feishuChannel?.lastError
+        ? `个人飞书连接异常：${feishuChannel.lastError}`
+        : "已填写个人飞书凭据，但长连接尚未开启或未连通。",
+    });
+  } else if (ownerFeishuIdentities.length === 0) {
+    checks.push({
+      id: "personal_feishu",
+      stepId: "channels",
+      severity: "optional",
+      status: "warn",
+      title: "个人飞书私聊（需绑定本人账号）",
+      detail: "个人飞书已连通，但尚未绑定你的飞书账号；完成绑定后即可正常私聊。",
+    });
+  } else {
+    checks.push({
+      id: "personal_feishu",
+      stepId: "channels",
+      severity: "optional",
+      status: "done",
+      title: "个人飞书私聊（可选）",
+      detail: `已连接，仅限本人私聊（${feishuConfig.appId}）`,
+    });
+  }
+
+  // 5. Personal isolated capabilities overview
+  if (assistantSnapshot) {
+    const caps: string[] = [];
+    caps.push(assistantSnapshot.settings.computerUseEnabled ? "电脑操作已开" : "电脑操作已关");
+    caps.push(assistantSnapshot.settings.builtInBrowserEnabled ? "内置浏览器已开" : "内置浏览器已关");
+    caps.push(
+      assistantSnapshot.settings.projectScopeMode === "allowlist"
+        ? "项目范围：仅指定项目"
+        : "项目范围：全部项目",
+    );
+    caps.push(`MCP ${assistantSnapshot.settings.mcpServerIds.length} 个`);
+    caps.push(`Skills ${assistantSnapshot.settings.skillKeys.length} 个`);
+    checks.push({
+      id: "personal_capabilities",
+      stepId: "capabilities",
+      severity: "optional",
+      status: "done",
+      title: "能力与权限",
+      detail: caps.join(" · "),
+    });
+  }
+
+  const steps: PersonalSetupStepSummary[] = [
+    summarizePersonalStep("identity_model", "1. 身份与模型", "启用个人助理并选择对话模型", checks),
+    summarizePersonalStep("channels", "2. 微信与个人通道", "扫码连接微信，按需绑定个人飞书私聊", checks),
+    summarizePersonalStep("capabilities", "3. 能力与安全边界", "配置电脑操作、浏览器、密码箱与项目范围", checks),
+    summarizePersonalStep("verify", "4. 自检与开始", "检查配置状态并开始使用", checks),
   ];
 
   const requiredChecks = checks.filter((item) => item.severity === "required");

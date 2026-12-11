@@ -8,6 +8,7 @@ import {
   type MoriAssistantSettings,
   type MoriAssistantState,
 } from "../shared/mori-assistant";
+import { normalizeGroupPeerCollaborationSettings } from "../shared/mori-assistants";
 import { MORI_PET_ANIMATIONS } from "../shared/mori-pet";
 import { DEFAULT_MORI_PET_ACTIONS } from "../shared/mori-pet-actions";
 
@@ -19,10 +20,13 @@ function isGitRemoteAddress(address: string): boolean {
     ((url.protocol === "https:" && !url.username) || url.protocol === "ssh:");
 }
 
-export function parseAssistantSettings(value: unknown): MoriAssistantSettings {
+export function parseAssistantSettings(
+  value: unknown,
+  baseDefaults: MoriAssistantSettings = DEFAULT_MORI_ASSISTANT_SETTINGS,
+): MoriAssistantSettings {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("助手配置无效。");
   const input = value as Record<string, unknown>;
-  const defaults = DEFAULT_MORI_ASSISTANT_SETTINGS;
+  const defaults = baseDefaults;
   const result = { ...defaults, ...input } as MoriAssistantSettings;
   for (const key of [
     "enabled",
@@ -31,13 +35,23 @@ export function parseAssistantSettings(value: unknown): MoriAssistantSettings {
     "floatingEnabled",
     "backgroundEnabled",
     "wechatEnabled",
+    "computerUseEnabled",
   ] as const) {
     if (typeof result[key] !== "boolean") throw new Error(`助手配置 ${key} 必须为布尔值。`);
   }
-  for (const key of ["name", "instructions", "model", "providerId", "shortcut", "petKey", "workspaceGitRemote"] as const) {
+  for (const key of ["name", "instructions", "model", "providerId", "shortcut", "petKey", "workspaceGitRemote", "roleTitle", "roleDescription"] as const) {
     if (typeof result[key] !== "string") throw new Error(`助手配置 ${key} 必须为文本。`);
     result[key] = result[key].trim();
   }
+  if (result.roleTitle.length > 60) throw new Error("助理角色头衔不能超过 60 个字符。");
+  if (result.roleDescription.length > 500) throw new Error("助理职责说明不能超过 500 个字符。");
+  if (result.routingMode !== "direct" && result.routingMode !== "triage") {
+    throw new Error("助理分诊路由模式无效。");
+  }
+  if (result.projectScopeMode !== "all" && result.projectScopeMode !== "allowlist") {
+    throw new Error("助理项目范围模式无效。");
+  }
+  result.groupPeerCollaboration = normalizeGroupPeerCollaborationSettings(result.groupPeerCollaboration);
   if (result.workspaceGitRemote && !isGitRemoteAddress(result.workspaceGitRemote))
     throw new Error("请输入 HTTPS 或 SSH Git 仓库地址，登录凭据请使用本机 Git 配置。");
   if (!result.name || result.name.length > 60) throw new Error("助手名称需要 1–60 个字符。");
@@ -132,7 +146,38 @@ export class MoriAssistantStore {
     sourceByMessage: {},
   };
   private writes: Promise<void> = Promise.resolve();
-  constructor(readonly filePath: string) {}
+  private readonly defaultSettings: MoriAssistantSettings;
+  constructor(
+    readonly filePath: string,
+    defaultSettings?: MoriAssistantSettings,
+  ) {
+    this.defaultSettings = defaultSettings
+      ? parseAssistantSettings(defaultSettings)
+      : {
+          ...DEFAULT_MORI_ASSISTANT_SETTINGS,
+          accountIds: [],
+          mcpServerIds: [],
+          mcpApprovalModes: {},
+          skillKeys: [],
+        };
+    this.state = {
+      version: 1,
+      settings: {
+        ...this.defaultSettings,
+        accountIds: [...this.defaultSettings.accountIds],
+        mcpServerIds: [...this.defaultSettings.mcpServerIds],
+        mcpApprovalModes: { ...this.defaultSettings.mcpApprovalModes },
+        skillKeys: [...this.defaultSettings.skillKeys],
+        petSizes: { ...this.defaultSettings.petSizes },
+        petActions: { ...this.defaultSettings.petActions },
+        groupPeerCollaboration: { ...this.defaultSettings.groupPeerCollaboration },
+      },
+      sessions: [],
+      draft: "",
+      taskIds: [],
+      sourceByMessage: {},
+    };
+  }
 
   async load(): Promise<void> {
     let raw: string;
@@ -155,7 +200,7 @@ export class MoriAssistantStore {
       (!value.wechatCompletionReceipts || typeof value.wechatCompletionReceipts !== "object" ||
         Array.isArray(value.wechatCompletionReceipts) || Object.values(value.wechatCompletionReceipts).some(id => typeof id !== "string")))
       throw new Error("微信完工通知回执无效，原文件已保留。");
-    this.state = { ...value, settings: parseAssistantSettings(value.settings) };
+    this.state = { ...value, settings: parseAssistantSettings(value.settings, this.defaultSettings) };
     // Older versions exposed a task project preference. Mori's own workspace is managed locally.
     if (Object.hasOwn(value.settings, "defaultProject")) await this.save();
   }

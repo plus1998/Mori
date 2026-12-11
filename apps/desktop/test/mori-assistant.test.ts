@@ -194,6 +194,7 @@ async function fixture(options: {
   defaultRuntimeConfig?: MoriAssistantDeps["defaultRuntimeConfig"];
   settingsChanged?: MoriAssistantDeps["settingsChanged"];
   manageModels?: MoriAssistantDeps["manageModels"];
+  assistantKind?: MoriAssistantDeps["assistantKind"];
   callBrowserTool?: MoriAssistantDeps["callBrowserTool"];
   browserSettings?: MoriAssistantDeps["browserSettings"];
   sshBookmarks?: MoriAssistantDeps["sshBookmarks"];
@@ -426,6 +427,7 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
   const mcpStore = new McpStore(db);
   mcpStore.initialize();
   const service = new MoriAssistantService({
+    ...(options.assistantKind ? { assistantKind: options.assistantKind } : {}),
     mcp: new MoriAssistantMcp(mcpStore, new McpHubGateway()),
     ...(options.callBrowserTool ? { callBrowserTool: options.callBrowserTool } : {}),
     ...(options.browserSettings ? { browserSettings: options.browserSettings } : {}),
@@ -624,6 +626,31 @@ test("resumed Mori conversation manages providers and models via its own MCP end
     const requests = (await fs.readFile(path.join(f.root, "runtime-workspaces.jsonl"), "utf8")).trim().split("\n").map(line => JSON.parse(line));
     expect(requests.at(-1)).toMatchObject({ method: "thread/resume" });
     expect(requests.at(-1).modelTools).toContain("mori_models_save_provider");
+  } finally {
+    await f.service.close();
+    f.db.close();
+  }
+});
+
+test("work assistant excludes model management and rejects direct calls", async () => {
+  const modelCalls: string[] = [];
+  const f = await fixture({
+    assistantKind: "work",
+    manageModels: async (name) => {
+      modelCalls.push(name);
+      return {};
+    },
+  });
+  try {
+    await f.service.send("prepare work assistant", "desktop", "work-model-tools");
+    const requests = (await fs.readFile(path.join(f.root, "runtime-workspaces.jsonl"), "utf8"))
+      .trim().split("\n").map((line) => JSON.parse(line));
+    expect(requests.at(-1).modelTools).toEqual(["mori_query_account_quotas", "mori_list_accounts"]);
+    for (const name of ["mori_models_list_providers", "mori_models_save_model"]) {
+      await expect(f.service["callTool"](name, {}, name, new AbortController().signal))
+        .rejects.toThrow("模型和供应商管理仅供 Mori 个人助理使用");
+    }
+    expect(modelCalls).toEqual([]);
   } finally {
     await f.service.close();
     f.db.close();

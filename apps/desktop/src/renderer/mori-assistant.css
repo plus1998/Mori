@@ -47,6 +47,11 @@
   align-items: center;
   -webkit-app-region: drag;
 }
+.mori-panel-header :is(button, a, input, select, [role="button"]),
+.mori-panel-header :is(button, a, input, select, [role="button"]) * {
+  pointer-events: auto;
+  -webkit-app-region: no-drag !important;
+}
 .mori-panel-header > .mori-mark,
 .mori-panel-header > .mori-heading {
   align-self: center;
@@ -381,8 +386,100 @@
   flex: none;
   align-items: center;
   margin-bottom: 0;
-  padding-bottom: 16px;
+  padding-bottom: 14px;
   border-bottom: 1px solid var(--border-subtle);
+}
+.mori-identity-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border-subtle);
+  flex-wrap: wrap;
+}
+.mori-identity-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--mori-soft);
+  border: 1px solid var(--border-subtle);
+}
+.mori-identity-tabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+}
+.mori-identity-tabs button:hover:not(:disabled) {
+  color: var(--text-primary);
+}
+.mori-identity-tabs button.is-active {
+  background: var(--card-surface-bg, var(--bg-main));
+  color: var(--text-primary);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+.mori-identity-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--mori-soft);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.mori-identity-tabs button.is-active .mori-identity-count {
+  background: rgba(128, 128, 128, 0.14);
+  color: var(--text-secondary);
+}
+.mori-identity-work-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.mori-identity-create-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border-subtle);
+  flex-wrap: wrap;
+}
+.mori-identity-create-bar > .settings-ui-input {
+  flex: 1 1 220px;
+}
+.mori-identity-empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 40px 24px;
+  text-align: center;
+}
+.mori-identity-empty p {
+  max-width: 420px;
+  margin: 0;
 }
 .mori-header-enable {
   display: inline-flex;
@@ -467,7 +564,7 @@
 .mori-settings-tabs {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 12px;
   min-height: 0;
   height: 100%;
   box-sizing: border-box;
@@ -475,6 +572,25 @@
   border-right: 1px solid var(--border-subtle);
   overflow-y: auto;
   overscroll-behavior: contain;
+}
+.mori-settings-tab-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.mori-settings-tab-group-title {
+  padding: 2px 10px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--text-muted);
+  user-select: none;
+}
+.mori-settings-tab-badge {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
 }
 .mori-settings-tabs button {
   display: flex;
@@ -544,6 +660,12 @@
   padding: 2px 10px 24px 2px;
 }
 @container mori-settings (max-width: 580px) {
+  .mori-settings-tab-group {
+    display: contents;
+  }
+  .mori-settings-tab-group-title {
+    display: none;
+  }
   .mori-settings-layout {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);
@@ -1582,15 +1704,33 @@
 .mori-skills-prefix-header {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   padding: 0 2px;
 }
-.mori-skills-prefix-header::after {
-  content: "";
+.mori-skills-prefix-line {
   flex: 1;
   height: 1px;
   background: var(--border-subtle);
   opacity: 0.7;
+}
+.mori-skills-group-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+}
+.mori-skills-group-toggle:hover {
+  color: var(--text-secondary);
+}
+.mori-skills-group-toggle.is-bucket {
+  margin-left: auto;
 }
 .mori-skills-prefix-label {
   color: var(--text-muted);
@@ -3053,4 +3193,468 @@
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+/* ── Memory Tab (.mori-mem-*) ── */
+.mori-mem-root {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.mori-mem-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.mori-mem-title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+
+.mori-mem-title-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.mori-mem-count {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.mori-mem-desc {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.mori-mem-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.mori-mem-proposals {
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid rgba(245, 158, 11, 0.42);
+  background: rgba(245, 158, 11, 0.07);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.mori-mem-proposals-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.mori-mem-proposal-item {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated, var(--bg-main));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mori-mem-proposal-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.mori-mem-proposal-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+  font-size: 12.5px;
+}
+
+.mori-mem-proposal-body {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.mori-mem-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.mori-mem-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.mori-mem-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.2;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.mori-mem-tab:hover {
+  background: var(--mori-soft);
+  color: var(--text-primary);
+}
+
+.mori-mem-tab.is-active {
+  background: var(--text-primary);
+  border-color: var(--text-primary);
+  color: var(--bg-main);
+}
+
+.mori-mem-tab-num {
+  font-size: 11px;
+  opacity: 0.72;
+  font-variant-numeric: tabular-nums;
+}
+
+.mori-mem-search-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.mori-mem-search-box {
+  position: relative;
+  flex: 1;
+  min-width: 180px;
+  display: flex;
+  align-items: center;
+}
+
+.mori-mem-search-icon {
+  position: absolute;
+  left: 10px;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.mori-mem-search-box .settings-ui-input {
+  width: 100%;
+  padding-left: 30px;
+  padding-right: 28px;
+}
+
+.mori-mem-search-clear {
+  position: absolute;
+  right: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.mori-mem-search-clear:hover {
+  background: var(--mori-soft);
+  color: var(--text-primary);
+}
+
+.mori-mem-merge-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--accent, #2563eb) 35%, var(--border-subtle));
+  background: color-mix(in srgb, var(--accent, #2563eb) 6%, transparent);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.mori-mem-editor {
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--border-subtle);
+  background: var(--mori-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.mori-mem-editor-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.mori-mem-editor-head strong {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.mori-mem-editor-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 10px;
+}
+
+.mori-mem-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.mori-mem-field-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.mori-mem-editor-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-top: 4px;
+}
+
+.mori-mem-editor-options {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.mori-mem-priority-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.mori-mem-priority-pills {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-main);
+}
+
+.mori-mem-priority-pill {
+  padding: 3px 9px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.mori-mem-priority-pill.is-active {
+  background: var(--text-primary);
+  color: var(--bg-main);
+  font-weight: 500;
+}
+
+.mori-mem-pin-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.mori-mem-editor-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mori-mem-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mori-mem-card {
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: transparent;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.mori-mem-card:hover {
+  background: var(--mori-soft);
+}
+
+.mori-mem-card.is-selected {
+  border-color: var(--accent, #3b82f6);
+  background: color-mix(in srgb, var(--accent, #3b82f6) 6%, transparent);
+}
+
+.mori-mem-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.mori-mem-card-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1;
+}
+
+.mori-mem-card-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  word-break: break-word;
+}
+
+.mori-mem-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 1.5;
+  background: var(--mori-soft);
+  color: var(--text-secondary);
+}
+
+.mori-mem-pill-important {
+  background: rgba(245, 158, 11, 0.14);
+  color: #b45309;
+}
+
+.mori-mem-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+  opacity: 0.72;
+  transition: opacity 0.14s ease;
+}
+
+.mori-mem-card:hover .mori-mem-card-actions {
+  opacity: 1;
+}
+
+.mori-mem-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.mori-mem-icon-btn:hover {
+  background: var(--mori-soft);
+  color: var(--text-primary);
+}
+
+.mori-mem-icon-btn.is-pinned {
+  color: var(--accent, #2563eb);
+}
+
+.mori-mem-icon-btn.is-danger:hover {
+  color: var(--danger, #dc2626);
+}
+
+.mori-mem-card-body {
+  font-size: 12.5px;
+  line-height: 1.58;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.mori-mem-card-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.mori-mem-empty {
+  padding: 32px 20px;
+  border-radius: 12px;
+  border: 1px dashed var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 10px;
+}
+
+.mori-mem-empty-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.mori-mem-empty-desc {
+  max-width: 380px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-muted);
 }

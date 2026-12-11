@@ -101,10 +101,12 @@ function VaultKindSelector({
 }
 
 export function MoriVaultSettings({
+  assistantId,
   writeApprovalMode,
   writeApprovalDisabled = false,
   onWriteApprovalModeChange,
 }: {
+  assistantId?: string;
   writeApprovalMode?: MoriVaultApprovalMode;
   writeApprovalDisabled?: boolean;
   onWriteApprovalModeChange?: (mode: MoriVaultApprovalMode) => void;
@@ -126,7 +128,7 @@ export function MoriVaultSettings({
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const list = await desktopApi().moriAssistantVaultList();
+      const list = await desktopApi().moriAssistantVaultList(assistantId);
       setEntries(list);
       setError("");
     } catch (caught) {
@@ -134,7 +136,7 @@ export function MoriVaultSettings({
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [assistantId]);
 
   useEffect(() => {
     void load();
@@ -201,7 +203,7 @@ export function MoriVaultSettings({
         note: editor.note.trim(),
         ...(editor.value ? { value: editor.value } : {}),
         approvalMode: editor.approvalMode,
-      });
+      }, assistantId);
       setRevealed((current) => {
         if (!current[saved.id]) return current;
         const next = { ...current };
@@ -231,7 +233,7 @@ export function MoriVaultSettings({
     setRevealingId(id);
     setError("");
     try {
-      const result = await desktopApi().moriAssistantVaultReveal(id);
+      const result = await desktopApi().moriAssistantVaultReveal(id, assistantId);
       setRevealed((current) => ({ ...current, [id]: result.value }));
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
@@ -244,7 +246,7 @@ export function MoriVaultSettings({
     setSaving(true);
     setError("");
     try {
-      await desktopApi().moriAssistantVaultDelete(id);
+      await desktopApi().moriAssistantVaultDelete(id, assistantId);
       setRevealed((current) => {
         if (!(id in current)) return current;
         const next = { ...current };
@@ -275,7 +277,7 @@ export function MoriVaultSettings({
         username: entry.username,
         note: entry.note,
         approvalMode,
-      });
+      }, assistantId);
       await load();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));

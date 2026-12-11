@@ -66,6 +66,8 @@ export interface NormalizedInboundMessage {
   address: ChannelAddress;
   senderPlatformId: string;
   senderTenantKey?: string;
+  /** Distinguishes human messages from bot/app messages (used for peer-bot collaboration & loop protection). */
+  senderType?: "user" | "app" | "unknown";
   mentionedBot: boolean;
   text: string;
   attachments: NormalizedInboundAttachment[];
@@ -170,6 +172,8 @@ export interface IMChannelAdapter {
   stop(): Promise<void>;
   onSystemResume?(): Promise<void>;
   getStatus(): ChannelRuntimeStatus;
+  /** Optional bot identity resolved from platform API (e.g. Feishu bot open_id & name). */
+  getBotIdentity?(): { openId?: string; name?: string } | undefined;
 
   addReaction?(messageId: string, emoji: ReactionEmoji): Promise<void>;
   sendText(

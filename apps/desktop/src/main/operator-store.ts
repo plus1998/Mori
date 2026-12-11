@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { CoreKind } from "@eco/runtime/core-runtime";
@@ -433,6 +434,9 @@ export class OperatorStore {
     private readonly secretCodec: OperatorSecretCodec,
   ) {
     if (typeof dbOrPath === "string") {
+      if (dbOrPath !== ":memory:") {
+        fs.mkdirSync(path.dirname(dbOrPath), { recursive: true });
+      }
       this.db = new DatabaseSync(dbOrPath);
       this.ownsDb = true;
     } else {
@@ -1053,6 +1057,11 @@ export class OperatorStore {
       .prepare("SELECT * FROM im_channels ORDER BY id ASC")
       .all() as unknown as ChannelRow[];
     return rows.map((row) => this.mapChannelRow(row));
+  }
+
+  deleteChannel(channelId: string): boolean {
+    const info = this.db.prepare("DELETE FROM im_channels WHERE id = ?").run(channelId);
+    return Number(info.changes ?? 0) > 0;
   }
 
   getChannelSecrets(channelId: string): Record<string, string> | undefined {

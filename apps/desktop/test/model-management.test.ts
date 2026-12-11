@@ -9,7 +9,6 @@ import { ProviderStore } from "../src/main/provider-store";
 import { AccountModelCatalogService } from "../src/main/account-model-catalog";
 import { listProviderUpstreamModels, testProviderConnection } from "../src/main/provider-models";
 import { ModelManagementService, type ModelManagementBackend } from "../src/main/model-management-service";
-import { ModelManagementMcpGateway } from "../src/main/model-management-mcp-gateway";
 import { McpHubGateway } from "../src/main/mcp-hub-gateway";
 import type { ProviderConfigView } from "../src/shared/ipc";
 
@@ -279,54 +278,21 @@ async function rpc(
     }),
   });
   return response.json() as Promise<{
-    result: {
-      isError?: boolean;
-      content: Array<{ text: string }>;
-      structuredContent: { tools: Array<{ name: string }> };
-    };
+    result?: { structuredContent: { tools: Array<{ name: string }> } };
+    error?: { code: number; message: string };
   }>;
 }
 
-test("real HTTP Hub discovers and calls model tools; failures remain errors and revoked conversation access fails", async () => {
-  const { service, backend, provider, store } = await setup();
-  backend.deleteProvider = async () => ({
-    ok: false,
-    reason: "in_use",
-    references: [{ kind: "active_thread", id: "running", name: "Running" }],
-  });
-  const gateway = new ModelManagementMcpGateway(service);
+test("work conversation Hub cannot discover or call Mori model management", async () => {
   const hub = new McpHubGateway();
-  cleanup.push(() => gateway.close());
   cleanup.push(() => hub.close());
-  const injection = await gateway.resolveInjection("thread-a");
-  hub.registerThreadServerEntry({ name: "mori_models", threadId: "thread-a", sdkEntry: injection.sdkEntry });
-  const prepared = await hub.prepareThread({ threadId: "thread-a", allowedServers: ["mori_models"] });
+  const prepared = await hub.prepareThread({ threadId: "work-thread", allowedServers: ["mori_models"] });
   const search = await rpc(prepared.sdkEntry, "search_tools", { query: "mori_models" });
-  expect(search.result.structuredContent.tools.map((tool) => tool.name)).toContain(
-    "mori_models:save_provider",
-  );
-  const updated = await rpc(prepared.sdkEntry, "call_tool", {
-    name: "mori_models:save_provider",
-    arguments: { id: provider.id, enabled: false },
-  });
-  expect(updated.result.isError).not.toBe(true);
-  expect(store.listProviders()[0]?.enabled).toBe(false);
+  expect(search.result?.structuredContent.tools).toEqual([]);
   const denied = await rpc(prepared.sdkEntry, "call_tool", {
-    name: "mori_models:delete_provider",
-    arguments: { providerId: provider.id },
+    name: "mori_models:save_provider",
+    arguments: { id: "existing-provider", enabled: false },
   });
-  expect(denied.result.isError).toBe(true);
-  expect(denied.result.content[0]?.text).toContain("in_use");
-  expect(store.listProviders()).toHaveLength(1);
-  const invalid = await rpc(injection.sdkEntry, "save_provider", {
-    id: provider.id,
-    apiKey: "sensitive-input",
-    unexpected: true,
-  });
-  expect(invalid.result.isError).toBe(true);
-  expect(JSON.stringify(invalid)).not.toContain("sensitive-input");
-  gateway.disposeThread("thread-a");
-  expect((await rpc(injection.sdkEntry, "list_providers", {})).result.isError).toBe(true);
-  const second = await gateway.resolveInjection("thread-b");
-  expect((await rpc(second.sdkEntry, "list_providers", {})).result.isError).not.toBe(true);
+  expect(denied.error).toMatchObject({ code: expect.any(Number), message: expect.any(String) });
+  expect(denied.result).toBeUndefined();
 });

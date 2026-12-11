@@ -3,12 +3,15 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
+  BookOpen,
   Check,
   CheckCircle2,
   ChevronRight,
   Crown,
   ExternalLink,
   FolderGit2,
+  Globe,
+  KeyRound,
   LoaderCircle,
   Play,
   Radio,
@@ -54,9 +57,14 @@ import {
   SettingsButton,
   SettingsInput,
   SettingsSelect,
+  SettingsTextarea,
 } from "./components/SettingsControls";
 import { SettingsGroup, SettingsRow } from "./components/SettingsRow";
 import { Switch } from "./components/Switch";
+import {
+  defaultFeishuChannelIdForAssistant,
+  type AssistantRoutingMode,
+} from "../shared/mori-assistants";
 import { LazyOpenAIAccountsPanel } from "./lazy-app-panels";
 
 const FEISHU_CHANNEL_ID = "feishu:default";
@@ -109,6 +117,7 @@ function StepStatusIcon({ status }: { status: OperatorSetupStatus }) {
 }
 
 export interface MoriOperatorSetupWizardProps {
+  assistantId?: string | undefined;
   operatorSnapshot: OperatorSnapshot;
   assistantSnapshot?: MoriAssistantSnapshot | undefined;
   readiness: OperatorSetupReadiness;
@@ -119,14 +128,23 @@ export interface MoriOperatorSetupWizardProps {
 }
 
 export function MoriOperatorSetupWizard({
+  assistantId,
   operatorSnapshot,
-  assistantSnapshot,
+  assistantSnapshot: rawAssistantSnapshot,
   readiness,
   initialStep,
   onReloadAll,
   onClose,
   onOpenModelProviders,
 }: MoriOperatorSetupWizardProps) {
+  const assistantSnapshot =
+    rawAssistantSnapshot &&
+    assistantId &&
+    rawAssistantSnapshot.assistantId &&
+    rawAssistantSnapshot.assistantId !== assistantId
+      ? undefined
+      : rawAssistantSnapshot;
+  const channelId = assistantId ? defaultFeishuChannelIdForAssistant(assistantId) : FEISHU_CHANNEL_ID;
   const [step, setStep] = useState<OperatorSetupStepId>(
     initialStep ?? readiness.firstIncompleteStepId,
   );
@@ -317,16 +335,19 @@ export function MoriOperatorSetupWizard({
         trimmedAppId !== savedFeishuConfig.appId ||
         feishuForm.domain !== savedFeishuConfig.domain ||
         Boolean(trimmedSecret);
-      const list = await desktopApi().moriOperatorListChats({
-        channelId: FEISHU_CHANNEL_ID,
-        ...(hasDraftCreds
-          ? {
-              appId: trimmedAppId,
-              domain: feishuForm.domain,
-              ...(trimmedSecret ? { appSecret: trimmedSecret } : {}),
-            }
-          : {}),
-      });
+      const list = await desktopApi().moriOperatorListChats(
+        {
+          channelId,
+          ...(hasDraftCreds
+            ? {
+                appId: trimmedAppId,
+                domain: feishuForm.domain,
+                ...(trimmedSecret ? { appSecret: trimmedSecret } : {}),
+              }
+            : {}),
+        },
+        assistantId,
+      );
       if (req === chatReqRef.current) {
         setChats(list);
         setChatsLoadedOnce(true);
@@ -340,7 +361,15 @@ export function MoriOperatorSetupWizard({
         setLoadingChats(false);
       }
     }
-  }, [appSecret, feishuForm.appId, feishuForm.domain, savedFeishuConfig.appId, savedFeishuConfig.domain]);
+  }, [
+    appSecret,
+    assistantId,
+    channelId,
+    feishuForm.appId,
+    feishuForm.domain,
+    savedFeishuConfig.appId,
+    savedFeishuConfig.domain,
+  ]);
 
   useEffect(() => {
     if (step === "scope_connect" && canQueryFeishu && !chatsLoadedOnce && !loadingChats) {
@@ -352,14 +381,14 @@ export function MoriOperatorSetupWizard({
   const handleLoadProjects = useCallback(async () => {
     setLoadingProjects(true);
     try {
-      const list = await desktopApi().moriOperatorListProjects();
+      const list = await desktopApi().moriOperatorListProjects(assistantId);
       setAllProjects(list.filter((p) => p.inDesktopWorkspace || p.enabledForOperator));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setLoadingProjects(false);
     }
-  }, []);
+  }, [assistantId]);
 
   useEffect(() => {
     if (step === "owner_verify" && allProjects === null && !loadingProjects) {
@@ -415,7 +444,7 @@ export function MoriOperatorSetupWizard({
       const asstChanged =
         JSON.stringify(effectiveAsst) !== JSON.stringify(assistantSnapshot.settings);
       if (asstChanged) {
-        await desktopApi().moriAssistantSaveSettings(effectiveAsst);
+        await desktopApi().moriAssistantSaveSettings(effectiveAsst, assistantId);
         setAsstForm(effectiveAsst);
         asstDirtyRef.current = false;
       }
@@ -444,7 +473,7 @@ export function MoriOperatorSetupWizard({
           bundle: nextBundle,
           requireTriageModel: Boolean(nextTriageModel),
           changeNote: "通过快速引导配置分诊模型与派发预设",
-        });
+        }, assistantId);
         triageDirtyRef.current = false;
         dispatchDirtyRef.current = false;
       }
@@ -466,11 +495,11 @@ export function MoriOperatorSetupWizard({
     try {
       const trimmedAppId = feishuForm.appId.trim();
       const res = await desktopApi().moriOperatorTestChannel({
-        channelId: FEISHU_CHANNEL_ID,
+        channelId,
         ...(trimmedAppId ? { appId: trimmedAppId } : {}),
         ...(appSecret.trim() ? { appSecret: appSecret.trim() } : {}),
         domain: feishuForm.domain,
-      });
+      }, assistantId);
       setTestResult(res);
       if (!res.ok && res.error) {
         setError(res.error);
@@ -506,14 +535,14 @@ export function MoriOperatorSetupWizard({
         Boolean(appSecret.trim());
       if (credsChanged) {
         await desktopApi().moriOperatorSaveChannel({
-          channelId: FEISHU_CHANNEL_ID,
+          channelId,
           config: {
             ...savedFeishuConfig,
             appId: trimmedAppId,
             domain: feishuForm.domain,
           },
           ...(appSecret.trim() ? { appSecret: appSecret.trim() } : {}),
-        });
+        }, assistantId);
         setAppSecret("");
         feishuDirtyRef.current = false;
       }
@@ -572,22 +601,31 @@ export function MoriOperatorSetupWizard({
     clearFeedback();
     try {
       await desktopApi().moriOperatorSaveChannel({
-        channelId: FEISHU_CHANNEL_ID,
+        channelId,
         config: feishuForm,
         ...(appSecret.trim() ? { appSecret: appSecret.trim() } : {}),
-      });
+      }, assistantId);
       setAppSecret("");
       feishuDirtyRef.current = false;
 
       if (!readiness.feishuChannel?.enabled) {
         await desktopApi().moriOperatorToggleChannel({
-          channelId: FEISHU_CHANNEL_ID,
+          channelId,
           enabled: true,
-        });
+        }, assistantId);
+      }
+
+      if (
+        asstForm &&
+        assistantSnapshot &&
+        JSON.stringify(asstForm) !== JSON.stringify(assistantSnapshot.settings)
+      ) {
+        await desktopApi().moriAssistantSaveSettings(asstForm, assistantId);
+        asstDirtyRef.current = false;
       }
 
       await onReloadAll();
-      setNotice("飞书配置已保存，长连接已启动。");
+      setNotice("飞书与群协作配置已保存，长连接已启动。");
       setStep("owner_verify");
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -601,7 +639,7 @@ export function MoriOperatorSetupWizard({
     setSyncingMembers(true);
     clearFeedback();
     try {
-      const res = await desktopApi().moriOperatorSyncMembers(FEISHU_CHANNEL_ID);
+      const res = await desktopApi().moriOperatorSyncMembers(channelId, assistantId);
       setSyncWarnings(res.warnings);
       setNotice(`已同步 ${res.syncedCount} 条飞书成员身份记录。`);
       await onReloadAll();
@@ -612,11 +650,11 @@ export function MoriOperatorSetupWizard({
     }
   };
 
-  const handleBindOwner = async (channelId: string, platformUserId: string) => {
+  const handleBindOwner = async (targetChannelId: string, platformUserId: string) => {
     setBindingUserId(platformUserId);
     clearFeedback();
     try {
-      await desktopApi().moriOperatorBindOwnerIdentity({ channelId, platformUserId });
+      await desktopApi().moriOperatorBindOwnerIdentity({ channelId: targetChannelId, platformUserId }, assistantId);
       setNotice("已成功将该飞书账号绑定为主人（owner）身份。");
       await onReloadAll();
     } catch (err) {
@@ -634,7 +672,7 @@ export function MoriOperatorSetupWizard({
         projectPath: project.projectPath,
         displayName: project.displayName,
         enabledForOperator: enabled,
-      });
+      }, assistantId);
       await Promise.all([onReloadAll(), handleLoadProjects()]);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -652,7 +690,7 @@ export function MoriOperatorSetupWizard({
         text: dryRunText.trim(),
         chatType: "direct",
         senderRole: "owner",
-      });
+      }, assistantId);
       setDryRunResult(run);
       if (run.error) {
         setError(`分诊返回异常：${run.error}`);
@@ -739,9 +777,13 @@ export function MoriOperatorSetupWizard({
               <Radio size={18} />
             </span>
             <div>
-              <h2 className="mori-op-wizard-title">飞书工作伙伴 · 快速引导</h2>
+              <h2 className="mori-op-wizard-title">
+                {asstForm?.name?.trim()
+                  ? `工作伙伴「${asstForm.name.trim()}」· 快速引导`
+                  : "工作伙伴 · 快速引导"}
+              </h2>
               <p className="mori-op-wizard-subtitle">
-                在一个界面按顺序跑通模型、飞书凭据、消息门禁与主人绑定，避免漏配或到处跳转。
+                按顺序完成角色定位、独立模型、专属飞书应用、群协作防环与主人绑定；工作能力与个人助理完全隔离。
               </p>
             </div>
           </div>
@@ -809,7 +851,7 @@ export function MoriOperatorSetupWizard({
                   <div>
                     <div className="mori-op-wizard-card-title-row">
                       <Sparkles size={15} />
-                      <strong>Mori 主人助手（必配）</strong>
+                      <strong>工作伙伴角色与模型（必配）</strong>
                       <span
                         className="mori-op-badge"
                         data-tone={
@@ -822,7 +864,7 @@ export function MoriOperatorSetupWizard({
                       </span>
                     </div>
                     <p className="mori-muted mori-op-wizard-card-desc">
-                      收到你在飞书发的消息时，由 Mori 助手思考、调用工具并把结果发回飞书。
+                      为当前工作伙伴设定专属角色与模型；多工作伙伴拉入同一飞书群时，各自独立思考与分工协作。
                     </p>
                   </div>
                   {asstForm ? (
@@ -853,6 +895,37 @@ export function MoriOperatorSetupWizard({
                     );
                     return (
                       <div className="mori-op-wizard-form-grid">
+                        <label className="mori-op-wizard-field">
+                          <span>工作伙伴名称</span>
+                          <SettingsInput
+                            value={asstForm.name}
+                            disabled={busy}
+                            placeholder="例如：研发助理 / 产品助理"
+                            onChange={(e) => patchAsst("name", e.target.value)}
+                          />
+                        </label>
+
+                        <label className="mori-op-wizard-field">
+                          <span>角色定位（同群协作身份）</span>
+                          <SettingsInput
+                            value={asstForm.roleTitle}
+                            disabled={busy}
+                            placeholder="例如：后端架构师 / 需求评审 / 运维值守"
+                            onChange={(e) => patchAsst("roleTitle", e.target.value)}
+                          />
+                        </label>
+
+                        <label className="mori-op-wizard-field mori-op-wizard-field-full">
+                          <span>职责范围与边界说明（可选）</span>
+                          <SettingsTextarea
+                            rows={2}
+                            value={asstForm.roleDescription}
+                            disabled={busy}
+                            placeholder="描述该工作伙伴负责什么、不负责什么，方便多助理在同群里明确分工。"
+                            onChange={(e) => patchAsst("roleDescription", e.target.value)}
+                          />
+                        </label>
+
                         <label className="mori-op-wizard-field">
                           <span>模型来源</span>
                           <SettingsSelect
@@ -1062,7 +1135,7 @@ export function MoriOperatorSetupWizard({
                   <div>
                     <div className="mori-op-wizard-card-title-row">
                       <ShieldCheck size={15} />
-                      <strong>第一关分诊模型（开启自动处理模式必填）</strong>
+                      <strong>路由模式与第一关分诊模型（开启自动处理模式必填）</strong>
                       <span
                         className="mori-op-badge"
                         data-tone={publishedTriageReady ? "pass" : "fail"}
@@ -1071,7 +1144,7 @@ export function MoriOperatorSetupWizard({
                       </span>
                     </div>
                     <p className="mori-muted mori-op-wizard-card-desc">
-                      收到飞书消息后先做意图判断、项目路由与风险拦截；推荐使用响应快的轻量 LLM 或 SystemOne 决策模型。
+                      工作伙伴默认采用「第一关分诊」做项目路由与外部需求审批；也可让主人消息选择「直通 Agent」。
                     </p>
                   </div>
                   <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
@@ -1094,6 +1167,37 @@ export function MoriOperatorSetupWizard({
                     </SettingsButton>
                   </div>
                 </div>
+
+                {asstForm ? (
+                  <div className="mori-op-wizard-mode-grid" style={{ marginBottom: 10 }}>
+                    <button
+                      type="button"
+                      className={`mori-op-wizard-mode-btn ${asstForm.routingMode === "triage" ? "is-selected" : ""}`}
+                      onClick={() => patchAsst("routingMode", "triage" as AssistantRoutingMode)}
+                    >
+                      <div className="mori-op-wizard-mode-head">
+                        <strong>第一关分诊（工作伙伴推荐）</strong>
+                        <span className="mori-op-badge" data-tone="pass">智能分流 + 审批</span>
+                      </div>
+                      <small className="mori-muted">
+                        先判断意图与项目，外部需求走需求卡审批，主人高置信任务自动派发。
+                      </small>
+                    </button>
+                    <button
+                      type="button"
+                      className={`mori-op-wizard-mode-btn ${asstForm.routingMode === "direct" ? "is-selected" : ""}`}
+                      onClick={() => patchAsst("routingMode", "direct" as AssistantRoutingMode)}
+                    >
+                      <div className="mori-op-wizard-mode-head">
+                        <strong>主人消息直通 Agent</strong>
+                        <span className="mori-op-badge" data-tone="muted">低延迟直达</span>
+                      </div>
+                      <small className="mori-muted">
+                        主人的飞书消息跳过分诊直接进入工作助理 Agent；外部同事与群协作仍受安全边界保护。
+                      </small>
+                    </button>
+                  </div>
+                ) : null}
 
                 {operatorSnapshot.triageModelOptions.length === 0 ? (
                   <div className="mori-op-wizard-empty-box">
@@ -1312,9 +1416,9 @@ export function MoriOperatorSetupWizard({
               <section className="mori-op-wizard-card">
                 <div className="mori-op-wizard-card-head">
                   <div>
-                    <strong style={{ fontSize: 14 }}>填写飞书应用凭据</strong>
+                    <strong style={{ fontSize: 14 }}>填写当前工作伙伴的专属飞书应用凭据</strong>
                     <p className="mori-muted mori-op-wizard-card-desc">
-                      App Secret 使用系统安全钥匙串加密存储，绝不以明文落盘。
+                      App Secret 使用系统安全钥匙串加密存储。<strong>每个工作伙伴必须绑定不同的飞书 App ID</strong>（全局唯一校验），拉入同一个飞书群后即可通过各自 @机器人 独立分工协作。
                     </p>
                   </div>
                 </div>
@@ -1683,6 +1787,81 @@ export function MoriOperatorSetupWizard({
                   </p>
                 ) : null}
               </section>
+
+              {/* Multi-Work-Assistant Group Peer Collaboration */}
+              {asstForm ? (
+                <section className="mori-op-wizard-card">
+                  <div className="mori-op-wizard-card-head">
+                    <div>
+                      <div className="mori-op-wizard-card-title-row">
+                        <Users size={15} />
+                        <strong>3. 同群多工作伙伴协作与防环熔断（可选）</strong>
+                        <span
+                          className="mori-op-badge"
+                          data-tone={asstForm.groupPeerCollaboration.enabled ? "pass" : "muted"}
+                        >
+                          {asstForm.groupPeerCollaboration.enabled ? "已开启" : "已关闭"}
+                        </span>
+                      </div>
+                      <p className="mori-muted mori-op-wizard-card-desc">
+                        将多个工作伙伴拉进同一个飞书群时，仅响应本地已注册的同伴 Bot 且必须显式 @自己；未知外部 Bot 一律丢弃，超过最大跳数自动熔断防止死循环互刷。
+                      </p>
+                    </div>
+                    <Switch
+                      checked={asstForm.groupPeerCollaboration.enabled}
+                      disabled={busy}
+                      onCheckedChange={(checked) =>
+                        patchAsst("groupPeerCollaboration", {
+                          ...asstForm.groupPeerCollaboration,
+                          enabled: checked,
+                        })
+                      }
+                      aria-label="允许同群多工作助理协作"
+                    />
+                  </div>
+
+                  {asstForm.groupPeerCollaboration.enabled ? (
+                    <div className="mori-op-wizard-form-grid" style={{ marginTop: 8 }}>
+                      <label className="mori-op-wizard-field">
+                        <span>单轮最大连续互呼跳数</span>
+                        <SettingsInput
+                          type="number"
+                          min={1}
+                          max={10}
+                          value={String(asstForm.groupPeerCollaboration.maxHops)}
+                          disabled={busy}
+                          onChange={(e) => {
+                            const parsed = Number.parseInt(e.target.value, 10);
+                            patchAsst("groupPeerCollaboration", {
+                              ...asstForm.groupPeerCollaboration,
+                              maxHops: Number.isFinite(parsed) ? Math.max(1, Math.min(10, parsed)) : 2,
+                            });
+                          }}
+                        />
+                      </label>
+                      <label className="mori-op-wizard-field">
+                        <span>熔断冷却秒数（人类发消息立即重置）</span>
+                        <SettingsInput
+                          type="number"
+                          min={5}
+                          max={600}
+                          value={String(asstForm.groupPeerCollaboration.cooldownSeconds)}
+                          disabled={busy}
+                          onChange={(e) => {
+                            const parsed = Number.parseInt(e.target.value, 10);
+                            patchAsst("groupPeerCollaboration", {
+                              ...asstForm.groupPeerCollaboration,
+                              cooldownSeconds: Number.isFinite(parsed)
+                                ? Math.max(5, Math.min(600, parsed))
+                                : 30,
+                            });
+                          }}
+                        />
+                      </label>
+                    </div>
+                  ) : null}
+                </section>
+              ) : null}
             </div>
           ) : null}
 
@@ -1972,6 +2151,57 @@ export function MoriOperatorSetupWizard({
                   )}
                 </div>
               </section>
+
+              {/* 4D: Work Assistant Isolation & Unified Capabilities Summary */}
+              {asstForm ? (
+                <section className="mori-op-wizard-card">
+                  <div className="mori-op-wizard-card-head">
+                    <div>
+                      <div className="mori-op-wizard-card-title-row">
+                        <KeyRound size={15} />
+                        <strong>4. 独立工作隔离能力确认</strong>
+                      </div>
+                      <p className="mori-muted mori-op-wizard-card-desc">
+                        当前工作伙伴拥有独立工作密码箱、独立工作浏览器分区（与个人浏览器 Cookie 完全隔离）、独立知识库与记忆；所有工作审批仅走桌面端与飞书，<strong>绝不推送到个人微信</strong>。
+                      </p>
+                    </div>
+                  </div>
+                  <div className="mori-op-wizard-form-grid">
+                    <div className="mori-op-wizard-empty-box" style={{ justifyContent: "space-between" }}>
+                      <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                        <Globe size={14} />
+                        <span>独立工作浏览器（{asstForm.builtInBrowserEnabled ? "已开启" : "已关闭"}）</span>
+                      </span>
+                      <Switch
+                        checked={asstForm.builtInBrowserEnabled}
+                        disabled={busy}
+                        onCheckedChange={(checked) => {
+                          const next = { ...asstForm, builtInBrowserEnabled: checked };
+                          patchAsst("builtInBrowserEnabled", checked);
+                          void desktopApi()
+                            .moriAssistantSaveSettings(next, assistantId)
+                            .then(() => {
+                              asstDirtyRef.current = false;
+                              return onReloadAll();
+                            })
+                            .catch((err) => setError(err instanceof Error ? err.message : String(err)));
+                        }}
+                        aria-label="开启独立工作浏览器"
+                      />
+                    </div>
+                    <div className="mori-op-wizard-empty-box" style={{ justifyContent: "space-between" }}>
+                      <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                        <BookOpen size={14} />
+                        <span>
+                          独立知识库 {operatorSnapshot.knowledgeDocs.length} 篇 · 记忆{" "}
+                          {operatorSnapshot.memories.length} 条
+                        </span>
+                      </span>
+                      <span className="mori-op-badge" data-tone="pass">物理隔离</span>
+                    </div>
+                  </div>
+                </section>
+              ) : null}
             </div>
           ) : null}
         </div>

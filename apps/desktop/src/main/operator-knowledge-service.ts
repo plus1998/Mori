@@ -11,6 +11,7 @@ import type {
   KnowledgeWritePolicy,
   MemoryVisibilityScope,
   OperatorIngestKnowledgeUrlInput,
+  OperatorSaveLocalKnowledgeInput,
   OperatorSearchKnowledgeInput,
   OperatorUpdateKnowledgeMetaInput,
   OperatorWriteKnowledgeFeishuInput,
@@ -36,6 +37,8 @@ export interface OperatorKnowledgeIngestResult {
 
 export interface OperatorKnowledgeServiceDeps {
   dataDir: string;
+  /** Optional explicit directory for organized Markdown knowledge documents. */
+  knowledgeDir?: string;
   store: OperatorStore;
   fetchFeishuDocument: (url: string, channelId?: string) => Promise<FetchedFeishuDocument>;
   writeFeishuDocument?: (
@@ -66,7 +69,7 @@ export class OperatorKnowledgeService {
   readonly knowledgeDir: string;
 
   constructor(private readonly deps: OperatorKnowledgeServiceDeps) {
-    this.knowledgeDir = path.join(deps.dataDir, "operator-knowledge");
+    this.knowledgeDir = deps.knowledgeDir ? path.resolve(deps.knowledgeDir) : path.join(deps.dataDir, "operator-knowledge");
   }
 
   private getMarkdownPath(docId: string): string {
@@ -91,6 +94,94 @@ export class OperatorKnowledgeService {
     return {
       ...doc,
       markdownContent,
+    };
+  }
+
+  /**
+   * Create or update a local Markdown knowledge document directly without requiring an external Feishu link.
+   * Available to both personal and work assistants within their isolated knowledge directory & SQLite FTS5 index.
+   */
+  saveLocalDoc(input: OperatorSaveLocalKnowledgeInput): KnowledgeDocDetail {
+    const title = input.title.trim();
+    if (!title) {
+      throw new Error("知识文档标题不能为空。");
+    }
+    const cleanBody = splitKnowledgeMarkdownFrontmatter(input.markdownContent).body.trim();
+    if (!cleanBody) {
+      throw new Error("知识文档正文不能为空。");
+    }
+
+    const existing = input.id?.trim() ? this.deps.store.getKnowledgeDoc(input.id.trim()) : undefined;
+    if (input.id?.trim() && !existing) {
+      throw new Error(`知识库文档不存在：${input.id.trim()}`);
+    }
+    if (existing && existing.sourcePlatform !== "manual") {
+      throw new Error(`文档《${existing.title}》来源于 ${existing.sourcePlatform}，请使用远端刷新或写回流程更新。`);
+    }
+
+    const visibilityScope: MemoryVisibilityScope =
+      input.visibilityScope ?? existing?.visibilityScope ?? "owner_only";
+    const resolvedProjectPath =
+      input.projectPath === null
+        ? undefined
+        : input.projectPath !== undefined
+          ? input.projectPath.trim()
+            ? path.resolve(input.projectPath.trim())
+            : undefined
+          : existing?.projectPath;
+
+    if (visibilityScope === "project_shared" && !resolvedProjectPath) {
+      throw new Error("可见范围为「项目共享 (project_shared)」时必须绑定所属项目。");
+    }
+
+    const docId = existing?.id ?? `kdoc_${randomUUID().slice(0, 12)}`;
+    const now = nowIso();
+    const purpose = input.purpose !== undefined ? input.purpose.trim() : existing?.purpose ?? "";
+    const localMarkdownPath = existing?.localMarkdownPath || this.getMarkdownPath(docId);
+
+    const fullMarkdown = buildKnowledgeMarkdownDocument(
+      {
+        id: docId,
+        title,
+        sourcePlatform: "manual",
+        sourceType: "markdown",
+        sourceUrl: "",
+        remoteToken: docId,
+        purpose,
+        visibilityScope,
+        ...(resolvedProjectPath ? { projectPath: resolvedProjectPath } : {}),
+        syncedAt: now,
+        unsupportedBlockCount: 0,
+      },
+      cleanBody,
+    );
+    writeFileAtomic(localMarkdownPath, fullMarkdown);
+
+    const record: KnowledgeDocRecord = {
+      id: docId,
+      sourcePlatform: "manual",
+      sourceType: "markdown",
+      sourceUrl: "",
+      remoteToken: docId,
+      title,
+      purpose,
+      summary: deriveKnowledgeSummary(cleanBody),
+      visibilityScope,
+      writePolicy: existing?.writePolicy ?? "read_only",
+      ...(resolvedProjectPath ? { projectPath: resolvedProjectPath } : {}),
+      localMarkdownPath,
+      contentCharCount: cleanBody.length,
+      unsupportedBlockCount: 0,
+      syncedAt: now,
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    };
+
+    const saved = this.deps.store.saveKnowledgeDoc(record, cleanBody);
+    this.deps.onChanged?.();
+    return {
+      ...saved,
+      markdownContent: fullMarkdown,
     };
   }
 

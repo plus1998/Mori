@@ -581,6 +581,7 @@ export const MORI_OPERATOR_CHANNELS = {
   resolveMemoryProposal: "mori-operator:resolve-memory-proposal",
   listKnowledgeDocs: "mori-operator:list-knowledge-docs",
   readKnowledgeDoc: "mori-operator:read-knowledge-doc",
+  saveLocalKnowledgeDoc: "mori-operator:save-local-knowledge-doc",
   ingestKnowledgeUrl: "mori-operator:ingest-knowledge-url",
   refreshKnowledgeDoc: "mori-operator:refresh-knowledge-doc",
   updateKnowledgeDocMeta: "mori-operator:update-knowledge-doc-meta",
@@ -627,6 +628,15 @@ export interface OperatorIngestKnowledgeUrlInput {
   visibilityScope?: MemoryVisibilityScope;
   projectPath?: string | null;
   forceRefresh?: boolean;
+}
+
+export interface OperatorSaveLocalKnowledgeInput {
+  id?: string;
+  title: string;
+  markdownContent: string;
+  purpose?: string;
+  visibilityScope?: MemoryVisibilityScope;
+  projectPath?: string | null;
 }
 
 export interface OperatorUpdateKnowledgeMetaInput {

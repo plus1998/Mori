@@ -21,8 +21,27 @@ export function isBuiltinAgentBrowserSkillName(name: string): boolean {
   );
 }
 
-/** All Mori conversations and the human browser panel use this scope. */
+/** Personal Mori assistant browser scope (preserved for backward compatibility). */
 export const MORI_BROWSER_SCOPE_ID = "__mori_browser__";
+
+export function moriBrowserScopeId(assistantId?: string | null): string {
+  const trimmed = typeof assistantId === "string" ? assistantId.trim() : "";
+  if (!trimmed || trimmed === "personal") return MORI_BROWSER_SCOPE_ID;
+  return `${MORI_BROWSER_SCOPE_ID}:${trimmed}`;
+}
+
+export function isMoriBrowserScopeId(scopeId: string): boolean {
+  return scopeId === MORI_BROWSER_SCOPE_ID || scopeId.startsWith(`${MORI_BROWSER_SCOPE_ID}:`);
+}
+
+export function parseMoriBrowserScopeAssistantId(scopeId: string): string | undefined {
+  if (scopeId === MORI_BROWSER_SCOPE_ID) return "personal";
+  if (scopeId.startsWith(`${MORI_BROWSER_SCOPE_ID}:`)) {
+    const id = scopeId.slice(`${MORI_BROWSER_SCOPE_ID}:`.length).trim();
+    return id || undefined;
+  }
+  return undefined;
+}
 
 /** Scope id when the user browses without an active Eco thread (not injectable to Agent). */
 export const ECO_BROWSER_PERSONAL_SCOPE_ID = "__personal__";
@@ -291,6 +310,7 @@ export interface BrowserViewState {
   cdpPort?: number;
   agentIntegrationEnabled: boolean;
   moriBrowserActive?: boolean;
+  activeMoriBrowserScopeIds?: string[];
   agentBrowserAvailable: boolean;
   agentBrowserUnavailableReason?: string;
   /**
@@ -413,6 +433,11 @@ export function resolveBrowserScopePartition(
   options?: { workspacePath?: string | null },
 ): string {
   if (scopeId === MORI_BROWSER_SCOPE_ID) return "persist:eco-mori-browser";
+  const moriAssistantId = parseMoriBrowserScopeAssistantId(scopeId);
+  if (moriAssistantId) {
+    const safeId = moriAssistantId.replace(/[^a-zA-Z0-9_-]+/g, "-");
+    return `persist:eco-mori-browser-${safeId}`;
+  }
   const workspacePath = options?.workspacePath?.trim();
   if (isPersonalBrowserScopeId(scopeId)) {
     if (workspacePath) {

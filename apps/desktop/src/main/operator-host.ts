@@ -93,7 +93,17 @@ import {
 } from "./feishu-im-adapter";
 import { extractFeishuDocUrlsFromText, parseFeishuDocumentUrl } from "./feishu-docx-markdown";
 import { IMChannelRegistry } from "./im-channel-registry";
-import type { MoriAssistantWechat } from "./mori-assistant-wechat";
+import {
+  type AssistantGroupPeerCollaborationSettings,
+  type AssistantKind,
+  type AssistantProjectScopeMode,
+  type AssistantRoutingMode,
+  DEFAULT_GROUP_PEER_COLLABORATION,
+  PERSONAL_ASSISTANT_ID,
+} from "../shared/mori-assistants";
+import type {
+  OperatorSaveLocalKnowledgeInput,
+} from "../shared/im-operator";
 import {
   extractFlowControl,
   OperatorInboundCoordinator,
@@ -121,10 +131,8 @@ import {
   replayTriageRunsWithPolicy,
   runTriageOnce,
 } from "./operator-triage-engine";
-import { WECHAT_CAPABILITIES, WeChatIMAdapter } from "./wechat-im-adapter";
 
 export const DEFAULT_FEISHU_CHANNEL_ID = "feishu:default";
-export const DEFAULT_WECHAT_CHANNEL_ID = "wechat:default";
 
 export interface OperatorDesktopProjectSummary {
   path: string;
@@ -146,15 +154,43 @@ export interface OperatorIpcMainLike {
 }
 
 export interface OperatorHostDeps {
+  /** Assistant instance identity owning this operator/memory/knowledge engine. Defaults to "work_default" for legacy callers. */
+  assistantId?: string;
+  assistantKind?: AssistantKind;
+  /** Default Feishu channel ID for this assistant instance. */
+  defaultFeishuChannelId?: string;
+  /** Project visibility mode: "all" (personal default) vs "allowlist" (work default). */
+  projectScopeMode?: AssistantProjectScopeMode | (() => AssistantProjectScopeMode);
+  /** Inbound routing strategy for owner messages ("direct" bypasses Gate 1 triage; "triage" runs Gate 1). */
+  getRoutingMode?: () => AssistantRoutingMode;
+  /** Per-assistant peer-bot group collaboration settings. */
+  getGroupPeerCollaboration?: () => AssistantGroupPeerCollaborationSettings;
+  /** Global Feishu AppID conflict validator across all assistant instances. */
+  assertFeishuAppIdAvailable?: (appId: string, assistantId: string) => void;
+  /** Callback when a Feishu adapter connects and discovers its botOpenId (feeds PeerBotDirectory). */
+  onFeishuBotIdentityChanged?: (input: { assistantId: string; channelId: string; botOpenId?: string; botName?: string }) => void;
+  /** Cross-assistant peer-bot registry & loop circuit-breaker for multi-bot Feishu group collaboration. */
+  peerCollaboration?: {
+    resolvePeerBot(botOpenId: string): { assistantId: string; name: string; roleTitle: string; description: string } | undefined;
+    tryConsumeHop(input: {
+      chatId: string;
+      threadKey: string;
+      targetAssistantId: string;
+      maxHops: number;
+      cooldownSeconds: number;
+    }): { allowed: true; hopCount: number } | { allowed: false; reason: string };
+    resetHops(chatId: string, threadKey: string): void;
+  };
   dataDir: string;
   /** Optional explicit SQLite path (e.g. ":memory:" in unit tests). */
   dbPath?: string;
+  /** Optional explicit directory for local organized Markdown knowledge documents. */
+  knowledgeDir?: string;
   secretCodec: OperatorSecretCodec;
   desktopProjects(): OperatorDesktopProjectSummary[];
   listThreads?: () => OperatorThreadSummary[];
   /** Lazily computes a short rolling summary for a candidate thread (only called for Top-8 triage candidates). */
   getThreadRollingSummary?: (threadId: string) => string;
-  wechat?: MoriAssistantWechat;
   /** Electron ipcMain instance to bind IPC handlers (omit in unit tests). */
   ipcMain?: OperatorIpcMainLike;
   /** Optional custom change notifier (e.g. broadcasting MORI_OPERATOR_CHANNELS.changed to BrowserWindows). */
@@ -382,6 +418,9 @@ export class OperatorHost {
       ...(searchConversationHistory
         ? {
             searchConversationHistory: (input) => {
+              if (this.getProjectScopeMode() === "all") {
+                return searchConversationHistory(input);
+              }
               const permitted = input.allowedProjects ? new Set(input.allowedProjects) : undefined;
               const allowedProjects = this.store.listProjectProfiles()
                 .filter((project) => project.enabledForOperator && (!permitted || permitted.has(project.projectPath)))
@@ -396,6 +435,7 @@ export class OperatorHost {
     });
     this.knowledge = new OperatorKnowledgeService({
       dataDir: deps.dataDir,
+      ...(deps.knowledgeDir ? { knowledgeDir: deps.knowledgeDir } : {}),
       store: this.store,
       fetchFeishuDocument: (url, channelId) => this.fetchFeishuDocumentViaAdapter(url, channelId),
       writeFeishuDocument: (req, channelId) => this.writeFeishuDocumentViaAdapter(req, channelId),
@@ -613,26 +653,11 @@ export class OperatorHost {
     if (this.initialized || this.closed) return;
     this.initialized = true;
 
-    // Ensure WeChat adapter is registered if MoriAssistantWechat is available.
-    if (this.deps.wechat) {
-      const wechatAdapter = new WeChatIMAdapter(this.deps.wechat, DEFAULT_WECHAT_CHANNEL_ID);
-      this.registry.register(wechatAdapter);
-      const existingWechat = this.store.getChannelPublic(DEFAULT_WECHAT_CHANNEL_ID);
-      if (!existingWechat) {
-        this.store.saveChannel({
-          id: DEFAULT_WECHAT_CHANNEL_ID,
-          platform: "wechat",
-          displayName: "微信个人通道",
-          enabled: false,
-          config: {},
-          capabilities: WECHAT_CAPABILITIES,
-        });
+    // WeChat is strictly reserved for the personal assistant direct channel; purge any legacy wechat rows from operator store.
+    for (const channel of this.store.listChannelsPublic()) {
+      if (channel.platform === "wechat") {
+        this.store.deleteChannel(channel.id);
       }
-      const status = wechatAdapter.getStatus();
-      this.store.updateChannelRuntimeStatus(DEFAULT_WECHAT_CHANNEL_ID, status.state, {
-        error: status.error ?? null,
-        ...(status.lastConnectedAt ? { lastConnectedAt: status.lastConnectedAt } : {}),
-      });
     }
 
     // Rehydrate saved Feishu channels and auto-start enabled ones ONLY when Operator is activated.
@@ -654,23 +679,33 @@ export class OperatorHost {
       }
 
       if (activation.enabled && activation.enabledPlatforms.includes("feishu") && channel.enabled) {
-        try {
-          this.assertChannelCanEnable(cfg);
-          await this.registry.startChannel(channel.id);
-          void this.warmChatNamesForChannel(channel.id);
-        } catch (error) {
-          const message = error instanceof Error ? error.message : String(error);
-          this.store.updateChannelRuntimeStatus(channel.id, "error", { error: message });
-          this.deps.reportError?.(error);
-        }
+        void this.startInitialFeishuChannel(channel.id, cfg);
       }
     }
 
-    await this.refreshDispatchAccountOptions();
+    await this.refreshDispatchAccountOptions({ force: true });
     if (activation.enabled) {
       this.outboxWorker.start();
     }
     this.notifyChanged();
+  }
+
+  private async startInitialFeishuChannel(channelId: string, cfg: FeishuChannelConfig): Promise<void> {
+    if (this.closed) return;
+    try {
+      this.assertChannelCanEnable(cfg);
+      await this.registry.startChannel(channelId);
+      if (this.closed) return;
+      this.notifyBotIdentity(channelId);
+      void this.warmChatNamesForChannel(channelId);
+      this.notifyChanged();
+    } catch (error) {
+      if (this.closed) return;
+      const message = error instanceof Error ? error.message : String(error);
+      this.store.updateChannelRuntimeStatus(channelId, "error", { error: message });
+      this.deps.reportError?.(error);
+      this.notifyChanged();
+    }
   }
 
   getActivation(): OperatorActivationState {
@@ -732,10 +767,41 @@ export class OperatorHost {
     return saved;
   }
 
-  async refreshDispatchAccountOptions(): Promise<OperatorDispatchAccountOption[]> {
+  private cachedDispatchAccountsLoadedAt = 0;
+  private dispatchAccountRefreshInFlight: Promise<OperatorDispatchAccountOption[]> | undefined;
+
+  async refreshDispatchAccountOptions(options?: { force?: boolean }): Promise<OperatorDispatchAccountOption[]> {
     if (!this.deps.listDispatchAccountOptions) return this.cachedDispatchAccounts;
+    const now = Date.now();
+    const isFresh = this.cachedDispatchAccountsLoadedAt > 0 && now - this.cachedDispatchAccountsLoadedAt < 5_000;
+    if (!options?.force && isFresh) {
+      return this.cachedDispatchAccounts;
+    }
+    if (!options?.force && this.cachedDispatchAccountsLoadedAt > 0) {
+      // Return cached options immediately so UI snapshots stay <5ms, and refresh in background.
+      if (!this.dispatchAccountRefreshInFlight) {
+        const loader = this.deps.listDispatchAccountOptions;
+        this.dispatchAccountRefreshInFlight = Promise.resolve(loader())
+          .then((next) => {
+            const changed = JSON.stringify(next) !== JSON.stringify(this.cachedDispatchAccounts);
+            this.cachedDispatchAccounts = next;
+            this.cachedDispatchAccountsLoadedAt = Date.now();
+            if (changed && !this.closed) this.notifyChanged();
+            return next;
+          })
+          .catch((error: unknown) => {
+            this.deps.reportError?.(error);
+            return this.cachedDispatchAccounts;
+          })
+          .finally(() => {
+            this.dispatchAccountRefreshInFlight = undefined;
+          });
+      }
+      return this.cachedDispatchAccounts;
+    }
     try {
       this.cachedDispatchAccounts = await this.deps.listDispatchAccountOptions();
+      this.cachedDispatchAccountsLoadedAt = Date.now();
     } catch (error) {
       this.deps.reportError?.(error);
     }
@@ -833,14 +899,26 @@ export class OperatorHost {
   }
 
   async saveFeishuChannel(input: OperatorSaveFeishuChannelInput): Promise<IMChannelPublicRecord> {
-    const channelId = input.channelId?.trim() || DEFAULT_FEISHU_CHANNEL_ID;
+    const channelId = input.channelId?.trim() || this.defaultFeishuChannelId;
     const existing = this.store.getChannelPublic(channelId);
     const prevConfig = normalizeFeishuChannelConfig(existing?.config);
     const nextConfig = normalizeFeishuChannelConfig({
       ...prevConfig,
       ...input.config,
+      // Personal assistant Feishu channels are strictly locked to Owner DMs only (never open to external groups or strangers).
+      ...(this.assistantKind === "personal"
+        ? {
+            directMessageMode: "owner_only",
+            groupScopeMode: "allowlist",
+            allowedChatIds: [],
+          }
+        : {}),
     });
     const appSecret = typeof input.appSecret === "string" ? input.appSecret.trim() : "";
+
+    if (nextConfig.appId) {
+      this.deps.assertFeishuAppIdAvailable?.(nextConfig.appId, this.assistantId);
+    }
 
     if (appSecret && !this.deps.secretCodec.isAvailable()) {
       throw new Error("当前系统安全加密存储不可用，无法保存飞书 App Secret（拒绝明文落盘）。");
@@ -854,7 +932,10 @@ export class OperatorHost {
     const saved = this.store.saveChannel({
       id: channelId,
       platform: "feishu",
-      displayName: input.displayName?.trim() || existing?.displayName || "飞书企业应用",
+      displayName:
+        input.displayName?.trim() ||
+        existing?.displayName ||
+        (this.assistantKind === "personal" ? "个人飞书机器人" : "飞书企业应用"),
       enabled: existing?.enabled ?? false,
       config: nextConfig as unknown as Record<string, unknown>,
       ...(appSecret ? { secrets: { appSecret } } : {}),
@@ -879,6 +960,13 @@ export class OperatorHost {
         this.registerFeishuAdapterFromStore(channelId, nextConfig);
         if (wasEnabled) {
           await this.registry.startChannel(channelId);
+          const identity = this.registry.get(channelId)?.getBotIdentity?.();
+          this.deps.onFeishuBotIdentityChanged?.({
+            assistantId: this.assistantId,
+            channelId,
+            ...(identity?.openId ? { botOpenId: identity.openId } : {}),
+            ...(identity?.name ? { botName: identity.name } : {}),
+          });
         }
       }
       void this.warmChatNamesForChannel(channelId);
@@ -1125,9 +1213,11 @@ export class OperatorHost {
           this.registerFeishuAdapterFromStore(channel.id, cfg);
         }
         await this.registry.startChannel(channel.id);
+        this.notifyBotIdentity(channel.id);
         void this.warmChatNamesForChannel(channel.id);
       } else {
         await this.registry.stopChannel(channel.id);
+        this.deps.onFeishuBotIdentityChanged?.({ assistantId: this.assistantId, channelId: channel.id });
         this.store.updateChannelRuntimeStatus(channel.id, "disconnected", { error: null });
       }
     } else if (input.enabled) {
@@ -1148,7 +1238,7 @@ export class OperatorHost {
     return this.store.getChannelPublic(channel.id) ?? updated;
   }
 
-  async syncMembers(channelId = DEFAULT_FEISHU_CHANNEL_ID): Promise<OperatorMemberSyncResponse> {
+  async syncMembers(channelId = this.defaultFeishuChannelId): Promise<OperatorMemberSyncResponse> {
     const channel = this.store.getChannelPublic(channelId);
     if (!channel) {
       throw new Error(`未找到通道配置：${channelId}，请先保存飞书应用凭据。`);
@@ -1277,8 +1367,185 @@ export class OperatorHost {
     });
   }
 
+  get assistantId(): string {
+    return this.deps.assistantId ?? "work_default";
+  }
+
+  get assistantKind(): AssistantKind {
+    if (this.deps.assistantKind) return this.deps.assistantKind;
+    return this.assistantId === PERSONAL_ASSISTANT_ID ? "personal" : "work";
+  }
+
+  get defaultFeishuChannelId(): string {
+    return this.deps.defaultFeishuChannelId ?? DEFAULT_FEISHU_CHANNEL_ID;
+  }
+
+  private getProjectScopeMode(): AssistantProjectScopeMode {
+    const mode = this.deps.projectScopeMode;
+    if (typeof mode === "function") return mode();
+    if (mode === "all" || mode === "allowlist") return mode;
+    return this.assistantKind === "personal" ? "all" : "allowlist";
+  }
+
   private listEnabledProjects(): OperatorProjectView[] {
+    if (this.getProjectScopeMode() === "all") {
+      return this.listProjects();
+    }
     return this.listProjects().filter((project) => project.enabledForOperator);
+  }
+
+  getFeishuAppId(): string | undefined {
+    for (const channel of this.store.listChannelsPublic()) {
+      if (channel.platform !== "feishu") continue;
+      const cfg = normalizeFeishuChannelConfig(channel.config);
+      if (cfg.appId) return cfg.appId;
+    }
+    return undefined;
+  }
+
+  getConnectedBotIdentity(): { channelId: string; openId?: string; name?: string } | undefined {
+    for (const channel of this.store.listChannelsPublic()) {
+      if (channel.platform !== "feishu") continue;
+      const adapter = this.registry.get(channel.id);
+      const identity = adapter?.getBotIdentity?.();
+      if (identity?.openId || identity?.name) {
+        return { channelId: channel.id, ...identity };
+      }
+    }
+    return undefined;
+  }
+
+  private getRoutingMode(): AssistantRoutingMode {
+    return this.deps.getRoutingMode?.() ?? "triage";
+  }
+
+  private getGroupPeerCollaboration(): AssistantGroupPeerCollaborationSettings {
+    return this.deps.getGroupPeerCollaboration?.() ?? DEFAULT_GROUP_PEER_COLLABORATION;
+  }
+
+  recallDynamicKnowledgeForOwner(query: string, limit = 4): TriageState["recalledKnowledge"] {
+    const owner = this.store.getPrincipal(OWNER_PRINCIPAL_ID);
+    if (!owner) return [];
+    return this.knowledge.recallForTriage(owner, query, limit);
+  }
+
+  async executeMoriKnowledgeTool(name: string, args: Record<string, unknown>): Promise<unknown> {
+    const owner = this.store.getPrincipal(OWNER_PRINCIPAL_ID);
+    if (!owner) {
+      throw new Error("未找到主人身份记录，知识库服务暂不可用。");
+    }
+    const str = (key: string) => (typeof args[key] === "string" ? args[key].trim() : "");
+    if (name === "mori_knowledge_search") {
+      const query = str("query");
+      const projectPath = str("projectPath");
+      const limit = typeof args.limit === "number" && Number.isFinite(args.limit)
+        ? Math.max(1, Math.min(30, Math.round(args.limit)))
+        : 10;
+      const docs = this.knowledge.searchLocal({
+        query,
+        ...(projectPath ? { projectPath } : {}),
+        limit,
+      });
+      return {
+        docs: docs.map((d) => ({
+          id: d.id,
+          title: d.title,
+          purpose: d.purpose,
+          summary: d.summary,
+          sourcePlatform: d.sourcePlatform,
+          visibilityScope: d.visibilityScope,
+          ...(d.projectPath ? { projectPath: d.projectPath } : {}),
+          updatedAt: d.updatedAt,
+        })),
+      };
+    }
+    if (name === "mori_knowledge_read") {
+      const docId = str("docId");
+      if (!docId) throw new Error("缺少 docId 参数。");
+      const detail = this.knowledge.readDocDetail(docId);
+      return {
+        id: detail.id,
+        title: detail.title,
+        purpose: detail.purpose,
+        sourcePlatform: detail.sourcePlatform,
+        sourceUrl: detail.sourceUrl,
+        visibilityScope: detail.visibilityScope,
+        ...(detail.projectPath ? { projectPath: detail.projectPath } : {}),
+        markdownContent: detail.markdownContent,
+        updatedAt: detail.updatedAt,
+      };
+    }
+    if (name === "mori_knowledge_save_local") {
+      const title = str("title");
+      const markdownContent = typeof args.markdownContent === "string" ? args.markdownContent : "";
+      const id = str("id");
+      const purpose = typeof args.purpose === "string" ? args.purpose : undefined;
+      const visibilityScope =
+        args.visibilityScope === "owner_only" ||
+        args.visibilityScope === "project_shared" ||
+        args.visibilityScope === "external_safe"
+          ? args.visibilityScope
+          : undefined;
+      const projectPath = str("projectPath");
+      const saved = this.saveLocalKnowledgeDoc({
+        ...(id ? { id } : {}),
+        title,
+        markdownContent,
+        ...(purpose !== undefined ? { purpose } : {}),
+        ...(visibilityScope ? { visibilityScope } : {}),
+        ...(projectPath ? { projectPath } : {}),
+      });
+      return {
+        saved: true,
+        id: saved.id,
+        title: saved.title,
+        visibilityScope: saved.visibilityScope,
+        localMarkdownPath: saved.localMarkdownPath,
+      };
+    }
+    if (name === "mori_knowledge_ingest_url") {
+      const url = str("url");
+      if (!url) throw new Error("缺少 url 参数。");
+      const purpose = typeof args.purpose === "string" ? args.purpose : undefined;
+      const visibilityScope =
+        args.visibilityScope === "owner_only" ||
+        args.visibilityScope === "project_shared" ||
+        args.visibilityScope === "external_safe"
+          ? args.visibilityScope
+          : undefined;
+      const projectPath = str("projectPath");
+      const result = await this.ingestKnowledgeUrl({
+        url,
+        channelId: this.defaultFeishuChannelId,
+        ...(purpose !== undefined ? { purpose } : {}),
+        ...(visibilityScope ? { visibilityScope } : {}),
+        ...(projectPath ? { projectPath } : {}),
+        forceRefresh: args.forceRefresh === true,
+      });
+      return {
+        id: result.doc.id,
+        title: result.doc.title,
+        alreadyExisted: result.alreadyExisted,
+        fetchedRemote: result.fetchedRemote,
+        visibilityScope: result.doc.visibilityScope,
+      };
+    }
+    if (name === "mori_knowledge_refresh") {
+      const docId = str("docId");
+      if (!docId) throw new Error("缺少 docId 参数。");
+      const result = await this.refreshKnowledgeDoc(docId, this.defaultFeishuChannelId);
+      return {
+        id: result.doc.id,
+        title: result.doc.title,
+        fetchedRemote: result.fetchedRemote,
+        updatedAt: result.doc.updatedAt,
+      };
+    }
+    throw new Error(`未知的知识库工具：${name}`);
+  }
+
+  saveLocalKnowledgeDoc(input: OperatorSaveLocalKnowledgeInput): KnowledgeDocDetail {
+    return this.knowledge.saveLocalDoc(input);
   }
 
   saveProjectProfile(input: OperatorSaveProjectProfileInput): OperatorProjectView {
@@ -1606,7 +1873,7 @@ export class OperatorHost {
     const num = (key: string): number | undefined =>
       typeof args[key] === "number" && Number.isFinite(args[key]) ? args[key] : undefined;
 
-    const resolveChannelId = (): string => str("channelId") || DEFAULT_FEISHU_CHANNEL_ID;
+    const resolveChannelId = (): string => str("channelId") || this.defaultFeishuChannelId;
 
     if (name === "mori_im_list_channels") {
       return this.listChannelsWithLiveStatus().map((ch) => {
@@ -3316,7 +3583,18 @@ export class OperatorHost {
 
     // 1. Evaluate Stage 0 scope gates
     let rejectedStatus: InboundEventIngestStatus | undefined;
-    if (feishuConfig) {
+    let peerBotContext:
+      | { assistantId: string; name: string; roleTitle: string; description: string; hopCount: number }
+      | undefined;
+
+    if (this.assistantKind === "personal") {
+      // Personal assistant Feishu hard security gate: ONLY bound Owner in direct chat is allowed.
+      if (message.address.chatType !== "direct") {
+        rejectedStatus = "ignored_chat_not_allowed";
+      } else if (principal.role !== "owner") {
+        rejectedStatus = "ignored_dm_not_allowed";
+      }
+    } else if (feishuConfig) {
       if (message.address.chatType === "group") {
         if (
           feishuConfig.groupScopeMode === "allowlist" &&
@@ -3338,12 +3616,53 @@ export class OperatorHost {
       }
     }
 
+    // 1b. Multi-bot Feishu group collaboration guard & loop circuit-breaker
+    if (!rejectedStatus && message.senderType === "app") {
+      const peer = this.deps.peerCollaboration?.resolvePeerBot(message.senderPlatformId);
+      const collab = this.getGroupPeerCollaboration();
+      if (!peer) {
+        // Unknown third-party bot: never process or reply to prevent external bot spam/injection.
+        rejectedStatus = "ignored_self";
+      } else if (!collab.enabled || !message.mentionedBot || message.address.chatType !== "group") {
+        rejectedStatus = "ignored_no_mention";
+      } else {
+        const hop = this.deps.peerCollaboration!.tryConsumeHop({
+          chatId: message.address.chatId,
+          threadKey: message.address.threadKey,
+          targetAssistantId: this.assistantId,
+          maxHops: collab.maxHops,
+          cooldownSeconds: collab.cooldownSeconds,
+        });
+        if (!hop.allowed) {
+          rejectedStatus = "rate_limited";
+        } else {
+          peerBotContext = { ...peer, hopCount: hop.hopCount };
+        }
+      }
+    } else if (!rejectedStatus && message.senderType === "user") {
+      this.deps.peerCollaboration?.resetHops(message.address.chatId, message.address.threadKey);
+    }
+
     if (rejectedStatus) {
       this.store.recordInboundEvent(message, rejectedStatus, {
         principalId: principal.id,
       });
       this.notifyChanged();
       return;
+    }
+
+    if (peerBotContext) {
+      const prefix = `[同群同伴助理协作（来自「${peerBotContext.name}」/${peerBotContext.roleTitle}，第 ${peerBotContext.hopCount} 跳；如无需继续交接，回复完成后请勿再 @ 对方）]\n`;
+      message = {
+        ...message,
+        text: `${prefix}${message.text}`,
+        rawMeta: {
+          ...message.rawMeta,
+          peerBotAssistantId: peerBotContext.assistantId,
+          peerBotName: peerBotContext.name,
+          peerBotHopCount: peerBotContext.hopCount,
+        },
+      };
     }
 
     if (isFeishu && message.rawMeta?.messageType === "interactive") {
@@ -3577,6 +3896,130 @@ export class OperatorHost {
           error: msg,
         });
         this.deps.reportError?.(error);
+        this.notifyChanged();
+      }
+      return;
+    }
+
+    // Direct routing mode for Owner: skip Gate 1 triage and route directly into this assistant's runtime
+    // (still recalling scoped memories and local knowledge docs honestly).
+    if (principal.role === "owner" && this.getRoutingMode() === "direct" && this.deps.runOwnerOperator) {
+      try {
+        assertOwnerStillBound();
+        const startedAt = nowIso();
+        const recalledMemories = this.recallDynamicMemoriesForOwner(batch.combinedText, 6);
+        const recalledKnowledge = this.recallDynamicKnowledgeForOwner(batch.combinedText, 4);
+        const directTriageState: TriageState = {
+          policyRevision: this.store.getPublishedPolicy().revision,
+          channel: {
+            platform: message.platform,
+            chatType: message.address.chatType,
+            chatId: message.address.chatId,
+            threadKey: message.address.threadKey,
+          },
+          sender: {
+            principalId: principal.id,
+            role: principal.role,
+            displayName: principal.displayName,
+            isExternalTenant: false,
+            allowedProjects: principal.allowedProjects,
+          },
+          message: {
+            batchId: batch.id,
+            combinedText: batch.combinedText,
+            attachmentSummary: [],
+          },
+          projects: [],
+          candidateThreads: [],
+          recalledMemories,
+          recalledKnowledge,
+        };
+        const syntheticRun: TriageRunRecord = {
+          id: `trg_direct_${batch.id}`,
+          batchId: batch.id,
+          isDryRun: false,
+          policyRevision: directTriageState.policyRevision,
+          backend: "llm",
+          providerId: "direct",
+          modelId: "direct",
+          state: directTriageState,
+          renderedPrompt: {},
+          decision: {
+            backend: "llm",
+            workScope: "operator_direct",
+            workScopeConfidence: 1,
+            targetProjectPath: "none",
+            targetProjectConfidence: 1,
+            targetThreadId: "none",
+            targetThreadConfidence: 1,
+            localKnowledgeSufficient: recalledKnowledge.length > 0,
+            localKnowledgeSufficientProb: recalledKnowledge.length > 0 ? 1 : 0,
+            needsClarification: false,
+            needsClarificationProb: 0,
+            injectionRisk: false,
+            injectionRiskProb: 0,
+            rationale: "direct_routing_mode",
+          },
+          gateOutcome: "to_operator",
+          gateReason: "直进模式：跳过第一关分诊，直接进入本助理 Agent。",
+          latencyMs: 0,
+          createdAt: startedAt,
+        };
+        this.store.appendTraceStep({
+          batchId: batch.id,
+          stage: "gate1_triage",
+          status: "skipped",
+          summary: "助理处于直进模式（direct），跳过第一关分诊直接进入 Agent。",
+          detail: { routingMode: "direct" },
+        });
+        const desktopSummary = await this.deps.runOwnerOperator({
+          batch,
+          triageRun: syntheticRun,
+          message,
+          principal,
+        });
+        const sentOutbound = this.store.listRecentOutboundMessages({
+          channelId: message.channelId,
+          sinceIso: startedAt,
+          limit: 20,
+        });
+        this.store.saveMessageBatch({
+          ...batch,
+          status: sentOutbound.length > 0 ? "replied" : "ignored",
+          updatedAt: nowIso(),
+        });
+        this.store.appendTraceStep({
+          batchId: batch.id,
+          stage: "gate2_operator",
+          status: "ok",
+          summary:
+            sentOutbound.length > 0
+              ? `助理已主动向 IM 发送 ${sentOutbound.length} 条消息/卡片。`
+              : "助理已完成处理（本轮未向 IM 主动回复）。",
+          detail: {
+            runtime: "owner_direct",
+            activeOutboundCount: sentOutbound.length,
+            desktopSummaryLength: desktopSummary.length,
+          },
+        });
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        this.store.saveMessageBatch({
+          ...batch,
+          status: "failed",
+          error: msg,
+          updatedAt: nowIso(),
+        });
+        this.store.appendTraceStep({
+          batchId: batch.id,
+          stage: "gate2_operator",
+          status: "error",
+          summary: "直进助理处理失败",
+          detail: {},
+          error: msg,
+        });
+        this.deps.reportError?.(error);
+      } finally {
         this.notifyChanged();
       }
       return;
@@ -4845,10 +5288,10 @@ export class OperatorHost {
     const owner = this.store.getPrincipal(OWNER_PRINCIPAL_ID);
     const primaryChannelId =
       this.store.getPublishedPolicy().bundle.operatorGuidance.ownerPrimaryAlertChannelId ||
-      DEFAULT_FEISHU_CHANNEL_ID;
+      this.defaultFeishuChannelId;
 
-    // Origin-channel routing first, then configured owner primary channel
-    const candidateChannels = [...new Set([payload.originChannelId, primaryChannelId, DEFAULT_WECHAT_CHANNEL_ID])];
+    // Origin-channel routing first, then configured owner primary channel (NEVER fall back to personal WeChat).
+    const candidateChannels = [...new Set([payload.originChannelId, primaryChannelId])];
     for (const channelId of candidateChannels) {
       const adapter = this.registry.get(channelId);
       if (!adapter) continue;
@@ -4869,22 +5312,6 @@ export class OperatorHost {
           const sent = await this.registry.sendDirectToUser(channelId, ownerIdentity.platformUserId, {
             text: `${payload.title}\n${payload.body}`,
           });
-          return { channelId, messageId: sent.messageId };
-        } catch (error) {
-          this.deps.reportError?.(error);
-        }
-      } else if (channelId === DEFAULT_WECHAT_CHANNEL_ID && adapter.getStatus().state === "connected") {
-        try {
-          const sent = await this.registry.sendText(
-            {
-              channelId,
-              platform: "wechat",
-              chatType: "direct",
-              chatId: "owner",
-              threadKey: "dm",
-            },
-            `${payload.title}\n${payload.body}`,
-          );
           return { channelId, messageId: sent.messageId };
         } catch (error) {
           this.deps.reportError?.(error);
@@ -5409,6 +5836,14 @@ export class OperatorHost {
     if (config.processingMode === "observe_only") {
       return;
     }
+    // Personal assistant in direct mode only accepts bound Owner DMs and bypasses Gate 1 triage,
+    // so it only requires its own assistant runtime hook rather than a separate triage model.
+    if (this.assistantKind === "personal" && this.getRoutingMode() === "direct") {
+      if (!this.deps.runOwnerOperator && !this.deps.onAcceptedBatch) {
+        throw new Error("个人助理运行时未连接，无法启用个人飞书自动处理。");
+      }
+      return;
+    }
     if (!this.activePipelineReady) {
       throw new Error(
         "自动处理管线（第一关分诊与第二关接线员）尚未接入，当前仅支持「仅观察模式」用于白名单群采集验证。",
@@ -5426,6 +5861,16 @@ export class OperatorHost {
           : "启用自动处理前必须先配置第一关分诊模型并发布有效策略。",
       );
     }
+  }
+
+  private notifyBotIdentity(channelId: string): void {
+    const identity = this.registry.get(channelId)?.getBotIdentity?.();
+    this.deps.onFeishuBotIdentityChanged?.({
+      assistantId: this.assistantId,
+      channelId,
+      ...(identity?.openId ? { botOpenId: identity.openId } : {}),
+      ...(identity?.name ? { botName: identity.name } : {}),
+    });
   }
 
   private createFeishuAdapter(config: FeishuAdapterConfig): IMChannelAdapter {
@@ -5457,7 +5902,7 @@ export class OperatorHost {
     appSecret?: string;
     domain?: "feishu" | "lark";
   }): { adapter: IMChannelAdapter; channelId: string } {
-    const channelId = input.channelId?.trim() || DEFAULT_FEISHU_CHANNEL_ID;
+    const channelId = input.channelId?.trim() || this.defaultFeishuChannelId;
     const saved = this.store.getChannelPublic(channelId);
     const savedCfg = normalizeFeishuChannelConfig(saved?.config);
     const appId = input.appId?.trim() || savedCfg.appId;
@@ -5538,7 +5983,7 @@ export class OperatorHost {
     );
     this.handle(C.listMembers, () => this.store.listPrincipals());
     this.handle(C.syncMembers, (channelId) =>
-      this.syncMembers(typeof channelId === "string" && channelId ? channelId : DEFAULT_FEISHU_CHANNEL_ID),
+      this.syncMembers(typeof channelId === "string" && channelId ? channelId : this.defaultFeishuChannelId),
     );
     this.handle(C.updatePrincipal, (input) =>
       this.updatePrincipal(input as OperatorUpdatePrincipalInput),
@@ -5611,6 +6056,9 @@ export class OperatorHost {
     );
     this.handle(C.readKnowledgeDoc, (docId) =>
       this.readKnowledgeDoc(String(docId)),
+    );
+    this.handle(C.saveLocalKnowledgeDoc, (input) =>
+      this.saveLocalKnowledgeDoc(input as OperatorSaveLocalKnowledgeInput),
     );
     this.handle(C.ingestKnowledgeUrl, (input) =>
       this.ingestKnowledgeUrl(input as OperatorIngestKnowledgeUrlInput),

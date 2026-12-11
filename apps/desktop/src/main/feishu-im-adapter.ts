@@ -469,6 +469,14 @@ export class FeishuIMAdapter implements IMChannelAdapter {
     };
   }
 
+  getBotIdentity(): { openId?: string; name?: string } | undefined {
+    if (!this.botOpenId && !this.botName) return undefined;
+    return {
+      ...(this.botOpenId ? { openId: this.botOpenId } : {}),
+      ...(this.botName ? { name: this.botName } : {}),
+    };
+  }
+
   async testConnection(): Promise<{ ok: true; botName?: string; botOpenId?: string; detail: string }> {
     try {
       const info = await this.fetchBotInfo();
@@ -550,6 +558,9 @@ export class FeishuIMAdapter implements IMChannelAdapter {
             ? String((raw as { event_id?: string }).event_id)
             : messageId;
         const senderTenantKey = typeof sender?.tenant_key === "string" ? sender.tenant_key : undefined;
+        const rawSenderType = typeof sender?.sender_type === "string" ? sender.sender_type : "";
+        const senderType: NormalizedInboundMessage["senderType"] =
+          rawSenderType === "user" ? "user" : rawSenderType === "app" ? "app" : "unknown";
 
         const normalized: NormalizedInboundMessage = {
           channelId: this.id,
@@ -568,6 +579,7 @@ export class FeishuIMAdapter implements IMChannelAdapter {
           },
           senderPlatformId: senderOpenId,
           ...(senderTenantKey ? { senderTenantKey } : {}),
+          senderType,
           mentionedBot,
           text: cleanedText,
           attachments: parsed.attachments,
@@ -575,6 +587,7 @@ export class FeishuIMAdapter implements IMChannelAdapter {
           rawMeta: {
             messageType,
             inThread,
+            senderType,
             ...(threadId ? { threadId } : {}),
             ...(rootId ? { rootId } : {}),
             ...(parentId ? { parentId } : {}),

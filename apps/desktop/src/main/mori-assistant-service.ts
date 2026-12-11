@@ -34,7 +34,10 @@ import type { GitCommandRunner } from "./workspace-git-setup";
 import { moriToolActivity } from "./mori-assistant-activity";
 import type { MoriAssistantMcp } from "./mori-assistant-mcp";
 import { MORI_IM_TOOLS, MORI_IM_TOOL_NAME_SET } from "./mori-assistant-im-tools";
+import { MORI_KNOWLEDGE_TOOLS, MORI_KNOWLEDGE_TOOL_NAME_SET } from "./mori-assistant-knowledge-tools";
 import { MORI_MEMORY_TOOLS, MORI_MEMORY_TOOL_NAME_SET } from "./mori-assistant-memory-tools";
+import { type AssistantKind, PERSONAL_ASSISTANT_ID } from "../shared/mori-assistants";
+import { moriBrowserScopeId } from "../shared/browser";
 import { MORI_TODO_TOOLS, MoriAssistantTodos } from "./mori-assistant-todos";
 import { MORI_SKILL_TOOLS, MORI_SKILL_TOOL_NAMES, MoriAssistantSkills, type MoriAssistantSkillsDeps } from "./mori-assistant-skills";
 import {
@@ -58,7 +61,7 @@ import {
   type MoriVaultSaveInput,
   type MoriVaultSaveRespondInput,
 } from "../shared/mori-vault";
-import { MORI_ACCOUNT_QUOTA_TOOL, MORI_ACCOUNT_LIST_TOOL, MORI_MODEL_TOOLS, isMoriModelTool, modelManagementToolInput, modelManagementToolName } from "./mori-assistant-models";
+import { MORI_ACCOUNT_QUOTA_TOOL, MORI_ACCOUNT_LIST_TOOL, MORI_MODEL_TOOLS, isMoriAccountTool, isMoriModelTool, modelManagementToolInput, modelManagementToolName } from "./mori-assistant-models";
 import { MORI_SCHEDULING_TOOLS, isMoriSchedulingTool, MoriAssistantScheduling } from "./mori-assistant-scheduling";
 import type { ScheduleExecutionProfile } from "../shared/scheduling";
 import { isMoriComputerAction, type MoriComputerUseAccess } from "./mori-computer-use";
@@ -121,6 +124,7 @@ export const MORI_ASSISTANT_TOOLS: AssistantTool[] = [
   ...MORI_SKILL_TOOLS,
   ...MORI_VAULT_TOOLS,
   ...MORI_IM_TOOLS,
+  ...MORI_KNOWLEDGE_TOOLS,
   ...MORI_MEMORY_TOOLS,
   tool(
     "mori_mcp_search_tools",
@@ -254,6 +258,23 @@ export const MORI_ASSISTANT_TOOLS: AssistantTool[] = [
 ];
 
 export interface MoriAssistantDeps {
+  /** Assistant instance identity ("personal" or "work_<id>"). Defaults to "personal". */
+  assistantId?: string;
+  assistantKind?: AssistantKind;
+  /** Optional explicit state file path (defaults to <dataDir>/mori-assistant.json). */
+  stateFilePath?: string;
+  /** Optional explicit vault file path (defaults to <dataDir>/mori-vault.json). */
+  vaultFilePath?: string;
+  /** Optional explicit codex home dir (defaults to <dataDir>/mori-assistant/codex). */
+  codexHomeDir?: string;
+  /** Optional explicit browser scope ID (defaults to moriBrowserScopeId(assistantId)). */
+  browserScopeId?: string;
+  /** Optional default settings baseline for newly created work assistant instances. */
+  defaultSettings?: MoriAssistantSettings;
+  /** Idle timeout in ms before automatically releasing the underlying codex app-server process (0 disables). */
+  idleReleaseMs?: number;
+  /** Optional allowlist provider for projectScopeMode === "allowlist". */
+  allowedProjectPaths?: () => readonly string[];
   schedules: SchedulingStore;
   notifyScheduled(threadId: string, notification: MoriScheduledNotification, text: string, id: string): Promise<void>;
   dataDir: string;
@@ -278,7 +299,13 @@ export interface MoriAssistantDeps {
   computerUse: MoriComputerUseAccess;
   skills: MoriAssistantSkillsDeps;
   browserSettings?: () => BrowserSettingsSnapshot;
-  callBrowserTool?: (name: string, args: Record<string, unknown>, signal: AbortSignal, runSignal: AbortSignal) => Promise<string>;
+  callBrowserTool?: (
+    name: string,
+    args: Record<string, unknown>,
+    signal: AbortSignal,
+    runSignal: AbortSignal,
+    scopeId?: string,
+  ) => Promise<string>;
   mcp: MoriAssistantMcp;
   openThread(id: string): Promise<void>;
   changed(): void;
@@ -392,10 +419,20 @@ export class MoriAssistantService {
     notificationId: string,
   ) => Promise<void>;
   canNotifyWechat?: () => boolean;
-  /** Privileged Owner IM Bot tool executor (wired to OperatorHost.executeMoriImTool). */
+  readonly assistantId: string;
+  readonly assistantKind: AssistantKind;
+  readonly codexHomeDir: string;
+  readonly browserScopeId: string;
+  private idleReleaseTimer: ReturnType<typeof setTimeout> | undefined;
+  private readonly idleReleaseMs: number;
+  /** Privileged Owner IM Bot tool executor (wired to this assistant's OperatorHost). */
   onImToolCall?: (name: string, args: Record<string, unknown>) => Promise<unknown>;
-  /** Whether the optional Operator feature is currently activated (controls exposing mori_im_* tools). */
+  /** Whether IM tools are currently exposed for this assistant instance. */
   isOperatorActivated?: () => boolean;
+  /** Scoped Knowledge library tool executor for this assistant instance. */
+  onKnowledgeToolCall?: (name: string, args: Record<string, unknown>) => Promise<unknown>;
+  /** Per-turn dynamic FTS5 knowledge recall injected into the user turn (static/dynamic split). */
+  recallDynamicKnowledge?: (query: string) => Array<{ docId: string; title: string; purpose: string; snippet: string }>;
   /** Privileged Owner Memory & Conversation V2 FTS5 search tool executor. */
   onMemoryToolCall?: (name: string, args: Record<string, unknown>) => Promise<unknown>;
   /** Session-scoped Frozen Snapshot provider (called once on openThread to protect Prompt Cache). */
@@ -410,8 +447,21 @@ export class MoriAssistantService {
   }
 
   constructor(private readonly deps: MoriAssistantDeps) {
-    this.store = new MoriAssistantStore(path.join(deps.dataDir, "mori-assistant.json"));
-    this.vault = new MoriVaultStore(path.join(deps.dataDir, "mori-vault.json"), deps.vaultSecretCodec);
+    this.assistantId = deps.assistantId?.trim() || PERSONAL_ASSISTANT_ID;
+    this.assistantKind = deps.assistantKind ?? (this.assistantId === PERSONAL_ASSISTANT_ID ? "personal" : "work");
+    this.codexHomeDir = deps.codexHomeDir
+      ? path.resolve(deps.codexHomeDir)
+      : path.join(deps.dataDir, "mori-assistant", "codex");
+    this.browserScopeId = deps.browserScopeId ?? moriBrowserScopeId(this.assistantId);
+    this.idleReleaseMs = deps.idleReleaseMs ?? 15 * 60_000;
+    this.store = new MoriAssistantStore(
+      deps.stateFilePath ?? path.join(deps.dataDir, "mori-assistant.json"),
+      deps.defaultSettings,
+    );
+    this.vault = new MoriVaultStore(
+      deps.vaultFilePath ?? path.join(deps.dataDir, "mori-vault.json"),
+      deps.vaultSecretCodec,
+    );
     this.workspacePath = path.resolve(deps.workspacePath);
     this.todos = new MoriAssistantTodos(deps.invoke, (value) => this.taskProjectPath(value));
     this.skills = new MoriAssistantSkills(deps.skills, this.workspacePath, () => this.settings.skillKeys);
@@ -445,7 +495,9 @@ export class MoriAssistantService {
   async initialize(): Promise<void> {
     await this.store.load();
     await this.vault.load();
-    await migrateMoriAssistantWorkspace(legacyMoriAssistantWorkspace(this.deps.dataDir), this.workspacePath);
+    if (this.assistantKind === "personal") {
+      await migrateMoriAssistantWorkspace(legacyMoriAssistantWorkspace(this.deps.dataDir), this.workspacePath);
+    }
     // Existing assistant turns interrupted by process termination are visible, never replayed.
     for (const session of this.store.state.sessions) {
       const thread = this.deps.conversations.getThread(session.threadId);
@@ -567,6 +619,9 @@ export class MoriAssistantService {
     const threads = this.deps.conversations.listThreads();
     const scheduled = id ? this.deps.schedules.assistantSnapshot(id) : { schedules: [], occurrences: [] };
     return {
+      assistantId: this.assistantId,
+      assistantKind: this.assistantKind,
+      browserScopeId: this.browserScopeId,
       ...(this.activeThreadId ? { activeThreadId: this.activeThreadId } : {}),
       schedules: scheduled.schedules,
       scheduledOccurrences: scheduled.occurrences,
@@ -623,11 +678,16 @@ export class MoriAssistantService {
     const known = desktop ?? this.deps.conversations.listThreads().map((thread) => ({
       path: thread.workspacePath, name: path.basename(thread.workspacePath),
     }));
+    const allowlist =
+      this.settings.projectScopeMode === "allowlist" && this.deps.allowedProjectPaths
+        ? new Set(this.deps.allowedProjectPaths().map((p) => path.resolve(p)))
+        : undefined;
     const projects = new Map<string, { path: string; name: string }>();
     for (const project of [...(current ? [{ path: current, name: path.basename(current) }] : []), ...known]) {
       if (!path.isAbsolute(project.path)) continue;
       const projectPath = path.resolve(project.path);
       if (this.isPrivateProjectPath(projectPath)) continue;
+      if (allowlist && !allowlist.has(projectPath)) continue;
       projects.set(projectPath, { ...project, path: projectPath });
     }
     return [...projects.values()];
@@ -640,7 +700,7 @@ export class MoriAssistantService {
   }
 
   private async applySettings(value: unknown): Promise<void> {
-    const settings = parseAssistantSettings(value);
+    const settings = parseAssistantSettings(value, this.deps.defaultSettings);
     if (this.isRunning && JSON.stringify(settings) !== JSON.stringify(this.settings))
       throw new Error("请等待助手回复结束后修改配置。");
     this.validateCustomProvider(settings);
@@ -1065,6 +1125,7 @@ export class MoriAssistantService {
         next.reject(error instanceof Error ? error : new Error(String(error)));
       } finally {
         this.activeTurnRunning = false;
+        this.scheduleIdleRuntimeRelease();
         this.emit();
       }
     }
@@ -1325,10 +1386,28 @@ export class MoriAssistantService {
                 const lines = recalled.map(
                   (item) => `- (${item.memoryId} / ${item.layer}) ${item.summary}`,
                 );
-                modelPrompt = `${prompt}\n\n[本轮动态召回记忆（仅供本轮参考，动静分离不改写系统前缀）]\n${lines.join("\n")}`;
+                modelPrompt = `${modelPrompt}\n\n[本轮动态召回记忆（仅供本轮参考，动静分离不改写系统前缀）]\n${lines.join("\n")}`;
               }
             } catch {
               // Do not fail turn if dynamic recall throws; user message still proceeds
+            }
+          }
+          if (
+            this.recallDynamicKnowledge &&
+            !prompt.includes("[本轮召回本地知识文档]") &&
+            prompt.trim().length > 0
+          ) {
+            try {
+              const recalledDocs = this.recallDynamicKnowledge(prompt);
+              if (recalledDocs.length > 0) {
+                const docLines = recalledDocs.map(
+                  (item) =>
+                    `- (${item.docId}) ${item.title}${item.purpose ? ` — ${item.purpose}` : ""}${item.snippet ? `：${item.snippet}` : ""}`,
+                );
+                modelPrompt = `${modelPrompt}\n\n[本轮召回本地知识文档（仅供本轮参考，动静分离不改写系统前缀）]\n${docLines.join("\n")}`;
+              }
+            } catch {
+              // Do not fail turn if dynamic knowledge recall throws; user message still proceeds
             }
           }
           await runtime.send(modelPrompt, this.settings, source, images.map((image) => image.path), userId);
@@ -1549,17 +1628,24 @@ export class MoriAssistantService {
     const accountId = connection.type === "chatgpt" ? connection.accountId : undefined;
     const browserEnabled = this.settings.builtInBrowserEnabled && Boolean(this.deps.callBrowserTool) &&
       this.deps.browserSettings?.().agentIntegrationEnabled !== false;
+    const computerEnabled = this.settings.computerUseEnabled;
     const operatorEnabled = this.isOperatorActivated ? this.isOperatorActivated() : true;
+    const knowledgeEnabled = Boolean(this.onKnowledgeToolCall);
     const configuration = JSON.stringify([
       this.settings.name,
+      this.settings.roleTitle,
+      this.settings.roleDescription,
       this.settings.instructions,
       this.settings.model,
       this.settings.modelSource,
       this.settings.providerId,
       custom ? connection : undefined,
       browserEnabled,
+      computerEnabled,
       operatorEnabled,
+      knowledgeEnabled,
     ]);
+    this.clearIdleReleaseTimer();
     if (
       this.runtime &&
       this.runtimeAccount === accountId &&
@@ -1570,12 +1656,19 @@ export class MoriAssistantService {
     await this.releaseRuntime();
     const executable = this.deps.executable();
     if (!executable) throw new Error("未找到 Codex CLI，请检查工作区依赖。");
-    const baseTools = operatorEnabled
-      ? MORI_ASSISTANT_TOOLS
-      : MORI_ASSISTANT_TOOLS.filter((tool) => !MORI_IM_TOOL_NAME_SET.has(tool.name));
+    const baseTools = MORI_ASSISTANT_TOOLS.filter((tool) => {
+      if (!operatorEnabled && MORI_IM_TOOL_NAME_SET.has(tool.name)) return false;
+      if (!knowledgeEnabled && MORI_KNOWLEDGE_TOOL_NAME_SET.has(tool.name)) return false;
+      if (!computerEnabled && tool.name.startsWith("mori_computer_")) return false;
+      if (this.assistantKind !== "personal") {
+        if (tool.name === "mori_send_wechat") return false;
+        if (isMoriModelTool(tool.name) && !isMoriAccountTool(tool.name)) return false;
+      }
+      return true;
+    });
     const runtime = new MoriAssistantRuntime({
       executable,
-      home: path.join(this.deps.dataDir, "mori-assistant", "codex"),
+      home: this.codexHomeDir,
       cwd: this.workspacePath,
       connection,
       resolveSystemProxy: this.deps.resolveSystemProxy,
@@ -1630,7 +1723,28 @@ export class MoriAssistantService {
       throw new Error("选择的自定义模型服务商已删除、禁用或不支持对话，请重新选择。");
   }
 
+  private clearIdleReleaseTimer(): void {
+    if (this.idleReleaseTimer) {
+      clearTimeout(this.idleReleaseTimer);
+      this.idleReleaseTimer = undefined;
+    }
+  }
+
+  scheduleIdleRuntimeRelease(): void {
+    this.clearIdleReleaseTimer();
+    if (this.idleReleaseMs <= 0 || this.closed || !this.runtime) return;
+    this.idleReleaseTimer = setTimeout(() => {
+      this.idleReleaseTimer = undefined;
+      if (this.closed || this.activeTurnRunning || this.pendingInput || this.queuedTurns.length > 0) {
+        return;
+      }
+      void this.releaseRuntime().catch(() => {});
+    }, this.idleReleaseMs);
+    this.idleReleaseTimer.unref?.();
+  }
+
   private async releaseRuntime(): Promise<void> {
+    this.clearIdleReleaseTimer();
     const runtime = this.runtime;
     if (this.runtimeThread) this.deps.mcp.revoke(this.runtimeThread);
     this.runtime = undefined;
@@ -1837,6 +1951,9 @@ export class MoriAssistantService {
     usedSecrets: MoriVaultResolvedSecret[] = [],
   ): Promise<unknown> {
     signal.throwIfAborted();
+    if (this.assistantKind !== "personal" && isMoriModelTool(name) && !isMoriAccountTool(name)) {
+      throw new Error("模型和供应商管理仅供 Mori 个人助理使用。");
+    }
     const action = this.activeSchedule?.occurrence.definition.action;
     if (action?.type === "check_task") {
       if (!["mori_read_thread", "mori_read_thread_errors"].includes(name) || args.threadId !== action.taskThreadId)
@@ -1893,7 +2010,7 @@ export class MoriAssistantService {
         if (decision !== "允许") throw new Error("用户拒绝打开网页。");
       }
       signal.throwIfAborted();
-      return this.deps.callBrowserTool(name, resolveArgs(), signal, runSignal);
+      return this.deps.callBrowserTool(name, resolveArgs(), signal, runSignal, this.browserScopeId);
     }
     const definition = MORI_ASSISTANT_TOOLS.find((item) => item.name === name);
     if (!definition) throw new Error("未知的 Mori 桌面工具。");
@@ -2078,11 +2195,22 @@ export class MoriAssistantService {
         signal,
       );
     }
-    if (name === "mori_computer_tools")
+    if (name === "mori_computer_tools") {
+      if (!this.settings.computerUseEnabled) {
+        throw new Error("当前助理未开启电脑操作能力，请先在助理设置中启用。");
+      }
       return { ...this.deps.computerUse.status(), ...(await this.deps.computerUse.listTools(signal)) };
-    if (name === "mori_computer_view")
+    }
+    if (name === "mori_computer_view") {
+      if (!this.settings.computerUseEnabled) {
+        throw new Error("当前助理未开启电脑操作能力，请先在助理设置中启用。");
+      }
       return this.viewComputerScreenshot(str("path"), str("prompt"), signal);
+    }
     if (name === "mori_computer_call") {
+      if (!this.settings.computerUseEnabled) {
+        throw new Error("当前助理未开启电脑操作能力，请先在助理设置中启用。");
+      }
       const status = this.deps.computerUse.status();
       if (!status.available) throw new Error(status.reason ?? "电脑操作不可用，请检查设置和权限。");
       const input = args.arguments ?? {};
@@ -2378,6 +2506,12 @@ export class MoriAssistantService {
         throw new Error("IM 机器人工具宿主尚未初始化，无法操作飞书/IM 通道。");
       }
       return this.onImToolCall(name, args);
+    }
+    if (MORI_KNOWLEDGE_TOOL_NAME_SET.has(name)) {
+      if (!this.onKnowledgeToolCall) {
+        throw new Error("本地知识库服务尚未初始化，无法读写知识库。");
+      }
+      return this.onKnowledgeToolCall(name, args);
     }
     if (MORI_MEMORY_TOOL_NAME_SET.has(name)) {
       if (!this.onMemoryToolCall) {
@@ -2725,6 +2859,7 @@ export class MoriAssistantService {
 
   async close(): Promise<void> {
     this.closed = true;
+    this.clearIdleReleaseTimer();
     this.resolveActiveTurnReady?.();
     this.runAbort?.abort(new Error("应用正在退出。"));
     if (this.emitTimer) clearTimeout(this.emitTimer);

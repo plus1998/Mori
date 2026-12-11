@@ -22,12 +22,13 @@ import { moriCodexClientInfo } from "./codex-client-info";
 import { resolveCodexProxyUrl, type SystemProxyResolver } from "./codex-proxy";
 import { buildCodexAppServerEnv } from "./codex-runtime-lifecycle";
 import { MORI_IM_INSTRUCTIONS, MORI_IM_TOOL_NAMES } from "./mori-assistant-im-tools";
+import { MORI_KNOWLEDGE_INSTRUCTIONS, MORI_KNOWLEDGE_TOOL_NAMES } from "./mori-assistant-knowledge-tools";
 import { MORI_MEMORY_INSTRUCTIONS, MORI_MEMORY_TOOL_NAMES } from "./mori-assistant-memory-tools";
 import { MORI_SKILLS_INSTRUCTIONS, MORI_SKILL_TOOL_NAMES } from "./mori-assistant-skills";
 import { MORI_VAULT_INSTRUCTIONS, MORI_VAULT_TOOL_NAMES } from "./mori-vault";
 import { MORI_ASSISTANT_GIT_REMOTE } from "./mori-assistant-workspace";
 import { MORI_TODO_TOOLS } from "./mori-assistant-todos";
-import { isMoriModelTool, MORI_ACCOUNT_SELECTION_INSTRUCTIONS, MORI_MODEL_MANAGEMENT_INSTRUCTIONS } from "./mori-assistant-models";
+import { isMoriAccountTool, isMoriModelTool, MORI_ACCOUNT_SELECTION_INSTRUCTIONS, MORI_MODEL_MANAGEMENT_INSTRUCTIONS } from "./mori-assistant-models";
 import { isMoriSchedulingTool, MORI_SCHEDULING_INSTRUCTIONS } from "./mori-assistant-scheduling";
 import {
   MORI_BROWSER_MCP_SERVER,
@@ -86,6 +87,7 @@ function isTaskTool(tool: AssistantTool): boolean {
     ["mori_start_task", "mori_send_to_task", "mori_read_thread_errors", "mori_send_wechat",
       "mori_list_projects", "mori_list_ssh_bookmarks", "mori_run_project_bash", "mori_set_thread_account",
       ...MORI_IM_TOOL_NAMES,
+      ...MORI_KNOWLEDGE_TOOL_NAMES,
       ...MORI_MEMORY_TOOL_NAMES,
       ...MORI_SKILL_TOOL_NAMES, ...MORI_VAULT_TOOL_NAMES].includes(tool.name)
   );
@@ -344,10 +346,18 @@ export class MoriAssistantRuntime {
     const memoryEnabled =
       typeof this.deps.getFrozenMemorySnapshot === "function" ||
       this.deps.tools.some((tool) => tool.name === "mori_memory_search");
+    const knowledgeEnabled = this.deps.tools.some((tool) => tool.name === "mori_knowledge_search");
     const imEnabled = this.deps.tools.some((tool) => tool.name.startsWith("mori_im_"));
+    const modelManagementEnabled = this.deps.tools.some(
+      (tool) => isMoriModelTool(tool.name) && !isMoriAccountTool(tool.name),
+    );
+    const computerEnabled = Boolean(this.computerConfig);
+    const roleHeader = settings.roleTitle
+      ? `你的角色定位：${settings.roleTitle}${settings.roleDescription ? `（${settings.roleDescription}）` : ""}。`
+      : "";
     const frozenSnapshotText = this.deps.getFrozenMemorySnapshot?.(sessionKey || existing || "owner-default")?.trim() || "";
     const memoryBaseNote = memoryEnabled
-      ? "你已接入 Mori 四层全局长期记忆（可通过 mori_memory_search / mori_memory_add / mori_memory_replace / mori_memory_remove 与 mori_session_search 读写跨会话事实和检索历史会话）。只依据真实写入或检索返回的记忆作答，切勿编造不存在的记忆。"
+      ? "你已接入当前助理独立的四层长期记忆（可通过 mori_memory_search / mori_memory_add / mori_memory_replace / mori_memory_remove 与 mori_session_search 读写跨会话事实和检索历史会话）。只依据真实写入或检索返回的记忆作答，切勿编造不存在的记忆。"
       : "没有配置长期记忆，不得声称记住了跨会话信息。";
     const frozenSnapshotSection = frozenSnapshotText
       ? `\n[Frozen Memory Snapshot — 本会话启动时冻结的核心记忆与项目微索引，会话期间不改写以保护 Prompt Cache]\n${frozenSnapshotText}\n`
@@ -361,10 +371,11 @@ export class MoriAssistantRuntime {
       cwd: this.deps.cwd,
       approvalPolicy: "untrusted",
       sandbox: "read-only",
-      baseInstructions: `你是 ${settings.name}，Mori 桌面助手。通过 mori_ 开头的工具管理桌面端项目、内置密码箱、SSH 书签、待办、会话、任务、供应商、模型、定时任务与四层全局记忆。可以通过 mori_computer MCP 工具直接读取和操作用户的本机应用。\n${settings.instructions}\n用户提到密码箱、保险箱或保存、查询、使用账号密码/密钥/Token 时，默认指 Mori 内置密码箱（调用 mori_tasks MCP 的 mori_vault_list / mori_vault_request_save），不要擅自打开 macOS「密码」App。用户要求直接检查项目、读取项目文件或运行本地命令时，从 mori_tasks MCP 的 mori_list_projects 获取项目绝对路径，再用 mori_run_project_bash 执行。用户查询已保存的 SSH 服务器/书签时，调用 mori_tasks MCP 的 mori_list_ssh_bookmarks（仅返回地址、端口、用户名、认证方式等公开信息，不包含密码或私钥内容）。用户要求交给 Agent 时使用 mori_start_task。根据工具退出码或任务状态如实回复。${memoryBaseNote}${browserInstructions}`,
+      baseInstructions: `你是 ${settings.name}，Mori 助理。${roleHeader}通过 mori_ 开头的工具管理授权项目、独立内置密码箱、SSH 书签、待办、会话、任务、${modelManagementEnabled ? "供应商、模型、" : ""}定时任务、独立知识库与长期记忆。${computerEnabled ? "可以通过 mori_computer MCP 工具直接读取和操作用户的本机应用。" : "当前助理未开启电脑操作能力，禁止声称能够操作本机桌面应用。"}\n${settings.instructions}\n用户提到密码箱、保险箱或保存、查询、使用账号密码/密钥/Token 时，默认指当前助理独立的 Mori 内置密码箱（调用 mori_tasks MCP 的 mori_vault_list / mori_vault_request_save），不要擅自打开 macOS「密码」App。用户要求直接检查项目、读取项目文件或运行本地命令时，从 mori_tasks MCP 的 mori_list_projects 获取项目绝对路径，再用 mori_run_project_bash 执行。用户查询已保存的 SSH 服务器/书签时，调用 mori_tasks MCP 的 mori_list_ssh_bookmarks（仅返回地址、端口、用户名、认证方式等公开信息，不包含密码或私钥内容）。用户要求交给 Agent 时使用 mori_start_task。根据工具退出码或任务状态如实回复。${memoryBaseNote}${browserInstructions}`,
       developerInstructions:
-        MORI_MODEL_MANAGEMENT_INSTRUCTIONS + "\n" + MORI_ACCOUNT_SELECTION_INSTRUCTIONS + "\n" + MORI_SCHEDULING_INSTRUCTIONS + "\n" + MORI_VAULT_INSTRUCTIONS + "\n" +
+        (modelManagementEnabled ? MORI_MODEL_MANAGEMENT_INSTRUCTIONS + "\n" : "") + MORI_ACCOUNT_SELECTION_INSTRUCTIONS + "\n" + MORI_SCHEDULING_INSTRUCTIONS + "\n" + MORI_VAULT_INSTRUCTIONS + "\n" +
         (imEnabled ? `${MORI_IM_INSTRUCTIONS}\n` : "") +
+        (knowledgeEnabled ? `${MORI_KNOWLEDGE_INSTRUCTIONS}\n` : "") +
         (memoryEnabled ? `${MORI_MEMORY_INSTRUCTIONS}\n${frozenSnapshotSection}\n` : "") +
         `需要操作自己的工作区时，调用 mori_run_project_bash 且省略 projectPath。保存了值得同步的技能或文档时，按需查看 Git 状态和远端 ${MORI_ASSISTANT_GIT_REMOTE}。如果配置了远端且有内容适合同步，根据仓库实际情况询问用户是否要提交推送，或先查看远端差异。用户已明确要求时按其指示执行。推送之前核对实际目标和要上传的内容，包括将被推送的已有提交。\n` +
         "外部 MCP 能力通过 mori_mcp MCP 接入：先调用 mori_mcp_search_tools 获取工具名称与参数定义，再用 mori_mcp_call_tool 调用。只能访问用户在 Mori 设置中勾选的服务；调用审批由主进程处理。工具不可用或执行失败时明确说明，不得声称成功。\n" +
@@ -406,6 +417,9 @@ export class MoriAssistantRuntime {
     }
     if (this.deps.tools.some((tool) => tool.name === "mori_memory_search")) {
       injectedInstructions.push(MORI_MEMORY_INSTRUCTIONS);
+    }
+    if (this.deps.tools.some((tool) => tool.name === "mori_knowledge_search")) {
+      injectedInstructions.push(MORI_KNOWLEDGE_INSTRUCTIONS);
     }
     if (injectedInstructions.length > 0) {
       // Put current tool instructions in model-visible history on both start and resume.
@@ -473,7 +487,9 @@ export class MoriAssistantRuntime {
             ? "[Mori 本轮通道上下文] 当前请求来自微信。可使用 mori_send_wechat 直接向用户回复文字或图片，无需再次索要微信发送授权；创建工作任务时可设置 notifyWechat=true 将结果回复微信。只有发送成功后才能确认已发送。"
             : source === "feishu"
               ? "[Mori 本轮通道上下文] 当前请求来自飞书。用户正在飞书里等待你的回复，程序绝不会把你的桌面端纯文本自动转发回飞书！除非用户明确说明无需在飞书回复，否则本轮必须主动调用 mori_im_send_message 或 mori_im_send_card 将回复发回原飞书会话（使用消息上下文中的 channelId、chatId、chatType 与 replyToMessageId=platformMessageId）。只有工具返回成功后才能确认已发送。"
-              : `[Mori 本轮通道上下文] 当前请求来源：${source}。本轮使用微信发送能力须用户明确要求微信通知，不能沿用历史轮次的微信来源。`,
+              : this.deps.tools.some((tool) => tool.name === "mori_send_wechat")
+                ? `[Mori 本轮通道上下文] 当前请求来源：${source}。本轮使用微信发送能力须用户明确要求微信通知，不能沿用历史轮次的微信来源。`
+                : `[Mori 本轮通道上下文] 当前请求来源：${source}。当前为工作助理实例，不具备微信通知通道。`,
       },
       ...(imagePaths.length ? [{
         type: "text" as const,

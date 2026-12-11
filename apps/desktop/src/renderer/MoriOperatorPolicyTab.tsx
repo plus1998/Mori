@@ -271,9 +271,11 @@ function cloneBundle(bundle: OperatorPolicyBundle): OperatorPolicyBundle {
 }
 
 export function MoriOperatorPolicyTab({
+  assistantId,
   snapshot,
   onReload,
 }: {
+  assistantId?: string | undefined;
   snapshot: OperatorSnapshot;
   onReload: () => Promise<void>;
 }) {
@@ -395,7 +397,7 @@ export function MoriOperatorPolicyTab({
     setError("");
     setNotice("");
     try {
-      await desktopApi().moriOperatorSavePolicyDraft(bundle, changeNote);
+      await desktopApi().moriOperatorSavePolicyDraft(bundle, changeNote, assistantId);
       setDirty(false);
       setNotice("策略草稿已保存（尚未影响线上生效版本）。");
       await onReload();
@@ -415,7 +417,7 @@ export function MoriOperatorPolicyTab({
         bundle,
         changeNote: changeNote.trim() || "通过接线员控制台热更新发布",
         requireTriageModel: Boolean(bundle.triageModel),
-      });
+      }, assistantId);
       setDirty(false);
       setChangeNote("");
       setNotice(`已热发布策略版本 v${published.revision}，立即生效（无需重启 Mori）。`);
@@ -432,7 +434,7 @@ export function MoriOperatorPolicyTab({
     setError("");
     setNotice("");
     try {
-      const published = await desktopApi().moriOperatorRollbackPolicy(rev);
+      const published = await desktopApi().moriOperatorRollbackPolicy(rev, assistantId);
       setDirty(false);
       setNotice(`已回滚并发布策略版本 v${published.revision}。`);
       await onReload();
@@ -454,7 +456,7 @@ export function MoriOperatorPolicyTab({
         ...(dryChatId.trim() ? { chatId: dryChatId.trim() } : {}),
         senderRole: dryRole,
         bundleOverride: bundle,
-      });
+      }, assistantId);
       setDryResult(run);
       await onReload();
     } catch (err) {
@@ -472,7 +474,7 @@ export function MoriOperatorPolicyTab({
       const diff = await desktopApi().moriOperatorReplayTriageDiff({
         bundleOverride: bundle,
         limit: 10,
-      });
+      }, assistantId);
       setReplayResult(diff);
       await onReload();
     } catch (err) {

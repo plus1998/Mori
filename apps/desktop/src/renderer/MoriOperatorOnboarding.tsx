@@ -64,23 +64,27 @@ const FEATURE_HIGHLIGHTS = [
   },
   {
     icon: BookOpen,
-    title: "全局记忆与飞书知识库",
+    title: "独立知识库、密码箱与浏览器",
     description:
-      "四层长期记忆按权限在 SQL 层硬隔离；投喂的飞书文档无损落盘为本地 Markdown，支持显式刷新与乐观锁写回。",
+      "每个工作伙伴拥有独立进程、独立工作密码箱、独立浏览器分区、独立四层记忆与本地/飞书知识库，与个人助理彻底隔离。",
   },
   {
     icon: Activity,
-    title: "白盒追踪与策略热更新",
+    title: "多工作伙伴同群协作防环",
     description:
-      "完整记录每条消息的分诊提示词与决策轨迹，支持在线调整提示词与阈值、历史重放 Diff 对比及一键回滚。",
+      "可按研发、产品、运维等角色创建多个工作伙伴并拉入同一个飞书群协作，内置同伴识别与跳数熔断；审批绝不发往个人微信。",
   },
 ];
 
 export function MoriOperatorOnboarding({
+  assistantName,
+  roleTitle,
   busy,
   error,
   onActivate,
 }: {
+  assistantName?: string | undefined;
+  roleTitle?: string | undefined;
   busy: boolean;
   error: string;
   onActivate: (platforms: IMPlatform[]) => Promise<void>;
@@ -145,7 +149,22 @@ export function MoriOperatorOnboarding({
             >
               <Radio size={18} />
             </span>
-            <h2 style={{ margin: 0, fontSize: 18, fontWeight: 600 }}>Mori 接线员</h2>
+            <h2 style={{ margin: 0, fontSize: 18, fontWeight: 600 }}>
+              {assistantName?.trim() ? `工作伙伴「${assistantName.trim()}」` : "Mori 工作伙伴"}
+            </h2>
+            {roleTitle?.trim() ? (
+              <span
+                style={{
+                  fontSize: 11,
+                  padding: "2px 8px",
+                  borderRadius: 999,
+                  background: "rgba(59, 130, 246, 0.14)",
+                  color: "var(--accent, #2563eb)",
+                }}
+              >
+                {roleTitle.trim()}
+              </span>
+            ) : null}
             <span
               style={{
                 fontSize: 11,
@@ -155,12 +174,12 @@ export function MoriOperatorOnboarding({
                 opacity: 0.85,
               }}
             >
-              可选扩展功能
+              独立工作助理 · 全链路隔离
             </span>
           </div>
           <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.65, opacity: 0.86 }}>
-            接线员可将 Mori 接入你的企业 IM，替你接听群聊与私聊消息——自动分诊路由到对应本地项目、把同事需求整理为需求卡交你审批，并将工作 Agent 的进度、请示与文档结果同步回 IM。
-            未开通前不会启动任何后台连接或额外工具，不影响 Mori 日常桌面使用。
+            为当前工作伙伴开通独立企业 IM 工作台：绑定专属飞书应用、配置角色职责与分诊路由、管理同群多工作伙伴协作防环与需求卡审批。
+            所有记忆、知识库、密码箱、浏览器登录态均与个人助理隔离，且工作审批绝不会推送到你的个人微信。
           </p>
         </div>
 

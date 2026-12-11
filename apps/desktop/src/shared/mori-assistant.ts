@@ -7,6 +7,15 @@ import type { ThinkingEffort, ThreadPendingFollowUp, ThreadSummary } from "./ipc
 import type { OpenAIAccount } from "./openai-account";
 import type { ScheduleDefinition, ScheduleOccurrence } from "./scheduling";
 import type { MoriVaultApprovalMode, MoriVaultSavePromptRequest } from "./mori-vault";
+import {
+  type AssistantGroupPeerCollaborationSettings,
+  type AssistantKind,
+  type AssistantProjectScopeMode,
+  type AssistantRoutingMode,
+  DEFAULT_GROUP_PEER_COLLABORATION,
+  PERSONAL_ASSISTANT_ID,
+} from "./mori-assistants";
+import { MORI_BROWSER_SCOPE_ID } from "./browser";
 
 export type MoriMcpApprovalMode = "always_ask" | "always_allow";
 export const EGO_LITE_GUIDE_URL = "https://github.com/citrolabs/ego-lite#quick-start";
@@ -40,6 +49,18 @@ export interface MoriAssistantSettings {
   backgroundEnabled: boolean;
   shortcut: string;
   wechatEnabled: boolean;
+  /** Role title shown in multi-assistant switcher & peer collaboration identity. */
+  roleTitle: string;
+  /** Short role responsibility description. */
+  roleDescription: string;
+  /** Inbound routing strategy: direct into Agent vs Gate 1 triage first. */
+  routingMode: AssistantRoutingMode;
+  /** Project visibility scope: "all" (personal default) vs "allowlist" (work default). */
+  projectScopeMode: AssistantProjectScopeMode;
+  /** Per-assistant opt-in for local Computer Use (default true for personal, false for work). */
+  computerUseEnabled: boolean;
+  /** Guardrails when multiple work assistants collaborate inside the same Feishu group. */
+  groupPeerCollaboration: AssistantGroupPeerCollaborationSettings;
 }
 
 export interface MoriAssistantSession {
@@ -102,6 +123,9 @@ export interface MoriComputerUseStatus {
 }
 
 export interface MoriAssistantSnapshot {
+  assistantId?: string;
+  assistantKind?: AssistantKind;
+  browserScopeId?: string;
   activeThreadId?: string;
   schedules: ScheduleDefinition[];
   scheduledOccurrences: ScheduleOccurrence[];
@@ -212,7 +236,57 @@ export const DEFAULT_MORI_ASSISTANT_SETTINGS: MoriAssistantSettings = {
   backgroundEnabled: false,
   shortcut: "CommandOrControl+Shift+M",
   wechatEnabled: false,
+  roleTitle: "个人助理",
+  roleDescription: "",
+  routingMode: "direct",
+  projectScopeMode: "all",
+  computerUseEnabled: true,
+  groupPeerCollaboration: { ...DEFAULT_GROUP_PEER_COLLABORATION },
 };
+
+export function createDefaultWorkAssistantSettings(overrides?: {
+  name?: string;
+  roleTitle?: string;
+  roleDescription?: string;
+  instructions?: string;
+  modelSource?: "chatgpt" | "custom";
+  providerId?: string;
+  model?: string;
+  reasoningEffort?: ThinkingEffort;
+}): MoriAssistantSettings {
+  return {
+    ...DEFAULT_MORI_ASSISTANT_SETTINGS,
+    enabled: false,
+    builtInBrowserEnabled: false,
+    computerUseEnabled: false,
+    floatingEnabled: false,
+    backgroundEnabled: false,
+    wechatEnabled: false,
+    shortcut: "",
+    name: overrides?.name?.trim() || "Kai",
+    roleTitle: overrides?.roleTitle?.trim() || "工作助理",
+    roleDescription: overrides?.roleDescription?.trim() || "",
+    instructions:
+      overrides?.instructions?.trim() ||
+      "使用中文，专业、清晰、简洁地协作。基于授权知识库、记忆和项目边界开展工作；涉及写代码或敏感操作严格遵守审批规范，只有工具执行成功后才能确认完成。",
+    routingMode: "triage",
+    projectScopeMode: "allowlist",
+    ...(overrides?.modelSource ? { modelSource: overrides.modelSource } : {}),
+    ...(overrides?.providerId !== undefined ? { providerId: overrides.providerId } : {}),
+    ...(overrides?.model ? { model: overrides.model } : {}),
+    ...(overrides?.reasoningEffort ? { reasoningEffort: overrides.reasoningEffort } : {}),
+    accountIds: [],
+    mcpServerIds: [],
+    mcpApprovalModes: {},
+    skillKeys: [],
+    petSizes: {},
+    petActions: {},
+    groupPeerCollaboration: { ...DEFAULT_GROUP_PEER_COLLABORATION },
+  };
+}
+
+export const DEFAULT_PERSONAL_ASSISTANT_ID = PERSONAL_ASSISTANT_ID;
+export const DEFAULT_PERSONAL_BROWSER_SCOPE_ID = MORI_BROWSER_SCOPE_ID;
 
 export const MORI_PET_SIZE_MIN = 48;
 export const MORI_PET_SIZE_MAX = 192;

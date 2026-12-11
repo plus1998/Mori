@@ -1,0 +1,86 @@
+import type { AssistantTool } from "./mori-assistant-runtime";
+import { MEMORY_VISIBILITY_SCOPES } from "../shared/im-operator";
+
+function knowledgeTool(
+  name: string,
+  description: string,
+  properties: Record<string, Record<string, unknown>>,
+  required: string[] = [],
+): AssistantTool {
+  return {
+    name,
+    description,
+    inputSchema: {
+      type: "object",
+      properties,
+      required,
+      additionalProperties: false,
+    },
+  };
+}
+
+export const MORI_KNOWLEDGE_TOOLS: AssistantTool[] = [
+  knowledgeTool(
+    "mori_knowledge_search",
+    "使用 SQLite FTS5 按中英文关键词在当前助理自己的本地知识库中毫秒检索文档摘要与 docId（支持按项目路径过滤）。日常查阅资料先搜本地知识库，不重复拉取远端文档。",
+    {
+      query: { type: "string", maxLength: 500, description: "检索关键词（留空列出最近更新的知识文档目录）。" },
+      projectPath: { type: "string", description: "可选，按关联项目绝对路径过滤。" },
+      limit: { type: "integer", minimum: 1, maximum: 30, description: "返回条数上限，默认 10。" },
+    },
+  ),
+  knowledgeTool(
+    "mori_knowledge_read",
+    "按 docId 读取当前助理本地知识库中的完整 Markdown 文档正文（调用前先用 mori_knowledge_search 拿到真实 docId）。",
+    {
+      docId: { type: "string", minLength: 1, description: "知识文档 ID（如 kdoc_xxx）。" },
+    },
+    ["docId"],
+  ),
+  knowledgeTool(
+    "mori_knowledge_save_local",
+    "在当前助理的本地知识库中新建或更新一篇本地 Markdown 知识文档（自动落盘并建立 FTS5 索引）。适合保存整理后的规范、笔记、业务手册、FAQ 或个人资料。",
+    {
+      id: { type: "string", description: "可选，传入已有手动文档 docId 时更新该文档；留空新建。" },
+      title: { type: "string", minLength: 1, maxLength: 160, description: "文档标题。" },
+      markdownContent: { type: "string", minLength: 1, maxLength: 200_000, description: "Markdown 正文内容。" },
+      purpose: { type: "string", maxLength: 400, description: "文档用途说明（什么时候应查阅）。" },
+      visibilityScope: {
+        type: "string",
+        enum: [...MEMORY_VISIBILITY_SCOPES],
+        description: "可见范围：owner_only(仅主人，默认) | project_shared(授权项目共享，需传 projectPath) | external_safe(对外/群聊安全可查)。",
+      },
+      projectPath: { type: "string", description: "可选，关联本地项目绝对路径。" },
+    },
+    ["title", "markdownContent"],
+  ),
+  knowledgeTool(
+    "mori_knowledge_ingest_url",
+    "将用户主动提供的飞书文档/Wiki 链接拉取并无损整理落盘到当前助理的本地知识库。仅当当前助理绑定了可用飞书通道且拥有文档权限时成功；无权限或未绑定飞书时如实告知用户，绝不编造内容。",
+    {
+      url: { type: "string", minLength: 1, description: "用户提供的飞书 docx / wiki 链接。" },
+      purpose: { type: "string", maxLength: 400, description: "可选，用途说明。" },
+      visibilityScope: { type: "string", enum: [...MEMORY_VISIBILITY_SCOPES] },
+      projectPath: { type: "string", description: "可选，关联项目路径。" },
+      forceRefresh: { type: "boolean", description: "是否强制从远端重新拉取覆盖本地稿，默认 false。" },
+    },
+    ["url"],
+  ),
+  knowledgeTool(
+    "mori_knowledge_refresh",
+    "当用户明确表示某篇已收录的飞书知识文档有更新时，按 docId 显式重新拉取远端最新内容并刷新本地 Markdown 与索引。",
+    {
+      docId: { type: "string", minLength: 1, description: "已收录的飞书知识文档 ID。" },
+    },
+    ["docId"],
+  ),
+];
+
+export const MORI_KNOWLEDGE_TOOL_NAMES: readonly string[] = MORI_KNOWLEDGE_TOOLS.map((t) => t.name);
+export const MORI_KNOWLEDGE_TOOL_NAME_SET: ReadonlySet<string> = new Set(MORI_KNOWLEDGE_TOOL_NAMES);
+
+export const MORI_KNOWLEDGE_INSTRUCTIONS =
+  "本地知识库工具（mori_tasks MCP 中的 mori_knowledge_*）：\n" +
+  "1. 每个助理实例拥有完全物理隔离的本地知识库。查阅资料或文档时优先调用 mori_knowledge_search 与 mori_knowledge_read 检索和阅读当前助理本地文档，不编造不存在的文档内容。\n" +
+  "2. 当主人要求将笔记、规范、复盘或长文本沉淀进知识库时，调用 mori_knowledge_save_local 落盘为本地 Markdown 并回执 docId 与标题。\n" +
+  "3. 当用户主动发来飞书文档/Wiki 链接要求收录，或明确说明已有飞书文档有更新时，调用 mori_knowledge_ingest_url / mori_knowledge_refresh；若未绑定飞书通道或无文档读取权限，直接如实告知原因与授权方式。";
