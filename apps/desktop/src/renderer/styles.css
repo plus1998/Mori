@@ -45573,3 +45573,116 @@ button.markdown-file-ref.run-log-user-prompt-file-ref.composer-reference-display
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
+
+/* Cross-Harness Context Handoff Divider & Composer Banner */
+.context-handoff-divider {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  margin: 10px 0;
+  width: 100%;
+}
+
+.context-handoff-divider-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+}
+
+.context-handoff-divider-line {
+  flex: 1 1 auto;
+  height: 1px;
+  background: var(--codex-log-line-subtle, rgba(128, 128, 128, 0.22));
+}
+
+.context-handoff-pill {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--codex-log-line-subtle, rgba(128, 128, 128, 0.24));
+  background: var(--surface-subtle, rgba(128, 128, 128, 0.08));
+  color: var(--codex-log-muted, var(--text-secondary));
+  font-size: 12px;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+
+.context-handoff-pill:hover {
+  border-color: var(--border-strong, rgba(128, 128, 128, 0.4));
+  color: var(--codex-log-text, var(--text-primary));
+}
+
+.context-handoff-pill--static {
+  cursor: default;
+}
+
+.context-handoff-pill--static:hover {
+  border-color: var(--codex-log-line-subtle, rgba(128, 128, 128, 0.24));
+  color: var(--codex-log-muted, var(--text-secondary));
+}
+
+.context-handoff-divider--failed .context-handoff-pill {
+  border-color: rgba(239, 68, 68, 0.35);
+  background: rgba(239, 68, 68, 0.08);
+  color: var(--danger, #ef4444);
+}
+
+.context-handoff-endpoint {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 500;
+  color: var(--codex-log-text, var(--text-primary));
+}
+
+.context-handoff-divider--failed .context-handoff-endpoint {
+  color: inherit;
+}
+
+.context-handoff-icon {
+  width: 14px;
+  height: 14px;
+  object-fit: contain;
+  border-radius: 3px;
+  flex-shrink: 0;
+}
+
+.context-handoff-verb {
+  opacity: 0.85;
+}
+
+.context-handoff-badge {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(128, 128, 128, 0.14);
+  color: var(--codex-log-muted, var(--text-secondary));
+}
+
+.context-handoff-details {
+  max-width: 620px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--codex-log-line-subtle, rgba(128, 128, 128, 0.2));
+  background: var(--surface-subtle, rgba(128, 128, 128, 0.06));
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--codex-log-muted, var(--text-secondary));
+  text-align: center;
+}
+
+.context-handoff-detail-note {
+  margin-top: 2px;
+  opacity: 0.78;
+}
+
+.context-handoff-detail-error {
+  color: var(--danger, #ef4444);
+}

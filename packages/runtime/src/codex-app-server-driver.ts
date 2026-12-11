@@ -2,8 +2,10 @@ import { listCodexModelCatalog } from "./codex-model-list.js";
 import path from "node:path";
 import { type AgentEvent, createAgentEvent, isCompactCommand } from "../../shared/src";
 import {
+  CODEX_JSON_RPC_METHOD_NOT_FOUND,
   type CodexAppServerClient,
   type CodexAppServerNotificationHandler,
+  CodexAppServerRequestError,
   resolveCodexTurnStartTimeoutMs,
 } from "./codex-app-server-client.js";
 import {
@@ -107,6 +109,27 @@ export interface CodexTurnStartResult {
   };
 }
 
+export interface CodexInjectHistoryMessageItem {
+  type: "message";
+  role: "user" | "assistant";
+  content: Array<{
+    type: "input_text" | "output_text";
+    text: string;
+  }>;
+}
+
+export interface CodexInjectHistoryOptions {
+  items: ReadonlyArray<CodexInjectHistoryMessageItem>;
+  /** Used ONLY when the app-server explicitly rejects thread/inject_items with JSON-RPC -32601. */
+  inlineFallbackPrompt?: string;
+  onBeforeInject?: (codexThreadId: string) => void | Promise<void>;
+  onInjected?: (result: {
+    codexThreadId: string;
+    mode: "codex_inject_items" | "inline_prompt";
+  }) => void | Promise<void>;
+  onInjectFailed?: (input: { codexThreadId: string; error: unknown }) => void | Promise<void>;
+}
+
 export interface CodexAppServerDriverOptions {
   client: CodexAppServerClient;
   sessionMode?: CodexSessionMode;
@@ -155,6 +178,8 @@ export interface CodexAppServerDriverOptions {
   /** Shared with CodexEventAdapter for route correlation and terminal diagnostics, never billing. */
   turnRouteRegistry?: CodexTurnRouteRegistry;
   onResumeDiagnostic?: (diagnostic: import("./codex-thread-resume.js").CodexResumeDiagnostic) => void;
+  /** Optional cross-Harness context handoff items injected right before turn/start. */
+  injectHistory?: CodexInjectHistoryOptions;
 }
 
 export interface CodexDriverTurnOverrides {
@@ -215,6 +240,7 @@ export class CodexAppServerDriver implements AgentRuntimeDriver {
   private readonly onResumeDiagnostic:
     | ((diagnostic: import("./codex-thread-resume.js").CodexResumeDiagnostic) => void)
     | undefined;
+  private readonly injectHistory: CodexInjectHistoryOptions | undefined;
   private readonly activeTurnRoutes = new Map<string, { codexThreadId: string; turnId: string }>();
   private readonly pendingRouteOwners = new Map<string, CodexTurnRoutePendingOwner>();
   private removeNotificationHandler: (() => void) | undefined;
@@ -238,6 +264,7 @@ export class CodexAppServerDriver implements AgentRuntimeDriver {
     this.logNotifications = options.logNotifications ?? false;
     this.turnRouteRegistry = options.turnRouteRegistry;
     this.onResumeDiagnostic = options.onResumeDiagnostic;
+    this.injectHistory = options.injectHistory;
     if (this.existingCodexThreadId && this.threadConfig && this.threadConfigAlreadyApplied) {
       recordAppliedCodexThreadConfig(this.client, this.existingCodexThreadId, this.threadConfig);
     }
@@ -375,7 +402,7 @@ export class CodexAppServerDriver implements AgentRuntimeDriver {
     const prompt = overrides.prompt?.trim() || input.prompt;
     const effort = toCodexTurnReasoningEffort(route.thinkingEffort);
     const collaborationMode = applyCodexTurnModel(turnOptions.collaborationMode, codexGatewayModel, effort);
-    const turnInput = buildCodexTurnInput(
+    let turnInput = buildCodexTurnInput(
       prompt,
       input.codexSession?.skillInputs,
       input.codexSession?.localImagePaths,
@@ -483,6 +510,43 @@ export class CodexAppServerDriver implements AgentRuntimeDriver {
     // No active turn yet — abort only tears down local waiters (no turn/interrupt).
     if (input.signal.aborted) {
       throw input.signal.reason ?? new Error("aborted");
+    }
+
+    if (!manualCompact && this.injectHistory && this.injectHistory.items.length > 0) {
+      await this.injectHistory.onBeforeInject?.(codexThreadId);
+      try {
+        await this.client.request(
+          "thread/inject_items",
+          {
+            threadId: codexThreadId,
+            items: this.injectHistory.items,
+          },
+          { timeoutMs: 15_000 },
+        );
+        await this.injectHistory.onInjected?.({
+          codexThreadId,
+          mode: "codex_inject_items",
+        });
+      } catch (error) {
+        if (
+          error instanceof CodexAppServerRequestError &&
+          error.code === CODEX_JSON_RPC_METHOD_NOT_FOUND &&
+          this.injectHistory.inlineFallbackPrompt !== undefined
+        ) {
+          turnInput = buildCodexTurnInput(
+            this.injectHistory.inlineFallbackPrompt,
+            input.codexSession?.skillInputs,
+            input.codexSession?.localImagePaths,
+          );
+          await this.injectHistory.onInjected?.({
+            codexThreadId,
+            mode: "inline_prompt",
+          });
+        } else {
+          await this.injectHistory.onInjectFailed?.({ codexThreadId, error });
+          throw error;
+        }
+      }
     }
 
     const routeIdentity = {

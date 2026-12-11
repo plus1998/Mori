@@ -157,10 +157,18 @@ import { isThreadFailureNoticeType } from "../shared/thread-failure-message";
 import { supportsHistoryRewrite } from "../shared/thread-request-retry";
 import {
   isContextCompactionEventType,
+  isContextHandoffEventType,
   parseThreadRunCodemodeMetadata,
   type ThreadRunCodemodeCallMetadata,
   type ThreadRunCodemodeMetadata,
 } from "../shared/thread-run-events";
+import {
+  parseContextHandoffDetailPayload,
+  type ContextHandoffDetailPayload,
+  type ContextHandoffEndpoint,
+  type PendingContextHandoffSummary,
+} from "../shared/thread-context-handoff";
+import { coreDisplayName, coreIconSrc } from "./SidebarCoreSelector";
 import { isCodemodeToolName, resolveCodemodeMetadata } from "../shared/thread-run-tool-projection";
 import { parseWorktreeMergeMessage } from "../shared/worktree-merge";
 import {
@@ -1096,9 +1104,11 @@ export function buildConversationV2OnlyProjection(
   for (const detail of conversationV2.details.values()) {
     const item = isContextCompactionEventType(detail.type)
       ? conversationV2CompactionToTimelineItem(detail)
-      : detail.type === "clarification.requested" || detail.type === "clarification.resolved"
-        ? conversationV2ClarificationToTimelineItem(detail, conversationV2, detail.toolCallId ? clarificationRequests.get(detail.toolCallId) : undefined)
-        : undefined;
+      : isContextHandoffEventType(detail.type)
+        ? conversationV2HandoffToTimelineItem(detail)
+        : detail.type === "clarification.requested" || detail.type === "clarification.resolved"
+          ? conversationV2ClarificationToTimelineItem(detail, conversationV2, detail.toolCallId ? clarificationRequests.get(detail.toolCallId) : undefined)
+          : undefined;
     if (!item) continue;
     const agentId = detail.agentId && cardAgentIds.has(detail.agentId) ? detail.agentId : undefined;
     if (agentId) {
@@ -1262,6 +1272,39 @@ function conversationV2CompactionToTimelineItem(
           },
         }
       : {}),
+  };
+}
+
+function conversationV2HandoffToTimelineItem(
+  detail: ConversationDetailItem,
+): ThreadRunProjectionTimelineItem | undefined {
+  let content: Record<string, unknown> | null = null;
+  try {
+    content = JSON.parse(detail.content ?? "null") as Record<string, unknown> | null;
+  } catch {
+    return undefined;
+  }
+  if (!isContextHandoffEventType(detail.type) || !content || typeof content.observedAt !== "string") {
+    return undefined;
+  }
+  const metadata =
+    content.metadata && typeof content.metadata === "object"
+      ? (content.metadata as Record<string, unknown>)
+      : undefined;
+  const handoff = parseContextHandoffDetailPayload(metadata?.handoff);
+  if (!handoff) return undefined;
+  return {
+    id: detail.itemId,
+    sequence: detail.createdSeq,
+    eventType: detail.type,
+    scope: "main",
+    text: typeof content.message === "string" ? content.message : "",
+    at: content.observedAt,
+    runAttemptId: detail.runId,
+    metadata: {
+      ...metadata,
+      handoff,
+    },
   };
 }
 
@@ -2203,8 +2246,15 @@ function ConversationV2ProjectionActivityLogViewImpl({
   );
   const showThreadPrompt = viewModel.showThreadPrompt;
   const feedSections = useMemo(
-    () => reconcileFeedSections(buildThreadRunTurnFeedSections(viewModel.mainFeedEntries, projection)),
-    [projection, viewModel.mainFeedEntries, reconcileFeedSections],
+    () =>
+      reconcileFeedSections(
+        buildThreadRunTurnFeedSections(
+          viewModel.mainFeedEntries,
+          projection,
+          thread?.pendingContextHandoff,
+        ),
+      ),
+    [projection, viewModel.mainFeedEntries, thread?.pendingContextHandoff, reconcileFeedSections],
   );
   const [expandedTurns, setExpandedTurns] = useState<ReadonlySet<string>>(() => new Set());
   // A mid-turn attempt is rendered as several visible sections. Expansion belongs
@@ -2243,6 +2293,15 @@ function ConversationV2ProjectionActivityLogViewImpl({
     [codexLoginThread, projection.timeline, projection.thread.status, thread?.coreKind, thread?.status],
   );
   const allowUserMessageRewrite = supportsHistoryRewrite(thread?.coreKind);
+  const latestHandoffSeq = useMemo(() => {
+    let maxSeq = 0;
+    for (const item of projection.timeline) {
+      if (item.eventType === "context.handoff.completed" && typeof item.sequence === "number") {
+        maxSeq = Math.max(maxSeq, item.sequence);
+      }
+    }
+    return maxSeq;
+  }, [projection.timeline]);
   const forkStatus = thread?.status ?? projection.thread.status;
   const hideMessageActions =
     forkStatus === "running" || forkStatus === "queued" || Boolean(thread?.cancelling);
@@ -2563,10 +2622,11 @@ function ConversationV2ProjectionActivityLogViewImpl({
     ...(forkOnlyMessageId !== undefined && { forkOnlyMessageId }),
     ...(forkDisabledReason && { forkDisabledReason }),
     ...(onRetryFailedRequest && { onRetryFailedRequest }),
-    ...(thread?.coreKind === "codex" && onSwitchCodexAccount && { onSwitchCodexAccount }),
+    ...(onSwitchCodexAccount && { onSwitchCodexAccount }),
     ...(onOpenChatGptSubscriptionAccounts && { onOpenChatGptSubscriptionAccounts }),
     retryTargets,
     allowUserMessageRewrite,
+    latestHandoffSeq,
     historyRevision: projection.historyRevision ?? 0,
     ...(paceTargetKey && { paceTargetKey }),
     ...(onLoadProjectionDetail && { onLoadProjectionDetail }),
@@ -2598,6 +2658,11 @@ function ConversationV2ProjectionActivityLogViewImpl({
           {...sharedSectionProps}
           stopping={Boolean(thread?.cancelling)}
         />
+      );
+    }
+    if (section.kind === "pending-handoff") {
+      return wrapRunLogFeedEntry(
+        <ContextHandoffDivider stage="pending" pending={section.pending} />,
       );
     }
     if (section.kind === "active-tail") {
@@ -2710,6 +2775,7 @@ type ProjectionFeedEntrySharedProps = {
   onOpenChatGptSubscriptionAccounts?: (accountId?: string) => void;
   retryTargets?: Map<string, RequestFailureRetryTarget>;
   allowUserMessageRewrite?: boolean;
+  latestHandoffSeq?: number;
   historyRevision: number;
   agentDisplayNames?: RuntimeAgentDisplayNames;
   agentThemes?: RuntimeAgentThemes;
@@ -3127,6 +3193,7 @@ function ProjectionMainFeedEntryContent({
   onOpenChatGptSubscriptionAccounts,
   retryTargets,
   allowUserMessageRewrite,
+  latestHandoffSeq,
   historyRevision,
   agentDisplayNames,
   agentThemes,
@@ -3156,6 +3223,7 @@ function ProjectionMainFeedEntryContent({
   onOpenChatGptSubscriptionAccounts?: (accountId?: string) => void;
   retryTargets?: Map<string, RequestFailureRetryTarget>;
   allowUserMessageRewrite?: boolean;
+  latestHandoffSeq?: number;
   historyRevision: number;
   agentDisplayNames?: RuntimeAgentDisplayNames;
   agentThemes?: RuntimeAgentThemes;
@@ -3192,6 +3260,7 @@ function ProjectionMainFeedEntryContent({
         })}
         {...(retryTargets && { retryTargets })}
         allowUserMessageRewrite={Boolean(allowUserMessageRewrite)}
+        {...(latestHandoffSeq !== undefined && { latestHandoffSeq })}
         historyRevision={historyRevision ?? 0}
         {...(onOpenImageGenerationTool && { onOpenImageGenerationTool })}
         {...(onOpenImageDisplayTool && { onOpenImageDisplayTool })}
@@ -5119,6 +5188,7 @@ function ProjectionTimelineEntry({
   onOpenChatGptSubscriptionAccounts,
   retryTargets,
   allowUserMessageRewrite = false,
+  latestHandoffSeq,
   historyRevision,
   compact = false,
   hideSubagentIdentity = false,
@@ -5146,6 +5216,7 @@ function ProjectionTimelineEntry({
   onOpenChatGptSubscriptionAccounts?: (accountId?: string) => void;
   retryTargets?: Map<string, RequestFailureRetryTarget>;
   allowUserMessageRewrite?: boolean;
+  latestHandoffSeq?: number;
   historyRevision?: number;
   compact?: boolean;
   /** Hide role badges without skipping the shared `.run-log-feed-entry` spacing wrapper. */
@@ -5170,6 +5241,10 @@ function ProjectionTimelineEntry({
       return null;
     }
     const rewindTarget = readProjectionRewindTarget(item);
+    const predatesCrossHarnessHandoff =
+      Boolean(latestHandoffSeq && latestHandoffSeq > 0) &&
+      (typeof item.sequence !== "number" || item.sequence <= latestHandoffSeq!);
+    const messageAllowsRewrite = Boolean(allowUserMessageRewrite && !predatesCrossHarnessHandoff);
     return wrapRunLogFeedEntry(
       <UserPromptBlock
         text={item.text}
@@ -5189,12 +5264,12 @@ function ProjectionTimelineEntry({
         anchorId={item.id}
         {...(item.at ? { createdAt: item.at } : {})}
         {...(rewindTarget && { rewindTarget })}
-        {...(onRestorePrompt && { onRestorePrompt })}
-        {...(onLoadUserMessageEdit && { onLoadUserMessageEdit })}
-        {...(onRewriteUserMessage && { onRewriteUserMessage })}
+        {...(onRestorePrompt && messageAllowsRewrite && { onRestorePrompt })}
+        {...(onLoadUserMessageEdit && messageAllowsRewrite && { onLoadUserMessageEdit })}
+        {...(onRewriteUserMessage && messageAllowsRewrite && { onRewriteUserMessage })}
         {...(onForkMessage && forkOnlyMessageId === undefined && { onForkMessage })}
         {...(forkDisabledReason && { forkDisabledReason })}
-        allowUserMessageRewrite={allowUserMessageRewrite}
+        allowUserMessageRewrite={messageAllowsRewrite}
         historyRevision={historyRevision ?? 0}
       />,
     );
@@ -5229,7 +5304,9 @@ function ProjectionTimelineEntry({
         : undefined;
   const usageLimitReached =
     failureMessage !== undefined &&
-    (/\byou['’]ve hit your usage limit\b/iu.test(failureMessage) ||
+    (/\byou['’]ve hit your usage limit\b|usage_limit_reached|resource_exhausted|quota\s*(?:is\s*)?(?:exhausted|reached)|exceeded.*quota|额度.*(?:耗尽|用完|上限)/iu.test(
+      failureMessage,
+    ) ||
       (block.kind === "api-error" && block.code === "usage_limit_reached"));
   const subscriptionUsagePaused =
     block.kind === "api-error" &&
@@ -5328,6 +5405,12 @@ function ProjectionTimelineEntry({
         {...(block.streaming !== undefined && { streaming: block.streaming })}
       />,
       { compact, tight: true },
+    );
+  }
+  if (block.kind === "context-handoff") {
+    return wrapRunLogFeedEntry(
+      <ContextHandoffDivider stage={block.stage} handoff={block.handoff} />,
+      { compact },
     );
   }
   if (block.kind === "phase") {
@@ -5577,6 +5660,9 @@ function DetailBlock({
 }) {
   const omitSubagent = shouldOmitSubagentIdentity(block, hideSubagentIdentity);
 
+  if (block.kind === "context-handoff") {
+    return <ContextHandoffDivider stage={block.stage} handoff={block.handoff} />;
+  }
   if (block.kind === "phase") {
     return (
       <PhaseBlock
@@ -5766,6 +5852,126 @@ function DetailBlock({
       {...(requestSpan && { requestSpan })}
       compact
     />
+  );
+}
+
+function formatHandoffEndpointFullLabel(endpoint: ContextHandoffEndpoint): string {
+  const base = coreDisplayName(endpoint.coreKind, endpoint.acpAgentId);
+  return endpoint.accountLabel ? `${base} (${endpoint.accountLabel})` : base;
+}
+
+function ContextHandoffDivider(
+  props:
+    | { stage: "pending"; pending: PendingContextHandoffSummary }
+    | { stage: "completed" | "failed"; handoff: ContextHandoffDetailPayload },
+) {
+  const { stage } = props;
+  const from = stage === "pending" ? props.pending.from : props.handoff.from;
+  const to = stage === "pending" ? props.pending.to : props.handoff.to;
+  const [expanded, setExpanded] = useState(stage === "failed");
+  const fromIcon = coreIconSrc(from.coreKind, from.acpAgentId);
+  const toIcon = coreIconSrc(to.coreKind, to.acpAgentId);
+  const fromFullLabel = formatHandoffEndpointFullLabel(from);
+  const toFullLabel = formatHandoffEndpointFullLabel(to);
+  const deliveryLabel =
+    stage !== "pending"
+      ? props.handoff.deliveryMode === "codex_inject_items"
+        ? i18n.t("handoff.deliveryNative")
+        : i18n.t("handoff.deliveryInline")
+      : undefined;
+
+  let midText: string;
+  let suffixText: string;
+  if (stage === "pending") {
+    midText = i18n.t("handoff.pendingMid");
+    const isAntigravityAccountSwitch =
+      from.coreKind === "acp" &&
+      from.acpAgentId === "antigravity" &&
+      to.coreKind === "acp" &&
+      to.acpAgentId === "antigravity";
+    const isCodexLoginToApi =
+      from.coreKind === "codex" &&
+      to.coreKind === "codex" &&
+      from.codexAuthMode === "login" &&
+      to.codexAuthMode === "api";
+    const isCodexApiToLogin =
+      from.coreKind === "codex" &&
+      to.coreKind === "codex" &&
+      from.codexAuthMode === "api" &&
+      to.codexAuthMode === "login";
+    suffixText = isAntigravityAccountSwitch
+      ? i18n.t("handoff.pendingSuffixNewAccount")
+      : isCodexLoginToApi
+        ? i18n.t("handoff.pendingSuffixNewProvider")
+        : isCodexApiToLogin
+          ? i18n.t("handoff.pendingSuffixChatGptAccount")
+          : i18n.t("handoff.pendingSuffix");
+  } else {
+    midText = stage === "failed" ? i18n.t("handoff.failedTo") : i18n.t("handoff.takenOver");
+    suffixText = stage === "failed" ? i18n.t("handoff.failedSuffix") : i18n.t("handoff.takenOverSuffix");
+  }
+
+  const pillContent = (
+    <>
+      <span className="context-handoff-endpoint" title={fromFullLabel}>
+        <img className="context-handoff-icon" src={fromIcon} alt={fromFullLabel} />
+      </span>
+      <span className="context-handoff-verb">{midText}</span>
+      <span className="context-handoff-endpoint" title={toFullLabel}>
+        <img className="context-handoff-icon" src={toIcon} alt={toFullLabel} />
+      </span>
+      {suffixText ? <span className="context-handoff-verb">{suffixText}</span> : null}
+    </>
+  );
+
+  return (
+    <div
+      className={[
+        "context-handoff-divider",
+        stage === "failed" ? "context-handoff-divider--failed" : "",
+      ]
+        .filter(Boolean)
+        .join(" ")}
+      role="status"
+      aria-live="polite"
+    >
+      <div className="context-handoff-divider-row">
+        <span className="context-handoff-divider-line" aria-hidden="true" />
+        {stage === "pending" ? (
+          <div className="context-handoff-pill context-handoff-pill--static">{pillContent}</div>
+        ) : (
+          <button
+            type="button"
+            className="context-handoff-pill"
+            aria-expanded={expanded}
+            onClick={() => setExpanded((prev) => !prev)}
+          >
+            {pillContent}
+          </button>
+        )}
+        <span className="context-handoff-divider-line" aria-hidden="true" />
+      </div>
+      {stage !== "pending" && expanded ? (
+        <div className="context-handoff-details">
+          {stage === "failed" && props.handoff.reason ? (
+            <div className="context-handoff-detail-error">{props.handoff.reason}</div>
+          ) : (
+            <>
+              <div className="context-handoff-detail-line">
+                {i18n.t("handoff.detailCounts", {
+                  selected: props.handoff.selectedCount,
+                  tokens: formatTokenCount(props.handoff.estimatedTokens),
+                  omitted: props.handoff.omittedCount,
+                })}
+                {" · "}
+                {deliveryLabel}
+              </div>
+              <div className="context-handoff-detail-note">{i18n.t("handoff.detailLimits")}</div>
+            </>
+          )}
+        </div>
+      ) : null}
+    </div>
   );
 }
 

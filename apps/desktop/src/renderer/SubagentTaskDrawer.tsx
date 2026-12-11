@@ -630,6 +630,7 @@ export function SubagentTaskDrawer({
   reviewDiscardBusy,
   onDiscardReviewPath,
   onDeleteReviewPath,
+  onOpenReviewFile,
   onOpenReviewContainingFolder,
   onSelectAgent,
   onSelectPlan,
@@ -640,6 +641,7 @@ export function SubagentTaskDrawer({
   workspacePath,
   threadId,
   fileTarget,
+  fileBrowserTarget,
   onSelectFiles,
   onSelectFileViewer,
   onSelectBrowser,
@@ -708,6 +710,7 @@ export function SubagentTaskDrawer({
   reviewDiscardBusy?: boolean;
   onDiscardReviewPath?: (path: string) => void | Promise<void>;
   onDeleteReviewPath?: (path: string) => void | Promise<void>;
+  onOpenReviewFile?: (absolutePath: string) => void;
   onOpenReviewContainingFolder?: (absolutePath: string) => void | Promise<void>;
   onSelectAgent: (agentId: string) => void;
   onSelectPlan: () => void;
@@ -718,6 +721,7 @@ export function SubagentTaskDrawer({
   workspacePath: string;
   threadId?: string;
   fileTarget?: WorkspaceFileReference & { requestId: number };
+  fileBrowserTarget?: { workspacePath: string; path: string; requestId: number };
   onSelectFiles: () => void;
   onSelectFileViewer: () => void;
   onSelectBrowser: (browserId?: string) => void;
@@ -1438,7 +1442,11 @@ export function SubagentTaskDrawer({
         ))}
         {filesSelected ? (
           <div id="subagent-task-tab-files" className="subagent-task-panel-tab-pane" role="tabpanel">
-            <WorkspaceFileBrowser workspacePath={workspacePath} {...(threadId ? { threadId } : {})} />
+            <WorkspaceFileBrowser
+              workspacePath={fileBrowserTarget?.workspacePath ?? workspacePath}
+              {...(fileBrowserTarget && { target: fileBrowserTarget })}
+              {...(threadId ? { threadId } : {})}
+            />
           </div>
         ) : null}
         {fileViewerSelected ? (
@@ -1473,6 +1481,7 @@ export function SubagentTaskDrawer({
               onSelectItem={onSelectReviewItem}
               {...(onDiscardReviewPath && { onDiscardPath: onDiscardReviewPath })}
               {...(onDeleteReviewPath && { onDeletePath: onDeleteReviewPath })}
+              {...(onOpenReviewFile && { onOpenInFiles: onOpenReviewFile })}
               {...(onOpenReviewContainingFolder && { onOpenContainingFolder: onOpenReviewContainingFolder })}
               {...(onRefreshReview && { onRefresh: onRefreshReview })}
             />

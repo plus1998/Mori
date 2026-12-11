@@ -65,6 +65,13 @@ import {
 import { withCodexLoginAccount } from "../shared/codex-auth-thread";
 import { webChatProxyConfig, webChatSitePartition } from "../shared/web-chat-list";
 import { ComposerReferenceService } from "./composer-reference-service";
+import { ThreadContextHandoffService } from "./thread-context-handoff-service";
+import {
+  buildContextHandoffEndpoint,
+  resolveCodexAuthMode,
+  type ThreadHarnessSwitchRequest,
+} from "../shared/thread-context-handoff";
+import type { AcpAgentId } from "@eco/runtime/core-runtime";
 import { BrowserSelectionService } from "./browser-selection-service";
 import { captureBrowserScreenshotArtifact } from "./browser-screenshot";
 import { authorizeBrowserDownloadAccess } from "./browser-download-approval";
@@ -2000,6 +2007,7 @@ let htmlHostGateway: HtmlHostMcpGateway;
 let schedulingService: SchedulingService;
 let schedulingGateway: SchedulingMcpGateway;
 let composerReferenceService: ComposerReferenceService;
+let threadContextHandoffService: ThreadContextHandoffService;
 let browserSelectionService: BrowserSelectionService;
 let contextReferenceGateway: ContextReferenceMcpGateway;
 let modelManagementService: ModelManagementService;
@@ -4600,6 +4608,17 @@ app
     multiAgentsService.start();
     app.once("will-quit", () => multiAgentsService.close());
     contextReferenceGateway = new ContextReferenceMcpGateway(composerReferenceService, multiAgentsService);
+    threadContextHandoffService = new ThreadContextHandoffService({
+      conversationStore,
+      resolveCurrentRunAttemptId,
+      scheduleProjectionUpdated: scheduleThreadRunProjectionUpdated,
+      emitThreadUpdated: (updated) => {
+        emitThreadEvent(updated.id, "thread.runtime_config_updated", "", "system", false, {
+          ...(updated.runtimeConfig ? { runtimeConfig: updated.runtimeConfig } : {}),
+          pendingContextHandoff: updated.pendingContextHandoff ?? null,
+        });
+      },
+    });
     modelManagementService = new ModelManagementService({
       listProviders: () => getModelSettingsSnapshot().providers,
       modelSource: id => isBuiltInCodexCatalogProvider(id) ? "codex_catalog" : id === "eco-coding-chatgpt" ? "chatgpt_catalog" : "provider",
@@ -8765,12 +8784,52 @@ async function registerIpcHandlers(): Promise<void> {
             !stored ||
             JSON.stringify(normalizeThreadRuntimeConfig(stored)) !==
               JSON.stringify(normalizeThreadRuntimeConfig(runtimeConfig));
+          const prevCodexAuthMode =
+            thread.coreKind === "codex" ? resolveCodexAuthMode(existing) : undefined;
+          const nextCodexAuthMode =
+            thread.coreKind === "codex" ? resolveCodexAuthMode(runtimeConfig) : undefined;
+          if (
+            !busyThread &&
+            thread.coreKind === "codex" &&
+            prevCodexAuthMode &&
+            nextCodexAuthMode &&
+            prevCodexAuthMode !== nextCodexAuthMode
+          ) {
+            const targetEndpoint = buildContextHandoffEndpoint({
+              coreKind: "codex",
+              runtimeConfig,
+            });
+            const selectedLocation = await threadWorktrees.resolve(threadId);
+            const currentStreamSeq = conversationStore.conversationV2().latestStreamSeq(threadId);
+            threadContextHandoffService.clearArmedHandoff(threadId);
+            const switchedThread = ensureThreadRuntimeConfig(
+              conversationStore.switchThreadHarness({
+                threadId,
+                target: targetEndpoint,
+                runtimeConfig,
+                currentCwd: selectedLocation.cwd,
+                currentStreamSeq,
+              }),
+            );
+            if (roleRoutes.length > 0 && (!existing || !isBusyMutableOnlyRuntimeConfigUpdate(existing, runtimeConfig))) {
+              noteSdkSessionRouteChange(threadId, roleRoutes);
+            }
+            if (configChanged) {
+              emitThreadEvent(threadId, "thread.runtime_config_updated", "", "system", false, {
+                runtimeConfig,
+              });
+            }
+            if (didSwitchToAllowAllBashReviewMode(existing?.bashReviewMode, runtimeConfig.bashReviewMode)) {
+              flushPendingBashApprovalsForAllowAllSwitch(threadId);
+            }
+            return { thread: switchedThread };
+          }
           conversationStore.saveThreadRuntimeConfig(threadId, runtimeConfig);
           if (roleRoutes.length > 0 && (!existing || !isBusyMutableOnlyRuntimeConfigUpdate(existing, runtimeConfig))) {
             noteSdkSessionRouteChange(threadId, roleRoutes);
           }
           const updatedThread = ensureThreadRuntimeConfig(conversationStore.getThread(threadId) ?? thread);
-          if (configChanged && existing) {
+          if (configChanged && existing && !updatedThread.pendingContextHandoff) {
             const availableMcpServerKeys = listEnabledGlobalMcpServerKeys(mcpStore.listServers());
             const driftKinds = diffPromptCacheRuntimeSignatures(
               resolvePromptCacheRuntimeSignature({
@@ -8801,6 +8860,172 @@ async function registerIpcHandlers(): Promise<void> {
           if (didSwitchToAllowAllBashReviewMode(existing?.bashReviewMode, runtimeConfig.bashReviewMode)) {
             flushPendingBashApprovalsForAllowAllSwitch(threadId);
           }
+          return { thread: updatedThread };
+        },
+      },
+    );
+  });
+
+  registerDesktopCommand(IPC_CHANNELS.threadSwitchHarness, async (payload: unknown) => {
+    if (!isRecord(payload)) {
+      throw new Error("Invalid Harness switch command envelope.");
+    }
+    const expectedHistoryRevision = payload.expectedHistoryRevision;
+    if (!Number.isInteger(expectedHistoryRevision) || (expectedHistoryRevision as number) < 0) {
+      throw new Error("Expected history revision is required.");
+    }
+    const coreKind = payload.coreKind;
+    if (coreKind !== "claude" && coreKind !== "codex" && coreKind !== "pi" && coreKind !== "acp") {
+      throw new Error(`Unsupported target Harness: ${String(coreKind)}`);
+    }
+    const acpAgentId =
+      payload.acpAgentId === "antigravity" || payload.acpAgentId === "cursor"
+        ? payload.acpAgentId
+        : undefined;
+    const request: ThreadHarnessSwitchRequest = {
+      principalId: readRequiredString(payload.principalId, "Principal id is required."),
+      clientCommandId: readRequiredString(payload.clientCommandId, "Client command id is required."),
+      threadId: readRequiredString(payload.threadId, "Thread id is required."),
+      coreKind,
+      ...(acpAgentId ? { acpAgentId } : {}),
+      runtimeConfig: parseThreadRuntimeConfigInput(payload.runtimeConfig),
+      expectedHistoryRevision: expectedHistoryRevision as number,
+    };
+    return executeRuntimeConfigMutationCommand(
+      {
+        principalId: request.principalId,
+        clientCommandId: request.clientCommandId,
+        conversationId: request.threadId,
+        expectedHistoryRevision: request.expectedHistoryRevision,
+        request: {
+          coreKind: request.coreKind,
+          ...(request.acpAgentId ? { acpAgentId: request.acpAgentId } : {}),
+          runtimeConfig: request.runtimeConfig,
+        },
+      },
+      {
+        v2: conversationStore.conversationV2(),
+        errorMessage,
+        execute: async () => {
+          const thread = conversationStore.getThread(request.threadId);
+          if (!thread) {
+            throw new Error("Thread was not found.");
+          }
+          if (
+            activeRunRuntimeState.hasRun(thread.id) ||
+            threadRunPreparations.has(thread.id) ||
+            thread.status === "running" ||
+            thread.status === "queued"
+          ) {
+            throw new Error("当前会话正在运行，请先停止后再切换 Harness。");
+          }
+          if (thread.status === "awaiting_plan" || Boolean(conversationStore.getPendingPlan(thread.id))) {
+            throw new Error("当前有待处理的计划，请先批准或拒绝后再切换 Harness。");
+          }
+          if (hasPendingBlockingClarificationForThread(thread.id)) {
+            throw new Error("当前有待回答的提问，请先处理后再切换 Harness。");
+          }
+          const settings = getModelSettingsSnapshot();
+          let incoming: ThreadRuntimeConfig = { ...request.runtimeConfig };
+          let targetAcpAgentId: AcpAgentId | undefined;
+          let targetAccountLabel: string | undefined;
+          let outgoingAccountLabel: string | undefined;
+
+          if (request.coreKind === "acp") {
+            const requestedAgyAccountId = incoming.antigravityAccountId?.trim();
+            targetAcpAgentId =
+              request.acpAgentId ?? (requestedAgyAccountId ? "antigravity" : "cursor");
+            if (targetAcpAgentId === "antigravity") {
+              if (!requestedAgyAccountId) {
+                throw new Error("切换至 Antigravity 需要选择已登录账号。");
+              }
+              if (incoming.sessionMode === "ask") {
+                throw new Error("Antigravity 不支持 Ask 模式。");
+              }
+              const generation = await antigravityAccounts.assertReady(requestedAgyAccountId);
+              if (generation) incoming.antigravityLoginGeneration = generation;
+              else delete incoming.antigravityLoginGeneration;
+              incoming = await resolvePersistedAntigravityRuntimeConfig({
+                accountId: requestedAgyAccountId,
+                incoming,
+                listModels: (accountId) => antigravityAccounts.listModels(accountId),
+              });
+              const accounts = await antigravityAccounts.list();
+              targetAccountLabel = accounts.find((acc) => acc.id === requestedAgyAccountId)?.name;
+              const prevExecuted = conversationStore.getThreadLastExecutedBinding(thread.id);
+              const outgoingAgyAccountId =
+                (prevExecuted?.acpAgentId === "antigravity" ? prevExecuted.accountId : undefined) ??
+                (thread.acpAgentId === "antigravity" ? thread.runtimeConfig?.antigravityAccountId : undefined);
+              if (outgoingAgyAccountId) {
+                outgoingAccountLabel = accounts.find((acc) => acc.id === outgoingAgyAccountId)?.name;
+              }
+            } else {
+              delete incoming.antigravityAccountId;
+              delete incoming.antigravityLoginGeneration;
+              delete incoming.antigravityModelId;
+              delete incoming.antigravityThinkingLevel;
+            }
+          } else {
+            if (thread.acpAgentId === "antigravity" && thread.runtimeConfig?.antigravityAccountId) {
+              const accounts = await antigravityAccounts.list();
+              outgoingAccountLabel = accounts.find(
+                (acc) => acc.id === thread.runtimeConfig?.antigravityAccountId,
+              )?.name;
+            }
+            if (request.coreKind === "codex" && !resolveCodexExecutable()) {
+              throw new Error("未检测到 Codex CLI，无法切换至 Codex。");
+            }
+          }
+
+          const workflow = workflowDefaultsForThreadHarness(settings, request.coreKind);
+          const cleaned = pruneThreadRuntimeConfigReferences(
+            settings,
+            incoming,
+            threadModelReferenceIsAvailable,
+            workflow,
+          );
+          const nextRuntimeConfig =
+            request.coreKind === "acp"
+              ? normalizeThreadRuntimeConfig(cleaned)
+              : materializeThreadRuntimeConfig(settings, cleaned);
+          if (request.coreKind !== "acp") {
+            assertThreadCodexLoginSubagents(request.coreKind, settings, nextRuntimeConfig);
+            const roleRoutes = roleRoutesForThreadConfig(settings, nextRuntimeConfig);
+            const resolved = resolveRuntimeConfigForThreadConfig(settings, nextRuntimeConfig, roleRoutes);
+            if (!resolved.ok) {
+              throw new Error(resolved.reason);
+            }
+          }
+
+          const selectedLocation = await threadWorktrees.resolve(thread.id);
+          const targetEndpoint = buildContextHandoffEndpoint({
+            coreKind: request.coreKind,
+            ...(targetAcpAgentId ? { acpAgentId: targetAcpAgentId } : {}),
+            runtimeConfig: nextRuntimeConfig,
+            ...(targetAccountLabel ? { accountLabel: targetAccountLabel } : {}),
+          });
+
+          // Dispose live idle runtimes of the outgoing Harness so processes do not stay pinned.
+          if (thread.coreKind === "acp" && (request.coreKind !== "acp" || thread.acpAgentId !== targetAcpAgentId || thread.runtimeConfig?.antigravityAccountId !== nextRuntimeConfig.antigravityAccountId)) {
+            disposeAcpThread(thread.id);
+          }
+          if (thread.coreKind === "pi" && request.coreKind !== "pi") {
+            await disposePiThreadSession(thread.id);
+          }
+
+          threadContextHandoffService.clearArmedHandoff(thread.id);
+          const currentStreamSeq = conversationStore.conversationV2().latestStreamSeq(thread.id);
+          const updatedThread = conversationStore.switchThreadHarness({
+            threadId: thread.id,
+            target: targetEndpoint,
+            runtimeConfig: nextRuntimeConfig,
+            currentCwd: selectedLocation.cwd,
+            currentStreamSeq,
+            ...(outgoingAccountLabel ? { outgoingAccountLabel } : {}),
+          });
+          emitThreadEvent(thread.id, "thread.runtime_config_updated", "", "system", false, {
+            runtimeConfig: nextRuntimeConfig,
+          });
           return { thread: updatedThread };
         },
       },
@@ -14348,6 +14573,8 @@ async function resetThreadRuntimeForWorkLocation(threadId: string): Promise<void
   disposeAcpThread(threadId);
   await disposePiThreadSession(threadId);
   conversationStore.resetThreadRuntimeForWorkLocation(threadId);
+  conversationStore.clearAllThreadHarnessBindings(threadId);
+  threadContextHandoffService?.clearArmedHandoff(threadId);
   pendingClaudeForksByThread.delete(threadId);
   resetSubagentContextWindows(threadId);
 }
@@ -16135,10 +16362,12 @@ async function startCodexThreadContinuation(
     throw new Error(runtime.reason);
   }
 
-  // Cold start has no Codex remote history — carry original task + follow-up into the first turn.
+  // Cold start has no Codex remote history — carry original task + follow-up into the first turn
+  // unless an explicit cross-Harness context handoff is armed for this turn.
+  const hasArmedHandoff = Boolean(threadContextHandoffService?.getArmedHandoff(thread.id));
   const runPrompt = input.codexEmptyInput
     ? ""
-    : strategy.kind === "cold_start"
+    : strategy.kind === "cold_start" && !hasArmedHandoff
       ? buildCodexThreadTurnPrompt(activeThread.prompt, prompt)
       : prompt;
 
@@ -16591,9 +16820,13 @@ async function startCodexThreadRun(
             });
           },
           run: async ({ routes }) => {
+            const armedCodexHandoff = threadContextHandoffService?.getArmedHandoff(input.thread.id);
             const createDriver = () =>
               createCodexRuntimeDriver(input.thread.id, mode, {
                 enableMidTurnPort: true,
+                ...(armedCodexHandoff
+                  ? { injectHistory: armedCodexHandoff.codexInjectOptions(mainPrompt) }
+                  : {}),
                 onTurnBound: ({ ecoThreadId, codexThreadId, turnId, client }) => {
                   codexTurnStarted = true;
                   if (!activeRunRuntimeState.bindCodexTurn(ecoThreadId, controller, turnId)) {
@@ -18472,10 +18705,35 @@ async function startPreparedThreadContinuation(
         }
       : resolvedTarget;
   input.preparationSignal?.throwIfAborted();
-  return threadRuntimeCoordinator.continue(thread.coreKind, {
-    ...input,
-    ...(currentTarget ? { rewindTarget: currentTarget } : {}),
-  });
+  let armedHandoff:
+    | import("./thread-context-handoff-service").PreparedContextHandoff
+    | undefined;
+  if (thread.pendingContextHandoff && !input.rewindTarget) {
+    const prep = await threadContextHandoffService.prepareForTurn({
+      thread,
+      cwd: selectedLocation.cwd,
+      prompt: input.prompt,
+      ...(input.v2AcceptedMessageIds?.length
+        ? { excludeMessageIds: input.v2AcceptedMessageIds }
+        : {}),
+      imageAttachmentCount: input.attachments?.length ?? 0,
+      inlineOnly: thread.coreKind !== "codex",
+    });
+    if (prep.kind === "ready") {
+      armedHandoff = prep.prepared;
+    }
+  } else {
+    threadContextHandoffService.clearArmedHandoff(thread.id);
+  }
+  try {
+    return await threadRuntimeCoordinator.continue(thread.coreKind, {
+      ...input,
+      ...(currentTarget ? { rewindTarget: currentTarget } : {}),
+    });
+  } catch (error) {
+    armedHandoff?.markFailed({ error });
+    throw error;
+  }
 }
 
 async function startClaudeThreadContinuation(
@@ -18550,13 +18808,15 @@ async function startClaudeThreadContinuation(
     : await listThreadActivityFromSdkSession(input.threadId);
   const sdkSession = conversationStore.getSdkSession(input.threadId);
   const { cwd, worktreePlan: existingWorktreePlan } = await resolveThreadWorktree(workspace, input.threadId);
+  const hasArmedHandoff = Boolean(threadContextHandoffService?.getArmedHandoff(input.threadId));
   const canResume = Boolean(
     rewindResume?.resumeSessionId || (sdkSession?.sessionId && existsSync(cwd) && path.resolve(sdkSession.cwd) === path.resolve(cwd)),
   );
   if (
     input.requireResumeForInterrupted &&
     (effectiveThread.status === "failed" || effectiveThread.status === "blocked") &&
-    !canResume
+    !canResume &&
+    !hasArmedHandoff
   ) {
     throw new Error("当前对话没有可恢复的 SDK 会话，无法自动处理排队的后续消息。");
   }
@@ -18592,7 +18852,7 @@ async function startClaudeThreadContinuation(
   });
 
   const agentPrompt =
-    continueAction.kind === "resume_sdk" || continueAction.kind === "resume_execution"
+    hasArmedHandoff || continueAction.kind === "resume_sdk" || continueAction.kind === "resume_execution"
       ? prompt
       : buildAgentPromptWithContext(effectiveThread.prompt, prompt, activityLines);
 
@@ -19972,6 +20232,24 @@ async function getThreadUserMessageEdit(
       },
     };
   }
+  const latestHandoffSeq = conversationStore.conversationV2().latestContextHandoffSeq(threadId);
+  if (latestHandoffSeq > 0) {
+    const v2Message = conversationStore.conversationV2().getMessage(threadId, activityLineId);
+    if (!v2Message || v2Message.createdSeq <= latestHandoffSeq) {
+      return {
+        threadId,
+        activityLineId,
+        text: record.text,
+        attachments: record.attachments,
+        historyRevision: historyRevision(),
+        capability: {
+          status: "unavailable",
+          reasonCode: "cross_harness_handoff",
+          reason: "该消息位于跨 Harness 接管分界线之前，不支持原地改写。",
+        },
+      };
+    }
+  }
   if (!thread.workspacePath || !existsSync(thread.workspacePath)) {
     return {
       threadId,
@@ -20050,7 +20328,7 @@ async function retryThreadFromFailedRequest(input: {
   if (!thread) {
     throw new Error("Thread was not found.");
   }
-  if (!supportsOneClickRequestRetry(thread.coreKind)) {
+  if (!supportsOneClickRequestRetry(thread.coreKind) && !thread.pendingContextHandoff) {
     throw new Error("当前 Harness 不支持一键重试失败请求。");
   }
   if (input.continueInterrupted && (thread.coreKind !== "codex" || !input.sourceAttemptId?.trim())) {
@@ -20059,7 +20337,7 @@ async function retryThreadFromFailedRequest(input: {
   const activityLineId = input.activityLineId?.trim() ?? "";
   const prompt = input.prompt.trim();
 
-  if (usesRewindOnRequestRetry(thread.coreKind)) {
+  if (usesRewindOnRequestRetry(thread.coreKind) && !thread.pendingContextHandoff) {
     if (!activityLineId) {
       throw new Error("找不到可重试的用户消息。");
     }
@@ -20899,18 +21177,47 @@ async function cleanupThreadExternalState(
   options?: ThreadDeleteOptions,
 ): Promise<void> {
   const thread = conversationStore.getThread(threadId);
+  const allBindings = conversationStore.listThreadHarnessBindings(threadId);
   const acpSessionId = acpSessionIdToDelete(conversationStore.getThreadCoreSession(threadId));
   disposeAcpThread(threadId);
+  const deletedAntigravitySessions = new Set<string>();
+  const deleteOneAntigravity = async (accountId: string, loginGeneration: string | undefined, sessionId: string) => {
+    const key = `${accountId}:${loginGeneration ?? ""}:${sessionId}`;
+    if (deletedAntigravitySessions.has(key)) return;
+    deletedAntigravitySessions.add(key);
+    await antigravityAccounts.deleteSession(accountId, loginGeneration, sessionId, {
+      allowRetiredGeneration: options?.allowRetiredAntigravityGeneration ?? true,
+    });
+  };
   if (acpSessionId && thread?.acpAgentId === "antigravity" && !options?.skipAntigravitySessionDelete) {
-    await antigravityAccounts.deleteSession(
+    await deleteOneAntigravity(
       thread.runtimeConfig?.antigravityAccountId ?? "",
       thread.runtimeConfig?.antigravityLoginGeneration,
       acpSessionId,
-      { allowRetiredGeneration: options?.allowRetiredAntigravityGeneration ?? true },
     );
+  }
+  if (!options?.skipAntigravitySessionDelete) {
+    for (const binding of allBindings) {
+      if (binding.coreKind === "acp" && binding.acpAgentId === "antigravity" && binding.externalSessionId) {
+        await deleteOneAntigravity(
+          binding.accountId ?? "",
+          binding.loginGeneration,
+          binding.externalSessionId,
+        );
+      }
+    }
   }
   await cleanupPendingClaudeFork(threadId);
   await deleteThreadSdkSession(threadId);
+  for (const binding of allBindings) {
+    if (binding.coreKind === "claude" && binding.externalSessionId && binding.externalSessionId !== thread?.sdkSessionId) {
+      try {
+        await deleteClaudeAgentSdkSession({ sessionId: binding.externalSessionId, dir: binding.cwd });
+      } catch (error) {
+        if (!isSdkSessionAlreadyMissing(error)) throw error;
+      }
+    }
+  }
   // Thread-scoped Hub descriptors live in that thread's own config, not in
   // `config.toml`, so revoking one never changes the shared runtime baseline.
   mcpHubGateway.revokeThread(threadId);
@@ -20926,17 +21233,29 @@ async function cleanupThreadExternalState(
   contextReferenceGateway.disposeThread(threadId);
   computerUseGateway.disposeThread(threadId);
   integratedWebSearchGateway.disposeThread(threadId);
+  threadContextHandoffService?.clearArmedHandoff(threadId);
   await imageDisplayStore?.deleteThreadArtifacts(threadId);
   ttsStore?.deleteThreadArtifacts(threadId);
-  if (acpSessionId && thread?.acpAgentId !== "antigravity" && !options?.skipCursorSessionDelete) {
+  const cursorSessionIds = new Set<string>();
+  if (acpSessionId && thread?.acpAgentId !== "antigravity") {
+    cursorSessionIds.add(acpSessionId);
+  }
+  for (const binding of allBindings) {
+    if (binding.coreKind === "acp" && binding.acpAgentId !== "antigravity" && binding.externalSessionId) {
+      cursorSessionIds.add(binding.externalSessionId);
+    }
+  }
+  if (cursorSessionIds.size > 0 && !options?.skipCursorSessionDelete) {
     const credential = cursorApiKeyStore.credentialForThread(threadId, false);
-    if (credential?.kind === "oauth" && credential.expiresAt <= Date.now()) {
-      await removeCursorAcpSessionDir(acpSessionId);
-    } else {
-      await deleteCursorAcpSession({
-        sessionId: acpSessionId,
-        env: { ...process.env, ...await cursorCredentialEnv(credential) },
-      });
+    for (const sessionId of cursorSessionIds) {
+      if (credential?.kind === "oauth" && credential.expiresAt <= Date.now()) {
+        await removeCursorAcpSessionDir(sessionId);
+      } else {
+        await deleteCursorAcpSession({
+          sessionId,
+          env: { ...process.env, ...(await cursorCredentialEnv(credential)) },
+        });
+      }
     }
   }
   if (!conversationStore.hasForkImageDependents(threadId))
@@ -23454,6 +23773,12 @@ function updateThread(threadId: string, patch: Pick<ThreadSummary, "message" | "
 
   const message = normalizeThreadMessage(patch.status, patch.message);
   conversationStore.updateThread(threadId, { ...patch, message });
+  if (patch.status === "completed" || patch.status === "awaiting_plan") {
+    const settledThread = conversationStore.getThread(threadId);
+    if (settledThread && !settledThread.pendingContextHandoff) {
+      threadContextHandoffService?.recordCompletedTurnBinding(settledThread);
+    }
+  }
   if (patch.status === "failed" || patch.status === "blocked" || patch.status === "idle") {
     conversationStore.failQueuedPlanExecution(threadId, message || "执行在启动前停止，来源计划仍待审批。");
     publishPlanExecutionChanges(threadId);
@@ -23498,6 +23823,12 @@ function patchThreadSummary(threadId: string, patch: Pick<ThreadSummary, "messag
 
   const message = normalizeThreadMessage(patch.status, patch.message);
   conversationStore.updateThread(threadId, { ...patch, message });
+  if (patch.status === "completed" || patch.status === "awaiting_plan") {
+    const settledThread = conversationStore.getThread(threadId);
+    if (settledThread && !settledThread.pendingContextHandoff) {
+      threadContextHandoffService?.recordCompletedTurnBinding(settledThread);
+    }
+  }
   if (patch.status === "failed" || patch.status === "blocked" || patch.status === "idle") {
     conversationStore.failQueuedPlanExecution(threadId, message || "执行在启动前停止，来源计划仍待审批。");
     publishPlanExecutionChanges(threadId);
@@ -23616,6 +23947,7 @@ interface EmitThreadEventExtras {
   subagentSessions?: ThreadLiveEvent["subagentSessions"];
   apiError?: ThreadLiveEvent["apiError"];
   runtimeConfig?: ThreadRuntimeConfig;
+  pendingContextHandoff?: ThreadLiveEvent["pendingContextHandoff"];
   externalSessionId?: string;
   tool?: ThreadRunToolMetadata;
   metadata?: Record<string, unknown>;
@@ -24009,6 +24341,9 @@ function emitThreadEvent(
   }
   if (extras?.runtimeConfig) {
     payload.runtimeConfig = extras.runtimeConfig;
+  }
+  if (extras?.pendingContextHandoff !== undefined) {
+    payload.pendingContextHandoff = extras.pendingContextHandoff;
   }
   if (extras?.externalSessionId) {
     payload.externalSessionId = extras.externalSessionId;
@@ -24754,11 +25089,16 @@ async function resolveAcpPromptForRuntime(input: {
     return { prompt: "/compact" };
   }
   const thread = conversationStore.getThread(input.threadId);
-  const [prompt, attachments] = await Promise.all([
+  const [resolvedPrompt, attachments] = await Promise.all([
     composerReferenceService.resolvePrompt(input.threadId, withThreadWorkLocationPrompt(thread, input.prompt)),
     loadPromptAttachmentsForRuntime(input.attachments),
   ]);
   input.signal?.throwIfAborted();
+  const armedHandoff = threadContextHandoffService?.getArmedHandoff(input.threadId);
+  const prompt = armedHandoff ? armedHandoff.inlinePrompt(resolvedPrompt) : resolvedPrompt;
+  if (armedHandoff) {
+    armedHandoff.markDelivered({ mode: "inline_prompt" });
+  }
   return definedProps({ prompt, attachments });
 }
 
@@ -24787,10 +25127,18 @@ async function resolvePromptImagesForMainContext(input: {
   const resolveReferences = (prompt: string) => composerReferenceService.resolvePrompt(input.threadId, prompt);
   const answerPrompt = await resolveCodexAsyncAnswerPrompt(input.prompt, resolveReferences, withWorkLocation, attachments);
   if (answerPrompt !== undefined) return answerPrompt;
-  return buildPromptWithImageReferences({
+  const built = buildPromptWithImageReferences({
     prompt: await resolveReferences(withWorkLocation(input.prompt)),
     ...(attachments ? { attachments } : {}),
   });
+  const armedHandoff =
+    thread?.coreKind !== "codex" ? threadContextHandoffService?.getArmedHandoff(input.threadId) : undefined;
+  if (armedHandoff) {
+    const withHandoff = armedHandoff.inlinePrompt(built);
+    armedHandoff.markDelivered({ mode: "inline_prompt" });
+    return withHandoff;
+  }
+  return built;
 }
 
 async function handleThreadAskUserQuestion(

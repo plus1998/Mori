@@ -138,6 +138,12 @@ export function joinWorkspacePath(...parts: string[]): string {
 }
 
 export function ancestorDirectories(workspacePath: string, filePath: string): string[] {
+  if (/^(?:[A-Za-z]:|\\\\)/.test(workspacePath) && workspacePath.includes("\\")) {
+    const root = workspacePath.replace(/[\\/]+$/, "");
+    const segments = filePath.slice(root.length).split(/[\\/]+/).filter(Boolean);
+    segments.pop();
+    return segments.map((_, index) => `${root}\\${segments.slice(0, index + 1).join("\\")}`);
+  }
   const root = workspacePath.replace(/[\\/]+$/, "") || (workspacePath.startsWith("/") ? "/" : "");
   const relative = filePath.slice(root.length).replace(/^[/\\]+/, "");
   const segments = relative.split(/[\\/]+/).filter(Boolean);

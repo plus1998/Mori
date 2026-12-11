@@ -239,6 +239,7 @@ export const IPC_CHANNELS = {
   subagentOrchestrationDelete: "subagent-orchestration:delete",
   threadStart: "thread:start",
   threadUpdateRuntimeConfig: "thread:update-runtime-config",
+  threadSwitchHarness: "thread:switch-harness",
   composerReferencesSearch: "composer-references:search",
   threadList: "thread:list",
   threadListInitial: "thread:list-initial",
@@ -2411,6 +2412,8 @@ export interface ThreadSummary {
   externalSessionId?: string;
   /** Per-thread orchestration, subagent switches, and session mode (snapshotted at start). */
   runtimeConfig?: ThreadRuntimeConfig;
+  /** Set when the user switched Harness/account on an existing thread and the next turn will hand off context. */
+  pendingContextHandoff?: import("./thread-context-handoff").PendingContextHandoffSummary;
   /**
    * When true, queued follow-ups are not auto-drained / mid-turn steered until the user resumes.
    * Set by the user or automatically when the thread enters failed/blocked.
@@ -2519,6 +2522,7 @@ export type ThreadUserMessageEditReasonCode =
   | "thread_not_found"
   | "thread_running"
   | "unsupported_core"
+  | "cross_harness_handoff"
   | "missing_upstream_mapping"
   | "missing_durable_attachment"
   | "workspace_unavailable"
@@ -3346,6 +3350,10 @@ export interface ThreadLiveEvent {
   subagentSessions?: ThreadSubagentSessionTiming[];
   apiError?: ThreadApiErrorInfo;
   runtimeConfig?: ThreadRuntimeConfig;
+  /**
+   * Present when a thread's pending cross-Harness context handoff changes (`null` clears it).
+   */
+  pendingContextHandoff?: import("./thread-context-handoff").PendingContextHandoffSummary | null;
   /**
    * Content digest of global model + workflow settings (see settings:digest).
    * Present on `settings.updated` so clients can skip a full pull when unchanged.

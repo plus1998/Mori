@@ -67,8 +67,8 @@ export function createFeedSectionKeySelector() {
 }
 
 function sectionEstimateKey(section: ThreadRunTurnFeedSection): string {
-  if (section.kind === "active-tail") {
-    return "active-tail";
+  if (section.kind === "active-tail" || section.kind === "pending-handoff") {
+    return section.kind;
   }
   if (section.kind !== "turn") {
     return "entry";
@@ -80,7 +80,7 @@ function staticEstimateSectionSize(section: ThreadRunTurnFeedSection): number {
   if (section.kind === "turn") {
     return ESTIMATE_TURN_PX + Math.min(section.processEntries.length, 8) * ESTIMATE_TOOL_ENTRY_PX;
   }
-  if (section.kind === "active-tail") {
+  if (section.kind === "active-tail" || section.kind === "pending-handoff") {
     return ESTIMATE_ACTIVE_TAIL_PX;
   }
   return ESTIMATE_ENTRY_PX;
@@ -197,7 +197,7 @@ function sectionContainsUserAnchor(section: ThreadRunTurnFeedSection, anchorId: 
     }
     return section.entry.key === anchorId || section.key === `standalone:${anchorId}`;
   }
-  if (section.kind === "active-tail") {
+  if (section.kind === "active-tail" || section.kind === "pending-handoff") {
     return false;
   }
   if (section.finalEntry?.kind === "timeline" && section.finalEntry.item.id === anchorId) {

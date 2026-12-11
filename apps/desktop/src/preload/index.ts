@@ -1,4 +1,8 @@
 import type { ConversationFeedWindow, ConversationFeedWindowRequest } from "../shared/conversation-feed-window";
+import type {
+  ThreadHarnessSwitchRequest,
+  ThreadHarnessSwitchResult,
+} from "../shared/thread-context-handoff";
 import type { VisionModelTestRequest, VisionModelTestResult } from "../shared/vision-model-test";
 import type { ImageLibraryQuery, ImageLibraryPage, LibraryImage, ImageLibraryReadResult, ImageLibraryBatchResult } from "../shared/image-library";
 import type { KeyboardShortcutsSnapshot, ShortcutBindings } from "../shared/keyboard-shortcuts";
@@ -1287,6 +1291,9 @@ const api = {
   },
   updateThreadRuntimeConfig(request: ThreadUpdateRuntimeConfigRequest): Promise<{ thread: ThreadSummary }> {
     return ipcRenderer.invoke(IPC_CHANNELS.threadUpdateRuntimeConfig, request);
+  },
+  switchThreadHarness(request: ThreadHarnessSwitchRequest): Promise<ThreadHarnessSwitchResult> {
+    return ipcRenderer.invoke(IPC_CHANNELS.threadSwitchHarness, request);
   },
   getRoutePricing(routes?: RuntimeRoleRouteConfig[]): Promise<RoutePricingHint[]> {
     return ipcRenderer.invoke(IPC_CHANNELS.billingRoutePricing, routes);

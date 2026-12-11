@@ -2662,6 +2662,12 @@ function App() {
   const [fileTarget, setFileTarget] = useState<
     (WorkspaceFileReference & { requestId: number }) | undefined
   >();
+  const [fileBrowserTarget, setFileBrowserTarget] = useState<{
+    scopeId: string;
+    workspacePath: string;
+    path: string;
+    requestId: number;
+  }>();
   liveTaskPanelUiRef.current = captureTaskPanelSessionUiState({
     open: taskDrawerOpen && !taskPanelExiting && !taskPanelClosingRef.current,
     activeTab: taskPanelActiveTab,
@@ -3175,6 +3181,23 @@ function App() {
             attachments: fromPromptImageAttachments(event.composerRestore.attachments ?? []),
           });
         }
+      }
+
+      if (event.pendingContextHandoff !== undefined) {
+        const nextPending = event.pendingContextHandoff ?? undefined;
+        setThreads((current) =>
+          current.map((thread) => {
+            if (thread.id !== event.threadId) {
+              return thread;
+            }
+            if (!nextPending) {
+              if (!thread.pendingContextHandoff) return thread;
+              const { pendingContextHandoff: _cleared, ...rest } = thread;
+              return rest;
+            }
+            return { ...thread, pendingContextHandoff: nextPending };
+          }),
+        );
       }
 
       if (event.threadPrompt !== undefined) {
@@ -6499,7 +6522,9 @@ function App() {
       ? resolvePromptCacheOrchestrationLabel(settings, composerRuntimeConfig)
       : undefined;
   const composerPromptCacheHint =
-    promptCacheTipPreferences.enabled && composerPromptCacheDrift
+    !activeThread?.pendingContextHandoff &&
+    promptCacheTipPreferences.enabled &&
+    composerPromptCacheDrift
       ? formatPromptCacheConfigDriftHint(
           composerPromptCacheDrift,
           composerPromptCacheOrchestrationLabel
@@ -6508,7 +6533,8 @@ function App() {
         )
       : null;
   const threadIdleCacheWarningEligible = Boolean(
-    promptCacheTipPreferences.enabled &&
+    !activeThread?.pendingContextHandoff &&
+      promptCacheTipPreferences.enabled &&
       activeThread &&
       runProjection?.timeline.length &&
       isContinuableThreadStatus(activeThread.status),
@@ -7102,6 +7128,7 @@ function App() {
     setBrowserSplitBusy(false);
     setSelectedSubagentAgentId(restored.selectedSubagentAgentId);
     setTaskPanelFullscreen(restored.open && restored.fullscreen);
+    setFileBrowserTarget(undefined);
 
     if (restored.fileTarget?.path) {
       fileReferenceRequestIdRef.current += 1;
@@ -8412,6 +8439,14 @@ function App() {
     (composerCoreKind === "codex" || composerCoreKind === "pi") &&
     !planActionBusy;
   const canEditComposerModel = canEditComposerConfig || canEditPendingPlanModel;
+  const canSwitchActiveThreadHarness = Boolean(
+    activeThread &&
+      canEditComposerConfig &&
+      !isStarting &&
+      !isSavingSettings &&
+      activeThread.status !== "awaiting_plan" &&
+      !activeThread.cancelling,
+  );
   const canEditBashReviewMode = Boolean(composerRuntimeConfig);
   // Route settings remain viewable for every thread state, including an active run;
   // canEditComposerConfig continues to gate every route mutation handler/control.
@@ -11484,6 +11519,23 @@ function App() {
     [showAppMessageError],
   );
 
+  const selectTaskPanelFiles = () => {
+    setOpenTaskPanelTabIds((current) => addOpenTaskPanelTab(current, TASK_PANEL_FILES_TAB_ID));
+    setTaskPanelActiveTab(TASK_PANEL_FILES_TAB_ID);
+    setSelectedSubagentAgentId(undefined);
+  };
+
+  const openReviewFile = (path: string) => {
+    if (!reviewDiff?.workspacePath) return;
+    setFileBrowserTarget({
+      scopeId: browserScopeId,
+      workspacePath: reviewDiff.workspacePath,
+      path,
+      requestId: ++fileReferenceRequestIdRef.current,
+    });
+    selectTaskPanelFiles();
+  };
+
   const openTaskPanelHomeTool = useCallback(
     async (sourceTabId: string, tool: TaskPanelHomeTool) => {
       const eco = window.eco;
@@ -11696,6 +11748,97 @@ function App() {
       return result.thread;
     } catch (caught) {
       if (options?.throwOnError) throw caught;
+      setError(errorMessage(caught));
+      return false;
+    } finally {
+      setIsSavingSettings(false);
+    }
+  }
+
+  function buildTargetHarnessRuntimeConfig(
+    targetCoreKind: CoreKind,
+    targetAcpAgentId?: AcpAgentId,
+    overrides?: Partial<ThreadRuntimeConfig>,
+  ): ThreadRuntimeConfig {
+    const existing = activeThread?.runtimeConfig ?? composerRuntimeConfig;
+    const preservedSessionMode =
+      targetCoreKind === "acp" && targetAcpAgentId === "antigravity" && existing?.sessionMode === "ask"
+        ? "agent"
+        : existing?.sessionMode ?? "agent";
+    const preservedBashReviewMode =
+      existing?.bashReviewMode ?? normalizeBashReviewMode(workflowSettings.defaultBashReviewMode);
+    if (targetCoreKind === "acp") {
+      const baseAcp = buildAcpThreadRuntimeConfig({
+        sessionMode: preservedSessionMode,
+        bashReviewMode: preservedBashReviewMode,
+        ...(existing?.mcpServersEnabled ? { mcpServersEnabled: existing.mcpServersEnabled } : {}),
+        ...(existing?.integrationsEnabled ? { integrationsEnabled: existing.integrationsEnabled } : {}),
+        ...(existing?.auxiliaryModel ? { auxiliaryModel: existing.auxiliaryModel } : {}),
+        ...(existing?.approvalModel ? { approvalModel: existing.approvalModel } : {}),
+        ...(existing?.visionModel ? { visionModel: existing.visionModel } : {}),
+        ...(targetAcpAgentId === "cursor" && draftCursorModelId ? { cursorModelId: draftCursorModelId } : {}),
+      });
+      return { ...baseAcp, ...overrides };
+    }
+    const targetSelection =
+      (projectModelSettings
+        ? resolveHarnessOrchestrationSelection(targetCoreKind, settings, projectModelSettings)
+        : undefined) ??
+      globalSelectionForHarness(workflowSettings, targetCoreKind) ??
+      emptyOrchestrationSelection();
+    const baseConfig = buildThreadRuntimeConfigFromDefaults({
+      settings,
+      workflowDefaults: {
+        ...workflowSettings,
+        sessionMode: preservedSessionMode,
+        defaultBashReviewMode: preservedBashReviewMode,
+        ...(existing?.mcpServersEnabled ? { mcpServersEnabled: existing.mcpServersEnabled } : {}),
+        ...(existing?.integrationsEnabled ? { integrationsEnabled: existing.integrationsEnabled } : {}),
+      },
+      orchestrationSelection: targetSelection,
+      mcpServers: mcpSettings.servers,
+    });
+    return {
+      ...baseConfig,
+      ...(existing?.skillsEnabled !== undefined ? { skillsEnabled: existing.skillsEnabled } : {}),
+      ...overrides,
+    };
+  }
+
+  async function switchActiveThreadHarness(input: {
+    coreKind: CoreKind;
+    acpAgentId?: AcpAgentId;
+    runtimeConfig?: ThreadRuntimeConfig;
+    throwOnError?: boolean;
+  }): Promise<ThreadSummary | boolean> {
+    if (!activeThread || !window.eco?.switchThreadHarness) {
+      return false;
+    }
+    if (!canSwitchActiveThreadHarness) {
+      return false;
+    }
+    setIsSavingSettings(true);
+    setError(undefined);
+    try {
+      const nextConfig =
+        input.runtimeConfig ??
+        buildTargetHarnessRuntimeConfig(input.coreKind, input.acpAgentId);
+      const result = await window.eco.switchThreadHarness(
+        await buildV2CommandEnvelope(activeThread.id, "switch-harness", {
+          coreKind: input.coreKind,
+          ...(input.acpAgentId ? { acpAgentId: input.acpAgentId } : {}),
+          runtimeConfig: nextConfig,
+        }),
+      );
+      setThreads((current) =>
+        current.map((thread) => (thread.id === result.thread.id ? result.thread : thread)),
+      );
+      if (result.thread.runtimeConfig) {
+        setComposerRuntimeConfig(result.thread.runtimeConfig);
+      }
+      return result.thread;
+    } catch (caught) {
+      if (input.throwOnError) throw caught;
       setError(errorMessage(caught));
       return false;
     } finally {
@@ -12354,7 +12497,7 @@ function App() {
     const cachedAvailability = coreAvailability ?? coreAvailabilityProbe.current.cached?.snapshot;
     const antigravityAlreadyAvailable = cachedAvailability?.antigravity?.available === true;
     const cachedAccount = pickConnected(antigravityAccounts);
-    const switchedOptimistically = !asDefault && antigravityAlreadyAvailable && Boolean(cachedAccount);
+    const switchedOptimistically = !asDefault && !activeThread && antigravityAlreadyAvailable && Boolean(cachedAccount);
     if (switchedOptimistically && cachedAccount) {
       setDraftAntigravityAccountId(cachedAccount.id);
       setNewThreadCoreKind("acp");
@@ -12379,6 +12522,14 @@ function App() {
       }
       if (asDefault) {
         await saveDefaultCoreKind("acp", "antigravity", account.id);
+      } else if (activeThread) {
+        await switchActiveThreadHarness({
+          coreKind: "acp",
+          acpAgentId: "antigravity",
+          runtimeConfig: buildTargetHarnessRuntimeConfig("acp", "antigravity", {
+            antigravityAccountId: account.id,
+          }),
+        });
       } else if (!switchedOptimistically || account.id !== cachedAccount?.id) {
         setDraftAntigravityAccountId(account.id);
         setNewThreadCoreKind("acp");
@@ -13895,6 +14046,7 @@ function App() {
             reviewDiscardBusy={reviewDiscardBusy}
             onDiscardReviewPath={discardReviewPath}
             onDeleteReviewPath={deleteReviewPath}
+            onOpenReviewFile={openReviewFile}
             onOpenReviewContainingFolder={openReviewContainingFolder}
             onSelectAgent={(agentId) => {
               setTaskPanelActiveTab(agentId);
@@ -13923,11 +14075,8 @@ function App() {
             workspacePath={currentProjectPath ?? ""}
             {...(activeThread ? { threadId: activeThread.id } : {})}
             {...(fileTarget && { fileTarget })}
-            onSelectFiles={() => {
-              setOpenTaskPanelTabIds((current) => addOpenTaskPanelTab(current, TASK_PANEL_FILES_TAB_ID));
-              setTaskPanelActiveTab(TASK_PANEL_FILES_TAB_ID);
-              setSelectedSubagentAgentId(undefined);
-            }}
+            {...(fileBrowserTarget?.scopeId === browserScopeId && { fileBrowserTarget })}
+            onSelectFiles={selectTaskPanelFiles}
             onSelectFileViewer={() => {
               setOpenTaskPanelTabIds((current) =>
                 addOpenTaskPanelTab(current, TASK_PANEL_FILE_VIEWER_TAB_ID),
@@ -14392,8 +14541,22 @@ function App() {
         openRequest={modelPickerOpenRequest}
         accounts={antigravityAccounts.map(account => ({ id: account.id, name: account.name, enabled: account.connected }))}
         selectedAccountId={composerAntigravityAccountId}
-        accountReadOnly={Boolean(activeThread) || isStarting}
-        onAccountChange={setDraftAntigravityAccountId}
+        accountReadOnly={Boolean(activeThread) ? !canSwitchActiveThreadHarness : isStarting}
+        onAccountChange={(nextAccountId) => {
+          if (activeThread) {
+            if (nextAccountId && nextAccountId !== composerAntigravityAccountId) {
+              void switchActiveThreadHarness({
+                coreKind: "acp",
+                acpAgentId: "antigravity",
+                runtimeConfig: buildTargetHarnessRuntimeConfig("acp", "antigravity", {
+                  antigravityAccountId: nextAccountId,
+                }),
+              });
+            }
+            return;
+          }
+          setDraftAntigravityAccountId(nextAccountId);
+        }}
         onOpen={() => {
           void window.eco?.listAntigravityAccounts().then(setAntigravityAccounts).catch(caught => setError(errorMessage(caught)));
         }}
@@ -14467,7 +14630,9 @@ function App() {
 
       {composerEditorNotice && <p className="composer-image-notice" role="status">{composerEditorNotice}</p>}
       <div className="composer-feed-notices">
-        {composerPromptCacheHint ? <FeedStatusDivider message={composerPromptCacheHint} /> : null}
+        {!activeThread?.pendingContextHandoff && composerPromptCacheHint ? (
+          <FeedStatusDivider message={composerPromptCacheHint} />
+        ) : null}
         {composerRuntimeConfig ? (
           <FullAccessNotice
             bashReviewMode={composerRuntimeConfig.bashReviewMode}
@@ -15142,7 +15307,7 @@ function App() {
       }
 
       if (provider === "codex") {
-        if (thread) {
+        if (thread && thread.coreKind === "codex" && isCodexAuthThread(thread)) {
           const config = thread.runtimeConfig;
           const snapshot = config?.resolvedOrchestrationSnapshot;
           const selection = config?.orchestrationSelection ?? snapshot?.selection;
@@ -15258,6 +15423,17 @@ function App() {
           routes: runtimeRoleRoutesFromOrchestrationSnapshot(snapshot, nextConfig.mainAgentModelOverride),
           isCodexLoginProvider: (providerId) => isCodexLoginProvider(providerId, settings.providers),
         });
+        if (thread) {
+          const saved = await switchActiveThreadHarness({
+            coreKind: "codex",
+            runtimeConfig: nextConfig,
+            throwOnError: true,
+          });
+          if (typeof saved === "boolean" || saved.coreKind !== "codex") {
+            throw new Error(t("codexSwitch.failed"));
+          }
+          return;
+        }
         if (composerCoreKind !== "codex") {
           pendingDraftRuntimeConfigRef.current = {
             scope: JSON.stringify([currentProjectPath, "codex"]),
@@ -15277,6 +15453,20 @@ function App() {
           const accounts = await window.eco.listAntigravityAccounts();
           setAntigravityAccounts(accounts);
         }
+        if (thread) {
+          const saved = await switchActiveThreadHarness({
+            coreKind: "acp",
+            acpAgentId: "antigravity",
+            runtimeConfig: buildTargetHarnessRuntimeConfig("acp", "antigravity", {
+              antigravityAccountId: accountId,
+            }),
+            throwOnError: true,
+          });
+          if (typeof saved === "boolean" || saved.acpAgentId !== "antigravity") {
+            throw new Error(t("codexSwitch.failed"));
+          }
+          return;
+        }
         setDraftAntigravityAccountId(accountId);
         setNewThreadCoreKind("acp");
         return;
@@ -15288,6 +15478,21 @@ function App() {
         setCursorApiKeys(keys);
       }
       if (thread) {
+        if (thread.coreKind !== "acp" || thread.acpAgentId === "antigravity") {
+          const saved = await switchActiveThreadHarness({
+            coreKind: "acp",
+            acpAgentId: "cursor",
+            runtimeConfig: buildTargetHarnessRuntimeConfig("acp", "cursor", {
+              cursorAccountId: accountId,
+            }),
+            throwOnError: true,
+          });
+          if (typeof saved === "boolean" || saved.coreKind !== "acp" || saved.acpAgentId === "antigravity") {
+            throw new Error(t("codexSwitch.failed"));
+          }
+          refreshCursorModels(accountId, thread.id);
+          return;
+        }
         const { cursorAccountId: _previous, ...base } = thread.runtimeConfig ?? buildAcpThreadRuntimeConfig();
         const saved = await persistComposerRuntimeConfig(
           { ...base, cursorAccountId: accountId },
@@ -15375,8 +15580,8 @@ function App() {
         <div className="codex-sidebar-body-drag">
           <SidebarCoreSelector
             coreKind={activeThread ? activeThread.coreKind : newThreadCoreKind}
-            locked={Boolean(activeThread)}
-            busy={isStarting}
+            locked={Boolean(activeThread) && !canSwitchActiveThreadHarness}
+            busy={isStarting || isSavingSettings}
             codexAvailable={coreAvailability?.codex.available !== false}
             {...(coreAvailability?.codex.reason && {
               codexUnavailableReason: coreAvailability.codex.reason,
@@ -15401,6 +15606,20 @@ function App() {
             attentionDismissalError={sidebarAttentionDismissals.error}
             onChange={(coreKind) => {
               antigravitySwitchRequestRef.current += 1;
+              if (activeThread) {
+                const targetAcpAgentId = coreKind === "acp" ? "cursor" : undefined;
+                if (
+                  activeThread.coreKind === coreKind &&
+                  (coreKind !== "acp" || activeThread.acpAgentId === "cursor")
+                ) {
+                  return;
+                }
+                void switchActiveThreadHarness({
+                  coreKind,
+                  ...(targetAcpAgentId ? { acpAgentId: targetAcpAgentId } : {}),
+                });
+                return;
+              }
               setDraftAntigravityAccountId(undefined);
               if (coreKind === "acp") {
                 setNewThreadCoreKind("acp");

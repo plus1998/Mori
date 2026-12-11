@@ -175,9 +175,10 @@ describe("resolveQuotaPoolSwitchPolicy", () => {
     });
   });
 
-  test("existing Codex Login thread allows switching only Codex accounts", () => {
+  test("existing Codex Login thread allows switching Codex accounts and handing off to other available harnesses", () => {
     const thread = {
       coreKind: "codex",
+      status: "idle",
       runtimeConfig: {
         orchestrationSelection: {
           mainModel: { providerId: "openai", modelId: "gpt-5", accountId: "codex-a" },
@@ -185,20 +186,21 @@ describe("resolveQuotaPoolSwitchPolicy", () => {
           subagents: { mode: "none" },
         },
       },
-    } as Pick<ThreadSummary, "coreKind" | "acpAgentId" | "runtimeConfig">;
+    } as Pick<ThreadSummary, "coreKind" | "acpAgentId" | "runtimeConfig" | "status">;
 
     const policy = resolveQuotaPoolSwitchPolicy(baseInput({ activeThread: thread }));
     expect(policy.initialTab).toBe("codex");
-    expect(policy.canSwitchHarness).toBe(false);
+    expect(policy.canSwitchHarness).toBe(true);
     expect(policy.currentAccountByTab.codex).toBe("codex-a");
     expect(policy.blockedByTab.codex).toBeUndefined();
-    expect(policy.blockedByTab.antigravity).toEqual({ kind: "differentHarness", currentHarnessLabel: "Codex" });
-    expect(policy.blockedByTab.cursor).toEqual({ kind: "differentHarness", currentHarnessLabel: "Codex" });
+    expect(policy.blockedByTab.antigravity).toBeUndefined();
+    expect(policy.blockedByTab.cursor).toBeUndefined();
   });
 
-  test("existing Codex thread using custom provider blocks Codex Login switch", () => {
+  test("existing Codex thread using custom provider allows handing off to Codex Login and other harnesses when idle", () => {
     const thread = {
       coreKind: "codex",
+      status: "idle",
       runtimeConfig: {
         orchestrationSelection: {
           mainModel: { providerId: "custom-provider", modelId: "foo" },
@@ -206,42 +208,49 @@ describe("resolveQuotaPoolSwitchPolicy", () => {
           subagents: { mode: "none" },
         },
       },
-    } as Pick<ThreadSummary, "coreKind" | "acpAgentId" | "runtimeConfig">;
+    } as Pick<ThreadSummary, "coreKind" | "acpAgentId" | "runtimeConfig" | "status">;
 
     const policy = resolveQuotaPoolSwitchPolicy(baseInput({ activeThread: thread }));
-    expect(policy.blockedByTab.codex).toEqual({ kind: "codexNonLoginThread" });
-    expect(policy.blockedByTab.antigravity).toEqual({ kind: "differentHarness", currentHarnessLabel: "Codex" });
-    expect(policy.blockedByTab.cursor).toEqual({ kind: "differentHarness", currentHarnessLabel: "Codex" });
+    expect(policy.blockedByTab.codex).toBeUndefined();
+    expect(policy.blockedByTab.antigravity).toBeUndefined();
+    expect(policy.blockedByTab.cursor).toBeUndefined();
+
+    const busyPolicy = resolveQuotaPoolSwitchPolicy(
+      baseInput({ activeThread: thread, canEditComposerConfig: false }),
+    );
+    expect(busyPolicy.blockedByTab.codex).toEqual({ kind: "conversationBusy" });
   });
 
-  test("existing Cursor thread allows switching only Cursor accounts", () => {
+  test("existing Cursor thread allows switching Cursor accounts and handing off to other available harnesses", () => {
     const thread = {
       coreKind: "acp",
       acpAgentId: "cursor",
+      status: "idle",
       runtimeConfig: {
         cursorAccountId: "cur-a",
       },
-    } as Pick<ThreadSummary, "coreKind" | "acpAgentId" | "runtimeConfig">;
+    } as Pick<ThreadSummary, "coreKind" | "acpAgentId" | "runtimeConfig" | "status">;
 
     const policy = resolveQuotaPoolSwitchPolicy(
       baseInput({ activeThread: thread, composerCoreKind: "acp", composerCursorAccountId: "cur-a" }),
     );
     expect(policy.initialTab).toBe("cursor");
-    expect(policy.canSwitchHarness).toBe(false);
+    expect(policy.canSwitchHarness).toBe(true);
     expect(policy.currentAccountByTab.cursor).toBe("cur-a");
     expect(policy.blockedByTab.cursor).toBeUndefined();
-    expect(policy.blockedByTab.codex).toEqual({ kind: "differentHarness", currentHarnessLabel: "Cursor" });
-    expect(policy.blockedByTab.antigravity).toEqual({ kind: "differentHarness", currentHarnessLabel: "Cursor" });
+    expect(policy.blockedByTab.codex).toBeUndefined();
+    expect(policy.blockedByTab.antigravity).toBeUndefined();
   });
 
-  test("existing Antigravity thread honestly reports account binding while preserving currentAccountId", () => {
+  test("existing idle Antigravity thread allows switching Antigravity accounts via context handoff and preserves currentAccountId", () => {
     const thread = {
       coreKind: "acp",
       acpAgentId: "antigravity",
+      status: "idle",
       runtimeConfig: {
         antigravityAccountId: "agy-a",
       },
-    } as Pick<ThreadSummary, "coreKind" | "acpAgentId" | "runtimeConfig">;
+    } as Pick<ThreadSummary, "coreKind" | "acpAgentId" | "runtimeConfig" | "status">;
 
     const policy = resolveQuotaPoolSwitchPolicy(
       baseInput({
@@ -252,32 +261,36 @@ describe("resolveQuotaPoolSwitchPolicy", () => {
       }),
     );
     expect(policy.initialTab).toBe("antigravity");
-    expect(policy.canSwitchHarness).toBe(false);
+    expect(policy.canSwitchHarness).toBe(true);
     expect(policy.currentAccountByTab.antigravity).toBe("agy-a");
-    expect(policy.blockedByTab.antigravity).toEqual({ kind: "antigravityExistingThread" });
-    expect(policy.blockedByTab.codex).toEqual({ kind: "differentHarness", currentHarnessLabel: "Antigravity" });
-    expect(policy.blockedByTab.cursor).toEqual({ kind: "differentHarness", currentHarnessLabel: "Antigravity" });
+    expect(policy.blockedByTab.antigravity).toBeUndefined();
+    expect(policy.blockedByTab.codex).toBeUndefined();
+    expect(policy.blockedByTab.cursor).toBeUndefined();
   });
 
-  test("existing Claude thread and Mori view block switching across all tabs", () => {
+  test("existing idle Claude thread allows cross-harness takeover while busy thread and Mori view block switching", () => {
     const claudePolicy = resolveQuotaPoolSwitchPolicy(
       baseInput({
-        activeThread: { coreKind: "claude" } as Pick<ThreadSummary, "coreKind" | "acpAgentId" | "runtimeConfig">,
+        activeThread: { coreKind: "claude", status: "idle" } as Pick<ThreadSummary, "coreKind" | "acpAgentId" | "runtimeConfig" | "status">,
         composerCoreKind: "claude",
       }),
     );
-    expect(claudePolicy.blockedByTab.codex).toEqual({
-      kind: "unsupportedThreadHarness",
-      currentHarnessLabel: "Claude",
-    });
-    expect(claudePolicy.blockedByTab.antigravity).toEqual({
-      kind: "unsupportedThreadHarness",
-      currentHarnessLabel: "Claude",
-    });
-    expect(claudePolicy.blockedByTab.cursor).toEqual({
-      kind: "unsupportedThreadHarness",
-      currentHarnessLabel: "Claude",
-    });
+    expect(claudePolicy.canSwitchHarness).toBe(true);
+    expect(claudePolicy.blockedByTab.codex).toBeUndefined();
+    expect(claudePolicy.blockedByTab.antigravity).toBeUndefined();
+    expect(claudePolicy.blockedByTab.cursor).toBeUndefined();
+
+    const busyPolicy = resolveQuotaPoolSwitchPolicy(
+      baseInput({
+        activeThread: { coreKind: "claude", status: "running" } as Pick<ThreadSummary, "coreKind" | "acpAgentId" | "runtimeConfig" | "status">,
+        composerCoreKind: "claude",
+        canEditComposerConfig: false,
+      }),
+    );
+    expect(busyPolicy.canSwitchHarness).toBe(false);
+    expect(busyPolicy.blockedByTab.codex).toEqual({ kind: "conversationBusy" });
+    expect(busyPolicy.blockedByTab.antigravity).toEqual({ kind: "conversationBusy" });
+    expect(busyPolicy.blockedByTab.cursor).toEqual({ kind: "conversationBusy" });
 
     const moriPolicy = resolveQuotaPoolSwitchPolicy(baseInput({ moriOpen: true }));
     expect(moriPolicy.blockedByTab).toEqual({

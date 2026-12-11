@@ -58,7 +58,14 @@ import {
   isThreadFollowUpActivityMessage,
   isThreadFollowUpLiveEvent,
 } from "../shared/thread-follow-up-events";
-import { isContextCompactionEventType, parseThreadRunCodemodeMetadata, parseThreadRunImageGenerationMetadata, parseThreadRunImageViewMetadata } from "../shared/thread-run-events";
+import {
+  isContextCompactionEventType,
+  isContextHandoffEventType,
+  parseThreadRunCodemodeMetadata,
+  parseThreadRunImageGenerationMetadata,
+  parseThreadRunImageViewMetadata,
+} from "../shared/thread-run-events";
+import { parseContextHandoffDetailPayload } from "../shared/thread-context-handoff";
 import {
   formatThreadRunToolDetailLabel,
   parseThreadRunGrepToolTarget,
@@ -3685,6 +3692,17 @@ function buildProjectionItemDetailBlock(
 
   const phaseLabel = resolveProjectionPhaseLabel(item);
   if (phaseLabel) {
+    if (isContextHandoffEventType(item.eventType)) {
+      const handoff = parseContextHandoffDetailPayload(item.metadata?.handoff);
+      if (handoff) {
+        return {
+          kind: "context-handoff",
+          stage: item.eventType === "context.handoff.completed" ? "completed" : "failed",
+          label: phaseLabel,
+          handoff,
+        };
+      }
+    }
     if (isContextCompactionEventType(item.eventType)) {
       const timing = readContextCompactionTiming(item) ?? resolveContextCompactionTiming(item, []);
       return {
@@ -4206,6 +4224,12 @@ function resolveProjectionPhaseLabel(item: ThreadRunProjectionTimelineItem): str
   }
   if (item.eventType === "context.compaction.suspended") {
     return text || i18n.t("projection.compactionSuspended");
+  }
+  if (item.eventType === "context.handoff.completed") {
+    return text || i18n.t("projection.handoffCompleted");
+  }
+  if (item.eventType === "context.handoff.failed") {
+    return text || i18n.t("projection.handoffFailed");
   }
   if (item.eventType === "context.cache_config_drift") {
     return text || i18n.t("projection.configChanged");

@@ -98,6 +98,7 @@ export interface WorkspaceDiffPanelProps {
   onSelectItem: (selection: WorkspaceDiffSelection) => void;
   onDiscardPath?: (path: string) => void | Promise<void>;
   onDeletePath?: (path: string) => void | Promise<void>;
+  onOpenInFiles?: (absolutePath: string) => void;
   onOpenContainingFolder?: (absolutePath: string) => void | Promise<void>;
   onDiscardAll?: () => void | Promise<void>;
   onRefresh?: () => void | Promise<void>;
@@ -336,6 +337,7 @@ export function WorkspaceDiffPanel({
   onSelectItem,
   onDiscardPath,
   onDeletePath,
+  onOpenInFiles,
   onOpenContainingFolder,
   onDiscardAll,
   onRefresh,
@@ -419,6 +421,7 @@ export function WorkspaceDiffPanel({
                 {...(diff?.workspacePath && { workspacePath: diff.workspacePath })}
                 {...(onDiscardPath && { onDiscardPath })}
                 {...(onDeletePath && { onDeletePath })}
+                {...(onOpenInFiles && { onOpenInFiles })}
                 {...(onOpenContainingFolder && { onOpenContainingFolder })}
                 {...(onRefresh && { onRefresh })}
                 refreshing={refreshing || loading}

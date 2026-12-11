@@ -15,6 +15,17 @@ export function isContextCompactionEventType(
   return CONTEXT_COMPACTION_EVENT_TYPES.some((type) => type === value);
 }
 
+export const CONTEXT_HANDOFF_EVENT_TYPES = [
+  "context.handoff.completed",
+  "context.handoff.failed",
+] as const;
+
+export function isContextHandoffEventType(
+  value: unknown,
+): value is (typeof CONTEXT_HANDOFF_EVENT_TYPES)[number] {
+  return CONTEXT_HANDOFF_EVENT_TYPES.some((type) => type === value);
+}
+
 export type ThreadRunEventType =
   | "thread.status"
   | "run.attempt.started"
@@ -34,6 +45,8 @@ export type ThreadRunEventType =
   | "context.compaction.completed"
   | "context.compaction.failed"
   | "context.compaction.suspended"
+  | "context.handoff.completed"
+  | "context.handoff.failed"
   | "context.cache_config_drift"
   | "context.cache_invalidated"
   | "billing.cache_hit_dropped"

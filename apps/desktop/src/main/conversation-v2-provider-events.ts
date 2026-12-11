@@ -8,7 +8,11 @@ import { SUBAGENT_ROLES } from "../shared/ipc";
 import { isRedundantApiFailureBlockedMessage } from "../shared/thread-activity-origin";
 import { isThreadFailureNoticeType } from "../shared/thread-failure-message";
 import type { ThreadRunEvent, ThreadRunEventInput } from "../shared/thread-run-events";
-import { isContextCompactionEventType, parseThreadRunCodemodeMetadata } from "../shared/thread-run-events";
+import {
+  isContextCompactionEventType,
+  isContextHandoffEventType,
+  parseThreadRunCodemodeMetadata,
+} from "../shared/thread-run-events";
 import {
   legacyMessageId,
   legacyNoticeMessageId,
@@ -65,7 +69,7 @@ export function appendProviderEventToConversationV2(
   const sourceBase = `${options.sourcePrefix ?? "legacy"}:${event.threadId}:${event.id}:${runtime ? 0 : event.sequence}:${stableHash(
     stripGeneratedConversationV2MessageIdentity(stripLegacyCompatibilityMarker(event)),
   )}`;
-  if (runtime && runId && !store.getRun(event.threadId, runId)) {
+  if (runtime && runId && !isContextHandoffEventType(event.eventType) && !store.getRun(event.threadId, runId)) {
     throw new Error(`Runtime event ${event.id} refers to a run that has not been started: ${runId}.`);
   }
   if (
@@ -151,6 +155,21 @@ export function appendProviderEventToConversationV2(
         ...(event.role ? { role: event.role } : {}),
         ...(event.requestId ? { requestId: event.requestId } : {}),
         ...(event.streamKey ? { streamKey: event.streamKey } : {}),
+        ...(event.metadata ? { metadata: event.metadata } : {}),
+      }),
+    });
+    return emitted;
+  }
+  if (isContextHandoffEventType(event.eventType)) {
+    if (!runId || !store.getRun(event.threadId, runId)) {
+      runId = `handoff:${event.id}`;
+    }
+    emit("detail.upserted", "handoff", {
+      detailType: event.eventType,
+      content: JSON.stringify({
+        message: event.message,
+        observedAt: event.observedAt,
+        scope: event.scope,
         ...(event.metadata ? { metadata: event.metadata } : {}),
       }),
     });

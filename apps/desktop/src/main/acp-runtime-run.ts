@@ -234,6 +234,7 @@ export function decideAcpResume(input: {
   continuation?: boolean;
   externalSessionId?: string | null;
   hasPriorAgentOutput?: boolean;
+  allowFreshForHandoff?: boolean;
 }): AcpResumeDecision {
   if (!input.continuation) {
     return { kind: "fresh" };
@@ -241,6 +242,9 @@ export function decideAcpResume(input: {
   const sessionId = input.externalSessionId?.trim() ?? "";
   if (sessionId) {
     return { kind: "resume", sessionId };
+  }
+  if (input.allowFreshForHandoff) {
+    return { kind: "fresh" };
   }
   if (input.hasPriorAgentOutput) {
     return { kind: "cannot_resume" };
@@ -329,6 +333,7 @@ export async function startAcpThreadRunWithDriver(
       continuation: input.continuation,
       externalSessionId: previous?.cwd === cwd ? previous.externalSessionId : undefined,
       hasPriorAgentOutput: input.continuation && !input.thread.workLocation?.contextResetPending ? deps.threadHasPriorAgentOutput(input.thread.id) : false,
+      allowFreshForHandoff: Boolean(input.thread.pendingContextHandoff),
     }),
   );
   const coldStartContinuation = input.continuation && resume.kind === "fresh";

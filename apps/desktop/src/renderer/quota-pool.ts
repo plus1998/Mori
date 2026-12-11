@@ -84,7 +84,11 @@ export type QuotaPoolBlockReason =
 
 export interface QuotaPoolSwitchPolicyInput {
   moriOpen: boolean;
-  activeThread: Pick<ThreadSummary, "coreKind" | "acpAgentId" | "runtimeConfig"> | undefined;
+  activeThread:
+    | (Pick<ThreadSummary, "coreKind" | "acpAgentId" | "runtimeConfig"> & {
+        status?: ThreadSummary["status"];
+      })
+    | undefined;
   composerCoreKind: CoreKind;
   composerAntigravity: boolean;
   composerAntigravityAccountId: string | undefined;
@@ -246,32 +250,53 @@ export function resolveQuotaPoolSwitchPolicy(input: QuotaPoolSwitchPolicyInput):
     };
   }
 
-  // Existing conversation: cannot switch harness; can only switch accounts within the same harness where supported.
-  const currentHarnessLabel = harnessLabelForThread(activeThread);
+  // Existing conversation: can switch accounts within the same harness OR hand off to another
+  // available harness when idle (cross-Harness context takeover).
+  const canSwitchNow = Boolean(
+    canEditComposerConfig &&
+      !isStarting &&
+      !isSavingSettings &&
+      activeThread.status !== "awaiting_plan",
+  );
   const blockedForExisting = (provider: QuotaPoolProvider): QuotaPoolBlockReason | undefined => {
-    if (!currentHarness) {
-      return { kind: "unsupportedThreadHarness", currentHarnessLabel };
-    }
-    if (provider !== currentHarness) {
-      return { kind: "differentHarness", currentHarnessLabel };
-    }
-    if (provider === "codex") {
-      if (!isCodexAuthThread(activeThread)) return { kind: "codexNonLoginThread" };
+    if (provider === "codex" && currentHarness === "codex" && isCodexAuthThread(activeThread)) {
       if (!canEditComposerModel || isStarting || isSavingSettings) return { kind: "conversationBusy" };
       return undefined;
     }
-    if (provider === "cursor") {
+    if (provider === "cursor" && currentHarness === "cursor") {
       if (!canEditComposerConfig || isStarting || isSavingSettings) return { kind: "conversationBusy" };
       return undefined;
     }
-    // Antigravity conversations are bound to their initial account & loginGeneration on the backend.
-    return { kind: "antigravityExistingThread" };
+    if (!canSwitchNow) {
+      return { kind: "conversationBusy" };
+    }
+    if (provider === "codex" && coreAvailability?.codex.available === false) {
+      return {
+        kind: "harnessUnavailable",
+        provider: "codex",
+        ...(coreAvailability.codex.reason ? { detail: coreAvailability.codex.reason } : {}),
+      };
+    }
+    if (provider === "antigravity" && coreAvailability && coreAvailability.antigravity?.available !== true) {
+      return {
+        kind: "harnessUnavailable",
+        provider: "antigravity",
+      };
+    }
+    if (provider === "cursor" && coreAvailability && coreAvailability.cursor.available !== true) {
+      return {
+        kind: "harnessUnavailable",
+        provider: "cursor",
+        ...(coreAvailability.cursor.reason ? { detail: coreAvailability.cursor.reason } : {}),
+      };
+    }
+    return undefined;
   };
 
   return {
     initialTab,
     currentHarness,
-    canSwitchHarness: false,
+    canSwitchHarness: canSwitchNow,
     currentAccountByTab,
     blockedByTab: {
       codex: blockedForExisting("codex"),

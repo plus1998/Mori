@@ -9,13 +9,23 @@ import {
   isProjectionUserPromptItem,
   projectionItemToDetailBlock,
 } from "./conversation-v2-projection-view";
-import { isContextCompactionEventType } from "../shared/thread-run-events";
+import { isContextCompactionEventType, isContextHandoffEventType } from "../shared/thread-run-events";
+import {
+  parseContextHandoffDetailPayload,
+  type PendingContextHandoffSummary,
+} from "../shared/thread-context-handoff";
 
 export type ThreadRunTurnFeedSection =
   | {
       kind: "entry";
       key: string;
       entry: ThreadRunProjectionMainFeedEntry;
+    }
+  | {
+      /** Pending cross-Harness takeover divider shown in-place before delivery completes. */
+      kind: "pending-handoff";
+      key: string;
+      pending: PendingContextHandoffSummary;
     }
   | {
       /**
@@ -42,6 +52,7 @@ type UserPromptBoundary = {
   sequence: number;
   at: string;
   deliverySequence?: number;
+  failed?: boolean;
 };
 
 function compareUserPromptDelivery(left: UserPromptBoundary, right: UserPromptBoundary): number {
@@ -60,6 +71,7 @@ function compareUserPromptDelivery(left: UserPromptBoundary, right: UserPromptBo
 export function buildThreadRunTurnFeedSections(
   entries: readonly ThreadRunProjectionMainFeedEntry[],
   projection: Pick<ThreadRunProjectionSnapshot, "attempts" | "timeline">,
+  pendingHandoff?: PendingContextHandoffSummary,
 ): ThreadRunTurnFeedSection[] {
   const attempts = [...projection.attempts].sort((left, right) =>
     left.startedAt.localeCompare(right.startedAt),
@@ -81,10 +93,12 @@ export function buildThreadRunTurnFeedSections(
   for (const entry of entries) {
     if (entry.kind === "timeline" && isProjectionUserPromptItem(entry.item)) {
       const deliverySequence = entry.item.metadata?.conversationV2VersionSeq;
+      const failed = entry.item.metadata?.conversationV2Status === "failed";
       const boundary: UserPromptBoundary = {
         sequence: entry.sequence,
         at: entry.at,
         ...(typeof deliverySequence === "number" && { deliverySequence }),
+        ...(failed ? { failed: true } : {}),
       };
       userBoundaries.push(boundary);
       const messageId = entry.item.metadata?.conversationV2MessageId;
@@ -111,12 +125,39 @@ export function buildThreadRunTurnFeedSections(
     projection.timeline.flatMap((item) => (item.runAttemptId?.trim() ? [item.runAttemptId.trim()] : [])),
   );
 
+  const findNextUserBoundaryAfterSeq = (cutoffSeq: number): UserPromptBoundary | undefined =>
+    userBoundaries.find((boundary) => !boundary.failed && boundary.sequence > cutoffSeq);
+  const completedHandoffs: Array<{ toBindingKey: string; coveredSeqTo: number; observedAt: string }> = [];
+
   for (const entry of entries) {
     if (entry.kind === "timeline" && isProjectionUserPromptItem(entry.item)) {
       sections.push({
         section: { kind: "entry", key: `standalone:${entry.key}`, entry },
         at: entry.at,
         sequence: entry.sequence,
+      });
+      continue;
+    }
+    if (entry.kind === "timeline" && isContextHandoffEventType(entry.item.eventType)) {
+      const handoff = parseContextHandoffDetailPayload(entry.item.metadata?.handoff);
+      if (handoff && entry.item.eventType === "context.handoff.completed") {
+        completedHandoffs.push({
+          toBindingKey: handoff.to.bindingKey,
+          coveredSeqTo: handoff.coveredSeqTo,
+          observedAt: handoff.observedAt,
+        });
+      }
+      // Anchor the handoff boundary divider directly before the first user prompt
+      // sent after the covered historical sequence so it always separates the old
+      // Harness turn from the new Harness user prompt + running turn.
+      const triggerUser =
+        handoff && handoff.coveredSeqTo > 0
+          ? findNextUserBoundaryAfterSeq(handoff.coveredSeqTo)
+          : undefined;
+      sections.push({
+        section: { kind: "entry", key: `standalone:${entry.key}`, entry },
+        at: triggerUser ? triggerUser.at : entry.at,
+        sequence: triggerUser ? triggerUser.sequence - 0.5 : entry.sequence,
       });
       continue;
     }
@@ -224,6 +265,33 @@ export function buildThreadRunTurnFeedSections(
             ? Math.max(minEntrySequence, turn.afterUserSequence + 1)
             : minEntrySequence,
     });
+  }
+
+  if (pendingHandoff) {
+    const alreadyCoveredByCompleted = completedHandoffs.some(
+      (completed) =>
+        completed.observedAt >= pendingHandoff.switchedAt ||
+        (completed.toBindingKey === pendingHandoff.to.bindingKey &&
+          pendingHandoff.anchorSeq !== undefined &&
+          completed.coveredSeqTo >= pendingHandoff.anchorSeq),
+    );
+    if (!alreadyCoveredByCompleted) {
+      const triggerUser =
+        pendingHandoff.anchorSeq !== undefined
+          ? findNextUserBoundaryAfterSeq(pendingHandoff.anchorSeq)
+          : userBoundariesByTime.find(
+              (boundary) => !boundary.failed && boundary.at >= pendingHandoff.switchedAt,
+            );
+      sections.push({
+        section: {
+          kind: "pending-handoff",
+          key: `pending-handoff:${pendingHandoff.from.bindingKey}:${pendingHandoff.to.bindingKey}:${pendingHandoff.switchedAt}`,
+          pending: pendingHandoff,
+        },
+        at: triggerUser ? triggerUser.at : "\uffff",
+        sequence: triggerUser ? triggerUser.sequence - 0.5 : Number.MAX_SAFE_INTEGER,
+      });
+    }
   }
 
   sections.sort(compareOrderedSections);
