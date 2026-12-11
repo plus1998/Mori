@@ -36,6 +36,7 @@ import type { MoriAssistantMcp } from "./mori-assistant-mcp";
 import { MORI_IM_TOOLS, MORI_IM_TOOL_NAME_SET } from "./mori-assistant-im-tools";
 import { MORI_KNOWLEDGE_TOOLS, MORI_KNOWLEDGE_TOOL_NAME_SET } from "./mori-assistant-knowledge-tools";
 import { MORI_MEMORY_TOOLS, MORI_MEMORY_TOOL_NAME_SET } from "./mori-assistant-memory-tools";
+import { MORI_WORK_TOOLS, MORI_WORK_TOOL_NAME_SET } from "./mori-assistant-work-tools";
 import { type AssistantKind, PERSONAL_ASSISTANT_ID } from "../shared/mori-assistants";
 import { moriBrowserScopeId } from "../shared/browser";
 import { MORI_TODO_TOOLS, MoriAssistantTodos } from "./mori-assistant-todos";
@@ -126,6 +127,7 @@ export const MORI_ASSISTANT_TOOLS: AssistantTool[] = [
   ...MORI_IM_TOOLS,
   ...MORI_KNOWLEDGE_TOOLS,
   ...MORI_MEMORY_TOOLS,
+  ...MORI_WORK_TOOLS,
   tool(
     "mori_mcp_search_tools",
     "搜索 Mori 设置中勾选的 MCP 服务工具，返回真实名称和参数定义。query 可填服务名或关键词；留空列出已授权工具。调用前先搜索。",
@@ -435,6 +437,7 @@ export class MoriAssistantService {
   recallDynamicKnowledge?: (query: string) => Array<{ docId: string; title: string; purpose: string; snippet: string }>;
   /** Privileged Owner Memory & Conversation V2 FTS5 search tool executor. */
   onMemoryToolCall?: (name: string, args: Record<string, unknown>) => Promise<unknown>;
+  onWorkToolCall?: (name: string, args: Record<string, unknown>) => Promise<unknown>;
   /** Session-scoped Frozen Snapshot provider (called once on openThread to protect Prompt Cache). */
   getFrozenMemorySnapshot?: (sessionKey: string) => string;
   /** Per-turn dynamic FTS5 recall injected into the user turn (static/dynamic split). */
@@ -1747,6 +1750,7 @@ export class MoriAssistantService {
     const computerEnabled = this.settings.computerUseEnabled;
     const operatorEnabled = this.isOperatorActivated ? this.isOperatorActivated() : true;
     const knowledgeEnabled = Boolean(this.onKnowledgeToolCall);
+    const workTrackerEnabled = Boolean(this.onWorkToolCall);
     const configuration = JSON.stringify([
       this.settings.name,
       this.settings.roleTitle,
@@ -1760,6 +1764,7 @@ export class MoriAssistantService {
       computerEnabled,
       operatorEnabled,
       knowledgeEnabled,
+      workTrackerEnabled,
     ]);
     this.clearIdleReleaseTimer();
     if (
@@ -1775,6 +1780,7 @@ export class MoriAssistantService {
     const baseTools = MORI_ASSISTANT_TOOLS.filter((tool) => {
       if (!operatorEnabled && MORI_IM_TOOL_NAME_SET.has(tool.name)) return false;
       if (!knowledgeEnabled && MORI_KNOWLEDGE_TOOL_NAME_SET.has(tool.name)) return false;
+      if (!workTrackerEnabled && MORI_WORK_TOOL_NAME_SET.has(tool.name)) return false;
       if (!computerEnabled && tool.name.startsWith("mori_computer_")) return false;
       if (this.assistantKind !== "personal") {
         if (tool.name === "mori_send_wechat") return false;
@@ -2634,6 +2640,12 @@ export class MoriAssistantService {
         throw new Error("全局记忆服务尚未初始化，无法读写记忆库。");
       }
       return this.onMemoryToolCall(name, args);
+    }
+    if (MORI_WORK_TOOL_NAME_SET.has(name)) {
+      if (!this.onWorkToolCall) {
+        throw new Error("助理跟进清单服务尚未初始化，无法读写跟进清单。");
+      }
+      return this.onWorkToolCall(name, args);
     }
     if (name === "mori_send_to_task") {
       const target = thread();

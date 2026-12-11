@@ -22,6 +22,9 @@ import {
   DEFAULT_FEISHU_CHANNEL_CONFIG,
   MORI_OPERATOR_CHANNELS as C,
   OWNER_PRINCIPAL_ID,
+  type AssistantWorkItemDetail,
+  type AssistantWorkItemLogRecord,
+  type AssistantWorkItemRecord,
   type DispatchJobRecord,
   type DocWriteRequestRecord,
   type FeishuChannelConfig,
@@ -35,14 +38,17 @@ import {
   type MemoryVisibilityScope,
   type MessageBatchRecord,
   type OperatorActivationState,
+  type OperatorAppendWorkItemLogInput,
   type OperatorBatchTraceDetail,
   type OperatorBindOwnerIdentityInput,
+  type OperatorDeleteWorkItemInput,
   type OperatorDispatchAccountOption,
   type OperatorDispatchDefaults,
   type OperatorDispatchModelOption,
   type OperatorDryRunTriageInput,
   type OperatorIngestKnowledgeUrlInput,
   type OperatorListChatsInput,
+  type OperatorListWorkItemsInput,
   type OperatorMemberSyncResponse,
   type OperatorMemoryProposalRecord,
   type OperatorMemoryRecord,
@@ -60,6 +66,7 @@ import {
   type OperatorSaveFeishuChannelInput,
   type OperatorSaveMemoryInput,
   type OperatorSaveProjectProfileInput,
+  type OperatorSaveWorkItemInput,
   type OperatorSearchKnowledgeInput,
   type OperatorSearchMemoriesInput,
   type OperatorSetActivationInput,
@@ -69,6 +76,8 @@ import {
   type OperatorTestChannelResult,
   type OperatorToggleChannelInput,
   type OperatorTriageModelOption,
+  type OperatorTriggerWorkFollowUpInput,
+  type OperatorTriggerWorkFollowUpResult,
   type OperatorUnbindOwnerIdentityInput,
   type OperatorUpdateKnowledgeMetaInput,
   type OperatorUpdatePrincipalInput,
@@ -79,6 +88,20 @@ import {
   type RequestCardRecord,
   type TriageRunRecord,
   type TriageState,
+  type WorkItemFollowUpPolicy,
+  type WorkItemKind,
+  type WorkItemLogActor,
+  type WorkItemLogEventType,
+  type WorkItemPriority,
+  type WorkItemStatus,
+  type WorkItemWaitingOnType,
+  WORK_ITEM_FOLLOW_UP_POLICIES,
+  WORK_ITEM_KINDS,
+  WORK_ITEM_LOG_ACTORS,
+  WORK_ITEM_LOG_EVENT_TYPES,
+  WORK_ITEM_PRIORITIES,
+  WORK_ITEM_STATUSES,
+  WORK_ITEM_WAITING_ON_TYPES,
 } from "../shared/im-operator";
 import type { ProjectTodoStatus } from "../shared/project-todos";
 import { validateOperatorPolicyBundle } from "../shared/im-operator-policy-validator";
@@ -277,6 +300,21 @@ export interface OperatorHostDeps {
     message: NormalizedInboundMessage,
     principal: PrincipalRecord,
   ) => Promise<void>;
+  /** Returns whether this assistant instance is enabled and allowed to run proactive work-tracker follow-ups. */
+  isAssistantEnabledForFollowUp?: () => boolean;
+  /** Runs a focused assistant follow-up turn for due or manually triggered work-tracker items. */
+  runWorkTrackerFollowUp?: (input: {
+    items: Array<{
+      item: AssistantWorkItemRecord;
+      parent?: AssistantWorkItemRecord;
+      recentLogs: AssistantWorkItemLogRecord[];
+    }>;
+    trigger: "scheduled_scan" | "manual";
+  }) => Promise<{ replyText: string }>;
+  /** Periodic SQL scan interval for due work-tracker items in ms (default 60_000; 0 disables timer). */
+  workFollowUpScanIntervalMs?: number;
+  /** Minimum cooldown between automatic follow-up scans for the same item in ms (default 600_000). */
+  workFollowUpCooldownMs?: number;
 }
 
 export function normalizeFeishuChannelConfig(raw: unknown): FeishuChannelConfig {
@@ -402,6 +440,10 @@ export class OperatorHost {
   >();
   private closed = false;
   private initialized = false;
+  private workFollowUpScanTimer: ReturnType<typeof setInterval> | null = null;
+  private workFollowUpWarmupTimer: ReturnType<typeof setTimeout> | null = null;
+  private workFollowUpInFlight = false;
+  private readonly workFollowUpAttemptedAt = new Map<string, number>();
 
   constructor(deps: OperatorHostDeps) {
     this.deps = deps;
@@ -688,6 +730,7 @@ export class OperatorHost {
     if (activation.enabled) {
       this.outboxWorker.start();
     }
+    this.startWorkFollowUpScanner();
     this.notifyChanged();
   }
 
@@ -819,11 +862,27 @@ export class OperatorHost {
     if (this.closed) return;
     await this.registry.notifySystemResume();
     this.outboxWorker.triggerSoon(500);
+    if (this.deps.runWorkTrackerFollowUp) {
+      if (this.workFollowUpWarmupTimer) clearTimeout(this.workFollowUpWarmupTimer);
+      this.workFollowUpWarmupTimer = setTimeout(() => {
+        this.workFollowUpWarmupTimer = null;
+        void this.runDueWorkFollowUpSweep("scheduled_scan").catch((error) => this.deps.reportError?.(error));
+      }, 3_000);
+      this.workFollowUpWarmupTimer.unref?.();
+    }
   }
 
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    if (this.workFollowUpScanTimer) {
+      clearInterval(this.workFollowUpScanTimer);
+      this.workFollowUpScanTimer = null;
+    }
+    if (this.workFollowUpWarmupTimer) {
+      clearTimeout(this.workFollowUpWarmupTimer);
+      this.workFollowUpWarmupTimer = null;
+    }
     if (this.backlogFlushTimer) {
       clearTimeout(this.backlogFlushTimer);
       this.backlogFlushTimer = null;
@@ -878,6 +937,7 @@ export class OperatorHost {
       memoryProposals: this.store.listMemoryProposals({ limit: 80 }),
       knowledgeDocs: this.store.listKnowledgeDocs(100),
       pendingDocWriteRequests: this.store.listDocWriteRequests("pending_owner", 30),
+      workItems: this.store.listWorkItems({ limit: 200 }),
       members: this.store.listPrincipals(),
       projects: this.listEnabledProjects(),
       triageModelOptions: this.deps.listTriageModelOptions?.() ?? [],
@@ -6105,5 +6165,379 @@ export class OperatorHost {
     this.handle(C.resolveDocWriteRequest, (input) =>
       this.resolveDocWriteRequest(input as OperatorResolveDocWriteRequestInput),
     );
+    this.handle(C.listWorkItems, (input) =>
+      this.listWorkItems(input as OperatorListWorkItemsInput | undefined),
+    );
+    this.handle(C.getWorkItem, (id) => this.getWorkItemDetail(String(id)));
+    this.handle(C.saveWorkItem, (input) =>
+      this.saveWorkItem(input as OperatorSaveWorkItemInput),
+    );
+    this.handle(C.appendWorkItemLog, (input) =>
+      this.appendWorkItemLog(input as OperatorAppendWorkItemLogInput),
+    );
+    this.handle(C.deleteWorkItem, (input) =>
+      this.deleteWorkItem(input as OperatorDeleteWorkItemInput),
+    );
+    this.handle(C.triggerWorkFollowUp, (input) =>
+      this.triggerWorkFollowUp(input as OperatorTriggerWorkFollowUpInput | undefined),
+    );
+  }
+
+  // ---------- Assistant Work Tracker & Proactive Follow-up Scanner ----------
+
+  private startWorkFollowUpScanner(): void {
+    if (this.closed || !this.deps.runWorkTrackerFollowUp) return;
+    const intervalMs = this.deps.workFollowUpScanIntervalMs ?? 60_000;
+    if (intervalMs <= 0) return;
+    if (this.workFollowUpScanTimer) return;
+    this.workFollowUpScanTimer = setInterval(() => {
+      void this.runDueWorkFollowUpSweep("scheduled_scan").catch((error) => this.deps.reportError?.(error));
+    }, intervalMs);
+    this.workFollowUpScanTimer.unref?.();
+    this.workFollowUpWarmupTimer = setTimeout(() => {
+      this.workFollowUpWarmupTimer = null;
+      void this.runDueWorkFollowUpSweep("scheduled_scan").catch((error) => this.deps.reportError?.(error));
+    }, 15_000);
+    this.workFollowUpWarmupTimer.unref?.();
+  }
+
+  listWorkItems(input?: OperatorListWorkItemsInput): AssistantWorkItemRecord[] {
+    return this.store.listWorkItems(input);
+  }
+
+  getWorkItemDetail(idOrCode: string, logLimit = 50): AssistantWorkItemDetail {
+    const detail = this.store.getWorkItemDetail(idOrCode, logLimit);
+    if (!detail) {
+      throw new Error(`未找到跟进事项：${idOrCode}`);
+    }
+    return detail;
+  }
+
+  saveWorkItem(input: OperatorSaveWorkItemInput): AssistantWorkItemRecord {
+    const saved = this.store.saveWorkItem(input);
+    this.notifyChanged();
+    return saved;
+  }
+
+  appendWorkItemLog(input: OperatorAppendWorkItemLogInput): {
+    item: AssistantWorkItemRecord;
+    log: AssistantWorkItemLogRecord;
+  } {
+    const res = this.store.appendWorkItemLog(input);
+    this.notifyChanged();
+    return res;
+  }
+
+  deleteWorkItem(input: OperatorDeleteWorkItemInput): { deleted: boolean } {
+    const deleted = this.store.deleteWorkItem(input);
+    if (deleted) {
+      this.notifyChanged();
+    }
+    return { deleted };
+  }
+
+  async triggerWorkFollowUp(
+    input?: OperatorTriggerWorkFollowUpInput,
+  ): Promise<OperatorTriggerWorkFollowUpResult> {
+    if (this.closed) {
+      throw new Error("当前助理宿主已关闭，无法执行跟进。");
+    }
+    if (!this.deps.runWorkTrackerFollowUp) {
+      throw new Error("当前运行环境未接入助理跟进执行器。");
+    }
+    if (this.deps.isAssistantEnabledForFollowUp && !this.deps.isAssistantEnabledForFollowUp()) {
+      throw new Error("请先启用当前助理后再触发跟进。");
+    }
+    const workItemId = input?.workItemId?.trim();
+    if (!workItemId) {
+      return this.runDueWorkFollowUpSweep("manual");
+    }
+    if (this.workFollowUpInFlight) {
+      throw new Error("当前助理正在执行跟进巡检，请稍候再试。");
+    }
+    const detail = this.store.getWorkItemDetail(workItemId, 8);
+    if (!detail) {
+      throw new Error(`未找到跟进事项：${workItemId}`);
+    }
+    if (detail.item.status === "done" || detail.item.status === "cancelled") {
+      throw new Error(`事项 ${detail.item.code} 已结束（${detail.item.status}），无需跟进；如需继续请先重新打开。`);
+    }
+    const nowMs = Date.now();
+    const now = new Date(nowMs).toISOString();
+    this.workFollowUpInFlight = true;
+    this.workFollowUpAttemptedAt.set(detail.item.id, nowMs);
+    this.store.touchWorkItemFollowUpAt(detail.item.id, now);
+    this.notifyChanged();
+    try {
+      const result = await this.deps.runWorkTrackerFollowUp({
+        items: [
+          {
+            item: this.store.getWorkItem(detail.item.id) ?? detail.item,
+            ...(detail.parent ? { parent: detail.parent } : {}),
+            recentLogs: detail.logs,
+          },
+        ],
+        trigger: "manual",
+      });
+      this.notifyChanged();
+      return {
+        triggered: true,
+        itemIds: [detail.item.id],
+        ...(result.replyText ? { replyPreview: result.replyText.slice(0, 600) } : {}),
+      };
+    } finally {
+      this.workFollowUpInFlight = false;
+    }
+  }
+
+  async runDueWorkFollowUpSweep(
+    trigger: "scheduled_scan" | "manual",
+  ): Promise<OperatorTriggerWorkFollowUpResult> {
+    if (this.closed || !this.deps.runWorkTrackerFollowUp) {
+      return { triggered: false, itemIds: [], reason: "当前未启用跟进巡检执行器。" };
+    }
+    if (this.deps.isAssistantEnabledForFollowUp && !this.deps.isAssistantEnabledForFollowUp()) {
+      return { triggered: false, itemIds: [], reason: "当前助理未启用。" };
+    }
+    if (this.workFollowUpInFlight) {
+      return { triggered: false, itemIds: [], reason: "已有跟进巡检正在执行中。" };
+    }
+    const nowMs = Date.now();
+    const now = new Date(nowMs).toISOString();
+    const dueItems = this.store.listDueWorkItems(now, 10);
+    if (dueItems.length === 0) {
+      return { triggered: false, itemIds: [], reason: "当前没有到期需要跟进的事项。" };
+    }
+    const cooldownMs = this.deps.workFollowUpCooldownMs ?? 10 * 60_000;
+    const candidates =
+      trigger === "manual"
+        ? dueItems
+        : dueItems.filter((item) => {
+            const memAttempt = this.workFollowUpAttemptedAt.get(item.id);
+            if (memAttempt !== undefined && nowMs - memAttempt < cooldownMs) return false;
+            if (item.lastFollowUpAt) {
+              const lastMs = Date.parse(item.lastFollowUpAt);
+              if (Number.isFinite(lastMs) && nowMs - lastMs < cooldownMs) return false;
+            }
+            return true;
+          });
+    if (candidates.length === 0) {
+      return { triggered: false, itemIds: [], reason: "到期事项均处于巡检冷却期内，稍后再试。" };
+    }
+
+    this.workFollowUpInFlight = true;
+    const contexts: Array<{
+      item: AssistantWorkItemRecord;
+      parent?: AssistantWorkItemRecord;
+      recentLogs: AssistantWorkItemLogRecord[];
+    }> = [];
+    for (const candidate of candidates) {
+      this.workFollowUpAttemptedAt.set(candidate.id, nowMs);
+      this.store.touchWorkItemFollowUpAt(candidate.id, now);
+      const detail = this.store.getWorkItemDetail(candidate.id, 6);
+      if (detail) {
+        contexts.push({
+          item: detail.item,
+          ...(detail.parent ? { parent: detail.parent } : {}),
+          recentLogs: detail.logs,
+        });
+      }
+    }
+    this.notifyChanged();
+
+    try {
+      const result = await this.deps.runWorkTrackerFollowUp({
+        items: contexts,
+        trigger,
+      });
+      this.notifyChanged();
+      return {
+        triggered: true,
+        itemIds: contexts.map((c) => c.item.id),
+        ...(result.replyText ? { replyPreview: result.replyText.slice(0, 600) } : {}),
+      };
+    } finally {
+      this.workFollowUpInFlight = false;
+    }
+  }
+
+  async executeMoriWorkTool(name: string, args: Record<string, unknown>): Promise<unknown> {
+    const str = (key: string) => (typeof args[key] === "string" ? args[key].trim() : "");
+    const nullableStr = (key: string): string | null | undefined => {
+      if (args[key] === undefined) return undefined;
+      if (args[key] === null) return null;
+      return typeof args[key] === "string" ? args[key].trim() : undefined;
+    };
+    const intArg = (key: string): number | undefined =>
+      typeof args[key] === "number" && Number.isInteger(args[key]) ? args[key] : undefined;
+
+    if (name === "mori_work_list") {
+      const kind =
+        typeof args.kind === "string" && WORK_ITEM_KINDS.includes(args.kind as WorkItemKind)
+          ? (args.kind as WorkItemKind)
+          : undefined;
+      const statusRaw = typeof args.status === "string" ? args.status.trim() : "";
+      const status =
+        statusRaw === "open" ||
+        statusRaw === "closed" ||
+        WORK_ITEM_STATUSES.includes(statusRaw as WorkItemStatus)
+          ? (statusRaw as OperatorListWorkItemsInput["status"])
+          : undefined;
+      const parentId = str("parentId") || undefined;
+      const waitingOnPrincipalId = str("waitingOnPrincipalId") || undefined;
+      const dueOnly = args.dueOnly === true;
+      const query = str("query") || undefined;
+      const limit = intArg("limit") ?? 30;
+      const items = this.listWorkItems({
+        ...(kind ? { kind } : {}),
+        ...(status ? { status } : {}),
+        ...(parentId ? { parentId } : {}),
+        ...(waitingOnPrincipalId ? { waitingOnPrincipalId } : {}),
+        ...(dueOnly ? { dueOnly: true } : {}),
+        ...(query ? { query } : {}),
+        limit,
+      });
+      return {
+        total: items.length,
+        items,
+      };
+    }
+
+    if (name === "mori_work_get") {
+      const workItemId = str("workItemId");
+      if (!workItemId) throw new Error("缺少 workItemId 参数。");
+      const logLimit = intArg("logLimit") ?? 30;
+      return this.getWorkItemDetail(workItemId, logLimit);
+    }
+
+    if (name === "mori_work_upsert") {
+      const id = str("id") || undefined;
+      const expectedRevision = intArg("expectedRevision");
+      if (id && expectedRevision === undefined) {
+        throw new Error("更新已有跟进事项时必须提供最新 expectedRevision，请先调用 mori_work_get 读取。");
+      }
+      const kind =
+        typeof args.kind === "string" && WORK_ITEM_KINDS.includes(args.kind as WorkItemKind)
+          ? (args.kind as WorkItemKind)
+          : undefined;
+      const status =
+        typeof args.status === "string" && WORK_ITEM_STATUSES.includes(args.status as WorkItemStatus)
+          ? (args.status as WorkItemStatus)
+          : undefined;
+      const priority =
+        typeof args.priority === "string" && WORK_ITEM_PRIORITIES.includes(args.priority as WorkItemPriority)
+          ? (args.priority as WorkItemPriority)
+          : undefined;
+      const waitingOnType =
+        typeof args.waitingOnType === "string" &&
+        WORK_ITEM_WAITING_ON_TYPES.includes(args.waitingOnType as WorkItemWaitingOnType)
+          ? (args.waitingOnType as WorkItemWaitingOnType)
+          : undefined;
+      const followUpPolicy =
+        typeof args.followUpPolicy === "string" &&
+        WORK_ITEM_FOLLOW_UP_POLICIES.includes(args.followUpPolicy as WorkItemFollowUpPolicy)
+          ? (args.followUpPolicy as WorkItemFollowUpPolicy)
+          : undefined;
+      const visibilityScope =
+        args.visibilityScope === "owner_only" ||
+        args.visibilityScope === "project_shared" ||
+        args.visibilityScope === "external_safe"
+          ? args.visibilityScope
+          : undefined;
+      const parentId = nullableStr("parentId");
+      const waitingOnPrincipalId = nullableStr("waitingOnPrincipalId");
+      const nextFollowUpAt = nullableStr("nextFollowUpAt");
+      const deadlineAt = nullableStr("deadlineAt");
+      const saved = this.saveWorkItem({
+        ...(id ? { id } : {}),
+        ...(expectedRevision !== undefined ? { expectedRevision } : {}),
+        ...(kind ? { kind } : {}),
+        ...(parentId !== undefined ? { parentId } : {}),
+        ...(typeof args.title === "string" ? { title: args.title } : {}),
+        ...(typeof args.objective === "string" ? { objective: args.objective } : {}),
+        ...(status ? { status } : {}),
+        ...(priority ? { priority } : {}),
+        ...(waitingOnType ? { waitingOnType } : {}),
+        ...(waitingOnPrincipalId !== undefined ? { waitingOnPrincipalId } : {}),
+        ...(typeof args.waitingOnLabel === "string" ? { waitingOnLabel: args.waitingOnLabel } : {}),
+        ...(typeof args.nextAction === "string" ? { nextAction: args.nextAction } : {}),
+        ...(nextFollowUpAt !== undefined ? { nextFollowUpAt } : {}),
+        ...(deadlineAt !== undefined ? { deadlineAt } : {}),
+        ...(followUpPolicy ? { followUpPolicy } : {}),
+        ...(intArg("maxNudges") !== undefined ? { maxNudges: intArg("maxNudges")! } : {}),
+        ...(visibilityScope ? { visibilityScope } : {}),
+        ...(typeof args.initialNote === "string" ? { initialNote: args.initialNote } : {}),
+      });
+      return { saved: true, item: saved };
+    }
+
+    if (name === "mori_work_log") {
+      const workItemId = str("workItemId");
+      if (!workItemId) throw new Error("缺少 workItemId 参数。");
+      const summary = typeof args.summary === "string" ? args.summary : "";
+      const expectedRevision = intArg("expectedRevision");
+      const actor =
+        typeof args.actor === "string" && WORK_ITEM_LOG_ACTORS.includes(args.actor as WorkItemLogActor)
+          ? (args.actor as WorkItemLogActor)
+          : undefined;
+      const eventType =
+        typeof args.eventType === "string" &&
+        WORK_ITEM_LOG_EVENT_TYPES.includes(args.eventType as WorkItemLogEventType)
+          ? (args.eventType as WorkItemLogEventType)
+          : undefined;
+      const status =
+        typeof args.status === "string" && WORK_ITEM_STATUSES.includes(args.status as WorkItemStatus)
+          ? (args.status as WorkItemStatus)
+          : undefined;
+      const waitingOnType =
+        typeof args.waitingOnType === "string" &&
+        WORK_ITEM_WAITING_ON_TYPES.includes(args.waitingOnType as WorkItemWaitingOnType)
+          ? (args.waitingOnType as WorkItemWaitingOnType)
+          : undefined;
+      const followUpPolicy =
+        typeof args.followUpPolicy === "string" &&
+        WORK_ITEM_FOLLOW_UP_POLICIES.includes(args.followUpPolicy as WorkItemFollowUpPolicy)
+          ? (args.followUpPolicy as WorkItemFollowUpPolicy)
+          : undefined;
+      const waitingOnPrincipalId = nullableStr("waitingOnPrincipalId");
+      const nextFollowUpAt = nullableStr("nextFollowUpAt");
+      const deadlineAt = nullableStr("deadlineAt");
+      const sourceRef =
+        args.sourceRef && typeof args.sourceRef === "object" && !Array.isArray(args.sourceRef)
+          ? (args.sourceRef as Record<string, unknown>)
+          : undefined;
+      const result = this.appendWorkItemLog({
+        workItemId,
+        ...(expectedRevision !== undefined ? { expectedRevision } : {}),
+        ...(actor ? { actor } : {}),
+        ...(eventType ? { eventType } : {}),
+        summary,
+        ...(sourceRef ? { sourceRef } : {}),
+        ...(status ? { status } : {}),
+        ...(waitingOnType ? { waitingOnType } : {}),
+        ...(waitingOnPrincipalId !== undefined ? { waitingOnPrincipalId } : {}),
+        ...(typeof args.waitingOnLabel === "string" ? { waitingOnLabel: args.waitingOnLabel } : {}),
+        ...(typeof args.nextAction === "string" ? { nextAction: args.nextAction } : {}),
+        ...(nextFollowUpAt !== undefined ? { nextFollowUpAt } : {}),
+        ...(deadlineAt !== undefined ? { deadlineAt } : {}),
+        ...(followUpPolicy ? { followUpPolicy } : {}),
+        ...(args.incrementNudgeCount === true ? { incrementNudgeCount: true } : {}),
+        ...(args.resetNudgeCount === true ? { resetNudgeCount: true } : {}),
+      });
+      return { logged: true, item: result.item, log: result.log };
+    }
+
+    if (name === "mori_work_delete") {
+      const workItemId = str("workItemId");
+      const expectedRevision = intArg("expectedRevision");
+      if (!workItemId) throw new Error("缺少 workItemId 参数。");
+      if (expectedRevision === undefined) {
+        throw new Error("删除跟进事项必须提供最新 expectedRevision。");
+      }
+      const res = this.deleteWorkItem({ id: workItemId, expectedRevision });
+      return { deleted: res.deleted, workItemId };
+    }
+
+    throw new Error(`未知的 Mori 跟进清单工具：${name}`);
   }
 }

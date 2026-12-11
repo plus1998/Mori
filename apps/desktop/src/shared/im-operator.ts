@@ -589,8 +589,180 @@ export const MORI_OPERATOR_CHANNELS = {
   searchKnowledgeDocs: "mori-operator:search-knowledge-docs",
   writeKnowledgeFeishu: "mori-operator:write-knowledge-feishu",
   resolveDocWriteRequest: "mori-operator:resolve-doc-write-request",
+  listWorkItems: "mori-operator:list-work-items",
+  getWorkItem: "mori-operator:get-work-item",
+  saveWorkItem: "mori-operator:save-work-item",
+  appendWorkItemLog: "mori-operator:append-work-item-log",
+  deleteWorkItem: "mori-operator:delete-work-item",
+  triggerWorkFollowUp: "mori-operator:trigger-work-follow-up",
   changed: "mori-operator:changed",
 } as const;
+
+export const WORK_ITEM_KINDS = ["goal", "item"] as const;
+export type WorkItemKind = (typeof WORK_ITEM_KINDS)[number];
+
+export const WORK_ITEM_STATUSES = [
+  "active",
+  "waiting_owner",
+  "waiting_others",
+  "waiting_agent",
+  "snoozed",
+  "done",
+  "cancelled",
+] as const;
+export type WorkItemStatus = (typeof WORK_ITEM_STATUSES)[number];
+
+export const WORK_ITEM_PRIORITIES = ["low", "normal", "high", "urgent"] as const;
+export type WorkItemPriority = (typeof WORK_ITEM_PRIORITIES)[number];
+
+export const WORK_ITEM_WAITING_ON_TYPES = [
+  "none",
+  "owner",
+  "person",
+  "agent",
+  "external",
+] as const;
+export type WorkItemWaitingOnType = (typeof WORK_ITEM_WAITING_ON_TYPES)[number];
+
+export const WORK_ITEM_FOLLOW_UP_POLICIES = [
+  "remind_owner",
+  "check_only",
+  "auto_nudge",
+] as const;
+export type WorkItemFollowUpPolicy = (typeof WORK_ITEM_FOLLOW_UP_POLICIES)[number];
+
+export const WORK_ITEM_LOG_ACTORS = ["owner", "assistant", "agent", "external"] as const;
+export type WorkItemLogActor = (typeof WORK_ITEM_LOG_ACTORS)[number];
+
+export const WORK_ITEM_LOG_EVENT_TYPES = [
+  "note",
+  "progress",
+  "status_change",
+  "check_result",
+  "nudge_sent",
+  "reply_received",
+] as const;
+export type WorkItemLogEventType = (typeof WORK_ITEM_LOG_EVENT_TYPES)[number];
+
+export interface AssistantWorkItemRecord {
+  id: string;
+  /** Human-friendly short code (e.g. "W-001") for concise conversation reference. */
+  code: string;
+  seq: number;
+  kind: WorkItemKind;
+  parentId?: string;
+  title: string;
+  objective: string;
+  status: WorkItemStatus;
+  priority: WorkItemPriority;
+  waitingOnType: WorkItemWaitingOnType;
+  waitingOnPrincipalId?: string;
+  waitingOnLabel: string;
+  waitingSince?: string;
+  nextAction: string;
+  nextFollowUpAt?: string;
+  deadlineAt?: string;
+  followUpPolicy: WorkItemFollowUpPolicy;
+  nudgeCount: number;
+  maxNudges: number;
+  lastFollowUpAt?: string;
+  visibilityScope: MemoryVisibilityScope;
+  revision: number;
+  logCount: number;
+  latestLogSummary?: string;
+  latestLogAt?: string;
+  createdAt: string;
+  updatedAt: string;
+  completedAt?: string;
+}
+
+export interface AssistantWorkItemLogRecord {
+  id: string;
+  workItemId: string;
+  actor: WorkItemLogActor;
+  eventType: WorkItemLogEventType;
+  summary: string;
+  sourceRef?: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface AssistantWorkItemDetail {
+  item: AssistantWorkItemRecord;
+  logs: AssistantWorkItemLogRecord[];
+  children: AssistantWorkItemRecord[];
+  parent?: AssistantWorkItemRecord;
+}
+
+export interface OperatorListWorkItemsInput {
+  kind?: WorkItemKind;
+  status?: WorkItemStatus | "open" | "closed";
+  parentId?: string;
+  waitingOnPrincipalId?: string;
+  dueOnly?: boolean;
+  query?: string;
+  limit?: number;
+}
+
+export interface OperatorSaveWorkItemInput {
+  /** Existing ID or short code (e.g. "W-001") when updating; omit to create. */
+  id?: string;
+  expectedRevision?: number;
+  kind?: WorkItemKind;
+  parentId?: string | null;
+  title?: string;
+  objective?: string;
+  status?: WorkItemStatus;
+  priority?: WorkItemPriority;
+  waitingOnType?: WorkItemWaitingOnType;
+  waitingOnPrincipalId?: string | null;
+  waitingOnLabel?: string;
+  nextAction?: string;
+  nextFollowUpAt?: string | null;
+  deadlineAt?: string | null;
+  followUpPolicy?: WorkItemFollowUpPolicy;
+  maxNudges?: number;
+  visibilityScope?: MemoryVisibilityScope;
+  /** Optional initial progress note recorded when creating the item. */
+  initialNote?: string;
+}
+
+export interface OperatorAppendWorkItemLogInput {
+  /** Work item ID or short code (e.g. "W-001"). */
+  workItemId: string;
+  expectedRevision?: number;
+  actor?: WorkItemLogActor;
+  eventType?: WorkItemLogEventType;
+  summary: string;
+  sourceRef?: Record<string, unknown>;
+  status?: WorkItemStatus;
+  waitingOnType?: WorkItemWaitingOnType;
+  waitingOnPrincipalId?: string | null;
+  waitingOnLabel?: string;
+  nextAction?: string;
+  nextFollowUpAt?: string | null;
+  deadlineAt?: string | null;
+  followUpPolicy?: WorkItemFollowUpPolicy;
+  incrementNudgeCount?: boolean;
+  resetNudgeCount?: boolean;
+}
+
+export interface OperatorDeleteWorkItemInput {
+  /** Work item ID or short code (e.g. "W-001"). */
+  id: string;
+  expectedRevision?: number;
+}
+
+export interface OperatorTriggerWorkFollowUpInput {
+  /** Optional specific work item ID or short code; omit to scan and follow up all currently due items. */
+  workItemId?: string;
+}
+
+export interface OperatorTriggerWorkFollowUpResult {
+  triggered: boolean;
+  itemIds: string[];
+  reason?: string;
+  replyPreview?: string;
+}
 
 export type KnowledgeSourcePlatform = "feishu" | "manual";
 export const KNOWLEDGE_WRITE_POLICIES = ["read_only", "owner_confirm", "auto_draft"] as const;
@@ -1088,6 +1260,7 @@ export interface OperatorSnapshot {
   memoryProposals: OperatorMemoryProposalRecord[];
   knowledgeDocs: KnowledgeDocRecord[];
   pendingDocWriteRequests?: DocWriteRequestRecord[];
+  workItems?: AssistantWorkItemRecord[];
   members: PrincipalRecord[];
   projects: OperatorProjectView[];
   triageModelOptions: OperatorTriageModelOption[];

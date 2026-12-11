@@ -18,6 +18,7 @@ import {
   History,
   ImagePlus,
   KeyRound,
+  ListChecks,
   LoaderCircle,
   Maximize2,
   MessageCircle,
@@ -126,6 +127,7 @@ import { MoriOperatorOnboarding } from "./MoriOperatorOnboarding";
 import { MoriOperatorPolicyTab } from "./MoriOperatorPolicyTab";
 import { MoriOperatorProjectsTab } from "./MoriOperatorProjectsTab";
 import { MoriOperatorSetupWizard } from "./MoriOperatorSetupWizard";
+import { MoriOperatorWorkTrackerTab } from "./MoriOperatorWorkTrackerTab";
 import { MoriPersonalSetupWizard } from "./MoriPersonalSetupWizard";
 import { MoriPetSettings } from "./MoriPetSettings";
 import { MoriPetSprite } from "./MoriPetSprite";
@@ -391,6 +393,7 @@ export type MoriAssistantSettingsTab =
   | "skills"
   | "vault"
   | "browser"
+  | "work_tracker"
   | "memory"
   | "knowledge"
   | "wechat"
@@ -400,6 +403,7 @@ export type MoriAssistantSettingsTab =
   | "members";
 
 const INDEPENDENT_SETTINGS_TABS = new Set<MoriAssistantSettingsTab>([
+  "work_tracker",
   "memory",
   "knowledge",
   "policy",
@@ -798,6 +802,14 @@ export function MoriAssistantSettingsPanel({
         { id: "skills", label: "Skills", icon: BookOpen },
         { id: "vault", label: t("moriUi.moriAssistant.vaultTab"), icon: KeyRound },
         { id: "browser", label: t("settings.browser"), icon: Globe },
+        {
+          id: "work_tracker",
+          label: "跟进清单",
+          icon: ListChecks,
+          badge: operatorSnapshot?.workItems?.filter(
+            (item) => item.status !== "done" && item.status !== "cancelled",
+          ).length,
+        },
         { id: "memory", label: "记忆库", icon: Brain, badge: operatorSnapshot?.memories.length },
         { id: "knowledge", label: "知识库", icon: BookOpen, badge: operatorSnapshot?.knowledgeDocs.length },
       ],
@@ -1761,6 +1773,13 @@ export function MoriAssistantSettingsPanel({
                   busy={activationBusy}
                   error={error || operatorError}
                   onActivate={handleActivateWorkInSettings}
+                />
+              ) : tab === "work_tracker" ? (
+                <MoriOperatorWorkTrackerTab
+                  assistantId={effectiveAssistantId}
+                  assistantKind={isPersonal ? "personal" : "work"}
+                  snapshot={operatorSnapshot}
+                  onReload={reloadOperator}
                 />
               ) : tab === "memory" ? (
                 <MoriOperatorMemoryTab
@@ -3620,6 +3639,14 @@ export function MoriAssistantPanel({
             >
               <Settings size={ICON_SIZE.md} strokeWidth={ICON_STROKE} aria-hidden />
               {isPersonalAssistant ? "个人助理设置" : "当前工作伙伴设置"}
+            </button>
+            <button
+              type="button"
+              className="workspace-resource-row workspace-mori-card-action"
+              onClick={() => (onOpenSettingsTab ? onOpenSettingsTab("work_tracker") : openSettings())}
+            >
+              <ListChecks size={ICON_SIZE.md} strokeWidth={ICON_STROKE} aria-hidden />
+              <span>跟进清单</span>
             </button>
             {isPersonalAssistant ? (
               <button

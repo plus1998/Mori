@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 import type {
   AssistantChangedEvent,
@@ -22,11 +23,16 @@ import {
 } from "../shared/mori-assistant";
 import {
   MORI_OPERATOR_CHANNELS,
+  type AssistantWorkItemLogRecord,
+  type AssistantWorkItemRecord,
   type MemoryProposalStatus,
+  type OperatorAppendWorkItemLogInput,
   type OperatorBindOwnerIdentityInput,
+  type OperatorDeleteWorkItemInput,
   type OperatorDryRunTriageInput,
   type OperatorIngestKnowledgeUrlInput,
   type OperatorListChatsInput,
+  type OperatorListWorkItemsInput,
   type OperatorMergeMemoriesInput,
   type OperatorPolicyBundle,
   type OperatorReplayTriageDiffInput,
@@ -38,11 +44,13 @@ import {
   type OperatorSaveLocalKnowledgeInput,
   type OperatorSaveMemoryInput,
   type OperatorSaveProjectProfileInput,
+  type OperatorSaveWorkItemInput,
   type OperatorSearchKnowledgeInput,
   type OperatorSearchMemoriesInput,
   type OperatorSetActivationInput,
   type OperatorTestChannelInput,
   type OperatorToggleChannelInput,
+  type OperatorTriggerWorkFollowUpInput,
   type OperatorUnbindOwnerIdentityInput,
   type OperatorUpdateKnowledgeMetaInput,
   type OperatorUpdatePrincipalInput,
@@ -168,6 +176,8 @@ export interface MoriAssistantManagerDeps {
     | "ipcMain"
     | "broadcastChanged"
     | "runOwnerOperator"
+    | "isAssistantEnabledForFollowUp"
+    | "runWorkTrackerFollowUp"
     | "searchConversationHistory"
   > & {
     searchConversationHistory?: (input: {
@@ -562,15 +572,36 @@ export class MoriAssistantManager {
           .filter(Boolean)
           .join("\n\n");
       },
+      isAssistantEnabledForFollowUp: () => service.settings.enabled,
+      runWorkTrackerFollowUp: async ({ items, trigger }) => {
+        const commandId = `work-followup-${randomUUID().slice(0, 12)}`;
+        const codes = items.map((entry) => entry.item.code).join("、");
+        const displayBody =
+          trigger === "manual"
+            ? `「手动触发跟进」检查 ${codes}（共 ${items.length} 项）`
+            : `「定时主动跟进巡检」检查到期事项 ${codes}（共 ${items.length} 项）`;
+        const prompt = buildWorkTrackerFollowUpPrompt(items, trigger);
+        await service.send(prompt, "desktop", commandId, [], { displayBody });
+        const runReply = service.getRunAnswerText(commandId);
+        if (runReply) return { replyText: runReply };
+        const snap = await service.snapshot();
+        const fallbackReply = snap.messages
+          .filter((msg) => msg.role === "assistant" && msg.runId === `mori-run-${commandId}`)
+          .map((msg) => msg.body.trim())
+          .filter(Boolean)
+          .join("\n\n");
+        return { replyText: fallbackReply };
+      },
       broadcastChanged: notifyOperatorChanged,
     });
     operatorRef = operator;
 
-    // Wire this assistant's service ONLY to its own isolated operator/memory/knowledge instance.
+    // Wire this assistant's service ONLY to its own isolated operator/memory/knowledge/work-tracker instance.
     service.isOperatorActivated = () => operator.getActivation().enabled;
     service.onImToolCall = (name, args) => operator.executeMoriImTool(name, args);
     service.onMemoryToolCall = (name, args) => operator.executeMoriMemoryTool(name, args);
     service.onKnowledgeToolCall = (name, args) => operator.executeMoriKnowledgeTool(name, args);
+    service.onWorkToolCall = (name, args) => operator.executeMoriWorkTool(name, args);
     service.getFrozenMemorySnapshot = (sessionKey) => operator.getFrozenMemorySnapshotForOwnerSession(sessionKey);
     service.recallDynamicMemories = (query) => operator.recallDynamicMemoriesForOwner(query);
     service.recallDynamicKnowledge = (query) => operator.recallDynamicKnowledgeForOwner(query);
@@ -1276,7 +1307,78 @@ export class MoriAssistantManager {
     this.handle(O.resolveDocWriteRequest, (input: unknown, assistantId?: unknown) =>
       op(assistantId).resolveDocWriteRequest(input as OperatorResolveDocWriteRequestInput),
     );
+    this.handle(O.listWorkItems, (input?: unknown, assistantId?: unknown) =>
+      op(assistantId).listWorkItems(input as OperatorListWorkItemsInput | undefined),
+    );
+    this.handle(O.getWorkItem, (id: unknown, assistantId?: unknown) =>
+      op(assistantId).getWorkItemDetail(String(id)),
+    );
+    this.handle(O.saveWorkItem, (input: unknown, assistantId?: unknown) =>
+      op(assistantId).saveWorkItem(input as OperatorSaveWorkItemInput),
+    );
+    this.handle(O.appendWorkItemLog, (input: unknown, assistantId?: unknown) =>
+      op(assistantId).appendWorkItemLog(input as OperatorAppendWorkItemLogInput),
+    );
+    this.handle(O.deleteWorkItem, (input: unknown, assistantId?: unknown) =>
+      op(assistantId).deleteWorkItem(input as OperatorDeleteWorkItemInput),
+    );
+    this.handle(O.triggerWorkFollowUp, (input?: unknown, assistantId?: unknown) =>
+      op(assistantId).triggerWorkFollowUp(input as OperatorTriggerWorkFollowUpInput | undefined),
+    );
   }
+}
+
+function buildWorkTrackerFollowUpPrompt(
+  entries: Array<{
+    item: AssistantWorkItemRecord;
+    parent?: AssistantWorkItemRecord;
+    recentLogs: AssistantWorkItemLogRecord[];
+  }>,
+  trigger: "scheduled_scan" | "manual",
+): string {
+  const now = new Date().toISOString();
+  const header =
+    trigger === "manual"
+      ? `[助理跟进清单 · 主人手动触发跟进] 当前时间：${now}`
+      : `[助理跟进清单 · 到期主动巡检] 当前时间：${now}`;
+  const blocks = entries.map(({ item, parent, recentLogs }) => {
+    const waitInfo =
+      item.waitingOnLabel || item.waitingOnPrincipalId || item.waitingOnType !== "none"
+        ? `${item.waitingOnType}${item.waitingOnLabel ? ` / ${item.waitingOnLabel}` : ""}${item.waitingOnPrincipalId ? ` (principalId=${item.waitingOnPrincipalId})` : ""}${item.waitingSince ? ` · 开始等待于 ${item.waitingSince}` : ""}`
+        : "无特定等待对象";
+    const logsText =
+      recentLogs.length > 0
+        ? recentLogs
+            .slice(0, 5)
+            .map((log) => `  - [${log.createdAt.slice(0, 16)} ${log.actor}/${log.eventType}] ${log.summary}`)
+            .join("\n")
+        : "  - （暂无历史跟进记录）";
+    return [
+      `### ${item.code} ${item.title} (${item.kind === "goal" ? "大目标" : "事项"} | id=${item.id} | revision=${item.revision})`,
+      ...(parent ? [`- 所属大目标：${parent.code} ${parent.title}${parent.objective ? `（${parent.objective}）` : ""}`] : []),
+      ...(item.objective ? [`- 目标/完成标准：${item.objective}`] : []),
+      `- 当前状态：${item.status} | 优先级：${item.priority}`,
+      `- 等谁处理：${waitInfo}`,
+      `- 下一步：${item.nextAction || "（未填写）"}`,
+      `- 主动跟进策略：${item.followUpPolicy} | 催办计数：${item.nudgeCount}/${item.maxNudges}`,
+      ...(item.nextFollowUpAt ? [`- 原定跟进时间：${item.nextFollowUpAt}`] : []),
+      ...(item.deadlineAt ? [`- 截止时间：${item.deadlineAt}`] : []),
+      `- 最近跟进记录：\n${logsText}`,
+    ].join("\n");
+  });
+
+  return [
+    header,
+    "请逐项跟进下方事项，并严格遵守以下规则：",
+    "1. 遵循每项的 followUpPolicy 权限边界：",
+    "   - remind_owner：整理现状、已等待时长与建议下一步向主人提醒，绝不擅自对外发消息。",
+    "   - check_only：优先使用可用只读工具（如 mori_im_list_recent_messages、mori_list_threads、mori_read_thread、mori_knowledge_search 等）核查真实进展并向主人汇报，绝不对外发催办消息。",
+    "   - auto_nudge：先核查是否已有新回复；若仍无回复且 nudgeCount < maxNudges，可礼貌发跟进消息并在 mori_work_log 传 eventType=\"nudge_sent\"；若已达 maxNudges，禁止继续催办，改为 status=\"waiting_owner\" 升级回报主人。",
+    "2. 无论核查或跟进结果如何，必须为每项调用 mori_work_log 记录真实结论，并更新 nextAction 与新的 nextFollowUpAt（或明确传 null 停止自动巡检），防止下轮重复触发。",
+    "3. 只依据真实工具返回作答，严禁编造进展或不存在的回复。",
+    "",
+    ...blocks,
+  ].join("\n");
 }
 
 function detectInboundImageMediaType(bytes: Buffer): PromptImageAttachment["mediaType"] {

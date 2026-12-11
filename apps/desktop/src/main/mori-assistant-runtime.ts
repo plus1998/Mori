@@ -24,6 +24,7 @@ import { buildCodexAppServerEnv } from "./codex-runtime-lifecycle";
 import { MORI_IM_INSTRUCTIONS, MORI_IM_TOOL_NAMES } from "./mori-assistant-im-tools";
 import { MORI_KNOWLEDGE_INSTRUCTIONS, MORI_KNOWLEDGE_TOOL_NAMES } from "./mori-assistant-knowledge-tools";
 import { MORI_MEMORY_INSTRUCTIONS, MORI_MEMORY_TOOL_NAMES } from "./mori-assistant-memory-tools";
+import { MORI_WORK_TOOL_NAMES, MORI_WORK_TRACKER_INSTRUCTIONS } from "./mori-assistant-work-tools";
 import { MORI_SKILLS_INSTRUCTIONS, MORI_SKILL_TOOL_NAMES } from "./mori-assistant-skills";
 import { MORI_VAULT_INSTRUCTIONS, MORI_VAULT_TOOL_NAMES } from "./mori-vault";
 import { MORI_ASSISTANT_GIT_REMOTE } from "./mori-assistant-workspace";
@@ -89,6 +90,7 @@ function isTaskTool(tool: AssistantTool): boolean {
       ...MORI_IM_TOOL_NAMES,
       ...MORI_KNOWLEDGE_TOOL_NAMES,
       ...MORI_MEMORY_TOOL_NAMES,
+      ...MORI_WORK_TOOL_NAMES,
       ...MORI_SKILL_TOOL_NAMES, ...MORI_VAULT_TOOL_NAMES].includes(tool.name)
   );
 }
@@ -347,6 +349,7 @@ export class MoriAssistantRuntime {
       typeof this.deps.getFrozenMemorySnapshot === "function" ||
       this.deps.tools.some((tool) => tool.name === "mori_memory_search");
     const knowledgeEnabled = this.deps.tools.some((tool) => tool.name === "mori_knowledge_search");
+    const workTrackerEnabled = this.deps.tools.some((tool) => tool.name === "mori_work_list");
     const imEnabled = this.deps.tools.some((tool) => tool.name.startsWith("mori_im_"));
     const modelManagementEnabled = this.deps.tools.some(
       (tool) => isMoriModelTool(tool.name) && !isMoriAccountTool(tool.name),
@@ -376,6 +379,7 @@ export class MoriAssistantRuntime {
         (modelManagementEnabled ? MORI_MODEL_MANAGEMENT_INSTRUCTIONS + "\n" : "") + MORI_ACCOUNT_SELECTION_INSTRUCTIONS + "\n" + MORI_SCHEDULING_INSTRUCTIONS + "\n" + MORI_VAULT_INSTRUCTIONS + "\n" +
         (imEnabled ? `${MORI_IM_INSTRUCTIONS}\n` : "") +
         (knowledgeEnabled ? `${MORI_KNOWLEDGE_INSTRUCTIONS}\n` : "") +
+        (workTrackerEnabled ? `${MORI_WORK_TRACKER_INSTRUCTIONS}\n` : "") +
         (memoryEnabled ? `${MORI_MEMORY_INSTRUCTIONS}\n${frozenSnapshotSection}\n` : "") +
         `需要操作自己的工作区时，调用 mori_run_project_bash 且省略 projectPath。保存了值得同步的技能或文档时，按需查看 Git 状态和远端 ${MORI_ASSISTANT_GIT_REMOTE}。如果配置了远端且有内容适合同步，根据仓库实际情况询问用户是否要提交推送，或先查看远端差异。用户已明确要求时按其指示执行。推送之前核对实际目标和要上传的内容，包括将被推送的已有提交。\n` +
         "外部 MCP 能力通过 mori_mcp MCP 接入：先调用 mori_mcp_search_tools 获取工具名称与参数定义，再用 mori_mcp_call_tool 调用。只能访问用户在 Mori 设置中勾选的服务；调用审批由主进程处理。工具不可用或执行失败时明确说明，不得声称成功。\n" +
@@ -420,6 +424,9 @@ export class MoriAssistantRuntime {
     }
     if (this.deps.tools.some((tool) => tool.name === "mori_knowledge_search")) {
       injectedInstructions.push(MORI_KNOWLEDGE_INSTRUCTIONS);
+    }
+    if (this.deps.tools.some((tool) => tool.name === "mori_work_list")) {
+      injectedInstructions.push(MORI_WORK_TRACKER_INSTRUCTIONS);
     }
     if (injectedInstructions.length > 0) {
       // Put current tool instructions in model-visible history on both start and resume.

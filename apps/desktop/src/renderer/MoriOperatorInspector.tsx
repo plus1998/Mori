@@ -10,6 +10,7 @@ import {
   Crown,
   FolderGit2,
   Info,
+  ListChecks,
   LoaderCircle,
   Plus,
   Power,
@@ -72,9 +73,10 @@ import { MoriOperatorOnboarding } from "./MoriOperatorOnboarding";
 import { MoriOperatorPolicyTab, TriageRunWhiteboxCard } from "./MoriOperatorPolicyTab";
 import { MoriOperatorProjectsTab } from "./MoriOperatorProjectsTab";
 import { MoriOperatorSetupWizard } from "./MoriOperatorSetupWizard";
+import { MoriOperatorWorkTrackerTab } from "./MoriOperatorWorkTrackerTab";
 import { MoriPersonalSetupWizard } from "./MoriPersonalSetupWizard";
 
-type InspectorTab = "messages" | "approvals" | "memory" | "knowledge" | "policy" | "projects" | "members";
+type InspectorTab = "messages" | "approvals" | "work_tracker" | "memory" | "knowledge" | "policy" | "projects" | "members";
 // Derived from the enum rather than restated, so a new ingest status stays filterable.
 type EventFilter = "all" | InboundEventIngestStatus;
 type MemberFilter = "all" | "owner" | "external" | "internal" | "guest";
@@ -895,15 +897,22 @@ export function MoriOperatorInspector({
     onWizardClose?.();
   };
 
+  const openWorkItemCount = useMemo(
+    () => (snapshot?.workItems ?? []).filter((item) => item.status !== "done" && item.status !== "cancelled").length,
+    [snapshot?.workItems],
+  );
+
   const tabs: Array<{ id: InspectorTab; label: string; icon: typeof Activity; badge?: number | undefined }> =
     isInboxOnly
       ? [
           { id: "messages", label: "消息与追踪", icon: Activity, badge: snapshot?.recentEvents?.length },
           { id: "approvals", label: "审批与草稿", icon: ClipboardCheck, badge: pendingApprovalCount },
+          { id: "work_tracker", label: "跟进清单", icon: ListChecks, badge: openWorkItemCount },
         ]
       : [
           { id: "messages", label: "消息与追踪", icon: Activity, badge: snapshot?.recentEvents?.length },
           { id: "approvals", label: "审批与草稿", icon: ClipboardCheck, badge: pendingApprovalCount },
+          { id: "work_tracker", label: "跟进清单", icon: ListChecks, badge: openWorkItemCount },
           { id: "memory", label: "记忆库", icon: Brain, badge: snapshot?.memories?.length },
           { id: "knowledge", label: "知识库", icon: BookOpen, badge: snapshot?.knowledgeDocs?.length },
           { id: "policy", label: "策略配置", icon: Sliders },
@@ -1479,6 +1488,15 @@ export function MoriOperatorInspector({
 
         {tab === "approvals" && snapshot ? (
           <MoriOperatorApprovalsTab assistantId={assistantId} snapshot={snapshot} onReload={loadSnapshot} />
+        ) : null}
+
+        {tab === "work_tracker" && snapshot ? (
+          <MoriOperatorWorkTrackerTab
+            assistantId={assistantId}
+            assistantKind={isPersonal ? "personal" : "work"}
+            snapshot={snapshot}
+            onReload={loadSnapshot}
+          />
         ) : null}
 
         {tab === "memory" && snapshot ? (

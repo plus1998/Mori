@@ -15,6 +15,16 @@ import type {
 import {
   DEFAULT_OPERATOR_POLICY_BUNDLE,
   OWNER_PRINCIPAL_ID,
+  WORK_ITEM_FOLLOW_UP_POLICIES,
+  WORK_ITEM_KINDS,
+  WORK_ITEM_LOG_ACTORS,
+  WORK_ITEM_LOG_EVENT_TYPES,
+  WORK_ITEM_PRIORITIES,
+  WORK_ITEM_STATUSES,
+  WORK_ITEM_WAITING_ON_TYPES,
+  type AssistantWorkItemDetail,
+  type AssistantWorkItemLogRecord,
+  type AssistantWorkItemRecord,
   type DecisionTraceStage,
   type DecisionTraceStatus,
   type DecisionTraceStepRecord,
@@ -36,6 +46,9 @@ import {
   type MessageBatchRecord,
   type MessageBatchStatus,
   type OperatorActivationState,
+  type OperatorAppendWorkItemLogInput,
+  type OperatorDeleteWorkItemInput,
+  type OperatorListWorkItemsInput,
   type OperatorMemoryProposalRecord,
   type OperatorMemoryQuotaStats,
   type OperatorMemoryRecord,
@@ -43,6 +56,7 @@ import {
   type OperatorPolicyBundle,
   type OperatorPolicyRevisionRecord,
   type OperatorSaveMemoryInput,
+  type OperatorSaveWorkItemInput,
   type OutboxOpType,
   type OutboxRecord,
   type OutboxStatus,
@@ -53,6 +67,13 @@ import {
   type RequestCardRecord,
   type RequestCardStatus,
   type TriageRunRecord,
+  type WorkItemFollowUpPolicy,
+  type WorkItemKind,
+  type WorkItemLogActor,
+  type WorkItemLogEventType,
+  type WorkItemPriority,
+  type WorkItemStatus,
+  type WorkItemWaitingOnType,
 } from "../shared/im-operator";
 import { validateOperatorPolicyBundle } from "../shared/im-operator-policy-validator";
 import { buildFtsIndexedText, buildFtsMatchQuery } from "./operator-fts-tokenizer";
@@ -822,6 +843,57 @@ export class OperatorStore {
         updated_at TEXT NOT NULL,
         PRIMARY KEY (channel_id, chat_id)
       );
+
+      CREATE TABLE IF NOT EXISTS assistant_work_items (
+        id TEXT PRIMARY KEY,
+        seq INTEGER NOT NULL UNIQUE,
+        kind TEXT NOT NULL DEFAULT 'item',
+        parent_id TEXT REFERENCES assistant_work_items(id) ON DELETE SET NULL,
+        title TEXT NOT NULL,
+        objective TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'active',
+        priority TEXT NOT NULL DEFAULT 'normal',
+        waiting_on_type TEXT NOT NULL DEFAULT 'none',
+        waiting_on_principal_id TEXT,
+        waiting_on_label TEXT NOT NULL DEFAULT '',
+        waiting_since TEXT,
+        next_action TEXT NOT NULL DEFAULT '',
+        next_follow_up_at TEXT,
+        deadline_at TEXT,
+        follow_up_policy TEXT NOT NULL DEFAULT 'remind_owner',
+        nudge_count INTEGER NOT NULL DEFAULT 0,
+        max_nudges INTEGER NOT NULL DEFAULT 3,
+        last_follow_up_at TEXT,
+        visibility_scope TEXT NOT NULL DEFAULT 'owner_only',
+        revision INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        completed_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_work_items_status_due
+        ON assistant_work_items(status, next_follow_up_at ASC, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_work_items_parent
+        ON assistant_work_items(parent_id, status, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_work_items_waiting_principal
+        ON assistant_work_items(waiting_on_principal_id, status);
+
+      CREATE VIRTUAL TABLE IF NOT EXISTS assistant_work_items_fts USING fts5(
+        work_item_id UNINDEXED,
+        search_tokens,
+        tokenize = 'unicode61'
+      );
+
+      CREATE TABLE IF NOT EXISTS assistant_work_item_logs (
+        id TEXT PRIMARY KEY,
+        work_item_id TEXT NOT NULL REFERENCES assistant_work_items(id) ON DELETE CASCADE,
+        actor TEXT NOT NULL DEFAULT 'assistant',
+        event_type TEXT NOT NULL DEFAULT 'note',
+        summary TEXT NOT NULL,
+        source_ref_json TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_work_item_logs_item
+        ON assistant_work_item_logs(work_item_id, created_at DESC);
     `);
 
     // Safe additive migrations for existing SQLite databases
@@ -3297,6 +3369,789 @@ export class OperatorStore {
       updatedAt: row.updated_at,
     };
   }
+
+  // ---------- Assistant Work Tracker (Goals, Follow-up Items & Logs) ----------
+
+  resolveWorkItemId(idOrCode: string): string | undefined {
+    const trimmed = idOrCode.trim();
+    if (!trimmed) return undefined;
+    const direct = this.db
+      .prepare("SELECT id FROM assistant_work_items WHERE id = ?")
+      .get(trimmed) as { id: string } | undefined;
+    if (direct) return direct.id;
+    const codeMatch = /^W-(\d+)$/i.exec(trimmed);
+    if (codeMatch) {
+      const seq = Number.parseInt(codeMatch[1]!, 10);
+      if (Number.isInteger(seq) && seq > 0) {
+        const bySeq = this.db
+          .prepare("SELECT id FROM assistant_work_items WHERE seq = ?")
+          .get(seq) as { id: string } | undefined;
+        if (bySeq) return bySeq.id;
+      }
+    }
+    return undefined;
+  }
+
+  getWorkItem(idOrCode: string): AssistantWorkItemRecord | undefined {
+    const resolvedId = this.resolveWorkItemId(idOrCode);
+    if (!resolvedId) return undefined;
+    const row = this.db
+      .prepare(WORK_ITEM_SELECT_WITH_LOG_SUMMARY + " WHERE w.id = ?")
+      .get(resolvedId) as unknown as WorkItemJoinedRow | undefined;
+    return row ? this.mapWorkItemRow(row) : undefined;
+  }
+
+  getWorkItemDetail(idOrCode: string, logLimit = 50): AssistantWorkItemDetail | undefined {
+    const item = this.getWorkItem(idOrCode);
+    if (!item) return undefined;
+    const clampedLimit = Math.max(1, Math.min(200, Math.round(logLimit)));
+    const logRows = this.db
+      .prepare(
+        `SELECT * FROM assistant_work_item_logs
+         WHERE work_item_id = ?
+         ORDER BY created_at DESC, rowid DESC
+         LIMIT ?`,
+      )
+      .all(item.id, clampedLimit) as unknown as WorkItemLogRow[];
+    const childRows = this.db
+      .prepare(
+        WORK_ITEM_SELECT_WITH_LOG_SUMMARY +
+          ` WHERE w.parent_id = ?
+            ORDER BY CASE WHEN w.status IN ('done', 'cancelled') THEN 1 ELSE 0 END ASC,
+                     CASE w.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END ASC,
+                     w.updated_at DESC`,
+      )
+      .all(item.id) as unknown as WorkItemJoinedRow[];
+    const parent = item.parentId ? this.getWorkItem(item.parentId) : undefined;
+    return {
+      item,
+      logs: logRows.map((row) => this.mapWorkItemLogRow(row)),
+      children: childRows.map((row) => this.mapWorkItemRow(row)),
+      ...(parent ? { parent } : {}),
+    };
+  }
+
+  listWorkItems(input?: OperatorListWorkItemsInput): AssistantWorkItemRecord[] {
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+    if (input?.kind) {
+      if (!WORK_ITEM_KINDS.includes(input.kind)) {
+        throw new Error(`无效的事项类型：${input.kind}`);
+      }
+      clauses.push("w.kind = ?");
+      params.push(input.kind);
+    }
+    if (input?.status) {
+      if (input.status === "open") {
+        clauses.push("w.status NOT IN ('done', 'cancelled')");
+      } else if (input.status === "closed") {
+        clauses.push("w.status IN ('done', 'cancelled')");
+      } else {
+        if (!WORK_ITEM_STATUSES.includes(input.status)) {
+          throw new Error(`无效的事项状态：${input.status}`);
+        }
+        clauses.push("w.status = ?");
+        params.push(input.status);
+      }
+    }
+    if (input?.parentId) {
+      const resolvedParentId = this.resolveWorkItemId(input.parentId);
+      if (!resolvedParentId) return [];
+      clauses.push("w.parent_id = ?");
+      params.push(resolvedParentId);
+    }
+    if (input?.waitingOnPrincipalId) {
+      clauses.push("w.waiting_on_principal_id = ?");
+      params.push(input.waitingOnPrincipalId.trim());
+    }
+    if (input?.dueOnly) {
+      clauses.push("w.status NOT IN ('done', 'cancelled')");
+      clauses.push("w.next_follow_up_at IS NOT NULL");
+      clauses.push("w.next_follow_up_at <= ?");
+      params.push(nowIso());
+    }
+
+    const limit = Math.max(1, Math.min(200, Math.round(input?.limit ?? 100)));
+    const query = input?.query?.trim() ?? "";
+
+    if (query) {
+      const ftsMatch = buildFtsMatchQuery(query);
+      if (ftsMatch) {
+        const whereSql = clauses.length > 0 ? `AND ${clauses.join(" AND ")}` : "";
+        const rows = this.db
+          .prepare(
+            `${WORK_ITEM_SELECT_WITH_LOG_SUMMARY}
+             JOIN assistant_work_items_fts f ON f.work_item_id = w.id
+             WHERE f.search_tokens MATCH ? ${whereSql}
+             ORDER BY bm25(assistant_work_items_fts) ASC, w.updated_at DESC
+             LIMIT ?`,
+          )
+          .all(ftsMatch, ...params, limit) as unknown as WorkItemJoinedRow[];
+        if (rows.length > 0) {
+          return rows.map((row) => this.mapWorkItemRow(row));
+        }
+      }
+      // Also support exact short-code or substring fallback for symbols/numbers FTS may skip
+      const likePattern = `%${query.replace(/[\\%_]/g, "\\$&")}%`;
+      const likeClauses = [
+        ...clauses,
+        "(w.title LIKE ? ESCAPE '\\' OR w.objective LIKE ? ESCAPE '\\' OR w.next_action LIKE ? ESCAPE '\\' OR w.waiting_on_label LIKE ? ESCAPE '\\' OR ('W-' || printf('%03d', w.seq)) LIKE ? ESCAPE '\\')",
+      ];
+      const rows = this.db
+        .prepare(
+          `${WORK_ITEM_SELECT_WITH_LOG_SUMMARY}
+           WHERE ${likeClauses.join(" AND ")}
+           ORDER BY CASE WHEN w.status IN ('done', 'cancelled') THEN 1 ELSE 0 END ASC,
+                    w.updated_at DESC
+           LIMIT ?`,
+        )
+        .all(...params, likePattern, likePattern, likePattern, likePattern, likePattern, limit) as unknown as WorkItemJoinedRow[];
+      return rows.map((row) => this.mapWorkItemRow(row));
+    }
+
+    const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    const orderSql = input?.dueOnly
+      ? "ORDER BY w.next_follow_up_at ASC, CASE w.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END ASC"
+      : `ORDER BY CASE WHEN w.status IN ('done', 'cancelled') THEN 1 ELSE 0 END ASC,
+                  CASE WHEN w.next_follow_up_at IS NOT NULL THEN 0 ELSE 1 END ASC,
+                  w.next_follow_up_at ASC,
+                  CASE w.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END ASC,
+                  w.updated_at DESC`;
+    const rows = this.db
+      .prepare(`${WORK_ITEM_SELECT_WITH_LOG_SUMMARY} ${whereSql} ${orderSql} LIMIT ?`)
+      .all(...params, limit) as unknown as WorkItemJoinedRow[];
+    return rows.map((row) => this.mapWorkItemRow(row));
+  }
+
+  listDueWorkItems(atIso: string = nowIso(), limit = 20): AssistantWorkItemRecord[] {
+    const clampedLimit = Math.max(1, Math.min(50, Math.round(limit)));
+    const rows = this.db
+      .prepare(
+        `${WORK_ITEM_SELECT_WITH_LOG_SUMMARY}
+         WHERE w.status NOT IN ('done', 'cancelled')
+           AND w.next_follow_up_at IS NOT NULL
+           AND w.next_follow_up_at <= ?
+         ORDER BY w.next_follow_up_at ASC,
+                  CASE w.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END ASC
+         LIMIT ?`,
+      )
+      .all(atIso, clampedLimit) as unknown as WorkItemJoinedRow[];
+    return rows.map((row) => this.mapWorkItemRow(row));
+  }
+
+  saveWorkItem(input: OperatorSaveWorkItemInput): AssistantWorkItemRecord {
+    const now = nowIso();
+    const isUpdate = Boolean(input.id && input.id.trim());
+
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      let existing: AssistantWorkItemRecord | undefined;
+      if (isUpdate) {
+        existing = this.getWorkItem(input.id!);
+        if (!existing) {
+          throw new Error(`未找到跟进事项：${input.id}`);
+        }
+        if (input.expectedRevision !== undefined && existing.revision !== input.expectedRevision) {
+          throw new Error(
+            `跟进事项 ${existing.code} 已被修改（当前 revision=${existing.revision}，传入=${input.expectedRevision}），请重新读取最新内容后再更新。`,
+          );
+        }
+      }
+
+      const kind: WorkItemKind = input.kind ?? existing?.kind ?? "item";
+      if (!WORK_ITEM_KINDS.includes(kind)) {
+        throw new Error(`无效的事项类型：${kind}`);
+      }
+
+      let parentId: string | null = existing?.parentId ?? null;
+      if (input.parentId !== undefined) {
+        if (input.parentId === null || !input.parentId.trim()) {
+          parentId = null;
+        } else {
+          const resolvedParent = this.getWorkItem(input.parentId);
+          if (!resolvedParent) {
+            throw new Error(`未找到所属大目标：${input.parentId}`);
+          }
+          if (resolvedParent.kind !== "goal") {
+            throw new Error(`「${resolvedParent.code} ${resolvedParent.title}」不是大目标（goal），不能作为父级目标。`);
+          }
+          if (existing && resolvedParent.id === existing.id) {
+            throw new Error("事项不能将自身设为所属大目标。");
+          }
+          parentId = resolvedParent.id;
+        }
+      }
+      if (kind === "goal" && parentId !== null) {
+        throw new Error("大目标（goal）不支持嵌套父级大目标，请保持两级结构（大目标 → 具体事项）。");
+      }
+      if (existing && existing.kind === "goal" && kind === "item") {
+        const childCount = (
+          this.db
+            .prepare("SELECT COUNT(*) AS count FROM assistant_work_items WHERE parent_id = ?")
+            .get(existing.id) as { count: number }
+        ).count;
+        if (childCount > 0) {
+          throw new Error(`大目标 ${existing.code} 下仍有 ${childCount} 个子事项，请先解除关联后再变更类型。`);
+        }
+      }
+
+      const title = (input.title !== undefined ? input.title : existing?.title ?? "").trim();
+      if (!title) {
+        throw new Error("事项标题不能为空。");
+      }
+      if (title.length > 200) {
+        throw new Error("事项标题不能超过 200 个字符。");
+      }
+
+      const objective = (input.objective !== undefined ? input.objective : existing?.objective ?? "").trim().slice(0, 2000);
+      const status: WorkItemStatus = input.status ?? existing?.status ?? "active";
+      if (!WORK_ITEM_STATUSES.includes(status)) {
+        throw new Error(`无效的事项状态：${status}`);
+      }
+
+      const priority: WorkItemPriority = input.priority ?? existing?.priority ?? "normal";
+      if (!WORK_ITEM_PRIORITIES.includes(priority)) {
+        throw new Error(`无效的优先级：${priority}`);
+      }
+
+      const waitingOnPrincipalId =
+        input.waitingOnPrincipalId === undefined
+          ? (existing?.waitingOnPrincipalId ?? null)
+          : input.waitingOnPrincipalId?.trim() || null;
+
+      let waitingOnType: WorkItemWaitingOnType;
+      if (input.waitingOnType !== undefined) {
+        if (!WORK_ITEM_WAITING_ON_TYPES.includes(input.waitingOnType)) {
+          throw new Error(`无效的等待对象类型：${input.waitingOnType}`);
+        }
+        waitingOnType = input.waitingOnType;
+      } else if (existing && input.status === undefined && input.waitingOnPrincipalId === undefined) {
+        waitingOnType = existing.waitingOnType;
+      } else {
+        waitingOnType = inferWaitingOnType(status, waitingOnPrincipalId, existing?.waitingOnType);
+      }
+
+      const waitingOnLabel = (
+        input.waitingOnLabel !== undefined ? input.waitingOnLabel : existing?.waitingOnLabel ?? ""
+      )
+        .trim()
+        .slice(0, 120);
+
+      const isWaitingStatus = WORK_ITEM_WAITING_STATUSES.has(status);
+      const wasWaitingStatus = existing ? WORK_ITEM_WAITING_STATUSES.has(existing.status) : false;
+      const waitingTargetChanged =
+        existing !== undefined &&
+        (waitingOnType !== existing.waitingOnType ||
+          (waitingOnPrincipalId ?? undefined) !== existing.waitingOnPrincipalId ||
+          waitingOnLabel !== existing.waitingOnLabel);
+      let waitingSince: string | null;
+      if (!isWaitingStatus) {
+        waitingSince = null;
+      } else if (!wasWaitingStatus || waitingTargetChanged || !existing?.waitingSince) {
+        waitingSince = now;
+      } else {
+        waitingSince = existing.waitingSince;
+      }
+
+      const nextAction = (input.nextAction !== undefined ? input.nextAction : existing?.nextAction ?? "").trim().slice(0, 1000);
+
+      const isClosed = WORK_ITEM_CLOSED_STATUSES.has(status);
+      const parsedNextFollowUp = parseOptionalIsoDate(input.nextFollowUpAt, "下次跟进时间");
+      let nextFollowUpAt: string | null;
+      if (parsedNextFollowUp !== undefined) {
+        nextFollowUpAt = parsedNextFollowUp;
+      } else if (isClosed) {
+        nextFollowUpAt = null;
+      } else {
+        nextFollowUpAt = existing?.nextFollowUpAt ?? null;
+      }
+
+      const parsedDeadline = parseOptionalIsoDate(input.deadlineAt, "截止时间");
+      const deadlineAt = parsedDeadline !== undefined ? parsedDeadline : (existing?.deadlineAt ?? null);
+
+      const followUpPolicy: WorkItemFollowUpPolicy =
+        input.followUpPolicy ?? existing?.followUpPolicy ?? "remind_owner";
+      if (!WORK_ITEM_FOLLOW_UP_POLICIES.includes(followUpPolicy)) {
+        throw new Error(`无效的主动跟进策略：${followUpPolicy}`);
+      }
+
+      const maxNudgesRaw = input.maxNudges ?? existing?.maxNudges ?? 3;
+      if (!Number.isFinite(maxNudgesRaw) || maxNudgesRaw < 0 || maxNudgesRaw > 20) {
+        throw new Error("最大催办次数必须为 0 到 20 之间的整数。");
+      }
+      const maxNudges = Math.round(maxNudgesRaw);
+
+      const visibilityScope: MemoryVisibilityScope =
+        input.visibilityScope ?? existing?.visibilityScope ?? "owner_only";
+      if (
+        visibilityScope !== "owner_only" &&
+        visibilityScope !== "project_shared" &&
+        visibilityScope !== "external_safe"
+      ) {
+        throw new Error(`无效的可见范围：${visibilityScope}`);
+      }
+
+      const completedAt = isClosed ? (existing?.completedAt ?? now) : null;
+      let targetId: string;
+
+      if (existing) {
+        targetId = existing.id;
+        this.db
+          .prepare(
+            `UPDATE assistant_work_items
+             SET kind = ?, parent_id = ?, title = ?, objective = ?, status = ?, priority = ?,
+                 waiting_on_type = ?, waiting_on_principal_id = ?, waiting_on_label = ?, waiting_since = ?,
+                 next_action = ?, next_follow_up_at = ?, deadline_at = ?, follow_up_policy = ?,
+                 max_nudges = ?, visibility_scope = ?, revision = revision + 1,
+                 updated_at = ?, completed_at = ?
+             WHERE id = ?`,
+          )
+          .run(
+            kind,
+            parentId,
+            title,
+            objective,
+            status,
+            priority,
+            waitingOnType,
+            waitingOnPrincipalId,
+            waitingOnLabel,
+            waitingSince,
+            nextAction,
+            nextFollowUpAt,
+            deadlineAt,
+            followUpPolicy,
+            maxNudges,
+            visibilityScope,
+            now,
+            completedAt,
+            existing.id,
+          );
+      } else {
+        const nextSeq = (
+          this.db.prepare("SELECT COALESCE(MAX(seq), 0) + 1 AS next_seq FROM assistant_work_items").get() as {
+            next_seq: number;
+          }
+        ).next_seq;
+        targetId = `wi_${randomUUID().slice(0, 12)}`;
+        this.db
+          .prepare(
+            `INSERT INTO assistant_work_items (
+               id, seq, kind, parent_id, title, objective, status, priority,
+               waiting_on_type, waiting_on_principal_id, waiting_on_label, waiting_since,
+               next_action, next_follow_up_at, deadline_at, follow_up_policy,
+               nudge_count, max_nudges, last_follow_up_at, visibility_scope,
+               revision, created_at, updated_at, completed_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, NULL, ?, 1, ?, ?, ?)`,
+          )
+          .run(
+            targetId,
+            nextSeq,
+            kind,
+            parentId,
+            title,
+            objective,
+            status,
+            priority,
+            waitingOnType,
+            waitingOnPrincipalId,
+            waitingOnLabel,
+            waitingSince,
+            nextAction,
+            nextFollowUpAt,
+            deadlineAt,
+            followUpPolicy,
+            maxNudges,
+            visibilityScope,
+            now,
+            now,
+            completedAt,
+          );
+        const initialNote = input.initialNote?.trim();
+        if (initialNote) {
+          this.db
+            .prepare(
+              `INSERT INTO assistant_work_item_logs (
+                 id, work_item_id, actor, event_type, summary, source_ref_json, created_at
+               ) VALUES (?, ?, 'assistant', 'note', ?, NULL, ?)`,
+            )
+            .run(`wlog_${randomUUID().slice(0, 12)}`, targetId, initialNote.slice(0, 2000), now);
+        }
+      }
+
+      this.syncWorkItemFts(targetId);
+      this.db.exec("COMMIT");
+      return this.getWorkItem(targetId)!;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  appendWorkItemLog(input: OperatorAppendWorkItemLogInput): {
+    item: AssistantWorkItemRecord;
+    log: AssistantWorkItemLogRecord;
+  } {
+    const summary = input.summary.trim();
+    if (!summary) {
+      throw new Error("跟进记录内容不能为空。");
+    }
+    if (summary.length > 2000) {
+      throw new Error("跟进记录内容不能超过 2000 个字符。");
+    }
+    const actor: WorkItemLogActor = input.actor ?? "assistant";
+    if (!WORK_ITEM_LOG_ACTORS.includes(actor)) {
+      throw new Error(`无效的记录来源角色：${actor}`);
+    }
+    const eventType: WorkItemLogEventType = input.eventType ?? "progress";
+    if (!WORK_ITEM_LOG_EVENT_TYPES.includes(eventType)) {
+      throw new Error(`无效的跟进事件类型：${eventType}`);
+    }
+
+    const now = nowIso();
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const existing = this.getWorkItem(input.workItemId);
+      if (!existing) {
+        throw new Error(`未找到跟进事项：${input.workItemId}`);
+      }
+      if (input.expectedRevision !== undefined && existing.revision !== input.expectedRevision) {
+        throw new Error(
+          `跟进事项 ${existing.code} 已被修改（当前 revision=${existing.revision}，传入=${input.expectedRevision}），请重新读取最新内容后再记录。`,
+        );
+      }
+
+      const logId = `wlog_${randomUUID().slice(0, 12)}`;
+      const sourceRefJson =
+        input.sourceRef && Object.keys(input.sourceRef).length > 0 ? JSON.stringify(input.sourceRef) : null;
+      this.db
+        .prepare(
+          `INSERT INTO assistant_work_item_logs (
+             id, work_item_id, actor, event_type, summary, source_ref_json, created_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(logId, existing.id, actor, eventType, summary, sourceRefJson, now);
+
+      const status: WorkItemStatus = input.status ?? existing.status;
+      if (!WORK_ITEM_STATUSES.includes(status)) {
+        throw new Error(`无效的事项状态：${status}`);
+      }
+      const waitingOnPrincipalId =
+        input.waitingOnPrincipalId === undefined
+          ? (existing.waitingOnPrincipalId ?? null)
+          : input.waitingOnPrincipalId?.trim() || null;
+      let waitingOnType: WorkItemWaitingOnType;
+      if (input.waitingOnType !== undefined) {
+        if (!WORK_ITEM_WAITING_ON_TYPES.includes(input.waitingOnType)) {
+          throw new Error(`无效的等待对象类型：${input.waitingOnType}`);
+        }
+        waitingOnType = input.waitingOnType;
+      } else if (input.status === undefined && input.waitingOnPrincipalId === undefined) {
+        waitingOnType = existing.waitingOnType;
+      } else {
+        waitingOnType = inferWaitingOnType(status, waitingOnPrincipalId, existing.waitingOnType);
+      }
+      const waitingOnLabel = (
+        input.waitingOnLabel !== undefined ? input.waitingOnLabel : existing.waitingOnLabel
+      )
+        .trim()
+        .slice(0, 120);
+
+      const isWaitingStatus = WORK_ITEM_WAITING_STATUSES.has(status);
+      const wasWaitingStatus = WORK_ITEM_WAITING_STATUSES.has(existing.status);
+      const waitingTargetChanged =
+        waitingOnType !== existing.waitingOnType ||
+        (waitingOnPrincipalId ?? undefined) !== existing.waitingOnPrincipalId ||
+        waitingOnLabel !== existing.waitingOnLabel;
+      let waitingSince: string | null;
+      if (!isWaitingStatus) {
+        waitingSince = null;
+      } else if (!wasWaitingStatus || waitingTargetChanged || !existing.waitingSince) {
+        waitingSince = now;
+      } else {
+        waitingSince = existing.waitingSince;
+      }
+
+      const nextAction = (input.nextAction !== undefined ? input.nextAction : existing.nextAction)
+        .trim()
+        .slice(0, 1000);
+      const isClosed = WORK_ITEM_CLOSED_STATUSES.has(status);
+      const parsedNextFollowUp = parseOptionalIsoDate(input.nextFollowUpAt, "下次跟进时间");
+      const nextFollowUpAt =
+        parsedNextFollowUp !== undefined
+          ? parsedNextFollowUp
+          : isClosed
+            ? null
+            : (existing.nextFollowUpAt ?? null);
+      const parsedDeadline = parseOptionalIsoDate(input.deadlineAt, "截止时间");
+      const deadlineAt = parsedDeadline !== undefined ? parsedDeadline : (existing.deadlineAt ?? null);
+      const followUpPolicy = input.followUpPolicy ?? existing.followUpPolicy;
+      if (!WORK_ITEM_FOLLOW_UP_POLICIES.includes(followUpPolicy)) {
+        throw new Error(`无效的主动跟进策略：${followUpPolicy}`);
+      }
+
+      let nudgeCount = existing.nudgeCount;
+      if (input.resetNudgeCount) {
+        nudgeCount = 0;
+      } else if (input.incrementNudgeCount || eventType === "nudge_sent") {
+        nudgeCount = existing.nudgeCount + 1;
+      }
+      const lastFollowUpAt =
+        eventType === "check_result" || eventType === "nudge_sent" || eventType === "reply_received"
+          ? now
+          : (existing.lastFollowUpAt ?? null);
+      const completedAt = isClosed ? (existing.completedAt ?? now) : null;
+
+      this.db
+        .prepare(
+          `UPDATE assistant_work_items
+           SET status = ?, waiting_on_type = ?, waiting_on_principal_id = ?, waiting_on_label = ?,
+               waiting_since = ?, next_action = ?, next_follow_up_at = ?, deadline_at = ?,
+               follow_up_policy = ?, nudge_count = ?, last_follow_up_at = ?,
+               revision = revision + 1, updated_at = ?, completed_at = ?
+           WHERE id = ?`,
+        )
+        .run(
+          status,
+          waitingOnType,
+          waitingOnPrincipalId,
+          waitingOnLabel,
+          waitingSince,
+          nextAction,
+          nextFollowUpAt,
+          deadlineAt,
+          followUpPolicy,
+          nudgeCount,
+          lastFollowUpAt,
+          now,
+          completedAt,
+          existing.id,
+        );
+
+      this.syncWorkItemFts(existing.id);
+      const logRow = this.db
+        .prepare("SELECT * FROM assistant_work_item_logs WHERE id = ?")
+        .get(logId) as unknown as WorkItemLogRow;
+      this.db.exec("COMMIT");
+      return {
+        item: this.getWorkItem(existing.id)!,
+        log: this.mapWorkItemLogRow(logRow),
+      };
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  touchWorkItemFollowUpAt(idOrCode: string, timestampIso: string = nowIso()): AssistantWorkItemRecord | undefined {
+    const resolvedId = this.resolveWorkItemId(idOrCode);
+    if (!resolvedId) return undefined;
+    this.db
+      .prepare("UPDATE assistant_work_items SET last_follow_up_at = ? WHERE id = ?")
+      .run(timestampIso, resolvedId);
+    return this.getWorkItem(resolvedId);
+  }
+
+  deleteWorkItem(input: OperatorDeleteWorkItemInput): boolean {
+    const existing = this.getWorkItem(input.id);
+    if (!existing) return false;
+    if (input.expectedRevision !== undefined && existing.revision !== input.expectedRevision) {
+      throw new Error(
+        `跟进事项 ${existing.code} 已被修改（当前 revision=${existing.revision}，传入=${input.expectedRevision}），请重新读取后再删除。`,
+      );
+    }
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.db.prepare("DELETE FROM assistant_work_items_fts WHERE work_item_id = ?").run(existing.id);
+      const res = this.db.prepare("DELETE FROM assistant_work_items WHERE id = ?").run(existing.id);
+      this.db.exec("COMMIT");
+      return res.changes > 0;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  private syncWorkItemFts(workItemId: string): void {
+    const row = this.db
+      .prepare("SELECT seq, title, objective, waiting_on_label, next_action FROM assistant_work_items WHERE id = ?")
+      .get(workItemId) as
+      | { seq: number; title: string; objective: string; waiting_on_label: string; next_action: string }
+      | undefined;
+    this.db.prepare("DELETE FROM assistant_work_items_fts WHERE work_item_id = ?").run(workItemId);
+    if (!row) return;
+    const logs = this.db
+      .prepare(
+        "SELECT summary FROM assistant_work_item_logs WHERE work_item_id = ? ORDER BY created_at DESC LIMIT 5",
+      )
+      .all(workItemId) as Array<{ summary: string }>;
+    const tokens = buildFtsIndexedText(
+      [
+        formatWorkItemCode(row.seq),
+        row.title,
+        row.objective,
+        row.waiting_on_label,
+        row.next_action,
+        ...logs.map((l) => l.summary),
+      ]
+        .filter(Boolean)
+        .join("\n"),
+    );
+    if (tokens) {
+      this.db
+        .prepare("INSERT INTO assistant_work_items_fts (work_item_id, search_tokens) VALUES (?, ?)")
+        .run(workItemId, tokens);
+    }
+  }
+
+  private mapWorkItemRow(row: WorkItemJoinedRow): AssistantWorkItemRecord {
+    return {
+      id: row.id,
+      code: formatWorkItemCode(row.seq),
+      seq: row.seq,
+      kind: row.kind === "goal" ? "goal" : "item",
+      ...(row.parent_id ? { parentId: row.parent_id } : {}),
+      title: row.title,
+      objective: row.objective,
+      status: WORK_ITEM_STATUSES.includes(row.status as WorkItemStatus)
+        ? (row.status as WorkItemStatus)
+        : "active",
+      priority: WORK_ITEM_PRIORITIES.includes(row.priority as WorkItemPriority)
+        ? (row.priority as WorkItemPriority)
+        : "normal",
+      waitingOnType: WORK_ITEM_WAITING_ON_TYPES.includes(row.waiting_on_type as WorkItemWaitingOnType)
+        ? (row.waiting_on_type as WorkItemWaitingOnType)
+        : "none",
+      ...(row.waiting_on_principal_id ? { waitingOnPrincipalId: row.waiting_on_principal_id } : {}),
+      waitingOnLabel: row.waiting_on_label,
+      ...(row.waiting_since ? { waitingSince: row.waiting_since } : {}),
+      nextAction: row.next_action,
+      ...(row.next_follow_up_at ? { nextFollowUpAt: row.next_follow_up_at } : {}),
+      ...(row.deadline_at ? { deadlineAt: row.deadline_at } : {}),
+      followUpPolicy: WORK_ITEM_FOLLOW_UP_POLICIES.includes(row.follow_up_policy as WorkItemFollowUpPolicy)
+        ? (row.follow_up_policy as WorkItemFollowUpPolicy)
+        : "remind_owner",
+      nudgeCount: row.nudge_count,
+      maxNudges: row.max_nudges,
+      ...(row.last_follow_up_at ? { lastFollowUpAt: row.last_follow_up_at } : {}),
+      visibilityScope: row.visibility_scope,
+      revision: row.revision,
+      logCount: Number(row.log_count ?? 0),
+      ...(row.latest_log_summary ? { latestLogSummary: row.latest_log_summary } : {}),
+      ...(row.latest_log_at ? { latestLogAt: row.latest_log_at } : {}),
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+      ...(row.completed_at ? { completedAt: row.completed_at } : {}),
+    };
+  }
+
+  private mapWorkItemLogRow(row: WorkItemLogRow): AssistantWorkItemLogRecord {
+    const parsedSourceRef = row.source_ref_json ? parseJsonRecord(row.source_ref_json) : undefined;
+    return {
+      id: row.id,
+      workItemId: row.work_item_id,
+      actor: WORK_ITEM_LOG_ACTORS.includes(row.actor as WorkItemLogActor)
+        ? (row.actor as WorkItemLogActor)
+        : "assistant",
+      eventType: WORK_ITEM_LOG_EVENT_TYPES.includes(row.event_type as WorkItemLogEventType)
+        ? (row.event_type as WorkItemLogEventType)
+        : "note",
+      summary: row.summary,
+      ...(parsedSourceRef && Object.keys(parsedSourceRef).length > 0 ? { sourceRef: parsedSourceRef } : {}),
+      createdAt: row.created_at,
+    };
+  }
+}
+
+const WORK_ITEM_WAITING_STATUSES = new Set<WorkItemStatus>([
+  "waiting_owner",
+  "waiting_others",
+  "waiting_agent",
+]);
+
+const WORK_ITEM_CLOSED_STATUSES = new Set<WorkItemStatus>(["done", "cancelled"]);
+
+const WORK_ITEM_SELECT_WITH_LOG_SUMMARY = `
+  SELECT
+    w.*,
+    (SELECT COUNT(*) FROM assistant_work_item_logs l WHERE l.work_item_id = w.id) AS log_count,
+    (SELECT l.summary FROM assistant_work_item_logs l WHERE l.work_item_id = w.id ORDER BY l.created_at DESC, l.rowid DESC LIMIT 1) AS latest_log_summary,
+    (SELECT l.created_at FROM assistant_work_item_logs l WHERE l.work_item_id = w.id ORDER BY l.created_at DESC, l.rowid DESC LIMIT 1) AS latest_log_at
+  FROM assistant_work_items w
+`;
+
+function formatWorkItemCode(seq: number): string {
+  return `W-${String(seq).padStart(3, "0")}`;
+}
+
+function parseOptionalIsoDate(
+  raw: string | null | undefined,
+  fieldLabel: string,
+): string | null | undefined {
+  if (raw === undefined) return undefined;
+  if (raw === null) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const ms = Date.parse(trimmed);
+  if (!Number.isFinite(ms)) {
+    throw new Error(`${fieldLabel} 格式无效，请提供有效的 ISO 时间（例如 2026-12-12T09:30:00+08:00）。`);
+  }
+  return new Date(ms).toISOString();
+}
+
+function inferWaitingOnType(
+  status: WorkItemStatus,
+  waitingOnPrincipalId: string | null,
+  previous?: WorkItemWaitingOnType,
+): WorkItemWaitingOnType {
+  if (status === "waiting_owner") return "owner";
+  if (status === "waiting_agent") return "agent";
+  if (status === "waiting_others") {
+    if (waitingOnPrincipalId) return "person";
+    if (previous === "person" || previous === "external") return previous;
+    return "person";
+  }
+  return "none";
+}
+
+interface WorkItemJoinedRow {
+  id: string;
+  seq: number;
+  kind: string;
+  parent_id: string | null;
+  title: string;
+  objective: string;
+  status: string;
+  priority: string;
+  waiting_on_type: string;
+  waiting_on_principal_id: string | null;
+  waiting_on_label: string;
+  waiting_since: string | null;
+  next_action: string;
+  next_follow_up_at: string | null;
+  deadline_at: string | null;
+  follow_up_policy: string;
+  nudge_count: number;
+  max_nudges: number;
+  last_follow_up_at: string | null;
+  visibility_scope: MemoryVisibilityScope;
+  revision: number;
+  created_at: string;
+  updated_at: string;
+  completed_at: string | null;
+  log_count: number;
+  latest_log_summary: string | null;
+  latest_log_at: string | null;
+}
+
+interface WorkItemLogRow {
+  id: string;
+  work_item_id: string;
+  actor: string;
+  event_type: string;
+  summary: string;
+  source_ref_json: string | null;
+  created_at: string;
 }
 
 export interface OutboundMessageRecord {
