@@ -96,6 +96,10 @@ test("explicit upstream Retry-After also blocks manual refresh", () => {
   const error = Object.assign(new Error("429 limited"), { data: { headers: { "retry-after": "600" } } });
   policy.fail("a", "auth", error);
   expect(() => policy.check("a", "auth", undefined, "manual")).toThrow("429");
+  policy.observeUpdate("a", "auth");
+  expect(policy.state("a", "auth")?.error).toBeUndefined();
+  expect(policy.check("a", "auth", quota(), "view")).toBe("cached");
+  expect(() => policy.check("a", "auth", quota(), "manual")).toThrow("额度服务要求稍后重试");
   now += 600_000;
   expect(policy.check("a", "auth", undefined, "manual")).toBe("query");
   expect(readQuotaRetryAt(new Error("Retry-After: 120"), start)).toBe(start + 120_000);

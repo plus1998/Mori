@@ -432,6 +432,61 @@ test("opening details shares a one-minute cooldown without starting polling", as
   expect(reads).toBe(2);
 });
 
+test("a live update initializes an empty quota and supersedes a failed read without another RPC", async () => {
+  const root = await serviceRoot();
+  let reads = 0;
+  let changes = 0;
+  const service = new OpenAIAccountService(root, "unused", () => { changes++; }, undefined, undefined,
+    async () => { reads++; throw new Error("quota offline"); });
+  await service.initialize({ startBackground: false });
+  cleanups.push(() => service.dispose());
+  const account = await service.createAccount({ name: "Live", email: "live@example.test" });
+  await service.setAuthJson(account.id, freshAuth);
+  await expect(service.queryQuota(account.id)).rejects.toThrow("quota offline");
+  const before = changes;
+  const update = { rateLimits: { limitId: "codex", planType: "plus",
+    primary: { usedPercent: 63, windowDurationMins: null, resetsAt: null }, secondary: null } };
+  service.observeQuotaUpdate(account.id, "acct-other", update);
+  expect((await service.listAccounts())[0]?.quota).toBeUndefined();
+  service.observeQuotaUpdate(account.id, "acct-quota", update);
+  expect(changes).toBe(before + 1);
+  const updated = (await service.listAccounts())[0];
+  expect(updated?.quotaRefresh?.error).toBeUndefined();
+  expect(updated?.quota).toMatchObject({
+    planType: "plus", email: "live@example.test",
+    rateLimit: { primaryWindow: { usedPercent: 63, resetAt: 0, limitWindowSeconds: 0 }, secondaryWindow: null },
+  });
+  expect(await service.queryQuota(account.id, "view")).toEqual(updated!.quota!);
+  expect(reads).toBe(1);
+});
+
+test("a slow full read fills missing windows without undoing newer runtime usage", async () => {
+  const root = await serviceRoot();
+  let push = () => {};
+  const client = quotaClient((method) => {
+    if (method === "account/read") return accountResponse;
+    push();
+    return rateLimits;
+  });
+  const service = new OpenAIAccountService(root, "unused", undefined, undefined, undefined,
+    async (_input, operation) => operation(client));
+  await service.initialize({ startBackground: false });
+  cleanups.push(() => service.dispose());
+  const account = await service.createAccount("Concurrent quota");
+  await service.setAuthJson(account.id, freshAuth);
+  push = () => {
+    for (const usedPercent of [40, 56]) {
+      service.observeQuotaUpdate(account.id, "acct-quota", { rateLimits: { primary: { usedPercent } } });
+    }
+  };
+  const quota = await service.queryQuota(account.id);
+  expect(quota).toMatchObject({
+    email: "demo@example.test", planType: "plus",
+    rateLimit: { primaryWindow: { usedPercent: 56, limitWindowSeconds: 18_000 }, secondaryWindow: { usedPercent: 100 } },
+  });
+  expect((await service.listAccounts())[0]?.quota).toEqual(quota);
+});
+
 test("native quota updates refresh the bound account timestamp without RPCs or replacing full-read metadata", async () => {
   const root = await serviceRoot();
   let reads = 0;

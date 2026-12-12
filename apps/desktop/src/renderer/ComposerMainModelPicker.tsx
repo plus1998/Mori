@@ -179,6 +179,7 @@ export function ComposerMainModelPicker({
     : model?.providerId === "eco-coding-chatgpt" ? "oauth" : model?.providerId ?? "");
   const [accountId, setAccountId] = useState(model?.accountId ?? "");
   const [candidates, setCandidates] = useState<CommitModelOptionView[]>([]);
+  const loginListRevision = useRef(0);
   const [loginAccounts, setLoginAccounts] = useState<Account[]>([]);
   const [oauthAccounts, setOauthAccounts] = useState<Account[]>([]);
   const [oauthAccountsLoaded, setOauthAccountsLoaded] = useState(false);
@@ -216,8 +217,9 @@ export function ComposerMainModelPicker({
       }).catch((cause: unknown) => { if (!cancelled) setError(String(cause)); });
     } else if (model.providerId === "openai") {
       if (!includeLogin || purpose === "subagent") return;
+      const revision = loginListRevision.current;
       void window.eco.openAIAccountsList().then((accounts) => {
-        if (!cancelled) setLoginAccounts(accounts.map((account) => ({ id: account.id, name: account.name })));
+        if (!cancelled && revision === loginListRevision.current) setLoginAccounts(accounts.map((account) => ({ id: account.id, name: account.name })));
       }).catch((cause: unknown) => { if (!cancelled) setError(String(cause)); });
     } else {
       void window.eco.listGitCommitModelOptions({ includePricing: false }).then((result) => {
@@ -250,16 +252,17 @@ export function ComposerMainModelPicker({
       ...(purpose === "main" && includeLogin ? ["loginAccounts" as const] : [])]));
     setLoadErrors({});
     setError(undefined);
-    function load<T>(key: PickerDataKey, request: Promise<T>, apply: (value: T) => void) {
+    function load<T>(key: PickerDataKey, request: Promise<T>, apply: (value: T) => void,
+      isCurrent = () => !cancelled) {
       void request.then((value) => {
-        if (!cancelled) apply(value);
+        if (isCurrent()) apply(value);
       }).catch((cause: unknown) => {
-        if (!cancelled) setLoadErrors((current) => ({
+        if (isCurrent()) setLoadErrors((current) => ({
           ...current,
           [key]: cause instanceof Error ? cause.message : String(cause),
         }));
       }).finally(() => {
-        if (!cancelled) setLoadingData((current) => {
+        if (isCurrent()) setLoadingData((current) => {
           const next = new Set(current);
           next.delete(key);
           return next;
@@ -269,14 +272,23 @@ export function ComposerMainModelPicker({
     // Each local read publishes immediately; unrelated accounts and pricing never gate it.
     load("custom", (purpose === "approval" ? eco.listApprovalModelOptions({ includePricing: false }) : eco.listGitCommitModelOptions({ includePricing: false })),
       (result) => setCandidates(result.options));
-    if (purpose === "main" && includeLogin) load("loginAccounts", eco.openAIAccountsList(), (accounts) => {
-      loadedAccountSourcesRef.current.add("login");
-      setLoginAccounts(accounts.filter((account) => account.isLoggedIn || account.authState === "refreshable" ||
-        account.authState === "refreshing")
-      .map((account) => ({ id: account.id, name: account.name, quota: account.quota,
-        ...(account.sharedSource ? { statusLabel: t("codexShare.source", { name: account.sharedSource.ownerDeviceName }) } : {}),
-        quotaError: account.quotaRefresh?.error })));
-    });
+    const reloadLoginAccounts = () => {
+      const revision = ++loginListRevision.current;
+      load("loginAccounts", eco.openAIAccountsList(), (accounts) => {
+        loadedAccountSourcesRef.current.add("login");
+        setLoadErrors((current) => ({ ...current, loginAccounts: undefined }));
+        setLoginAccounts(accounts.filter((account) => account.isLoggedIn || account.authState === "refreshable" ||
+          account.authState === "refreshing")
+        .map((account) => ({ id: account.id, name: account.name, quota: account.quota,
+          ...(account.sharedSource ? { statusLabel: t("codexShare.source", { name: account.sharedSource.ownerDeviceName }) } : {}),
+          quotaError: account.quotaRefresh?.error })));
+      }, () => !cancelled && revision === loginListRevision.current);
+    };
+    let unsubscribe: (() => void) | undefined;
+    if (purpose === "main" && includeLogin) {
+      unsubscribe = eco.onOpenAIAccountsChanged(reloadLoginAccounts);
+      reloadLoginAccounts();
+    }
     if (includeOAuth) load("oauthAccounts", eco.chatGptSubscriptionAccountsList(), (accounts) => {
       loadedAccountSourcesRef.current.add("oauth");
       setOauthAccountsLoaded(true);
@@ -296,7 +308,7 @@ export function ComposerMainModelPicker({
       setLoginCatalogNeedsInitialFetch(shouldAutoFetchCodexCatalog(catalog));
     });
 
-    return () => { cancelled = true; };
+    return () => { cancelled = true; unsubscribe?.(); };
   }, [open, purpose, includeLogin, includeOAuth, managedCatalog]);
 
   const refreshLoginModels = async () => {
@@ -353,7 +365,7 @@ export function ComposerMainModelPicker({
     for (const id of loginAccountIds.split("\0")) {
       void eco.openAIAccountsQueryQuota(id, "view").then((quota) => {
         if (!cancelled) setLoginAccounts((accounts) => accounts.map((account) =>
-          account.id === id ? { ...account, quota, quotaError: undefined } : account));
+          account.id === id && (!account.quota || account.quota.fetchedAt <= quota.fetchedAt) ? { ...account, quota, quotaError: undefined } : account));
       }).catch((cause: unknown) => {
         if (!cancelled) setLoginAccounts((accounts) => accounts.map((account) =>
           account.id === id ? { ...account, quotaError: cause instanceof Error ? cause.message : String(cause) } : account));

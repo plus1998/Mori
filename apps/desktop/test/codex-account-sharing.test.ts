@@ -289,6 +289,13 @@ test("remote accounts use the provider without materializing local auth.json or 
   expect(await recipient.listLocalAccounts()).toEqual([]);
   expect((await recipient.listAccounts())[0]?.id).toBe(id);
   expect((await recipient.getExternalChatGptTokens(id)).accessToken).toBe(f.oldAccess);
+  const messages = f.relay.messages.length;
+  const update = { rateLimits: { limitId: "codex", primary: { usedPercent: 42 } } };
+  recipient.observeQuotaUpdate(id, "different-account", update);
+  expect((await recipient.listAccounts())[0]?.quota).toBeUndefined();
+  recipient.observeQuotaUpdate(id, "chatgpt-work", update);
+  expect((await recipient.listAccounts())[0]?.quota?.rateLimit.primaryWindow?.usedPercent).toBe(42);
+  expect(f.relay.messages).toHaveLength(messages);
   expect((await recipient.getAccountDetails(id)).authJson).toBeNull();
   await expect(recipient.getAuthJsonContent(id)).rejects.toThrow("无法在本机导出");
   await expect(recipient.getShareableTokens(id)).rejects.toThrow("不能再次共享");
