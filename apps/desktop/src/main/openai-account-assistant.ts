@@ -57,6 +57,9 @@ export class OpenAIAccountAssistant {
     // title for that document title as soon as the page loads.
     window.on("page-title-updated", (event) => event.preventDefault());
     window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    window.webContents.on("will-navigate", (event) => {
+      event.preventDefault();
+    });
     try {
       await this.deps.loadRenderer(window, accountId, target);
       this.placeHelper(window, key);

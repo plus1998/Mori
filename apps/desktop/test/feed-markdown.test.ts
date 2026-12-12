@@ -3,7 +3,9 @@ import { composerReferenceToken } from "../src/shared/composer-references";
 import { parseWorkspaceFileReferenceHref } from "../src/renderer/workspace-file-reference";
 import {
   createFeedMarkdownDoc,
+  createFeedMarkdownPlugins,
   feedMarkdownSchema,
+  fileRefHref,
   isMermaidLang,
   markdownTableHeaderMinWidthCh,
   renderFeedMarkdownHtml,
@@ -297,4 +299,84 @@ test("renderFeedMarkdownHtml emits raw HTML for block tags", () => {
   expect(html).toContain('<div style="color:red"><strong>提示框</strong></div>');
   expect(html).toContain("markdown-table");
   expect(html).not.toContain("markdown-file-ref");
+});
+
+test("does not parse double slashes or non-http schemes as file_ref links", () => {
+  const text = "用 // 表示注释，或者 //foo/bar、///tmp/a.ts、ws://localhost:8080/ws";
+  const doc = createFeedMarkdownDoc(text);
+  let hasFileRef = false;
+  doc.descendants((node) => {
+    if (node.type.name === "file_ref") hasFileRef = true;
+  });
+  expect(hasFileRef).toBe(false);
+  const html = renderFeedMarkdownHtml(text);
+  expect(html).not.toContain("markdown-file-ref");
+  expect(html).not.toContain("<a ");
+});
+
+test("fileRefHref falls back to eco-file encoding when raw path cannot round-trip through decodeURI", () => {
+  const reference = { path: String.raw`C:\work\100%done.ts`, line: 10 };
+  const href = fileRefHref(reference);
+  expect(href).toStartWith("eco-file:");
+  expect(parseWorkspaceFileReferenceHref(href)).toEqual(reference);
+});
+
+test("feed markdown click handler prevents top-level navigation for unresolved file refs and bare anchors", () => {
+  const prevElement = globalThis.Element;
+  const prevAnchor = globalThis.HTMLAnchorElement;
+
+  class FakeElement {
+    private readonly attrs: Record<string, string>;
+    readonly classList: { contains: (name: string) => boolean };
+    constructor(attrs: Record<string, string>, classes: string[] = []) {
+      this.attrs = attrs;
+      const set = new Set(classes);
+      this.classList = { contains: (name) => set.has(name) };
+    }
+    getAttribute(name: string): string | null {
+      return this.attrs[name] ?? null;
+    }
+    closest(selector: string): FakeElement | null {
+      if (selector === "a" && this instanceof FakeAnchor) return this;
+      return null;
+    }
+  }
+  class FakeAnchor extends FakeElement {}
+
+  globalThis.Element = FakeElement as unknown as typeof Element;
+  globalThis.HTMLAnchorElement = FakeAnchor as unknown as typeof HTMLAnchorElement;
+  try {
+    const plugin = createFeedMarkdownPlugins()[0]!;
+    const onClick = plugin.props.handleDOMEvents!.click!;
+
+    const brokenFileRef = new FakeAnchor({ href: "//foo" }, ["markdown-file-ref"]);
+    let prevented = false;
+    const handledFileRef = onClick(
+      {} as never,
+      { target: brokenFileRef, preventDefault: () => { prevented = true; } } as unknown as MouseEvent,
+    );
+    expect(handledFileRef).toBe(true);
+    expect(prevented).toBe(true);
+
+    const bareRelativeAnchor = new FakeAnchor({ href: "//example.com" });
+    prevented = false;
+    const handledBare = onClick(
+      {} as never,
+      { target: bareRelativeAnchor, preventDefault: () => { prevented = true; } } as unknown as MouseEvent,
+    );
+    expect(handledBare).toBe(true);
+    expect(prevented).toBe(true);
+
+    const hashAnchor = new FakeAnchor({ href: "#section" });
+    prevented = false;
+    const handledHash = onClick(
+      {} as never,
+      { target: hashAnchor, preventDefault: () => { prevented = true; } } as unknown as MouseEvent,
+    );
+    expect(handledHash).toBe(false);
+    expect(prevented).toBe(false);
+  } finally {
+    globalThis.Element = prevElement;
+    globalThis.HTMLAnchorElement = prevAnchor;
+  }
 });

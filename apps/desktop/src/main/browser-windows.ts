@@ -42,6 +42,9 @@ export class BrowserWindows {
     this.windows.set(browserId, window);
     const releaseBridge = installBrowserGuestBridge(window, this.deps.host(), browserId);
     window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    window.webContents.on("will-navigate", (event) => {
+      event.preventDefault();
+    });
     window.on("close", event => {
       // BrowserHost owns cancellation and the OAuth callback close guard.
       event.preventDefault();

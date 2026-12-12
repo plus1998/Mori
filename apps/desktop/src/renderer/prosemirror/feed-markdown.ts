@@ -72,10 +72,13 @@ export function fileRefHref(reference: WorkspaceFileReference, href?: string): s
   }
   if (href && parseWorkspaceFileReferenceHref(href)) return href;
   const base = reference.path;
-  if (reference.line !== undefined) {
-    return `${base}:${reference.line}${reference.column !== undefined ? `:${reference.column}` : ""}`;
-  }
-  return base;
+  const candidate =
+    reference.line !== undefined
+      ? `${base}:${reference.line}${reference.column !== undefined ? `:${reference.column}` : ""}`
+      : base;
+  return parseWorkspaceFileReferenceHref(candidate)
+    ? candidate
+    : `eco-file:${encodeWorkspaceFileReference(reference)}`;
 }
 
 function fileRefToDOM(node: PMNode) {
@@ -1912,11 +1915,16 @@ export function createFeedMarkdownPlugins(): Plugin[] {
               return true;
             }
             if (anchor.classList.contains("markdown-file-ref")) {
-              return false;
+              event.preventDefault();
+              return true;
             }
             if (isHttpishHref(href)) {
               event.preventDefault();
               dispatchBrowserLinkOpen(href);
+              return true;
+            }
+            if (!href.startsWith("#") && anchor.getAttribute("target") !== "_blank") {
+              event.preventDefault();
               return true;
             }
             return false;

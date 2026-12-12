@@ -2925,6 +2925,9 @@ async function createMainWindow(
     }
     return { action: "deny" };
   });
+  window.webContents.on("will-navigate", (event) => {
+    event.preventDefault();
+  });
 
   if (isStartupSplash) {
     void window.loadURL(createStartupWindowUrl()).catch((error: unknown) => {
