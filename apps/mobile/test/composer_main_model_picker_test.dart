@@ -47,6 +47,16 @@ class _AccountsRpc extends DesktopRpc {
     );
   }
 
+  var refreshCalls = 0;
+  @override
+  Future<List<Map<String, dynamic>>> refreshCodexAccountModels() async {
+    refreshCalls++;
+    if (refreshCalls == 1) throw StateError('refresh failed');
+    return [
+      {'modelId': 'gpt-new', 'displayName': 'GPT New'},
+    ];
+  }
+
   var loginCalls = 0;
   var workflow = const WorkflowSettingsSnapshot(sessionMode: 'agent');
   final savedWorkflows = <WorkflowSettingsSnapshot>[];
@@ -604,5 +614,23 @@ void main() {
     expect(find.textContaining('catalog unavailable'), findsOneWidget);
     expect(find.text('GPT Test'), findsNothing);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Codex refresh reports errors and replaces the list on retry', (
+    tester,
+  ) async {
+    final rpc = _AccountsRpc();
+    await _open(tester, rpc, []);
+    await _chooseAccount(tester, 'Login A');
+    expect(find.text('GPT Test'), findsOneWidget);
+    await tester.tap(find.byTooltip('Refresh models'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('refresh failed'), findsOneWidget);
+    await tester.tap(find.byTooltip('Refresh models'));
+    await tester.pumpAndSettle();
+    expect(rpc.refreshCalls, 2);
+    expect(find.textContaining('refresh failed'), findsNothing);
+    expect(find.text('GPT New'), findsOneWidget);
+    expect(find.text('GPT Test'), findsNothing);
   });
 }

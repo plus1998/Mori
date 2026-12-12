@@ -257,6 +257,7 @@ export const REMOTE_COMMAND_DEFINITIONS = [
   ]),
 
   command("model-settings:get", "Get model settings", "read", RPC_INVOKE, []),
+  command("codex-model-catalog:refresh", "Refresh the Codex model catalog", "write_safe", RPC_INVOKE, []),
   command("codex-model-catalog:get", "Read the Codex model catalog", "read", RPC_INVOKE, []),
   command("openai-accounts:list", "List Codex accounts and saved quotas", "read", RPC_INVOKE, []),
   command(

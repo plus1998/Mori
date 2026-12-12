@@ -303,23 +303,40 @@ class _ComposerMainModelPickerState
               ),
         ];
       }),
-      if (!widget.stateless)
-        _loadCatalogPart('loginModels', rpc.listCodexAccountModels(), (models) {
-          _loginModels = [
-            for (final model in models)
-              if (model['hidden'] != true)
-                (
-                  id: model['modelId'] as String,
-                  name:
-                      model['displayName'] as String? ??
-                      model['modelId'] as String,
-                  candidateId: null,
-                  efforts: _parseEfforts(model['reasoningEfforts']),
-                  supportsFast: model['supportsFast'] == true,
-                ),
-          ];
-        }),
+      if (!widget.stateless) _loadLoginModels(rpc.listCodexAccountModels()),
     ]);
+  }
+
+  Future<void> _loadLoginModels(
+    Future<List<Map<String, dynamic>>> request,
+  ) => _loadCatalogPart('loginModels', request, (models) {
+    _loginModels = [
+      for (final model in models)
+        if (model['hidden'] != true)
+          (
+            id: model['modelId'] as String,
+            name: model['displayName'] as String? ?? model['modelId'] as String,
+            candidateId: null,
+            efforts: _parseEfforts(model['reasoningEfforts']),
+            supportsFast: model['supportsFast'] == true,
+          ),
+    ];
+  });
+
+  void _refreshLoginModels() {
+    if (_catalogPending.contains('loginModels')) return;
+    final rpc = ref.read(desktopRpcProvider);
+    setState(() {
+      if (rpc == null) {
+        _catalogErrors['loginModels'] = StateError('桌面端未连接');
+        return;
+      }
+      _catalogPending.add('loginModels');
+      _catalogErrors.remove('loginModels');
+    });
+    if (rpc != null) {
+      unawaited(_loadLoginModels(rpc.refreshCodexAccountModels()));
+    }
   }
 
   Future<void> _loadCatalogPart<T>(
@@ -674,38 +691,52 @@ class _ComposerMainModelPickerState
             children: [
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
-                child: TextField(
-                  controller: _queryController,
-                  onChanged: (value) => setState(() => _query = value),
-                  decoration: InputDecoration(
-                    hintText: context.l10n.modelCascadeSearchHint,
-                    prefixIcon: Icon(
-                      EcoIcons.search,
-                      size: 18,
-                      color: eco.textMuted,
-                    ),
-                    suffixIcon: _query.isEmpty
-                        ? null
-                        : IconButton(
-                            tooltip: MaterialLocalizations.of(
-                              context,
-                            ).clearButtonTooltip,
-                            onPressed: () {
-                              _queryController.clear();
-                              setState(() {
-                                _query = '';
-                              });
-                            },
-                            icon: const Icon(EcoIcons.close, size: 17),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _queryController,
+                        onChanged: (value) => setState(() => _query = value),
+                        decoration: InputDecoration(
+                          hintText: context.l10n.modelCascadeSearchHint,
+                          prefixIcon: Icon(
+                            EcoIcons.search,
+                            size: 18,
+                            color: eco.textMuted,
                           ),
-                    isDense: true,
-                    filled: true,
-                    fillColor: eco.composerPillBg,
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: BorderSide.none,
+                          suffixIcon: _query.isEmpty
+                              ? null
+                              : IconButton(
+                                  tooltip: MaterialLocalizations.of(
+                                    context,
+                                  ).clearButtonTooltip,
+                                  onPressed: () {
+                                    _queryController.clear();
+                                    setState(() {
+                                      _query = '';
+                                    });
+                                  },
+                                  icon: const Icon(EcoIcons.close, size: 17),
+                                ),
+                          isDense: true,
+                          filled: true,
+                          fillColor: eco.composerPillBg,
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(12),
+                            borderSide: BorderSide.none,
+                          ),
+                        ),
+                      ),
                     ),
-                  ),
+                    if (_source == 'login')
+                      IconButton(
+                        tooltip: context.l10n.composerRefreshModels,
+                        onPressed: widget.enabled && !_saving && !modelLoading
+                            ? _refreshLoginModels
+                            : null,
+                        icon: const Icon(EcoIcons.refresh),
+                      ),
+                  ],
                 ),
               ),
               Expanded(

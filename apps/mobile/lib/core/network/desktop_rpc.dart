@@ -311,13 +311,19 @@ class DesktopRpc implements ReadAloudRemote {
         .toList();
   }
 
-  Future<List<Map<String, dynamic>>> listCodexAccountModels() async {
+  Future<List<Map<String, dynamic>>> listCodexAccountModels() =>
+      _codexAccountModels('codex-model-catalog:get');
+
+  Future<List<Map<String, dynamic>>> refreshCodexAccountModels() =>
+      _codexAccountModels('codex-model-catalog:refresh');
+
+  Future<List<Map<String, dynamic>>> _codexAccountModels(String channel) async {
     final result = await _client.invoke<Map<String, dynamic>>(
       desktopDeviceId,
-      'codex-model-catalog:get',
+      channel,
       [],
     );
-    final models = result['models'] as List<dynamic>? ?? const [];
+    final models = result['models'] as List<dynamic>;
     return models
         .map((entry) => Map<String, dynamic>.from(entry as Map))
         .toList();
