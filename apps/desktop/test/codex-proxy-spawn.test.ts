@@ -44,8 +44,9 @@ interface Probe {
   env: NodeJS.ProcessEnv;
 }
 function checkRoute(probe: Probe, url?: string) {
-  expect(probe.args).toContain("features.respect_system_proxy=false");
-  expect(probe.args).toContain("features.system_proxy_fallback=false");
+  expect(probe.args).toContain("--disable");
+  expect(probe.args).toContain("respect_system_proxy");
+  expect(probe.args).toContain("system_proxy_fallback");
   for (const key of [
     "HTTP_PROXY",
     "HTTPS_PROXY",

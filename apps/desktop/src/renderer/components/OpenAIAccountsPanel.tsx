@@ -3,7 +3,11 @@ import { CustomSelect } from "./CustomSelect";
 import type { SchedulingProjectOption } from "../SchedulingProjectField";
 import { AccountQuotaSummary } from "./AccountQuotaSummary";
 import { LoginAccountEditor, LoginAccountProfileFields } from "./LoginAccountEditor";
+import { AccountWebEngineMenuItems } from "./AccountWebEngineMenuItems";
 import { ClearAccountBrowserCacheDialog } from "./ClearAccountBrowserCacheDialog";
+import { CloakBrowserSetupDialog } from "./CloakBrowserSetupDialog";
+import { isAccountWebBrowserEngine, type AccountWebBrowserEngine } from "../../shared/cloakbrowser";
+import { isCloakBrowserReadyForAccount, refreshCloakBrowserState, useCloakBrowserState } from "../cloakbrowser-store";
 import { codexQuotaPeriod } from "../codex-quota-reminder";
 import { AccountWakeBatchesPanel } from "./AccountWakeBatchesPanel";
 import { canUseOpenAIAccountCredentials, canUseOpenAIAccountWebCredentials } from "../../shared/openai-account";
@@ -134,9 +138,10 @@ interface OpenAIAccountCardProps {
   onToggleStatusMenu: (accountId: string, kind: "web" | "codex", trigger: HTMLButtonElement) => void;
   onCloseStatusMenu: () => void;
   onToggleActionMenu: (accountId: string, trigger: HTMLButtonElement) => void;
-  onOpenChatGPT: (accountId: string) => void;
+  onOpenChatGPT: (accountId: string, engine?: AccountWebBrowserEngine) => void;
+  onConfigureCloak: (account: OpenAIAccount, openAfter: boolean, target?: "web" | "codex") => void;
   onOpenAssistant: (accountId: string, target: Exclude<OpenAIAccountAssistantTarget, "claude">) => void;
-  onLogin: (accountId: string) => void;
+  onLogin: (accountId: string, engine: AccountWebBrowserEngine) => void;
   onExternalLogin: (accountId: string) => void;
   onOpenTerminal?: ((account: OpenAIAccount) => void) | undefined;
   onShare: (accountId: string) => void;
@@ -167,6 +172,7 @@ const OpenAIAccountCard = memo(function OpenAIAccountCard({
   onCloseStatusMenu,
   onToggleActionMenu,
   onOpenChatGPT,
+  onConfigureCloak,
   onOpenAssistant,
   onLogin,
   onExternalLogin,
@@ -280,10 +286,23 @@ const OpenAIAccountCard = memo(function OpenAIAccountCard({
                       {t(account.webAuthState === "refreshable" ? "settings.openaiAccounts.webRefreshable" : canUseWebCreds ? "settings.openaiAccounts.webLoggedIn" : "settings.openaiAccounts.webNotLoggedIn")}
                     </strong>
                   </div>
-                  <button type="button" role="menuitem" className="codex-account-status-item" disabled={busy} onClick={() => { onCloseStatusMenu(); onOpenChatGPT(account.id); }}>
-                    <Globe2 size={14} />
-                    <span>{t("settings.openaiAccounts.openChatGPT")}</span>
-                  </button>
+                  <AccountWebEngineMenuItems
+                    provider="codex"
+                    sessionEngine={account.webAuthEngine}
+                    accountId={account.id}
+                    openLabel={t("settings.openaiAccounts.openChatGPT")}
+                    disabled={busy || isLoggingIn}
+                    primaryOpen={false}
+                    onOpen={(engine) => {
+                      onCloseStatusMenu();
+                      onOpenChatGPT(account.id, engine);
+                    }}
+                    onConfigureCloak={(openAfter) => {
+                      onCloseStatusMenu();
+                      onConfigureCloak(account, openAfter);
+                    }}
+                  />
+                  <div className="account-web-engine-divider" role="separator" />
                   <button type="button" role="menuitem" className="codex-account-status-item is-primary" disabled={busy} onClick={() => { onCloseStatusMenu(); onOpenAssistant(account.id, "web"); }}>
                     <KeyRound size={14} />
                     <span>{t("settings.openaiAccounts.openLoginAssistant")}</span>
@@ -320,10 +339,22 @@ const OpenAIAccountCard = memo(function OpenAIAccountCard({
                       <span>{t("settings.openaiAccounts.openInTerminal")}</span>
                     </button>
                   ) : null}
-                  <button type="button" role="menuitem" className={`codex-account-status-item${onOpenTerminal && canUseCreds ? "" : " is-primary"}`} disabled={busy || anyLoggingIn} onClick={() => { onCloseStatusMenu(); onLogin(account.id); }}>
-                    {isLoggingIn ? <Loader2 size={14} className="mcp-spin" /> : <LogIn size={14} />}
-                    <span>{isLoggingIn ? t("settings.openaiAccounts.loggingIn") : canUseCreds ? t("settings.openaiAccounts.reloginCodex") : t("settings.openaiAccounts.loginCodex")}</span>
-                  </button>
+                  <AccountWebEngineMenuItems
+                    provider="codex"
+                    sessionEngine={account.webAuthEngine}
+                    accountId={account.id}
+                    disabled={busy || anyLoggingIn}
+                    primaryOpen={!(onOpenTerminal && canUseCreds)}
+                    engineLabels={{
+                      builtin: isLoggingIn ? t("settings.openaiAccounts.loggingIn") : t("settings.openaiAccounts.authorizeCodexBuiltin"),
+                      cloakbrowser: t("settings.chatgptAccounts.authorizeWithCloakBrowser"),
+                    }}
+                    onOpen={engine => { onCloseStatusMenu(); onLogin(account.id, engine); }}
+                    onConfigureCloak={openAfter => {
+                      onCloseStatusMenu();
+                      onConfigureCloak(account, openAfter, "codex");
+                    }}
+                  />
                   <button type="button" role="menuitem" className="codex-account-status-item" disabled={busy || anyLoggingIn} onClick={() => { onCloseStatusMenu(); onExternalLogin(account.id); }}>
                     <Globe2 size={14} />
                     <span>{t("settings.openaiAccounts.externalLogin")}</span>
@@ -497,6 +528,8 @@ function OpenAIAccountsContent({ onError, data, onOpenConnection, projects = [],
   const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
   const [terminalAccount, setTerminalAccount] = useState<OpenAIAccount>();
   const [clearBrowserAccount, setClearBrowserAccount] = useState<OpenAIAccount>();
+  const [cloakSetup, setCloakSetup] = useState<{ account: Pick<OpenAIAccount, "id" | "name">; openAfter: boolean; target: "web" | "codex" }>();
+  const { status: cloakStatus, preferences: cloakPreferences } = useCloakBrowserState();
   const [statusMenu, setStatusMenu] = useState<{ accountId: string; kind: "web" | "codex" } | null>(null);
   const [accountActionsOpen, setAccountActionsOpen] = useState(false);
   const [menuPos, setMenuPos] = useState<{ top: number; left: number }>({
@@ -522,6 +555,7 @@ function OpenAIAccountsContent({ onError, data, onOpenConnection, projects = [],
   const [modalPassword, setModalPassword] = useState("");
   const [modalPickupUrl, setModalPickupUrl] = useState("");
   const [modalTwoFactorSecret, setModalTwoFactorSecret] = useState("");
+  const [modalLoginEngine, setModalLoginEngine] = useState<AccountWebBrowserEngine>("builtin");
   const [modalMode, setModalMode] = useState<"login" | "external" | "manual">("login");
   const [externalLoginId, setExternalLoginId] = useState<string | null>(null);
   const [importOpen, setImportOpen] = useState(false);
@@ -948,6 +982,28 @@ function OpenAIAccountsContent({ onError, data, onOpenConnection, projects = [],
     setSharingAccountId(accountId);
   }, []);
 
+  const startCodexLogin = useCallback(async (accountId: string, engine: AccountWebBrowserEngine) => {
+    if (!eco) throw new Error(t("assistant.missingAccount"));
+    setLoggingInId(accountId);
+    setOperationError("");
+    try {
+      const result = await eco.openAIAccountsStartLogin(accountId, "codex", engine);
+      if (!result.success) throw new Error(result.message);
+    } catch (error) {
+      setLoggingInId(current => current === accountId ? null : current);
+      await refreshCloakBrowserState();
+      throw error;
+    }
+  }, [eco, t]);
+
+  const handleLogin = useCallback(async (accountId: string, engine: AccountWebBrowserEngine) => {
+    try {
+      await startCodexLogin(accountId, engine);
+    } catch (error) {
+      onError(error instanceof Error ? error.message : String(error));
+    }
+  }, [onError, startCodexLogin]);
+
   const handleCreate = useCallback(async (saveOnly = false) => {
     const name = modalName.trim();
     if (!eco || !name) return;
@@ -977,6 +1033,7 @@ function OpenAIAccountsContent({ onError, data, onOpenConnection, projects = [],
         // Create mode
         const account = await eco.openAIAccountsCreate({
           name,
+          ...(!saveOnly && modalMode === "login" ? { initialBrowser: modalLoginEngine } : {}),
           proxyMode: modalProxyMode,
           ...(modalProxyMode === "manual" ? { proxyUrl: modalProxy.trim() } : {}),
           email: modalEmail,
@@ -989,11 +1046,12 @@ function OpenAIAccountsContent({ onError, data, onOpenConnection, projects = [],
           const authResult = await eco.openAIAccountsSetAuthJson(account.id, modalAuthJson.trim());
           if (!authResult.success) throw new Error(authResult.message);
         } else if (!saveOnly && modalMode === "login") {
-          setLoggingInId(account.id);
-          const result = await eco.openAIAccountsStartLogin(account.id);
-          if (!result.success) {
-            setLoggingInId(null);
-            onError(result.message);
+          if (modalLoginEngine === "cloakbrowser") await refreshCloakBrowserState();
+          if (modalLoginEngine === "cloakbrowser" &&
+            !isCloakBrowserReadyForAccount(cloakStatus, cloakPreferences, "codex", account.id)) {
+            setCloakSetup({ account, openAfter: true, target: "codex" });
+          } else {
+            await handleLogin(account.id, modalLoginEngine);
           }
         } else if (!saveOnly && modalMode === "external") {
           setExternalLoginId(account.id);
@@ -1010,6 +1068,7 @@ function OpenAIAccountsContent({ onError, data, onOpenConnection, projects = [],
       setModalPickupUrl("");
       setModalTwoFactorSecret("");
       setModalMode("login");
+      setModalLoginEngine("builtin");
       await refresh();
     } catch (error) {
       setOperationError(error instanceof Error ? error.message : String(error));
@@ -1026,9 +1085,12 @@ function OpenAIAccountsContent({ onError, data, onOpenConnection, projects = [],
     modalPickupUrl,
     modalTwoFactorSecret,
     modalMode,
+    modalLoginEngine,
+    cloakStatus,
+    cloakPreferences,
+    handleLogin,
     modalAuthJson,
     modalEditId,
-    onError,
     refresh,
   ]);
 
@@ -1048,37 +1110,22 @@ function OpenAIAccountsContent({ onError, data, onOpenConnection, projects = [],
     [eco, refresh],
   );
 
-  const handleLogin = useCallback(
-    async (accountId: string) => {
-      if (!eco) return;
-      setLoggingInId(accountId);
-      setOperationError("");
-      try {
-        const result = await eco.openAIAccountsStartLogin(accountId);
-        if (!result.success) {
-          onError(result.message);
-          setLoggingInId(null);
-        }
-      } catch (error) {
-        onError(error instanceof Error ? error.message : String(error));
-        setLoggingInId(null);
-      }
-    },
-    [eco, onError],
-  );
-
-  const handleOpenChatGPT = useCallback(async (accountId: string) => {
+  const handleOpenChatGPT = useCallback(async (accountId: string, engine?: AccountWebBrowserEngine) => {
     if (!eco) return;
     setBusy(true);
     setOperationError("");
     try {
-      await eco.openAIAccountsOpenChatGPT(accountId);
+      await eco.openAIAccountsOpenChatGPT(accountId, engine);
     } catch (error) {
       setOperationError(error instanceof Error ? error.message : String(error));
     } finally {
       setBusy(false);
     }
   }, [eco]);
+
+  const handleConfigureCloak = useCallback((account: OpenAIAccount, openAfter: boolean, target: "web" | "codex" = "web") => {
+    setCloakSetup({ account, openAfter, target });
+  }, []);
 
   const handleOpenAssistant = useCallback(async (accountId: string, target: Exclude<OpenAIAccountAssistantTarget, "claude">) => {
     if (!eco) return;
@@ -1393,6 +1440,7 @@ function OpenAIAccountsContent({ onError, data, onOpenConnection, projects = [],
                 onCloseStatusMenu={handleCloseStatusMenu}
                 onToggleActionMenu={handleToggleActionMenu}
                 onOpenChatGPT={handleOpenChatGPT}
+                onConfigureCloak={handleConfigureCloak}
                 onOpenAssistant={handleOpenAssistant}
                 onLogin={handleLogin}
                 onExternalLogin={handleExternalLogin}
@@ -1531,6 +1579,18 @@ function OpenAIAccountsContent({ onError, data, onOpenConnection, projects = [],
         onClose={() => setSharingAccountId(undefined)} onOpenConnection={onOpenConnection} /> : null}
       {clearBrowserAccount && <ClearAccountBrowserCacheDialog provider="codex" account={clearBrowserAccount}
         onClose={() => setClearBrowserAccount(undefined)} />}
+      {cloakSetup && (
+        <CloakBrowserSetupDialog
+          provider="codex"
+          account={cloakSetup.account}
+          onClose={() => setCloakSetup(undefined)}
+          onReadyToOpen={
+            cloakSetup.openAfter ? () => cloakSetup.target === "codex"
+              ? startCodexLogin(cloakSetup.account.id, "cloakbrowser")
+              : handleOpenChatGPT(cloakSetup.account.id, "cloakbrowser") : undefined
+          }
+        />
+      )}
       {terminalAccount ? (
         <AccountTerminalDialog
           provider="codex"
@@ -1765,6 +1825,18 @@ function OpenAIAccountsContent({ onError, data, onOpenConnection, projects = [],
               {t("settings.openaiAccounts.manualMode")}
             </button>
           </div>
+
+          {!modalEditId && modalMode === "login" ? (
+            <label className="mcp-field">
+              <span className="mcp-field-label">{t("settings.chatgptAccounts.authorizationBrowser")}</span>
+              <CustomSelect className="mcp-field-input" value={modalLoginEngine} disabled={busy} onChange={event => {
+                if (isAccountWebBrowserEngine(event.target.value)) setModalLoginEngine(event.target.value);
+              }}>
+                <option value="builtin">{t("settings.chatgptAccounts.builtinBrowser")}</option>
+                <option value="cloakbrowser">CloakBrowser</option>
+              </CustomSelect>
+            </label>
+          ) : null}
 
           {modalMode === "manual" && (
             <label className="mcp-field">

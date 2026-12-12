@@ -45,6 +45,7 @@ export type McpHubGatewayServer = {
 type HubServerState = {
   name: string;
   server: McpHubServer;
+  requestTimeoutMs?: number | undefined;
   close?: () => Promise<void>;
   sourceEntry?: Record<string, unknown>;
   threadProxy?: ThreadScopedHttpMcpHubServer;
@@ -83,11 +84,16 @@ export class McpHubGateway {
     // it, which only fails once a real list/call request arrives.
     const server: McpHubServer = {
       name,
+      ...(input.server.requestTimeoutMs !== undefined ? { requestTimeoutMs: input.server.requestTimeoutMs } : {}),
       listTools: input.server.listTools.bind(input.server),
       callTool: input.server.callTool.bind(input.server),
     };
     this.hub.registerServer(server);
-    this.servers.set(name, { name, server });
+    this.servers.set(name, {
+      name,
+      server,
+      ...(server.requestTimeoutMs !== undefined ? { requestTimeoutMs: server.requestTimeoutMs } : {}),
+    });
   }
 
   async searchThreadTools(threadId: string, query: string, signal: AbortSignal) {
@@ -176,12 +182,14 @@ export class McpHubGateway {
         continue;
       }
       this.removeServer(name);
+      const configuredTimeoutMs = readPositiveTimeoutMs(entry.requestTimeoutMs);
       if (typeof entry.command === "string" && entry.command.trim()) {
         const args = arrayOfStrings(entry.args);
         const env = recordOfStrings(entry.env);
         const upstream = new SharedMcpStdioUpstream();
         const adapter: McpHubServer = {
           name,
+          ...(configuredTimeoutMs !== undefined ? { requestTimeoutMs: configuredTimeoutMs } : {}),
           listTools: async ({ signal }) => {
             await upstream.ensure(entry.command as string, args, env);
             const result = await upstream.listTools(signal);
@@ -196,6 +204,7 @@ export class McpHubGateway {
         this.servers.set(name, {
           name,
           server: adapter,
+          ...(configuredTimeoutMs !== undefined ? { requestTimeoutMs: configuredTimeoutMs } : {}),
           close: () => upstream.close(),
           sourceEntry: entry,
         });
@@ -209,9 +218,16 @@ export class McpHubGateway {
           recordOfStrings(entry.headers),
           resolveMcpRequestTimeoutMs(entry),
           type === "sse" ? "sse" : "http",
+          configuredTimeoutMs,
         );
         this.hub.registerServer(adapter);
-        this.servers.set(name, { name, server: adapter, close: () => adapter.close(), sourceEntry: entry });
+        this.servers.set(name, {
+          name,
+          server: adapter,
+          ...(configuredTimeoutMs !== undefined ? { requestTimeoutMs: configuredTimeoutMs } : {}),
+          close: () => adapter.close(),
+          sourceEntry: entry,
+        });
         registered.push(name);
         continue;
       }
@@ -302,16 +318,27 @@ export class McpHubGateway {
     });
     this.threadTokens.set(threadId, token);
     // The runtime calls the Hub wrapper, so it needs the longest timeout
-    // among its enabled built-in tools to avoid the SDK's 60-second default.
-    const toolTimeoutMs = allowedServers.includes(ECO_IMAGE_GENERATION_MCP_SERVER)
-      ? IMAGE_GENERATION_MCP_TOOL_TIMEOUT_MS
-      : allowedServers.includes(ECO_TTS_MCP_SERVER)
-        ? TTS_MCP_TOOL_TIMEOUT_MS
-        : allowedServers.includes(ECO_ASR_MCP_SERVER)
-          ? ASR_MCP_TOOL_TIMEOUT_MS
-          : allowedServers.includes(ECO_IMAGE_VIEW_MCP_SERVER)
-            ? IMAGE_VIEW_MCP_TOOL_TIMEOUT_MS
-            : undefined;
+    // among its enabled built-in and configured external servers to avoid the SDK's 60-second default.
+    const timeoutCandidates: number[] = [];
+    if (allowedServers.includes(ECO_IMAGE_GENERATION_MCP_SERVER)) {
+      timeoutCandidates.push(IMAGE_GENERATION_MCP_TOOL_TIMEOUT_MS);
+    }
+    if (allowedServers.includes(ECO_TTS_MCP_SERVER)) {
+      timeoutCandidates.push(TTS_MCP_TOOL_TIMEOUT_MS);
+    }
+    if (allowedServers.includes(ECO_ASR_MCP_SERVER)) {
+      timeoutCandidates.push(ASR_MCP_TOOL_TIMEOUT_MS);
+    }
+    if (allowedServers.includes(ECO_IMAGE_VIEW_MCP_SERVER)) {
+      timeoutCandidates.push(IMAGE_VIEW_MCP_TOOL_TIMEOUT_MS);
+    }
+    for (const serverName of allowedServers) {
+      const serverTimeoutMs = this.servers.get(serverName)?.requestTimeoutMs;
+      if (serverTimeoutMs !== undefined) {
+        timeoutCandidates.push(serverTimeoutMs);
+      }
+    }
+    const toolTimeoutMs = timeoutCandidates.length > 0 ? Math.max(...timeoutCandidates) : undefined;
     const toolTimeoutSec = toolTimeoutMs === undefined ? undefined : Math.ceil(toolTimeoutMs / 1000);
     const injection = buildEcoHttpInjection({
       name: input.runtimeName?.trim() || ECO_MCP_HUB_MCP_SERVER,
@@ -455,13 +482,20 @@ class HttpMcpHubServer implements McpHubServer {
     readonly name: string,
     private readonly url: string,
     private readonly headers: Record<string, string>,
-    private readonly requestTimeoutMs?: number,
+    private readonly sdkTimeoutMs?: number | undefined,
     private readonly transportType: "http" | "sse" = "http",
+    readonly requestTimeoutMs?: number | undefined,
   ) {}
 
   async listTools(input: { signal: AbortSignal }): Promise<{ tools: McpToolDefinition[] }> {
     const result = await this.withSessionRecovery(input.signal, (client) =>
-      client.listTools({}, { signal: input.signal }),
+      client.listTools(
+        {},
+        {
+          signal: input.signal,
+          ...(this.sdkTimeoutMs !== undefined ? { timeout: this.sdkTimeoutMs } : {}),
+        },
+      ),
     );
     return {
       tools: result.tools.filter(isToolDefinition).map((tool) => ({
@@ -484,7 +518,7 @@ class HttpMcpHubServer implements McpHubServer {
       await this.withSessionRecovery(input.signal, (client) =>
         client.callTool({ name: input.name, arguments: input.arguments }, undefined, {
           signal: input.signal,
-          ...(this.requestTimeoutMs !== undefined ? { timeout: this.requestTimeoutMs } : {}),
+          ...(this.sdkTimeoutMs !== undefined ? { timeout: this.sdkTimeoutMs } : {}),
         }),
       ),
     );
@@ -571,10 +605,15 @@ class HttpMcpHubServer implements McpHubServer {
       };
       this.connection = created;
       this.connections.add(created);
-      created.ready = client.connect(transport as Parameters<Client["connect"]>[0]).catch((error) => {
-        this.retireConnection(created);
-        throw error;
-      });
+      created.ready = client
+        .connect(
+          transport as Parameters<Client["connect"]>[0],
+          this.sdkTimeoutMs !== undefined ? { timeout: this.sdkTimeoutMs } : undefined,
+        )
+        .catch((error) => {
+          this.retireConnection(created);
+          throw error;
+        });
       connection = created;
     }
     // Aborting one caller must not cancel a handshake needed by other callers.
@@ -694,10 +733,14 @@ function parseHttpSdkEntry(entry: Record<string, unknown>): {
   };
 }
 
+function readPositiveTimeoutMs(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
 function resolveMcpRequestTimeoutMs(entry: Record<string, unknown>): number | undefined {
   for (const key of ["requestTimeoutMs", "timeout"] as const) {
-    const value = entry[key];
-    if (typeof value === "number" && Number.isFinite(value) && value > 0) {
+    const value = readPositiveTimeoutMs(entry[key]);
+    if (value !== undefined) {
       return value;
     }
   }

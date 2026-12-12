@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { readFile, stat } from "node:fs/promises";
+import { lstat, open, readFile, readlink, stat } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { parseUnifiedDiffStats } from "../shared/worktree-merge";
@@ -181,6 +181,10 @@ export interface CommitDiffContext {
   unstagedNameStatus?: string;
   unstagedPatch?: string;
   unstagedPatchTruncated?: boolean;
+  untrackedFiles?: string[];
+  untrackedTotalCount?: number;
+  untrackedPatch?: string;
+  untrackedPatchTruncated?: boolean;
   recentCommits: string;
 }
 
@@ -901,6 +905,147 @@ export async function getWorkspaceFileDiff(
   };
 }
 
+const UNTRACKED_LIST_MAX_FILES = 200;
+const UNTRACKED_PATCH_MAX_FILES = 50;
+const UNTRACKED_BINARY_SNIFF_BYTES = 8_000;
+
+async function readUntrackedFileDiffEntry(
+  cwd: string,
+  filePath: string,
+  maxTextChars: number,
+): Promise<{ patch: string; truncated: boolean } | undefined> {
+  if (!isWorkspaceRelativePath(cwd, filePath)) {
+    return undefined;
+  }
+  const absolutePath = path.resolve(cwd, filePath);
+  let info: Awaited<ReturnType<typeof lstat>>;
+  try {
+    info = await lstat(absolutePath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return undefined;
+    }
+    throw error;
+  }
+
+  const normalizedPath = normalizeWorkspaceDiffPath(filePath);
+  const header = `diff --git a/${normalizedPath} b/${normalizedPath}`;
+
+  if (info.isSymbolicLink()) {
+    const target = await readlink(absolutePath);
+    return {
+      patch: `${header}\nnew file mode 120000\n--- /dev/null\n+++ b/${normalizedPath}\n@@ -0,0 +1 @@\n+${target}\n`,
+      truncated: false,
+    };
+  }
+
+  if (info.isDirectory()) {
+    return {
+      patch: `${header}\nnew file mode 160000\n`,
+      truncated: false,
+    };
+  }
+
+  if (!info.isFile()) {
+    return undefined;
+  }
+
+  const fileMode = (info.mode & 0o111) !== 0 ? "100755" : "100644";
+  if (info.size === 0) {
+    return {
+      patch: `${header}\nnew file mode ${fileMode}\n`,
+      truncated: false,
+    };
+  }
+
+  const maxReadBytes = Math.min(
+    info.size,
+    Math.max(UNTRACKED_BINARY_SNIFF_BYTES, Math.min(maxTextChars * 4, COMMIT_DIFF_MAX_CHARS * 4)),
+  );
+  const handle = await open(absolutePath, "r");
+  let bytesRead = 0;
+  const buffer = Buffer.allocUnsafe(maxReadBytes);
+  try {
+    while (bytesRead < maxReadBytes) {
+      const result = await handle.read(buffer, bytesRead, maxReadBytes - bytesRead, bytesRead);
+      if (result.bytesRead === 0) break;
+      bytesRead += result.bytesRead;
+    }
+  } finally {
+    await handle.close();
+  }
+
+  const slice = buffer.subarray(0, bytesRead);
+  const sniffLen = Math.min(bytesRead, UNTRACKED_BINARY_SNIFF_BYTES);
+  if (slice.subarray(0, sniffLen).includes(0)) {
+    return {
+      patch: `${header}\nnew file mode ${fileMode}\nBinary files /dev/null and b/${normalizedPath} differ\n`,
+      truncated: false,
+    };
+  }
+
+  const partiallyRead = bytesRead < info.size;
+  const decoder = new TextDecoder("utf-8", { fatal: false });
+  const decoded = decoder.decode(slice, { stream: partiallyRead });
+  const textTruncated = partiallyRead || decoded.length > maxTextChars;
+  const text = decoded.length > maxTextChars ? decoded.slice(0, maxTextChars) : decoded;
+  const normalizedText = text.replace(/\r\n/g, "\n");
+  const endsWithNewline = normalizedText.endsWith("\n");
+  const lines = endsWithNewline ? normalizedText.slice(0, -1).split("\n") : normalizedText.split("\n");
+  const body = lines.map((line) => `+${line}`).join("\n");
+  return {
+    patch: `${header}\nnew file mode ${fileMode}\n--- /dev/null\n+++ b/${normalizedPath}\n@@ -0,0 +1,${lines.length} @@\n${body}\n`,
+    truncated: textTruncated,
+  };
+}
+
+async function collectUntrackedDiffContext(
+  cwd: string,
+  allUntrackedFiles: string[],
+): Promise<{
+  untrackedFiles: string[];
+  untrackedTotalCount: number;
+  untrackedPatch?: string;
+  untrackedPatchTruncated?: boolean;
+}> {
+  const untrackedFiles = allUntrackedFiles.slice(0, UNTRACKED_LIST_MAX_FILES);
+  const patchParts: string[] = [];
+  let totalChars = 0;
+  let truncated = allUntrackedFiles.length > UNTRACKED_PATCH_MAX_FILES;
+
+  for (const file of allUntrackedFiles.slice(0, UNTRACKED_PATCH_MAX_FILES)) {
+    const remainingChars = COMMIT_DIFF_MAX_CHARS - totalChars;
+    if (remainingChars <= 0) {
+      truncated = true;
+      break;
+    }
+    const entry = await readUntrackedFileDiffEntry(cwd, file, remainingChars);
+    if (!entry) {
+      continue;
+    }
+    if (entry.truncated) {
+      truncated = true;
+    }
+    patchParts.push(entry.patch);
+    totalChars += entry.patch.length;
+  }
+
+  const rawPatch = patchParts.join("\n");
+  if (!rawPatch) {
+    return {
+      untrackedFiles,
+      untrackedTotalCount: allUntrackedFiles.length,
+    };
+  }
+  const finalPatch = truncatePatch(rawPatch, COMMIT_DIFF_MAX_CHARS);
+  return {
+    untrackedFiles,
+    untrackedTotalCount: allUntrackedFiles.length,
+    untrackedPatch: finalPatch.text,
+    untrackedPatchTruncated: truncated || finalPatch.truncated,
+  };
+}
+
 export async function collectCommitDiffContext(
   workspacePath: string,
   includeUnstaged: boolean,
@@ -915,12 +1060,30 @@ export async function collectCommitDiffContext(
 
   let unstagedNameStatus: string | undefined;
   let unstagedPatch: { text: string; truncated: boolean } | undefined;
+  let untracked:
+    | {
+        untrackedFiles: string[];
+        untrackedTotalCount: number;
+        untrackedPatch?: string;
+        untrackedPatchTruncated?: boolean;
+      }
+    | undefined;
   if (includeUnstaged) {
-    const unstagedName = await run(["git", "diff", "--name-status"], cwd);
+    const [unstagedName, untrackedList] = await Promise.all([
+      run(["git", "diff", "--name-status"], cwd),
+      run(["git", "ls-files", "--others", "--exclude-standard", "-z"], cwd),
+    ]);
     if (unstagedName.exitCode === 0 && unstagedName.stdout.trim()) {
       unstagedNameStatus = unstagedName.stdout.trim();
-      const unstagedPatchRaw = unstagedName.stdout.trim() ? await runGitOk(run, cwd, ["git", "diff"]) : "";
+      const unstagedPatchRaw = await runGitOk(run, cwd, ["git", "diff"]);
       unstagedPatch = truncatePatch(unstagedPatchRaw, COMMIT_DIFF_MAX_CHARS);
+    }
+    if (untrackedList.exitCode !== 0) {
+      throw new Error(untrackedList.stderr.trim() || untrackedList.stdout.trim() || "git ls-files failed");
+    }
+    const rawUntrackedFiles = untrackedList.stdout.split("\0").filter((entry) => entry.length > 0);
+    if (rawUntrackedFiles.length > 0) {
+      untracked = await collectUntrackedDiffContext(cwd, rawUntrackedFiles);
     }
   }
 
@@ -936,6 +1099,14 @@ export async function collectCommitDiffContext(
     ...(unstagedPatch && {
       unstagedPatch: unstagedPatch.text,
       unstagedPatchTruncated: unstagedPatch.truncated,
+    }),
+    ...(untracked && {
+      untrackedFiles: untracked.untrackedFiles,
+      untrackedTotalCount: untracked.untrackedTotalCount,
+      ...(untracked.untrackedPatch && {
+        untrackedPatch: untracked.untrackedPatch,
+        untrackedPatchTruncated: untracked.untrackedPatchTruncated ?? false,
+      }),
     }),
     recentCommits,
   };

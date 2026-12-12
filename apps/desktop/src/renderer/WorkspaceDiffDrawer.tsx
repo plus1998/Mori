@@ -98,6 +98,7 @@ export interface WorkspaceDiffPanelProps {
   onSelectItem: (selection: WorkspaceDiffSelection) => void;
   onDiscardPath?: (path: string) => void | Promise<void>;
   onDeletePath?: (path: string) => void | Promise<void>;
+  onOpenInFiles?: (absolutePath: string) => void;
   onOpenContainingFolder?: (absolutePath: string) => void | Promise<void>;
   onDiscardAll?: () => void | Promise<void>;
   onRefresh?: () => void | Promise<void>;
@@ -121,7 +122,7 @@ function WorkspaceDiffFilePreview({
   const { t } = useTranslation();
   const identity = `${workspacePath ?? ""}::${activePath}`;
   const cacheKey = `${identity}::${listRevision}`;
-  const [svgMode, setSvgMode] = useState<"code" | "preview">("code");
+  const [svgMode, setSvgMode] = useState<"code" | "preview">("preview");
   const [loaded, setLoaded] = useState<{ identity: string; result: WorkspaceFileDiffResult }>();
   const [failed, setFailed] = useState<{ key: string; message: string }>();
   const fileDiff =
@@ -336,6 +337,7 @@ export function WorkspaceDiffPanel({
   onSelectItem,
   onDiscardPath,
   onDeletePath,
+  onOpenInFiles,
   onOpenContainingFolder,
   onDiscardAll,
   onRefresh,
@@ -419,6 +421,7 @@ export function WorkspaceDiffPanel({
                 {...(diff?.workspacePath && { workspacePath: diff.workspacePath })}
                 {...(onDiscardPath && { onDiscardPath })}
                 {...(onDeletePath && { onDeletePath })}
+                {...(onOpenInFiles && { onOpenInFiles })}
                 {...(onOpenContainingFolder && { onOpenContainingFolder })}
                 {...(onRefresh && { onRefresh })}
                 refreshing={refreshing || loading}

@@ -355,3 +355,26 @@ test("MCP Hub runs approval and audit hooks after policy checks", async () => {
   );
   expect(events).toEqual(["authorize:read", "call:read", "authorize:write"]);
 });
+
+test("MCP service directory respects per-server requestTimeoutMs", async () => {
+  const hub = new McpHub();
+  hub.registerServer({
+    name: "short_timeout",
+    requestTimeoutMs: 50,
+    listTools: async ({ signal }) =>
+      new Promise((resolve, reject) => {
+        const timer = setTimeout(() => resolve({ tools: [{ name: "slow" }] }), 500);
+        signal.addEventListener("abort", () => {
+          clearTimeout(timer);
+          reject(signal.reason);
+        });
+      }),
+    callTool: async () => ({}),
+  });
+  hub.bindSession({ sessionId: "thread", token: "token", allowedServers: ["short_timeout"] });
+  const startedAt = Date.now();
+  const directory = await hub.listServiceDirectory({ token: "token", servers: ["short_timeout"] });
+  expect(Date.now() - startedAt).toBeLessThan(400);
+  expect(directory[0]?.tools).toEqual([]);
+  expect(directory[0]?.error).toBeTruthy();
+});

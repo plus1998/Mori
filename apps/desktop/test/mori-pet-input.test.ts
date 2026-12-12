@@ -324,3 +324,17 @@ test("the panel opens the Ego Lite guide outside the app and denies everything e
   await Bun.sleep(0);
   expect(openedExternal).toEqual([EGO_LITE_GUIDE_URL]);
 });
+
+test("floating assistant windows use toolbar type on Windows so they stay out of the taskbar", async () => {
+  const { windows, ball } = await setup();
+  await windows.showPanel();
+  const panel = getPanel(windows);
+  windows.showNotice({ title: "提示", body: "完成", threadId: "thr_1" }, "completion");
+  await Bun.sleep(10);
+  const notice = (windows as unknown as { noticeWindow: PetWindow | undefined }).noticeWindow;
+  expect(notice).toBeInstanceOf(PetWindow);
+  for (const win of [ball, panel, notice!]) {
+    expect(win.options.skipTaskbar).toBe(true);
+    expect(win.options.type).toBe(process.platform === "win32" ? "toolbar" : undefined);
+  }
+});

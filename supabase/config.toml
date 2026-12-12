@@ -59,3 +59,9 @@ verify_jwt = false
 
 [functions.html-page-extend]
 verify_jwt = false
+
+[functions.mobile-live-activity]
+verify_jwt = true
+
+[functions.mobile-live-activity-token]
+verify_jwt = false

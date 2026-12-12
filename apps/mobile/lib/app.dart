@@ -35,7 +35,9 @@ import 'features/settings/settings_screen.dart';
 import 'features/settings/settings_read_aloud_page.dart';
 import 'features/settings/settings_theme_page.dart';
 import 'features/settings/settings_thinking_content_page.dart';
+import 'features/settings/settings_thumbnail_quality_page.dart';
 import 'features/threads/thread_providers.dart';
+import 'features/threads/thread_live_activity.dart';
 import 'features/threads/thread_session_route.dart';
 import 'features/threads/thread_session_screen.dart';
 import 'features/threads/session_content_boot_loading.dart';
@@ -116,16 +118,19 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       final pendingRecovery = ref.read(pendingAuthRecoveryProvider);
 
       if (location == '/') {
+        final preference = ref.read(desktopAutoConnectPreferenceProvider);
+        if (preference.enabled && preference.directId != null) {
+          // HomeScreen restores the local pairing independently of cloud auth.
+          return '/connect';
+        }
         final credentials = ref.read(credentialsProvider);
         if (credentials.isLoading && !credentials.hasValue) return null;
         final creds = credentials.valueOrNull;
         if (pendingRecovery != null || creds == null) return '/connect';
-        return ref
-            .read(desktopAutoConnectPreferenceProvider)
-            .launchLocation(
-              creds,
-              ref.read(selectedDesktopIdProvider) ?? creds.selectedDesktopId,
-            );
+        return preference.launchLocation(
+          creds,
+          ref.read(selectedDesktopIdProvider) ?? creds.selectedDesktopId,
+        );
       }
 
       // Session expired or setup incomplete — leave the main shell for connect/login.
@@ -233,6 +238,12 @@ final appRouterProvider = Provider<GoRouter>((ref) {
                     parentNavigatorKey: _rootNavigatorKey,
                     builder: (context, state) =>
                         const SettingsThinkingContentPage(),
+                  ),
+                  GoRoute(
+                    path: 'thumbnail-quality',
+                    parentNavigatorKey: _rootNavigatorKey,
+                    builder: (context, state) =>
+                        const SettingsThumbnailQualityPage(),
                   ),
                   GoRoute(
                     path: 'default-bash-review',
@@ -358,8 +369,11 @@ class EcoApp extends ConsumerWidget {
       builder: (context, child) => AppThemeMediaQuery(
         child: TtsLifecycleBinder(
           child: LaunchSplashHandoff(
-            child: _ConnectionStatusNotice(
-              child: child ?? const SizedBox.shrink(),
+            child: ThreadLiveActivityBinder(
+              router: router,
+              child: _ConnectionStatusNotice(
+                child: child ?? const SizedBox.shrink(),
+              ),
             ),
           ),
         ),
@@ -396,6 +410,34 @@ class _ConnectionStatusNoticeState
 
   @override
   Widget build(BuildContext context) {
+    ref.listen(directRevocationsProvider, (_, next) {
+      next.whenData((id) async {
+        try {
+          await ref.read(credentialStoreProvider).forgetDirect(id);
+          if (!mounted) return;
+          ref.invalidate(directPairingsProvider);
+          await ref
+              .read(desktopAutoConnectPreferenceProvider.notifier)
+              .refreshSelection();
+        } catch (error) {
+          if (mounted) {
+            _showNotice(error.toString(), duration: const Duration(seconds: 4));
+          }
+        }
+        if (!mounted) return;
+        if (ref.read(selectedDesktopIdProvider) == id) {
+          ref.read(selectedDesktopIdProvider.notifier).state = ref
+              .read(ecoCenterClientProvider)
+              .credentials
+              .selectedDesktopId;
+          ref.read(appRouterProvider).go('/connect');
+        }
+        _showNotice(
+          this.context.l10n.directRevoked,
+          duration: const Duration(seconds: 4),
+        );
+      });
+    });
     ref.listen(connectionStatusProvider, (_, next) {
       next.whenData(_handleStatus);
     });
@@ -452,7 +494,10 @@ class _ConnectionStatusNoticeState
     }
 
     // Transient network blip: only remind if we were online and stay down.
-    if (!_hadConnected) return;
+    if (!_hadConnected &&
+        ref.read(ecoCenterClientProvider).directDesktopId == null) {
+      return;
+    }
     _scheduleUnreachableNotice();
   }
 
@@ -479,7 +524,8 @@ class _ConnectionStatusNoticeState
       }
       _unreachableNotified = true;
       _showNotice(
-        context.l10n.connectionStillUnreachable,
+        directErrorMessage(current.lastError, context.l10n) ??
+            context.l10n.connectionStillUnreachable,
         duration: const Duration(seconds: 3),
       );
     });

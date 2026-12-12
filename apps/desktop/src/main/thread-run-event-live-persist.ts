@@ -56,6 +56,17 @@ export interface ThreadRunEventLivePersistDeps {
   metricsRegistry: SubagentMetricsRegistry;
   liveRequestRegistry: ThreadLiveRequestRegistry;
   resolveCurrentRunAttemptId(threadId: string): string | undefined;
+  resolvePersistedToolOwner?(
+    threadId: string,
+    toolUseId: string,
+  ):
+    | {
+        runId: string;
+        status: string;
+        agentId?: string;
+        parentToolCallId?: string;
+      }
+    | undefined;
   resolveAgentIdByParentToolUseId(threadId: string, parentToolUseId: string): string | undefined;
   buildBashApprovalMetadata?(
     liveType: string,
@@ -112,24 +123,47 @@ export function createThreadRunEventLivePersister(deps: ThreadRunEventLivePersis
     const eventId = createEventId({
       ...(input.persistedActivityLine && { persistedActivityLine: input.persistedActivityLine }),
     });
-    const runAttemptId = deps.resolveCurrentRunAttemptId(input.threadId);
+    const currentRunAttemptId = deps.resolveCurrentRunAttemptId(input.threadId);
+    const toolUseId = input.extras?.tool?.toolUseId?.trim();
+    const isToolTerminal = input.type === "tool.completed" || input.type === "tool.failed";
+    const persistedToolOwner =
+      isToolTerminal && toolUseId ? deps.resolvePersistedToolOwner?.(input.threadId, toolUseId) : undefined;
+    // A background tool (e.g. an Antigravity daemon command) can outlive the run
+    // that started it and emit its terminal update during a later run. Bind that
+    // terminal update back to the still-open tool's original run rather than
+    // stamping the new active run. Already-terminal tools and duplicate
+    // `tool.started` IDs still keep the active run so V2 rejects real collisions.
+    const crossRunOpenToolOwner =
+      persistedToolOwner &&
+      (persistedToolOwner.status === "started" || persistedToolOwner.status === "running") &&
+      persistedToolOwner.runId.trim() &&
+      persistedToolOwner.runId.trim() !== currentRunAttemptId
+        ? persistedToolOwner
+        : undefined;
+    const runAttemptId = crossRunOpenToolOwner ? crossRunOpenToolOwner.runId.trim() : currentRunAttemptId;
     const bashApproval =
       input.extras?.bashApproval && deps.buildBashApprovalMetadata
         ? deps.buildBashApprovalMetadata(input.type, input.extras.bashApproval)
         : undefined;
-    const parentToolUseId = readLiveEventParentToolUseId(input.extras);
+    const parentToolUseId =
+      readLiveEventParentToolUseId(input.extras) ?? crossRunOpenToolOwner?.parentToolCallId?.trim();
     let agentId = input.extras?.agentId?.trim() || input.extras?.bashApproval?.agentId?.trim();
     if (!agentId && parentToolUseId) {
       agentId = deps.resolveAgentIdByParentToolUseId(input.threadId, parentToolUseId);
     }
+    if (!agentId && crossRunOpenToolOwner?.agentId?.trim()) {
+      agentId = crossRunOpenToolOwner.agentId.trim();
+    }
     const requestId =
       input.extras?.requestId?.trim() ||
-      resolveLiveRequestIdForEvent(deps.liveRequestRegistry, input.threadId, {
-        type: input.type,
-        role: input.role,
-        stream: input.stream,
-        ...(agentId && { agentId }),
-      });
+      (crossRunOpenToolOwner
+        ? undefined
+        : resolveLiveRequestIdForEvent(deps.liveRequestRegistry, input.threadId, {
+            type: input.type,
+            role: input.role,
+            stream: input.stream,
+            ...(agentId && { agentId }),
+          }));
     const streamKey = resolveLiveEventStreamKey({
       threadId: input.threadId,
       type: input.type,

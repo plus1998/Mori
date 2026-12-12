@@ -58,6 +58,7 @@ test("MCP grants survive closing and reopening the on-disk database", () => {
       enabled: true,
       transport: "stdio",
       command: "test-mcp",
+      timeoutSec: 300,
     });
     const target = first.getToolApprovalTarget("restart", "read")!;
     first.rememberToolApproval(target);
@@ -65,17 +66,53 @@ test("MCP grants survive closing and reopening the on-disk database", () => {
     db = new DatabaseSync(path.join(directory, "settings.sqlite"));
     const second = new McpStore(db);
     second.initialize();
+    expect(second.listServers()[0]?.timeoutSec).toBe(300);
     expect(second.isToolApproved(target)).toBe(true);
     const changed = second.saveServer({
       ...mcpServerToInput(second.listServers()[0]!),
       command: "different-mcp",
     });
+    expect(changed.timeoutSec).toBe(300);
     expect(changed.rememberedTools).toEqual([]);
     expect(second.isToolApproved(target)).toBe(false);
   } finally {
     db.close();
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+test("McpStore migrates legacy mcp_servers table without timeout_sec column", () => {
+  const db = new DatabaseSync(":memory:");
+  databases.push(db);
+  db.exec(`
+    CREATE TABLE mcp_servers (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL UNIQUE,
+      transport TEXT NOT NULL,
+      enabled INTEGER NOT NULL,
+      command TEXT,
+      args_json TEXT NOT NULL,
+      env_json TEXT NOT NULL,
+      url TEXT,
+      headers_json TEXT NOT NULL,
+      allowed_tools TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    INSERT INTO mcp_servers (
+      id, name, transport, enabled, command, args_json, env_json, url, headers_json, allowed_tools, created_at, updated_at
+    ) VALUES (
+      'legacy-1', 'legacy', 'stdio', 1, 'uvx', '[]', '{}', NULL, '{}', '', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'
+    );
+  `);
+  const store = new McpStore(db);
+  store.initialize();
+  const [legacy] = store.listServers();
+  expect(legacy?.timeoutSec).toBeUndefined();
+  const updated = store.saveServer({ ...mcpServerToInput(legacy!), timeoutSec: 600 });
+  expect(updated.timeoutSec).toBe(600);
+  const cleared = store.saveServer({ ...mcpServerToInput(updated), timeoutSec: undefined });
+  expect(cleared.timeoutSec).toBeUndefined();
 });
 
 test("saved MCP grants survive store reconstruction and match exact server/tool identities", () => {

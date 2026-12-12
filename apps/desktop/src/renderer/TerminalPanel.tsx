@@ -39,6 +39,18 @@ interface TerminalPanelProps {
   isCurrentProject?: boolean;
   injectedSessionId?: string | null;
   onInjectedSessionConsumed?: () => void;
+  /**
+   * Fill the hosting container (task-panel tab) instead of docking below the
+   * conversation: the panel is always open, stretches to 100% height, and the
+   * drag-to-resize handle does not apply.
+   */
+  fill?: boolean;
+  /**
+   * Whether the hosting container is currently visible/active (e.g. the side
+   * terminal tab is selected while the task drawer is open). When false, the
+   * terminal stays mounted to preserve its buffer but pauses rendering and blurs.
+   */
+  active?: boolean;
 }
 
 export function TerminalPanel({
@@ -51,12 +63,17 @@ export function TerminalPanel({
   isCurrentProject = true,
   injectedSessionId,
   onInjectedSessionConsumed,
+  fill = false,
+  active = true,
 }: TerminalPanelProps) {
   const { t } = useTranslation();
   const stopResize = useRef<(() => void) | undefined>(undefined);
+  // A filled panel (task-panel tab) is open whenever it is rendered, regardless
+  // of the docked panel's collapsed flag.
+  const panelOpen = fill || state.open;
   useEffect(() => () => stopResize.current?.(), [state.open, workspacePath]);
   const [sessionsByTabId, setSessionsByTabId] = useState<Record<string, string>>(() =>
-    state.open
+    panelOpen
       ? listTerminalSessionsForProject(
           workspacePath,
           state.tabs.map((tab) => tab.id),
@@ -110,11 +127,11 @@ export function TerminalPanel({
   }, [state.tabs, workspacePath]);
 
   useEffect(() => {
-    if (!state.open) {
+    if (!panelOpen) {
       return;
     }
     syncSessionsFromCache();
-  }, [state.open, syncSessionsFromCache, workspacePath, state.tabs]);
+  }, [panelOpen, syncSessionsFromCache, workspacePath, state.tabs]);
 
   const ensureTabSession = useCallback(
     async (tabId: string, dimensions?: TerminalDimensions) => {
@@ -384,68 +401,74 @@ export function TerminalPanel({
     return null;
   }
 
-  const isOpen = state.open;
-
   return (
     <section
       id={isCurrentProject ? "terminal-panel" : undefined}
-      className={["terminal-panel", isOpen ? "is-open" : ""].filter(Boolean).join(" ")}
-      style={{ height: isOpen ? state.height : 0 }}
+      className={[
+        "terminal-panel",
+        panelOpen ? "is-open" : "",
+        fill ? "is-fill" : "",
+      ].filter(Boolean).join(" ")}
+      style={fill ? undefined : { height: panelOpen ? state.height : 0 }}
       aria-label={t("terminal.title")}
-      aria-hidden={!isOpen}
+      aria-hidden={!panelOpen}
     >
-      <div
-        className="terminal-panel-resize-handle"
-        role="separator"
-        aria-orientation="horizontal"
-        aria-label={t("terminal.resize")}
-        onPointerDown={handleResizePointerDown}
-      />
-      <div className="terminal-panel-tabs" role="tablist" aria-label={t("terminal.tabs")}>
-        {state.tabs.map((tab) => {
-          const isActive = tab.id === state.activeTabId;
-          const isSsh = tab.kind === "ssh";
-          const classNames = ["terminal-panel-tab", isSsh ? "is-ssh" : "", isActive ? "is-active" : ""];
-          return (
-            <div key={tab.id} className={classNames.filter(Boolean).join(" ")}>
-              <button
-                type="button"
-                className="terminal-panel-tab-button"
-                role="tab"
-                aria-selected={isActive}
-                aria-controls={`terminal-panel-tab-${tab.id}`}
-                title={
-                  isSsh && tab.endpoint ? `${tab.label} · ${tab.endpoint}` : `${tab.label} · ${workspacePath}`
-                }
-                onClick={() => handleSelectTab(tab.id)}
-              >
-                {isSsh ? (
-                  <Server size={13} strokeWidth={1.75} aria-hidden />
-                ) : (
-                  <TerminalIcon size={13} strokeWidth={1.75} aria-hidden />
-                )}
-                <span className="terminal-panel-tab-label">{tab.label}</span>
-              </button>
-              <button
-                type="button"
-                className="terminal-panel-tab-close"
-                aria-label={t("terminal.closeTab", { label: tab.label })}
-                onClick={() => handleCloseTab(tab)}
-              >
-                <X size={10} strokeWidth={2.5} aria-hidden />
-              </button>
-            </div>
-          );
-        })}
-        <button
-          type="button"
-          className="terminal-panel-tab-add"
-          aria-label={t("terminal.newTab")}
-          onClick={handleAddTab}
-        >
-          <Plus size={14} aria-hidden />
-        </button>
-      </div>
+      {!fill ? (
+        <div
+          className="terminal-panel-resize-handle"
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label={t("terminal.resize")}
+          onPointerDown={handleResizePointerDown}
+        />
+      ) : null}
+      {!fill ? (
+        <div className="terminal-panel-tabs" role="tablist" aria-label={t("terminal.tabs")}>
+          {state.tabs.map((tab) => {
+            const isActive = tab.id === state.activeTabId;
+            const isSsh = tab.kind === "ssh";
+            const classNames = ["terminal-panel-tab", isSsh ? "is-ssh" : "", isActive ? "is-active" : ""];
+            return (
+              <div key={tab.id} className={classNames.filter(Boolean).join(" ")}>
+                <button
+                  type="button"
+                  className="terminal-panel-tab-button"
+                  role="tab"
+                  aria-selected={isActive}
+                  aria-controls={`terminal-panel-tab-${tab.id}`}
+                  title={
+                    isSsh && tab.endpoint ? `${tab.label} · ${tab.endpoint}` : `${tab.label} · ${workspacePath}`
+                  }
+                  onClick={() => handleSelectTab(tab.id)}
+                >
+                  {isSsh ? (
+                    <Server size={13} strokeWidth={1.75} aria-hidden />
+                  ) : (
+                    <TerminalIcon size={13} strokeWidth={1.75} aria-hidden />
+                  )}
+                  <span className="terminal-panel-tab-label">{tab.label}</span>
+                </button>
+                <button
+                  type="button"
+                  className="terminal-panel-tab-close"
+                  aria-label={t("terminal.closeTab", { label: tab.label })}
+                  onClick={() => handleCloseTab(tab)}
+                >
+                  <X size={10} strokeWidth={2.5} aria-hidden />
+                </button>
+              </div>
+            );
+          })}
+          <button
+            type="button"
+            className="terminal-panel-tab-add"
+            aria-label={t("terminal.newTab")}
+            onClick={handleAddTab}
+          >
+            <Plus size={14} aria-hidden />
+          </button>
+        </div>
+      ) : null}
       <div className="terminal-panel-body">
         {state.tabs.map((tab) => {
           const sessionId = sessionsByTabId[tab.id];
@@ -475,12 +498,12 @@ export function TerminalPanel({
                 </p>
               ) : null}
               {!error &&
-              (state.open || shouldKeepTerminalMounted) &&
+              (panelOpen || shouldKeepTerminalMounted) &&
               (isActive || shouldKeepTerminalMounted) ? (
                 <GhosttyTerminal
                   key={`${workspacePath}:${tab.id}:${tabEpochById[tab.id] ?? 0}`}
                   sessionId={sessionId ?? null}
-                  active={isActive && isCurrentProject && isOpen}
+                  active={isActive && isCurrentProject && panelOpen && active}
                   {...(presentation?.initialOutput !== undefined && {
                     initialOutput: presentation.initialOutput,
                   })}

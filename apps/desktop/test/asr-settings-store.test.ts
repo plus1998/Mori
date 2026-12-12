@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { isRemoteCommandChannel } from "../../../packages/shared/src/remote-command-registry";
 import {
@@ -6,6 +7,7 @@ import {
   AsrSettingsStore,
   DEFAULT_ASR_PROFILE_ID,
 } from "../src/main/asr-settings-store";
+import { DOUBAO_ASR_DEFAULT_ENDPOINT, DOUBAO_ASR_REALTIME_MODEL } from "../src/shared/asr";
 import { IPC_CHANNELS, isKnownIpcChannel } from "../src/shared/ipc";
 
 interface ProfileRow {
@@ -100,6 +102,9 @@ class MemoryAsrDatabase {
         (row) => row.id !== excludedId && row.name.toLocaleLowerCase() === nameKey,
       );
       return duplicate ? { id: duplicate.id } : undefined;
+    }
+    if (sql.includes("FROM sqlite_master")) {
+      return undefined;
     }
     if (sql.includes("FROM asr_profiles WHERE id = ?")) {
       const row = this.profiles.get(String(args[0]));
@@ -486,4 +491,76 @@ test("registers profile IPC locally without exposing new profile mutations as re
   expect(isRemoteCommandChannel(IPC_CHANNELS.asrSettingsGetStatus)).toBe(true);
   expect(isRemoteCommandChannel(IPC_CHANNELS.asrSettingsGetClientConfig)).toBe(false);
   expect(isRemoteCommandChannel(IPC_CHANNELS.asrTranscribe)).toBe(true);
+});
+
+test("migrates legacy two-mode sqlite asr_profiles CHECK constraint to accept doubao profiles", () => {
+  const db = new Database(":memory:");
+  try {
+    db.exec(`
+      PRAGMA foreign_keys = ON;
+      CREATE TABLE asr_profiles (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL COLLATE NOCASE UNIQUE CHECK(length(name) BETWEEN 1 AND 80),
+        name_key TEXT NOT NULL UNIQUE,
+        endpoint TEXT NOT NULL,
+        api_mode TEXT NOT NULL CHECK(api_mode IN ('chat_completions', 'audio_transcriptions')),
+        model TEXT NOT NULL,
+        system_prompt TEXT NOT NULL,
+        encrypted_api_key TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE TABLE asr_global_settings (
+        singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+        active_profile_id TEXT NOT NULL,
+        input_device_id TEXT,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY(active_profile_id) REFERENCES asr_profiles(id)
+      );
+      INSERT INTO asr_profiles
+        (id, name, name_key, endpoint, api_mode, model, system_prompt, encrypted_api_key, created_at, updated_at)
+      VALUES
+        ('${DEFAULT_ASR_PROFILE_ID}', 'Default', 'default', 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+         'chat_completions', 'qwen3-asr-flash', '', 'encrypted:b2xk', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+      INSERT INTO asr_global_settings (singleton, active_profile_id, input_device_id, updated_at)
+      VALUES (1, '${DEFAULT_ASR_PROFILE_ID}', 'mic-legacy', '2026-01-01T00:00:00.000Z');
+    `);
+
+    const store = new AsrSettingsStore(db as never, createCodec());
+    store.initialize();
+
+    const doubao = store.saveProfile({
+      name: "豆包实时",
+      endpoint: "wss://openspeech.bytedance.com/api/v3/speech-to-text/realtime",
+      apiMode: "doubao",
+      model: DOUBAO_ASR_REALTIME_MODEL,
+      systemPrompt: "Mori, Volcengine",
+      apiKey: "doubao-secret",
+    });
+    expect(doubao.apiMode).toBe("doubao");
+    expect(doubao.endpoint).toBe(DOUBAO_ASR_DEFAULT_ENDPOINT);
+    expect(doubao.model).toBe(DOUBAO_ASR_REALTIME_MODEL);
+    expect(doubao.hasApiKey).toBe(true);
+
+    store.activateProfile(doubao.id);
+    expect(store.getClientConfig()).toEqual({
+      endpoint: DOUBAO_ASR_DEFAULT_ENDPOINT,
+      apiMode: "doubao",
+      model: DOUBAO_ASR_REALTIME_MODEL,
+      systemPrompt: "Mori, Volcengine",
+      apiKey: "doubao-secret",
+    });
+    expect(store.listProfiles().inputDeviceId).toBe("mic-legacy");
+    expect(() =>
+      store.saveProfile({
+        name: "Invalid Doubao",
+        endpoint: "",
+        apiMode: "doubao",
+        model: "bad model name",
+        systemPrompt: "",
+      }),
+    ).toThrow("豆包语音模型");
+  } finally {
+    db.close();
+  }
 });

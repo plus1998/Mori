@@ -25,12 +25,39 @@
   grid-row: 1;
 }
 /* Keep the inactive work page measured: feed and terminal resize observers must
-   not interpret switching to Mori as a zero-height viewport. */
-.codex-main-scroll.is-inactive-project-conversation {
-  position: absolute;
+   not interpret switching to Mori as a zero-height viewport.
+   Hide visibility and clear app-region/pointer-events across its chrome and
+   interactive layers so the hidden project topbar cannot paint Electron drag
+   regions over Mori's own header controls. */
+.codex-main .codex-main-pane .activity-workspace-shell > .codex-main-scroll.is-inactive-project-conversation {
+  position: absolute !important;
   inset: 0;
+  z-index: -1;
   opacity: 0;
-  pointer-events: none;
+  visibility: hidden !important;
+  pointer-events: none !important;
+  -webkit-app-region: initial !important;
+}
+.codex-main .codex-main-pane .activity-workspace-shell > .codex-main-scroll.is-inactive-project-conversation
+  :is(
+    .codex-main-topbar,
+    .codex-main-topbar *,
+    .codex-main-scroll-body,
+    .codex-chat-shell,
+    .codex-feed-stack,
+    .activity-feed,
+    .activity-messages-shell,
+    .activity-messages,
+    .codex-composer-wrap,
+    .terminal-panel,
+    .activity-feed-scroll-jump,
+    .codex-landing,
+    .composer-skills-bar,
+    .floating-conversation-surface
+  ) {
+  visibility: hidden !important;
+  pointer-events: none !important;
+  -webkit-app-region: initial !important;
 }
 
 .mori-main-view {
@@ -46,6 +73,15 @@
   display: flex;
   align-items: center;
   -webkit-app-region: drag;
+}
+.codex-main:not(.codex-main-landing) .mori-panel-header .codex-main-topbar-actions,
+.codex-main:not(.codex-main-landing) .mori-panel-header .codex-main-topbar-action-group,
+.mori-panel-header .codex-main-topbar-actions,
+.mori-panel-header .codex-main-topbar-action-group,
+.mori-panel-header :is(button, a, input, select, nav, [role="button"]),
+.mori-panel-header :is(button, a, input, select, nav, [role="button"]) * {
+  pointer-events: auto;
+  -webkit-app-region: no-drag !important;
 }
 .mori-panel-header > .mori-mark,
 .mori-panel-header > .mori-heading {
@@ -268,9 +304,18 @@
 }
 .mori-card-history .workspace-resource-row-title,
 .mori-card-tasks .workspace-resource-row-title {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.mori-session-platform-icon {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+  object-fit: contain;
+  display: block;
 }
 .mori-card-task-copy {
   display: flex;
@@ -381,8 +426,88 @@
   flex: none;
   align-items: center;
   margin-bottom: 0;
-  padding-bottom: 16px;
+  padding-bottom: 14px;
   border-bottom: 1px solid var(--border-subtle);
+}
+.mori-identity-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border-subtle);
+  flex-wrap: wrap;
+}
+.mori-identity-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--mori-soft);
+  border: 1px solid var(--border-subtle);
+}
+.mori-identity-tabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+}
+.mori-identity-tabs button:hover:not(:disabled) {
+  color: var(--text-primary);
+}
+.mori-identity-tabs button.is-active {
+  background: var(--card-surface-bg, var(--bg-main));
+  color: var(--text-primary);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+.mori-identity-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--mori-soft);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.mori-identity-tabs button.is-active .mori-identity-count {
+  background: rgba(128, 128, 128, 0.14);
+  color: var(--text-secondary);
+}
+.mori-identity-work-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.mori-identity-empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 40px 24px;
+  text-align: center;
+}
+.mori-identity-empty p {
+  max-width: 420px;
+  margin: 0;
 }
 .mori-header-enable {
   display: inline-flex;
@@ -467,7 +592,7 @@
 .mori-settings-tabs {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 12px;
   min-height: 0;
   height: 100%;
   box-sizing: border-box;
@@ -475,6 +600,25 @@
   border-right: 1px solid var(--border-subtle);
   overflow-y: auto;
   overscroll-behavior: contain;
+}
+.mori-settings-tab-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.mori-settings-tab-group-title {
+  padding: 2px 10px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--text-muted);
+  user-select: none;
+}
+.mori-settings-tab-badge {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
 }
 .mori-settings-tabs button {
   display: flex;
@@ -544,6 +688,12 @@
   padding: 2px 10px 24px 2px;
 }
 @container mori-settings (max-width: 580px) {
+  .mori-settings-tab-group {
+    display: contents;
+  }
+  .mori-settings-tab-group-title {
+    display: none;
+  }
   .mori-settings-layout {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);
@@ -656,6 +806,35 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 20px;
+}
+.mori-model-field {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  max-width: 480px;
+  font-size: 13px;
+  font-weight: 500;
+}
+.mori-model-field .composer-model-selector {
+  display: flex;
+}
+.mori-model-field .composer-model-trigger {
+  max-width: 100%;
+  color: var(--text-primary);
+  border-color: var(--border-subtle);
+}
+.mori-model-field .composer-model-picker-chevron {
+  display: block;
+}
+.mori-model-manual summary {
+  width: fit-content;
+  cursor: pointer;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.mori-model-manual .mori-settings-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+  margin-top: 12px;
 }
 .mori-settings .mori-workspace-note {
   display: flex;
@@ -1385,6 +1564,18 @@
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+.mori-floating-window .mori-history-item-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+}
+.mori-floating-window .mori-history-item-title-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .mori-floating-window .mori-history-list button small {
   display: block;
   color: var(--text-muted);
@@ -1582,15 +1773,33 @@
 .mori-skills-prefix-header {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   padding: 0 2px;
 }
-.mori-skills-prefix-header::after {
-  content: "";
+.mori-skills-prefix-line {
   flex: 1;
   height: 1px;
   background: var(--border-subtle);
   opacity: 0.7;
+}
+.mori-skills-group-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+}
+.mori-skills-group-toggle:hover {
+  color: var(--text-secondary);
+}
+.mori-skills-group-toggle.is-bucket {
+  margin-left: auto;
 }
 .mori-skills-prefix-label {
   color: var(--text-muted);
@@ -1958,6 +2167,10 @@
   background: color-mix(in srgb, var(--accent, #2563eb) 14%, transparent);
   color: var(--accent, var(--text-primary));
 }
+.mori-vault-vis-tag.is-prefilled {
+  background: color-mix(in srgb, var(--success, #16a34a) 15%, transparent);
+  color: var(--success, #15803d);
+}
 .mori-vault-advanced {
   display: grid;
   gap: 8px;
@@ -2026,3 +2239,1572 @@
   flex: 1;
   margin-top: 0;
 }
+
+/* Mori Operator Feishu tab: allowlist picker — divider list instead of per-row cards. */
+.mori-feishu-allowlist {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+}
+.mori-feishu-allowlist-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.mori-feishu-allowlist-title {
+  font-size: 13px;
+}
+.mori-feishu-allowlist-hint {
+  margin: 0;
+  font-size: 12px;
+}
+.mori-feishu-allowlist-head .mori-feishu-allowlist-hint {
+  margin-top: 2px;
+}
+
+.mori-feishu-chat-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  overflow: hidden auto;
+  max-height: 232px;
+}
+.mori-feishu-chat-list > li + li {
+  border-top: 1px solid var(--border-subtle);
+}
+/* mori-check on the <label> opts out of the .mori-settings column-label rule above;
+   flex-direction is restated here so the row stays horizontal regardless of that rule. */
+.mori-feishu-chat-row {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 7px 10px;
+  cursor: pointer;
+}
+.mori-feishu-chat-row:hover {
+  background: var(--bg-elevated-hover);
+}
+.mori-feishu-chat-row.is-checked {
+  background: var(--accent-soft);
+}
+.mori-feishu-chat-name {
+  min-width: 0;
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mori-feishu-chat-tag {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(34, 197, 94, 0.14);
+  color: #16a34a;
+  font-size: 11px;
+}
+.mori-feishu-chat-tag.is-external {
+  background: rgba(245, 158, 11, 0.16);
+  color: #d97706;
+}
+.mori-feishu-chat-count {
+  flex: none;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+.mori-feishu-chat-id {
+  flex: 1;
+  /* Keep a floor so a long group name truncates instead of squeezing the id out of the row. */
+  min-width: 80px;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mori-feishu-chat-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.mori-feishu-chat-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--text-primary);
+  font-size: 12px;
+}
+.mori-feishu-chat-chip-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mori-feishu-chat-chip button {
+  flex: none;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+}
+.mori-feishu-chat-manual {
+  display: flex;
+  gap: 8px;
+}
+
+/* Mori Operator Feishu tab: read-only connection probe row (saving lives in the shared save bar). */
+.mori-feishu-testbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Mori Operator inspector — inbound stream and decision trace, written in the same
+   card + tinted-badge language as MoriOperatorMemoryTab so the two tabs read as one family. */
+
+/* Light values mirror MoriOperatorMemoryTab's VISIBILITY_META on purpose. The dark values
+   are re-tuned because those hexes are 700-weight and turn to mud on a #272727 card. */
+.mori-operator-inspector {
+  --op-pass: #15803d;
+  --op-pass-bg: rgba(34, 197, 94, 0.14);
+  --op-block: #b45309;
+  --op-block-bg: rgba(245, 158, 11, 0.16);
+  --op-wait: #0369a1;
+  --op-wait-bg: rgba(14, 165, 233, 0.14);
+  --op-fail: #b91c1c;
+  --op-fail-bg: rgba(239, 68, 68, 0.14);
+  --op-hold: #6d28d9;
+  --op-hold-bg: rgba(139, 92, 246, 0.14);
+  --op-muted: #57606a;
+  --op-muted-bg: rgba(107, 114, 128, 0.14);
+}
+[data-theme="dark"] .mori-operator-inspector {
+  --op-pass: #4ade80;
+  --op-pass-bg: rgba(34, 197, 94, 0.18);
+  --op-block: #fbbf24;
+  --op-block-bg: rgba(245, 158, 11, 0.18);
+  --op-wait: #38bdf8;
+  --op-wait-bg: rgba(14, 165, 233, 0.2);
+  --op-fail: #f87171;
+  --op-fail-bg: rgba(239, 68, 68, 0.2);
+  --op-hold: #a78bfa;
+  --op-hold-bg: rgba(139, 92, 246, 0.2);
+  --op-muted: #9ca3af;
+  --op-muted-bg: rgba(107, 114, 128, 0.2);
+}
+[data-tone="pass"] {
+  --op-tone: var(--op-pass);
+  --op-tone-bg: var(--op-pass-bg);
+}
+[data-tone="block"] {
+  --op-tone: var(--op-block);
+  --op-tone-bg: var(--op-block-bg);
+}
+[data-tone="wait"] {
+  --op-tone: var(--op-wait);
+  --op-tone-bg: var(--op-wait-bg);
+}
+[data-tone="fail"] {
+  --op-tone: var(--op-fail);
+  --op-tone-bg: var(--op-fail-bg);
+}
+[data-tone="hold"] {
+  --op-tone: var(--op-hold);
+  --op-tone-bg: var(--op-hold-bg);
+}
+[data-tone="muted"] {
+  --op-tone: var(--op-muted);
+  --op-tone-bg: var(--op-muted-bg);
+}
+
+/* Machine-generated data reads as data; human-written text stays in the sans face. */
+.mori-op-mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+.mori-op-section-title {
+  color: var(--text-primary);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 20px;
+}
+.mori-op-empty {
+  max-width: 46ch;
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+/* Same card as the memory tab: 10px padding, radius 8, 1px hairline, 12px body. */
+.mori-op-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  font-size: 12px;
+}
+.mori-op-card.is-clickable {
+  cursor: pointer;
+}
+/* Selection is a border, never a fill — the memory tab marks selection the same way. */
+.mori-op-card.is-selected {
+  border-color: var(--accent);
+}
+.mori-op-badge {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--op-tone-bg);
+  color: var(--op-tone);
+  font-size: 10px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.mori-op-chat-source {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  max-width: 100%;
+}
+.mori-op-chat-name {
+  display: inline-block;
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+.mori-op-event-text {
+  color: var(--text-primary);
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+/* Two panes that each fill the tab and scroll on their own, so the page itself never
+   scrolls. min-height: 0 is what lets a grid child shrink below its content. */
+.mori-op-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  gap: 14px;
+  height: 100%;
+  min-height: 0;
+}
+.mori-op-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  overflow-y: auto;
+}
+.mori-op-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mori-op-batch-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.mori-op-batch-state {
+  color: var(--op-tone);
+  font-weight: 500;
+}
+
+.mori-op-timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.mori-op-timeline-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.mori-op-timeline-seq {
+  flex: none;
+  min-width: 12px;
+  color: var(--text-muted);
+  font-size: 11px;
+  text-align: right;
+}
+.mori-op-timeline-stage {
+  color: var(--text-primary);
+  font-size: 12px;
+}
+.mori-op-timeline-duration {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.mori-op-timeline-summary {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.6;
+}
+/* A failed step is why the user opened this panel, so its diagnosis takes the outcome colour. */
+.mori-op-timeline-item[data-tone="fail"] .mori-op-timeline-summary {
+  color: var(--op-tone);
+}
+.mori-op-timeline-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+/* Nested section inside the trace pane: hairline plus a smaller title mark the level below. */
+.mori-op-triage {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+.mori-op-triage .mori-op-section-title {
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+/* Mori Operator inspector — identifier hover popup. Rendered instead of a native `title`,
+   which does not surface in this app's windows. Portalled to <body>, so it uses global
+   theme tokens only and cannot inherit the inspector-scoped --op-* variables. */
+.mori-op-idinfo {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: help;
+}
+.mori-op-idinfo:hover,
+.mori-op-idinfo:focus-visible {
+  color: var(--text-primary);
+}
+.mori-op-idinfo:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+/* Three levels, because a flat run of labels-and-values is unreadable: the group heading
+   and the field label are both quiet, and only the value speaks. */
+.mori-op-idinfo-popup {
+  position: fixed;
+  z-index: 1000;
+  /* body sets user-select: none globally, and this is portalled onto body, so the
+     identifiers would be unselectable without re-enabling it here. */
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
+  padding: 10px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-menu);
+  font-family: var(--font-sans);
+}
+.mori-op-idinfo-group + .mori-op-idinfo-group {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
+}
+.mori-op-idinfo-heading {
+  margin-bottom: 6px;
+  color: var(--text-secondary);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+}
+.mori-op-idinfo-field + .mori-op-idinfo-field {
+  margin-top: 8px;
+}
+.mori-op-idinfo-label {
+  color: var(--text-muted);
+  font-size: 10px;
+  line-height: 1.4;
+}
+.mori-op-idinfo-value {
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  /* The ids are unbroken 36+ char runs; break them rather than let them overflow. */
+  word-break: break-all;
+}
+
+/* Mori Operator inspector — identity row: brand mark plus icon-and-count facts. */
+.mori-op-identity-facts {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.mori-op-platform-icon {
+  display: block;
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+.mori-op-shared-chats {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+.mori-op-identity-warning {
+  color: #d97706;
+}
+
+/* Prose inside the identifier/hint popup — the id values stay monospaced, this does not. */
+.mori-op-idinfo-prose {
+  margin: 0;
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+/* Mori Operator inspector — role marker next to a name. */
+.mori-op-role-tag {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--nav-hover);
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+/* Mori Operator — Beta marker on the workspace nav entry. */
+.workspace-mori-beta {
+  flex: none;
+  padding: 0 5px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  color: var(--text-muted);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  line-height: 14px;
+  text-transform: uppercase;
+}
+
+/* Mori Operator — Readiness Banner inside Inspector */
+.mori-op-setup-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--op-tone-bg, rgba(128, 128, 128, 0.08));
+}
+.mori-op-setup-banner-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 260px;
+}
+.mori-op-setup-banner-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--op-tone, var(--text-primary));
+}
+.mori-op-setup-banner-items {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.mori-op-setup-banner-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated, transparent);
+  color: var(--text-primary);
+  font-size: 11px;
+  cursor: pointer;
+}
+.mori-op-setup-banner-chip small {
+  color: var(--op-tone, var(--text-muted));
+  font-weight: 500;
+}
+.mori-op-setup-banner-chip:hover {
+  border-color: var(--accent);
+}
+
+/* Mori Operator — One-Stop Quick Setup Wizard */
+.mori-op-wizard {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  height: 100%;
+  overflow-y: auto;
+  padding: 20px 20px 28px;
+  box-sizing: border-box;
+}
+.mori-op-wizard-shell {
+  width: 100%;
+  max-width: 820px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.mori-op-wizard-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.mori-op-wizard-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.mori-op-wizard-title-wrap {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.mori-op-wizard-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  flex-shrink: 0;
+  background: rgba(59, 130, 246, 0.14);
+  color: var(--accent, #2563eb);
+}
+.mori-op-wizard-title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.mori-op-wizard-subtitle {
+  margin: 3px 0 0;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+.mori-op-wizard-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mori-op-wizard-stepper {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+@media (max-width: 720px) {
+  .mori-op-wizard-stepper {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.mori-op-wizard-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+.mori-op-wizard-step:hover {
+  border-color: var(--accent);
+}
+.mori-op-wizard-step.is-active {
+  border-color: var(--accent);
+  background: rgba(59, 130, 246, 0.08);
+}
+.mori-op-wizard-step-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  background: var(--op-tone-bg);
+  color: var(--op-tone);
+}
+.mori-op-wizard-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: currentColor;
+}
+.mori-op-wizard-step-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.mori-op-wizard-step-copy strong {
+  font-size: 12.5px;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mori-op-wizard-step-copy small {
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 1.35;
+}
+
+.mori-op-wizard-alert {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.mori-op-wizard-alert.is-error {
+  background: var(--op-fail-bg);
+  color: var(--op-fail);
+}
+.mori-op-wizard-alert.is-success {
+  background: var(--op-pass-bg);
+  color: var(--op-pass);
+}
+
+.mori-op-wizard-body {
+  display: flex;
+  flex-direction: column;
+}
+.mori-op-wizard-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.mori-op-wizard-card {
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.mori-op-wizard-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.mori-op-wizard-card-title-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  font-size: 14px;
+}
+.mori-op-wizard-card-desc {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.mori-op-wizard-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+}
+.mori-op-wizard-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.mori-op-wizard-field-full {
+  grid-column: 1 / -1;
+}
+.mori-op-wizard-inline-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.mori-op-wizard-empty-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px dashed var(--border-subtle);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.mori-op-wizard-inline-warn {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--op-block-bg);
+  color: var(--op-block);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.mori-op-wizard-link-btn {
+  margin-left: 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-decoration: underline;
+  font-size: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.mori-op-wizard-details {
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 10px;
+  font-size: 12px;
+}
+.mori-op-wizard-details > summary {
+  cursor: pointer;
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+
+.mori-op-wizard-guide-card {
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  padding: 12px 16px;
+  background: rgba(128, 128, 128, 0.04);
+}
+.mori-op-wizard-guide-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.mori-op-wizard-ext-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--accent, #2563eb);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.mori-op-wizard-ext-link:hover {
+  text-decoration: underline;
+}
+.mori-op-wizard-checklist {
+  margin: 10px 0 2px;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+}
+.mori-op-wizard-checklist code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: rgba(128, 128, 128, 0.14);
+  color: var(--text-primary);
+}
+
+.mori-op-wizard-mode-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 10px;
+}
+.mori-op-wizard-mode-btn {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.mori-op-wizard-mode-btn.is-selected {
+  border-color: var(--accent);
+  background: rgba(59, 130, 246, 0.08);
+}
+.mori-op-wizard-mode-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.mori-op-wizard-owner-bound {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--op-pass-bg);
+  color: var(--op-pass);
+  font-size: 12.5px;
+}
+.mori-op-wizard-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-muted);
+}
+.mori-op-wizard-member-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.mori-op-wizard-member-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+}
+.mori-op-wizard-member-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: 12.5px;
+}
+.mori-op-wizard-member-info code {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.mori-op-wizard-project-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 200px;
+  overflow-y: auto;
+}
+.mori-op-wizard-project-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  cursor: pointer;
+}
+.mori-op-wizard-project-row.is-checked {
+  border-color: var(--accent);
+  background: rgba(59, 130, 246, 0.06);
+}
+.mori-op-wizard-project-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+  font-size: 12.5px;
+}
+.mori-op-wizard-project-copy code {
+  font-size: 11px;
+  color: var(--text-muted);
+  word-break: break-all;
+}
+
+.mori-op-wizard-verify-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.mori-op-wizard-verify-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+}
+.mori-op-wizard-verify-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  background: var(--op-tone-bg);
+  color: var(--op-tone);
+}
+.mori-op-wizard-verify-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+}
+.mori-op-wizard-verify-copy strong {
+  color: var(--text-primary);
+}
+.mori-op-wizard-verify-copy span {
+  color: var(--text-secondary);
+}
+
+.mori-op-wizard-dryrun {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+}
+.mori-op-wizard-dryrun-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.mori-op-wizard-dryrun-result {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.mori-op-wizard-live-hint {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(128, 128, 128, 0.06);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.mori-op-wizard-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+.mori-op-wizard-footer-left,
+.mori-op-wizard-footer-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* ── Memory Tab (.mori-mem-*) ── */
+.mori-mem-root {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.mori-mem-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.mori-mem-title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+
+.mori-mem-title-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.mori-mem-count {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.mori-mem-desc {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.mori-mem-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.mori-mem-proposals {
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid rgba(245, 158, 11, 0.42);
+  background: rgba(245, 158, 11, 0.07);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.mori-mem-proposals-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.mori-mem-proposal-item {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated, var(--bg-main));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mori-mem-proposal-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.mori-mem-proposal-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+  font-size: 12.5px;
+}
+
+.mori-mem-proposal-body {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.mori-mem-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.mori-mem-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.mori-mem-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.2;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.mori-mem-tab:hover {
+  background: var(--mori-soft);
+  color: var(--text-primary);
+}
+
+.mori-mem-tab.is-active {
+  background: var(--text-primary);
+  border-color: var(--text-primary);
+  color: var(--bg-main);
+}
+
+.mori-mem-tab-num {
+  font-size: 11px;
+  opacity: 0.72;
+  font-variant-numeric: tabular-nums;
+}
+
+.mori-mem-search-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.mori-mem-search-box {
+  position: relative;
+  flex: 1;
+  min-width: 180px;
+  display: flex;
+  align-items: center;
+}
+
+.mori-mem-search-icon {
+  position: absolute;
+  left: 10px;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.mori-mem-search-box .settings-ui-input {
+  width: 100%;
+  padding-left: 30px;
+  padding-right: 28px;
+}
+
+.mori-mem-search-clear {
+  position: absolute;
+  right: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.mori-mem-search-clear:hover {
+  background: var(--mori-soft);
+  color: var(--text-primary);
+}
+
+.mori-mem-merge-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--accent, #2563eb) 35%, var(--border-subtle));
+  background: color-mix(in srgb, var(--accent, #2563eb) 6%, transparent);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.mori-mem-editor {
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--border-subtle);
+  background: var(--mori-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.mori-mem-editor-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.mori-mem-editor-head strong {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.mori-mem-editor-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 10px;
+}
+
+.mori-mem-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.mori-mem-field-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.mori-mem-editor-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-top: 4px;
+}
+
+.mori-mem-editor-options {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.mori-mem-priority-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.mori-mem-priority-pills {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-main);
+}
+
+.mori-mem-priority-pill {
+  padding: 3px 9px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.mori-mem-priority-pill.is-active {
+  background: var(--text-primary);
+  color: var(--bg-main);
+  font-weight: 500;
+}
+
+.mori-mem-pin-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.mori-mem-editor-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mori-mem-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mori-mem-card {
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: transparent;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.mori-mem-card:hover {
+  background: var(--mori-soft);
+}
+
+.mori-mem-card.is-selected {
+  border-color: var(--accent, #3b82f6);
+  background: color-mix(in srgb, var(--accent, #3b82f6) 6%, transparent);
+}
+
+.mori-mem-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.mori-mem-card-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1;
+}
+
+.mori-mem-card-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  word-break: break-word;
+}
+
+.mori-mem-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 1.5;
+  background: var(--mori-soft);
+  color: var(--text-secondary);
+}
+
+.mori-mem-pill-important {
+  background: rgba(245, 158, 11, 0.14);
+  color: #b45309;
+}
+
+.mori-mem-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+  opacity: 0.72;
+  transition: opacity 0.14s ease;
+}
+
+.mori-mem-card:hover .mori-mem-card-actions {
+  opacity: 1;
+}
+
+.mori-mem-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.mori-mem-icon-btn:hover {
+  background: var(--mori-soft);
+  color: var(--text-primary);
+}
+
+.mori-mem-icon-btn.is-pinned {
+  color: var(--accent, #2563eb);
+}
+
+.mori-mem-icon-btn.is-danger:hover {
+  color: var(--danger, #dc2626);
+}
+
+.mori-mem-card-body {
+  font-size: 12.5px;
+  line-height: 1.58;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.mori-mem-card-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.mori-mem-empty {
+  padding: 32px 20px;
+  border-radius: 12px;
+  border: 1px dashed var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 10px;
+}
+
+.mori-mem-empty-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.mori-mem-empty-desc {
+  max-width: 380px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-muted);
+}
+
+.mori-work-home {
+  width: min(100%, 920px);
+  margin-inline: auto;
+  padding: 16px clamp(12px, 4%, 40px) 48px;
+  box-sizing: border-box;
+  overflow: auto;
+  min-height: 0;
+  flex: 1;
+  font-size: 13px;
+}
+.mori-work-home > header, .mori-work-home > section > h3,
+.mori-work-home > header button, .mori-work-home .work-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.mori-work-home > header { flex-wrap: wrap; }
+.mori-work-home h2 { margin: 0 auto 0 0; font-size: 18px; }
+.mori-work-home > section {
+  margin-top: 14px;
+  padding: 14px 16px;
+  border: 1px solid var(--mori-border);
+  border-radius: 12px;
+}
+.mori-work-home > section > h3 { margin: 0; font-size: 14px; }
+.mori-work-home > section:first-of-type > h3 > svg { color: var(--text-secondary); }
+.mori-work-home :is(small, p) { font-size: 12px; color: var(--text-muted); }
+.mori-work-home > section > p { margin: 10px 0 0; }
+.mori-work-home > p[role="alert"] { color: var(--danger); }
+.mori-work-home > header button, .mori-work-home > button,
+.mori-work-home .work-row, .mori-work-home .work-rules .custom-select-trigger {
+  border: 0;
+  border-radius: 7px;
+  padding: 7px 9px;
+  color: inherit;
+  background: var(--mori-soft);
+  cursor: pointer;
+}
+.mori-work-home .work-row {
+  text-align: left;
+  width: 100%;
+  margin-top: 5px;
+  background: transparent;
+  gap: 14px;
+  overflow-wrap: anywhere;
+}
+.mori-work-home .work-row:hover, .mori-work-home > header button:hover {
+  background: var(--surface-hover, var(--mori-soft));
+}
+.mori-work-home .work-row > svg { margin-left: auto; flex: none; }
+.mori-work-home .work-row span small { display: block; margin-top: 3px; }
+.mori-work-home .work-rules {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 245px), 1fr));
+  gap: 8px 24px;
+  margin-top: 12px;
+}
+.mori-work-home .work-rules label { display: flex; align-items: center; justify-content: space-between; }
+.mori-work-nav {
+  display: flex;
+  gap: 2px;
+  pointer-events: auto;
+  -webkit-app-region: no-drag !important;
+}
+.mori-work-nav button,
+.mori-work-nav button * {
+  pointer-events: auto;
+  -webkit-app-region: no-drag !important;
+}
+.mori-work-nav button {
+  border: 0;
+  background: transparent;
+  font-size: 12px;
+  color: var(--text-muted);
+  padding: 5px 9px;
+  border-radius: 7px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.mori-work-nav button:is(:hover, [aria-current="page"]) { background: var(--mori-soft); color: var(--text-primary); }

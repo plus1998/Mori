@@ -34,9 +34,17 @@ class _PairingScanScreenState extends State<PairingScanScreen> {
     for (final barcode in barcodes) {
       final raw = barcode.rawValue;
       if (raw == null || raw.isEmpty) continue;
-      _handled = true;
-      final payload = parsePairingQrPayload(raw);
-      Navigator.of(context).pop(payload);
+      try {
+        final payload = parsePairingQrPayload(raw);
+        _handled = true;
+        Navigator.of(context).pop(payload);
+      } catch (_) {
+        final messenger = ScaffoldMessenger.of(context);
+        messenger.clearSnackBars();
+        messenger.showSnackBar(
+          SnackBar(content: Text(context.l10n.errorInvalidPairQr)),
+        );
+      }
       return;
     }
   }

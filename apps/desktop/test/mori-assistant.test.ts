@@ -104,6 +104,22 @@ test("Mori MCP permissions default to asking, validate modes and revoke deselect
   expect(parseAssistantSettings({ ...settings, mcpServerIds: [] }).mcpApprovalModes).toEqual({});
 });
 
+test("Mori vault write approval mode defaults to always_ask, validates modes, and persists", async () => {
+  const { vaultWriteApprovalMode: _omitted, ...legacy } = DEFAULT_MORI_ASSISTANT_SETTINGS;
+  expect(parseAssistantSettings(legacy).vaultWriteApprovalMode).toBe("always_ask");
+  const allowed = parseAssistantSettings({ vaultWriteApprovalMode: "always_allow" });
+  expect(allowed.vaultWriteApprovalMode).toBe("always_allow");
+  for (const mode of [null, true, "allow", "auto"]) {
+    expect(() => parseAssistantSettings({ vaultWriteApprovalMode: mode })).toThrow("密码箱写入权限");
+  }
+  const store = new MoriAssistantStore(path.join(await temp(), "assistant-vault-write.json"));
+  store.state.settings = allowed;
+  await store.save();
+  const restored = new MoriAssistantStore(store.filePath);
+  await restored.load();
+  expect(restored.state.settings.vaultWriteApprovalMode).toBe("always_allow");
+});
+
 test("pet sizes migrate with a default and remain separate per selected pet", () => {
   const { petSizes: _omitted, ...oldSettings } = DEFAULT_MORI_ASSISTANT_SETTINGS;
   const migrated = parseAssistantSettings(oldSettings);
@@ -178,6 +194,7 @@ async function fixture(options: {
   defaultRuntimeConfig?: MoriAssistantDeps["defaultRuntimeConfig"];
   settingsChanged?: MoriAssistantDeps["settingsChanged"];
   manageModels?: MoriAssistantDeps["manageModels"];
+  assistantKind?: MoriAssistantDeps["assistantKind"];
   callBrowserTool?: MoriAssistantDeps["callBrowserTool"];
   browserSettings?: MoriAssistantDeps["browserSettings"];
   sshBookmarks?: MoriAssistantDeps["sshBookmarks"];
@@ -240,8 +257,31 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
   const output=require('node:child_process').spawnSync(command[0],command.slice(1),{cwd,encoding:'utf8'});
   result={exitCode:output.status,stdout:output.stdout,stderr:output.stderr,sandboxPolicy,permissionProfile};
  }
+ if(m.method==='thread/read'){
+  const fs=require('node:fs');
+  const pFile=${JSON.stringify(path.join(root, "runtime-thread-providers.json"))};
+  const providers=fs.existsSync(pFile)?JSON.parse(fs.readFileSync(pFile,'utf8')):{};
+  result={thread:{id:m.params.threadId,status:{type:'notLoaded'},modelProvider:providers[m.params.threadId]||'openai'}};
+ }
+ if(m.method==='thread/inject_items'){
+  require('node:fs').appendFileSync(${JSON.stringify(path.join(root, "runtime-injects.jsonl"))},JSON.stringify({threadId:m.params.threadId,items:m.params.items})+'\\n');
+  result={};
+ }
  if(m.method==='thread/start'||m.method==='thread/resume'){
-  if(m.method==='thread/resume')thread=m.params.threadId;
+  const fs=require('node:fs');
+  const pFile=${JSON.stringify(path.join(root, "runtime-thread-providers.json"))};
+  const providers=fs.existsSync(pFile)?JSON.parse(fs.readFileSync(pFile,'utf8')):{};
+  if(m.method==='thread/resume'){
+   const savedProvider=providers[m.params.threadId];
+   if(savedProvider&&m.params.modelProvider&&savedProvider!==m.params.modelProvider){
+    send({id:m.id,error:{code:-32600,message:"failed to load configuration: Cannot change this thread's model provider from \`"+savedProvider+"\` to \`"+m.params.modelProvider+"\` on resume."}});
+    return;
+   }
+   thread=m.params.threadId;
+  } else {
+   providers[thread]=m.params.modelProvider||'openai';
+   fs.writeFileSync(pFile,JSON.stringify(providers));
+  }
   computer=m.params.config?.mcp_servers?.mori_computer;
   tasks=m.params.config?.mcp_servers?.mori_tasks;
   models=m.params.config?.mcp_servers?.mori_models;
@@ -410,6 +450,7 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
   const mcpStore = new McpStore(db);
   mcpStore.initialize();
   const service = new MoriAssistantService({
+    ...(options.assistantKind ? { assistantKind: options.assistantKind } : {}),
     mcp: new MoriAssistantMcp(mcpStore, new McpHubGateway()),
     ...(options.callBrowserTool ? { callBrowserTool: options.callBrowserTool } : {}),
     ...(options.browserSettings ? { browserSettings: options.browserSettings } : {}),
@@ -608,6 +649,31 @@ test("resumed Mori conversation manages providers and models via its own MCP end
     const requests = (await fs.readFile(path.join(f.root, "runtime-workspaces.jsonl"), "utf8")).trim().split("\n").map(line => JSON.parse(line));
     expect(requests.at(-1)).toMatchObject({ method: "thread/resume" });
     expect(requests.at(-1).modelTools).toContain("mori_models_save_provider");
+  } finally {
+    await f.service.close();
+    f.db.close();
+  }
+});
+
+test("work assistant excludes model management and rejects direct calls", async () => {
+  const modelCalls: string[] = [];
+  const f = await fixture({
+    assistantKind: "work",
+    manageModels: async (name) => {
+      modelCalls.push(name);
+      return {};
+    },
+  });
+  try {
+    await f.service.send("prepare work assistant", "desktop", "work-model-tools");
+    const requests = (await fs.readFile(path.join(f.root, "runtime-workspaces.jsonl"), "utf8"))
+      .trim().split("\n").map((line) => JSON.parse(line));
+    expect(requests.at(-1).modelTools).toEqual(["mori_query_account_quotas", "mori_list_accounts"]);
+    for (const name of ["mori_models_list_providers", "mori_models_save_model"]) {
+      await expect(f.service["callTool"](name, {}, name, new AbortController().signal))
+        .rejects.toThrow("模型和供应商管理仅供 Mori 个人助理使用");
+    }
+    expect(modelCalls).toEqual([]);
   } finally {
     await f.service.close();
     f.db.close();
@@ -1015,14 +1081,14 @@ test("custom assistant runs tools and WeChat without ChatGPT credentials or cata
   }
 });
 
-test("switching between custom models and ChatGPT resumes the isolated assistant session", async () => {
+test("switching between custom models and ChatGPT uses context handoff and preserves isolated native threads", async () => {
   const f = await fixture();
   try {
     await f.service.send("chatgpt", "desktop", "source-chatgpt");
     const threadId = f.service.store.state.currentThreadId;
     if (!threadId) throw new Error("Missing assistant conversation");
-    const nativeId = f.conversations.getThreadCoreSession(threadId)?.externalSessionId;
-    if (!nativeId) throw new Error("Missing assistant native session");
+    const loginNativeId = f.conversations.getThreadCoreSession(threadId)?.externalSessionId;
+    if (!loginNativeId) throw new Error("Missing assistant native session");
     await f.service.saveSettings({
       ...f.service.settings,
       modelSource: "custom",
@@ -1030,15 +1096,91 @@ test("switching between custom models and ChatGPT resumes the isolated assistant
       model: "custom-model",
       autoSwitchAccounts: true,
     });
-    expect((await f.service.snapshot()).accountId).toBeUndefined();
+    const pendingToCustom = await f.service.snapshot();
+    expect(pendingToCustom.accountId).toBeUndefined();
+    expect(pendingToCustom.pendingContextHandoff?.from.bindingKey).toBe("codex:login");
+    expect(pendingToCustom.pendingContextHandoff?.to.bindingKey).toBe("codex:api:custom");
+    expect(pendingToCustom.pendingContextHandoff?.strategy).toBe("full");
+    expect(f.conversations.getThreadCoreSession(threadId)).toBeUndefined();
     f.accountCalls.length = 0;
     await f.service.send("custom", "desktop", "source-custom");
     expect(f.accountCalls).toEqual([]);
+    const customNativeId = f.conversations.getThreadCoreSession(threadId)?.externalSessionId;
+    expect(customNativeId).toBeTruthy();
+    expect(customNativeId).not.toBe(loginNativeId);
+    expect((await f.service.snapshot()).pendingContextHandoff).toBeUndefined();
+
+    const injectsRaw = await fs.readFile(path.join(f.root, "runtime-injects.jsonl"), "utf8");
+    const injects = injectsRaw.trim().split("\n").map((line) => JSON.parse(line) as { threadId: string; items: Array<{ role?: string; content?: Array<{ text?: string }> }> });
+    const handoffToCustom = injects.find(
+      (entry) =>
+        entry.threadId === customNativeId &&
+        entry.items.some((item) => item.content?.some((part) => part.text?.includes("Cross-Harness context handoff (full thread selection)"))),
+    );
+    expect(handoffToCustom).toBeDefined();
+    expect(JSON.stringify(handoffToCustom?.items)).toContain("chatgpt");
+
     await f.service.saveSettings({ ...f.service.settings, modelSource: "chatgpt", model: "gpt-6-luna" });
+    const pendingBackToLogin = await f.service.snapshot();
+    expect(pendingBackToLogin.pendingContextHandoff?.from.bindingKey).toBe("codex:api:custom");
+    expect(pendingBackToLogin.pendingContextHandoff?.to.bindingKey).toBe("codex:login");
+    expect(pendingBackToLogin.pendingContextHandoff?.strategy).toBe("delta");
     await f.service.send("chatgpt again", "desktop", "source-back");
     expect((await f.service.snapshot()).accountId).toBe("a");
-    expect(f.conversations.getThreadCoreSession(threadId)?.externalSessionId).toBe(nativeId);
+    expect(f.conversations.getThreadCoreSession(threadId)?.externalSessionId).toBe(loginNativeId);
     expect((await f.service.snapshot()).messages).toHaveLength(6);
+
+    const injectsAfterReturn = (await fs.readFile(path.join(f.root, "runtime-injects.jsonl"), "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { threadId: string; items: Array<{ role?: string; content?: Array<{ text?: string }> }> });
+    const deltaBackToLogin = injectsAfterReturn.find(
+      (entry) =>
+        entry.threadId === loginNativeId &&
+        entry.items.some((item) => item.content?.some((part) => part.text?.includes("Cross-Harness context handoff (delta since target last seen)"))),
+    );
+    expect(deltaBackToLogin).toBeDefined();
+    expect(JSON.stringify(deltaBackToLogin?.items)).toContain("custom");
+  } finally {
+    await f.service.close();
+    f.db.close();
+  }
+});
+
+test("legacy Mori assistant session bound to openai transparently hands off when settings already point to custom provider", async () => {
+  const f = await fixture();
+  try {
+    await f.service.send("legacy chatgpt turn", "desktop", "legacy-1");
+    const threadId = f.service.store.state.currentThreadId;
+    if (!threadId) throw new Error("Missing assistant conversation");
+    const legacyNativeId = f.conversations.getThreadCoreSession(threadId)?.externalSessionId;
+    if (!legacyNativeId) throw new Error("Missing assistant native session");
+
+    // Simulate pre-fix persisted state: settings already saved as custom provider while
+    // thread_core_sessions still points to the legacy openai native thread with no bindingKey metadata.
+    f.service.store.state.settings = {
+      ...f.service.settings,
+      modelSource: "custom",
+      providerId: "custom",
+      model: "custom-model",
+    };
+    await f.service.store.save();
+    f.conversations.saveThreadCoreSession({
+      threadId,
+      coreKind: "codex",
+      externalSessionId: legacyNativeId,
+      cwd: f.service.workspacePath,
+    });
+    f.db.prepare(`UPDATE threads SET pending_handoff_json = NULL, last_executed_binding_json = NULL WHERE id = ?`).run(threadId);
+    await f.service.send("continue on custom provider", "desktop", "legacy-2");
+
+    const nextNativeId = f.conversations.getThreadCoreSession(threadId)?.externalSessionId;
+    expect(nextNativeId).toBeTruthy();
+    expect(nextNativeId).not.toBe(legacyNativeId);
+    expect(f.conversations.getThreadHarnessBinding(threadId, "codex:login")?.externalSessionId).toBe(legacyNativeId);
+    expect(f.conversations.getThreadHarnessBinding(threadId, "codex:api:custom")?.externalSessionId).toBe(nextNativeId);
+    expect((await f.service.snapshot()).error).toBeUndefined();
+    expect((await f.service.snapshot()).messages).toHaveLength(4);
   } finally {
     await f.service.close();
     f.db.close();
@@ -3499,4 +3641,130 @@ test("Mori 设置支持扩展思考强度且支持重排首选 Codex 账号", ()
     expect(parseAssistantSettings({ reasoningEffort: effort }).reasoningEffort).toBe(effort);
   }
   expect(() => parseAssistantSettings({ reasoningEffort: "invalid" })).toThrow("思考强度");
+});
+
+test("IM 多群独立会话按 chatKey 持久化隔离且不抢占桌面端当前对话", async () => {
+  const f = await fixture();
+  try {
+    // 先在桌面端发一条消息，确保已有桌面 currentThreadId
+    const desktopRun = await f.service.sendDesktop("桌面端对话", "desk-iso-1");
+    await desktopRun.completion;
+    const desktopThreadId = (await f.service.snapshot()).currentThreadId;
+    expect(desktopThreadId).toBeTruthy();
+
+    // 两个不同的飞书群各自创建独立会话，且不篡改桌面 currentThreadId
+    const groupAThreadId = await f.service.resolveOrCreateImSession(
+      "feishu:work_default::oc_group_a",
+      "飞书群：oc_group_a",
+    );
+    const groupBThreadId = await f.service.resolveOrCreateImSession(
+      "feishu:work_default::oc_group_b",
+      "飞书群：前端研发群",
+    );
+    expect(groupAThreadId).not.toBe(desktopThreadId);
+    expect(groupBThreadId).not.toBe(desktopThreadId);
+    expect(groupAThreadId).not.toBe(groupBThreadId);
+    expect((await f.service.snapshot()).currentThreadId).toBe(desktopThreadId);
+
+    // 同一 chatKey 再次解析会复用同一 threadId，并将原始 oc_ 标题升级为真实群名
+    const groupAReused = await f.service.resolveOrCreateImSession(
+      "feishu:work_default::oc_group_a",
+      "飞书群：后端运维群",
+    );
+    expect(groupAReused).toBe(groupAThreadId);
+    const upgradedMeta = f.conversations.listThreads().find((t) => t.id === groupAThreadId);
+    expect(upgradedMeta?.title).toBe("飞书群：后端运维群");
+
+    // 分别往两个群的独立 threadId 发送消息，通过 getRunAnswerText 读取且互不串台
+    await f.service.send("A群排查任务", "feishu", "im-a-1", [], {
+      targetThreadId: groupAThreadId,
+    });
+    await f.service.send("B群发布任务", "feishu", "im-b-1", [], {
+      targetThreadId: groupBThreadId,
+    });
+
+    expect(f.service.getRunAnswerText("im-a-1")).toContain("A群排查任务");
+    expect(f.service.getRunAnswerText("im-b-1")).toContain("B群发布任务");
+    const snap = await f.service.snapshot();
+    expect(snap.currentThreadId).toBe(desktopThreadId);
+    expect(snap.sessions.find((s) => s.threadId === desktopThreadId)?.imPlatform).toBeUndefined();
+    expect(snap.sessions.find((s) => s.threadId === groupAThreadId)?.imPlatform).toBe("feishu");
+    expect(snap.sessions.find((s) => s.threadId === groupBThreadId)?.imPlatform).toBe("feishu");
+
+    // imSessionByKey 持久化落盘并在重新加载后保持完整
+    const reloaded = new MoriAssistantStore(path.join(f.root, "mori-assistant.json"));
+    await reloaded.load();
+    expect(reloaded.state.imSessionByKey).toEqual({
+      "feishu:work_default::oc_group_a": groupAThreadId,
+      "feishu:work_default::oc_group_b": groupBThreadId,
+    });
+  } finally {
+    await f.service.close();
+    f.db.close();
+  }
+});
+
+test("飞书原图作为本地图片交给 Mori，后续可以将原图转交新建或已有的工作 Agent", async () => {
+  const { service, db, root, commands } = await fixture({ realTaskMessages: true });
+  const bytes = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAD0lEQVR4nGNgKP+EQMRxADvSFpGmw3yXAAAAAElFTkSuQmCC",
+    "base64",
+  );
+  const imageStore = new PromptImageFileStore(root);
+  const { path: localPath, ...storedImage } = await imageStore.persistImageBytes(bytes, "image/png");
+  const feishuImageMessageId = "mori-user-feishu-image-1";
+  try {
+    const feishuThreadId = await service.resolveOrCreateImSession(
+      "feishu:work_default::oc_img_group",
+      "飞书群 · 排查群",
+      "feishu",
+    );
+    await service.send(
+      "[来自 IM 机器人的主人消息]\n主人最新消息内容：\n帮我按截图修一下按钮",
+      "feishu",
+      "feishu-image-1",
+      [{ path: localPath, ...storedImage }],
+      { targetThreadId: feishuThreadId, displayBody: "[飞书图片]" },
+    );
+
+    const [firstRequest] = (await fs.readFile(path.join(root, "runtime-inputs.jsonl"), "utf8")).trim().split("\n");
+    const { input } = JSON.parse(firstRequest!);
+    expect(input).toContainEqual({ type: "localImage", path: localPath });
+    expect(input.some((item: { text?: string }) => item.text?.includes(feishuImageMessageId))).toBe(true);
+
+    await service.send(
+      `mcp-tool:${JSON.stringify({
+        name: "mori_start_task",
+        args: { projectPath: root, prompt: "按飞书截图修复按钮", wechatImageMessageId: feishuImageMessageId },
+      })}`,
+      "feishu",
+      "feishu-task-1",
+      [],
+      { targetThreadId: feishuThreadId },
+    );
+    const startIdx = commands.findIndex((command) => command.channel === IPC_CHANNELS.threadStart);
+    expect(startIdx).toBeGreaterThanOrEqual(0);
+    expect(commands[startIdx]?.args[0]).toMatchObject({
+      prompt: "按飞书截图修复按钮",
+      attachments: [storedImage],
+    });
+
+    const workId = (await service.snapshot()).tasks[0]?.id;
+    expect(workId).toBeDefined();
+    await service.send(
+      `mcp-tool:${JSON.stringify({
+        name: "mori_send_to_task",
+        args: { threadId: workId, wechatImageMessageId: feishuImageMessageId },
+      })}`,
+      "feishu",
+      "feishu-task-2",
+      [],
+      { targetThreadId: feishuThreadId },
+    );
+    const sendReq = commands.find((command) => command.channel === "conversation:send-message");
+    expect(sendReq?.args[0]).toMatchObject({ conversationId: workId, text: "", attachments: [storedImage] });
+  } finally {
+    await service.close();
+    db.close();
+  }
 });

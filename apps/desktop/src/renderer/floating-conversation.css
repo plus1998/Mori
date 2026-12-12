@@ -261,6 +261,10 @@
   margin-top: 0;
 }
 .is-floating-conversation .composer-input-overlays { position: static; gap: 0; }
+.is-floating-conversation .composer-input-overlays:has(.follow-up-queue.is-elevated) {
+  position: relative;
+  z-index: 20;
+}
 .follow-up-queue.is-floating {
   border: 0;
   border-top: 1px solid var(--border-subtle);
@@ -276,6 +280,17 @@
 .is-floating-conversation .follow-up-queue.is-floating .follow-up-queue-rows {
   max-height: 112px;
   padding: 4px 12px;
+}
+.is-floating-conversation .follow-up-queue.is-floating.is-elevated {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+}
+.is-floating-conversation .follow-up-queue.is-floating.is-elevated .follow-up-queue-rows {
+  max-height: clamp(160px, calc(100vh - 220px), 360px);
 }
 .follow-up-queue.is-floating .follow-up-row { min-height: 32px; }
 .follow-up-queue.is-floating .follow-up-card-main { gap: 8px; }

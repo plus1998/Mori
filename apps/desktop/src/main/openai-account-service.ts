@@ -152,6 +152,7 @@ export class OpenAIAccountService {
   private initialized = false;
   private readonly codexExecutableProvider: () => string | undefined;
   private readonly activeLogins = new Map<string, CodexBrowserLogin>();
+  private readonly updatesDuringRead = new Map<string, { params: unknown; at: number }[]>();
   private readonly quotaQueries = new Map<string, Promise<OpenAIAccountQuota>>();
   private readonly credentialRefreshes = new Map<string, Promise<void>>();
   private readonly refreshingAccounts = new Set<string>();
@@ -214,14 +215,20 @@ export class OpenAIAccountService {
   /** The runtime supplies its bound identity; notifications never initiate another RPC. */
   observeQuotaUpdate(accountId: string, chatgptAccountId: string, params: unknown): void {
     if (!this.store || this.disposing) return;
-    const account = this.store.get(accountId);
-    if (!account?.authJson || !account.quota || readAuthAccountId(account.authJson) !== chatgptAccountId) return;
     try {
       if (params && typeof params === "object" && "accountId" in params &&
           params.accountId != null && params.accountId !== chatgptAccountId) return;
-      const quota = mergeCodexQuotaUpdate(account.quota, params);
+      if (isSharedCodexAccountId(accountId)) {
+        this.sharedAccounts?.observeQuotaUpdate(accountId, chatgptAccountId, params);
+        return;
+      }
+      const account = this.store.get(accountId);
+      if (!account?.authJson || readAuthAccountId(account.authJson) !== chatgptAccountId) return;
+      const quota = mergeCodexQuotaUpdate(account.quota, params, Date.now(), account.email ?? "");
       if (!quota || JSON.stringify(quota) === JSON.stringify(account.quota)) return;
       this.store.saveQuota(accountId, chatgptAccountId, quota);
+      this.updatesDuringRead.get(accountId)?.push({ params, at: quota.fetchedAt });
+      this.quotaRefreshPolicy.observeUpdate(accountId, contentFingerprint(account.authJson));
       this.onAccountsChanged?.();
     } catch (error) {
       console.error(`[codex-quota] Invalid quota update for ${accountId}:`, error);
@@ -456,6 +463,7 @@ export class OpenAIAccountService {
         name: account.name,
         createdAt: account.createdAt,
         isLoggedIn: authState === "configured",
+        ...(account.webAuth ? { webAuthEngine: account.webAuth.engine ?? "builtin" as const } : {}),
         webAuthState: account.webAuth
           ? account.webAuth.expiresAt > now + 60_000 ? "configured" : "refreshable"
           : account.webAuthError ? "reauthorization_required" : "missing",
@@ -920,11 +928,21 @@ export class OpenAIAccountService {
     accountId: string,
     beforeRead?: (client: CodexQuotaClient, refreshToken: boolean, expectedAccountId: string) => Promise<void>,
   ): Promise<OpenAIAccountQuota> {
-    const { quota, expectedAccountId } = await this.withAccountClient(accountId, async (client, refreshToken, expectedAccountId) => {
+    // Reads are serialized per account. Replay any concurrent pushes over the
+    // full response so it can still supply metadata and omitted windows.
+    const updates: { params: unknown; at: number }[] = [];
+    const result = await this.withAccountClient(accountId, async (client, refreshToken, expectedAccountId) => {
       await beforeRead?.(client, refreshToken, expectedAccountId);
+      this.updatesDuringRead.set(accountId, updates);
       const quota = await readCodexAccountQuota(client, beforeRead ? false : refreshToken, expectedAccountId);
       return { quota, expectedAccountId };
-    });
+    }).finally(() => this.updatesDuringRead.delete(accountId));
+    const { expectedAccountId } = result;
+    let quota = result.quota;
+    for (const update of updates) {
+      const merged = mergeCodexQuotaUpdate(quota, update.params, Math.max(quota.fetchedAt, update.at));
+      if (merged) quota = merged;
+    }
     // Publish a new quota snapshot only after credential writeback also succeeds.
     try {
       this.getStore().saveQuota(accountId, expectedAccountId, quota);

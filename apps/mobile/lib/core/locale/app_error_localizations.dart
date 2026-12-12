@@ -6,8 +6,25 @@ import '../models/eco_types.dart';
 import '../models/asr_models.dart';
 import '../models/image_view_models.dart';
 import '../utils/center_server_auth.dart';
+import '../network/tailscale_transport.dart';
+
+String? directErrorMessage(String? code, AppLocalizations l10n) {
+  for (final error in DirectFailure.values) {
+    if (error.toString() == code) return localizedAppError(error, l10n);
+  }
+  return null;
+}
 
 String localizedAppError(Object error, AppLocalizations l10n) {
+  if (error is DirectFailure) {
+    return switch (error) {
+      DirectFailure.unreachable => l10n.directUnreachable,
+      DirectFailure.identityChanged => l10n.directIdentityChanged,
+      DirectFailure.expired => l10n.directExpired,
+      DirectFailure.interrupted => l10n.directInterrupted,
+      DirectFailure.incompatible => l10n.directIncompatible,
+    };
+  }
   // Riverpod StateProvider updates wrap listener failures in this type; the
   // useful message is the nested cause, not the StateController wrapper.
   if (error is StateNotifierListenerError && error.errors.isNotEmpty) {
@@ -24,6 +41,8 @@ String localizedAppError(Object error, AppLocalizations l10n) {
       ImageViewReadFailureCode.tooLarge => l10n.activityImageViewErrorTooLarge,
       ImageViewReadFailureCode.unsupportedType =>
         l10n.activityImageViewErrorUnsupportedType,
+      ImageViewReadFailureCode.thumbnailQualityUnsupported =>
+        l10n.settingsThumbnailQualityDesktopUpgrade,
       ImageViewReadFailureCode.bridgeUnavailable =>
         l10n.activityImageViewErrorBridgeUnavailable,
       ImageViewReadFailureCode.invalidResponse =>
@@ -104,6 +123,7 @@ String localizedAppError(Object error, AppLocalizations l10n) {
 /// native SDK or HTTP exception text. Recovery actions are shown when known;
 /// unknown failures receive a stable generic message.
 String localizedConnectionError(Object error, AppLocalizations l10n) {
+  if (error is DirectFailure) return localizedAppError(error, l10n);
   if (error is EcoCenterException) {
     final recovery =
         error.recovery ??

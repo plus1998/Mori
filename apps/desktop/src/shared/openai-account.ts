@@ -8,6 +8,7 @@ export interface OpenAIAccountProfile {
 export type OpenAIAccountProxyMode = "system" | "direct" | "manual";
 
 export interface OpenAIAccountCreateInput extends OpenAIAccountProfile {
+  initialBrowser?: import("./cloakbrowser").AccountWebBrowserEngine;
   name: string;
   proxyMode?: OpenAIAccountProxyMode;
   proxyUrl?: string;
@@ -116,6 +117,8 @@ export interface OpenAIAccountWebAuth {
   accountId: string;
   email?: string;
   expiresAt: number;
+  /** Browser engine that owns the ChatGPT Web session cookies for this token. */
+  engine?: import("./cloakbrowser").AccountWebBrowserEngine;
 }
 
 export function canUseOpenAIAccountWebCredentials(account: {
@@ -131,6 +134,7 @@ export interface OpenAIAccount {
   sharedWithDeviceCount?: number;
   webAuthState?: "missing" | "configured" | "refreshable" | "reauthorization_required";
   webAuthError?: string;
+  webAuthEngine?: import("./cloakbrowser").AccountWebBrowserEngine;
   imageGenerationEnabled?: boolean;
   imageQuota?: OpenAIAccountImageQuota;
   id: string;
@@ -150,7 +154,7 @@ export interface OpenAIAccount {
   quotaRefresh?: OpenAIAccountQuotaRefreshState;
 }
 
-export const openAIAccountAssistantTargets = ["web", "codex", "claude"] as const;
+export const openAIAccountAssistantTargets = ["web", "codex", "claude", "antigravity"] as const;
 export type OpenAIAccountAssistantTarget = typeof openAIAccountAssistantTargets[number];
 
 export function isOpenAIAccountAssistantTarget(value: unknown): value is OpenAIAccountAssistantTarget {
@@ -161,11 +165,13 @@ export const openAIAccountAssistantTitleKeys = {
   web: "assistant.webWindowTitle",
   codex: "assistant.codexWindowTitle",
   claude: "settings.claudeLogin.assistantTitle",
+  antigravity: "assistant.antigravityWindowTitle",
 } as const;
 
 export interface OpenAIAccountAssistantState {
   target: OpenAIAccountAssistantTarget;
-  provider?: "claude";
+  provider?: "claude" | "antigravity";
+  copyOnly?: boolean;
   accountId: string;
   name: string;
   email?: string;

@@ -114,6 +114,10 @@ test("returns ancestor directories in loading order", () => {
   expect(ancestorDirectories("/repo", "/repo/src/lib/file.ts")).toEqual(["/repo/src", "/repo/src/lib"]);
   expect(ancestorDirectories("/", "/tmp/report/file.ts")).toEqual(["/tmp", "/tmp/report"]);
   expect(ancestorDirectories("D:/", "D:/report/file.ts")).toEqual(["D:/report"]);
+  expect(ancestorDirectories("D:\\repo", "D:\\repo\\src\\lib\\file.ts")).toEqual([
+    "D:\\repo\\src",
+    "D:\\repo\\src\\lib",
+  ]);
   expect(basename("/repo/")).toBe("repo");
 });
 

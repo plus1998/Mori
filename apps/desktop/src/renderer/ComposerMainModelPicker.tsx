@@ -15,10 +15,10 @@ import { ComposerModelLabel, formatComposerModelName } from "./ComposerModelLabe
 import { ComposerModelPickerHeading } from "./ComposerModelPickerHeading";
 
 type Source = "login" | "oauth" | string;
-type PickerPurpose = "main" | "subagent" | "auxiliary" | "vision" | "approval";
+type PickerPurpose = "main" | "assistant" | "subagent" | "auxiliary" | "vision" | "approval";
 export function modelPickerAccountMode(source: Source, purpose: PickerPurpose): "select" | "inherit" | "none" {
   if (source === "oauth") return "select";
-  if (source === "login") return purpose === "subagent" ? "inherit" : purpose === "main" ? "select" : "none";
+  if (source === "login") return purpose === "subagent" ? "inherit" : (purpose === "main" || purpose === "assistant") ? "select" : "none";
   return "none";
 }
 type PickerDataKey = "custom" | "loginAccounts" | "oauthAccounts" | "loginModels";
@@ -179,6 +179,7 @@ export function ComposerMainModelPicker({
     : model?.providerId === "eco-coding-chatgpt" ? "oauth" : model?.providerId ?? "");
   const [accountId, setAccountId] = useState(model?.accountId ?? "");
   const [candidates, setCandidates] = useState<CommitModelOptionView[]>([]);
+  const loginListRevision = useRef(0);
   const [loginAccounts, setLoginAccounts] = useState<Account[]>([]);
   const [oauthAccounts, setOauthAccounts] = useState<Account[]>([]);
   const [oauthAccountsLoaded, setOauthAccountsLoaded] = useState(false);
@@ -192,10 +193,11 @@ export function ComposerMainModelPicker({
   const [ultrafast, setUltrafast] = useState<{ accountId: string; modelIds: string[]; error?: string }>();
   const [accountModelsLoading, setAccountModelsLoading] = useState(false);
   const switchAccountIntent = useRef(false);
-  const includeLogin = purpose === "subagent" || (purpose === "main" && coreKind === "codex");
+  const mainModel = purpose === "main" || purpose === "assistant";
+  const includeLogin = purpose === "subagent" || (mainModel && coreKind === "codex");
   const managedCatalog = providerOptions !== undefined;
-  const supportsThinking = purpose === "main" || purpose === "subagent";
-  const selectionLabel = t(purpose === "subagent" ? "composer.route.subagentModel" : purpose === "main" ? "composer.route.mainModel" : purpose === "auxiliary"
+  const supportsThinking = mainModel || purpose === "subagent";
+  const selectionLabel = t(purpose === "subagent" ? "composer.route.subagentModel" : mainModel ? "composer.route.mainModel" : purpose === "auxiliary"
     ? "composer.route.auxiliaryModel" : purpose === "vision" ? "composer.route.visionModel" : "composer.route.approvalModel");
   const [candidateCapabilities, setCandidateCapabilities] = useState<Record<string, CandidateModelView>>({});
   const [capabilitySettled, setCapabilitySettled] = useState<ReadonlySet<string>>(new Set());
@@ -216,8 +218,9 @@ export function ComposerMainModelPicker({
       }).catch((cause: unknown) => { if (!cancelled) setError(String(cause)); });
     } else if (model.providerId === "openai") {
       if (!includeLogin || purpose === "subagent") return;
+      const revision = loginListRevision.current;
       void window.eco.openAIAccountsList().then((accounts) => {
-        if (!cancelled) setLoginAccounts(accounts.map((account) => ({ id: account.id, name: account.name })));
+        if (!cancelled && revision === loginListRevision.current) setLoginAccounts(accounts.map((account) => ({ id: account.id, name: account.name })));
       }).catch((cause: unknown) => { if (!cancelled) setError(String(cause)); });
     } else {
       void window.eco.listGitCommitModelOptions({ includePricing: false }).then((result) => {
@@ -247,19 +250,20 @@ export function ComposerMainModelPicker({
     setLoadingData(new Set<PickerDataKey>(["custom",
       ...(includeOAuth ? ["oauthAccounts" as const] : []),
       ...(readLoginModels ? ["loginModels" as const] : []),
-      ...(purpose === "main" && includeLogin ? ["loginAccounts" as const] : [])]));
+      ...(mainModel && includeLogin ? ["loginAccounts" as const] : [])]));
     setLoadErrors({});
     setError(undefined);
-    function load<T>(key: PickerDataKey, request: Promise<T>, apply: (value: T) => void) {
+    function load<T>(key: PickerDataKey, request: Promise<T>, apply: (value: T) => void,
+      isCurrent = () => !cancelled) {
       void request.then((value) => {
-        if (!cancelled) apply(value);
+        if (isCurrent()) apply(value);
       }).catch((cause: unknown) => {
-        if (!cancelled) setLoadErrors((current) => ({
+        if (isCurrent()) setLoadErrors((current) => ({
           ...current,
           [key]: cause instanceof Error ? cause.message : String(cause),
         }));
       }).finally(() => {
-        if (!cancelled) setLoadingData((current) => {
+        if (isCurrent()) setLoadingData((current) => {
           const next = new Set(current);
           next.delete(key);
           return next;
@@ -269,14 +273,23 @@ export function ComposerMainModelPicker({
     // Each local read publishes immediately; unrelated accounts and pricing never gate it.
     load("custom", (purpose === "approval" ? eco.listApprovalModelOptions({ includePricing: false }) : eco.listGitCommitModelOptions({ includePricing: false })),
       (result) => setCandidates(result.options));
-    if (purpose === "main" && includeLogin) load("loginAccounts", eco.openAIAccountsList(), (accounts) => {
-      loadedAccountSourcesRef.current.add("login");
-      setLoginAccounts(accounts.filter((account) => account.isLoggedIn || account.authState === "refreshable" ||
-        account.authState === "refreshing")
-      .map((account) => ({ id: account.id, name: account.name, quota: account.quota,
-        ...(account.sharedSource ? { statusLabel: t("codexShare.source", { name: account.sharedSource.ownerDeviceName }) } : {}),
-        quotaError: account.quotaRefresh?.error })));
-    });
+    const reloadLoginAccounts = () => {
+      const revision = ++loginListRevision.current;
+      load("loginAccounts", eco.openAIAccountsList(), (accounts) => {
+        loadedAccountSourcesRef.current.add("login");
+        setLoadErrors((current) => ({ ...current, loginAccounts: undefined }));
+        setLoginAccounts(accounts.filter((account) => account.isLoggedIn || account.authState === "refreshable" ||
+          account.authState === "refreshing")
+        .map((account) => ({ id: account.id, name: account.name, quota: account.quota,
+          ...(account.sharedSource ? { statusLabel: t("codexShare.source", { name: account.sharedSource.ownerDeviceName }) } : {}),
+          quotaError: account.quotaRefresh?.error })));
+      }, () => !cancelled && revision === loginListRevision.current);
+    };
+    let unsubscribe: (() => void) | undefined;
+    if (mainModel && includeLogin) {
+      unsubscribe = eco.onOpenAIAccountsChanged(reloadLoginAccounts);
+      reloadLoginAccounts();
+    }
     if (includeOAuth) load("oauthAccounts", eco.chatGptSubscriptionAccountsList(), (accounts) => {
       loadedAccountSourcesRef.current.add("oauth");
       setOauthAccountsLoaded(true);
@@ -296,8 +309,8 @@ export function ComposerMainModelPicker({
       setLoginCatalogNeedsInitialFetch(shouldAutoFetchCodexCatalog(catalog));
     });
 
-    return () => { cancelled = true; };
-  }, [open, purpose, includeLogin, includeOAuth, managedCatalog]);
+    return () => { cancelled = true; unsubscribe?.(); };
+  }, [open, purpose, mainModel, includeLogin, includeOAuth, managedCatalog]);
 
   const refreshLoginModels = async () => {
     const eco = window.eco;
@@ -347,20 +360,20 @@ export function ComposerMainModelPicker({
   const ultrafastForAccount = ultrafast?.accountId === accountId ? ultrafast : undefined;
   const loginAccountIds = loginAccounts.map((account) => account.id).join("\0");
   useEffect(() => {
-    if (!open || !includeLogin || purpose !== "main" || source !== "login" || !loginAccountIds || !window.eco) return;
+    if (!open || !includeLogin || !mainModel || source !== "login" || !loginAccountIds || !window.eco) return;
     let cancelled = false;
     const eco = window.eco;
     for (const id of loginAccountIds.split("\0")) {
       void eco.openAIAccountsQueryQuota(id, "view").then((quota) => {
         if (!cancelled) setLoginAccounts((accounts) => accounts.map((account) =>
-          account.id === id ? { ...account, quota, quotaError: undefined } : account));
+          account.id === id && (!account.quota || account.quota.fetchedAt <= quota.fetchedAt) ? { ...account, quota, quotaError: undefined } : account));
       }).catch((cause: unknown) => {
         if (!cancelled) setLoginAccounts((accounts) => accounts.map((account) =>
           account.id === id ? { ...account, quotaError: cause instanceof Error ? cause.message : String(cause) } : account));
       });
     }
     return () => { cancelled = true; };
-  }, [open, source, loginAccountIds, purpose, includeLogin]);
+  }, [open, source, loginAccountIds, mainModel, includeLogin]);
 
   useEffect(() => {
     if (managedCatalog || !open || source === "login" || source === "oauth" || !source || !window.eco) return;
@@ -415,7 +428,8 @@ export function ComposerMainModelPicker({
     : activeChoice?.providerId === "eco-coding-chatgpt" ? "oauth" : activeChoice?.providerId;
   const activeModel = activeProviderId === source && (!accountSource || activeChoice?.accountId === accountId)
     ? availableModels.find((entry) => entry.id === activeChoice?.modelId &&
-      (!entry.candidateModelId || entry.candidateModelId === activeChoice?.candidateModelId))
+      // Assistant settings persist provider + model ID, without a candidate ID.
+      (purpose === "assistant" || !entry.candidateModelId || entry.candidateModelId === activeChoice?.candidateModelId))
     : undefined;
   const supportsUltrafast = Boolean(activeModel && ultrafastForAccount?.modelIds.includes(activeModel.id));
   const speedTier = activeChoice?.serviceTier ?? "default";
@@ -495,7 +509,7 @@ export function ComposerMainModelPicker({
       ...(entry.candidateModelId ? { candidateModelId: entry.candidateModelId } : {}),
       ...(accountSource ? { accountId } : {}),
       ...(initialEffort ? { thinkingEffort: initialEffort } : {}),
-      ...(source === "login" ? { serviceTier: activeChoice?.serviceTier === "ultrafast" && ultrafastForAccount?.modelIds.includes(entry.id)
+      ...(source === "login" && purpose !== "assistant" ? { serviceTier: activeChoice?.serviceTier === "ultrafast" && ultrafastForAccount?.modelIds.includes(entry.id)
         ? "ultrafast" : entry.supportsFast && activeChoice?.serviceTier === "fast" ? "fast" : "default" } : {}),
     };
     setActiveChoice(choice);
@@ -732,10 +746,7 @@ export function ComposerMainModelPicker({
                 {t("composer.mainPicker.loading")}</p>
                 : visibleModels.length ? <div className="composer-main-model-picker-model-grid">
                   {visibleModels.map((entry) => {
-                    const selected = activeChoice?.providerId === (source === "login" ? "openai"
-                      : source === "oauth" ? "eco-coding-chatgpt" : source) &&
-                      activeChoice.modelId === entry.id && (!accountSource || activeChoice.accountId === accountId) &&
-                      (!entry.candidateModelId || activeChoice.candidateModelId === entry.candidateModelId);
+                    const selected = entry === activeModel;
                     return <button key={entry.candidateModelId ?? entry.id} type="button"
                       className={selected ? "is-selected" : ""} aria-pressed={selected}
                       title={entry.name} disabled={readOnly || (source === "oauth" && !accounts.some((account) => account.id === accountId && account.available))} onClick={() => chooseModel(entry)}>
@@ -746,7 +757,7 @@ export function ComposerMainModelPicker({
           </div>
           {supportsThinking ? <div className="composer-main-model-picker-effort">
             <ComposerThinkingEffortControl key={`${source}:${accountId}:${activeModel?.candidateModelId ?? activeModel?.id ?? "none"}`}
-              fast={source === "login" && activeModel && activeChoice ? {
+              fast={purpose !== "assistant" && source === "login" && activeModel && activeChoice ? {
                 enabled: speedTier !== "default",
                 ultrafast: speedTier === "ultrafast",
                 disabled: readOnly || nextSpeed === speedTier,

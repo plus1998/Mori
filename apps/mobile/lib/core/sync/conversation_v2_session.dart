@@ -740,7 +740,7 @@ class ConversationV2SessionController
       if (_disposed) return;
       try {
         await _engine.sendMessage(
-          principalId: _cache.accountId,
+          principalId: _cache.commandPrincipal,
           conversationId: conversationId,
           clientCommandId: command.clientCommandId,
           text: command.text,

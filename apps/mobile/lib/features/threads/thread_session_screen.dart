@@ -11,6 +11,7 @@ import '../../core/locale/app_error_localizations.dart';
 import '../../core/models/app_error.dart';
 import '../../core/models/conversation_v2_models.dart';
 import '../../core/models/git_models.dart';
+import '../../core/models/image_display_models.dart';
 import '../../core/models/image_view_models.dart';
 import '../../core/models/multi_agents_models.dart';
 import '../../core/models/project_models.dart';
@@ -22,6 +23,7 @@ import '../../core/models/thread_models.dart';
 import '../../core/models/acp_host_ui_features.dart';
 import '../../core/models/acp_models.dart';
 import '../../core/providers/app_providers.dart';
+import '../../core/providers/image_display_thumbnail_provider.dart';
 import '../../core/providers/thinking_display_provider.dart';
 import '../../core/storage/composer_model_preferences.dart';
 import '../../core/widgets/activity_feed_auto_read_listener.dart';
@@ -237,7 +239,7 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
 
   Future<ImageViewReadData> _loadImageDisplayArtifactBytes(
     String artifactId, {
-    bool thumbnail = false,
+    ImageDisplayThumbnailQuality? thumbnailQuality,
     void Function(int receivedBytes, int totalBytes)? onProgress,
   }) async {
     final rpc = ref.read(desktopRpcProvider);
@@ -246,8 +248,8 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
         ImageViewReadFailureCode.bridgeUnavailable,
       );
     }
-    return thumbnail
-        ? rpc.readImageDisplayThumbnail(artifactId)
+    return thumbnailQuality != null
+        ? rpc.readImageDisplayThumbnail(artifactId, quality: thumbnailQuality)
         : rpc.readImageDisplay(artifactId, onProgress: onProgress);
   }
 
@@ -499,6 +501,7 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
             .watch(threadImageDisplayArtifactsProvider(widget.threadId))
             .valueOrNull ??
         const [];
+    final thumbnailQuality = ref.watch(imageDisplayThumbnailQualityProvider);
     final floatingComposer =
         hasFloatingComposerContent || conversationV2.error != null
         ? Column(
@@ -634,8 +637,11 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
                   artifacts: imageDisplayArtifacts,
                   controller: _imageDisplayGalleryController,
                   bottomInset: controlsBottomInset,
-                  loadThumbnail: (id) =>
-                      _loadImageDisplayArtifactBytes(id, thumbnail: true),
+                  thumbnailQuality: thumbnailQuality,
+                  loadThumbnail: (id) => _loadImageDisplayArtifactBytes(
+                    id,
+                    thumbnailQuality: thumbnailQuality,
+                  ),
                   loadBytes: _loadImageDisplayArtifactBytes,
                   onDeleteArtifact: (id) async {
                     final rpc = ref.read(desktopRpcProvider);
@@ -2036,11 +2042,10 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
                     });
                   },
                 );
-          final credentials = ref.read(credentialsProvider).valueOrNull;
           final v2Controller = ref.read(
             conversationV2SessionProvider(widget.threadId).notifier,
           );
-          final principalId = credentials?.userId?.trim() ?? '';
+          final principalId = ref.read(remotePrincipalProvider)?.trim() ?? '';
           if (principalId.isEmpty || !v2Controller.enabled) {
             throw StateError(
               'Conversation V2 is unavailable; refusing legacy continuation.',
@@ -2440,10 +2445,7 @@ class _ActivityFeedView extends ConsumerWidget {
             ? (target, clientCommandId) async {
                 final rpc = ref.read(desktopRpcProvider);
                 if (rpc == null) throw StateError('Desktop is not connected');
-                final principal = ref
-                    .read(credentialsProvider)
-                    .valueOrNull
-                    ?.userId;
+                final principal = ref.read(remotePrincipalProvider);
                 if (principal == null || principal.isEmpty) {
                   throw StateError('A signed-in principal is required');
                 }
@@ -2499,11 +2501,7 @@ class _ActivityFeedView extends ConsumerWidget {
                       attachments: attachments,
                       onUpdate: (_) {},
                     );
-              final principalId = ref
-                  .read(credentialsProvider)
-                  .valueOrNull
-                  ?.userId
-                  ?.trim();
+              final principalId = ref.read(remotePrincipalProvider)?.trim();
               if (principalId == null || principalId.isEmpty) {
                 throw StateError(
                   'A signed-in principal is required to rewrite conversation history.',
@@ -2558,11 +2556,7 @@ class _ActivityFeedView extends ConsumerWidget {
                     AppErrorCode.threadProjectionNoPcSelected,
                   );
                 }
-                final principalId = ref
-                    .read(credentialsProvider)
-                    .valueOrNull
-                    ?.userId
-                    ?.trim();
+                final principalId = ref.read(remotePrincipalProvider)?.trim();
                 if (principalId == null || principalId.isEmpty) {
                   throw StateError(
                     'A signed-in principal is required to retry a conversation request.',
@@ -2673,7 +2667,7 @@ Future<void> _continueInterruptedCodexTurn(
       AppErrorCode.threadProjectionNoPcSelected,
     );
   }
-  final principalId = ref.read(credentialsProvider).valueOrNull?.userId?.trim();
+  final principalId = ref.read(remotePrincipalProvider)?.trim();
   if (principalId == null || principalId.isEmpty) {
     throw StateError(
       'A signed-in principal is required to continue a conversation.',

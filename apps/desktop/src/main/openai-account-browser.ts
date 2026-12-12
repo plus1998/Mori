@@ -1,5 +1,5 @@
 import { BrowserWindow, session, type Session, type WebContents } from "electron";
-import { ACCOUNT_BROWSER_USER_AGENT } from "./account-login-locale";
+import { ACCOUNT_BROWSER_USER_AGENT, invalidateAccountBrowserLocale } from "./account-login-locale";
 import type { AccountBrowserPage } from "./account-browser-page";
 import fs from "node:fs/promises";
 import { ChatGptWebSessionError, parseChatGptWebSession } from "./chatgpt-web-session";
@@ -69,6 +69,7 @@ export class OpenAIAccountBrowser {
       // Retain the session if configuration fails so a subsequent settings edit
       // can retry applying the proxy to tabs that are still open.
       existing.proxyKey = "";
+      invalidateAccountBrowserLocale(ses);
       try { await ses.closeAllConnections(); }
       finally { existing.releaseProxy(); }
     }

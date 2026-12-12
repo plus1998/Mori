@@ -4,11 +4,15 @@ import {
   Database,
   FileText,
   Folder,
+  GitBranch,
+  Globe,
   HardDrive,
+  Image,
   Loader2,
   type LucideIcon,
   MessageSquare,
   Orbit,
+  Paperclip,
   RefreshCw,
   Sparkles,
   Terminal,
@@ -42,8 +46,10 @@ type BusyKey =
   | StorageCleanupAction
   | "refresh"
   | `clearClaudeSessions:${"orphans" | "all"}`
+  | `clearCodexSessions:${"orphans" | "all"}`
   | `clearPiAgent:${"orphans" | "all"}`
   | `clearCursorSessions:${"orphans" | "all"}`
+  | `clearMediaAttachments:${"orphans" | "all"}`
   | null;
 
 function formatBytes(bytes: number, locale: string): string {
@@ -63,12 +69,16 @@ function formatBytes(bytes: number, locale: string): string {
 
 const CATEGORY_META: Record<StorageCategoryId, { icon: LucideIcon; tone: string }> = {
   database: { icon: Database, tone: "storage-tone-database" },
-  logs: { icon: FileText, tone: "storage-tone-logs" },
+  worktrees: { icon: GitBranch, tone: "storage-tone-worktrees" },
   claudeSessions: { icon: MessageSquare, tone: "storage-tone-claude" },
   codexHome: { icon: Archive, tone: "storage-tone-codex" },
   piAgent: { icon: Sparkles, tone: "storage-tone-pi" },
   cursorSessions: { icon: Terminal, tone: "storage-tone-cursor" },
   antigravityData: { icon: Orbit, tone: "storage-tone-antigravity" },
+  mediaAttachments: { icon: Paperclip, tone: "storage-tone-media" },
+  imageLibrary: { icon: Image, tone: "storage-tone-image-library" },
+  browserCaches: { icon: Globe, tone: "storage-tone-browser" },
+  logs: { icon: FileText, tone: "storage-tone-logs" },
   otherUserData: { icon: Folder, tone: "storage-tone-other" },
 };
 
@@ -84,6 +94,34 @@ interface CleanupActionDef {
 
 const MANAGE_ACTIONS: CleanupActionDef[] = [
   {
+    busyKey: "clearBrowserCaches",
+    request: { action: "clearBrowserCaches" },
+    titleKey: "settings.storage.clearBrowserCaches",
+    hintKey: "settings.storage.clearBrowserCachesHint",
+    buttonKey: "settings.storage.clear",
+  },
+  {
+    busyKey: "clearMediaAttachments:orphans",
+    request: { action: "clearMediaAttachments", options: { orphansOnly: true } },
+    titleKey: "settings.storage.clearOrphanMedia",
+    hintKey: "settings.storage.clearOrphanMediaHint",
+    buttonKey: "settings.storage.clear",
+  },
+  {
+    busyKey: "purgeImageLibraryTrash",
+    request: { action: "purgeImageLibraryTrash" },
+    titleKey: "settings.storage.purgeImageLibraryTrash",
+    hintKey: "settings.storage.purgeImageLibraryTrashHint",
+    buttonKey: "settings.storage.clear",
+  },
+  {
+    busyKey: "clearOrphanWorktrees",
+    request: { action: "clearOrphanWorktrees" },
+    titleKey: "settings.storage.clearOrphanWorktrees",
+    hintKey: "settings.storage.clearOrphanWorktreesHint",
+    buttonKey: "settings.storage.clear",
+  },
+  {
     busyKey: "clearLogs",
     request: { action: "clearLogs" },
     titleKey: "settings.storage.clearLogs",
@@ -95,6 +133,20 @@ const MANAGE_ACTIONS: CleanupActionDef[] = [
     request: { action: "clearClaudeSessions", options: { orphansOnly: true } },
     titleKey: "settings.storage.clearOrphanClaude",
     hintKey: "settings.storage.clearOrphanClaudeHint",
+    buttonKey: "settings.storage.clear",
+  },
+  {
+    busyKey: "clearCodexSessions:orphans",
+    request: { action: "clearCodexSessions", options: { orphansOnly: true } },
+    titleKey: "settings.storage.clearOrphanCodex",
+    hintKey: "settings.storage.clearOrphanCodexHint",
+    buttonKey: "settings.storage.clear",
+  },
+  {
+    busyKey: "clearCodexHomeCaches",
+    request: { action: "clearCodexHomeCaches" },
+    titleKey: "settings.storage.clearCodexCaches",
+    hintKey: "settings.storage.clearCodexCachesHint",
     buttonKey: "settings.storage.clear",
   },
   {
@@ -112,17 +164,17 @@ const MANAGE_ACTIONS: CleanupActionDef[] = [
     buttonKey: "settings.storage.clear",
   },
   {
-    busyKey: "clearCodexHomeCaches",
-    request: { action: "clearCodexHomeCaches" },
-    titleKey: "settings.storage.clearCodexCaches",
-    hintKey: "settings.storage.clearCodexCachesHint",
-    buttonKey: "settings.storage.clear",
-  },
-  {
     busyKey: "clearAntigravityCaches",
     request: { action: "clearAntigravityCaches" },
     titleKey: "settings.storage.clearAntigravityCaches",
     hintKey: "settings.storage.clearAntigravityCachesHint",
+    buttonKey: "settings.storage.clear",
+  },
+  {
+    busyKey: "clearAntigravityOrphanSessions",
+    request: { action: "clearAntigravityOrphanSessions" },
+    titleKey: "settings.storage.clearOrphanAntigravity",
+    hintKey: "settings.storage.clearOrphanAntigravityHint",
     buttonKey: "settings.storage.clear",
   },
   {
@@ -136,12 +188,30 @@ const MANAGE_ACTIONS: CleanupActionDef[] = [
 
 const DANGER_ACTIONS: CleanupActionDef[] = [
   {
+    busyKey: "clearMediaAttachments:all",
+    request: { action: "clearMediaAttachments", options: { orphansOnly: false } },
+    titleKey: "settings.storage.clearAllMedia",
+    hintKey: "settings.storage.clearAllMediaHint",
+    buttonKey: "settings.storage.clear",
+    confirmKey: "settings.storage.confirmClearAllMedia",
+    destructive: true,
+  },
+  {
     busyKey: "clearClaudeSessions:all",
     request: { action: "clearClaudeSessions" },
     titleKey: "settings.storage.clearAllClaude",
     hintKey: "settings.storage.clearAllClaudeHint",
     buttonKey: "settings.storage.clear",
     confirmKey: "settings.storage.confirmClearAllClaude",
+    destructive: true,
+  },
+  {
+    busyKey: "clearCodexSessions:all",
+    request: { action: "clearCodexSessions" },
+    titleKey: "settings.storage.clearAllCodex",
+    hintKey: "settings.storage.clearAllCodexHint",
+    buttonKey: "settings.storage.clear",
+    confirmKey: "settings.storage.confirmClearAllCodex",
     destructive: true,
   },
   {
@@ -343,6 +413,17 @@ export function StorageSettingsPanel() {
     if (!result.ok) {
       return;
     }
+    if (typeof result.skippedCount === "number" && result.skippedCount > 0) {
+      setStatusMessage(
+        t("settings.storage.freedAndSkipped", {
+          count: result.deletedCount ?? 0,
+          deleted: result.deletedCount ?? 0,
+          size: formatBytes(result.freedBytes ?? 0, i18n.language),
+          skipped: result.skippedCount,
+        }),
+      );
+      return;
+    }
     if (typeof result.freedBytes === "number") {
       setStatusMessage(
         t("settings.storage.freed", {
@@ -356,6 +437,45 @@ export function StorageSettingsPanel() {
       return;
     }
     setStatusMessage(t("settings.storage.done"));
+  }
+
+  function formatCategoryMeta(category: StorageCategoryUsage): string | null {
+    const parts: string[] = [];
+    if (category.id === "database") {
+      if (category.detail?.threadCount !== undefined) {
+        parts.push(t("settings.storage.threadCount", { count: category.detail.threadCount }));
+      }
+      if (category.detail?.reclaimableBytes && category.detail.reclaimableBytes > 0) {
+        parts.push(
+          t("settings.storage.reclaimableHint", {
+            size: formatBytes(category.detail.reclaimableBytes, i18n.language),
+          }),
+        );
+      }
+    } else if (category.id === "worktrees" && category.detail?.worktreeCount !== undefined && category.detail.worktreeCount > 0) {
+      parts.push(t("settings.storage.worktreeCount", { count: category.detail.worktreeCount }));
+    } else if (category.id === "imageLibrary" && category.detail?.trashedCount && category.detail.trashedCount > 0) {
+      parts.push(
+        t("settings.storage.imageLibraryTrashHint", {
+          count: category.detail.trashedCount,
+          size: formatBytes(category.detail.trashedBytes ?? 0, i18n.language),
+        }),
+      );
+    } else if (category.id === "browserCaches" && category.detail?.reclaimableBytes && category.detail.reclaimableBytes > 0) {
+      parts.push(
+        t("settings.storage.browserCacheReclaimableHint", {
+          size: formatBytes(category.detail.reclaimableBytes, i18n.language),
+        }),
+      );
+    } else if (category.id === "otherUserData" && category.detail?.topEntries?.length) {
+      parts.push(
+        category.detail.topEntries
+          .slice(0, 3)
+          .map((entry) => `${entry.name} (${formatBytes(entry.bytes, i18n.language)})`)
+          .join(" · "),
+      );
+    }
+    return parts.length > 0 ? parts.join(" · ") : null;
   }
 
   const busy = busyKey !== null || cleanupProgress?.status === "running";
@@ -429,7 +549,13 @@ export function StorageSettingsPanel() {
               </span>
             </>
           ) : cleanupProgress.status === "running" ? (
-            <span>{t("settings.storage.cleanupPreparing")}</span>
+            <span>
+              {t(
+                cleanupProgress.phase === "compacting"
+                  ? "settings.storage.cleanupCompacting"
+                  : "settings.storage.cleanupPreparing",
+              )}
+            </span>
           ) : null}
           <span>
             {t("settings.storage.cleanupSummary", {
@@ -511,6 +637,7 @@ export function StorageSettingsPanel() {
                 const meta = CATEGORY_META[category.id];
                 const Icon = meta.icon;
                 const percent = categoryPercent(category, totalBytes);
+                const metaLine = formatCategoryMeta(category);
                 return (
                   <li key={category.id} className="storage-inset-row">
                     <span className={`storage-row-glyph ${meta.tone}`} aria-hidden>
@@ -518,11 +645,7 @@ export function StorageSettingsPanel() {
                     </span>
                     <span className="storage-row-copy">
                       <strong>{t(`settings.storage.category.${category.id}`)}</strong>
-                      {category.id === "database" && category.detail?.threadCount !== undefined ? (
-                        <small className="storage-row-meta">
-                          {t("settings.storage.threadCount", { count: category.detail.threadCount })}
-                        </small>
-                      ) : null}
+                      {metaLine ? <small className="storage-row-meta">{metaLine}</small> : null}
                       <span className="storage-row-track" aria-hidden>
                         <motion.span
                           className={`storage-row-fill ${meta.tone}`}

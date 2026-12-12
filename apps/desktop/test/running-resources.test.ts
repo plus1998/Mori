@@ -1,11 +1,36 @@
 import { expect, test } from "bun:test";
 import {
   collectRunningTerminals,
+  isOpenableRunningTerminal,
+  resolveRunningPageOpenTarget,
+  resolveRunningTerminalOpenTarget,
   selectClaudeBackgroundTasksForThread,
   selectCodexBackgroundTerminalsForThread,
   selectPiBashTasksForThread,
 } from "../src/renderer/running-resources";
+import {
+  type BrowserInstanceView,
+  browserPersonalScopeId,
+  ECO_BROWSER_PERSONAL_SCOPE_ID,
+} from "../src/shared/browser";
 import type { BackgroundTerminalTask } from "../src/shared/ipc";
+
+function page(
+  overrides: Partial<BrowserInstanceView> & { id: string; threadId: string },
+): BrowserInstanceView {
+  return {
+    partition: "persist:test",
+    url: "https://example.com",
+    title: "Example",
+    isLoading: false,
+    canGoBack: false,
+    canGoForward: false,
+    focused: false,
+    source: "human",
+    createdAt: 0,
+    ...overrides,
+  };
+}
 
 function task(status: BackgroundTerminalTask["status"], sessionId = "background"): BackgroundTerminalTask {
   return {
@@ -48,10 +73,21 @@ test("merges PTYs with background task ownership without duplicating the termina
 });
 
 test("PI Bash resources use independent stop identities and stay scoped to their thread", () => {
-  const task = { threadId: "pi-thread", taskId: "same-task", workspacePath: "/tmp", label: "sleep 60", status: "running" as const, taskType: "bash" };
+  const task = {
+    threadId: "pi-thread",
+    taskId: "same-task",
+    workspacePath: "/tmp",
+    label: "sleep 60",
+    status: "running" as const,
+    taskType: "bash",
+  };
   const terminals = collectRunningTerminals([], [], [], [task], [task]);
   expect(terminals).toHaveLength(2);
-  expect(terminals[1]).toMatchObject({ sessionId: "pi:pi-thread:same-task", piTaskId: "same-task", threadId: "pi-thread" });
+  expect(terminals[1]).toMatchObject({
+    sessionId: "pi:pi-thread:same-task",
+    piTaskId: "same-task",
+    threadId: "pi-thread",
+  });
   expect(terminals[1]?.claudeTaskId).toBeUndefined();
   expect(selectPiBashTasksForThread([task], "pi-thread")).toEqual([task]);
   expect(selectPiBashTasksForThread([task], "other-thread")).toEqual([]);
@@ -163,5 +199,145 @@ test("includes Claude background Bash tasks and scopes them by conversation", ()
     workspacePath: "/workspace/shared",
     label: "bun run dev",
     kind: "command",
+  });
+});
+
+test("only PTY-backed terminals can be opened in the workspace terminal panel", () => {
+  const terminals = collectRunningTerminals(
+    [
+      { sessionId: "shell", workspacePath: "/workspace/one", kind: "local" },
+      { sessionId: "ssh", workspacePath: "/workspace/one", kind: "ssh", label: "AI", endpoint: "g@host" },
+    ],
+    [task("running", "background")],
+    [
+      {
+        codexThreadId: "codex-thread",
+        threadId: "thread-owner",
+        itemId: "item-bash",
+        processId: "process-bash",
+        workspacePath: "/workspace/agent",
+        command: "bun run dev",
+      },
+    ],
+    [
+      {
+        threadId: "thread-owner",
+        taskId: "claude-task-a",
+        workspacePath: "/workspace/agent",
+        label: "sleep 120",
+        status: "running" as const,
+        taskType: "local_bash",
+      },
+    ],
+    [
+      {
+        threadId: "thread-owner",
+        taskId: "pi-task-a",
+        workspacePath: "/workspace/agent",
+        label: "sleep 120",
+        status: "running" as const,
+        taskType: "bash",
+      },
+    ],
+  );
+
+  expect(
+    terminals.map((terminal) => ({
+      sessionId: terminal.sessionId,
+      openable: isOpenableRunningTerminal(terminal),
+    })),
+  ).toEqual([
+    { sessionId: "shell", openable: true },
+    { sessionId: "ssh", openable: true },
+    { sessionId: "background", openable: true },
+    { sessionId: "codex:codex-thread:process-bash", openable: false },
+    { sessionId: "claude:thread-owner:claude-task-a", openable: false },
+    { sessionId: "pi:thread-owner:pi-task-a", openable: false },
+  ]);
+});
+
+test("resources popover resolves how to jump to each listed browser page", () => {
+  const options = {
+    browserScopeId: "thread-current",
+    knownThreadIds: new Set(["thread-current", "thread-other"]),
+    projectPaths: ["/workspace/one", "/workspace/two"],
+  };
+
+  // A standalone window can be focused without re-scoping the main window.
+  expect(
+    resolveRunningPageOpenTarget(page({ id: "win", threadId: "thread-other", windowed: true }), options),
+  ).toEqual({ kind: "focus-window", browserId: "win" });
+
+  expect(resolveRunningPageOpenTarget(page({ id: "same", threadId: "thread-current" }), options)).toEqual({
+    kind: "select-tab",
+    browserId: "same",
+  });
+
+  expect(resolveRunningPageOpenTarget(page({ id: "other", threadId: "thread-other" }), options)).toEqual({
+    kind: "select-thread",
+    threadId: "thread-other",
+    browserId: "other",
+  });
+
+  // The owning conversation no longer exists: the row just vanishes on refresh.
+  expect(resolveRunningPageOpenTarget(page({ id: "gone", threadId: "thread-gone" }), options)).toEqual({
+    kind: "unavailable",
+    browserId: "gone",
+  });
+
+  // A personal-scope page maps back to its project through the workspace partition.
+  expect(
+    resolveRunningPageOpenTarget(
+      page({ id: "personal", threadId: browserPersonalScopeId("/workspace/two") }),
+      options,
+    ),
+  ).toEqual({ kind: "switch-project", projectPath: "/workspace/two", browserId: "personal" });
+
+  // Personal scope of an unknown project: leaving the active thread is the best effort.
+  expect(
+    resolveRunningPageOpenTarget(
+      page({ id: "unknown-personal", threadId: `${ECO_BROWSER_PERSONAL_SCOPE_ID}:deadbeef` }),
+      options,
+    ),
+  ).toEqual({ kind: "leave-thread", browserId: "unknown-personal" });
+});
+
+test("resources popover resolves project and worktree targets for running terminals", () => {
+  const options = {
+    activeWorkspacePath: "/workspace/one",
+    projectPaths: ["/workspace/one", "/workspace/two"],
+    threads: [
+      { id: "thread-wt-a", worktreePath: "/worktrees/feat-a" },
+      { id: "thread-wt-b", worktreePath: "/worktrees/feat-b" },
+    ],
+  };
+
+  expect(resolveRunningTerminalOpenTarget({ workspacePath: "/workspace/one" }, options)).toEqual({
+    kind: "current",
+  });
+
+  expect(resolveRunningTerminalOpenTarget({ workspacePath: "/workspace/two" }, options)).toEqual({
+    kind: "switch-project",
+    projectPath: "/workspace/two",
+  });
+
+  expect(
+    resolveRunningTerminalOpenTarget(
+      { workspacePath: "/worktrees/feat-b", threadId: "thread-wt-b" },
+      options,
+    ),
+  ).toEqual({
+    kind: "select-thread",
+    threadId: "thread-wt-b",
+  });
+
+  // Worktree terminal without an explicit threadId still resolves via its worktree path.
+  expect(resolveRunningTerminalOpenTarget({ workspacePath: "/worktrees/feat-a" }, options)).toEqual({
+    kind: "select-thread",
+    threadId: "thread-wt-a",
+  });
+
+  expect(resolveRunningTerminalOpenTarget({ workspacePath: "/workspace/removed" }, options)).toEqual({
+    kind: "unavailable",
   });
 });

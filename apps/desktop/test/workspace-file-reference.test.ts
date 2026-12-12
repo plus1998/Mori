@@ -32,8 +32,13 @@ describe("workspace file references", () => {
       String.raw`C:\work\My File.ts`,
     );
     expect(parseFileAttachmentPath("relative/a.ts")).toBeUndefined();
+    expect(parseFileAttachmentPath("//")).toBeUndefined();
+    expect(parseFileAttachmentPath("//server/share/a.ts")).toBeUndefined();
     expect(isAbsoluteLocalFilePath("/tmp/a.ts")).toBe(true);
     expect(isAbsoluteLocalFilePath("relative/a.ts")).toBe(false);
+    expect(isAbsoluteLocalFilePath("//")).toBe(false);
+    expect(isAbsoluteLocalFilePath("//example.com/a.ts")).toBe(false);
+    expect(isAbsoluteLocalFilePath("///tmp/a.ts")).toBe(false);
   });
 
   test("parses unix and windows paths with positive locations", () => {
@@ -54,6 +59,10 @@ describe("workspace file references", () => {
     expect(decodeWorkspaceFileReference(encodeWorkspaceFileReference(reference))).toEqual(reference);
     expect(parseWorkspaceFileReference("https://example.com/a.ts")).toBeUndefined();
     expect(parseWorkspaceFileReference("file:///tmp/example.ts")).toBeUndefined();
+    expect(parseWorkspaceFileReference("//")).toBeUndefined();
+    expect(parseWorkspaceFileReference("//comment")).toBeUndefined();
+    expect(parseWorkspaceFileReference("//example.com/a.ts")).toBeUndefined();
+    expect(parseWorkspaceFileReference("///tmp/example.ts")).toBeUndefined();
   });
 
   test("recognizes encoded absolute markdown hrefs without intercepting web links", () => {
@@ -105,6 +114,17 @@ describe("workspace file references", () => {
     ]);
     expect(linkifyWorkspaceFileReferences("https://example.com/a.ts file:///tmp/a.ts")).toEqual([
       { type: "text", value: "https://example.com/a.ts file:///tmp/a.ts" },
+    ]);
+    expect(
+      linkifyWorkspaceFileReferences(
+        "用 // 写注释，//foo/bar、///tmp/a.ts、ws://localhost:8080/ws 和 file:///C:/repo/App.tsx 都不是裸路径",
+      ),
+    ).toEqual([
+      {
+        type: "text",
+        value:
+          "用 // 写注释，//foo/bar、///tmp/a.ts、ws://localhost:8080/ws 和 file:///C:/repo/App.tsx 都不是裸路径",
+      },
     ]);
     expect(linkifyWorkspaceFileReferences("输入/输出/缓存明细和事件时间继续作为次级信息展示。")).toEqual([
       { type: "text", value: "输入/输出/缓存明细和事件时间继续作为次级信息展示。" },
@@ -172,6 +192,9 @@ describe("workspace file references", () => {
   test("rejects malicious encoded references", () => {
     const payload = encodeURIComponent(JSON.stringify({ path: "javascript:alert(1)", line: 1 }));
     expect(decodeWorkspaceFileReference(payload)).toBeUndefined();
+    expect(
+      decodeWorkspaceFileReference(encodeURIComponent(JSON.stringify({ path: "//server/share" }))),
+    ).toBeUndefined();
     expect(
       decodeWorkspaceFileReference(encodeURIComponent(JSON.stringify({ path: "/tmp/a", line: 0 }))),
     ).toBeUndefined();

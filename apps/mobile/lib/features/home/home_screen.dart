@@ -9,6 +9,8 @@ import '../../core/locale/app_localizations_ext.dart';
 import '../../core/locale/app_error_localizations.dart';
 import '../../core/models/eco_types.dart';
 import '../../core/network/eco_center_client.dart';
+import '../../core/network/tailscale_transport.dart';
+import '../../core/providers/desktop_auto_connect_provider.dart';
 import '../../core/providers/app_providers.dart';
 import '../../core/providers/app_session.dart';
 import '../../core/theme/eco_icons.dart';
@@ -21,12 +23,15 @@ import '../../core/widgets/app_error_state.dart';
 import '../../core/widgets/eco_android_glass.dart';
 import '../../core/widgets/eco_grouped_list.dart';
 import '../pairing/pairing_scan_screen.dart';
+import '../pairing/direct_entry_dialog.dart';
 import '../projects/project_providers.dart';
 import '../threads/thread_providers.dart';
 import 'setup_status.dart';
 import 'setup_wizard.dart';
 import 'unpair_pc_dialog.dart';
 import '../threads/session_content_boot_loading.dart';
+
+enum _ComputerAction { connect, edit, forget }
 
 class HomeScreen extends ConsumerStatefulWidget {
   const HomeScreen({super.key});
@@ -63,9 +68,34 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   }
 
   Future<void> _bootstrap() async {
-    await ref.read(appSessionProvider.future);
+    // Let initState finish before changing providers. A direct launch only
+    // needs local credentials, even if a previous Supabase project is offline.
+    await Future<void>.value();
+    if (!mounted) return;
     final client = ref.read(ecoCenterClientProvider);
     _centerClient = client;
+    final prefs = ref.read(desktopAutoConnectPreferenceProvider);
+    if (!ref.read(directLaunchConsumedProvider)) {
+      ref.read(directLaunchConsumedProvider.notifier).state = true;
+      if (prefs.enabled && prefs.directId != null) {
+        await _run(() async {
+          final targets = await ref.read(directPairingsProvider.future);
+          if (!mounted) return;
+          final target = targets
+              .where((item) => item.desktopId == prefs.directId)
+              .firstOrNull;
+          if (target != null) await _enterDirect(target, resume: true);
+        });
+        if (!mounted || _enteringSession) return;
+      }
+    }
+    if (client.directDesktopId != null) {
+      client.leaveDirect();
+      ref.read(selectedDesktopIdProvider.notifier).state =
+          client.credentials.selectedDesktopId;
+    }
+    await ref.read(appSessionProvider.future);
+    if (!mounted) return;
     // The connect screen keeps Presence for the online indicators. The bind
     // channel is created only after the session route is mounted.
     client.disconnect();
@@ -219,6 +249,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           return;
         }
         if (!mounted) return;
+        await _rememberDesktop(null);
+        if (!mounted) return;
         context.go('/threads');
       }),
     );
@@ -267,6 +299,15 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     }
   }
 
+  Future<void> _manualDirect([TailscaleTarget? computer]) async {
+    final target = await showDialog<TailscaleTarget>(
+      context: context,
+      builder: (_) => DirectEntryDialog(computer: computer),
+    );
+    if (!mounted || target == null) return;
+    await _run(() => _enterDirect(target));
+  }
+
   Future<void> _openScanner() async {
     final payload = await Navigator.of(context).push<PairingQrPayload>(
       MaterialPageRoute(builder: (_) => const PairingScanScreen()),
@@ -275,8 +316,182 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     await _handleScanResult(payload);
   }
 
+  Future<void> _rememberDesktop(String? id) async {
+    await ref.read(credentialStoreProvider).selectLastDirect(id);
+    if (!mounted) return;
+    await ref
+        .read(desktopAutoConnectPreferenceProvider.notifier)
+        .refreshSelection();
+  }
+
+  Future<void> _enterDirect(
+    TailscaleTarget target, {
+    bool resume = false,
+  }) async {
+    final client = ref.read(ecoCenterClientProvider);
+    try {
+      await client.selectDirect(target, resume: resume);
+      if (!mounted) {
+        client.leaveDirect();
+        return;
+      }
+      if (!resume) await _rememberDesktop(target.desktopId);
+      if (!mounted) {
+        client.leaveDirect();
+        return;
+      }
+      _enteringSession = true;
+      ref.read(pendingAuthRecoveryProvider.notifier).state = null;
+      ref.read(selectedDesktopIdProvider.notifier).state = target.desktopId;
+      resetDesktopScopedProviders(ref.invalidate);
+      context.go('/threads');
+    } on DirectAccessRevoked {
+      // The global revocation listener removes the pairing and shows the notice.
+    } catch (_) {
+      client.leaveDirect();
+      client.beginPresenceOnlyMode();
+      rethrow;
+    } finally {
+      if (mounted && !target.paired) ref.invalidate(directPairingsProvider);
+    }
+  }
+
+  Future<bool?> _chooseRoute(TailscaleTarget target, String name) {
+    return showModalBottomSheet<bool>(
+      context: context,
+      showDragHandle: true,
+      useSafeArea: true,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              context.l10n.directChooseRoute,
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 8, 24, 12),
+              child: Text(
+                context.l10n.directRouteHint,
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ),
+            ListTile(
+              leading: const Icon(Icons.lan_outlined),
+              title: const Text('Tailscale'),
+              subtitle: Text(target.dns ?? target.host),
+              onTap: () => Navigator.pop(context, true),
+            ),
+            ListTile(
+              leading: const Icon(Icons.cloud_outlined),
+              title: const Text('Supabase'),
+              subtitle: Text(name),
+              onTap: () => Navigator.pop(context, false),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _savedComputers(List<TailscaleTarget> computers) async {
+    final choice =
+        await showModalBottomSheet<
+          ({TailscaleTarget target, _ComputerAction action})
+        >(
+          context: context,
+          showDragHandle: true,
+          useSafeArea: true,
+          builder: (context) => SafeArea(
+            child: ListView(
+              shrinkWrap: true,
+              children: [
+                for (final target in computers)
+                  ListTile(
+                    leading: const Icon(EcoIcons.desktop),
+                    title: Text(target.name),
+                    subtitle: Text(
+                      target.pending
+                          ? context.l10n.directPending
+                          : 'Tailscale · ${target.host}',
+                    ),
+                    onTap: () => Navigator.pop(context, (
+                      target: target,
+                      action: _ComputerAction.connect,
+                    )),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          icon: const Icon(Icons.edit_outlined),
+                          tooltip: context.l10n.directEditAddress,
+                          onPressed: () => Navigator.pop(context, (
+                            target: target,
+                            action: _ComputerAction.edit,
+                          )),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.link_off),
+                          tooltip: context.l10n.directForget,
+                          onPressed: () => Navigator.pop(context, (
+                            target: target,
+                            action: _ComputerAction.forget,
+                          )),
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        );
+    if (choice == null || !mounted) return;
+    if (choice.action == _ComputerAction.edit) {
+      await _manualDirect(choice.target);
+      return;
+    }
+    if (choice.action == _ComputerAction.connect) {
+      await _run(() => _enterDirect(choice.target));
+      return;
+    }
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(context.l10n.directForget),
+        content: Text(context.l10n.directForgetHint),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: Text(context.l10n.commonCancel),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(context.l10n.directForget),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    await _run(() async {
+      await ref
+          .read(credentialStoreProvider)
+          .forgetDirect(choice.target.desktopId);
+      if (!mounted) return;
+      ref.invalidate(directPairingsProvider);
+      await ref
+          .read(desktopAutoConnectPreferenceProvider.notifier)
+          .refreshSelection();
+    });
+  }
+
   Future<void> _handleScanResult(PairingQrPayload payload) async {
     final l10n = context.l10n;
+    final direct = payload.direct;
+    if (direct != null) {
+      await _run(() => _enterDirect(direct));
+      return;
+    }
     final projectUrl = payload.projectUrl?.trim();
     if (payload.canConfigureServer || payload.projectUrl != null) {
       await _run(() async {
@@ -368,6 +583,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           _showSnack(localizedAppError(error, l10n));
           return;
         }
+        if (!mounted) return;
+        await _rememberDesktop(null);
         if (!mounted) return;
         context.go('/threads');
       }
@@ -492,6 +709,15 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     });
 
     final bootstrapping = overview.isBootstrapping;
+    final pairings = ref.watch(directPairingsProvider);
+    final saved = pairings.valueOrNull ?? const <TailscaleTarget>[];
+    final recent = ref.watch(
+      desktopAutoConnectPreferenceProvider.select((p) => p.directId),
+    );
+    final computers = [
+      ...saved.where((target) => target.desktopId == recent),
+      ...saved.where((target) => target.desktopId != recent),
+    ];
 
     return Scaffold(
       // Cold-start boot is a full-bleed loading surface — no title / refresh chrome.
@@ -526,6 +752,35 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                     )
                   : null,
               actions: [
+                if (showLoginWizard || overview.showPcPicker)
+                  AdaptiveToolbarIcon(
+                    icon: Icons.link,
+                    tooltip: context.l10n.directEnterLink,
+                    onPressed: actionBusy ? null : _manualDirect,
+                    size: sessionToolbarButtonSize,
+                  ),
+                if (computers.isNotEmpty)
+                  AdaptiveToolbarIcon(
+                    icon: EcoIcons.desktop,
+                    tooltip: context.l10n.directComputers,
+                    onPressed: actionBusy
+                        ? null
+                        : () => _savedComputers(computers),
+                    size: sessionToolbarButtonSize,
+                  ),
+                if (pairings.hasError)
+                  IconButton(
+                    icon: const Icon(Icons.warning_amber),
+                    tooltip: pairings.error.toString(),
+                    onPressed: () => ref.invalidate(directPairingsProvider),
+                  ),
+                if (forceLoginWizard)
+                  AdaptiveToolbarIcon(
+                    icon: EcoIcons.qrScan,
+                    tooltip: context.l10n.setupScan,
+                    onPressed: actionBusy ? null : _openScanner,
+                    size: sessionToolbarButtonSize,
+                  ),
                 Padding(
                   padding: const EdgeInsets.only(right: 12),
                   child: _refreshing
@@ -589,6 +844,15 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               onScan: _openScanner,
               onEnterApp: _enterApp,
               onSelectPc: (desktopId, name, online) async {
+                final linked = ref.read(linkedDesktopsProvider)[desktopId];
+                if (linked != null) {
+                  final direct = await _chooseRoute(linked, name);
+                  if (!mounted || direct == null) return;
+                  if (direct) {
+                    await _run(() => _enterDirect(linked));
+                    return;
+                  }
+                }
                 setState(() {
                   _busy = true;
                   _selectingDesktopId = desktopId;
@@ -618,8 +882,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               },
             )
           : _ScanFirstView(
+              computers: computers,
+              onConnect: (target) => _run(() => _enterDirect(target)),
               busy: actionBusy,
               onScan: _openScanner,
+              onDirect: _manualDirect,
               onManualSetup: () => setState(() {
                 _showManualSetup = true;
                 _wizardStep ??= resolveSetupWizardStep(overview);
@@ -1134,6 +1401,7 @@ class _SelectPcStep extends ConsumerWidget {
     final presenceLoading =
         presenceAsync.isLoading && presenceAsync.valueOrNull == null;
     final desktops = presence.where((d) => d.disabledAt == null).toList();
+    final linked = ref.watch(linkedDesktopsProvider);
 
     if (presenceLoading && desktops.isEmpty) {
       final skeleton = _PcListSkeleton(dense: compact);
@@ -1178,7 +1446,9 @@ class _SelectPcStep extends ConsumerWidget {
               final selected = selectedDesktop == desktopId;
               return _PcDeviceTile(
                 name: name,
-                detail: detail,
+                detail: linked.containsKey(desktopId)
+                    ? 'Supabase · Tailscale'
+                    : detail,
                 online: online,
                 selected: selected,
                 loading: selectingDesktopId == desktopId,
@@ -1469,59 +1739,212 @@ class _AccountStatusRow extends StatelessWidget {
 }
 
 class _ScanFirstView extends StatelessWidget {
+  final List<TailscaleTarget> computers;
+  final ValueChanged<TailscaleTarget> onConnect;
   const _ScanFirstView({
+    required this.computers,
+    required this.onConnect,
     required this.busy,
     required this.onScan,
+    required this.onDirect,
     required this.onManualSetup,
   });
 
   final bool busy;
   final VoidCallback onScan;
+  final VoidCallback onDirect;
   final VoidCallback onManualSetup;
 
   @override
   Widget build(BuildContext context) {
-    return SafeArea(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
+    final colors = ecoColors(context);
+    final l10n = context.l10n;
+    final theme = Theme.of(context).textTheme;
+
+    Widget method(
+      IconData icon,
+      String title,
+      String hint,
+      Color tint,
+      VoidCallback onTap,
+    ) {
+      return EcoGroupedTile(
+        onTap: busy ? null : onTap,
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
+        child: Row(
           children: [
-            const Spacer(flex: 2),
-            Center(
-              child: Icon(
-                EcoIcons.qrScan,
-                size: 56,
-                color: ecoColors(context).accent,
+            Container(
+              width: 38,
+              height: 38,
+              decoration: BoxDecoration(
+                color: tint.withValues(alpha: .11),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Icon(icon, color: tint, size: 20),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: theme.titleSmall?.copyWith(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    hint,
+                    style: theme.bodySmall?.copyWith(
+                      fontSize: 13,
+                      color: colors.textSecondary,
+                    ),
+                  ),
+                ],
               ),
             ),
-            const SizedBox(height: 28),
-            Text(
-              context.l10n.setupScanPcCode,
-              textAlign: TextAlign.center,
-              style: Theme.of(context).textTheme.headlineSmall,
-            ),
-            const SizedBox(height: 10),
-            Text(
-              context.l10n.setupScanPcCodeHint,
-              textAlign: TextAlign.center,
-              style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                color: ecoColors(context).textMuted,
-                fontSize: 16,
-              ),
-            ),
-            const Spacer(flex: 3),
-            AdaptiveGlassActionButton(
-              label: context.l10n.setupScan,
-              icon: EcoIcons.qrScan,
-              onPressed: busy ? null : onScan,
-            ),
-            const SizedBox(height: 4),
-            TextButton(
-              onPressed: busy ? null : onManualSetup,
-              child: Text(context.l10n.setupManualConfiguration),
-            ),
+            Icon(Icons.chevron_right, size: 18, color: colors.textSecondary),
           ],
+        ),
+      );
+    }
+
+    return SafeArea(
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 480),
+          child: CustomScrollView(
+            slivers: [
+              SliverFillRemaining(
+                hasScrollBody: false,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 24,
+                    vertical: 16,
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      const Spacer(flex: 2),
+                      Center(
+                        child: Container(
+                          width: 86,
+                          height: 86,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: colors.accentSoft,
+                          ),
+                          child: Stack(
+                            alignment: Alignment.center,
+                            children: [
+                              Icon(
+                                EcoIcons.desktop,
+                                size: 48,
+                                color: colors.accent,
+                              ),
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 9),
+                                child: Icon(
+                                  EcoIcons.qrScan,
+                                  size: 19,
+                                  color: colors.accent,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 22),
+                      Text(
+                        l10n.setupScanPcCode,
+                        textAlign: TextAlign.center,
+                        style: theme.headlineSmall?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        child: Text(
+                          l10n.setupScanPcCodeHint,
+                          textAlign: TextAlign.center,
+                          style: theme.bodyMedium?.copyWith(
+                            color: colors.textSecondary,
+                            fontSize: 15,
+                            height: 1.5,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 28),
+                      EcoGroupedSurface(
+                        margin: EdgeInsets.zero,
+                        child: Column(
+                          children: [
+                            method(
+                              EcoIcons.network,
+                              'Tailscale',
+                              l10n.directEnterLink,
+                              colors.accent,
+                              onDirect,
+                            ),
+                            const EcoGroupedDivider(indent: 66),
+                            method(
+                              EcoIcons.cloudUpload,
+                              'Supabase',
+                              l10n.directCloudSetup,
+                              colors.success,
+                              onManualSetup,
+                            ),
+                          ],
+                        ),
+                      ),
+                      const Spacer(flex: 3),
+                      const SizedBox(height: 24),
+                      if (computers.isNotEmpty) ...[
+                        EcoGroupedSurface(
+                          margin: EdgeInsets.zero,
+                          child: ListTile(
+                            onTap: busy
+                                ? null
+                                : () => onConnect(computers.first),
+                            leading: const Icon(EcoIcons.desktop),
+                            title: Text(
+                              computers.first.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            subtitle: Text(
+                              computers.first.pending
+                                  ? l10n.directPending
+                                  : 'Tailscale · ${computers.first.host}',
+                            ),
+                            trailing: const Icon(Icons.chevron_right),
+                          ),
+                        ),
+                        const SizedBox(height: 16),
+                      ],
+                      FilledButton.icon(
+                        onPressed: busy ? null : onScan,
+                        icon: const Icon(EcoIcons.qrScan, size: 20),
+                        label: Text(l10n.setupScanConnect),
+                        style: FilledButton.styleFrom(
+                          backgroundColor: colors.accent,
+                          foregroundColor: Colors.white,
+                          minimumSize: const Size.fromHeight(52),
+                          textStyle: const TextStyle(
+                            fontSize: 17,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

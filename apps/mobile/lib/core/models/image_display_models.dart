@@ -1,3 +1,13 @@
+enum ImageDisplayThumbnailQuality {
+  dataSaver(64),
+  balanced(128),
+  high(192);
+
+  const ImageDisplayThumbnailQuality(this.maxEdge);
+
+  final int maxEdge;
+}
+
 class ImageDisplayArtifact {
   const ImageDisplayArtifact({
     required this.id,

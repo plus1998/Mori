@@ -1,11 +1,13 @@
 import type { ThreadWorkLocation, ThreadWorktreeRecord } from "../shared/thread-worktree";
 import { PlanExecutionStore, planReferenceId } from "./plan-execution-store";
+import { buildFtsIndexedText, buildFtsMatchQuery } from "./operator-fts-tokenizer";
 import type { PlanExecutionLink, PlanReferenceSnapshot } from "../shared/plan-execution";
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
 import {
+  type AcpAgentId,
   type CoreKind,
   createToolOutputPreview,
   isCoreKind,
@@ -101,6 +103,18 @@ import {
   isPromptImageContentRef,
   type PromptImageFileStore,
 } from "./prompt-image-file-store";
+import {
+  buildContextHandoffEndpoint,
+  parseContextHandoffEndpoint,
+  parsePendingContextHandoffSummary,
+  resolveHarnessBindingKey,
+  type ContextHandoffDeliveryMode,
+  type ContextHandoffDeliveryStatus,
+  type ContextHandoffEndpoint,
+  type ContextHandoffStrategy,
+  type PendingContextHandoffSummary,
+  type ThreadHarnessBindingStatus,
+} from "../shared/thread-context-handoff";
 import { resolveAcpThreadAgentId } from "./resolve-acp-thread-agent-id";
 import { sdkActivityLineId, sdkMessageUuidFromActivityLineId } from "./sdk-session-activity.js";
 import { resolveResumeAgentIdFromRecords } from "./subagent-session-resolve.js";
@@ -159,6 +173,47 @@ interface ThreadRow {
   has_composer_draft?: number;
   has_queued_follow_ups?: number;
   work_location_json?: string | null;
+  pending_handoff_json?: string | null;
+  last_executed_binding_json?: string | null;
+}
+
+export interface ThreadHarnessBindingRecord {
+  threadId: string;
+  bindingKey: string;
+  coreKind: CoreKind;
+  acpAgentId?: AcpAgentId;
+  accountId?: string;
+  loginGeneration?: string;
+  externalSessionId: string;
+  cwd: string;
+  metadata?: Record<string, unknown>;
+  lastDeliveredSeq: number;
+  status: ThreadHarnessBindingStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ThreadContextHandoffRecord {
+  handoffId: string;
+  threadId: string;
+  fromBindingKey: string;
+  toBindingKey: string;
+  from: ContextHandoffEndpoint;
+  to: ContextHandoffEndpoint;
+  strategy: ContextHandoffStrategy;
+  deliveryMode?: ContextHandoffDeliveryMode;
+  deliveryStatus: ContextHandoffDeliveryStatus;
+  coveredSeqFrom: number;
+  coveredSeqTo: number;
+  selectedCount: number;
+  omittedCount: number;
+  estimatedTokens: number;
+  payloadJson: string;
+  targetExternalSessionId?: string;
+  errorMessage?: string;
+  createdAt: string;
+  updatedAt: string;
+  deliveredAt?: string;
 }
 
 export interface ThreadListCursor {
@@ -569,6 +624,8 @@ interface ThreadPendingFollowUpRow {
 
 const threadOwnedTables = [
   "thread_core_sessions",
+  "thread_harness_bindings",
+  "thread_context_handoffs",
   "thread_activity",
   "thread_pending_followups",
   "conversation_followups_v2",
@@ -756,6 +813,242 @@ export class ConversationStore {
 
   getConversationStorageMode(): ConversationV2StorageMode {
     return this.storageMode;
+  }
+
+  private conversationFtsInitialized = false;
+
+  private ensureConversationHistoryFtsTables(): void {
+    if (this.conversationFtsInitialized) return;
+    this.v2.initialize();
+    this.db.exec(`
+      CREATE VIRTUAL TABLE IF NOT EXISTS conversation_messages_v2_fts USING fts5(
+        message_id UNINDEXED,
+        conversation_id UNINDEXED,
+        search_tokens,
+        tokenize = 'unicode61'
+      );
+      CREATE TABLE IF NOT EXISTS conversation_fts_sync_state (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+    `);
+    this.conversationFtsInitialized = true;
+  }
+
+  /**
+   * Incrementally indexes Conversation V2 user/assistant messages into SQLite FTS5
+   * (using the zero-dependency zh-CN Intl.Segmenter + CJK bigram/trigram tokenizer)
+   * without touching the Conversation V2 event log or hash chain.
+   */
+  syncConversationHistoryFts(): { indexedCount: number; deletedCount: number } {
+    this.ensureConversationHistoryFtsTables();
+    const stateRow = this.db
+      .prepare("SELECT value FROM conversation_fts_sync_state WHERE key = 'last_version_seq'")
+      .get() as { value: string } | undefined;
+    const lastSeq = stateRow ? Number(stateRow.value) || 0 : 0;
+
+    const changedRows = this.db
+      .prepare(
+        `SELECT m.message_id, m.conversation_id, m.body, m.is_deleted, m.version_seq,
+                COALESCE(t.title, '') AS thread_title
+         FROM conversation_messages_v2 m
+         LEFT JOIN threads t ON t.id = m.conversation_id
+         WHERE m.version_seq > ?
+           AND m.role IN ('user', 'assistant')
+           AND m.channel IN ('answer', 'commentary')
+         ORDER BY m.version_seq ASC`,
+      )
+      .all(lastSeq) as Array<{
+      message_id: string;
+      conversation_id: string;
+      body: string;
+      is_deleted: number;
+      version_seq: number;
+      thread_title: string;
+    }>;
+
+    // Also prune orphan FTS entries whose parent thread was deleted
+    const orphanCountRow = this.db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM conversation_messages_v2_fts f
+         WHERE NOT EXISTS (
+           SELECT 1 FROM conversation_messages_v2 m
+           JOIN threads t ON t.id = m.conversation_id
+           WHERE m.message_id = f.message_id AND m.is_deleted = 0
+         )`,
+      )
+      .get() as { cnt: number };
+    const hasOrphans = Number(orphanCountRow.cnt) > 0;
+
+    if (changedRows.length === 0 && !hasOrphans) {
+      return { indexedCount: 0, deletedCount: 0 };
+    }
+
+    let indexedCount = 0;
+    let deletedCount = 0;
+    let maxSeq = lastSeq;
+
+    const deleteFts = this.db.prepare(
+      "DELETE FROM conversation_messages_v2_fts WHERE message_id = ?",
+    );
+    const insertFts = this.db.prepare(
+      "INSERT INTO conversation_messages_v2_fts(message_id, conversation_id, search_tokens) VALUES (?, ?, ?)",
+    );
+
+    this.db.exec("BEGIN");
+    try {
+      if (hasOrphans) {
+        const info = this.db
+          .prepare(
+            `DELETE FROM conversation_messages_v2_fts
+             WHERE NOT EXISTS (
+               SELECT 1 FROM conversation_messages_v2 m
+               JOIN threads t ON t.id = m.conversation_id
+               WHERE m.message_id = conversation_messages_v2_fts.message_id AND m.is_deleted = 0
+             )`,
+          )
+          .run();
+        deletedCount += Number(info.changes ?? 0);
+      }
+
+      for (const row of changedRows) {
+        if (row.version_seq > maxSeq) maxSeq = row.version_seq;
+        deleteFts.run(row.message_id);
+        const body = row.body.trim();
+        if (row.is_deleted === 1 || !body) {
+          deletedCount += 1;
+          continue;
+        }
+        const tokens = buildFtsIndexedText(`${row.thread_title} ${body.slice(0, 6000)}`);
+        if (!tokens) continue;
+        insertFts.run(row.message_id, row.conversation_id, tokens);
+        indexedCount += 1;
+      }
+
+      if (maxSeq !== lastSeq) {
+        this.db
+          .prepare(
+            `INSERT INTO conversation_fts_sync_state(key, value) VALUES ('last_version_seq', ?)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+          )
+          .run(String(maxSeq));
+      }
+      this.db.exec("COMMIT");
+    } catch (error) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        // ignore rollback error
+      }
+      throw error;
+    }
+
+    return { indexedCount, deletedCount };
+  }
+
+  /**
+   * BM25 full-text search across ALL Conversation V2 threads with SQL-level workspace authorization.
+   */
+  searchConversationHistoryFts(input: {
+    query: string;
+    allowedProjects?: readonly string[];
+    projectPath?: string;
+    limit?: number;
+  }): Array<{
+    conversationId: string;
+    title: string;
+    snippet: string;
+    workspacePath: string;
+    occurredAt?: string;
+    role: string;
+  }> {
+    const matchExpr = buildFtsMatchQuery(input.query, "or");
+    if (!matchExpr) return [];
+
+    if (input.allowedProjects && input.allowedProjects.length === 0) {
+      return [];
+    }
+    const projectFilter = input.projectPath?.trim() || undefined;
+    if (projectFilter && input.allowedProjects && !input.allowedProjects.includes(projectFilter)) {
+      return [];
+    }
+
+    this.syncConversationHistoryFts();
+
+    const limit = Math.max(1, Math.min(30, input.limit ?? 8));
+    const where: string[] = [
+      "conversation_messages_v2_fts MATCH ?",
+      "m.is_deleted = 0",
+      "m.role IN ('user', 'assistant')",
+      "m.channel IN ('answer', 'commentary')",
+    ];
+    const params: Array<string | number> = [matchExpr];
+
+    if (projectFilter) {
+      where.push("t.workspace_path = ?");
+      params.push(projectFilter);
+    } else if (input.allowedProjects) {
+      const placeholders = input.allowedProjects.map(() => "?").join(", ");
+      where.push(`t.workspace_path IN (${placeholders})`);
+      params.push(...input.allowedProjects);
+    }
+    params.push(limit * 4);
+
+    const rows = this.db
+      .prepare(
+        `SELECT m.conversation_id, m.role, m.body, m.occurred_at,
+                t.title, t.workspace_path
+         FROM conversation_messages_v2_fts f
+         JOIN conversation_messages_v2 m ON m.message_id = f.message_id
+         JOIN threads t ON t.id = m.conversation_id
+         WHERE ${where.join(" AND ")}
+         ORDER BY bm25(conversation_messages_v2_fts), m.created_seq DESC
+         LIMIT ?`,
+      )
+      .all(...params) as Array<{
+      conversation_id: string;
+      role: string;
+      body: string;
+      occurred_at: string | null;
+      title: string;
+      workspace_path: string;
+    }>;
+
+    const seenThreads = new Set<string>();
+    const results: Array<{
+      conversationId: string;
+      title: string;
+      snippet: string;
+      workspacePath: string;
+      occurredAt?: string;
+      role: string;
+    }> = [];
+
+    const firstKeyword = input.query.trim().split(/\s+/)[0]?.toLowerCase() ?? "";
+    for (const row of rows) {
+      if (seenThreads.has(row.conversation_id)) continue;
+      seenThreads.add(row.conversation_id);
+      const cleanBody = row.body.replace(/\s+/g, " ").trim();
+      let snippet = cleanBody.slice(0, 240);
+      if (firstKeyword && cleanBody.length > 240) {
+        const idx = cleanBody.toLowerCase().indexOf(firstKeyword);
+        if (idx > 60) {
+          const start = Math.max(0, idx - 60);
+          snippet = `${start > 0 ? "…" : ""}${cleanBody.slice(start, start + 240)}`;
+        }
+      }
+      results.push({
+        conversationId: row.conversation_id,
+        title: row.title,
+        snippet,
+        workspacePath: row.workspace_path,
+        ...(row.occurred_at ? { occurredAt: row.occurred_at } : {}),
+        role: row.role,
+      });
+      if (results.length >= limit) break;
+    }
+
+    return results;
   }
 
   /**
@@ -1421,6 +1714,54 @@ export class ConversationStore {
       CREATE UNIQUE INDEX IF NOT EXISTS idx_thread_core_sessions_external
         ON thread_core_sessions(core_kind, external_session_id);
 
+      CREATE TABLE IF NOT EXISTS thread_harness_bindings (
+        thread_id TEXT NOT NULL,
+        binding_key TEXT NOT NULL,
+        core_kind TEXT NOT NULL,
+        acp_agent_id TEXT,
+        account_id TEXT,
+        login_generation TEXT,
+        external_session_id TEXT NOT NULL,
+        cwd TEXT NOT NULL,
+        metadata_json TEXT,
+        last_delivered_seq INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'active',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (thread_id, binding_key),
+        FOREIGN KEY(thread_id) REFERENCES threads(id) ON DELETE CASCADE
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_thread_harness_bindings_thread_updated
+        ON thread_harness_bindings(thread_id, updated_at DESC);
+
+      CREATE TABLE IF NOT EXISTS thread_context_handoffs (
+        handoff_id TEXT PRIMARY KEY,
+        thread_id TEXT NOT NULL,
+        from_binding_key TEXT NOT NULL,
+        to_binding_key TEXT NOT NULL,
+        from_meta_json TEXT NOT NULL,
+        to_meta_json TEXT NOT NULL,
+        strategy TEXT NOT NULL,
+        delivery_mode TEXT,
+        delivery_status TEXT NOT NULL,
+        covered_seq_from INTEGER NOT NULL,
+        covered_seq_to INTEGER NOT NULL,
+        selected_count INTEGER NOT NULL,
+        omitted_count INTEGER NOT NULL,
+        estimated_tokens INTEGER NOT NULL,
+        payload_json TEXT NOT NULL,
+        target_external_session_id TEXT,
+        error_message TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        delivered_at TEXT,
+        FOREIGN KEY(thread_id) REFERENCES threads(id) ON DELETE CASCADE
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_thread_context_handoffs_thread_created
+        ON thread_context_handoffs(thread_id, created_at DESC);
+
       CREATE TABLE IF NOT EXISTS thread_applied_diffs (
         thread_id TEXT PRIMARY KEY,
         workspace_path TEXT NOT NULL,
@@ -1530,6 +1871,8 @@ export class ConversationStore {
       ["follow_up_queue_paused", "INTEGER NOT NULL DEFAULT 0"],
       ["wechat_follow_enabled", "INTEGER NOT NULL DEFAULT 0"],
       ["work_location_json", "TEXT"],
+      ["pending_handoff_json", "TEXT"],
+      ["last_executed_binding_json", "TEXT"],
     ] as const;
     for (const [name, definition] of threadMigrations) {
       if (!threadColumns.has(name)) {
@@ -3157,8 +3500,8 @@ export class ConversationStore {
       if (!current || current.status === "running" || current.status === "queued")
         throw new Error("源会话正在执行，无法提交分支。");
       this.db
-        .prepare(`INSERT INTO threads (id, title, prompt, workspace_path, status, message, created_at, updated_at, core_kind, core_locked_at, runtime_config_json, sdk_session_id, sdk_cwd)
-        VALUES (?, ?, ?, ?, 'idle', '', ?, ?, ?, ?, ?, ?, ?)`)
+        .prepare(`INSERT INTO threads (id, title, prompt, workspace_path, status, message, created_at, updated_at, core_kind, acp_agent_id, core_locked_at, runtime_config_json, sdk_session_id, sdk_cwd)
+        VALUES (?, ?, ?, ?, 'idle', '', ?, ?, ?, ?, ?, ?, ?, ?)`)
         .run(
           childThreadId,
           `${source.title} · 分支`,
@@ -3167,6 +3510,7 @@ export class ConversationStore {
           now,
           now,
           native.coreKind,
+          native.coreKind === "acp" ? resolveAcpThreadAgentId(source) : null,
           now,
           source.runtimeConfig ? serializeThreadRuntimeConfig(source.runtimeConfig) : null,
           native.coreKind === "claude" ? native.externalSessionId : null,
@@ -3189,7 +3533,9 @@ export class ConversationStore {
         },
         now,
       );
-      for (const event of buildForkHistoryEvents(history, childThreadId, native.userIds))
+      for (const event of buildForkHistoryEvents(history, childThreadId, native.userIds, {
+        requireUserMessageIds: native.coreKind !== "acp",
+      }))
         results.push(this.v2.appendInCurrentTransaction(event));
       results.push(
         this.v2.appendInCurrentTransaction({
@@ -3360,6 +3706,7 @@ export class ConversationStore {
     externalSessionId: string;
     cwd: string;
     metadata?: Record<string, unknown>;
+    bindingKey?: string;
   }): void {
     const externalSessionId = input.externalSessionId.trim();
     const cwd = input.cwd.trim();
@@ -3466,6 +3813,587 @@ export class ConversationStore {
       .run(threadId.trim(), coreKind);
   }
 
+  clearAllThreadHarnessBindings(threadId: string): void {
+    const id = threadId.trim();
+    const now = new Date().toISOString();
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.db.prepare(`DELETE FROM thread_harness_bindings WHERE thread_id = ?`).run(id);
+      this.db
+        .prepare(
+          `UPDATE threads
+           SET pending_handoff_json = NULL,
+               last_executed_binding_json = NULL,
+               updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(now, id);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      rollbackConversationTransaction(this.db);
+      throw error;
+    }
+  }
+
+  listThreadHarnessBindings(threadId: string): ThreadHarnessBindingRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT thread_id, binding_key, core_kind, acp_agent_id, account_id, login_generation,
+                external_session_id, cwd, metadata_json, last_delivered_seq, status, created_at, updated_at
+         FROM thread_harness_bindings
+         WHERE thread_id = ?
+         ORDER BY updated_at DESC`,
+      )
+      .all(threadId.trim()) as Array<{
+      thread_id: string;
+      binding_key: string;
+      core_kind: string;
+      acp_agent_id: string | null;
+      account_id: string | null;
+      login_generation: string | null;
+      external_session_id: string;
+      cwd: string;
+      metadata_json: string | null;
+      last_delivered_seq: number;
+      status: string;
+      created_at: string;
+      updated_at: string;
+    }>;
+    return rows.flatMap((row) => {
+      const upgraded = upgradeLegacyCursorCore({ coreKind: row.core_kind, acpAgentId: row.acp_agent_id });
+      if (!upgraded.coreKind) return [];
+      const metadata = parseCoreSessionMetadata(row.metadata_json, row.thread_id);
+      const status: ThreadHarnessBindingStatus =
+        row.status === "abandoned" || row.status === "uncertain" ? row.status : "active";
+      return [
+        {
+          threadId: row.thread_id,
+          bindingKey: row.binding_key,
+          coreKind: upgraded.coreKind,
+          ...(upgraded.acpAgentId ? { acpAgentId: upgraded.acpAgentId } : {}),
+          ...(row.account_id ? { accountId: row.account_id } : {}),
+          ...(row.login_generation !== null && row.login_generation !== undefined && String(row.login_generation).trim()
+            ? { loginGeneration: String(row.login_generation).trim() }
+            : {}),
+          externalSessionId: row.external_session_id,
+          cwd: row.cwd,
+          ...(metadata ? { metadata } : {}),
+          lastDeliveredSeq: Number(row.last_delivered_seq ?? 0),
+          status,
+          createdAt: row.created_at,
+          updatedAt: row.updated_at,
+        },
+      ];
+    });
+  }
+
+  getThreadHarnessBinding(threadId: string, bindingKey: string): ThreadHarnessBindingRecord | undefined {
+    return this.listThreadHarnessBindings(threadId).find((item) => item.bindingKey === bindingKey);
+  }
+
+  markThreadHarnessBindingDeliveredSeq(threadId: string, bindingKey: string, seq: number): void {
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `UPDATE thread_harness_bindings
+         SET last_delivered_seq = MAX(last_delivered_seq, ?), updated_at = ?
+         WHERE thread_id = ? AND binding_key = ?`,
+      )
+      .run(Math.max(0, Math.floor(seq)), now, threadId.trim(), bindingKey);
+  }
+
+  markThreadHarnessBindingStatus(
+    threadId: string,
+    bindingKey: string,
+    status: ThreadHarnessBindingStatus,
+  ): void {
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `UPDATE thread_harness_bindings
+         SET status = ?, updated_at = ?
+         WHERE thread_id = ? AND binding_key = ?`,
+      )
+      .run(status, now, threadId.trim(), bindingKey);
+  }
+
+  getThreadLastExecutedBinding(threadId: string): ContextHandoffEndpoint | undefined {
+    const row = this.db
+      .prepare(`SELECT last_executed_binding_json FROM threads WHERE id = ?`)
+      .get(threadId.trim()) as { last_executed_binding_json: string | null } | undefined;
+    if (!row?.last_executed_binding_json) return undefined;
+    try {
+      return parseContextHandoffEndpoint(JSON.parse(row.last_executed_binding_json));
+    } catch {
+      return undefined;
+    }
+  }
+
+  recordThreadLastExecutedBinding(
+    threadId: string,
+    endpoint: ContextHandoffEndpoint,
+    deliveredSeq: number,
+  ): void {
+    const id = threadId.trim();
+    const now = new Date().toISOString();
+    const safeSeq = Math.max(0, Math.floor(deliveredSeq));
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.db
+        .prepare(
+          `UPDATE threads
+           SET last_executed_binding_json = ?,
+               pending_handoff_json = NULL,
+               updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(JSON.stringify(endpoint), now, id);
+      this.db
+        .prepare(
+          `UPDATE thread_harness_bindings
+           SET last_delivered_seq = MAX(last_delivered_seq, ?),
+               status = 'active',
+               updated_at = ?
+           WHERE thread_id = ? AND binding_key = ?`,
+        )
+        .run(safeSeq, now, id, endpoint.bindingKey);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      rollbackConversationTransaction(this.db);
+      throw error;
+    }
+  }
+
+  clearPendingContextHandoff(threadId: string): void {
+    this.db
+      .prepare(`UPDATE threads SET pending_handoff_json = NULL, updated_at = ? WHERE id = ?`)
+      .run(new Date().toISOString(), threadId.trim());
+  }
+
+  /**
+   * Atomically switch the active Harness (and/or isolated account binding) on an existing thread.
+   *
+   * - Snapshots the outgoing active session into `thread_harness_bindings` so switching back
+   *   later can resume natively with delta handoff.
+   * - Restores the target binding's saved session if active and matching `currentCwd`, or leaves
+   *   `thread_core_sessions` empty for a clean cold start + full handoff.
+   * - Sets `pending_handoff_json` when switching away from `lastExecutedBinding`, or clears it if
+   *   the user switches back to `lastExecutedBinding` before sending any message.
+   */
+  switchThreadHarness(input: {
+    threadId: string;
+    target: ContextHandoffEndpoint;
+    runtimeConfig?: ThreadRuntimeConfig;
+    outgoingEndpoint?: ContextHandoffEndpoint;
+    currentCwd: string;
+    currentStreamSeq: number;
+    outgoingAccountLabel?: string;
+  }): ThreadSummary {
+    const id = input.threadId.trim();
+    const now = new Date().toISOString();
+    const normalizedCwd = path.resolve(input.currentCwd);
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const row = this.db
+        .prepare(
+          `SELECT core_kind, acp_agent_id, sdk_session_id, sdk_cwd, runtime_config_json,
+                  last_executed_binding_json, pending_handoff_json
+           FROM threads
+           WHERE id = ?`,
+        )
+        .get(id) as
+        | {
+            core_kind: string | null;
+            acp_agent_id: string | null;
+            sdk_session_id: string | null;
+            sdk_cwd: string | null;
+            runtime_config_json: string | null;
+            last_executed_binding_json: string | null;
+            pending_handoff_json: string | null;
+          }
+        | undefined;
+      if (!row) {
+        throw new Error(`Thread not found: ${id}`);
+      }
+      const upgraded = upgradeLegacyCursorCore({
+        coreKind: row.core_kind,
+        acpAgentId: row.acp_agent_id,
+      });
+      const outgoingCoreKind = upgraded.coreKind ?? "claude";
+      const outgoingRuntimeConfig = parseThreadRuntimeConfigJson(row.runtime_config_json);
+      const outgoingEndpoint =
+        input.outgoingEndpoint ??
+        buildContextHandoffEndpoint({
+          coreKind: outgoingCoreKind,
+          ...(upgraded.acpAgentId ? { acpAgentId: upgraded.acpAgentId } : {}),
+          ...(outgoingRuntimeConfig ? { runtimeConfig: outgoingRuntimeConfig } : {}),
+          ...(input.outgoingAccountLabel ? { accountLabel: input.outgoingAccountLabel } : {}),
+        });
+
+      const activeCoreRow = this.db
+        .prepare(
+          `SELECT core_kind, external_session_id, cwd, metadata_json, created_at
+           FROM thread_core_sessions
+           WHERE thread_id = ?`,
+        )
+        .get(id) as
+        | {
+            core_kind: string;
+            external_session_id: string;
+            cwd: string;
+            metadata_json: string | null;
+            created_at: string;
+          }
+        | undefined;
+
+      // Determine the authoritative "from" endpoint (the Harness that last actually executed turns).
+      let lastExecuted: ContextHandoffEndpoint | undefined;
+      if (row.last_executed_binding_json) {
+        try {
+          lastExecuted = parseContextHandoffEndpoint(JSON.parse(row.last_executed_binding_json));
+        } catch {
+          lastExecuted = undefined;
+        }
+      }
+      if (!lastExecuted) {
+        lastExecuted = outgoingEndpoint;
+      } else if (
+        !lastExecuted.accountLabel &&
+        input.outgoingAccountLabel &&
+        lastExecuted.bindingKey === outgoingEndpoint.bindingKey
+      ) {
+        lastExecuted = { ...lastExecuted, accountLabel: input.outgoingAccountLabel };
+      }
+
+      // Preserve the outgoing session in thread_harness_bindings if one exists and hasn't been stored yet.
+      const outgoingExternalSessionId =
+        activeCoreRow?.external_session_id?.trim() ||
+        (outgoingCoreKind === "claude" ? row.sdk_session_id?.trim() : undefined);
+      const outgoingSessionCwd =
+        activeCoreRow?.cwd?.trim() ||
+        (outgoingCoreKind === "claude" ? row.sdk_cwd?.trim() : undefined);
+      if (outgoingExternalSessionId && outgoingSessionCwd) {
+        const seqToRecord =
+          outgoingEndpoint.bindingKey === lastExecuted.bindingKey
+            ? Math.max(0, Math.floor(input.currentStreamSeq))
+            : 0;
+        this.db
+          .prepare(
+            `INSERT INTO thread_harness_bindings (
+               thread_id, binding_key, core_kind, acp_agent_id, account_id, login_generation,
+               external_session_id, cwd, metadata_json, last_delivered_seq, status, created_at, updated_at
+             )
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)
+             ON CONFLICT(thread_id, binding_key) DO UPDATE SET
+               external_session_id = excluded.external_session_id,
+               cwd = excluded.cwd,
+               metadata_json = COALESCE(excluded.metadata_json, thread_harness_bindings.metadata_json),
+               last_delivered_seq = MAX(thread_harness_bindings.last_delivered_seq, excluded.last_delivered_seq),
+               updated_at = excluded.updated_at`,
+          )
+          .run(
+            id,
+            outgoingEndpoint.bindingKey,
+            outgoingEndpoint.coreKind,
+            outgoingEndpoint.acpAgentId ?? null,
+            outgoingEndpoint.accountId ?? null,
+            outgoingEndpoint.loginGeneration ?? null,
+            outgoingExternalSessionId,
+            outgoingSessionCwd,
+            activeCoreRow?.metadata_json ?? null,
+            seqToRecord,
+            activeCoreRow?.created_at ?? now,
+            now,
+          );
+      }
+
+      // Check if the target binding already has a reusable active session for the same cwd.
+      const targetBindingRow = this.db
+        .prepare(
+          `SELECT external_session_id, cwd, metadata_json, last_delivered_seq, status, created_at
+           FROM thread_harness_bindings
+           WHERE thread_id = ? AND binding_key = ?`,
+        )
+        .get(id, input.target.bindingKey) as
+        | {
+            external_session_id: string;
+            cwd: string;
+            metadata_json: string | null;
+            last_delivered_seq: number;
+            status: string;
+            created_at: string;
+          }
+        | undefined;
+      const targetReusable = Boolean(
+        targetBindingRow &&
+          targetBindingRow.status === "active" &&
+          targetBindingRow.external_session_id.trim() &&
+          path.resolve(targetBindingRow.cwd) === normalizedCwd,
+      );
+
+      // Update active session mirror (`thread_core_sessions` + Claude columns on `threads`).
+      this.db.prepare(`DELETE FROM thread_core_sessions WHERE thread_id = ?`).run(id);
+      if (targetReusable && targetBindingRow) {
+        this.db
+          .prepare(
+            `INSERT INTO thread_core_sessions (
+               thread_id, core_kind, external_session_id, cwd, metadata_json, created_at, updated_at
+             )
+             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            id,
+            input.target.coreKind,
+            targetBindingRow.external_session_id,
+            targetBindingRow.cwd,
+            targetBindingRow.metadata_json,
+            targetBindingRow.created_at,
+            now,
+          );
+      }
+
+      const nextSdkSessionId =
+        input.target.coreKind === "claude" && targetReusable && targetBindingRow
+          ? targetBindingRow.external_session_id
+          : null;
+      const nextSdkCwd =
+        input.target.coreKind === "claude" && targetReusable && targetBindingRow
+          ? targetBindingRow.cwd
+          : null;
+
+      // Determine pendingContextHandoff:
+      // - If user switched back to `lastExecuted` before running anything, clear pending handoff.
+      // - Otherwise record pending handoff (`delta` if targetReusable, `full` if fresh).
+      const switchingBackToLastExecuted = input.target.bindingKey === lastExecuted.bindingKey;
+      const pendingHandoff: PendingContextHandoffSummary | null = switchingBackToLastExecuted
+        ? null
+        : {
+            from: lastExecuted,
+            to: input.target,
+            strategy: targetReusable ? "delta" : "full",
+            switchedAt: now,
+            anchorSeq: Math.max(0, Math.floor(input.currentStreamSeq)),
+          };
+
+      this.db
+        .prepare(
+          `UPDATE threads
+           SET core_kind = ?,
+               acp_agent_id = ?,
+               runtime_config_json = ?,
+               sdk_session_id = ?,
+               sdk_cwd = ?,
+               last_executed_binding_json = ?,
+               pending_handoff_json = ?,
+               updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(
+          input.target.coreKind,
+          input.target.coreKind === "acp" ? (input.target.acpAgentId ?? "cursor") : null,
+          input.runtimeConfig ? serializeThreadRuntimeConfig(input.runtimeConfig) : row.runtime_config_json,
+          nextSdkSessionId,
+          nextSdkCwd,
+          JSON.stringify(lastExecuted),
+          pendingHandoff ? JSON.stringify(pendingHandoff) : null,
+          now,
+          id,
+        );
+      this.db.exec("COMMIT");
+    } catch (error) {
+      rollbackConversationTransaction(this.db);
+      throw error;
+    }
+    const updated = this.getThread(id);
+    if (!updated) {
+      throw new Error(`Thread disappeared after Harness switch: ${id}`);
+    }
+    return updated;
+  }
+
+  createContextHandoff(input: {
+    handoffId: string;
+    threadId: string;
+    from: ContextHandoffEndpoint;
+    to: ContextHandoffEndpoint;
+    strategy: ContextHandoffStrategy;
+    deliveryMode?: ContextHandoffDeliveryMode;
+    deliveryStatus: ContextHandoffDeliveryStatus;
+    coveredSeqFrom: number;
+    coveredSeqTo: number;
+    selectedCount: number;
+    omittedCount: number;
+    estimatedTokens: number;
+    payloadJson: string;
+    targetExternalSessionId?: string;
+    errorMessage?: string;
+  }): ThreadContextHandoffRecord {
+    const now = new Date().toISOString();
+    const deliveredAt =
+      input.deliveryStatus === "injected" || input.deliveryStatus === "inline" ? now : null;
+    this.db
+      .prepare(
+        `INSERT INTO thread_context_handoffs (
+           handoff_id, thread_id, from_binding_key, to_binding_key, from_meta_json, to_meta_json,
+           strategy, delivery_mode, delivery_status, covered_seq_from, covered_seq_to,
+           selected_count, omitted_count, estimated_tokens, payload_json,
+           target_external_session_id, error_message, created_at, updated_at, delivered_at
+         )
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        input.handoffId,
+        input.threadId.trim(),
+        input.from.bindingKey,
+        input.to.bindingKey,
+        JSON.stringify(input.from),
+        JSON.stringify(input.to),
+        input.strategy,
+        input.deliveryMode ?? null,
+        input.deliveryStatus,
+        input.coveredSeqFrom,
+        input.coveredSeqTo,
+        input.selectedCount,
+        input.omittedCount,
+        input.estimatedTokens,
+        input.payloadJson,
+        input.targetExternalSessionId ?? null,
+        input.errorMessage ?? null,
+        now,
+        now,
+        deliveredAt,
+      );
+    return {
+      handoffId: input.handoffId,
+      threadId: input.threadId.trim(),
+      fromBindingKey: input.from.bindingKey,
+      toBindingKey: input.to.bindingKey,
+      from: input.from,
+      to: input.to,
+      strategy: input.strategy,
+      ...(input.deliveryMode ? { deliveryMode: input.deliveryMode } : {}),
+      deliveryStatus: input.deliveryStatus,
+      coveredSeqFrom: input.coveredSeqFrom,
+      coveredSeqTo: input.coveredSeqTo,
+      selectedCount: input.selectedCount,
+      omittedCount: input.omittedCount,
+      estimatedTokens: input.estimatedTokens,
+      payloadJson: input.payloadJson,
+      ...(input.targetExternalSessionId ? { targetExternalSessionId: input.targetExternalSessionId } : {}),
+      ...(input.errorMessage ? { errorMessage: input.errorMessage } : {}),
+      createdAt: now,
+      updatedAt: now,
+      ...(deliveredAt ? { deliveredAt } : {}),
+    };
+  }
+
+  updateContextHandoffDelivery(input: {
+    handoffId: string;
+    deliveryStatus: ContextHandoffDeliveryStatus;
+    deliveryMode?: ContextHandoffDeliveryMode;
+    targetExternalSessionId?: string;
+    errorMessage?: string;
+  }): void {
+    const now = new Date().toISOString();
+    const deliveredAt =
+      input.deliveryStatus === "injected" || input.deliveryStatus === "inline" ? now : null;
+    this.db
+      .prepare(
+        `UPDATE thread_context_handoffs
+         SET delivery_status = ?,
+             delivery_mode = COALESCE(?, delivery_mode),
+             target_external_session_id = COALESCE(?, target_external_session_id),
+             error_message = ?,
+             updated_at = ?,
+             delivered_at = COALESCE(?, delivered_at)
+         WHERE handoff_id = ?`,
+      )
+      .run(
+        input.deliveryStatus,
+        input.deliveryMode ?? null,
+        input.targetExternalSessionId ?? null,
+        input.errorMessage ?? null,
+        now,
+        deliveredAt,
+        input.handoffId,
+      );
+  }
+
+  listContextHandoffs(threadId: string): ThreadContextHandoffRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM thread_context_handoffs
+         WHERE thread_id = ?
+         ORDER BY created_at ASC`,
+      )
+      .all(threadId.trim()) as Array<{
+      handoff_id: string;
+      thread_id: string;
+      from_binding_key: string;
+      to_binding_key: string;
+      from_meta_json: string;
+      to_meta_json: string;
+      strategy: string;
+      delivery_mode: string | null;
+      delivery_status: string;
+      covered_seq_from: number;
+      covered_seq_to: number;
+      selected_count: number;
+      omitted_count: number;
+      estimated_tokens: number;
+      payload_json: string;
+      target_external_session_id: string | null;
+      error_message: string | null;
+      created_at: string;
+      updated_at: string;
+      delivered_at: string | null;
+    }>;
+    return rows.flatMap((row) => {
+      try {
+        const from = parseContextHandoffEndpoint(JSON.parse(row.from_meta_json));
+        const to = parseContextHandoffEndpoint(JSON.parse(row.to_meta_json));
+        if (!from || !to) return [];
+        const strategy: ContextHandoffStrategy = row.strategy === "delta" ? "delta" : "full";
+        const deliveryMode: ContextHandoffDeliveryMode | undefined =
+          row.delivery_mode === "codex_inject_items" || row.delivery_mode === "inline_prompt"
+            ? row.delivery_mode
+            : undefined;
+        const deliveryStatus: ContextHandoffDeliveryStatus =
+          row.delivery_status === "injected" ||
+          row.delivery_status === "inline" ||
+          row.delivery_status === "failed"
+            ? row.delivery_status
+            : "pending";
+        return [
+          {
+            handoffId: row.handoff_id,
+            threadId: row.thread_id,
+            fromBindingKey: row.from_binding_key,
+            toBindingKey: row.to_binding_key,
+            from,
+            to,
+            strategy,
+            ...(deliveryMode ? { deliveryMode } : {}),
+            deliveryStatus,
+            coveredSeqFrom: Number(row.covered_seq_from ?? 0),
+            coveredSeqTo: Number(row.covered_seq_to ?? 0),
+            selectedCount: Number(row.selected_count ?? 0),
+            omittedCount: Number(row.omitted_count ?? 0),
+            estimatedTokens: Number(row.estimated_tokens ?? 0),
+            payloadJson: row.payload_json,
+            ...(row.target_external_session_id ? { targetExternalSessionId: row.target_external_session_id } : {}),
+            ...(row.error_message ? { errorMessage: row.error_message } : {}),
+            createdAt: row.created_at,
+            updatedAt: row.updated_at,
+            ...(row.delivered_at ? { deliveredAt: row.delivered_at } : {}),
+          },
+        ];
+      } catch {
+        return [];
+      }
+    });
+  }
+
   deleteThread(threadId: string): boolean {
     const id = threadId.trim();
     if (!id || !this.getThread(id)) {
@@ -3485,6 +4413,8 @@ export class ConversationStore {
         }
       }
       this.v2.deleteConversationInCurrentTransaction(id);
+      this.v2.deleteNativeFactsInCurrentTransaction(id);
+      this.deleteAuxiliaryThreadRowsInCurrentTransaction(id);
       this.db.prepare(`DELETE FROM threads WHERE id = ?`).run(id);
       this.planExecutions.threadDeleted(id);
       this.db.exec("COMMIT");
@@ -3670,6 +4600,8 @@ export class ConversationStore {
         }
       }
       this.v2.deleteConversationInCurrentTransaction(receipt.threadId);
+      this.v2.deleteNativeFactsInCurrentTransaction(receipt.threadId);
+      this.deleteAuxiliaryThreadRowsInCurrentTransaction(receipt.threadId);
       this.db.prepare(`DELETE FROM threads WHERE id = ?`).run(receipt.threadId);
       this.planExecutions.threadDeleted(receipt.threadId);
       const changed = this.db
@@ -4368,6 +5300,7 @@ export class ConversationStore {
       externalSessionId: string;
       cwd: string;
       metadata?: Record<string, unknown>;
+      bindingKey?: string;
     },
     updatedAt: string,
   ): void {
@@ -4401,6 +5334,61 @@ export class ConversationStore {
       .run(
         input.threadId,
         input.coreKind,
+        input.externalSessionId,
+        input.cwd,
+        input.metadata ? JSON.stringify(input.metadata) : null,
+        updatedAt,
+        updatedAt,
+      );
+    const threadMeta = this.db
+      .prepare(`SELECT acp_agent_id, runtime_config_json FROM threads WHERE id = ?`)
+      .get(input.threadId) as
+      | { acp_agent_id: string | null; runtime_config_json: string | null }
+      | undefined;
+    const threadRuntimeConfig = parseThreadRuntimeConfigJson(threadMeta?.runtime_config_json ?? null);
+    const acpAgentId =
+      input.coreKind === "acp"
+        ? (threadMeta?.acp_agent_id === "antigravity" || threadMeta?.acp_agent_id === "cursor"
+            ? threadMeta.acp_agent_id
+            : threadRuntimeConfig?.antigravityAccountId
+              ? "antigravity"
+              : "cursor")
+        : undefined;
+    const accountId =
+      acpAgentId === "antigravity" ? threadRuntimeConfig?.antigravityAccountId : undefined;
+    const loginGeneration =
+      acpAgentId === "antigravity" ? threadRuntimeConfig?.antigravityLoginGeneration : undefined;
+    const explicitBindingKey = input.bindingKey?.trim();
+    const bindingKey =
+      explicitBindingKey ||
+      resolveHarnessBindingKey({
+        coreKind: input.coreKind,
+        ...(acpAgentId ? { acpAgentId } : {}),
+        ...(threadRuntimeConfig ? { runtimeConfig: threadRuntimeConfig } : {}),
+        ...(accountId ? { accountId } : {}),
+        ...(loginGeneration !== undefined ? { loginGeneration } : {}),
+      });
+    this.db
+      .prepare(
+        `INSERT INTO thread_harness_bindings (
+           thread_id, binding_key, core_kind, acp_agent_id, account_id, login_generation,
+           external_session_id, cwd, metadata_json, last_delivered_seq, status, created_at, updated_at
+         )
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'active', ?, ?)
+         ON CONFLICT(thread_id, binding_key) DO UPDATE SET
+           external_session_id = excluded.external_session_id,
+           cwd = excluded.cwd,
+           metadata_json = excluded.metadata_json,
+           status = 'active',
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        input.threadId,
+        bindingKey,
+        input.coreKind,
+        acpAgentId ?? null,
+        accountId ?? null,
+        loginGeneration ?? null,
         input.externalSessionId,
         input.cwd,
         input.metadata ? JSON.stringify(input.metadata) : null,
@@ -9293,6 +10281,93 @@ export class ConversationStore {
     };
   }
 
+  private deleteAuxiliaryThreadRowsInCurrentTransaction(threadId: string): void {
+    if (this.tableExists("eco_thread_codex_map")) {
+      this.db.prepare(`DELETE FROM eco_thread_codex_map WHERE eco_thread_id = ?`).run(threadId);
+    }
+    if (this.tableExists("codex_thread_attribution")) {
+      this.db.prepare(`DELETE FROM codex_thread_attribution WHERE parent_thread_id = ?`).run(threadId);
+    }
+    if (this.tableExists("tts_artifacts")) {
+      this.db.prepare(`DELETE FROM tts_artifacts WHERE thread_id = ?`).run(threadId);
+    }
+    if (this.tableExists("image_display_artifacts")) {
+      this.db.prepare(`DELETE FROM image_display_artifacts WHERE thread_id = ?`).run(threadId);
+    }
+  }
+
+  /** Estimate reclaimable bytes currently held on the SQLite freelist. */
+  measureReclaimableBytes(): number {
+    const freelist = this.db.prepare(`PRAGMA freelist_count;`).get() as { freelist_count?: number } | undefined;
+    const pageSize = this.db.prepare(`PRAGMA page_size;`).get() as { page_size?: number } | undefined;
+    const pages = Number(freelist?.freelist_count ?? 0);
+    const bytesPerPage = Number(pageSize?.page_size ?? 0);
+    return Number.isFinite(pages) && Number.isFinite(bytesPerPage) && pages > 0 && bytesPerPage > 0
+      ? pages * bytesPerPage
+      : 0;
+  }
+
+  /**
+   * Prune completed storage-cleanup receipts and orphan rows left behind by
+   * historical deletions before reclaiming pages with VACUUM.
+   */
+  pruneMaintenanceGarbage(options?: { keepRecentReceiptMs?: number }): {
+    deletedReceipts: number;
+    deletedOrphanRows: number;
+  } {
+    const keepRecentMs = Math.max(0, options?.keepRecentReceiptMs ?? 24 * 60 * 60 * 1000);
+    const cutoffIso = new Date(Date.now() - keepRecentMs).toISOString();
+    let deletedReceipts = 0;
+    let deletedOrphanRows = 0;
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      if (this.tableExists("thread_delete_receipts_v2")) {
+        const res = this.db
+          .prepare(
+            `DELETE FROM thread_delete_receipts_v2
+              WHERE status = 'completed'
+                AND (principal_id = 'desktop-storage-cleanup' OR updated_at < ?)`,
+          )
+          .run(cutoffIso) as { changes?: number };
+        deletedReceipts += res.changes ?? 0;
+      }
+      deletedOrphanRows += this.v2.pruneOrphanNativeFactsInCurrentTransaction();
+      if (this.tableExists("eco_thread_codex_map")) {
+        const res = this.db
+          .prepare(`DELETE FROM eco_thread_codex_map WHERE eco_thread_id NOT IN (SELECT id FROM threads)`)
+          .run() as { changes?: number };
+        deletedOrphanRows += res.changes ?? 0;
+      }
+      if (this.tableExists("codex_thread_attribution")) {
+        const res = this.db
+          .prepare(`DELETE FROM codex_thread_attribution WHERE parent_thread_id NOT IN (SELECT id FROM threads)`)
+          .run() as { changes?: number };
+        deletedOrphanRows += res.changes ?? 0;
+      }
+      if (this.tableExists("tts_artifacts")) {
+        const res = this.db
+          .prepare(`DELETE FROM tts_artifacts WHERE thread_id NOT IN (SELECT id FROM threads)`)
+          .run() as { changes?: number };
+        deletedOrphanRows += res.changes ?? 0;
+      }
+      if (this.tableExists("image_display_artifacts")) {
+        const res = this.db
+          .prepare(
+            `DELETE FROM image_display_artifacts
+              WHERE thread_id NOT LIKE 'personal:%'
+                AND thread_id NOT IN (SELECT id FROM threads)`,
+          )
+          .run() as { changes?: number };
+        deletedOrphanRows += res.changes ?? 0;
+      }
+      this.db.exec("COMMIT");
+    } catch (error) {
+      rollbackConversationTransaction(this.db);
+      throw error;
+    }
+    return { deletedReceipts, deletedOrphanRows };
+  }
+
   /** Compact free pages after bulk deletes. */
   vacuum(): void {
     this.db.exec(`PRAGMA wal_checkpoint(TRUNCATE);`);
@@ -11257,6 +12332,8 @@ function threadSummarySelect(followUpsTable: "thread_pending_followups" | "conve
                 threads.sdk_cwd AS sdk_cwd,
                 threads.runtime_config_json AS runtime_config_json,
                 threads.work_location_json AS work_location_json,
+                threads.pending_handoff_json AS pending_handoff_json,
+                threads.last_executed_binding_json AS last_executed_binding_json,
                 threads.follow_up_queue_paused AS follow_up_queue_paused,
                 threads.wechat_follow_enabled AS wechat_follow_enabled,
                 sessions.external_session_id AS external_session_id,
@@ -11308,6 +12385,16 @@ function rowToThread(row: ThreadRow): ThreadSummary {
     ...(row.sdk_session_id && row.sdk_cwd ? { sdkSessionId: row.sdk_session_id, sdkCwd: row.sdk_cwd } : {}),
     ...(row.external_session_id?.trim() ? { externalSessionId: row.external_session_id.trim() } : {}),
     ...(runtimeConfig ? { runtimeConfig } : {}),
+    ...(row.pending_handoff_json
+      ? (() => {
+          try {
+            const parsed = parsePendingContextHandoffSummary(JSON.parse(row.pending_handoff_json));
+            return parsed ? { pendingContextHandoff: parsed } : {};
+          } catch {
+            return {};
+          }
+        })()
+      : {}),
     ...(row.work_location_json ? { workLocation: JSON.parse(row.work_location_json) as ThreadWorkLocation } : {}),
     ...(row.follow_up_queue_paused ? { followUpQueuePaused: true } : {}),
     ...(row.wechat_follow_enabled ? { wechatFollowEnabled: true } : {}),

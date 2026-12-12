@@ -9,6 +9,8 @@ String? ecoIconSfSymbol(IconData icon) {
     Icons.share_outlined => 'square.and.arrow.up',
     Icons.account_tree_outlined => 'arrow.triangle.branch',
     Icons.notifications_outlined => 'bell',
+    Icons.sensors => 'dot.radiowaves.left.and.right',
+    Icons.stop_circle_outlined => 'stop.circle',
     Icons.error_outline => 'exclamationmark.circle',
     EcoIcons.sessions => 'bubble.left.and.bubble.right',
     EcoIcons.settings => 'gearshape',
@@ -37,6 +39,7 @@ String? ecoIconSfSymbol(IconData icon) {
     EcoIcons.image => 'photo',
     EcoIcons.images => 'photo.on.rectangle',
     EcoIcons.browser => 'macwindow',
+    EcoIcons.subagents => 'person.2',
     _ => null,
   };
 }

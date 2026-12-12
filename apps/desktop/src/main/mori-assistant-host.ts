@@ -29,6 +29,9 @@ export class MoriAssistantHost {
       showMain(): Promise<void>;
       subscribeTasks(callback: (threadId: string) => void): () => void;
       reportError(error: unknown): void;
+      /** Set false when MoriAssistantManager owns multi-assistant IPC registration. Default true. */
+      registerIpc?: boolean;
+      onChanged?: () => void;
     },
   ) {
     this.pets = new MoriPets(deps.dataDir);
@@ -44,8 +47,11 @@ export class MoriAssistantHost {
       lastWechatStatus = wechatStatus;
       if (retryWechat)
         void this.service.retryWechatFollowNotifications().catch(deps.reportError);
-      for (const window of BrowserWindow.getAllWindows())
-        if (!window.isDestroyed()) window.webContents.send(C.changed);
+      if (deps.registerIpc !== false) {
+        for (const window of BrowserWindow.getAllWindows())
+          if (!window.isDestroyed()) window.webContents.send(C.changed);
+      }
+      deps.onChanged?.();
     };
     this.service = new MoriAssistantService({
       ...deps,
@@ -147,6 +153,9 @@ export class MoriAssistantHost {
         this.service.capabilitiesChanged();
       void this.service.taskChanged(id).catch(deps.reportError);
     });
+    if (deps.registerIpc === false) {
+      return;
+    }
     const handle = <Args extends unknown[]>(channel: string, callback: (...args: Args) => unknown) => {
       ipcMain.handle(channel, async (_event, ...args) => {
         await this.ready;

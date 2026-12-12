@@ -8,6 +8,11 @@ import { parseApprovalFeedback } from "../shared/approval-feedback";
 import { ApprovalFeedbackCard } from "./ApprovalFeedbackCard";
 import { parseMultiAgentsTaskPrompt } from "../shared/multi-agents-task-prompt";
 import { MultiAgentsTaskPromptCard } from "./MultiAgentsTaskPromptCard";
+import { parseMultiAgentsHostNotification } from "../shared/multi-agents-host-notification";
+import { MultiAgentsHostNotificationCard } from "./MultiAgentsHostNotificationCard";
+import { resolveImInboundMessageDisplay } from "../shared/im-inbound-message-display";
+import { FeishuInboundMessageCard } from "./FeishuInboundMessageCard";
+import type { MoriAssistantImMessageMeta } from "../shared/mori-assistant";
 import {
   clarificationHistoryRows,
   readClarificationHistoryContent,
@@ -152,10 +157,18 @@ import { isThreadFailureNoticeType } from "../shared/thread-failure-message";
 import { supportsHistoryRewrite } from "../shared/thread-request-retry";
 import {
   isContextCompactionEventType,
+  isContextHandoffEventType,
   parseThreadRunCodemodeMetadata,
   type ThreadRunCodemodeCallMetadata,
   type ThreadRunCodemodeMetadata,
 } from "../shared/thread-run-events";
+import {
+  parseContextHandoffDetailPayload,
+  type ContextHandoffDetailPayload,
+  type ContextHandoffEndpoint,
+  type PendingContextHandoffSummary,
+} from "../shared/thread-context-handoff";
+import { coreDisplayName, coreIconSrc } from "./SidebarCoreSelector";
 import { isCodemodeToolName, resolveCodemodeMetadata } from "../shared/thread-run-tool-projection";
 import { parseWorktreeMergeMessage } from "../shared/worktree-merge";
 import {
@@ -684,6 +697,7 @@ const ACTIVE_TAIL_FEED_SECTION = {
 
 export interface ActivityLogViewProps {
   thread?: ThreadSummary;
+  pendingContextHandoff?: PendingContextHandoffSummary | undefined;
   onRestorePrompt?: RestorePromptHandler;
   onLoadUserMessageEdit?: LoadUserMessageEditHandler;
   onRewriteUserMessage?: RewriteUserMessageHandler;
@@ -697,6 +711,7 @@ export interface ActivityLogViewProps {
   billing?: ThreadBillingSnapshot;
   conversationV2?: ConversationV2RendererState;
   userMessageLabels?: Readonly<Record<string, string>> | undefined;
+  userMessageImMeta?: Readonly<Record<string, MoriAssistantImMessageMeta>> | undefined;
   showQueuedUserMessages?: boolean | undefined;
   /** The host's projection of the same V2 state, shared with its navigator/panels. */
   conversationV2Projection?: ThreadRunProjectionSnapshot;
@@ -734,6 +749,7 @@ function conversationV2MessageToTimelineItem(
   at: string,
   requestId?: string,
   userMessageLabel?: string,
+  userMessageImMeta?: MoriAssistantImMessageMeta,
 ): ThreadRunProjectionTimelineItem {
   const isThinking = message.channel === "thinking";
   // A subagent's narration belongs to that agent's transcript, not to the main
@@ -799,6 +815,7 @@ function conversationV2MessageToTimelineItem(
       conversationV2Status: message.status,
       ...(message.origin ? { messageOrigin: message.origin } : {}),
       ...(userMessageLabel ? { userMessageLabel } : {}),
+      ...(userMessageImMeta ? { userMessageImMeta } : {}),
       ...(isRetryNotice
         ? { liveType: "request.retry_scheduled", activityOrigin: "sdk.api_retry", willRetry: true }
         : {}),
@@ -973,7 +990,7 @@ export function buildConversationV2OnlyProjection(
     | "historyRevision"
   >,
   thread?: Pick<ThreadSummary, "createdAt" | "status">,
-  options?: Pick<ActivityLogViewProps, "userMessageLabels" | "showQueuedUserMessages">,
+  options?: Pick<ActivityLogViewProps, "userMessageLabels" | "userMessageImMeta" | "showQueuedUserMessages">,
 ): ThreadRunProjectionSnapshot {
   const at = thread?.createdAt ?? "1970-01-01T00:00:00.000Z";
   const runs = [...conversationV2.runs.values()].sort((left, right) => left.versionSeq - right.versionSeq);
@@ -1054,6 +1071,7 @@ export function buildConversationV2OnlyProjection(
       message.occurredAt ?? at,
       conversationV2.projectionExtras?.answerRequestIds?.[message.messageId],
       options?.userMessageLabels?.[message.messageId],
+      options?.userMessageImMeta?.[message.messageId],
     );
     if (!agentId) {
       mainTimeline.push(item);
@@ -1087,9 +1105,11 @@ export function buildConversationV2OnlyProjection(
   for (const detail of conversationV2.details.values()) {
     const item = isContextCompactionEventType(detail.type)
       ? conversationV2CompactionToTimelineItem(detail)
-      : detail.type === "clarification.requested" || detail.type === "clarification.resolved"
-        ? conversationV2ClarificationToTimelineItem(detail, conversationV2, detail.toolCallId ? clarificationRequests.get(detail.toolCallId) : undefined)
-        : undefined;
+      : isContextHandoffEventType(detail.type)
+        ? conversationV2HandoffToTimelineItem(detail)
+        : detail.type === "clarification.requested" || detail.type === "clarification.resolved"
+          ? conversationV2ClarificationToTimelineItem(detail, conversationV2, detail.toolCallId ? clarificationRequests.get(detail.toolCallId) : undefined)
+          : undefined;
     if (!item) continue;
     const agentId = detail.agentId && cardAgentIds.has(detail.agentId) ? detail.agentId : undefined;
     if (agentId) {
@@ -1253,6 +1273,39 @@ function conversationV2CompactionToTimelineItem(
           },
         }
       : {}),
+  };
+}
+
+function conversationV2HandoffToTimelineItem(
+  detail: ConversationDetailItem,
+): ThreadRunProjectionTimelineItem | undefined {
+  let content: Record<string, unknown> | null = null;
+  try {
+    content = JSON.parse(detail.content ?? "null") as Record<string, unknown> | null;
+  } catch {
+    return undefined;
+  }
+  if (!isContextHandoffEventType(detail.type) || !content || typeof content.observedAt !== "string") {
+    return undefined;
+  }
+  const metadata =
+    content.metadata && typeof content.metadata === "object"
+      ? (content.metadata as Record<string, unknown>)
+      : undefined;
+  const handoff = parseContextHandoffDetailPayload(metadata?.handoff);
+  if (!handoff) return undefined;
+  return {
+    id: detail.itemId,
+    sequence: detail.createdSeq,
+    eventType: detail.type,
+    scope: "main",
+    text: typeof content.message === "string" ? content.message : "",
+    at: content.observedAt,
+    runAttemptId: detail.runId,
+    metadata: {
+      ...metadata,
+      handoff,
+    },
   };
 }
 
@@ -2018,12 +2071,13 @@ export const ActivityLogView = memo(function ActivityLogView(props: ActivityLogV
             props.conversationV2Projection ??
               buildConversationV2OnlyProjection(props.conversationV2, props.thread, {
                 userMessageLabels: props.userMessageLabels,
+                userMessageImMeta: props.userMessageImMeta,
                 showQueuedUserMessages: props.showQueuedUserMessages,
               }),
             props.thread,
           )
         : undefined,
-    [props.conversationV2, props.conversationV2Projection, props.thread?.createdAt, props.thread?.status, props.userMessageLabels, props.showQueuedUserMessages],
+    [props.conversationV2, props.conversationV2Projection, props.thread?.createdAt, props.thread?.status, props.userMessageLabels, props.userMessageImMeta, props.showQueuedUserMessages],
   );
   if (!projection?.sourceEventCount) {
     if (props.thread?.prompt && !isThreadStoppedForFinalSummary(props.thread.status)) {
@@ -2051,6 +2105,7 @@ export const ActivityLogView = memo(function ActivityLogView(props: ActivityLogV
     <ConversationV2ProjectionActivityLogView
       projection={projection}
       {...(props.thread && { thread: props.thread })}
+      {...(props.pendingContextHandoff && { pendingContextHandoff: props.pendingContextHandoff })}
       {...(props.agentDisplayNames && {
         agentDisplayNames: props.agentDisplayNames,
       })}
@@ -2113,6 +2168,7 @@ export const ActivityLogView = memo(function ActivityLogView(props: ActivityLogV
 function ConversationV2ProjectionActivityLogViewImpl({
   projection,
   thread,
+  pendingContextHandoff,
   onRestorePrompt,
   onLoadUserMessageEdit,
   onRewriteUserMessage,
@@ -2136,6 +2192,7 @@ function ConversationV2ProjectionActivityLogViewImpl({
 }: {
   projection: ThreadRunProjectionSnapshot;
   thread?: ThreadSummary;
+  pendingContextHandoff?: PendingContextHandoffSummary;
   agentDisplayNames?: RuntimeAgentDisplayNames;
   agentThemes?: RuntimeAgentThemes;
   onLoadProjectionDetail?: ProjectionDetailLoader;
@@ -2192,9 +2249,17 @@ function ConversationV2ProjectionActivityLogViewImpl({
     [agentDisplayNames, projection, resolvedThinkingDisplayMode, thread?.id, thread?.prompt, reconcileFeedEntries],
   );
   const showThreadPrompt = viewModel.showThreadPrompt;
+  const effectivePendingContextHandoff = pendingContextHandoff ?? thread?.pendingContextHandoff;
   const feedSections = useMemo(
-    () => reconcileFeedSections(buildThreadRunTurnFeedSections(viewModel.mainFeedEntries, projection)),
-    [projection, viewModel.mainFeedEntries, reconcileFeedSections],
+    () =>
+      reconcileFeedSections(
+        buildThreadRunTurnFeedSections(
+          viewModel.mainFeedEntries,
+          projection,
+          effectivePendingContextHandoff,
+        ),
+      ),
+    [projection, viewModel.mainFeedEntries, effectivePendingContextHandoff, reconcileFeedSections],
   );
   const [expandedTurns, setExpandedTurns] = useState<ReadonlySet<string>>(() => new Set());
   // A mid-turn attempt is rendered as several visible sections. Expansion belongs
@@ -2233,6 +2298,15 @@ function ConversationV2ProjectionActivityLogViewImpl({
     [codexLoginThread, projection.timeline, projection.thread.status, thread?.coreKind, thread?.status],
   );
   const allowUserMessageRewrite = supportsHistoryRewrite(thread?.coreKind);
+  const latestHandoffSeq = useMemo(() => {
+    let maxSeq = 0;
+    for (const item of projection.timeline) {
+      if (item.eventType === "context.handoff.completed" && typeof item.sequence === "number") {
+        maxSeq = Math.max(maxSeq, item.sequence);
+      }
+    }
+    return maxSeq;
+  }, [projection.timeline]);
   const forkStatus = thread?.status ?? projection.thread.status;
   const hideMessageActions =
     forkStatus === "running" || forkStatus === "queued" || Boolean(thread?.cancelling);
@@ -2359,6 +2433,9 @@ function ConversationV2ProjectionActivityLogViewImpl({
     }
     return itemId;
   }, [finalSummaryItemIds, viewModel.mainFeedEntries]);
+  // Antigravity ACP `session/fork` branches after completed assistant replies (1.5.28+ supports
+  // per-turn `_meta.jetbrains.air.fork.messageId`; user prompts are not valid fork targets).
+  const hideUserMessageFork = thread?.coreKind === "acp";
   // A completed turn can be followed immediately by another queued turn.
   // Auto-read observes final outputs independently from the meta row's layout policy.
   let readAloudCandidate: { id: string; text: string; runId: string } | undefined;
@@ -2527,12 +2604,14 @@ function ConversationV2ProjectionActivityLogViewImpl({
     ...(showMessageActions && onLoadUserMessageEdit && allowUserMessageRewrite && { onLoadUserMessageEdit }),
     ...(showMessageActions && onRewriteUserMessage && allowUserMessageRewrite && { onRewriteUserMessage }),
     ...(showMessageActions && onForkMessage && { onForkMessage }),
+    ...(hideUserMessageFork && { hideUserMessageFork }),
     ...(forkDisabledReason && { forkDisabledReason }),
     ...(onRetryFailedRequest && { onRetryFailedRequest }),
     ...(thread?.coreKind === "codex" && onSwitchCodexAccount && { onSwitchCodexAccount }),
     ...(onOpenChatGptSubscriptionAccounts && { onOpenChatGptSubscriptionAccounts }),
     retryTargets,
     allowUserMessageRewrite,
+    latestHandoffSeq,
     historyRevision: projection.historyRevision ?? 0,
     ...(paceTargetKey && { paceTargetKey }),
     ...(onLoadProjectionDetail && { onLoadProjectionDetail }),
@@ -2564,6 +2643,11 @@ function ConversationV2ProjectionActivityLogViewImpl({
           {...sharedSectionProps}
           stopping={Boolean(thread?.cancelling)}
         />
+      );
+    }
+    if (section.kind === "pending-handoff") {
+      return wrapRunLogFeedEntry(
+        <ContextHandoffDivider stage="pending" pending={section.pending} />,
       );
     }
     if (section.kind === "active-tail") {
@@ -2598,7 +2682,7 @@ function ConversationV2ProjectionActivityLogViewImpl({
                       {...(showMessageActions && onRestorePrompt && { onRestorePrompt })}
                       {...(showMessageActions && onLoadUserMessageEdit && { onLoadUserMessageEdit })}
                       {...(showMessageActions && onRewriteUserMessage && { onRewriteUserMessage })}
-                      {...(showMessageActions && onForkMessage && { onForkMessage })}
+                      {...(showMessageActions && onForkMessage && !hideUserMessageFork && { onForkMessage })}
                       {...(forkDisabledReason && { forkDisabledReason })}
                       allowUserMessageRewrite={allowUserMessageRewrite}
                       historyRevision={projection.historyRevision ?? 0}
@@ -2669,12 +2753,14 @@ type ProjectionFeedEntrySharedProps = {
   onLoadUserMessageEdit?: LoadUserMessageEditHandler;
   onRewriteUserMessage?: RewriteUserMessageHandler;
   onForkMessage?: ForkMessageHandler;
+  hideUserMessageFork?: boolean;
   forkDisabledReason?: string;
   onRetryFailedRequest?: RetryFailedRequestHandler;
   onSwitchCodexAccount?: () => void;
   onOpenChatGptSubscriptionAccounts?: (accountId?: string) => void;
   retryTargets?: Map<string, RequestFailureRetryTarget>;
   allowUserMessageRewrite?: boolean;
+  latestHandoffSeq?: number;
   historyRevision: number;
   agentDisplayNames?: RuntimeAgentDisplayNames;
   agentThemes?: RuntimeAgentThemes;
@@ -3085,12 +3171,14 @@ function ProjectionMainFeedEntryContent({
   onLoadUserMessageEdit,
   onRewriteUserMessage,
   onForkMessage,
+  hideUserMessageFork,
   forkDisabledReason,
   onRetryFailedRequest,
   onSwitchCodexAccount,
   onOpenChatGptSubscriptionAccounts,
   retryTargets,
   allowUserMessageRewrite,
+  latestHandoffSeq,
   historyRevision,
   agentDisplayNames,
   agentThemes,
@@ -3113,12 +3201,14 @@ function ProjectionMainFeedEntryContent({
   onLoadUserMessageEdit?: LoadUserMessageEditHandler;
   onRewriteUserMessage?: RewriteUserMessageHandler;
   onForkMessage?: ForkMessageHandler;
+  hideUserMessageFork?: boolean;
   forkDisabledReason?: string;
   onRetryFailedRequest?: RetryFailedRequestHandler;
   onSwitchCodexAccount?: () => void;
   onOpenChatGptSubscriptionAccounts?: (accountId?: string) => void;
   retryTargets?: Map<string, RequestFailureRetryTarget>;
   allowUserMessageRewrite?: boolean;
+  latestHandoffSeq?: number;
   historyRevision: number;
   agentDisplayNames?: RuntimeAgentDisplayNames;
   agentThemes?: RuntimeAgentThemes;
@@ -3146,6 +3236,7 @@ function ProjectionMainFeedEntryContent({
         {...(onLoadUserMessageEdit && { onLoadUserMessageEdit })}
         {...(onRewriteUserMessage && { onRewriteUserMessage })}
         {...(onForkMessage && { onForkMessage })}
+        {...(hideUserMessageFork && { hideUserMessageFork })}
         {...(forkDisabledReason && { forkDisabledReason })}
         {...(onRetryFailedRequest && { onRetryFailedRequest })}
         {...(onSwitchCodexAccount && { onSwitchCodexAccount })}
@@ -3154,6 +3245,7 @@ function ProjectionMainFeedEntryContent({
         })}
         {...(retryTargets && { retryTargets })}
         allowUserMessageRewrite={Boolean(allowUserMessageRewrite)}
+        {...(latestHandoffSeq !== undefined && { latestHandoffSeq })}
         historyRevision={historyRevision ?? 0}
         {...(onOpenImageGenerationTool && { onOpenImageGenerationTool })}
         {...(onOpenImageDisplayTool && { onOpenImageDisplayTool })}
@@ -5074,12 +5166,14 @@ function ProjectionTimelineEntry({
   onLoadUserMessageEdit,
   onRewriteUserMessage,
   onForkMessage,
+  hideUserMessageFork,
   forkDisabledReason,
   onRetryFailedRequest,
   onSwitchCodexAccount,
   onOpenChatGptSubscriptionAccounts,
   retryTargets,
   allowUserMessageRewrite = false,
+  latestHandoffSeq,
   historyRevision,
   compact = false,
   hideSubagentIdentity = false,
@@ -5100,12 +5194,14 @@ function ProjectionTimelineEntry({
   onLoadUserMessageEdit?: LoadUserMessageEditHandler;
   onRewriteUserMessage?: RewriteUserMessageHandler;
   onForkMessage?: ForkMessageHandler;
+  hideUserMessageFork?: boolean;
   forkDisabledReason?: string;
   onRetryFailedRequest?: RetryFailedRequestHandler;
   onSwitchCodexAccount?: () => void;
   onOpenChatGptSubscriptionAccounts?: (accountId?: string) => void;
   retryTargets?: Map<string, RequestFailureRetryTarget>;
   allowUserMessageRewrite?: boolean;
+  latestHandoffSeq?: number;
   historyRevision?: number;
   compact?: boolean;
   /** Hide role badges without skipping the shared `.run-log-feed-entry` spacing wrapper. */
@@ -5130,11 +5226,20 @@ function ProjectionTimelineEntry({
       return null;
     }
     const rewindTarget = readProjectionRewindTarget(item);
+    const predatesCrossHarnessHandoff =
+      Boolean(latestHandoffSeq && latestHandoffSeq > 0) &&
+      (typeof item.sequence !== "number" || item.sequence <= latestHandoffSeq!);
+    const messageAllowsRewrite = Boolean(allowUserMessageRewrite && !predatesCrossHarnessHandoff);
     return wrapRunLogFeedEntry(
       <UserPromptBlock
         text={item.text}
         deliveryFailed={item.metadata?.conversationV2Status === "failed"}
         originLabel={typeof item.metadata?.userMessageLabel === "string" ? item.metadata.userMessageLabel : undefined}
+        imMeta={
+          item.metadata?.userMessageImMeta && typeof item.metadata.userMessageImMeta === "object"
+            ? (item.metadata.userMessageImMeta as MoriAssistantImMessageMeta)
+            : undefined
+        }
         {...(isConversationMessageOrigin(item.metadata?.messageOrigin)
           ? { origin: item.metadata.messageOrigin }
           : {})}
@@ -5144,12 +5249,12 @@ function ProjectionTimelineEntry({
         anchorId={item.id}
         {...(item.at ? { createdAt: item.at } : {})}
         {...(rewindTarget && { rewindTarget })}
-        {...(onRestorePrompt && { onRestorePrompt })}
-        {...(onLoadUserMessageEdit && { onLoadUserMessageEdit })}
-        {...(onRewriteUserMessage && { onRewriteUserMessage })}
-        {...(onForkMessage && { onForkMessage })}
+        {...(onRestorePrompt && messageAllowsRewrite && { onRestorePrompt })}
+        {...(onLoadUserMessageEdit && messageAllowsRewrite && { onLoadUserMessageEdit })}
+        {...(onRewriteUserMessage && messageAllowsRewrite && { onRewriteUserMessage })}
+        {...(onForkMessage && !hideUserMessageFork && { onForkMessage })}
         {...(forkDisabledReason && { forkDisabledReason })}
-        allowUserMessageRewrite={allowUserMessageRewrite}
+        allowUserMessageRewrite={messageAllowsRewrite}
         historyRevision={historyRevision ?? 0}
       />,
     );
@@ -5184,7 +5289,9 @@ function ProjectionTimelineEntry({
         : undefined;
   const usageLimitReached =
     failureMessage !== undefined &&
-    (/\byou['’]ve hit your usage limit\b/iu.test(failureMessage) ||
+    (/\byou['’]ve hit your usage limit\b|usage_limit_reached|resource_exhausted|quota\s*(?:is\s*)?(?:exhausted|reached)|exceeded.*quota|额度.*(?:耗尽|用完|上限)/iu.test(
+      failureMessage,
+    ) ||
       (block.kind === "api-error" && block.code === "usage_limit_reached"));
   const subscriptionUsagePaused =
     block.kind === "api-error" &&
@@ -5282,6 +5389,12 @@ function ProjectionTimelineEntry({
         {...(block.streaming !== undefined && { streaming: block.streaming })}
       />,
       { compact, tight: true },
+    );
+  }
+  if (block.kind === "context-handoff") {
+    return wrapRunLogFeedEntry(
+      <ContextHandoffDivider stage={block.stage} handoff={block.handoff} />,
+      { compact },
     );
   }
   if (block.kind === "phase") {
@@ -5531,6 +5644,9 @@ function DetailBlock({
 }) {
   const omitSubagent = shouldOmitSubagentIdentity(block, hideSubagentIdentity);
 
+  if (block.kind === "context-handoff") {
+    return <ContextHandoffDivider stage={block.stage} handoff={block.handoff} />;
+  }
   if (block.kind === "phase") {
     return (
       <PhaseBlock
@@ -5720,6 +5836,126 @@ function DetailBlock({
       {...(requestSpan && { requestSpan })}
       compact
     />
+  );
+}
+
+function formatHandoffEndpointFullLabel(endpoint: ContextHandoffEndpoint): string {
+  const base = coreDisplayName(endpoint.coreKind, endpoint.acpAgentId);
+  return endpoint.accountLabel ? `${base} (${endpoint.accountLabel})` : base;
+}
+
+function ContextHandoffDivider(
+  props:
+    | { stage: "pending"; pending: PendingContextHandoffSummary }
+    | { stage: "completed" | "failed"; handoff: ContextHandoffDetailPayload },
+) {
+  const { stage } = props;
+  const from = stage === "pending" ? props.pending.from : props.handoff.from;
+  const to = stage === "pending" ? props.pending.to : props.handoff.to;
+  const [expanded, setExpanded] = useState(stage === "failed");
+  const fromIcon = coreIconSrc(from.coreKind, from.acpAgentId);
+  const toIcon = coreIconSrc(to.coreKind, to.acpAgentId);
+  const fromFullLabel = formatHandoffEndpointFullLabel(from);
+  const toFullLabel = formatHandoffEndpointFullLabel(to);
+  const deliveryLabel =
+    stage !== "pending"
+      ? props.handoff.deliveryMode === "codex_inject_items"
+        ? i18n.t("handoff.deliveryNative")
+        : i18n.t("handoff.deliveryInline")
+      : undefined;
+
+  let midText: string;
+  let suffixText: string;
+  if (stage === "pending") {
+    midText = i18n.t("handoff.pendingMid");
+    const isAntigravityAccountSwitch =
+      from.coreKind === "acp" &&
+      from.acpAgentId === "antigravity" &&
+      to.coreKind === "acp" &&
+      to.acpAgentId === "antigravity";
+    const isCodexToApiProvider =
+      from.coreKind === "codex" &&
+      to.coreKind === "codex" &&
+      to.codexAuthMode === "api";
+    const isCodexApiToLogin =
+      from.coreKind === "codex" &&
+      to.coreKind === "codex" &&
+      from.codexAuthMode === "api" &&
+      to.codexAuthMode === "login";
+    suffixText = isAntigravityAccountSwitch
+      ? i18n.t("handoff.pendingSuffixNewAccount")
+      : isCodexToApiProvider
+        ? i18n.t("handoff.pendingSuffixNewProvider")
+        : isCodexApiToLogin
+          ? i18n.t("handoff.pendingSuffixChatGptAccount")
+          : i18n.t("handoff.pendingSuffix");
+  } else {
+    midText = stage === "failed" ? i18n.t("handoff.failedTo") : i18n.t("handoff.takenOver");
+    suffixText = stage === "failed" ? i18n.t("handoff.failedSuffix") : i18n.t("handoff.takenOverSuffix");
+  }
+
+  const pillContent = (
+    <>
+      <span className="context-handoff-endpoint" title={fromFullLabel}>
+        <img className="context-handoff-icon" src={fromIcon} alt={fromFullLabel} />
+      </span>
+      <span className="context-handoff-verb">{midText}</span>
+      <span className="context-handoff-endpoint" title={toFullLabel}>
+        <img className="context-handoff-icon" src={toIcon} alt={toFullLabel} />
+      </span>
+      {suffixText ? <span className="context-handoff-verb">{suffixText}</span> : null}
+    </>
+  );
+
+  return (
+    <div
+      className={[
+        "context-handoff-divider",
+        stage === "failed" ? "context-handoff-divider--failed" : "",
+      ]
+        .filter(Boolean)
+        .join(" ")}
+      role="status"
+      aria-live="polite"
+    >
+      <div className="context-handoff-divider-row">
+        <span className="context-handoff-divider-line" aria-hidden="true" />
+        {stage === "pending" ? (
+          <div className="context-handoff-pill context-handoff-pill--static">{pillContent}</div>
+        ) : (
+          <button
+            type="button"
+            className="context-handoff-pill"
+            aria-expanded={expanded}
+            onClick={() => setExpanded((prev) => !prev)}
+          >
+            {pillContent}
+          </button>
+        )}
+        <span className="context-handoff-divider-line" aria-hidden="true" />
+      </div>
+      {stage !== "pending" && expanded ? (
+        <div className="context-handoff-details">
+          {stage === "failed" && props.handoff.reason ? (
+            <div className="context-handoff-detail-error">{props.handoff.reason}</div>
+          ) : (
+            <>
+              <div className="context-handoff-detail-line">
+                {i18n.t("handoff.detailCounts", {
+                  selected: props.handoff.selectedCount,
+                  count: props.handoff.selectedCount,
+                  tokens: formatTokenCount(props.handoff.estimatedTokens),
+                  omitted: props.handoff.omittedCount,
+                })}
+                {" · "}
+                {deliveryLabel}
+              </div>
+              <div className="context-handoff-detail-note">{i18n.t("handoff.detailLimits")}</div>
+            </>
+          )}
+        </div>
+      ) : null}
+    </div>
   );
 }
 
@@ -6556,6 +6792,7 @@ function UserPromptBlock({
   originLabel,
   images = [],
   imageContextKey,
+  imMeta,
   className,
   anchorId,
   createdAt,
@@ -6574,6 +6811,7 @@ function UserPromptBlock({
   originLabel?: string | undefined;
   images?: readonly PromptImagePreview[];
   imageContextKey?: string | undefined;
+  imMeta?: MoriAssistantImMessageMeta | undefined;
   className?: string;
   anchorId?: string;
   createdAt?: string;
@@ -6589,7 +6827,12 @@ function UserPromptBlock({
   const asyncQuestionReplies = useMemo(() => parseCodexAsyncQuestionReplyText(text), [text]);
   const approvalFeedback = useMemo(() => parseApprovalFeedback(text), [text]);
   const multiAgentsTask = useMemo(() => parseMultiAgentsTaskPrompt(text), [text]);
-  const copyText = approvalFeedback?.feedback ?? (asyncQuestionReplies ? formatCodexAsyncQuestionReplySummary(asyncQuestionReplies) : text);
+  const multiAgentsHostNotification = useMemo(() => parseMultiAgentsHostNotification(text), [text]);
+  const imInboundDisplay = useMemo(() => resolveImInboundMessageDisplay(text, imMeta), [text, imMeta]);
+  const copyText =
+    imInboundDisplay?.body ??
+    approvalFeedback?.feedback ??
+    (asyncQuestionReplies ? formatCodexAsyncQuestionReplySummary(asyncQuestionReplies) : text);
   const bodyRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const editRequestRef = useRef(0);
@@ -6842,7 +7085,7 @@ function UserPromptBlock({
       className={["run-log-user-prompt", className].filter(Boolean).join(" ")}
       {...(anchorId && { "data-user-message-anchor-id": anchorId })}
     >
-      {origin || originLabel ? (
+      {!imInboundDisplay && (origin || originLabel) ? (
         <span className="run-log-user-prompt-origin">
           {origin ? <Clock3 size={12} aria-hidden /> : null}
           {originLabel ?? i18n.t("scheduling.messageOrigin")}
@@ -6966,6 +7209,42 @@ function UserPromptBlock({
         </div>
       ) : multiAgentsTask ? (
         <MultiAgentsTaskPromptCard key={text} task={multiAgentsTask} prompt={text} />
+      ) : multiAgentsHostNotification ? (
+        <MultiAgentsHostNotificationCard
+          key={text}
+          notification={multiAgentsHostNotification}
+          prompt={text}
+        />
+      ) : imInboundDisplay ? (
+        (() => {
+          const strippedStatus = originLabel
+            ?.replace(/^来自飞书(?:\s*·\s*)?/, "")
+            .trim();
+          return (
+            <FeishuInboundMessageCard
+              display={imInboundDisplay}
+              {...(strippedStatus ? { statusLabel: strippedStatus } : {})}
+              {...(images.length > 0
+                ? {
+                    imagesSlot: (
+                      <div className="run-log-user-prompt-images">
+                        {images.map((image, index) => (
+                          <UserPromptImage
+                            key={image.id}
+                            image={image}
+                            index={index}
+                            contextKey={imageContextKey}
+                            onOpen={(loaded, alt, label) => setLightboxImage({ image: loaded, alt, label })}
+                          />
+                        ))}
+                      </div>
+                    ),
+                  }
+                : {})}
+              renderBody={(body) => <MarkdownContent text={body} userPrompt />}
+            />
+          );
+        })()
       ) : (
         <div className={contentClassName}>
           <div className="run-log-user-prompt-bubble">
@@ -8500,7 +8779,9 @@ function RunLogNarrative({
   const showFinalMessageMeta = showMessageMeta && hasBody && !streaming;
   const messageId = item?.metadata?.conversationV2MessageId;
   const forkAction: MessageForkAction | undefined =
-    onForkMessage && typeof messageId === "string" && item?.scope !== "agent"
+    onForkMessage &&
+    typeof messageId === "string" &&
+    item?.scope !== "agent"
       ? {
           activityLineId: messageId,
           expectedHistoryRevision: historyRevision,

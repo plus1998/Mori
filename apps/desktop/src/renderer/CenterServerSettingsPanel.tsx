@@ -5,7 +5,9 @@ import {
   CloudUpload,
   KeyRound,
   Loader2,
-  Link2,
+  Ellipsis,
+  PanelsTopLeft,
+  Cloud,
   LogIn,
   Plus,
   QrCode,
@@ -53,11 +55,14 @@ import {
   resolveSupabaseProjectUrl,
 } from "../shared/center-server";
 import { i18n } from "./i18n";
+import { ConnectionCard } from "./ConnectionCard";
+import { TailscalePanel } from "./TailscalePanel";
 import { SupabaseDeploymentPanel } from "./SupabaseDeploymentPanel";
 import { SupabaseSelfHostDeploymentPanel } from "./SupabaseSelfHostDeploymentPanel";
 import type { SshBookmarkView } from "../shared/ssh-bookmarks";
 import type { SupabaseDeploymentConnection } from "../shared/supabase-deployment";
 import "./runtime-settings.css";
+import "./connection-settings.css";
 
 interface CenterServerSettingsPanelProps {
   snapshot: CenterServerSettingsSnapshot;
@@ -165,6 +170,7 @@ export function CenterServerSettingsPanel({
   const [syncStatus, setSyncStatus] = useState<CenterServerSyncStatusSnapshot>();
   const [syncStatusLoading, setSyncStatusLoading] = useState(false);
   const [activeTab, setActiveTab] = useState<CenterPanelTab>("sync");
+  const cloudMenu = useRef<HTMLDivElement>(null);
   const [sectionTab, setSectionTab] = useState<CenterSectionTab>("connection");
   const onListBindingsRef = useRef(onListBindings);
   const onListPresenceRef = useRef(onListPresence);
@@ -850,104 +856,39 @@ export function CenterServerSettingsPanel({
   return (
     <div className="cs">
       {ecoConnectDialog}
-      <header className="cs-head">
-        <h1 className="cs-title">{t("settings.center.title")}</h1>
-        <p className="cs-desc">{t("settings.center.description")}</p>
+      <header className="cs-head cs-connections-head">
+        <h1 className="cs-title">
+          {t(sectionTab === "connection" ? "settings.center.title" : "settings.center.deployProject")}
+        </h1>
+        <button
+          type="button"
+          className="cs-channel-action"
+          onClick={() => setSectionTab(sectionTab === "connection" ? "deployment" : "connection")}
+        >
+          {sectionTab === "connection" ? <CloudUpload size={15} /> : <ChevronLeft size={15} />}
+          {t(sectionTab === "connection" ? "settings.center.deployProject" : "settings.center.backToConnections")}
+        </button>
+        {sectionTab === "connection" && <p className="cs-desc">{t("settings.center.description")}</p>}
       </header>
 
-      <div
-        className="cs-tabs cs-section-tabs"
-        role="tablist"
-        aria-label={t("settings.center.sections.label")}
-        onKeyDown={(event) => {
-          let next: CenterSectionTab;
-          if (event.key === "Home") next = "connection";
-          else if (event.key === "End") next = "deployment";
-          else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
-            next = sectionTab === "connection" ? "deployment" : "connection";
-          } else return;
-          event.preventDefault();
-          setSectionTab(next);
-          event.currentTarget.querySelector<HTMLButtonElement>(`#cs-section-tab-${next}`)?.focus();
-        }}
-      >
-        <button
-          type="button"
-          id="cs-section-tab-connection"
-          role="tab"
-          aria-selected={sectionTab === "connection"}
-          aria-controls="cs-section-panel-connection"
-          tabIndex={sectionTab === "connection" ? 0 : -1}
-          className={sectionTab === "connection" ? "cs-tab is-active" : "cs-tab"}
-          onClick={() => setSectionTab("connection")}
-        >
-          <Link2 size={14} aria-hidden />
-          {t("settings.center.section.connection")}
-        </button>
-        <button
-          type="button"
-          id="cs-section-tab-deployment"
-          role="tab"
-          aria-selected={sectionTab === "deployment"}
-          aria-controls="cs-section-panel-deployment"
-          tabIndex={sectionTab === "deployment" ? 0 : -1}
-          className={sectionTab === "deployment" ? "cs-tab is-active" : "cs-tab"}
-          onClick={() => setSectionTab("deployment")}
-        >
-          <CloudUpload size={14} aria-hidden />
-          {t("settings.center.section.deployment")}
-        </button>
-      </div>
-
-      <div
-        className="cs-section-panel"
-        role="tabpanel"
-        id="cs-section-panel-connection"
-        aria-labelledby="cs-section-tab-connection"
-        hidden={sectionTab !== "connection"}
-      >
+      <div className="cs-section-panel" id="cs-section-panel-connection" hidden={sectionTab !== "connection"}>
         {error ? <p className="cs-error">{error}</p> : null}
 
-        {!registered ? (
-          <div className="cs-empty">
-            <p className="cs-empty-text">{t("settings.center.empty")}</p>
-            <button type="button" className="cs-btn" disabled={actionBusy} onClick={openSetup}>
-              <Plus size={15} strokeWidth={1.75} />
-              {t("settings.center.add")}
-            </button>
-          </div>
-        ) : (
-          <div className="cs-card">
-            <div className="cs-card-row">
-              <div className="cs-service">
-                <span className={`cs-dot cs-dot--${statusDotKind(snapshot.status)}`} aria-hidden />
-                <div className="cs-service-copy">
-                  <span className="cs-service-name">{deviceLabel}</span>
-                  <span className="cs-service-url">{serverUrl}</span>
-                  <StatusMeta status={snapshot.status} needsReauth={needsReauth} />
-                </div>
-              </div>
-              <div className="cs-card-tools">
-                {needsReauth ? (
-                  <button
-                    type="button"
-                    className="cs-icon-btn is-warn"
-                    onClick={openReauth}
-                    aria-label={t("settings.center.relogin")}
-                    title={t("settings.center.relogin")}
-                    disabled={actionBusy}
-                  >
-                    <LogIn size={16} strokeWidth={1.75} />
-                  </button>
-                ) : null}
-                <button
-                  type="button"
-                  className="cs-icon-btn"
-                  onClick={openServerEditor}
-                  aria-label={t("settings.center.configure")}
-                  disabled={actionBusy}
-                >
-                  <Settings2 size={16} strokeWidth={1.75} />
+        <div className="cs-channels">
+          {typeof window !== "undefined" && window.eco?.tailscaleControl && (
+            <TailscalePanel control={window.eco.tailscaleControl} />
+          )}
+          <ConnectionCard
+            name="Supabase"
+            description={t("settings.center.cloudDetail")}
+            status={!registered ? t("settings.center.empty") : needsReauth
+              ? t("settings.center.sessionExpired") : connectionStatusLabel(snapshot.status.state)}
+            tone={registered ? statusDotKind(snapshot.status) : "offline"}
+            controls={registered && (
+              <>
+                <button type="button" className="cs-icon-btn cs-cloud-options" popoverTarget="cs-cloud-menu"
+                  aria-label={t("settings.center.manageCloud")} title={t("settings.center.manageCloud")}>
+                  <Ellipsis size={17} />
                 </button>
                 <Switch
                   title={form.enabled ? t("common.enabled") : t("common.disabled")}
@@ -956,28 +897,48 @@ export function CenterServerSettingsPanel({
                   onCheckedChange={(checked) => void handleToggle(checked)}
                   aria-label={form.enabled ? t("common.enabled") : t("common.disabled")}
                 />
+              </>
+            )}
+            action={!registered ? (
+              <button type="button" className="cs-channel-action" disabled={actionBusy} onClick={openSetup}>
+                <Plus size={15} />{t("settings.center.add")}
+              </button>
+            ) : needsReauth ? (
+              <button type="button" className="cs-channel-action" onClick={openReauth} disabled={actionBusy}>
+                <LogIn size={15} />{t("settings.center.relogin")}
+              </button>
+            ) : isLive ? (
+              <button type="button" className="cs-channel-action" disabled={actionBusy || pairingBusy}
+                onClick={() => void openPairingSheet()}>
+                <QrCode size={15} />{t("settings.center.pairPhone")}
+              </button>
+            ) : null}
+          >
+            {registered && (
+              <div popover="auto" ref={cloudMenu} id="cs-cloud-menu" className="cs-cloud-menu">
+                <div className="cs-cloud-info">
+                  <strong>{deviceLabel}</strong>
+                  <span>{serverUrl}</span>
+                  {isLive && snapshot.status.connectedAt && (
+                    <span>{connectionStatusLabel("connected")} · {formatLocalTime(snapshot.status.connectedAt)}</span>
+                  )}
+                </div>
+                <button type="button" className="cs-text-action" disabled={actionBusy}
+                  onClick={() => { cloudMenu.current?.hidePopover(); openServerEditor(); }}>
+                  <Settings2 size={15} />{t("settings.center.configure")}
+                </button>
+                <button type="button" className="cs-text-action is-muted" disabled={actionBusy}
+                  onClick={() => { cloudMenu.current?.hidePopover(); void handleRemoveConnection(); }}>
+                  <Trash2 size={15} />{t("settings.center.delete")}
+                </button>
               </div>
-            </div>
-          </div>
-        )}
-
-        {registered ? (
-          <section className="cs-block cs-block--after-card">
-            <button
-              type="button"
-              className="cs-text-action is-muted"
-              disabled={actionBusy}
-              onClick={() => void handleRemoveConnection()}
-            >
-              <Trash2 size={14} strokeWidth={1.75} />
-              {t("settings.center.delete")}
-            </button>
-          </section>
-        ) : null}
+            )}
+          </ConnectionCard>
+        </div>
 
         {registered && isLive ? (
           <div
-            className="models-settings-tabs cs-panel-tabs"
+            className="cs-cloud-tabs"
             role="tablist"
             aria-label={t("settings.center.tabs.label")}
           >
@@ -987,9 +948,9 @@ export function CenterServerSettingsPanel({
                 type="button"
                 role="tab"
                 aria-selected={activeTab === tab.id}
-                className={activeTab === tab.id ? "models-settings-tab active" : "models-settings-tab"}
                 onClick={() => setActiveTab(tab.id)}
               >
+                {tab.id === "sync" ? <Cloud size={15} /> : tab.id === "devices" ? <Smartphone size={15} /> : <PanelsTopLeft size={15} />}
                 {tab.label}
               </button>
             ))}
@@ -997,11 +958,11 @@ export function CenterServerSettingsPanel({
         ) : null}
 
         {registered && isLive && activeTab === "sync" ? (
-          <div className="cs-tab-panel" role="tabpanel">
+          <div className="cs-tab-panel cs-sync-overview" role="tabpanel">
             <section className="cs-block cs-block--tab-first">
-              <h2 className="cs-block-label">{t("settings.center.vault.unlockTitle")}</h2>
-              <div className="cs-card cs-vault-card">
+              <div className="cs-vault-card">
                 <div className="cs-vault-status-row">
+                  <h2 className="cs-block-label"><KeyRound size={16} />{t("settings.center.vault.unlockTitle")}</h2>
                   <div className="cs-vault-status-copy">
                     <span className="cs-vault-status-title">
                       <span
@@ -1084,7 +1045,7 @@ export function CenterServerSettingsPanel({
 
             <section className="cs-block">
               <div className="cs-block-head">
-                <h2 className="cs-block-label">{t("settings.center.syncStatus.title")}</h2>
+                <h2 className="cs-block-label"><RefreshCw size={15} />{t("settings.center.syncStatus.title")}</h2>
                 <button
                   type="button"
                   className="cs-text-action is-muted"
@@ -1237,9 +1198,7 @@ export function CenterServerSettingsPanel({
 
       <div
         className="cs-section-panel"
-        role="tabpanel"
         id="cs-section-panel-deployment"
-        aria-labelledby="cs-section-tab-deployment"
         hidden={sectionTab !== "deployment"}
       >
         <SupabaseDeploymentPanel
@@ -1870,20 +1829,7 @@ function ArtifactsSettingsPanel({
   );
 }
 
-function StatusMeta({ status, needsReauth }: { status: CenterServerConnectionStatus; needsReauth: boolean }) {
-  const { t } = useTranslation();
-  if (needsReauth) {
-    return <span className="cs-service-status is-warn">{t("settings.center.sessionExpired")}</span>;
-  }
-  return (
-    <span className={`cs-service-status is-${status.state}`}>
-      {connectionStatusLabel(status.state)}
-      {status.state === "connected" && status.connectedAt ? ` · ${formatLocalTime(status.connectedAt)}` : ""}
-    </span>
-  );
-}
-
-function statusDotKind(status: CenterServerConnectionStatus): string {
+function statusDotKind(status: CenterServerConnectionStatus) {
   if (status.state === "connected") {
     return "online";
   }

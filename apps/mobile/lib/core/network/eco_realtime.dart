@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../models/eco_types.dart';
+import 'remote_control.dart';
 
 int ecoRealtimeReconnectDelayMs(int baseDelayMs, int attempt) =>
     (baseDelayMs * (1 << attempt.clamp(0, 5))).clamp(0, 60000);
@@ -154,4 +155,38 @@ Map<String, dynamic> buildEcoInvokeRequest({
       'deadlineMs': deadlineMs,
     },
   };
+}
+
+class RealtimeRpcTransport implements RemoteRpcTransport {
+  RealtimeRpcTransport(this.channel, this.retire);
+  final RealtimeChannel channel;
+  final void Function(RealtimeChannel) retire;
+
+  @override
+  bool get connected => channel.canPush;
+
+  @override
+  void close() => retire(channel);
+
+  @override
+  Future<void> send(Map<String, dynamic> message) async {
+    // Supabase falls back to HTTP Broadcast when canPush is false, but an RPC
+    // response can only return through the subscribed Realtime channel.
+    if (!connected) {
+      throw EcoCenterException.app(EcoCenterErrorKind.websocketDisconnected);
+    }
+    final envelope = wrapEcoRpcForBroadcast(message);
+    final result = await sendEcoRealtimeBroadcast(
+      channel,
+      event: EcoRealtimeTopics.broadcastEvent,
+      payload: envelope,
+    );
+    if (result != ChannelResponse.ok) {
+      throw EcoCenterException(
+        'eco_center.${EcoCenterErrorKind.websocketDisconnected.name}',
+        kind: EcoCenterErrorKind.websocketDisconnected,
+        nativeMessage: 'Realtime broadcast failed ($result).',
+      );
+    }
+  }
 }

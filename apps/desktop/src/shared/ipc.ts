@@ -28,7 +28,12 @@ import type {
   TtsSettingsSnapshot,
 } from "./tts";
 
-export type AccountBrowserProvider = "codex" | "claude" | "cursor" | "antigravity";
+const ACCOUNT_BROWSER_PROVIDERS = ["codex", "claude", "cursor", "antigravity", "chatgpt-subscription"] as const;
+export type AccountBrowserProvider = typeof ACCOUNT_BROWSER_PROVIDERS[number];
+
+export function isAccountBrowserProvider(value: unknown): value is AccountBrowserProvider {
+  return ACCOUNT_BROWSER_PROVIDERS.some(provider => provider === value);
+}
 
 export const IPC_CHANNELS = {
   imageLibraryList: "image-library:list",
@@ -141,8 +146,11 @@ export const IPC_CHANNELS = {
   antigravityQuotaQuery: "antigravity:quota-query",
   antigravityQuotaChanged: "antigravity:quota-changed",
   antigravityAccountSave: "antigravity:account-save",
+  antigravityAccountDetails: "antigravity:account-details",
   antigravityAccountDelete: "antigravity:account-delete",
   antigravityOpenWeb: "antigravity:open-web",
+  antigravityRefreshWebSession: "antigravity:refresh-web-session",
+  antigravityWebSessionChanged: "antigravity:web-session-changed",
   antigravityClearWeb: "antigravity:clear-web",
   antigravityLoginStart: "antigravity:login-start",
   antigravityLoginStatus: "antigravity:login-status",
@@ -170,6 +178,7 @@ export const IPC_CHANNELS = {
   chatGptSubscriptionAccountCreate: "chatgpt-subscription:account-create",
   chatGptSubscriptionAccountDelete: "chatgpt-subscription:account-delete",
   chatGptSubscriptionAccountLogin: "chatgpt-subscription:account-login",
+  chatGptSubscriptionAccountCancelLogin: "chatgpt-subscription:account-cancel-login",
   chatGptSubscriptionAccountAuthorizationUrl: "chatgpt-subscription:account-authorization-url",
   chatGptSubscriptionAccountSetEnabled: "chatgpt-subscription:account-set-enabled",
   chatGptSubscriptionAccountResetAvailability: "chatgpt-subscription:account-reset-availability",
@@ -230,6 +239,7 @@ export const IPC_CHANNELS = {
   subagentOrchestrationDelete: "subagent-orchestration:delete",
   threadStart: "thread:start",
   threadUpdateRuntimeConfig: "thread:update-runtime-config",
+  threadSwitchHarness: "thread:switch-harness",
   composerReferencesSearch: "composer-references:search",
   threadList: "thread:list",
   threadListInitial: "thread:list-initial",
@@ -335,6 +345,8 @@ export const IPC_CHANNELS = {
   mcpServerSave: "mcp-server:save",
   mcpServerDelete: "mcp-server:delete",
   mcpServerCheck: "mcp-server:check",
+  mcpServerCheckCancel: "mcp-server:check-cancel",
+  mcpServerCheckProgress: "mcp-server:check-progress",
   skillsList: "skills:list",
   skillsLinkAgents: "skills:link-agents",
   skillsUninstall: "skills:uninstall",
@@ -357,6 +369,7 @@ export const IPC_CHANNELS = {
   integratedWebSearchSettingsGet: "integrated-web-search-settings:get",
   integratedWebSearchSettingsSave: "integrated-web-search-settings:save",
   integratedWebSearchTest: "integrated-web-search:test",
+  tailscaleControl: "tailscale:control",
   centerServerSettingsGet: "center-server-settings:get",
   supabaseDeploymentGet: "supabase-deployment:get",
   supabaseSelfHostContext: "supabase-deployment:self-host-context",
@@ -443,10 +456,26 @@ export const IPC_CHANNELS = {
   storageGetCleanupProgress: "storage:get-cleanup-progress",
   browserSettingsGet: "browser-settings:get",
   browserSettingsSave: "browser-settings:save",
+  cloakBrowserGetStatus: "cloakbrowser:get-status",
+  cloakBrowserStatusChanged: "cloakbrowser:status-changed",
+  cloakBrowserInstall: "cloakbrowser:install",
+  cloakBrowserCancelInstall: "cloakbrowser:cancel-install",
+  cloakBrowserUninstall: "cloakbrowser:uninstall",
+  cloakBrowserSetGlobalLicenseKey: "cloakbrowser:set-global-license-key",
+  cloakBrowserSetCustomBinaryPath: "cloakbrowser:set-custom-binary-path",
+  accountWebBrowserGetPreferences: "account-web-browser:get-preferences",
+  accountWebBrowserSetPreference: "account-web-browser:set-preference",
+  accountWebBrowserSetAccountLicenseKey: "account-web-browser:set-account-license-key",
   computerUseSettingsGet: "computer-use-settings:get",
   computerUseSettingsSave: "computer-use-settings:save",
   computerUseDoctor: "computer-use:doctor",
   computerUsePermissionStatus: "computer-use:permission-status",
+  computerUseCuaStatus: "computer-use:cua-status",
+  computerUseCuaDownload: "computer-use:cua-download",
+  computerUseCuaDownloadProgress: "computer-use:cua-download-progress",
+  computerUseCuaReveal: "computer-use:cua-reveal",
+  computerUseCuaDragStart: "computer-use:cua-drag-start",
+  computerUseCuaFloatingOpen: "computer-use:cua-floating-open",
   webChatListGet: "web-chat-list:get",
   webChatListSave: "web-chat-list:save",
   sshBookmarksGet: "ssh-bookmarks:get",
@@ -572,25 +601,50 @@ export type {
 
 export { parseEcoConnectDeepLink } from "./center-server";
 
+export interface AntigravityAccountProfileFields {
+  email: boolean;
+  password: boolean;
+  twoFactorSecret: boolean;
+}
+
 export interface AntigravityAccountInput {
   id?: string;
   name: string;
   proxyMode: import("./openai-account").OpenAIAccountProxyMode;
   proxyUrl?: string;
+  email?: string;
+  password?: string;
+  twoFactorSecret?: string;
 }
 
-export interface AntigravityAccount extends AntigravityAccountInput {
+export interface AntigravityAccount {
   id: string;
+  name: string;
+  proxyMode: import("./openai-account").OpenAIAccountProxyMode;
+  proxyUrl?: string;
+  email?: string;
+  hasProfileData?: boolean;
+  profileFields?: AntigravityAccountProfileFields;
   connected: boolean;
   loginGeneration?: string;
   quota?: AntigravityAccountQuota;
+}
+
+export interface AntigravityAccountDetails {
+  id: string;
+  name: string;
+  proxyMode: import("./openai-account").OpenAIAccountProxyMode;
+  proxyUrl?: string;
+  email?: string;
+  password?: string;
+  twoFactorSecret?: string;
 }
 
 export interface AntigravityAccountView extends AntigravityAccount {
   webHasSession: boolean;
 }
 
-export type AntigravityLoginMode = "browser" | "code" | "refresh-token";
+export type AntigravityLoginMode = "cloakbrowser" | "code" | "refresh-token";
 
 export type AntigravityLoginStatus =
   | { state: "idle" | "connected" | "cancelled" }
@@ -736,6 +790,8 @@ export {
   isThreadPlanLiveEvent,
 } from "./event-center";
 export type {
+  McpServerCheckPhase,
+  McpServerCheckProgress,
   McpServerCheckResult,
   McpServerConfigInput,
   McpServerConfigView,
@@ -874,8 +930,8 @@ export type ImageViewReadResult =
       code: ImageViewReadFailureCode;
     };
 
-/** ASR upstream protocol: Qwen-style chat completions vs OpenAI audio transcriptions. */
-export type AsrApiMode = "chat_completions" | "audio_transcriptions";
+/** ASR upstream protocol: Qwen-style chat completions, OpenAI audio transcriptions, or Doubao Voice. */
+export type AsrApiMode = "chat_completions" | "audio_transcriptions" | "doubao";
 
 export interface AsrSettingsSnapshot {
   endpoint: string;
@@ -1057,7 +1113,15 @@ export interface WorkspaceDeletePathRequest {
   path: string;
 }
 
-export type WorkspaceFileKind = "text" | "image" | "audio" | "video" | "pdf" | "spreadsheet" | "unsupported";
+export type WorkspaceFileKind =
+  | "text"
+  | "image"
+  | "audio"
+  | "video"
+  | "pdf"
+  | "spreadsheet"
+  | "docx"
+  | "unsupported";
 
 export interface WorkspaceFileReadResult {
   path: string;
@@ -1722,6 +1786,21 @@ export type {
   BrowserSetVisibleRequest,
   BrowserViewState,
 } from "./browser";
+export type {
+  AccountWebBrowserEngine,
+  AccountWebBrowserPreference,
+  AccountWebBrowserPreferencesMap,
+  CloakBrowserActiveWindow,
+  CloakBrowserInstallPhase,
+  CloakBrowserInstallProgress,
+  CloakBrowserStatus,
+} from "./cloakbrowser";
+export {
+  ACCOUNT_WEB_BROWSER_ENGINES,
+  accountWebBrowserPreferenceKey,
+  isAccountWebBrowserEngine,
+  maskLicenseKey,
+} from "./cloakbrowser";
 export type { BrowserAgentPresenceEvent } from "./browser-agent-presence";
 export { BROWSER_AGENT_PRESENCE_IDLE_MS } from "./browser-agent-presence";
 export type {
@@ -2334,6 +2413,8 @@ export interface ThreadSummary {
   externalSessionId?: string;
   /** Per-thread orchestration, subagent switches, and session mode (snapshotted at start). */
   runtimeConfig?: ThreadRuntimeConfig;
+  /** Set when the user switched Harness/account on an existing thread and the next turn will hand off context. */
+  pendingContextHandoff?: import("./thread-context-handoff").PendingContextHandoffSummary;
   /**
    * When true, queued follow-ups are not auto-drained / mid-turn steered until the user resumes.
    * Set by the user or automatically when the thread enters failed/blocked.
@@ -2442,6 +2523,7 @@ export type ThreadUserMessageEditReasonCode =
   | "thread_not_found"
   | "thread_running"
   | "unsupported_core"
+  | "cross_harness_handoff"
   | "missing_upstream_mapping"
   | "missing_durable_attachment"
   | "workspace_unavailable"
@@ -3270,6 +3352,10 @@ export interface ThreadLiveEvent {
   apiError?: ThreadApiErrorInfo;
   runtimeConfig?: ThreadRuntimeConfig;
   /**
+   * Present when a thread's pending cross-Harness context handoff changes (`null` clears it).
+   */
+  pendingContextHandoff?: import("./thread-context-handoff").PendingContextHandoffSummary | null;
+  /**
    * Content digest of global model + workflow settings (see settings:digest).
    * Present on `settings.updated` so clients can skip a full pull when unchanged.
    */
@@ -3765,11 +3851,17 @@ export function isStorageCleanupRequest(
   if (
     action !== "clearLogs" &&
     action !== "clearCodexHomeCaches" &&
+    action !== "clearCodexSessions" &&
     action !== "clearClaudeSessions" &&
     action !== "clearPiAgent" &&
     action !== "clearCursorSessions" &&
     action !== "clearAntigravityCaches" &&
+    action !== "clearAntigravityOrphanSessions" &&
     action !== "clearAntigravitySessions" &&
+    action !== "clearMediaAttachments" &&
+    action !== "purgeImageLibraryTrash" &&
+    action !== "clearBrowserCaches" &&
+    action !== "clearOrphanWorktrees" &&
     action !== "clearOldConversations" &&
     action !== "clearAllConversations" &&
     action !== "vacuumDatabase"

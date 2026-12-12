@@ -102,6 +102,8 @@ export interface SdkTodoUpdatedPayload {
     size?: number;
   }>;
   status?: "completed" | "failed" | "stopped";
+  reason?: string;
+  duration_ms?: number;
   patch?: {
     status?: string;
     description?: string;
@@ -174,6 +176,12 @@ export function buildSdkTodoUpdatedPayload(message: Record<string, unknown>): Sd
     (message.status === "completed" || message.status === "failed" || message.status === "stopped")
   ) {
     payload.status = message.status;
+  }
+  if (typeof message.reason === "string" && message.reason.trim()) {
+    payload.reason = message.reason.trim();
+  }
+  if (typeof message.duration_ms === "number" && Number.isFinite(message.duration_ms)) {
+    payload.duration_ms = message.duration_ms;
   }
   if (subtype === "task_updated" && isRecord(message.patch)) {
     const patch: SdkTodoUpdatedPayload["patch"] = {};
@@ -505,7 +513,11 @@ export function formatSdkPayloadMessage(payload: unknown): string | null {
       typeof payload.elapsed_time_seconds === "number"
         ? ` (${payload.elapsed_time_seconds.toFixed(1)}s)`
         : "";
-    return `Tool: ${payload.tool_name}${seconds}`;
+    const progressDetail =
+      typeof payload.description === "string" && payload.description.trim()
+        ? ` · ${payload.description.trim()}`
+        : "";
+    return `Tool: ${payload.tool_name}${progressDetail}${seconds}`;
   }
 
   if (payload.type === "tool_result_error" && typeof payload.tool_name === "string") {

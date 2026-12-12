@@ -125,6 +125,35 @@ class AppLocalizationsEn extends AppLocalizations {
       'Show cumulative usage and cost in Composer.';
 
   @override
+  String get settingsThumbnailQuality => 'Media thumbnail quality';
+
+  @override
+  String get settingsThumbnailQualityDataSaver => 'Data saver';
+
+  @override
+  String get settingsThumbnailQualityBalanced => 'Balanced';
+
+  @override
+  String get settingsThumbnailQualityHigh => 'High';
+
+  @override
+  String get settingsThumbnailQualityHint =>
+      'Sharper thumbnails in the conversation media gallery use more data. Tap an image to open the original.';
+
+  @override
+  String settingsThumbnailQualityMaxEdge(int pixels) {
+    return 'Longest side up to $pixels px';
+  }
+
+  @override
+  String get settingsThumbnailQualitySaveFailed =>
+      'Could not save thumbnail quality.';
+
+  @override
+  String get settingsThumbnailQualityDesktopUpgrade =>
+      'Update the desktop app to load sharper thumbnails.';
+
+  @override
   String get settingsThinkingContent => 'Thinking content';
 
   @override
@@ -885,11 +914,92 @@ class AppLocalizationsEn extends AppLocalizations {
       'No PCs have signed in on this account yet. Sign in on Desktop with the same account first.';
 
   @override
-  String get setupScanPcCode => 'Scan server QR';
+  String get setupScanPcCode => 'Connect your computer';
 
   @override
   String get setupScanPcCodeHint =>
-      'Scan the QR from Connect on Desktop to connect. Account password login is still required.';
+      'Open Settings → Connect in Mori on your computer, choose a connection method, then scan the code.';
+
+  @override
+  String get directUnreachable =>
+      'Cannot reach this computer. Check Tailscale on both devices and make sure direct access is enabled.';
+
+  @override
+  String get directIdentityChanged =>
+      'The computer certificate changed. Verify the computer and pair again.';
+
+  @override
+  String get directExpired =>
+      'This code has expired. Generate a new one on the computer.';
+
+  @override
+  String get directInterrupted =>
+      'Direct connection interrupted. Check your network and try again.';
+
+  @override
+  String get directIncompatible =>
+      'Update Mori on both devices and scan a new code.';
+
+  @override
+  String get directEnterLink => 'Paste pairing link';
+
+  @override
+  String get directLinkHint =>
+      'Copy the link from Connect → Tailscale → Pair phone on your computer. Leave the pairing window open.';
+
+  @override
+  String get directInvalidLink => 'Enter a complete Mori pairing link.';
+
+  @override
+  String get directEditAddress => 'Edit address';
+
+  @override
+  String get directEditHint =>
+      'Enter this computer’s new Tailscale IPv4 or full .ts.net name. Changes are saved only after verification.';
+
+  @override
+  String get directInvalidAddress => 'Enter a valid address without a port.';
+
+  @override
+  String get directConnect => 'Connect';
+
+  @override
+  String get directCloudSetup =>
+      'Set up a Supabase account and cloud sync manually';
+
+  @override
+  String get directPending => 'Pairing unconfirmed. Tap to retry.';
+
+  @override
+  String get directChooseRoute => 'Choose a connection';
+
+  @override
+  String get directRouteHint =>
+      'Remote control will use only the selected connection.';
+
+  @override
+  String get directComputers => 'Paired computers';
+
+  @override
+  String get directForget => 'Forget computer';
+
+  @override
+  String get directForgetHint =>
+      'Remove the saved credential from this phone. To revoke access, manage authorized phones in the Tailscale card on your computer.';
+
+  @override
+  String get directRevoked => 'Access revoked. Scan a new code to pair again.';
+
+  @override
+  String get setupDirectHint =>
+      'Connect on the same tailnet without a Mori account';
+
+  @override
+  String get setupCloudHint =>
+      'Sign in for remote control and cloud settings sync';
+
+  @override
+  String get setupScanConnect => 'Scan QR code';
 
   @override
   String get setupManualConfiguration => 'Manual setup';
@@ -4124,4 +4234,70 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get antigravityQuotaOtherModels => 'Other model groups';
+
+  @override
+  String get liveActivityNotify =>
+      'Notify me when input is needed or the task is interrupted';
+
+  @override
+  String get liveActivityNotifyCompletion =>
+      'Also notify me when the task completes';
+
+  @override
+  String get liveActivityUnavailable => 'The Live Activity is unavailable.';
+
+  @override
+  String get liveActivityAutomatic => 'Automatic Live Activities';
+
+  @override
+  String get liveActivityAutomaticSubtitle =>
+      'Track a task automatically when it starts on a paired desktop. One conversation at a time.';
+
+  @override
+  String get liveActivityStop => 'Stop Live Activity';
+
+  @override
+  String get liveActivityStart => 'Enable automatic tracking';
+
+  @override
+  String get liveActivityShowTitle =>
+      'Show the conversation title in the Live Activity';
+
+  @override
+  String get liveActivityLocal => 'On-device Live Activities';
+
+  @override
+  String get liveActivityLocalSubtitle =>
+      'Track tasks while Mori is open and connected. The status may become stale after locking your phone.';
+
+  @override
+  String get liveActivityReplyPreview => 'Show Agent reply preview';
+
+  @override
+  String get liveActivityReplyPreviewSubtitle =>
+      'Show up to two lines of the final reply in the Lock Screen Live Activity.';
+
+  @override
+  String get liveActivityAndroidLocal => 'Live task notifications';
+
+  @override
+  String get liveActivityAndroidLocalSubtitle =>
+      'Track active tasks on your lock screen and shade via a foreground service (status bar chip on Android 16+).';
+
+  @override
+  String get liveActivityAndroidPermissionDenied =>
+      'Allow Mori notifications first to enable live task updates.';
+
+  @override
+  String get liveActivityAndroidPromotion => 'Status bar Live Updates';
+
+  @override
+  String get liveActivityAndroidPromotionAction => 'Enable';
+
+  @override
+  String get liveActivityAndroidReplyPreviewSubtitle =>
+      'Show a preview of the final reply in the completion notification.';
+
+  @override
+  String get liveActivityAndroidStop => 'Stop live notification';
 }

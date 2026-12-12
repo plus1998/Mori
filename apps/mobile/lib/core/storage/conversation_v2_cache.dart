@@ -96,6 +96,7 @@ class ConversationV2Cache
   ConversationV2Cache({
     required this.accountId,
     required this.desktopDeviceId,
+    this.commandRoute,
     DatabaseFactory? databaseFactory,
     String? databasePath,
   }) : _databaseFactoryOverride = databaseFactory,
@@ -103,6 +104,11 @@ class ConversationV2Cache
 
   final String accountId;
   final String desktopDeviceId;
+  // Committed history can be shared. Never replay a queued write on a
+  // different transport or under a different principal.
+  final ({String principal, String desktop})? commandRoute;
+  String get commandPrincipal => commandRoute?.principal ?? accountId;
+  String get _commandDesktop => commandRoute?.desktop ?? desktopDeviceId;
   final DatabaseFactory? _databaseFactoryOverride;
   final String? _databasePathOverride;
   Database? _database;
@@ -1036,8 +1042,8 @@ class ConversationV2Cache
 
   Future<void> addPendingCommand(ConversationV2PendingCommand command) async {
     await (await _db()).insert('conversation_v2_pending_commands', {
-      'account_id': accountId,
-      'desktop_device_id': desktopDeviceId,
+      'account_id': commandPrincipal,
+      'desktop_device_id': _commandDesktop,
       'conversation_id': command.conversationId,
       'client_command_id': command.clientCommandId,
       'text': command.text,
@@ -1054,7 +1060,7 @@ class ConversationV2Cache
     final rows = await (await _db()).query(
       'conversation_v2_pending_commands',
       where: 'account_id = ? AND desktop_device_id = ? AND conversation_id = ?',
-      whereArgs: [accountId, desktopDeviceId, conversationId],
+      whereArgs: [commandPrincipal, _commandDesktop, conversationId],
       orderBy: 'created_at ASC',
     );
     return rows.map(_pendingCommandFromRow).toList(growable: false);
@@ -1068,7 +1074,12 @@ class ConversationV2Cache
       'conversation_v2_pending_commands',
       where:
           'account_id = ? AND desktop_device_id = ? AND conversation_id = ? AND client_command_id = ?',
-      whereArgs: [accountId, desktopDeviceId, conversationId, clientCommandId],
+      whereArgs: [
+        commandPrincipal,
+        _commandDesktop,
+        conversationId,
+        clientCommandId,
+      ],
     );
   }
 
@@ -1079,7 +1090,7 @@ class ConversationV2Cache
     final rows = await (await _db()).query(
       'conversation_v2_pending_thread_deletes',
       where: 'account_id = ? AND desktop_device_id = ? AND thread_id = ?',
-      whereArgs: [accountId, desktopDeviceId, threadId.trim()],
+      whereArgs: [commandPrincipal, _commandDesktop, threadId.trim()],
       limit: 1,
     );
     if (rows.isEmpty) return null;
@@ -1101,8 +1112,8 @@ class ConversationV2Cache
     ConversationV2PendingThreadDelete command,
   ) async {
     await (await _db()).insert('conversation_v2_pending_thread_deletes', {
-      'account_id': accountId,
-      'desktop_device_id': desktopDeviceId,
+      'account_id': commandPrincipal,
+      'desktop_device_id': _commandDesktop,
       'principal_id': command.principalId,
       'thread_id': command.threadId,
       'client_command_id': command.clientCommandId,
@@ -1121,8 +1132,8 @@ class ConversationV2Cache
       where:
           'account_id = ? AND desktop_device_id = ? AND thread_id = ? AND client_command_id = ?',
       whereArgs: [
-        accountId,
-        desktopDeviceId,
+        commandPrincipal,
+        _commandDesktop,
         threadId.trim(),
         clientCommandId.trim(),
       ],

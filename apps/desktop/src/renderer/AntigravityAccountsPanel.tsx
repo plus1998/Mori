@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ChevronDown, Copy, Eraser, Globe2, KeyRound, Link2, Loader2, LogIn, LogOut, MoreHorizontal, Pencil, Plus, RefreshCw, Search, Terminal, Trash2, X } from "lucide-react";
+import { ChevronDown, Copy, Eraser, Globe2, KeyRound, LifeBuoy, Link2, Loader2, LogOut, Mail, MoreHorizontal, Pencil, Plus, RefreshCw, Search, Shield, ShieldCheck, Terminal, Trash2, X } from "lucide-react";
 import "./components/CodexExternalLoginDialog.css";
 import { AccountTerminalDialog } from "./components/AccountTerminalDialog";
-import { LoginAccountEditor } from "./components/LoginAccountEditor";
+import { LoginAccountEditor, LoginAccountProfileFields } from "./components/LoginAccountEditor";
+import { AccountWebEngineMenuItems } from "./components/AccountWebEngineMenuItems";
 import { ClearAccountBrowserCacheDialog } from "./components/ClearAccountBrowserCacheDialog";
+import { CloakBrowserSetupDialog } from "./components/CloakBrowserSetupDialog";
+import { isCloakBrowserReadyForAccount, useCloakBrowserState } from "./cloakbrowser-store";
 import { AccountQuotaSummary } from "./components/AccountQuotaSummary";
 import { AccountUsageHistoryButton } from "./components/AccountUsageHistoryDialog";
 import type { SchedulingProjectOption } from "./SchedulingProjectField";
@@ -36,6 +39,8 @@ export function AntigravityAccountsPanel({
   const [query, setQuery] = useState("");
   const [menu, setMenu] = useState<AccountMenu>();
   const [clearBrowserAccount, setClearBrowserAccount] = useState<AntigravityAccountView>();
+  const [cloakSetup, setCloakSetup] = useState<{ account: AntigravityAccountView; openAfter: "web" | "cli" | false }>();
+  const { status: cloakStatus, preferences: cloakPreferences } = useCloakBrowserState();
   const [terminalAccount, setTerminalAccount] = useState<AntigravityAccountView>();
   const menuAnchor = useRef<HTMLDivElement>(null);
   const [signOut, setSignOut] = useState<{ account: AntigravityAccountView; kind: "web" | "cli" | "delete" }>();
@@ -111,6 +116,14 @@ export function AntigravityAccountsPanel({
       void refreshQuota(account, false);
     }
   }, [accounts, available, refreshQuota]);
+
+  useEffect(() => window.eco?.onAntigravityWebSessionChanged?.(event => {
+    setAccounts(current =>
+      current.map(account =>
+        account.id === event.accountId ? { ...account, webHasSession: event.webHasSession } : account,
+      ),
+    );
+  }), []);
 
   useEffect(() => {
     void refresh().catch(report).finally(() => setLoading(false));
@@ -210,7 +223,27 @@ export function AntigravityAccountsPanel({
 
   function openEditor(account?: AntigravityAccountView) {
     setError("");
-    setEditor(account ?? { name: "", proxyMode: "system" });
+    if (!account) {
+      setEditor({ name: "", proxyMode: "system", email: "", password: "", twoFactorSecret: "" });
+      return;
+    }
+    void mutate(async () => {
+      const details = await window.eco!.getAntigravityAccountDetails(account.id);
+      setEditor({
+        id: details.id,
+        name: details.name,
+        proxyMode: details.proxyMode,
+        ...(details.proxyUrl ? { proxyUrl: details.proxyUrl } : {}),
+        email: details.email ?? "",
+        password: details.password ?? "",
+        twoFactorSecret: details.twoFactorSecret ?? "",
+      });
+    });
+  }
+
+  function openAssistant(accountId: string) {
+    setError("");
+    void window.eco!.openAIAccountsOpenAssistant(accountId, "antigravity").catch(report);
   }
 
   function openExternal(account: AntigravityAccountView, mode: "code" | "refresh-token") {
@@ -277,7 +310,7 @@ export function AntigravityAccountsPanel({
             const quotaState = account.connected ? quotas[quotaKey(account)] : undefined;
             const quota = quotaState?.quota;
             const openMenu = menu?.id === account.id ? menu.kind : undefined;
-            const signingIn = login?.id === account.id && login.mode === "browser";
+            const signingIn = login?.id === account.id && login.mode === "cloakbrowser";
             const status = signingIn
               ? (zh ? "等待浏览器授权" : "Waiting for browser authorization")
               : account.connected
@@ -297,6 +330,9 @@ export function AntigravityAccountsPanel({
                   <div className="codex-account-avatar" aria-hidden="true"><span>{account.name.slice(0, 1).toLocaleUpperCase()}</span></div>
                   <div className="codex-account-identity">
                     <div className="codex-account-identity-title"><strong title={account.name}>{account.name}</strong></div>
+                    {account.email && account.email.trim().toLocaleLowerCase() !== account.name.trim().toLocaleLowerCase() ? (
+                      <span title={account.email}>{account.email}</span>
+                    ) : null}
                     {signingIn && <span role="status">{status}</span>}
                   </div>
                   <div className="codex-account-header-actions" ref={openMenu ? menuAnchor : undefined}
@@ -326,14 +362,35 @@ export function AntigravityAccountsPanel({
                             <div className="codex-account-status-popover-header">
                               <span>Gemini</span><strong className={`is-${webTone}`}><i />{webStatus}</strong>
                             </div>
-                            <button type="button" role="menuitem" className="codex-account-status-item is-primary"
+                            <AccountWebEngineMenuItems
+                              provider="antigravity"
+                              accountId={account.id}
+                              allowBuiltin={false}
+                              openLabel={
+                                account.webHasSession
+                                  ? (zh ? "打开 Gemini 网页" : "Open Gemini")
+                                  : (zh ? "登录 Gemini 网页" : "Sign in to Gemini Web")
+                              }
+                              disabled={busy}
+                              onOpen={(engine) =>
+                                void mutate(async () => {
+                                  await window.eco!.openAntigravityWeb(account.id, engine);
+                                  await refresh();
+                                })
+                              }
+                              onConfigureCloak={(openAfter) => setCloakSetup({ account, openAfter: openAfter ? "web" : false })}
+                            />
+                            <button type="button" role="menuitem" className="codex-account-status-item" disabled={busy}
                               onClick={() => void mutate(async () => {
-                                await window.eco!.openAntigravityWeb(account.id);
+                                await window.eco!.refreshAntigravityWebSession(account.id);
                                 await refresh();
                               })}>
-                              <Globe2 size={14} />{account.webHasSession
-                                ? (zh ? "打开 Gemini 网页" : "Open Gemini")
-                                : (zh ? "登录 Gemini 网页" : "Sign in to Gemini Web")}
+                              <RefreshCw size={14} />{zh ? "检测登录状态" : "Check sign-in status"}
+                            </button>
+                            <div className="account-web-engine-divider" role="separator" />
+                            <button type="button" role="menuitem" className="codex-account-status-item"
+                              onClick={() => openAssistant(account.id)}>
+                              <LifeBuoy size={14} />{t("assistant.title")}
                             </button>
                             {account.webHasSession && (
                               <button type="button" role="menuitem" className="codex-account-status-item"
@@ -357,10 +414,16 @@ export function AntigravityAccountsPanel({
                               <span>Antigravity CLI</span><strong className={`is-${tone}`}><i />{status}</strong>
                             </div>
                             {signingIn ? (
-                              <button type="button" role="menuitem" className="codex-account-status-item" disabled={busy}
-                                onClick={() => void mutate(() => window.eco!.cancelAntigravityLogin(account.id))}>
-                                <X size={14} />{t("common.cancel")}
-                              </button>
+                              <>
+                                <button type="button" role="menuitem" className="codex-account-status-item"
+                                  onClick={() => openAssistant(account.id)}>
+                                  <LifeBuoy size={14} />{t("assistant.title")}
+                                </button>
+                                <button type="button" role="menuitem" className="codex-account-status-item" disabled={busy}
+                                  onClick={() => void mutate(() => window.eco!.cancelAntigravityLogin(account.id))}>
+                                  <X size={14} />{t("common.cancel")}
+                                </button>
+                              </>
                             ) : account.connected ? (
                               <>
                                 <button type="button" role="menuitem" className="codex-account-status-item is-primary"
@@ -371,6 +434,10 @@ export function AntigravityAccountsPanel({
                                   disabled={!available || locked || quotaState?.loading} onClick={() => void refreshQuota(account, true)}>
                                   <RefreshCw size={14} />{t("settings.openaiAccounts.refreshQuota")}
                                 </button>
+                                <button type="button" role="menuitem" className="codex-account-status-item"
+                                  onClick={() => openAssistant(account.id)}>
+                                  <LifeBuoy size={14} />{t("assistant.title")}
+                                </button>
                                 <button type="button" role="menuitem" className="codex-account-status-item" disabled={!available || locked}
                                   onClick={() => { setError(""); setSignOut({ account, kind: "cli" }); }}>
                                   <LogOut size={14} />{signOutLabel}
@@ -379,8 +446,14 @@ export function AntigravityAccountsPanel({
                             ) : (
                               <>
                                 <button type="button" role="menuitem" className="codex-account-status-item is-primary" disabled={!available || locked}
-                                  onClick={() => signIn(account.id, "browser")}>
-                                  <LogIn size={14} />{zh ? "用账号浏览器授权" : "Authorize in account browser"}
+                                  onClick={() => {
+                                    if (!isCloakBrowserReadyForAccount(cloakStatus, cloakPreferences, "antigravity", account.id)) {
+                                      setCloakSetup({ account, openAfter: "cli" });
+                                      return;
+                                    }
+                                    signIn(account.id, "cloakbrowser");
+                                  }}>
+                                  <Shield size={14} />{zh ? "用 CloakBrowser 授权" : "Authorize in CloakBrowser"}
                                 </button>
                                 <button type="button" role="menuitem" className="codex-account-status-item" disabled={!available || locked}
                                   onClick={() => openExternal(account, "code")}>
@@ -389,6 +462,10 @@ export function AntigravityAccountsPanel({
                                 <button type="button" role="menuitem" className="codex-account-status-item" disabled={!available || locked}
                                   onClick={() => openExternal(account, "refresh-token")}>
                                   <KeyRound size={14} />{refreshTokenLabel}
+                                </button>
+                                <button type="button" role="menuitem" className="codex-account-status-item"
+                                  onClick={() => openAssistant(account.id)}>
+                                  <LifeBuoy size={14} />{t("assistant.title")}
                                 </button>
                               </>
                             )}
@@ -450,6 +527,26 @@ export function AntigravityAccountsPanel({
                       <button type="button" className="codex-proxy-link" disabled={locked} onClick={() => openEditor(account)}>
                         <Globe2 size={13} />{proxyLabel}
                       </button>
+                      <div className="codex-profile-presence" aria-label={t("settings.openaiAccounts.profilePresenceAria")}>
+                        {([
+                          ["email", t("settings.openaiAccounts.emailField"), Mail],
+                          ["password", t("settings.openaiAccounts.passwordField"), KeyRound],
+                          ["twoFactorSecret", t("settings.openaiAccounts.fieldTwoFactor"), ShieldCheck],
+                        ] as const).map(([key, label, Icon]) => (
+                          <span
+                            key={key}
+                            className={account.profileFields?.[key] ? "is-saved" : ""}
+                            title={t(
+                              account.profileFields?.[key]
+                                ? "settings.openaiAccounts.fieldSavedNamed"
+                                : "settings.openaiAccounts.fieldUnsavedNamed",
+                              { name: label },
+                            )}
+                          >
+                            <Icon size={12} />{label}
+                          </span>
+                        ))}
+                      </div>
                     </div>
                   </div>
                 </details>
@@ -460,6 +557,26 @@ export function AntigravityAccountsPanel({
       )}
       {clearBrowserAccount && <ClearAccountBrowserCacheDialog provider="antigravity" account={clearBrowserAccount}
         onClose={() => setClearBrowserAccount(undefined)} onCleared={() => void refresh().catch(report)} />}
+      {cloakSetup && (
+        <CloakBrowserSetupDialog
+          provider="antigravity"
+          account={cloakSetup.account}
+          onClose={() => setCloakSetup(undefined)}
+          onReadyToOpen={
+            cloakSetup.openAfter === "web"
+              ? () =>
+                  mutate(async () => {
+                    await window.eco!.openAntigravityWeb(cloakSetup.account.id, "cloakbrowser");
+                    await refresh();
+                  })
+              : cloakSetup.openAfter === "cli"
+                ? () => {
+                    signIn(cloakSetup.account.id, "cloakbrowser");
+                  }
+                : undefined
+          }
+        />
+      )}
       {terminalAccount && (
         <AccountTerminalDialog
           provider="antigravity"
@@ -626,6 +743,24 @@ export function AntigravityAccountsPanel({
           busy={busy}
           error={error}
           onClose={() => { if (!busy) { setEditor(undefined); setError(""); } }}
+          profileFields={(
+            <LoginAccountProfileFields
+              email={editor.email ?? ""}
+              onEmailChange={email => setEditor({ ...editor, email })}
+              hint={
+                zh
+                  ? "登录助手可一键复制邮箱和密码，并生成 2FA 验证码。"
+                  : "The login helper lets you copy email and password and generates 2FA codes."
+              }
+              secrets={{
+                password: editor.password ?? "",
+                twoFactorSecret: editor.twoFactorSecret ?? "",
+                instanceKey: editor.id ?? "new",
+                onPasswordChange: password => setEditor({ ...editor, password }),
+                onTwoFactorSecretChange: twoFactorSecret => setEditor({ ...editor, twoFactorSecret }),
+              }}
+            />
+          )}
           actions={(
             <button type="button" className="plan-button primary"
               disabled={busy || !editor.name.trim() || (editor.proxyMode === "manual" && !editor.proxyUrl?.trim())}
@@ -639,8 +774,8 @@ export function AntigravityAccountsPanel({
           )}
         >
           <p className="mcp-field-hint">
-            {zh ? "代理用于 Mori 内的 Gemini 网页和 agy 请求。CLI 外部授权使用打开链接的浏览器自己的网络设置。"
-              : "This proxy applies to Gemini Web in Mori and agy requests. External CLI authorization uses the browser’s own network settings."}
+            {zh ? "代理用于 CloakBrowser 的 Gemini 网页和 agy 请求。CLI 外部授权使用打开链接的浏览器自己的网络设置。"
+              : "This proxy applies to Gemini Web in CloakBrowser and agy requests. External CLI authorization uses the browser’s own network settings."}
           </p>
         </LoginAccountEditor>
       )}

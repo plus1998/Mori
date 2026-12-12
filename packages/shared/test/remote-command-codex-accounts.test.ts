@@ -26,3 +26,14 @@ test('mobile can read the Codex model catalog over remote RPC', () => {
   expect(validateRemoteCommandArgs('codex-model-catalog:get', [])).toEqual({ ok: true });
   expect(validateRemoteCommandArgs('codex-model-catalog:get', [{}]).ok).toBe(false);
 });
+
+test('mobile can refresh the Codex model catalog without arguments', () => {
+  const channel = 'codex-model-catalog:refresh';
+  expect(getRemoteCommandDefinition(channel)).toMatchObject({
+    risk: 'write_safe',
+    requiredCapabilities: ['rpc:invoke'],
+    requiresConfirmation: false,
+  });
+  expect(validateRemoteCommandArgs(channel, []).ok).toBe(true);
+  expect(validateRemoteCommandArgs(channel, [{}]).ok).toBe(false);
+});

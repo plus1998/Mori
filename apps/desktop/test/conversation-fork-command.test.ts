@@ -620,4 +620,161 @@ describe("independent conversation fork", () => {
     );
     expect(h.forks()).toBe(0);
   });
+
+  test("codex: reused subagent abandoned in a later failed turn does not block forking earlier turns", async () => {
+    const h = harness("codex", ":memory:", "failed");
+    // Subagent originally started & stopped in source-r1.
+    h.v2.appendRuntime({
+      conversationId: "source",
+      eventId: "subagent-r1-start",
+      type: "agent.started",
+      runId: "source-r1",
+      agentId: "codex-sub-1",
+      agentInstanceId: "codex-sub-1",
+      occurredAt: "2026-10-15T00:01:02Z",
+      payload: { role: "coder", kind: "subagent", status: "running" },
+    });
+    h.store.appendConversationRuntimeEvent({
+      threadId: "source",
+      id: "tre:codex:agent.stopped:codex-sub-1",
+      runAttemptId: "source-r1",
+      role: "coder",
+      scope: "agent",
+      agentId: "codex-sub-1",
+      eventType: "agent.stopped",
+      streamState: "finalized",
+      message: "Subagent coder completed",
+      observedAt: "2026-10-15T00:01:03Z",
+    });
+    // Later in failed source-r3, Codex reuses the same subagent and abandons it;
+    // ConversationV2RuntimeWriter rewrites its runAttemptId back to source-r1.
+    const abandoned = h.store.appendConversationRuntimeEvent({
+      threadId: "source",
+      id: "tre:codex:agent.abandoned:codex-sub-1",
+      runAttemptId: "source-r3",
+      role: "coder",
+      scope: "agent",
+      agentId: "codex-sub-1",
+      eventType: "agent.abandoned",
+      streamState: "finalized",
+      message: "Subagent coder interrupted",
+      observedAt: "2026-10-15T00:03:05Z",
+    });
+    expect(abandoned.runAttemptId).toBe("source-r1");
+    expect(abandoned.metadata).toMatchObject({ reportedRunAttemptId: "source-r3" });
+
+    // Earlier turns remain forkable from both the user prompt and the completed assistant reply.
+    const fromU2 = await h.commands.execute({
+      ...h.request,
+      clientCommandId: "fork-u2-after-subagent-abandoned",
+      activityLineId: "source-u2",
+    });
+    expect(h.v2.bootstrap(fromU2.thread.id).messages.map((message) => message.body)).toEqual(["U1", "A1"]);
+
+    const a2 = h.v2.bootstrap("source").messages.find((message) => message.body === "A2")!;
+    const fromA2 = await h.commands.execute({
+      ...h.request,
+      clientCommandId: "fork-a2-after-subagent-abandoned",
+      activityLineId: a2.messageId,
+    });
+    expect(h.v2.bootstrap(fromA2.thread.id).messages.map((message) => message.body)).toEqual([
+      "U1",
+      "A1",
+      "U2",
+      "A2",
+    ]);
+
+    const fromU3 = await h.commands.execute({
+      ...h.request,
+      clientCommandId: "fork-u3-after-subagent-abandoned",
+      activityLineId: "source-u3",
+    });
+    expect(fromU3.draft.prompt).toBe("U3");
+  });
+
+  test("delayed cache/billing diagnostics and host status carrying a prior run id do not block forking", async () => {
+    const h = harness("codex", ":memory:", "failed");
+    // Delayed billing.cache_hit_dropped, idle config drift, and host thread.blocked carrying source-r1 after U2/U3.
+    h.store.appendConversationRuntimeEvent({
+      threadId: "source",
+      id: "tre:source:cache-hit-dropped:req-1",
+      runAttemptId: "source-r1",
+      scope: "main",
+      eventType: "billing.cache_hit_dropped",
+      streamState: "none",
+      message: "cache hit dropped",
+      observedAt: "2026-10-15T00:02:00Z",
+    });
+    h.store.appendConversationRuntimeEvent({
+      threadId: "source",
+      id: "tre:source:context-cache-config-drift:1",
+      runAttemptId: "source-r1",
+      scope: "main",
+      eventType: "context.cache_config_drift",
+      streamState: "none",
+      message: "config changed",
+      observedAt: "2026-10-15T00:02:01Z",
+    });
+    h.store.appendConversationRuntimeEvent({
+      threadId: "source",
+      id: "tre:source:thread-blocked:1",
+      runAttemptId: "source-r1",
+      role: "system",
+      scope: "main",
+      eventType: "thread.status",
+      streamState: "none",
+      message: "quota exceeded",
+      observedAt: "2026-10-15T00:03:04Z",
+      metadata: { liveType: "thread.blocked", activityOrigin: "eco.thread_blocked" },
+    });
+
+    const result = await h.commands.execute({
+      ...h.request,
+      clientCommandId: "fork-u2-despite-diagnostics",
+      activityLineId: "source-u2",
+    });
+    expect(h.v2.bootstrap(result.thread.id).messages.map((message) => message.body)).toEqual(["U1", "A1"]);
+  });
+
+  test("background tool completion after a terminated run does not block forking at the next turn", async () => {
+    const h = harness("codex");
+    h.store.appendConversationRuntimeEvent({
+      threadId: "source",
+      id: "source-r3-completed",
+      runAttemptId: "source-r3",
+      role: "main",
+      scope: "main",
+      eventType: "request.completed",
+      streamState: "finalized",
+      message: "Turn completed",
+      observedAt: "2026-10-15T00:03:04Z",
+    });
+    h.user("source", 4);
+    h.store.appendConversationRuntimeEvent({
+      threadId: "source",
+      id: "late-bg-tool-r3",
+      runAttemptId: "source-r3",
+      role: "tool",
+      scope: "main",
+      eventType: "tool.completed",
+      streamState: "finalized",
+      message: "bg command exited",
+      observedAt: "2026-10-15T00:04:01Z",
+    });
+    h.answer("source", 4);
+
+    const result = await h.commands.execute({
+      ...h.request,
+      clientCommandId: "fork-u4-after-bg-tool",
+      activityLineId: "source-u4",
+    });
+    expect(h.v2.bootstrap(result.thread.id).messages.map((message) => message.body)).toEqual([
+      "U1",
+      "A1",
+      "U2",
+      "A2",
+      "U3",
+      "A3",
+    ]);
+  });
 });

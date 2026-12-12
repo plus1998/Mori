@@ -50,6 +50,7 @@ class SetupOverview {
     required this.steps,
     required this.readyForThreads,
     this.selectedDesktopId,
+    this.direct = false,
     this.bindingsReloading = false,
     this.isBootstrapping = false,
     // Optional for hot-reload compatibility; actual value comes from [setupComplete].
@@ -59,6 +60,7 @@ class SetupOverview {
   final List<SetupStep> steps;
   final bool readyForThreads;
   final String? selectedDesktopId;
+  final bool direct;
   final bool bindingsReloading;
 
   /// Logged in and ready to list / select PCs (binding is created on select).
@@ -72,6 +74,7 @@ class SetupOverview {
 
   /// Stable gate: logged in, device registered, and a PC is selected.
   bool get setupComplete {
+    if (direct) return true;
     if (selectedDesktopId == null || selectedDesktopId!.isEmpty) return false;
     if (steps.length < 4) return false;
     return steps[1].state == SetupStepState.done &&
@@ -232,12 +235,16 @@ final setupOverviewProvider = Provider<SetupOverview>((ref) {
       effectiveSelectedDesktopId != null &&
       effectiveSelectedDesktopId.isNotEmpty;
 
+  final direct =
+      effectiveSelectedDesktopId != null &&
+      effectiveSelectedDesktopId ==
+          ref.watch(ecoCenterClientProvider).directDesktopId;
   final readyForThreads =
-      gateComplete &&
       wsState == EcoConnectionState.connected &&
-      selectedOnline == true;
+      (direct || (gateComplete && selectedOnline == true));
 
   return SetupOverview(
+    direct: direct,
     steps: steps,
     readyForThreads: readyForThreads,
     selectedDesktopId: effectiveSelectedDesktopId,

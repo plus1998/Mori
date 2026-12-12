@@ -185,6 +185,77 @@ export interface InjectedTerminalSessionIdentity {
 }
 
 /**
+ * The open side of the per-project terminal toggle: create a terminal stack for
+ * the project when nothing live owns one, otherwise reopen the existing stack.
+ * The height preference falls back to the stored (previous-run) height.
+ */
+export function ensureProjectTerminalOpen(options: {
+  existing: ProjectTerminalState | undefined;
+  stored: ProjectTerminalState | undefined;
+  hasLiveSessions: boolean;
+  label: string;
+}): ProjectTerminalState {
+  const { existing, stored, hasLiveSessions, label } = options;
+  if (hasLiveSessions && existing && existing.tabs.length > 0) {
+    return { ...existing, open: true };
+  }
+  const created = createProjectTerminalState(label, true);
+  return { ...created, height: existing?.height ?? stored?.height ?? created.height };
+}
+
+/** Deterministic tab id for a session restored by the live-session sync. */
+export const RESTORED_TERMINAL_TAB_PREFIX = "session:";
+
+export function terminalTabIdForSession(sessionId: string): string {
+  return `${RESTORED_TERMINAL_TAB_PREFIX}${sessionId}`;
+}
+
+export interface EnsureTerminalTabOptions {
+  sessionId: string;
+  /** Cached tab binding for this session, when the renderer already knows one. */
+  tabId?: string;
+  kind?: TerminalTabKind;
+  label?: string;
+  endpoint?: string;
+}
+
+/**
+ * Point a project's terminal panel at a live session: make sure the session owns a
+ * tab (reusing the cached tab id, or the deterministic restored id the session sync
+ * creates) and open the panel with that tab active. Sessions without a known tab
+ * get a dedicated tab instead of stealing an idle one.
+ */
+export function ensureTerminalTabForSession(
+  base: ProjectTerminalState | undefined,
+  workspaceLabel: string,
+  options: EnsureTerminalTabOptions,
+): ProjectTerminalState {
+  const tabId = options.tabId?.trim() || terminalTabIdForSession(options.sessionId);
+  const kind: TerminalTabKind = options.kind === "ssh" ? "ssh" : "local";
+  const endpoint = kind === "ssh" ? options.endpoint?.trim() : "";
+  const label = options.label?.trim() || workspaceLabel.trim() || i18n.t("app.terminalFallback");
+  const current: ProjectTerminalState = base ?? {
+    open: true,
+    height: DEFAULT_HEIGHT,
+    tabs: [],
+    activeTabId: "",
+  };
+  const existingTab = current.tabs.find((tab) => tab.id === tabId);
+  const tabs = existingTab
+    ? current.tabs
+    : [
+        ...current.tabs,
+        {
+          id: tabId,
+          label,
+          kind,
+          ...(kind === "ssh" && endpoint ? { endpoint } : {}),
+        } satisfies TerminalTabRecord,
+      ];
+  return { ...current, open: true, tabs, activeTabId: tabId };
+}
+
+/**
  * Bind an injected PTY (npm script / background task / SSH session) to a tab without
  * stealing a live session. Occupied tabs keep their current process; idle/empty tabs
  * can be reused.

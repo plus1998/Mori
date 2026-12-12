@@ -49,6 +49,7 @@ export interface SharedCodexAccountProvider {
   listAccounts(): OpenAIAccount[];
   sharedDeviceCount?(accountId: string): number;
   getTokens(accountId: string, previousAccessToken?: string): Promise<SharedCodexTokens>;
+  observeQuotaUpdate(accountId: string, chatgptAccountId: string, params: unknown): void;
   queryQuota(accountId: string): Promise<OpenAIAccountQuota>;
 }
 

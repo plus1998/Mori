@@ -633,8 +633,12 @@ export function GhosttyTerminal({
     // Ghostty paints (pairs with main-process coalesce).
     let writeBuffer = "";
     let writeFrame: number | undefined;
-    const flushWriteBuffer = () => {
+    const cancelWriteFrame = () => {
+      if (writeFrame !== undefined) window.cancelAnimationFrame(writeFrame);
       writeFrame = undefined;
+    };
+    const flushWriteBuffer = () => {
+      cancelWriteFrame();
       if (!writeBuffer) {
         return;
       }
@@ -647,7 +651,6 @@ export function GhosttyTerminal({
       // Hidden windows can suspend rAF indefinitely. Still parse their output
       // now, so pending output cannot grow without bound while paint is paused.
       if (document.visibilityState !== "visible") {
-        if (writeFrame !== undefined) window.cancelAnimationFrame(writeFrame);
         flushWriteBuffer();
         return;
       }
@@ -658,7 +661,6 @@ export function GhosttyTerminal({
     };
     const onVisibilityChange = () => {
       if (document.visibilityState === "visible") return;
-      if (writeFrame !== undefined) window.cancelAnimationFrame(writeFrame);
       flushWriteBuffer();
     };
     document.addEventListener("visibilitychange", onVisibilityChange);
@@ -683,14 +685,10 @@ export function GhosttyTerminal({
     });
 
     return () => {
-      if (writeFrame !== undefined) {
-        window.cancelAnimationFrame(writeFrame);
-        writeFrame = undefined;
-      }
-      if (writeBuffer) {
-        terminal.write(writeBuffer);
-        writeBuffer = "";
-      }
+      // The mount effect may already have disposed the terminal. Pending output
+      // belongs to this subscription and must not reach the next session.
+      cancelWriteFrame();
+      writeBuffer = "";
       onData.dispose();
       unsubscribe();
       document.removeEventListener("visibilitychange", onVisibilityChange);

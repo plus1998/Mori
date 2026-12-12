@@ -16,6 +16,9 @@
   font-size: 13px;
   font-weight: 430;
   line-height: 20px;
+  /* CJK breaks between any two characters, so a squeezed button label used to stack
+     vertically one character per line. A control label never wraps. */
+  white-space: nowrap;
   text-decoration: none;
   cursor: pointer;
 

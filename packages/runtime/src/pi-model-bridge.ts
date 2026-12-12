@@ -32,6 +32,8 @@ export type EcoPiModelCompat = {
   supportsMaxOutputTokens?: boolean;
   /** PI 1.5 sends `tools` for tool history only when the provider requires it. */
   requiresToolsWithToolHistory?: boolean;
+  /** PI 1.6.1+ strict schema flag (e.g. for Google Gemini 3+ direct providers). */
+  supportsStrictMode?: boolean;
 };
 
 export const ECO_PI_EXTENDED_THINKING_LEVEL_MAP = {
@@ -101,8 +103,10 @@ export interface BuildEcoPiModelInput {
   globalContextWindowLimit?: number;
   /** Request headers for binding id / provider / attempt attribution. */
   headers?: Record<string, string>;
-  /** Provider-specific PI compatibility; omitted keeps PI 1.5's native behavior. */
+  /** Provider-specific PI compatibility; omitted keeps PI 1.8's native behavior. */
   requiresToolsWithToolHistory?: boolean;
+  /** Optional PI 1.6.1+ strict tool schema flag. */
+  supportsStrictMode?: boolean;
 }
 
 export function mapApiCompatToPiApi(apiCompat: EcoApiCompat): EcoPiApi {
@@ -180,6 +184,15 @@ export function buildEcoPiModel(input: BuildEcoPiModelInput): EcoPiModelSpec {
     contextTokens: contextWindow,
   });
 
+  const compat: EcoPiModelCompat = {
+    ...(input.requiresToolsWithToolHistory !== undefined
+      ? { requiresToolsWithToolHistory: input.requiresToolsWithToolHistory }
+      : {}),
+    ...(input.supportsStrictMode !== undefined
+      ? { supportsStrictMode: input.supportsStrictMode }
+      : {}),
+  };
+
   return {
     id: bridgeModelId,
     name: bridgeModelId,
@@ -197,9 +210,7 @@ export function buildEcoPiModel(input: BuildEcoPiModelInput): EcoPiModelSpec {
     },
     contextWindow,
     maxTokens,
-    ...(input.requiresToolsWithToolHistory !== undefined
-      ? { compat: { requiresToolsWithToolHistory: input.requiresToolsWithToolHistory } }
-      : {}),
+    ...(Object.keys(compat).length > 0 ? { compat } : {}),
     ...(input.headers && Object.keys(input.headers).length > 0 ? { headers: input.headers } : {}),
   };
 }

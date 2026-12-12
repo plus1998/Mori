@@ -1,0 +1,4 @@
+// Opt in when archiving with a team that supports Push Notifications.
+// Set XCODE_XCCONFIG_FILE to the absolute path of this file for flutter build ipa.
+MORI_PUSH_ENTITLEMENTS = Runner/Runner.entitlements
+MORI_APS_ENVIRONMENT = production

@@ -11,6 +11,50 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  testWidgets('changing thumbnail quality replaces an in-flight preview', (
+    tester,
+  ) async {
+    final controller = ImageDisplayFloatingGalleryController();
+    addTearDown(controller.dispose);
+    final oldThumbnail = Completer<ImageViewReadData>();
+    final requested = <ImageDisplayThumbnailQuality>[];
+
+    Widget gallery(ImageDisplayThumbnailQuality quality) => _app(
+      Stack(
+        children: [
+          ImageDisplayFloatingGallery(
+            artifacts: [_artifact],
+            controller: controller,
+            thumbnailQuality: quality,
+            loadThumbnail: (_) async {
+              requested.add(quality);
+              return quality == ImageDisplayThumbnailQuality.dataSaver
+                  ? oldThumbnail.future
+                  : _image;
+            },
+            loadBytes: (_, {onProgress}) async =>
+                throw StateError('Unexpected original request'),
+          ),
+        ],
+      ),
+    );
+
+    await tester.pumpWidget(gallery(ImageDisplayThumbnailQuality.dataSaver));
+    controller.reveal();
+    await tester.pump();
+    await tester.pumpWidget(gallery(ImageDisplayThumbnailQuality.high));
+    await tester.pumpAndSettle();
+    oldThumbnail.completeError(StateError('Obsolete thumbnail failed'));
+    await tester.pumpAndSettle();
+
+    expect(requested, [
+      ImageDisplayThumbnailQuality.dataSaver,
+      ImageDisplayThumbnailQuality.high,
+    ]);
+    expect(find.byType(Image), findsOneWidget);
+    expect(find.text('Tap to retry'), findsNothing);
+  });
+
   testWidgets(
     'deleting media requires confirmation and keeps the record on failure',
     (tester) async {

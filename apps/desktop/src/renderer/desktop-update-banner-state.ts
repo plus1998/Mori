@@ -82,6 +82,21 @@ export function resolveSidebarUpdateAction(state: DesktopUpdateState | undefined
   }
 }
 
+export function shouldShowDesktopUpdateNotice(state: DesktopUpdateState | undefined): boolean {
+  if (!state) {
+    return false;
+  }
+  if (state.phase === "error") {
+    return state.reason !== "check-failed";
+  }
+  return (
+    state.phase === "downloading" ||
+    state.phase === "preparing" ||
+    state.phase === "downloaded" ||
+    state.phase === "installing"
+  );
+}
+
 /** @deprecated Prefer resolveSidebarUpdateAction; kept for call sites that only need download CTA. */
 export function shouldShowSidebarUpdateDownload(state: DesktopUpdateState | undefined): boolean {
   return resolveSidebarUpdateAction(state).kind === "download";

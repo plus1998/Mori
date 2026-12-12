@@ -344,3 +344,83 @@ test("Web-only accounts can query models and image quota while Codex stays unava
   expect(webReads).toBe(2);
   expect(codexRefreshes).toBe(0);
 });
+
+test("chatgpt_web closes generation transport before querying quota and propagates connection userAgent", async () => {
+  const item = account("cloak-web", "free");
+  const lifecycle: string[] = [];
+  const seenUserAgents: string[] = [];
+  let activeConnections = 0;
+  let maxConcurrentConnections = 0;
+
+  const service = new CodexImageService(
+    {
+      listAccounts: async () => [{ ...item, isLoggedIn: false, authState: "missing", webAuthState: "configured" }] as unknown as OpenAIAccount[],
+      getAccountDetails: async () => item,
+      ensureAccountCredentials: async () => {},
+      getWebAccount: async () => item,
+      saveImageQuota: () => {},
+    },
+    async () => {
+      activeConnections += 1;
+      maxConcurrentConnections = Math.max(maxConcurrentConnections, activeConnections);
+      const id = lifecycle.filter((entry) => entry.startsWith("open:")).length + 1;
+      lifecycle.push(`open:${id}`);
+      return {
+        userAgent: "CloakChrome/145.0.0.0",
+        close: async () => {
+          await new Promise((r) => setTimeout(r, 10));
+          activeConnections -= 1;
+          lifecycle.push(`close:${id}`);
+        },
+        fetch: async (path, init) => {
+          const ua = new Headers(init.headers).get("user-agent");
+          if (ua) seenUserAgents.push(ua);
+          if (path === "/") return new Response('<script src="https://chatgpt.com/c/abc/_sdk.js"></script>');
+          if (path === "/backend-api/sentinel/chat-requirements/prepare") {
+            return Response.json({ prepare_token: "prep-1" });
+          }
+          if (path === "/backend-api/sentinel/chat-requirements/finalize") {
+            return Response.json({ token: "sentinel-1" });
+          }
+          if (path === "/backend-api/f/conversation/prepare") {
+            return Response.json({ conduit_token: "cond-1" });
+          }
+          if (path === "/backend-api/f/conversation") {
+            const sse =
+              `data: ${JSON.stringify({
+                conversation_id: "conv-1",
+                v: { asset_pointer: "file-service://file_1" },
+              })}\n\n` + "data: [DONE]\n\n";
+            return new Response(sse, { headers: { "content-type": "text/event-stream" } });
+          }
+          if (path === "/backend-api/files/file_1/download") {
+            return Response.json({ download_url: "https://files.oaiusercontent.com/file_1.png" });
+          }
+          if (path === "https://files.oaiusercontent.com/file_1.png") {
+            return new Response(png, { headers: { "content-type": "image/png" } });
+          }
+          if (path === "/backend-api/conversation/init") {
+            return Response.json({
+              limits_progress: [{ feature_name: "image_gen", remaining: 4 }],
+            });
+          }
+          throw new Error(`Unexpected path: ${path}`);
+        },
+      };
+    },
+  );
+
+  const generated = await service.generate({ prompt: "draw a cat", count: 1 }, [], {
+    signal: undefined,
+    route: "chatgpt_web",
+    chatModel: "gpt-6",
+    imageModel: "gpt-image-2.6-flare",
+  });
+
+  expect(generated).toHaveLength(1);
+  expect(generated[0]?.bytes).toEqual(png);
+  expect(maxConcurrentConnections).toBe(1);
+  expect(lifecycle).toEqual(["open:1", "close:1", "open:2", "close:2"]);
+  expect(seenUserAgents.length).toBeGreaterThan(0);
+  expect(seenUserAgents.every((ua) => ua === "CloakChrome/145.0.0.0")).toBe(true);
+});

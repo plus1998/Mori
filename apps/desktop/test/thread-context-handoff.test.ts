@@ -1,0 +1,813 @@
+import { describe, expect, test } from "bun:test";
+import { DatabaseSync } from "node:sqlite";
+import {
+  buildContextHandoff,
+  computeHandoffByteBudget,
+  escapeHistoricalSlashCommands,
+  isLeadingSlashCommand,
+} from "../src/main/context-handoff-builder";
+import { ConversationStore } from "../src/main/conversation-store";
+import { decideAcpResume } from "../src/main/acp-runtime-run";
+import { ThreadContextHandoffService } from "../src/main/thread-context-handoff-service";
+import { resolveQuotaPoolSwitchPolicy } from "../src/renderer/quota-pool";
+import { buildThreadRunTurnFeedSections } from "../src/renderer/conversation-v2-turn-feed";
+import type { ThreadRunProjectionMainFeedEntry } from "../src/renderer/conversation-v2-projection-view";
+import {
+  buildContextHandoffEndpoint,
+  resolveHarnessBindingKey,
+} from "../src/shared/thread-context-handoff";
+
+function makeStore(): { db: DatabaseSync; store: ConversationStore } {
+  const db = new DatabaseSync(":memory:");
+  const store = new ConversationStore(db, { freshStorageMode: "v2_only" });
+  store.initialize();
+  return { db, store };
+}
+
+describe("context-handoff-builder", () => {
+  test("detects leading slash commands and escapes historical slash commands without touching file paths", () => {
+    expect(isLeadingSlashCommand("/compact")).toBe(true);
+    expect(isLeadingSlashCommand("  /plan do this")).toBe(true);
+    expect(isLeadingSlashCommand("/usr/local/bin/node test.js")).toBe(false);
+    expect(isLeadingSlashCommand("please run /compact later")).toBe(false);
+
+    const escaped = escapeHistoricalSlashCommands("Run /compact or check /Users/me/file.ts and /review");
+    expect(escaped).toContain("/\u2060compact");
+    expect(escaped).toContain("/\u2060review");
+    expect(escaped).toContain("/Users/me/file.ts");
+  });
+
+  test("transfers short conversations intact with workspace summary and structured Codex items", () => {
+    const from = buildContextHandoffEndpoint({ coreKind: "claude" });
+    const to = buildContextHandoffEndpoint({ coreKind: "codex" });
+    const built = buildContextHandoff({
+      threadId: "thr_1",
+      from,
+      to,
+      strategy: "full",
+      afterSeq: 0,
+      latestSeq: 10,
+      messages: [
+        { messageId: "m1", runId: "r1", role: "user", channel: "answer", body: "Build login page", status: "final", createdSeq: 1 },
+        { messageId: "m2", runId: "r1", role: "assistant", channel: "answer", body: "Created LoginForm.tsx", status: "final", createdSeq: 2 },
+      ],
+      tools: [
+        {
+          toolCallId: "t1",
+          runId: "r1",
+          name: "Write",
+          status: "completed",
+          inputJson: JSON.stringify({ file_path: "src/LoginForm.tsx" }),
+          createdSeq: 3,
+        },
+        {
+          toolCallId: "t2",
+          runId: "r1",
+          name: "Bash",
+          status: "completed",
+          inputJson: JSON.stringify({ command: "bun test" }),
+          outputJson: JSON.stringify({ exitCode: 0, output: "all passed" }),
+          createdSeq: 4,
+        },
+      ],
+      workspaceSummary: "Branch: main\nUncommitted changes (1 files):\n M src/LoginForm.tsx",
+      currentUserText: "Add password reset",
+    });
+
+    expect(built.budgetExhausted).toBe(false);
+    expect(built.selectedItems.length).toBe(4);
+    expect(built.omittedCount).toBe(0);
+    expect(built.inlineText).toContain("<mori_context_handoff>");
+    expect(built.inlineText).toContain("Build login page");
+    expect(built.inlineText).toContain("src/LoginForm.tsx");
+    expect(built.inlineText).toContain("mori_context:read_conversation");
+    expect(built.codexInjectItems[0]?.role).toBe("user");
+    expect(built.codexInjectItems.length).toBe(5);
+  });
+
+  test("prioritizes latest user/assistant, original goal, and latest tool output under tight budget", () => {
+    const from = buildContextHandoffEndpoint({ coreKind: "claude" });
+    const to = buildContextHandoffEndpoint({ coreKind: "codex" });
+    const filler = "x".repeat(1200);
+    const messages = [
+      { messageId: "m_first", runId: "r1", role: "user" as const, channel: "answer", body: "ORIGINAL GOAL: migrate auth", status: "final", createdSeq: 1 },
+      { messageId: "m_mid1", runId: "r2", role: "assistant" as const, channel: "answer", body: `MID1 ${filler}`, status: "final", createdSeq: 2 },
+      { messageId: "m_mid2", runId: "r3", role: "user" as const, channel: "answer", body: `MID2 ${filler}`, status: "final", createdSeq: 3 },
+      { messageId: "m_mid3", runId: "r4", role: "assistant" as const, channel: "answer", body: `MID3 ${filler}`, status: "final", createdSeq: 4 },
+      { messageId: "m_last_u", runId: "r5", role: "user" as const, channel: "answer", body: "LATEST USER: fix 401 bug", status: "final", createdSeq: 5 },
+      { messageId: "m_last_a", runId: "r5", role: "assistant" as const, channel: "answer", body: "LATEST ASSISTANT: found token header issue", status: "final", createdSeq: 6 },
+    ];
+    const longOutput = "head-noise\n".repeat(400) + "FINAL VERDICT: 2 tests failed";
+    const tools = [
+      {
+        toolCallId: "t_last",
+        runId: "r5",
+        name: "Bash",
+        status: "failed",
+        inputJson: JSON.stringify({ command: "bun test auth" }),
+        outputJson: JSON.stringify({ exitCode: 1, output: longOutput }),
+        createdSeq: 7,
+      },
+    ];
+
+    const built = buildContextHandoff({
+      threadId: "thr_budget",
+      from,
+      to,
+      strategy: "full",
+      afterSeq: 0,
+      latestSeq: 7,
+      messages,
+      tools,
+      currentUserText: "continue",
+      tokenCap: 1024, // 4096 bytes
+    });
+
+    const ids = built.selectedItems.map((i) => i.itemId);
+    expect(ids).toContain("m_first");
+    expect(ids).toContain("m_last_u");
+    expect(ids).toContain("m_last_a");
+    expect(built.omittedCount).toBeGreaterThan(0);
+    expect(built.omittedItemIds.length).toBe(built.omittedCount);
+    expect(built.contextHeader).toContain("Omitted item IDs");
+    const cmd = built.selectedItems.find((i) => i.itemId === "t_last");
+    if (cmd) {
+      expect(cmd.text).toContain("FINAL VERDICT: 2 tests failed");
+      expect(cmd.text).toContain("[truncated]");
+    }
+  });
+
+  test("signals budgetExhausted when nativeUsedTokens leaves no room", () => {
+    const budget = computeHandoffByteBudget({
+      tokenCap: 16_000,
+      currentUserText: "hello",
+      modelContextWindow: 128_000,
+      nativeUsedTokens: 120_000,
+    });
+    expect(budget).toBe(0);
+  });
+});
+
+describe("ConversationStore multi-Harness switching & ThreadContextHandoffService", () => {
+  test("preserves per-Harness bindings across A -> B -> A and switches full -> delta cleanly", async () => {
+    const { db, store } = makeStore();
+    try {
+      const now = new Date().toISOString();
+      const cwd = "/tmp/mori-handoff-ws";
+      store.saveThread({
+        id: "thr_switch",
+        title: "Test switch",
+        prompt: "Initial task",
+        workspacePath: cwd,
+        status: "idle",
+        createdAt: now,
+        updatedAt: now,
+        coreKind: "claude",
+        coreLockedAt: now,
+        message: "",
+        runtimeConfig: { sessionMode: "agent" },
+      });
+      store.saveSdkSession("thr_switch", "claude_sess_1", cwd);
+      const v2 = store.conversationV2();
+      v2.sendMessage({
+        principalId: "desktop",
+        conversationId: "thr_switch",
+        clientCommandId: "cmd_1",
+        text: "Initial task",
+      });
+      const seqAfterClaude = v2.latestStreamSeq("thr_switch");
+
+      // 1. Switch Claude -> Codex
+      const switchedToCodex = store.switchThreadHarness({
+        threadId: "thr_switch",
+        target: buildContextHandoffEndpoint({ coreKind: "codex" }),
+        runtimeConfig: { sessionMode: "agent" },
+        currentCwd: cwd,
+        currentStreamSeq: seqAfterClaude,
+      });
+      expect(switchedToCodex.coreKind).toBe("codex");
+      expect(switchedToCodex.pendingContextHandoff?.strategy).toBe("full");
+      expect(switchedToCodex.pendingContextHandoff?.from.coreKind).toBe("claude");
+      expect(switchedToCodex.pendingContextHandoff?.to.coreKind).toBe("codex");
+      expect(store.getThreadCoreSession("thr_switch")).toBeUndefined();
+      expect(store.getThreadHarnessBinding("thr_switch", "claude")?.externalSessionId).toBe("claude_sess_1");
+      expect(store.getThreadHarnessBinding("thr_switch", "claude")?.lastDeliveredSeq).toBe(seqAfterClaude);
+
+      // 2. Switch back Codex -> Claude BEFORE sending anything -> pendingContextHandoff clears & Claude restores!
+      const switchedBackIdle = store.switchThreadHarness({
+        threadId: "thr_switch",
+        target: buildContextHandoffEndpoint({ coreKind: "claude" }),
+        runtimeConfig: { sessionMode: "agent" },
+        currentCwd: cwd,
+        currentStreamSeq: seqAfterClaude,
+      });
+      expect(switchedBackIdle.coreKind).toBe("claude");
+      expect(switchedBackIdle.pendingContextHandoff).toBeUndefined();
+      expect(store.getSdkSession("thr_switch")?.sessionId).toBe("claude_sess_1");
+
+      // 3. Switch Claude -> Codex again, deliver handoff via ThreadContextHandoffService, then run Codex
+      const switchedToCodex2 = store.switchThreadHarness({
+        threadId: "thr_switch",
+        target: buildContextHandoffEndpoint({ coreKind: "codex" }),
+        runtimeConfig: { sessionMode: "agent" },
+        currentCwd: cwd,
+        currentStreamSeq: seqAfterClaude,
+      });
+      const service = new ThreadContextHandoffService({
+        conversationStore: store,
+        resolveCurrentRunAttemptId: () => "run_codex_1",
+        scheduleProjectionUpdated: () => {},
+      });
+      const prep = await service.prepareForTurn({
+        thread: switchedToCodex2,
+        cwd,
+        prompt: "Continue on Codex",
+        inlineOnly: false,
+      });
+      expect(prep.kind).toBe("ready");
+      if (prep.kind === "ready") {
+        store.saveThreadCoreSession({
+          threadId: "thr_switch",
+          coreKind: "codex",
+          externalSessionId: "codex_thread_1",
+          cwd,
+        });
+        prep.prepared.markDelivered({
+          mode: "codex_inject_items",
+          targetExternalSessionId: "codex_thread_1",
+          runAttemptId: "run_codex_1",
+        });
+      }
+      expect(store.getThread("thr_switch")?.pendingContextHandoff).toBeUndefined();
+      const handoffSeq = v2.latestContextHandoffSeq("thr_switch");
+      expect(handoffSeq).toBeGreaterThan(0);
+      // Verify bootstrap returns the context.handoff.completed detail item for the Feed
+      const bootstrap = v2.bootstrap("thr_switch");
+      expect(bootstrap.details.some((d) => d.type === "context.handoff.completed")).toBe(true);
+
+      // Add a Codex-era message
+      v2.sendMessage({
+        principalId: "desktop",
+        conversationId: "thr_switch",
+        clientCommandId: "cmd_2",
+        text: "Codex work message",
+      });
+      const seqAfterCodex = v2.latestStreamSeq("thr_switch");
+
+      // 4. Switch Codex -> Claude (ping-pong back) -> should restore Claude session with DELTA strategy!
+      const switchedBackClaude = store.switchThreadHarness({
+        threadId: "thr_switch",
+        target: buildContextHandoffEndpoint({ coreKind: "claude" }),
+        runtimeConfig: { sessionMode: "agent" },
+        currentCwd: cwd,
+        currentStreamSeq: seqAfterCodex,
+      });
+      expect(switchedBackClaude.coreKind).toBe("claude");
+      expect(switchedBackClaude.pendingContextHandoff?.strategy).toBe("delta");
+      expect(switchedBackClaude.pendingContextHandoff?.from.coreKind).toBe("codex");
+      expect(store.getSdkSession("thr_switch")?.sessionId).toBe("claude_sess_1");
+
+      // Leading slash command defers inline handoff
+      const deferred = await service.prepareForTurn({
+        thread: switchedBackClaude,
+        cwd,
+        prompt: "/compact",
+        inlineOnly: true,
+      });
+      expect(deferred.kind).toBe("deferred");
+
+      // Normal message prepares delta handoff covering only seq > seqAfterClaude
+      const deltaPrep = await service.prepareForTurn({
+        thread: switchedBackClaude,
+        cwd,
+        prompt: "Review what Codex did",
+        inlineOnly: true,
+      });
+      expect(deltaPrep.kind).toBe("ready");
+      if (deltaPrep.kind === "ready") {
+        expect(deltaPrep.prepared.built.strategy).toBe("delta");
+        expect(deltaPrep.prepared.built.inlineText).toContain("Codex work message");
+        expect(deltaPrep.prepared.built.inlineText).not.toContain("Initial task");
+      }
+    } finally {
+      db.close();
+    }
+  });
+
+  test("isolates Antigravity bindings by accountId and loginGeneration and performs full/delta takeover across account switches", async () => {
+    const keyA = resolveHarnessBindingKey({
+      coreKind: "acp",
+      acpAgentId: "antigravity",
+      accountId: "acc_1",
+      loginGeneration: "gen_1",
+    });
+    const keyB = resolveHarnessBindingKey({
+      coreKind: "acp",
+      acpAgentId: "antigravity",
+      accountId: "acc_2",
+      loginGeneration: "gen_1",
+    });
+    expect(keyA).not.toBe(keyB);
+
+    const { db, store } = makeStore();
+    try {
+      const now = new Date().toISOString();
+      const cwd = "/tmp/mori-agy-handoff";
+      store.saveThread({
+        id: "thr_agy_switch",
+        title: "Agy switch",
+        prompt: "Task on Account A",
+        workspacePath: cwd,
+        status: "idle",
+        createdAt: now,
+        updatedAt: now,
+        coreKind: "acp",
+        acpAgentId: "antigravity",
+        coreLockedAt: now,
+        message: "",
+        runtimeConfig: {
+          sessionMode: "agent",
+          antigravityAccountId: "acc_1",
+          antigravityLoginGeneration: "gen_1",
+        },
+      });
+      store.saveThreadCoreSession({
+        threadId: "thr_agy_switch",
+        coreKind: "acp",
+        externalSessionId: "agy_sess_a",
+        cwd,
+      });
+      const v2 = store.conversationV2();
+      v2.sendMessage({
+        principalId: "desktop",
+        conversationId: "thr_agy_switch",
+        clientCommandId: "agy_cmd_1",
+        text: "Task on Account A",
+      });
+      const seqA = v2.latestStreamSeq("thr_agy_switch");
+      // Simulate Account A finishing a turn without accountLabel cached on last_executed_binding
+      store.recordThreadLastExecutedBinding(
+        "thr_agy_switch",
+        buildContextHandoffEndpoint({
+          coreKind: "acp",
+          acpAgentId: "antigravity",
+          accountId: "acc_1",
+          loginGeneration: "gen_1",
+        }),
+        seqA,
+      );
+
+      // Switch Antigravity Account A -> Account B
+      const switched = store.switchThreadHarness({
+        threadId: "thr_agy_switch",
+        target: buildContextHandoffEndpoint({
+          coreKind: "acp",
+          acpAgentId: "antigravity",
+          accountId: "acc_2",
+          accountLabel: "Work Gmail",
+          loginGeneration: "gen_1",
+        }),
+        runtimeConfig: {
+          sessionMode: "agent",
+          antigravityAccountId: "acc_2",
+          antigravityLoginGeneration: "gen_1",
+        },
+        currentCwd: cwd,
+        currentStreamSeq: seqA,
+        outgoingAccountLabel: "Personal Gmail",
+      });
+
+      expect(switched.coreKind).toBe("acp");
+      expect(switched.acpAgentId).toBe("antigravity");
+      expect(switched.runtimeConfig?.antigravityAccountId).toBe("acc_2");
+      expect(switched.pendingContextHandoff?.strategy).toBe("full");
+      expect(switched.pendingContextHandoff?.from.accountLabel).toBe("Personal Gmail");
+      expect(switched.pendingContextHandoff?.to.accountLabel).toBe("Work Gmail");
+      expect(store.getThreadCoreSession("thr_agy_switch")).toBeUndefined();
+      expect(store.getThreadHarnessBinding("thr_agy_switch", keyA)?.externalSessionId).toBe("agy_sess_a");
+    } finally {
+      db.close();
+    }
+  });
+
+  test("decideAcpResume allows fresh start only when allowFreshForHandoff is explicitly true", () => {
+    expect(
+      decideAcpResume({
+        continuation: true,
+        externalSessionId: undefined,
+        hasPriorAgentOutput: true,
+        allowFreshForHandoff: false,
+      }),
+    ).toEqual({ kind: "cannot_resume" });
+
+    expect(
+      decideAcpResume({
+        continuation: true,
+        externalSessionId: undefined,
+        hasPriorAgentOutput: true,
+        allowFreshForHandoff: true,
+      }),
+    ).toEqual({ kind: "fresh" });
+  });
+
+  test("quota pool policy allows switching harness and Antigravity accounts on idle existing threads", () => {
+    const idleAntigravityThread = {
+      id: "thr_agy",
+      title: "Agy",
+      prompt: "hi",
+      workspacePath: "/tmp/ws",
+      status: "idle" as const,
+      createdAt: "2026-12-11T00:00:00.000Z",
+      updatedAt: "2026-12-11T00:00:00.000Z",
+      message: "",
+      coreKind: "acp" as const,
+      acpAgentId: "antigravity" as const,
+      runtimeConfig: { sessionMode: "agent" as const, antigravityAccountId: "agy_1" },
+    };
+    const policy = resolveQuotaPoolSwitchPolicy({
+      activeThread: idleAntigravityThread,
+      composerCoreKind: "acp",
+      composerAntigravity: true,
+      composerAntigravityAccountId: "agy_1",
+      composerRuntimeConfig: idleAntigravityThread.runtimeConfig,
+      canEditComposerConfig: true,
+      canEditComposerModel: true,
+      isStarting: false,
+      isSavingSettings: false,
+      coreAvailability: {
+        claude: { available: true },
+        codex: { available: true },
+        pi: { available: true },
+        cursor: { available: true },
+        antigravity: { available: true },
+      },
+    });
+    expect(policy.canSwitchHarness).toBe(true);
+    expect(policy.blockedByTab.antigravity).toBeUndefined();
+    expect(policy.blockedByTab.codex).toBeUndefined();
+    expect(policy.blockedByTab.cursor).toBeUndefined();
+  });
+
+  test("prepareForTurn excludes current turn V2 message via excludeMessageIds and cleans up on failure", async () => {
+    const { db, store } = makeStore();
+    try {
+      const now = new Date().toISOString();
+      const cwd = "/tmp/mori-handoff-exclude-msg";
+      store.saveThread({
+        id: "thr_failed_agy",
+        title: "Failed Agy -> Claude",
+        prompt: "Initial bug report",
+        workspacePath: cwd,
+        status: "failed",
+        createdAt: now,
+        updatedAt: now,
+        coreKind: "acp",
+        acpAgentId: "antigravity",
+        coreLockedAt: now,
+        message: "Individual quota reached.",
+        runtimeConfig: {
+          sessionMode: "agent",
+          antigravityAccountId: "agy_quota_hit",
+          antigravityLoginGeneration: "gen_1",
+        },
+      });
+      const v2 = store.conversationV2();
+      v2.sendMessage({
+        principalId: "desktop",
+        conversationId: "thr_failed_agy",
+        clientCommandId: "cmd_old_1",
+        text: "页面内点击图片会触发下载",
+      });
+      const seqBeforeSwitch = v2.latestStreamSeq("thr_failed_agy");
+
+      const switched = store.switchThreadHarness({
+        threadId: "thr_failed_agy",
+        target: buildContextHandoffEndpoint({ coreKind: "claude" }),
+        runtimeConfig: { sessionMode: "agent" },
+        currentCwd: cwd,
+        currentStreamSeq: seqBeforeSwitch,
+        outgoingAccountLabel: "11-31-pro",
+      });
+      expect(switched.coreKind).toBe("claude");
+      expect(switched.status).toBe("failed");
+      expect(switched.pendingContextHandoff?.from.accountLabel).toBe("11-31-pro");
+
+      // Simulate V2 message.accepted written right before prepareForTurn
+      const accepted = v2.sendMessage({
+        principalId: "desktop",
+        conversationId: "thr_failed_agy",
+        clientCommandId: "cmd_new_2",
+        text: "看下修复了没",
+      });
+      const seqAfterAccept = v2.latestStreamSeq("thr_failed_agy");
+      expect(seqAfterAccept).toBeGreaterThan(seqBeforeSwitch);
+
+      const service = new ThreadContextHandoffService({
+        conversationStore: store,
+        resolveCurrentRunAttemptId: () => undefined,
+        scheduleProjectionUpdated: () => {},
+      });
+
+      const prep = await service.prepareForTurn({
+        thread: switched,
+        cwd,
+        prompt: "看下修复了没",
+        excludeMessageIds: [accepted.messageId],
+        inlineOnly: true,
+      });
+      expect(prep.kind).toBe("ready");
+      if (prep.kind !== "ready") return;
+
+      // Current accepted message must NOT be duplicated in historical context or coveredSeqTo.
+      expect(prep.prepared.built.selectedItems.some((item) => item.text.includes("看下修复了没"))).toBe(false);
+      expect(prep.prepared.built.selectedItems.some((item) => item.text.includes("页面内点击图片会触发下载"))).toBe(true);
+      expect(prep.prepared.built.coveredSeqTo).toBeLessThanOrEqual(seqBeforeSwitch);
+
+      // If dispatch fails before runtime starts, markFailed settles the handoff record and keeps pendingContextHandoff intact.
+      prep.prepared.markFailed({ error: new Error("Simulated preflight failure") });
+      expect(service.getArmedHandoff("thr_failed_agy")).toBeUndefined();
+      const afterFail = store.getThread("thr_failed_agy");
+      expect(afterFail?.pendingContextHandoff).toBeDefined();
+      const latestRecord = store.listContextHandoffs("thr_failed_agy").at(-1);
+      expect(latestRecord?.deliveryStatus).toBe("failed");
+      expect(latestRecord?.errorMessage).toContain("Simulated preflight failure");
+    } finally {
+      db.close();
+    }
+  });
+
+  test("Codex Login <-> Codex API switches produce separate bindings and authMode endpoints", () => {
+    const loginConfig = {
+      sessionMode: "agent" as const,
+      orchestrationSelection: {
+        mainModel: { providerId: "openai", modelId: "gpt-5.4", accountId: "acct_1" },
+        mainPrompt: { mode: "builtin" as const },
+        subagents: { mode: "none" as const },
+      },
+    };
+    const apiConfig = {
+      sessionMode: "agent" as const,
+      orchestrationSelection: {
+        mainModel: { providerId: "provider_custom", modelId: "gpt-5.4" },
+        mainPrompt: { mode: "builtin" as const },
+        subagents: { mode: "none" as const },
+      },
+    };
+    const apiConfigB = {
+      sessionMode: "agent" as const,
+      orchestrationSelection: {
+        mainModel: { providerId: "provider_custom_b", modelId: "gpt-5.4" },
+        mainPrompt: { mode: "builtin" as const },
+        subagents: { mode: "none" as const },
+      },
+    };
+    const loginEndpoint = buildContextHandoffEndpoint({ coreKind: "codex", runtimeConfig: loginConfig });
+    const apiEndpoint = buildContextHandoffEndpoint({ coreKind: "codex", runtimeConfig: apiConfig });
+    const apiEndpointB = buildContextHandoffEndpoint({ coreKind: "codex", runtimeConfig: apiConfigB });
+    expect(loginEndpoint.bindingKey).toBe("codex:login");
+    expect(loginEndpoint.codexAuthMode).toBe("login");
+    expect(apiEndpoint.bindingKey).toBe("codex:api:provider_custom");
+    expect(apiEndpoint.codexAuthMode).toBe("api");
+    expect(apiEndpoint.codexProviderId).toBe("provider_custom");
+    expect(apiEndpointB.bindingKey).toBe("codex:api:provider_custom_b");
+    expect(apiEndpointB.codexAuthMode).toBe("api");
+    expect(apiEndpointB.codexProviderId).toBe("provider_custom_b");
+
+    const { db, store } = makeStore();
+    try {
+      const now = new Date().toISOString();
+      const cwd = "/tmp/mori-codex-auth-switch";
+      store.saveThread({
+        id: "thr_codex_auth",
+        title: "Codex auth switch",
+        prompt: "Initial prompt",
+        workspacePath: cwd,
+        status: "idle",
+        createdAt: now,
+        updatedAt: now,
+        coreKind: "codex",
+        coreLockedAt: now,
+        message: "",
+        runtimeConfig: loginConfig,
+      });
+      store.saveThreadCoreSession({
+        threadId: "thr_codex_auth",
+        coreKind: "codex",
+        externalSessionId: "codex_login_sess",
+        cwd,
+      });
+
+      const toApi = store.switchThreadHarness({
+        threadId: "thr_codex_auth",
+        target: apiEndpoint,
+        runtimeConfig: apiConfig,
+        currentCwd: cwd,
+        currentStreamSeq: 5,
+      });
+      expect(toApi.pendingContextHandoff?.from.codexAuthMode).toBe("login");
+      expect(toApi.pendingContextHandoff?.to.codexAuthMode).toBe("api");
+      expect(store.getThreadCoreSession("thr_codex_auth")).toBeUndefined();
+      expect(store.getThreadHarnessBinding("thr_codex_auth", "codex:login")?.externalSessionId).toBe("codex_login_sess");
+
+      // Switching back to Codex Login before sending cancels pending handoff and restores the login session
+      const backToLogin = store.switchThreadHarness({
+        threadId: "thr_codex_auth",
+        target: loginEndpoint,
+        runtimeConfig: loginConfig,
+        currentCwd: cwd,
+        currentStreamSeq: 5,
+      });
+      expect(backToLogin.pendingContextHandoff).toBeUndefined();
+      expect(store.getThreadCoreSession("thr_codex_auth")?.externalSessionId).toBe("codex_login_sess");
+
+      // Switching between two distinct custom Codex API providers also isolates native sessions
+      store.switchThreadHarness({
+        threadId: "thr_codex_auth",
+        target: apiEndpoint,
+        runtimeConfig: apiConfig,
+        currentCwd: cwd,
+        currentStreamSeq: 6,
+      });
+      store.saveThreadCoreSession({
+        threadId: "thr_codex_auth",
+        coreKind: "codex",
+        externalSessionId: "codex_api_a_sess",
+        cwd,
+      });
+      store.recordThreadLastExecutedBinding("thr_codex_auth", apiEndpoint, 8);
+      const toApiB = store.switchThreadHarness({
+        threadId: "thr_codex_auth",
+        target: apiEndpointB,
+        runtimeConfig: apiConfigB,
+        currentCwd: cwd,
+        currentStreamSeq: 8,
+      });
+      expect(toApiB.pendingContextHandoff?.from.bindingKey).toBe("codex:api:provider_custom");
+      expect(toApiB.pendingContextHandoff?.to.bindingKey).toBe("codex:api:provider_custom_b");
+      expect(toApiB.pendingContextHandoff?.strategy).toBe("full");
+      expect(store.getThreadCoreSession("thr_codex_auth")).toBeUndefined();
+      expect(store.getThreadHarnessBinding("thr_codex_auth", "codex:api:provider_custom")?.externalSessionId).toBe(
+        "codex_api_a_sess",
+      );
+    } finally {
+      db.close();
+    }
+  });
+
+  test("Feed turn sections keep a single handoff capsule anchored before the new turn and replace pending in-place", () => {
+    const fromEndpoint = buildContextHandoffEndpoint({
+      coreKind: "acp",
+      acpAgentId: "antigravity",
+      accountId: "agy_1",
+      accountLabel: "11-31-pro",
+    });
+    const toEndpoint = buildContextHandoffEndpoint({ coreKind: "claude" });
+    const pendingHandoff = {
+      from: fromEndpoint,
+      to: toEndpoint,
+      strategy: "full" as const,
+      switchedAt: "2026-12-11T10:26:00.000Z",
+      anchorSeq: 10,
+    };
+
+    const oldUserEntry: ThreadRunProjectionMainFeedEntry = {
+      kind: "timeline",
+      key: "msg-old",
+      sequence: 8,
+      at: "2026-12-11T10:20:00.000Z",
+      item: {
+        id: "conversation-v2:msg-old",
+        eventType: "message.final",
+        scope: "main",
+        role: "user",
+        text: "Old question",
+        at: "2026-12-11T10:20:00.000Z",
+        sequence: 8,
+        metadata: {
+          liveType: "thread.user_prompt",
+          conversationV2MessageId: "m_old",
+          conversationV2Status: "completed",
+        },
+      },
+    };
+    const failedUserEntry: ThreadRunProjectionMainFeedEntry = {
+      kind: "timeline",
+      key: "msg-failed",
+      sequence: 11,
+      at: "2026-12-11T10:25:00.000Z",
+      item: {
+        id: "conversation-v2:msg-failed",
+        eventType: "message.final",
+        scope: "main",
+        role: "user",
+        text: "Undelivered prompt",
+        at: "2026-12-11T10:25:00.000Z",
+        sequence: 11,
+        metadata: {
+          liveType: "thread.user_prompt",
+          conversationV2MessageId: "m_failed",
+          conversationV2Status: "failed",
+        },
+      },
+    };
+    const newUserEntry: ThreadRunProjectionMainFeedEntry = {
+      kind: "timeline",
+      key: "msg-new",
+      sequence: 12,
+      at: "2026-12-11T10:27:00.000Z",
+      item: {
+        id: "conversation-v2:msg-new",
+        eventType: "message.final",
+        scope: "main",
+        role: "user",
+        text: "Follow up on new harness",
+        at: "2026-12-11T10:27:00.000Z",
+        sequence: 12,
+        metadata: {
+          liveType: "thread.user_prompt",
+          conversationV2MessageId: "m_new",
+          conversationV2Status: "completed",
+        },
+      },
+    };
+    const newAttempt = {
+      attemptId: "att_new",
+      phase: "initial" as const,
+      retryIndex: 0,
+      status: "running" as const,
+      startedAt: "2026-12-11T10:27:00.500Z",
+      openingPromptMessageId: "m_new",
+    };
+
+    // 1. Before sending: single pending capsule sits at the tail of the Feed (even after a failed prompt).
+    const beforeSend = buildThreadRunTurnFeedSections(
+      [oldUserEntry, failedUserEntry],
+      { attempts: [], timeline: [oldUserEntry.item, failedUserEntry.item] },
+      pendingHandoff,
+    );
+    expect(beforeSend.map((s) => (s.kind === "entry" ? s.entry.key : s.kind))).toEqual([
+      "msg-old",
+      "msg-failed",
+      "pending-handoff",
+    ]);
+
+    // 2. Right after sending (before markDelivered): pending capsule stays ABOVE new user prompt & running turn.
+    const midDispatch = buildThreadRunTurnFeedSections(
+      [oldUserEntry, failedUserEntry, newUserEntry],
+      { attempts: [newAttempt], timeline: [oldUserEntry.item, failedUserEntry.item, newUserEntry.item] },
+      pendingHandoff,
+    );
+    expect(midDispatch.map((s) => (s.kind === "entry" ? s.entry.key : s.kind))).toEqual([
+      "msg-old",
+      "msg-failed",
+      "pending-handoff",
+      "msg-new",
+      "turn",
+    ]);
+
+    // 3. After markDelivered (even if handoff.completed has a later timestamp & sequence AND pendingHandoff hasn't cleared yet):
+    //    only ONE capsule renders (completed replaces pending in-place), strictly BEFORE new user prompt & running turn!
+    const completedHandoffEntry: ThreadRunProjectionMainFeedEntry = {
+      kind: "timeline",
+      key: "handoff-done",
+      sequence: 15,
+      at: "2026-12-11T10:27:02.000Z",
+      item: {
+        id: "conversation-v2:detail:handoff-done",
+        eventType: "context.handoff.completed",
+        scope: "main",
+        role: "system",
+        text: "Antigravity 的上下文已由 Claude Code 接管",
+        at: "2026-12-11T10:27:02.000Z",
+        sequence: 15,
+        metadata: {
+          handoff: {
+            handoffId: "ch_1",
+            from: fromEndpoint,
+            to: toEndpoint,
+            strategy: "full",
+            deliveryMode: "inline_prompt",
+            selectedCount: 10,
+            omittedCount: 0,
+            estimatedTokens: 1200,
+            coveredSeqFrom: 1,
+            coveredSeqTo: 10,
+            observedAt: "2026-12-11T10:27:02.000Z",
+          },
+        },
+      },
+    };
+    const afterDelivered = buildThreadRunTurnFeedSections(
+      [oldUserEntry, failedUserEntry, newUserEntry, completedHandoffEntry],
+      {
+        attempts: [newAttempt],
+        timeline: [oldUserEntry.item, failedUserEntry.item, newUserEntry.item, completedHandoffEntry.item],
+      },
+      pendingHandoff,
+    );
+    expect(afterDelivered.some((s) => s.kind === "pending-handoff")).toBe(false);
+    expect(
+      afterDelivered.map((s) => (s.kind === "entry" ? s.entry.key : s.kind)),
+    ).toEqual(["msg-old", "msg-failed", "handoff-done", "msg-new", "turn"]);
+  });
+});

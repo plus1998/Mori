@@ -128,7 +128,8 @@ export function buildTimelineFeedWindow(
       ),
       details: (base.details ?? []).filter(
         (detail) =>
-          (detail.type.startsWith("context.compaction.") &&
+          ((detail.type.startsWith("context.compaction.") ||
+            detail.type.startsWith("context.handoff.")) &&
             !!first &&
             detail.createdSeq >= first.seq &&
             (hasNewer ? detail.createdSeq <= last!.seq : true)) ||

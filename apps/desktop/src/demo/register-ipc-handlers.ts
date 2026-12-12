@@ -321,6 +321,18 @@ const handlers: Partial<Record<string, DemoHandler>> = {
   [IPC_CHANNELS.computerUseSettingsGet]: () => defaultComputerUseSettings(),
   [IPC_CHANNELS.computerUseSettingsSave]: (payload) => payload,
   [IPC_CHANNELS.computerUseDoctor]: () => ({ ok: false, reason: "Demo mode has no Computer Use runtime." }),
+  [IPC_CHANNELS.computerUseCuaStatus]: () => ({
+    installed: false,
+    supported: true,
+    version: "0.73.7",
+    downloadSizeMb: 43,
+    reason: "Demo mode does not download Cua Driver.",
+  }),
+  [IPC_CHANNELS.computerUseCuaDownload]: () => {
+    throw new Error("Demo mode does not support downloading Cua Driver.");
+  },
+  [IPC_CHANNELS.computerUseCuaReveal]: () => ({ revealed: false }),
+  [IPC_CHANNELS.computerUseCuaFloatingOpen]: () => ({ opened: false }),
   [IPC_CHANNELS.integrationAvailabilityGet]: () => demoIntegrationAvailability,
   [IPC_CHANNELS.imageGenerationSettingsGet]: () => ({
     enabled: false,

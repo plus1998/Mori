@@ -776,3 +776,106 @@ test("AGY passes plan sessionMode to driver and rejects ask sessionMode explicit
     ),
   ).rejects.toThrow("Antigravity 不支持 Ask 模式。");
 });
+
+test("mid-turn consumeEvents exception after tool progress marks interrupted instead of discarding the turn", async () => {
+  const driver = makeFakeDriver([]);
+  driver.run = (input) =>
+    (async function* () {
+      yield {
+        id: `${input.threadId}:acp:tool:start`,
+        threadId: input.threadId,
+        agentId: "main",
+        role: "main",
+        type: "tool.started",
+        payload: { type: "tool_use", tool_name: "Bash", tool_use_id: "call_commit" },
+      };
+      yield {
+        id: `${input.threadId}:acp:tool:boom`,
+        threadId: input.threadId,
+        agentId: "main",
+        role: "main",
+        type: "tool.completed",
+        payload: { type: "tool_result", tool_name: "Bash", tool_use_id: "call_old" },
+      };
+    })();
+  const calls: Calls = {
+    runOnce: 0,
+    retryIndices: [],
+    notify: [],
+    markInterrupted: [],
+    discard: undefined,
+    decision: undefined,
+  };
+  const deps = makeDeps(calls, driver);
+  deps.consumeEvents = ({ events, threadId, worktreePath, signal }) =>
+    consumeSdkRunEvents({
+      events: events as AsyncIterable<SdkRunEventLike>,
+      threadId,
+      worktreePath,
+      signal,
+      onUsageRecorded: () => {},
+      captureSession: () => {},
+      emitActivity: (_threadId, event) => {
+        if (event.type === "tool.completed") {
+          throw new Error("Tool call call_old belongs to another run.");
+        }
+      },
+    });
+
+  await startAcpThreadRunWithDriver(
+    makeInput({
+      restorePrompt: "没问题提交代码",
+      recordedUserActivityLineId: "user:commit-line",
+    }),
+    deps,
+    driver,
+  );
+
+  expect(calls.discard).toBeUndefined();
+  expect(calls.markInterrupted).toEqual(["Error: Tool call call_old belongs to another run."]);
+});
+
+test("pre-progress exception still discards unstarted turn unless runtimeDispatch exists", async () => {
+  const driver = makeFakeDriver([]);
+  driver.run = (input) =>
+    (async function* () {
+      yield {
+        id: `${input.threadId}:acp:start`,
+        threadId: input.threadId,
+        agentId: "main",
+        role: "main",
+        type: "agent.started",
+        payload: { source: "acp" },
+      };
+    })();
+  const calls: Calls = {
+    runOnce: 0,
+    retryIndices: [],
+    notify: [],
+    markInterrupted: [],
+    discard: undefined,
+    decision: undefined,
+  };
+  const deps = makeDeps(calls, driver);
+  deps.consumeEvents = async ({ events }) => {
+    for await (const _event of events) {
+      throw new Error("boom before turn progress");
+    }
+    return { ok: true };
+  };
+
+  await startAcpThreadRunWithDriver(
+    makeInput({
+      restorePrompt: "hello",
+      recordedUserActivityLineId: "user:unstarted-line",
+    }),
+    deps,
+    driver,
+  );
+
+  expect(calls.discard).toEqual({
+    restorePrompt: "hello",
+    recordedUserActivityLineId: "user:unstarted-line",
+  });
+  expect(calls.markInterrupted).toEqual([]);
+});

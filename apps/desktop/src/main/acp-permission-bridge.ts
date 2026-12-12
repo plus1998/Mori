@@ -4,6 +4,7 @@ import {
   type AcpPermissionRequest,
   type SdkToolPermissionDecision,
   type SdkToolPermissionRequest,
+  acpPermissionAutoReviewReason,
   acpPermissionCancelled,
   acpPermissionCommandPreview,
   acpPermissionDescription,
@@ -26,6 +27,8 @@ import {
 import {
   type ComputerUseActionApprovalMode,
   ECO_COMPUTER_USE_ACTION_TOOLS,
+  extractComputerUseToolLeafName,
+  isComputerUseReadToolLeaf,
   isEcoComputerUseToolName,
   requiresComputerUseActionApproval,
 } from "../shared/computer-use";
@@ -128,7 +131,8 @@ export function shouldAutoAllowAcpEcoComputerUseTool(input: {
       return false;
     }
   }
-  return true;
+  const leaf = extractComputerUseToolLeafName(lower);
+  return isComputerUseReadToolLeaf(leaf);
 }
 
 /**
@@ -218,6 +222,7 @@ export function createAcpPermissionHandler(
     const sessionMode = deps.getSessionMode?.();
     const toolName = acpPermissionToolName(request.toolCall);
     const command = acpPermissionCommandPreview(request.toolCall);
+    const autoReviewReason = acpPermissionAutoReviewReason(request);
     deps.log?.("acp-permission", {
       threadId,
       bashReviewMode,
@@ -225,6 +230,7 @@ export function createAcpPermissionHandler(
       kind: request.toolCall.kind ?? null,
       toolName,
       toolCallId: request.toolCall.toolCallId,
+      ...(request.autoReview ? { autoReview: request.autoReview } : {}),
     });
     const hubTool = request.toolCall.kind === "other"
       ? resolveAntigravityMcpHubToolName(request.toolCall.title)
@@ -319,7 +325,9 @@ export function createAcpPermissionHandler(
     const workspacePath = deps.getWorkspacePath();
     const isExecute = acpPermissionIsExecute(request.toolCall);
 
-    let reason = `${deps.agentName ?? "Cursor"} ACP 请求确认 ${toolName}`;
+    let reason = autoReviewReason
+      ? `${deps.agentName ?? "Cursor"} ACP 请求确认 ${toolName}（${autoReviewReason}）`
+      : `${deps.agentName ?? "Cursor"} ACP 请求确认 ${toolName}`;
     let riskScore: number | undefined;
     let riskLevel: BashApprovalRequest["riskLevel"] | undefined;
     let description: string | undefined;

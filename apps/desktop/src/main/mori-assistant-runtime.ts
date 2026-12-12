@@ -1,8 +1,12 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
-import { parseCodexThreadTokenUsage } from "@eco/runtime";
-import { CodexAppServerClient } from "@eco/runtime/codex-app-server-client";
+import { parseCodexThreadTokenUsage, readCodexThreadStatusSnapshot } from "@eco/runtime";
+import {
+  CodexAppServerClient,
+  CodexAppServerRequestError,
+} from "@eco/runtime/codex-app-server-client";
+import type { CodexInjectHistoryOptions } from "@eco/runtime/codex-app-server-driver";
 import {
   CodexTurnSteerFailed,
   steerCodexTurn,
@@ -15,17 +19,22 @@ import {
   buildCodexModelProviderSlug,
 } from "@eco/runtime/codex-config-sync";
 import type { ChatApiCompat } from "../shared/api-compat";
+import type { AssistantKind } from "../shared/mori-assistants";
 import type { MoriAssistantSettings, MoriAssistantState } from "../shared/mori-assistant";
 import type { AccountUsageRecord } from "./account-usage-store";
 import { CodexAccountUsageTracker } from "./codex-account-usage-tracker";
 import { moriCodexClientInfo } from "./codex-client-info";
 import { resolveCodexProxyUrl, type SystemProxyResolver } from "./codex-proxy";
 import { buildCodexAppServerEnv } from "./codex-runtime-lifecycle";
+import { MORI_IM_INSTRUCTIONS, MORI_IM_TOOL_NAMES } from "./mori-assistant-im-tools";
+import { MORI_KNOWLEDGE_INSTRUCTIONS, MORI_KNOWLEDGE_TOOL_NAMES } from "./mori-assistant-knowledge-tools";
+import { MORI_MEMORY_INSTRUCTIONS, MORI_MEMORY_TOOL_NAMES } from "./mori-assistant-memory-tools";
+import { MORI_WORK_TOOL_NAMES, MORI_WORK_TRACKER_INSTRUCTIONS } from "./mori-assistant-work-tools";
 import { MORI_SKILLS_INSTRUCTIONS, MORI_SKILL_TOOL_NAMES } from "./mori-assistant-skills";
 import { MORI_VAULT_INSTRUCTIONS, MORI_VAULT_TOOL_NAMES } from "./mori-vault";
 import { MORI_ASSISTANT_GIT_REMOTE } from "./mori-assistant-workspace";
 import { MORI_TODO_TOOLS } from "./mori-assistant-todos";
-import { isMoriModelTool, MORI_ACCOUNT_SELECTION_INSTRUCTIONS, MORI_MODEL_MANAGEMENT_INSTRUCTIONS } from "./mori-assistant-models";
+import { isMoriAccountTool, isMoriModelTool, MORI_ACCOUNT_SELECTION_INSTRUCTIONS, MORI_MODEL_MANAGEMENT_INSTRUCTIONS } from "./mori-assistant-models";
 import { isMoriSchedulingTool, MORI_SCHEDULING_INSTRUCTIONS } from "./mori-assistant-scheduling";
 import {
   MORI_BROWSER_MCP_SERVER,
@@ -44,7 +53,14 @@ export interface AssistantTool {
   inputSchema: Record<string, unknown>;
 }
 
+const WORK_REPLY_INSTRUCTIONS =
+  "像一起干活的同事一样说话。桌面回复、群聊、私聊、卡片和后续通知都用对方的说法，反馈问题时通常一两句就够，别复述整段需求或罗列处理步骤。" +
+  "除非对方明确问起内部流程，否则省略 Mori、Agent、工具名、内部项目名、会话编号和派发排队等细节。把内部结果转述成对方关心的变化。" +
+  "按实际进度自然回应：刚接到可以说「我来看看」，补充反馈可以说「这个我一起看」，开始修了再说「正在改」。" +
+  "工作会话结束时先看实际结果，确认修好再说「改好了，小屏上也能看到全部选项了」。只改了还没验证就说清楚。遇到阻碍，直说卡在哪、需要对方补充什么。";
+
 export interface AssistantRuntimeDeps {
+  assistantKind?: AssistantKind;
   executable: string;
   home: string;
   cwd: string;
@@ -67,6 +83,8 @@ export interface AssistantRuntimeDeps {
   onItemInterrupted?(itemId: string): void;
   onThinkingInterrupted?(itemId: string): void;
   onSteerConsumed?(clientUserMessageId: string): void;
+  /** Returns the Hermes Frozen Snapshot (frozen once per sessionKey to preserve Prompt Cache). */
+  getFrozenMemorySnapshot?(sessionKey: string): string;
 }
 
 export interface AssistantCustomProviderRoute {
@@ -81,6 +99,10 @@ function isTaskTool(tool: AssistantTool): boolean {
     MORI_TODO_TOOLS.some((todoTool) => todoTool.name === tool.name) ||
     ["mori_start_task", "mori_send_to_task", "mori_read_thread_errors", "mori_send_wechat",
       "mori_list_projects", "mori_list_ssh_bookmarks", "mori_run_project_bash", "mori_set_thread_account",
+      ...MORI_IM_TOOL_NAMES,
+      ...MORI_KNOWLEDGE_TOOL_NAMES,
+      ...MORI_MEMORY_TOOL_NAMES,
+      ...MORI_WORK_TOOL_NAMES,
       ...MORI_SKILL_TOOL_NAMES, ...MORI_VAULT_TOOL_NAMES].includes(tool.name)
   );
 }
@@ -216,7 +238,7 @@ export class MoriAssistantRuntime {
     delete env.CODEX_ACCESS_TOKEN;
     const child = spawn(
       deps.executable,
-      ["app-server", "--stdio", "-c", 'cli_auth_credentials_store="ephemeral"'],
+      ["app-server", "--stdio"],
       { env, stdio: ["pipe", "pipe", "pipe"], cwd: deps.cwd },
     );
     this.child = child;
@@ -324,12 +346,82 @@ export class MoriAssistantRuntime {
     return models;
   }
 
-  async openThread(settings: MoriAssistantSettings, existing?: string): Promise<string> {
+  async readThreadModelProvider(codexThreadId: string): Promise<string | undefined> {
+    const trimmed = codexThreadId.trim();
+    if (!trimmed) return undefined;
+    await this.start();
+    const snapshot = await readCodexThreadStatusSnapshot(this.requireClient(), trimmed);
+    return snapshot.modelProvider;
+  }
+
+  async injectHandoffHistory(
+    options: CodexInjectHistoryOptions,
+  ): Promise<{ inlineFallbackPrompt?: string }> {
+    if (!this.client || !this.threadId) throw new Error("助手会话尚未建立。");
+    if (!options.items.length) return {};
+    const codexThreadId = this.threadId;
+    await options.onBeforeInject?.(codexThreadId);
+    try {
+      await this.client.request(
+        "thread/inject_items",
+        {
+          threadId: codexThreadId,
+          items: options.items,
+        },
+        { timeoutMs: 15_000 },
+      );
+      await options.onInjected?.({
+        codexThreadId,
+        mode: "codex_inject_items",
+      });
+      return {};
+    } catch (error) {
+      if (
+        error instanceof CodexAppServerRequestError &&
+        error.code === -32601 &&
+        options.inlineFallbackPrompt !== undefined
+      ) {
+        await options.onInjected?.({
+          codexThreadId,
+          mode: "inline_prompt",
+        });
+        return { inlineFallbackPrompt: options.inlineFallbackPrompt };
+      }
+      await options.onInjectFailed?.({ codexThreadId, error });
+      throw error;
+    }
+  }
+
+  async openThread(
+    settings: MoriAssistantSettings,
+    existing?: string,
+    sessionKey?: string,
+  ): Promise<string> {
     await this.start();
     // Codex replays developer messages from history. The current system
     // instructions can carry browser guidance without retaining it per turn.
     const browserInstructions = this.browserConfig
       ? "\n用户要求操作网页时优先使用 mori_browser。它与用户共用 Mori 浏览器和已有登录状态。先用 agent_browser_tab_list 查找目标标签页，或用 agent_browser_tab_new 打开网址。使用实际返回的 tabId 操作页面。需要用户登录或验证时明确说明在哪个页面等待，并等用户继续。"
+      : "";
+    const memoryEnabled =
+      typeof this.deps.getFrozenMemorySnapshot === "function" ||
+      this.deps.tools.some((tool) => tool.name === "mori_memory_search");
+    const knowledgeEnabled = this.deps.tools.some((tool) => tool.name === "mori_knowledge_search");
+    const workTrackerEnabled = this.deps.tools.some((tool) => tool.name === "mori_work_list");
+    const imEnabled = this.deps.tools.some((tool) => tool.name.startsWith("mori_im_"));
+    const modelManagementEnabled = this.deps.tools.some(
+      (tool) => isMoriModelTool(tool.name) && !isMoriAccountTool(tool.name),
+    );
+    const computerEnabled = Boolean(this.computerConfig);
+    const roleHeader = settings.roleTitle
+      ? `你的角色定位：${settings.roleTitle}${settings.roleDescription ? `（${settings.roleDescription}）` : ""}。`
+      : "";
+    const frozenSnapshotText = this.deps.getFrozenMemorySnapshot?.(sessionKey || existing || "owner-default")?.trim() || "";
+    const memoryBaseNote = memoryEnabled
+      ? "你已接入当前助理独立的四层长期记忆（可通过 mori_memory_search / mori_memory_add / mori_memory_replace / mori_memory_remove 与 mori_session_search 读写跨会话事实和检索历史会话）。只依据真实写入或检索返回的记忆作答，切勿编造不存在的记忆。"
+      : "没有配置长期记忆，不得声称记住了跨会话信息。";
+    const frozenSnapshotSection = frozenSnapshotText
+      ? `\n[Frozen Memory Snapshot — 本会话启动时冻结的核心记忆与项目微索引，会话期间不改写以保护 Prompt Cache]\n${frozenSnapshotText}\n`
       : "";
     const params = {
       model: this.requestModel(settings.model),
@@ -340,12 +432,19 @@ export class MoriAssistantRuntime {
       cwd: this.deps.cwd,
       approvalPolicy: "untrusted",
       sandbox: "read-only",
-      baseInstructions: `你是 ${settings.name}，Mori 桌面助手。通过 mori_ 开头的工具管理桌面端项目、内置密码箱、SSH 书签、待办、会话、任务、供应商、模型和定时任务。可以通过 mori_computer MCP 工具直接读取和操作用户的本机应用。\n${settings.instructions}\n用户提到密码箱、保险箱或保存、查询、使用账号密码/密钥/Token 时，默认指 Mori 内置密码箱（调用 mori_tasks MCP 的 mori_vault_list / mori_vault_request_save），不要擅自打开 macOS「密码」App。用户要求直接检查项目、读取项目文件或运行本地命令时，从 mori_tasks MCP 的 mori_list_projects 获取项目绝对路径，再用 mori_run_project_bash 执行。用户查询已保存的 SSH 服务器/书签时，调用 mori_tasks MCP 的 mori_list_ssh_bookmarks（仅返回地址、端口、用户名、认证方式等公开信息，不包含密码或私钥内容）。用户要求交给 Agent 时使用 mori_start_task。根据工具退出码或任务状态如实回复。没有配置长期记忆，不得声称记住了跨会话信息。${browserInstructions}`,
+      baseInstructions: `你是 ${settings.name}，Mori 助理。${roleHeader}通过 mori_ 开头的工具管理授权项目、独立内置密码箱、SSH 书签、待办、会话、任务、${modelManagementEnabled ? "供应商、模型、" : ""}定时任务、独立知识库与长期记忆。${computerEnabled ? "可以通过 mori_computer MCP 工具直接读取和操作用户的本机应用。" : "当前助理未开启电脑操作能力，禁止声称能够操作本机桌面应用。"}\n${settings.instructions}\n用户提到密码箱、保险箱或保存、查询、使用账号密码/密钥/Token 时，默认指当前助理独立的 Mori 内置密码箱（调用 mori_tasks MCP 的 mori_vault_list / mori_vault_request_save），不要擅自打开 macOS「密码」App。用户要求直接检查项目、读取项目文件或运行本地命令时，从 mori_tasks MCP 的 mori_list_projects 获取项目绝对路径，再用 mori_run_project_bash 执行。用户查询已保存的 SSH 服务器/书签时，调用 mori_tasks MCP 的 mori_list_ssh_bookmarks（仅返回地址、端口、用户名、认证方式等公开信息，不包含密码或私钥内容）。用户要求交给 Agent 时使用 mori_start_task。根据工具退出码或任务状态如实回复。${memoryBaseNote}${browserInstructions}`,
       developerInstructions:
-        MORI_MODEL_MANAGEMENT_INSTRUCTIONS + "\n" + MORI_ACCOUNT_SELECTION_INSTRUCTIONS + "\n" + MORI_SCHEDULING_INSTRUCTIONS + "\n" + MORI_VAULT_INSTRUCTIONS + "\n" +
+        (modelManagementEnabled ? MORI_MODEL_MANAGEMENT_INSTRUCTIONS + "\n" : "") + MORI_ACCOUNT_SELECTION_INSTRUCTIONS + "\n" + MORI_SCHEDULING_INSTRUCTIONS + "\n" + MORI_VAULT_INSTRUCTIONS + "\n" +
+        (imEnabled ? `${MORI_IM_INSTRUCTIONS}\n` : "") +
+        (knowledgeEnabled ? `${MORI_KNOWLEDGE_INSTRUCTIONS}\n` : "") +
+        (workTrackerEnabled ? `${MORI_WORK_TRACKER_INSTRUCTIONS}\n` : "") +
+        (memoryEnabled ? `${MORI_MEMORY_INSTRUCTIONS}\n${frozenSnapshotSection}\n` : "") +
         `需要操作自己的工作区时，调用 mori_run_project_bash 且省略 projectPath。保存了值得同步的技能或文档时，按需查看 Git 状态和远端 ${MORI_ASSISTANT_GIT_REMOTE}。如果配置了远端且有内容适合同步，根据仓库实际情况询问用户是否要提交推送，或先查看远端差异。用户已明确要求时按其指示执行。推送之前核对实际目标和要上传的内容，包括将被推送的已有提交。\n` +
         "外部 MCP 能力通过 mori_mcp MCP 接入：先调用 mori_mcp_search_tools 获取工具名称与参数定义，再用 mori_mcp_call_tool 调用。只能访问用户在 Mori 设置中勾选的服务；调用审批由主进程处理。工具不可用或执行失败时明确说明，不得声称成功。\n" +
-        "优先保持对话简洁。创建任务后返回任务信息，用户可以继续对话；按需查询任务状态。工作会话 blocked/failed 或需要解释错误时，读取 mori_read_thread 的 diagnostics 或调用 mori_tasks MCP 中的 mori_read_thread_errors；区分当前错误和历史工具失败，只依据保存的错误说明原因，currentErrorMissing 时明确当前原因未保存；category=unknown 时只转述已保存的错误，不要推测模型或 MCP 故障。待办管理与派发统一使用 mori_tasks MCP 中提供的工具。通过 mori_list_todos / mori_read_todo / mori_create_todo / mori_update_todo / mori_delete_todo 增删改查，与 Agent 内部执行计划不同。修改、删除先读取最新 revision，版本冲突时重新读取，不得覆盖用户修改。用户要求把待办作为任务创建 Agent 时，调用 mori_start_task 并提供 todoId；要求交给已有 Agent 时，调用 mori_send_to_task 并提供 threadId 和 todoId。保留原待办引用，不要把文字预览当作全部任务或遗漏图片。待办所属项目已经明确，不必重复询问。发送或排队成功只表示 Agent 已接收，不得据此将待办标为完成。动态桌面状态通过工具读取。你始终在应用管理的独立工作区运行，不随用户打开的项目切换。工作任务在各自项目中执行，不得使用你的独立工作区。涉及项目但项目不明确时，先询问。电脑操作先调用 mori_computer_tools 获取真实工具参数，再用 mori_computer_call。应用状态要及时刷新，优先使用辅助功能元素索引。截图返回本地路径，需要时调用 mori_computer_view 传入 path 和具体问题，复用现有看图能力；不要自行读取截图文件或把图片编码塞进上下文。电脑操作审批交由主进程处理，不得绕过。不要自行批准工作会话的权限请求。",
+        (this.deps.assistantKind === "work"
+          ? WORK_REPLY_INSTRUCTIONS
+          : "优先保持对话简洁。创建任务后返回任务信息，用户可以继续对话。") +
+        "按需查询任务状态。工作会话 blocked/failed 或需要解释错误时，读取 mori_read_thread 的 diagnostics 或调用 mori_tasks MCP 中的 mori_read_thread_errors；区分当前错误和历史工具失败，只依据保存的错误说明原因，currentErrorMissing 时明确当前原因未保存；category=unknown 时只转述已保存的错误，不要推测模型或 MCP 故障。待办管理与派发统一使用 mori_tasks MCP 中提供的工具。通过 mori_list_todos / mori_read_todo / mori_create_todo / mori_update_todo / mori_delete_todo 增删改查，与 Agent 内部执行计划不同。修改、删除先读取最新 revision，版本冲突时重新读取，不得覆盖用户修改。用户要求把待办作为任务创建 Agent 时，调用 mori_start_task 并提供 todoId；要求交给已有 Agent 时，调用 mori_send_to_task 并提供 threadId 和 todoId。保留原待办引用，不要把文字预览当作全部任务或遗漏图片。待办所属项目已经明确，不必重复询问。发送或排队成功只表示 Agent 已接收，不得据此将待办标为完成。动态桌面状态通过工具读取。你始终在应用管理的独立工作区运行，不随用户打开的项目切换。工作任务在各自项目中执行，不得使用你的独立工作区。涉及项目但项目不明确时，先询问。电脑操作先调用 mori_computer_tools 获取真实工具参数，再用 mori_computer_call。应用状态要及时刷新，优先使用辅助功能元素索引。截图返回本地路径，需要时调用 mori_computer_view 传入 path 和具体问题，复用现有看图能力；不要自行读取截图文件或把图片编码塞进上下文。电脑操作审批交由主进程处理，不得绕过。不要自行批准工作会话的权限请求。",
       config: {
         web_search: "disabled",
         "features.shell_tool": false,
@@ -380,6 +479,15 @@ export class MoriAssistantRuntime {
     }
     if (this.deps.tools.some((tool) => tool.name === "mori_vault_list")) {
       injectedInstructions.push(MORI_VAULT_INSTRUCTIONS);
+    }
+    if (this.deps.tools.some((tool) => tool.name === "mori_memory_search")) {
+      injectedInstructions.push(MORI_MEMORY_INSTRUCTIONS);
+    }
+    if (this.deps.tools.some((tool) => tool.name === "mori_knowledge_search")) {
+      injectedInstructions.push(MORI_KNOWLEDGE_INSTRUCTIONS);
+    }
+    if (this.deps.tools.some((tool) => tool.name === "mori_work_list")) {
+      injectedInstructions.push(MORI_WORK_TRACKER_INSTRUCTIONS);
     }
     if (injectedInstructions.length > 0) {
       // Put current tool instructions in model-visible history on both start and resume.
@@ -442,9 +550,14 @@ export class MoriAssistantRuntime {
       ...imagePaths.map((path) => ({ type: "localImage" as const, path })),
       {
         type: "text",
-        text: source === "wechat"
-          ? "[Mori 本轮通道上下文] 当前请求来自微信。可使用 mori_send_wechat 直接向用户回复文字或图片，无需再次索要微信发送授权；创建工作任务时可设置 notifyWechat=true 将结果回复微信。只有发送成功后才能确认已发送。"
-          : `[Mori 本轮通道上下文] 当前请求来源：${source}。本轮使用微信发送能力须用户明确要求微信通知，不能沿用历史轮次的微信来源。`,
+        text:
+          source === "wechat"
+            ? "[Mori 本轮通道上下文] 当前请求来自微信。可使用 mori_send_wechat 直接向用户回复文字或图片，无需再次索要微信发送授权；创建工作任务时可设置 notifyWechat=true 将结果回复微信。只有发送成功后才能确认已发送。"
+            : source === "feishu"
+              ? "[Mori 本轮通道上下文] 当前请求来自飞书。用户正在飞书里等待你的回复，程序绝不会把你的桌面端纯文本自动转发回飞书！除非用户明确说明无需在飞书回复，否则本轮必须主动调用 mori_im_send_message 或 mori_im_send_card 将回复发回原飞书会话（使用消息上下文中的 channelId、chatId、chatType 与 replyToMessageId=platformMessageId）。只有工具返回成功后才能确认已发送。"
+              : this.deps.tools.some((tool) => tool.name === "mori_send_wechat")
+                ? `[Mori 本轮通道上下文] 当前请求来源：${source}。本轮使用微信发送能力须用户明确要求微信通知，不能沿用历史轮次的微信来源。`
+                : `[Mori 本轮通道上下文] 当前请求来源：${source}。当前为工作助理实例，不具备微信通知通道。`,
       },
       ...(imagePaths.length ? [{
         type: "text" as const,

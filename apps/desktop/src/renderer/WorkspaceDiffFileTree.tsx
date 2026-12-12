@@ -1,4 +1,4 @@
-import { ExternalLink, RefreshCw, RotateCcw, Search, Trash2 } from "lucide-react";
+import { ExternalLink, FileText, RefreshCw, RotateCcw, Search, Trash2 } from "lucide-react";
 import {
   type ReactNode,
   useDeferredValue,
@@ -36,6 +36,7 @@ interface WorkspaceDiffFileTreeProps {
   onDiscardPath?: (path: string) => void | Promise<void>;
   workspacePath?: string;
   onDeletePath?: (path: string) => void | Promise<void>;
+  onOpenInFiles?: (absolutePath: string) => void;
   onOpenContainingFolder?: (absolutePath: string) => void | Promise<void>;
   /** Manual reload of the changed-file list; omit to hide the refresh button. */
   onRefresh?: () => void | Promise<void>;
@@ -43,10 +44,10 @@ interface WorkspaceDiffFileTreeProps {
 }
 
 function absoluteWorkspaceFilePath(workspacePath: string, filePath: string): string {
-  const root = workspacePath.replace(/[\\/]+$/, "");
-  const relativePath = filePath.replace(/^[/\\]+/, "");
-  const separator = root.includes("\\") ? "\\" : "/";
-  return `${root}${separator}${relativePath.replace(/[\\/]/g, separator)}`;
+  if (/^(?:[A-Za-z]:|\\\\)/.test(workspacePath)) {
+    return `${workspacePath.replace(/[\\/]+$/, "")}\\${filePath}`.replaceAll("/", "\\");
+  }
+  return `${workspacePath.replace(/\/+$/, "")}/${filePath}`;
 }
 
 function compactSingleChildDirectories(items: Record<string, DiffTreeItem>, rootId: string) {
@@ -208,6 +209,7 @@ export function WorkspaceDiffFileTree({
   onDiscardPath,
   workspacePath,
   onDeletePath,
+  onOpenInFiles,
   onOpenContainingFolder,
   onRefresh,
   refreshing = false,
@@ -279,8 +281,9 @@ export function WorkspaceDiffFileTree({
 
   const absolutePath =
     contextMenu?.item.filePath && workspacePath
-      ? `${workspacePath.replace(/[\\/]+$/, "")}/${contextMenu.item.filePath}`
+      ? absoluteWorkspaceFilePath(workspacePath, contextMenu.item.filePath)
       : undefined;
+  const fileToOpen = contextMenu?.item.file;
   const closeContextMenu = () => setContextMenu(undefined);
   const confirmDiscardPath = (path: string) => {
     if (!onDiscardPath || discardBusy) return;
@@ -439,6 +442,20 @@ export function WorkspaceDiffFileTree({
               style={menuBox ?? { position: "fixed", visibility: "hidden" }}
               onContextMenu={(event) => event.preventDefault()}
             >
+              {onOpenInFiles && fileToOpen && fileToOpen.status !== "deleted" ? (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="workspace-diff-context-menu-item"
+                  onClick={() => {
+                    closeContextMenu();
+                    onOpenInFiles(absolutePath);
+                  }}
+                >
+                  <FileText size={14} aria-hidden />
+                  {t("workspace.diff.openInFiles")}
+                </button>
+              ) : null}
               {onOpenContainingFolder ? (
                 <button
                   type="button"

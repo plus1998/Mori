@@ -84,14 +84,14 @@ for (const supportsImageInput of [false, true]) {
     const screenshotDirectory = path.join(directory, "screenshots");
     const calls: string[] = [];
     const gateway = new ComputerUseMcpGateway(
-      () => ({ agentIntegrationEnabled: true, actionApprovalMode: "always_allow" }),
+      () => ({ agentIntegrationEnabled: true, engine: "cua", actionApprovalMode: "always_allow" }),
       screenshotDirectory,
       {
         pid: undefined,
         ensure: async () => {},
         close: async () => {},
         listTools: async () => ({
-          tools: ["get_app_state", "press_key"].map((name) => ({ name, inputSchema: { type: "object" } })),
+          tools: ["get_window_state", "press_key"].map((name) => ({ name, inputSchema: { type: "object" } })),
         }),
         callTool: async (name) => {
           calls.push(name);
@@ -102,7 +102,7 @@ for (const supportsImageInput of [false, true]) {
         },
       },
     );
-    gateway.resolveBinary = () => ({ available: true, binaryPath: "fixture" });
+    gateway.resolveBinary = () => ({ engine: "cua", available: true, binaryPath: "fixture" });
     const hub = new McpHubGateway();
     const threadId = `thr_computer_use_${supportsImageInput}`;
     let viewedPath: string | undefined;
@@ -153,7 +153,7 @@ for (const supportsImageInput of [false, true]) {
           {
             tool: "mcp__mori_mcp__call_tool",
             id: "observe",
-            input: { name: "mori_computer_use:get_app_state", arguments: {} },
+            input: { name: "mori_computer_use:get_window_state", arguments: {} },
           },
           {
             tool: "codemode",
@@ -171,7 +171,7 @@ for (const supportsImageInput of [false, true]) {
           { text: "done" },
         ],
       });
-      expect(calls).toEqual(["get_app_state", "press_key"]);
+      expect(calls).toEqual(["get_window_state", "press_key"]);
       expect(viewedPath?.startsWith(screenshotDirectory)).toBe(true);
       expect(session.requests).toHaveLength(3);
       expect(session.requests.some((request) => containsImageInput(request.messages))).toBe(false);

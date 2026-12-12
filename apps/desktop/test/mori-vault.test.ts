@@ -682,3 +682,163 @@ test("login vault entries auto-generate unique keys, expose username/site to Mor
     "MailSecret!42",
   );
 });
+
+test("mori_vault_request_save writes directly when vaultWriteApprovalMode is always_allow and redacts secret input", async () => {
+  const { service, conversations, threadId, priv } = await createServiceHarness();
+  await service.saveSettings({
+    ...service.settings,
+    vaultWriteApprovalMode: "always_allow",
+  });
+
+  const savedResult = (await priv.executeTool(
+    "mori_vault_request_save",
+    {
+      kind: "login",
+      name: "订单图工作台",
+      site: "https://orders.example.com",
+      username: "test",
+      value: "OrderPass#2026!",
+      note: "目标项目",
+    },
+    "call-direct-save-1",
+  )) as Record<string, unknown>;
+
+  expect(savedResult).toEqual({
+    saved: true,
+    key: "orders_example_com",
+    kind: "login",
+    name: "订单图工作台",
+    site: "https://orders.example.com",
+    username: "test",
+    note: "目标项目",
+    approvalMode: "always_ask",
+    secretField: "password",
+    placeholder: "{{vault:orders_example_com}}",
+    envVar: "MORI_VAULT_ORDERS_EXAMPLE_COM",
+  });
+  expect(JSON.stringify(savedResult)).not.toContain("OrderPass#2026!");
+  expect(service.vault.getSecretByKey("orders_example_com")?.value).toBe("OrderPass#2026!");
+
+  // Persisted tool record must redact value in tool.started and never contain plaintext.
+  const toolRecord = conversations.conversationV2().findTool(threadId, "call-direct-save-1");
+  expect(JSON.stringify(toolRecord)).not.toContain("OrderPass#2026!");
+  expect(JSON.stringify(toolRecord)).toContain("[redacted]");
+
+  // Updating existing entry metadata without value in always_allow mode preserves existing secret & approvalMode.
+  await service.saveVaultEntry({
+    id: service.vault.getPublicByKey("orders_example_com")!.id,
+    key: "orders_example_com",
+    kind: "login",
+    name: "订单图工作台",
+    site: "https://orders.example.com",
+    username: "test",
+    note: "目标项目",
+    approvalMode: "always_allow",
+  });
+  const updatedResult = (await priv.executeTool(
+    "mori_vault_request_save",
+    {
+      key: "orders_example_com",
+      kind: "login",
+      name: "订单图工作台（更新）",
+      site: "https://orders.example.com",
+      username: "test-2",
+      note: "更新备注",
+    },
+    "call-direct-update-1",
+  )) as Record<string, unknown>;
+  expect(updatedResult.approvalMode).toBe("always_allow");
+  expect(updatedResult.username).toBe("test-2");
+  expect(service.vault.getSecretByKey("orders_example_com")?.value).toBe("OrderPass#2026!");
+
+  // Creating a brand-new entry without value still prompts even in always_allow mode.
+  const missingValueCall = priv.executeTool(
+    "mori_vault_request_save",
+    {
+      kind: "login",
+      name: "缺少密码的新条目",
+      username: "bob",
+    },
+    "call-direct-missing-val",
+  );
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const snap = await service.snapshot();
+  expect(snap.pendingInput?.kind).toBe("vault_save");
+  expect(snap.pendingInput?.vaultSave?.hasPrefilledValue).toBeUndefined();
+  await service.respondVaultSave({ id: snap.pendingInput!.id, cancelled: true });
+  expect(await missingValueCall).toEqual({ saved: false, cancelled: true, key: "" });
+});
+
+test("mori_vault_request_save prefills value in always_ask mode without exposing plaintext in snapshot or tool logs", async () => {
+  const { service, conversations, threadId, priv } = await createServiceHarness();
+  expect(service.settings.vaultWriteApprovalMode).toBe("always_ask");
+
+  const promptCall = priv.executeTool(
+    "mori_vault_request_save",
+    {
+      kind: "login",
+      name: "订单图工作台",
+      site: "https://orders.local",
+      username: "test",
+      value: "Prefilled#Secret99",
+      note: "测试账号",
+    },
+    "call-prefill-save-1",
+  );
+
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const snap = await service.snapshot();
+  expect(snap.pendingInput?.kind).toBe("vault_save");
+  expect(snap.pendingInput?.vaultSave?.hasPrefilledValue).toBe(true);
+  expect(JSON.stringify(snap)).not.toContain("Prefilled#Secret99");
+
+  // Confirming without re-entering value persists the prefilled secret.
+  const responded = await service.respondVaultSave({
+    id: snap.pendingInput!.id,
+    kind: "login",
+    name: "订单图工作台",
+    site: "https://orders.local",
+    username: "test",
+    note: "测试账号",
+    approvalMode: "always_allow",
+  });
+  expect(responded.saved).toBe(true);
+
+  const result = (await promptCall) as Record<string, unknown>;
+  expect(result.saved).toBe(true);
+  expect(result.approvalMode).toBe("always_allow");
+  expect(service.vault.getSecretByKey("orders_local")?.value).toBe("Prefilled#Secret99");
+
+  const toolRecord = conversations.conversationV2().findTool(threadId, "call-prefill-save-1");
+  expect(JSON.stringify(toolRecord)).not.toContain("Prefilled#Secret99");
+  expect(JSON.stringify(toolRecord)).toContain("[redacted]");
+
+  // User can also override the prefilled value in the confirmation card.
+  const overrideCall = priv.executeTool(
+    "mori_vault_request_save",
+    {
+      key: "orders_local",
+      kind: "login",
+      name: "订单图工作台",
+      site: "https://orders.local",
+      username: "test",
+      value: "OldPrefill#1",
+    },
+    "call-prefill-override-1",
+  );
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const snap2 = await service.snapshot();
+  expect(snap2.pendingInput?.vaultSave?.hasPrefilledValue).toBe(true);
+  await service.respondVaultSave({
+    id: snap2.pendingInput!.id,
+    key: "orders_local",
+    kind: "login",
+    name: "订单图工作台",
+    site: "https://orders.local",
+    username: "test",
+    value: "UserOverride#2",
+    approvalMode: "always_allow",
+  });
+  await overrideCall;
+  expect(service.vault.getSecretByKey("orders_local")?.value).toBe("UserOverride#2");
+});

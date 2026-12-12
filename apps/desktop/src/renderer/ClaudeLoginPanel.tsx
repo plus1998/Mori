@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { ChevronDown, Eraser, Globe2, KeyRound, LifeBuoy, Loader2, LogIn, LogOut, MoreHorizontal, Pencil, Plus, Trash2, UserRound } from "lucide-react";
+import { AccountWebEngineMenuItems } from "./components/AccountWebEngineMenuItems";
 import { ClearAccountBrowserCacheDialog } from "./components/ClearAccountBrowserCacheDialog";
+import { CloakBrowserSetupDialog } from "./components/CloakBrowserSetupDialog";
 import { LoginAccountEditor, LoginAccountProfileFields } from "./components/LoginAccountEditor";
 import { useTranslation } from "react-i18next";
 import type { ClaudeLoginAccount, ClaudeLoginAction, ClaudeLoginProfileInput } from "../shared/claude-login";
@@ -35,6 +37,7 @@ export function ClaudeLoginPanel() {
   const [sessionKey, setSessionKey] = useState("");
   const [accountMenu, setAccountMenu] = useState<AccountMenu>();
   const [clearBrowserAccount, setClearBrowserAccount] = useState<ClaudeLoginAccount>();
+  const [cloakSetup, setCloakSetup] = useState<{ account: ClaudeLoginAccount; openAfter: boolean }>();
 
   async function refresh() {
     setAccounts(await window.eco!.claudeLoginList());
@@ -256,10 +259,15 @@ export function ClaudeLoginPanel() {
                             <span>{t("settings.claudeLogin.web")}</span>
                             <strong className={`is-${webTone}`}><i />{t(`settings.claudeLogin.webStatus.${account.webStatus}`)}</strong>
                           </div>
-                          <button type="button" role="menuitem" className="codex-account-status-item is-primary" disabled={disabled}
-                            onClick={() => void run({ kind: "openWeb", id: account.id })}>
-                            <Globe2 size={14} /><span>{t("settings.claudeLogin.openWeb")}</span>
-                          </button>
+                          <AccountWebEngineMenuItems
+                            provider="claude"
+                            accountId={account.id}
+                            openLabel={t("settings.claudeLogin.openWeb")}
+                            disabled={disabled}
+                            onCleared={() => void refresh().catch(showError)}
+                            onOpen={(engine) => void run({ kind: "openWeb", id: account.id, engine })}
+                            onConfigureCloak={(openAfter) => setCloakSetup({ account, openAfter })}
+                          />
                           {account.webStatus === "hasSession" && (
                             <button type="button" role="menuitem" className="codex-account-status-item" disabled={disabled}
                               onClick={() => void run({ kind: "logoutWeb", id: account.id })}>
@@ -361,6 +369,18 @@ export function ClaudeLoginPanel() {
       </div>
       {clearBrowserAccount && <ClearAccountBrowserCacheDialog provider="claude" account={clearBrowserAccount}
         onClose={() => setClearBrowserAccount(undefined)} onCleared={() => void refresh().catch(showError)} />}
+      {cloakSetup && (
+        <CloakBrowserSetupDialog
+          provider="claude"
+          account={cloakSetup.account}
+          onClose={() => setCloakSetup(undefined)}
+          onReadyToOpen={
+            cloakSetup.openAfter
+              ? () => run({ kind: "openWeb", id: cloakSetup.account.id, engine: "cloakbrowser" })
+              : undefined
+          }
+        />
+      )}
     </section>
   );
 }

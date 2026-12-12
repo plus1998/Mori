@@ -13,9 +13,13 @@ export interface ConversationForkHistory {
   sourceThreadId: string;
   sourceHeadSeq: number;
   codexTurnIds?: Record<string, string>;
+  /** Antigravity 1.5.28+ step-keyed ACP messageId mapped by conversationV2MessageId. */
+  acpMessageIds?: Record<string, string>;
   target: ConversationMessage;
   /** Present for an inclusive assistant-turn fork; its user has the stable native identity. */
   boundaryUser?: ConversationMessage;
+  /** True only when the target is the latest final main assistant reply with no later messages. */
+  isLatestAssistantTail?: boolean;
   messages: ConversationMessage[];
   runs: ConversationRun[];
   runPayloads: Record<string, Record<string, unknown>>;
@@ -34,6 +38,7 @@ export function buildForkHistoryEvents(
   history: ConversationForkHistory,
   childId: string,
   userIds: Record<string, string>,
+  options?: { requireUserMessageIds?: boolean },
 ): ConversationEventInput[] {
   const ids = new Map<string, string>();
   ids.set(history.sourceThreadId, childId);
@@ -127,10 +132,12 @@ export function buildForkHistoryEvents(
         status: agent.status,
       },
     });
+  const requireUserMessageIds = options?.requireUserMessageIds ?? true;
   for (const message of history.messages) {
     const activityLineId = id(message.historyTarget?.activityLineId ?? message.messageId);
     const userMessageId = userIds[message.messageId];
-    if (message.role === "user" && !userMessageId) throw new Error("分叉历史缺少已验证的用户消息身份。");
+    if (requireUserMessageIds && message.role === "user" && !userMessageId)
+      throw new Error("分叉历史缺少已验证的用户消息身份。");
     append("message", message.messageId, {
       type: "message.created",
       messageId: id(message.messageId),
@@ -146,7 +153,9 @@ export function buildForkHistoryEvents(
         status: message.status,
         providerRole: message.providerRole,
         ...(message.attachments ? { attachments: message.attachments } : {}),
-        ...(message.role === "user" ? { historyTarget: { activityLineId, userMessageId } } : {}),
+        ...(message.role === "user"
+          ? { historyTarget: { activityLineId, ...(userMessageId ? { userMessageId } : {}) } }
+          : {}),
       },
     });
   }

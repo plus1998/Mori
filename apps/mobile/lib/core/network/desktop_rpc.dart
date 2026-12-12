@@ -29,7 +29,7 @@ import '../models/thread_models.dart';
 import '../models/scheduling_models.dart';
 import '../models/project_todo_models.dart';
 import '../models/plan_execution.dart';
-import '../network/eco_center_client.dart';
+import 'remote_control.dart';
 import '../storage/conversation_v2_cache.dart';
 import '../utils/conversation_v2_hash.dart';
 
@@ -311,13 +311,19 @@ class DesktopRpc implements ReadAloudRemote {
         .toList();
   }
 
-  Future<List<Map<String, dynamic>>> listCodexAccountModels() async {
+  Future<List<Map<String, dynamic>>> listCodexAccountModels() =>
+      _codexAccountModels('codex-model-catalog:get');
+
+  Future<List<Map<String, dynamic>>> refreshCodexAccountModels() =>
+      _codexAccountModels('codex-model-catalog:refresh');
+
+  Future<List<Map<String, dynamic>>> _codexAccountModels(String channel) async {
     final result = await _client.invoke<Map<String, dynamic>>(
       desktopDeviceId,
-      'codex-model-catalog:get',
+      channel,
       [],
     );
-    final models = result['models'] as List<dynamic>? ?? const [];
+    final models = result['models'] as List<dynamic>;
     return models
         .map((entry) => Map<String, dynamic>.from(entry as Map))
         .toList();
@@ -536,7 +542,7 @@ class DesktopRpc implements ReadAloudRemote {
     ConversationV2ThreadDeleteCommandStore? threadDeleteCommandStore,
   }) : _threadDeleteCommandStore = threadDeleteCommandStore;
 
-  final EcoCenterClient _client;
+  final RemoteControlClient _client;
   final String desktopDeviceId;
   final ConversationV2ThreadDeleteCommandStore? _threadDeleteCommandStore;
   final Map<String, ConversationV2PendingThreadDelete>
@@ -707,23 +713,43 @@ class DesktopRpc implements ReadAloudRemote {
     return _decodeImageViewResponse(result);
   }
 
-  Future<ImageViewReadData> readImageDisplayThumbnail(String artifactId) async {
+  Future<ImageViewReadData> readImageDisplayThumbnail(
+    String artifactId, {
+    ImageDisplayThumbnailQuality quality =
+        ImageDisplayThumbnailQuality.dataSaver,
+  }) async {
     final result = await _client.invoke<dynamic>(
       desktopDeviceId,
       'image-display:read',
       [
         // Desktop builds that only support chunked originals return at most
         // one byte when they ignore the thumbnail flag.
-        {'artifactId': artifactId, 'thumbnail': true, 'offset': 0, 'length': 1},
+        {
+          'artifactId': artifactId,
+          'thumbnail': true,
+          if (quality != ImageDisplayThumbnailQuality.dataSaver)
+            'thumbnailMaxEdge': quality.maxEdge,
+          'offset': 0,
+          'length': 1,
+        },
       ],
     );
     if (result is Map &&
         (result.containsKey('chunkBytes') || result.containsKey('offset'))) {
-      throw const ImageViewReadException(
-        ImageViewReadFailureCode.unsupportedType,
+      throw ImageViewReadException(
+        quality == ImageDisplayThumbnailQuality.dataSaver
+            ? ImageViewReadFailureCode.unsupportedType
+            : ImageViewReadFailureCode.thumbnailQualityUnsupported,
       );
     }
-    return _decodeImageViewResponse(result);
+    final data = _decodeImageViewResponse(result);
+    if (quality != ImageDisplayThumbnailQuality.dataSaver &&
+        result['thumbnailMaxEdge'] != quality.maxEdge) {
+      throw const ImageViewReadException(
+        ImageViewReadFailureCode.thumbnailQualityUnsupported,
+      );
+    }
+    return data;
   }
 
   ImageViewReadData _decodeImageViewResponse(Object? result) {
@@ -1774,7 +1800,7 @@ class DesktopRpc implements ReadAloudRemote {
     if (normalizedThreadId.isEmpty) {
       throw ArgumentError.value(threadId, 'threadId', 'Thread id is required.');
     }
-    final principalId = _client.credentials.userId?.trim() ?? '';
+    final principalId = _client.principalId?.trim() ?? '';
     if (principalId.isEmpty) {
       throw StateError('Authenticated user id is required to cancel a thread.');
     }
@@ -1795,7 +1821,7 @@ class DesktopRpc implements ReadAloudRemote {
     if (normalizedThreadId.isEmpty) {
       throw ArgumentError.value(threadId, 'threadId', 'Thread id is required.');
     }
-    final principalId = _client.credentials.userId?.trim() ?? '';
+    final principalId = _client.principalId?.trim() ?? '';
     if (principalId.isEmpty) {
       throw StateError('Authenticated user id is required to delete a thread.');
     }
@@ -2132,7 +2158,7 @@ class DesktopRpc implements ReadAloudRemote {
     if (normalizedThreadId.isEmpty) {
       throw ArgumentError.value(threadId, 'threadId', 'Thread id is required.');
     }
-    final principalId = _client.credentials.userId?.trim() ?? '';
+    final principalId = _client.principalId?.trim() ?? '';
     if (principalId.isEmpty) {
       throw StateError('Authenticated user id is required for V2 mutations.');
     }

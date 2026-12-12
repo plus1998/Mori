@@ -228,7 +228,7 @@ export class BrowserHost {
   private activateBrowserId: string | undefined;
   private activationRevision = 0;
   private openPanelOnActivate = false;
-  private moriBrowserRun: AbortSignal | undefined;
+  private readonly moriBrowserRuns = new Map<string, AbortSignal>();
   private browserMcpGateway: BrowserMcpGateway | undefined;
   private readonly partitionHandlers = new Map<string, () => void>();
   private readonly accountSessions = new Map<string, Session>();
@@ -272,10 +272,16 @@ export class BrowserHost {
   }
 
   private async stopThreadAgentBrowserProcesses(threadId: string): Promise<void> {
+    const scope = this.scopes.get(threadId);
+    const sessionKey = browserAgentSessionKey(threadId);
+    const socketDir = path.join(resolveAgentBrowserSocketDir(), sessionKey);
+    if (!scope && !agentBrowserProcesses.hasTrackedThread(threadId, sessionKey) && !fs.existsSync(socketDir)) {
+      return;
+    }
     const processes = await this.getAgentBrowserProcesses([threadId]);
-    const ids = new Set([browserAgentSessionKey(threadId)]);
+    const ids = new Set([sessionKey]);
     for (const resource of processes) if (resource.threadId === threadId) ids.add(resource.id);
-    for (const browser of this.scopes.get(threadId)?.browsers.values() ?? []) {
+    for (const browser of scope?.browsers.values() ?? []) {
       ids.add(browserAgentSessionKey(`reference:${browser.id}`));
       ids.add(browserAgentSessionKey(`tab:${browser.id}`));
     }
@@ -804,7 +810,12 @@ export class BrowserHost {
       visible: this.panelVisible,
       ...(typeof cdpPort === "number" ? { cdpPort } : {}),
       agentIntegrationEnabled: settings.agentIntegrationEnabled,
-      ...(this.moriBrowserRun ? { moriBrowserActive: true } : {}),
+      ...(this.moriBrowserRuns.size > 0
+        ? {
+            moriBrowserActive: true,
+            activeMoriBrowserScopeIds: [...this.moriBrowserRuns.keys()],
+          }
+        : {}),
       agentBrowserAvailable: resolved.available,
       ...(resolved.reason ? { agentBrowserUnavailableReason: resolved.reason } : {}),
       ...(revealSurfaced && this.revealBrowserId ? { revealBrowserId: this.revealBrowserId } : {}),
@@ -1845,21 +1856,27 @@ export class BrowserHost {
     }
   }
 
-  async callMoriBrowserTool(name: string, args: Record<string, unknown>, signal: AbortSignal, runSignal: AbortSignal) {
+  async callMoriBrowserTool(
+    name: string,
+    args: Record<string, unknown>,
+    signal: AbortSignal,
+    runSignal: AbortSignal,
+    scopeId: string = MORI_BROWSER_SCOPE_ID,
+  ) {
     if (!this.deps.getSettings().get().agentIntegrationEnabled) {
       throw new Error("请先在浏览器设置中启用 Agent 浏览器操作。");
     }
     signal.throwIfAborted();
-    if (this.moriBrowserRun !== runSignal) {
-      this.moriBrowserRun = runSignal;
+    if (this.moriBrowserRuns.get(scopeId) !== runSignal) {
+      this.moriBrowserRuns.set(scopeId, runSignal);
       runSignal.addEventListener("abort", () => {
-        if (this.moriBrowserRun !== runSignal) return;
-        this.moriBrowserRun = undefined;
+        if (this.moriBrowserRuns.get(scopeId) !== runSignal) return;
+        this.moriBrowserRuns.delete(scopeId);
         this.emit();
       }, { once: true });
       this.emit();
     }
-    const result = await this.gateway().callScopeTool(MORI_BROWSER_SCOPE_ID, name, args, signal);
+    const result = await this.gateway().callScopeTool(scopeId, name, args, signal);
     const text = result.content.flatMap(item => item.type === "text" ? [item.text] : []).join("\n");
     if (result.isError) throw new Error(text);
     return text;

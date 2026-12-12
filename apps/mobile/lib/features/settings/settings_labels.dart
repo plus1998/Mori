@@ -1,3 +1,17 @@
+import '../../core/models/image_display_models.dart';
+import '../../l10n/generated/app_localizations.dart';
+
+String thumbnailQualityLabel(
+  ImageDisplayThumbnailQuality quality,
+  AppLocalizations l10n,
+) => switch (quality) {
+  ImageDisplayThumbnailQuality.dataSaver =>
+    l10n.settingsThumbnailQualityDataSaver,
+  ImageDisplayThumbnailQuality.balanced =>
+    l10n.settingsThumbnailQualityBalanced,
+  ImageDisplayThumbnailQuality.high => l10n.settingsThumbnailQualityHigh,
+};
+
 String contextWindowLimitLabel(int tokens) => switch (tokens) {
   131072 => '128K',
   262144 => '256K',

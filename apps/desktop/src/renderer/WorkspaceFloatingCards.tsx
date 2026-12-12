@@ -165,6 +165,7 @@ export interface WorkspaceFloatingCardsProps {
   onToggleComposerMcpServer?: (serverKey: string, enabled: boolean) => void | Promise<void>;
   onToggleComposerIntegration?: (id: IntegrationId, enabled: boolean) => void | Promise<void>;
   onToggleComposerSkill?: (settingsKey: string, enabled: boolean) => void | Promise<void>;
+  onToggleAllComposerSkills?: (enabled: boolean) => void | Promise<void>;
   approvedPlan?: ThreadPendingPlan;
   onOpenPlan?: () => void;
   browserInstances?: readonly WorkspaceBrowserInstance[];
@@ -182,6 +183,8 @@ export interface WorkspaceFloatingCardsProps {
   onOpenHtmlHostArtifact?: (artifactId: string) => void;
   subagentRunCards?: readonly ThreadRunProjectionSubagentCard[];
   multiAgentsRuns?: MultiAgentsRun[];
+  multiAgentsCurrentThreadId?: string;
+  multiAgentsSourceThreadTitles?: Readonly<Record<string, string>>;
   multiAgentsLoadError?: string;
   onNavigateMultiAgentsThread?: (id: string) => void;
   selectedSubagentAgentId?: string;
@@ -863,6 +866,7 @@ export function WorkspaceFloatingCards({
   onToggleComposerMcpServer,
   onToggleComposerIntegration,
   onToggleComposerSkill,
+  onToggleAllComposerSkills,
   approvedPlan,
   onOpenPlan,
   browserInstances = [],
@@ -880,6 +884,8 @@ export function WorkspaceFloatingCards({
   onOpenHtmlHostArtifact,
   subagentRunCards = [],
   multiAgentsRuns = [],
+  multiAgentsCurrentThreadId,
+  multiAgentsSourceThreadTitles,
   multiAgentsLoadError,
   onNavigateMultiAgentsThread,
   selectedSubagentAgentId,
@@ -1191,6 +1197,8 @@ export function WorkspaceFloatingCards({
           >
             <MultiAgentsRunPanel
               runs={multiAgentsRuns}
+              currentThreadId={multiAgentsCurrentThreadId}
+              sourceThreadTitles={multiAgentsSourceThreadTitles}
               loadError={multiAgentsLoadError}
               {...(onNavigateMultiAgentsThread ? { onNavigate: onNavigateMultiAgentsThread } : {})}
             />
@@ -1490,6 +1498,7 @@ export function WorkspaceFloatingCards({
               canEdit={composerConfigEditableInWorkspace}
               {...(isSavingSettings !== undefined && { saving: isSavingSettings })}
               {...(onToggleComposerSkill && { onToggleSkill: onToggleComposerSkill })}
+              {...(onToggleAllComposerSkills && { onToggleAllSkills: onToggleAllComposerSkills })}
             />
           </WorkspacePanelSection>
         ) : null}

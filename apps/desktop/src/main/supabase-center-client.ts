@@ -69,6 +69,11 @@ import type {
   DesktopEventCenter,
   DesktopEventCenterSink,
 } from "./event-center";
+import {
+  MobileLiveActivityPublisher,
+  type MobileActivityHarness,
+  type MobileActivitySnapshot,
+} from "./mobile-live-activity-publisher";
 import { MobileRemoteEventPublisher } from "./mobile-remote-event-publisher";
 import { SupabaseRealtimeRpc } from "./supabase-realtime-rpc";
 import {
@@ -186,6 +191,8 @@ export class SupabaseCenterDesktopClient implements DesktopEventCenterSink {
   private readonly reconnectScheduler: (callback: () => void, delayMs: number) => { cancel(): void };
   private readonly accessTokenRefreshScheduler: (callback: () => void, delayMs: number) => { cancel(): void };
   private readonly unsubscribe: () => void;
+  private mobileActivities?: MobileLiveActivityPublisher;
+  private hasMobileBindings = false;
   private settingsSyncHooks: DomainSettingsSyncHooks | undefined;
   private supabase: SupabaseClient | undefined;
   private realtime: CenterRealtimeTransport | undefined;
@@ -250,6 +257,52 @@ export class SupabaseCenterDesktopClient implements DesktopEventCenterSink {
     this.refreshVaultStatusFromStore();
   }
 
+  startMobileActivity(threadId: string, occurredAt: string): void {
+    this.mobileActivities?.runStarted(threadId, occurredAt);
+  }
+
+  setMobileActivityReader(
+    read: (threadId: string) => MobileActivitySnapshot,
+    readTitle: (threadId: string) => string | undefined,
+    readHarness?: (threadId: string) => MobileActivityHarness | undefined,
+  ): void {
+    this.mobileActivities?.setEnabled(false);
+    this.mobileActivities = new MobileLiveActivityPublisher({
+      read,
+      readTitle,
+      ...(readHarness ? { readHarness } : {}),
+      invoke: (body) => this.invokeMobileActivity(body),
+      onError: (error) => this.log(`[eco] mobile activity update failed: ${errorMessage(error)}\n`),
+    });
+    this.mobileActivities.setEnabled(this.hasMobileBindings);
+  }
+
+  private async invokeMobileActivity(body: Record<string, unknown>): Promise<unknown> {
+    const client = this.supabase;
+    const settings = this.store.getSettingsWithSecrets();
+    if (!client || !settings.enabled || !settings.deviceId || !settings.deviceSecret) {
+      throw new Error("Supabase Center is disconnected.");
+    }
+    const token = await this.ensureAccessToken(settings, client);
+    if (client !== this.supabase) throw new Error("Supabase Center connection changed.");
+    const { data, error } = await client.functions.invoke("mobile-live-activity", {
+      signal: AbortSignal.timeout(15_000),
+      headers: { authorization: `Bearer ${token}` },
+      body: { ...body, desktopId: settings.deviceId, deviceSecret: settings.deviceSecret },
+    });
+    if (error) {
+      const response = error.context as Response | undefined;
+      const details = await response?.json?.().catch(() => undefined);
+      throw new Error(details?.message ?? details?.error ?? error.message);
+    }
+    return data;
+  }
+
+  private updateMobileActivityBindings(count: number): void {
+    this.hasMobileBindings = count > 0;
+    this.mobileActivities?.setEnabled(this.hasMobileBindings);
+  }
+
   setSettingsSyncHooks(hooks: DomainSettingsSyncHooks | undefined): void {
     this.settingsSyncHooks = hooks;
   }
@@ -264,6 +317,7 @@ export class SupabaseCenterDesktopClient implements DesktopEventCenterSink {
       return;
     }
     this.remotePublisher.publish(envelope, notification);
+    if (envelope.threadId) this.mobileActivities?.threadChanged(envelope.threadId);
   }
 
   getSnapshot(): CenterServerSettingsSnapshot {
@@ -1506,6 +1560,7 @@ export class SupabaseCenterDesktopClient implements DesktopEventCenterSink {
       this.reconnectAttempts = 0;
       this.store.markConnected(connectedAt);
       this.setStatus({ state: "connected", connectedAt });
+      this.updateMobileActivityBindings(bindings.length);
       // A missing optional schema is reported by the sharing panel and must not
       // disconnect mobile RPC or settings sync on an older Center deployment.
       void this.codexSharing?.connect({ client, userId, deviceId, deviceName: settings.deviceName,
@@ -1977,6 +2032,7 @@ export class SupabaseCenterDesktopClient implements DesktopEventCenterSink {
   }
 
   private teardownClient(): void {
+    this.updateMobileActivityBindings(0);
     this.codexSharing?.disconnect();
     this.stopBindingsRefreshLoop();
     this.stopDeviceSessionRefreshLoop();
@@ -2144,6 +2200,7 @@ export class SupabaseCenterDesktopClient implements DesktopEventCenterSink {
     });
     if (!this.intentionallyStopped && this.realtime === realtime && this.supabase === client) {
       await realtime.syncBindings(bindings);
+      if (this.realtime === realtime) this.updateMobileActivityBindings(bindings.length);
     }
   }
 

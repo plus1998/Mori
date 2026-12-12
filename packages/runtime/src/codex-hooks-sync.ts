@@ -31,8 +31,11 @@ export async function syncEcoCodexHooks(input: SyncEcoCodexHooksInput): Promise<
   }
 
   const hooksDir = path.join(input.codexHomeDir, "hooks");
-  const hooksPath = path.join(input.codexHomeDir, "hooks.json");
   await fs.mkdir(hooksDir, { recursive: true });
+  // Codex canonicalizes CODEX_HOME (e.g. /var -> /private/var on macOS) when computing
+  // the hooks.state key; match its canonical path so trusted_hash always resolves to Trusted.
+  const canonicalCodexHomeDir = await fs.realpath(input.codexHomeDir).catch(() => input.codexHomeDir);
+  const hooksPath = path.join(canonicalCodexHomeDir, "hooks.json");
 
   const hooksJson: {
     hooks: {
@@ -55,6 +58,9 @@ export async function syncEcoCodexHooks(input: SyncEcoCodexHooksInput): Promise<
           type: "command",
           command,
           statusMessage: SPAWN_AGENT_HOOK_STATUS,
+          // Codex 0.173+ supports fail-closed synchronous hooks; block rather than silently
+          // skipping `fork_turns=none` injection if the hook process errors.
+          onFailure: "block",
         },
       ],
     },
@@ -64,6 +70,7 @@ export async function syncEcoCodexHooks(input: SyncEcoCodexHooksInput): Promise<
     matcher: SPAWN_AGENT_HOOK_MATCHER,
     command,
     statusMessage: SPAWN_AGENT_HOOK_STATUS,
+    onFailure: "block",
   });
   const trustKey = `${hooksPath}:pre_tool_use:${preToolUseGroupIndex}:0`;
   trustBlocks.push(
@@ -97,12 +104,13 @@ export async function writeUtf8FileIfChanged(filePath: string, content: string):
   await fs.writeFile(filePath, content, "utf8");
 }
 
-/** Mirror codex-rs/config fingerprint::version_for_toml + hooks discovery::command_hook_hash. */
+/** Mirror codex-rs/config fingerprint::version_for_toml + hooks discovery::hook_hash. */
 export async function computeCodexCommandHookHash(input: {
   eventName: "pre_tool_use" | "post_tool_use";
   matcher: string;
   command: string;
   statusMessage: string;
+  onFailure?: "continue" | "block";
 }): Promise<string> {
   const identity = {
     event_name: input.eventName,
@@ -114,6 +122,7 @@ export async function computeCodexCommandHookHash(input: {
         timeout: 600,
         async: false,
         statusMessage: input.statusMessage,
+        ...(input.onFailure ? { onFailure: input.onFailure } : {}),
       },
     ],
   };

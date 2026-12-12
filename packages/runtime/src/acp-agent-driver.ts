@@ -55,6 +55,7 @@ import type {
 import { parseAntigravityPromptUsage } from "./antigravity-usage.js";
 import type { AcpAgentId } from "./core-runtime.js";
 import { spawnManagedProcess } from "./managed-process.js";
+import { ECO_MCP_HUB_MCP_SERVER } from "./mori-mcp-hub-tool.js";
 
 /**
  * After cursor/create_plan is accepted, Cursor often ends the planning turn without
@@ -169,7 +170,8 @@ type AcpLiveTurn = {
   sessionRunId: string;
   mapCtx: AcpEventMapContext;
   enqueue: (events: AgentEvent[]) => void;
-  openToolCalls: number;
+  openToolCallIds: Set<string>;
+  openAnonymousToolCalls: number;
   suppressSessionUpdates: boolean;
   pendingContextUpdate?: { sessionId: string; events: AgentEvent[] };
   planAcceptedThisRun: boolean;
@@ -463,12 +465,26 @@ export class AcpAgentDriver {
     const trackToolEvent = (event: AgentEvent): void => {
       const turn = connection?.turn;
       if (!turn) return;
+      const toolCallId =
+        event.payload &&
+        typeof event.payload === "object" &&
+        typeof (event.payload as { tool_use_id?: unknown }).tool_use_id === "string"
+          ? (event.payload as { tool_use_id: string }).tool_use_id.trim()
+          : "";
       if (event.type === "tool.started") {
-        turn.openToolCalls += 1;
+        if (toolCallId) {
+          turn.openToolCallIds.add(toolCallId);
+        } else {
+          turn.openAnonymousToolCalls += 1;
+        }
         return;
       }
       if (event.type === "tool.completed" || event.type === "tool.failed") {
-        turn.openToolCalls = Math.max(0, turn.openToolCalls - 1);
+        if (toolCallId) {
+          turn.openToolCallIds.delete(toolCallId);
+        } else {
+          turn.openAnonymousToolCalls = Math.max(0, turn.openAnonymousToolCalls - 1);
+        }
       }
     };
     const enqueue = (events: AgentEvent[]) => {
@@ -544,7 +560,8 @@ export class AcpAgentDriver {
         sessionRunId,
         mapCtx,
         enqueue,
-        openToolCalls: 0,
+        openToolCallIds: new Set<string>(),
+        openAnonymousToolCalls: 0,
         suppressSessionUpdates: false,
         planAcceptedThisRun: false,
         acceptingMidTurn: false,
@@ -1554,7 +1571,10 @@ export class AcpAgentDriver {
       },
     });
 
-    peer.setToolActiveSignal(() => (connectionHolder.current?.turn?.openToolCalls ?? 0) > 0);
+    peer.setToolActiveSignal(() => {
+      const turn = connectionHolder.current?.turn;
+      return Boolean(turn && (turn.openToolCallIds.size > 0 || turn.openAnonymousToolCalls > 0));
+    });
 
     client.onSessionUpdate((params) => {
       const connection = connectionHolder.current;
@@ -1707,6 +1727,16 @@ export class AcpAgentDriver {
     const resumeId = input.resumeSessionId?.trim();
     const mcpServers = input.mcpServers ?? [];
     const turn = connection.turn;
+    const eagerMcpServers =
+      input.acpAgentId === "antigravity"
+        ? mcpServers
+            .map((server) => server.name)
+            .filter((name) => name === ECO_MCP_HUB_MCP_SERVER)
+        : [];
+    const sessionMeta =
+      eagerMcpServers.length > 0
+        ? { antigravity: { eagerMcpServers } }
+        : undefined;
 
     if (connection.sessionId && (!resumeId || resumeId === connection.sessionId)) {
       return connection.sessionId;
@@ -1719,6 +1749,7 @@ export class AcpAgentDriver {
           sessionId: resumeId,
           cwd: input.workspacePath,
           mcpServers,
+          ...(sessionMeta ? { meta: sessionMeta } : {}),
         });
         connection.availableModels = parseAcpAvailableModels(loaded);
         connection.sessionConfig = loaded;
@@ -1735,6 +1766,7 @@ export class AcpAgentDriver {
       const created = await connection.client.newSession({
         cwd: input.workspacePath,
         mcpServers,
+        ...(sessionMeta ? { meta: sessionMeta } : {}),
       });
       connection.availableModels = parseAcpAvailableModels(created);
       connection.sessionConfig = created;

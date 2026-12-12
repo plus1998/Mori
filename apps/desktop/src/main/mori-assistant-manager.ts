@@ -1,0 +1,1475 @@
+import { readFeishuRooms } from "./feishu-rooms";
+import { parseAssistantSettings } from "./mori-assistant-store";
+import { WORK_ASSISTANT_TEMPLATES } from "../shared/mori-assistants";
+import { randomUUID } from "node:crypto";
+import path from "node:path";
+import type {
+  AssistantChangedEvent,
+  AssistantProfileRecord,
+  AssistantProfileSummary,
+  CreateWorkAssistantInput,
+  DeleteWorkAssistantInput,
+  UpdateAssistantProfileInput,
+} from "../shared/mori-assistants";
+import {
+  DEFAULT_WORK_ASSISTANT_ID,
+  defaultFeishuChannelIdForAssistant,
+  MORI_ASSISTANTS_CHANNELS,
+  normalizeAssistantId,
+  PERSONAL_ASSISTANT_ID,
+} from "../shared/mori-assistants";
+import {
+  createDefaultWorkAssistantSettings,
+  MORI_ASSISTANT_CHANNELS,
+  type MoriAssistantImMessageMeta,
+  type MoriAssistantSettings,
+} from "../shared/mori-assistant";
+import {
+  MORI_OPERATOR_CHANNELS,
+  type AssistantWorkItemLogRecord,
+  type AssistantWorkItemRecord,
+  type MemoryProposalStatus,
+  type OperatorAppendWorkItemLogInput,
+  type OperatorBindOwnerIdentityInput,
+  type OperatorDeleteWorkItemInput,
+  type OperatorDryRunTriageInput,
+  type OperatorIngestKnowledgeUrlInput,
+  type OperatorListChatsInput,
+  type OperatorListWorkItemsInput,
+  type OperatorMergeMemoriesInput,
+  type OperatorPolicyBundle,
+  type OperatorReplayTriageDiffInput,
+  type OperatorResolveDocWriteRequestInput,
+  type OperatorResolveDraftReplyInput,
+  type OperatorResolveMemoryProposalInput,
+  type OperatorResolveRequestCardInput,
+  type OperatorSaveFeishuChannelInput,
+  type OperatorSaveLocalKnowledgeInput,
+  type OperatorSaveMemoryInput,
+  type OperatorSaveProjectProfileInput,
+  type OperatorSaveWorkItemInput,
+  type OperatorSearchKnowledgeInput,
+  type OperatorSearchMemoriesInput,
+  type OperatorSetActivationInput,
+  type OperatorTestChannelInput,
+  type OperatorToggleChannelInput,
+  type OperatorTriggerWorkFollowUpInput,
+  type OperatorUnbindOwnerIdentityInput,
+  type OperatorUpdateKnowledgeMetaInput,
+  type OperatorUpdatePrincipalInput,
+  type OperatorWriteKnowledgeFeishuInput,
+} from "../shared/im-operator";
+import type { MoriPetHitMap } from "../shared/mori-pet";
+import { AssistantRegistry, type AssistantPaths } from "./assistant-registry";
+import { McpHubGateway } from "./mcp-hub-gateway";
+import type { MoriAssistantHost } from "./mori-assistant-host";
+import { MoriAssistantMcp } from "./mori-assistant-mcp";
+import { type MoriAssistantDeps, MoriAssistantService } from "./mori-assistant-service";
+import type { McpStore } from "./mcp-store";
+import { OperatorHost, type OperatorHostDeps, type OperatorIpcMainLike } from "./operator-host";
+import type { PromptImageAttachment } from "../shared/ipc";
+import {
+  isPromptImageAttachmentRecord,
+  PromptImageFileStore,
+  type PersistedPromptImage,
+} from "./prompt-image-file-store";
+import type { ConversationHistoryHit } from "./operator-memory-service";
+
+export interface ManagedAssistantInstance {
+  readonly id: string;
+  readonly kind: "personal" | "work";
+  readonly paths: AssistantPaths;
+  readonly service: MoriAssistantService;
+  readonly operator: OperatorHost;
+  /** Only populated for the built-in personal assistant. */
+  readonly personalHost?: MoriAssistantHost;
+}
+
+interface PeerHopState {
+  hopCount: number;
+  lastWakeAtMs: number;
+}
+
+export interface MoriAssistantManagerDeps {
+  dataDir: string;
+  personalWorkspaceDir: string;
+  mcpStore: McpStore;
+  ipcMain?: OperatorIpcMainLike;
+  /** Base deps shared across all assistant service instances (each instance gets its own isolated paths, vault, MCP gateway, codexHome, workspace). */
+  createBaseAssistantDeps: () => Omit<
+    MoriAssistantDeps,
+    | "assistantId"
+    | "assistantKind"
+    | "stateFilePath"
+    | "vaultFilePath"
+    | "codexHomeDir"
+    | "workspacePath"
+    | "browserScopeId"
+    | "defaultSettings"
+    | "allowedProjectPaths"
+    | "mcp"
+    | "changed"
+    | "settingsChanged"
+  >;
+  /** Factory creating the desktop personal host (pet/floating/wechat) — injected from index.ts to keep manager free of static electron imports. */
+  createPersonalHost?: (
+    deps: Omit<MoriAssistantDeps, "changed" | "settingsChanged"> & {
+      registerIpc: false;
+      onChanged: () => void;
+      reportError: (error: unknown) => void;
+    },
+  ) => MoriAssistantHost;
+  /** Extra desktop shell hooks used ONLY by the personal assistant host (pet/floating/wechat). */
+  personalHostExtras?: {
+    showMain(): Promise<void>;
+    pickPetDirectory?: () => Promise<string | undefined>;
+  };
+  /** Factory for each assistant's OperatorHost dependencies (memory, knowledge, triage, Feishu, dispatch). */
+  createOperatorBaseDeps: (input: {
+    assistantId: string;
+    assistantKind: "personal" | "work";
+    paths: AssistantPaths;
+    getAssistantSettings: () => MoriAssistantSettings;
+    /** Exclude other assistant sessions from conversation history search. */
+    isOtherAssistantSession: (threadId: string) => boolean;
+  }) => Omit<
+    OperatorHostDeps,
+    | "assistantId"
+    | "assistantKind"
+    | "defaultFeishuChannelId"
+    | "projectScopeMode"
+    | "getRoutingMode"
+    | "getGroupPeerCollaboration"
+    | "assertFeishuAppIdAvailable"
+    | "onFeishuBotIdentityChanged"
+    | "peerCollaboration"
+    | "dataDir"
+    | "dbPath"
+    | "knowledgeDir"
+    | "ipcMain"
+    | "broadcastChanged"
+    | "runOwnerOperator"
+    | "isAssistantEnabledForFollowUp"
+    | "runWorkTrackerFollowUp"
+    | "searchConversationHistory"
+  > & {
+    searchConversationHistory?: (input: {
+      query: string;
+      allowedProjects?: readonly string[];
+      projectPath?: string;
+      limit: number;
+      excludeConversationIds?: ReadonlySet<string>;
+    }) => ConversationHistoryHit[];
+  };
+  broadcastAssistantChanged?: (event: AssistantChangedEvent) => void;
+  broadcastOperatorChanged?: (assistantId: string) => void;
+  reportError?: (error: unknown) => void;
+  idleReleaseMs?: number;
+}
+
+/**
+ * Multi-assistant lifecycle coordinator managing:
+ * - 1 built-in personal assistant (exclusive owner of pet/floating/WeChat)
+ * - N independently isolated work assistants (separate processes, workspaces, MCP gateways, skills, vaults, browser sessions, memory, knowledge, and Feishu bots)
+ * - Global Feishu AppID uniqueness enforcement
+ * - PeerBotDirectory & loop circuit-breaker for multi-bot Feishu group collaboration
+ */
+export class MoriAssistantManager {
+  readonly registry: AssistantRegistry;
+  private readonly instances = new Map<string, ManagedAssistantInstance>();
+  private readonly promptImageStore: PromptImageFileStore;
+  private readonly peerBotByOpenId = new Map<string, { assistantId: string; channelId: string; botName?: string }>();
+  private readonly peerHopState = new Map<string, PeerHopState>();
+  private readonly registeredIpcChannels: string[] = [];
+  private readyPromise: Promise<void> | undefined;
+  private closed = false;
+
+  constructor(private readonly deps: MoriAssistantManagerDeps) {
+    this.registry = new AssistantRegistry({
+      dataDir: deps.dataDir,
+      personalWorkspaceDir: deps.personalWorkspaceDir,
+    });
+    this.promptImageStore = new PromptImageFileStore(deps.dataDir);
+  }
+
+  get personal(): ManagedAssistantInstance {
+    return this.requireInstance(PERSONAL_ASSISTANT_ID);
+  }
+
+  get personalHost(): MoriAssistantHost | undefined {
+    return this.instances.get(PERSONAL_ASSISTANT_ID)?.personalHost;
+  }
+
+  get isReady(): boolean {
+    return this.instances.has(PERSONAL_ASSISTANT_ID) && !this.closed;
+  }
+
+  initialize(): Promise<void> {
+    this.readyPromise ??= this.initializeOnce();
+    return this.readyPromise;
+  }
+
+  private async initializeOnce(): Promise<void> {
+    this.registry.initialize();
+    for (const profile of this.registry.list()) {
+      await this.mountProfile(profile);
+    }
+    this.registerIpcHandlers();
+  }
+
+  private async mountProfile(
+    profile: AssistantProfileRecord,
+    initialSettingsOverride?: MoriAssistantSettings,
+  ): Promise<ManagedAssistantInstance> {
+    const existing = this.instances.get(profile.id);
+    if (existing) return existing;
+
+    const paths = this.registry.resolvePaths(profile.id);
+    const defaultFeishuChannelId = defaultFeishuChannelIdForAssistant(profile.id);
+    const baseAssistantDeps = this.deps.createBaseAssistantDeps();
+    const mcp = new MoriAssistantMcp(this.deps.mcpStore, new McpHubGateway());
+
+    let operatorRef: OperatorHost | undefined;
+    const notifyAssistantChanged = () => {
+      if (this.closed) return;
+      this.deps.broadcastAssistantChanged?.({ assistantId: profile.id, reason: "assistant" });
+    };
+    const notifyOperatorChanged = () => {
+      if (this.closed) return;
+      this.deps.broadcastOperatorChanged?.(profile.id);
+      this.deps.broadcastAssistantChanged?.({ assistantId: profile.id, reason: "operator" });
+    };
+
+    let personalHost: MoriAssistantHost | undefined;
+    let service: MoriAssistantService;
+
+    if (profile.kind === "personal" && this.deps.createPersonalHost) {
+      personalHost = this.deps.createPersonalHost({
+        ...baseAssistantDeps,
+        assistantId: profile.id,
+        assistantKind: "personal",
+        stateFilePath: paths.stateFilePath,
+        vaultFilePath: paths.vaultFilePath,
+        codexHomeDir: paths.codexHomeDir,
+        workspacePath: paths.workspaceDir,
+        browserScopeId: paths.browserScopeId,
+        ...(this.deps.idleReleaseMs !== undefined ? { idleReleaseMs: this.deps.idleReleaseMs } : {}),
+        allowedProjectPaths: () =>
+          operatorRef ? operatorRef.listProjects().filter((p) => p.enabledForOperator).map((p) => p.projectPath) : [],
+        mcp,
+        registerIpc: false,
+        onChanged: notifyAssistantChanged,
+        reportError: (error) => this.deps.reportError?.(error),
+      });
+      service = personalHost.service;
+    } else {
+      const workDefaults =
+        initialSettingsOverride ??
+        (profile.kind === "work"
+          ? createDefaultWorkAssistantSettings({
+              name: profile.name,
+              roleTitle: profile.roleTitle,
+              roleDescription: profile.description,
+            })
+          : undefined);
+      service = new MoriAssistantService({
+        ...baseAssistantDeps,
+        assistantId: profile.id,
+        assistantKind: profile.kind,
+        stateFilePath: paths.stateFilePath,
+        vaultFilePath: paths.vaultFilePath,
+        codexHomeDir: paths.codexHomeDir,
+        workspacePath: paths.workspaceDir,
+        browserScopeId: paths.browserScopeId,
+        ...(workDefaults ? { defaultSettings: workDefaults } : {}),
+        ...(this.deps.idleReleaseMs !== undefined ? { idleReleaseMs: this.deps.idleReleaseMs } : {}),
+        allowedProjectPaths: () =>
+          operatorRef ? operatorRef.listProjects().filter((p) => p.enabledForOperator).map((p) => p.projectPath) : [],
+        mcp,
+        changed: notifyAssistantChanged,
+        settingsChanged: async (nextSettings) => {
+          // Sync name/role metadata back to the registry when updated via settings or tool.
+          const currentMeta = this.registry.get(profile.id);
+          if (
+            currentMeta &&
+            (currentMeta.name !== nextSettings.name ||
+              currentMeta.roleTitle !== nextSettings.roleTitle ||
+              currentMeta.description !== nextSettings.roleDescription)
+          ) {
+            this.registry.updateMeta({
+              assistantId: profile.id,
+              name: nextSettings.name,
+              roleTitle: nextSettings.roleTitle,
+              description: nextSettings.roleDescription,
+            });
+            this.deps.broadcastAssistantChanged?.({ assistantId: profile.id, reason: "registry" });
+          }
+        },
+      });
+      if (profile.id === DEFAULT_WORK_ASSISTANT_ID && profile.name === "Kai" && service.settings.name === "工作伙伴") {
+        await service.saveSettings({ ...service.settings, name: "Kai" });
+      }
+    }
+
+    const operatorBase = this.deps.createOperatorBaseDeps({
+      assistantId: profile.id,
+      assistantKind: profile.kind,
+      paths,
+      getAssistantSettings: () => service.settings,
+      isOtherAssistantSession: (threadId) => this.isOtherAssistantSession(profile.id, threadId),
+    });
+
+    const { searchConversationHistory: baseSearchHistory, ...restOperatorBase } = operatorBase;
+
+    const operator = new OperatorHost({
+      ...restOperatorBase,
+      assistantId: profile.id,
+      assistantKind: profile.kind,
+      defaultFeishuChannelId,
+      dataDir: this.deps.dataDir,
+      dbPath: paths.storeDbPath,
+      knowledgeDir: paths.knowledgeDir,
+      projectScopeMode: () => service.settings.projectScopeMode,
+      getRoutingMode: () => service.settings.routingMode,
+      getGroupPeerCollaboration: () => service.settings.groupPeerCollaboration,
+      assertFeishuAppIdAvailable: (appId, requesterId) => this.assertFeishuAppIdAvailable(appId, requesterId),
+      onFeishuBotIdentityChanged: (evt) => this.updatePeerBotRegistration(evt),
+      peerCollaboration: {
+        resolvePeerBot: (botOpenId) => this.resolvePeerBotFor(profile.id, botOpenId),
+        tryConsumeHop: (input) => this.tryConsumePeerHop(input),
+        resetHops: (chatId, threadKey) => this.resetPeerHops(chatId, threadKey),
+      },
+      ...(baseSearchHistory
+        ? {
+            searchConversationHistory: (input) => {
+              const excluded = this.collectOtherAssistantSessionIds(profile.id);
+              return baseSearchHistory({
+                ...input,
+                excludeConversationIds: excluded,
+              });
+            },
+          }
+        : {}),
+      runOwnerOperator: async ({ batch, triageRun, message, principal }) => {
+        if (!service.settings.enabled) {
+          throw new Error(`助理「${service.settings.name}」尚未启用，请先在桌面端启用该助理。`);
+        }
+        const senderDisplayName = principal.identities.find(identity =>
+          identity.channelId === message.channelId && identity.platformUserId === message.senderPlatformId
+        )?.rawName.trim() || (principal.displayName !== "主人" ? principal.displayName.trim() : "") || message.senderPlatformId;
+        const commandId = `op-owner-${profile.id}-${batch.id}`;
+        const targetProjectPath = triageRun.decision?.targetProjectPath ?? "none";
+        const targetProjectName =
+          targetProjectPath && targetProjectPath !== "none" && targetProjectPath !== "ambiguous"
+            ? operator.store.getProjectProfile(targetProjectPath)?.displayName || path.basename(targetProjectPath)
+            : undefined;
+        const chatName =
+          message.address.chatType === "group"
+            ? await operator.resolveChatName(message.channelId, message.address.chatId)
+            : undefined;
+        const imContext = {
+          assistantId: profile.id,
+          channelId: message.channelId,
+          platform: message.platform,
+          chatType: message.address.chatType,
+          chatId: message.address.chatId,
+          ...(chatName ? { chatName } : {}),
+          inThread: Boolean(message.address.inThread),
+          platformMessageId: message.platformMessageId,
+          senderPlatformId: message.senderPlatformId,
+          senderDisplayName,
+          mentionedBot: message.mentionedBot,
+          gateOutcome: triageRun.gateOutcome,
+          workScope: triageRun.decision?.workScope ?? "unknown",
+          targetProjectPath,
+        };
+        const recentChatLines = operator.buildRecentChatTranscript({
+          channelId: message.channelId,
+          chatId: message.address.chatId,
+          excludeEventIds: batch.eventIds,
+          excludePlatformMessageId: message.platformMessageId,
+          limit: 12,
+        });
+        const recalledMemoryLines = triageRun.state.recalledMemories.map(
+          (m) => `- (${m.memoryId} / ${m.layer}) ${m.summary}`,
+        );
+        const recalledKnowledgeLines = triageRun.state.recalledKnowledge.map(
+          (k) => `- (${k.docId}) ${k.title}${k.purpose ? ` — ${k.purpose}` : ""}${k.snippet ? `：${k.snippet}` : ""}`,
+        );
+        const persistedImages: PersistedPromptImage[] = [];
+        const imageErrors: string[] = [];
+        const imageAttachments = batch.attachments.filter((att) => att.kind === "image");
+        const maxImImages = 5;
+        for (const att of imageAttachments.slice(0, maxImImages)) {
+          const fileKey = att.platformFileKey?.trim();
+          const sourceMessageId = att.platformMessageId?.trim() || message.platformMessageId;
+          if (!fileKey) {
+            imageErrors.push("图片附件缺少 platformFileKey，无法下载。");
+            continue;
+          }
+          try {
+            const downloaded = await operator.downloadInboundImage(
+              message.channelId,
+              sourceMessageId,
+              fileKey,
+            );
+            const mediaType = detectInboundImageMediaType(downloaded.bytes);
+            const saved = await this.promptImageStore.persistImageBytes(downloaded.bytes, mediaType);
+            persistedImages.push(saved);
+          } catch (error) {
+            const reason = error instanceof Error ? error.message : String(error);
+            imageErrors.push(reason);
+            this.deps.reportError?.(error);
+          }
+        }
+        if (imageAttachments.length > maxImImages) {
+          imageErrors.push(
+            `本批消息共包含 ${imageAttachments.length} 张图片，已下载前 ${maxImImages} 张，其余 ${imageAttachments.length - maxImImages} 张超出单轮图片上限未加载。`,
+          );
+        }
+        const otherAttachmentNotes = batch.attachments
+          .filter((att) => att.kind !== "image")
+          .map((att) =>
+            att.kind === "unsupported"
+              ? `- 未支持的附件：${att.unsupportedReason || "未知类型"}`
+              : `- ${att.kind} 附件${att.fileName ? `（${att.fileName}）` : ""}（当前仅自动加载图片，非图片文件暂未自动下载）`,
+          );
+        const attachmentStatusLines: string[] = [];
+        const quotedMessageId =
+          typeof message.rawMeta?.quotedMessageId === "string"
+            ? message.rawMeta.quotedMessageId.trim()
+            : "";
+        const quotedText =
+          typeof message.rawMeta?.quotedText === "string"
+            ? message.rawMeta.quotedText.trim()
+            : "";
+        const quotedImageCount =
+          typeof message.rawMeta?.quotedImageCount === "number"
+            ? message.rawMeta.quotedImageCount
+            : 0;
+        const quotedReadError =
+          typeof message.rawMeta?.quotedReadError === "string"
+            ? message.rawMeta.quotedReadError.trim()
+            : "";
+        if (quotedMessageId && (quotedText || quotedImageCount > 0)) {
+          const parts = [
+            quotedImageCount > 0 ? `包含 ${quotedImageCount} 张图片` : "",
+            quotedText ? `正文：「${quotedText}」` : "",
+          ].filter(Boolean);
+          attachmentStatusLines.push(
+            `- 本条消息引用了历史飞书消息（msg=${quotedMessageId}，${parts.join("，")}）。`,
+          );
+        }
+        if (quotedReadError) {
+          attachmentStatusLines.push(
+            `- 读取被引用飞书消息（msg=${quotedMessageId || "unknown"}）失败（如主人询问被引用消息中的图片或内容，请如实告知失败原因）：${quotedReadError}`,
+          );
+        }
+        if (persistedImages.length > 0) {
+          attachmentStatusLines.push(
+            `- 已成功下载并附带 ${persistedImages.length} 张飞书图片作为本轮视觉输入，请直接查看图片内容并结合上下文回复。`,
+          );
+        }
+        for (const err of imageErrors) {
+          attachmentStatusLines.push(`- 飞书图片下载/读取失败（请如实告知主人，切勿假装看到了图片）：${err}`);
+        }
+        attachmentStatusLines.push(...otherAttachmentNotes);
+        const ownerLatestText =
+          batch.combinedText.trim() ||
+          (persistedImages.length > 0
+            ? `[主人发送了 ${persistedImages.length} 张图片，未附带文字]`
+            : imageErrors.length > 0
+              ? "[主人发送了图片，但图片下载失败，请按上方错误原因如实说明]"
+              : "[无文字内容]");
+        const prompt = [
+          "[来自 IM 机器人的主人消息]",
+          `通道上下文：${JSON.stringify(imContext)}`,
+          "重要提醒（必读）：这条消息来自飞书，主人正在飞书里等待你的回复。程序仅在收到消息时点了一个收到表情（Get），绝不会把你输出的桌面端文字自动转发回飞书！",
+          `回复要求：除非主人明确说无需在飞书回复，否则请务必主动调用 mori_im_send_message 或 mori_im_send_card 将回复发回飞书（推荐传 channelId="${message.channelId}"、chatId="${message.address.chatId}"、chatType="${message.address.chatType}"、replyToMessageId="${message.platformMessageId}"，${message.address.inThread ? "原消息在话题内，请传 replyInThread=true 回复在原话题里" : "原消息在群/私聊主消息流内，请勿主动创建话题，留空或传 replyInThread=false 直接回复"}；如需更新/撤回卡片可用 mori_im_update_card / mori_im_recall_message），发送成功后再在桌面端做简短记录。`,
+          "上下文优先级规则（必读）：理解「再试试」「继续」「刚才那个」「这个」「你在做什么」等指代或追问时，必须优先依据下方「当前 IM 会话最近消息」判断上下文；严禁忽略当前 IM 聊天记录而把不相关的旧桌面会话/跨项目历史会话当作当前话题。若当前 IM 聊天记录中仍无法确定指代对象，先简短向主人确认，切勿猜错答非所问。若最近消息显示刚刚某条飞书文档收录失败且主人要求重试，请直接重新读取/收录该文档链接并完成主人原意。",
+          ...(recentChatLines.length > 0
+            ? ["", "[当前 IM 会话最近消息（按时间正序，最高优先级上下文）]", ...recentChatLines]
+            : []),
+          ...(recalledMemoryLines.length > 0
+            ? ["", "[本轮动态召回记忆（仅供参考，优先级低于当前 IM 会话最近消息）]", ...recalledMemoryLines]
+            : []),
+          ...(recalledKnowledgeLines.length > 0 ? ["", "[本轮召回本地知识文档]", ...recalledKnowledgeLines] : []),
+          ...(attachmentStatusLines.length > 0 ? ["", "[本轮消息附件状态]", ...attachmentStatusLines] : []),
+          "",
+          "主人最新消息内容：",
+          ownerLatestText,
+        ].join("\n");
+        const imMeta: MoriAssistantImMessageMeta = {
+          platform: message.platform,
+          channelId: message.channelId,
+          chatType: message.address.chatType,
+          chatId: message.address.chatId,
+          ...(chatName ? { chatName } : {}),
+          ...(message.platformMessageId ? { platformMessageId: message.platformMessageId } : {}),
+          ...(message.address.inThread ? { inThread: true } : {}),
+          ...(message.senderPlatformId ? { senderPlatformId: message.senderPlatformId } : {}),
+          senderDisplayName,
+          senderIsOwner: principal.role === "owner",
+          mentionedBot: message.mentionedBot,
+          gateOutcome: triageRun.gateOutcome,
+          ...(triageRun.decision?.workScope ? { workScope: triageRun.decision.workScope } : {}),
+          ...(targetProjectName ? { targetProjectName } : {}),
+          ...(recalledMemoryLines.length > 0 ? { recalledMemoryCount: recalledMemoryLines.length } : {}),
+          ...(recalledKnowledgeLines.length > 0 ? { recalledKnowledgeCount: recalledKnowledgeLines.length } : {}),
+        };
+        const chatKey = `${message.channelId}::${message.address.chatId}`;
+        const sessionTitle =
+          message.address.chatType === "group"
+            ? `飞书群 · ${chatName || message.address.chatId}`
+            : `飞书私聊 · ${senderDisplayName}`;
+        const imPlatform =
+          message.platform === "feishu" || message.platform === "wechat" ? message.platform : undefined;
+        const targetThreadId = await service.resolveOrCreateImSession(chatKey, sessionTitle, imPlatform);
+        const displayBody =
+          batch.combinedText.trim() ||
+          (persistedImages.length > 0
+            ? "[飞书图片]"
+            : imageErrors.length > 0
+              ? "[飞书图片（读取失败）]"
+              : "[飞书消息]");
+        await service.send(
+          prompt,
+          message.platform === "feishu" ? "feishu" : "desktop",
+          commandId,
+          persistedImages,
+          {
+            targetThreadId,
+            displayBody,
+            imMeta,
+          },
+        );
+        const runReply = service.getRunAnswerText(commandId);
+        if (runReply) return runReply;
+        const snap = await service.snapshot();
+        return snap.messages
+          .filter((msg) => msg.role === "assistant" && msg.runId === `mori-run-${commandId}`)
+          .map((msg) => msg.body.trim())
+          .filter(Boolean)
+          .join("\n\n");
+      },
+      isAssistantEnabledForFollowUp: () => service.settings.enabled,
+      runWorkTrackerFollowUp: async ({ items, trigger }) => {
+        // Group due items by origin notification channel & chat so every reminder goes back to where it was created.
+        const groups = new Map<
+          string,
+          {
+            channel: "desktop" | "wechat" | "feishu";
+            feishu?: NonNullable<NonNullable<AssistantWorkItemRecord["notifyTarget"]>["feishu"]>;
+            entries: typeof items;
+          }
+        >();
+        for (const entry of items) {
+          const ch = entry.item.notifyChannel ?? "desktop";
+          const feishu = ch === "feishu" ? entry.item.notifyTarget?.feishu : undefined;
+          const key = feishu ? `feishu:${feishu.channelId}:${feishu.chatId}` : ch;
+          const existing = groups.get(key);
+          if (existing) {
+            existing.entries.push(entry);
+          } else {
+            groups.set(key, {
+              channel: feishu ? "feishu" : ch === "wechat" ? "wechat" : "desktop",
+              ...(feishu ? { feishu } : {}),
+              entries: [entry],
+            });
+          }
+        }
+
+        const replies: string[] = [];
+        for (const group of groups.values()) {
+          const commandId = `work-followup-${randomUUID().slice(0, 12)}`;
+          const codes = group.entries.map((entry) => entry.item.code).join("、");
+          const displayBody =
+            trigger === "manual"
+              ? `「手动触发跟进」检查 ${codes}（共 ${group.entries.length} 项）`
+              : `「定时主动跟进巡检」检查到期事项 ${codes}（共 ${group.entries.length} 项）`;
+          const prompt = buildWorkTrackerFollowUpPrompt(group.entries, trigger, {
+            channel: group.channel,
+            ...(group.feishu ? { feishu: group.feishu } : {}),
+          });
+
+          if (group.channel === "feishu" && group.feishu) {
+            const chatKey = `${group.feishu.channelId}::${group.feishu.chatId}`;
+            const sessionTitle =
+              group.feishu.chatType === "group"
+                ? `飞书群 · ${group.feishu.chatName || group.feishu.chatId}`
+                : `飞书私聊 · ${group.feishu.mentionDisplayName || group.feishu.chatId}`;
+            const targetThreadId = await service.resolveOrCreateImSession(chatKey, sessionTitle, "feishu");
+            const imMeta: MoriAssistantImMessageMeta = {
+              platform: "feishu",
+              channelId: group.feishu.channelId,
+              chatType: group.feishu.chatType,
+              chatId: group.feishu.chatId,
+              ...(group.feishu.chatName ? { chatName: group.feishu.chatName } : {}),
+              ...(group.feishu.replyToMessageId ? { platformMessageId: group.feishu.replyToMessageId } : {}),
+              ...(group.feishu.replyInThread ? { inThread: true } : {}),
+              ...(group.feishu.mentionPlatformUserId ? { senderPlatformId: group.feishu.mentionPlatformUserId } : {}),
+              ...(group.feishu.mentionDisplayName ? { senderDisplayName: group.feishu.mentionDisplayName } : {}),
+            };
+            await service.send(prompt, "feishu", commandId, [], {
+              targetThreadId,
+              displayBody,
+              imMeta,
+            });
+          } else if (group.channel === "wechat") {
+            await service.send(prompt, "wechat", commandId, [], { displayBody });
+          } else {
+            await service.send(prompt, "desktop", commandId, [], { displayBody });
+          }
+
+          const runReply = service.getRunAnswerText(commandId);
+          if (runReply) {
+            replies.push(runReply);
+          } else {
+            const snap = await service.snapshot();
+            const fallbackReply = snap.messages
+              .filter((msg) => msg.role === "assistant" && msg.runId === `mori-run-${commandId}`)
+              .map((msg) => msg.body.trim())
+              .filter(Boolean)
+              .join("\n\n");
+            if (fallbackReply) replies.push(fallbackReply);
+          }
+        }
+        return { replyText: replies.join("\n\n") };
+      },
+      broadcastChanged: notifyOperatorChanged,
+    });
+    operatorRef = operator;
+
+    // Wire this assistant's service ONLY to its own isolated operator/memory/knowledge/work-tracker instance.
+    service.isOperatorActivated = () => operator.getActivation().enabled;
+    service.canNotifyFeishu = (channelId) => operator.canSendFeishuNotification(channelId);
+    service.onImToolCall = (name, args) => operator.executeMoriImTool(name, args);
+    service.onMemoryToolCall = (name, args) => operator.executeMoriMemoryTool(name, args);
+    service.onKnowledgeToolCall = (name, args) => operator.executeMoriKnowledgeTool(name, args);
+    service.onWorkToolCall = (name, args) =>
+      operator.executeMoriWorkTool(name, args, service.getActiveOriginContext());
+    service.getFrozenMemorySnapshot = (sessionKey) => operator.getFrozenMemorySnapshotForOwnerSession(sessionKey);
+    service.recallDynamicMemories = (query) => operator.recallDynamicMemoriesForOwner(query);
+    service.recallDynamicKnowledge = (query) => operator.recallDynamicKnowledgeForOwner(query);
+    service.resolveTaskDispatchDefaults = (projectPath) => operator.resolveDispatchDefaultsForProject(projectPath);
+
+    if (profile.kind === "work") {
+      service.workTracking = {
+        validate: id => operator.store.requireDispatchItem(id).id,
+        isolate: project => operator.store.getProjectProfile(project)?.useWorktreeForIm ?? true,
+        sync: (execution, start) => {
+          const item = operator.store.syncExecution(execution, start);
+          if (item) operator.notifyChanged();
+          return item?.code;
+        },
+      };
+    }
+
+    const managed: ManagedAssistantInstance = {
+      id: profile.id,
+      kind: profile.kind,
+      paths,
+      service,
+      operator,
+      ...(personalHost ? { personalHost } : {}),
+    };
+    this.instances.set(profile.id, managed);
+
+    if (personalHost) {
+      await personalHost.initialize();
+    } else {
+      await service.initialize();
+    }
+    await operator.initialize();
+    const liveBot = operator.getConnectedBotIdentity();
+    if (liveBot?.openId) {
+      this.updatePeerBotRegistration({
+        assistantId: profile.id,
+        channelId: liveBot.channelId,
+        botOpenId: liveBot.openId,
+        ...(liveBot.name ? { botName: liveBot.name } : {}),
+      });
+    }
+    return managed;
+  }
+
+  getInstance(assistantId?: string | null): ManagedAssistantInstance | undefined {
+    const id = normalizeAssistantId(assistantId);
+    return this.instances.get(id);
+  }
+
+  requireInstance(assistantId?: string | null): ManagedAssistantInstance {
+    const id = normalizeAssistantId(assistantId);
+    const found = this.instances.get(id);
+    if (!found) {
+      throw new Error(`未找到助理实例：${id}`);
+    }
+    return found;
+  }
+
+  /**
+   * Default target for legacy operator IPC calls that omit assistantId:
+   * prefers active work assistant -> work_default -> first work assistant -> personal.
+   */
+  resolveOperatorInstance(assistantId?: string | null): ManagedAssistantInstance {
+    if (assistantId && assistantId.trim()) {
+      return this.requireInstance(assistantId);
+    }
+    const activeId = this.registry.getActiveAssistantId();
+    if (activeId !== PERSONAL_ASSISTANT_ID && this.instances.has(activeId)) {
+      return this.instances.get(activeId)!;
+    }
+    if (this.instances.has(DEFAULT_WORK_ASSISTANT_ID)) {
+      return this.instances.get(DEFAULT_WORK_ASSISTANT_ID)!;
+    }
+    for (const instance of this.instances.values()) {
+      if (instance.kind === "work") return instance;
+    }
+    return this.requireInstance(PERSONAL_ASSISTANT_ID);
+  }
+
+  listSummaries(): AssistantProfileSummary[] {
+    return this.registry.list().map((profile) => {
+      const inst = this.instances.get(profile.id);
+      const feishuChannel = inst?.operator
+        .getSnapshot()
+        .channels.find((c) => c.platform === "feishu");
+      const pendingApprovals = inst
+        ? inst.operator.store.listRequestCards(100).filter((c) => c.status === "pending_owner").length
+        : 0;
+      return {
+        ...profile,
+        avatar: inst?.service.settings.avatar ?? null,
+        enabled: inst?.service.settings.enabled ?? false,
+        status: inst?.service.isRunning
+          ? "running"
+          : inst?.service.isWaitingForInput
+            ? "waiting"
+            : "idle",
+        hasFeishuChannel: Boolean(feishuChannel?.config && (feishuChannel.config as { appId?: string }).appId),
+        ...(feishuChannel ? { feishuStatus: feishuChannel.status } : {}),
+        ...(profile.kind === "personal"
+          ? { hasWechatChannel: inst?.service.wechatStatus.status === "connected" }
+          : {}),
+        pendingApprovalCount: pendingApprovals,
+      };
+    });
+  }
+
+  async createWorkAssistant(input: CreateWorkAssistantInput): Promise<AssistantProfileSummary> {
+    const template = WORK_ASSISTANT_TEMPLATES[input.templateId ?? "blank"] ?? WORK_ASSISTANT_TEMPLATES.blank;
+    const roleTitle = input.roleTitle?.trim() || template.roleTitle;
+    const description = input.description?.trim() ?? template.description;
+    const instructions = input.instructions?.trim() || template.instructions;
+
+    const { avatar } = parseAssistantSettings({ avatar: input.avatar ?? null, instructions });
+    const record = this.registry.createWorkAssistant({
+      name: input.name,
+      roleTitle,
+      description,
+    });
+    const defaults = createDefaultWorkAssistantSettings({
+      name: record.name,
+      roleTitle: record.roleTitle,
+      roleDescription: record.description,
+      instructions,
+    });
+    const inst = await this.mountProfile(record, { ...defaults, avatar });
+    await inst.service.store.save();
+    // Auto-activate the new work assistant's operator engine so the user can configure Feishu/knowledge/memory immediately.
+    await inst.operator.setActivation({ enabled: true, enabledPlatforms: ["feishu"] });
+    this.registry.setActiveAssistantId(record.id);
+    this.deps.broadcastAssistantChanged?.({ assistantId: record.id, reason: "registry" });
+    return this.listSummaries().find((item) => item.id === record.id)!;
+  }
+
+  async updateAssistantMeta(input: UpdateAssistantProfileInput): Promise<AssistantProfileSummary> {
+    const updated = this.registry.updateMeta(input);
+    const inst = this.instances.get(updated.id);
+    if (inst) {
+      const current = inst.service.settings;
+      if (
+        current.name !== updated.name ||
+        current.roleTitle !== updated.roleTitle ||
+        current.roleDescription !== updated.description
+      ) {
+        await inst.service.saveSettings({
+          ...current,
+          name: updated.name,
+          roleTitle: updated.roleTitle,
+          roleDescription: updated.description,
+        });
+      }
+    }
+    this.deps.broadcastAssistantChanged?.({ assistantId: updated.id, reason: "registry" });
+    return this.listSummaries().find((item) => item.id === updated.id)!;
+  }
+
+  async deleteWorkAssistant(input: DeleteWorkAssistantInput): Promise<{ deleted: boolean; activeAssistantId: string }> {
+    const id = normalizeAssistantId(input.assistantId);
+    if (id === PERSONAL_ASSISTANT_ID) {
+      throw new Error("内置个人助理不可删除。");
+    }
+    const inst = this.instances.get(id);
+    if (inst) {
+      this.instances.delete(id);
+      for (const [openId, reg] of this.peerBotByOpenId.entries()) {
+        if (reg.assistantId === id) this.peerBotByOpenId.delete(openId);
+      }
+      await inst.operator.close();
+      await inst.service.close();
+    }
+    const deleted = this.registry.deleteWorkAssistant(id, {
+      ...(input.deleteData !== undefined ? { deleteData: input.deleteData } : {}),
+    });
+    const activeAssistantId = this.registry.getActiveAssistantId();
+    this.deps.broadcastAssistantChanged?.({ assistantId: activeAssistantId, reason: "registry" });
+    return { deleted, activeAssistantId };
+  }
+
+  assertFeishuAppIdAvailable(appId: string, requesterAssistantId: string): void {
+    const normalized = appId.trim();
+    if (!normalized) return;
+    for (const [id, inst] of this.instances.entries()) {
+      if (id === requesterAssistantId) continue;
+      const existingAppId = inst.operator.getFeishuAppId();
+      if (existingAppId && existingAppId === normalized) {
+        const name = this.registry.get(id)?.name ?? id;
+        throw new Error(
+          `飞书 App ID「${normalized}」已被助理「${name}」占用。不同助理必须使用独立的飞书应用凭据以保证物理隔离。`,
+        );
+      }
+    }
+  }
+
+  private updatePeerBotRegistration(input: {
+    assistantId: string;
+    channelId: string;
+    botOpenId?: string;
+    botName?: string;
+  }): void {
+    for (const [openId, entry] of this.peerBotByOpenId.entries()) {
+      if (entry.assistantId === input.assistantId && entry.channelId === input.channelId) {
+        this.peerBotByOpenId.delete(openId);
+      }
+    }
+    if (input.botOpenId?.trim()) {
+      this.peerBotByOpenId.set(input.botOpenId.trim(), {
+        assistantId: input.assistantId,
+        channelId: input.channelId,
+        ...(input.botName ? { botName: input.botName } : {}),
+      });
+    }
+  }
+
+  private resolvePeerBotFor(
+    receiverAssistantId: string,
+    senderBotOpenId: string,
+  ): { assistantId: string; name: string; roleTitle: string; description: string } | undefined {
+    const reg = this.peerBotByOpenId.get(senderBotOpenId);
+    if (!reg || reg.assistantId === receiverAssistantId) return undefined;
+    const profile = this.registry.get(reg.assistantId);
+    if (!profile || profile.kind !== "work") return undefined;
+    return {
+      assistantId: profile.id,
+      name: profile.name,
+      roleTitle: profile.roleTitle,
+      description: profile.description,
+    };
+  }
+
+  private tryConsumePeerHop(input: {
+    chatId: string;
+    threadKey: string;
+    targetAssistantId: string;
+    maxHops: number;
+    cooldownSeconds: number;
+  }): { allowed: true; hopCount: number } | { allowed: false; reason: string } {
+    const key = `${input.chatId}:${input.threadKey}`;
+    const now = Date.now();
+    const state = this.peerHopState.get(key) ?? { hopCount: 0, lastWakeAtMs: 0 };
+    if (input.cooldownSeconds > 0 && state.lastWakeAtMs > 0 && now - state.lastWakeAtMs < input.cooldownSeconds * 1000) {
+      return { allowed: false, reason: "peer_bot_cooldown" };
+    }
+    if (state.hopCount >= input.maxHops) {
+      return { allowed: false, reason: "peer_bot_hop_limit" };
+    }
+    const next: PeerHopState = { hopCount: state.hopCount + 1, lastWakeAtMs: now };
+    this.peerHopState.set(key, next);
+    return { allowed: true, hopCount: next.hopCount };
+  }
+
+  private resetPeerHops(chatId: string, threadKey: string): void {
+    this.peerHopState.delete(`${chatId}:${threadKey}`);
+  }
+
+  private collectOtherAssistantSessionIds(selfAssistantId: string): Set<string> {
+    const excluded = new Set<string>();
+    for (const [id, inst] of this.instances.entries()) {
+      if (id === selfAssistantId) continue;
+      for (const session of inst.service.store.state.sessions) {
+        excluded.add(session.threadId);
+      }
+    }
+    return excluded;
+  }
+
+  private isOtherAssistantSession(selfAssistantId: string, threadId: string): boolean {
+    for (const [id, inst] of this.instances.entries()) {
+      if (id === selfAssistantId) continue;
+      if (inst.service.store.state.sessions.some((s) => s.threadId === threadId)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  findBySessionThreadId(threadId: string): ManagedAssistantInstance | undefined {
+    for (const inst of this.instances.values()) {
+      if (inst.service.store.state.sessions.some((s) => s.threadId === threadId)) {
+        return inst;
+      }
+    }
+    return undefined;
+  }
+
+  hasActiveRun(threadId: string): boolean {
+    for (const inst of this.instances.values()) {
+      if (inst.service.isRunning && inst.service.store.state.currentThreadId === threadId) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  async cancelIfAssistantThread(threadId: string): Promise<boolean> {
+    const owner = this.findBySessionThreadId(threadId);
+    if (!owner) return false;
+    await owner.service.cancel();
+    return true;
+  }
+
+  /**
+   * Routes work-Agent MCP Operator Bridge calls strictly to the assistant instance that dispatched the thread.
+   */
+  async executeWorkAgentBridgeTool(input: {
+    threadId: string;
+    workspacePath?: string;
+    name: string;
+    args: Record<string, unknown>;
+  }): Promise<unknown> {
+    // 1. Exact DispatchJob ownership match across all assistant instances
+    for (const inst of this.instances.values()) {
+      const jobs = inst.operator.store.listDispatchJobsByThread(input.threadId);
+      if (jobs.length > 0) {
+        return inst.operator.executeWorkAgentBridgeTool(input);
+      }
+    }
+    // 2. Fallback: assistant instance whose taskIds explicitly tracks this thread
+    for (const inst of this.instances.values()) {
+      if (inst.service.store.state.taskIds.includes(input.threadId)) {
+        return inst.operator.executeWorkAgentBridgeTool(input);
+      }
+    }
+    throw new Error("当前工作会话不是由任何 Mori 助理派发的任务，无法调用助理协作桥接工具。");
+  }
+
+  async onThreadChanged(threadId: string): Promise<void> {
+    const tasks: Promise<void>[] = [];
+    for (const inst of this.instances.values()) {
+      tasks.push(inst.operator.onThreadChanged(threadId));
+      if (inst.kind === "work") {
+        tasks.push(inst.service.taskChanged(threadId));
+      }
+    }
+    for (const result of await Promise.allSettled(tasks)) {
+      if (result.status === "rejected") this.deps.reportError?.(result.reason);
+    }
+  }
+
+  async onDesktopTakeover(threadId: string, action: "message" | "cancel", text?: string): Promise<void> {
+    const tasks: Promise<unknown>[] = [];
+    for (const inst of this.instances.values()) {
+      if (inst.operator.store.listDispatchJobsByThread(threadId).length > 0) {
+        tasks.push(inst.operator.onDesktopTakeover(threadId, action, text));
+      }
+    }
+    await Promise.allSettled(tasks);
+  }
+
+  async onThreadApprovalRequested(input: {
+    threadId: string;
+    toolUseId: string;
+    toolName: string;
+    detail: string;
+    reason?: string;
+  }): Promise<void> {
+    const tasks: Promise<unknown>[] = [];
+    for (const inst of this.instances.values()) {
+      if (inst.operator.store.listDispatchJobsByThread(input.threadId).length > 0) {
+        tasks.push(inst.operator.onThreadApprovalRequested(input));
+      }
+    }
+    await Promise.allSettled(tasks);
+  }
+
+  async retryScheduledNotification(id: string): Promise<unknown> {
+    for (const inst of this.instances.values()) {
+      const occ = inst.service.store.state.sessions.length > 0 ? inst.service.scheduledActions : undefined;
+      if (!occ) continue;
+      try {
+        return await inst.service.scheduledActions.retryNotification(id);
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        if (!/不存在|未找到/.test(msg)) throw error;
+      }
+    }
+    return this.personal.service.scheduledActions.retryNotification(id);
+  }
+
+  async onSystemResume(): Promise<void> {
+    await Promise.allSettled([...this.instances.values()].map((inst) => inst.operator.onSystemResume()));
+  }
+
+  capabilitiesChangedAll(): void {
+    for (const inst of this.instances.values()) {
+      inst.service.capabilitiesChanged();
+    }
+  }
+
+  notifyAllOperatorsChanged(): void {
+    for (const inst of this.instances.values()) {
+      inst.operator.notifyChanged();
+    }
+  }
+
+  async close(): Promise<void> {
+    if (this.closed) return;
+    this.closed = true;
+    for (const channel of this.registeredIpcChannels) {
+      this.deps.ipcMain?.removeHandler(channel);
+    }
+    this.registeredIpcChannels.length = 0;
+    for (const inst of this.instances.values()) {
+      await inst.operator.close();
+      if (inst.personalHost) {
+        await inst.personalHost.close();
+      } else {
+        await inst.service.close();
+      }
+    }
+    this.instances.clear();
+    this.peerBotByOpenId.clear();
+    this.peerHopState.clear();
+  }
+
+  private handle(channel: string, listener: (...args: unknown[]) => unknown): void {
+    if (!this.deps.ipcMain) return;
+    this.deps.ipcMain.removeHandler(channel);
+    this.deps.ipcMain.handle(channel, async (_event, ...args) => {
+      await this.initialize();
+      return listener(...args);
+    });
+    this.registeredIpcChannels.push(channel);
+  }
+
+  private registerIpcHandlers(): void {
+    if (!this.deps.ipcMain) return;
+    const A = MORI_ASSISTANTS_CHANNELS;
+    const M = MORI_ASSISTANT_CHANNELS;
+    const O = MORI_OPERATOR_CHANNELS;
+    const promptImages = new PromptImageFileStore(this.deps.dataDir);
+
+    // 1. Multi-assistant registry channels
+    this.handle(A.groups, (id, selected) => {
+      if (typeof id !== "string" || !id.trim()) throw new Error("缺少工作助理 ID。");
+      return readFeishuRooms(this.requireInstance(id), this.instances.values(), typeof selected === "string" ? selected : undefined);
+    });
+    this.handle(A.list, () => this.listSummaries());
+    this.handle(A.create, (input) => this.createWorkAssistant(input as CreateWorkAssistantInput));
+    this.handle(A.updateMeta, (input) => this.updateAssistantMeta(input as UpdateAssistantProfileInput));
+    this.handle(A.delete, (input) => this.deleteWorkAssistant(input as DeleteWorkAssistantInput));
+    this.handle(A.activeGet, () => this.registry.getActiveAssistantId());
+    this.handle(A.activeSet, (assistantId) => {
+      const next = this.registry.setActiveAssistantId(normalizeAssistantId(assistantId as string));
+      this.deps.broadcastAssistantChanged?.({ assistantId: next, reason: "registry" });
+      return next;
+    });
+
+    // 2. Unified assistant channels (backward compatible: optional assistantId defaults to "personal")
+    this.handle(M.snapshot, (cursor?: unknown, includeFeed?: unknown, assistantId?: unknown) => {
+      const inst = this.requireInstance(typeof assistantId === "string" ? assistantId : undefined);
+      return inst.service.snapshot(typeof cursor === "string" ? cursor : undefined, includeFeed === true);
+    });
+    this.handle(M.saveSettings, async (value: unknown, assistantId?: unknown) => {
+      const inst = this.requireInstance(typeof assistantId === "string" ? assistantId : undefined);
+      await inst.service.saveSettings(value);
+      return inst.service.snapshot();
+    });
+    this.handle(M.send, async (request: unknown) => {
+      const req = request as {
+        assistantId?: string;
+        text: string;
+        commandId: string;
+        attachments?: unknown;
+        deliveryMode?: unknown;
+      };
+      if (!req || typeof req.text !== "string" || typeof req.commandId !== "string") {
+        throw new Error("助手消息参数无效。");
+      }
+      const inst = this.requireInstance(req.assistantId);
+      if (!inst.service.settings.enabled) throw new Error("请先在设置中启用该助理。");
+      const deliveryMode = req.deliveryMode === "queue" ? "queue" : "steer";
+      const attachments = req.attachments ?? [];
+      if (!Array.isArray(attachments) || attachments.length > 5) throw new Error("最多可附加 5 张图片。");
+      const images = await Promise.all(
+        attachments.map((attachment) => {
+          if (
+            !isPromptImageAttachmentRecord(attachment) ||
+            !attachment.data ||
+            attachment.data.length > Math.ceil((5 * 1024 * 1024) / 3) * 4
+          ) {
+            throw new Error("图片格式无效或超过 5 MB。");
+          }
+          return promptImages.persistImageBytes(Buffer.from(attachment.data, "base64"), attachment.mediaType);
+        }),
+      );
+      const accepted = await inst.service.sendDesktop(req.text, req.commandId, images, deliveryMode);
+      void accepted.completion.catch((error) => {
+        if (!MoriAssistantService.isQueueCancelledError(error)) this.deps.reportError?.(error);
+      });
+      return { accepted: true, delivery: accepted.delivery };
+    });
+    this.handle(M.cancel, (assistantId?: unknown) =>
+      this.requireInstance(typeof assistantId === "string" ? assistantId : undefined).service.cancel(),
+    );
+    this.handle(M.followUpCancel, (followUpId: unknown, assistantId?: unknown) => {
+      if (typeof followUpId !== "string" || !followUpId.trim()) throw new Error("排队消息 ID 无效。");
+      this.requireInstance(typeof assistantId === "string" ? assistantId : undefined).service.cancelFollowUp(
+        followUpId,
+      );
+    });
+    this.handle(M.followUpEdit, (request: unknown) => {
+      const req = request as { followUpId: string; prompt: string; assistantId?: string };
+      if (!req || typeof req.followUpId !== "string" || !req.followUpId.trim()) {
+        throw new Error("排队消息 ID 无效。");
+      }
+      this.requireInstance(req.assistantId).service.editFollowUp(req.followUpId, req.prompt);
+    });
+    this.handle(M.followUpReorder, (followUpIds: unknown, assistantId?: unknown) => {
+      if (!Array.isArray(followUpIds) || followUpIds.some((id) => typeof id !== "string")) {
+        throw new Error("排队顺序参数无效。");
+      }
+      this.requireInstance(typeof assistantId === "string" ? assistantId : undefined).service.reorderFollowUps(
+        followUpIds,
+      );
+    });
+    this.handle(M.followUpPause, (paused: unknown, assistantId?: unknown) => {
+      if (typeof paused !== "boolean") throw new Error("队列暂停参数无效。");
+      this.requireInstance(typeof assistantId === "string" ? assistantId : undefined).service.setFollowUpQueuePaused(
+        paused,
+      );
+    });
+    this.handle(M.followUpEscalate, async (followUpId: unknown, assistantId?: unknown) => {
+      if (typeof followUpId !== "string" || !followUpId.trim()) throw new Error("排队消息 ID 无效。");
+      await this.requireInstance(typeof assistantId === "string" ? assistantId : undefined).service.escalateFollowUp(
+        followUpId,
+      );
+    });
+    this.handle(M.draft, (value: unknown, assistantId?: unknown) =>
+      this.requireInstance(typeof assistantId === "string" ? assistantId : undefined).service.setDraft(String(value ?? "")),
+    );
+    this.handle(M.newSession, (assistantId?: unknown) =>
+      this.requireInstance(typeof assistantId === "string" ? assistantId : undefined).service.newSession(),
+    );
+    this.handle(M.selectSession, (id: unknown, assistantId?: unknown) =>
+      this.requireInstance(typeof assistantId === "string" ? assistantId : undefined).service.selectSession(String(id)),
+    );
+    this.handle(M.respond, (request: unknown) => {
+      const req = request as { id: string; answer: string; assistantId?: string };
+      return this.requireInstance(req.assistantId).service.respond(req.id, req.answer);
+    });
+    this.handle(M.vaultList, (assistantId?: unknown) =>
+      this.requireInstance(typeof assistantId === "string" ? assistantId : undefined).service.listVaultEntries(),
+    );
+    this.handle(M.vaultReveal, (id: unknown, assistantId?: unknown) => {
+      if (typeof id !== "string" || !id.trim()) throw new Error("密码箱条目 ID 无效。");
+      return this.requireInstance(typeof assistantId === "string" ? assistantId : undefined).service.revealVaultEntry(id);
+    });
+    this.handle(M.vaultSave, (input: unknown, assistantId?: unknown) =>
+      this.requireInstance(typeof assistantId === "string" ? assistantId : undefined).service.saveVaultEntry(
+        input as import("../shared/mori-vault").MoriVaultSaveInput,
+      ),
+    );
+    this.handle(M.vaultDelete, (id: unknown, assistantId?: unknown) => {
+      if (typeof id !== "string" || !id.trim()) throw new Error("密码箱条目 ID 无效。");
+      return this.requireInstance(typeof assistantId === "string" ? assistantId : undefined).service.deleteVaultEntry(id);
+    });
+    this.handle(M.vaultSaveRespond, (input: unknown, assistantId?: unknown) =>
+      this.requireInstance(typeof assistantId === "string" ? assistantId : undefined).service.respondVaultSave(
+        input as import("../shared/mori-vault").MoriVaultSaveRespondInput,
+      ),
+    );
+
+    // Personal-only desktop shell & WeChat channels
+    this.handle(M.floating, (visible: unknown) =>
+      visible ? this.personalHost?.windows.showPanel() : this.personalHost?.windows.hidePanel(),
+    );
+    this.handle(M.toggleFloating, () => this.personalHost?.windows.togglePanel());
+    this.handle(M.show, async () => {
+      this.personalHost?.windows.hidePanel();
+      await this.deps.personalHostExtras?.showMain();
+    });
+    this.handle(M.openTask, async (id: unknown) => {
+      this.personalHost?.windows.hidePanel();
+      await this.deps.createBaseAssistantDeps().openThread(String(id));
+    });
+    this.handle(M.wechatBind, () => this.personalHost?.wechat.bind());
+    this.handle(M.wechatDisconnect, () => this.personalHost?.wechat.disconnect());
+    this.handle(M.ballMove, (delta: unknown) => {
+      const d = delta as { x: number; y: number };
+      this.personalHost?.windows.moveBall(d.x, d.y);
+    });
+    this.handle(M.petHitMap, (map: unknown) => this.personalHost?.windows.setPetHitMap(map as MoriPetHitMap));
+    this.handle(M.petDragging, (active: unknown) => this.personalHost?.windows.setPetDragging(Boolean(active)));
+    this.handle(M.noticeGet, () => this.personalHost?.windows.currentNotice);
+    this.handle(M.noticeOpen, async () => {
+      const notice = this.personalHost?.windows.takeNotice();
+      if (notice) await this.deps.createBaseAssistantDeps().openThread(notice.threadId);
+    });
+    this.handle(M.petList, () => this.personalHost?.pets.list() ?? []);
+    this.handle(M.petAsset, (key: unknown) => this.personalHost?.pets.asset(String(key)));
+    this.handle(M.petImport, async () => {
+      const selected = await this.deps.personalHostExtras?.pickPetDirectory?.();
+      if (!selected) return undefined;
+      return this.personalHost?.pets.import(selected);
+    });
+
+    // 3. Per-assistant operator / memory / knowledge / Feishu channels (accept optional trailing assistantId)
+    const op = (assistantId?: unknown) =>
+      this.resolveOperatorInstance(typeof assistantId === "string" ? assistantId : undefined).operator;
+
+    this.handle(O.snapshot, async (assistantId?: unknown) => {
+      const target = op(assistantId);
+      await target.refreshDispatchAccountOptions();
+      return target.getSnapshot();
+    });
+    this.handle(O.setActivation, (input: unknown, assistantId?: unknown) =>
+      op(assistantId).setActivation(input as OperatorSetActivationInput),
+    );
+    this.handle(O.saveChannel, (input: unknown, assistantId?: unknown) =>
+      op(assistantId).saveFeishuChannel(input as OperatorSaveFeishuChannelInput),
+    );
+    this.handle(O.testChannel, (input?: unknown, assistantId?: unknown) =>
+      op(assistantId).testFeishuChannel((input as OperatorTestChannelInput | undefined) ?? {}),
+    );
+    this.handle(O.toggleChannel, (input: unknown, assistantId?: unknown) =>
+      op(assistantId).toggleChannel(input as OperatorToggleChannelInput),
+    );
+    this.handle(O.listChats, (input?: unknown, assistantId?: unknown) =>
+      op(assistantId).listFeishuChats((input as OperatorListChatsInput | undefined) ?? {}),
+    );
+    this.handle(O.listMembers, (assistantId?: unknown) => op(assistantId).store.listPrincipals());
+    this.handle(O.syncMembers, (channelId?: unknown, assistantId?: unknown) => {
+      const target = op(assistantId);
+      return target.syncMembers(
+        typeof channelId === "string" && channelId ? channelId : target.defaultFeishuChannelId,
+      );
+    });
+    this.handle(O.updatePrincipal, (input: unknown, assistantId?: unknown) =>
+      op(assistantId).updatePrincipal(input as OperatorUpdatePrincipalInput),
+    );
+    this.handle(O.bindOwnerIdentity, (input: unknown, assistantId?: unknown) =>
+      op(assistantId).bindOwnerIdentity(input as OperatorBindOwnerIdentityInput),
+    );
+    this.handle(O.unbindOwnerIdentity, (input: unknown, assistantId?: unknown) =>
+      op(assistantId).unbindOwnerIdentity(input as OperatorUnbindOwnerIdentityInput),
+    );
+    this.handle(O.listProjects, (assistantId?: unknown) => op(assistantId).listProjects());
+    this.handle(O.saveProjectProfile, (input: unknown, assistantId?: unknown) =>
+      op(assistantId).saveProjectProfile(input as OperatorSaveProjectProfileInput),
+    );
+    this.handle(O.listBatches, (limit?: unknown, assistantId?: unknown) =>
+      op(assistantId).store.listMessageBatches(typeof limit === "number" ? limit : 60),
+    );
+    this.handle(O.getTraceDetail, (batchId: unknown, assistantId?: unknown) =>
+      op(assistantId).getTraceDetail(String(batchId)),
+    );
+    this.handle(O.getPolicyState, (assistantId?: unknown) => op(assistantId).getPolicyState());
+    this.handle(O.savePolicyDraft, (payload: unknown, assistantId?: unknown) => {
+      const { bundle, changeNote } = (payload ?? {}) as { bundle: OperatorPolicyBundle; changeNote?: string };
+      return op(assistantId).savePolicyDraft(bundle, changeNote ?? "");
+    });
+    this.handle(O.publishPolicy, (payload?: unknown, assistantId?: unknown) => {
+      const p = (payload ?? {}) as { bundle?: OperatorPolicyBundle; changeNote?: string; requireTriageModel?: boolean };
+      return op(assistantId).publishPolicy(p);
+    });
+    this.handle(O.rollbackPolicy, (targetRevision: unknown, assistantId?: unknown) =>
+      op(assistantId).rollbackPolicy(Number(targetRevision)),
+    );
+    this.handle(O.dryRunTriage, (input: unknown, assistantId?: unknown) =>
+      op(assistantId).dryRunTriage(input as OperatorDryRunTriageInput),
+    );
+    this.handle(O.replayTriageDiff, (input?: unknown, assistantId?: unknown) =>
+      op(assistantId).replayTriageDiff((input as OperatorReplayTriageDiffInput | undefined) ?? {}),
+    );
+    this.handle(O.listRequestCards, (limit?: unknown, assistantId?: unknown) =>
+      op(assistantId).store.listRequestCards(typeof limit === "number" ? limit : 100),
+    );
+    this.handle(O.resolveRequestCard, (input: unknown, assistantId?: unknown) =>
+      op(assistantId).resolveRequestCard(input as OperatorResolveRequestCardInput),
+    );
+    this.handle(O.resolveDraftReply, (input: unknown, assistantId?: unknown) =>
+      op(assistantId).resolveDraftReply(input as OperatorResolveDraftReplyInput),
+    );
+    this.handle(O.listMemories, (assistantId?: unknown) => op(assistantId).store.listMemories());
+    this.handle(O.saveMemory, (input: unknown, assistantId?: unknown) =>
+      op(assistantId).saveMemory(input as OperatorSaveMemoryInput),
+    );
+    this.handle(O.deleteMemory, (id: unknown, assistantId?: unknown) => op(assistantId).deleteMemory(String(id)));
+    this.handle(O.mergeMemories, (input: unknown, assistantId?: unknown) =>
+      op(assistantId).mergeMemories(input as OperatorMergeMemoriesInput),
+    );
+    this.handle(O.searchMemories, (input: unknown, assistantId?: unknown) =>
+      op(assistantId).searchMemories(input as OperatorSearchMemoriesInput),
+    );
+    this.handle(O.listMemoryProposals, (status?: unknown, assistantId?: unknown) =>
+      op(assistantId).listMemoryProposals(typeof status === "string" ? (status as MemoryProposalStatus) : undefined),
+    );
+    this.handle(O.resolveMemoryProposal, (input: unknown, assistantId?: unknown) =>
+      op(assistantId).resolveMemoryProposal(input as OperatorResolveMemoryProposalInput),
+    );
+    this.handle(O.listKnowledgeDocs, (limit?: unknown, assistantId?: unknown) =>
+      op(assistantId).listKnowledgeDocs(typeof limit === "number" ? limit : 100),
+    );
+    this.handle(O.readKnowledgeDoc, (docId: unknown, assistantId?: unknown) =>
+      op(assistantId).readKnowledgeDoc(String(docId)),
+    );
+    this.handle(O.saveLocalKnowledgeDoc, (input: unknown, assistantId?: unknown) =>
+      op(assistantId).saveLocalKnowledgeDoc(input as OperatorSaveLocalKnowledgeInput),
+    );
+    this.handle(O.ingestKnowledgeUrl, (input: unknown, assistantId?: unknown) =>
+      op(assistantId).ingestKnowledgeUrl(input as OperatorIngestKnowledgeUrlInput),
+    );
+    this.handle(O.refreshKnowledgeDoc, (payload: unknown, assistantId?: unknown) => {
+      if (typeof payload === "string") {
+        return op(assistantId).refreshKnowledgeDoc(payload);
+      }
+      const { id, channelId } = (payload ?? {}) as { id?: string; channelId?: string };
+      return op(assistantId).refreshKnowledgeDoc(String(id ?? ""), channelId);
+    });
+    this.handle(O.updateKnowledgeDocMeta, (input: unknown, assistantId?: unknown) =>
+      op(assistantId).updateKnowledgeDocMeta(input as OperatorUpdateKnowledgeMetaInput),
+    );
+    this.handle(O.deleteKnowledgeDoc, (docId: unknown, assistantId?: unknown) =>
+      op(assistantId).deleteKnowledgeDoc(String(docId)),
+    );
+    this.handle(O.searchKnowledgeDocs, (input: unknown, assistantId?: unknown) =>
+      op(assistantId).searchKnowledgeDocs(input as OperatorSearchKnowledgeInput),
+    );
+    this.handle(O.writeKnowledgeFeishu, (input: unknown, assistantId?: unknown) =>
+      op(assistantId).writeKnowledgeFeishu(input as OperatorWriteKnowledgeFeishuInput),
+    );
+    this.handle(O.resolveDocWriteRequest, (input: unknown, assistantId?: unknown) =>
+      op(assistantId).resolveDocWriteRequest(input as OperatorResolveDocWriteRequestInput),
+    );
+    this.handle(O.setWorkRule, (id: unknown, event: unknown, action: unknown) =>
+      op(id).setWorkRule(id, event, action),
+    );
+    this.handle(O.listWorkItems, (input?: unknown, assistantId?: unknown) =>
+      op(assistantId).listWorkItems(input as OperatorListWorkItemsInput | undefined),
+    );
+    this.handle(O.getWorkItem, (id: unknown, assistantId?: unknown) =>
+      op(assistantId).getWorkItemDetail(String(id)),
+    );
+    this.handle(O.saveWorkItem, (input: unknown, assistantId?: unknown) =>
+      op(assistantId).saveWorkItem(input as OperatorSaveWorkItemInput),
+    );
+    this.handle(O.appendWorkItemLog, (input: unknown, assistantId?: unknown) =>
+      op(assistantId).appendWorkItemLog(input as OperatorAppendWorkItemLogInput),
+    );
+    this.handle(O.deleteWorkItem, (input: unknown, assistantId?: unknown) =>
+      op(assistantId).deleteWorkItem(input as OperatorDeleteWorkItemInput),
+    );
+    this.handle(O.triggerWorkFollowUp, (input?: unknown, assistantId?: unknown) =>
+      op(assistantId).triggerWorkFollowUp(input as OperatorTriggerWorkFollowUpInput | undefined),
+    );
+  }
+}
+
+function buildWorkTrackerFollowUpPrompt(
+  entries: Array<{
+    item: AssistantWorkItemRecord;
+    parent?: AssistantWorkItemRecord;
+    recentLogs: AssistantWorkItemLogRecord[];
+  }>,
+  trigger: "scheduled_scan" | "manual",
+  delivery: {
+    channel: "desktop" | "wechat" | "feishu";
+    feishu?: NonNullable<NonNullable<AssistantWorkItemRecord["notifyTarget"]>["feishu"]>;
+  },
+): string {
+  const now = new Date().toISOString();
+  const header =
+    trigger === "manual"
+      ? `[助理跟进清单 · 主人手动触发跟进] 当前时间：${now}`
+      : `[助理跟进清单 · 到期主动巡检] 当前时间：${now}`;
+  const deliveryRule =
+    delivery.channel === "feishu" && delivery.feishu
+      ? `4. 回传渠道（必读）：本批事项来自飞书（${JSON.stringify(delivery.feishu)}）。整理好提醒/跟进结论后，必须调用 mori_im_send_message 或 mori_im_send_card 发回原飞书会话（channelId="${delivery.feishu.channelId}"、chatId="${delivery.feishu.chatId}"、chatType="${delivery.feishu.chatType}"${delivery.feishu.chatType === "group" && delivery.feishu.mentionPlatformUserId ? `，群聊中通过 mentions=[{"platformUserId":"${delivery.feishu.mentionPlatformUserId}"}] 提醒发起人` : ""}${delivery.feishu.replyInThread && delivery.feishu.replyToMessageId ? `、replyToMessageId="${delivery.feishu.replyToMessageId}"、replyInThread=true` : "，勿新建话题"}），不要只在桌面端输出！`
+      : delivery.channel === "wechat"
+        ? "4. 回传渠道（必读）：本批事项来自微信。整理好提醒/跟进结论后，必须通过 mori_send_wechat 将结果发回微信，不要只在桌面端输出！"
+        : "4. 回传渠道：本批事项来自桌面端，在当前对话清晰汇报即可。";
+  const blocks = entries.map(({ item, parent, recentLogs }) => {
+    const waitInfo =
+      item.waitingOnLabel || item.waitingOnPrincipalId || item.waitingOnType !== "none"
+        ? `${item.waitingOnType}${item.waitingOnLabel ? ` / ${item.waitingOnLabel}` : ""}${item.waitingOnPrincipalId ? ` (principalId=${item.waitingOnPrincipalId})` : ""}${item.waitingSince ? ` · 开始等待于 ${item.waitingSince}` : ""}`
+        : "无特定等待对象";
+    const logsText =
+      recentLogs.length > 0
+        ? recentLogs
+            .slice(0, 5)
+            .map((log) => `  - [${log.createdAt.slice(0, 16)} ${log.actor}/${log.eventType}] ${log.summary}`)
+            .join("\n")
+        : "  - （暂无历史跟进记录）";
+    return [
+      `### ${item.code} ${item.title} (${item.kind === "goal" ? "大目标" : "事项"} | id=${item.id} | revision=${item.revision})`,
+      ...(parent ? [`- 所属大目标：${parent.code} ${parent.title}${parent.objective ? `（${parent.objective}）` : ""}`] : []),
+      ...(item.objective ? [`- 目标/完成标准：${item.objective}`] : []),
+      `- 当前状态：${item.status} | 优先级：${item.priority}`,
+      ...(item.executions ?? []).map(run =>
+        `- 关联 Agent：${run.threadId ?? "尚未创建会话"} · ${run.status}（执行完成后仍需核实完成标准）`),
+      `- 等谁处理：${waitInfo}`,
+      `- 下一步：${item.nextAction || "（未填写）"}`,
+      `- 主动跟进策略：${item.followUpPolicy} | 催办计数：${item.nudgeCount}/${item.maxNudges}`,
+      ...(item.nextFollowUpAt ? [`- 原定跟进时间：${item.nextFollowUpAt}`] : []),
+      ...(item.deadlineAt ? [`- 截止时间：${item.deadlineAt}`] : []),
+      `- 最近跟进记录：\n${logsText}`,
+    ].join("\n");
+  });
+
+  return [
+    header,
+    "请逐项跟进下方事项，并严格遵守以下规则：",
+    "1. 遵循每项的 followUpPolicy 权限边界：",
+    "   - remind_owner：整理现状、已等待时长与建议下一步向主人提醒，绝不擅自对外发催办消息。",
+    "   - check_only：优先使用可用只读工具（如 mori_im_list_recent_messages、mori_list_threads、mori_read_thread、mori_knowledge_search 等）核查真实进展并向主人汇报，绝不对外发催办消息。",
+    "   - auto_nudge：先核查是否已有新回复；若仍无回复且 nudgeCount < maxNudges，可礼貌发跟进消息并在 mori_work_log 传 eventType=\"nudge_sent\"；若已达 maxNudges，禁止继续催办，改为 status=\"waiting_owner\" 升级回报主人。",
+    "2. 无论核查或跟进结果如何，必须为每项调用 mori_work_log 记录真实结论，并更新 nextAction 与新的 nextFollowUpAt（或明确传 null 停止自动巡检），防止下轮重复触发。",
+    "3. 只依据真实工具返回作答，严禁编造进展或不存在的回复。",
+    deliveryRule,
+    "",
+    ...blocks,
+  ].join("\n");
+}
+
+function detectInboundImageMediaType(bytes: Buffer): PromptImageAttachment["mediaType"] {
+  if (bytes.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff]))) return "image/jpeg";
+  if (bytes.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex"))) return "image/png";
+  const gifHeader = bytes.toString("latin1", 0, 6);
+  if (gifHeader === "GIF87a" || gifHeader === "GIF89a") return "image/gif";
+  if (bytes.toString("latin1", 0, 4) === "RIFF" && bytes.toString("latin1", 8, 12) === "WEBP") {
+    return "image/webp";
+  }
+  throw new Error("飞书图片格式无法识别；目前支持 JPEG、PNG、GIF 和 WebP。");
+}

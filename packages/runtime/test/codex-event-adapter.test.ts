@@ -460,6 +460,9 @@ test("Codex imageGeneration keeps fileId and generationId without embedding imag
           data: "base64-that-must-not-be-persisted",
           inputImages: [{ fileId: "input_1" }],
         },
+        savedPath: "/tmp/generated.png",
+        transparentBackground: true,
+        imageMetadata: { width: 1024, height: 1024, format: "png" },
       },
     });
   });
@@ -477,6 +480,9 @@ test("Codex imageGeneration keeps fileId and generationId without embedding imag
           generationId: "gen_456",
           revisedPrompt: "a red kite",
           inputImageCount: 1,
+          savedPath: "/tmp/generated.png",
+          transparentBackground: true,
+          imageMetadata: { width: 1024, height: 1024, format: "png" },
         },
       },
     },

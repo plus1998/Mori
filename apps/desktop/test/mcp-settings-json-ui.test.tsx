@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createElement } from "react";
-import { McpJsonField, McpJsonImportDialog, McpSettingsPanel } from "../src/renderer/McpSettingsPanel";
+import { McpCheckCard, McpJsonField, McpJsonImportDialog, McpSettingsPanel } from "../src/renderer/McpSettingsPanel";
 import type { McpServerCheckResult, McpServerConfigView } from "../src/shared/ipc";
 import { parseMcpJson } from "../src/shared/mcp-json";
 import { renderLocalized } from "./i18n-test";
@@ -122,4 +122,41 @@ test("import preview separates new connectors from the ones that would be update
   expect(markup).toContain(">将更新<");
   expect(markup).toContain(">新建<");
   expect(markup).toContain("https://example.com/mcp");
+});
+
+test("JSON editor surfaces out-of-range timeout as a clear seconds validation error", () => {
+  const value = '{"mcpServers":{"slow":{"command":"uvx","timeout":60000}}}';
+  const markup = renderLocalized(
+    createElement(McpJsonField, {
+      value,
+      onChange: () => undefined,
+      parse: parseMcpJson(value, { singleServer: true }),
+      placeholder: "{}",
+      onFormat: () => undefined,
+    }),
+    "zh-CN",
+  );
+
+  expect(markup).toContain("mcp-json-editor has-error");
+  expect(markup).toContain("timeout 需为 1-3600 之间的整数秒");
+});
+
+test("checking card renders live package-install progress and a cancel action", () => {
+  const markup = renderLocalized(
+    createElement(McpCheckCard, {
+      state: {
+        status: "checking",
+        checkId: "chk_1",
+        phase: "installing",
+        detail: "Downloading oss-mcp...",
+        timeoutMs: 60_000,
+      },
+      onCancel: () => undefined,
+    }),
+    "zh-CN",
+  );
+
+  expect(markup).toContain("正在下载/安装依赖并启动...");
+  expect(markup).toContain("Downloading oss-mcp...");
+  expect(markup).toContain("取消");
 });

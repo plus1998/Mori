@@ -31,6 +31,7 @@ import {
   ACP_LOAD_SESSION_UNSUPPORTED,
   ACP_PROTOCOL,
   ACP_SESSION_DELETE_UNSUPPORTED,
+  ACP_SESSION_FORK_UNSUPPORTED,
   type AcpAskQuestionHandler,
   type AcpAskQuestionOutcome,
   type AcpAskQuestionRequest,
@@ -56,6 +57,62 @@ const DEFAULT_CLIENT_INFO: AcpClientInfo = {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** True when `initialize` advertised standard ACP `sessionCapabilities.fork`. */
+export function agentSupportsSessionFork(initializeResult: {
+  agentCapabilities?: { sessionCapabilities?: unknown };
+}): boolean {
+  const caps = initializeResult.agentCapabilities?.sessionCapabilities;
+  return isRecord(caps) && isRecord(caps.fork);
+}
+
+/**
+ * Antigravity CLI 1.5.28+ honors `_meta.jetbrains.air.fork.messageId` in `session/fork`.
+ * Older CLIs (1.5.23–1.5.27) ignore `_meta` and silently fork the entire session tail,
+ * so mid-history forks MUST check version >= 1.5.28 before calling `session/fork`.
+ */
+export function agentSupportsAntigravityPerTurnFork(initializeResult: {
+  agentCapabilities?: { sessionCapabilities?: unknown };
+  agentInfo?: { version?: unknown };
+}): boolean {
+  if (!agentSupportsSessionFork(initializeResult)) return false;
+  const raw = typeof initializeResult.agentInfo?.version === "string" ? initializeResult.agentInfo.version.trim() : "";
+  const match = /^v?(\d+)\.(\d+)\.(\d+)/.exec(raw);
+  if (!match) return false;
+  const [major, minor, patch] = [Number(match[1]), Number(match[2]), Number(match[3])];
+  if (major !== 1) return major > 1;
+  if (minor !== 5) return minor > 5;
+  return patch >= 28;
+}
+
+/**
+ * Wire `_meta` payload for Antigravity 1.5.28+ per-turn `session/fork`.
+ * Verified against `agy 1.5.29`: nested `{ jetbrains: { air: { fork: { messageId } } } }`.
+ */
+export function buildAntigravityPerTurnForkMeta(messageId: string): Record<string, unknown> {
+  const trimmed = messageId.trim();
+  if (!trimmed) {
+    throw new Error("Antigravity per-turn session/fork requires a non-empty messageId.");
+  }
+  return {
+    jetbrains: {
+      air: {
+        fork: {
+          messageId: trimmed,
+        },
+      },
+    },
+  };
+}
+
+/** True when `initialize` advertised Antigravity `_meta.antigravity.autoReview`. */
+export function agentSupportsAutoReview(initializeResult: {
+  agentCapabilities?: Record<string, unknown>;
+}): boolean {
+  const meta = initializeResult.agentCapabilities?._meta;
+  if (!isRecord(meta) || !isRecord(meta.antigravity)) return false;
+  return meta.antigravity.autoReview === true;
 }
 
 export class AcpClient {
@@ -110,10 +167,12 @@ export class AcpClient {
   async newSession(input: {
     cwd: string;
     mcpServers?: readonly AcpMcpServer[];
+    meta?: Record<string, unknown>;
   }): Promise<{ sessionId: string } & Record<string, unknown>> {
     const result = await this.peer.request(ACP_PROTOCOL.methods.sessionNew, {
       cwd: input.cwd,
       mcpServers: input.mcpServers ?? [],
+      ...(input.meta ? { _meta: input.meta } : {}),
     });
     if (!isRecord(result) || typeof result.sessionId !== "string") {
       throw new Error("ACP session/new returned no sessionId");
@@ -132,6 +191,7 @@ export class AcpClient {
     sessionId: string;
     cwd: string;
     mcpServers?: readonly AcpMcpServer[];
+    meta?: Record<string, unknown>;
   }): Promise<Record<string, unknown>> {
     const caps = this.initializeResult?.agentCapabilities;
     if (!caps || caps.loadSession !== true) {
@@ -144,6 +204,7 @@ export class AcpClient {
           sessionId: input.sessionId,
           cwd: input.cwd,
           mcpServers: input.mcpServers ?? [],
+          ...(input.meta ? { _meta: input.meta } : {}),
         },
         { idleTimeoutMs: ACP_IDLE_TIMEOUT_MS },
       );
@@ -153,6 +214,47 @@ export class AcpClient {
       const message = error instanceof Error ? error.message : String(error);
       if (/method not found/i.test(message)) {
         throw new Error(`${ACP_LOAD_SESSION_UNSUPPORTED}: session/load not available (${message})`);
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Fork an existing session into a new active ACP session (whole-session tail fork).
+   * Requires `agentCapabilities.sessionCapabilities.fork` (e.g. Antigravity CLI >= 1.5.23).
+   */
+  async forkSession(input: {
+    sessionId: string;
+    cwd: string;
+    mcpServers?: readonly AcpMcpServer[];
+    meta?: Record<string, unknown>;
+  }): Promise<{ sessionId: string } & Record<string, unknown>> {
+    if (!agentSupportsSessionFork(this.initializeResult ?? {})) {
+      throw new Error(
+        `${ACP_SESSION_FORK_UNSUPPORTED}: agent did not advertise sessionCapabilities.fork`,
+      );
+    }
+    try {
+      const result = await this.peer.request(
+        ACP_PROTOCOL.methods.sessionFork,
+        {
+          sessionId: input.sessionId,
+          cwd: input.cwd,
+          mcpServers: input.mcpServers ?? [],
+          ...(input.meta ? { _meta: input.meta } : {}),
+        },
+        { idleTimeoutMs: ACP_IDLE_TIMEOUT_MS },
+      );
+      if (!isRecord(result) || typeof result.sessionId !== "string" || !result.sessionId.trim()) {
+        throw new Error("ACP session/fork returned no sessionId");
+      }
+      const session = { ...(result as AcpNewSessionResult) };
+      this.activeSessionId = session.sessionId;
+      return session;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (/method not found/i.test(message)) {
+        throw new Error(`${ACP_SESSION_FORK_UNSUPPORTED}: session/fork not available (${message})`);
       }
       throw error;
     }

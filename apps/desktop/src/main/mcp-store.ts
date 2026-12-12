@@ -26,6 +26,7 @@ interface McpServerRow {
   url: string | null;
   headers_json: string;
   allowed_tools: string;
+  timeout_sec: number | null;
   created_at: string;
   updated_at: string;
 }
@@ -54,6 +55,7 @@ export class McpStore {
         url TEXT,
         headers_json TEXT NOT NULL,
         allowed_tools TEXT NOT NULL,
+        timeout_sec INTEGER,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
@@ -64,6 +66,10 @@ export class McpStore {
         PRIMARY KEY (server_id, configuration_revision, tool_name)
       );
     `);
+    const columns = this.db.prepare(`PRAGMA table_info(mcp_servers)`).all() as Array<{ name?: string }>;
+    if (!columns.some((column) => column.name === "timeout_sec")) {
+      this.db.exec(`ALTER TABLE mcp_servers ADD COLUMN timeout_sec INTEGER`);
+    }
   }
 
   getSettings(): McpSettingsSnapshot {
@@ -73,7 +79,7 @@ export class McpStore {
   listServers(): McpServerConfigView[] {
     const rows = this.db
       .prepare(
-        `SELECT id, name, transport, enabled, command, args_json, env_json, url, headers_json, allowed_tools, created_at, updated_at
+        `SELECT id, name, transport, enabled, command, args_json, env_json, url, headers_json, allowed_tools, timeout_sec, created_at, updated_at
          FROM mcp_servers
          ORDER BY name ASC`,
       )
@@ -105,8 +111,8 @@ export class McpStore {
     this.db
       .prepare(
         `INSERT INTO mcp_servers (
-           id, name, transport, enabled, command, args_json, env_json, url, headers_json, allowed_tools, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           id, name, transport, enabled, command, args_json, env_json, url, headers_json, allowed_tools, timeout_sec, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            name = excluded.name,
            transport = excluded.transport,
@@ -117,6 +123,7 @@ export class McpStore {
            url = excluded.url,
            headers_json = excluded.headers_json,
            allowed_tools = excluded.allowed_tools,
+           timeout_sec = excluded.timeout_sec,
            updated_at = excluded.updated_at`,
       )
       .run(
@@ -130,6 +137,7 @@ export class McpStore {
         input.url?.trim() ?? null,
         input.headersJson?.trim() ?? "{}",
         input.allowedTools?.trim() ?? "",
+        input.timeoutSec ?? null,
         createdAt,
         now,
       );
@@ -231,7 +239,7 @@ export class McpStore {
   private getRow(id: string): McpServerRow | undefined {
     return this.db
       .prepare(
-        `SELECT id, name, transport, enabled, command, args_json, env_json, url, headers_json, allowed_tools, created_at, updated_at
+        `SELECT id, name, transport, enabled, command, args_json, env_json, url, headers_json, allowed_tools, timeout_sec, created_at, updated_at
          FROM mcp_servers WHERE id = ?`,
       )
       .get(id) as McpServerRow | undefined;
@@ -240,7 +248,7 @@ export class McpStore {
   private getRowByName(name: string): McpServerRow | undefined {
     return this.db
       .prepare(
-        `SELECT id, name, transport, enabled, command, args_json, env_json, url, headers_json, allowed_tools, created_at, updated_at
+        `SELECT id, name, transport, enabled, command, args_json, env_json, url, headers_json, allowed_tools, timeout_sec, created_at, updated_at
          FROM mcp_servers WHERE name = ?`,
       )
       .get(name) as McpServerRow | undefined;
@@ -276,6 +284,9 @@ function rowToView(row: McpServerRow): McpServerConfigView {
   };
   if (row.command) view.command = row.command;
   if (row.url) view.url = row.url;
+  if (typeof row.timeout_sec === "number" && Number.isInteger(row.timeout_sec) && row.timeout_sec > 0) {
+    view.timeoutSec = row.timeout_sec;
+  }
   return view;
 }
 

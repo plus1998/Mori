@@ -410,6 +410,33 @@ export class ImageLibraryStore {
     }
   }
 
+  trashSummary(): { count: number; bytes: number } {
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) AS count, COALESCE(SUM(bytes), 0) AS bytes
+           FROM image_library
+          WHERE purged_at IS NULL AND trashed_at IS NOT NULL`,
+      )
+      .get() as { count: number; bytes: number } | undefined;
+    return {
+      count: Number(row?.count ?? 0),
+      bytes: Number(row?.bytes ?? 0),
+    };
+  }
+
+  async purgeAllTrash(): Promise<ImageLibraryBatchResult> {
+    const rows = this.db
+      .prepare(
+        `SELECT id FROM image_library WHERE purged_at IS NULL AND trashed_at IS NOT NULL`,
+      )
+      .all() as Array<{ id: string }>;
+    const ids = rows.map((row) => row.id);
+    if (ids.length === 0) {
+      return { succeededIds: [], errors: [], freedBytes: 0 };
+    }
+    return this.changeState(ids, "purge");
+  }
+
   close() {
     this.db.close();
   }

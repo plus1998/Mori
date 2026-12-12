@@ -55,6 +55,70 @@ test("collectCommitDiffContext gathers staged diff via runner", async () => {
   expect(context.stagedNameStatus).toContain("file.ts");
   expect(context.recentCommits).toContain("feat: init");
   expect(calls.some((args) => args.includes("--cached"))).toBe(true);
+  expect(calls.some((args) => args.includes("ls-files"))).toBe(false);
+});
+
+test("collectCommitDiffContext includes untracked text, binary, and non-ASCII files when includeUnstaged is true", async () => {
+  const workspacePath = await mkdtemp(join(tmpdir(), "eco-untracked-commit-"));
+  try {
+    await mkdir(join(workspacePath, "docs"), { recursive: true });
+    await writeFile(join(workspacePath, "docs", "波点毛衣话术.md"), "# 标题\n正文内容\n", "utf8");
+    await writeFile(
+      join(workspacePath, "docs", "报告.docx"),
+      Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x00, 0x14]),
+    );
+    await writeFile(join(workspacePath, "empty.txt"), "");
+
+    const calls: string[][] = [];
+    const run = async (args: string[], _cwd: string) => {
+      calls.push(args);
+      const key = args.join(" ");
+      if (key === "git ls-files --others --exclude-standard -z") {
+        return {
+          exitCode: 0,
+          stdout: "docs/波点毛衣话术.md\0docs/报告.docx\0empty.txt\0",
+          stderr: "",
+        };
+      }
+      return { exitCode: 0, stdout: "", stderr: "" };
+    };
+
+    const withUnstaged = await collectCommitDiffContext(workspacePath, true, run);
+    expect(withUnstaged.untrackedFiles).toEqual(["docs/波点毛衣话术.md", "docs/报告.docx", "empty.txt"]);
+    expect(withUnstaged.untrackedTotalCount).toBe(3);
+    expect(withUnstaged.untrackedPatch).toContain("diff --git a/docs/波点毛衣话术.md b/docs/波点毛衣话术.md");
+    expect(withUnstaged.untrackedPatch).toContain("+# 标题\n+正文内容");
+    expect(withUnstaged.untrackedPatch).toContain("Binary files /dev/null and b/docs/报告.docx differ");
+    expect(withUnstaged.untrackedPatch).toContain("diff --git a/empty.txt b/empty.txt");
+    expect(withUnstaged.untrackedPatchTruncated).toBe(false);
+    expect(calls.some((args) => args.includes("add"))).toBe(false);
+
+    const stagedOnly = await collectCommitDiffContext(workspacePath, false, run);
+    expect(stagedOnly.untrackedFiles).toBeUndefined();
+    expect(stagedOnly.untrackedPatch).toBeUndefined();
+  } finally {
+    await rm(workspacePath, { recursive: true, force: true });
+  }
+});
+
+test("collectCommitDiffContext truncates oversized untracked files without reading them unboundedly", async () => {
+  const workspacePath = await mkdtemp(join(tmpdir(), "eco-untracked-large-"));
+  try {
+    await writeFile(join(workspacePath, "large.txt"), "x".repeat(COMMIT_DIFF_MAX_CHARS + 5_000), "utf8");
+    const run = async (args: string[], _cwd: string) => {
+      if (args.join(" ") === "git ls-files --others --exclude-standard -z") {
+        return { exitCode: 0, stdout: "large.txt\0", stderr: "" };
+      }
+      return { exitCode: 0, stdout: "", stderr: "" };
+    };
+
+    const context = await collectCommitDiffContext(workspacePath, true, run);
+    expect(context.untrackedFiles).toEqual(["large.txt"]);
+    expect(context.untrackedPatchTruncated).toBe(true);
+    expect(context.untrackedPatch?.length).toBeLessThanOrEqual(COMMIT_DIFF_MAX_CHARS + 100);
+  } finally {
+    await rm(workspacePath, { recursive: true, force: true });
+  }
 });
 
 test("COMMIT_DIFF_MAX_CHARS is large enough for real diffs", () => {

@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:adaptive_platform_ui/adaptive_platform_ui.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -17,6 +20,7 @@ import '../../core/widgets/adaptive_toolbar_icon.dart'
 import '../../l10n/generated/app_localizations.dart';
 import '../composer/commit_push_sheet.dart';
 import 'thread_menu_sheets.dart';
+import 'thread_live_activity.dart';
 import 'conversation_action_sheets.dart';
 import 'multi_agents_ui.dart';
 import 'thread_providers.dart';
@@ -237,7 +241,21 @@ class ThreadSessionMenuButton extends ConsumerWidget {
       gitStatus: gitStatus,
       visibility: visibility,
     );
+    final currentActivity = _hasThread
+        ? ref.watch(threadLiveActivityProvider).valueOrNull
+        : null;
+    final canStop =
+        currentActivity != null && currentActivity.threadId == threadId;
+    final isAndroid = !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
     final menuItems = [
+      if (canStop)
+        AdaptivePopupMenuItem<String>(
+          label: isAndroid
+              ? context.l10n.liveActivityAndroidStop
+              : context.l10n.liveActivityStop,
+          icon: adaptivePlatformIcon(Icons.stop_circle_outlined),
+          value: 'live_activity',
+        ),
       if (historyFailed)
         AdaptivePopupMenuItem<String>(
           label: context.l10n.conversationHistoryError,
@@ -262,6 +280,10 @@ class ThreadSessionMenuButton extends ConsumerWidget {
             if (!item.enabled) return;
             final value = item.value;
             if (value == null) return;
+            if (value == 'live_activity' && currentActivity != null) {
+              unawaited(stopThreadLiveActivity(context, ref, currentActivity));
+              return;
+            }
             handleThreadSessionMenuAction(
               context: context,
               ref: ref,

@@ -11,7 +11,7 @@ import type { ThreadDevelopmentMode, ThreadWorkLocation, ThreadWorktreeRecord } 
 import { formatAccelerator } from "../shared/keyboard-shortcuts";
 import { useKeyboardShortcuts, shortcutMatches } from "./keyboard-shortcuts";
 import { MoriAssistantAvatar } from "./MoriAvatar";
-import { MoriAssistantPanel, MoriAssistantSettingsPanel, MoriAssistantSurface } from "./MoriAssistant";
+import { MoriAssistantPanel, MoriAssistantSettingsPanel, type MoriAssistantSettingsTab, MoriAssistantSurface } from "./MoriAssistant";
 import {
   loadSidebarTools,
   sidebarPinnedToolCount,
@@ -26,6 +26,7 @@ import { ThreadNotificationControls, ReadAloudThreadContext } from "./ReadAloud"
 import { buildComposerCapabilityReferences } from "../shared/composer-capability-references";
 import { ComposerReferencesMenu } from "./ComposerReferencesMenu";
 import { useComposerReferences } from "./use-composer-references";
+import { useComposerInputOverlaysHeight } from "./use-composer-input-overlays-height";
 import { useRevealSelectedThread } from "./use-reveal-selected-thread";
 import { composerReferences, composerReferenceToken } from "../shared/composer-references";
 import { CONVERSATION_REFERENCE_DRAG_MIME, readConversationReferenceDrag } from "./conversation-reference-drag";
@@ -142,7 +143,7 @@ import { I18nextProvider, useTranslation } from "react-i18next";
 import { isAcpSubagentAgentId } from "../shared/acp-subagent";
 import { type BashReviewMode, normalizeBashReviewMode } from "../shared/bash-review-ui";
 import { enrichBillingDisplaySource } from "../shared/billing-display-source";
-import type { BrowserSettingsSnapshot, BrowserViewState } from "../shared/browser";
+import type { BrowserInstanceView, BrowserSettingsSnapshot, BrowserViewState } from "../shared/browser";
 import {
   browserPersonalScopeId,
   browserTaskTabId,
@@ -150,9 +151,15 @@ import {
   isBrowserTaskTabId,
   parseBrowserTaskTabId,
   MORI_BROWSER_SCOPE_ID,
+  moriBrowserScopeId,
 } from "../shared/browser";
-import { deriveSkillsEnabled, type ProjectSkillsSettingsSnapshot } from "../shared/composer-skills-settings";
-import type { ComputerUseSettingsSnapshot } from "../shared/computer-use";
+import {
+  deriveSkillsEnabled,
+  setAllSkillsEnabled,
+  type ProjectSkillsSettingsSnapshot,
+  type SkillsEnabledSettings,
+} from "../shared/composer-skills-settings";
+import type { ComputerUseEngine, ComputerUseSettingsSnapshot } from "../shared/computer-use";
 import type { DesktopUpdateState } from "../shared/desktop-update";
 import { DesktopUpdateNotice } from "./DesktopUpdateNotice";
 import {
@@ -212,6 +219,7 @@ import {
   type LinkAgentsSkillsResult,
   listEnabledGlobalMcpServerKeys,
   type MainAgentPromptSelection,
+  type McpServerCheckProgress,
   type McpServerCheckResult,
   type McpServerConfigInput,
   type McpSettingsSnapshot,
@@ -306,6 +314,8 @@ import {
 import { pruneThreadRuntimeConfigReferences } from "../shared/thread-runtime-config-references";
 import { canRegenerateThreadTitle } from "../shared/thread-title-pending";
 import { buildThreadUsageSummary } from "../shared/thread-usage-summary";
+import { parseMultiAgentsHostNotification } from "../shared/multi-agents-host-notification";
+import { parseMultiAgentsTaskPrompt } from "../shared/multi-agents-task-prompt";
 import { parseTtsTaskTabId, type TtsArtifact, type TtsSettingsSnapshot, ttsTaskTabId } from "../shared/tts";
 import type { WebChatItem, WebChatListView } from "../shared/web-chat-list";
 import { defaultWebChatListSnapshot, mergeWebChatList } from "../shared/web-chat-list";
@@ -524,7 +534,10 @@ import {
   persistPromptCacheTipPreferences,
   readStoredPromptCacheTipPreferences,
 } from "./prompt-cache-tip-preferences";
-import { type RequestFailureRetryTarget, readUserPromptRetryIdentity } from "./request-failure-retry";
+import {
+  type RequestFailureRetryTarget,
+  readUserPromptRetryIdentity,
+} from "./request-failure-retry";
 import { buildRuntimeAgentDisplayNames } from "./runtime-agent-display";
 import { buildRuntimeAgentThemes } from "./runtime-agent-theme";
 import { SettingsSyncControl } from "./SettingsSyncControl";
@@ -566,27 +579,41 @@ import {
   TASK_PANEL_REVIEW_TAB_ID,
   TASK_PANEL_SSH_BOOKMARKS_TAB_ID,
   TASK_PANEL_STARTUP_SCRIPTS_TAB_ID,
+  isTerminalTaskTabId,
+  parseTerminalTaskTabId,
+  terminalTaskTabId,
   type TaskPanelActiveTab,
   type TaskPanelHomeTool,
 } from "./task-panel-tabs";
 import {
   createProjectTerminalState,
+  createTerminalTab,
   DEFAULT_TERMINAL_HEIGHT,
+  ensureProjectTerminalOpen,
+  ensureTerminalTabForSession,
   getProjectTerminalState,
   type InjectedTerminalSessionIdentity,
+  nextTerminalTabLabel,
   type ProjectTerminalState,
   readTerminalWorkspaceState,
   resolveTerminalTabForInjectedSession,
   saveTerminalWorkspaceState,
   type TerminalTabRecord,
+  terminalTabIdForSession,
   type TerminalWorkspaceState,
 } from "./terminal-panel-storage";
+import {
+  persistTerminalPlacement,
+  readStoredTerminalPlacement,
+  type TerminalPlacement,
+} from "./terminal-placement-preferences";
 import {
   deleteTerminalSessionId,
   hasTerminalSessionsForProject,
   listTerminalSessionEntriesForProject,
   listTerminalSessionsForProject,
   replaceTerminalSessionsForProject,
+  setTerminalSessionId,
   type TerminalSessionCacheEntry,
 } from "./terminal-session-cache";
 import { type AppTheme, persistAppTheme, readStoredAppTheme, subscribeToSystemTheme } from "./theme";
@@ -623,6 +650,9 @@ import { WebChatListPopover } from "./WebChatListPopover";
 import { RunningResourcesPopover } from "./RunningResourcesPopover";
 import {
   selectPiBashTasksForThread,
+  isOpenableRunningTerminal,
+  resolveRunningPageOpenTarget,
+  resolveRunningTerminalOpenTarget,
   selectClaudeBackgroundTasksForThread,
   selectCodexBackgroundTerminalsForThread,
   type RunningTerminal,
@@ -875,12 +905,6 @@ interface TerminalProjectSyncResult {
   cacheEntries: TerminalSessionCacheEntry[];
 }
 
-const RESTORED_TERMINAL_TAB_PREFIX = "session:";
-
-function terminalTabIdForSession(sessionId: string): string {
-  return `${RESTORED_TERMINAL_TAB_PREFIX}${sessionId}`;
-}
-
 function cacheEntryForTab(tab: TerminalTabRecord, sessionId: string): TerminalSessionCacheEntry {
   return {
     tabId: tab.id,
@@ -1107,9 +1131,20 @@ function buildActivityUserMessageNavItem(
   text: string,
   index: number,
 ): ActivityUserMessageNavItemDraft {
+  const multiAgentsHost = parseMultiAgentsHostNotification(text);
+  const multiAgentsTask = multiAgentsHost ? undefined : parseMultiAgentsTaskPrompt(text);
+  const summary = multiAgentsHost
+    ? `${i18n.t("activity.multiAgentsNotification.badge")} · ${i18n.t(
+        multiAgentsHost.kind === "results"
+          ? "activity.multiAgentsNotification.resultsTitle"
+          : "activity.multiAgentsNotification.resumedTitle",
+      )}`
+    : multiAgentsTask
+      ? `${i18n.t("activity.multiAgentsTask.title")} · ${multiAgentsTask.title}`
+      : normalizeActivityUserMessageText(text);
   return {
     id,
-    userMessage: normalizeActivityUserMessageText(text) || i18n.t("app.userMessage", { count: index + 1 }),
+    userMessage: summary || i18n.t("app.userMessage", { count: index + 1 }),
     index,
     fileNames: new Set(),
   };
@@ -1335,8 +1370,14 @@ function ActivityUserMessageNavigator({
 
 function App() {
   const [moriOpen, setMoriOpen] = useState(false);
+  const [activeMoriAssistantId, setActiveMoriAssistantId] = useState<string>("personal");
   const [moriCardsTarget, setMoriCardsTarget] = useState<HTMLDivElement | null>(null);
   const [moriBrowserEnabled, setMoriBrowserEnabled] = useState(false);
+  useEffect(() => {
+    void window.eco?.moriAssistantsActiveGet?.().then((id) => {
+      if (typeof id === "string" && id.trim()) setActiveMoriAssistantId(id);
+    }).catch(() => {});
+  }, []);
   const moriOpenRef = useRef(false);
   useLayoutEffect(() => { moriOpenRef.current = moriOpen; }, [moriOpen]);
   const moriProjectOpenRef = useRef<(projectPath: string) => void>(() => {});
@@ -1353,6 +1394,11 @@ function App() {
   }, []);
   const { t } = useTranslation();
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [moriSettingsTabRequest, setMoriSettingsTabRequest] = useState<{
+    tab?: MoriAssistantSettingsTab;
+    wizardOpen?: boolean;
+    nonce: number;
+  } | null>(null);
   const [modelPickerOpenRequest, setModelPickerOpenRequest] = useState(0);
   const [schedulingOpen, setSchedulingOpen] = useState(false);
   const [imageLibraryOpen, setImageLibraryOpen] = useState(false);
@@ -1414,6 +1460,9 @@ function App() {
   const [thinkingDisplayPreferences, setThinkingDisplayPreferences] = useState<ThinkingDisplayPreferences>(
     () => readStoredThinkingDisplayPreferences(),
   );
+  const [terminalPlacement, setTerminalPlacement] = useState<TerminalPlacement>(() =>
+    readStoredTerminalPlacement(),
+  );
 
   useEffect(() => {
     const mediaQuery = window.matchMedia(compactSidebarMediaQuery);
@@ -1434,6 +1483,10 @@ function App() {
   useEffect(() => {
     persistTypographyPreferences(typographyPreferences);
   }, [typographyPreferences]);
+
+  useEffect(() => {
+    persistTerminalPlacement(terminalPlacement);
+  }, [terminalPlacement]);
 
   useEffect(() => {
     persistPromptCacheTipPreferences(promptCacheTipPreferences);
@@ -1803,8 +1856,8 @@ function App() {
   const composerImageInputRef = useRef<HTMLInputElement>(null);
   const composerAnchorRef = useRef<HTMLDivElement>(null);
   const planModelAnchorRef = useRef<HTMLDivElement>(null);
-  const composerInputOverlaysRef = useRef<HTMLDivElement>(null);
-  const [composerInputOverlaysHeight, setComposerInputOverlaysHeight] = useState(0);
+  const { ref: composerInputOverlaysRef, height: composerInputOverlaysHeight } =
+    useComposerInputOverlaysHeight();
   const [composerCursor, setComposerCursor] = useState(0);
   const [composerSkillActiveIndex, setComposerSkillActiveIndex] = useState(0);
   const [isLoadingSkills, setIsLoadingSkills] = useState(false);
@@ -2453,6 +2506,7 @@ function App() {
   const [browserSettings, setBrowserSettings] = useState(defaultBrowserSettings);
   const [computerUseSettings, setComputerUseSettings] = useState<ComputerUseSettingsSnapshot>({
     agentIntegrationEnabled: false,
+    engine: "open_computer_use",
     actionApprovalMode: "always_ask",
   });
   const [ttsSettings, setTtsSettings] = useState<TtsSettingsSnapshot>({
@@ -2485,6 +2539,8 @@ function App() {
   const [packageScripts, setPackageScripts] = useState<PackageScriptsListResult>();
   const [storedTerminalByProject] = useState<TerminalWorkspaceState>(() => readTerminalWorkspaceState());
   const [terminalByProject, setTerminalByProject] = useState<TerminalWorkspaceState>({});
+  const terminalByProjectRef = useRef(terminalByProject);
+  terminalByProjectRef.current = terminalByProject;
   const [workspacePanelOpenByScope, setWorkspacePanelOpenByScope] = useState<Record<string, boolean>>({});
   const handledScheduledMessagesRevealRef = useRef<typeof scheduledMessagesReveal>(undefined);
   const [backgroundTerminalTasks, setBackgroundTerminalTasks] = useState<BackgroundTerminalTask[]>([]);
@@ -2583,6 +2639,12 @@ function App() {
   const taskPanelUiThreadIdRef = useRef<string | undefined>(undefined);
   /** After startThread from landing, keep live panel tabs (browsers opened before first send). */
   const adoptLandingTaskPanelUiRef = useRef(false);
+  /**
+   * A side-placed terminal tab id requested while a project/thread switch
+   * re-scopes the task panel; consumed by the scope-restore effect so the
+   * tab survives the restored tab list overwriting this click's updates.
+   */
+  const pendingTerminalTabIdRef = useRef<string | undefined>(undefined);
   const liveTaskPanelUiRef = useRef<TaskPanelSessionUiState>(emptyTaskPanelSessionUiState());
   const refreshReviewDiffRef = useRef<() => Promise<void>>(async () => undefined);
   const [reviewDiff, setReviewDiff] = useState<WorkspaceDiffResult>();
@@ -2599,6 +2661,12 @@ function App() {
   const [fileTarget, setFileTarget] = useState<
     (WorkspaceFileReference & { requestId: number }) | undefined
   >();
+  const [fileBrowserTarget, setFileBrowserTarget] = useState<{
+    scopeId: string;
+    workspacePath: string;
+    path: string;
+    requestId: number;
+  }>();
   liveTaskPanelUiRef.current = captureTaskPanelSessionUiState({
     open: taskDrawerOpen && !taskPanelExiting && !taskPanelClosingRef.current,
     activeTab: taskPanelActiveTab,
@@ -3112,6 +3180,23 @@ function App() {
             attachments: fromPromptImageAttachments(event.composerRestore.attachments ?? []),
           });
         }
+      }
+
+      if (event.pendingContextHandoff !== undefined) {
+        const nextPending = event.pendingContextHandoff ?? undefined;
+        setThreads((current) =>
+          current.map((thread) => {
+            if (thread.id !== event.threadId) {
+              return thread;
+            }
+            if (!nextPending) {
+              if (!thread.pendingContextHandoff) return thread;
+              const { pendingContextHandoff: _cleared, ...rest } = thread;
+              return rest;
+            }
+            return { ...thread, pendingContextHandoff: nextPending };
+          }),
+        );
       }
 
       if (event.threadPrompt !== undefined) {
@@ -4206,7 +4291,7 @@ function App() {
     }
     return getProjectTerminalState(terminalByProject, activeWorkspacePath);
   }, [activeWorkspacePath, terminalByProject]);
-  const browserThreadId = moriOpen ? MORI_BROWSER_SCOPE_ID : activeThread?.id;
+  const browserThreadId = moriOpen ? moriBrowserScopeId(activeMoriAssistantId) : activeThread?.id;
   const browserScopeId = browserThreadId ?? browserPersonalScopeId(currentProjectPath);
   const browserScopeIdRef = useRef(browserScopeId);
   browserScopeIdRef.current = browserScopeId;
@@ -4469,38 +4554,43 @@ function App() {
       [workspacePath]: next,
     }));
   }, []);
+  // Side-placed terminal tabs are toggled/opened by callbacks defined further
+  // down (they need the task-panel reveal/dismiss machinery); refs bridge the
+  // declaration order without churning these callbacks' dependencies.
+  const toggleTerminalTabRef = useRef<(() => void) | undefined>(undefined);
+  const openTerminalTabRef = useRef<((terminalTabId: string) => void) | undefined>(undefined);
   const toggleTerminalForCurrentProject = useCallback(() => {
+    if (terminalPlacement === "side") {
+      toggleTerminalTabRef.current?.();
+      return;
+    }
     if (!activeWorkspacePath) {
       return;
     }
     setTerminalByProject((current) => {
       const existing = current[activeWorkspacePath];
-      const stored = storedTerminalByProject[activeWorkspacePath];
-      const hasLiveSessions = hasTerminalSessionsForProject(activeWorkspacePath);
       if (existing?.open) {
         return {
           ...current,
           [activeWorkspacePath]: { ...existing, open: false },
         };
       }
-      if (!hasLiveSessions || !existing || existing.tabs.length === 0) {
-        const label =
-          activeWorkspacePath === currentProjectPath ? currentProjectName : pathToName(activeWorkspacePath);
-        const nextState = createProjectTerminalState(label, true);
-        return {
-          ...current,
-          [activeWorkspacePath]: {
-            ...nextState,
-            height: existing?.height ?? stored?.height ?? nextState.height,
-          },
-        };
-      }
+      const stored = storedTerminalByProject[activeWorkspacePath];
+      const hasLiveSessions = hasTerminalSessionsForProject(activeWorkspacePath);
+      const label =
+        activeWorkspacePath === currentProjectPath ? currentProjectName : pathToName(activeWorkspacePath);
       return {
         ...current,
-        [activeWorkspacePath]: { ...existing, open: true },
+        [activeWorkspacePath]: ensureProjectTerminalOpen({ existing, stored, hasLiveSessions, label }),
       };
     });
-  }, [activeWorkspacePath, currentProjectName, currentProjectPath, storedTerminalByProject]);
+  }, [
+    activeWorkspacePath,
+    currentProjectName,
+    currentProjectPath,
+    storedTerminalByProject,
+    terminalPlacement,
+  ]);
   const toggleWorkspacePanelForCurrentProject = useCallback(() => {
     if (!moriOpen && !currentProjectPath) {
       return;
@@ -5086,6 +5176,130 @@ function App() {
     void refreshBackgroundTerminalTasks();
   }, [refreshBackgroundTerminalTasks]);
 
+  // Opening a running terminal from the resources popover: switch to the owning
+  // project when needed, then point its terminal panel at the session's tab. The
+  // tab id is the cached binding when known, otherwise the deterministic restored
+  // id the live-session sync creates, so both paths land on the same tab.
+  function handleOpenRunningTerminal(terminal: RunningTerminal) {
+    if (!isOpenableRunningTerminal(terminal)) {
+      return;
+    }
+    const workspacePath = terminal.workspacePath;
+    const sessionId = terminal.sessionId;
+    if (!workspacePath || !sessionId) {
+      return;
+    }
+    const target = resolveRunningTerminalOpenTarget(terminal, {
+      activeWorkspacePath,
+      projectPaths: projects.map((item) => item.path),
+      threads: threads.map((thread) => ({
+        id: thread.id,
+        worktreePath:
+          thread.workLocation?.mode === "isolated"
+            ? thread.workLocation.worktree?.worktreePath
+            : undefined,
+      })),
+    });
+    if (target.kind === "switch-project") {
+      switchProject(target.projectPath);
+    } else if (target.kind === "select-thread") {
+      const thread = threads.find((item) => item.id === target.threadId);
+      if (thread) {
+        selectSearchThread(thread);
+      }
+    }
+    const cachedTabId = listTerminalSessionEntriesForProject(workspacePath).find(
+      (entry) => entry.sessionId === sessionId,
+    )?.tabId;
+    const tabId = cachedTabId ?? terminalTabIdForSession(sessionId);
+    const identity = {
+      ...(terminal.kind === "ssh" ? { kind: "ssh" as const } : {}),
+      ...(terminal.label ? { label: terminal.label } : {}),
+      ...(terminal.endpoint ? { endpoint: terminal.endpoint } : {}),
+    };
+    setTerminalSessionId(workspacePath, tabId, sessionId, identity);
+    const workspaceLabel =
+      projects.find((item) => item.path === workspacePath)?.name ?? pathToName(workspacePath);
+    setTerminalByProject((current) => ({
+      ...current,
+      [workspacePath]: ensureTerminalTabForSession(
+        current[workspacePath] ?? storedTerminalByProject[workspacePath],
+        workspaceLabel,
+        { sessionId, ...(cachedTabId ? { tabId: cachedTabId } : {}), ...identity },
+      ),
+    }));
+    setRunningResourcesOpen(false);
+    if (terminalPlacement === "side") {
+      if (target.kind === "select-thread") {
+        // Switching to a worktree conversation changes the UI scope; let the
+        // scope-restore effect add and open the terminal tab.
+        pendingTerminalTabIdRef.current = tabId;
+      } else if (target.kind === "switch-project") {
+        // The UI scope only re-runs the task-panel restore (which would rebuild
+        // the tab list) when the thread selection or the personal project changes.
+        const scopeWillChange = Boolean(browserThreadId) || workspacePath !== currentProjectPath;
+        if (scopeWillChange) {
+          pendingTerminalTabIdRef.current = tabId;
+        } else {
+          openTerminalTabRef.current?.(tabId);
+        }
+      } else if (target.kind === "current") {
+        openTerminalTabRef.current?.(tabId);
+      }
+      // Otherwise the session's workspace cannot be surfaced by the side tab;
+      // the state above still applies when that workspace becomes active.
+    }
+  }
+
+  // Jumping to a listed browser page: focus a standalone window directly, or
+  // re-scope the UI (thread / project switch) and defer the open until the new
+  // scope's browser state is ready — main rejects browserFocus across scopes.
+  function handleOpenRunningPage(page: BrowserInstanceView) {
+    const target = resolveRunningPageOpenTarget(page, {
+      browserScopeId,
+      knownThreadIds: new Set(threads.map((thread) => thread.id)),
+      projectPaths: projects.map((project) => project.path),
+    });
+    setRunningResourcesOpen(false);
+    switch (target.kind) {
+      case "focus-window":
+        void window.eco
+          ?.browserFocus?.({ browserId: target.browserId, reveal: true })
+          .catch((error) => showAppMessageError(error instanceof Error ? error.message : String(error)));
+        return;
+      case "select-tab":
+        openBrowserTaskPanel({ browserId: target.browserId });
+        return;
+      case "select-thread": {
+        const thread = threads.find((item) => item.id === target.threadId);
+        if (!thread) {
+          return;
+        }
+        setPendingBrowserPage({ browserId: target.browserId, scopeId: target.threadId });
+        selectSearchThread(thread);
+        return;
+      }
+      case "switch-project":
+        setPendingBrowserPage({
+          browserId: target.browserId,
+          scopeId: browserPersonalScopeId(target.projectPath),
+        });
+        switchProject(target.projectPath);
+        return;
+      case "leave-thread":
+        if (browserThreadId && currentProjectPath) {
+          setPendingBrowserPage({
+            browserId: target.browserId,
+            scopeId: browserPersonalScopeId(currentProjectPath),
+          });
+          switchProject(currentProjectPath);
+        }
+        return;
+      case "unavailable":
+        return;
+    }
+  }
+
   const trackPackageScriptTerminalSession = useCallback(
     (sessionId: string, meta: { command: string; projectName: string }, taskId?: string) => {
       if (!settledPackageScriptTerminalSessionRef.current.has(sessionId)) {
@@ -5193,41 +5407,43 @@ function App() {
 
   const openTerminalSessionTab = useCallback(
     (workspacePath: string, sessionId: string, identity?: InjectedTerminalSessionIdentity) => {
-      setTerminalByProject((current) => {
-        const existing = getProjectTerminalState(current, workspacePath);
-        const stored = storedTerminalByProject[workspacePath];
-        const workspaceLabel =
-          projects.find((item) => item.path === workspacePath)?.name ?? pathToName(workspacePath);
-        // An SSH session always owns its own tab, so with nothing open yet the tab
-        // list starts empty and the SSH tab becomes the first one — no stray shell.
-        const baseState: ProjectTerminalState =
-          existing && existing.tabs.length > 0
-            ? { ...existing, open: true }
-            : identity?.kind === "ssh"
-              ? { open: true, height: DEFAULT_TERMINAL_HEIGHT, tabs: [], activeTabId: "" }
-              : createProjectTerminalState(workspaceLabel, true);
-        const sessionByTabId = listTerminalSessionsForProject(
-          workspacePath,
-          baseState.tabs.map((tab) => tab.id),
-        );
-        const assigned = resolveTerminalTabForInjectedSession({
-          state: {
-            ...baseState,
-            height: existing?.height ?? stored?.height ?? baseState.height,
-          },
-          workspaceLabel,
-          sessionId,
-          sessionByTabId,
-          ...identity,
-        });
-        return {
-          ...current,
-          [workspacePath]: assigned.state,
-        };
+      const existing = getProjectTerminalState(terminalByProjectRef.current, workspacePath);
+      const stored = storedTerminalByProject[workspacePath];
+      const workspaceLabel =
+        projects.find((item) => item.path === workspacePath)?.name ?? pathToName(workspacePath);
+      // An SSH session always owns its own tab, so with nothing open yet the tab
+      // list starts empty and the SSH tab becomes the first one — no stray shell.
+      const baseState: ProjectTerminalState =
+        existing && existing.tabs.length > 0
+          ? { ...existing, open: true }
+          : identity?.kind === "ssh"
+            ? { open: true, height: DEFAULT_TERMINAL_HEIGHT, tabs: [], activeTabId: "" }
+            : createProjectTerminalState(workspaceLabel, true);
+      const sessionByTabId = listTerminalSessionsForProject(
+        workspacePath,
+        baseState.tabs.map((tab) => tab.id),
+      );
+      const assigned = resolveTerminalTabForInjectedSession({
+        state: {
+          ...baseState,
+          height: existing?.height ?? stored?.height ?? baseState.height,
+        },
+        workspaceLabel,
+        sessionId,
+        sessionByTabId,
+        ...identity,
       });
+      setTerminalByProject((current) => ({
+        ...current,
+        [workspacePath]: assigned.state,
+      }));
       setInjectedTerminalSessionId(sessionId);
+      if (terminalPlacement === "side" && workspacePath === activeWorkspacePath) {
+        // Surface the session as its own task-panel terminal tab.
+        openTerminalTabRef.current?.(assigned.tabId);
+      }
     },
-    [projects, storedTerminalByProject],
+    [activeWorkspacePath, projects, storedTerminalByProject, terminalPlacement],
   );
 
   const handleTerminalSessionExit = useCallback(
@@ -6305,7 +6521,9 @@ function App() {
       ? resolvePromptCacheOrchestrationLabel(settings, composerRuntimeConfig)
       : undefined;
   const composerPromptCacheHint =
-    promptCacheTipPreferences.enabled && composerPromptCacheDrift
+    !activeThread?.pendingContextHandoff &&
+    promptCacheTipPreferences.enabled &&
+    composerPromptCacheDrift
       ? formatPromptCacheConfigDriftHint(
           composerPromptCacheDrift,
           composerPromptCacheOrchestrationLabel
@@ -6314,7 +6532,8 @@ function App() {
         )
       : null;
   const threadIdleCacheWarningEligible = Boolean(
-    promptCacheTipPreferences.enabled &&
+    !activeThread?.pendingContextHandoff &&
+      promptCacheTipPreferences.enabled &&
       activeThread &&
       runProjection?.timeline.length &&
       isContinuableThreadStatus(activeThread.status),
@@ -6703,17 +6922,6 @@ function App() {
     }
     return undefined;
   }, [lastRunInterrupted, activeThread, threadAcceptsInput, displayProjection, latestContinueAttempt]);
-  const latestCodexForkTarget = useMemo(() => {
-    const timeline = displayProjection?.timeline ?? [];
-    for (let i = timeline.length - 1; i >= 0; i -= 1) {
-      const item = timeline[i];
-      if (item?.scope !== "main" || item.role !== "assistant" || item.eventType !== "message.final") continue;
-      const messageId = item.metadata?.conversationV2MessageId;
-      if (typeof messageId === "string" && messageId.trim()) return messageId.trim();
-    }
-    return "";
-  }, [displayProjection?.timeline]);
-
   const codexAutoRetryRef = useRef(new CodexCapacityAutoRetry());
   const activeThreadIsCodexLogin = Boolean(activeThread && isCodexAuthThread(activeThread));
   const codexCapacityRetryNotice = useMemo(
@@ -6788,6 +6996,30 @@ function App() {
     () => activeProjectionViewModel?.subagentCards ?? [],
     [activeProjectionViewModel?.subagentCards],
   );
+  const activeMultiAgentsRuns = useMemo(
+    () =>
+      selectedThreadId
+        ? multiAgents.snapshot.runs.filter(
+            (run) =>
+              run.sourceThreadId === selectedThreadId ||
+              run.tasks.some((task) => task.threadId === selectedThreadId),
+          )
+        : [],
+    [multiAgents.snapshot.runs, selectedThreadId],
+  );
+  const multiAgentsSourceThreadTitles = useMemo(() => {
+    const titles: Record<string, string> = {};
+    for (const group of multiAgents.snapshot.groups ?? []) {
+      const title = group.source.title?.trim();
+      if (title) titles[group.source.id] = title;
+    }
+    for (const run of activeMultiAgentsRuns) {
+      if (titles[run.sourceThreadId]) continue;
+      const title = threads.find((thread) => thread.id === run.sourceThreadId)?.title?.trim();
+      if (title) titles[run.sourceThreadId] = title;
+    }
+    return titles;
+  }, [activeMultiAgentsRuns, multiAgents.snapshot.groups, threads]);
   const activityUserMessageNavItems = useMemo(() => {
     if (!activeThread || !activeProjectionViewModel) {
       return [];
@@ -6855,13 +7087,29 @@ function App() {
         : emptyTaskPanelSessionUiState();
     }
 
-    setTaskPanelActiveTab(restored.activeTab);
-    setOpenTaskPanelTabIds(restored.openTabIds);
+    // A side-terminal request made during this project/thread switch wins over the
+    // restored tab list: re-add the specific terminal tab and force the panel open.
+    const pendingTerminalTabId =
+      terminalPlacement === "side" ? pendingTerminalTabIdRef.current : undefined;
+    if (pendingTerminalTabIdRef.current) {
+      pendingTerminalTabIdRef.current = undefined;
+    }
+    const pendingTaskTabId = pendingTerminalTabId
+      ? terminalTaskTabId(pendingTerminalTabId)
+      : undefined;
+    const restoredActiveTab = pendingTaskTabId ?? restored.activeTab;
+    const restoredTabIds = pendingTaskTabId
+      ? addOpenTaskPanelTab(restored.openTabIds, pendingTaskTabId)
+      : restored.openTabIds;
+
+    setTaskPanelActiveTab(restoredActiveTab);
+    setOpenTaskPanelTabIds(restoredTabIds);
     setBrowserSplit(restored.browserSplit);
     browserSplitRequestRef.current += 1;
     setBrowserSplitBusy(false);
     setSelectedSubagentAgentId(restored.selectedSubagentAgentId);
     setTaskPanelFullscreen(restored.open && restored.fullscreen);
+    setFileBrowserTarget(undefined);
 
     if (restored.fileTarget?.path) {
       fileReferenceRequestIdRef.current += 1;
@@ -6875,13 +7123,13 @@ function App() {
       setFileTarget(undefined);
     }
 
-    taskPanelActiveTabRef.current = restored.activeTab;
-    if (restored.open) {
+    taskPanelActiveTabRef.current = restoredActiveTab;
+    if (restored.open || Boolean(pendingTaskTabId)) {
       taskDrawerOpenRef.current = true;
       taskPanelAnimationControls.set(prefersReducedMotion ? { opacity: 1 } : { opacity: 1, x: 0 });
       setTaskPanelLayoutPresent(true);
       setTaskDrawerOpen(true);
-      if (restored.activeTab === TASK_PANEL_REVIEW_TAB_ID) {
+      if (restoredActiveTab === TASK_PANEL_REVIEW_TAB_ID) {
         void refreshReviewDiffRef.current();
       }
     } else {
@@ -6892,7 +7140,14 @@ function App() {
     }
 
     taskPanelUiThreadIdRef.current = nextThreadId;
-  }, [activeThread?.id, browserScopeId, currentProjectPath, prefersReducedMotion, taskPanelAnimationControls]);
+  }, [
+    activeThread?.id,
+    browserScopeId,
+    currentProjectPath,
+    prefersReducedMotion,
+    taskPanelAnimationControls,
+    terminalPlacement,
+  ]);
 
   useEffect(() => {
     const mediaQuery = window.matchMedia(taskPanelNarrowMediaQuery);
@@ -7250,6 +7505,9 @@ function App() {
         ) {
           return true;
         }
+        if (parseTerminalTaskTabId(String(tabId))) {
+          return true;
+        }
         if (parseTtsTaskTabId(String(tabId))) return true;
         if (parseImageGenerationTaskTabId(String(tabId))) {
           return true;
@@ -7309,17 +7567,263 @@ function App() {
     revealTaskPanel();
   }, [currentProjectPath, dismissTaskPanel, revealTaskPanel, taskDrawerOpen, taskPanelActiveTab]);
 
-  const selectBrowserTaskTab = useCallback((browserId: string) => {
+  // --- Side-placed terminal (设置-常规-终端: right panel) -------------------
+  // Each interactive terminal session renders as its own top-level task-panel
+  // tab (`terminal:<tabId>`); TerminalPanel runs in fill mode without an inner
+  // tab bar so tabs are never nested.
+
+  const ensureOrReuseSideTerminalTab = useCallback((): string | undefined => {
+    if (!activeWorkspacePath) {
+      return undefined;
+    }
+    const existing = terminalByProjectRef.current[activeWorkspacePath];
+    if (existing?.open && existing.tabs.length > 0) {
+      return existing.tabs.some((tab) => tab.id === existing.activeTabId)
+        ? existing.activeTabId
+        : existing.tabs[0]?.id;
+    }
+    const stored = storedTerminalByProject[activeWorkspacePath];
+    const hasLiveSessions = hasTerminalSessionsForProject(activeWorkspacePath);
+    const label =
+      activeWorkspacePath === currentProjectPath ? currentProjectName : pathToName(activeWorkspacePath);
+    const nextState = ensureProjectTerminalOpen({ existing, stored, hasLiveSessions, label });
+    setTerminalByProject((current) => ({
+      ...current,
+      [activeWorkspacePath]: nextState,
+    }));
+    return nextState.activeTabId;
+  }, [activeWorkspacePath, currentProjectName, currentProjectPath, storedTerminalByProject]);
+
+  const createNewSideTerminalTab = useCallback((): string | undefined => {
+    if (!activeWorkspacePath) {
+      return undefined;
+    }
+    const existing = terminalByProjectRef.current[activeWorkspacePath];
+    const stored = storedTerminalByProject[activeWorkspacePath];
+    const label =
+      activeWorkspacePath === currentProjectPath ? currentProjectName : pathToName(activeWorkspacePath);
+    let nextState: ProjectTerminalState;
+    if (existing && existing.tabs.length > 0 && hasTerminalSessionsForProject(activeWorkspacePath)) {
+      const tab = createTerminalTab(nextTerminalTabLabel(label, existing.tabs));
+      nextState = {
+        ...existing,
+        open: true,
+        tabs: [...existing.tabs, tab],
+        activeTabId: tab.id,
+      };
+    } else {
+      const created = createProjectTerminalState(label, true);
+      nextState = {
+        ...created,
+        height: existing?.height ?? stored?.height ?? created.height,
+      };
+    }
+    setTerminalByProject((current) => ({
+      ...current,
+      [activeWorkspacePath]: nextState,
+    }));
+    return nextState.activeTabId;
+  }, [activeWorkspacePath, currentProjectName, currentProjectPath, storedTerminalByProject]);
+
+  const openTerminalTabForSidePanel = useCallback(
+    (terminalTabId: string) => {
+      if (!currentProjectPath && !browserThreadId) {
+        return;
+      }
+      const taskTabId = terminalTaskTabId(terminalTabId);
+      if (activeWorkspacePath) {
+        setTerminalByProject((current) => {
+          const existing = current[activeWorkspacePath];
+          if (!existing || !existing.tabs.some((tab) => tab.id === terminalTabId)) {
+            return current;
+          }
+          if (existing.open && existing.activeTabId === terminalTabId) {
+            return current;
+          }
+          return {
+            ...current,
+            [activeWorkspacePath]: { ...existing, open: true, activeTabId: terminalTabId },
+          };
+        });
+      }
+      if (shouldResetTaskPanelFullscreenOnBrowserOpen(taskDrawerOpenRef.current)) {
+        setTaskPanelFullscreen(false);
+      }
+      setOpenTaskPanelTabIds((current) => addOpenTaskPanelTab(current, taskTabId));
+      setTaskPanelActiveTab(taskTabId);
+      setSelectedSubagentAgentId(undefined);
+      revealTaskPanel();
+    },
+    [activeWorkspacePath, browserThreadId, currentProjectPath, revealTaskPanel],
+  );
+
+  const toggleTerminalTabForCurrentProject = useCallback(() => {
+    if (!currentProjectPath && !browserThreadId) {
+      return;
+    }
+    if (
+      taskDrawerOpen &&
+      isTerminalTaskTabId(String(taskPanelActiveTab)) &&
+      !taskPanelClosingRef.current
+    ) {
+      dismissTaskPanel();
+      return;
+    }
+    const tabId = ensureOrReuseSideTerminalTab();
+    if (tabId) {
+      openTerminalTabForSidePanel(tabId);
+    }
+  }, [
+    browserThreadId,
+    currentProjectPath,
+    dismissTaskPanel,
+    ensureOrReuseSideTerminalTab,
+    openTerminalTabForSidePanel,
+    taskDrawerOpen,
+    taskPanelActiveTab,
+  ]);
+
+  // Bridged to the earlier toggle/open callbacks (declaration order + stable deps).
+  toggleTerminalTabRef.current = toggleTerminalTabForCurrentProject;
+  openTerminalTabRef.current = openTerminalTabForSidePanel;
+
+  const handleSideTerminalStateChange = useCallback(
+    (workspacePath: string, next: ProjectTerminalState) => {
+      updateProjectTerminal(workspacePath, next);
+      const liveIds = new Set(next.tabs.map((tab) => tab.id));
+      setOpenTaskPanelTabIds((current) => {
+        const filtered = current.filter((tabId) => {
+          const innerId = parseTerminalTaskTabId(String(tabId));
+          return !innerId || liveIds.has(innerId);
+        });
+        return filtered.length === current.length ? current : filtered;
+      });
+    },
+    [updateProjectTerminal],
+  );
+
+  const sideTerminalPanel = useMemo(() => {
+    if (terminalPlacement !== "side" || !activeWorkspacePath) {
+      return undefined;
+    }
+    const terminalState = terminalByProject[activeWorkspacePath];
+    if (!terminalState || terminalState.tabs.length === 0) {
+      return undefined;
+    }
+    const activeSideTerminalTabId = parseTerminalTaskTabId(String(taskPanelActiveTab));
+    const hasSelectedTab = Boolean(
+      activeSideTerminalTabId && terminalState.tabs.some((tab) => tab.id === activeSideTerminalTabId),
+    );
+    const effectiveState =
+      hasSelectedTab && activeSideTerminalTabId && terminalState.activeTabId !== activeSideTerminalTabId
+        ? { ...terminalState, activeTabId: activeSideTerminalTabId }
+        : terminalState;
+    const workspaceLabel =
+      projects.find((item) => item.path === activeWorkspacePath)?.name ?? pathToName(activeWorkspacePath);
+    const sideTerminalActive = taskDrawerOpen && hasSelectedTab;
+    return (
+      <SuspensePanel>
+        <LazyTerminalPanel
+          key={activeWorkspacePath}
+          workspacePath={activeWorkspacePath}
+          workspaceLabel={workspaceLabel}
+          state={effectiveState}
+          isCurrentProject
+          fill
+          active={sideTerminalActive}
+          onStateChange={(next) => handleSideTerminalStateChange(activeWorkspacePath, next)}
+          onSessionExit={handleTerminalSessionExit}
+          sessionPresentations={terminalSessionPresentations}
+          injectedSessionId={injectedTerminalSessionId}
+          onInjectedSessionConsumed={() => setInjectedTerminalSessionId(null)}
+        />
+      </SuspensePanel>
+    );
+  }, [
+    activeWorkspacePath,
+    handleSideTerminalStateChange,
+    handleTerminalSessionExit,
+    injectedTerminalSessionId,
+    projects,
+    taskDrawerOpen,
+    taskPanelActiveTab,
+    terminalByProject,
+    terminalPlacement,
+    terminalSessionPresentations,
+  ]);
+
+  // Keep task-panel terminal tabs aligned with live terminal tabs and placement:
+  // strip orphans when switching back to bottom placement or when a terminal exits.
+  useEffect(() => {
+    const liveIds =
+      terminalPlacement === "side"
+        ? new Set((currentTerminalState?.tabs ?? []).map((tab) => tab.id))
+        : undefined;
+    setOpenTaskPanelTabIds((current) => {
+      const next = current.filter((tabId) => {
+        const innerId = parseTerminalTaskTabId(String(tabId));
+        if (!innerId) {
+          return true;
+        }
+        return Boolean(liveIds?.has(innerId));
+      });
+      return next.length === current.length ? current : next;
+    });
+  }, [currentTerminalState, terminalPlacement]);
+
+  // When switching from bottom placement to side placement with open terminals,
+  // carry their tabs over as independent task-panel tabs so they stay reachable.
+  const prevTerminalPlacementRef = useRef(terminalPlacement);
+  useEffect(() => {
+    const prev = prevTerminalPlacementRef.current;
+    prevTerminalPlacementRef.current = terminalPlacement;
+    if (prev === terminalPlacement || terminalPlacement !== "side" || moriOpen) {
+      return;
+    }
+    const terminalState = activeWorkspacePath ? terminalByProjectRef.current[activeWorkspacePath] : undefined;
+    if (!terminalState?.open || terminalState.tabs.length === 0) {
+      return;
+    }
+    setOpenTaskPanelTabIds((current) => {
+      let next = current;
+      for (const tab of terminalState.tabs) {
+        next = addOpenTaskPanelTab(next, terminalTaskTabId(tab.id));
+      }
+      return next;
+    });
+    const targetId =
+      terminalState.tabs.find((tab) => tab.id === terminalState.activeTabId)?.id ??
+      terminalState.tabs[0]?.id;
+    if (targetId) {
+      setTaskPanelActiveTab(terminalTaskTabId(targetId));
+      setSelectedSubagentAgentId(undefined);
+      revealTaskPanel();
+    }
+  }, [activeWorkspacePath, moriOpen, revealTaskPanel, terminalPlacement]);
+
+  // Reselect when an active terminal tab was closed underneath it.
+  useEffect(() => {
+    if (
+      !isTerminalTaskTabId(String(taskPanelActiveTab)) ||
+      openTaskPanelTabIds.includes(taskPanelActiveTab)
+    ) {
+      return;
+    }
+    setTaskPanelActiveTab(openTaskPanelTabIds.at(-1) ?? TASK_PANEL_HOME_TAB_ID);
+  }, [openTaskPanelTabIds, taskPanelActiveTab]);
+
+  const selectBrowserTaskTab = useCallback((browserId: string): boolean => {
     const state = browserStateStore.getState();
     if (
       state?.uiScopeId !== browserScopeIdRef.current ||
       !state.guestInstances.some((g) => g.id === browserId)
-    ) return;
+    ) return false;
     const tabId = browserTaskTabId(browserId);
     setOpenTaskPanelTabIds((current) => addOpenTaskPanelTab(current, tabId));
     setTaskPanelActiveTab(tabId);
     setSelectedSubagentAgentId(undefined);
     void window.eco?.browserFocus?.({ browserId, reveal: true });
+    return true;
   }, []);
 
   const toggleBrowserSplit = useCallback(async (browserId: string) => {
@@ -7373,8 +7877,7 @@ function App() {
         setTaskPanelFullscreen(false);
       }
       if (resolved.browserId) {
-        selectBrowserTaskTab(resolved.browserId);
-        if (!taskDrawerOpenRef.current) {
+        if (selectBrowserTaskTab(resolved.browserId) && !taskDrawerOpenRef.current) {
           revealTaskPanel();
         }
         return;
@@ -7504,6 +8007,23 @@ function App() {
     openBrowserTaskPanel({ url: pendingWebChatItem.url, webChatSiteId: pendingWebChatItem.id });
   }, [browserScopeReady, moriOpen, openBrowserTaskPanel, pendingWebChatItem]);
 
+  // Resources popover: a page owned by another conversation / personal scope
+  // opens once the UI re-scopes to it (same deferral as pendingWebChatItem).
+  const [pendingBrowserPage, setPendingBrowserPage] = useState<{
+    browserId: string;
+    scopeId: string;
+  }>();
+  useEffect(() => {
+    if (moriOpen || !browserScopeReady || !pendingBrowserPage) return;
+    if (pendingBrowserPage.scopeId !== browserScopeId) {
+      setPendingBrowserPage(undefined);
+      return;
+    }
+    const { browserId } = pendingBrowserPage;
+    setPendingBrowserPage(undefined);
+    openBrowserTaskPanel({ browserId });
+  }, [browserScopeId, browserScopeReady, moriOpen, openBrowserTaskPanel, pendingBrowserPage]);
+
   const openWebChatItem = useCallback(
     (item: WebChatItem) => {
       if (moriOpen) {
@@ -7577,6 +8097,14 @@ function App() {
         setSidebarOpen((current) => !current);
         return;
       case "toggle-bottom-panel":
+        if (moriOpen && terminalPlacement === "side") {
+          setMoriOpen(false);
+          const tabId = ensureOrReuseSideTerminalTab();
+          if (tabId) {
+            pendingTerminalTabIdRef.current = tabId;
+          }
+          return;
+        }
         setMoriOpen(false);
         toggleTerminalForCurrentProject();
         return;
@@ -7725,6 +8253,42 @@ function App() {
         // Match tab ×: closing a browser tab destroys its page and Agent target.
         void window.eco?.browserCloseInstance?.({ browserId });
       }
+      const closingTerminalTabIds = closing
+        .map((id) => parseTerminalTaskTabId(String(id)))
+        .filter((id): id is string => Boolean(id));
+      if (closingTerminalTabIds.length > 0 && activeWorkspacePath) {
+        for (const tabId of closingTerminalTabIds) {
+          // Match tab ×: closing a side terminal tab terminates its PTY session.
+          const sessionId = deleteTerminalSessionId(activeWorkspacePath, tabId);
+          if (sessionId && window.eco) {
+            void window.eco.killTerminal(sessionId);
+          }
+        }
+        const closingSet = new Set(closingTerminalTabIds);
+        setTerminalByProject((current) => {
+          const existing = current[activeWorkspacePath];
+          if (!existing) {
+            return current;
+          }
+          const remaining = existing.tabs.filter((tab) => !closingSet.has(tab.id));
+          if (remaining.length === existing.tabs.length) {
+            return current;
+          }
+          if (remaining.length === 0) {
+            return {
+              ...current,
+              [activeWorkspacePath]: { ...existing, tabs: [], activeTabId: "", open: false },
+            };
+          }
+          const activeTabId = closingSet.has(existing.activeTabId)
+            ? (remaining[remaining.length - 1]?.id ?? "")
+            : existing.activeTabId;
+          return {
+            ...current,
+            [activeWorkspacePath]: { ...existing, tabs: remaining, activeTabId },
+          };
+        });
+      }
       if (result.tabs.length === 0) {
         pendingTaskPanelTabsCloseRef.current = closing;
         dismissTaskPanel();
@@ -7739,7 +8303,14 @@ function App() {
         );
       }
     },
-    [activeSubagentCards, browserSplit, dismissTaskPanel, openTaskPanelTabIds, taskPanelActiveTab],
+    [
+      activeSubagentCards,
+      activeWorkspacePath,
+      browserSplit,
+      dismissTaskPanel,
+      openTaskPanelTabIds,
+      taskPanelActiveTab,
+    ],
   );
 
   const closeTaskPanelTab = useCallback(
@@ -7849,6 +8420,14 @@ function App() {
     (composerCoreKind === "codex" || composerCoreKind === "pi") &&
     !planActionBusy;
   const canEditComposerModel = canEditComposerConfig || canEditPendingPlanModel;
+  const canSwitchActiveThreadHarness = Boolean(
+    activeThread &&
+      canEditComposerConfig &&
+      !isStarting &&
+      !isSavingSettings &&
+      activeThread.status !== "awaiting_plan" &&
+      !activeThread.cancelling,
+  );
   const canEditBashReviewMode = Boolean(composerRuntimeConfig);
   // Route settings remain viewable for every thread state, including an active run;
   // canEditComposerConfig continues to gate every route mutation handler/control.
@@ -8002,6 +8581,7 @@ function App() {
     cursor: composerCursor,
     inputRef: composerRef,
     onChange: setComposerEditorText,
+    onCursorChange: setComposerCursor,
     capabilities: composerCapabilityReferences,
     projects,
   });
@@ -10545,18 +11125,18 @@ function App() {
     setIntegrationAvailability(await window.eco.getIntegrationAvailability());
   }
 
-  async function runComputerUseDoctor() {
+  async function runComputerUseDoctor(engine?: ComputerUseEngine) {
     if (!window.eco?.runComputerUseDoctor) {
       return { ok: false, onboardingLaunched: false, reason: "电脑操控 doctor 不可用。" };
     }
-    return window.eco.runComputerUseDoctor();
+    return window.eco.runComputerUseDoctor(engine);
   }
 
-  async function checkComputerUsePermissionStatus() {
+  async function checkComputerUsePermissionStatus(engine?: ComputerUseEngine) {
     if (!window.eco?.checkComputerUsePermissionStatus) {
       return { ok: false, missing: [] as string[] };
     }
-    return window.eco.checkComputerUsePermissionStatus();
+    return window.eco.checkComputerUsePermissionStatus(engine);
   }
 
   async function saveNotificationSettingsSnapshot(snapshot: NotificationSettingsSnapshot) {
@@ -10920,6 +11500,23 @@ function App() {
     [showAppMessageError],
   );
 
+  const selectTaskPanelFiles = () => {
+    setOpenTaskPanelTabIds((current) => addOpenTaskPanelTab(current, TASK_PANEL_FILES_TAB_ID));
+    setTaskPanelActiveTab(TASK_PANEL_FILES_TAB_ID);
+    setSelectedSubagentAgentId(undefined);
+  };
+
+  const openReviewFile = (path: string) => {
+    if (!reviewDiff?.workspacePath) return;
+    setFileBrowserTarget({
+      scopeId: browserScopeId,
+      workspacePath: reviewDiff.workspacePath,
+      path,
+      requestId: ++fileReferenceRequestIdRef.current,
+    });
+    selectTaskPanelFiles();
+  };
+
   const openTaskPanelHomeTool = useCallback(
     async (sourceTabId: string, tool: TaskPanelHomeTool) => {
       const eco = window.eco;
@@ -10930,11 +11527,26 @@ function App() {
       try {
         setSelectedSubagentAgentId(undefined);
         if (tool === "terminal") {
-          setOpenTaskPanelTabIds((current) => removeOpenTaskPanelTab(current, sourceTabId).tabs);
-          taskPanelActiveTabRef.current = TASK_PANEL_HOME_TAB_ID;
-          setTaskPanelActiveTab(TASK_PANEL_HOME_TAB_ID);
-          toggleTerminalForCurrentProject();
-          dismissTaskPanel();
+          if (terminalPlacement === "side") {
+            // Side placement: open a fresh independent terminal tab in the
+            // task panel, replacing the source new-tab slot.
+            const terminalTabId = createNewSideTerminalTab();
+            if (terminalTabId) {
+              const taskTabId = terminalTaskTabId(terminalTabId);
+              setOpenTaskPanelTabIds((current) =>
+                replaceOpenTaskPanelTab(current, sourceTabId, taskTabId),
+              );
+              taskPanelActiveTabRef.current = taskTabId;
+              setTaskPanelActiveTab(taskTabId);
+              revealTaskPanel();
+            }
+          } else {
+            setOpenTaskPanelTabIds((current) => removeOpenTaskPanelTab(current, sourceTabId).tabs);
+            taskPanelActiveTabRef.current = TASK_PANEL_HOME_TAB_ID;
+            setTaskPanelActiveTab(TASK_PANEL_HOME_TAB_ID);
+            toggleTerminalForCurrentProject();
+            dismissTaskPanel();
+          }
         } else {
           const tabId = {
             review: TASK_PANEL_REVIEW_TAB_ID,
@@ -10960,7 +11572,15 @@ function App() {
         if (browserId) replacingBrowserHomeIdsRef.current.delete(browserId);
       }
     },
-    [dismissTaskPanel, refreshReviewDiff, showAppMessageError, toggleTerminalForCurrentProject],
+    [
+      createNewSideTerminalTab,
+      dismissTaskPanel,
+      refreshReviewDiff,
+      revealTaskPanel,
+      showAppMessageError,
+      terminalPlacement,
+      toggleTerminalForCurrentProject,
+    ],
   );
 
   useEffect(() => window.eco?.onBrowserWindowAction(action => {
@@ -11116,6 +11736,97 @@ function App() {
     }
   }
 
+  function buildTargetHarnessRuntimeConfig(
+    targetCoreKind: CoreKind,
+    targetAcpAgentId?: AcpAgentId,
+    overrides?: Partial<ThreadRuntimeConfig>,
+  ): ThreadRuntimeConfig {
+    const existing = activeThread?.runtimeConfig ?? composerRuntimeConfig;
+    const preservedSessionMode =
+      targetCoreKind === "acp" && targetAcpAgentId === "antigravity" && existing?.sessionMode === "ask"
+        ? "agent"
+        : existing?.sessionMode ?? "agent";
+    const preservedBashReviewMode =
+      existing?.bashReviewMode ?? normalizeBashReviewMode(workflowSettings.defaultBashReviewMode);
+    if (targetCoreKind === "acp") {
+      const baseAcp = buildAcpThreadRuntimeConfig({
+        sessionMode: preservedSessionMode,
+        bashReviewMode: preservedBashReviewMode,
+        ...(existing?.mcpServersEnabled ? { mcpServersEnabled: existing.mcpServersEnabled } : {}),
+        ...(existing?.integrationsEnabled ? { integrationsEnabled: existing.integrationsEnabled } : {}),
+        ...(existing?.auxiliaryModel ? { auxiliaryModel: existing.auxiliaryModel } : {}),
+        ...(existing?.approvalModel ? { approvalModel: existing.approvalModel } : {}),
+        ...(existing?.visionModel ? { visionModel: existing.visionModel } : {}),
+        ...(targetAcpAgentId === "cursor" && draftCursorModelId ? { cursorModelId: draftCursorModelId } : {}),
+      });
+      return { ...baseAcp, ...overrides };
+    }
+    const targetSelection =
+      (projectModelSettings
+        ? resolveHarnessOrchestrationSelection(targetCoreKind, settings, projectModelSettings)
+        : undefined) ??
+      globalSelectionForHarness(workflowSettings, targetCoreKind) ??
+      emptyOrchestrationSelection();
+    const baseConfig = buildThreadRuntimeConfigFromDefaults({
+      settings,
+      workflowDefaults: {
+        ...workflowSettings,
+        sessionMode: preservedSessionMode,
+        defaultBashReviewMode: preservedBashReviewMode,
+        ...(existing?.mcpServersEnabled ? { mcpServersEnabled: existing.mcpServersEnabled } : {}),
+        ...(existing?.integrationsEnabled ? { integrationsEnabled: existing.integrationsEnabled } : {}),
+      },
+      orchestrationSelection: targetSelection,
+      mcpServers: mcpSettings.servers,
+    });
+    return {
+      ...baseConfig,
+      ...(existing?.skillsEnabled !== undefined ? { skillsEnabled: existing.skillsEnabled } : {}),
+      ...overrides,
+    };
+  }
+
+  async function switchActiveThreadHarness(input: {
+    coreKind: CoreKind;
+    acpAgentId?: AcpAgentId;
+    runtimeConfig?: ThreadRuntimeConfig;
+    throwOnError?: boolean;
+  }): Promise<ThreadSummary | boolean> {
+    if (!activeThread || !window.eco?.switchThreadHarness) {
+      return false;
+    }
+    if (!canSwitchActiveThreadHarness) {
+      return false;
+    }
+    setIsSavingSettings(true);
+    setError(undefined);
+    try {
+      const nextConfig =
+        input.runtimeConfig ??
+        buildTargetHarnessRuntimeConfig(input.coreKind, input.acpAgentId);
+      const result = await window.eco.switchThreadHarness(
+        await buildV2CommandEnvelope(activeThread.id, "switch-harness", {
+          coreKind: input.coreKind,
+          ...(input.acpAgentId ? { acpAgentId: input.acpAgentId } : {}),
+          runtimeConfig: nextConfig,
+        }),
+      );
+      setThreads((current) =>
+        current.map((thread) => (thread.id === result.thread.id ? result.thread : thread)),
+      );
+      if (result.thread.runtimeConfig) {
+        setComposerRuntimeConfig(result.thread.runtimeConfig);
+      }
+      return result.thread;
+    } catch (caught) {
+      if (input.throwOnError) throw caught;
+      setError(errorMessage(caught));
+      return false;
+    } finally {
+      setIsSavingSettings(false);
+    }
+  }
+
   function emptyOrchestrationSelection(): OrchestrationSelection {
     return {
       mainPrompt: { mode: "builtin" },
@@ -11212,44 +11923,6 @@ function App() {
           }
         : {}),
     };
-    const currentMainProvider =
-      current.mainModel?.providerId ?? composerRuntimeConfig?.resolvedOrchestrationSnapshot?.mainAgent.modelRef.providerId;
-    const nextMainProvider = nextSelection.mainModel?.providerId ?? snapshot.mainAgent.modelRef.providerId;
-    const providerChanged =
-      activeThread?.coreKind === "codex" &&
-      Boolean(currentMainProvider && nextMainProvider && currentMainProvider !== nextMainProvider);
-    if (providerChanged && activeThread) {
-      const forkTarget = lastRunInterrupted
-        ? composerContinueTarget?.activityLineId
-        : latestCodexForkTarget;
-      if (!forkTarget) {
-        setError(
-          lastRunInterrupted
-            ? "当前 Codex 历史尚未加载到中断轮次的用户消息，请刷新会话后再切换供应商。"
-            : "当前 Codex 历史尚未加载到可分叉的已完成回复，请刷新会话后再切换供应商。",
-        );
-        return;
-      }
-      const targetLabel = nextSelection.mainModel?.providerId ?? nextMainProvider;
-      const confirmation = lastRunInterrupted
-        ? `将使用 ${targetLabel} 从中断轮次前创建分支，并将该轮的用户消息放入新分支的草稿。是否继续？`
-        : `将使用 ${targetLabel} 从最近一条已完成回复创建分支。是否继续？`;
-      if (!window.confirm(confirmation)) return;
-      setIsStarting(true);
-      setError(undefined);
-      try {
-        await activityForkMessage({
-          activityLineId: forkTarget,
-          expectedHistoryRevision: displayProjection?.historyRevision ?? 0,
-          runtimeConfig: next,
-        });
-      } catch (caught) {
-        setError(errorMessage(caught));
-      } finally {
-        setIsStarting(false);
-      }
-      return;
-    }
     if (!activeThread) {
       try {
         assertCodexLoginSubagentPolicy({
@@ -11501,9 +12174,8 @@ function App() {
     }
   }
 
-  async function toggleComposerSkill(settingsKey: string, enabled: boolean) {
+  async function updateComposerSkillsEnabled(nextSkillsEnabled: SkillsEnabledSettings) {
     if (!composerRuntimeConfig || !currentProjectPath) return;
-    const nextSkillsEnabled = { ...composerSkillsEnabled, [settingsKey]: enabled };
     const persisted = await persistComposerRuntimeConfig(
       { ...composerRuntimeConfig, skillsEnabled: nextSkillsEnabled },
       { persistWhileRunning: true },
@@ -11519,6 +12191,17 @@ function App() {
     } catch (caught) {
       setError(errorMessage(caught));
     }
+  }
+
+  async function toggleComposerSkill(settingsKey: string, enabled: boolean) {
+    await updateComposerSkillsEnabled({ ...composerSkillsEnabled, [settingsKey]: enabled });
+  }
+
+  async function toggleAllComposerSkills(enabled: boolean) {
+    if (composerAvailableSkills.length === 0) return;
+    await updateComposerSkillsEnabled(
+      setAllSkillsEnabled(composerAvailableSkills, composerSkillsEnabled, enabled),
+    );
   }
 
   async function selectComposerSessionMode(sessionMode: SessionMode) {
@@ -11757,7 +12440,7 @@ function App() {
     const cachedAvailability = coreAvailability ?? coreAvailabilityProbe.current.cached?.snapshot;
     const antigravityAlreadyAvailable = cachedAvailability?.antigravity?.available === true;
     const cachedAccount = pickConnected(antigravityAccounts);
-    const switchedOptimistically = !asDefault && antigravityAlreadyAvailable && Boolean(cachedAccount);
+    const switchedOptimistically = !asDefault && !activeThread && antigravityAlreadyAvailable && Boolean(cachedAccount);
     if (switchedOptimistically && cachedAccount) {
       setDraftAntigravityAccountId(cachedAccount.id);
       setNewThreadCoreKind("acp");
@@ -11782,6 +12465,14 @@ function App() {
       }
       if (asDefault) {
         await saveDefaultCoreKind("acp", "antigravity", account.id);
+      } else if (activeThread) {
+        await switchActiveThreadHarness({
+          coreKind: "acp",
+          acpAgentId: "antigravity",
+          runtimeConfig: buildTargetHarnessRuntimeConfig("acp", "antigravity", {
+            antigravityAccountId: account.id,
+          }),
+        });
       } else if (!switchedOptimistically || account.id !== cachedAccount?.id) {
         setDraftAntigravityAccountId(account.id);
         setNewThreadCoreKind("acp");
@@ -11819,11 +12510,30 @@ function App() {
     }
   }
 
-  async function checkMcpServer(input: McpServerConfigInput): Promise<McpServerCheckResult> {
+  async function checkMcpServer(
+    input: McpServerConfigInput,
+    checkId?: string,
+  ): Promise<McpServerCheckResult> {
     if (!window.eco) {
       throw new Error("Mori desktop API is not available.");
     }
-    return window.eco.checkMcpServer(input);
+    return window.eco.checkMcpServer(input, checkId);
+  }
+
+  async function cancelMcpServerCheck(checkId: string): Promise<void> {
+    if (!window.eco?.cancelMcpServerCheck) {
+      return;
+    }
+    await window.eco.cancelMcpServerCheck(checkId);
+  }
+
+  function subscribeMcpServerCheckProgress(
+    callback: (progress: McpServerCheckProgress) => void,
+  ): () => void {
+    if (!window.eco?.onMcpServerCheckProgress) {
+      return () => undefined;
+    }
+    return window.eco.onMcpServerCheckProgress(callback);
   }
 
   async function saveCenterServerSettings(input: CenterServerSettingsInput) {
@@ -13042,7 +13752,12 @@ function App() {
     "--workspace-cards-panel-width": `${WORKSPACE_CARDS_PANEL_WIDTH_PX}px`,
     "--task-panel-width": `${taskPanelWidth}px`,
     ...taskPanelGeometryCssVariables(),
-    ...(showPanelChromeGroupB ? panelChromeCssVariables({ fullscreenSlotOpen: chromeFsSlotOpen }) : {}),
+    ...(showPanelChromeGroupB
+      ? panelChromeCssVariables({
+          fullscreenSlotOpen: chromeFsSlotOpen,
+          showTerminalButton: !moriOpen && terminalPlacement !== "side",
+        })
+      : {}),
   } as CSSProperties;
   const toggleTaskPanelFullscreen = useCallback(() => {
     if (window.matchMedia(taskPanelNarrowMediaQuery).matches) {
@@ -13092,7 +13807,7 @@ function App() {
             )}
           </button>
         </span>
-        {!moriOpen ? <button
+        {!moriOpen && terminalPlacement !== "side" ? <button
           type="button"
           className={
             currentTerminalState?.open ? "codex-main-toolbar-button is-active" : "codex-main-toolbar-button"
@@ -13174,6 +13889,8 @@ function App() {
               onStopClaudeTask={stopClaudeBackgroundTask}
               onClose={() => setRunningResourcesOpen(false)}
               onTerminalClosed={handleRunningTerminalClosed}
+              onOpenTerminal={handleOpenRunningTerminal}
+              onOpenPage={handleOpenRunningPage}
             />
           ) : null}
           <button
@@ -13253,6 +13970,9 @@ function App() {
             agentDisplayNames={activeRuntimeAgentDisplayNames}
             agentThemes={activeRuntimeAgentThemes}
             backgroundTasks={backgroundTerminalTasks}
+            terminalTabs={terminalPlacement === "side" && !moriOpen ? currentTerminalState?.tabs : undefined}
+            terminalPanel={sideTerminalPanel}
+            onSelectTerminalTab={openTerminalTabForSidePanel}
             ttsArtifacts={activeThread ? (ttsArtifactsByThread[activeThread.id] ?? []) : []}
             onSelectTtsArtifact={openTtsArtifact}
             imageArtifacts={activeThread ? (imageArtifactsByThread[activeThread.id] ?? []) : []}
@@ -13269,6 +13989,7 @@ function App() {
             reviewDiscardBusy={reviewDiscardBusy}
             onDiscardReviewPath={discardReviewPath}
             onDeleteReviewPath={deleteReviewPath}
+            onOpenReviewFile={openReviewFile}
             onOpenReviewContainingFolder={openReviewContainingFolder}
             onSelectAgent={(agentId) => {
               setTaskPanelActiveTab(agentId);
@@ -13297,11 +14018,8 @@ function App() {
             workspacePath={currentProjectPath ?? ""}
             {...(activeThread ? { threadId: activeThread.id } : {})}
             {...(fileTarget && { fileTarget })}
-            onSelectFiles={() => {
-              setOpenTaskPanelTabIds((current) => addOpenTaskPanelTab(current, TASK_PANEL_FILES_TAB_ID));
-              setTaskPanelActiveTab(TASK_PANEL_FILES_TAB_ID);
-              setSelectedSubagentAgentId(undefined);
-            }}
+            {...(fileBrowserTarget?.scopeId === browserScopeId && { fileBrowserTarget })}
+            onSelectFiles={selectTaskPanelFiles}
             onSelectFileViewer={() => {
               setOpenTaskPanelTabIds((current) =>
                 addOpenTaskPanelTab(current, TASK_PANEL_FILE_VIEWER_TAB_ID),
@@ -13724,6 +14442,7 @@ function App() {
         saving={isSavingSettings}
         compact={composerCompact}
         onToggleSkill={(settingsKey, enabled) => void toggleComposerSkill(settingsKey, enabled)}
+        onToggleAllSkills={(enabled) => void toggleAllComposerSkills(enabled)}
       />
     </div>
   );
@@ -13765,8 +14484,22 @@ function App() {
         openRequest={modelPickerOpenRequest}
         accounts={antigravityAccounts.map(account => ({ id: account.id, name: account.name, enabled: account.connected }))}
         selectedAccountId={composerAntigravityAccountId}
-        accountReadOnly={Boolean(activeThread) || isStarting}
-        onAccountChange={setDraftAntigravityAccountId}
+        accountReadOnly={Boolean(activeThread) ? !canSwitchActiveThreadHarness : isStarting}
+        onAccountChange={(nextAccountId) => {
+          if (activeThread) {
+            if (nextAccountId && nextAccountId !== composerAntigravityAccountId) {
+              void switchActiveThreadHarness({
+                coreKind: "acp",
+                acpAgentId: "antigravity",
+                runtimeConfig: buildTargetHarnessRuntimeConfig("acp", "antigravity", {
+                  antigravityAccountId: nextAccountId,
+                }),
+              });
+            }
+            return;
+          }
+          setDraftAntigravityAccountId(nextAccountId);
+        }}
         onOpen={() => {
           void window.eco?.listAntigravityAccounts().then(setAntigravityAccounts).catch(caught => setError(errorMessage(caught)));
         }}
@@ -13828,20 +14561,6 @@ function App() {
   // next tool call. See `composer-floating-loading.ts`.
   const [composerAgentSilenceVisible, setComposerAgentSilenceVisible] = useState(false);
 
-  useLayoutEffect(() => {
-    const overlays = composerInputOverlaysRef.current;
-    if (!overlays) {
-      setComposerInputOverlaysHeight(0);
-      return;
-    }
-    const updateHeight = () =>
-      setComposerInputOverlaysHeight(Math.ceil(overlays.getBoundingClientRect().height));
-    updateHeight();
-    const observer = new ResizeObserver(updateHeight);
-    observer.observe(overlays);
-    return () => observer.disconnect();
-  }, [queuedFollowUps.length, showComposerContextOverlays]);
-
   const renderComposer = () => (
     <div
       className="codex-composer-wrap"
@@ -13854,7 +14573,9 @@ function App() {
 
       {composerEditorNotice && <p className="composer-image-notice" role="status">{composerEditorNotice}</p>}
       <div className="composer-feed-notices">
-        {composerPromptCacheHint ? <FeedStatusDivider message={composerPromptCacheHint} /> : null}
+        {!activeThread?.pendingContextHandoff && composerPromptCacheHint ? (
+          <FeedStatusDivider message={composerPromptCacheHint} />
+        ) : null}
         {composerRuntimeConfig ? (
           <FullAccessNotice
             bashReviewMode={composerRuntimeConfig.bashReviewMode}
@@ -14529,7 +15250,7 @@ function App() {
       }
 
       if (provider === "codex") {
-        if (thread) {
+        if (thread && thread.coreKind === "codex" && isCodexAuthThread(thread)) {
           const config = thread.runtimeConfig;
           const snapshot = config?.resolvedOrchestrationSnapshot;
           const selection = config?.orchestrationSelection ?? snapshot?.selection;
@@ -14645,6 +15366,17 @@ function App() {
           routes: runtimeRoleRoutesFromOrchestrationSnapshot(snapshot, nextConfig.mainAgentModelOverride),
           isCodexLoginProvider: (providerId) => isCodexLoginProvider(providerId, settings.providers),
         });
+        if (thread) {
+          const saved = await switchActiveThreadHarness({
+            coreKind: "codex",
+            runtimeConfig: nextConfig,
+            throwOnError: true,
+          });
+          if (typeof saved === "boolean" || saved.coreKind !== "codex") {
+            throw new Error(t("codexSwitch.failed"));
+          }
+          return;
+        }
         if (composerCoreKind !== "codex") {
           pendingDraftRuntimeConfigRef.current = {
             scope: JSON.stringify([currentProjectPath, "codex"]),
@@ -14664,6 +15396,20 @@ function App() {
           const accounts = await window.eco.listAntigravityAccounts();
           setAntigravityAccounts(accounts);
         }
+        if (thread) {
+          const saved = await switchActiveThreadHarness({
+            coreKind: "acp",
+            acpAgentId: "antigravity",
+            runtimeConfig: buildTargetHarnessRuntimeConfig("acp", "antigravity", {
+              antigravityAccountId: accountId,
+            }),
+            throwOnError: true,
+          });
+          if (typeof saved === "boolean" || saved.acpAgentId !== "antigravity") {
+            throw new Error(t("codexSwitch.failed"));
+          }
+          return;
+        }
         setDraftAntigravityAccountId(accountId);
         setNewThreadCoreKind("acp");
         return;
@@ -14675,6 +15421,21 @@ function App() {
         setCursorApiKeys(keys);
       }
       if (thread) {
+        if (thread.coreKind !== "acp" || thread.acpAgentId === "antigravity") {
+          const saved = await switchActiveThreadHarness({
+            coreKind: "acp",
+            acpAgentId: "cursor",
+            runtimeConfig: buildTargetHarnessRuntimeConfig("acp", "cursor", {
+              cursorAccountId: accountId,
+            }),
+            throwOnError: true,
+          });
+          if (typeof saved === "boolean" || saved.coreKind !== "acp" || saved.acpAgentId === "antigravity") {
+            throw new Error(t("codexSwitch.failed"));
+          }
+          refreshCursorModels(accountId, thread.id);
+          return;
+        }
         const { cursorAccountId: _previous, ...base } = thread.runtimeConfig ?? buildAcpThreadRuntimeConfig();
         const saved = await persistComposerRuntimeConfig(
           { ...base, cursorAccountId: accountId },
@@ -14762,8 +15523,8 @@ function App() {
         <div className="codex-sidebar-body-drag">
           <SidebarCoreSelector
             coreKind={activeThread ? activeThread.coreKind : newThreadCoreKind}
-            locked={Boolean(activeThread)}
-            busy={isStarting}
+            locked={Boolean(activeThread) && !canSwitchActiveThreadHarness}
+            busy={isStarting || isSavingSettings}
             codexAvailable={coreAvailability?.codex.available !== false}
             {...(coreAvailability?.codex.reason && {
               codexUnavailableReason: coreAvailability.codex.reason,
@@ -14788,6 +15549,20 @@ function App() {
             attentionDismissalError={sidebarAttentionDismissals.error}
             onChange={(coreKind) => {
               antigravitySwitchRequestRef.current += 1;
+              if (activeThread) {
+                const targetAcpAgentId = coreKind === "acp" ? "cursor" : undefined;
+                if (
+                  activeThread.coreKind === coreKind &&
+                  (coreKind !== "acp" || activeThread.acpAgentId === "cursor")
+                ) {
+                  return;
+                }
+                void switchActiveThreadHarness({
+                  coreKind,
+                  ...(targetAcpAgentId ? { acpAgentId: targetAcpAgentId } : {}),
+                });
+                return;
+              }
               setDraftAntigravityAccountId(undefined);
               if (coreKind === "acp") {
                 setNewThreadCoreKind("acp");
@@ -14997,12 +15772,45 @@ function App() {
           >
             {moriOpen ? (
               <MoriAssistantPanel
+                assistantId={activeMoriAssistantId}
+                onActiveAssistantChange={setActiveMoriAssistantId}
                 layout={conversationWorkspaceLayout}
                 cardsTarget={moriCardsTarget}
                 browserFullscreen={taskPanelFullscreenOpen}
                 onBrowserEnabledChange={setMoriBrowserEnabled}
                 cardsControl={!settingsOpen ? renderWorkspaceCardsToggle() : null}
-                onSettings={() => { setSettingsSection("moriAssistant"); setSettingsOpen(true); }}
+                settingsOpen={settingsOpen}
+                onSettings={() => {
+                  setMoriSettingsTabRequest((curr) => ({ tab: "conversation", wizardOpen: false, nonce: (curr?.nonce ?? 0) + 1 }));
+                  setSettingsSection("moriAssistant");
+                  setSettingsOpen(true);
+                }}
+                onOpenSettingsTab={(targetTab) => {
+                  setMoriSettingsTabRequest((curr) => ({
+                    tab: targetTab ?? "conversation",
+                    wizardOpen: false,
+                    nonce: (curr?.nonce ?? 0) + 1,
+                  }));
+                  setSettingsSection("moriAssistant");
+                  setSettingsOpen(true);
+                }}
+                onOpenWizard={() => {
+                  setMoriSettingsTabRequest((curr) => ({
+                    wizardOpen: true,
+                    nonce: (curr?.nonce ?? 0) + 1,
+                  }));
+                  setSettingsSection("moriAssistant");
+                  setSettingsOpen(true);
+                }}
+                onOpenFeishuSettings={() => {
+                  setMoriSettingsTabRequest((curr) => ({ tab: "feishu", wizardOpen: false, nonce: (curr?.nonce ?? 0) + 1 }));
+                  setSettingsSection("moriAssistant");
+                  setSettingsOpen(true);
+                }}
+                onOpenModelProviders={() => {
+                  setSettingsSection("providers");
+                  setSettingsOpen(true);
+                }}
               />
             ) : null}
             <AnimatePresence>
@@ -15103,7 +15911,7 @@ function App() {
                   {renderWorkspaceTopbarActions()}
                 </header>
               ) : null}
-              belowConversation={Object.entries(terminalByProject).map(([workspacePath, terminalState]) => {
+              belowConversation={terminalPlacement === "side" ? [] : Object.entries(terminalByProject).map(([workspacePath, terminalState]) => {
                 if (terminalState.tabs.length === 0) {
                   return null;
                 }
@@ -15235,7 +16043,8 @@ function App() {
                                   onLoadUserMessageEdit={activityLoadUserMessageEdit}
                                   onRewriteUserMessage={activityRewriteUserMessage}
                                   {...(activeThread &&
-                                  activeThread.coreKind !== "acp"
+                                  (activeThread.coreKind !== "acp" ||
+                                    activeThread.acpAgentId === "antigravity")
                                     ? { onForkMessage: activityForkMessage }
                                     : {})}
                                   onRetryFailedRequest={activityRetryFailedRequest}
@@ -15396,7 +16205,9 @@ function App() {
                       }
                     : {})}
                   subagentRunCards={activeSubagentCards}
-                  multiAgentsRuns={multiAgents.snapshot.runs.filter(run => run.sourceThreadId === selectedThreadId)}
+                  multiAgentsRuns={activeMultiAgentsRuns}
+                  {...(selectedThreadId ? { multiAgentsCurrentThreadId: selectedThreadId } : {})}
+                  multiAgentsSourceThreadTitles={multiAgentsSourceThreadTitles}
                   multiAgentsLoadError={multiAgents.error}
                   onNavigateMultiAgentsThread={(id) => void navigatePlanConversation(id)}
                   {...(selectedSubagentAgentId && { selectedSubagentAgentId })}
@@ -15421,6 +16232,7 @@ function App() {
                   onToggleComposerSkill={(settingsKey, enabled) =>
                     void toggleComposerSkill(settingsKey, enabled)
                   }
+                  onToggleAllComposerSkills={(enabled) => void toggleAllComposerSkills(enabled)}
                   {...(approvedPlan && { approvedPlan })}
                   onOpenPlan={openPlanTaskDrawer}
                   onOpenBrowser={(browserId) => openBrowserTaskPanel(browserId)}
@@ -15723,7 +16535,23 @@ function App() {
             >
                 {settingsSection === "multiAgents" && <MultiAgentsSettingsPanel settings={settings} baseConfig={effectiveComposerRuntimeConfig ?? composerRuntimeConfig} />}
               <SuspensePanel>
-                {settingsSection === "moriAssistant" && <MoriAssistantSettingsPanel onDone={() => { setSettingsOpen(false); setMoriOpen(true); }} onOpenComputerUse={() => setSettingsSection("computerUse")} onOpenMcp={() => setSettingsSection("mcp")} />}
+                {settingsSection === "moriAssistant" && (
+                  <MoriAssistantSettingsPanel
+                    assistantId={activeMoriAssistantId}
+                    onSelectAssistant={(nextId) => {
+                      setActiveMoriAssistantId(nextId);
+                      void window.eco?.moriAssistantsActiveSet?.(nextId).catch(() => {});
+                    }}
+                    initialTab={moriSettingsTabRequest?.tab}
+                    tabRequestNonce={moriSettingsTabRequest?.nonce}
+                    initialWizardOpen={moriSettingsTabRequest?.wizardOpen}
+                    wizardRequestNonce={moriSettingsTabRequest?.nonce}
+                    onDone={() => { setSettingsOpen(false); setMoriOpen(true); }}
+                    onOpenComputerUse={() => setSettingsSection("computerUse")}
+                    onOpenMcp={() => setSettingsSection("mcp")}
+                    onOpenModelProviders={() => setSettingsSection("providers")}
+                  />
+                )}
                 {settingsSection === "preferences" && (
                   <LazyNotificationPreferencesPanel
                     settings={notificationSettings}
@@ -15771,6 +16599,8 @@ function App() {
                     onThemeChange={setAppTheme}
                     typography={typographyPreferences}
                     onTypographyChange={setTypographyPreferences}
+                    terminalPlacement={terminalPlacement}
+                    onTerminalPlacementChange={setTerminalPlacement}
                   />
                 )}
 
@@ -15945,6 +16775,8 @@ function App() {
                     onSave={saveMcpServer}
                     onDelete={deleteMcpServer}
                     onCheck={checkMcpServer}
+                    onCancelCheck={cancelMcpServerCheck}
+                    onCheckProgress={subscribeMcpServerCheckProgress}
                   />
                 )}
 

@@ -16,7 +16,6 @@ test("native session deletion requires a full ID and never targets another login
   const accounts = new AntigravityAccounts(
     root,
     async () => { throw new Error("The command must not resolve a proxy for a rejected deletion."); },
-    async () => { throw new Error("Unexpected login."); },
   );
   const sessionId = "0f6f107f-c720-4c9a-8e12-7d4b1f9a2c08";
   try {
@@ -27,6 +26,17 @@ test("native session deletion requires a full ID and never targets another login
       .rejects.toThrow("A full Antigravity session ID is required.");
     await expect(accounts.deleteSession(account.id, "old-generation", sessionId))
       .rejects.toThrow("previous Antigravity CLI sign-in");
+    // Storage cleanup may opt into retiring stale generation links without ever invoking `agy`
+    // against the active login profile (verified by the proxy resolver still throwing if called).
+    await expect(
+      accounts.deleteSessionsBatch(account.id, "old-generation", [sessionId], {
+        allowRetiredGeneration: true,
+      }),
+    ).resolves.toEqual({ deletedIds: [sessionId], skippedRetiredGeneration: true });
+    await fs.mkdir(path.join(root, account.id, "antigravity-cli", "brain", sessionId), {
+      recursive: true,
+    });
+    expect([...(await accounts.listNativeSessionIds(account.id))]).toEqual([sessionId]);
     await accounts.deleteAccount(account.id, async () => {});
     await expect(accounts.deleteSession(account.id, "new-generation", sessionId)).resolves.toBeUndefined();
   } finally {
@@ -235,4 +245,83 @@ test("extracts and validates OAuth callback authorization code for browser/code 
 test("selects open on macOS and xdg-open on Linux", () => {
   expect(resolveAntigravityPosixBrowserOpener("darwin")).toBe("open");
   expect(resolveAntigravityPosixBrowserOpener("linux")).toBe("xdg-open");
+});
+
+test("rejects built-in browser sign-in mode for Antigravity", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "mori-agy-browser-reject-"));
+  const accounts = new AntigravityAccounts(root, async () => ({ env: {} }));
+  try {
+    const account = await accounts.save({ name: "No Builtin", proxyMode: "system" });
+    expect(() => accounts.start(account.id, "browser")).toThrow("CloakBrowser");
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("encrypts email/password/2FA secrets on disk, masks list output, and supports partial update and clearing", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "mori-agy-profile-secrets-"));
+  const codec = {
+    encrypt: (plain: string) => `enc:${Buffer.from(plain, "utf8").toString("base64")}`,
+    decrypt: (encoded: string) => Buffer.from(encoded.slice(4), "base64").toString("utf8"),
+  };
+  const accounts = new AntigravityAccounts(root, async () => ({ env: {} }), undefined, undefined, codec);
+  try {
+    const created = await accounts.save({
+      name: "Work Google",
+      proxyMode: "system",
+      email: "  alice@gmail.com  ",
+      password: " s3cr3t! ",
+      twoFactorSecret: " GEZDGNBVGY3TQOJQ ",
+    });
+
+    expect(created.email).toBe("alice@gmail.com");
+    expect(created.hasProfileData).toBe(true);
+    expect(created.profileFields).toEqual({ email: true, password: true, twoFactorSecret: true });
+    expect((created as Record<string, unknown>).password).toBeUndefined();
+    expect((created as Record<string, unknown>).twoFactorSecret).toBeUndefined();
+
+    // Disk file must never contain plaintext password or 2FA secret.
+    const rawDisk = await fs.readFile(path.join(root, created.id, "profile.json"), "utf8");
+    expect(rawDisk).not.toContain("s3cr3t!");
+    expect(rawDisk).not.toContain("GEZDGNBVGY3TQOJQ");
+
+    // List exposes flags without secrets.
+    const listed = await accounts.list();
+    expect(listed[0]?.email).toBe("alice@gmail.com");
+    expect(listed[0]?.profileFields).toEqual({ email: true, password: true, twoFactorSecret: true });
+    expect((listed[0] as unknown as Record<string, unknown>).password).toBeUndefined();
+
+    // Details decrypts secrets accurately, preserving whitespace in password.
+    const details = await accounts.details(created.id);
+    expect(details).toEqual({
+      id: created.id,
+      name: "Work Google",
+      proxyMode: "system",
+      email: "alice@gmail.com",
+      password: " s3cr3t! ",
+      twoFactorSecret: "GEZDGNBVGY3TQOJQ",
+    });
+
+    // Updating only name preserves existing credentials.
+    await accounts.save({ id: created.id, name: "Renamed Google", proxyMode: "direct" });
+    const afterRename = await accounts.details(created.id);
+    expect(afterRename.name).toBe("Renamed Google");
+    expect(afterRename.password).toBe(" s3cr3t! ");
+    expect(afterRename.twoFactorSecret).toBe("GEZDGNBVGY3TQOJQ");
+
+    // Clearing password and 2FA explicitly with empty string removes them.
+    await accounts.save({ id: created.id, name: "Renamed Google", proxyMode: "direct", password: "", twoFactorSecret: "" });
+    const afterClear = await accounts.details(created.id);
+    expect(afterClear.password).toBeUndefined();
+    expect(afterClear.twoFactorSecret).toBeUndefined();
+    expect(afterClear.email).toBe("alice@gmail.com");
+
+    // Saving secrets without a codec must fail explicitly rather than falling back to plaintext.
+    const noCodecAccounts = new AntigravityAccounts(root, async () => ({ env: {} }));
+    await expect(
+      noCodecAccounts.save({ name: "Unsafe", proxyMode: "system", password: "plain" }),
+    ).rejects.toThrow("加密不可用");
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
 });

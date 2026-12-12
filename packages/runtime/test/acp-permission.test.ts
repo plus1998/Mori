@@ -1,11 +1,13 @@
 import { expect, test } from "bun:test";
 import {
+  acpPermissionAutoReviewReason,
   acpPermissionCommandPreview,
   acpPermissionDescription,
   acpPermissionFilesystemPath,
   acpPermissionIsExecute,
   acpPermissionToolName,
   isAcpSwitchModePermission,
+  parseAcpAutoReviewMeta,
   parseAcpPermissionRequest,
   resolveAcpPermissionAutoAllow,
   shouldHostAutoAllowAcpPermission,
@@ -101,4 +103,28 @@ test("supports Antigravity agy acp PascalCase rawInput fields on permission requ
   expect(acpPermissionToolName(editFile)).toBe("Edit");
   expect(acpPermissionFilesystemPath(editFile)).toBe("/repo/src/demo.ts");
   expect(acpPermissionIsExecute(editFile)).toBe(false);
+});
+
+test("parseAcpPermissionRequest extracts Antigravity 1.5.25+ autoReview metadata", () => {
+  const request = parseAcpPermissionRequest({
+    sessionId: "sess-1",
+    toolCall: { toolCallId: "call_rm", kind: "execute", rawInput: { command: "rm -rf build" } },
+    options: ALLOW_REJECT_OPTIONS,
+    _meta: {
+      antigravity: {
+        autoReview: {
+          approved: false,
+          trigger: "destructive_command",
+          reason: "Command deletes files",
+        },
+      },
+    },
+  })!;
+  expect(request.autoReview).toEqual({
+    approved: false,
+    trigger: "destructive_command",
+    reason: "Command deletes files",
+  });
+  expect(acpPermissionAutoReviewReason(request)).toBe("destructive_command: Command deletes files");
+  expect(parseAcpAutoReviewMeta({})).toBeUndefined();
 });

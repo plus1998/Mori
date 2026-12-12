@@ -1,3 +1,4 @@
+import { moriOperatorUiText } from "./mori-ui-copy";
 import { FolderOpen, Globe, RefreshCw, Search, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
@@ -20,11 +21,13 @@ export function MoriSkillsSettings({
   selected,
   disabled,
   onToggle,
+  onToggleMany,
 }: {
   workspacePath: string;
   selected: readonly string[];
   disabled: boolean;
   onToggle: (key: string, checked: boolean) => void;
+  onToggleMany?: ((keys: readonly string[], checked: boolean) => void) | undefined;
 }) {
   const { t } = useTranslation();
   const [workspaceSkills, setWorkspaceSkills] = useState<SkillInfo[]>();
@@ -91,19 +94,59 @@ export function MoriSkillsSettings({
     [missing, trimmedQuery],
   );
 
+  const toggleMany = useCallback(
+    (keys: readonly string[], checked: boolean) => {
+      if (keys.length === 0) return;
+      if (onToggleMany) {
+        onToggleMany(keys, checked);
+        return;
+      }
+      for (const key of keys) {
+        onToggle(key, checked);
+      }
+    },
+    [onToggle, onToggleMany],
+  );
+
   const renderGroups = (skills: SkillInfo[], interactive: boolean): ReactNode => {
     const groups = groupSkillsByPrefix(skills);
     const hasSharedPrefix = groups.some((group) => group.prefix !== "");
     return (
       <div className="mori-skills-groups">
-        {groups.map((group) => (
+        {groups.map((group) => {
+          const groupLabel = group.prefix || t("moriUi.moriAssistant.skillsOther");
+          const groupKeys = group.items.map(keyOf);
+          const allChecked = groupKeys.length > 0 && groupKeys.every((k) => selected.includes(k));
+          return (
           <div className="mori-skills-prefix-group" key={group.prefix || "__other"}>
             {hasSharedPrefix ? (
               <div className="mori-skills-prefix-header">
-                <span className="mori-skills-prefix-label">
-                  {group.prefix || t("moriUi.moriAssistant.skillsOther")}
-                </span>
+                <span className="mori-skills-prefix-label">{groupLabel}</span>
                 <span className="mori-skills-count">{group.items.length}</span>
+                <span className="mori-skills-prefix-line" aria-hidden />
+                {interactive ? (
+                  <label
+                    className="mori-toggle mori-skills-group-toggle"
+                    title={
+                      allChecked
+                        ? `关闭「${groupLabel}」全部 ${group.items.length} 项`
+                        : `启用「${groupLabel}」全部 ${group.items.length} 项`
+                    }
+                  >
+                    <span>{allChecked ? "全部关闭" : "全部启用"}</span>
+                    <Switch
+                      size="sm"
+                      checked={allChecked}
+                      disabled={disabled}
+                      onCheckedChange={(next) => toggleMany(groupKeys, next)}
+                      aria-label={
+                        allChecked
+                          ? `关闭 ${groupLabel} 全部 Skills`
+                          : `启用 ${groupLabel} 全部 Skills`
+                      }
+                    />
+                  </label>
+                ) : null}
               </div>
             ) : null}
             <ul className="mori-skills-grid">
@@ -151,7 +194,8 @@ export function MoriSkillsSettings({
               })}
             </ul>
           </div>
-        ))}
+          );
+        })}
       </div>
     );
   };
@@ -256,6 +300,23 @@ export function MoriSkillsSettings({
                 <span className="mori-skills-count">
                   {enabledSkills.length + visibleMissing.length}
                 </span>
+                {enabledSkills.length + visibleMissing.length > 0 ? (
+                  <label
+                    className="mori-toggle mori-skills-group-toggle is-bucket"
+                    title={moriOperatorUiText("关闭当前列表全部已启用的 Skills")}
+                  >
+                    <span>{moriOperatorUiText("全部关闭")}</span>
+                    <Switch
+                      size="sm"
+                      checked
+                      disabled={disabled}
+                      onCheckedChange={() =>
+                        toggleMany([...enabledSkills.map(keyOf), ...visibleMissing], false)
+                      }
+                      aria-label={moriOperatorUiText("关闭当前列表全部已启用的 Skills")}
+                    />
+                  </label>
+                ) : null}
               </div>
               {visibleMissing.length ? (
                 <ul className="mori-skills-grid">
@@ -302,6 +363,21 @@ export function MoriSkillsSettings({
                   {t("moriUi.moriAssistant.skillsDisabledLabel")}
                 </span>
                 <span className="mori-skills-count">{disabledSkills.length}</span>
+                {disabledSkills.length > 0 ? (
+                  <label
+                    className="mori-toggle mori-skills-group-toggle is-bucket"
+                    title={moriOperatorUiText("启用当前列表全部未启用的 Skills")}
+                  >
+                    <span>{moriOperatorUiText("全部启用")}</span>
+                    <Switch
+                      size="sm"
+                      checked={false}
+                      disabled={disabled}
+                      onCheckedChange={() => toggleMany(disabledSkills.map(keyOf), true)}
+                      aria-label={moriOperatorUiText("启用当前列表全部未启用的 Skills")}
+                    />
+                  </label>
+                ) : null}
               </div>
               {disabledSkills.length ? (
                 renderGroups(disabledSkills, true)

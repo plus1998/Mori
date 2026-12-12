@@ -31,6 +31,7 @@ export interface ComposerReferenceSearchResult {
   hasMore: boolean;
 }
 export const COMPOSER_REFERENCE_PATTERN = /@(project|ssh|todo|plan|web|web_selection|conversation|integration|subagent|multi_agents|mcp)\{([^{}\s]+)\}/g;
+const COMPOSER_REFERENCE_AT_START = /^@(project|ssh|todo|plan|web|web_selection|conversation|integration|subagent|multi_agents|mcp)\{([^{}\s]+)\}/;
 export function composerReferenceToken(reference: ComposerReference): string {
   return `@${reference.kind}{${encodeURIComponent(JSON.stringify({ id: reference.id, label: reference.label.slice(0, 500), detail: reference.detail.slice(0, 2000) }))}}`;
 }
@@ -68,12 +69,22 @@ export function parseMentionQuery(
   text: string,
   cursor: number,
 ): { start: number; query: string; kind?: ComposerReferenceKind } | null {
-  const before = text.slice(0, Math.max(0, Math.min(cursor, text.length)));
+  const clamped = Math.max(0, Math.min(cursor, text.length));
+  const before = text.slice(0, clamped);
   // Chinese prose and punctuation need no space before @. Keep ASCII
   // email/SSH usernames attached to their @ out of the mention picker.
   const match = /(?:^|[^a-z0-9_.%+@-])@([^@\s{}]*)$/i.exec(before);
   if (!match) return null;
   const raw = match[1]!;
+  const start = before.length - raw.length - 1;
+  const existingToken = COMPOSER_REFERENCE_AT_START.exec(text.slice(start));
+  if (
+    existingToken &&
+    clamped < start + existingToken[0].length &&
+    parseComposerReference(existingToken[1]!, existingToken[2]!)
+  ) {
+    return null;
+  }
   const category =
     /^(Multi-Agents|multi_agents|多代理|多智能体|项目|project|SSH|待办|todo|计划|plan|网页|会话|集成|工具|子代理|MCP|web|conversation|chat|integration|subagent)[:：]?/i.exec(raw);
   const name = category?.[1]?.toLowerCase();
@@ -103,7 +114,7 @@ export function parseMentionQuery(
   };
   const kind = name ? categories[name] : undefined;
   return {
-    start: before.length - raw.length - 1,
+    start,
     query: category ? raw.slice(category[0].length) : raw,
     ...(kind ? { kind } : {}),
   };

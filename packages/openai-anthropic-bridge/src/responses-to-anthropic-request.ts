@@ -73,12 +73,14 @@ export function responsesToAnthropicRequest(req: ResponsesRequest): AnthropicReq
     if (["none", "off", "disabled"].includes(requestedEffort)) {
       out.thinking = { type: "disabled" } satisfies AnthropicThinking;
     } else {
-      const effort = mapResponsesEffortToAnthropic(requestedEffort);
-      out.output_config = { effort } satisfies AnthropicOutputConfig;
-      if (effort !== "low") {
+      // Pass the effort level through unchanged: the upstream decides which
+      // values it accepts. Rewriting (e.g. xhigh→max) breaks Anthropic-compatible
+      // upstreams that only know the Responses vocabulary.
+      out.output_config = { effort: requestedEffort } satisfies AnthropicOutputConfig;
+      if (requestedEffort !== "low") {
         out.thinking = {
           type: "enabled",
-          budget_tokens: defaultThinkingBudget(effort),
+          budget_tokens: defaultThinkingBudget(requestedEffort),
         } satisfies AnthropicThinking;
       }
     }
@@ -95,18 +97,12 @@ export function defaultThinkingBudget(effort: string): number {
       return 4096;
     case "high":
       return 10240;
+    case "xhigh":
     case "max":
       return 32768;
     default:
       return 10240;
   }
-}
-
-export function mapResponsesEffortToAnthropic(effort: string): string {
-  if (effort === "xhigh") {
-    return "max";
-  }
-  return effort;
 }
 
 function convertResponsesInputToAnthropic(

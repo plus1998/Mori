@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   resolveSidebarUpdateAction,
+  shouldShowDesktopUpdateNotice,
   shouldShowSidebarUpdateDownload,
   sidebarSettingsVersionLabel,
 } from "../src/renderer/desktop-update-banner-state";
@@ -125,4 +126,31 @@ test("sidebar version tooltip uses the current app version", () => {
     "0.2.0",
   );
   expect(sidebarSettingsVersionLabel({ ...baseState, phase: "idle", currentVersion: "   " })).toBe("");
+});
+
+test("update notice popup stays hidden when checking for updates fails", () => {
+  expect(shouldShowDesktopUpdateNotice(undefined)).toBe(false);
+  expect(shouldShowDesktopUpdateNotice({ ...baseState, phase: "idle" })).toBe(false);
+  expect(shouldShowDesktopUpdateNotice({ ...baseState, phase: "checking" })).toBe(false);
+  expect(shouldShowDesktopUpdateNotice({ ...baseState, phase: "available", availableVersion: "0.1.0-beta.2" })).toBe(false);
+  expect(
+    shouldShowDesktopUpdateNotice({
+      ...baseState,
+      phase: "error",
+      reason: "check-failed",
+      error: "NETWORK_ERROR",
+    }),
+  ).toBe(false);
+  expect(
+    shouldShowDesktopUpdateNotice({
+      ...baseState,
+      phase: "error",
+      reason: "download-failed",
+      error: "NETWORK_ERROR",
+    }),
+  ).toBe(true);
+  expect(shouldShowDesktopUpdateNotice({ ...baseState, phase: "downloading" })).toBe(true);
+  expect(shouldShowDesktopUpdateNotice({ ...baseState, phase: "preparing" })).toBe(true);
+  expect(shouldShowDesktopUpdateNotice({ ...baseState, phase: "downloaded" })).toBe(true);
+  expect(shouldShowDesktopUpdateNotice({ ...baseState, phase: "installing" })).toBe(true);
 });

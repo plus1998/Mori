@@ -10,6 +10,7 @@ import {
   sharedCodexAccountId,
 } from "../shared/codex-account-sharing";
 import type { OpenAIAccount, OpenAIAccountQuota } from "../shared/openai-account";
+import { mergeCodexQuotaUpdate } from "./codex-quota-update";
 
 const EVENT = "codex-credentials";
 const tokensSchema = z.strictObject({
@@ -593,9 +594,20 @@ export class CodexAccountSharing implements SharedCodexAccountProvider {
     }
   }
 
+  observeQuotaUpdate(accountId: string, chatgptAccountId: string, params: unknown): void {
+    const share = this.findShare(accountId);
+    if (share.chatgptAccountId !== chatgptAccountId) return;
+    const cached = this.quotas.get(share.id);
+    const quota = mergeCodexQuotaUpdate(cached, params);
+    if (!quota || JSON.stringify(quota) === JSON.stringify(cached)) return;
+    this.quotas.set(share.id, quota);
+    this.options.changed();
+  }
+
   async queryQuota(accountId: string): Promise<OpenAIAccountQuota> {
     const share = this.findShare(accountId);
     const c = this.requireConnection();
+    const previous = this.quotas.get(share.id);
     const result = (await this.request(share, "quota")) as OpenAIAccountQuota;
     await this.validate(c, share);
     if (
@@ -606,6 +618,8 @@ export class CodexAccountSharing implements SharedCodexAccountProvider {
       typeof result.rateLimit.allowed !== "boolean"
     )
       throw new Error("主设备返回的额度信息无效。");
+    const latest = this.quotas.get(share.id);
+    if (latest && latest !== previous) return latest;
     this.quotas.set(share.id, result);
     this.options.changed();
     return result;

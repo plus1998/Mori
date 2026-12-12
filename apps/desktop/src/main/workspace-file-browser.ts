@@ -12,6 +12,7 @@ import type {
   WorkspacePathInfo,
   FilePreviewChunk,
 } from "../shared/ipc";
+import { DOCX_MIME_TYPE, DOCX_PREVIEW_MAX_BYTES } from "../shared/docx-preview";
 import { SPREADSHEET_PREVIEW_MAX_BYTES } from "../shared/spreadsheet-preview";
 import { WorkspaceFileStreams } from "./workspace-file-stream";
 
@@ -168,6 +169,14 @@ export async function listWorkspaceEntries(
   });
 }
 
+function hasMpegAudioSync(buffer: Buffer): boolean {
+  let offset = 0;
+  while (offset < buffer.length && buffer[offset] === 0x00) {
+    offset += 1;
+  }
+  return offset + 1 < buffer.length && buffer[offset] === 0xff && (buffer[offset + 1]! & 0xe0) === 0xe0;
+}
+
 function hasMediaSignature(kind: "image" | "audio" | "video" | "pdf", buffer: Buffer): boolean {
   const startsWith = (...bytes: number[]): boolean => bytes.every((byte, index) => buffer[index] === byte);
   switch (kind) {
@@ -187,14 +196,15 @@ function hasMediaSignature(kind: "image" | "audio" | "video" | "pdf", buffer: Bu
     case "audio":
       return (
         buffer.subarray(0, 3).toString("ascii") === "ID3" ||
-        (buffer.length >= 2 && buffer[0] === 0xff && (buffer[1]! & 0xe0) === 0xe0) ||
-        (buffer.subarray(0, 4).toString("ascii") === "RIFF" &&
+        hasMpegAudioSync(buffer) ||
+        ((buffer.subarray(0, 4).toString("ascii") === "RIFF" ||
+          buffer.subarray(0, 4).toString("ascii") === "RF64") &&
           buffer.subarray(8, 12).toString("ascii") === "WAVE") ||
         buffer.subarray(0, 4).toString("ascii") === "OggS" ||
         buffer.subarray(0, 4).toString("ascii") === "fLaC" ||
+        buffer.subarray(0, 4).toString("ascii") === "ADIF" ||
         (startsWith(0x1a, 0x45, 0xdf, 0xa3) && buffer.includes(Buffer.from("webm"))) ||
-        (buffer.subarray(4, 8).toString("ascii") === "ftyp" &&
-          buffer.subarray(8, 12).toString("ascii").toLowerCase().startsWith("m4"))
+        buffer.subarray(4, 8).toString("ascii") === "ftyp"
       );
     case "video":
       return (
@@ -205,6 +215,16 @@ function hasMediaSignature(kind: "image" | "audio" | "video" | "pdf", buffer: Bu
         (startsWith(0x1a, 0x45, 0xdf, 0xa3) && buffer.includes(Buffer.from("webm")))
       );
   }
+}
+
+function hasZipSignature(buffer: Buffer): boolean {
+  return (
+    buffer.length >= 4 &&
+    buffer[0] === 0x50 &&
+    buffer[1] === 0x4b &&
+    buffer[2] === 0x03 &&
+    buffer[3] === 0x04
+  );
 }
 
 function unsupportedResult(
@@ -351,6 +371,28 @@ export async function readWorkspaceFile(request: WorkspaceFileReadRequest): Prom
   const media = MEDIA_TYPES.get(extension);
   const { handle, size, revision } = await openPreviewFile(requestedPath, realPath, request.revision);
   try {
+    if (extension === ".docx") {
+      if (size > DOCX_PREVIEW_MAX_BYTES)
+        return unsupportedResult(
+          requestedPath,
+          name,
+          size,
+          "DOCX preview supports files up to 20 MiB.",
+        );
+      const header = await readHandleBytes(handle, Math.min(size, 4));
+      if (!hasZipSignature(header))
+        return unsupportedResult(requestedPath, name, size, "File is not a valid DOCX archive.");
+      return {
+        path: requestedPath,
+        name,
+        size,
+        kind: "docx",
+        mimeType: DOCX_MIME_TYPE,
+        url: workspaceFileStreams.urlForFile(streamRoot, realPath),
+        revision,
+        readOnly: true,
+      };
+    }
     if (extension === ".xlsx") {
       if (size > SPREADSHEET_PREVIEW_MAX_BYTES)
         return unsupportedResult(
@@ -387,6 +429,7 @@ export async function readWorkspaceFile(request: WorkspaceFileReadRequest): Prom
         kind: media.kind,
         mimeType: media.mimeType,
         url: workspaceFileStreams.urlForFile(streamRoot, realPath),
+        revision,
       };
     }
     const offset = request.offset ?? 0;

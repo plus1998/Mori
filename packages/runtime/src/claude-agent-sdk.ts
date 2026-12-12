@@ -136,7 +136,7 @@ export type SdkQueryHandle = AsyncIterable<unknown> & {
   stopTask?: (taskId: string) => Promise<void>;
   setPermissionMode?: (
     mode: "dontAsk" | "default" | "acceptEdits" | "plan" | "bypassPermissions",
-  ) => Promise<void> | void;
+  ) => Promise<{ mode?: string } | undefined | void> | void;
   getContextUsage?: (opts?: { detail?: "summary" | "full" }) => Promise<Record<string, unknown>>;
 };
 
@@ -2374,6 +2374,7 @@ export function applyEcoSdkSettings(
     ...new Set([...existingDeny, ...sdkBuiltinSubagentDenyRules(options.allowedSdkBuiltinAgentKeys)]),
   ];
   const autoCompactWindow = resolveSdkAutoCompactWindow(options.autoCompactWindow);
+  queryOptions.settingsDelivery = "initialize";
   queryOptions.settings = {
     ...existing,
     disableWorkflows: true,
@@ -2891,11 +2892,14 @@ export function extractSdkRunFailure(payload: unknown): string | null {
   }
 
   if (terminalFailureReason) {
+    if (terminalFailureReason === "five_hour_line_reached") {
+      return `当前 5 小时使用额度已达上限（terminal_reason: ${terminalFailureReason}）。`;
+    }
     return `Agent run failed (terminal_reason: ${terminalFailureReason}).`;
   }
 
   if (typeof payload.startup_failure_reason === "string") {
-    return `Claude Code startup failed: ${payload.startup_failure_reason}.`;
+    return formatSdkStartupFailureReason(payload.startup_failure_reason);
   }
 
   if (isError) {
@@ -2925,6 +2929,21 @@ export function extractSdkRunIncompleteReason(payload: unknown): string | null {
   }
 
   return null;
+}
+
+export function formatSdkStartupFailureReason(reason: string): string {
+  switch (reason) {
+    case "resume_target_not_found":
+      return `无法恢复指定的 Claude 会话（${reason}）：目标会话记录不存在或已被清理，请新建会话继续。`;
+    case "consumer_terms_review_in_terminal":
+      return `Claude Code 需要确认消费者服务条款（${reason}）：请在终端运行 claude 完成条款确认后重试。`;
+    case "consumer_terms_accept_on_web":
+      return `Claude Code 需要确认消费者服务条款（${reason}）：请在网页端登录 Claude 账户同意条款后重试。`;
+    case "org_signin_ended":
+      return `Claude 组织登录状态已失效（${reason}）：请重新登录后重试。`;
+    default:
+      return `Claude Code startup failed: ${reason}.`;
+  }
 }
 
 /**
@@ -3066,6 +3085,7 @@ export interface SdkTodoUpdatedPayload {
   summary?: string;
   reason?: string;
   status?: "completed" | "failed" | "stopped";
+  duration_ms?: number;
   output_file?: string;
   ambient?: boolean;
   is_backgrounded?: boolean;
@@ -3175,6 +3195,9 @@ export function buildSdkTodoUpdatedPayload(message: Record<string, unknown>): Sd
     payload.status = message.status;
   }
   if (typeof message.reason === "string" && message.reason.trim()) payload.reason = message.reason;
+  if (typeof message.duration_ms === "number" && Number.isFinite(message.duration_ms)) {
+    payload.duration_ms = message.duration_ms;
+  }
   if (typeof message.output_file === "string" && message.output_file.trim()) {
     payload.output_file = message.output_file.trim();
   }
@@ -3474,6 +3497,10 @@ export function mapSdkMessageToEvents(
     const toolUseDescriptor = streamCtx?.toolUseById.get(toolUseId);
     const messageParentToolUseId =
       typeof message.parent_tool_use_id === "string" ? message.parent_tool_use_id : undefined;
+    const progressDescription =
+      typeof message.description === "string" && message.description.trim()
+        ? message.description.trim()
+        : undefined;
     return [
       createAttributedAgentEvent(
         {
@@ -3484,6 +3511,7 @@ export function mapSdkMessageToEvents(
           type: "tool.started",
           payload: {
             ...message,
+            ...(progressDescription && { description: progressDescription }),
             ...(toolUseDescriptor?.input && !isRecord(message.input) && { input: toolUseDescriptor.input }),
             ...(typeof message.subagent_type === "string" && { subagent_type: message.subagent_type }),
             ...(typeof message.agent_type === "string" && { agent_type: message.agent_type }),
@@ -3497,6 +3525,7 @@ export function mapSdkMessageToEvents(
 
   if (message.type === "result") {
     const uuidFields = readUserMessageUuidFields(message);
+  const aborted = message.aborted === true;
     const queuedTurnCount =
       typeof message.queued_turn_count === "number" && Number.isFinite(message.queued_turn_count)
         ? message.queued_turn_count
@@ -3917,6 +3946,7 @@ function mapAssistantMessageToEvents(
       ? message.request_id.trim()
       : undefined;
   const uuidFields = readUserMessageUuidFields(message);
+  const aborted = message.aborted === true;
 
   if (nestedMessage && isRecord(nestedMessage.usage)) {
     const assistantPayload: Record<string, unknown> = {
@@ -3987,6 +4017,7 @@ function mapAssistantMessageToEvents(
               text: block.text,
               streamFinalize: true,
               stream_block_key: streamBlockKey,
+              ...(aborted && { aborted: true }),
               ...(messageId && { messageId }),
               ...(sdkRequestId && { request_id: sdkRequestId }),
               ...uuidFields,
@@ -4030,6 +4061,7 @@ function mapAssistantMessageToEvents(
               text: block.thinking,
               streamFinalize: true,
               stream_block_key: streamBlockKey,
+              ...(aborted && { aborted: true }),
               ...(messageId && { messageId }),
               ...(sdkRequestId && { request_id: sdkRequestId }),
               ...uuidFields,
@@ -4634,7 +4666,11 @@ export function formatSdkPayloadMessage(payload: unknown): string | null {
       typeof payload.elapsed_time_seconds === "number"
         ? ` (${payload.elapsed_time_seconds.toFixed(1)}s)`
         : "";
-    return `Tool: ${payload.tool_name}${seconds}`;
+    const progressDetail =
+      typeof payload.description === "string" && payload.description.trim()
+        ? ` · ${payload.description.trim()}`
+        : "";
+    return `Tool: ${payload.tool_name}${progressDetail}${seconds}`;
   }
 
   if (payload.type === "tool_result" && typeof payload.tool_name === "string") {

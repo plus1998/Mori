@@ -1,0 +1,410 @@
+.work-portrait {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  border-radius: 50%;
+  color: white;
+  font-weight: 600;
+  line-height: 1;
+}
+.work-create {
+  --mori-soft: color-mix(in srgb, var(--text-primary) 5%, transparent);
+  width: min(620px, 94vw);
+  max-width: 94vw;
+  padding: 0;
+  color: var(--text-primary);
+  background: var(--bg-main);
+  border: 1px solid var(--border-subtle);
+  border-radius: 18px;
+  box-shadow: 0 20px 65px #0003;
+  font: 13px var(--font-sans);
+  -webkit-app-region: no-drag;
+}
+.work-create::backdrop {
+  background: rgba(16, 23, 35, 0.35);
+  backdrop-filter: blur(4px);
+}
+.work-create form {
+  display: flex;
+  flex-direction: column;
+  max-height: 88vh;
+}
+.work-create :is(header, footer),
+.work-create-presets,
+.work-create-identity {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.work-create :is(header, footer) {
+  padding: 16px 24px;
+  justify-content: flex-end;
+}
+.work-create header {
+  border-bottom: 1px solid var(--border-subtle);
+}
+.work-create footer {
+  border-top: 1px solid var(--border-subtle);
+}
+.work-create h2 {
+  margin: 0 auto 0 0;
+  font-size: 17px;
+  font-weight: 600;
+}
+.work-create-body {
+  display: grid;
+  gap: 16px;
+  overflow: auto;
+  padding: 20px 24px;
+  min-height: 0;
+}
+.work-create-body label {
+  display: grid;
+  gap: 7px;
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+}
+.work-create-body :is(input, textarea) {
+  width: 100%;
+  box-sizing: border-box;
+}
+.work-create-body textarea {
+  line-height: 1.6;
+  resize: vertical;
+}
+.work-create-body summary {
+  cursor: pointer;
+  width: max-content;
+  color: var(--text-secondary);
+}
+.work-create-body details[open] summary {
+  margin-bottom: 12px;
+}
+.work-create-presets {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.work-create-body small,
+.work-create-presets span {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.work-create-presets button,
+.work-create header button,
+.feishu-rooms button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  border: 0;
+  padding: 6px;
+  font: inherit;
+  border-radius: 8px;
+}
+.work-create-presets button {
+  background: var(--mori-soft);
+  font-size: 12px;
+  padding: 5px 9px;
+}
+.work-create-presets button:hover,
+.work-create header button:hover,
+.feishu-rooms button:hover {
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
+}
+.work-create [role="alert"],
+.feishu-rooms [role="alert"] {
+  color: var(--danger);
+}
+.feishu-rooms {
+  --room-ink: light-dark(#135e4c, #83dbc0);
+  --room-accent: color-mix(in srgb, #33a688 12%, transparent);
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  container-type: inline-size;
+  border-top: 1px solid var(--border-subtle);
+  font-size: 13px;
+}
+.feishu-rooms :is(aside, section) {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.feishu-rooms aside {
+  width: clamp(222px, 30%, 320px);
+  border-right: 1px solid var(--border-subtle);
+}
+.feishu-rooms section {
+  flex: 1;
+}
+.feishu-rooms :is(header, footer, label, nav, .room-response) {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.feishu-rooms :is(aside, section) > header {
+  padding: 11px 15px;
+  min-height: 48px;
+  box-sizing: border-box;
+}
+.feishu-rooms aside > header button:first-of-type,
+.feishu-rooms section > header button:last-child {
+  margin-left: auto;
+}
+.feishu-rooms :is(small, time, footer, .room-date, .room-quote, .room-empty p) {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.feishu-rooms aside > label {
+  margin: 0 12px 12px;
+  border-radius: 8px;
+  background: var(--mori-soft);
+  padding: 8px 10px;
+  color: var(--text-muted);
+}
+.feishu-rooms label input {
+  flex: 1;
+  min-width: 0;
+  background: none;
+  border: none;
+  outline: none;
+  width: 100%;
+}
+.feishu-rooms label:focus-within {
+  outline: 1px solid var(--text-muted);
+}
+.room-list,
+.room-timeline {
+  overflow: auto;
+  flex: 1;
+  min-height: 0;
+  overscroll-behavior: contain;
+}
+.room-list {
+  padding: 0 8px;
+}
+.room-list button {
+  display: flex;
+  gap: 10px;
+  text-align: left;
+  width: 100%;
+  padding: 11px 9px;
+  margin-bottom: 3px;
+  position: relative;
+}
+.room-list button > span:nth-child(2) {
+  flex: 1;
+  min-width: 0;
+}
+.room-list button > .work-portrait {
+  border-radius: 11px;
+}
+.room-list :is(strong, small),
+.feishu-rooms section > header strong {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.room-list strong {
+  padding-right: 44px;
+  margin-bottom: 5px;
+}
+.room-list time {
+  position: absolute;
+  right: 9px;
+  top: 11px;
+  font-size: 11px;
+}
+.feishu-rooms footer {
+  padding: 12px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: 11px;
+}
+.feishu-rooms footer span {
+  height: 7px;
+  width: 7px;
+  border-radius: 50%;
+  background: var(--text-muted);
+}
+.feishu-rooms footer .online {
+  background: #27a57c;
+}
+.feishu-rooms section > header {
+  padding-inline: 22px;
+  font-size: 15px;
+}
+.feishu-rooms section > header button {
+  flex: none;
+  font-size: 12px;
+}
+.feishu-rooms nav {
+  overflow: auto;
+  flex: none;
+  padding: 0 18px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.feishu-rooms nav button {
+  white-space: nowrap;
+  font-size: 12px;
+  min-height: 30px;
+  padding: 5px 10px;
+  border-radius: 18px;
+}
+.feishu-rooms button:is([aria-current="page"], [aria-pressed="true"]) {
+  background: var(--room-accent);
+  color: var(--room-ink);
+}
+.room-timeline {
+  padding: 12px clamp(14px, 3cqw, 36px) 24px;
+}
+.room-timeline article {
+  display: flex;
+  gap: 11px;
+  align-items: start;
+  margin: 0 auto 22px;
+  max-width: 820px;
+  overflow-wrap: anywhere;
+}
+.room-timeline article > div {
+  min-width: 0;
+  max-width: calc(100% - 46px);
+}
+.room-timeline article header,
+.room-response {
+  flex-wrap: wrap;
+  font-size: 12px;
+  min-height: 20px;
+}
+.room-timeline b {
+  font-size: 12px;
+  font-weight: 500;
+  border-radius: 5px;
+  color: var(--room-ink);
+  background: var(--room-accent);
+  padding: 2px 6px;
+}
+.room-timeline time,
+.room-timeline article small {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.room-date,
+.room-timeline > p,
+.room-list p {
+  text-align: center;
+  color: var(--text-muted);
+  margin: 10px 0 18px;
+  font-size: 12px;
+}
+.room-bubble {
+  margin-top: 5px;
+  border-radius: 3px 13px 13px 13px;
+  padding: 10px 14px;
+  background: var(--mori-soft);
+  white-space: pre-wrap;
+  line-height: 1.65;
+  user-select: text;
+  width: fit-content;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.is-agent .room-bubble {
+  background: var(--room-accent);
+}
+.feishu-rooms .room-quote {
+  color: var(--text-secondary);
+  border-left: 2px solid var(--text-muted);
+  padding-left: 9px;
+  margin-block: 7px;
+}
+.room-response {
+  margin-top: 5px;
+  color: var(--text-secondary);
+}
+.room-response[data-handoff="yes"] {
+  border-left: 2px solid var(--room-ink);
+  padding-left: 8px;
+  margin-top: 9px;
+}
+.room-response [data-state="operating"] {
+  color: var(--room-ink);
+  font-weight: 600;
+}
+.feishu-rooms aside > [role="alert"] {
+  overflow-wrap: anywhere;
+  padding: 0 12px;
+}
+.feishu-rooms section > header small {
+  flex: none;
+  font-size: 11px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  padding: 1px 5px;
+}
+.feishu-rooms footer span:not(.online) {
+  background: #d39443;
+}
+.feishu-rooms nav button[aria-pressed="false"] {
+  box-shadow: inset 0 0 0 1px var(--border-subtle);
+}
+.room-list button small {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+.room-response [data-state="failed"] {
+  color: var(--danger);
+}
+.room-empty {
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  text-align: center;
+  gap: 10px;
+}
+.room-empty p {
+  max-width: 320px;
+  line-height: 1.7;
+  margin: 0;
+}
+.room-empty button {
+  color: var(--room-ink);
+  background: var(--room-accent);
+}
+.feishu-rooms .room-back {
+  display: none;
+}
+@container (max-width: 550px) {
+  .feishu-rooms aside {
+    width: 100%;
+    border: 0;
+  }
+  .feishu-rooms:not(.is-focused) section,
+  .feishu-rooms.is-focused aside {
+    display: none;
+  }
+  .feishu-rooms .room-back {
+    display: flex;
+  }
+}
+
+.feishu-rooms .room-owner {
+  display: inline-flex;
+  vertical-align: -2px;
+  margin-right: 3px;
+  color: light-dark(#996208, #f1c263);
+}
+.feishu-rooms .room-owner svg {
+  fill: color-mix(in srgb, currentColor 22%, transparent);
+}

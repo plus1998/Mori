@@ -41,6 +41,7 @@ export class DesktopUpdateService {
   private manifest: DesktopReleaseManifest | undefined;
   private state: DesktopUpdateState;
   private started = false;
+  private downloadingUpdate = false;
   private checkPromise: Promise<DesktopUpdateState> | undefined;
   private startupTimer: ReturnType<typeof setTimeout> | undefined;
   private periodicTimer: ReturnType<typeof setInterval> | undefined;
@@ -139,7 +140,7 @@ export class DesktopUpdateService {
       .catch((error: unknown) => {
         this.setState({
           phase: "error",
-          reason: "download-failed",
+          reason: this.resolveErrorReason(),
           error: formatDesktopUpdateError(error),
         });
         return this.state;
@@ -154,13 +155,14 @@ export class DesktopUpdateService {
     if (this.state.capability !== "auto" || this.state.phase !== "available") {
       return this.state;
     }
-    // The feed may have advanced since the update was offered. Refresh the
-    // updater's cached metadata before downloading, and never use it after a failed check.
-    await this.checkForUpdates();
-    if (this.state.phase !== "available") {
-      return this.state;
-    }
+    this.downloadingUpdate = true;
     try {
+      // The feed may have advanced since the update was offered. Refresh the
+      // updater's cached metadata before downloading, and never use it after a failed check.
+      await this.checkForUpdates();
+      if (this.state.phase !== "available") {
+        return this.state;
+      }
       this.setState({
         phase: "downloading",
         progress: { percent: 0, transferred: 0, total: 0, bytesPerSecond: 0 },
@@ -176,6 +178,8 @@ export class DesktopUpdateService {
         error: formatDesktopUpdateError(error),
       });
       return this.state;
+    } finally {
+      this.downloadingUpdate = false;
     }
   }
 
@@ -324,10 +328,24 @@ export class DesktopUpdateService {
       }
       this.setState({
         phase: "error",
-        reason: "download-failed",
+        reason: this.resolveErrorReason(),
         error: formatDesktopUpdateError(error),
       });
     });
+  }
+
+  private resolveErrorReason(): "check-failed" | "download-failed" {
+    if (
+      this.downloadingUpdate ||
+      this.state.phase === "downloading" ||
+      this.state.phase === "preparing" ||
+      this.state.phase === "downloaded" ||
+      this.state.phase === "installing" ||
+      (this.state.phase === "error" && this.state.reason === "download-failed")
+    ) {
+      return "download-failed";
+    }
+    return "check-failed";
   }
 
   private async applyOutboundProxy(): Promise<void> {

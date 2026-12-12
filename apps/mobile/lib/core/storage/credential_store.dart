@@ -1,3 +1,7 @@
+import 'dart:convert';
+import 'dart:math';
+import 'package:crypto/crypto.dart';
+import '../network/tailscale_transport.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -163,6 +167,103 @@ class CredentialStore {
   static const _bindingIdKey = 'binding_id';
 
   final FlutterSecureStorage _secure;
+
+  static const _directKey = 'mori.direct.v1';
+
+  static const _phoneKey = 'mori.direct.installation';
+  Future<String>? _loadingPhone;
+
+  Future<String> _phoneSecret() async {
+    final saved = await _secure.read(key: _phoneKey);
+    if (saved != null) return saved;
+    final random = Random.secure();
+    final key = base64Encode(List.generate(32, (_) => random.nextInt(256)));
+    await _secure.write(key: _phoneKey, value: key);
+    return key;
+  }
+
+  // The desktop sees a different pseudonymous identifier for each certificate.
+  Future<String> phoneIdentity(String pin) async {
+    final loading = _loadingPhone ??= _phoneSecret();
+    try {
+      final key = base64Decode(await loading);
+      return Hmac(sha256, key).convert(utf8.encode(pin)).toString();
+    } finally {
+      if (identical(_loadingPhone, loading)) _loadingPhone = null;
+    }
+  }
+
+  String _linkKey(AppCredentials account) =>
+      'mori.links.${sha256.convert(utf8.encode(jsonEncode([account.supabaseUrl, account.userId])))}';
+
+  Future<Map<String, String>> desktopLinks(AppCredentials account) async {
+    if (account.userId == null || account.supabaseUrl.isEmpty) return {};
+    final raw = await _secure.read(key: _linkKey(account));
+    if (raw == null) return {};
+    return Map<String, String>.from(jsonDecode(raw) as Map);
+  }
+
+  Future<void> recordDesktopLink(
+    AppCredentials account,
+    String desktop,
+    String? link,
+  ) async {
+    if (account.userId == null || account.supabaseUrl.isEmpty) return;
+    final links = await desktopLinks(account);
+    if (links[desktop] == link) return;
+    links.remove(desktop);
+    if (link != null) {
+      if (!RegExp(r'^[a-f0-9]{64}$').hasMatch(link)) {
+        throw const FormatException('Invalid desktop link');
+      }
+      links.removeWhere((_, v) => v == link);
+      links[desktop] = link;
+    }
+    await _secure.write(key: _linkKey(account), value: jsonEncode(links));
+  }
+
+  Future<List<TailscaleTarget>> directPairings() async {
+    final raw = await _secure.read(key: _directKey);
+    if (raw == null) return const [];
+    return (jsonDecode(raw) as List)
+        .map((v) => TailscaleTarget.fromStorage(v as Map<String, dynamic>))
+        .toList();
+  }
+
+  Future<void> saveDirectPairing(TailscaleTarget target) async {
+    final targets = await directPairings();
+    await _secure.write(
+      key: _directKey,
+      value: jsonEncode([
+        target.toStorage(),
+        for (final other in targets)
+          if (other.desktopId != target.desktopId) other.toStorage(),
+      ]),
+    );
+  }
+
+  Future<void> forgetDirect(String id) async {
+    final targets = await directPairings();
+    await _secure.write(
+      key: _directKey,
+      value: jsonEncode([
+        for (final other in targets)
+          if (other.desktopId != id) other.toStorage(),
+      ]),
+    );
+    final prefs = await SharedPreferences.getInstance();
+    if (prefs.getString(lastDirectKey) == id) await prefs.remove(lastDirectKey);
+  }
+
+  static const lastDirectKey = 'mori.direct.selected';
+
+  Future<void> selectLastDirect(String? id) async {
+    final prefs = await SharedPreferences.getInstance();
+    final ok = id == null
+        ? await prefs.remove(lastDirectKey)
+        : await prefs.setString(lastDirectKey, id);
+    if (!ok) throw StateError('Could not save desktop selection');
+  }
 
   Future<AppCredentials> load() async {
     final prefs = await SharedPreferences.getInstance();

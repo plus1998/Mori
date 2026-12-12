@@ -2284,6 +2284,7 @@ export function createCodexRuntimeDriver(
       codexThreadId: string;
       turnId?: string;
     }) => void | Promise<void>;
+    injectHistory?: import("@eco/runtime/codex-app-server-driver").CodexInjectHistoryOptions;
   },
 ): CodexAppServerDriver {
   const runtimeDeps = requireDeps();
@@ -2360,6 +2361,7 @@ export function createCodexRuntimeDriver(
     ...(enableMidTurn && options?.onTurnBound ? { onTurnBound: options.onTurnBound } : {}),
     ...(enableMidTurn && options?.onTurnClosing ? { onTurnClosing: options.onTurnClosing } : {}),
     ...(enableMidTurn && options?.onTurnClosed ? { onTurnClosed: options.onTurnClosed } : {}),
+    ...(options?.injectHistory ? { injectHistory: options.injectHistory } : {}),
   };
   const release = retainCodexRuntimeClient(client);
   const driver = new CodexAppServerDriver(driverOptions);

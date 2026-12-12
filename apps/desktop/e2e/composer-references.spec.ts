@@ -42,8 +42,10 @@ test("consecutive web mentions render both chips and preserve their tokens in th
   const editor = page.getByRole("textbox");
   await editor.fill("@网页");
   await page.getByRole("option", { name: /第一个网页/ }).click();
+  await expect(page.getByRole("listbox")).toHaveCount(0);
   await editor.pressSequentially("@网页");
   await page.getByRole("option", { name: /第二个网页/ }).click();
+  await expect(page.getByRole("listbox")).toHaveCount(0);
   await expect(editor.locator("[data-reference-token]")).toHaveCount(2);
   await expect(editor).not.toContainText("@web{");
   await expect(page.getByTestId("draft-value")).toHaveText(`${first} ${second} `);
@@ -51,6 +53,34 @@ test("consecutive web mentions render both chips and preserve their tokens in th
   await expect(page.getByTestId("message-preview")).not.toContainText("@web{");
   await editor.pressSequentially("继续检查");
   await expect(page.getByTestId("draft-value")).toHaveText(`${first} ${second} 继续检查`);
+});
+
+test("selecting a bare @ SSH mention closes the menu and preserves both chips on consecutive picks", async ({
+  page,
+}) => {
+  const firstSsh = composerReferenceToken({
+    kind: "ssh",
+    id: "ssh-1",
+    label: "企微管理系统",
+    detail: "root@8.138.129.96",
+  });
+  const secondSsh = composerReferenceToken({
+    kind: "ssh",
+    id: "ssh-2",
+    label: "活动系统",
+    detail: "root@8.138.129.97",
+  });
+  const editor = page.getByRole("textbox");
+  await editor.fill("@");
+  await page.getByRole("option", { name: /企微管理系统/ }).click();
+  await expect(page.getByRole("listbox")).toHaveCount(0);
+  await expect(editor.locator("[data-reference-token]")).toHaveCount(1);
+  await editor.pressSequentially("@");
+  await page.getByRole("option", { name: /活动系统/ }).click();
+  await expect(page.getByRole("listbox")).toHaveCount(0);
+  await expect(editor.locator("[data-reference-token]")).toHaveCount(2);
+  await expect(editor).not.toContainText("ssh{");
+  await expect(page.getByTestId("draft-value")).toHaveText(`${firstSsh} ${secondSsh} `);
 });
 
 test("controlled updates upgrade a second raw reference even when the first chip already exists", async ({

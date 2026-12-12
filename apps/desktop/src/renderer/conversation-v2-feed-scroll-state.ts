@@ -98,7 +98,8 @@ export function boundTimelineFeedState(
       [...state.details]
         .filter(
           ([, detail]) =>
-            (detail.type.startsWith("context.compaction.") &&
+            ((detail.type.startsWith("context.compaction.") ||
+              detail.type.startsWith("context.handoff.")) &&
               !!first &&
               detail.createdSeq >= first.seq &&
               (!(state.feedWindow?.hasNewer || keepNewer) || detail.createdSeq <= last!.seq)) ||

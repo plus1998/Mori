@@ -1,7 +1,7 @@
 import { shortcutMatches } from "./keyboard-shortcuts";
 import type { Extension } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
-import { Check, Eye, Pencil, TriangleAlert } from "lucide-react";
+import { AudioLines, Check, Eye, Pencil, TriangleAlert } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { WorkspaceFileReadResult } from "../shared/ipc";
@@ -14,6 +14,7 @@ import { clampTargetColumn, clampTargetLine, languageForFile } from "./workspace
 export type WorkspaceFile = WorkspaceFileReadResult;
 const LazyPdfPreview = lazy(() => import("./WorkspacePdfPreview"));
 const LazySpreadsheetPreview = lazy(() => import("./WorkspaceSpreadsheetPreview"));
+const LazyDocxPreview = lazy(() => import("./WorkspaceDocxPreview"));
 
 export interface WorkspaceFilePreviewTarget {
   line?: number;
@@ -249,13 +250,15 @@ function WorkspaceMediaPreview({ file }: { file: WorkspaceFile }) {
     return <div className="workspace-file-browser__message">{t("fileBrowser.mediaMissing")}</div>;
   }
   const isImage = file.kind === "image";
+  const mediaKey = `${src}:${file.revision ?? ""}`;
   return (
     <div
-      className="workspace-file-browser__media-wrap"
+      className={`workspace-file-browser__media-wrap${file.kind === "audio" ? " workspace-file-browser__media-wrap--audio" : ""}`}
       {...(isImage ? { onContextMenu: copyMenu.openMenu } : {})}
     >
       {isImage ? (
         <img
+          key={mediaKey}
           className="workspace-file-browser__media"
           src={src}
           alt={file.name}
@@ -263,17 +266,22 @@ function WorkspaceMediaPreview({ file }: { file: WorkspaceFile }) {
         />
       ) : null}
       {file.kind === "audio" ? (
-        <audio
-          className="workspace-file-browser__audio"
-          src={src}
-          controls
-          preload="metadata"
-          aria-label={file.name}
-          onError={() => setFailedSource(src)}
-        />
+        <>
+          <AudioLines size={42} className="workspace-file-browser__audio-icon" aria-hidden />
+          <audio
+            key={mediaKey}
+            className="workspace-file-browser__audio"
+            src={src}
+            controls
+            preload="metadata"
+            aria-label={file.name}
+            onError={() => setFailedSource(src)}
+          />
+        </>
       ) : null}
       {file.kind === "video" ? (
         <video
+          key={mediaKey}
           className="workspace-file-browser__media"
           src={src}
           controls
@@ -451,6 +459,22 @@ export function WorkspaceFilePreview({
     }
   }
 
+  if (file.kind === "docx") {
+    return file.url ? (
+      <Suspense
+        fallback={<div className="workspace-file-browser__message">{t("fileBrowser.loadingPreview")}</div>}
+      >
+        <LazyDocxPreview
+          key={`${file.url}:${file.revision ?? ""}:${target?.requestId ?? 0}`}
+          url={file.url}
+          size={file.size}
+          name={file.name}
+        />
+      </Suspense>
+    ) : (
+      <div className="workspace-file-browser__message">{t("fileBrowser.readFailed")}</div>
+    );
+  }
   if (file.kind === "spreadsheet") {
     return file.url ? (
       <Suspense

@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:eco_mobile/app.dart';
+import 'package:eco_mobile/core/network/eco_center_client.dart';
+import 'package:eco_mobile/core/network/tailscale_transport.dart';
 import 'package:eco_mobile/core/providers/app_providers.dart';
 import 'package:eco_mobile/core/providers/app_session.dart';
 import 'package:eco_mobile/core/providers/desktop_auto_connect_provider.dart';
@@ -28,6 +30,17 @@ const _credentials = AppCredentials(
 );
 
 const _enabled = DesktopAutoConnectPreference(enabled: true);
+
+class _DirectLaunchClient extends EcoCenterClient {
+  _DirectLaunchClient() : super(store: CredentialStore());
+
+  int attempts = 0;
+
+  @override
+  Future<void> connect() async {
+    attempts++;
+  }
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -185,6 +198,66 @@ void main() {
       expect(await redirect('/'), '/connect');
       // Changing the setting does not interrupt the current page.
       expect(await redirect('/threads/thr_new'), isNull);
+    },
+  );
+
+  testWidgets(
+    'direct launch reads local pairings while cloud auth is pending',
+    (tester) async {
+      final cloud = Completer<AppCredentials>();
+      final session = Completer<void>();
+      final client = _DirectLaunchClient();
+    addTearDown(() => unawaited(client.dispose()));
+      final target = TailscaleTarget.fromStorage({
+        'host': '100.64.0.3',
+        'port': 32001,
+        'pin': 'a' * 64,
+        'credential': 'b' * 64,
+        'name': 'Laptop',
+      });
+      final container = ProviderContainer(
+        overrides: [
+          ecoCenterClientProvider.overrideWithValue(client),
+          credentialsProvider.overrideWith((ref) => cloud.future),
+          appSessionProvider.overrideWith((ref) => session.future),
+          setupOverviewProvider.overrideWithValue(
+          SetupOverview(
+            steps: _overview.steps,
+              readyForThreads: false,
+              direct: true,
+              isBootstrapping: true,
+            ),
+          ),
+          desktopAutoConnectBootstrapProvider.overrideWithValue(
+            DesktopAutoConnectPreference(
+              enabled: true,
+              directId: target.desktopId,
+            ),
+          ),
+          directPairingsProvider.overrideWith((ref) async => [target]),
+          desktopRpcProvider.overrideWithValue(null),
+          displayProjectsProvider.overrideWithValue(const AsyncLoading()),
+        ],
+      );
+      addTearDown(container.dispose);
+      final router = container.read(appRouterProvider);
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp.router(
+            routerConfig: router,
+            locale: const Locale('en'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(router.routeInformationProvider.value.uri.path, '/threads');
+      expect(container.read(directLaunchConsumedProvider), isTrue);
+      expect(client.directDesktopId, target.desktopId);
+      expect(client.attempts, 1);
+    await tester.pump(const Duration(milliseconds: 500));
     },
   );
 

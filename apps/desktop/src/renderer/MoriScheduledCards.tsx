@@ -1,3 +1,4 @@
+import { moriOperatorUiText } from "./mori-ui-copy";
 import { Clock3, Pencil, RefreshCw, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -11,7 +12,9 @@ export function MoriScheduledCards({
   schedules,
   occurrences,
   onChanged,
+  onOpenSession,
 }: {
+  onOpenSession?: (id: string) => void;
   schedules: ScheduleDefinition[];
   occurrences: ScheduleOccurrence[];
   onChanged(): Promise<void>;
@@ -50,7 +53,7 @@ export function MoriScheduledCards({
       {error && <p role="alert">{error}</p>}
       {[...records.values()]
         .sort((a, b) => b.definition.createdAt.localeCompare(a.definition.createdAt))
-        .slice(0, 8)
+        .slice(0, onOpenSession ? records.size : 8)
         .map(({ definition, occurrence }) => {
           const live = schedules.some((item) => item.id === definition.id);
           const notification = occurrence?.assistant?.notification;
@@ -95,7 +98,13 @@ export function MoriScheduledCards({
               </time>
               <small>
                 {t("moriUi.moriScheduledCards.notification")}
-                {definition.notification?.channel === "wechat" ? "微信" : "桌面"}
+                {definition.notification?.channel === "feishu"
+                  ? definition.notification.feishu?.chatName
+                    ? `飞书 · ${definition.notification.feishu.chatName}`
+                    : "飞书"
+                  : definition.notification?.channel === "wechat"
+                    ? "微信"
+                    : "桌面"}
                 {notification
                   ? ` · ${{ sending: "正在发送", sent: "已发送", failed: "发送失败", unknown: "送达状态不确定" }[notification.status]}`
                   : ""}
@@ -134,6 +143,11 @@ export function MoriScheduledCards({
                   >
                     <Trash2 strokeWidth={ICON_STROKE} aria-hidden size={ICON_SIZE.sm} />
                     {t("moriUi.moriScheduledCards.cancel")}
+                  </SettingsButton>
+                )}
+                {onOpenSession && definition.threadId && (
+                  <SettingsButton variant="ghost" type="button" onClick={() => onOpenSession(definition.threadId!)}>
+                    {moriOperatorUiText("来源对话")}
                   </SettingsButton>
                 )}
                 {targetId && (

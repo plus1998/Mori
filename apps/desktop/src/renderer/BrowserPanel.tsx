@@ -24,7 +24,11 @@ import {
 } from "lucide-react";
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { MORI_BROWSER_SCOPE_ID, type BrowserViewState, resolveBrowserNavigateTarget } from "../shared/browser";
+import {
+  isMoriBrowserScopeId,
+  type BrowserViewState,
+  resolveBrowserNavigateTarget,
+} from "../shared/browser";
 import { BrowserViewportControls } from "./BrowserViewportControls";
 import { BrowserDownloadsPanel } from "./BrowserDownloadsPanel";
 import { BrowserPanelOverlay } from "./BrowserPanelOverlay";
@@ -38,6 +42,7 @@ import { showBrowserScreenshot } from "./browser-screenshot-events";
 import { BrowserToolbarMenu, type BrowserToolbarMenuItem } from "./BrowserToolbarMenu";
 
 import "./browser-window.css";
+import "./subagent-task-drawer-home.css";
 
 const ICON_SIZE = 15;
 
@@ -99,8 +104,12 @@ export function BrowserPanel({ active, visible = active, browserId, onOpenTool, 
   const canGoBack = instance?.canGoBack ?? false;
   const canGoForward = instance?.canGoForward ?? false;
   const isLoading = instance?.isLoading ?? false;
-  const isMoriBrowser = instance?.threadId === MORI_BROWSER_SCOPE_ID;
-  const moriBusy = isMoriBrowser && state?.moriBrowserActive;
+  const isMoriBrowser = isMoriBrowserScopeId(instance?.threadId ?? "");
+  const moriBusy =
+    isMoriBrowser &&
+    (state?.activeMoriBrowserScopeIds
+      ? state.activeMoriBrowserScopeIds.includes(instance?.threadId ?? "")
+      : Boolean(state?.moriBrowserActive));
   const showToolHome = instance !== undefined && !isLoading && displayUrl === "about:blank";
 
   useEffect(() => {
@@ -420,7 +429,7 @@ export function BrowserPanel({ active, visible = active, browserId, onOpenTool, 
         </div>
       ) : null}
       <div className="browser-panel-content">
-        {showToolHome && !hideProjectTools && !isMoriBrowser ? (
+        {showToolHome && !standalone && !hideProjectTools && !isMoriBrowser ? (
           <section
             className="task-panel-home-actions browser-panel-tool-home"
             aria-labelledby={toolHomeTitleId}

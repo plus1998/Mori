@@ -18,7 +18,7 @@ export function resolveFeedPaceTargetKey(sections: readonly ThreadRunTurnFeedSec
       }
       continue;
     }
-    if (section.kind === "active-tail") {
+    if (section.kind === "active-tail" || section.kind === "pending-handoff") {
       continue;
     }
     for (const entry of section.processEntries) {

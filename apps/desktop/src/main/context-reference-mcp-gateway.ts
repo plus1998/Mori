@@ -134,13 +134,140 @@ export const contextReferenceTools = [
     ["browserId", "action"],
     false,
   ),
+  tool(
+    "operator_report_progress",
+    "Report a structured milestone or progress update from a dispatched work Agent to the active IM status card (Feishu/IM). Fails explicitly if this conversation is not bound to an active IM dispatch job.",
+    {
+      summary: { type: "string", minLength: 1, maxLength: 2000 },
+      stage: { type: "string", minLength: 1, maxLength: 120 },
+      percent: { type: "integer", minimum: 0, maximum: 100 },
+    },
+    ["summary"],
+    false,
+  ),
+  tool(
+    "operator_ask_owner",
+    "Escalate a concrete question or decision request from a work Agent directly to the Owner's connected IM channel (Feishu/WeChat). Use only when genuinely blocked on a decision or missing requirement.",
+    {
+      question: { type: "string", minLength: 1, maxLength: 4000 },
+      options: { type: "array", maxItems: 6, items: string },
+      urgency: { type: "string", enum: ["normal", "high"] },
+    },
+    ["question"],
+    false,
+  ),
+  tool(
+    "operator_deliver",
+    "Submit structured delivery results from a dispatched work Agent back to Mori Operator: technical summary (for Owner), optional external reply suggestion, artifact paths, memoryProposals (ordinary project lessons auto-archive; sensitive identity/permission/approval rule proposals require Owner approval), and docWriteProposals.",
+    {
+      technicalSummary: { type: "string", minLength: 1, maxLength: 6000 },
+      externalReplySuggestion: { type: "string", maxLength: 3000 },
+      artifactPaths: { type: "array", maxItems: 20, items: string },
+      memoryProposals: {
+        type: "array",
+        maxItems: 10,
+        items: {
+          type: "object",
+          additionalProperties: false,
+          required: ["layer", "title", "content"],
+          properties: {
+            layer: { type: "string", enum: ["people", "projects", "owner_facts", "episodic"] },
+            visibilityScope: {
+              type: "string",
+              enum: ["owner_only", "project_shared", "external_safe"],
+            },
+            title: { type: "string", minLength: 1, maxLength: 100 },
+            content: { type: "string", minLength: 1, maxLength: 1200 },
+            importance: { type: "integer", minimum: 1, maximum: 5 },
+            pinned: { type: "boolean" },
+            reason: { type: "string", maxLength: 400 },
+          },
+        },
+      },
+      docWriteProposals: {
+        type: "array",
+        maxItems: 10,
+        items: {
+          type: "object",
+          additionalProperties: false,
+          required: ["title", "summary"],
+          properties: {
+            title: { type: "string", minLength: 1, maxLength: 200 },
+            summary: { type: "string", minLength: 1, maxLength: 1000 },
+            targetDocId: { type: "string" },
+            localMarkdownPath: { type: "string" },
+          },
+        },
+      },
+    },
+    ["technicalSummary"],
+    false,
+  ),
+  tool(
+    "doc_list_catalog",
+    "Search or list locally organized knowledge documents (ingested from Feishu/docs into local Markdown + SQLite FTS5). Strictly local-only with zero remote API calls, filtered by the thread's visibility permissions.",
+    {
+      query: { type: "string", maxLength: 500 },
+      limit: { type: "integer", minimum: 1, maximum: 30 },
+    },
+    [],
+    true,
+  ),
+  tool(
+    "doc_read",
+    "Read a locally organized knowledge document's lossless Markdown content by docId with pagination. Strictly local-only (never calls remote Feishu APIs) and enforces visibilityScope permission boundaries.",
+    {
+      docId: string,
+      offset: { type: "integer", minimum: 0 },
+      limit: { type: "integer", minimum: 1, maximum: 16000 },
+    },
+    ["docId"],
+    true,
+  ),
+  tool(
+    "doc_write",
+    "Create a new Feishu cloud docx or update (replace/append) an existing Feishu document from Markdown with revision_id optimistic lock. Enforces writePolicy: read_only docs are rejected; owner_confirm docs send an interactive confirmation card to the Owner before overwriting; auto_draft writes immediately and syncs the local knowledge library.",
+    {
+      mode: { type: "string", enum: ["create", "replace", "append"] },
+      title: { type: "string", maxLength: 200 },
+      markdownContent: { type: "string", minLength: 1, maxLength: 100000 },
+      docId: { type: "string", maxLength: 120 },
+      targetUrl: { type: "string", maxLength: 1000 },
+      folderToken: { type: "string", maxLength: 200 },
+      expectedRevisionId: { type: "integer", minimum: 1 },
+      purpose: { type: "string", maxLength: 400 },
+      visibilityScope: { type: "string", enum: ["owner_only", "project_shared", "external_safe"] },
+    },
+    ["mode", "markdownContent"],
+    false,
+  ),
 ];
+
+const OPERATOR_BRIDGE_TOOL_NAMES = new Set([
+  "operator_report_progress",
+  "operator_ask_owner",
+  "operator_deliver",
+  "doc_list_catalog",
+  "doc_read",
+  "doc_write",
+]);
+
+export type OperatorContextBridgeHandler = (input: {
+  threadId: string;
+  name: string;
+  args: Record<string, unknown>;
+}) => Promise<unknown>;
+
 export class ContextReferenceMcpGateway {
   private readonly auth = new BrowserMcpAuthRegistry();
   private readonly secret = createBrowserMcpControlSecret();
   private server: http.Server | undefined;
   private starting: Promise<void> | undefined;
+  private operatorBridge: OperatorContextBridgeHandler | undefined;
   constructor(private readonly service: ComposerReferenceService, private readonly multiAgents?: MultiAgentsService) {}
+  setOperatorBridge(handler: OperatorContextBridgeHandler | undefined): void {
+    this.operatorBridge = handler;
+  }
   async resolveInjection(threadId: string) {
     this.starting ??= this.start();
     await this.starting;
@@ -190,6 +317,11 @@ export class ContextReferenceMcpGateway {
               if (name.startsWith("multi_agents_")) {
                 if (!this.multiAgents) throw new Error("Multi-Agents 尚未初始化。");
                 const result = await this.multiAgents.tool(threadId, name, args);
+                return { content: [{ type: "text", text: JSON.stringify(result) }] };
+              }
+              if (OPERATOR_BRIDGE_TOOL_NAMES.has(name)) {
+                if (!this.operatorBridge) throw new Error("IM 接线员双向桥接尚未初始化。");
+                const result = await this.operatorBridge({ threadId, name, args });
                 return { content: [{ type: "text", text: JSON.stringify(result) }] };
               }
               if (name === "browser_reference")

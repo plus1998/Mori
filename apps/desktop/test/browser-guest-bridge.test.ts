@@ -182,3 +182,19 @@ test("browser webview pool attaches when host slot registers after ensure", () =
     resetBrowserWebviewLayoutForTests();
   });
 });
+
+test("standalone browser windows omit project tool home and tool home owns its stylesheet", () => {
+  const browserWindowSource = readFileSync(
+    fileURLToPath(new URL("../src/renderer/browser-window.tsx", import.meta.url)),
+    "utf8",
+  );
+  const taskPanelNewTabSource = readFileSync(
+    fileURLToPath(new URL("../src/renderer/TaskPanelNewTab.tsx", import.meta.url)),
+    "utf8",
+  );
+
+  expect(browserPanelSource).toContain('import "./subagent-task-drawer-home.css";');
+  expect(taskPanelNewTabSource).toContain('import "./subagent-task-drawer-home.css";');
+  expect(browserPanelSource).toContain("showToolHome && !standalone && !hideProjectTools && !isMoriBrowser");
+  expect(browserWindowSource).toMatch(/<BrowserPanel\b[^>]*\bstandalone\b[^>]*\bhideProjectTools\b/);
+});

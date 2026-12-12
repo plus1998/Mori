@@ -59,6 +59,17 @@ export class CodexQuotaRefreshPolicy {
     });
   }
 
+  observeUpdate(accountId: string, credentials: string): void {
+    const state = this.states.get(accountId);
+    // A push supersedes a read error but cannot waive the server's Retry-After.
+    if (state?.credentials === credentials && state.error && !state.authRequired) {
+      delete state.error;
+      state.failures = 0;
+      if (state.upstreamRetryAt > this.now()) state.retryAt = state.upstreamRetryAt;
+      else delete state.retryAt;
+    }
+  }
+
   succeed(accountId: string, credentials: string): void {
     this.states.set(accountId, { credentials, attemptedAt: this.now(), failures: 0, upstreamRetryAt: 0 });
   }

@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { resolveBrowserNavigateTarget } from "../shared/browser";
 import { BrowserAddressInput } from "./BrowserAddressInput";
 import type { TaskPanelHomeTool } from "./task-panel-tabs";
+import "./subagent-task-drawer-home.css";
 
 /** A local start page. It has no browser guest until an address is submitted. */
 export function TaskPanelNewTab({

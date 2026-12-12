@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -12,6 +13,7 @@ import '../../core/providers/app_locale_provider.dart';
 import '../../core/providers/app_providers.dart';
 import '../../core/providers/app_theme_provider.dart';
 import '../../core/providers/desktop_auto_connect_provider.dart';
+import '../../core/providers/image_display_thumbnail_provider.dart';
 import '../../core/theme/app_theme_preference.dart';
 import '../../core/theme/eco_icons.dart';
 import '../../core/theme/eco_theme.dart';
@@ -21,6 +23,7 @@ import '../../core/widgets/adaptive_nav_bar.dart';
 import '../../core/widgets/eco_grouped_list.dart';
 import '../../core/widgets/shell_toolbar_actions.dart';
 import '../threads/thread_providers.dart';
+import '../threads/thread_live_activity.dart';
 import '../threads/thread_session_app_bar.dart';
 import 'settings_disclosure_row.dart';
 import 'settings_labels.dart';
@@ -38,6 +41,7 @@ class SettingsScreen extends ConsumerWidget {
     final themePreference = ref.watch(appThemePreferenceProvider);
     final localePreference = ref.watch(appLocalePreferenceProvider);
     final thinkingDisplayMode = ref.watch(thinkingDisplayModeProvider);
+    final thumbnailQuality = ref.watch(imageDisplayThumbnailQualityProvider);
     final autoConnectDesktop = ref.watch(
       desktopAutoConnectPreferenceProvider.select((value) => value.enabled),
     );
@@ -125,6 +129,35 @@ class SettingsScreen extends ConsumerWidget {
               credentials.when(
                 data: (creds) {
                   final signedIn = creds.hasUserSession || creds.isProvisioned;
+                  final selected = ref.watch(selectedDesktopIdProvider);
+                  final direct = selected != null &&
+                      selected == ref.watch(ecoCenterClientProvider).directDesktopId;
+                  final liveActivityDesktop = selected ?? creds.selectedDesktopId;
+                  final showLiveActivitySettings =
+                      !direct &&
+                      signedIn &&
+                      liveActivityDesktop != null &&
+                      ref.watch(liveActivityAvailableProvider).valueOrNull ==
+                          true;
+                  final showLocalLiveActivitySettings =
+                      !direct &&
+                      signedIn &&
+                      liveActivityDesktop != null &&
+                      ref
+                              .watch(localLiveActivityAvailableProvider)
+                              .valueOrNull ==
+                          true;
+                  final isAndroidPlatform =
+                      !kIsWeb &&
+                      defaultTargetPlatform == TargetPlatform.android;
+                  final androidLiveUpdateStatus =
+                      showLocalLiveActivitySettings && isAndroidPlatform
+                      ? ref.watch(androidLiveUpdateStatusProvider).valueOrNull
+                      : null;
+                  final showAndroidPromotionSetting =
+                      androidLiveUpdateStatus != null &&
+                      androidLiveUpdateStatus.promotedSupported &&
+                      !androidLiveUpdateStatus.promotedGranted;
                   return ListView(
                     physics: const AlwaysScrollableScrollPhysics(),
                     padding: EdgeInsets.only(
@@ -172,6 +205,16 @@ class SettingsScreen extends ConsumerWidget {
                             ),
                             const EcoGroupedDivider(),
                             SettingsDisclosureRow(
+                              title: l10n.settingsThumbnailQuality,
+                              value: thumbnailQualityLabel(
+                                thumbnailQuality,
+                                l10n,
+                              ),
+                              onTap: () =>
+                                  context.push('/settings/thumbnail-quality'),
+                            ),
+                            const EcoGroupedDivider(),
+                            SettingsDisclosureRow(
                               title: l10n.readAloudTitle,
                               onTap: () => context.push('/settings/read-aloud'),
                             ),
@@ -195,6 +238,26 @@ class SettingsScreen extends ConsumerWidget {
                         topSpacing: 28,
                         child: Column(
                           children: [
+                            if (showLocalLiveActivitySettings) ...[
+                              const LocalLiveActivitySetting(),
+                              const EcoGroupedDivider(),
+                              if (isAndroidPlatform) ...[
+                                const LocalLiveActivityCompletionNotifySetting(),
+                                const EcoGroupedDivider(),
+                              ],
+                              const LocalLiveActivityReplySetting(),
+                              const EcoGroupedDivider(),
+                              if (showAndroidPromotionSetting) ...[
+                                const AndroidLiveUpdatePromotionSetting(),
+                                const EcoGroupedDivider(),
+                              ],
+                            ],
+                            if (showLiveActivitySettings) ...[
+                              AutomaticLiveActivitySetting(
+                                desktopId: liveActivityDesktop,
+                              ),
+                              const EcoGroupedDivider(),
+                            ],
                             SettingsSwitchRow(
                               title: l10n.settingsAutoConnectDesktop,
                               subtitle: l10n.settingsAutoConnectDesktopSubtitle,

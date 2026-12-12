@@ -72,10 +72,13 @@ export function fileRefHref(reference: WorkspaceFileReference, href?: string): s
   }
   if (href && parseWorkspaceFileReferenceHref(href)) return href;
   const base = reference.path;
-  if (reference.line !== undefined) {
-    return `${base}:${reference.line}${reference.column !== undefined ? `:${reference.column}` : ""}`;
-  }
-  return base;
+  const candidate =
+    reference.line !== undefined
+      ? `${base}:${reference.line}${reference.column !== undefined ? `:${reference.column}` : ""}`
+      : base;
+  return parseWorkspaceFileReferenceHref(candidate)
+    ? candidate
+    : `eco-file:${encodeWorkspaceFileReference(reference)}`;
 }
 
 function fileRefToDOM(node: PMNode) {
@@ -447,6 +450,60 @@ const userTokenizer = MarkdownIt({ html: true, breaks: true, linkify: false });
 userTokenizer.use(markdownItCjkFriendly);
 installLocalFileLinks(userTokenizer);
 installHtmlContainerStitch(userTokenizer);
+
+// Keep pasted SVG source intact. Markdown otherwise treats its individual tags as HTML.
+function findSvgSourceEnd(source: string, start: number): number | undefined {
+  if (source[start] !== "<") return;
+  const opening = /(?:<\?xml\s[^?]*\?>\s*)?<svg(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>/iy;
+  opening.lastIndex = start;
+  const root = opening.exec(source);
+  if (!root) return;
+  if (root[0].endsWith("/>")) return opening.lastIndex;
+
+  const tags = /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\/svg\s*>|<svg(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>/gi;
+  tags.lastIndex = opening.lastIndex;
+  let depth = 1;
+  for (let match = tags.exec(source); match; match = tags.exec(source)) {
+    const tag = match[0];
+    if (tag.startsWith("<!")) continue;
+    if (tag.startsWith("</")) {
+      depth -= 1;
+      if (depth === 0) return tags.lastIndex;
+    } else if (!tag.endsWith("/>")) {
+      depth += 1;
+    }
+  }
+}
+
+userTokenizer.block.ruler.before("html_block", "svg_source", (state, startLine, endLine, silent) => {
+  const start = state.bMarks[startLine]! + state.tShift[startLine]!;
+  const end = findSvgSourceEnd(state.src, start);
+  if (end === undefined) return false;
+
+  let line = startLine;
+  while (line < endLine && state.eMarks[line]! < end) line += 1;
+  if (line === endLine || state.src.slice(end, state.eMarks[line]).trim()) return false;
+  if (!silent) {
+    state.line = line + 1;
+    const token = state.push("fence", "code", 0);
+    token.info = "svg";
+    token.content = state.getLines(startLine, state.line, state.blkIndent, true);
+    token.map = [startLine, state.line];
+  }
+  return true;
+}, { alt: ["paragraph", "reference", "blockquote"] });
+
+userTokenizer.inline.ruler.before("html_inline", "svg_source", (state, silent) => {
+  const end = findSvgSourceEnd(state.src, state.pos);
+  if (end === undefined || end > state.posMax) return false;
+  if (!silent) {
+    const token = state.push("code_inline", "code", 0);
+    token.content = state.src.slice(state.pos, end);
+  }
+  state.pos = end;
+  return true;
+});
+
 const promptFilePattern = new RegExp(`^(?:${FILE_ATTACHMENT_TOKEN_PATTERN.source})`);
 const promptReferencePattern = new RegExp(`^(?:${COMPOSER_REFERENCE_PATTERN.source})`);
 userTokenizer.inline.ruler.before("emphasis", "prompt_reference", (state, silent) => {
@@ -1858,11 +1915,16 @@ export function createFeedMarkdownPlugins(): Plugin[] {
               return true;
             }
             if (anchor.classList.contains("markdown-file-ref")) {
-              return false;
+              event.preventDefault();
+              return true;
             }
             if (isHttpishHref(href)) {
               event.preventDefault();
               dispatchBrowserLinkOpen(href);
+              return true;
+            }
+            if (!href.startsWith("#") && anchor.getAttribute("target") !== "_blank") {
+              event.preventDefault();
               return true;
             }
             return false;

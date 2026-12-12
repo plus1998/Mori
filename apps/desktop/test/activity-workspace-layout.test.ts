@@ -154,6 +154,23 @@ test("panel chrome button strip width grows only for the FS slot", () => {
   expect(panelChromeCssVariables({ fullscreenSlotOpen: true })["--panel-chrome-buttons-width"]).toBe(
     `${withFs}px`,
   );
+
+  // Side-placed terminal hides the bottom-terminal chrome button, shrinking reserved width by one slot.
+  const withoutTerminal = PANEL_CHROME_GEOMETRY.buttonPx;
+  const withoutTerminalWithFs =
+    2 * PANEL_CHROME_GEOMETRY.buttonPx + PANEL_CHROME_GEOMETRY.gapPx;
+  expect(panelChromeButtonsWidthPx(false, false)).toBe(withoutTerminal);
+  expect(panelChromeButtonsWidthPx(true, false)).toBe(withoutTerminalWithFs);
+  expect(
+    panelChromeCssVariables({ fullscreenSlotOpen: false, showTerminalButton: false })[
+      "--panel-chrome-buttons-width"
+    ],
+  ).toBe(`${withoutTerminal}px`);
+  expect(
+    panelChromeCssVariables({ fullscreenSlotOpen: true, showTerminalButton: false })[
+      "--panel-chrome-buttons-width"
+    ],
+  ).toBe(`${withoutTerminalWithFs}px`);
 });
 
 test("task panel width is capped by feed column floor, not a fixed 760", () => {

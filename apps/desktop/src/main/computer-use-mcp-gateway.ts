@@ -2,20 +2,24 @@ import fs from "node:fs";
 import http from "node:http";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import type { AddressInfo } from "node:net";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import type { CodexMcpServerForConfigSync } from "@eco/runtime";
 import {
   buildEcoComputerUsePromptAppend,
+  type ComputerUseEngine,
+  type ComputerUseSettingsSnapshot,
+  computerUseToolsForEngine,
+  DEFAULT_COMPUTER_USE_ENGINE,
   ECO_COMPUTER_USE_ALLOWED_TOOL,
   ECO_COMPUTER_USE_MCP_SERVER,
-  ECO_COMPUTER_USE_TOOLS,
   shouldAutoApproveEcoComputerUseTools,
-  type ComputerUseSettingsSnapshot,
 } from "../shared/computer-use";
 import type { McpSdkConfig } from "../shared/mcp";
 import { BrowserMcpAuthRegistry, createBrowserMcpControlSecret } from "./browser-mcp-auth";
+import { resolveCuaDriverBinary } from "./cua-driver-resolve";
 import { buildEcoHttpCodexServer, buildEcoHttpInjection } from "./mcp-http-descriptor";
 import {
   handleMcpStreamableHttpRequest,
@@ -33,19 +37,168 @@ import { saveComputerUseScreenshots } from "./computer-use-screenshots";
 
 const require = createRequire(import.meta.url);
 const CONTROL_SECRET_HEADER = "X-Eco-Computer-Use-Control-Secret";
+const MORI_MAC_BUNDLE_ID = "com.eco.coding";
+
+export const CUA_DRIVER_NO_TELEMETRY_ENV: Record<string, string> = {
+  DO_NOT_TRACK: "1",
+  CUA_TELEMETRY_ENABLED: "0",
+};
+
+export interface ComputerUseBinaryResolveResult extends OpenComputerUseResolveResult {
+  engine: ComputerUseEngine;
+}
+
+export function defaultCuaDriverDaemonPaths(): { socketPath: string; pidFile: string } {
+  return {
+    socketPath: path.join(os.tmpdir(), "mori-cua-driver.sock"),
+    pidFile: path.join(os.tmpdir(), "mori-cua-driver.pid"),
+  };
+}
+
+export function buildCuaDriverMcpLaunch(
+  binaryPath: string,
+  platform: NodeJS.Platform = process.platform,
+  socketPath?: string,
+): { binaryPath: string; args: string[]; env: Record<string, string> } {
+  const args = socketPath
+    ? ["mcp", "--socket", socketPath]
+    : platform === "darwin"
+      ? ["mcp", "--direct", "--embedded", "--host-bundle-id", MORI_MAC_BUNDLE_ID]
+      : ["mcp", "--direct", "--embedded"];
+  return {
+    binaryPath,
+    args,
+    env: { ...CUA_DRIVER_NO_TELEMETRY_ENV },
+  };
+}
+
+export async function stopMacOsCuaDriverDaemon(
+  binaryPath: string,
+  paths: { socketPath: string; pidFile: string } = defaultCuaDriverDaemonPaths(),
+): Promise<void> {
+  if (process.platform !== "darwin") {
+    return;
+  }
+  await runBinaryCommand(
+    binaryPath,
+    ["stop", "--socket", paths.socketPath],
+    5_000,
+    CUA_DRIVER_NO_TELEMETRY_ENV,
+  ).catch(() => undefined);
+  try {
+    if (fs.existsSync(paths.pidFile)) {
+      const pid = Number.parseInt(fs.readFileSync(paths.pidFile, "utf8").trim(), 10);
+      if (Number.isInteger(pid) && pid > 1) {
+        try {
+          process.kill(pid, "SIGTERM");
+        } catch {
+          // already exited
+        }
+      }
+      fs.rmSync(paths.pidFile, { force: true });
+    }
+  } catch {
+    // ignore
+  }
+  try {
+    fs.rmSync(paths.socketPath, { force: true });
+  } catch {
+    // ignore
+  }
+}
+
+export async function ensureMacOsCuaDriverDaemon(
+  appBundlePath: string,
+  binaryPath: string,
+  options?: {
+    paths?: { socketPath: string; pidFile: string };
+    forceRestart?: boolean;
+    allowPermissionsGate?: boolean;
+    timeoutMs?: number;
+  },
+): Promise<{ socketPath: string; pidFile: string }> {
+  const paths = options?.paths ?? defaultCuaDriverDaemonPaths();
+  const timeoutMs = options?.timeoutMs ?? 10_000;
+
+  if (options?.forceRestart) {
+    await stopMacOsCuaDriverDaemon(binaryPath, paths);
+  } else if (fs.existsSync(paths.socketPath)) {
+    const status = await runBinaryCommand(
+      binaryPath,
+      ["status", "--socket", paths.socketPath],
+      3_000,
+      CUA_DRIVER_NO_TELEMETRY_ENV,
+    );
+    if (status.code === 0) {
+      return paths;
+    }
+    await stopMacOsCuaDriverDaemon(binaryPath, paths);
+  }
+
+  const serveArgs = [
+    "-n",
+    "-g",
+    path.resolve(appBundlePath),
+    "--env",
+    "DO_NOT_TRACK=1",
+    "--env",
+    "CUA_TELEMETRY_ENABLED=0",
+    "--args",
+    "serve",
+    "--socket",
+    paths.socketPath,
+    "--pid-file",
+    paths.pidFile,
+    ...(options?.allowPermissionsGate ? [] : ["--no-permissions-gate"]),
+  ];
+
+  const opened = spawnSync("/usr/bin/open", serveArgs, { encoding: "utf8" });
+  if (opened.error) {
+    throw new Error(`无法启动 CuaDriver.app：${opened.error.message}`);
+  }
+  if (opened.status !== 0) {
+    const detail =
+      [opened.stderr, opened.stdout].map((item) => item?.trim()).filter(Boolean).join(" ") ||
+      `open 退出码 ${opened.status ?? "unknown"}`;
+    throw new Error(`无法启动 CuaDriver.app：${detail}`);
+  }
+
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (fs.existsSync(paths.socketPath)) {
+      const status = await runBinaryCommand(
+        binaryPath,
+        ["status", "--socket", paths.socketPath],
+        2_000,
+        CUA_DRIVER_NO_TELEMETRY_ENV,
+      );
+      if (status.code === 0) {
+        return paths;
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  }
+  throw new Error("等待 CuaDriver.app 后台服务就绪超时。");
+}
 
 function tryElectronDesktopApis(): {
   app?: { isPackaged?: boolean };
   desktopCapturer?: { getSources: (opts: { types: string[] }) => Promise<unknown> };
-  shell?: { openExternal: (url: string) => Promise<void> };
-  systemPreferences?: { getMediaAccessStatus: (mediaType: string) => string };
+  shell?: { openExternal: (url: string) => Promise<void>; showItemInFolder?: (fullPath: string) => void };
+  systemPreferences?: {
+    getMediaAccessStatus?: (mediaType: string) => string;
+    isTrustedAccessibilityClient?: (prompt: boolean) => boolean;
+  };
 } | undefined {
   try {
     return require("electron") as {
       app?: { isPackaged?: boolean };
       desktopCapturer?: { getSources: (opts: { types: string[] }) => Promise<unknown> };
-      shell?: { openExternal: (url: string) => Promise<void> };
-      systemPreferences?: { getMediaAccessStatus: (mediaType: string) => string };
+      shell?: { openExternal: (url: string) => Promise<void>; showItemInFolder?: (fullPath: string) => void };
+      systemPreferences?: {
+        getMediaAccessStatus?: (mediaType: string) => string;
+        isTrustedAccessibilityClient?: (prompt: boolean) => boolean;
+      };
     };
   } catch {
     return undefined;
@@ -59,6 +212,20 @@ export function resolveEcoScreenRecordingAppLabel(
   return detectScreenRecordingAppLabel(packaged);
 }
 
+/** Accessibility TCC status for the current Mori/Electron host process (used by embedded cua-driver). */
+export function getEcoAccessibilityStatus(): "granted" | "missing" | "unknown" {
+  const electron = tryElectronDesktopApis();
+  const fn = electron?.systemPreferences?.isTrustedAccessibilityClient;
+  if (typeof fn !== "function") {
+    return "unknown";
+  }
+  try {
+    return fn(false) ? "granted" : "missing";
+  } catch {
+    return "unknown";
+  }
+}
+
 /** Screen Recording for MCP is attributed to Eco's responsible host, not the helper. */
 export function getEcoScreenRecordingStatus(): "granted" | "missing" | "unknown" {
   const electron = tryElectronDesktopApis();
@@ -70,6 +237,34 @@ export function getEcoScreenRecordingStatus(): "granted" | "missing" | "unknown"
     return "missing";
   }
   return "unknown";
+}
+
+/**
+ * Trigger the macOS Accessibility prompt for the current host process and open
+ * the Accessibility privacy pane (used when cua-driver runs embedded).
+ */
+export async function ensureEcoAccessibilityPrompt(): Promise<void> {
+  const electron = tryElectronDesktopApis();
+  if (!electron || process.platform !== "darwin") {
+    return;
+  }
+  try {
+    electron.systemPreferences?.isTrustedAccessibilityClient?.(true);
+  } catch {
+    // best-effort prompt
+  }
+  const urls = [
+    "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility",
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+  ];
+  for (const url of urls) {
+    try {
+      await electron.shell?.openExternal?.(url);
+      break;
+    } catch {
+      // try fallback
+    }
+  }
 }
 
 /**
@@ -109,9 +304,24 @@ export function buildOpenComputerUseDoctorOpenArgs(appBundlePath: string): strin
 export function describeMacOsComputerUsePermissionGap(
   missing: string[],
   screenApp: string = resolveEcoScreenRecordingAppLabel(),
+  engine: ComputerUseEngine = "open_computer_use",
+  cuaUsesAppBundle = true,
 ): string {
   const needsAccessibility = missing.includes("accessibility");
   const needsScreen = missing.includes("screenRecording");
+  if (engine === "cua") {
+    const targetApp = cuaUsesAppBundle ? "CuaDriver" : screenApp;
+    if (needsAccessibility && needsScreen) {
+      return `系统权限未就绪：请在系统设置中为「${targetApp}」开启辅助功能（设备控制和数据访问）与录屏与系统录音权限。`;
+    }
+    if (needsAccessibility) {
+      return `系统权限未就绪：请在系统设置中为「${targetApp}」开启辅助功能（设备控制和数据访问）权限。`;
+    }
+    if (needsScreen) {
+      return `系统权限未就绪：请在系统设置中为「${targetApp}」开启录屏与系统录音权限。`;
+    }
+    return "系统权限未就绪。";
+  }
   if (needsAccessibility && needsScreen) {
     return `系统权限未就绪：请在「Open Computer Use」完成辅助功能授权；录屏请打开「${screenApp}」。`;
   }
@@ -194,6 +404,7 @@ function runBinaryCommand(
   binaryPath: string,
   args: string[],
   timeoutMs: number,
+  env?: Record<string, string>,
 ): Promise<{ code: number | null; output: string; timedOut: boolean; error?: string }> {
   return new Promise((resolve) => {
     let settled = false;
@@ -201,6 +412,7 @@ function runBinaryCommand(
     const child = spawn(binaryPath, args, {
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
+      env: env ? { ...process.env, ...env } : process.env,
     });
 
     const finish = (result: { code: number | null; output: string; timedOut: boolean; error?: string }) => {
@@ -321,8 +533,209 @@ async function probeDarwinPermissionStatus(
   return { ok: missing.length === 0, missing, output: mergedOutput };
 }
 
+async function openMacOsPrivacyPane(pane: "accessibility" | "screenRecording"): Promise<void> {
+  const electron = tryElectronDesktopApis();
+  if (!electron || process.platform !== "darwin") {
+    return;
+  }
+  const urls =
+    pane === "accessibility"
+      ? [
+          "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility",
+          "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+        ]
+      : [
+          "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_ScreenCapture",
+          "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+        ];
+  for (const url of urls) {
+    try {
+      await electron.shell?.openExternal?.(url);
+      break;
+    } catch {
+      // try fallback
+    }
+  }
+}
+
+async function probeCuaDriverDarwinPermissionsViaMcp(
+  binaryPath: string,
+  timeoutMs: number,
+  socketPath?: string,
+): Promise<OpenComputerUsePermissionProbe> {
+  const probeUpstream = new SharedMcpStdioUpstream();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new Error("cua-driver check_permissions timed out")), timeoutMs);
+  try {
+    const launch = buildCuaDriverMcpLaunch(binaryPath, "darwin", socketPath);
+    await probeUpstream.ensure(launch.binaryPath, launch.args, launch.env);
+    const result = (await probeUpstream.callTool("check_permissions", {}, controller.signal)) as {
+      structuredContent?: { accessibility?: unknown; screen_recording?: unknown };
+      content?: Array<{ type?: string; text?: string }>;
+    };
+    const structured = result?.structuredContent;
+    if (
+      typeof structured?.accessibility === "boolean" &&
+      typeof structured?.screen_recording === "boolean"
+    ) {
+      const missing: string[] = [];
+      if (!structured.accessibility) missing.push("accessibility");
+      if (!structured.screen_recording) missing.push("screenRecording");
+      return {
+        ok: missing.length === 0,
+        missing,
+        output: `cua accessibility=${structured.accessibility ? "granted" : "missing"}; screenRecording=${structured.screen_recording ? "granted" : "missing"}`,
+      };
+    }
+    const text = result?.content?.find((item) => item?.type === "text")?.text?.trim();
+    return {
+      ok: false,
+      missing: [],
+      reason: text || "cua-driver check_permissions 返回了无法识别的权限状态",
+      ...(text ? { output: text } : {}),
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      missing: [],
+      reason: `无法检查 cua-driver 权限状态：${error instanceof Error ? error.message : String(error)}`,
+    };
+  } finally {
+    clearTimeout(timer);
+    await probeUpstream.close();
+  }
+}
+
+async function probeCuaDriverDoctor(
+  binaryPath: string,
+  timeoutMs: number,
+  platformLabel: string,
+): Promise<OpenComputerUsePermissionProbe> {
+  const result = await runBinaryCommand(
+    binaryPath,
+    ["doctor", "--json"],
+    timeoutMs,
+    CUA_DRIVER_NO_TELEMETRY_ENV,
+  );
+  const output = result.output;
+  if (result.error) {
+    return {
+      ok: false,
+      missing: [],
+      reason: `无法启动 cua-driver doctor（${platformLabel}）：${result.error}`,
+    };
+  }
+  if (result.timedOut) {
+    return {
+      ok: false,
+      missing: [],
+      reason: `cua-driver doctor timed out（${platformLabel}）`,
+      output,
+    };
+  }
+  if (result.code !== 0) {
+    return {
+      ok: false,
+      missing: [],
+      reason:
+        output || `cua-driver doctor 失败（${platformLabel}，退出码 ${result.code ?? "unknown"}）`,
+      output,
+    };
+  }
+  return { ok: true, missing: [], output: output || `${platformLabel} cua-driver doctor ok` };
+}
+
 /**
- * Platform-aware readiness probe.
+ * Platform-aware readiness probe for cua-driver.
+ *
+ * - macOS with notarized CuaDriver.app: LaunchServices daemon owns com.trycua.driver TCC grants.
+ *   If Screen Recording still reads missing after Accessibility is granted, restart the daemon once
+ *   so newly granted macOS ScreenCapture permissions take effect without restarting Mori.
+ * - Windows: `cua-driver doctor --json` runtime probe.
+ * - Linux: graphical session env + `cua-driver doctor --json`.
+ */
+export async function probeCuaDriverPermissionStatus(
+  binaryPath: string,
+  timeoutMs: number = PERMISSION_STATUS_TIMEOUT_MS,
+  appBundlePath?: string,
+  options?: { daemonPaths?: { socketPath: string; pidFile: string } },
+): Promise<OpenComputerUsePermissionProbe> {
+  if (process.platform === "darwin") {
+    if (appBundlePath) {
+      try {
+        const paths = await ensureMacOsCuaDriverDaemon(appBundlePath, binaryPath, {
+          ...(options?.daemonPaths ? { paths: options.daemonPaths } : {}),
+          timeoutMs: Math.min(timeoutMs, 10_000),
+        });
+        let probe = await probeCuaDriverDarwinPermissionsViaMcp(binaryPath, timeoutMs, paths.socketPath);
+        if (!probe.ok && probe.missing.includes("screenRecording")) {
+          // macOS caches ScreenCapture TCC per running process; bounce CuaDriver.app daemon
+          // so a grant made in System Settings takes effect immediately.
+          const restarted = await ensureMacOsCuaDriverDaemon(appBundlePath, binaryPath, {
+            paths,
+            forceRestart: true,
+            timeoutMs: Math.min(timeoutMs, 10_000),
+          });
+          probe = await probeCuaDriverDarwinPermissionsViaMcp(binaryPath, timeoutMs, restarted.socketPath);
+        }
+        return probe;
+      } catch (error) {
+        return {
+          ok: false,
+          missing: [],
+          reason: error instanceof Error ? error.message : String(error),
+        };
+      }
+    }
+    const accessibility = getEcoAccessibilityStatus();
+    const screenRecording = getEcoScreenRecordingStatus();
+    if (accessibility !== "unknown" && screenRecording !== "unknown") {
+      const missing: string[] = [];
+      if (accessibility === "missing") missing.push("accessibility");
+      if (screenRecording === "missing") missing.push("screenRecording");
+      return {
+        ok: missing.length === 0,
+        missing,
+        output: `cuaHost accessibility=${accessibility}; screenRecording=${screenRecording}`,
+      };
+    }
+    return probeCuaDriverDarwinPermissionsViaMcp(binaryPath, timeoutMs);
+  }
+  if (process.platform === "win32") {
+    return probeCuaDriverDoctor(binaryPath, timeoutMs, "Windows");
+  }
+  if (process.platform === "linux") {
+    const session = assessLinuxComputerUseSession();
+    if (!session.ok) {
+      return session;
+    }
+    const doctor = await probeCuaDriverDoctor(binaryPath, timeoutMs, "Linux");
+    if (!doctor.ok) {
+      return doctor;
+    }
+    const parts = [session.output, doctor.output].filter(Boolean);
+    return { ok: true, missing: [], output: parts.join("; ") };
+  }
+  return {
+    ok: false,
+    missing: [],
+    reason: `电脑操控暂不支持平台 ${process.platform}`,
+  };
+}
+
+export async function probeComputerUsePermissionStatus(
+  engine: ComputerUseEngine,
+  binaryPath: string,
+  timeoutMs: number = PERMISSION_STATUS_TIMEOUT_MS,
+  appBundlePath?: string,
+): Promise<OpenComputerUsePermissionProbe> {
+  return engine === "cua"
+    ? probeCuaDriverPermissionStatus(binaryPath, timeoutMs, appBundlePath)
+    : probeOpenComputerUsePermissionStatus(binaryPath, timeoutMs);
+}
+
+/**
+ * Platform-aware readiness probe for open-computer-use.
  *
  * - macOS: `permission-status` (+ Eco Screen Recording merge). Safe to poll; no GUI.
  * - Windows: no Accessibility/Screen Recording TCC; `doctor` notes + interactive desktop.
@@ -447,6 +860,74 @@ export function launchOpenComputerUseOnboarding(
   }
 }
 
+export async function remediateMacOsCuaPermissions(
+  missing: string[],
+  binaryPath?: string,
+  appBundlePath?: string,
+  openFloatingDragHelper?: (appBundlePath: string) => Promise<void>,
+): Promise<MacOsComputerUseRemediation> {
+  const usesAppBundle = Boolean(appBundlePath);
+  const screenRecordingAppLabel = usesAppBundle ? "CuaDriver" : resolveEcoScreenRecordingAppLabel();
+  const reason = describeMacOsComputerUsePermissionGap(
+    missing,
+    screenRecordingAppLabel,
+    "cua",
+    usesAppBundle,
+  );
+  const needsAccessibility = missing.includes("accessibility");
+  const needsScreen = missing.includes("screenRecording");
+
+  let onboardingLaunched = false;
+  let screenPromptOpened = false;
+
+  if (appBundlePath && binaryPath) {
+    // Launch CuaDriver.app via LaunchServices with its native permissions gate enabled
+    // so macOS registers CuaDriver.app (com.trycua.driver) into the Privacy & Security lists.
+    try {
+      await ensureMacOsCuaDriverDaemon(appBundlePath, binaryPath, {
+        forceRestart: true,
+        allowPermissionsGate: true,
+        timeoutMs: 8_000,
+      });
+    } catch {
+      // Even if the daemon exits while awaiting TCC grants, opening the privacy pane still lets the user approve it.
+    }
+    if (needsAccessibility) {
+      await openMacOsPrivacyPane("accessibility");
+      onboardingLaunched = true;
+    } else if (needsScreen) {
+      await openMacOsPrivacyPane("screenRecording");
+      screenPromptOpened = true;
+    } else {
+      await openMacOsPrivacyPane("accessibility");
+      onboardingLaunched = true;
+    }
+    if (openFloatingDragHelper) {
+      try {
+        await openFloatingDragHelper(appBundlePath);
+      } catch {
+        // best-effort floating drag helper
+      }
+    }
+  } else if (needsAccessibility) {
+    await ensureEcoAccessibilityPrompt();
+    onboardingLaunched = true;
+  } else if (needsScreen) {
+    await ensureEcoScreenRecordingPrompt();
+    screenPromptOpened = true;
+  } else {
+    await ensureEcoAccessibilityPrompt();
+    onboardingLaunched = true;
+  }
+
+  return {
+    onboardingLaunched,
+    screenPromptOpened,
+    screenRecordingAppLabel,
+    reason,
+  };
+}
+
 /**
  * macOS remediation after a failed permission probe.
  * - accessibility → Open Computer Use doctor window (only pops when OCU itself lacks grants)
@@ -457,9 +938,14 @@ export async function remediateMacOsComputerUsePermissions(
   binaryPath: string,
   appBundlePath: string | undefined,
   missing: string[],
+  engine: ComputerUseEngine = "open_computer_use",
+  openFloatingDragHelper?: (appBundlePath: string) => Promise<void>,
 ): Promise<MacOsComputerUseRemediation> {
+  if (engine === "cua") {
+    return remediateMacOsCuaPermissions(missing, binaryPath, appBundlePath, openFloatingDragHelper);
+  }
   const screenRecordingAppLabel = resolveEcoScreenRecordingAppLabel();
-  const reason = describeMacOsComputerUsePermissionGap(missing, screenRecordingAppLabel);
+  const reason = describeMacOsComputerUsePermissionGap(missing, screenRecordingAppLabel, engine);
   const needsAccessibility = missing.includes("accessibility");
   const needsScreen = missing.includes("screenRecording");
 
@@ -555,6 +1041,10 @@ export class ComputerUseMcpGateway {
       "pid" | "ensure" | "listTools" | "callTool" | "close"
     > = new SharedMcpStdioUpstream(),
     private readonly useNativeImages?: (threadId: string) => boolean,
+    private readonly dragHelper?: {
+      openCuaDragHelper?: (appBundlePath: string) => Promise<void>;
+      closeCuaDragHelper?: () => void;
+    },
   ) {}
 
   /** Test/diag: packaging script still ships for offline debugging. */
@@ -591,7 +1081,14 @@ export class ComputerUseMcpGateway {
   async close(): Promise<void> {
     this.disposed = true;
     stopOpenComputerUseOnboarding();
+    this.dragHelper?.closeCuaDragHelper?.();
     await this.upstream.close();
+    if (process.platform === "darwin") {
+      const cuaResolved = resolveCuaDriverBinary();
+      if (cuaResolved.available && cuaResolved.binaryPath && cuaResolved.appBundlePath) {
+        await stopMacOsCuaDriverDaemon(cuaResolved.binaryPath);
+      }
+    }
     if (this.controlServer) {
       await new Promise<void>((resolve) => this.controlServer!.close(() => resolve()));
       this.controlServer = undefined;
@@ -603,44 +1100,75 @@ export class ComputerUseMcpGateway {
     this.auth.revokeThread(threadId);
   }
 
-  resolveBinary(): OpenComputerUseResolveResult {
-    return resolveOpenComputerUseBinary();
+  activeEngine(): ComputerUseEngine {
+    return this.getSettings().engine ?? DEFAULT_COMPUTER_USE_ENGINE;
+  }
+
+  async resetUpstream(): Promise<void> {
+    await this.upstream.close();
+  }
+
+  resolveBinary(engine: ComputerUseEngine = this.activeEngine()): ComputerUseBinaryResolveResult {
+    if (engine === "cua") {
+      return {
+        engine: "cua",
+        ...resolveCuaDriverBinary(),
+      };
+    }
+    return {
+      engine: "open_computer_use",
+      ...resolveOpenComputerUseBinary(),
+    };
   }
 
   /**
    * Settings master switch must be on and binary present.
    * Does not run doctor (cheap UI poll). Use {@link checkFeatureAvailable} before enabling.
    */
-  isFeatureAvailableQuick(): ComputerUseFeatureAvailability {
+  isFeatureAvailableQuick(engine?: ComputerUseEngine): ComputerUseFeatureAvailability {
     const settings = this.getSettings();
     if (!settings.agentIntegrationEnabled) {
       return { available: false, reason: "电脑操控 Agent 能力未在设置中开启" };
     }
-    const resolved = this.resolveBinary();
+    const targetEngine = engine ?? this.activeEngine();
+    const resolved = this.resolveBinary(targetEngine);
     if (!resolved.available || !resolved.binaryPath) {
-      return { available: false, reason: resolved.reason ?? "open-computer-use 不可用" };
+      return {
+        available: false,
+        reason: resolved.reason ?? `${targetEngine === "cua" ? "cua-driver" : "open-computer-use"} 不可用`,
+      };
     }
     return { available: true };
   }
 
-  /** Full gate used when turning the master switch on (includes permission check). */
-  async checkFeatureAvailable(): Promise<
+  /** Full gate used when turning the master switch on or switching engine (includes permission check). */
+  async checkFeatureAvailable(engine: ComputerUseEngine = this.activeEngine()): Promise<
     ComputerUseFeatureAvailability & {
       onboardingLaunched?: boolean;
       screenPromptOpened?: boolean;
     }
   > {
-    const resolved = this.resolveBinary();
+    const resolved = this.resolveBinary(engine);
     if (!resolved.available || !resolved.binaryPath) {
-      return { available: false, reason: resolved.reason ?? "open-computer-use 不可用" };
+      return {
+        available: false,
+        reason: resolved.reason ?? `${engine === "cua" ? "cua-driver" : "open-computer-use"} 不可用`,
+      };
     }
-    const probe = await probeOpenComputerUsePermissionStatus(resolved.binaryPath);
+    const probe = await probeComputerUsePermissionStatus(
+      engine,
+      resolved.binaryPath,
+      PERMISSION_STATUS_TIMEOUT_MS,
+      resolved.appBundlePath,
+    );
     if (!probe.ok) {
       if (openComputerUseUsesMacOsPrivacyGate()) {
         const remediation = await remediateMacOsComputerUsePermissions(
           resolved.binaryPath,
           resolved.appBundlePath,
           probe.missing,
+          engine,
+          this.dragHelper?.openCuaDragHelper,
         );
         return {
           available: false,
@@ -657,26 +1185,112 @@ export class ComputerUseMcpGateway {
         ...(probe.output ? { doctorOutput: probe.output } : {}),
       };
     }
+    if (engine === "cua") {
+      this.dragHelper?.closeCuaDragHelper?.();
+    }
     return {
       available: true,
       ...(probe.output ? { doctorOutput: probe.output } : {}),
     };
   }
 
+  async runDoctor(engine: ComputerUseEngine = this.activeEngine()): Promise<{
+    ok: boolean;
+    onboardingLaunched: boolean;
+    screenPromptOpened?: boolean;
+    screenRecordingAppLabel?: string;
+    reason?: string;
+    output?: string;
+    onboardingError?: string;
+    missing?: string[];
+  }> {
+    const resolved = this.resolveBinary(engine);
+    if (!resolved.available || !resolved.binaryPath) {
+      return {
+        ok: false,
+        onboardingLaunched: false,
+        reason: resolved.reason ?? `${engine === "cua" ? "cua-driver" : "open-computer-use"} 不可用`,
+      };
+    }
+    const probe = await probeComputerUsePermissionStatus(
+      engine,
+      resolved.binaryPath,
+      PERMISSION_STATUS_TIMEOUT_MS,
+      resolved.appBundlePath,
+    );
+    if (probe.ok) {
+      if (engine === "cua") {
+        this.dragHelper?.closeCuaDragHelper?.();
+      }
+      return {
+        ok: true,
+        onboardingLaunched: false,
+        ...(probe.output ? { output: probe.output } : {}),
+      };
+    }
+    if (!openComputerUseUsesMacOsPrivacyGate()) {
+      return {
+        ok: false,
+        onboardingLaunched: false,
+        reason: probe.reason ?? "电脑操控运行时未就绪",
+        ...(probe.output ? { output: probe.output } : {}),
+      };
+    }
+    const remediation = await remediateMacOsComputerUsePermissions(
+      resolved.binaryPath,
+      resolved.appBundlePath,
+      probe.missing,
+      engine,
+      this.dragHelper?.openCuaDragHelper,
+    );
+    return {
+      ok: false,
+      onboardingLaunched: remediation.onboardingLaunched,
+      screenPromptOpened: remediation.screenPromptOpened,
+      screenRecordingAppLabel: remediation.screenRecordingAppLabel,
+      reason: remediation.reason,
+      missing: probe.missing,
+      ...(remediation.onboardingError ? { onboardingError: remediation.onboardingError } : {}),
+      ...(probe.output ? { output: probe.output } : {}),
+    };
+  }
+
+  async getPermissionStatus(
+    engine: ComputerUseEngine = this.activeEngine(),
+  ): Promise<{ ok: boolean; missing: string[] }> {
+    const resolved = this.resolveBinary(engine);
+    if (!resolved.available || !resolved.binaryPath) {
+      return { ok: false, missing: [] };
+    }
+    const probe = await probeComputerUsePermissionStatus(
+      engine,
+      resolved.binaryPath,
+      PERMISSION_STATUS_TIMEOUT_MS,
+      resolved.appBundlePath,
+    );
+    if (probe.ok && engine === "cua") {
+      this.dragHelper?.closeCuaDragHelper?.();
+    }
+    return { ok: probe.ok, missing: probe.missing };
+  }
+
   getAgentPromptAppend(sessionEnabled: boolean): string | undefined {
     if (!sessionEnabled || !this.getSettings().agentIntegrationEnabled) {
       return undefined;
     }
-    return buildEcoComputerUsePromptAppend();
+    return buildEcoComputerUsePromptAppend(false, this.activeEngine());
   }
 
   async resolveGlobalCodexServer(): Promise<CodexMcpServerForConfigSync | undefined> {
     if (!this.getSettings().agentIntegrationEnabled) {
       return undefined;
     }
-    const resolved = this.resolveBinary();
+    const engine = this.activeEngine();
+    const resolved = this.resolveBinary(engine);
     if (!resolved.available || !resolved.binaryPath) {
-      throw new Error(resolved.reason ?? "open-computer-use unavailable");
+      throw new Error(
+        resolved.reason ?? `${engine === "cua" ? "cua-driver" : "open-computer-use"} unavailable`,
+      );
     }
     await this.start();
     return buildEcoHttpCodexServer({
@@ -684,7 +1298,7 @@ export class ComputerUseMcpGateway {
       controlBaseUrl: this.controlBaseUrl,
       controlSecretHeader: CONTROL_SECRET_HEADER,
       controlSecret: this.controlSecret,
-      enabledTools: [...ECO_COMPUTER_USE_TOOLS],
+      enabledTools: [...computerUseToolsForEngine(engine)],
     });
   }
 
@@ -699,12 +1313,14 @@ export class ComputerUseMcpGateway {
     if (!input.sessionEnabled) {
       return { enabled: false, serverName: ECO_COMPUTER_USE_MCP_SERVER };
     }
-    const resolved = this.resolveBinary();
+    const engine = this.activeEngine();
+    const resolved = this.resolveBinary(engine);
     if (!resolved.available || !resolved.binaryPath) {
       return {
         enabled: false,
         serverName: ECO_COMPUTER_USE_MCP_SERVER,
-        unavailableReason: resolved.reason ?? "open-computer-use 不可用",
+        unavailableReason:
+          resolved.reason ?? `${engine === "cua" ? "cua-driver" : "open-computer-use"} 不可用`,
       };
     }
     await this.start();
@@ -716,7 +1332,7 @@ export class ComputerUseMcpGateway {
       controlSecretHeader: CONTROL_SECRET_HEADER,
       controlSecret: this.controlSecret,
       authToken: auth.token,
-      enabledTools: [...ECO_COMPUTER_USE_TOOLS],
+      enabledTools: [...computerUseToolsForEngine(engine)],
     });
     return {
       enabled: true,
@@ -725,7 +1341,7 @@ export class ComputerUseMcpGateway {
       codexServer: http.codexServer,
       allowedToolPattern: ECO_COMPUTER_USE_ALLOWED_TOOL,
       autoApproveTools,
-      promptAppend: buildEcoComputerUsePromptAppend(this.useNativeImages?.(input.threadId)),
+      promptAppend: buildEcoComputerUsePromptAppend(this.useNativeImages?.(input.threadId), engine),
     };
   }
 
@@ -753,9 +1369,10 @@ export class ComputerUseMcpGateway {
   async listTools(signal?: AbortSignal): Promise<{ tools: McpToolDefinition[] }> {
     this.requireEnabled();
     signal?.throwIfAborted();
-    await this.ensureUpstream();
+    const engine = await this.ensureUpstream();
     this.requireEnabled();
     signal?.throwIfAborted();
+    const allowed = computerUseToolsForEngine(engine);
     const result = await this.upstream.listTools(signal);
     return {
       tools: result.tools.filter(
@@ -763,7 +1380,7 @@ export class ComputerUseMcpGateway {
           Boolean(tool) &&
           typeof tool === "object" &&
           typeof (tool as { name?: unknown }).name === "string" &&
-          (ECO_COMPUTER_USE_TOOLS as readonly string[]).includes((tool as { name: string }).name),
+          allowed.includes((tool as { name: string }).name),
       ),
     };
   }
@@ -774,10 +1391,11 @@ export class ComputerUseMcpGateway {
     signal?: AbortSignal,
   ): Promise<McpToolCallResult> {
     this.requireEnabled();
-    if (!(ECO_COMPUTER_USE_TOOLS as readonly string[]).includes(name))
+    const engine = this.activeEngine();
+    if (!computerUseToolsForEngine(engine).includes(name))
       throw new Error(`未知电脑操作工具：${name}`);
     signal?.throwIfAborted();
-    await this.ensureUpstream();
+    await this.ensureUpstream(engine);
     this.requireEnabled();
     signal?.throwIfAborted();
     const result = await this.upstream.callTool(name, args, signal);
@@ -794,12 +1412,26 @@ export class ComputerUseMcpGateway {
     if (this.disposed) throw new Error("电脑操作服务已关闭。");
   }
 
-  private async ensureUpstream(): Promise<void> {
-    const resolved = this.resolveBinary();
+  private async ensureUpstream(engine: ComputerUseEngine = this.activeEngine()): Promise<ComputerUseEngine> {
+    const resolved = this.resolveBinary(engine);
     if (!resolved.available || !resolved.binaryPath) {
-      throw new Error(resolved.reason ?? "open-computer-use unavailable");
+      throw new Error(
+        resolved.reason ?? `${engine === "cua" ? "cua-driver" : "open-computer-use"} unavailable`,
+      );
     }
-    await this.upstream.ensure(resolved.binaryPath, ["mcp"]);
+    if (engine === "cua") {
+      if (process.platform === "darwin" && resolved.appBundlePath) {
+        const daemon = await ensureMacOsCuaDriverDaemon(resolved.appBundlePath, resolved.binaryPath);
+        const launch = buildCuaDriverMcpLaunch(resolved.binaryPath, "darwin", daemon.socketPath);
+        await this.upstream.ensure(launch.binaryPath, launch.args, launch.env);
+      } else {
+        const launch = buildCuaDriverMcpLaunch(resolved.binaryPath);
+        await this.upstream.ensure(launch.binaryPath, launch.args, launch.env);
+      }
+    } else {
+      await this.upstream.ensure(resolved.binaryPath, ["mcp"]);
+    }
+    return engine;
   }
 
   private async handleControl(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
@@ -816,21 +1448,27 @@ export class ComputerUseMcpGateway {
         res,
         {
           serverName: ECO_COMPUTER_USE_MCP_SERVER,
-          instructions: "Mori computer use (shared open-computer-use upstream).",
+          instructions: `Mori computer use (shared ${this.activeEngine()} upstream).`,
           listTools: async ({ signal }) => {
-            await this.ensureUpstream();
+            const engine = await this.ensureUpstream();
+            const allowed = computerUseToolsForEngine(engine);
             const listed = await this.upstream.listTools(signal);
             return {
               tools: listed.tools.filter(
                 (tool): tool is { name: string; [key: string]: unknown } =>
                   Boolean(tool) &&
                   typeof tool === "object" &&
-                  typeof (tool as { name?: unknown }).name === "string",
+                  typeof (tool as { name?: unknown }).name === "string" &&
+                  allowed.includes((tool as { name: string }).name),
               ),
             };
           },
           callTool: async ({ name, arguments: args, signal, authToken }) => {
-            await this.ensureUpstream();
+            const engine = this.activeEngine();
+            if (!computerUseToolsForEngine(engine).includes(name)) {
+              throw new Error(`未知电脑操作工具：${name}`);
+            }
+            await this.ensureUpstream(engine);
             const result = await this.upstream.callTool(name, args, signal);
             const toolResult =
               result && typeof result === "object"

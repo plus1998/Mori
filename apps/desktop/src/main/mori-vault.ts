@@ -8,6 +8,7 @@ import {
   MORI_VAULT_MAX_NOTE_LENGTH,
   MORI_VAULT_MAX_SITE_LENGTH,
   MORI_VAULT_MAX_USERNAME_LENGTH,
+  MORI_VAULT_MAX_VALUE_LENGTH,
   MORI_VAULT_PLACEHOLDER_GLOBAL_PATTERN,
   moriVaultEnvVarName,
   moriVaultPlaceholder,
@@ -42,13 +43,14 @@ export const MORI_VAULT_TOOLS: AssistantTool[] = [
   ),
   tool(
     MORI_VAULT_REQUEST_SAVE_TOOL,
-    "当密码箱中还没有需要的账号密码、密钥、Token 或 Cookie 时，在桌面端弹出安全录入表单让用户保存。账号密码请传 kind=\"login\"（可预填 site 与 username，账号可见、密码加密）；API Key/Token/私钥请传 kind=\"secret\"。key 可省略由系统自动生成。明文直接加密写入密码箱，不进入聊天记录和上下文。绝不要让用户在聊天框或微信中直接发送密码。",
+    "向 Mori 密码箱保存或更新账号密码、密钥、Token 或 Cookie。账号密码请传 kind=\"login\"（可传 site 与 username，账号可见、value 对应加密密码）；API Key/Token/私钥请传 kind=\"secret\"（value 对应密钥内容）。key 可省略由系统自动生成。如果你已从项目配置、工具输出或当前上下文获取到密码/密钥，可直接通过 value 传入：当密码箱写入策略为「始终允许」时直接加密写入，为「每次询问」时弹出桌面端确认卡片并预填。若你尚未持有密码/密钥，请省略 value 以弹出安全录入表单让用户手动填写，绝不要让用户在聊天框或微信中直接发送密码。",
     {
       kind: { type: "string", enum: ["login", "secret"] },
       name: { ...text, maxLength: MORI_VAULT_MAX_NAME_LENGTH },
       key: { ...text, maxLength: 64 },
       site: { type: "string", maxLength: MORI_VAULT_MAX_SITE_LENGTH },
       username: { type: "string", maxLength: MORI_VAULT_MAX_USERNAME_LENGTH },
+      value: { type: "string", minLength: 1, maxLength: MORI_VAULT_MAX_VALUE_LENGTH },
       note: { type: "string", maxLength: MORI_VAULT_MAX_NOTE_LENGTH },
       reason: { type: "string", maxLength: 400 },
       approvalMode: { type: "string", enum: ["always_ask", "always_allow"] },
@@ -66,7 +68,7 @@ export const MORI_VAULT_INSTRUCTIONS =
   "绝不索要或复述明文。需要把敏感信息传入浏览器、电脑操作、外部 MCP 或模型配置等结构化工具参数时，直接在参数中填写占位符 {{vault:<key>}}，主进程会在审批通过后自动替换，并对工具输出脱敏。\n" +
   "需要在 mori_run_project_bash（含调用外部 CLI 或 Skill 脚本）中使用敏感信息时，禁止把 {{vault:<key>}} 拼进 command 字符串，必须把对应 key 放入 vaultKeys 数组，并在命令中通过双引号包裹的环境变量（如 \"$MORI_VAULT_GITHUB_TOKEN\"）引用。\n" +
   "若目标外部 CLI 将脚本发给独立的常驻应用进程执行而不继承当前 Shell 的 process.env（例如部分外部浏览器 CLI），不要在远端脚本里直接读 process.env.MORI_VAULT_*；应在本地 Shell 侧读取该环境变量并安全转义（如通过 node 的 JSON.stringify(process.env.MORI_VAULT_...)）后经 stdin 管道传入目标 CLI，禁止写入临时文件、命令行参数或打印到输出。\n" +
-  "当用户要求把账号密码/密钥存入密码箱，或密码箱中没有所需条目时，直接调用 mori_vault_request_save（保存账号密码传 kind=\"login\"，保存密钥/Token 传 kind=\"secret\"，key 可省略）弹出安全录入卡片让用户填写；禁止让用户在聊天框或微信里直接发送密码或密钥。禁止将占位符或敏感值发送到微信、待办、Skill、定时任务、设置或其他工作会话。";
+  "当用户要求把账号密码/密钥存入密码箱，或密码箱中没有所需条目时，直接调用 mori_vault_request_save（保存账号密码传 kind=\"login\"，保存密钥/Token 传 kind=\"secret\"，key 可省略）：若你已持有对应的密码或密钥（如来自本地项目配置或当前上下文），通过 value 参数一并传入，主进程会按用户的密码箱写入权限设置直接加密写入或弹窗确认，且绝不回显明文；若尚未持有密码或密钥，省略 value 弹出安全录入卡片让用户填写，禁止让用户在聊天框或微信里直接发送密码或密钥。禁止复述明文，禁止将占位符或敏感值发送到微信、待办、Skill、定时任务、设置或其他工作会话。";
 
 /**
  * Tools that persist user-visible text, send messages externally, or cross into other threads.
@@ -138,6 +140,30 @@ export function listVaultForAssistant(vault: MoriVaultStore, query: string): {
       envVar: moriVaultEnvVarName(entry.key),
     }));
   return { entries };
+}
+
+export function sanitizeVaultToolInput(
+  name: string,
+  args: Record<string, unknown>,
+): Record<string, unknown> {
+  if (name !== MORI_VAULT_REQUEST_SAVE_TOOL || !("value" in args)) return args;
+  return { ...args, value: "[redacted]" };
+}
+
+export function formatVaultSaveToolResult(entry: MoriVaultEntryPublic): Record<string, unknown> {
+  return {
+    saved: true,
+    key: entry.key,
+    kind: entry.kind,
+    name: entry.name,
+    ...(entry.kind === "login" && entry.site ? { site: entry.site } : {}),
+    ...(entry.kind === "login" && entry.username ? { username: entry.username } : {}),
+    note: entry.note,
+    approvalMode: entry.approvalMode,
+    secretField: entry.kind === "login" ? "password" : "secret",
+    placeholder: moriVaultPlaceholder(entry.key),
+    envVar: moriVaultEnvVarName(entry.key),
+  };
 }
 
 export function parseVaultSavePromptRequest(args: Record<string, unknown>): MoriVaultSavePromptRequest {

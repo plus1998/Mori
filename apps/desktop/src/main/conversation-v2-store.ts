@@ -59,8 +59,43 @@ import {
 import { conversationV2EventHash } from "./conversation-v2-event-integrity";
 import { logEcoDiag } from "./eco-diag-log";
 import { collectPromptImageContentRefs, isPromptImageContentRef } from "./prompt-image-file-store";
-import type { ThreadRunEvent } from "../shared/thread-run-events";
+import type { ThreadRunEvent, ThreadRunEventType } from "../shared/thread-run-events";
 import type { ConversationForkHistory } from "./conversation-fork-history";
+
+const FORK_BOUNDARY_NON_WORK_EVENT_TYPES = new Set<ThreadRunEventType>([
+  "thread.status",
+  "agent.started",
+  "agent.stopped",
+  "agent.abandoned",
+  "context.compaction.started",
+  "context.compaction.completed",
+  "context.compaction.failed",
+  "context.compaction.suspended",
+  "context.handoff.completed",
+  "context.handoff.failed",
+  "context.cache_config_drift",
+  "context.cache_invalidated",
+  "billing.cache_hit_dropped",
+  "diagnostic",
+]);
+
+const FORK_BOUNDARY_TERMINAL_RUN_EVENT_TYPES = new Set<ThreadRunEventType>([
+  "request.completed",
+  "request.failed",
+  "request.cancelled",
+  "run.attempt.completed",
+  "run.attempt.failed",
+  "run.attempt.cancelled",
+]);
+
+function isMainProviderWorkSource(source: ThreadRunEvent): boolean {
+  return (
+    source.role !== "user" &&
+    source.scope !== "agent" &&
+    Boolean(source.runAttemptId) &&
+    !FORK_BOUNDARY_NON_WORK_EVENT_TYPES.has(source.eventType)
+  );
+}
 
 const META_KEY = "conversation_v2_store_epoch";
 const STORAGE_MODE_KEY = "conversation_v2_storage_mode";
@@ -2771,7 +2806,8 @@ export class ConversationV2Store {
              FROM conversation_detail_items_v2
              WHERE conversation_id = ? AND type IN (
                'context.compaction.started', 'context.compaction.completed',
-               'context.compaction.failed', 'context.compaction.suspended'
+               'context.compaction.failed', 'context.compaction.suspended',
+               'context.handoff.completed', 'context.handoff.failed'
              )
            ) SELECT * FROM compaction WHERE owner_rank = 1 OR recent_rank <= ?
              ORDER BY created_seq ASC, item_id ASC`,
@@ -3038,7 +3074,7 @@ export class ConversationV2Store {
     const firstSeq = Math.min(...rows.map(row => row.seq));
     const lastSeq = request.beforeFeedCursor || request.afterFeedCursor ? Math.max(...rows.map(row => row.seq)) : base.snapshotSeq;
     const compactions = rows.length ? (this.db.prepare(`SELECT * FROM conversation_detail_items_v2
-      WHERE conversation_id = ? AND type LIKE 'context.compaction.%' AND created_seq >= ? AND created_seq <= ?
+      WHERE conversation_id = ? AND (type LIKE 'context.compaction.%' OR type LIKE 'context.handoff.%') AND created_seq >= ? AND created_seq <= ?
       ORDER BY created_seq DESC LIMIT 120`).all(request.conversationId,firstSeq,lastSeq) as unknown as DetailRow[]).map(rowToDetail) : [];
     const response = buildTimelineFeedWindow({ ...base, messages, tools, runs:[...runs.values()],
       toolSummaryCounts:this.listToolSummaryCounts(request.conversationId,runIds),
@@ -3081,6 +3117,129 @@ export class ConversationV2Store {
         latestRun: latestRun ? { runId: latestRun.runId, status: latestRun.status } : null,
         errors: rows.slice(0, 10),
         hasMore: rows.length > 10,
+      };
+    });
+  }
+
+  /** Highest created_seq in a conversation stream, or 0 if no stream exists yet. */
+  latestStreamSeq(conversationId: string): number {
+    const row = this.db
+      .prepare(`SELECT last_seq FROM conversation_streams_v2 WHERE conversation_id = ?`)
+      .get(conversationId) as { last_seq?: number } | undefined;
+    return Number(row?.last_seq ?? 0);
+  }
+
+  /** Highest created_seq of a completed cross-Harness context handoff, or 0 if none occurred. */
+  latestContextHandoffSeq(conversationId: string): number {
+    const row = this.db
+      .prepare(
+        `SELECT MAX(created_seq) AS max_seq
+         FROM conversation_detail_items_v2
+         WHERE conversation_id = ? AND type = 'context.handoff.completed'`,
+      )
+      .get(conversationId) as { max_seq?: number | null } | undefined;
+    return Number(row?.max_seq ?? 0);
+  }
+
+  /**
+   * Read canonical messages and bounded tool summaries after `afterSeq` (strictly greater),
+   * ordered chronologically for deterministic cross-Harness context handoff packaging.
+   */
+  readHandoffSourceItems(
+    conversationId: string,
+    afterSeq = 0,
+  ): {
+    latestSeq: number;
+    messages: Array<{
+      messageId: string;
+      runId?: string;
+      role: "user" | "assistant" | "system";
+      channel: string;
+      body: string;
+      status: string;
+      createdSeq: number;
+      occurredAt?: string;
+    }>;
+    tools: Array<{
+      toolCallId: string;
+      runId: string;
+      name: string;
+      status: string;
+      inputJson?: string;
+      outputJson?: string;
+      metadataJson?: string;
+      createdSeq: number;
+      occurredAt?: string;
+    }>;
+  } {
+    return this.readTransaction(() => {
+      if (!this.hasConversation(conversationId)) {
+        return { latestSeq: 0, messages: [], tools: [] };
+      }
+      const stream = this.requireExistingStream(conversationId);
+      const messageRows = this.db
+        .prepare(
+          `SELECT message_id, run_id, role, channel, body, status, created_seq, occurred_at
+           FROM conversation_messages_v2
+           WHERE conversation_id = ?
+             AND is_deleted = 0
+             AND created_seq > ?
+             AND (
+               (role IN ('user', 'assistant') AND channel IN ('answer', 'commentary'))
+               OR (role = 'system' AND channel = 'system')
+             )
+           ORDER BY created_seq ASC, message_id ASC`,
+        )
+        .all(conversationId, afterSeq) as Array<{
+        message_id: string;
+        run_id: string | null;
+        role: "user" | "assistant" | "system";
+        channel: string;
+        body: string;
+        status: string;
+        created_seq: number;
+        occurred_at: string | null;
+      }>;
+      const toolRows = this.db
+        .prepare(
+          `SELECT tool_call_id, run_id, name, status, input_json, output_json, created_seq, occurred_at
+           FROM conversation_tool_calls_v2
+           WHERE conversation_id = ?
+             AND created_seq > ?
+           ORDER BY created_seq ASC, tool_call_id ASC`,
+        )
+        .all(conversationId, afterSeq) as Array<{
+        tool_call_id: string;
+        run_id: string;
+        name: string;
+        status: string;
+        input_json: string | null;
+        output_json: string | null;
+        created_seq: number;
+        occurred_at: string | null;
+      }>;
+      return {
+        latestSeq: stream.last_seq,
+        messages: messageRows.map((row) => ({
+          messageId: row.message_id,
+          ...(row.run_id ? { runId: row.run_id } : {}),
+          role: row.role,
+          channel: row.channel,
+          body: row.body,
+          status: row.status,
+          createdSeq: row.created_seq,
+          ...(row.occurred_at ? { occurredAt: row.occurred_at } : {}),
+        })),
+        tools: toolRows.map((row) => ({
+          toolCallId: row.tool_call_id,
+          runId: row.run_id,
+          name: row.name,
+          status: row.status,
+          ...(row.input_json ? { inputJson: row.input_json } : {}),
+          ...(row.output_json ? { outputJson: row.output_json } : {}),
+          createdSeq: row.created_seq,
+          ...(row.occurred_at ? { occurredAt: row.occurred_at } : {}),
+        })),
       };
     });
   }
@@ -3757,15 +3916,35 @@ export class ConversationV2Store {
           source.role !== "user" && source.runAttemptId ? [source.runAttemptId] : [],
         ),
       );
-      // A continuation's user receipt can still carry the previous (completed) run id.
-      // Only actual provider work crossing the boundary proves a mid-run selection.
+      const providerWorkRunIds = new Set(
+        keptSources.flatMap((source) =>
+          isMainProviderWorkSource(source) && source.runAttemptId ? [source.runAttemptId] : [],
+        ),
+      );
+      const terminatedWorkRunIds = new Set(
+        keptSources.flatMap((source) =>
+          isMainProviderWorkSource(source) &&
+          source.runAttemptId &&
+          FORK_BOUNDARY_TERMINAL_RUN_EVENT_TYPES.has(source.eventType)
+            ? [source.runAttemptId]
+            : [],
+        ),
+      );
+      // A continuation's user receipt, cross-turn subagent lifecycle rows (rewritten to
+      // the agent's original run by ConversationV2RuntimeWriter), local diagnostics/cache
+      // notices, and background tool completions from an already-terminated run do not
+      // prove a mid-run selection.
       if (
         sources.some(
           (source) =>
             source.sequence >= cutoff &&
-            source.role !== "user" &&
+            isMainProviderWorkSource(source) &&
             source.runAttemptId &&
-            runIds.has(source.runAttemptId),
+            providerWorkRunIds.has(source.runAttemptId) &&
+            !(
+              (source.eventType === "tool.completed" || source.eventType === "tool.failed") &&
+              terminatedWorkRunIds.has(source.runAttemptId)
+            ),
         )
       )
         throw new Error("该消息在同一执行轮中追加，无法在完整轮次边界之前分叉。");
@@ -3806,12 +3985,20 @@ export class ConversationV2Store {
         .filter((detail) => runIds.has(detail.runId));
       const agents = this.agentsOf(conversationId).filter((agent) => agent.runId && runIds.has(agent.runId));
       const codexTurnIds: Record<string, string> = {};
-      for (const source of sources)
+      const acpMessageIds: Record<string, string> = {};
+      for (const source of sources) {
         if (
           typeof source.metadata?.conversationV2MessageId === "string" &&
           typeof source.metadata?.codexForkTurnId === "string"
         )
           codexTurnIds[source.metadata.conversationV2MessageId] = source.metadata.codexForkTurnId;
+        if (
+          typeof source.metadata?.conversationV2MessageId === "string" &&
+          typeof source.metadata?.sdkMessageId === "string" &&
+          source.metadata.sdkMessageId.trim()
+        )
+          acpMessageIds[source.metadata.conversationV2MessageId] = source.metadata.sdkMessageId.trim();
+      }
       if (
         messages.some((message) => message.status === "streaming" || message.status === "queued") ||
         runs.some((run) => !TERMINAL_RUN_STATUSES.has(run.status)) ||
@@ -3819,11 +4006,21 @@ export class ConversationV2Store {
         agents.some((agent) => !AGENT_TERMINAL_STATUSES.has(agent.status))
       )
         throw new Error("分叉节点之前仍有未结束的消息或工具执行。");
+      const isLatestAssistantTail =
+        afterAssistant &&
+        cutoff === Number.POSITIVE_INFINITY &&
+        !allMessages.some(
+          (message) =>
+            (message.role === "user" || message.role === "assistant") &&
+            !message.agentInstanceId &&
+            message.createdSeq > targetMessage.createdSeq,
+        );
       return {
         sourceThreadId: conversationId,
         sourceHeadSeq: this.head(conversationId).lastSeq,
         target: targetMessage,
         ...(boundaryUser ? { boundaryUser } : {}),
+        isLatestAssistantTail,
         messages,
         runs,
         runPayloads,
@@ -3836,6 +4033,7 @@ export class ConversationV2Store {
             activeMessageIds.has(source.metadata.conversationV2MessageId),
         ),
         codexTurnIds,
+        acpMessageIds,
       };
     });
   }
@@ -4421,6 +4619,27 @@ export class ConversationV2Store {
     ]) {
       this.db.prepare(`DELETE FROM ${table} WHERE conversation_id = ?`).run(conversationId);
     }
+  }
+
+  /**
+   * Delete native audit/facts rows when a conversation is explicitly deleted.
+   * Kept separate from `deleteConversationInCurrentTransaction` so maintenance
+   * V1->V2 rebuilds can still reconstruct from native facts.
+   */
+  deleteNativeFactsInCurrentTransaction(conversationId: string): void {
+    this.ensureInitialized();
+    this.db.prepare(`DELETE FROM conversation_native_facts_v2 WHERE conversation_id = ?`).run(conversationId);
+  }
+
+  pruneOrphanNativeFactsInCurrentTransaction(): number {
+    this.ensureInitialized();
+    const result = this.db
+      .prepare(
+        `DELETE FROM conversation_native_facts_v2
+          WHERE conversation_id NOT IN (SELECT id FROM threads)`,
+      )
+      .run() as { changes?: number };
+    return result.changes ?? 0;
   }
 
   /**

@@ -122,6 +122,9 @@ export class MoriAssistantWindows {
       hasShadow: mode === "panel",
       alwaysOnTop: true,
       skipTaskbar: true,
+      // On Windows, skipTaskbar alone does not set WS_EX_TOOLWINDOW, so showing an
+      // initially hidden floating window still surfaces it in the taskbar and Alt+Tab.
+      ...(process.platform === "win32" ? { type: "toolbar" as const } : {}),
       resizable: mode === "panel",
       minWidth: mode === "ball" ? MORI_PET_SIZE_MIN : mode === "notice" ? 280 : 360,
       minHeight: mode === "ball" ? MORI_PET_SIZE_MIN : mode === "notice" ? 96 : 420,

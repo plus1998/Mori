@@ -21,6 +21,7 @@ export function OpenAIAccountAssistantView({ state, busy, password, notice, erro
   onLogin: () => void;
 }) {
   const { t } = useTranslation();
+  const copyOnly = Boolean(state.copyOnly || state.provider === "antigravity");
   const fillTitle = state.canFill ? t("assistant.fillConnectedHint") : t("assistant.fillDisconnectedHint");
   const fieldLabels = {
     email: t("settings.openaiAccounts.emailField"),
@@ -32,11 +33,18 @@ export function OpenAIAccountAssistantView({ state, busy, password, notice, erro
       <button type="button" disabled={busy || !available} onClick={() => onAction({ type: "copy", field })} aria-label={t("common.copyNamed", { name: fieldLabels[field] })}>
         <Copy size={13} />{t("common.copy")}
       </button>
-      <button type="button" disabled={busy || !available || !state.canFill} title={fillTitle} onClick={() => onAction({ type: "fill", field })}>
-        <ArrowUpRight size={13} />{t("assistant.fill")}
-      </button>
+      {!copyOnly && (
+        <button type="button" disabled={busy || !available || !state.canFill} title={fillTitle} onClick={() => onAction({ type: "fill", field })}>
+          <ArrowUpRight size={13} />{t("assistant.fill")}
+        </button>
+      )}
     </div>
   );
+  const eyebrow = state.provider === "claude"
+    ? "Claude Login"
+    : state.provider === "antigravity"
+      ? "Antigravity"
+      : t("settings.models.tab.openaiAccounts");
   return (
     <div className="account-assistant">
       <header className="assistant-titlebar">
@@ -54,8 +62,8 @@ export function OpenAIAccountAssistantView({ state, busy, password, notice, erro
         ) : null}
         <div className="assistant-identity">
           <div className="assistant-monogram">{(state.email || state.name).slice(0, 1).toUpperCase()}</div>
-          <div><span className="assistant-eyebrow">{state.provider === "claude" ? "Claude Login" : t("settings.models.tab.openaiAccounts")}</span><h1 title={state.name}>{state.name}</h1></div>
-          <span className={`assistant-connection ${state.hasLoginWindow ? "is-connected" : ""}`} title={state.hasLoginWindow ? t("assistant.connectionConnected") : t("assistant.connectionDetached")}><i /></span>
+          <div><span className="assistant-eyebrow">{eyebrow}</span><h1 title={state.name}>{state.name}</h1></div>
+          {!copyOnly && <span className={`assistant-connection ${state.hasLoginWindow ? "is-connected" : ""}`} title={state.hasLoginWindow ? t("assistant.connectionConnected") : t("assistant.connectionDetached")}><i /></span>}
         </div>
         <div className="assistant-credentials">
           <section className="assistant-field">
@@ -81,15 +89,17 @@ export function OpenAIAccountAssistantView({ state, busy, password, notice, erro
             : <div className="assistant-code-empty">{state.codeError || t("assistant.twoFactorEmpty")}</div>}
           <div className="assistant-otp-footer"><span>{state.code ? t("assistant.twoFactorRefresh") : t("assistant.twoFactorAddSecret")}</span>{fieldActions("code", Boolean(state.code))}</div>
         </section>}
-        <button className="assistant-inbox" type="button" disabled={busy || !state.hasPickupUrl} onClick={() => onAction({ type: "openPickup" })}>
-          <span className="assistant-inbox-icon"><Inbox size={19} /></span>
-          <span><strong>{t("assistant.openInbox")}</strong><small>{state.pickupHost || t("assistant.inboxMissing")}</small></span>
-          <ArrowUpRight size={16} />
-        </button>
+        {!copyOnly && (
+          <button className="assistant-inbox" type="button" disabled={busy || !state.hasPickupUrl} onClick={() => onAction({ type: "openPickup" })}>
+            <span className="assistant-inbox-icon"><Inbox size={19} /></span>
+            <span><strong>{t("assistant.openInbox")}</strong><small>{state.pickupHost || t("assistant.inboxMissing")}</small></span>
+            <ArrowUpRight size={16} />
+          </button>
+        )}
         <div className={error ? "assistant-feedback is-error" : "assistant-feedback"} role={error ? "alert" : "status"}>
-          {error || (notice ? <><Check size={12} />{notice}</> : t("assistant.footerHint"))}
+          {error || (notice ? <><Check size={12} />{notice}</> : t(copyOnly ? "assistant.footerHintCopyOnly" : "assistant.footerHint"))}
         </div>
-        {!state.hasLoginWindow ? <button className="assistant-login" type="button" disabled={busy} onClick={onLogin}><LogIn size={14} />{t("assistant.openLoginPage")}</button> : null}
+        {!copyOnly && !state.hasLoginWindow ? <button className="assistant-login" type="button" disabled={busy} onClick={onLogin}><LogIn size={14} />{t("assistant.openLoginPage")}</button> : null}
       </main>
     </div>
   );

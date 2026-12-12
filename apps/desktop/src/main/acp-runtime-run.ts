@@ -161,6 +161,19 @@ let activeDriver = createDefaultAcpDriver();
 const ANTIGRAVITY_NOT_FOUND = "NOT_FOUND (code 404): Requested entity was not found.";
 const ANTIGRAVITY_RETRY_DELAY_MS = 15_000;
 const antigravityAutoRetries = new Map<string, AbortController>();
+const ACP_TURN_PROGRESS_EVENT_TYPES = new Set<string>([
+  "message.delta",
+  "message.final",
+  "thinking.delta",
+  "thinking.final",
+  "tool.started",
+  "tool.completed",
+  "tool.failed",
+  "agent.completed",
+  "plan.ready",
+  "todo.updated",
+  "file.checkpoint",
+]);
 
 /** Test seam — swap the module-level ACP driver (pass null to restore a fresh one). */
 export function setAcpAgentDriverForTests(next: AcpAgentDriver | null): void {
@@ -221,6 +234,7 @@ export function decideAcpResume(input: {
   continuation?: boolean;
   externalSessionId?: string | null;
   hasPriorAgentOutput?: boolean;
+  allowFreshForHandoff?: boolean;
 }): AcpResumeDecision {
   if (!input.continuation) {
     return { kind: "fresh" };
@@ -228,6 +242,9 @@ export function decideAcpResume(input: {
   const sessionId = input.externalSessionId?.trim() ?? "";
   if (sessionId) {
     return { kind: "resume", sessionId };
+  }
+  if (input.allowFreshForHandoff) {
+    return { kind: "fresh" };
   }
   if (input.hasPriorAgentOutput) {
     return { kind: "cannot_resume" };
@@ -316,6 +333,7 @@ export async function startAcpThreadRunWithDriver(
       continuation: input.continuation,
       externalSessionId: previous?.cwd === cwd ? previous.externalSessionId : undefined,
       hasPriorAgentOutput: input.continuation && !input.thread.workLocation?.contextResetPending ? deps.threadHasPriorAgentOutput(input.thread.id) : false,
+      allowFreshForHandoff: Boolean(input.thread.pendingContextHandoff),
     }),
   );
   const coldStartContinuation = input.continuation && resume.kind === "fresh";
@@ -329,6 +347,7 @@ export async function startAcpThreadRunWithDriver(
           : "continuation";
 
   let consumeSettled = false;
+  let observedTurnProgress = false;
   let antigravityRetrySessionId: string | undefined;
   try {
     deps.startActiveRun(input.thread.id, {
@@ -416,43 +435,52 @@ export async function startAcpThreadRunWithDriver(
       if (retrySessionId && controller.signal.aborted) {
         return { ok: false, aborted: true, reason: resolveAbortReason(controller.signal.reason) };
       }
+      const rawEvents = acpDriver.run({
+        threadId: input.thread.id,
+        prompt: retrySessionId
+          ? "Continue the interrupted request from where you left off. Preserve completed work and continue with the remaining steps."
+          : promptForAgent,
+        workspacePath: cwd,
+        signal: controller.signal,
+        acpAgentId,
+        ...(accountId ? { accountId } : {}),
+        sessionMode: mode,
+        userPromptForPlan: input.prompt,
+        resolvePlanContinuePrompt: () => deps.resolveAcpPlanContinuePrompt?.({ threadId: input.thread.id }),
+        ...(model ? { model } : {}),
+        ...(thinkingLevel ? { thinkingLevel } : {}),
+        ...(acpAgentId === "antigravity" && prepareAntigravity && proxyEnv
+          ? {
+              env: proxyEnv,
+              prepareAntigravity: () => prepareAntigravity(accountId, proxyEnv, input.thread.runtimeConfig?.antigravityLoginGeneration),
+            }
+          : {}),
+        ...(antigravityProxy?.endpoint ? { proxyEndpoint: antigravityProxy.endpoint } : {}),
+        ...(cursorProxy
+          ? {
+              env: cursorProxy.env,
+              ...(cursorProxy.endpoint ? { proxyEndpoint: cursorProxy.endpoint } : {}),
+            }
+          : {}),
+        ...(resumeSessionId ? { resumeSessionId } : {}),
+        ...(!retrySessionId && attachments?.length ? { attachments } : {}),
+        mcpServers: mcpResources?.mcpServers ?? [],
+        ...(onCreatePlan ? { onCreatePlan } : {}),
+        ...(onAskQuestion ? { onAskQuestion } : {}),
+        ...(onElicitation ? { onElicitation } : {}),
+        ...(onRequestPermission ? { onRequestPermission } : {}),
+        ...(deps.onMidTurnReady ? { onMidTurnReady: () => deps.onMidTurnReady?.(input.thread.id) } : {}),
+      } as Parameters<AcpAgentDriver["run"]>[0]);
+      const trackedEvents = (async function* () {
+        for await (const event of rawEvents) {
+          if (ACP_TURN_PROGRESS_EVENT_TYPES.has(event.type)) {
+            observedTurnProgress = true;
+          }
+          yield event;
+        }
+      })();
       return deps.consumeEvents({
-        events: acpDriver.run({
-          threadId: input.thread.id,
-          prompt: retrySessionId
-            ? "Continue the interrupted request from where you left off. Preserve completed work and continue with the remaining steps."
-            : promptForAgent,
-          workspacePath: cwd,
-          signal: controller.signal,
-          acpAgentId,
-          ...(accountId ? { accountId } : {}),
-          sessionMode: mode,
-          userPromptForPlan: input.prompt,
-          resolvePlanContinuePrompt: () => deps.resolveAcpPlanContinuePrompt?.({ threadId: input.thread.id }),
-          ...(model ? { model } : {}),
-          ...(thinkingLevel ? { thinkingLevel } : {}),
-          ...(acpAgentId === "antigravity" && prepareAntigravity && proxyEnv
-            ? {
-                env: proxyEnv,
-                prepareAntigravity: () => prepareAntigravity(accountId, proxyEnv, input.thread.runtimeConfig?.antigravityLoginGeneration),
-              }
-            : {}),
-          ...(antigravityProxy?.endpoint ? { proxyEndpoint: antigravityProxy.endpoint } : {}),
-          ...(cursorProxy
-            ? {
-                env: cursorProxy.env,
-                ...(cursorProxy.endpoint ? { proxyEndpoint: cursorProxy.endpoint } : {}),
-              }
-            : {}),
-          ...(resumeSessionId ? { resumeSessionId } : {}),
-          ...(!retrySessionId && attachments?.length ? { attachments } : {}),
-          mcpServers: mcpResources?.mcpServers ?? [],
-          ...(onCreatePlan ? { onCreatePlan } : {}),
-          ...(onAskQuestion ? { onAskQuestion } : {}),
-          ...(onElicitation ? { onElicitation } : {}),
-          ...(onRequestPermission ? { onRequestPermission } : {}),
-          ...(deps.onMidTurnReady ? { onMidTurnReady: () => deps.onMidTurnReady?.(input.thread.id) } : {}),
-        } as Parameters<AcpAgentDriver["run"]>[0]),
+        events: trackedEvents,
         threadId: input.thread.id,
         worktreePath: cwd,
         signal: controller.signal,
@@ -599,7 +627,7 @@ export async function startAcpThreadRunWithDriver(
     }
     const message = deps.errorMessage(error);
     const reason = isAcpLoadSessionFailure(message) ? deps.loadSessionFailedMessage(message) : message;
-    if (consumeSettled) {
+    if (consumeSettled || observedTurnProgress || input.runtimeDispatch || antigravityRetrySessionId) {
       deps.markInterrupted(input.thread.id, reason);
       return;
     }

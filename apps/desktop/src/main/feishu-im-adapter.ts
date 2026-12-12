@@ -1,0 +1,1727 @@
+import * as Lark from "@larksuiteoapi/node-sdk";
+import type { Readable } from "node:stream";
+import { PROMPT_IMAGE_UPLOAD_MAX_BYTES } from "./prompt-image-file-store";
+import {
+  parseFeishuDocumentUrl,
+  prepareFeishuConvertedBlocksForInsert,
+  type FeishuDocxBlock,
+} from "./feishu-docx-markdown";
+import type {
+  DocumentProviderCapabilities,
+  ExternalDocumentProvider,
+  ExternalDocumentWriteRequest,
+  ExternalDocumentWriteResult,
+} from "../shared/external-document";
+import type {
+  CardActionResponse,
+  ChannelAddress,
+  ChannelChatSummary,
+  ChannelRuntimeStatus,
+  IMChannelAdapter,
+  IMChannelCapabilities,
+  IMChannelHandlers,
+  InboundMessageDetail,
+  MemberSyncResult,
+  NormalizedCardAction,
+  NormalizedInboundAttachment,
+  NormalizedInboundMessage,
+  OutboundCardSpec,
+  OutboundMention,
+  OutboundSendOptions,
+  ReactionEmoji,
+  SyncedChannelMember,
+} from "../shared/im-channel";
+
+export const FEISHU_CAPABILITIES: IMChannelCapabilities = {
+  reactions: true,
+  typingIndicator: false,
+  threads: true,
+  interactiveCards: true,
+  cardUpdateInPlace: true,
+  groupChat: true,
+  mentions: true,
+  directMessageByUser: true,
+  userDirectory: true,
+  sharedChatMembers: true,
+  richAttachments: true,
+  recallMessage: true,
+};
+
+export const FEISHU_DOCUMENT_CAPABILITIES: DocumentProviderCapabilities = {
+  readByUrl: true,
+  createDocument: true,
+  updateDocument: true,
+  optimisticLock: true,
+  remoteSearch: false,
+};
+
+/**
+ * Formats Feishu `text` message @mentions (`<at user_id="ou_xxx">名字</at>` / `<at user_id="all">所有人</at>`).
+ * Skips mentions that are already explicitly embedded in `text`.
+ */
+export function applyFeishuTextMentions(
+  text: string,
+  mentions?: readonly OutboundMention[],
+): string {
+  if (!mentions || mentions.length === 0) return text;
+  const tags: string[] = [];
+  for (const mention of mentions) {
+    if ("all" in mention && mention.all) {
+      if (!text.includes('<at user_id="all">')) {
+        tags.push('<at user_id="all">所有人</at>');
+      }
+      continue;
+    }
+    if ("platformUserId" in mention) {
+      const uid = mention.platformUserId.trim();
+      if (!uid) continue;
+      if (text.includes(`user_id="${uid}"`)) continue;
+      const safeName = (mention.displayName?.trim() || uid).replace(/[<>]/g, "");
+      tags.push(`<at user_id="${uid}">${safeName}</at>`);
+    }
+  }
+  if (tags.length === 0) return text;
+  return `${tags.join(" ")} ${text}`.trim();
+}
+
+/**
+ * Formats Feishu Card JSON 2.0 Markdown @mentions (`<at id=ou_xxx></at>` / `<at id=all></at>`).
+ * Note: Card 2.0 markdown strictly uses `id=` (unlike plain text's `user_id=`).
+ */
+export function applyFeishuCardMentions(
+  markdownBody: string,
+  mentions?: readonly OutboundMention[],
+): string {
+  if (!mentions || mentions.length === 0) return markdownBody;
+  const tags: string[] = [];
+  for (const mention of mentions) {
+    if ("all" in mention && mention.all) {
+      if (!markdownBody.includes("<at id=all>")) {
+        tags.push("<at id=all></at>");
+      }
+      continue;
+    }
+    if ("platformUserId" in mention) {
+      const uid = mention.platformUserId.trim();
+      if (!uid) continue;
+      if (markdownBody.includes(`<at id=${uid}>`)) continue;
+      tags.push(`<at id=${uid}></at>`);
+    }
+  }
+  if (tags.length === 0) return markdownBody;
+  return `${tags.join(" ")}\n\n${markdownBody}`;
+}
+
+const REACTION_EMOJI_MAP: Record<ReactionEmoji, string> = {
+  get: "Get",
+  eyes: "OnIt",
+  ok: "OK",
+  done: "DONE",
+};
+
+export interface FeishuAdapterConfig {
+  channelId: string;
+  appId: string;
+  appSecret: string;
+  domain: "feishu" | "lark";
+  /** Optional proxy agent for WebSocket transport (e.g. SocksProxyAgent / HttpsProxyAgent). */
+  agent?: unknown;
+  onDiagLog?: (level: "error" | "warn" | "info", message: string) => void;
+}
+
+export interface FetchedFeishuDocument {
+  sourceType: "docx" | "wiki_docx";
+  sourceUrl: string;
+  remoteToken: string;
+  documentId: string;
+  title: string;
+  revisionId?: number;
+  blocks: FeishuDocxBlock[];
+}
+
+const SECRET_PATTERNS = [
+  /("app_secret"\s*:\s*")([^"]*)(")/gi,
+  /("Authorization"\s*:\s*"Bearer\s+)([^"]*)(")/gi,
+  /(tenant_access_token["']?\s*[:=]\s*["']?)([a-zA-Z0-9._-]{8,})(["']?)/gi,
+];
+
+export function redactFeishuLogValue(input: unknown, knownSecrets: readonly string[] = []): string {
+  let text: string;
+  if (input instanceof Error) {
+    // Never serialize raw AxiosError.config.data (M0 security catch: it embeds plaintext app_secret).
+    const maybeAxios = input as Error & { code?: string; response?: { status?: number; data?: { code?: number; msg?: string } } };
+    const status = maybeAxios.response?.status;
+    const apiCode = maybeAxios.response?.data?.code;
+    const apiMsg = maybeAxios.response?.data?.msg;
+    text = [
+      maybeAxios.message,
+      maybeAxios.code ? `code=${maybeAxios.code}` : "",
+      status ? `http=${status}` : "",
+      apiCode !== undefined ? `feishuCode=${apiCode}` : "",
+      apiMsg ? `feishuMsg=${apiMsg}` : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+  } else if (typeof input === "string") {
+    text = input;
+  } else {
+    try {
+      text = JSON.stringify(input);
+    } catch {
+      text = String(input);
+    }
+  }
+  for (const secret of knownSecrets) {
+    if (secret && secret.length >= 4) {
+      text = text.split(secret).join("[REDACTED]");
+    }
+  }
+  for (const pattern of SECRET_PATTERNS) {
+    text = text.replace(pattern, "$1[REDACTED]$3");
+  }
+  return text.slice(0, 600);
+}
+
+/**
+ * Custom SDK logger that strictly prevents @larksuiteoapi/node-sdk from printing
+ * plaintext app_secret inside AxiosError dumps (M0 security finding).
+ */
+export function createRedactedFeishuLogger(
+  knownSecrets: readonly string[],
+  sink?: (level: "error" | "warn" | "info", message: string) => void,
+): Lark.Logger {
+  const emit = (level: "error" | "warn" | "info", args: unknown[]) => {
+    if (!sink) return;
+    const msg = args.map((item) => redactFeishuLogValue(item, knownSecrets)).join(" ");
+    sink(level, msg);
+  };
+  return {
+    error: (...msg: unknown[]) => emit("error", msg),
+    warn: (...msg: unknown[]) => emit("warn", msg),
+    info: (...msg: unknown[]) => emit("info", msg),
+    debug: () => {},
+    trace: () => {},
+  };
+}
+
+export function formatFeishuApiError(error: unknown, knownSecrets: readonly string[] = []): string {
+  const err = error as {
+    response?: { status?: number; data?: { code?: number; msg?: string } };
+    message?: string;
+  };
+  const code = err?.response?.data?.code;
+  const msg = err?.response?.data?.msg;
+  if (code !== undefined || msg) {
+    return redactFeishuLogValue(
+      `飞书接口错误${code !== undefined ? ` (${code})` : ""}：${msg ?? "请求失败"}`,
+      knownSecrets,
+    );
+  }
+  return redactFeishuLogValue(error instanceof Error ? error.message : String(error), knownSecrets);
+}
+
+export function detectFeishuBotMention(input: {
+  botOpenId?: string;
+  mentions?: ReadonlyArray<Record<string, unknown>>;
+  messageType: string;
+  rawContent: string;
+}): boolean {
+  const botOpenId = input.botOpenId?.trim();
+  if (!botOpenId) return false;
+  if (
+    input.mentions?.some((m) => {
+      const id = m.id as Record<string, unknown> | undefined;
+      return id?.open_id === botOpenId;
+    })
+  ) {
+    return true;
+  }
+  if (input.messageType !== "post") return false;
+  try {
+    const val = JSON.parse(input.rawContent) as unknown;
+    if (!val || typeof val !== "object" || Array.isArray(val)) return false;
+    const postBody = resolveFeishuPostBody(val as Record<string, unknown>);
+    const contentRows = Array.isArray(postBody.content) ? postBody.content : [];
+    for (const row of contentRows) {
+      if (!Array.isArray(row)) continue;
+      for (const node of row) {
+        if (!node || typeof node !== "object") continue;
+        const item = node as Record<string, unknown>;
+        if (
+          item.tag === "at" &&
+          (item.user_id === botOpenId || item.open_id === botOpenId)
+        ) {
+          return true;
+        }
+      }
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+export function parseFeishuMessageContent(
+  messageType: string,
+  rawContent: string,
+): { text: string; attachments: NormalizedInboundAttachment[] } {
+  let parsed: Record<string, unknown> = {};
+  try {
+    const val = JSON.parse(rawContent) as unknown;
+    if (val && typeof val === "object" && !Array.isArray(val)) {
+      parsed = val as Record<string, unknown>;
+    }
+  } catch {
+    return {
+      text: rawContent.trim(),
+      attachments:
+        messageType !== "text"
+          ? [{ kind: "unsupported", unsupportedReason: `无法解析飞书消息类型 ${messageType} 的内容` }]
+          : [],
+    };
+  }
+
+  if (messageType === "text") {
+    const text = typeof parsed.text === "string" ? parsed.text : "";
+    return { text: text.trim(), attachments: [] };
+  }
+
+  if (messageType === "post") {
+    const lines: string[] = [];
+    const attachments: NormalizedInboundAttachment[] = [];
+    const postBody = resolveFeishuPostBody(parsed);
+    const title = typeof postBody.title === "string" ? postBody.title.trim() : "";
+    if (title) lines.push(title);
+    const contentRows = Array.isArray(postBody.content) ? postBody.content : [];
+    for (const row of contentRows) {
+      if (!Array.isArray(row)) continue;
+      const parts: string[] = [];
+      for (const node of row) {
+        if (!node || typeof node !== "object") continue;
+        const item = node as Record<string, unknown>;
+        if (item.tag === "text" && typeof item.text === "string") parts.push(item.text);
+        else if (item.tag === "a" && typeof item.href === "string") {
+          const label = typeof item.text === "string" && item.text.trim() ? item.text.trim() : item.href;
+          parts.push(label === item.href ? item.href : `${label} (${item.href})`);
+        } else if (item.tag === "at" && typeof item.user_name === "string") {
+          parts.push(`@${item.user_name}`);
+        } else if (item.tag === "img" && typeof item.image_key === "string") {
+          attachments.push({ kind: "image", platformFileKey: item.image_key });
+        }
+      }
+      const line = parts.join("").trim();
+      if (line) lines.push(line);
+    }
+    return { text: lines.join("\n"), attachments };
+  }
+
+  if (messageType === "image") {
+    const imageKey = typeof parsed.image_key === "string" ? parsed.image_key : undefined;
+    return {
+      text: "",
+      attachments: [
+        imageKey
+          ? { kind: "image", platformFileKey: imageKey }
+          : { kind: "unsupported", unsupportedReason: "图片消息缺少 image_key" },
+      ],
+    };
+  }
+
+  if (messageType === "file") {
+    const fileKey = typeof parsed.file_key === "string" ? parsed.file_key : undefined;
+    const fileName = typeof parsed.file_name === "string" ? parsed.file_name : undefined;
+    return {
+      text: "",
+      attachments: [
+        fileKey
+          ? { kind: "file", platformFileKey: fileKey, ...(fileName ? { fileName } : {}) }
+          : { kind: "unsupported", unsupportedReason: "文件消息缺少 file_key" },
+      ],
+    };
+  }
+
+  if (messageType === "audio") {
+    const fileKey = typeof parsed.file_key === "string" ? parsed.file_key : undefined;
+    return {
+      text: "",
+      attachments: [
+        fileKey
+          ? { kind: "audio", platformFileKey: fileKey }
+          : { kind: "unsupported", unsupportedReason: "语音消息缺少 file_key" },
+      ],
+    };
+  }
+
+  return {
+    text: "",
+    attachments: [{ kind: "unsupported", unsupportedReason: `暂不支持的飞书消息类型：${messageType}` }],
+  };
+}
+
+export function parseFeishuCardText(rawContent: string): string {
+  let content: unknown;
+  try {
+    content = JSON.parse(rawContent);
+  } catch {
+    throw new Error("飞书返回的卡片内容不是有效的 JSON");
+  }
+  if (!content || typeof content !== "object" || Array.isArray(content)) {
+    throw new Error("飞书返回的卡片结构无法识别");
+  }
+  const card = content as Record<string, unknown>;
+  if (Array.isArray(card.elements) && card.elements.some(Array.isArray)) {
+    throw new Error("飞书返回了简化卡片，缺少原始内容");
+  }
+
+  const lines: string[] = [];
+  const append = (value: unknown): void => {
+    if (typeof value === "string" && value.trim()) lines.push(value.trim());
+  };
+  const visit = (value: unknown): void => {
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item);
+      return;
+    }
+    if (!value || typeof value !== "object") return;
+    const node = value as Record<string, unknown>;
+    if (["markdown", "lark_md", "plain_text", "text"].includes(String(node.tag))) {
+      append(node.content ?? node.text);
+      return;
+    }
+    if (node.tag === "a" || node.tag === "button") {
+      append(node.text);
+      visit(node.text);
+      append(node.href ?? node.url);
+      if (Array.isArray(node.behaviors)) {
+        for (const behavior of node.behaviors) {
+          if (behavior?.type === "open_url") append(behavior.default_url);
+        }
+      }
+      return;
+    }
+
+    append(node.title);
+    for (const key of ["header", "title", "subtitle", "body", "text", "fields", "columns", "elements", "actions"]) {
+      visit(node[key]);
+    }
+  };
+  visit(card);
+
+  if (lines.length === 0) throw new Error("飞书卡片没有可解析的文本内容");
+  return lines.join("\n\n");
+}
+
+export function buildFeishuCardJson(spec: OutboundCardSpec): Record<string, unknown> {
+  const elements: Array<Record<string, unknown>> = [
+    { tag: "markdown", content: spec.markdownBody },
+  ];
+  if (spec.buttons && spec.buttons.length > 0) {
+    elements.push({
+      tag: "column_set",
+      flex_mode: "none",
+      columns: spec.buttons.map((button) => ({
+        tag: "column",
+        width: "auto",
+        elements: [
+          {
+            tag: "button",
+            text: { tag: "plain_text", content: button.label },
+            type: button.style,
+            value: {
+              actionName: button.actionName,
+              ...button.value,
+            },
+          },
+        ],
+      })),
+    });
+  }
+  return {
+    schema: "2.0",
+    config: { wide_screen_mode: true },
+    header: {
+      title: { tag: "plain_text", content: spec.title },
+      template: spec.tone,
+    },
+    body: { elements },
+  };
+}
+
+export class FeishuIMAdapter implements IMChannelAdapter {
+  readonly id: string;
+  readonly platform = "feishu" as const;
+  readonly capabilities: IMChannelCapabilities = FEISHU_CAPABILITIES;
+
+  private readonly client: Lark.Client;
+  private readonly logger: Lark.Logger;
+  private readonly domain: Lark.Domain;
+  private wsClient: Lark.WSClient | undefined;
+  private handlers: IMChannelHandlers | undefined;
+  private botOpenId: string | undefined;
+  private botName: string | undefined;
+  private status: ChannelRuntimeStatus;
+  private started = false;
+
+  constructor(private readonly config: FeishuAdapterConfig) {
+    this.id = config.channelId;
+    this.domain = config.domain === "lark" ? Lark.Domain.Lark : Lark.Domain.Feishu;
+    this.logger = createRedactedFeishuLogger([config.appSecret], config.onDiagLog);
+    this.client = new Lark.Client({
+      appId: config.appId,
+      appSecret: config.appSecret,
+      appType: Lark.AppType.SelfBuild,
+      domain: this.domain,
+      logger: this.logger,
+    });
+    this.status = {
+      channelId: this.id,
+      platform: "feishu",
+      state: "disconnected",
+    };
+  }
+
+  private updateStatus(next: Partial<ChannelRuntimeStatus> & { state: ChannelRuntimeStatus["state"] }): void {
+    this.status = {
+      channelId: this.id,
+      platform: "feishu",
+      state: next.state,
+      ...(next.lastConnectedAt ?? this.status.lastConnectedAt
+        ? { lastConnectedAt: next.lastConnectedAt ?? this.status.lastConnectedAt }
+        : {}),
+      ...(next.error ? { error: next.error } : {}),
+      ...(next.reconnectAttempts !== undefined ? { reconnectAttempts: next.reconnectAttempts } : {}),
+    };
+    this.handlers?.onStatusChanged(this.status);
+  }
+
+  getStatus(): ChannelRuntimeStatus {
+    return { ...this.status };
+  }
+
+  private async fetchBotInfo(): Promise<{ openId?: string; appName?: string }> {
+    const res = (await this.client.request({
+      method: "GET",
+      url: "/open-apis/bot/v3/info",
+    })) as { code?: number; msg?: string; bot?: { open_id?: string; app_name?: string; activate_status?: number } };
+    if (res.code !== undefined && res.code !== 0) {
+      throw new Error(`获取飞书机器人信息失败 (${res.code})：${res.msg ?? "未知错误"}`);
+    }
+    this.botOpenId = res.bot?.open_id;
+    this.botName = res.bot?.app_name;
+    return {
+      ...(this.botOpenId ? { openId: this.botOpenId } : {}),
+      ...(this.botName ? { appName: this.botName } : {}),
+    };
+  }
+
+  getBotIdentity(): { openId?: string; name?: string } | undefined {
+    if (!this.botOpenId && !this.botName) return undefined;
+    return {
+      ...(this.botOpenId ? { openId: this.botOpenId } : {}),
+      ...(this.botName ? { name: this.botName } : {}),
+    };
+  }
+
+  async testConnection(): Promise<{ ok: true; botName?: string; botOpenId?: string; detail: string }> {
+    try {
+      const info = await this.fetchBotInfo();
+      return {
+        ok: true,
+        ...(info.appName ? { botName: info.appName } : {}),
+        ...(info.openId ? { botOpenId: info.openId } : {}),
+        detail: `已连通飞书应用「${info.appName ?? this.config.appId}」`,
+      };
+    } catch (error) {
+      throw new Error(formatFeishuApiError(error, [this.config.appSecret]));
+    }
+  }
+
+  async start(handlers: IMChannelHandlers): Promise<void> {
+    if (this.started) return;
+    this.handlers = handlers;
+    this.started = true;
+    this.updateStatus({ state: "connecting" });
+
+    try {
+      await this.fetchBotInfo();
+    } catch (error) {
+      const msg = formatFeishuApiError(error, [this.config.appSecret]);
+      this.started = false;
+      this.updateStatus({ state: "error", error: msg });
+      throw new Error(msg);
+    }
+
+    await this.openWebSocket();
+  }
+
+  private async openWebSocket(): Promise<void> {
+    if (!this.handlers) return;
+    const handlers = this.handlers;
+    const dispatcher = new Lark.EventDispatcher({ logger: this.logger }).register({
+      "im.message.receive_v1": async (raw: Record<string, unknown>) => {
+        const message = raw.message as Record<string, unknown> | undefined;
+        const sender = raw.sender as Record<string, unknown> | undefined;
+        const senderId = sender?.sender_id as Record<string, unknown> | undefined;
+        const messageId = typeof message?.message_id === "string" ? message.message_id : "";
+        const chatId = typeof message?.chat_id === "string" ? message.chat_id : "";
+        const senderOpenId = typeof senderId?.open_id === "string" ? senderId.open_id : "";
+        if (!messageId || !chatId || !senderOpenId) return;
+        // Ignore echoes sent by the bot itself.
+        if (this.botOpenId && senderOpenId === this.botOpenId) return;
+
+        const chatType = message?.chat_type === "group" ? "group" : "direct";
+        const threadId = typeof message?.thread_id === "string" && message.thread_id ? message.thread_id : undefined;
+        const rootId = typeof message?.root_id === "string" && message.root_id ? message.root_id : undefined;
+        const parentId = typeof message?.parent_id === "string" && message.parent_id ? message.parent_id : undefined;
+        const inThread = Boolean(threadId);
+        const messageType = typeof message?.message_type === "string" ? message.message_type : "unknown";
+        const rawContent = typeof message?.content === "string" ? message.content : "";
+        const mentions = Array.isArray(message?.mentions) ? (message.mentions as Array<Record<string, unknown>>) : [];
+        const mentionedBot = detectFeishuBotMention({
+          ...(this.botOpenId ? { botOpenId: this.botOpenId } : {}),
+          mentions,
+          messageType,
+          rawContent,
+        });
+        // The receive event may only contain a client upgrade notice for a card.
+        const parsed = messageType === "interactive"
+          ? { text: "", attachments: [] }
+          : parseFeishuMessageContent(messageType, rawContent);
+        let cleanedText = parsed.text;
+        let groupDisplayText = parsed.text;
+        for (const m of mentions) {
+          const key = typeof m.key === "string" ? m.key : "";
+          const id = m.id as Record<string, unknown> | undefined;
+          if (key && typeof m.name === "string" && m.name.trim()) {
+            groupDisplayText = groupDisplayText.split(key).join(`@${m.name.trim()}`);
+          }
+          if (key && this.botOpenId && id?.open_id === this.botOpenId) {
+            cleanedText = cleanedText.split(key).join("").trim();
+          }
+        }
+
+        const createTimeMs = Number(message?.create_time);
+        const occurredAt = Number.isFinite(createTimeMs) && createTimeMs > 0
+          ? new Date(createTimeMs).toISOString()
+          : new Date().toISOString();
+        const eventId =
+          typeof (raw as { event_id?: unknown }).event_id === "string"
+            ? String((raw as { event_id?: string }).event_id)
+            : messageId;
+        const senderTenantKey = typeof sender?.tenant_key === "string" ? sender.tenant_key : undefined;
+        const rawSenderType = typeof sender?.sender_type === "string" ? sender.sender_type : "";
+        const senderType: NormalizedInboundMessage["senderType"] =
+          rawSenderType === "user" ? "user" : rawSenderType === "app" ? "app" : "unknown";
+
+        const normalized: NormalizedInboundMessage = {
+          channelId: this.id,
+          platform: "feishu",
+          platformEventId: eventId,
+          platformMessageId: messageId,
+          address: {
+            channelId: this.id,
+            platform: "feishu",
+            chatType,
+            chatId,
+            threadKey: threadId ?? rootId ?? messageId,
+            replyToMessageId: messageId,
+            inThread,
+            ...(threadId ? { platformThreadId: threadId } : {}),
+          },
+          senderPlatformId: senderOpenId,
+          ...(senderTenantKey ? { senderTenantKey } : {}),
+          senderType,
+          mentionedBot,
+          text: cleanedText,
+          attachments: parsed.attachments.map((att) => ({
+            ...att,
+            platformMessageId: messageId,
+          })),
+          occurredAt,
+          rawMeta: {
+            messageType,
+            inThread,
+            senderType,
+            ...(chatType === "group" && groupDisplayText !== cleanedText ? { groupDisplayText } : {}),
+            ...(threadId ? { threadId } : {}),
+            ...(rootId ? { rootId } : {}),
+            ...(parentId ? { parentId } : {}),
+            ...(senderTenantKey ? { senderTenantKey } : {}),
+          },
+        };
+
+        // Fire-and-forget so Feishu WSClient ACKs immediately (< 3s limit).
+        void handlers.onMessage(normalized).catch((error) => {
+          this.config.onDiagLog?.("error", `onMessage handler failed: ${formatFeishuApiError(error, [this.config.appSecret])}`);
+        });
+      },
+
+      "card.action.trigger": async (raw: Record<string, unknown>) => {
+        if (!handlers.onCardAction) {
+          return { toast: { type: "info", content: "当前未注册卡片处理器。" } };
+        }
+        const operator = raw.operator as Record<string, unknown> | undefined;
+        const context = raw.context as Record<string, unknown> | undefined;
+        const actionObj = raw.action as Record<string, unknown> | undefined;
+        const rawValue =
+          actionObj?.value && typeof actionObj.value === "object" && !Array.isArray(actionObj.value)
+            ? (actionObj.value as Record<string, unknown>)
+            : {};
+        const actionName =
+          typeof rawValue.actionName === "string"
+            ? rawValue.actionName
+            : typeof rawValue.action === "string"
+              ? rawValue.action
+              : "unknown";
+        const normalized: NormalizedCardAction = {
+          channelId: this.id,
+          platform: "feishu",
+          operatorPlatformId: typeof operator?.open_id === "string" ? operator.open_id : "",
+          cardMessageId: typeof context?.open_message_id === "string" ? context.open_message_id : "",
+          chatId: typeof context?.open_chat_id === "string" ? context.open_chat_id : "",
+          actionName,
+          value: rawValue,
+          occurredAt: new Date().toISOString(),
+        };
+
+        // Enforce < 2.5s budget so Feishu's 3s card callback limit is never violated.
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          const response = await Promise.race<CardActionResponse>([
+            handlers.onCardAction(normalized),
+            new Promise<CardActionResponse>((resolve) => {
+              timer = setTimeout(
+                () => resolve({ toast: { type: "info", content: "已收到操作，正在后台处理…" } }),
+                2500,
+              );
+            }),
+          ]);
+          return response;
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
+      },
+    });
+
+    const wsClient = new Lark.WSClient({
+      appId: this.config.appId,
+      appSecret: this.config.appSecret,
+      domain: this.domain,
+      logger: this.logger,
+      autoReconnect: true,
+      // M0 verified: handshakeTimeoutMs is ms, wsConfig.pingTimeout is SECONDS (NOT ms!).
+      handshakeTimeoutMs: 15_000,
+      wsConfig: { pingTimeout: 30 },
+      ...(this.config.agent ? { agent: this.config.agent } : {}),
+      onReady: () => {
+        this.updateStatus({ state: "connected", lastConnectedAt: new Date().toISOString(), reconnectAttempts: 0 });
+      },
+      onReconnecting: () => {
+        const current = wsClient.getConnectionStatus();
+        this.updateStatus({ state: "reconnecting", reconnectAttempts: current.reconnectAttempts });
+      },
+      onReconnected: () => {
+        this.updateStatus({ state: "connected", lastConnectedAt: new Date().toISOString(), reconnectAttempts: 0 });
+      },
+      onError: (err) => {
+        this.updateStatus({ state: "error", error: formatFeishuApiError(err, [this.config.appSecret]) });
+      },
+    });
+
+    this.wsClient = wsClient;
+    await wsClient.start({ eventDispatcher: dispatcher });
+  }
+
+  async stop(): Promise<void> {
+    this.started = false;
+    const ws = this.wsClient;
+    this.wsClient = undefined;
+    try {
+      ws?.close();
+    } catch {
+      // ignore close errors on shutdown
+    }
+    this.updateStatus({ state: "disconnected" });
+  }
+
+  async onSystemResume(): Promise<void> {
+    if (!this.started) return;
+    const current = this.wsClient?.getConnectionStatus();
+    if (current?.state === "connected") return;
+    const oldWs = this.wsClient;
+    this.wsClient = undefined;
+    try {
+      oldWs?.close();
+    } catch {
+      // ignore stale socket close error
+    }
+    this.updateStatus({ state: "reconnecting" });
+    await this.openWebSocket();
+  }
+
+  async addReaction(messageId: string, emoji: ReactionEmoji): Promise<void> {
+    try {
+      await this.client.im.v1.messageReaction.create({
+        path: { message_id: messageId },
+        data: { reaction_type: { emoji_type: REACTION_EMOJI_MAP[emoji] } },
+      });
+    } catch (error) {
+      throw new Error(formatFeishuApiError(error, [this.config.appSecret]));
+    }
+  }
+
+  async sendText(
+    address: ChannelAddress,
+    text: string,
+    opts?: OutboundSendOptions,
+  ): Promise<{ messageId: string }> {
+    const finalText = applyFeishuTextMentions(text, opts?.mentions);
+    const content = JSON.stringify({ text: finalText });
+    try {
+      if (address.replyToMessageId) {
+        const replyInThread = opts?.replyInThread ?? address.inThread === true;
+        try {
+          const res = await this.client.im.v1.message.reply({
+            path: { message_id: address.replyToMessageId },
+            data: {
+              msg_type: "text",
+              content,
+              reply_in_thread: replyInThread,
+            },
+          });
+          return { messageId: res?.data?.message_id ?? "" };
+        } catch (err) {
+          // Feishu 230072: aggregated messages do not support reply_in_thread. Retry plain reply explicitly.
+          const code = (err as { response?: { data?: { code?: number } } })?.response?.data?.code;
+          if (replyInThread && code === 230072) {
+            const fallback = await this.client.im.v1.message.reply({
+              path: { message_id: address.replyToMessageId },
+              data: { msg_type: "text", content, reply_in_thread: false },
+            });
+            return { messageId: fallback?.data?.message_id ?? "" };
+          }
+          throw err;
+        }
+      }
+      const res = await this.client.im.v1.message.create({
+        params: { receive_id_type: "chat_id" },
+        data: { receive_id: address.chatId, msg_type: "text", content },
+      });
+      return { messageId: res?.data?.message_id ?? "" };
+    } catch (error) {
+      throw new Error(formatFeishuApiError(error, [this.config.appSecret]));
+    }
+  }
+
+  async sendCard(
+    address: ChannelAddress,
+    card: OutboundCardSpec,
+    opts?: OutboundSendOptions,
+  ): Promise<{ messageId: string }> {
+    const effectiveCard: OutboundCardSpec =
+      opts?.mentions && opts.mentions.length > 0
+        ? { ...card, markdownBody: applyFeishuCardMentions(card.markdownBody, opts.mentions) }
+        : card;
+    const content = JSON.stringify(buildFeishuCardJson(effectiveCard));
+    try {
+      if (address.replyToMessageId) {
+        const replyInThread = opts?.replyInThread ?? address.inThread === true;
+        try {
+          const res = await this.client.im.v1.message.reply({
+            path: { message_id: address.replyToMessageId },
+            data: {
+              msg_type: "interactive",
+              content,
+              reply_in_thread: replyInThread,
+            },
+          });
+          return { messageId: res?.data?.message_id ?? "" };
+        } catch (err) {
+          const code = (err as { response?: { data?: { code?: number } } })?.response?.data?.code;
+          if (replyInThread && code === 230072) {
+            const fallback = await this.client.im.v1.message.reply({
+              path: { message_id: address.replyToMessageId },
+              data: { msg_type: "interactive", content, reply_in_thread: false },
+            });
+            return { messageId: fallback?.data?.message_id ?? "" };
+          }
+          throw err;
+        }
+      }
+      const res = await this.client.im.v1.message.create({
+        params: { receive_id_type: "chat_id" },
+        data: { receive_id: address.chatId, msg_type: "interactive", content },
+      });
+      return { messageId: res?.data?.message_id ?? "" };
+    } catch (error) {
+      throw new Error(formatFeishuApiError(error, [this.config.appSecret]));
+    }
+  }
+
+  async patchCard(cardMessageId: string, card: OutboundCardSpec): Promise<void> {
+    try {
+      await this.client.im.v1.message.patch({
+        path: { message_id: cardMessageId },
+        data: { content: JSON.stringify(buildFeishuCardJson(card)) },
+      });
+    } catch (error) {
+      throw new Error(formatFeishuApiError(error, [this.config.appSecret]));
+    }
+  }
+
+  async recallMessage(messageId: string): Promise<void> {
+    const trimmed = messageId.trim();
+    if (!trimmed) {
+      throw new Error("撤回消息失败：messageId 不能为空。");
+    }
+    try {
+      await this.client.im.v1.message.delete({
+        path: { message_id: trimmed },
+      });
+    } catch (error) {
+      const code = (error as { response?: { data?: { code?: number } } })?.response?.data?.code;
+      const detail = formatFeishuApiError(error, [this.config.appSecret]);
+      if (code === 230009) {
+        throw new Error(`撤回失败：该消息已超出飞书企业配置的撤回时限。原始错误：${detail}`);
+      }
+      if (code === 230026) {
+        throw new Error(
+          `撤回失败：机器人无权撤回该消息（通常只能撤回机器人自己发出的消息，或需在群内设为管理员）。原始错误：${detail}`,
+        );
+      }
+      if (code === 230027 || code === 99991672) {
+        throw new Error(
+          `撤回失败：飞书应用缺少消息权限（im:message），请在开放平台开通并重新发布版本。原始错误：${detail}`,
+        );
+      }
+      if (code === 230050) {
+        throw new Error(`撤回失败：消息不存在、不可见或已被撤回（${trimmed}）。原始错误：${detail}`);
+      }
+      throw new Error(`撤回消息失败：${detail}`);
+    }
+  }
+
+  async sendDirectToUser(
+    platformUserId: string,
+    payload: { text?: string; card?: OutboundCardSpec },
+  ): Promise<{ messageId: string }> {
+    try {
+      const msgType = payload.card ? "interactive" : "text";
+      const content = payload.card
+        ? JSON.stringify(buildFeishuCardJson(payload.card))
+        : JSON.stringify({ text: payload.text ?? "" });
+      const res = await this.client.im.v1.message.create({
+        params: { receive_id_type: "open_id" },
+        data: { receive_id: platformUserId, msg_type: msgType, content },
+      });
+      return { messageId: res?.data?.message_id ?? "" };
+    } catch (error) {
+      throw new Error(formatFeishuApiError(error, [this.config.appSecret]));
+    }
+  }
+
+  async listChats(): Promise<ChannelChatSummary[]> {
+    const results: ChannelChatSummary[] = [];
+    let pageToken: string | undefined;
+    try {
+      do {
+        const res = await this.client.im.v1.chat.list({
+          params: { page_size: 50, ...(pageToken ? { page_token: pageToken } : {}) },
+        });
+        for (const item of res?.data?.items ?? []) {
+          if (!item.chat_id) continue;
+          results.push({
+            chatId: item.chat_id,
+            name: item.name?.trim() || "(未命名群)",
+            isExternal: Boolean(item.external),
+            ...(item.tenant_key ? { tenantKey: item.tenant_key } : {}),
+          });
+        }
+        pageToken = res?.data?.has_more ? res?.data?.page_token : undefined;
+      } while (pageToken && results.length < 200);
+      return results;
+    } catch (error) {
+      throw new Error(formatFeishuApiError(error, [this.config.appSecret]));
+    }
+  }
+
+  async readInboundCardText(messageId: string): Promise<string> {
+    try {
+      const result = await this.client.im.v1.message.get({
+        path: { message_id: messageId },
+        params: { card_msg_content_type: "user_card_content" },
+      });
+      if (result.code !== undefined && result.code !== 0) {
+        throw new Error(`飞书接口错误 (${result.code})：${result.msg ?? "请求失败"}`);
+      }
+      const item = result.data?.items?.find(
+        (entry) => entry.message_id === messageId && entry.msg_type === "interactive",
+      );
+      if (!item?.body?.content) throw new Error("飞书未返回该消息的卡片内容");
+      return parseFeishuCardText(item.body.content);
+    } catch (error) {
+      throw new Error(formatFeishuApiError(error, [this.config.appSecret]));
+    }
+  }
+
+  async readInboundMessage(messageId: string): Promise<InboundMessageDetail> {
+    const trimmed = messageId.trim();
+    if (!trimmed) {
+      throw new Error("读取飞书消息失败：缺少 message_id。");
+    }
+    try {
+      const result = await this.client.im.v1.message.get({
+        path: { message_id: trimmed },
+        params: { card_msg_content_type: "user_card_content" },
+      });
+      if (result.code !== undefined && result.code !== 0) {
+        throw new Error(`飞书接口错误 (${result.code})：${result.msg ?? "请求失败"}`);
+      }
+      const item =
+        result.data?.items?.find((entry) => entry.message_id === trimmed) ??
+        result.data?.items?.[0];
+      if (!item) {
+        throw new Error("飞书未返回该消息内容。");
+      }
+      const messageType = typeof item.msg_type === "string" ? item.msg_type : "unknown";
+      const rawContent = typeof item.body?.content === "string" ? item.body.content : "";
+      if (messageType === "interactive") {
+        if (!rawContent) {
+          return {
+            messageId: trimmed,
+            messageType,
+            text: "",
+            attachments: [{ kind: "unsupported", platformMessageId: trimmed, unsupportedReason: "飞书未返回该卡片消息的正文内容" }],
+          };
+        }
+        return {
+          messageId: trimmed,
+          messageType,
+          text: parseFeishuCardText(rawContent),
+          attachments: [],
+        };
+      }
+      const parsed = parseFeishuMessageContent(messageType, rawContent);
+      return {
+        messageId: trimmed,
+        messageType,
+        text: parsed.text,
+        attachments: parsed.attachments.map((att) => ({
+          ...att,
+          platformMessageId: trimmed,
+        })),
+      };
+    } catch (error) {
+      throw new Error(formatFeishuApiError(error, [this.config.appSecret]));
+    }
+  }
+
+  async downloadInboundImage(
+    messageId: string,
+    fileKey: string,
+  ): Promise<{ bytes: Buffer; mimeType?: string }> {
+    const trimmedMessageId = messageId.trim();
+    const trimmedFileKey = fileKey.trim();
+    if (!trimmedMessageId || !trimmedFileKey) {
+      throw new Error("下载飞书图片失败：缺少 message_id 或 image_key。");
+    }
+    try {
+      const res = await this.client.im.v1.messageResource.get({
+        path: {
+          message_id: trimmedMessageId,
+          file_key: trimmedFileKey,
+        },
+        params: {
+          type: "image",
+        },
+      });
+      const stream = res?.getReadableStream?.();
+      if (!stream) {
+        throw new Error("飞书接口未返回图片数据流。");
+      }
+      const bytes = await readFeishuResourceStream(stream, PROMPT_IMAGE_UPLOAD_MAX_BYTES);
+      const rawHeaders =
+        res.headers && typeof res.headers === "object"
+          ? (res.headers as Record<string, unknown>)
+          : undefined;
+      const contentTypeHeader = rawHeaders?.["content-type"] ?? rawHeaders?.["Content-Type"];
+      const contentType =
+        typeof contentTypeHeader === "string"
+          ? contentTypeHeader.split(";")[0]?.trim().toLowerCase()
+          : undefined;
+
+      // Feishu gateways may return a JSON error body with HTTP 200 on stream endpoints.
+      if (
+        (contentType && contentType.includes("json")) ||
+        (bytes.length > 0 && bytes.length < 8192 && bytes[0] === 0x7b)
+      ) {
+        const parsedErr = parseFeishuStreamErrorJson(bytes);
+        if (parsedErr) {
+          throw new Error(formatFeishuImageResourceError(parsedErr.code, parsedErr.msg));
+        }
+      }
+      if (bytes.length === 0) {
+        throw new Error("飞书返回了空的图片内容。");
+      }
+      return {
+        bytes,
+        ...(contentType && contentType.startsWith("image/") ? { mimeType: contentType } : {}),
+      };
+    } catch (error) {
+      const streamDetail = await extractFeishuStreamAxiosError(error);
+      if (streamDetail) {
+        throw new Error(formatFeishuImageResourceError(streamDetail.code, streamDetail.msg));
+      }
+      const detail = formatFeishuApiError(error, [this.config.appSecret]);
+      if (detail.includes("99991672") || detail.includes("234009") || detail.includes("im:resource")) {
+        throw new Error(
+          `飞书应用缺少读取消息图片权限（im:resource / im:message），请在飞书开放平台开通并重新发布版本。原始错误：${detail}`,
+        );
+      }
+      throw new Error(`下载飞书图片失败：${detail}`);
+    }
+  }
+
+  async getChat(chatId: string): Promise<ChannelChatSummary | undefined> {
+    const trimmed = chatId.trim();
+    if (!trimmed) return undefined;
+    try {
+      const res = await this.client.im.v1.chat.get({
+        path: { chat_id: trimmed },
+      });
+      if (res?.code !== undefined && res.code !== 0) {
+        throw new Error(`获取飞书群信息失败 (${res.code})：${res.msg ?? "未知错误"}`);
+      }
+      const data = res?.data;
+      if (!data) return undefined;
+      const name =
+        data.name?.trim() ||
+        data.i18n_names?.zh_cn?.trim() ||
+        data.i18n_names?.en_us?.trim() ||
+        data.i18n_names?.ja_jp?.trim() ||
+        "";
+      if (!name) return undefined;
+      return {
+        chatId: trimmed,
+        name,
+        isExternal: Boolean(data.external),
+      };
+    } catch (error) {
+      throw new Error(formatFeishuApiError(error, [this.config.appSecret]));
+    }
+  }
+
+  /**
+   * Dual-source member discovery (validated in M0 live probe):
+   * 1) Shared (including external) group members via im.v1.chatMembers.get -> real name + open_id + tenant_key.
+   * 2) Authorized self-tenant contacts via contact.v3.scope.list -> avoids 40004 on partial scope.
+   * Explicitly warns when contact:user.base:readonly is missing (empty name on self-tenant user).
+   */
+  async syncMembers(): Promise<MemberSyncResult> {
+    const warnings: string[] = [];
+    const byOpenId = new Map<string, SyncedChannelMember>();
+    let selfTenantKey: string | undefined;
+
+    // Step 1: Discover self-tenant authorized scope first so we know our own tenant_key when possible.
+    const authorizedUserIds: string[] = [];
+    const authorizedDeptIds: string[] = [];
+    try {
+      const scopeRes = await this.client.contact.v3.scope.list({
+        params: { user_id_type: "open_id", department_id_type: "open_department_id", page_size: 50 },
+      });
+      authorizedUserIds.push(...(scopeRes?.data?.user_ids ?? []));
+      authorizedDeptIds.push(...(scopeRes?.data?.department_ids ?? []));
+    } catch (error) {
+      warnings.push(`通讯录授权范围拉取受限：${formatFeishuApiError(error, [this.config.appSecret])}`);
+    }
+
+    // Step 2: Pull members from all shared chats (works for external groups without org-directory scope!).
+    let chats: ChannelChatSummary[] = [];
+    try {
+      chats = await this.listChats();
+    } catch (error) {
+      warnings.push(`群列表拉取失败：${formatFeishuApiError(error, [this.config.appSecret])}`);
+    }
+
+    const authorizedSelfSet = new Set(authorizedUserIds);
+    for (const chat of chats) {
+      let pageToken: string | undefined;
+      try {
+        do {
+          const res = await this.client.im.v1.chatMembers.get({
+            path: { chat_id: chat.chatId },
+            params: { member_id_type: "open_id", page_size: 50, ...(pageToken ? { page_token: pageToken } : {}) },
+          });
+          for (const item of res?.data?.items ?? []) {
+            const openId = item.member_id;
+            if (!openId || openId === this.botOpenId) continue;
+            if (!selfTenantKey && authorizedSelfSet.has(openId) && item.tenant_key) {
+              selfTenantKey = item.tenant_key;
+            }
+            const existing = byOpenId.get(openId);
+            const sourceChatIds = [...new Set([...(existing?.sourceChatIds ?? []), chat.chatId])];
+            const rawName = item.name?.trim() || existing?.rawName || "";
+            const tenantKey = item.tenant_key ?? existing?.tenantKey;
+            const deptLabel = existing?.departmentLabel
+              ? existing.departmentLabel
+              : chat.isExternal
+                ? `外部群：${chat.name}`
+                : `群：${chat.name}`;
+            byOpenId.set(openId, {
+              platformUserId: openId,
+              ...(tenantKey ? { tenantKey } : {}),
+              isExternalTenant: selfTenantKey && tenantKey ? tenantKey !== selfTenantKey : chat.isExternal,
+              rawName,
+              departmentLabel: deptLabel,
+              sourceChatIds,
+            });
+          }
+          pageToken = res?.data?.has_more ? res?.data?.page_token : undefined;
+        } while (pageToken);
+      } catch (error) {
+        warnings.push(`群「${chat.name}」成员拉取失败：${formatFeishuApiError(error, [this.config.appSecret])}`);
+      }
+    }
+
+    // Recompute isExternalTenant once selfTenantKey is known.
+    if (selfTenantKey) {
+      for (const member of byOpenId.values()) {
+        if (member.tenantKey) {
+          member.isExternalTenant = member.tenantKey !== selfTenantKey;
+        }
+      }
+    }
+
+    // Step 3: Enrich / add self-tenant authorized users & departments.
+    let missingUserBaseScopeDetected = false;
+    for (const deptId of authorizedDeptIds.slice(0, 20)) {
+      try {
+        const res = await this.client.contact.v3.user.findByDepartment({
+          params: {
+            department_id: deptId,
+            department_id_type: "open_department_id",
+            user_id_type: "open_id",
+            page_size: 50,
+          },
+        });
+        for (const u of res?.data?.items ?? []) {
+          if (!u.open_id) continue;
+          const existing = byOpenId.get(u.open_id);
+          const rawName = u.name?.trim() || existing?.rawName || "";
+          if (!rawName) missingUserBaseScopeDetected = true;
+          byOpenId.set(u.open_id, {
+            platformUserId: u.open_id,
+            ...(u.union_id ? { unionId: u.union_id } : existing?.unionId ? { unionId: existing.unionId } : {}),
+            ...(existing?.tenantKey ? { tenantKey: existing.tenantKey } : selfTenantKey ? { tenantKey: selfTenantKey } : {}),
+            isExternalTenant: false,
+            rawName,
+            ...(u.avatar?.avatar_72 ? { avatarUrl: u.avatar.avatar_72 } : {}),
+            ...(u.job_title ? { departmentLabel: u.job_title } : existing?.departmentLabel ? { departmentLabel: existing.departmentLabel } : {}),
+            sourceChatIds: existing?.sourceChatIds ?? [],
+            ...(!rawName ? { nameMissingReason: "missing_user_base_scope" } : {}),
+          });
+        }
+      } catch (error) {
+        warnings.push(`部门 ${deptId} 成员拉取失败：${formatFeishuApiError(error, [this.config.appSecret])}`);
+      }
+    }
+
+    for (const openId of authorizedUserIds.slice(0, 50)) {
+      try {
+        const res = await this.client.contact.v3.user.get({
+          path: { user_id: openId },
+          params: { user_id_type: "open_id" },
+        });
+        const u = res?.data?.user;
+        if (!u?.open_id) continue;
+        const existing = byOpenId.get(u.open_id);
+        const rawName = u.name?.trim() || existing?.rawName || "";
+        if (!u.name?.trim()) missingUserBaseScopeDetected = true;
+        byOpenId.set(u.open_id, {
+          platformUserId: u.open_id,
+          ...(u.union_id ? { unionId: u.union_id } : existing?.unionId ? { unionId: existing.unionId } : {}),
+          ...(existing?.tenantKey ? { tenantKey: existing.tenantKey } : selfTenantKey ? { tenantKey: selfTenantKey } : {}),
+          isExternalTenant: false,
+          rawName,
+          ...(u.avatar?.avatar_72 ? { avatarUrl: u.avatar.avatar_72 } : {}),
+          ...(u.job_title ? { departmentLabel: u.job_title } : existing?.departmentLabel ? { departmentLabel: existing.departmentLabel } : {}),
+          sourceChatIds: existing?.sourceChatIds ?? [],
+          ...(!rawName ? { nameMissingReason: "missing_user_base_scope" } : {}),
+        });
+      } catch (error) {
+        warnings.push(`单人资料拉取失败：${formatFeishuApiError(error, [this.config.appSecret])}`);
+      }
+    }
+
+    if (missingUserBaseScopeDetected) {
+      warnings.push(
+        "本主体通讯录接口未返回姓名/头像：缺少字段权限 contact:user.base:readonly（已在共同群拉到姓名的成员不受影响）。",
+      );
+    }
+
+    return {
+      members: [...byOpenId.values()],
+      warnings,
+    };
+  }
+
+  /**
+   * Fetches a user-provided Feishu Docx or Wiki-to-Docx document using official SDK APIs.
+   * Strictly rejects unsupported document types and surfaces actionable permission hints
+   * instead of masking gaps with fake fallbacks.
+   */
+  async fetchFeishuDocument(rawUrl: string): Promise<FetchedFeishuDocument> {
+    const parsed = parseFeishuDocumentUrl(rawUrl);
+    let documentId = parsed.token;
+    let sourceType: "docx" | "wiki_docx" = "docx";
+    let fallbackTitle = "";
+
+    const wrapDocError = (stage: "wiki" | "docx", error: unknown): Error => {
+      const err = error as { response?: { status?: number; data?: { code?: number; msg?: string } } };
+      const code = err?.response?.data?.code;
+      const status = err?.response?.status;
+      const detail = formatFeishuApiError(error, [this.config.appSecret]);
+      if (code === 99991672 || code === 99991663 || status === 403) {
+        const requiredScope =
+          stage === "wiki"
+            ? "wiki:wiki:readonly（以及 docx:document:readonly）"
+            : "docx:document:readonly";
+        return new Error(
+          `飞书应用缺少文档读取权限（需要开通 ${requiredScope}，并在飞书开放平台重新发布版本）。原始错误：${detail}`,
+        );
+      }
+      if (code === 1770032 || code === 1770003 || code === 131006 || code === 131005) {
+        return new Error(
+          stage === "wiki"
+            ? `机器人无权访问该飞书知识库节点：请在对应知识库「设置 → 成员管理」中添加本机器人应用为可读成员。原始错误：${detail}`
+            : `机器人无权访问该飞书文档：请在文档右上角「分享」中添加本机器人应用为可读协作者（或开启组织内可读）。原始错误：${detail}`,
+        );
+      }
+      return new Error(`拉取飞书文档失败：${detail}`);
+    };
+
+    if (parsed.kind === "wiki") {
+      try {
+        const res = await this.client.wiki.v2.space.getNode({
+          params: { token: parsed.token },
+        });
+        const node = res?.data?.node;
+        if (!node || !node.obj_token) {
+          throw new Error(
+            `未获取到知识库节点详情（code=${res?.code ?? "unknown"}，msg=${res?.msg ?? "empty"}）。`,
+          );
+        }
+        if (node.obj_type !== "docx") {
+          throw new Error(
+            `该知识库节点类型为 ${node.obj_type}，当前仅支持指向新版云文档（docx）的知识库页面。`,
+          );
+        }
+        documentId = node.obj_token;
+        sourceType = "wiki_docx";
+        fallbackTitle = node.title?.trim() ?? "";
+      } catch (error) {
+        if (error instanceof Error && error.message.includes("当前仅支持")) {
+          throw error;
+        }
+        throw wrapDocError("wiki", error);
+      }
+    }
+
+    let title = fallbackTitle;
+    let revisionId: number | undefined;
+    try {
+      const metaRes = await this.client.docx.v1.document.get({
+        path: { document_id: documentId },
+      });
+      const docMeta = metaRes?.data?.document;
+      if (docMeta?.title?.trim()) {
+        title = docMeta.title.trim();
+      }
+      if (typeof docMeta?.revision_id === "number") {
+        revisionId = docMeta.revision_id;
+      }
+    } catch (error) {
+      throw wrapDocError("docx", error);
+    }
+
+    const blocks: FeishuDocxBlock[] = [];
+    try {
+      const iterator = await this.client.docx.v1.documentBlock.listWithIterator({
+        path: { document_id: documentId },
+        params: { page_size: 500 },
+      });
+      for await (const page of iterator) {
+        for (const item of page?.items ?? []) {
+          blocks.push(item as unknown as FeishuDocxBlock);
+          if (blocks.length >= 10_000) {
+            throw new Error("文档块数量超过 10,000 块上限，暂不支持单次整篇拉取。");
+          }
+        }
+      }
+    } catch (error) {
+      if (error instanceof Error && error.message.includes("10,000 块上限")) {
+        throw error;
+      }
+      throw wrapDocError("docx", error);
+    }
+
+    return {
+      sourceType,
+      sourceUrl: parsed.normalizedUrl,
+      remoteToken: parsed.token,
+      documentId,
+      title: title || `飞书文档 ${documentId}`,
+      ...(revisionId !== undefined ? { revisionId } : {}),
+      blocks,
+    };
+  }
+
+  /**
+   * Returns a platform-agnostic `ExternalDocumentProvider` facade backed by this Feishu adapter.
+   */
+  asDocumentProvider(): ExternalDocumentProvider<FetchedFeishuDocument> {
+    return {
+      platform: "feishu",
+      capabilities: FEISHU_DOCUMENT_CAPABILITIES,
+      readByUrl: (url) => this.fetchFeishuDocument(url),
+      writeDocument: (request) => this.writeFeishuDocument(request),
+    };
+  }
+
+  /**
+   * M5 Write-back: Create a new Feishu docx or replace/append an existing Feishu docx/wiki-docx
+   * using Feishu's official 3-step pipeline:
+   *   1) document.create OR document.get (with optimistic revision_id lock) + optional batchDelete
+   *   2) docx.v1.document.convert (Markdown -> Blocks) + strip read-only table.property.merge_info
+   *   3) docx.v1.documentBlockDescendant.create (chunked <= 400 blocks, paced for 3 QPS doc edit limit)
+   */
+  async writeFeishuDocument(
+    request: ExternalDocumentWriteRequest,
+  ): Promise<ExternalDocumentWriteResult> {
+    const warnings: string[] = [];
+    const host = this.config.domain === "lark" ? "https://open.larksuite.com" : "https://feishu.cn";
+
+    const wrapWriteError = (stage: "wiki" | "docx" | "convert" | "delete" | "insert", error: unknown): Error => {
+      const err = error as { response?: { status?: number; data?: { code?: number; msg?: string } } };
+      const code = err?.response?.data?.code;
+      const status = err?.response?.status;
+      const detail = formatFeishuApiError(error, [this.config.appSecret]);
+      if (code === 99991672 || code === 99991663 || status === 403) {
+        return new Error(
+          `飞书应用缺少文档写入权限（需要开通 docx:document 权限，并在飞书开放平台重新发布版本）。原始错误：${detail}`,
+        );
+      }
+      if (code === 1770032 || code === 1770003 || code === 131006 || code === 131005) {
+        return new Error(
+          `机器人无权编辑该飞书文档：请在文档右上角「分享」中添加本机器人应用为「可编辑」协作者。原始错误：${detail}`,
+        );
+      }
+      if (code === 1770001 || code === 1770064) {
+        return new Error(
+          `飞书文档版本冲突（远端已被修改，请先刷新本地文档后再写回）。原始错误：${detail}`,
+        );
+      }
+      return new Error(`写回飞书文档失败（${stage}）：${detail}`);
+    };
+
+    let documentId = "";
+    let remoteToken = "";
+    let sourceType: "docx" | "wiki_docx" = "docx";
+    let sourceUrl = "";
+    let title = request.title.trim() || "未命名文档";
+    let currentRevisionId = 1;
+
+    if (request.mode === "create") {
+      try {
+        const created = await this.client.docx.v1.document.create({
+          data: {
+            title,
+            ...(request.folderToken?.trim() ? { folder_token: request.folderToken.trim() } : {}),
+          },
+        });
+        const doc = created?.data?.document;
+        if (!doc?.document_id) {
+          throw new Error(
+            `创建飞书文档未返回 document_id（code=${created?.code ?? "unknown"}，msg=${created?.msg ?? "empty"}）。`,
+          );
+        }
+        documentId = doc.document_id;
+        remoteToken = doc.document_id;
+        sourceType = "docx";
+        sourceUrl = `${host}/docx/${documentId}`;
+        title = doc.title?.trim() || title;
+        currentRevisionId = typeof doc.revision_id === "number" ? doc.revision_id : 1;
+      } catch (error) {
+        if (error instanceof Error && error.message.startsWith("创建飞书文档")) throw error;
+        throw wrapWriteError("docx", error);
+      }
+    } else {
+      if (!request.targetUrl?.trim()) {
+        throw new Error(`模式为 ${request.mode} 时必须提供目标飞书文档链接 targetUrl。`);
+      }
+      const parsed = parseFeishuDocumentUrl(request.targetUrl);
+      sourceUrl = parsed.normalizedUrl;
+      remoteToken = parsed.token;
+      documentId = parsed.token;
+
+      if (parsed.kind === "wiki") {
+        try {
+          const res = await this.client.wiki.v2.space.getNode({
+            params: { token: parsed.token },
+          });
+          const node = res?.data?.node;
+          if (!node?.obj_token) {
+            throw new Error(`未获取到知识库节点详情（code=${res?.code ?? "unknown"}）。`);
+          }
+          if (node.obj_type !== "docx") {
+            throw new Error(
+              `该知识库节点类型为 ${node.obj_type}，当前仅支持写回新版云文档（docx）。`,
+            );
+          }
+          documentId = node.obj_token;
+          sourceType = "wiki_docx";
+        } catch (error) {
+          if (error instanceof Error && error.message.includes("当前仅支持")) throw error;
+          throw wrapWriteError("wiki", error);
+        }
+      }
+
+      try {
+        const metaRes = await this.client.docx.v1.document.get({
+          path: { document_id: documentId },
+        });
+        const doc = metaRes?.data?.document;
+        if (typeof doc?.revision_id !== "number") {
+          throw new Error("未获取到目标飞书文档当前 revision_id，无法执行安全写回。");
+        }
+        currentRevisionId = doc.revision_id;
+        if (doc.title?.trim()) {
+          title = doc.title.trim();
+        }
+      } catch (error) {
+        if (error instanceof Error && error.message.includes("revision_id")) throw error;
+        throw wrapWriteError("docx", error);
+      }
+
+      // Optimistic concurrency lock check
+      if (
+        request.expectedRevisionId !== undefined &&
+        currentRevisionId !== request.expectedRevisionId
+      ) {
+        throw new Error(
+          `远端飞书文档版本冲突：本地记录版本 v${request.expectedRevisionId}，远端当前版本 v${currentRevisionId}。已中止覆写以避免覆盖他人修改，请先「从远端显式刷新」后再写回。`,
+        );
+      }
+
+      // In replace mode, delete existing top-level blocks first
+      if (request.mode === "replace") {
+        let existingChildrenCount = 0;
+        try {
+          const rootBlockRes = await this.client.docx.v1.documentBlock.get({
+            path: { document_id: documentId, block_id: documentId },
+            params: { document_revision_id: currentRevisionId },
+          });
+          existingChildrenCount = rootBlockRes?.data?.block?.children?.length ?? 0;
+        } catch (error) {
+          throw wrapWriteError("delete", error);
+        }
+
+        if (existingChildrenCount > 0) {
+          try {
+            const delRes = await this.client.docx.v1.documentBlockChildren.batchDelete({
+              path: { document_id: documentId, block_id: documentId },
+              params: { document_revision_id: currentRevisionId },
+              data: {
+                start_index: 0,
+                end_index: existingChildrenCount,
+              },
+            });
+            if (typeof delRes?.data?.document_revision_id === "number") {
+              currentRevisionId = delRes.data.document_revision_id;
+            }
+          } catch (error) {
+            throw wrapWriteError("delete", error);
+          }
+        }
+      }
+    }
+
+    const markdownBody = request.markdownContent.trim();
+    if (!markdownBody) {
+      return {
+        platform: "feishu",
+        sourceType,
+        documentId,
+        remoteToken,
+        sourceUrl,
+        title,
+        revisionId: currentRevisionId,
+        blocksWritten: 0,
+        warnings,
+      };
+    }
+
+    // Step 2: Official Feishu Markdown -> Docx Blocks convert API
+    let firstLevelIds: string[] = [];
+    let rawConvertedBlocks: Array<Record<string, unknown>> = [];
+    try {
+      const convRes = await this.client.docx.v1.document.convert({
+        data: {
+          content_type: "markdown",
+          content: markdownBody,
+        },
+      });
+      firstLevelIds = convRes?.data?.first_level_block_ids ?? [];
+      rawConvertedBlocks = (convRes?.data?.blocks ?? []) as unknown as Array<Record<string, unknown>>;
+    } catch (error) {
+      throw wrapWriteError("convert", error);
+    }
+
+    const prepared = prepareFeishuConvertedBlocksForInsert(firstLevelIds, rawConvertedBlocks, 400);
+    if (prepared.strippedTableMergeInfoCount > 0) {
+      warnings.push(
+        `已按飞书 Docx 写入规范自动剥离 ${prepared.strippedTableMergeInfoCount} 个表格块的只读 merge_info 字段。`,
+      );
+    }
+
+    // Step 3: Batch-insert nested blocks using documentBlockDescendant.create
+    for (let i = 0; i < prepared.chunks.length; i += 1) {
+      const chunk = prepared.chunks[i]!;
+      if (i > 0) {
+        // Respect Feishu 3 QPS per-doc edit rate limit across chunks
+        await new Promise((resolve) => setTimeout(resolve, 380));
+      }
+      try {
+        const insertRes = await this.client.docx.v1.documentBlockDescendant.create({
+          path: { document_id: documentId, block_id: documentId },
+          params: { document_revision_id: currentRevisionId },
+          data: {
+            children_id: chunk.firstLevelBlockIds,
+            descendants: chunk.blocks as unknown as Parameters<
+              typeof this.client.docx.v1.documentBlockDescendant.create
+            >[0] extends { data: { descendants: infer D } }
+              ? D
+              : never,
+            index: -1,
+          },
+        });
+        if (typeof insertRes?.data?.document_revision_id === "number") {
+          currentRevisionId = insertRes.data.document_revision_id;
+        }
+      } catch (error) {
+        throw wrapWriteError("insert", error);
+      }
+    }
+
+    return {
+      platform: "feishu",
+      sourceType,
+      documentId,
+      remoteToken,
+      sourceUrl,
+      title,
+      revisionId: currentRevisionId,
+      blocksWritten: prepared.totalBlocks,
+      warnings,
+    };
+  }
+}
+
+function resolveFeishuPostBody(parsed: Record<string, unknown>): Record<string, unknown> {
+  if (Array.isArray(parsed.content) || typeof parsed.title === "string") {
+    return parsed;
+  }
+  const preferredLocales = ["zh_cn", "en_us", "ja_jp"];
+  for (const locale of preferredLocales) {
+    const candidate = parsed[locale];
+    if (candidate && typeof candidate === "object" && !Array.isArray(candidate)) {
+      return candidate as Record<string, unknown>;
+    }
+  }
+  for (const candidate of Object.values(parsed)) {
+    if (
+      candidate &&
+      typeof candidate === "object" &&
+      !Array.isArray(candidate) &&
+      Array.isArray((candidate as Record<string, unknown>).content)
+    ) {
+      return candidate as Record<string, unknown>;
+    }
+  }
+  return parsed;
+}
+
+async function readFeishuResourceStream(stream: Readable, maxBytes: number): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  let totalBytes = 0;
+  for await (const rawChunk of stream) {
+    const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk as Uint8Array);
+    totalBytes += chunk.byteLength;
+    if (totalBytes > maxBytes) {
+      stream.destroy();
+      throw new Error(`图片体积超过上限（最大 ${Math.floor(maxBytes / (1024 * 1024))} MB）。`);
+    }
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks, totalBytes);
+}
+
+function parseFeishuStreamErrorJson(bytes: Buffer): { code: number; msg: string } | undefined {
+  try {
+    const obj = JSON.parse(bytes.toString("utf8")) as unknown;
+    if (
+      obj &&
+      typeof obj === "object" &&
+      !Array.isArray(obj) &&
+      typeof (obj as { code?: unknown }).code === "number" &&
+      (obj as { code: number }).code !== 0
+    ) {
+      const msg = typeof (obj as { msg?: unknown }).msg === "string" ? (obj as { msg: string }).msg : "请求失败";
+      return { code: (obj as { code: number }).code, msg };
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+function formatFeishuImageResourceError(code: number, msg: string): string {
+  if (code === 99991672 || code === 234009 || msg.includes("im:resource")) {
+    return `飞书应用缺少读取消息图片权限（im:resource / im:message），请在飞书开放平台开通并重新发布版本。原始错误：飞书接口错误 (${code})：${msg}`;
+  }
+  if (code === 234003) {
+    return `飞书图片资源不属于对应消息（message_id 与 file_key 不匹配，${code}：${msg}）。`;
+  }
+  if (code === 234004) {
+    return `机器人不在该图片消息所在的会话中，无法读取图片（${code}：${msg}）。`;
+  }
+  if (code === 234043) {
+    return `飞书暂不支持通过消息资源接口读取合并转发子消息或卡片内的图片（${code}：${msg}）。`;
+  }
+  return `下载飞书图片失败：飞书接口错误 (${code})：${msg}`;
+}
+
+async function extractFeishuStreamAxiosError(
+  error: unknown,
+): Promise<{ code: number; msg: string } | undefined> {
+  if (!error || typeof error !== "object") return undefined;
+  const data = (error as { response?: { data?: unknown } }).response?.data;
+  if (!data) return undefined;
+  if (typeof data === "object" && !Array.isArray(data) && typeof (data as { code?: unknown }).code === "number") {
+    const code = (data as { code: number }).code;
+    if (code !== 0) {
+      const msg = typeof (data as { msg?: unknown }).msg === "string" ? (data as { msg: string }).msg : "请求失败";
+      return { code, msg };
+    }
+    return undefined;
+  }
+  if (typeof (data as { [Symbol.asyncIterator]?: unknown })[Symbol.asyncIterator] === "function") {
+    try {
+      const bytes = await readFeishuResourceStream(data as Readable, 32 * 1024);
+      return parseFeishuStreamErrorJson(bytes);
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}

@@ -55,7 +55,7 @@ const PROVIDER_BRAND_PATTERNS: readonly { brand: ProviderBrandId; pattern: RegEx
   { brand: "google", pattern: /google|gemini|gemma|imagen|nano-?banana|deepmind|veo/ },
   { brand: "anthropic", pattern: /anthropic|claude|sonnet|opus|haiku/ },
   { brand: "deepseek", pattern: /deepseek|深度求索/ },
-  { brand: "doubao", pattern: /doubao|豆包|volcengine|方舟/ },
+  { brand: "doubao", pattern: /doubao|豆包|volcengine|方舟|openspeech\.bytedance\.com|seed-?asr|volc\.(?:seed|big)asr/ },
   { brand: "bailian", pattern: /bailian|百炼|dashscope|qwen|通义|tongyi|aliyun|alibaba/ },
   { brand: "kimi", pattern: /kimi|moonshot|月之暗面/ },
   { brand: "minimax", pattern: /minimax|abab|海螺/ },

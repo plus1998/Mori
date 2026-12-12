@@ -12,6 +12,8 @@ test("appearance settings renders theme and typography controls in Chinese", () 
       onThemeChange: () => undefined,
       typography: { uiFontSize: 14, codeFontSize: 12 },
       onTypographyChange: () => undefined,
+      terminalPlacement: "bottom",
+      onTerminalPlacementChange: () => undefined,
     }),
     "zh-CN",
   );
@@ -27,6 +29,34 @@ test("appearance settings renders theme and typography controls in Chinese", () 
   expect(markup).toMatch(/min="8" max="24" step="1" value="12"/);
 });
 
+test("appearance settings render the terminal placement options in Chinese", () => {
+  const renderWithPlacement = (terminalPlacement: "bottom" | "side") =>
+    renderLocalized(
+      createElement(GeneralSettingsPanel, {
+        theme: "system",
+        onThemeChange: () => undefined,
+        typography: { uiFontSize: 14, codeFontSize: 12 },
+        onTypographyChange: () => undefined,
+        terminalPlacement,
+        onTerminalPlacementChange: () => undefined,
+      }),
+      "zh-CN",
+    );
+
+  const markup = renderWithPlacement("bottom");
+  expect(markup).toContain('settings-section-label">终端<');
+  expect(markup).toContain("显示位置");
+  expect(markup).toContain("底部面板停在对话下方；右侧面板在任务面板中以标签页打开。");
+  expect(markup).toContain("底部面板");
+  expect(markup).toContain("右侧面板");
+  expect(markup).toMatch(/checked="" value="bottom"/);
+  expect(markup).toMatch(/value="side"(?![^>]*checked)/);
+
+  const side = renderWithPlacement("side");
+  expect(side).toMatch(/checked="" value="side"/);
+  expect(side).toMatch(/value="bottom"(?![^>]*checked)/);
+});
+
 test("appearance settings renders English labels without language section", () => {
   const markup = renderLocalized(
     createElement(GeneralSettingsPanel, {
@@ -34,6 +64,8 @@ test("appearance settings renders English labels without language section", () =
       onThemeChange: () => undefined,
       typography: { uiFontSize: 15, codeFontSize: 13 },
       onTypographyChange: () => undefined,
+      terminalPlacement: "side",
+      onTerminalPlacementChange: () => undefined,
     }),
     "en-US",
   );
@@ -44,6 +76,9 @@ test("appearance settings renders English labels without language section", () =
   expect(markup).toContain("UI font size");
   expect(markup).toMatch(/min="11" max="16" step="1" value="15"/);
   expect(markup).not.toContain("Model throughput");
+  expect(markup).toContain("Bottom panel");
+  expect(markup).toContain("Right panel");
+  expect(markup).toMatch(/checked="" value="side"/);
 });
 
 test("preferences panel puts language under the general section", () => {

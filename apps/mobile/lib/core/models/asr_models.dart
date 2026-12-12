@@ -10,7 +10,8 @@ class AsrServiceException implements Exception {
 
 enum AsrApiMode {
   chatCompletions('chat_completions'),
-  audioTranscriptions('audio_transcriptions');
+  audioTranscriptions('audio_transcriptions'),
+  doubao('doubao');
 
   const AsrApiMode(this.wireValue);
 
@@ -19,6 +20,9 @@ enum AsrApiMode {
   static AsrApiMode fromWire(Object? value) {
     if (value == AsrApiMode.audioTranscriptions.wireValue) {
       return AsrApiMode.audioTranscriptions;
+    }
+    if (value == AsrApiMode.doubao.wireValue) {
+      return AsrApiMode.doubao;
     }
     return AsrApiMode.chatCompletions;
   }

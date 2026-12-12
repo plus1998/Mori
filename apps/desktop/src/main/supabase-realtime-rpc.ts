@@ -7,18 +7,13 @@
 
 import {
   buildEcoBindTopic,
-  buildEcoJsonRpcFailure,
-  buildEcoJsonRpcSuccess,
   buildEcoUserTopic,
   ECO_REALTIME_BROADCAST_EVENT,
   ECO_REALTIME_BINDINGS_CHANGED_EVENT,
   ECO_REALTIME_BINDING_READY_EVENT,
-  ECO_RPC_ERROR,
-  ECO_RPC_METHODS,
   type EcoJsonRpcMessage,
   type EcoJsonRpcResponse,
   isEcoJsonRpcMessage,
-  isEcoJsonRpcNotification,
   isEcoJsonRpcRequest,
   isEcoJsonRpcResponse,
   unwrapEcoRpcFromBroadcast,
@@ -27,12 +22,14 @@ import {
 import type { RealtimeChannel, SupabaseClient } from "@supabase/supabase-js";
 import type { CenterServerDeviceBindingView } from "../shared/center-server";
 import type { EventCenterJsonRpcNotification } from "../shared/event-center";
+import { bindingHasEventsRead, dispatchRemoteRequest } from "./remote-control";
 import type { DesktopEventCenter } from "./event-center";
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 const CHANNEL_SUBSCRIBE_TIMEOUT_MS = 10_000;
 
 export interface SupabaseRealtimeRpcOptions {
+  desktopLink?: (deviceId: string) => string | undefined;
   client: SupabaseClient;
   eventCenter: DesktopEventCenter;
   log?: (message: string) => void;
@@ -83,30 +80,10 @@ export function extractEcoRpcFromBroadcastPayload(payload: unknown): EcoJsonRpcM
   return isEcoJsonRpcMessage(raw) ? raw : null;
 }
 
-export function bindingHasEventsRead(capabilities: readonly string[]): boolean {
-  return capabilities.includes("events:read");
-}
-
-export function bindingCanInvoke(capabilities: readonly string[]): boolean {
-  return capabilities.includes("rpc:invoke");
-}
-
-export function invokeTargetsDesktop(message: EcoJsonRpcMessage, desktopDeviceId: string): boolean {
-  if (!isEcoJsonRpcRequest(message) || message.method !== ECO_RPC_METHODS.invoke) {
-    return true;
-  }
-  const params = message.params;
-  if (!params || typeof params !== "object") {
-    return false;
-  }
-  return (
-    "desktopDeviceId" in params &&
-    typeof params.desktopDeviceId === "string" &&
-    params.desktopDeviceId === desktopDeviceId
-  );
-}
+export { bindingCanInvoke, bindingHasEventsRead, invokeTargetsDesktop } from "./remote-control";
 
 export class SupabaseRealtimeRpc {
+  private readonly desktopLink: SupabaseRealtimeRpcOptions["desktopLink"];
   private readonly client: SupabaseClient;
   private readonly eventCenter: DesktopEventCenter;
   private readonly log: (message: string) => void;
@@ -124,6 +101,7 @@ export class SupabaseRealtimeRpc {
   private started = false;
 
   constructor(options: SupabaseRealtimeRpcOptions) {
+    this.desktopLink = options.desktopLink;
     this.client = options.client;
     this.eventCenter = options.eventCenter;
     this.log = options.log ?? (() => {});
@@ -480,75 +458,15 @@ export class SupabaseRealtimeRpc {
       return;
     }
 
-    if (isEcoJsonRpcNotification(message)) {
-      // Desktop is the event publisher; ignore peer eco.event (and other) notifications.
-      if (message.method === ECO_RPC_METHODS.event) {
-        return;
-      }
-      return;
-    }
-
-    if (!isEcoJsonRpcRequest(message)) {
-      return;
-    }
-
-    if (message.method === ECO_RPC_METHODS.ping) {
-      const response = buildEcoJsonRpcSuccess(message.id ?? null, { ok: true });
+    const entry = this.bindChannels.get(bindingId);
+    if (!entry) return;
+    const response = await dispatchRemoteRequest(
+      this.eventCenter, this.deviceId, entry.capabilities, message, this.desktopLink,
+    );
+    if (response && this.bindChannels.get(bindingId) === entry) {
       await this.sendOnBinding(bindingId, response).catch((error) => {
-        this.log(`[eco] ping reply failed: ${errorMessage(error)}\n`);
+        this.log(`[eco] RPC reply failed: ${errorMessage(error)}\n`);
       });
-      return;
-    }
-
-    if (message.method === ECO_RPC_METHODS.invoke) {
-      const entry = this.bindChannels.get(bindingId);
-      if (!entry || !bindingCanInvoke(entry.capabilities)) {
-        const response = buildEcoJsonRpcFailure(
-          message.id ?? null,
-          ECO_RPC_ERROR.forbidden,
-          "Binding does not grant rpc:invoke.",
-        );
-        await this.sendOnBinding(bindingId, response).catch((error) => {
-          this.log(`[eco] forbidden invoke reply failed: ${errorMessage(error)}\n`);
-        });
-        return;
-      }
-      if (!this.deviceId || !invokeTargetsDesktop(message, this.deviceId)) {
-        const response = buildEcoJsonRpcFailure(
-          message.id ?? null,
-          ECO_RPC_ERROR.forbidden,
-          "Invoke target does not match this desktop device.",
-        );
-        await this.sendOnBinding(bindingId, response).catch((error) => {
-          this.log(`[eco] mismatched invoke target reply failed: ${errorMessage(error)}\n`);
-        });
-        return;
-      }
-      let response: EcoJsonRpcResponse | undefined;
-      try {
-        response = await this.eventCenter.handleJsonRpcMessage(message);
-      } catch (error) {
-        response = buildEcoJsonRpcFailure(
-          message.id ?? null,
-          ECO_RPC_ERROR.internalError,
-          errorMessage(error),
-        );
-      }
-      if (response) {
-        await this.sendOnBinding(bindingId, response).catch((error) => {
-          this.log(`[eco] invoke reply failed: ${errorMessage(error)}\n`);
-        });
-      }
-      return;
-    }
-
-    if (message.id !== undefined) {
-      const response = buildEcoJsonRpcFailure(
-        message.id ?? null,
-        ECO_RPC_ERROR.methodNotFound,
-        `Unsupported Realtime RPC method: ${message.method}`,
-      );
-      await this.sendOnBinding(bindingId, response).catch(() => {});
     }
   }
 

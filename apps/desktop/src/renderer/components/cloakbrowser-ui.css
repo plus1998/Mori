@@ -1,0 +1,173 @@
+.cloakbrowser-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.cloakbrowser-status-pill.is-installed {
+  color: var(--status-success, #22c55e);
+}
+
+.cloakbrowser-status-pill.is-broken {
+  color: var(--status-danger, #ef4444);
+}
+
+.cloakbrowser-controls {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.cloakbrowser-input-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  width: 100%;
+  max-width: 420px;
+}
+
+.cloakbrowser-input-row input {
+  flex: 1 1 200px;
+  min-width: 0;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--bg-surface, transparent);
+  color: var(--text-primary);
+  font-size: 12px;
+}
+
+.cloakbrowser-progress {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cloakbrowser-progress-bar {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--border-subtle);
+  overflow: hidden;
+}
+
+.cloakbrowser-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent, #2563eb);
+  transition: width 150ms ease;
+}
+
+.cloakbrowser-progress-meta {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.cloakbrowser-meta-note {
+  margin: 6px 0 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-secondary);
+  word-break: break-all;
+}
+
+.cloakbrowser-inline-link {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--accent, #2563eb);
+  font-size: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+/* Account Web popover native menu items */
+.account-web-engine-divider {
+  height: 1px;
+  margin: 4px 0;
+  background: var(--border-subtle);
+}
+
+.account-web-engine-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.account-web-engine-row-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.account-web-engine-notice {
+  padding: 6px 8px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.account-web-engine-notice[role="alert"] {
+  color: var(--status-danger);
+}
+
+.account-web-engine-gear {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.account-web-engine-gear:hover:not(:disabled) {
+  background: var(--bg-muted, rgba(128, 128, 128, 0.12));
+  color: var(--text-primary);
+}
+
+.cloakbrowser-setup-dialog {
+  width: min(500px, calc(100vw - 32px));
+}
+
+.models-settings-tabs.cloakbrowser-build-tabs {
+  margin-bottom: 12px;
+}
+
+.cloakbrowser-setup-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+}
+
+.cloakbrowser-setup-section + .cloakbrowser-setup-section {
+  margin-top: 10px;
+}
+
+.cloakbrowser-setup-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-primary);
+}

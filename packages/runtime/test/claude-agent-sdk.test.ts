@@ -442,6 +442,7 @@ test("applyEcoSdkSettings omits autoCompactWindow outside the SDK schema range",
 test("applyEcoSdkSettings disables workflows and denies non-open SDK built-in subagents", () => {
   const options: Record<string, unknown> = {};
   applyEcoSdkSettings(options, "router-key", "http://127.0.0.1:36037/");
+  expect(options.settingsDelivery).toBe("initialize");
   const settings = options.settings as {
     disableWorkflows?: boolean;
     autoCompactEnabled?: boolean;

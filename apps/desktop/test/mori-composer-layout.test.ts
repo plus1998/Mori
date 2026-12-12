@@ -8,7 +8,7 @@ test("Mori and project conversations use the same Composer and Feed components",
   const mori = source("MoriAssistant.tsx");
   const app = source("App.tsx");
   for (const component of [
-    "ComposerSurface", "ComposerSkillsInput", "ComposerAttachmentStrip", "ComposerMainModelPicker",
+    "ComposerSurface", "ComposerSkillsInput", "ComposerAttachmentStrip",
     "LazyActivityLogView", "ConversationWorkspaceLayout",
   ]) {
     expect(mori).toContain(`<${component}`);
@@ -17,6 +17,20 @@ test("Mori and project conversations use the same Composer and Feed components",
   expect(mori).toContain("<ConversationChatShell");
   expect(source("FloatingConversation.tsx")).toContain("<ConversationChatShell");
   expect(mori).not.toContain("<textarea");
+});
+
+test("assistant chats, preferences and both setup wizards share the main chat picker", () => {
+  const picker = source("AssistantModelPicker.tsx");
+  expect(source("App.tsx")).toContain("<ComposerMainModelPicker");
+  expect(picker).toContain("<ComposerMainModelPicker");
+  expect(picker).toContain('purpose="assistant"');
+  expect(picker).toContain("includeOAuth={false}");
+  expect(picker).toContain("<AssistantModelPicker");
+  expect(source("MoriAssistant.tsx")).toContain("<AssistantModelPicker");
+  for (const file of ["MoriAssistant.tsx", "MoriPersonalSetupWizard.tsx", "MoriOperatorSetupWizard.tsx"]) {
+    expect(source(file)).toContain("<AssistantModelField");
+    expect(source(file)).not.toContain("!modelChoices.length");
+  }
 });
 
 test("Mori session controls and its browser entry share the workspace cards", () => {
@@ -97,4 +111,18 @@ test("Mori skills uses a two-column card grid without altering Vault list rows",
   expect(css).toMatch(/\.mori-skills-grid\s*\{[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/s);
   expect(css).toMatch(/@container mori-skills \(max-width: 460px\)/);
   expect(css).toContain(".mori-skills-list {");
+});
+
+test("inactive project conversation clears visibility and Electron drag regions behind Mori header", () => {
+  const css = source("mori-assistant.css");
+  expect(css).toMatch(
+    /\.codex-main-scroll\.is-inactive-project-conversation\s*\{[^}]*position:\s*absolute\s*!important;[^}]*visibility:\s*hidden\s*!important;[^}]*pointer-events:\s*none\s*!important;[^}]*-webkit-app-region:\s*initial\s*!important;/s,
+  );
+  expect(css).toMatch(
+    /\.codex-main-scroll\.is-inactive-project-conversation[\s\S]*?\.codex-main-topbar[\s\S]*?visibility:\s*hidden\s*!important;[^}]*pointer-events:\s*none\s*!important;[^}]*-webkit-app-region:\s*initial\s*!important;/s,
+  );
+  expect(css).toMatch(
+    /\.mori-panel-header\s+\.codex-main-topbar-actions[\s\S]*?-webkit-app-region:\s*no-drag\s*!important;/s,
+  );
+  expect(css).toMatch(/\.mori-work-nav\s*\{[^}]*-webkit-app-region:\s*no-drag\s*!important;/s);
 });

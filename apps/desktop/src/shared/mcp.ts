@@ -1,5 +1,8 @@
 export type McpTransport = "stdio" | "http" | "sse";
 
+export const MIN_MCP_TIMEOUT_SEC = 1;
+export const MAX_MCP_TIMEOUT_SEC = 3600;
+
 export interface McpServerConfigInput {
   id?: string;
   name: string;
@@ -18,6 +21,8 @@ export interface McpServerConfigInput {
    * Leave empty to auto-approve all tools from this server.
    */
   allowedTools?: string;
+  /** Optional per-server startup/handshake and request timeout in seconds (1..3600). */
+  timeoutSec?: number;
   /** Revoke saved tool approvals when saving this server. Does not grant access. */
   resetToolApprovals?: boolean;
 }
@@ -33,6 +38,8 @@ export interface McpServerConfigView {
   url?: string;
   headersJson: string;
   allowedTools: string;
+  /** Optional per-server startup/handshake and request timeout in seconds (1..3600). */
+  timeoutSec?: number;
   rememberedTools?: string[];
   createdAt: string;
   updatedAt: string;
@@ -50,8 +57,18 @@ export interface McpSettingsSnapshot {
   servers: McpServerConfigView[];
 }
 
+export type McpServerCheckPhase = "installing" | "handshaking" | "listing_tools";
+
+export interface McpServerCheckProgress {
+  checkId: string;
+  phase: McpServerCheckPhase;
+  detail?: string | undefined;
+  timeoutMs?: number | undefined;
+}
+
 export interface McpServerCheckResult {
   ok: boolean;
+  cancelled?: boolean;
   serverName: string;
   transport: McpTransport;
   checkedAt: string;
@@ -123,6 +140,7 @@ export function buildCodexMcpServersForConfigSync(
       key,
       parseAllowedToolPatterns(server.allowedTools, key),
     );
+    const timeoutSec = normalizeOptionalMcpTimeoutSec(server.timeoutSec);
     if (server.transport === "stdio") {
       result.push({
         name: key,
@@ -135,6 +153,7 @@ export function buildCodexMcpServersForConfigSync(
                 Object.entries(entry.env).filter(([, v]) => typeof v === "string") as Array<[string, string]>,
               )
             : {},
+        ...(timeoutSec !== undefined ? { startupTimeoutSec: timeoutSec, toolTimeoutSec: timeoutSec } : {}),
         ...(enabledTools ? { enabledTools } : {}),
       });
     } else {
@@ -151,6 +170,7 @@ export function buildCodexMcpServersForConfigSync(
         transport: "http",
         url: typeof entry.url === "string" ? entry.url : "",
         ...(Object.keys(headers).length ? { httpHeaders: headers } : {}),
+        ...(timeoutSec !== undefined ? { startupTimeoutSec: timeoutSec, toolTimeoutSec: timeoutSec } : {}),
         ...(enabledTools ? { enabledTools } : {}),
       });
     }
@@ -208,6 +228,15 @@ export function buildMcpSdkConfig(servers: readonly McpServerConfigView[]): McpS
 }
 
 export function buildMcpServerEntry(server: McpServerConfigView): Record<string, unknown> | undefined {
+  const timeoutSec = normalizeOptionalMcpTimeoutSec(server.timeoutSec);
+  const timeoutFields =
+    timeoutSec !== undefined
+      ? {
+          timeout: timeoutSec * 1000,
+          requestTimeoutMs: timeoutSec * 1000,
+        }
+      : {};
+
   if (server.transport === "stdio") {
     const command = server.command?.trim();
     if (!command) {
@@ -217,6 +246,7 @@ export function buildMcpServerEntry(server: McpServerConfigView): Record<string,
       command,
       args: parseJsonStringArray(server.argsJson),
       env: parseJsonObject(server.envJson),
+      ...timeoutFields,
     };
   }
 
@@ -231,6 +261,7 @@ export function buildMcpServerEntry(server: McpServerConfigView): Record<string,
       type: "http",
       url,
       ...(Object.keys(headers).length > 0 ? { headers } : {}),
+      ...timeoutFields,
     };
   }
 
@@ -238,6 +269,7 @@ export function buildMcpServerEntry(server: McpServerConfigView): Record<string,
     type: "sse",
     url,
     ...(Object.keys(headers).length > 0 ? { headers } : {}),
+    ...timeoutFields,
   };
 }
 
@@ -300,6 +332,7 @@ export function mcpServerToInput(server: McpServerConfigView): McpServerConfigIn
   };
   if (server.command) input.command = server.command;
   if (server.url) input.url = server.url;
+  if (server.timeoutSec !== undefined) input.timeoutSec = server.timeoutSec;
   return input;
 }
 
@@ -354,6 +387,35 @@ function parseJsonObject(raw: string): Record<string, string> {
   }
 }
 
+export function validateMcpTimeoutSec(timeoutSec: number | undefined): number | undefined {
+  if (timeoutSec === undefined) {
+    return undefined;
+  }
+  if (
+    typeof timeoutSec !== "number" ||
+    !Number.isInteger(timeoutSec) ||
+    timeoutSec < MIN_MCP_TIMEOUT_SEC ||
+    timeoutSec > MAX_MCP_TIMEOUT_SEC
+  ) {
+    throw new Error(
+      `MCP timeout must be an integer between ${MIN_MCP_TIMEOUT_SEC} and ${MAX_MCP_TIMEOUT_SEC} seconds.`,
+    );
+  }
+  return timeoutSec;
+}
+
+function normalizeOptionalMcpTimeoutSec(timeoutSec: number | undefined): number | undefined {
+  if (
+    typeof timeoutSec === "number" &&
+    Number.isInteger(timeoutSec) &&
+    timeoutSec >= MIN_MCP_TIMEOUT_SEC &&
+    timeoutSec <= MAX_MCP_TIMEOUT_SEC
+  ) {
+    return timeoutSec;
+  }
+  return undefined;
+}
+
 export function validateMcpServerInput(input: McpServerConfigInput): void {
   const name = input.name.trim();
   if (!name) {
@@ -362,6 +424,7 @@ export function validateMcpServerInput(input: McpServerConfigInput): void {
   if (!/^[a-zA-Z0-9_-]+$/.test(name)) {
     throw new Error("MCP server name may only contain letters, numbers, underscores, and hyphens.");
   }
+  validateMcpTimeoutSec(input.timeoutSec);
 
   if (input.transport === "stdio") {
     if (!input.command?.trim()) {

@@ -58,6 +58,12 @@ export type ActivityDetailBlock =
       };
     }
   | {
+      kind: "context-handoff";
+      stage: "completed" | "failed";
+      label: string;
+      handoff: import("../shared/thread-context-handoff").ContextHandoffDetailPayload;
+    }
+  | {
       kind: "prompt-cache-timeline";
       narrative: string;
       steps: Array<{

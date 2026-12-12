@@ -1,8 +1,13 @@
 import { expect, test } from "bun:test";
 import {
+  ACP_AUDIO_CAPABILITY_MISSING,
+  ACP_EMBEDDED_RESOURCE_CAPABILITY_MISSING,
   ACP_IMAGE_ATTACHMENT_INVALID,
   ACP_IMAGE_CAPABILITY_MISSING,
+  ACP_MEDIA_ATTACHMENT_INVALID,
   ACP_PROMPT_EMPTY,
+  agentSupportsAudioPrompt,
+  agentSupportsEmbeddedContextPrompt,
   agentSupportsImagePrompt,
   buildAcpPromptBlocks,
 } from "../src/acp-prompt.js";
@@ -84,4 +89,54 @@ test("buildAcpPromptBlocks throws for blank data or illegal mime", () => {
       imageSupported: true,
     }),
   ).toThrow(ACP_IMAGE_ATTACHMENT_INVALID);
+});
+
+test("AGY 1.5.27+ audio and embedded resource capabilities and prompt block building", () => {
+  expect(agentSupportsAudioPrompt({ agentCapabilities: { promptCapabilities: { audio: true } } })).toBe(true);
+  expect(agentSupportsAudioPrompt({ agentCapabilities: { promptCapabilities: {} } })).toBe(false);
+  expect(
+    agentSupportsEmbeddedContextPrompt({ agentCapabilities: { promptCapabilities: { embeddedContext: true } } }),
+  ).toBe(true);
+
+  expect(
+    buildAcpPromptBlocks({
+      prompt: "listen and read",
+      imageSupported: false,
+      audioSupported: true,
+      audioAttachments: [{ mediaType: "audio/mp3", data: "YWJj" }],
+      embeddedContextSupported: true,
+      embeddedResources: [{ uri: "file:///tmp/doc.pdf", mimeType: "application/pdf", blob: "JVBERi0=" }],
+    }),
+  ).toEqual([
+    { type: "text", text: "listen and read" },
+    { type: "audio", mimeType: "audio/mp3", data: "YWJj" },
+    { type: "resource", resource: { uri: "file:///tmp/doc.pdf", mimeType: "application/pdf", blob: "JVBERi0=" } },
+  ]);
+
+  expect(() =>
+    buildAcpPromptBlocks({
+      prompt: "listen",
+      imageSupported: false,
+      audioSupported: false,
+      audioAttachments: [{ mediaType: "audio/wav", data: "YWJj" }],
+    }),
+  ).toThrow(ACP_AUDIO_CAPABILITY_MISSING);
+
+  expect(() =>
+    buildAcpPromptBlocks({
+      prompt: "read pdf",
+      imageSupported: false,
+      embeddedContextSupported: false,
+      embeddedResources: [{ uri: "file:///tmp/doc.pdf", mimeType: "application/pdf", blob: "JVBERi0=" }],
+    }),
+  ).toThrow(ACP_EMBEDDED_RESOURCE_CAPABILITY_MISSING);
+
+  expect(() =>
+    buildAcpPromptBlocks({
+      prompt: "bad mime",
+      imageSupported: false,
+      embeddedContextSupported: true,
+      embeddedResources: [{ uri: "file:///tmp/a.exe", mimeType: "application/octet-stream", blob: "AAAA" }],
+    }),
+  ).toThrow(ACP_MEDIA_ATTACHMENT_INVALID);
 });

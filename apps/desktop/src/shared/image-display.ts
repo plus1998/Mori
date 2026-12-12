@@ -35,10 +35,21 @@ export interface ImageDisplayArtifact {
   updatedAt: string;
 }
 
+// Keep the largest RGBA PNG preview, including Base64 and RPC overhead, within
+// the 256 KB Supabase Realtime broadcast limit on the Free plan.
+export const IMAGE_DISPLAY_THUMBNAIL_EDGES = [64, 128, 192] as const;
+export type ImageDisplayThumbnailEdge = (typeof IMAGE_DISPLAY_THUMBNAIL_EDGES)[number];
+export const DEFAULT_IMAGE_DISPLAY_THUMBNAIL_EDGE = IMAGE_DISPLAY_THUMBNAIL_EDGES[0];
+
+export function isImageDisplayThumbnailEdge(value: unknown): value is ImageDisplayThumbnailEdge {
+  return IMAGE_DISPLAY_THUMBNAIL_EDGES.some((edge) => edge === value);
+}
+
 export interface ImageDisplayArtifactReadRequest {
   artifactId: string;
   /** Bounded PNG preview for history-list icons; the original remains unchanged. */
   thumbnail?: boolean;
+  thumbnailMaxEdge?: ImageDisplayThumbnailEdge;
 }
 
 export interface ImageDisplayArtifactDeleted {
@@ -63,6 +74,7 @@ export interface ImageDisplayReadFailureResult {
 
 export interface ImageDisplayReadSuccessResult extends ImageDisplayArtifactReadResult {
   ok: true;
+  thumbnailMaxEdge?: ImageDisplayThumbnailEdge;
 }
 
 export type ImageDisplayReadResult = ImageDisplayReadSuccessResult | ImageDisplayReadFailureResult;

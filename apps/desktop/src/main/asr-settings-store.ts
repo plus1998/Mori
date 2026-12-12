@@ -2,6 +2,11 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
+import {
+  DOUBAO_ASR_DEFAULT_ENDPOINT,
+  DOUBAO_ASR_REALTIME_MODEL,
+  isAsrApiMode,
+} from "../shared/asr";
 import type {
   AsrApiMode,
   AsrClientConfig,
@@ -22,6 +27,7 @@ export const DEFAULT_ASR_ENDPOINT = "https://dashscope.aliyuncs.com/compatible-m
 export const DEFAULT_ASR_API_MODE: AsrApiMode = "chat_completions";
 export const DEFAULT_ASR_PROFILE_ID = "00000000-0000-4000-8000-000000000001";
 export const DEFAULT_ASR_PROFILE_NAME = "Default";
+const DOUBAO_ASR_MODEL_PATTERN = /^[A-Za-z0-9._-]+$/;
 
 export type {
   AsrApiMode,
@@ -59,19 +65,19 @@ interface AsrGlobalSettingsRow {
 }
 
 export function normalizeAsrApiMode(value: unknown): AsrApiMode {
-  return value === "audio_transcriptions" ? "audio_transcriptions" : DEFAULT_ASR_API_MODE;
+  return isAsrApiMode(value) ? value : DEFAULT_ASR_API_MODE;
 }
 
 function validateAsrApiMode(value: unknown): AsrApiMode {
-  if (value === undefined || value === "chat_completions") return DEFAULT_ASR_API_MODE;
-  if (value === "audio_transcriptions") return value;
+  if (value === undefined) return DEFAULT_ASR_API_MODE;
+  if (isAsrApiMode(value)) return value;
   throw new Error("ASR API 模式无效。");
 }
 
-export function normalizeAsrEndpoint(value: unknown): string {
+export function normalizeAsrEndpoint(value: unknown, apiMode?: AsrApiMode): string {
   const raw = typeof value === "string" ? value.trim() : "";
   if (!raw) {
-    return DEFAULT_ASR_ENDPOINT;
+    return apiMode === "doubao" ? DOUBAO_ASR_DEFAULT_ENDPOINT : DEFAULT_ASR_ENDPOINT;
   }
   let parsed: URL;
   try {
@@ -81,12 +87,24 @@ export function normalizeAsrEndpoint(value: unknown): string {
   }
   parsed.search = "";
   parsed.hash = "";
-  let pathname = parsed.pathname.replace(/(?:\/chat\/completions)+\/?$/i, "");
-  pathname = pathname.replace(/(?:\/audio\/transcriptions)+\/?$/i, "");
-  parsed.pathname = pathname || "/";
-  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+  if (apiMode === "doubao") {
+    if (parsed.protocol === "wss:") parsed.protocol = "https:";
+    else if (parsed.protocol === "ws:") parsed.protocol = "http:";
+    else if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      throw new Error("ASR Base URL 必须使用 HTTP、HTTPS、WS 或 WSS。");
+    }
+  } else if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
     throw new Error("ASR Base URL 必须使用 HTTP 或 HTTPS。");
   }
+  let pathname = parsed.pathname.replace(/(?:\/chat\/completions)+\/?$/i, "");
+  pathname = pathname.replace(/(?:\/audio\/transcriptions)+\/?$/i, "");
+  if (apiMode === "doubao") {
+    pathname = pathname.replace(/(?:\/api\/v3\/speech-to-text\/realtime)+\/?$/i, "");
+    pathname = pathname.replace(/(?:\/api\/v3\/auc\/bigmodel\/recognize\/flash)+\/?$/i, "");
+    pathname = pathname.replace(/(?:\/api\/v3\/auc\/bigmodel\/idle\/(?:submit|query))+\/?$/i, "");
+    pathname = pathname.replace(/(?:\/api\/v3\/auc\/bigmodel\/(?:submit|query))+\/?$/i, "");
+  }
+  parsed.pathname = pathname || "/";
   return parsed.toString().replace(/\/+$/, "");
 }
 
@@ -94,13 +112,16 @@ function normalizeSystemPrompt(value: unknown): string {
   return typeof value === "string" ? value.trim().slice(0, 8_000) : "";
 }
 
-export function normalizeAsrModel(value: unknown): string {
-  if (value === undefined) return ASR_MODEL;
+export function normalizeAsrModel(value: unknown, apiMode?: AsrApiMode): string {
+  if (value === undefined) return apiMode === "doubao" ? DOUBAO_ASR_REALTIME_MODEL : ASR_MODEL;
   if (typeof value !== "string") throw new Error("ASR 模型必须是字符串。");
   const model = value.trim();
   if (!model) throw new Error("ASR 模型不能为空。");
   if (model.length > MAX_ASR_MODEL_LENGTH) {
     throw new Error(`ASR 模型不能超过 ${MAX_ASR_MODEL_LENGTH} 个字符。`);
+  }
+  if (apiMode === "doubao" && !DOUBAO_ASR_MODEL_PATTERN.test(model)) {
+    throw new Error("豆包语音模型（资源 ID）只能包含字母、数字、点、下划线或连字符。");
   }
   return model;
 }
@@ -179,7 +200,7 @@ export class AsrSettingsStore {
           name TEXT NOT NULL COLLATE NOCASE UNIQUE CHECK(length(name) BETWEEN 1 AND 80),
           name_key TEXT NOT NULL UNIQUE,
           endpoint TEXT NOT NULL,
-          api_mode TEXT NOT NULL CHECK(api_mode IN ('chat_completions', 'audio_transcriptions')),
+          api_mode TEXT NOT NULL CHECK(api_mode IN ('chat_completions', 'audio_transcriptions', 'doubao')),
           model TEXT NOT NULL,
           system_prompt TEXT NOT NULL,
           encrypted_api_key TEXT NOT NULL DEFAULT '',
@@ -225,6 +246,43 @@ export class AsrSettingsStore {
       }
       throw error;
     }
+    this.ensureDoubaoApiMode();
+  }
+
+  /** SQLite cannot alter CHECK constraints: rebuild asr_profiles to accept the doubao api_mode. */
+  private ensureDoubaoApiMode(): void {
+    const row = this.db
+      .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'asr_profiles'")
+      .get() as { sql: string } | undefined;
+    if (!row?.sql || row.sql.includes("'doubao'") || !row.sql.includes("'audio_transcriptions'")) return;
+    this.db.exec("PRAGMA foreign_keys = OFF");
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.db.exec(
+        row.sql
+          .replace(
+            /CREATE TABLE\s+(?:IF NOT EXISTS\s+)?["`]?asr_profiles["`]?/i,
+            "CREATE TABLE asr_profiles_next",
+          )
+          .replace(/'audio_transcriptions'(?:,\s*'doubao')?/, "'audio_transcriptions', 'doubao'"),
+      );
+      this.db.exec(`INSERT INTO asr_profiles_next SELECT * FROM asr_profiles;
+        DROP TABLE asr_profiles;
+        ALTER TABLE asr_profiles_next RENAME TO asr_profiles;`);
+      if (this.db.prepare("PRAGMA foreign_key_check").all().length) {
+        throw new Error("ASR 配置迁移外键校验失败。");
+      }
+      this.db.exec("COMMIT");
+    } catch (error) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        // Preserve the original migration error.
+      }
+      throw error;
+    } finally {
+      this.db.exec("PRAGMA foreign_keys = ON");
+    }
   }
 
   listProfiles(): AsrProfilesSnapshot {
@@ -269,10 +327,11 @@ export class AsrSettingsStore {
       profileId === undefined ? this.readGlobalSettings().active_profile_id : normalizeProfileId(profileId);
     const profile = this.readProfile(id);
     if (!profile.encrypted_api_key) return undefined;
+    const apiMode = validateAsrApiMode(profile.api_mode);
     return {
-      endpoint: normalizeAsrEndpoint(profile.endpoint),
-      apiMode: validateAsrApiMode(profile.api_mode),
-      model: normalizeAsrModel(profile.model),
+      endpoint: normalizeAsrEndpoint(profile.endpoint, apiMode),
+      apiMode,
+      model: normalizeAsrModel(profile.model, apiMode),
       systemPrompt: normalizeSystemPrompt(profile.system_prompt),
       apiKey: this.decryptApiKey(profile.encrypted_api_key),
     };
@@ -308,9 +367,9 @@ export class AsrSettingsStore {
     const existing = this.readProfileOptional(id);
     const name = normalizeAsrProfileName(input.name);
     const nameKey = name.toLocaleLowerCase();
-    const endpoint = normalizeAsrEndpoint(input.endpoint);
     const apiMode = validateAsrApiMode(input.apiMode);
-    const model = normalizeAsrModel(input.model);
+    const endpoint = normalizeAsrEndpoint(input.endpoint, apiMode);
+    const model = normalizeAsrModel(input.model, apiMode);
     const systemPrompt = normalizeSystemPrompt(input.systemPrompt);
     const duplicate = this.db
       .prepare("SELECT id FROM asr_profiles WHERE name_key = ? AND id <> ?")
@@ -393,9 +452,9 @@ export class AsrSettingsStore {
 
   private createInitialProfile(): void {
     const legacy = this.readLegacySnapshot();
-    const endpoint = normalizeAsrEndpoint(legacy?.endpoint);
     const apiMode = validateAsrApiMode(legacy?.apiMode);
-    const model = normalizeAsrModel(legacy?.model);
+    const endpoint = normalizeAsrEndpoint(legacy?.endpoint, apiMode);
+    const model = normalizeAsrModel(legacy?.model, apiMode);
     const systemPrompt = normalizeSystemPrompt(legacy?.systemPrompt);
     const encryptedApiKey = typeof legacy?.apiKey === "string" ? legacy.apiKey : "";
     const now = new Date().toISOString();
@@ -470,12 +529,13 @@ export class AsrSettingsStore {
   }
 
   private toProfileSnapshot(profile: AsrProfileRow): AsrProfileSnapshot {
+    const apiMode = validateAsrApiMode(profile.api_mode);
     return {
       id: profile.id,
       name: profile.name,
-      endpoint: normalizeAsrEndpoint(profile.endpoint),
-      apiMode: validateAsrApiMode(profile.api_mode),
-      model: normalizeAsrModel(profile.model),
+      endpoint: normalizeAsrEndpoint(profile.endpoint, apiMode),
+      apiMode,
+      model: normalizeAsrModel(profile.model, apiMode),
       systemPrompt: normalizeSystemPrompt(profile.system_prompt),
       hasApiKey: profile.encrypted_api_key.length > 0,
       createdAt: profile.created_at,
@@ -484,10 +544,11 @@ export class AsrSettingsStore {
   }
 
   private toProfileSettingsSnapshot(profile: AsrProfileRow): AsrSettingsSnapshot {
+    const apiMode = validateAsrApiMode(profile.api_mode);
     return {
-      endpoint: normalizeAsrEndpoint(profile.endpoint),
-      apiMode: validateAsrApiMode(profile.api_mode),
-      model: normalizeAsrModel(profile.model),
+      endpoint: normalizeAsrEndpoint(profile.endpoint, apiMode),
+      apiMode,
+      model: normalizeAsrModel(profile.model, apiMode),
       systemPrompt: normalizeSystemPrompt(profile.system_prompt),
       hasApiKey: profile.encrypted_api_key.length > 0,
       apiKeyEncryptionAvailable: this.secretCodec?.isAvailable() ?? false,

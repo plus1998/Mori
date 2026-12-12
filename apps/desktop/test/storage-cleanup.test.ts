@@ -812,3 +812,222 @@ test.skipIf(!sqliteAvailable)("listCleanupThreads exposes normalized acpAgentId 
   expect(rows.thr_agy_1?.coreKind).toBe("acp");
   expect(rows.thr_agy_1?.acpAgentId).toBe("antigravity");
 });
+
+test("storage cleanup validators accept all expanded cleanup actions", () => {
+  for (const action of [
+    "clearCodexSessions",
+    "clearAntigravityOrphanSessions",
+    "clearMediaAttachments",
+    "purgeImageLibraryTrash",
+    "clearBrowserCaches",
+    "clearOrphanWorktrees",
+  ] as const) {
+    expect(isStorageCleanupAction(action)).toBe(true);
+    expect(isStorageCleanupRequest({ action })).toBe(true);
+  }
+  expect(isStorageCleanupRequest({ action: "clearCodexSessions", options: { orphansOnly: true } })).toBe(true);
+  expect(isStorageCleanupRequest({ action: "clearMediaAttachments", options: { orphansOnly: true } })).toBe(true);
+});
+
+test("clearCodexSessions orphansOnly removes unlinked rollouts and prunes empty date dirs", async () => {
+  const userDataDir = path.join(tempDir, "userdata-codex-sess");
+  const codexHome = path.join(userDataDir, "codex");
+  const dayDir = path.join(codexHome, "sessions", "2026", "12", "08");
+  const orphanDayDir = path.join(codexHome, "sessions", "2026", "12", "07");
+  await fs.mkdir(dayDir, { recursive: true });
+  await fs.mkdir(orphanDayDir, { recursive: true });
+  const keepId = "11111111-2222-3333-4444-555555555555";
+  await fs.writeFile(path.join(dayDir, `rollout-2026-12-08-${keepId}.jsonl`), "keep-rollout");
+  await fs.writeFile(path.join(orphanDayDir, "rollout-2026-12-07-deadbeef.jsonl"), "orphan-rollout");
+
+  const result = await runStorageCleanup(
+    {
+      userDataDir,
+      databasePath: path.join(userDataDir, "eco-coding.sqlite"),
+      codexHomeDir: codexHome,
+      conversationStore: {
+        listThreads: () => [{ id: "thr_codex_live", status: "idle", coreKind: "codex" }],
+        getThreadCoreSession: () => ({ coreKind: "codex", externalSessionId: keepId, cwd: WORKSPACE_ROOT }),
+      } as never,
+      deleteThreadWithExternalState: async () => {},
+    },
+    { action: "clearCodexSessions", options: { orphansOnly: true } },
+  );
+
+  expect(result.ok).toBe(true);
+  expect(result.deletedCount).toBe(1);
+  expect(result.freedBytes).toBe("orphan-rollout".length);
+  expect(await fs.readdir(dayDir)).toEqual([`rollout-2026-12-08-${keepId}.jsonl`]);
+  await expect(fs.access(orphanDayDir)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+test("clearClaudeSessions orphansOnly removes dead file-history dirs while preserving live CLI sessions", async () => {
+  const projectsDir = path.join(tempDir, "claude-proj-fh");
+  const historyDir = path.join(tempDir, "claude-fh");
+  const externalProj = encodeClaudeProjectDirName(path.join(WORKSPACE_ROOT, "external-cli"));
+  await fs.mkdir(path.join(projectsDir, externalProj), { recursive: true });
+  await fs.writeFile(path.join(projectsDir, externalProj, "cli-live.jsonl"), "live");
+  await fs.mkdir(path.join(historyDir, "cli-live"), { recursive: true });
+  await fs.writeFile(path.join(historyDir, "cli-live", "snap"), "keep");
+  await fs.mkdir(path.join(historyDir, "dead-session"), { recursive: true });
+  await fs.writeFile(path.join(historyDir, "dead-session", "snap"), "orphan-history");
+
+  const result = await runStorageCleanup(
+    {
+      userDataDir: tempDir,
+      databasePath: path.join(tempDir, "x.sqlite"),
+      conversationStore: {
+        listThreads: () => [],
+        getSdkSession: () => undefined,
+      } as never,
+      deleteThreadWithExternalState: async () => {},
+      claudeProjectsDir: projectsDir,
+      claudeFileHistoryDir: historyDir,
+    },
+    { action: "clearClaudeSessions", options: { orphansOnly: true } },
+  );
+
+  expect(result.ok).toBe(true);
+  expect(result.deletedCount).toBe(1);
+  expect(result.freedBytes).toBe("orphan-history".length);
+  expect(await fs.readdir(historyDir)).toEqual(["cli-live"]);
+});
+
+test("clearMediaAttachments cleans orphan/expired artifacts without touching image-library or live media", async () => {
+  const userDataDir = path.join(tempDir, "userdata-media");
+  await fs.mkdir(path.join(userDataDir, "image-display", "thr_live"), { recursive: true });
+  await fs.mkdir(path.join(userDataDir, "image-display", "thr_dead"), { recursive: true });
+  await fs.mkdir(path.join(userDataDir, "image-display", encodeURIComponent("personal:1")), { recursive: true });
+  await fs.mkdir(path.join(userDataDir, "computer-use-screenshots"), { recursive: true });
+  await fs.mkdir(path.join(userDataDir, "browser-selections"), { recursive: true });
+  await fs.mkdir(path.join(userDataDir, "image-library"), { recursive: true });
+
+  await fs.writeFile(path.join(userDataDir, "image-display", "thr_live", "a.png"), "live");
+  await fs.writeFile(path.join(userDataDir, "image-display", "thr_dead", "b.png"), "dead-media");
+  await fs.writeFile(path.join(userDataDir, "image-display", encodeURIComponent("personal:1"), "p.png"), "personal");
+  const oldShot = path.join(userDataDir, "computer-use-screenshots", "old.png");
+  const freshShot = path.join(userDataDir, "computer-use-screenshots", "fresh.png");
+  await fs.writeFile(oldShot, "old-shot");
+  await fs.writeFile(freshShot, "fresh-shot");
+  const twoDaysAgo = new Date(Date.now() - 48 * 60 * 60 * 1000);
+  await fs.utimes(oldShot, twoDaysAgo, twoDaysAgo);
+  await fs.writeFile(path.join(userDataDir, "browser-selections", "sel.json"), "selection");
+  await fs.writeFile(path.join(userDataDir, "image-library", "master.png"), "protected-original");
+
+  const orphanRes = await runStorageCleanup(
+    {
+      userDataDir,
+      databasePath: path.join(userDataDir, "x.sqlite"),
+      conversationStore: {
+        listThreads: () => [{ id: "thr_live", status: "idle" }],
+      } as never,
+      deleteThreadWithExternalState: async () => {},
+    },
+    { action: "clearMediaAttachments", options: { orphansOnly: true } },
+  );
+
+  expect(orphanRes.ok).toBe(true);
+  expect(orphanRes.freedBytes).toBe("dead-media".length + "old-shot".length);
+  expect(await fs.readdir(path.join(userDataDir, "computer-use-screenshots"))).toEqual(["fresh.png"]);
+  expect(await fs.readdir(path.join(userDataDir, "browser-selections"))).toEqual(["sel.json"]);
+  expect(await fs.readdir(path.join(userDataDir, "image-library"))).toEqual(["master.png"]);
+
+  const fullRes = await runStorageCleanup(
+    {
+      userDataDir,
+      databasePath: path.join(userDataDir, "x.sqlite"),
+      conversationStore: {
+        listThreads: () => [{ id: "thr_live", status: "idle" }],
+      } as never,
+      deleteThreadWithExternalState: async () => {},
+    },
+    { action: "clearMediaAttachments", options: { orphansOnly: false } },
+  );
+
+  expect(fullRes.ok).toBe(true);
+  expect(await fs.readdir(path.join(userDataDir, "computer-use-screenshots"))).toEqual([]);
+  expect(await fs.readdir(path.join(userDataDir, "browser-selections"))).toEqual([]);
+  expect(await fs.readdir(path.join(userDataDir, "image-display"))).toEqual(
+    expect.arrayContaining(["thr_live", encodeURIComponent("personal:1")]),
+  );
+  expect(await fs.readdir(path.join(userDataDir, "image-library"))).toEqual(["master.png"]);
+});
+
+test("clearBrowserCaches wipes safe Chromium caches while preserving Cookies and Local Storage", async () => {
+  const userDataDir = path.join(tempDir, "userdata-browser");
+  await fs.mkdir(path.join(userDataDir, "Cache"), { recursive: true });
+  await fs.writeFile(path.join(userDataDir, "Cache", "data_0"), "cached-bytes");
+  const profileDir = path.join(userDataDir, "account-browser-profiles", "a".repeat(64), "gen-1");
+  await fs.mkdir(path.join(profileDir, "Code Cache"), { recursive: true });
+  await fs.mkdir(path.join(profileDir, "Local Storage"), { recursive: true });
+  await fs.writeFile(path.join(profileDir, "Code Cache", "js.bin"), "compiled-js");
+  await fs.writeFile(path.join(profileDir, "Cookies"), "keep-cookie");
+  await fs.writeFile(path.join(profileDir, "Local Storage", "keep.ldb"), "keep-ls");
+
+  const result = await runStorageCleanup(
+    {
+      userDataDir,
+      databasePath: path.join(userDataDir, "x.sqlite"),
+      conversationStore: {} as never,
+      deleteThreadWithExternalState: async () => {},
+    },
+    { action: "clearBrowserCaches" },
+  );
+
+  expect(result.ok).toBe(true);
+  expect(result.freedBytes).toBe("cached-bytes".length + "compiled-js".length);
+  expect(await fs.readdir(path.join(userDataDir, "Cache"))).toEqual([]);
+  expect(await fs.readdir(path.join(profileDir, "Code Cache"))).toEqual([]);
+  expect(await fs.readFile(path.join(profileDir, "Cookies"), "utf8")).toBe("keep-cookie");
+  expect(await fs.readFile(path.join(profileDir, "Local Storage", "keep.ldb"), "utf8")).toBe("keep-ls");
+});
+
+test("clearConversationBatch invokes batch pre-delete and runs post-batch housekeeping once", async () => {
+  const threads = ["t1", "t2", "t3"].map((id) => ({
+    id,
+    status: "idle" as const,
+    updatedAt: "2020-01-01",
+    coreKind: "acp" as const,
+    acpAgentId: "antigravity" as const,
+  }));
+  const deps = batchFixture(threads);
+  let preDeleteCalls = 0;
+  let housekeepingCalls = 0;
+  const receivedOptions: Array<{ skipAgy?: boolean; defer?: boolean }> = [];
+  const origDelete = deps.deleteThreadWithExternalState;
+
+  const result = await runStorageCleanup(
+    {
+      ...deps,
+      prepareBatchDeleteThreads: async (candidates) => {
+        preDeleteCalls += 1;
+        return {
+          predeletedAntigravityThreadIds: new Set(candidates.map((c) => c.id)),
+          predeletedCursorThreadIds: new Set(),
+          failedThreadErrors: new Map(),
+        };
+      },
+      runPostBatchHousekeeping: async () => {
+        housekeepingCalls += 1;
+      },
+      deleteThreadWithExternalState: async (id, options) => {
+        receivedOptions.push({
+          skipAgy: options?.skipAntigravitySessionDelete,
+          defer: options?.deferPostDeleteHousekeeping,
+        });
+        await origDelete(id);
+      },
+    },
+    { action: "clearAllConversations" },
+  );
+
+  expect(result.ok).toBe(true);
+  expect(result.deletedCount).toBe(3);
+  expect(preDeleteCalls).toBe(1);
+  expect(housekeepingCalls).toBe(1);
+  expect(receivedOptions).toEqual([
+    { skipAgy: true, defer: true },
+    { skipAgy: true, defer: true },
+    { skipAgy: true, defer: true },
+  ]);
+});

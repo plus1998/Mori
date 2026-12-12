@@ -1,7 +1,8 @@
 import { isCodexCapacityFailureItem } from "../shared/codex-capacity-retry";
 import { isCodexRetryBlockingProgressItem } from "../shared/codex-request-retry-gate";
 import { CONVERSATION_RUNTIME_EVENT_FAILURE_ORIGIN } from "../shared/conversation-runtime-event-failure";
-import type { ThreadRunProjectionTimelineItem } from "../shared/ipc";
+import type { ThreadRunProjectionAttempt, ThreadRunProjectionTimelineItem } from "../shared/ipc";
+import { isContextCompactionEventType } from "../shared/thread-run-events";
 import { readPromptImagePreviews } from "../shared/prompt-image-metadata";
 import {
   isReconnectActivityOrigin,
@@ -68,6 +69,79 @@ export function readUserPromptRetryIdentity(
     prompt,
     hasImages,
   };
+}
+
+function isMainTurnWorkTimelineItem(item: ThreadRunProjectionTimelineItem): boolean {
+  if (item.scope === "agent" || isProjectionUserPromptItem(item)) {
+    return false;
+  }
+  const eventType = item.eventType;
+  return (
+    eventType !== "thread.status" &&
+    eventType !== "agent.started" &&
+    eventType !== "agent.stopped" &&
+    eventType !== "agent.abandoned" &&
+    eventType !== "context.cache_config_drift" &&
+    eventType !== "context.cache_invalidated" &&
+    eventType !== "billing.cache_hit_dropped" &&
+    eventType !== "diagnostic" &&
+    !isContextCompactionEventType(eventType)
+  );
+}
+
+/**
+ * Resolve the opening user prompt for an interrupted Codex turn so provider-switch
+ * forks cut cleanly before the failed turn rather than on a mid-turn steered prompt.
+ */
+export function resolveInterruptedCodexTurnOpeningPrompt(
+  timeline: readonly ThreadRunProjectionTimelineItem[],
+  attempt: Pick<ThreadRunProjectionAttempt, "attemptId" | "startedAt" | "openingPromptMessageId">,
+): (RequestFailureRetryTarget & { sourceAttemptId: string }) | undefined {
+  const attemptId = attempt.attemptId.trim();
+  if (!attemptId) return undefined;
+  const openingId = attempt.openingPromptMessageId?.trim();
+  if (openingId) {
+    for (const item of timeline) {
+      const target = readUserPromptRetryIdentity(item, { allowEmptyPrompt: true });
+      if (target && target.activityLineId === openingId) {
+        return { ...target, sourceAttemptId: attemptId };
+      }
+    }
+  }
+  const firstCurrentIndex = timeline.findIndex(
+    (item) => item.runAttemptId?.trim() === attemptId && isMainTurnWorkTimelineItem(item),
+  );
+  const upperBound = firstCurrentIndex >= 0 ? firstCurrentIndex : timeline.length;
+  let lastEarlierIndex = -1;
+  for (let i = upperBound - 1; i >= 0; i -= 1) {
+    const item = timeline[i];
+    if (!item) continue;
+    const itemAttemptId = item.runAttemptId?.trim();
+    if (itemAttemptId && itemAttemptId !== attemptId && isMainTurnWorkTimelineItem(item)) {
+      lastEarlierIndex = i;
+      break;
+    }
+  }
+  const candidates: Array<{ target: RequestFailureRetryTarget; at: string }> = [];
+  for (let i = lastEarlierIndex + 1; i < upperBound; i += 1) {
+    const item = timeline[i];
+    if (!item) continue;
+    const target = readUserPromptRetryIdentity(item, { allowEmptyPrompt: true });
+    if (target) candidates.push({ target, at: item.at });
+  }
+  if (candidates.length > 0) {
+    const startedAt = attempt.startedAt?.trim();
+    const beforeStart = startedAt ? candidates.filter((entry) => entry.at <= startedAt) : [];
+    const chosen = (beforeStart.length > 0 ? beforeStart : candidates).at(-1);
+    if (chosen) return { ...chosen.target, sourceAttemptId: attemptId };
+  }
+  for (let i = upperBound - 1; i >= 0; i -= 1) {
+    const item = timeline[i];
+    if (!item) continue;
+    const target = readUserPromptRetryIdentity(item, { allowEmptyPrompt: true });
+    if (target) return { ...target, sourceAttemptId: attemptId };
+  }
+  return undefined;
 }
 
 export function isRetryableRequestFailureItem(item: ThreadRunProjectionTimelineItem): boolean {

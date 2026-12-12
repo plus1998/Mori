@@ -2,7 +2,7 @@ import { z } from "zod";
 import { IPC_CHANNELS, type ThreadSummary } from "../shared/ipc";
 import type { ScheduleDefinition, ScheduleExecutionProfile, SchedulingSnapshot } from "../shared/scheduling";
 import type { AssistantTool } from "./mori-assistant-runtime";
-import { moriScheduledActionSchema } from "../shared/mori-scheduled-action";
+import { moriScheduledActionSchema, type MoriScheduledFeishuTarget } from "../shared/mori-scheduled-action";
 
 const id = z.string().trim().min(1);
 const trigger = z.discriminatedUnion("type", [
@@ -62,7 +62,7 @@ const schemas = {
     action: moriScheduledActionSchema,
     delaySeconds: z.number().int().min(1).max(31536000).optional(),
     at: id.optional(),
-    channel: z.enum(["desktop", "wechat"]).optional(),
+    channel: z.enum(["desktop", "wechat", "feishu"]).optional(),
     maxLatenessSeconds: z.number().int().min(0).max(86400).optional(),
   }),
 };
@@ -71,7 +71,7 @@ type ExecutionFields = z.infer<typeof schemas.mori_update_schedule>;
 const descriptions: Record<SchedulingToolName, string> = {
   mori_retry_schedule_notification: "仅重发失败或状态不确定的定时操作通知，不重新执行任务。occurrenceId 从 mori_read_schedule 的近期执行记录读取。状态不确定时重发可能产生重复通知，应向用户说明。",
   mori_create_assistant_schedule:
-    "按用户要求安排 Mori 自身的一次性提醒、检查任务或延时执行。多久后用 delaySeconds，指定时间用含时区的 at，两者必须选一个。action.type=reminder 直接提醒，不调用模型；check_task 必须给明确 taskThreadId，届时只读检查一次；execute 保存完整执行要求，可固定 projectPath 或 agentThreadId。自动绑定当前 Mori 会话，通知默认沿用请求渠道，可明确选 desktop/wechat。固定提醒默认允许迟到 5 分钟，其余默认 1 小时；应用退出或休眠不能保证准时。使用稳定 requestId 重试，只有成功返回才能说已安排。已有定时安排继续用 list/read/update/delete 管理。",
+    "按用户要求安排 Mori 自身的一次性提醒、检查任务或延时执行。多久后用 delaySeconds，指定时间用含时区的 at，两者必须选一个。action.type=reminder 直接提醒，不调用模型；check_task 必须给明确 taskThreadId，届时只读检查一次；execute 保存完整执行要求，可固定 projectPath 或 agentThreadId。自动绑定当前 Mori 会话，通知严格默认沿用请求来源渠道（飞书里叫就回原飞书会话提醒、微信里叫就回微信、桌面端叫才走桌面通知），不强走桌面通知；仅在用户明确指定时才改 channel。固定提醒默认允许迟到 5 分钟，其余默认 1 小时；应用退出或休眠不能保证准时。使用稳定 requestId 重试，只有成功返回才能说已安排。已有定时安排继续用 list/read/update/delete 管理。",
   mori_list_schedules:
     "查看全局定时任务和定时消息，包含设置页面或其他会话创建的项目。可按项目、启停状态、类型和名称/指令关键词筛选、分页。返回最新 revision、规则、下次运行时间和指令预览；完整配置与近期执行记录用 mori_read_schedule。",
   mori_read_schedule:
@@ -94,14 +94,19 @@ export function isMoriSchedulingTool(name: string): boolean {
   return MORI_SCHEDULING_TOOLS.some((tool) => tool.name === name);
 }
 export const MORI_SCHEDULING_INSTRUCTIONS =
-  "定时管理使用 mori_scheduling MCP 工具。用户说多久后提醒、多久后看看某任务、多久后帮我做事时，用 mori_create_assistant_schedule 创建 Mori 定时操作，分别选择 reminder、check_task、execute；不要改成即时执行或独立 Agent 定时任务。检查必须绑定准确任务 ID，只检查一次；执行要求保存完整，明确项目或指定 Agent 时一并保存。通知默认沿用请求渠道。仅按用户要求创建或变更；修改和删除前读取最新 revision。普通 Agent 定时任务继续用 mori_create_schedule。创建成功只表示已安排；告知准确触发时间、通知渠道及应用运行且电脑唤醒的条件，不得承诺唤醒休眠电脑。";
+  "定时管理使用 mori_scheduling MCP 工具。用户说多久后提醒、明天几点提醒我、多久后看看某任务、多久后帮我做事（一次性/闹钟式提醒或延时操作）时，用 mori_create_assistant_schedule 创建 Mori 定时操作，分别选择 reminder、check_task、execute；不要改成即时执行或独立 Agent 定时任务，也不要为纯闹钟提醒重复建跟进清单。反之，如果事项已在跟进清单（mori_work_*）中设置了 nextFollowUpAt，由跟进清单巡检负责，不要再重复创建定时提醒。检查必须绑定准确任务 ID，只检查一次；执行要求保存完整，明确项目或指定 Agent 时一并保存。通知严格默认沿用请求来源渠道（飞书里发起默认在原飞书群/私聊提醒，微信里发起默认在微信提醒，桌面端发起才在桌面提醒，绝不擅自改回桌面通知）。仅按用户要求创建或变更；修改和删除前读取最新 revision。普通 Agent 定时任务继续用 mori_create_schedule。创建成功只表示已安排；告知准确触发时间、实际通知渠道及应用运行且电脑唤醒的条件，不得承诺唤醒休眠电脑。";
 
 interface SchedulingAccess {
   invoke(channel: string, args: unknown[]): Promise<unknown>;
   defaultProfile(coreKind?: ScheduleExecutionProfile["coreKind"], workspacePath?: string): ScheduleExecutionProfile;
   projectPath(value: string): string;
   workThread(id: string): ThreadSummary | undefined;
-  assistantContext?(): { threadId: string; channel: "desktop" | "wechat"; messageId?: string };
+  assistantContext?(): {
+    threadId: string;
+    channel: "desktop" | "wechat" | "feishu";
+    messageId?: string;
+    feishu?: MoriScheduledFeishuTarget;
+  };
 }
 
 export class MoriAssistantScheduling {
@@ -128,10 +133,18 @@ export class MoriAssistantScheduling {
         }
       }
       signal.throwIfAborted();
+      const channel = input.channel ?? context.channel;
+      if (channel === "feishu" && !context.feishu) {
+        throw new Error("当前会话缺少飞书目标会话信息，请在对应的飞书群或私聊中发起定时提醒。");
+      }
       const schedule = await this.access.invoke(IPC_CHANNELS.schedulingCreate, [{
         kind: "assistant_action", requestId: `mori-assistant:${context.threadId}:${input.requestId}`,
         name: input.name, prompt: input.prompt, threadId: context.threadId, action: input.action,
-        notification: { channel: input.channel ?? context.channel, ...(context.messageId ? { messageId: context.messageId } : {}) },
+        notification: {
+          channel,
+          ...(channel === "wechat" && context.messageId ? { messageId: context.messageId } : {}),
+          ...(channel === "feishu" && context.feishu ? { feishu: context.feishu } : {}),
+        },
         trigger: { type: "at", at: input.at ?? new Date(Date.now() + input.delaySeconds! * 1000).toISOString() },
         ...(input.delaySeconds !== undefined ? { delaySeconds: input.delaySeconds } : {}),
         maxLatenessSeconds: input.maxLatenessSeconds ?? (input.action.type === "reminder" ? 300 : 3600),

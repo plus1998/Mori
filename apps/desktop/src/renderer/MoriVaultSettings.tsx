@@ -31,6 +31,7 @@ import {
 } from "../shared/mori-vault";
 import { SettingsButton, SettingsInput, SettingsSelect } from "./components/SettingsControls";
 import { SettingsSection } from "./components/SettingsPage";
+import { SettingsGroup, SettingsRow } from "./components/SettingsRow";
 import { ICON_SIZE, ICON_STROKE } from "./icon-metrics";
 
 function desktopApi() {
@@ -99,7 +100,17 @@ function VaultKindSelector({
   );
 }
 
-export function MoriVaultSettings() {
+export function MoriVaultSettings({
+  assistantId,
+  writeApprovalMode,
+  writeApprovalDisabled = false,
+  onWriteApprovalModeChange,
+}: {
+  assistantId?: string;
+  writeApprovalMode?: MoriVaultApprovalMode;
+  writeApprovalDisabled?: boolean;
+  onWriteApprovalModeChange?: (mode: MoriVaultApprovalMode) => void;
+} = {}) {
   const { t } = useTranslation();
   const [entries, setEntries] = useState<MoriVaultEntryPublic[]>();
   const [loading, setLoading] = useState(false);
@@ -117,7 +128,7 @@ export function MoriVaultSettings() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const list = await desktopApi().moriAssistantVaultList();
+      const list = await desktopApi().moriAssistantVaultList(assistantId);
       setEntries(list);
       setError("");
     } catch (caught) {
@@ -125,7 +136,7 @@ export function MoriVaultSettings() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [assistantId]);
 
   useEffect(() => {
     void load();
@@ -192,7 +203,7 @@ export function MoriVaultSettings() {
         note: editor.note.trim(),
         ...(editor.value ? { value: editor.value } : {}),
         approvalMode: editor.approvalMode,
-      });
+      }, assistantId);
       setRevealed((current) => {
         if (!current[saved.id]) return current;
         const next = { ...current };
@@ -222,7 +233,7 @@ export function MoriVaultSettings() {
     setRevealingId(id);
     setError("");
     try {
-      const result = await desktopApi().moriAssistantVaultReveal(id);
+      const result = await desktopApi().moriAssistantVaultReveal(id, assistantId);
       setRevealed((current) => ({ ...current, [id]: result.value }));
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
@@ -235,7 +246,7 @@ export function MoriVaultSettings() {
     setSaving(true);
     setError("");
     try {
-      await desktopApi().moriAssistantVaultDelete(id);
+      await desktopApi().moriAssistantVaultDelete(id, assistantId);
       setRevealed((current) => {
         if (!(id in current)) return current;
         const next = { ...current };
@@ -266,7 +277,7 @@ export function MoriVaultSettings() {
         username: entry.username,
         note: entry.note,
         approvalMode,
-      });
+      }, assistantId);
       await load();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
@@ -300,6 +311,28 @@ export function MoriVaultSettings() {
         </>
       }
     >
+      {writeApprovalMode && onWriteApprovalModeChange ? (
+        <SettingsGroup>
+          <SettingsRow
+            label={t("moriUi.moriAssistant.vaultWriteApprovalLabel")}
+            description={t("moriUi.moriAssistant.vaultWriteApprovalHint")}
+            control={(controlProps) => (
+              <SettingsSelect
+                {...controlProps}
+                value={writeApprovalMode}
+                disabled={writeApprovalDisabled}
+                onChange={(event) =>
+                  onWriteApprovalModeChange(event.target.value as MoriVaultApprovalMode)
+                }
+              >
+                <option value="always_ask">{t("moriUi.moriAssistant.askEveryTime")}</option>
+                <option value="always_allow">{t("moriUi.moriAssistant.alwaysAllow")}</option>
+              </SettingsSelect>
+            )}
+          />
+        </SettingsGroup>
+      ) : null}
+
       <div className="mori-vault-toolbar">
         <label className="mori-skills-search">
           <Search size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} aria-hidden />
@@ -708,9 +741,12 @@ export function MoriVaultSavePromptCard({
     setShowValue(false);
   }, [pendingId, request.approvalMode, request.kind, request.name, request.note, request.site, request.username]);
 
+  const hasPrefilledValue = Boolean(request.hasPrefilledValue);
+  const canSubmit = !disabled && Boolean(name.trim()) && (Boolean(value) || hasPrefilledValue);
+
   const handleFormSubmit = (event: React.FormEvent) => {
     event.preventDefault();
-    if (disabled || !value || !name.trim()) return;
+    if (!canSubmit) return;
     void onSubmit({
       id: pendingId,
       ...(request.key ? { key: request.key } : {}),
@@ -720,7 +756,7 @@ export function MoriVaultSavePromptCard({
         ? { site: site.trim(), username: username.trim() }
         : { site: "", username: "" }),
       note: note.trim(),
-      value,
+      ...(value ? { value } : {}),
       approvalMode,
     });
   };
@@ -789,6 +825,12 @@ export function MoriVaultSavePromptCard({
             <Lock size={10} aria-hidden />
             {t("moriUi.moriAssistant.vaultEncryptedBadge")}
           </span>
+          {hasPrefilledValue && !value ? (
+            <span className="mori-vault-vis-tag is-prefilled">
+              <Check size={10} aria-hidden />
+              {t("moriUi.moriAssistant.vaultPrefilledBadge")}
+            </span>
+          ) : null}
         </span>
         <div className="mori-vault-secret-input">
           <SettingsInput
@@ -797,16 +839,21 @@ export function MoriVaultSavePromptCard({
             value={value}
             onChange={(event) => setValue(event.target.value)}
             placeholder={
-              kind === "login"
-                ? t("moriUi.moriAssistant.vaultPasswordPlaceholder")
-                : t("moriUi.moriAssistant.vaultSecretPlaceholder")
+              hasPrefilledValue
+                ? kind === "login"
+                  ? t("moriUi.moriAssistant.vaultPasswordPrefilledPlaceholder")
+                  : t("moriUi.moriAssistant.vaultSecretPrefilledPlaceholder")
+                : kind === "login"
+                  ? t("moriUi.moriAssistant.vaultPasswordPlaceholder")
+                  : t("moriUi.moriAssistant.vaultSecretPlaceholder")
             }
-            required
+            required={!hasPrefilledValue}
             disabled={disabled}
           />
           <SettingsButton
             variant="ghost"
             type="button"
+            disabled={disabled || (hasPrefilledValue && !value)}
             aria-label={showValue ? t("moriUi.moriAssistant.vaultHide") : t("moriUi.moriAssistant.vaultReveal")}
             onClick={() => setShowValue((prev) => !prev)}
           >
@@ -849,7 +896,7 @@ export function MoriVaultSavePromptCard({
         <SettingsButton
           variant="primary"
           type="submit"
-          disabled={disabled || !value || !name.trim()}
+          disabled={!canSubmit}
         >
           {disabled ? <LoaderCircle size={14} className="spinning" aria-hidden /> : <ShieldCheck size={14} aria-hidden />}
           {t("moriUi.moriAssistant.vaultSave")}

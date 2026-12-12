@@ -501,6 +501,15 @@ export class TtsStore {
     return rows.map(toArtifact);
   }
 
+  deleteThreadArtifacts(threadId: string): number {
+    const id = threadId.trim();
+    if (!id) return 0;
+    const res = this.db.prepare("DELETE FROM tts_artifacts WHERE thread_id = ?").run(id) as {
+      changes?: number;
+    };
+    return res.changes ?? 0;
+  }
+
   private updateArtifact(
     id: string,
     status: TtsArtifactStatus,

@@ -62,7 +62,7 @@ export async function resolveCodexProxyUrl(
 export function buildCodexProxyArgs(proxy: CodexProxyEnvironment): string[] {
   return proxy.mode === "inherit"
     ? []
-    : ["-c", "features.respect_system_proxy=false", "-c", "features.system_proxy_fallback=false"];
+    : ["--disable", "respect_system_proxy", "--disable", "system_proxy_fallback"];
 }
 
 /** Explicit routes must not inherit shell proxy endpoints or NO_PROXY bypasses. */

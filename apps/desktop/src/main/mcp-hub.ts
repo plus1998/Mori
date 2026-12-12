@@ -15,6 +15,8 @@ export type McpHubSession = {
 
 export type McpHubServer = {
   name: string;
+  /** Optional explicit per-server request/discovery timeout in milliseconds. */
+  requestTimeoutMs?: number | undefined;
   /**
    * The bound session is supplied to adapters so a thread-scoped proxy can
    * select the matching upstream credential. Adapters that do not need
@@ -76,6 +78,7 @@ export class McpHub {
     // copied it with object spread here.
     this.servers.set(name, {
       name,
+      ...(server.requestTimeoutMs !== undefined ? { requestTimeoutMs: server.requestTimeoutMs } : {}),
       listTools: server.listTools.bind(server),
       callTool: server.callTool.bind(server),
     });
@@ -177,7 +180,7 @@ export class McpHub {
     const listed = await Promise.allSettled(names.map(async (name) => {
       const server = this.servers.get(name);
       if (!server) throw new Error(`MCP Hub server unavailable: ${name}`);
-      const timeout = AbortSignal.timeout(input.timeoutMs ?? 10_000);
+      const timeout = AbortSignal.timeout(input.timeoutMs ?? server.requestTimeoutMs ?? 10_000);
       const signal = input.signal ? AbortSignal.any([input.signal, timeout]) : timeout;
       signal.throwIfAborted();
       let onAbort: (() => void) | undefined;
@@ -376,6 +379,10 @@ export class McpHub {
           {
             name: "search_tools",
             description: `Search tools authorized for this Mori session. ${ECO_MCP_HUB_SEARCH_QUERY_DESCRIPTION}`,
+            // Antigravity CLI 1.5.26+ defaults client-configured ACP MCP servers to lazy loading
+            // via `call_mcp_tool`. Mark the Hub's two fixed entrypoints as always-loaded so AGY
+            // keeps exposing `mcp_mori_mcp_search_tools` / `mcp_mori_mcp_call_tool` eagerly.
+            _meta: { "antigravity/alwaysLoad": true },
             inputSchema: {
               type: "object",
               properties: {
@@ -388,6 +395,7 @@ export class McpHub {
           {
             name: "call_tool",
             description: "Call an authorized tool returned by search_tools.",
+            _meta: { "antigravity/alwaysLoad": true },
             inputSchema: {
               type: "object",
               required: ["name"],

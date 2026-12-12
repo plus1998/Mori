@@ -125,12 +125,28 @@ test("download proceeds when the available version is unchanged", async () => {
   expect(state.phase).toBe("downloaded");
 });
 
+test("failed update check records check-failed reason even when updater emits error before rejecting", async () => {
+  updater.emit("update-not-available");
+  checkError = new Error("net::ERR_CONNECTION_RESET");
+  updater.checkForUpdates.mockImplementationOnce(async () => {
+    operations.push("check");
+    updater.emit("checking-for-update");
+    updater.emit("error", checkError);
+    throw checkError;
+  });
+
+  const state = await service.checkForUpdates(false);
+
+  expect(state).toMatchObject({ phase: "error", reason: "check-failed", error: "NETWORK_ERROR" });
+  expect(updater.downloadUpdate).not.toHaveBeenCalled();
+});
+
 test("failed refresh reports the error without downloading the stale version", async () => {
   checkError = new Error("net::ERR_CONNECTION_RESET");
 
   const state = await service.downloadUpdate();
 
-  expect(state).toMatchObject({ phase: "error", error: "NETWORK_ERROR" });
+  expect(state).toMatchObject({ phase: "error", reason: "download-failed", error: "NETWORK_ERROR" });
   expect(updater.downloadUpdate).not.toHaveBeenCalled();
 });
 
@@ -173,7 +189,7 @@ test("download errors after refresh remain visible", async () => {
   const state = await service.downloadUpdate();
 
   expect(operations).toEqual(["check", "download:1.2.0"]);
-  expect(state).toMatchObject({ phase: "error", error: "Download checksum mismatch" });
+  expect(state).toMatchObject({ phase: "error", reason: "download-failed", error: "Download checksum mismatch" });
 });
 
 test("download cannot restart an update that is ready to install", async () => {
@@ -281,7 +297,7 @@ test("closing the progress process after startup never cancels installation", as
   await service.installUpdate();
   expect(updater.quitAndInstall).toHaveBeenCalledTimes(1);
   updater.emit("error", new Error("Installer rejected the update"));
-  expect(service.getState()).toMatchObject({ phase: "error", error: "Installer rejected the update" });
+  expect(service.getState()).toMatchObject({ phase: "error", reason: "download-failed", error: "Installer rejected the update" });
   expect(monitor.failed).toHaveBeenCalled();
 });
 

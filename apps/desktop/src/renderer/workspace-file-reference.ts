@@ -53,14 +53,14 @@ export const WORKSPACE_FILE_REFERENCE_EVENT = "eco:workspace-file-reference";
 export const FILE_ATTACHMENT_TOKEN_PATTERN = /@file\{([^{}\n]+)\}/g;
 
 const PATH_PATTERN =
-  /(?<![\p{L}\p{N}_])(?<!https:)(?<!http:)(?<!file:)(?<!https:\/)(?<!http:\/)(?<!file:\/)(?<!https:\/\/)(?<!http:\/\/)(?<!file:\/\/)(?:\/[^\s"'`()[\]<>:]+(?:[^\s"'`()[\]<>:]*)?|[A-Za-z]:[\\/][^\s"'`()[\]<>:]+(?:[^\s"'`()[\]<>:]*)?)(?::([1-9]\d*)(?::([1-9]\d*))?)?/gu;
+  /(?<![\p{L}\p{N}_/\\])(?<!https:)(?<!http:)(?<!file:)(?:(?<![\\/][A-Za-z]:)\/(?!\/)[^\s"'`()[\]<>:]+|[A-Za-z]:[\\/][^\s"'`()[\]<>:]+)(?::([1-9]\d*)(?::([1-9]\d*))?)?/gu;
 
 function trimTrailingPunctuation(value: string): string {
   return value.replace(/[.,;!?)}\]]+$/, "");
 }
 
 export function isAbsoluteLocalFilePath(path: string): boolean {
-  return /^(?:\/|[A-Za-z]:[\\/])/.test(path);
+  return /^(?:\/(?!\/)|[A-Za-z]:[\\/])/.test(path);
 }
 
 export function fileAttachmentToken(path: string): string {
@@ -90,7 +90,7 @@ export function parseWorkspaceFileReference(value: string): WorkspaceFileReferen
   }
   const suffix = path.match(/:(\d+)(?::(\d+))?$/);
   const filePath = suffix ? path.slice(0, -suffix[0].length) : path;
-  if (!filePath || !/^(?:\/|[A-Za-z]:[\\/])/.test(filePath)) {
+  if (!filePath || !isAbsoluteLocalFilePath(filePath)) {
     return undefined;
   }
   return {
@@ -113,7 +113,7 @@ export function decodeWorkspaceFileReference(value: string | undefined): Workspa
     if (
       !parsed ||
       typeof parsed.path !== "string" ||
-      !/^(?:\/|[A-Za-z]:[\\/])/.test(parsed.path) ||
+      !isAbsoluteLocalFilePath(parsed.path) ||
       (parsed.line !== undefined && (!Number.isInteger(parsed.line) || parsed.line < 1)) ||
       (parsed.column !== undefined && (!Number.isInteger(parsed.column) || parsed.column < 1)) ||
       (parsed.endLine !== undefined &&
@@ -175,7 +175,7 @@ export function parseWorkspaceFileReferenceHref(
     if (
       decoded.startsWith("//") ||
       /[\u0000-\u001f\u007f]/.test(decoded) ||
-      !/^(?:\/|[A-Za-z]:[\\/])/.test(decoded)
+      !isAbsoluteLocalFilePath(decoded)
     ) {
       return undefined;
     }

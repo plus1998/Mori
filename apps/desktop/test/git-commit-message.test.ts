@@ -50,6 +50,24 @@ test("buildCommitMessageUserMessage includes unstaged sections", () => {
   expect(message).toContain("unstaged patch 已在上方截断");
 });
 
+test("buildCommitMessageUserMessage includes untracked sections and omission notices", () => {
+  const message = buildCommitMessageUserMessage({
+    ...context,
+    stagedNameStatus: "",
+    stagedStat: "",
+    stagedPatch: "",
+    untrackedFiles: ["docs/话术.md", "docs/报告.docx"],
+    untrackedTotalCount: 5,
+    untrackedPatch: "diff --git a/docs/话术.md b/docs/话术.md\n+# 话术",
+    untrackedPatchTruncated: true,
+  });
+  expect(message).toContain("## Untracked files");
+  expect(message).toContain("docs/话术.md");
+  expect(message).toContain("其余 3 个未跟踪文件已省略");
+  expect(message).toContain("## Untracked patch");
+  expect(message).toContain("untracked patch 已在上方截断");
+});
+
 test("buildCommitMessageUserMessage includes custom instructions", () => {
   const message = buildCommitMessageUserMessage(context, "使用中文，subject 不超过 50 字");
   expect(message).toContain("## 提交指令");

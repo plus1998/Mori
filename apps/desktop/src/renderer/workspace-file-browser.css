@@ -937,19 +937,35 @@
 
 .workspace-file-browser__media {
   display: block;
+  min-width: 0;
+  min-height: 0;
   max-width: 100%;
   max-height: 100%;
-  margin: auto;
   object-fit: contain;
 }
 
 .workspace-file-browser__media-wrap {
-  display: grid;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
   height: 100%;
   min-height: 240px;
-  place-items: center;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
   padding: 18px;
   position: relative;
+  box-sizing: border-box;
+}
+
+.workspace-file-browser__media-wrap .workspace-file-browser__error {
+  flex: 0 0 auto;
+  margin: 0;
+  padding: 0;
+  text-align: center;
+  color: var(--danger, #b65f68);
 }
 
 /* 右键「复制图像」的结果浮标（图片与 SVG 预览共用），贴在预览右上角并自动消失。 */
@@ -980,7 +996,14 @@
 }
 
 .workspace-file-browser__audio {
+  display: block;
   width: min(460px, 100%);
+  max-width: 100%;
+}
+
+.workspace-file-browser__audio-icon {
+  color: var(--wfb-muted);
+  flex-shrink: 0;
 }
 
 .workspace-file-browser__editor {
@@ -1102,6 +1125,7 @@
 }
 
 .workspace-pdf-preview,
+.workspace-docx-preview,
 .workspace-html-preview,
 .workspace-table-preview {
   display: flex;
@@ -1111,11 +1135,32 @@
   min-height: 0;
   height: 100%;
 }
-.workspace-pdf-preview__toolbar {
+.workspace-pdf-preview__toolbar,
+.workspace-docx-preview__toolbar {
   flex: 0 0 auto;
   align-items: center;
   gap: 8px;
   font-variant-numeric: tabular-nums;
+}
+.workspace-docx-preview > .workspace-file-browser__status {
+  position: static;
+  flex: 0 0 auto;
+  padding: 6px 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.workspace-docx-preview__pages {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.workspace-docx-preview__frame {
+  display: block;
+  flex: 1;
+  width: 100%;
+  min-height: 240px;
+  border: 0;
+  background: var(--nav-hover-solid);
 }
 .workspace-pdf-preview__body {
   flex: 1;

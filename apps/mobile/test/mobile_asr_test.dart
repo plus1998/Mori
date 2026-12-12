@@ -114,7 +114,7 @@ void main() {
     );
   });
 
-  test('defaults missing apiMode and accepts audio_transcriptions', () {
+  test('defaults missing apiMode and accepts audio_transcriptions and doubao', () {
     expect(
       AsrClientConfig.fromJson({
         'endpoint': 'https://example.test/v1',
@@ -131,6 +131,15 @@ void main() {
         'apiMode': 'audio_transcriptions',
       }).apiMode,
       AsrApiMode.audioTranscriptions,
+    );
+    expect(
+      AsrClientConfig.fromJson({
+        'endpoint': 'https://openspeech.bytedance.com',
+        'apiKey': 'key',
+        'model': 'seed-asr-realtime-2.0',
+        'apiMode': 'doubao',
+      }).apiMode,
+      AsrApiMode.doubao,
     );
   });
 
