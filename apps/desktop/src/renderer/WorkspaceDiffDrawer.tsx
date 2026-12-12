@@ -122,7 +122,7 @@ function WorkspaceDiffFilePreview({
   const { t } = useTranslation();
   const identity = `${workspacePath ?? ""}::${activePath}`;
   const cacheKey = `${identity}::${listRevision}`;
-  const [svgMode, setSvgMode] = useState<"code" | "preview">("code");
+  const [svgMode, setSvgMode] = useState<"code" | "preview">("preview");
   const [loaded, setLoaded] = useState<{ identity: string; result: WorkspaceFileDiffResult }>();
   const [failed, setFailed] = useState<{ key: string; message: string }>();
   const fileDiff =
