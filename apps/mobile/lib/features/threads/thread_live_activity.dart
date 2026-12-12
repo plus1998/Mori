@@ -909,6 +909,7 @@ class _ThreadLiveActivityBinderState
     if (!_isIOS ||
         !mounted ||
         _refreshing ||
+        ref.read(setupOverviewProvider).direct ||
         !ref.read(setupOverviewProvider).setupComplete) {
       return;
     }
@@ -946,6 +947,7 @@ class _ThreadLiveActivityBinderState
   Future<void> _openLink() async {
     if (!mounted ||
         _opening ||
+        ref.read(setupOverviewProvider).direct ||
         !ref.read(setupOverviewProvider).setupComplete) {
       return;
     }

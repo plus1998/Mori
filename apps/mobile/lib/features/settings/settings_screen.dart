@@ -129,15 +129,18 @@ class SettingsScreen extends ConsumerWidget {
               credentials.when(
                 data: (creds) {
                   final signedIn = creds.hasUserSession || creds.isProvisioned;
-                  final liveActivityDesktop =
-                      ref.watch(selectedDesktopIdProvider) ??
-                      creds.selectedDesktopId;
+                  final selected = ref.watch(selectedDesktopIdProvider);
+                  final direct = selected != null &&
+                      selected == ref.watch(ecoCenterClientProvider).directDesktopId;
+                  final liveActivityDesktop = selected ?? creds.selectedDesktopId;
                   final showLiveActivitySettings =
+                      !direct &&
                       signedIn &&
                       liveActivityDesktop != null &&
                       ref.watch(liveActivityAvailableProvider).valueOrNull ==
                           true;
                   final showLocalLiveActivitySettings =
+                      !direct &&
                       signedIn &&
                       liveActivityDesktop != null &&
                       ref

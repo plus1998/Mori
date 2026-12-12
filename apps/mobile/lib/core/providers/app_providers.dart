@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/eco_types.dart';
 import '../network/eco_center_client.dart';
 import '../network/desktop_rpc.dart';
+import '../network/tailscale_transport.dart';
 import '../services/mori_tts_service.dart';
 import '../storage/credential_store.dart';
 import '../utils/center_server_auth.dart';
@@ -62,6 +63,37 @@ final ecoCenterClientProvider = Provider<EcoCenterClient>((ref) {
   return client;
 });
 
+final _pairingChangesProvider = StreamProvider<void>(
+  (ref) => ref.watch(ecoCenterClientProvider).pairingChanges,
+);
+
+final desktopLinksProvider = FutureProvider<Map<String, String>>((ref) async {
+  ref.watch(_pairingChangesProvider);
+  final store = ref.watch(credentialStoreProvider);
+  final account = await ref.watch(credentialsProvider.future);
+  return store.desktopLinks(account);
+});
+
+final linkedDesktopsProvider = Provider<Map<String, TailscaleTarget>>((ref) {
+  final pairs = ref.watch(directPairingsProvider).asData?.value;
+  final cloud = ref.watch(desktopLinksProvider).asData?.value;
+  if (pairs == null || cloud == null) return const {};
+  final byLink = {
+    for (final item in pairs)
+      if (!item.pending && item.link != null) item.link!: item,
+  };
+  return {for (final entry in cloud.entries) entry.key: ?byLink[entry.value]};
+});
+
+final directPairingsProvider = FutureProvider<List<TailscaleTarget>>((ref) {
+  ref.watch(_pairingChangesProvider);
+  return ref.watch(credentialStoreProvider).directPairings();
+});
+
+final directRevocationsProvider = StreamProvider<String>((ref) {
+  return ref.watch(ecoCenterClientProvider).directRevocations;
+});
+
 final credentialsProvider = FutureProvider<AppCredentials>((ref) async {
   final client = ref.watch(ecoCenterClientProvider);
   await client.initialize();
@@ -85,18 +117,30 @@ final ecoEventsProvider = StreamProvider<EcoEventEnvelope>((ref) {
 
 final selectedDesktopIdProvider = StateProvider<String?>((ref) => null);
 
+final remotePrincipalProvider = Provider<String?>((ref) {
+  ref.watch(selectedDesktopIdProvider);
+  final client = ref.watch(ecoCenterClientProvider);
+  return client.directDesktopId ??
+      ref.watch(credentialsProvider).valueOrNull?.userId;
+});
+
 final ecoTtsServiceProvider = ChangeNotifierProvider<EcoTtsService>((ref) {
-  return EcoTtsService(remote: () {
-    final client = ref.read(ecoCenterClientProvider);
-    final id = ref.read(selectedDesktopIdProvider) ?? client.credentials.selectedDesktopId;
-    if (id == null || id.isEmpty) return null;
-    return DesktopRpc(client, id);
-  });
+  return EcoTtsService(
+    remote: () {
+      final client = ref.read(ecoCenterClientProvider);
+      final id =
+          ref.read(selectedDesktopIdProvider) ??
+          client.credentials.selectedDesktopId;
+      if (id == null || id.isEmpty) return null;
+      return DesktopRpc(client, id);
+    },
+  );
 });
 
 /// Set when credentials expire; [HomeScreen] consumes this to show login UI.
-final pendingAuthRecoveryProvider =
-    StateProvider<CenterServerAuthRecovery?>((ref) => null);
+final pendingAuthRecoveryProvider = StateProvider<CenterServerAuthRecovery?>(
+  (ref) => null,
+);
 
 /// Clears local auth and marks [pendingAuthRecoveryProvider].
 ///
@@ -130,6 +174,9 @@ final selectedDesktopLabelProvider = Provider<String?>((ref) {
   final selectedId =
       ref.watch(selectedDesktopIdProvider) ?? credentials.selectedDesktopId;
   if (selectedId == null || selectedId.isEmpty) return null;
+  if (selectedId == ref.watch(ecoCenterClientProvider).directDesktopId) {
+    return 'Tailscale';
+  }
   final presence = ref.watch(desktopPresenceProvider).valueOrNull;
   if (presence != null) {
     for (final device in presence) {
@@ -311,6 +358,10 @@ final stableDesktopOnlineProvider =
 class StableDesktopOnlineNotifier extends FamilyNotifier<bool?, String> {
   @override
   bool? build(String desktopId) {
+    if (desktopId == ref.watch(ecoCenterClientProvider).directDesktopId) {
+      return ref.watch(connectionStatusProvider).valueOrNull?.state ==
+          EcoConnectionState.connected;
+    }
     ref.listen(desktopPresenceProvider, (_, next) {
       next.when(
         data: (devices) {

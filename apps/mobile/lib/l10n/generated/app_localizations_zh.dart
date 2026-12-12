@@ -845,10 +845,81 @@ class AppLocalizationsZh extends AppLocalizations {
   String get setupNoRegisteredPcs => '账号下还没有已登录的 PC。请先在 Desktop 登录同一账号。';
 
   @override
-  String get setupScanPcCode => '扫描服务器二维码';
+  String get setupScanPcCode => '连接你的电脑';
 
   @override
-  String get setupScanPcCodeHint => '扫描 Desktop 连接页二维码以连接服务器；仍需账号密码登录';
+  String get setupScanPcCodeHint => '在桌面端打开「设置 → 互联」，选择连接方式后扫码。';
+
+  @override
+  String get directUnreachable => '无法连接电脑。请检查两端的 Tailscale 网络和电脑上的直连开关。';
+
+  @override
+  String get directIdentityChanged => '电脑证书已变更。请核对设备后重新扫码。';
+
+  @override
+  String get directExpired => '二维码已失效，请在电脑上重新生成。';
+
+  @override
+  String get directInterrupted => '直连已中断，请检查网络后重试。';
+
+  @override
+  String get directIncompatible => '请更新两端的 Mori，重新生成二维码并扫码。';
+
+  @override
+  String get directEnterLink => '粘贴配对链接';
+
+  @override
+  String get directLinkHint => '在电脑的「互联 → Tailscale → 配对手机」中复制链接，保持配对窗口打开。';
+
+  @override
+  String get directInvalidLink => '请输入完整的 Mori 配对链接。';
+
+  @override
+  String get directEditAddress => '修改连接地址';
+
+  @override
+  String get directEditHint =>
+      '输入这台电脑的新 Tailscale IPv4 或完整的 .ts.net 域名。验证通过后才会保存。';
+
+  @override
+  String get directInvalidAddress => '地址格式不正确，请勿包含端口。';
+
+  @override
+  String get directConnect => '连接';
+
+  @override
+  String get directCloudSetup => '手动配置 Supabase 账号与云端同步';
+
+  @override
+  String get directPending => '配对尚未确认，轻点重试';
+
+  @override
+  String get directChooseRoute => '选择连接方式';
+
+  @override
+  String get directRouteHint => '仅本次选择的通道会用于远控，不会自动切换。';
+
+  @override
+  String get directComputers => '已配对的电脑';
+
+  @override
+  String get directForget => '忘记电脑';
+
+  @override
+  String get directForgetHint =>
+      '从本机删除配对凭据。要撤销远控授权，请在电脑端的 Tailscale 卡片中管理已授权的手机。';
+
+  @override
+  String get directRevoked => '这台电脑已撤销授权，请重新扫码配对。';
+
+  @override
+  String get setupDirectHint => '加入同一网络即可直连，无需账号';
+
+  @override
+  String get setupCloudHint => '登录后可远控并同步云端设置';
+
+  @override
+  String get setupScanConnect => '扫码连接';
 
   @override
   String get setupManualConfiguration => '手动配置';

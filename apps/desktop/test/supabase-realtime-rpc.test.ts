@@ -94,6 +94,7 @@ test("SupabaseRealtimeRpc rejects invoke addressed to another desktop", async ()
   const client = createRealtimeClient(callbacks, async () => "ok", broadcastHandlers, sent);
   let invoked = false;
   const realtime = new SupabaseRealtimeRpc({
+    desktopLink: id => id === desktopDeviceId ? "a".repeat(64) : undefined,
     client: client as never,
     eventCenter: {
       async handleJsonRpcMessage() {
@@ -146,6 +147,11 @@ test("SupabaseRealtimeRpc rejects invoke addressed to another desktop", async ()
   expect(invoked).toBe(false);
   expect(sent).toHaveLength(1);
   expect(JSON.stringify(sent[0])).toContain("Invoke target does not match this desktop device.");
+  broadcastHandlers.get(bindTopic)?.({
+    payload: wrapEcoRpcForBroadcast({ jsonrpc: ECO_JSON_RPC_VERSION, id: "identify", method: ECO_RPC_METHODS.ping, params: {} }),
+  });
+  await Bun.sleep(0);
+  expect(JSON.stringify(sent[1])).toContain("a".repeat(64));
   await realtime.stop();
 });
 

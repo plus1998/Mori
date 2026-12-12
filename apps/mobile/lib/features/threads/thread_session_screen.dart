@@ -2042,11 +2042,10 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
                     });
                   },
                 );
-          final credentials = ref.read(credentialsProvider).valueOrNull;
           final v2Controller = ref.read(
             conversationV2SessionProvider(widget.threadId).notifier,
           );
-          final principalId = credentials?.userId?.trim() ?? '';
+          final principalId = ref.read(remotePrincipalProvider)?.trim() ?? '';
           if (principalId.isEmpty || !v2Controller.enabled) {
             throw StateError(
               'Conversation V2 is unavailable; refusing legacy continuation.',
@@ -2446,10 +2445,7 @@ class _ActivityFeedView extends ConsumerWidget {
             ? (target, clientCommandId) async {
                 final rpc = ref.read(desktopRpcProvider);
                 if (rpc == null) throw StateError('Desktop is not connected');
-                final principal = ref
-                    .read(credentialsProvider)
-                    .valueOrNull
-                    ?.userId;
+                final principal = ref.read(remotePrincipalProvider);
                 if (principal == null || principal.isEmpty) {
                   throw StateError('A signed-in principal is required');
                 }
@@ -2505,11 +2501,7 @@ class _ActivityFeedView extends ConsumerWidget {
                       attachments: attachments,
                       onUpdate: (_) {},
                     );
-              final principalId = ref
-                  .read(credentialsProvider)
-                  .valueOrNull
-                  ?.userId
-                  ?.trim();
+              final principalId = ref.read(remotePrincipalProvider)?.trim();
               if (principalId == null || principalId.isEmpty) {
                 throw StateError(
                   'A signed-in principal is required to rewrite conversation history.',
@@ -2564,11 +2556,7 @@ class _ActivityFeedView extends ConsumerWidget {
                     AppErrorCode.threadProjectionNoPcSelected,
                   );
                 }
-                final principalId = ref
-                    .read(credentialsProvider)
-                    .valueOrNull
-                    ?.userId
-                    ?.trim();
+                final principalId = ref.read(remotePrincipalProvider)?.trim();
                 if (principalId == null || principalId.isEmpty) {
                   throw StateError(
                     'A signed-in principal is required to retry a conversation request.',
@@ -2679,7 +2667,7 @@ Future<void> _continueInterruptedCodexTurn(
       AppErrorCode.threadProjectionNoPcSelected,
     );
   }
-  final principalId = ref.read(credentialsProvider).valueOrNull?.userId?.trim();
+  final principalId = ref.read(remotePrincipalProvider)?.trim();
   if (principalId == null || principalId.isEmpty) {
     throw StateError(
       'A signed-in principal is required to continue a conversation.',

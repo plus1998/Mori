@@ -29,7 +29,7 @@ import '../models/thread_models.dart';
 import '../models/scheduling_models.dart';
 import '../models/project_todo_models.dart';
 import '../models/plan_execution.dart';
-import '../network/eco_center_client.dart';
+import 'remote_control.dart';
 import '../storage/conversation_v2_cache.dart';
 import '../utils/conversation_v2_hash.dart';
 
@@ -542,7 +542,7 @@ class DesktopRpc implements ReadAloudRemote {
     ConversationV2ThreadDeleteCommandStore? threadDeleteCommandStore,
   }) : _threadDeleteCommandStore = threadDeleteCommandStore;
 
-  final EcoCenterClient _client;
+  final RemoteControlClient _client;
   final String desktopDeviceId;
   final ConversationV2ThreadDeleteCommandStore? _threadDeleteCommandStore;
   final Map<String, ConversationV2PendingThreadDelete>
@@ -1800,7 +1800,7 @@ class DesktopRpc implements ReadAloudRemote {
     if (normalizedThreadId.isEmpty) {
       throw ArgumentError.value(threadId, 'threadId', 'Thread id is required.');
     }
-    final principalId = _client.credentials.userId?.trim() ?? '';
+    final principalId = _client.principalId?.trim() ?? '';
     if (principalId.isEmpty) {
       throw StateError('Authenticated user id is required to cancel a thread.');
     }
@@ -1821,7 +1821,7 @@ class DesktopRpc implements ReadAloudRemote {
     if (normalizedThreadId.isEmpty) {
       throw ArgumentError.value(threadId, 'threadId', 'Thread id is required.');
     }
-    final principalId = _client.credentials.userId?.trim() ?? '';
+    final principalId = _client.principalId?.trim() ?? '';
     if (principalId.isEmpty) {
       throw StateError('Authenticated user id is required to delete a thread.');
     }
@@ -2158,7 +2158,7 @@ class DesktopRpc implements ReadAloudRemote {
     if (normalizedThreadId.isEmpty) {
       throw ArgumentError.value(threadId, 'threadId', 'Thread id is required.');
     }
-    final principalId = _client.credentials.userId?.trim() ?? '';
+    final principalId = _client.principalId?.trim() ?? '';
     if (principalId.isEmpty) {
       throw StateError('Authenticated user id is required for V2 mutations.');
     }

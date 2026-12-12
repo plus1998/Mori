@@ -6,6 +6,8 @@ import '../../core/locale/app_localizations_ext.dart';
 import '../../core/locale/app_error_localizations.dart';
 import '../../core/models/multi_agents_models.dart';
 import '../../core/models/project_models.dart';
+import '../../core/models/eco_types.dart';
+import '../../core/providers/app_providers.dart';
 import '../../core/theme/eco_icons.dart';
 import '../../core/theme/eco_theme.dart';
 import '../../core/widgets/adaptive_nav_bar.dart';
@@ -60,6 +62,10 @@ class _ThreadsScreenState extends ConsumerState<ThreadsScreen> {
 
     // Keep an exit available while the selected PC is still connecting.
     if (projectsBooting) {
+      final hint = directErrorMessage(
+        ref.watch(connectionStatusProvider).valueOrNull?.lastError,
+        context.l10n,
+      );
       return Scaffold(
         body: Stack(
           fit: StackFit.expand,
@@ -72,10 +78,16 @@ class _ThreadsScreenState extends ConsumerState<ThreadsScreen> {
               alignment: Alignment.bottomCenter,
               child: SafeArea(
                 minimum: const EdgeInsets.all(16),
-                child: TextButton.icon(
-                  onPressed: () => context.go('/connect'),
-                  icon: const Icon(EcoIcons.desktop),
-                  label: Text(context.l10n.toolbarSwitchPc),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (hint != null) Text(hint, textAlign: TextAlign.center),
+                    TextButton.icon(
+                      onPressed: () => context.go('/connect'),
+                      icon: const Icon(EcoIcons.desktop),
+                      label: Text(context.l10n.toolbarSwitchPc),
+                    ),
+                  ],
                 ),
               ),
             ),
@@ -104,7 +116,7 @@ class _ThreadsScreenState extends ConsumerState<ThreadsScreen> {
             onPressed: () => showOpenProjectSheet(context: context, ref: ref),
           ),
         ),
-        title: Text(context.l10n.threadsTitle),
+        title: const _ThreadsConnectionTitle(),
         actions: [
           Padding(
             padding: const EdgeInsets.only(right: 12),
@@ -144,7 +156,6 @@ class _ThreadsScreenState extends ConsumerState<ThreadsScreen> {
       body: Builder(
         builder: (bodyContext) {
           final listTopPad = sessionAppBarChromeHeight(bodyContext);
-          final listBottomPad = adaptiveNavOverlayInset(bodyContext);
           return Stack(
             fit: StackFit.expand,
             children: [
@@ -157,72 +168,75 @@ class _ThreadsScreenState extends ConsumerState<ThreadsScreen> {
                     // Align pull-to-refresh with content under the frosted AppBar.
                     edgeOffset: listTopPad,
                     onRefresh: () => refreshProjectsAndThreads(ref),
-                    child: ListView.builder(
-                      physics: const AlwaysScrollableScrollPhysics(),
+                    child: Padding(
                       padding: EdgeInsets.only(
-                        top: listTopPad,
-                        bottom: listBottomPad,
+                        bottom: adaptiveNavBarTotalHeight(bodyContext),
                       ),
-                      itemCount: projects.length,
-                      itemBuilder: (context, index) {
-                        final project = projects[index];
-                        final threads =
-                            threadsByProject[normalizeProjectPath(
-                              project.path,
-                            )] ??
-                            const [];
-                        final pageMetadata = threadPageMetadata.entries
-                            .where(
-                              (entry) =>
-                                  normalizeProjectPath(entry.key) ==
-                                  normalizeProjectPath(project.path),
-                            )
-                            .firstOrNull
-                            ?.value;
-                        final isCollapsed = collapsedNotifier
-                            .isProjectCollapsed(project);
+                      child: ListView.builder(
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        padding: EdgeInsets.only(top: listTopPad, bottom: 8),
+                        itemCount: projects.length,
+                        itemBuilder: (context, index) {
+                          final project = projects[index];
+                          final threads =
+                              threadsByProject[normalizeProjectPath(
+                                project.path,
+                              )] ??
+                              const [];
+                          final pageMetadata = threadPageMetadata.entries
+                              .where(
+                                (entry) =>
+                                    normalizeProjectPath(entry.key) ==
+                                    normalizeProjectPath(project.path),
+                              )
+                              .firstOrNull
+                              ?.value;
+                          final isCollapsed = collapsedNotifier
+                              .isProjectCollapsed(project);
 
-                        final isPinned =
-                            !project.isHome &&
-                            pinnedPaths.any(
-                              (path) =>
-                                  normalizeProjectPath(path) ==
-                                  normalizeProjectPath(project.path),
-                            );
+                          final isPinned =
+                              !project.isHome &&
+                              pinnedPaths.any(
+                                (path) =>
+                                    normalizeProjectPath(path) ==
+                                    normalizeProjectPath(project.path),
+                              );
 
-                        return ProjectSectionCard(
-                          project: project,
-                          threads: threads,
-                          multiAgentsSnapshot: multiAgentsSnapshot,
-                          hasMoreThreads: pageMetadata?.hasMore ?? false,
-                          totalThreadCount:
-                              pageMetadata?.totalCount ?? threads.length,
-                          onLoadMoreThreads: () => ref
-                              .read(threadListProvider.notifier)
-                              .loadMore(project.path),
-                          isCollapsed: isCollapsed,
-                          isPinned: isPinned,
-                          pinnedThreadIds: pinnedThreadIds,
-                          onHeaderTap: () =>
-                              _onProjectHeaderTap(ref, project: project),
-                          onHeaderLongPress: project.isHome
-                              ? null
-                              : () => showProjectActionSheet(
+                          return ProjectSectionCard(
+                            project: project,
+                            threads: threads,
+                            multiAgentsSnapshot: multiAgentsSnapshot,
+                            hasMoreThreads: pageMetadata?.hasMore ?? false,
+                            totalThreadCount:
+                                pageMetadata?.totalCount ?? threads.length,
+                            onLoadMoreThreads: () => ref
+                                .read(threadListProvider.notifier)
+                                .loadMore(project.path),
+                            isCollapsed: isCollapsed,
+                            isPinned: isPinned,
+                            pinnedThreadIds: pinnedThreadIds,
+                            onHeaderTap: () =>
+                                _onProjectHeaderTap(ref, project: project),
+                            onHeaderLongPress: project.isHome
+                                ? null
+                                : () => showProjectActionSheet(
+                                    context: context,
+                                    ref: ref,
+                                    project: project,
+                                  ),
+                            onNewThread: () =>
+                                _openNewThread(context, ref, project.path),
+                            onThreadTap: (thread) =>
+                                context.push('/threads/${thread.id}'),
+                            onThreadLongPress: (thread) =>
+                                showThreadActionSheet(
                                   context: context,
                                   ref: ref,
-                                  project: project,
+                                  thread: thread,
                                 ),
-                          onNewThread: () =>
-                              _openNewThread(context, ref, project.path),
-                          onThreadTap: (thread) =>
-                              context.push('/threads/${thread.id}'),
-                          onThreadLongPress: (thread) => showThreadActionSheet(
-                            context: context,
-                            ref: ref,
-                            thread: thread,
-                          ),
-                        );
-                      },
+                          );
+                        },
+                      ),
                     ),
                   );
                 },
@@ -408,6 +422,60 @@ class _ThreadAttentionButton extends StatelessWidget {
             ),
           ),
       ],
+    );
+  }
+}
+
+class _ThreadsConnectionTitle extends ConsumerWidget {
+  const _ThreadsConnectionTitle();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final desktopId = ref.watch(selectedDesktopIdProvider);
+    final title = Text(
+      context.l10n.threadsTitle,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+    );
+    if (desktopId == null) return title;
+    final direct =
+        desktopId == ref.watch(ecoCenterClientProvider).directDesktopId;
+    final online =
+        ref.watch(connectionStatusProvider).valueOrNull?.state ==
+        EcoConnectionState.connected;
+    final colors = ecoColors(context);
+    return FittedBox(
+      fit: BoxFit.scaleDown,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          title,
+          const SizedBox(height: 2),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 6,
+                height: 6,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: online ? colors.success : colors.textMuted,
+                ),
+              ),
+              const SizedBox(width: 5),
+              Text(
+                direct ? 'Tailscale' : 'Supabase',
+                style: TextStyle(
+                  fontSize: 12,
+                  height: 1.15,
+                  fontWeight: FontWeight.w500,
+                  color: colors.textSecondary,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 }

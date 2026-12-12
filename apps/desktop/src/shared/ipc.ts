@@ -369,6 +369,7 @@ export const IPC_CHANNELS = {
   integratedWebSearchSettingsGet: "integrated-web-search-settings:get",
   integratedWebSearchSettingsSave: "integrated-web-search-settings:save",
   integratedWebSearchTest: "integrated-web-search:test",
+  tailscaleControl: "tailscale:control",
   centerServerSettingsGet: "center-server-settings:get",
   supabaseDeploymentGet: "supabase-deployment:get",
   supabaseSelfHostContext: "supabase-deployment:self-host-context",

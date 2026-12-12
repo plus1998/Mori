@@ -13,6 +13,60 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 void main() {
   sqfliteFfiInit();
 
+  test(
+    'linked transports share committed history but never replay each other’s writes',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('mori-link-');
+      final db = p.join(dir.path, 'test.db');
+      addTearDown(() async {
+        await databaseFactoryFfi.deleteDatabase(db);
+        await dir.delete(recursive: true);
+      });
+      final cloud = _cache(db);
+      await cloud.installBootstrap(_historySnapshot());
+      final before = await cloud.messages(_conversationId);
+      expect(before, isNotEmpty);
+      await cloud.addPendingCommand(
+        const ConversationV2PendingCommand(
+          clientCommandId: 'cloud-write',
+          conversationId: _conversationId,
+          text: 'queued',
+          createdAt: '2026-10-24T00:00:00Z',
+        ),
+      );
+      await cloud.close();
+      final direct = ConversationV2Cache(
+        accountId: 'account-sqlite',
+        desktopDeviceId: 'desktop-sqlite',
+        commandRoute: (principal: 'local', desktop: 'tailscale-local'),
+        databaseFactory: databaseFactoryFfi,
+        databasePath: db,
+      );
+      expect((await direct.messages(_conversationId)).length, before.length);
+      expect(await direct.pendingCommands(_conversationId), isEmpty);
+      await direct.putPendingThreadDelete(
+        const ConversationV2PendingThreadDelete(
+          principalId: 'local',
+          threadId: 'thread',
+          clientCommandId: 'direct-delete',
+          expectedHistoryRevision: 1,
+          createdAt: '2026-10-24T00:00:00Z',
+        ),
+      );
+      expect(await direct.pendingThreadDelete('thread'), isNotNull);
+      await direct.close();
+      final reopened = _cache(db);
+      expect(await reopened.pendingThreadDelete('thread'), isNull);
+      expect(
+        (await reopened.pendingCommands(
+          _conversationId,
+        )).single.clientCommandId,
+        'cloud-write',
+      );
+      await reopened.close();
+    },
+  );
+
   for (final liveDelivery in [false, true]) {
     test('delivered queued prompt stays visible across SQLite reopen '
         '(live delivery: $liveDelivery)', () async {
@@ -801,34 +855,7 @@ void main() {
     });
 
     final cache = _cache(databasePath);
-    await cache.installBootstrap(
-      ConversationV2Bootstrap(
-        protocolVersion: 2,
-        storeEpoch: _storeEpoch,
-        conversationId: _conversationId,
-        snapshotSeq: 1,
-        historyRevision: 0,
-        messages: const [
-          ConversationV2Message(
-            messageId: 'message-history-target',
-            conversationId: _conversationId,
-            turnId: 'turn-history-target',
-            role: 'user',
-            channel: 'answer',
-            createdSeq: 1,
-            versionSeq: 1,
-            contentVersion: 0,
-            body: 'bind me',
-            status: ConversationV2MessageStatus.finalised,
-            isDeleted: false,
-          ),
-        ],
-        runs: const [],
-        tools: const [],
-        olderCursor: null,
-        hasOlder: false,
-      ),
-    );
+    await cache.installBootstrap(_historySnapshot());
     await cache.applySyncPage(
       _page(
         fromSeq: 2,
@@ -987,3 +1014,30 @@ ConversationV2Effect _historyTargetEffect(int seq) {
     payload: payload,
   );
 }
+
+ConversationV2Bootstrap _historySnapshot() => ConversationV2Bootstrap(
+  protocolVersion: 2,
+  storeEpoch: _storeEpoch,
+  conversationId: _conversationId,
+  snapshotSeq: 1,
+  historyRevision: 0,
+  messages: const [
+    ConversationV2Message(
+      messageId: 'message-history-target',
+      conversationId: _conversationId,
+      turnId: 'turn-history-target',
+      role: 'user',
+      channel: 'answer',
+      createdSeq: 1,
+      versionSeq: 1,
+      contentVersion: 0,
+      body: 'bind me',
+      status: ConversationV2MessageStatus.finalised,
+      isDeleted: false,
+    ),
+  ],
+  runs: const [],
+  tools: const [],
+  olderCursor: null,
+  hasOlder: false,
+);

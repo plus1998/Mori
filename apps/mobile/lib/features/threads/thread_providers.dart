@@ -40,14 +40,28 @@ final conversationV2CacheProvider = Provider<ConversationV2Cache?>((ref) {
       ? fromState
       : client.credentials.selectedDesktopId;
   if (desktopId == null || desktopId.isEmpty) return null;
-  final accountId = client.credentials.userId?.trim() ?? '';
+  final accountId = client.principalId?.trim() ?? '';
   if (accountId.isEmpty) return null;
   // sqflite defaults to singleInstance per path. Keep one owner for the
   // shared native handle; a per-session close can otherwise invalidate every
   // other conversation and the durable command store.
+  final link = client.directDesktopId == desktopId ? client.directLink : null;
+  final cloudId = link == null
+      ? null
+      : ref
+            .watch(desktopLinksProvider)
+            .asData
+            ?.value
+            .entries
+            .where((entry) => entry.value == link)
+            .firstOrNull
+            ?.key;
+  final cloudUser = ref.read(credentialsProvider).asData?.value.userId;
+  final shared = cloudId != null && cloudUser != null;
   final cache = ConversationV2Cache(
-    accountId: accountId,
-    desktopDeviceId: desktopId,
+    accountId: shared ? cloudUser : accountId,
+    desktopDeviceId: shared ? cloudId : desktopId,
+    commandRoute: shared ? (principal: accountId, desktop: desktopId) : null,
   );
   ref.onDispose(() {
     unawaited(cache.close());
@@ -81,8 +95,7 @@ final conversationV2SessionProvider = StateNotifierProvider.autoDispose
       String
     >((ref, conversationId) {
       final rpc = ref.watch(desktopRpcProvider);
-      final credentials = ref.watch(credentialsProvider).valueOrNull;
-      final accountId = credentials?.userId?.trim() ?? '';
+      final accountId = ref.watch(remotePrincipalProvider)?.trim() ?? '';
       final sharedCache = ref.watch(conversationV2CacheProvider);
       final enabled =
           rpc != null && accountId.isNotEmpty && sharedCache != null;
@@ -2234,11 +2247,7 @@ class ThreadSessionNotifier extends StateNotifier<ThreadSessionState> {
   Future<void> approvePlan({PlanExecutionTarget? executionTarget}) async {
     final rpc = ref.read(desktopRpcProvider);
     if (rpc == null) throw StateError('Desktop is not connected.');
-    final principalId = ref
-        .read(credentialsProvider)
-        .valueOrNull
-        ?.userId
-        ?.trim();
+    final principalId = ref.read(remotePrincipalProvider)?.trim();
     if (principalId == null || principalId.isEmpty) {
       throw StateError('A signed-in principal is required to approve a plan.');
     }
@@ -2259,11 +2268,7 @@ class ThreadSessionNotifier extends StateNotifier<ThreadSessionState> {
   Future<void> dismissPlan() async {
     final rpc = ref.read(desktopRpcProvider);
     if (rpc == null) return;
-    final principalId = ref
-        .read(credentialsProvider)
-        .valueOrNull
-        ?.userId
-        ?.trim();
+    final principalId = ref.read(remotePrincipalProvider)?.trim();
     if (principalId == null || principalId.isEmpty) {
       throw StateError('A signed-in principal is required to dismiss a plan.');
     }
@@ -2299,11 +2304,7 @@ class ThreadSessionNotifier extends StateNotifier<ThreadSessionState> {
       state = state.copyWith(clearBash: true);
       return;
     }
-    final principalId = ref
-        .read(credentialsProvider)
-        .valueOrNull
-        ?.userId
-        ?.trim();
+    final principalId = ref.read(remotePrincipalProvider)?.trim();
     if (principalId == null || principalId.isEmpty) {
       throw StateError(
         'A signed-in principal is required to resolve a Bash approval.',
@@ -2345,11 +2346,7 @@ class ThreadSessionNotifier extends StateNotifier<ThreadSessionState> {
   }) async {
     final rpc = ref.read(desktopRpcProvider);
     if (rpc == null) throw StateError('Desktop is not available.');
-    final principalId = ref
-        .read(credentialsProvider)
-        .valueOrNull
-        ?.userId
-        ?.trim();
+    final principalId = ref.read(remotePrincipalProvider)?.trim();
     if (principalId == null || principalId.isEmpty) {
       throw StateError(
         'A signed-in principal is required to resolve a clarification.',
@@ -2381,11 +2378,7 @@ class ThreadSessionNotifier extends StateNotifier<ThreadSessionState> {
   Future<void> dismissClarification(String toolUseId) async {
     final rpc = ref.read(desktopRpcProvider);
     if (rpc == null) throw StateError('Desktop is not available.');
-    final principalId = ref
-        .read(credentialsProvider)
-        .valueOrNull
-        ?.userId
-        ?.trim();
+    final principalId = ref.read(remotePrincipalProvider)?.trim();
     if (principalId == null || principalId.isEmpty) {
       throw StateError(
         'A signed-in principal is required to resolve a clarification.',

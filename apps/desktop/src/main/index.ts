@@ -907,6 +907,9 @@ import {
   stopGlobalEcoGateway,
 } from "./eco-gateway-lifecycle";
 import { hasStructuredThreadEventExtras, resolveEmitThreadEventMessage } from "./emit-thread-event-message";
+import { createDirectStore } from "./tailscale-store";
+import { SupabaseRealtimeRpc } from "./supabase-realtime-rpc";
+import { TailscaleControl } from "./tailscale-control";
 import { createElectronEventSink, DesktopEventCenter } from "./event-center";
 import {
   armForcedPlanDelegation,
@@ -2041,6 +2044,9 @@ let asrSettingsStore: AsrSettingsStore;
 let packageScriptArgsStore: PackageScriptArgsStore;
 let proxyBridgeSettingsStore: ProxyBridgeSettingsStore;
 let integratedWebSearchSettingsStore: IntegratedWebSearchSettingsStore;
+const tailscaleControl = new TailscaleControl(desktopEventCenter,
+  createDirectStore(path.join(app.getPath("userData"), "tailscale-pairings.bin"), safeStorage),
+  undefined, () => centerServerClient?.getSnapshot().settings.deviceId);
 let centerServerClient: SupabaseCenterDesktopClient;
 let pendingThreadOpenId: string | undefined;
 const desktopNotificationRetainer = new DesktopNotificationRetainer<Notification>();
@@ -3500,6 +3506,9 @@ app
     });
     const centerServerSecretCodec = createElectronSafeStorageCenterServerSecretCodec(safeStorage);
     centerServerClient = new SupabaseCenterDesktopClient({
+      realtimeFactory: options => new SupabaseRealtimeRpc({
+        ...options, desktopLink: id => tailscaleControl.linkId(id),
+      }),
       store: await createCenterServerStore(dbPath, {
         ...(centerServerSecretCodec ? { secretCodec: centerServerSecretCodec } : {}),
       }),
@@ -4658,6 +4667,7 @@ app
     });
     await registerIpcHandlers();
     schedulingService.start();
+    void tailscaleControl.restore();
     if (centerServerClient.getSnapshot().settings.enabled) {
       void centerServerClient.start();
     }
@@ -4718,11 +4728,13 @@ app
     });
 
     powerMonitor.on("resume", () => {
+      void tailscaleControl.checkNetwork();
       syncSystemSleepBlocker({ refresh: true });
       void centerServerClient?.recoverAfterIdle("resume");
       void moriAssistantManager?.onSystemResume().catch((error) => logEcoDiag("mori-operator.resume.failed", { error: errorMessage(error) }));
     });
     powerMonitor.on("unlock-screen", () => {
+      void tailscaleControl.checkNetwork();
       syncSystemSleepBlocker();
       void centerServerClient?.recoverAfterIdle("unlock-screen");
     });
@@ -4880,6 +4892,7 @@ installApplicationShutdownHook(
       workspaceGitStatusPublisher.dispose();
     },
     disposeCenterServerClient: () => {
+      tailscaleControl.shutdown();
       centerServerClient?.dispose();
     },
     parentWindow: () => getMainWindow(),
@@ -13655,6 +13668,16 @@ async function registerIpcHandlers(): Promise<void> {
     supabaseDeployment.getConnection(ref),
   );
 
+  ipcMain.handle(IPC_CHANNELS.tailscaleControl, (_event, action: unknown, id: unknown) => {
+    if (action === "pair") return tailscaleControl.pair();
+    if (action === "cancel" && typeof id === "string") return tailscaleControl.cancel(id);
+    if (action === "revoke" && typeof id === "string") return tailscaleControl.revoke(id);
+    if (action === "start") return tailscaleControl.start();
+    if (action === "configure" && typeof id === "string") return tailscaleControl.configure(id);
+    if (action === "stop") return tailscaleControl.stop();
+    if (action === "status") return tailscaleControl.snapshot();
+    throw new Error("Unknown Tailscale action");
+  });
   registerDesktopCommand(IPC_CHANNELS.centerServerSettingsGet, async () => centerServerClient.getSnapshot());
 
   registerDesktopCommand(

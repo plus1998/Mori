@@ -914,11 +914,92 @@ class AppLocalizationsEn extends AppLocalizations {
       'No PCs have signed in on this account yet. Sign in on Desktop with the same account first.';
 
   @override
-  String get setupScanPcCode => 'Scan server QR';
+  String get setupScanPcCode => 'Connect your computer';
 
   @override
   String get setupScanPcCodeHint =>
-      'Scan the QR from Connect on Desktop to connect. Account password login is still required.';
+      'Open Settings → Connect in Mori on your computer, choose a connection method, then scan the code.';
+
+  @override
+  String get directUnreachable =>
+      'Cannot reach this computer. Check Tailscale on both devices and make sure direct access is enabled.';
+
+  @override
+  String get directIdentityChanged =>
+      'The computer certificate changed. Verify the computer and pair again.';
+
+  @override
+  String get directExpired =>
+      'This code has expired. Generate a new one on the computer.';
+
+  @override
+  String get directInterrupted =>
+      'Direct connection interrupted. Check your network and try again.';
+
+  @override
+  String get directIncompatible =>
+      'Update Mori on both devices and scan a new code.';
+
+  @override
+  String get directEnterLink => 'Paste pairing link';
+
+  @override
+  String get directLinkHint =>
+      'Copy the link from Connect → Tailscale → Pair phone on your computer. Leave the pairing window open.';
+
+  @override
+  String get directInvalidLink => 'Enter a complete Mori pairing link.';
+
+  @override
+  String get directEditAddress => 'Edit address';
+
+  @override
+  String get directEditHint =>
+      'Enter this computer’s new Tailscale IPv4 or full .ts.net name. Changes are saved only after verification.';
+
+  @override
+  String get directInvalidAddress => 'Enter a valid address without a port.';
+
+  @override
+  String get directConnect => 'Connect';
+
+  @override
+  String get directCloudSetup =>
+      'Set up a Supabase account and cloud sync manually';
+
+  @override
+  String get directPending => 'Pairing unconfirmed. Tap to retry.';
+
+  @override
+  String get directChooseRoute => 'Choose a connection';
+
+  @override
+  String get directRouteHint =>
+      'Remote control will use only the selected connection.';
+
+  @override
+  String get directComputers => 'Paired computers';
+
+  @override
+  String get directForget => 'Forget computer';
+
+  @override
+  String get directForgetHint =>
+      'Remove the saved credential from this phone. To revoke access, manage authorized phones in the Tailscale card on your computer.';
+
+  @override
+  String get directRevoked => 'Access revoked. Scan a new code to pair again.';
+
+  @override
+  String get setupDirectHint =>
+      'Connect on the same tailnet without a Mori account';
+
+  @override
+  String get setupCloudHint =>
+      'Sign in for remote control and cloud settings sync';
+
+  @override
+  String get setupScanConnect => 'Scan QR code';
 
   @override
   String get setupManualConfiguration => 'Manual setup';

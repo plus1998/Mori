@@ -1703,14 +1703,152 @@ abstract class AppLocalizations {
   /// No description provided for @setupScanPcCode.
   ///
   /// In en, this message translates to:
-  /// **'Scan server QR'**
+  /// **'Connect your computer'**
   String get setupScanPcCode;
 
   /// No description provided for @setupScanPcCodeHint.
   ///
   /// In en, this message translates to:
-  /// **'Scan the QR from Connect on Desktop to connect. Account password login is still required.'**
+  /// **'Open Settings → Connect in Mori on your computer, choose a connection method, then scan the code.'**
   String get setupScanPcCodeHint;
+
+  /// No description provided for @directUnreachable.
+  ///
+  /// In en, this message translates to:
+  /// **'Cannot reach this computer. Check Tailscale on both devices and make sure direct access is enabled.'**
+  String get directUnreachable;
+
+  /// No description provided for @directIdentityChanged.
+  ///
+  /// In en, this message translates to:
+  /// **'The computer certificate changed. Verify the computer and pair again.'**
+  String get directIdentityChanged;
+
+  /// No description provided for @directExpired.
+  ///
+  /// In en, this message translates to:
+  /// **'This code has expired. Generate a new one on the computer.'**
+  String get directExpired;
+
+  /// No description provided for @directInterrupted.
+  ///
+  /// In en, this message translates to:
+  /// **'Direct connection interrupted. Check your network and try again.'**
+  String get directInterrupted;
+
+  /// No description provided for @directIncompatible.
+  ///
+  /// In en, this message translates to:
+  /// **'Update Mori on both devices and scan a new code.'**
+  String get directIncompatible;
+
+  /// No description provided for @directEnterLink.
+  ///
+  /// In en, this message translates to:
+  /// **'Paste pairing link'**
+  String get directEnterLink;
+
+  /// No description provided for @directLinkHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy the link from Connect → Tailscale → Pair phone on your computer. Leave the pairing window open.'**
+  String get directLinkHint;
+
+  /// No description provided for @directInvalidLink.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a complete Mori pairing link.'**
+  String get directInvalidLink;
+
+  /// No description provided for @directEditAddress.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit address'**
+  String get directEditAddress;
+
+  /// No description provided for @directEditHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter this computer’s new Tailscale IPv4 or full .ts.net name. Changes are saved only after verification.'**
+  String get directEditHint;
+
+  /// No description provided for @directInvalidAddress.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a valid address without a port.'**
+  String get directInvalidAddress;
+
+  /// No description provided for @directConnect.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect'**
+  String get directConnect;
+
+  /// No description provided for @directCloudSetup.
+  ///
+  /// In en, this message translates to:
+  /// **'Set up a Supabase account and cloud sync manually'**
+  String get directCloudSetup;
+
+  /// No description provided for @directPending.
+  ///
+  /// In en, this message translates to:
+  /// **'Pairing unconfirmed. Tap to retry.'**
+  String get directPending;
+
+  /// No description provided for @directChooseRoute.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose a connection'**
+  String get directChooseRoute;
+
+  /// No description provided for @directRouteHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Remote control will use only the selected connection.'**
+  String get directRouteHint;
+
+  /// No description provided for @directComputers.
+  ///
+  /// In en, this message translates to:
+  /// **'Paired computers'**
+  String get directComputers;
+
+  /// No description provided for @directForget.
+  ///
+  /// In en, this message translates to:
+  /// **'Forget computer'**
+  String get directForget;
+
+  /// No description provided for @directForgetHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove the saved credential from this phone. To revoke access, manage authorized phones in the Tailscale card on your computer.'**
+  String get directForgetHint;
+
+  /// No description provided for @directRevoked.
+  ///
+  /// In en, this message translates to:
+  /// **'Access revoked. Scan a new code to pair again.'**
+  String get directRevoked;
+
+  /// No description provided for @setupDirectHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect on the same tailnet without a Mori account'**
+  String get setupDirectHint;
+
+  /// No description provided for @setupCloudHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in for remote control and cloud settings sync'**
+  String get setupCloudHint;
+
+  /// No description provided for @setupScanConnect.
+  ///
+  /// In en, this message translates to:
+  /// **'Scan QR code'**
+  String get setupScanConnect;
 
   /// No description provided for @setupManualConfiguration.
   ///

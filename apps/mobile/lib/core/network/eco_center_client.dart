@@ -11,6 +11,8 @@ import '../utils/center_server_auth.dart';
 import '../utils/device_profile.dart';
 import '../widgets/lifecycle_tracker.dart';
 import 'eco_realtime.dart';
+import 'remote_control.dart';
+import 'tailscale_transport.dart';
 
 typedef JsonMap = Map<String, dynamic>;
 
@@ -62,11 +64,7 @@ abstract final class EcoSupabaseFunctions {
   static const pairingCreate = 'pairing-create';
 }
 
-/// Supabase Center mobile client (Track F foundation).
-///
-/// Auth + device-register + pairing-join + Realtime `eco:bind:*` ping/invoke stub.
-/// [DesktopRpc] continues to call [invoke]; transport is private Broadcast, not WS.
-class EcoCenterClient {
+class EcoCenterClient implements RemoteControlClient {
   EcoCenterClient({
     required CredentialStore store,
     DateTime Function()? now,
@@ -85,7 +83,21 @@ class EcoCenterClient {
   String? _clientUrl;
   String? _clientAnonKey;
 
-  RealtimeChannel? _bindChannel;
+  final _revoked = StreamController<String>.broadcast();
+  Stream<String> get directRevocations => _revoked.stream;
+  TailscaleTarget? _directTarget;
+  RemoteRpcTransport? _transport;
+  String? get directDesktopId => _directTarget?.desktopId;
+  String? get directLink => _directTarget?.link;
+  final _pairingChanges = StreamController<void>.broadcast();
+  Stream<void> get pairingChanges => _pairingChanges.stream;
+  @override
+  String? get principalId => directDesktopId ?? credentials.userId;
+  RealtimeChannel? get _bindChannel {
+    final wire = _transport;
+    return wire is RealtimeRpcTransport ? wire.channel : null;
+  }
+
   String? _subscribedBindingId;
   RealtimeChannel? _presenceChannel;
   final Set<String> _onlineDesktopDeviceIds = {};
@@ -120,10 +132,11 @@ class EcoCenterClient {
   AppCredentials get credentials => _credentials;
   SupabaseClient? get supabaseOrNull => _supabase;
   bool get hasActiveBindingChannel =>
-      _bindChannel != null &&
-      _bindChannel!.canPush &&
-      _subscribedBindingId != null &&
-      _subscribedBindingId == _credentials.bindingId;
+      _transport?.connected == true &&
+      (_directTarget != null
+          ? _status.state == EcoConnectionState.connected
+          : _subscribedBindingId != null &&
+                _subscribedBindingId == _credentials.bindingId);
 
   /// True after [_subscribeUserPresence] succeeds (online flags become meaningful).
   bool get hasUserPresenceChannel => _presenceChannel != null;
@@ -246,7 +259,7 @@ class EcoCenterClient {
       _clearReconnectTimer();
       _clearKeepalive();
       _clearDeviceSessionRefresh();
-      _teardownBindChannel();
+      _teardownTransport();
       // Abort any in-flight connect so it cannot resurrect the old bind after
       // credentials flip. The next explicit [connect] clears this again.
       _intentionallyStopped = true;
@@ -634,7 +647,7 @@ class EcoCenterClient {
     } else if (_credentials.bindingId == binding.id) {
       _credentials = _credentials.copyWith(clearBindingId: true);
       await _store.save(_credentials);
-      _teardownBindChannel();
+      _teardownTransport();
     }
     return binding;
   }
@@ -690,6 +703,7 @@ class EcoCenterClient {
   /// This intentionally leaves [hasActiveBindingChannel] false. [connect]
   /// promotes the transport to the bind/RPC session when `/threads` mounts.
   Future<void> connectPresence() async {
+    if (_directTarget != null) return;
     // A full session connection already includes Presence. Reuse it instead of
     // racing a second auth/channel setup while /threads is mounting. If the
     // caller just left /threads, wait for its intentional shutdown first.
@@ -730,11 +744,105 @@ class EcoCenterClient {
     return tracked;
   }
 
+  Future<void> selectDirect(
+    TailscaleTarget target, {
+    bool resume = false,
+  }) async {
+    final pending = _connectInFlight ?? _presenceConnectInFlight;
+    disconnect();
+    if (pending != null) {
+      try {
+        await pending;
+      } catch (_) {
+        /* Superseded cloud connection. */
+      }
+      disconnect();
+    }
+    _directTarget = target;
+    if (resume && target.paired) {
+      // The session screen owns retries, including when the computer starts later.
+      leavePresenceOnlyMode();
+      unawaited(connect().catchError((Object _) {}));
+      return;
+    }
+    try {
+      await connect();
+    } catch (_) {
+      leaveDirect();
+      beginPresenceOnlyMode();
+      rethrow;
+    }
+  }
+
+  void leaveDirect() {
+    if (_directTarget == null) return;
+    disconnect();
+    _directTarget = null;
+  }
+
+  Future<void> _connectDirect(TailscaleTarget target) async {
+    _clearReconnectTimer();
+    _teardownTransport();
+    final wire = TailscaleTransport(target);
+    _transport = wire;
+    _emitStatus(
+      const CenterServerConnectionStatus(state: EcoConnectionState.connecting),
+    );
+    void failed(Object error) {
+      if (!identical(_transport, wire)) return;
+      if (error is DirectAccessRevoked) {
+        leaveDirect();
+        _revoked.add(target.desktopId);
+        return;
+      }
+      _markTransportUnhealthy(error);
+    }
+
+    try {
+      final phone = await _store.phoneIdentity(target.pin);
+      final previous = target.paired
+          ? null
+          : (await _store.directPairings())
+                .where((other) => other.pin == target.pin)
+                .firstOrNull;
+      final paired = await wire.open(
+        _handleRpc,
+        failed,
+        phone: phone,
+        previous: previous,
+        persist: (record) async {
+          if (!identical(_transport, wire)) throw DirectFailure.interrupted;
+          await _store.saveDirectPairing(record);
+          if (!_pairingChanges.isClosed) _pairingChanges.add(null);
+        },
+      );
+      if (!identical(_transport, wire)) {
+        throw EcoCenterException.app(EcoCenterErrorKind.connectionAborted);
+      }
+      _directTarget = paired;
+      await ping(timeoutMs: 8000);
+      if (!identical(_transport, wire)) {
+        throw EcoCenterException.app(EcoCenterErrorKind.connectionAborted);
+      }
+      _reconnectAttempts = 0;
+      _emitStatus(
+        CenterServerConnectionStatus(
+          state: EcoConnectionState.connected,
+          connectedAt: _now().toIso8601String(),
+        ),
+      );
+      _startKeepalive();
+    } catch (error) {
+      failed(error);
+      rethrow;
+    }
+  }
+
   Future<void> connect() async {
     _intentionallyStopped = false;
     if (_status.state == EcoConnectionState.connected &&
         hasActiveBindingChannel &&
-        _presenceChannel?.canPush == true) {
+        (_directTarget != null || _presenceChannel?.canPush == true)) {
       return;
     }
 
@@ -759,11 +867,13 @@ class EcoCenterClient {
 
     _presenceOnlyMode = false;
     late Future<void> tracked;
-    tracked = _connectOnce().whenComplete(() {
-      if (identical(_connectInFlight, tracked)) {
-        _connectInFlight = null;
-      }
-    });
+    final target = _directTarget;
+    tracked = (target == null ? _connectOnce() : _connectDirect(target))
+        .whenComplete(() {
+          if (identical(_connectInFlight, tracked)) {
+            _connectInFlight = null;
+          }
+        });
     _connectInFlight = tracked;
     return tracked;
   }
@@ -773,7 +883,7 @@ class EcoCenterClient {
     _clearReconnectTimer();
     _clearKeepalive();
     _clearDeviceSessionRefresh();
-    _teardownBindChannel();
+    _teardownTransport();
     _teardownPresenceChannel();
     _presenceOnlyMode = false;
     _emitStatus(
@@ -820,15 +930,20 @@ class EcoCenterClient {
     );
   }
 
+  @override
   Future<T> invoke<T>(
     String desktopDeviceId,
     String channel,
     List<dynamic> args, {
     int? deadlineMs,
   }) async {
-    if (_bindChannel == null || _status.state != EcoConnectionState.connected) {
+    if ((directDesktopId != null && desktopDeviceId != directDesktopId) ||
+        (_directTarget == null && desktopDeviceId.startsWith('tailscale-')) ||
+        !hasActiveBindingChannel ||
+        _status.state != EcoConnectionState.connected) {
       throw EcoCenterException.app(EcoCenterErrorKind.websocketDisconnected);
     }
+    final origin = _transport;
     final id = 'mobile_req_${++_rpcCounter}';
     final completer = Completer<dynamic>();
     // Disconnect may reject this completer while _sendRpc is still awaiting,
@@ -869,6 +984,7 @@ class EcoCenterClient {
       return unwrapInvokeResult<T>(result);
     } catch (error) {
       _pendingInvokes.remove(id);
+      if (!identical(origin, _transport)) rethrow;
       if (error is EcoCenterException &&
           error.kind == EcoCenterErrorKind.rpcTimeout) {
         unawaited(_probeTransport());
@@ -882,9 +998,13 @@ class EcoCenterClient {
     }
   }
 
-  /// Sends `eco.ping` on the bind channel and waits for a JSON-RPC response.
+  /// Sends `eco.ping` on the active transport and waits for a JSON-RPC response.
   Future<void> ping({int timeoutMs = 10000}) async {
-    if (_bindChannel == null) {
+    await _ping(timeoutMs);
+  }
+
+  Future<String?> _ping(int timeoutMs) async {
+    if (_transport == null) {
       throw EcoCenterException.app(EcoCenterErrorKind.websocketDisconnected);
     }
     final id = 'ping_${++_rpcCounter}';
@@ -898,7 +1018,7 @@ class EcoCenterClient {
     MobilePerformanceMonitor.instance.count('rpc.ping');
     try {
       await _sendRpc(buildEcoPingRequest(id));
-      await completer.future.timeout(
+      final result = await completer.future.timeout(
         Duration(milliseconds: timeoutMs),
         onTimeout: () {
           _pendingInvokes.remove(id);
@@ -908,6 +1028,9 @@ class EcoCenterClient {
           );
         },
       );
+      return result is Map && result['link'] is String
+          ? result['link'] as String
+          : null;
     } finally {
       _pendingInvokes.remove(id);
       span.end();
@@ -927,6 +1050,8 @@ class EcoCenterClient {
   Future<void> dispose() async {
     disconnect();
     await _resetSupabaseClient();
+    await _pairingChanges.close();
+    await _revoked.close();
     await _connectionController.close();
     await _eventController.close();
   }
@@ -1017,7 +1142,7 @@ class EcoCenterClient {
 
   Future<void> _resetSupabaseClient() async {
     final client = _supabase;
-    _teardownBindChannel();
+    if (_directTarget == null) _teardownTransport();
     _teardownPresenceChannel();
     await _channelCleanup;
     await _authSub?.cancel();
@@ -1098,13 +1223,21 @@ class EcoCenterClient {
 
   Future<void> _authorizeRefreshedRealtimeSession(String accessToken) async {
     final client = _supabase;
-    if (client == null || _intentionallyStopped) return;
+    if (client == null || _intentionallyStopped || _directTarget != null) {
+      return;
+    }
     try {
       await _registerDeviceSession(accessToken);
-      if (_supabase != client || _intentionallyStopped) return;
+      if (_supabase != client ||
+          _intentionallyStopped ||
+          _directTarget != null) {
+        return;
+      }
       await client.realtime.setAuth(accessToken);
     } catch (error) {
-      if (_supabase == client && !_intentionallyStopped) {
+      if (_supabase == client &&
+          !_intentionallyStopped &&
+          _directTarget == null) {
         _markTransportUnhealthy(error);
       }
     }
@@ -1216,7 +1349,13 @@ class EcoCenterClient {
       // A subscribed mobile channel does not prove that the desktop has joined
       // the newly created binding. Verify the bidirectional RPC before exposing
       // connected to providers and starting their initial request burst.
-      await ping(timeoutMs: 8000);
+      final account = _credentials;
+      final desktop = account.selectedDesktopId;
+      final link = await _ping(8000);
+      if (!_intentionallyStopped && desktop != null) {
+        await _store.recordDesktopLink(account, desktop, link);
+        if (!_pairingChanges.isClosed) _pairingChanges.add(null);
+      }
       if (_intentionallyStopped) {
         throw EcoCenterException.app(EcoCenterErrorKind.connectionAborted);
       }
@@ -1294,7 +1433,7 @@ class EcoCenterClient {
 
   Future<void> _subscribeBindChannel(String bindingId) async {
     final client = await _ensureSupabaseClient();
-    _teardownBindChannel();
+    _teardownTransport();
     await _channelCleanup;
     final topic = EcoRealtimeTopics.bindTopic(bindingId);
     final channel = client.channel(
@@ -1304,7 +1443,7 @@ class EcoCenterClient {
     channel.onBroadcast(
       event: EcoRealtimeTopics.broadcastEvent,
       callback: (payload) {
-        _handleBroadcastPayload(payload);
+        if (identical(channel, _bindChannel)) _handleBroadcastPayload(payload);
       },
     );
     try {
@@ -1313,7 +1452,7 @@ class EcoCenterClient {
       await client.removeChannel(channel);
       rethrow;
     }
-    _bindChannel = channel;
+    _transport = RealtimeRpcTransport(channel, _retireChannel);
     _subscribedBindingId = bindingId;
     final presence = _presenceChannel;
     if (presence == null || !presence.canPush) {
@@ -1354,13 +1493,11 @@ class EcoCenterClient {
     }
   }
 
-  void _teardownBindChannel() {
-    final channel = _bindChannel;
-    _bindChannel = null;
+  void _teardownTransport() {
+    final wire = _transport;
+    _transport = null;
     _subscribedBindingId = null;
-    if (channel != null) {
-      _retireChannel(channel);
-    }
+    wire?.close();
     for (final pending in _pendingInvokes.values) {
       if (!pending.isCompleted) {
         pending.completeError(
@@ -1471,7 +1608,7 @@ class EcoCenterClient {
         return;
       }
       if (identical(_bindChannel, channel)) {
-        _teardownBindChannel();
+        _teardownTransport();
       }
       if (identical(_presenceChannel, channel)) {
         _teardownPresenceChannel();
@@ -1557,25 +1694,11 @@ class EcoCenterClient {
   }
 
   Future<void> _sendRpc(Map<String, dynamic> message) async {
-    final channel = _bindChannel;
-    // Supabase falls back to HTTP Broadcast when canPush is false, but an RPC
-    // response can only return through the subscribed Realtime channel.
-    if (channel == null || !channel.canPush) {
+    final wire = _transport;
+    if (wire == null || !wire.connected) {
       throw EcoCenterException.app(EcoCenterErrorKind.websocketDisconnected);
     }
-    final envelope = wrapEcoRpcForBroadcast(message);
-    final result = await sendEcoRealtimeBroadcast(
-      channel,
-      event: EcoRealtimeTopics.broadcastEvent,
-      payload: envelope,
-    );
-    if (result != ChannelResponse.ok) {
-      throw EcoCenterException(
-        'eco_center.${EcoCenterErrorKind.websocketDisconnected.name}',
-        kind: EcoCenterErrorKind.websocketDisconnected,
-        nativeMessage: 'Realtime broadcast failed ($result).',
-      );
-    }
+    await wire.send(message);
   }
 
   void _handleBroadcastPayload(Map<String, dynamic> payload) {
@@ -1585,6 +1708,10 @@ class EcoCenterClient {
         unwrapEcoRpcFromBroadcast(raw) ??
         (raw is Map ? Map<String, dynamic>.from(raw) : null);
     if (message == null) return;
+    _handleRpc(message);
+  }
+
+  void _handleRpc(JsonMap message) {
     MobilePerformanceMonitor.instance.count('realtime.message');
 
     if (message.containsKey('method') && !message.containsKey('id')) {
@@ -1663,16 +1790,16 @@ class EcoCenterClient {
   Future<void> _probeTransport() async {
     if (_transportProbeInFlight ||
         _intentionallyStopped ||
-        _bindChannel == null ||
+        _transport == null ||
         _status.state != EcoConnectionState.connected) {
       return;
     }
-    final probedChannel = _bindChannel;
+    final probedChannel = _transport;
     _transportProbeInFlight = true;
     try {
       await ping(timeoutMs: 8000);
     } catch (error) {
-      if (identical(_bindChannel, probedChannel)) {
+      if (identical(_transport, probedChannel)) {
         _markTransportUnhealthy(error);
       }
     } finally {
@@ -1684,7 +1811,7 @@ class EcoCenterClient {
     if (_intentionallyStopped) return;
     _clearKeepalive();
     _clearDeviceSessionRefresh();
-    _teardownBindChannel();
+    _teardownTransport();
     _teardownPresenceChannel();
     final recovery = _recoveryFromError(error);
     _emitStatus(
@@ -1713,7 +1840,8 @@ class EcoCenterClient {
   }
 
   Future<void> _refreshDeviceSessionAuthorization() async {
-    if (_intentionallyStopped || !AppLifecycleTracker.shouldKeepConnectionAlive) {
+    if (_intentionallyStopped ||
+        !AppLifecycleTracker.shouldKeepConnectionAlive) {
       return;
     }
     final span = MobilePerformanceMonitor.instance.begin(
@@ -1724,10 +1852,12 @@ class EcoCenterClient {
       final accessToken = await _ensureUserAccessToken();
       await _registerDeviceSession(accessToken);
       final client = _supabase;
-      if (client == null || _intentionallyStopped) return;
+      if (client == null || _intentionallyStopped || _directTarget != null) {
+        return;
+      }
       await client.realtime.setAuth(accessToken);
     } catch (error) {
-      _markTransportUnhealthy(error);
+      if (_directTarget == null) _markTransportUnhealthy(error);
     } finally {
       span.end();
     }
@@ -1858,7 +1988,9 @@ class EcoCenterClient {
 String parsePairingCodeFromQr(String raw) => parsePairingQrPayload(raw).code;
 
 class PairingQrPayload {
+  final TailscaleTarget? direct;
   const PairingQrPayload({
+    this.direct,
     required this.code,
     this.serverUrl,
     this.supabaseUrl,
@@ -1925,6 +2057,13 @@ PairingQrPayload parsePairingQrPayload(String raw) {
   final uri = Uri.tryParse(trimmed);
   final isAppLink =
       uri != null && (uri.scheme == 'mori' || uri.scheme == 'eco');
+  if (isAppLink && uri.host == 'tailscale') {
+    final target = TailscaleTarget.parse(uri);
+    if (target == null) {
+      throw EcoCenterException.app(EcoCenterErrorKind.invalidPairQr);
+    }
+    return PairingQrPayload(code: '', direct: target);
+  }
   if (isAppLink && uri.host == 'center') {
     final supabase =
         uri.queryParameters['supabase'] ??

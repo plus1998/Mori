@@ -1,3 +1,4 @@
+import type { TailscaleAction, TailscaleSnapshot } from "../shared/tailscale-control";
 import type { ConversationFeedWindow, ConversationFeedWindowRequest } from "../shared/conversation-feed-window";
 import type {
   ThreadHarnessSwitchRequest,
@@ -1952,6 +1953,9 @@ const api = {
     const listener = (_event: Electron.IpcRendererEvent, payload: SupabaseDeploymentSnapshot) => callback(payload);
     ipcRenderer.on(IPC_CHANNELS.supabaseDeploymentChanged, listener);
     return () => ipcRenderer.off(IPC_CHANNELS.supabaseDeploymentChanged, listener);
+  },
+  tailscaleControl(action: TailscaleAction, id?: string): Promise<TailscaleSnapshot> {
+    return ipcRenderer.invoke(IPC_CHANNELS.tailscaleControl, action, id);
   },
   getCenterServerSettings(): Promise<CenterServerSettingsSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.centerServerSettingsGet);
