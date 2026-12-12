@@ -17,13 +17,16 @@ AGY 指 Antigravity CLI，Mori 以 `coreKind: "acp"`、`acpAgentId: "antigravity
 
 当前范围包括 `session/list` 存储验证探针和模型探测 session 按能力 `session/close`。删除 Mori 会话会释放 ACP 进程，并在会话绑定的账号目录内用 `agy conversations clean --yes <完整 ID>` 删除原生历史。旧登录代次无法定位其归档历史时会明确报错。AGY 原生斜杠命令能透传，`available_commands_update` 未投影为 UI 命令列表。共享 client 有 workspace 范围的文件读写 handler，当前握手未声明 FS 或 terminal 能力。设置里的外部终端入口是独立 CLI 启动能力。Cursor 的 `cursor/*` 扩展、计划审批 RPC 和本地会话目录删除只适用于 Cursor。
 
-## 会话历史操作（1.5.26 实测与剩余缺口）
+## 会话历史操作（1.5.29 实测与剩余缺口）
 
-AGY `1.5.23+`（已在 `1.5.26` 实测）开放了原生 `session/fork`（握手声明 `agentCapabilities.sessionCapabilities.fork`），但语义仅为**整会话尾部 fork**：
-- **已接入**：从 AGY 会话的**最后一条已完成主 Agent 回复**创建原生分支。Mori 通过短生命周期隔离 ACP 连接执行 `initialize` → 存储校验 → `session/fork`（返回独立 `sessionId`），保留原账号与登录代次绑定，失败清理走 `agy conversations clean`。若本地 CLI 低于 `1.5.23` 未声明 `sessionCapabilities.fork`，明确报错提示升级。
+AGY `1.5.23+` 开放整会话尾部 `session/fork`；AGY `1.5.28+`（已在 `1.5.29` 实测）新增**按轮次原生分叉**：
+- **已接入**：
+  1. `agent_message_chunk` / `agent_thought_chunk` 携带 step-keyed `messageId`（如 `step-1`、`step-3`），Mori 通过 `metadata.sdkMessageId` 持久化并在 `snapshotForkHistory` 映射为 `acpMessageIds`。
+  2. 从任意已完成主 Agent 回复分叉：最后一条主回复可走整会话尾部 `session/fork`（兼容 `1.5.23+`）；早期已完成主回复通过 `_meta.jetbrains.air.fork.messageId` 精确截断分叉（已实测 `1.5.29` 保留目标轮次前文并丢弃后续轮次，非法 ID 返回 `-32602`）。若本地 CLI 低于 `1.5.28` 或历史消息缺少 `acpMessageIds`，显式报错拒绝，不静默退化为全量尾部分叉。
+  3. 多模态能力层（`acp-prompt.ts`）已同步支持 `1.5.27+` 的 `promptCapabilities.audio` 与 `embeddedContext`（`audio/*`、`video/*`、`application/pdf`）校验与块构建。
 - **未支持（上游缺口）**：
-  1. `session/fork` 不支持传入任意历史消息边界（无 `upToMessageId` / step 截断参数），无法从早期消息或用户消息中间截断分叉；UI 仅在最后一条已完成主回复展示分叉按钮，后端亦显式拒绝非尾部请求。
-  2. `session/rewind` 在 `1.5.26` 上仍返回 `-32601 Method not found`，因此 AGY 的历史消息编辑/改写入口继续保持关闭，不做 PTY 屏幕模拟绕道。[ACP rewind](https://github.com/google-antigravity/antigravity-cli/issues/1834)
+  1. 用户消息边界不具备 AGY step-keyed `messageId`，UI 仅在已完成主回复展示分叉按钮，后端显式拒绝用户消息边界分叉。
+  2. `session/rewind` 在 `1.5.29` 上仍实测返回 `-32601 Method not found`，因此 AGY 的历史消息编辑/改写入口继续保持关闭，不做 PTY 屏幕模拟绕道。[ACP rewind](https://github.com/google-antigravity/antigravity-cli/issues/1834)
 
 ## 多账号
 

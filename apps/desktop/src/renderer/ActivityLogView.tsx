@@ -2428,29 +2428,9 @@ function ConversationV2ProjectionActivityLogViewImpl({
     }
     return itemId;
   }, [finalSummaryItemIds, viewModel.mainFeedEntries]);
-  // Antigravity ACP upstream `session/fork` only forks the whole session from the tail
-  // (no arbitrary mid-history truncation). Restrict the Fork button to the latest final
-  // main assistant reply so the UI never offers an unsupported mid-history fork.
-  const isTailOnlyForkThread = thread?.coreKind === "acp";
-  const forkOnlyMessageId = useMemo(() => {
-    if (!isTailOnlyForkThread) return undefined;
-    let lastForkableMessageId: string | undefined;
-    for (const entry of viewModel.mainFeedEntries) {
-      if (entry.kind !== "timeline") continue;
-      const item = entry.item;
-      if (isProjectionUserPromptItem(item)) {
-        lastForkableMessageId = undefined;
-        continue;
-      }
-      if (item.scope !== "agent" && finalSummaryItemIds.has(item.id)) {
-        const messageId = item.metadata?.conversationV2MessageId;
-        if (typeof messageId === "string" && messageId) {
-          lastForkableMessageId = messageId;
-        }
-      }
-    }
-    return lastForkableMessageId ?? "";
-  }, [finalSummaryItemIds, isTailOnlyForkThread, viewModel.mainFeedEntries]);
+  // Antigravity ACP `session/fork` branches after completed assistant replies (1.5.28+ supports
+  // per-turn `_meta.jetbrains.air.fork.messageId`; user prompts are not valid fork targets).
+  const hideUserMessageFork = thread?.coreKind === "acp";
   // A completed turn can be followed immediately by another queued turn.
   // Auto-read observes final outputs independently from the meta row's layout policy.
   let readAloudCandidate: { id: string; text: string; runId: string } | undefined;
@@ -2619,7 +2599,7 @@ function ConversationV2ProjectionActivityLogViewImpl({
     ...(showMessageActions && onLoadUserMessageEdit && allowUserMessageRewrite && { onLoadUserMessageEdit }),
     ...(showMessageActions && onRewriteUserMessage && allowUserMessageRewrite && { onRewriteUserMessage }),
     ...(showMessageActions && onForkMessage && { onForkMessage }),
-    ...(forkOnlyMessageId !== undefined && { forkOnlyMessageId }),
+    ...(hideUserMessageFork && { hideUserMessageFork }),
     ...(forkDisabledReason && { forkDisabledReason }),
     ...(onRetryFailedRequest && { onRetryFailedRequest }),
     ...(onSwitchCodexAccount && { onSwitchCodexAccount }),
@@ -2697,7 +2677,7 @@ function ConversationV2ProjectionActivityLogViewImpl({
                       {...(showMessageActions && onRestorePrompt && { onRestorePrompt })}
                       {...(showMessageActions && onLoadUserMessageEdit && { onLoadUserMessageEdit })}
                       {...(showMessageActions && onRewriteUserMessage && { onRewriteUserMessage })}
-                      {...(showMessageActions && onForkMessage && forkOnlyMessageId === undefined && { onForkMessage })}
+                      {...(showMessageActions && onForkMessage && !hideUserMessageFork && { onForkMessage })}
                       {...(forkDisabledReason && { forkDisabledReason })}
                       allowUserMessageRewrite={allowUserMessageRewrite}
                       historyRevision={projection.historyRevision ?? 0}
@@ -2768,7 +2748,7 @@ type ProjectionFeedEntrySharedProps = {
   onLoadUserMessageEdit?: LoadUserMessageEditHandler;
   onRewriteUserMessage?: RewriteUserMessageHandler;
   onForkMessage?: ForkMessageHandler;
-  forkOnlyMessageId?: string;
+  hideUserMessageFork?: boolean;
   forkDisabledReason?: string;
   onRetryFailedRequest?: RetryFailedRequestHandler;
   onSwitchCodexAccount?: () => void;
@@ -3186,7 +3166,7 @@ function ProjectionMainFeedEntryContent({
   onLoadUserMessageEdit,
   onRewriteUserMessage,
   onForkMessage,
-  forkOnlyMessageId,
+  hideUserMessageFork,
   forkDisabledReason,
   onRetryFailedRequest,
   onSwitchCodexAccount,
@@ -3216,7 +3196,7 @@ function ProjectionMainFeedEntryContent({
   onLoadUserMessageEdit?: LoadUserMessageEditHandler;
   onRewriteUserMessage?: RewriteUserMessageHandler;
   onForkMessage?: ForkMessageHandler;
-  forkOnlyMessageId?: string;
+  hideUserMessageFork?: boolean;
   forkDisabledReason?: string;
   onRetryFailedRequest?: RetryFailedRequestHandler;
   onSwitchCodexAccount?: () => void;
@@ -3251,7 +3231,7 @@ function ProjectionMainFeedEntryContent({
         {...(onLoadUserMessageEdit && { onLoadUserMessageEdit })}
         {...(onRewriteUserMessage && { onRewriteUserMessage })}
         {...(onForkMessage && { onForkMessage })}
-        {...(forkOnlyMessageId !== undefined && { forkOnlyMessageId })}
+        {...(hideUserMessageFork && { hideUserMessageFork })}
         {...(forkDisabledReason && { forkDisabledReason })}
         {...(onRetryFailedRequest && { onRetryFailedRequest })}
         {...(onSwitchCodexAccount && { onSwitchCodexAccount })}
@@ -5181,7 +5161,7 @@ function ProjectionTimelineEntry({
   onLoadUserMessageEdit,
   onRewriteUserMessage,
   onForkMessage,
-  forkOnlyMessageId,
+  hideUserMessageFork,
   forkDisabledReason,
   onRetryFailedRequest,
   onSwitchCodexAccount,
@@ -5209,7 +5189,7 @@ function ProjectionTimelineEntry({
   onLoadUserMessageEdit?: LoadUserMessageEditHandler;
   onRewriteUserMessage?: RewriteUserMessageHandler;
   onForkMessage?: ForkMessageHandler;
-  forkOnlyMessageId?: string;
+  hideUserMessageFork?: boolean;
   forkDisabledReason?: string;
   onRetryFailedRequest?: RetryFailedRequestHandler;
   onSwitchCodexAccount?: () => void;
@@ -5267,7 +5247,7 @@ function ProjectionTimelineEntry({
         {...(onRestorePrompt && messageAllowsRewrite && { onRestorePrompt })}
         {...(onLoadUserMessageEdit && messageAllowsRewrite && { onLoadUserMessageEdit })}
         {...(onRewriteUserMessage && messageAllowsRewrite && { onRewriteUserMessage })}
-        {...(onForkMessage && forkOnlyMessageId === undefined && { onForkMessage })}
+        {...(onForkMessage && !hideUserMessageFork && { onForkMessage })}
         {...(forkDisabledReason && { forkDisabledReason })}
         allowUserMessageRewrite={messageAllowsRewrite}
         historyRevision={historyRevision ?? 0}
@@ -5368,7 +5348,6 @@ function ProjectionTimelineEntry({
         {...(requestSpan && { requestSpan })}
         item={item}
         {...(onForkMessage && {onForkMessage})}
-        {...(forkOnlyMessageId !== undefined && { forkOnlyMessageId })}
         {...(forkDisabledReason && {forkDisabledReason})}
         historyRevision={historyRevision ?? 0}
       />,
@@ -8768,7 +8747,6 @@ function RunLogNarrative({
   requestSpan,
   item,
   onForkMessage,
-  forkOnlyMessageId,
   forkDisabledReason,
   historyRevision = 0,
 }: {
@@ -8786,7 +8764,6 @@ function RunLogNarrative({
   requestSpan?: ThreadRunProjectionRequestSpan;
   item?: ThreadRunProjectionTimelineItem;
   onForkMessage?: ForkMessageHandler;
-  forkOnlyMessageId?: string;
   forkDisabledReason?: string;
   historyRevision?: number;
 }) {
@@ -8799,8 +8776,7 @@ function RunLogNarrative({
   const forkAction: MessageForkAction | undefined =
     onForkMessage &&
     typeof messageId === "string" &&
-    item?.scope !== "agent" &&
-    (forkOnlyMessageId === undefined || messageId === forkOnlyMessageId)
+    item?.scope !== "agent"
       ? {
           activityLineId: messageId,
           expectedHistoryRevision: historyRevision,

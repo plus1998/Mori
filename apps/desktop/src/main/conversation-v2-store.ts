@@ -3985,12 +3985,20 @@ export class ConversationV2Store {
         .filter((detail) => runIds.has(detail.runId));
       const agents = this.agentsOf(conversationId).filter((agent) => agent.runId && runIds.has(agent.runId));
       const codexTurnIds: Record<string, string> = {};
-      for (const source of sources)
+      const acpMessageIds: Record<string, string> = {};
+      for (const source of sources) {
         if (
           typeof source.metadata?.conversationV2MessageId === "string" &&
           typeof source.metadata?.codexForkTurnId === "string"
         )
           codexTurnIds[source.metadata.conversationV2MessageId] = source.metadata.codexForkTurnId;
+        if (
+          typeof source.metadata?.conversationV2MessageId === "string" &&
+          typeof source.metadata?.sdkMessageId === "string" &&
+          source.metadata.sdkMessageId.trim()
+        )
+          acpMessageIds[source.metadata.conversationV2MessageId] = source.metadata.sdkMessageId.trim();
+      }
       if (
         messages.some((message) => message.status === "streaming" || message.status === "queued") ||
         runs.some((run) => !TERMINAL_RUN_STATUSES.has(run.status)) ||
@@ -4025,6 +4033,7 @@ export class ConversationV2Store {
             activeMessageIds.has(source.metadata.conversationV2MessageId),
         ),
         codexTurnIds,
+        acpMessageIds,
       };
     });
   }

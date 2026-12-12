@@ -13,6 +13,8 @@ export interface ConversationForkHistory {
   sourceThreadId: string;
   sourceHeadSeq: number;
   codexTurnIds?: Record<string, string>;
+  /** Antigravity 1.5.28+ step-keyed ACP messageId mapped by conversationV2MessageId. */
+  acpMessageIds?: Record<string, string>;
   target: ConversationMessage;
   /** Present for an inclusive assistant-turn fork; its user has the stable native identity. */
   boundaryUser?: ConversationMessage;

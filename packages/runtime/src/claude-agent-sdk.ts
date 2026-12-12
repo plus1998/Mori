@@ -2374,6 +2374,7 @@ export function applyEcoSdkSettings(
     ...new Set([...existingDeny, ...sdkBuiltinSubagentDenyRules(options.allowedSdkBuiltinAgentKeys)]),
   ];
   const autoCompactWindow = resolveSdkAutoCompactWindow(options.autoCompactWindow);
+  queryOptions.settingsDelivery = "initialize";
   queryOptions.settings = {
     ...existing,
     disableWorkflows: true,
@@ -2891,6 +2892,9 @@ export function extractSdkRunFailure(payload: unknown): string | null {
   }
 
   if (terminalFailureReason) {
+    if (terminalFailureReason === "five_hour_line_reached") {
+      return `当前 5 小时使用额度已达上限（terminal_reason: ${terminalFailureReason}）。`;
+    }
     return `Agent run failed (terminal_reason: ${terminalFailureReason}).`;
   }
 

@@ -7,7 +7,9 @@ import {
   AcpClient,
   AcpJsonRpcPeer,
   type AcpProcessLaunch,
+  agentSupportsAntigravityPerTurnFork,
   agentSupportsSessionFork,
+  buildAntigravityPerTurnForkMeta,
   ensurePiSessionsDir,
   killChildProcessTree,
   resolvePiAgentDir,
@@ -60,9 +62,14 @@ export async function forkNativeConversation(
   const boundaryUser = afterAssistant ? input.history.boundaryUser : input.history.target;
   if (!boundaryUser || boundaryUser.role !== "user") throw new Error("分叉缺少已验证的用户轮次边界。");
   if (input.coreKind === "acp") {
-    if (!afterAssistant || !input.history.isLatestAssistantTail) {
+    if (!afterAssistant) {
+      throw new Error("Antigravity ACP 仅支持从已完成的主回复创建原生分支。");
+    }
+    const acpForkMessageId = input.history.acpMessageIds?.[input.history.target.messageId]?.trim();
+    const needsPerTurnFork = !input.history.isLatestAssistantTail;
+    if (needsPerTurnFork && !acpForkMessageId) {
       throw new Error(
-        "Antigravity ACP 目前仅支持从最后一条已完成回复创建整会话分支（上游 session/fork 暂不支持任意历史消息截断）。",
+        "该历史回复缺少 Antigravity 原生消息 ID（需要 Antigravity CLI 1.5.28 或更高版本生成的消息），仅支持从最后一条已完成回复创建分支。",
       );
     }
     if (!input.antigravity) {
@@ -105,10 +112,16 @@ export async function forkNativeConversation(
       if (!agentSupportsSessionFork(init)) {
         throw new Error("当前安装的 Antigravity CLI 不支持 session/fork（需要 1.5.23 或更高版本）。");
       }
+      if (needsPerTurnFork && !agentSupportsAntigravityPerTurnFork(init)) {
+        throw new Error("当前安装的 Antigravity CLI 不支持按历史轮次分叉（需要 1.5.28 或更高版本）。");
+      }
       const forked = await client.forkSession({
         sessionId: input.sessionId,
         cwd: input.cwd,
         mcpServers: [],
+        ...(needsPerTurnFork && acpForkMessageId
+          ? { meta: buildAntigravityPerTurnForkMeta(acpForkMessageId) }
+          : {}),
       });
       if (!forked.sessionId || forked.sessionId === input.sessionId) {
         throw new Error("Antigravity 未返回独立的分支会话 ID。");

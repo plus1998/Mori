@@ -24,7 +24,7 @@ test("installed Claude Agent SDK exposes the streaming input control surface Eco
   const sdkRuntime = readSdkFile("sdk.mjs");
 
   expect(packageJson.name).toBe("@anthropic-ai/claude-agent-sdk");
-  expect(packageJson.version).toBe("0.3.339");
+  expect(packageJson.version).toBe("0.3.346");
   expect(typeof packageJson.claudeCodeVersion).toBe("string");
   expectContainsAll(sdkTypes, [
     "prompt: string | AsyncIterable<SDKUserMessage>",
@@ -63,6 +63,10 @@ test("installed Claude Agent SDK exposes the streaming input control surface Eco
     "result_index",
     "startup_failure_reason",
     "snapshot?: boolean;",
+    "settingsDelivery?: 'argv' | 'initialize';",
+    "settings_applied?: boolean;",
+    "'five_hour_line_reached'",
+    "context_window_size: number;",
   ]);
   // TS d.ts still types interrupt as no-arg; runtime accepts { cancelQueued: true } → wire cancel_queued.
   expectContainsAll(sdkRuntime, ["cancelQueued", "cancel_queued"]);

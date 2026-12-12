@@ -226,7 +226,7 @@ export class MoriAssistantRuntime {
     delete env.CODEX_ACCESS_TOKEN;
     const child = spawn(
       deps.executable,
-      ["app-server", "--stdio", "-c", 'cli_auth_credentials_store="ephemeral"'],
+      ["app-server", "--stdio"],
       { env, stdio: ["pipe", "pipe", "pipe"], cwd: deps.cwd },
     );
     this.child = child;

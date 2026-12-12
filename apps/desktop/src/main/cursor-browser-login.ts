@@ -40,6 +40,7 @@ export async function runCursorBrowserLogin(
       XDG_CONFIG_HOME: dir,
       CURSOR_API_KEY: undefined,
       CURSOR_AUTH_TOKEN: undefined,
+      GROK_BUILD_API_KEY: undefined,
       AGENT_CLI_CREDENTIAL_STORE: "file",
       NO_OPEN_BROWSER: "1",
     };

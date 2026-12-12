@@ -5791,7 +5791,13 @@ async function cursorCredentialRoute(credential: CursorCredential | undefined): 
   if (credential.kind === "apiKey") {
     return {
       ...route,
-      env: { ...route.env, CURSOR_API_KEY: credential.value, CURSOR_AUTH_TOKEN: undefined, AGENT_CLI_CREDENTIAL_STORE: "memory" },
+      env: {
+        ...route.env,
+        CURSOR_API_KEY: credential.value,
+        CURSOR_AUTH_TOKEN: undefined,
+        GROK_BUILD_API_KEY: undefined,
+        AGENT_CLI_CREDENTIAL_STORE: "memory",
+      },
     };
   }
   return {
@@ -5800,6 +5806,7 @@ async function cursorCredentialRoute(credential: CursorCredential | undefined): 
       ...route.env,
       CURSOR_API_KEY: undefined,
       CURSOR_AUTH_TOKEN: await cursorOAuthCredentials.accessToken(credential.accountId),
+      GROK_BUILD_API_KEY: undefined,
       AGENT_CLI_CREDENTIAL_STORE: "memory",
     },
   };

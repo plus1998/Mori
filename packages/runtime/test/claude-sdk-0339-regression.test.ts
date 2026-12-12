@@ -98,3 +98,14 @@ test("formats Claude Agent SDK 0.3.334+ startup_failure_reason enums with action
     }),
   ).toContain("无法恢复指定的 Claude 会话");
 });
+
+test("formats Claude Agent SDK 0.3.346 five_hour_line_reached terminal_reason", () => {
+  expect(
+    extractSdkRunFailure({
+      type: "result",
+      subtype: "success",
+      is_error: false,
+      terminal_reason: "five_hour_line_reached",
+    }),
+  ).toContain("five_hour_line_reached");
+});

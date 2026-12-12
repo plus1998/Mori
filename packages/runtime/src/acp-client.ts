@@ -67,6 +67,45 @@ export function agentSupportsSessionFork(initializeResult: {
   return isRecord(caps) && isRecord(caps.fork);
 }
 
+/**
+ * Antigravity CLI 1.5.28+ honors `_meta.jetbrains.air.fork.messageId` in `session/fork`.
+ * Older CLIs (1.5.23–1.5.27) ignore `_meta` and silently fork the entire session tail,
+ * so mid-history forks MUST check version >= 1.5.28 before calling `session/fork`.
+ */
+export function agentSupportsAntigravityPerTurnFork(initializeResult: {
+  agentCapabilities?: { sessionCapabilities?: unknown };
+  agentInfo?: { version?: unknown };
+}): boolean {
+  if (!agentSupportsSessionFork(initializeResult)) return false;
+  const raw = typeof initializeResult.agentInfo?.version === "string" ? initializeResult.agentInfo.version.trim() : "";
+  const match = /^v?(\d+)\.(\d+)\.(\d+)/.exec(raw);
+  if (!match) return false;
+  const [major, minor, patch] = [Number(match[1]), Number(match[2]), Number(match[3])];
+  if (major !== 1) return major > 1;
+  if (minor !== 5) return minor > 5;
+  return patch >= 28;
+}
+
+/**
+ * Wire `_meta` payload for Antigravity 1.5.28+ per-turn `session/fork`.
+ * Verified against `agy 1.5.29`: nested `{ jetbrains: { air: { fork: { messageId } } } }`.
+ */
+export function buildAntigravityPerTurnForkMeta(messageId: string): Record<string, unknown> {
+  const trimmed = messageId.trim();
+  if (!trimmed) {
+    throw new Error("Antigravity per-turn session/fork requires a non-empty messageId.");
+  }
+  return {
+    jetbrains: {
+      air: {
+        fork: {
+          messageId: trimmed,
+        },
+      },
+    },
+  };
+}
+
 /** True when `initialize` advertised Antigravity `_meta.antigravity.autoReview`. */
 export function agentSupportsAutoReview(initializeResult: {
   agentCapabilities?: Record<string, unknown>;

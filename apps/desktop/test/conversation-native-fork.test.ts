@@ -517,7 +517,11 @@ test("real Pi assistant fork continues with that answer and excludes later turns
   }
 }, 30_000);
 
-function agyTailHistory(options?: { isLatestAssistantTail?: boolean; targetRole?: "assistant" | "user" }): ConversationForkHistory {
+function agyTailHistory(options?: {
+  isLatestAssistantTail?: boolean;
+  targetRole?: "assistant" | "user";
+  acpMessageIds?: Record<string, string>;
+}): ConversationForkHistory {
   const user1 = {
     conversationId: "source-agy",
     messageId: "u1",
@@ -551,6 +555,7 @@ function agyTailHistory(options?: { isLatestAssistantTail?: boolean; targetRole?
     target: targetRole === "assistant" ? assistant1 : user1,
     ...(targetRole === "assistant" ? { boundaryUser: user1 } : {}),
     isLatestAssistantTail: options?.isLatestAssistantTail ?? targetRole === "assistant",
+    ...(options?.acpMessageIds ? { acpMessageIds: options.acpMessageIds } : {}),
     messages: targetRole === "assistant" ? [user1, assistant1] : [],
     runs: [],
     runPayloads: {},
@@ -561,20 +566,32 @@ function agyTailHistory(options?: { isLatestAssistantTail?: boolean; targetRole?
   };
 }
 
-async function writeFakeAgyAcpScript(dir: string, options: { supportsFork: boolean; forkedSessionId?: string }): Promise<string> {
+async function writeFakeAgyAcpScript(
+  dir: string,
+  options: {
+    supportsFork: boolean;
+    agentVersion?: string;
+    forkedSessionId?: string;
+    capturedForkFile?: string;
+  },
+): Promise<string> {
   const scriptPath = path.join(dir, `fake-agy-${randomUUID()}.mjs`);
   const script = [
+    'import fs from "node:fs";',
     'import readline from "node:readline";',
     "const rl = readline.createInterface({ input: process.stdin });",
     "rl.on('line', (line) => {",
     "  if (!line.trim()) return;",
     "  const msg = JSON.parse(line);",
     "  if (msg.method === 'initialize') {",
-    `    const result = { protocolVersion: 1, agentCapabilities: { loadSession: true, sessionCapabilities: { list: {}, ${options.supportsFork ? "fork: {}, " : ""}close: {} } } };`,
+    `    const result = { protocolVersion: 1, agentInfo: { name: 'Antigravity ACP Server', version: ${JSON.stringify(options.agentVersion ?? "1.5.29")} }, agentCapabilities: { loadSession: true, sessionCapabilities: { list: {}, ${options.supportsFork ? "fork: {}, " : ""}close: {} } } };`,
     "    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result }) + '\\n');",
     "  } else if (msg.method === 'session/list') {",
     "    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { sessions: [] } }) + '\\n');",
     "  } else if (msg.method === 'session/fork') {",
+    ...(options.capturedForkFile
+      ? [`    fs.writeFileSync(${JSON.stringify(options.capturedForkFile)}, JSON.stringify(msg.params));`]
+      : []),
     `    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { sessionId: ${JSON.stringify(options.forkedSessionId ?? "agy-fork-session-2")} } }) + '\\n');`,
     "  } else {",
     "    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'Method not found' } }) + '\\n');",
@@ -664,7 +681,83 @@ test("Antigravity ACP fork fails explicitly when CLI does not advertise sessionC
   ).rejects.toThrow("1.5.23");
 });
 
-test("Antigravity ACP fork rejects non-tail assistant and user messages explicitly", async () => {
+test("Antigravity ACP 1.5.28+ per-turn fork sends _meta.jetbrains.air.fork.messageId and rejects older CLIs", async () => {
+  const capturedPath = path.join(cwd, `captured-agy-fork-${randomUUID()}.json`);
+  const scriptPath = await writeFakeAgyAcpScript(cwd, {
+    supportsFork: true,
+    agentVersion: "1.5.29",
+    forkedSessionId: "agy-per-turn-fork-1",
+    capturedForkFile: capturedPath,
+  });
+  const result = await forkNativeConversation({
+    history: agyTailHistory({
+      isLatestAssistantTail: false,
+      acpMessageIds: { a1: "step-1" },
+    }),
+    childThreadId: "child-agy-mid-1",
+    coreKind: "acp",
+    sessionId: "agy-source-uuid-mid",
+    cwd,
+    ecoDataDir: cwd,
+    recoveryTitle: "eco-fork:child-agy-mid-1",
+    antigravity: {
+      accountId: "agy_11111111-1111-1111-1111-111111111111",
+      loginGeneration: "gen-1",
+      prepareRuntime: async () => ({
+        executable: process.execPath,
+        args: [scriptPath],
+        env: { ...process.env },
+        verifyStorage: async () => {},
+      }),
+    },
+    onCreated: () => {},
+  });
+  expect(result.externalSessionId).toBe("agy-per-turn-fork-1");
+  const captured = JSON.parse(await fs.readFile(capturedPath, "utf8")) as Record<string, unknown>;
+  expect(captured._meta).toEqual({
+    jetbrains: {
+      air: {
+        fork: {
+          messageId: "step-1",
+        },
+      },
+    },
+  });
+
+  // Older 1.5.26 CLI ignores _meta and would silently fork the tail — must fail explicitly!
+  const oldScriptPath = await writeFakeAgyAcpScript(cwd, {
+    supportsFork: true,
+    agentVersion: "1.5.26",
+  });
+  await expect(
+    forkNativeConversation({
+      history: agyTailHistory({
+        isLatestAssistantTail: false,
+        acpMessageIds: { a1: "step-1" },
+      }),
+      childThreadId: "child-agy-mid-old",
+      coreKind: "acp",
+      sessionId: "agy-source-uuid-mid-old",
+      cwd,
+      ecoDataDir: cwd,
+      recoveryTitle: "eco-fork:child-agy-mid-old",
+      antigravity: {
+        accountId: "agy_11111111-1111-1111-1111-111111111111",
+        prepareRuntime: async () => ({
+          executable: process.execPath,
+          args: [oldScriptPath],
+          env: { ...process.env },
+          verifyStorage: async () => {},
+        }),
+      },
+      onCreated: () => {
+        throw new Error("must not create");
+      },
+    }),
+  ).rejects.toThrow("1.5.28");
+});
+
+test("Antigravity ACP fork rejects non-tail assistant without native messageId and user messages explicitly", async () => {
   const dummyLauncher = {
     accountId: "agy_11111111-1111-1111-1111-111111111111",
     prepareRuntime: async () => {
@@ -685,7 +778,7 @@ test("Antigravity ACP fork rejects non-tail assistant and user messages explicit
         throw new Error("must not create");
       },
     }),
-  ).rejects.toThrow("最后一条已完成回复");
+  ).rejects.toThrow("1.5.28");
 
   await expect(
     forkNativeConversation({
@@ -701,5 +794,5 @@ test("Antigravity ACP fork rejects non-tail assistant and user messages explicit
         throw new Error("must not create");
       },
     }),
-  ).rejects.toThrow("最后一条已完成回复");
+  ).rejects.toThrow("已完成的主回复");
 });

@@ -86,10 +86,16 @@ export class ConversationForkCommands {
         request.activityLineId,
         store.listConversationRuntimeSources(source.id, { historyOrder: true }),
       );
-      if (source.coreKind === "acp" && !history.isLatestAssistantTail) {
-        throw new Error(
-          "Antigravity ACP 目前仅支持从最后一条已完成回复创建整会话分支（上游 session/fork 暂不支持任意历史消息截断）。",
-        );
+      if (source.coreKind === "acp") {
+        if (history.target.role !== "assistant") {
+          throw new Error("Antigravity ACP 仅支持从已完成的主回复创建原生分支。");
+        }
+        const acpForkMessageId = history.acpMessageIds?.[history.target.messageId]?.trim();
+        if (!history.isLatestAssistantTail && !acpForkMessageId) {
+          throw new Error(
+            "该历史回复缺少 Antigravity 原生消息 ID（需要 Antigravity CLI 1.5.28 或更高版本生成的消息），仅支持从最后一条已完成回复创建分支。",
+          );
+        }
       }
       if (this.deps.prepareHistory) await this.deps.prepareHistory(thread, history);
       if (v2.head(source.id).lastSeq !== history.sourceHeadSeq)
