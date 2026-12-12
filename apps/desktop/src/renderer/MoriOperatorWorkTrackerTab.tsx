@@ -1,3 +1,4 @@
+import { moriOperatorUiText } from "./mori-ui-copy";
 import {
   BellRing,
   Check,
@@ -572,13 +573,16 @@ export function MoriOperatorWorkTrackerTab({
         <div className="mori-mem-title-group">
           <div className="mori-mem-title-row">
             <ListChecks size={15} />
-            <span>{isPersonal ? "个人跟进清单" : "工作跟进清单"}</span>
+            <span>{moriOperatorUiText(isPersonal ? "个人跟进清单" : "工作跟进清单")}</span>
             <span className="mori-mem-count">
-              · 进行中 {counts.open} 项{counts.due > 0 ? ` · 到期 ${counts.due} 项` : ""}
+              {moriOperatorUiText("· 进行中")} {counts.open} {moriOperatorUiText("项")}
+              {counts.due > 0 && (
+                <>{moriOperatorUiText("· 到期")} {counts.due} {moriOperatorUiText("项")}</>
+              )}
             </span>
           </div>
           <span className="mori-mem-desc">
-            独立于项目待办与长期记忆，记录大目标、在做什么、跟进记录、当前状态、等谁处理与下一步；到点自动巡检并主动跟进。
+            {moriOperatorUiText("独立于项目待办与长期记忆，记录大目标、在做什么、跟进记录、当前状态、等谁处理与下一步；到点自动巡检并主动跟进。")}
           </span>
         </div>
         <div className="mori-mem-header-actions">
@@ -597,7 +601,7 @@ export function MoriOperatorWorkTrackerTab({
             onClick={() => openCreateEditor("goal")}
           >
             <Target size={13} />
-            <span>新建大目标</span>
+            <span>{moriOperatorUiText("新建大目标")}</span>
           </SettingsButton>
           <SettingsButton
             type="button"
@@ -605,7 +609,7 @@ export function MoriOperatorWorkTrackerTab({
             onClick={() => openCreateEditor("item")}
           >
             <Plus size={14} />
-            <span>新建事项</span>
+            <span>{moriOperatorUiText("新建事项")}</span>
           </SettingsButton>
         </div>
       </div>
@@ -630,7 +634,7 @@ export function MoriOperatorWorkTrackerTab({
             </strong>
             <SettingsButton variant="ghost" type="button" onClick={closeEditor}>
               <X size={13} />
-              <span>收起</span>
+              <span>{moriOperatorUiText("收起")}</span>
             </SettingsButton>
           </div>
 
@@ -650,7 +654,7 @@ export function MoriOperatorWorkTrackerTab({
 
           <div className="mori-mem-editor-fields">
             <div className="mori-mem-field">
-              <span className="mori-mem-field-label">类型</span>
+              <span className="mori-mem-field-label">{moriOperatorUiText("类型")}</span>
               <SettingsSelect
                 value={kind}
                 onChange={(e) => {
@@ -669,9 +673,9 @@ export function MoriOperatorWorkTrackerTab({
 
             {kind === "item" ? (
               <div className="mori-mem-field">
-                <span className="mori-mem-field-label">所属大目标（可选）</span>
+                <span className="mori-mem-field-label">{moriOperatorUiText("所属大目标（可选）")}</span>
                 <SettingsSelect value={parentId} onChange={(e) => setParentId(e.target.value)}>
-                  <option value="">不归属大目标</option>
+                  <option value="">{moriOperatorUiText("不归属大目标")}</option>
                   {goals
                     .filter((g) => g.id !== editingItem?.id)
                     .map((g) => (
@@ -684,7 +688,7 @@ export function MoriOperatorWorkTrackerTab({
             ) : null}
 
             <div className="mori-mem-field">
-              <span className="mori-mem-field-label">当前状态</span>
+              <span className="mori-mem-field-label">{moriOperatorUiText("当前状态")}</span>
               <SettingsSelect
                 value={status}
                 onChange={(e) => setStatus(e.target.value as WorkItemStatus)}
@@ -698,7 +702,7 @@ export function MoriOperatorWorkTrackerTab({
             </div>
 
             <div className="mori-mem-field">
-              <span className="mori-mem-field-label">优先级</span>
+              <span className="mori-mem-field-label">{moriOperatorUiText("优先级")}</span>
               <SettingsSelect
                 value={priority}
                 onChange={(e) => setPriority(e.target.value as WorkItemPriority)}
@@ -713,18 +717,18 @@ export function MoriOperatorWorkTrackerTab({
           </div>
 
           <div className="mori-mem-field">
-            <span className="mori-mem-field-label">目标背景 / 完成标准</span>
+            <span className="mori-mem-field-label">{moriOperatorUiText("目标背景 / 完成标准")}</span>
             <SettingsTextarea
               rows={2}
               value={objective}
-              placeholder="做到什么程度算结束？助理在巡检核查时会以此为准。"
+              placeholder={moriOperatorUiText("做到什么程度算结束？助理在巡检核查时会以此为准。")}
               onChange={(e) => setObjective(e.target.value)}
             />
           </div>
 
           <div className="mori-mem-editor-fields">
             <div className="mori-mem-field">
-              <span className="mori-mem-field-label">等谁处理（类型）</span>
+              <span className="mori-mem-field-label">{moriOperatorUiText("等谁处理（类型）")}</span>
               <SettingsSelect
                 value={waitingOnType}
                 onChange={(e) => {
@@ -743,7 +747,7 @@ export function MoriOperatorWorkTrackerTab({
 
             {waitingOnType === "person" && snapshot.members.length > 0 ? (
               <div className="mori-mem-field">
-                <span className="mori-mem-field-label">关联成员（可选）</span>
+                <span className="mori-mem-field-label">{moriOperatorUiText("关联成员（可选）")}</span>
                 <SettingsSelect
                   value={waitingOnPrincipalId}
                   onChange={(e) => {
@@ -754,7 +758,7 @@ export function MoriOperatorWorkTrackerTab({
                     }
                   }}
                 >
-                  <option value="">不绑定通讯录成员</option>
+                  <option value="">{moriOperatorUiText("不绑定通讯录成员")}</option>
                   {snapshot.members.map((m) => (
                     <option key={m.id} value={m.id}>
                       {memberNameMap.get(m.id) ?? m.displayName} ({m.role})
@@ -765,27 +769,27 @@ export function MoriOperatorWorkTrackerTab({
             ) : null}
 
             <div className="mori-mem-field">
-              <span className="mori-mem-field-label">等待对象说明</span>
+              <span className="mori-mem-field-label">{moriOperatorUiText("等待对象说明")}</span>
               <SettingsInput
                 value={waitingOnLabel}
-                placeholder="例如：张三 / 苹果审核 / 运维同事"
+                placeholder={moriOperatorUiText("例如：张三 / 苹果审核 / 运维同事")}
                 onChange={(e) => setWaitingOnLabel(e.target.value)}
               />
             </div>
           </div>
 
           <div className="mori-mem-field">
-            <span className="mori-mem-field-label">下一步是什么</span>
+            <span className="mori-mem-field-label">{moriOperatorUiText("下一步是什么")}</span>
             <SettingsInput
               value={nextAction}
-              placeholder="例如：明天上午若未收到原型，在产品群确认排期并同步给我"
+              placeholder={moriOperatorUiText("例如：明天上午若未收到原型，在产品群确认排期并同步给我")}
               onChange={(e) => setNextAction(e.target.value)}
             />
           </div>
 
           <div className="mori-mem-editor-fields">
             <div className="mori-mem-field">
-              <span className="mori-mem-field-label">下次主动跟进时间</span>
+              <span className="mori-mem-field-label">{moriOperatorUiText("下次主动跟进时间")}</span>
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
                 <SettingsInput
                   type="datetime-local"
@@ -798,21 +802,21 @@ export function MoriOperatorWorkTrackerTab({
                   variant="ghost"
                   onClick={() => setNextFollowUpLocal(presetFollowUpLocal("2h"))}
                 >
-                  +2小时
+                  {moriOperatorUiText("+2小时")}
                 </SettingsButton>
                 <SettingsButton
                   type="button"
                   variant="ghost"
                   onClick={() => setNextFollowUpLocal(presetFollowUpLocal("tomorrow_morning"))}
                 >
-                  明早9:30
+                  {moriOperatorUiText("明早9:30")}
                 </SettingsButton>
                 <SettingsButton
                   type="button"
                   variant="ghost"
                   onClick={() => setNextFollowUpLocal(presetFollowUpLocal("3d"))}
                 >
-                  3天后
+                  {moriOperatorUiText("3天后")}
                 </SettingsButton>
                 {nextFollowUpLocal ? (
                   <SettingsButton
@@ -820,14 +824,14 @@ export function MoriOperatorWorkTrackerTab({
                     variant="ghost"
                     onClick={() => setNextFollowUpLocal("")}
                   >
-                    清空
+                    {moriOperatorUiText("清空")}
                   </SettingsButton>
                 ) : null}
               </div>
             </div>
 
             <div className="mori-mem-field">
-              <span className="mori-mem-field-label">最终截止时间（可选）</span>
+              <span className="mori-mem-field-label">{moriOperatorUiText("最终截止时间（可选）")}</span>
               <SettingsInput
                 type="datetime-local"
                 value={deadlineLocal}
@@ -838,7 +842,7 @@ export function MoriOperatorWorkTrackerTab({
 
           <div className="mori-mem-editor-fields">
             <div className="mori-mem-field">
-              <span className="mori-mem-field-label">到期主动跟进策略</span>
+              <span className="mori-mem-field-label">{moriOperatorUiText("到期主动跟进策略")}</span>
               <SettingsSelect
                 value={followUpPolicy}
                 onChange={(e) => setFollowUpPolicy(e.target.value as WorkItemFollowUpPolicy)}
@@ -853,7 +857,7 @@ export function MoriOperatorWorkTrackerTab({
 
             {followUpPolicy === "auto_nudge" ? (
               <div className="mori-mem-field">
-                <span className="mori-mem-field-label">自动催办次数上限</span>
+                <span className="mori-mem-field-label">{moriOperatorUiText("自动催办次数上限")}</span>
                 <SettingsInput
                   type="number"
                   min={0}
@@ -867,10 +871,10 @@ export function MoriOperatorWorkTrackerTab({
 
           {!editingItem ? (
             <div className="mori-mem-field">
-              <span className="mori-mem-field-label">初始跟进记录（可选）</span>
+              <span className="mori-mem-field-label">{moriOperatorUiText("初始跟进记录（可选）")}</span>
               <SettingsInput
                 value={initialNote}
-                placeholder="例如：今天下午已经在群里同步过初版需求"
+                placeholder={moriOperatorUiText("例如：今天下午已经在群里同步过初版需求")}
                 onChange={(e) => setInitialNote(e.target.value)}
               />
             </div>
@@ -878,7 +882,7 @@ export function MoriOperatorWorkTrackerTab({
 
           <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
             <SettingsButton type="button" variant="ghost" onClick={closeEditor}>
-              取消
+              {moriOperatorUiText("取消")}
             </SettingsButton>
             <SettingsButton
               type="button"
@@ -925,7 +929,7 @@ export function MoriOperatorWorkTrackerTab({
         <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 220, flex: "0 1 260px" }}>
           <Search size={13} style={{ opacity: 0.6 }} />
           <SettingsInput
-            placeholder="搜索编号、标题、等待对象、下一步…"
+            placeholder={moriOperatorUiText("搜索编号、标题、等待对象、下一步…")}
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
           />
@@ -996,7 +1000,7 @@ export function MoriOperatorWorkTrackerTab({
                           className="mori-mem-pill"
                           style={{ color: "#0f766e", background: "rgba(20, 184, 166, 0.16)" }}
                         >
-                          大目标
+                          {moriOperatorUiText("大目标")}
                         </span>
                       ) : null}
                       <span
@@ -1018,12 +1022,12 @@ export function MoriOperatorWorkTrackerTab({
                           className="mori-mem-pill"
                           style={{ color: "#b91c1c", background: "rgba(239, 68, 68, 0.18)", fontWeight: 600 }}
                         >
-                          已到期需跟进
+                          {moriOperatorUiText("已到期需跟进")}
                         </span>
                       ) : null}
                       {parentGoal ? (
                         <span className="mori-mem-pill" title={parentGoal.title}>
-                          目标：{parentGoal.code} {parentGoal.title.slice(0, 18)}
+                          {moriOperatorUiText("目标：")}{parentGoal.code} {parentGoal.title.slice(0, 18)}
                           {parentGoal.title.length > 18 ? "…" : ""}
                         </span>
                       ) : null}
@@ -1038,11 +1042,11 @@ export function MoriOperatorWorkTrackerTab({
                           type="button"
                           variant="ghost"
                           disabled={busy}
-                          title="立即让助理跟进这项"
+                          title={moriOperatorUiText("立即让助理跟进这项")}
                           onClick={() => void handleTriggerFollowUp(item.id)}
                         >
                           {busy ? <LoaderCircle size={12} className="spinning" /> : <Play size={12} />}
-                          <span>跟进</span>
+                          <span>{moriOperatorUiText("跟进")}</span>
                         </SettingsButton>
                       ) : null}
                       <SettingsButton
@@ -1058,7 +1062,7 @@ export function MoriOperatorWorkTrackerTab({
                         type="button"
                         variant="ghost"
                         disabled={busy}
-                        title="编辑"
+                        title={moriOperatorUiText("编辑")}
                         onClick={() => openEditEditor(item)}
                       >
                         <Pencil size={12} />
@@ -1067,7 +1071,7 @@ export function MoriOperatorWorkTrackerTab({
                         type="button"
                         variant="ghost"
                         disabled={busy}
-                        title="删除"
+                        title={moriOperatorUiText("删除")}
                         onClick={() => void handleDelete(item)}
                       >
                         <Trash2 size={12} />
@@ -1081,7 +1085,7 @@ export function MoriOperatorWorkTrackerTab({
 
                   {item.objective ? (
                     <div style={{ fontSize: 12, opacity: 0.78, lineHeight: 1.45 }}>
-                      目标：{item.objective}
+                      {moriOperatorUiText("目标：")}{item.objective}
                     </div>
                   ) : null}
 
@@ -1089,7 +1093,7 @@ export function MoriOperatorWorkTrackerTab({
                     {waitingText ? (
                       <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
                         <User size={12} />
-                        <span>等：{waitingText}</span>
+                        <span>{moriOperatorUiText("等：")}{waitingText}</span>
                       </span>
                     ) : null}
                     {item.nextFollowUpAt ? (
@@ -1103,13 +1107,13 @@ export function MoriOperatorWorkTrackerTab({
                         }}
                       >
                         <Clock size={12} />
-                        <span>下次跟进：{formatShortTime(item.nextFollowUpAt)}</span>
+                        <span>{moriOperatorUiText("下次跟进：")}{formatShortTime(item.nextFollowUpAt)}</span>
                       </span>
                     ) : null}
                     {item.deadlineAt ? (
                       <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
                         <Flag size={12} />
-                        <span>截止：{formatShortTime(item.deadlineAt)}</span>
+                        <span>{moriOperatorUiText("截止：")}{formatShortTime(item.deadlineAt)}</span>
                       </span>
                     ) : null}
                     <span className="mori-mem-pill">
@@ -1121,7 +1125,7 @@ export function MoriOperatorWorkTrackerTab({
 
                   {item.nextAction ? (
                     <div style={{ fontSize: 12.5, lineHeight: 1.45 }}>
-                      <strong style={{ opacity: 0.75, fontWeight: 600 }}>下一步：</strong>
+                      <strong style={{ opacity: 0.75, fontWeight: 600 }}>{moriOperatorUiText("下一步：")}</strong>
                       <span>{item.nextAction}</span>
                     </div>
                   ) : null}
@@ -1135,7 +1139,7 @@ export function MoriOperatorWorkTrackerTab({
                         paddingTop: 6,
                       }}
                     >
-                      最近记录（共 {item.logCount} 条 · {formatShortTime(item.latestLogAt)}）：
+                      {moriOperatorUiText("最近记录（共")} {item.logCount} {moriOperatorUiText("条 ·")} {formatShortTime(item.latestLogAt)}）：
                       {item.latestLogSummary}
                     </div>
                   ) : null}
@@ -1161,38 +1165,38 @@ export function MoriOperatorWorkTrackerTab({
                 }}
               >
                 <X size={13} />
-                <span>关闭</span>
+                <span>{moriOperatorUiText("关闭")}</span>
               </SettingsButton>
             </div>
 
             {detailLoading && !detail ? (
               <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, opacity: 0.75 }}>
                 <LoaderCircle size={13} className="spinning" />
-                <span>正在读取跟进时间线…</span>
+                <span>{moriOperatorUiText("正在读取跟进时间线…")}</span>
               </div>
             ) : detail ? (
               <>
                 <div style={{ fontSize: 13.5, fontWeight: 600 }}>{detail.item.title}</div>
                 {detail.item.executions?.map(run => (
                   <div key={run.key} style={{ fontSize: 12, overflowWrap: "anywhere" }}>
-                    <div>{run.dispatchJobId ? "飞书派发" : "项目 Agent"} · {EXECUTION_LABELS[run.status]} · {run.branch || run.projectPath}</div>
+                    <div>{moriOperatorUiText(run.dispatchJobId ? "飞书派发" : "项目 Agent")} · {moriOperatorUiText(EXECUTION_LABELS[run.status])} · {run.branch || run.projectPath}</div>
                     {run.worktreePath && <div>{run.worktreePath}</div>}
                     {run.threadId && <SettingsButton type="button" variant="ghost"
                       onClick={() => void desktopApi().moriAssistantOpenTask(run.threadId!).catch(err => setError(String(err)))}>
-                      打开工作会话
+                      {moriOperatorUiText("打开工作会话")}
                     </SettingsButton>}
                     {run.sourceThreadId && onSource && <SettingsButton type="button" variant="ghost"
-                      onClick={() => onSource(run.sourceThreadId!)}>来源对话</SettingsButton>}
+                      onClick={() => onSource(run.sourceThreadId!)}>{moriOperatorUiText("来源对话")}</SettingsButton>}
                   </div>
                 ))}
                 {detail.parent ? (
                   <div style={{ fontSize: 12, opacity: 0.8 }}>
-                    所属大目标：<strong>{detail.parent.code}</strong> {detail.parent.title}
+                    {moriOperatorUiText("所属大目标：")}<strong>{detail.parent.code}</strong> {detail.parent.title}
                   </div>
                 ) : null}
                 {detail.item.objective ? (
                   <div style={{ fontSize: 12, opacity: 0.82, lineHeight: 1.5 }}>
-                    完成标准：{detail.item.objective}
+                    {moriOperatorUiText("完成标准：")}{detail.item.objective}
                   </div>
                 ) : null}
 
@@ -1209,11 +1213,11 @@ export function MoriOperatorWorkTrackerTab({
                     }}
                   >
                     <div style={{ fontSize: 12, fontWeight: 600 }}>
-                      关联子事项（
-                      {detail.children.filter((c) => c.status === "done").length}/{detail.children.length} 已完成）
+                      {moriOperatorUiText("关联子事项（")}
+                      {detail.children.filter((c) => c.status === "done").length}/{detail.children.length} {moriOperatorUiText("已完成）")}
                     </div>
                     {detail.children.length === 0 ? (
-                      <span style={{ fontSize: 12, opacity: 0.7 }}>暂无归属此目标的具体事项。</span>
+                      <span style={{ fontSize: 12, opacity: 0.7 }}>{moriOperatorUiText("暂无归属此目标的具体事项。")}</span>
                     ) : (
                       detail.children.map((child) => (
                         <button
@@ -1265,11 +1269,11 @@ export function MoriOperatorWorkTrackerTab({
                 >
                   <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, fontWeight: 600 }}>
                     <MessageSquarePlus size={13} />
-                    <span>追加跟进记录</span>
+                    <span>{moriOperatorUiText("追加跟进记录")}</span>
                   </div>
                   <SettingsTextarea
                     rows={2}
-                    placeholder="记一条最新进展、回复内容或决策结果…"
+                    placeholder={moriOperatorUiText("记一条最新进展、回复内容或决策结果…")}
                     value={logSummary}
                     onChange={(e) => setLogSummary(e.target.value)}
                   />
@@ -1288,16 +1292,16 @@ export function MoriOperatorWorkTrackerTab({
                       value={logStatus}
                       onChange={(e) => setLogStatus(e.target.value as WorkItemStatus | "")}
                     >
-                      <option value="">保持当前状态（{STATUS_META[detail.item.status].label}）</option>
+                      <option value="">{moriOperatorUiText("保持当前状态（")}{STATUS_META[detail.item.status].label}）</option>
                       {WORK_ITEM_STATUSES.map((s) => (
                         <option key={s} value={s}>
-                          改状态 → {STATUS_META[s].label}
+                          {moriOperatorUiText("改状态 →")} {STATUS_META[s].label}
                         </option>
                       ))}
                     </SettingsSelect>
                   </div>
                   <SettingsInput
-                    placeholder="可选：顺手更新下一步动作"
+                    placeholder={moriOperatorUiText("可选：顺手更新下一步动作")}
                     value={logNextAction}
                     onChange={(e) => setLogNextAction(e.target.value)}
                   />
@@ -1307,7 +1311,7 @@ export function MoriOperatorWorkTrackerTab({
                       value={logNextFollowUpLocal}
                       onChange={(e) => setLogNextFollowUpLocal(e.target.value)}
                       style={{ flex: "1 1 160px" }}
-                      title="可选：顺手更新下次跟进时间"
+                      title={moriOperatorUiText("可选：顺手更新下次跟进时间")}
                     />
                     <SettingsButton
                       type="button"
@@ -1316,7 +1320,7 @@ export function MoriOperatorWorkTrackerTab({
                       onClick={() => void handleAppendLog()}
                     >
                       {logging ? <LoaderCircle size={12} className="spinning" /> : <Check size={12} />}
-                      <span>写入记录</span>
+                      <span>{moriOperatorUiText("写入记录")}</span>
                     </SettingsButton>
                   </div>
                 </div>
@@ -1324,10 +1328,10 @@ export function MoriOperatorWorkTrackerTab({
                 {/* Timeline */}
                 <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                   <div style={{ fontSize: 12, fontWeight: 600, opacity: 0.85 }}>
-                    跟进记录时间线（{detail.logs.length}）
+                    {moriOperatorUiText("跟进记录时间线（")}{detail.logs.length}）
                   </div>
                   {detail.logs.length === 0 ? (
-                    <span style={{ fontSize: 12, opacity: 0.7 }}>还没有跟进记录。</span>
+                    <span style={{ fontSize: 12, opacity: 0.7 }}>{moriOperatorUiText("还没有跟进记录。")}</span>
                   ) : (
                     <div
                       style={{

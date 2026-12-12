@@ -1,3 +1,4 @@
+import { moriOperatorUiText } from "./mori-ui-copy";
 import type { CoreKind } from "@eco/runtime/core-runtime";
 import { LoaderCircle, Plus, Save } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -209,7 +210,7 @@ export function MoriOperatorProjectsTab({
       >
         <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-            <strong style={{ fontSize: 13 }}>已接入项目（{snapshot.projects.length}）</strong>
+            <strong style={{ fontSize: 13 }}>{moriOperatorUiText("已接入项目（")}{snapshot.projects.length}）</strong>
             <SettingsButton
               disabled={savingProject}
               aria-expanded={projectCandidates !== null}
@@ -219,7 +220,7 @@ export function MoriOperatorProjectsTab({
                 "取消"
               ) : (
                 <>
-                  <Plus size={14} /> 添加项目
+                  <Plus size={14} /> {moriOperatorUiText("添加项目")}
                 </>
               )}
             </SettingsButton>
@@ -228,12 +229,12 @@ export function MoriOperatorProjectsTab({
             projectCandidates.length > 0 ? (
               <div style={{ display: "grid", gap: 6 }}>
                 <SettingsSelect
-                  aria-label="选择要接入的本地项目"
+                  aria-label={moriOperatorUiText("选择要接入的本地项目")}
                   disabled={savingProject}
                   value={projectToAdd}
                   onChange={(event) => setProjectToAdd(event.target.value)}
                 >
-                  <option value="">选择要接入的本地项目</option>
+                  <option value="">{moriOperatorUiText("选择要接入的本地项目")}</option>
                   {projectCandidates.map((project) => (
                     <option key={project.projectPath} value={project.projectPath}>
                       {project.displayName} ({project.projectPath})
@@ -248,18 +249,18 @@ export function MoriOperatorProjectsTab({
                     if (project) void setProjectEnabled(project, true);
                   }}
                 >
-                  确认接入
+                  {moriOperatorUiText("确认接入")}
                 </SettingsButton>
               </div>
             ) : (
               <p className="mori-muted" style={{ fontSize: 12 }}>
-                当前没有可添加的本地项目。
+                {moriOperatorUiText("当前没有可添加的本地项目。")}
               </p>
             )
           ) : null}
           {snapshot.projects.length === 0 && !projectCandidates ? (
             <p className="mori-muted" style={{ fontSize: 12 }}>
-              暂无已接入项目。点击「添加项目」选择当前助理可以路由到的代码项目。
+              {moriOperatorUiText("暂无已接入项目。点击「添加项目」选择当前助理可以路由到的代码项目。")}
             </p>
           ) : null}
           {snapshot.projects.map((proj) => {
@@ -295,7 +296,7 @@ export function MoriOperatorProjectsTab({
                 >
                   <strong style={{ fontSize: 13 }}>{proj.displayName}</strong>
                   <small className="mori-muted">
-                    会话 {proj.threadCount}
+                    {moriOperatorUiText("会话")} {proj.threadCount}
                     {proj.runningThreadCount ? ` · 运行中 ${proj.runningThreadCount}` : ""}
                   </small>
                 </div>
@@ -327,7 +328,7 @@ export function MoriOperatorProjectsTab({
         >
           {!projectDraft || !selectedProject ? (
             <p className="mori-muted" style={{ fontSize: 13 }}>
-              选择已接入的项目，编辑项目描述和路由配置。
+              {moriOperatorUiText("选择已接入的项目，编辑项目描述和路由配置。")}
             </p>
           ) : (
             (() => {
@@ -347,7 +348,7 @@ export function MoriOperatorProjectsTab({
               return (
                 <>
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                    <strong style={{ fontSize: 14 }}>编辑项目档案</strong>
+                    <strong style={{ fontSize: 14 }}>{moriOperatorUiText("编辑项目档案")}</strong>
                     <SettingsButton
                       variant="primary"
                       type="button"
@@ -355,7 +356,7 @@ export function MoriOperatorProjectsTab({
                       onClick={() => void handleSaveProject()}
                     >
                       {savingProject ? <LoaderCircle size={14} className="spinning" /> : <Save size={14} />}
-                      <span>保存项目描述</span>
+                      <span>{moriOperatorUiText("保存项目描述")}</span>
                     </SettingsButton>
                   </div>
                   <small className="mori-muted" style={{ fontFamily: "monospace", fontSize: 11 }}>
@@ -363,7 +364,7 @@ export function MoriOperatorProjectsTab({
                   </small>
 
                   <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                    <span>项目显示名</span>
+                    <span>{moriOperatorUiText("项目显示名")}</span>
                     <SettingsInput
                       value={projectDraft.displayName}
                       onChange={(e) =>
@@ -373,7 +374,7 @@ export function MoriOperatorProjectsTab({
                   </label>
 
                   <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                    <span>口语别名（逗号分隔，例如：支付中心, billing, 结算）</span>
+                    <span>{moriOperatorUiText("口语别名（逗号分隔，例如：支付中心, billing, 结算）")}</span>
                     <SettingsInput
                       value={projectDraft.aliasesText}
                       onChange={(e) =>
@@ -383,11 +384,11 @@ export function MoriOperatorProjectsTab({
                   </label>
 
                   <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                    <span>项目业务与职责描述（喂给第一关分诊与助理判断路由）</span>
+                    <span>{moriOperatorUiText("项目业务与职责描述（喂给第一关分诊与助理判断路由）")}</span>
                     <SettingsTextarea
                       rows={4}
                       value={projectDraft.description}
-                      placeholder="例如：负责公司核心订单支付、微信/支付宝回调与对账服务，核心入口在 src/payment..."
+                      placeholder={moriOperatorUiText("例如：负责公司核心订单支付、微信/支付宝回调与对账服务，核心入口在 src/payment...")}
                       onChange={(e) =>
                         setProjectDraft((d) => (d ? { ...d, description: e.target.value } : d))
                       }
@@ -396,7 +397,7 @@ export function MoriOperatorProjectsTab({
 
                   <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
                     <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                      <span>技术栈</span>
+                      <span>{moriOperatorUiText("技术栈")}</span>
                       <SettingsInput
                         value={projectDraft.techStack}
                         placeholder="TypeScript / Electron / SQLite"
@@ -406,7 +407,7 @@ export function MoriOperatorProjectsTab({
                       />
                     </label>
                     <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                      <span>默认分支</span>
+                      <span>{moriOperatorUiText("默认分支")}</span>
                       <SettingsInput
                         value={projectDraft.defaultBranch}
                         placeholder="main"
@@ -418,7 +419,7 @@ export function MoriOperatorProjectsTab({
                   </div>
 
                   <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                    <span>强绑定的飞书群 chat_id（逗号分隔）</span>
+                    <span>{moriOperatorUiText("强绑定的飞书群 chat_id（逗号分隔）")}</span>
                     <SettingsInput
                       value={projectDraft.boundChatIdsText}
                       placeholder="oc_xxx, oc_yyy"
@@ -439,11 +440,11 @@ export function MoriOperatorProjectsTab({
                     }}
                   >
                     <strong style={{ fontSize: 12 }}>
-                      本项目专属任务 Agent 派发配置（留空则继承「分诊与策略」中的全局预设）
+                      {moriOperatorUiText("本项目专属任务 Agent 派发配置（留空则继承「分诊与策略」中的全局预设）")}
                     </strong>
                     <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
                       <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                        <span>专属 Harness</span>
+                        <span>{moriOperatorUiText("专属 Harness")}</span>
                         <SettingsSelect
                           value={projectDraft.defaultCoreKind}
                           onChange={(e) => {
@@ -464,7 +465,7 @@ export function MoriOperatorProjectsTab({
                           }}
                         >
                           <option value="">
-                            继承全局默认 ({snapshot.policy.published.bundle.dispatchDefaults?.coreKind ?? "codex"})
+                            {moriOperatorUiText("继承全局默认 (")}{snapshot.policy.published.bundle.dispatchDefaults?.coreKind ?? "codex"})
                           </option>
                           <option value="codex">Codex (codex)</option>
                           <option value="claude">Claude Code (claude)</option>
@@ -474,7 +475,7 @@ export function MoriOperatorProjectsTab({
                       </label>
 
                       <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                        <span>专属执行权限</span>
+                        <span>{moriOperatorUiText("专属执行权限")}</span>
                         <SettingsSelect
                           value={projectDraft.defaultBashReviewMode}
                           onChange={(e) =>
@@ -486,18 +487,18 @@ export function MoriOperatorProjectsTab({
                           }
                         >
                           <option value="">
-                            继承全局默认 (
+                            {moriOperatorUiText("继承全局默认 (")}
                             {snapshot.policy.published.bundle.dispatchDefaults?.bashReviewMode ?? "allow_all"})
                           </option>
-                          <option value="allow_all">完全访问 (allow_all)</option>
-                          <option value="auto">AI 自动审批 (auto)</option>
-                          <option value="always">每次确认 (always)</option>
+                          <option value="allow_all">{moriOperatorUiText("完全访问 (allow_all)")}</option>
+                          <option value="auto">{moriOperatorUiText("AI 自动审批 (auto)")}</option>
+                          <option value="always">{moriOperatorUiText("每次确认 (always)")}</option>
                         </SettingsSelect>
                       </label>
 
                       {effectiveCore !== "acp" ? (
                         <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                          <span>专属服务商 + 模型</span>
+                          <span>{moriOperatorUiText("专属服务商 + 模型")}</span>
                           <SettingsSelect
                             value={selectedModelVal}
                             onChange={(e) => {
@@ -514,7 +515,7 @@ export function MoriOperatorProjectsTab({
                               });
                             }}
                           >
-                            <option value="">继承全局默认模型</option>
+                            <option value="">{moriOperatorUiText("继承全局默认模型")}</option>
                             {dispatchModels.map((opt) => {
                               const val = `${opt.providerId}::${opt.modelId}`;
                               return (
@@ -527,10 +528,10 @@ export function MoriOperatorProjectsTab({
                         </label>
                       ) : (
                         <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                          <span>专属 ACP 模型 ID（可选）</span>
+                          <span>{moriOperatorUiText("专属 ACP 模型 ID（可选）")}</span>
                           <SettingsInput
                             value={projectDraft.defaultModelId}
-                            placeholder="留空继承全局/账号默认"
+                            placeholder={moriOperatorUiText("留空继承全局/账号默认")}
                             onChange={(e) =>
                               setProjectDraft((d) => (d ? { ...d, defaultModelId: e.target.value } : d))
                             }
@@ -540,14 +541,14 @@ export function MoriOperatorProjectsTab({
 
                       {effectiveCore === "codex" ? (
                         <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                          <span>专属 Codex ChatGPT 账号</span>
+                          <span>{moriOperatorUiText("专属 Codex ChatGPT 账号")}</span>
                           <SettingsSelect
                             value={projectDraft.defaultAccountId}
                             onChange={(e) =>
                               setProjectDraft((d) => (d ? { ...d, defaultAccountId: e.target.value } : d))
                             }
                           >
-                            <option value="">继承全局默认账号</option>
+                            <option value="">{moriOperatorUiText("继承全局默认账号")}</option>
                             {codexAccounts.map((acc) => (
                               <option key={acc.id} value={acc.id}>
                                 {acc.label}
@@ -559,7 +560,7 @@ export function MoriOperatorProjectsTab({
 
                       {effectiveCore === "acp" ? (
                         <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                          <span>专属 ACP 账号（Antigravity / Cursor）</span>
+                          <span>{moriOperatorUiText("专属 ACP 账号（Antigravity / Cursor）")}</span>
                           <SettingsSelect
                             value={selectedAcpAccountVal}
                             onChange={(e) => {
@@ -588,7 +589,7 @@ export function MoriOperatorProjectsTab({
                               });
                             }}
                           >
-                            <option value="">继承全局默认 ACP 账号</option>
+                            <option value="">{moriOperatorUiText("继承全局默认 ACP 账号")}</option>
                             {acpAccounts.map((acc) => (
                               <option key={`${acc.kind}::${acc.id}`} value={`${acc.kind}::${acc.id}`}>
                                 {acc.label}
@@ -608,7 +609,7 @@ export function MoriOperatorProjectsTab({
                       fontSize: 12,
                     }}
                   >
-                    <span>工作助理新派发的 Agent 与 IM 写任务开启 Git Worktree 隔离（保留工作 Agent 全权限）</span>
+                    <span>{moriOperatorUiText("工作助理新派发的 Agent 与 IM 写任务开启 Git Worktree 隔离（保留工作 Agent 全权限）")}</span>
                     <Switch
                       checked={projectDraft.useWorktreeForIm}
                       onCheckedChange={(checked) =>
@@ -623,7 +624,7 @@ export function MoriOperatorProjectsTab({
                       disabled={savingProject}
                       onClick={() => void setProjectEnabled(selectedProject, false)}
                     >
-                      移除授权
+                      {moriOperatorUiText("移除授权")}
                     </SettingsButton>
                   </div>
                 </>

@@ -1,3 +1,4 @@
+import { moriOperatorUiText } from "./mori-ui-copy";
 import {
   Brain,
   Check,
@@ -391,7 +392,7 @@ export function MoriOperatorMemoryTab({
           <div className="mori-mem-title-row">
             <Brain size={15} />
             <span>{isPersonal ? "个人记忆库" : "工作记忆库"}</span>
-            <span className="mori-mem-count">· 共 {snapshot.memories.length} 条</span>
+            <span className="mori-mem-count">{moriOperatorUiText("· 共")} {snapshot.memories.length} {moriOperatorUiText("条")}</span>
           </div>
           <span className="mori-mem-desc">
             {isPersonal
@@ -416,7 +417,7 @@ export function MoriOperatorMemoryTab({
             onClick={openCreateEditor}
           >
             <Plus size={14} />
-            <span>新建记忆</span>
+            <span>{moriOperatorUiText("新建记忆")}</span>
           </SettingsButton>
         </div>
       </div>
@@ -473,7 +474,7 @@ export function MoriOperatorMemoryTab({
                 </div>
                 <div className="mori-mem-proposal-body">{proposal.content}</div>
                 <small className="mori-muted">
-                  需确认原因：{proposal.sensitivityReason || proposal.reason}
+                  {moriOperatorUiText("需确认原因：")}{proposal.sensitivityReason || proposal.reason}
                   {proposal.projectPath ? ` · 项目：${formatProjectLabel(proposal.projectPath)}` : ""}
                 </small>
               </div>
@@ -502,12 +503,12 @@ export function MoriOperatorMemoryTab({
             </strong>
             <SettingsButton variant="ghost" type="button" onClick={closeEditor}>
               <X size={13} />
-              <span>收起</span>
+              <span>{moriOperatorUiText("收起")}</span>
             </SettingsButton>
           </div>
 
           <div className="mori-mem-field">
-            <span className="mori-mem-field-label">标题</span>
+            <span className="mori-mem-field-label">{moriOperatorUiText("标题")}</span>
             <SettingsInput
               value={title}
               placeholder={isPersonal ? "例如：回复风格偏好 / 常住城市 / 写作习惯" : "例如：支付回调发布窗口规则"}
@@ -528,7 +529,7 @@ export function MoriOperatorMemoryTab({
 
             {!isPersonal ? (
               <div className="mori-mem-field">
-                <span className="mori-mem-field-label">可见范围</span>
+                <span className="mori-mem-field-label">{moriOperatorUiText("可见范围")}</span>
                 <SettingsSelect
                   value={visibilityScope}
                   onChange={(e) => setVisibilityScope(e.target.value as MemoryVisibilityScope)}
@@ -546,7 +547,7 @@ export function MoriOperatorMemoryTab({
                   {isPersonal ? "关联项目（可选）" : "关联项目"}
                 </span>
                 <SettingsSelect value={projectPath} onChange={(e) => setProjectPath(e.target.value)}>
-                  <option value="">不限定项目（全局）</option>
+                  <option value="">{moriOperatorUiText("不限定项目（全局）")}</option>
                   {snapshot.projects.map((p) => (
                     <option key={p.projectPath} value={p.projectPath}>
                       {p.displayName}
@@ -558,7 +559,7 @@ export function MoriOperatorMemoryTab({
           </div>
 
           <div className="mori-mem-field">
-            <span className="mori-mem-field-label">内容</span>
+            <span className="mori-mem-field-label">{moriOperatorUiText("内容")}</span>
             <SettingsTextarea
               rows={4}
               value={content}
@@ -570,15 +571,15 @@ export function MoriOperatorMemoryTab({
               onChange={(e) => setContent(e.target.value)}
             />
             <span className="mori-muted" style={{ fontSize: 11.5 }}>
-              请勿存入密码或 API Key（敏感凭据请存放在「密码箱」，系统会自动拦截密钥类内容）。
+              {moriOperatorUiText("请勿存入密码或 API Key（敏感凭据请存放在「密码箱」，系统会自动拦截密钥类内容）。")}
             </span>
           </div>
 
           <div className="mori-mem-editor-foot">
             <div className="mori-mem-editor-options">
               <div className="mori-mem-priority-group">
-                <span>重要程度</span>
-                <div className="mori-mem-priority-pills" role="group" aria-label="重要程度">
+                <span>{moriOperatorUiText("重要程度")}</span>
+                <div className="mori-mem-priority-pills" role="group" aria-label={moriOperatorUiText("重要程度")}>
                   {PRIORITY_OPTIONS.map((opt) => (
                     <button
                       key={opt.value}
@@ -599,7 +600,7 @@ export function MoriOperatorMemoryTab({
 
             <div className="mori-mem-editor-actions">
               <SettingsButton variant="ghost" type="button" onClick={closeEditor}>
-                取消
+                {moriOperatorUiText("取消")}
               </SettingsButton>
               <SettingsButton
                 variant="primary"
@@ -619,7 +620,7 @@ export function MoriOperatorMemoryTab({
 
       {/* Unified filter tabs + search row */}
       <div className="mori-mem-toolbar">
-        <div className="mori-mem-tabs" role="tablist" aria-label="记忆分类筛选">
+        <div className="mori-mem-tabs" role="tablist" aria-label={moriOperatorUiText("记忆分类筛选")}>
           <button
             type="button"
             role="tab"
@@ -627,7 +628,7 @@ export function MoriOperatorMemoryTab({
             className={`mori-mem-tab ${layerFilter === "all" ? "is-active" : ""}`}
             onClick={() => setLayerFilter("all")}
           >
-            <span>全部</span>
+            <span>{moriOperatorUiText("全部")}</span>
             <span className="mori-mem-tab-num">{snapshot.memories.length}</span>
           </button>
           {MEMORY_LAYERS.map((l) => {
@@ -668,7 +669,7 @@ export function MoriOperatorMemoryTab({
               <button
                 type="button"
                 className="mori-mem-search-clear"
-                aria-label="清除搜索"
+                aria-label={moriOperatorUiText("清除搜索")}
                 onClick={() => {
                   setSearchQuery("");
                   setSearchResults(null);
@@ -687,7 +688,7 @@ export function MoriOperatorMemoryTab({
             >
               {snapshot.members.map((m) => (
                 <option key={m.id} value={m.id}>
-                  视角：{m.displayName || m.id} ({m.role})
+                  {moriOperatorUiText("视角：")}{m.displayName || m.id} ({m.role})
                 </option>
               ))}
             </SettingsSelect>
@@ -699,8 +700,8 @@ export function MoriOperatorMemoryTab({
               value={projectFilter}
               onChange={(e) => setProjectFilter(e.target.value)}
             >
-              <option value="all">全部项目</option>
-              <option value="__none__">仅全局记忆</option>
+              <option value="all">{moriOperatorUiText("全部项目")}</option>
+              <option value="__none__">{moriOperatorUiText("仅全局记忆")}</option>
               {snapshot.projects.map((p) => (
                 <option key={p.projectPath} value={p.projectPath}>
                   {p.displayName}
@@ -716,14 +717,14 @@ export function MoriOperatorMemoryTab({
             onClick={() => void handleSearch()}
           >
             {searching ? <LoaderCircle size={13} className="spinning" /> : null}
-            <span>搜索</span>
+            <span>{moriOperatorUiText("搜索")}</span>
           </SettingsButton>
         </div>
 
         {mergeMode ? (
           <div className="mori-mem-merge-bar">
             <span>
-              勾选 2 条及以上相似记忆即可合并去重（已选 {selectedIds.length} 条）
+              {moriOperatorUiText("勾选 2 条及以上相似记忆即可合并去重（已选")} {selectedIds.length} {moriOperatorUiText("条）")}
             </span>
             <div style={{ display: "flex", gap: 6 }}>
               <SettingsButton
@@ -733,10 +734,10 @@ export function MoriOperatorMemoryTab({
                 onClick={startMergeEditor}
               >
                 <GitMerge size={13} />
-                <span>合并已选 ({selectedIds.length})</span>
+                <span>{moriOperatorUiText("合并已选 (")}{selectedIds.length})</span>
               </SettingsButton>
               <SettingsButton variant="ghost" type="button" onClick={toggleMergeMode}>
-                取消
+                {moriOperatorUiText("取消")}
               </SettingsButton>
             </div>
           </div>
@@ -762,7 +763,7 @@ export function MoriOperatorMemoryTab({
           {searchResults === null && !editorOpen ? (
             <SettingsButton variant="secondary" type="button" onClick={openCreateEditor}>
               <Plus size={13} />
-              <span>新建一条记忆</span>
+              <span>{moriOperatorUiText("新建一条记忆")}</span>
             </SettingsButton>
           ) : null}
         </div>
@@ -800,7 +801,7 @@ export function MoriOperatorMemoryTab({
                     <span className="mori-mem-card-title">{mem.title}</span>
                     <span className="mori-mem-pill">{layerLabels[mem.layer]}</span>
                     {mem.importance >= 4 ? (
-                      <span className="mori-mem-pill mori-mem-pill-important">关键</span>
+                      <span className="mori-mem-pill mori-mem-pill-important">{moriOperatorUiText("关键")}</span>
                     ) : null}
                     {!isPersonal ? (
                       <span
@@ -826,7 +827,7 @@ export function MoriOperatorMemoryTab({
                       <button
                         type="button"
                         className="mori-mem-icon-btn"
-                        title="编辑"
+                        title={moriOperatorUiText("编辑")}
                         aria-label={`编辑 ${mem.title}`}
                         onClick={() => loadIntoEditor(mem)}
                       >
@@ -835,7 +836,7 @@ export function MoriOperatorMemoryTab({
                       <button
                         type="button"
                         className="mori-mem-icon-btn is-danger"
-                        title="删除"
+                        title={moriOperatorUiText("删除")}
                         aria-label={`删除 ${mem.title}`}
                         disabled={deletingId === mem.id}
                         onClick={() => void handleDelete(mem.id)}
@@ -854,7 +855,7 @@ export function MoriOperatorMemoryTab({
 
                 {mem.projectPath ? (
                   <div className="mori-mem-card-foot">
-                    <span>项目：{formatProjectLabel(mem.projectPath)}</span>
+                    <span>{moriOperatorUiText("项目：")}{formatProjectLabel(mem.projectPath)}</span>
                   </div>
                 ) : null}
               </div>

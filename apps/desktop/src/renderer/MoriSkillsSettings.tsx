@@ -1,3 +1,4 @@
+import { moriOperatorUiText } from "./mori-ui-copy";
 import { FolderOpen, Globe, RefreshCw, Search, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
@@ -302,9 +303,9 @@ export function MoriSkillsSettings({
                 {enabledSkills.length + visibleMissing.length > 0 ? (
                   <label
                     className="mori-toggle mori-skills-group-toggle is-bucket"
-                    title="关闭当前列表全部已启用的 Skills"
+                    title={moriOperatorUiText("关闭当前列表全部已启用的 Skills")}
                   >
-                    <span>全部关闭</span>
+                    <span>{moriOperatorUiText("全部关闭")}</span>
                     <Switch
                       size="sm"
                       checked
@@ -312,7 +313,7 @@ export function MoriSkillsSettings({
                       onCheckedChange={() =>
                         toggleMany([...enabledSkills.map(keyOf), ...visibleMissing], false)
                       }
-                      aria-label="关闭当前列表全部已启用的 Skills"
+                      aria-label={moriOperatorUiText("关闭当前列表全部已启用的 Skills")}
                     />
                   </label>
                 ) : null}
@@ -365,15 +366,15 @@ export function MoriSkillsSettings({
                 {disabledSkills.length > 0 ? (
                   <label
                     className="mori-toggle mori-skills-group-toggle is-bucket"
-                    title="启用当前列表全部未启用的 Skills"
+                    title={moriOperatorUiText("启用当前列表全部未启用的 Skills")}
                   >
-                    <span>全部启用</span>
+                    <span>{moriOperatorUiText("全部启用")}</span>
                     <Switch
                       size="sm"
                       checked={false}
                       disabled={disabled}
                       onCheckedChange={() => toggleMany(disabledSkills.map(keyOf), true)}
-                      aria-label="启用当前列表全部未启用的 Skills"
+                      aria-label={moriOperatorUiText("启用当前列表全部未启用的 Skills")}
                     />
                   </label>
                 ) : null}

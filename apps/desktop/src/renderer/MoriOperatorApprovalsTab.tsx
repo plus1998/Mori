@@ -1,3 +1,4 @@
+import { moriOperatorUiText } from "./mori-ui-copy";
 import { CheckCircle2, ClipboardCheck, LoaderCircle, Send, XCircle } from "lucide-react";
 import { useMemo, useState } from "react";
 import type {
@@ -118,14 +119,14 @@ export function MoriOperatorApprovalsTab({
       >
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
           <strong style={{ fontSize: 13 }}>
-            待审核回复草稿（{snapshot.pendingDraftJobs.length}）
+            {moriOperatorUiText("待审核回复草稿（")}{snapshot.pendingDraftJobs.length}）
           </strong>
-          <small className="mori-muted">编辑润色后点击确认才会发送给外部群/请求方</small>
+          <small className="mori-muted">{moriOperatorUiText("编辑润色后点击确认才会发送给外部群/请求方")}</small>
         </div>
 
         {snapshot.pendingDraftJobs.length === 0 ? (
           <p className="mori-muted" style={{ margin: 0, fontSize: 12 }}>
-            暂无待审核的外发回复草稿。
+            {moriOperatorUiText("暂无待审核的外发回复草稿。")}
           </p>
         ) : (
           snapshot.pendingDraftJobs.map((job) => {
@@ -147,10 +148,10 @@ export function MoriOperatorApprovalsTab({
               >
                 <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
                   <strong>
-                    任务 <code>{job.id}</code> · 项目 <code>{job.projectPath}</code>
+                    {moriOperatorUiText("任务")} <code>{job.id}</code> {moriOperatorUiText("· 项目")} <code>{job.projectPath}</code>
                   </strong>
                   <small className="mori-muted">
-                    目标：{job.originChannelId} / {job.originAddress.chatId}
+                    {moriOperatorUiText("目标：")}{job.originChannelId} / {job.originAddress.chatId}
                     {job.requestCardId ? ` · 需求卡 ${job.requestCardId}` : ""}
                   </small>
                 </div>
@@ -169,7 +170,7 @@ export function MoriOperatorApprovalsTab({
                     onClick={() => void handleResolveDraft(job.id, "discard", currentText)}
                   >
                     <XCircle size={13} />
-                    <span>放弃外发</span>
+                    <span>{moriOperatorUiText("放弃外发")}</span>
                   </SettingsButton>
                   <SettingsButton
                     variant="primary"
@@ -178,7 +179,7 @@ export function MoriOperatorApprovalsTab({
                     onClick={() => void handleResolveDraft(job.id, "send", currentText)}
                   >
                     {isBusy ? <LoaderCircle size={13} className="spinning" /> : <Send size={13} />}
-                    <span>确认发送给请求方</span>
+                    <span>{moriOperatorUiText("确认发送给请求方")}</span>
                   </SettingsButton>
                 </div>
               </div>
@@ -200,20 +201,20 @@ export function MoriOperatorApprovalsTab({
       >
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
           <strong style={{ fontSize: 13 }}>
-            外部需求审批卡（{cards.length}）
+            {moriOperatorUiText("外部需求审批卡（")}{cards.length}）
           </strong>
           <SettingsSelect
             value={filterPendingOnly ? "pending" : "all"}
             onChange={(e) => setFilterPendingOnly(e.target.value === "pending")}
           >
-            <option value="all">全部记录</option>
-            <option value="pending">仅看我待审批</option>
+            <option value="all">{moriOperatorUiText("全部记录")}</option>
+            <option value="pending">{moriOperatorUiText("仅看我待审批")}</option>
           </SettingsSelect>
         </div>
 
         {cards.length === 0 ? (
           <p className="mori-muted" style={{ margin: 0, fontSize: 12 }}>
-            暂无外部需求审批卡。当非主人成员发出排查/修改代码请求时，系统会自动生成编号审批卡并联动项目待办（ProjectTodo），推送至主人飞书私聊或此处确认。
+            {moriOperatorUiText("暂无外部需求审批卡。当非主人成员发出排查/修改代码请求时，系统会自动生成编号审批卡并联动项目待办（ProjectTodo），推送至主人飞书私聊或此处确认。")}
           </p>
         ) : (
           cards.map((card) => {
@@ -278,10 +279,10 @@ export function MoriOperatorApprovalsTab({
                 </div>
 
                 <div className="mori-muted" style={{ display: "flex", flexWrap: "wrap", gap: 10 }}>
-                  <span>来源：{card.channelId} / {card.originAddress.chatId}</span>
-                  {card.todoId ? <span>联动待办：<code>{card.todoId}</code></span> : null}
-                  {card.dispatchJobId ? <span>调度任务：<code>{card.dispatchJobId}</code></span> : null}
-                  {card.resolutionNote ? <span>处理说明：{card.resolutionNote}</span> : null}
+                  <span>{moriOperatorUiText("来源：")}{card.channelId} / {card.originAddress.chatId}</span>
+                  {card.todoId ? <span>{moriOperatorUiText("联动待办：")}<code>{card.todoId}</code></span> : null}
+                  {card.dispatchJobId ? <span>{moriOperatorUiText("调度任务：")}<code>{card.dispatchJobId}</code></span> : null}
+                  {card.resolutionNote ? <span>{moriOperatorUiText("处理说明：")}{card.resolutionNote}</span> : null}
                 </div>
 
                 {isPending ? (
@@ -293,7 +294,7 @@ export function MoriOperatorApprovalsTab({
                           setProjectOverrideByCard((prev) => ({ ...prev, [card.id]: e.target.value }))
                         }
                       >
-                        <option value="">-- 请选择目标本地项目 --</option>
+                        <option value="">{moriOperatorUiText("-- 请选择目标本地项目 --")}</option>
                         {snapshot.projects.map((p) => (
                           <option key={p.projectPath} value={p.projectPath}>
                             {p.displayName} ({p.projectPath})
@@ -302,7 +303,7 @@ export function MoriOperatorApprovalsTab({
                       </SettingsSelect>
                       <SettingsInput
                         value={noteByCard[card.id] ?? ""}
-                        placeholder="可选备注或拒绝理由"
+                        placeholder={moriOperatorUiText("可选备注或拒绝理由")}
                         onChange={(e) =>
                           setNoteByCard((prev) => ({ ...prev, [card.id]: e.target.value }))
                         }
@@ -316,7 +317,7 @@ export function MoriOperatorApprovalsTab({
                         onClick={() => void handleResolveCard(card.id, "reject")}
                       >
                         <XCircle size={13} />
-                        <span>拒绝</span>
+                        <span>{moriOperatorUiText("拒绝")}</span>
                       </SettingsButton>
                       <SettingsButton
                         variant="secondary"
@@ -324,7 +325,7 @@ export function MoriOperatorApprovalsTab({
                         disabled={isBusy || !selectedProject}
                         onClick={() => void handleResolveCard(card.id, "approve_review")}
                       >
-                        <span>同意（完成后审草稿）</span>
+                        <span>{moriOperatorUiText("同意（完成后审草稿）")}</span>
                       </SettingsButton>
                       <SettingsButton
                         variant="primary"
@@ -333,7 +334,7 @@ export function MoriOperatorApprovalsTab({
                         onClick={() => void handleResolveCard(card.id, "approve_direct")}
                       >
                         {isBusy ? <LoaderCircle size={13} className="spinning" /> : <CheckCircle2 size={13} />}
-                        <span>同意并直发结果</span>
+                        <span>{moriOperatorUiText("同意并直发结果")}</span>
                       </SettingsButton>
                     </div>
                   </div>

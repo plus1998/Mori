@@ -1,3 +1,4 @@
+import { moriOperatorUiText } from "./mori-ui-copy";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -539,10 +540,10 @@ export function MoriPersonalSetupWizard({
               }}
             >
               <ArrowLeft size={14} />
-              <span>返回个人助理引导</span>
+              <span>{moriOperatorUiText("返回个人助理引导")}</span>
             </SettingsButton>
           </div>
-          <Suspense fallback={<p role="status">正在加载 ChatGPT 账号…</p>}>
+          <Suspense fallback={<p role="status">{moriOperatorUiText("正在加载 ChatGPT 账号…")}</p>}>
             <LazyOpenAIAccountsPanel onError={setError} />
           </Suspense>
           {error ? (
@@ -561,7 +562,7 @@ export function MoriPersonalSetupWizard({
         <div className="mori-op-wizard-shell" style={{ alignItems: "center", justifyContent: "center", gap: 10 }}>
           <div style={{ display: "inline-flex", alignItems: "center", gap: 8, fontSize: 13, opacity: 0.8 }}>
             <LoaderCircle size={15} className="spinning" />
-            <span>正在读取个人助理配置…</span>
+            <span>{moriOperatorUiText("正在读取个人助理配置…")}</span>
           </div>
         </div>
       </div>
@@ -599,10 +600,10 @@ export function MoriPersonalSetupWizard({
             </span>
             <div>
               <h2 className="mori-op-wizard-title">
-                个人助理（{asstForm?.name?.trim() || "Mori"}）· 快速引导
+                {moriOperatorUiText("个人助理（")}{asstForm?.name?.trim() || "Mori"}{moriOperatorUiText("）· 快速引导")}
               </h2>
               <p className="mori-op-wizard-subtitle">
-                几步完成你的个人助理配置，聊天记录、密码箱与浏览数据均与工作伙伴相互独立。
+                {moriOperatorUiText("几步完成你的个人助理配置，聊天记录、密码箱与浏览数据均与工作伙伴相互独立。")}
               </p>
             </div>
           </div>
@@ -611,17 +612,17 @@ export function MoriPersonalSetupWizard({
               className="mori-op-badge"
               data-tone={readiness.hasBlockingIssues ? "block" : "pass"}
             >
-              必配项 {readiness.requiredDoneCount}/{readiness.requiredTotalCount}
+              {moriOperatorUiText("必配项")} {readiness.requiredDoneCount}/{readiness.requiredTotalCount}
             </span>
             <SettingsButton variant="ghost" type="button" onClick={onClose}>
               <X size={14} />
-              <span>返回</span>
+              <span>{moriOperatorUiText("返回")}</span>
             </SettingsButton>
           </div>
         </div>
 
         {/* 4-Step Stepper */}
-        <nav className="mori-op-wizard-stepper" aria-label="个人助理引导步骤">
+        <nav className="mori-op-wizard-stepper" aria-label={moriOperatorUiText("个人助理引导步骤")}>
           {readiness.steps.map((item) => {
             const active = item.id === step;
             return (
@@ -669,7 +670,7 @@ export function MoriPersonalSetupWizard({
                   <div>
                     <div className="mori-op-wizard-card-title-row">
                       <Sparkles size={15} />
-                      <strong>个人助理身份与模型（必配）</strong>
+                      <strong>{moriOperatorUiText("个人助理身份与模型（必配）")}</strong>
                       <span
                         className="mori-op-badge"
                         data-tone={
@@ -682,7 +683,7 @@ export function MoriPersonalSetupWizard({
                       </span>
                     </div>
                     <p className="mori-muted mori-op-wizard-card-desc">
-                      独立于工作伙伴运行，拥有专属的记忆、知识库、密码箱和浏览记录。
+                      {moriOperatorUiText("独立于工作伙伴运行，拥有专属的记忆、知识库、密码箱和浏览记录。")}
                     </p>
                   </div>
                   {asstForm ? (
@@ -690,14 +691,14 @@ export function MoriPersonalSetupWizard({
                       checked={asstForm.enabled}
                       disabled={busy}
                       onCheckedChange={(checked) => patchAsst("enabled", checked)}
-                      aria-label="启用个人助理"
+                      aria-label={moriOperatorUiText("启用个人助理")}
                     />
                   ) : null}
                 </div>
 
                 {!asstForm || !assistantSnapshot ? (
                   <p className="mori-muted" style={{ margin: 0, fontSize: 12 }}>
-                    正在读取个人助理配置…
+                    {moriOperatorUiText("正在读取个人助理配置…")}
                   </p>
                 ) : (
                   (() => {
@@ -711,38 +712,38 @@ export function MoriPersonalSetupWizard({
                     return (
                       <div className="mori-op-wizard-form-grid">
                         <label className="mori-op-wizard-field">
-                          <span>助理名称</span>
+                          <span>{moriOperatorUiText("助理名称")}</span>
                           <SettingsInput
                             value={asstForm.name}
                             disabled={busy}
-                            placeholder="例如：Mori"
+                            placeholder={moriOperatorUiText("例如：Mori")}
                             onChange={(e) => patchAsst("name", e.target.value)}
                           />
                         </label>
 
                         <label className="mori-op-wizard-field">
-                          <span>个人定位标签（可选）</span>
+                          <span>{moriOperatorUiText("个人定位标签（可选）")}</span>
                           <SettingsInput
                             value={asstForm.roleTitle}
                             disabled={busy}
-                            placeholder="例如：个人助理 / 日常与技术参谋"
+                            placeholder={moriOperatorUiText("例如：个人助理 / 日常与技术参谋")}
                             onChange={(e) => patchAsst("roleTitle", e.target.value)}
                           />
                         </label>
 
                         <label className="mori-op-wizard-field mori-op-wizard-field-full">
-                          <span>个人风格与长期说明（可选）</span>
+                          <span>{moriOperatorUiText("个人风格与长期说明（可选）")}</span>
                           <SettingsTextarea
                             rows={2}
                             value={asstForm.roleDescription}
                             disabled={busy}
-                            placeholder="例如：回答简洁直接，帮我管理个人日程、查资料与本地项目。"
+                            placeholder={moriOperatorUiText("例如：回答简洁直接，帮我管理个人日程、查资料与本地项目。")}
                             onChange={(e) => patchAsst("roleDescription", e.target.value)}
                           />
                         </label>
 
                         <label className="mori-op-wizard-field">
-                          <span>模型来源</span>
+                          <span>{moriOperatorUiText("模型来源")}</span>
                           <SettingsSelect
                             value={asstForm.modelSource}
                             disabled={busy}
@@ -767,14 +768,14 @@ export function MoriPersonalSetupWizard({
                               clearFeedback();
                             }}
                           >
-                            <option value="chatgpt">ChatGPT 登录账号</option>
-                            <option value="custom">自定义模型服务商</option>
+                            <option value="chatgpt">{moriOperatorUiText("ChatGPT 登录账号")}</option>
+                            <option value="custom">{moriOperatorUiText("自定义模型服务商")}</option>
                           </SettingsSelect>
                         </label>
 
                         {isCustom ? (
                           <label className="mori-op-wizard-field">
-                            <span>自定义服务商</span>
+                            <span>{moriOperatorUiText("自定义服务商")}</span>
                             <SettingsSelect
                               value={asstForm.providerId}
                               disabled={busy}
@@ -795,7 +796,7 @@ export function MoriPersonalSetupWizard({
                                 clearFeedback();
                               }}
                             >
-                              <option value="">-- 请选择已启用的服务商 --</option>
+                              <option value="">{moriOperatorUiText("-- 请选择已启用的服务商 --")}</option>
                               {assistantSnapshot.customProviders.map((provider) => (
                                 <option key={provider.id} value={provider.id}>
                                   {provider.name}
@@ -819,25 +820,25 @@ export function MoriPersonalSetupWizard({
                         {!isCustom ? (
                           <div className="mori-op-wizard-field mori-op-wizard-field-full">
                             <div className="mori-op-wizard-inline-head">
-                              <span>选择 ChatGPT 账号</span>
+                              <span>{moriOperatorUiText("选择 ChatGPT 账号")}</span>
                               <SettingsButton
                                 variant="ghost"
                                 type="button"
                                 onClick={() => setAccountsOpen(true)}
                               >
-                                <span>管理 / 登录账号</span>
+                                <span>{moriOperatorUiText("管理 / 登录账号")}</span>
                                 <ChevronRight size={13} />
                               </SettingsButton>
                             </div>
                             {assistantSnapshot.accounts.length === 0 ? (
                               <div className="mori-op-wizard-empty-box">
-                                <span>暂无已登录的 ChatGPT 账号，可先登录或改选「自定义模型服务商」。</span>
+                                <span>{moriOperatorUiText("暂无已登录的 ChatGPT 账号，可先登录或改选「自定义模型服务商」。")}</span>
                                 <SettingsButton
                                   variant="secondary"
                                   type="button"
                                   onClick={() => setAccountsOpen(true)}
                                 >
-                                  立即添加 ChatGPT 账号
+                                  {moriOperatorUiText("立即添加 ChatGPT 账号")}
                                 </SettingsButton>
                               </div>
                             ) : (
@@ -885,7 +886,7 @@ export function MoriPersonalSetupWizard({
                             )}
                             {unavailableAccounts.length > 0 ? (
                               <p className="mori-field-error" style={{ margin: 0 }}>
-                                存在 {unavailableAccounts.length} 个已失效账号：
+                                {moriOperatorUiText("存在")} {unavailableAccounts.length} {moriOperatorUiText("个已失效账号：")}
                                 <button
                                   type="button"
                                   className="mori-op-wizard-link-btn"
@@ -898,7 +899,7 @@ export function MoriPersonalSetupWizard({
                                     )
                                   }
                                 >
-                                  移除失效账号
+                                  {moriOperatorUiText("移除失效账号")}
                                 </button>
                               </p>
                             ) : null}
@@ -907,7 +908,7 @@ export function MoriPersonalSetupWizard({
                           <div className="mori-op-wizard-field mori-op-wizard-field-full">
                             <div className="mori-op-wizard-empty-box">
                               <span>
-                                当前没有已启用的自定义模型服务商，请前往「模型服务商设置」添加后点击刷新。
+                                {moriOperatorUiText("当前没有已启用的自定义模型服务商，请前往「模型服务商设置」添加后点击刷新。")}
                               </span>
                               <div style={{ display: "flex", gap: 8 }}>
                                 {onOpenModelProviders ? (
@@ -916,7 +917,7 @@ export function MoriPersonalSetupWizard({
                                     type="button"
                                     onClick={onOpenModelProviders}
                                   >
-                                    打开模型服务商设置
+                                    {moriOperatorUiText("打开模型服务商设置")}
                                   </SettingsButton>
                                 ) : null}
                                 <SettingsButton
@@ -925,7 +926,7 @@ export function MoriPersonalSetupWizard({
                                   onClick={() => void onReloadAll()}
                                 >
                                   <RefreshCw size={13} />
-                                  <span>刷新</span>
+                                  <span>{moriOperatorUiText("刷新")}</span>
                                 </SettingsButton>
                               </div>
                             </div>
@@ -944,10 +945,10 @@ export function MoriPersonalSetupWizard({
                     <div>
                       <div className="mori-op-wizard-card-title-row">
                         <ShieldCheck size={15} />
-                        <strong>消息处理方式</strong>
+                        <strong>{moriOperatorUiText("消息处理方式")}</strong>
                       </div>
                       <p className="mori-muted mori-op-wizard-card-desc">
-                        日常使用推荐保持「直接响应」，也可按需开启「智能分流」来自动把消息分配到对应项目。
+                        {moriOperatorUiText("日常使用推荐保持「直接响应」，也可按需开启「智能分流」来自动把消息分配到对应项目。")}
                       </p>
                     </div>
                   </div>
@@ -959,11 +960,11 @@ export function MoriPersonalSetupWizard({
                       onClick={() => patchAsst("routingMode", "direct" as AssistantRoutingMode)}
                     >
                       <div className="mori-op-wizard-mode-head">
-                        <strong>直接响应（推荐）</strong>
-                        <span className="mori-op-badge" data-tone="pass">开箱即用</span>
+                        <strong>{moriOperatorUiText("直接响应（推荐）")}</strong>
+                        <span className="mori-op-badge" data-tone="pass">{moriOperatorUiText("开箱即用")}</span>
                       </div>
                       <small className="mori-muted">
-                        发给个人助理的消息直接由模型思考并回复，响应最快、无需额外配置。
+                        {moriOperatorUiText("发给个人助理的消息直接由模型思考并回复，响应最快、无需额外配置。")}
                       </small>
                     </button>
 
@@ -973,11 +974,11 @@ export function MoriPersonalSetupWizard({
                       onClick={() => patchAsst("routingMode", "triage" as AssistantRoutingMode)}
                     >
                       <div className="mori-op-wizard-mode-head">
-                        <strong>智能分流（可选）</strong>
-                        <span className="mori-op-badge" data-tone="muted">自动识别项目</span>
+                        <strong>{moriOperatorUiText("智能分流（可选）")}</strong>
+                        <span className="mori-op-badge" data-tone="muted">{moriOperatorUiText("自动识别项目")}</span>
                       </div>
                       <small className="mori-muted">
-                        收到消息后先由轻量模型判断意图，再决定直接回答或自动交给对应项目处理。
+                        {moriOperatorUiText("收到消息后先由轻量模型判断意图，再决定直接回答或自动交给对应项目处理。")}
                       </small>
                     </button>
                   </div>
@@ -987,7 +988,7 @@ export function MoriPersonalSetupWizard({
                       {triageOptions.length === 0 ? (
                         <div className="mori-op-wizard-empty-box">
                           <span>
-                            当前没有可用的分流模型服务商。请先前往「模型服务商设置」启用一个模型，或切回「直接响应」。
+                            {moriOperatorUiText("当前没有可用的分流模型服务商。请先前往「模型服务商设置」启用一个模型，或切回「直接响应」。")}
                           </span>
                           {onOpenModelProviders ? (
                             <SettingsButton
@@ -995,13 +996,13 @@ export function MoriPersonalSetupWizard({
                               type="button"
                               onClick={onOpenModelProviders}
                             >
-                              模型服务商设置
+                              {moriOperatorUiText("模型服务商设置")}
                             </SettingsButton>
                           ) : null}
                         </div>
                       ) : (
                         <label className="mori-op-wizard-field">
-                          <span>选择分流模型（下一步时自动生效）</span>
+                          <span>{moriOperatorUiText("选择分流模型（下一步时自动生效）")}</span>
                           <SettingsSelect
                             value={selectedTriageKey}
                             disabled={busy}
@@ -1011,7 +1012,7 @@ export function MoriPersonalSetupWizard({
                               clearFeedback();
                             }}
                           >
-                            <option value="">-- 请选择分流模型 --</option>
+                            <option value="">{moriOperatorUiText("-- 请选择分流模型 --")}</option>
                             {triageOptions.map((opt) => {
                               const val = `${opt.providerId}::${opt.candidateModelId}::${opt.modelId}`;
                               return (
@@ -1040,7 +1041,7 @@ export function MoriPersonalSetupWizard({
                   <div>
                     <div className="mori-op-wizard-card-title-row">
                       <MessageCircle size={15} />
-                      <strong>1. 微信直连（个人助理专属）</strong>
+                      <strong>{moriOperatorUiText("1. 微信直连（个人助理专属）")}</strong>
                       <span
                         className="mori-op-badge"
                         data-tone={wechatStatus === "connected" ? "pass" : "block"}
@@ -1056,7 +1057,7 @@ export function MoriPersonalSetupWizard({
                       </span>
                     </div>
                     <p className="mori-muted mori-op-wizard-card-desc">
-                      微信完全归个人助理专用，任何工作伙伴的飞书群消息、需求审批卡片或告警都绝不会发到你的微信。
+                      {moriOperatorUiText("微信完全归个人助理专用，任何工作伙伴的飞书群消息、需求审批卡片或告警都绝不会发到你的微信。")}
                     </p>
                   </div>
                   {asstForm ? (
@@ -1064,7 +1065,7 @@ export function MoriPersonalSetupWizard({
                       checked={asstForm.wechatEnabled}
                       disabled={busy || wechatBusy}
                       onCheckedChange={(checked) => patchAsst("wechatEnabled", checked)}
-                      aria-label="开启个人微信直连"
+                      aria-label={moriOperatorUiText("开启个人微信直连")}
                     />
                   ) : null}
                 </div>
@@ -1112,7 +1113,7 @@ export function MoriPersonalSetupWizard({
                         disabled={wechatBusy || busy}
                         onClick={() => void handleDisconnectWechat()}
                       >
-                        断开微信
+                        {moriOperatorUiText("断开微信")}
                       </SettingsButton>
                     ) : null}
                   </div>
@@ -1132,7 +1133,7 @@ export function MoriPersonalSetupWizard({
                 <summary className="mori-op-wizard-guide-summary">
                   <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
                     <Send size={14} />
-                    <strong>2. 绑定个人飞书私聊（可选 · 仅限本人私聊）</strong>
+                    <strong>{moriOperatorUiText("2. 绑定个人飞书私聊（可选 · 仅限本人私聊）")}</strong>
                     <span
                       className="mori-op-badge"
                       data-tone={
@@ -1157,19 +1158,19 @@ export function MoriPersonalSetupWizard({
                     className="mori-op-wizard-ext-link"
                     onClick={(e) => e.stopPropagation()}
                   >
-                    <span>飞书开放平台</span>
+                    <span>{moriOperatorUiText("飞书开放平台")}</span>
                     <ExternalLink size={12} />
                   </a>
                 </summary>
 
                 <div style={{ display: "flex", flexDirection: "column", gap: 12, marginTop: 12 }}>
                   <p className="mori-muted" style={{ margin: 0, fontSize: 12 }}>
-                    个人飞书<strong>仅回复你本人的私聊消息</strong>，不会接收任何群聊或他人私聊；请使用与工作伙伴不同的飞书应用。
+                    {moriOperatorUiText("个人飞书")}<strong>{moriOperatorUiText("仅回复你本人的私聊消息")}</strong>{moriOperatorUiText("，不会接收任何群聊或他人私聊；请使用与工作伙伴不同的飞书应用。")}
                   </p>
 
                   <SettingsGroup>
                     <SettingsRow
-                      label="飞书站点"
+                      label={moriOperatorUiText("飞书站点")}
                       control={(controlProps) => (
                         <SettingsSelect
                           {...controlProps}
@@ -1184,19 +1185,19 @@ export function MoriPersonalSetupWizard({
                             setFeishuTestResult(null);
                           }}
                         >
-                          <option value="feishu">飞书（中国大陆）</option>
-                          <option value="lark">Lark（国际）</option>
+                          <option value="feishu">{moriOperatorUiText("飞书（中国大陆）")}</option>
+                          <option value="lark">{moriOperatorUiText("Lark（国际）")}</option>
                         </SettingsSelect>
                       )}
                     />
                     <SettingsRow
-                      label="个人应用 App ID"
+                      label={moriOperatorUiText("个人应用 App ID")}
                       control={(controlProps) => (
                         <SettingsInput
                           {...controlProps}
                           value={feishuForm.appId}
                           disabled={feishuBusy}
-                          placeholder="cli_xxxxxxxxxxxxxxxx（独立于工作助理）"
+                          placeholder={moriOperatorUiText("cli_xxxxxxxxxxxxxxxx（独立于工作助理）")}
                           onChange={(e) => {
                             feishuDirtyRef.current = true;
                             setFeishuForm((curr) => ({ ...curr, appId: e.target.value }));
@@ -1236,7 +1237,7 @@ export function MoriPersonalSetupWizard({
                       ) : (
                         <ShieldCheck size={14} />
                       )}
-                      <span>测试连通</span>
+                      <span>{moriOperatorUiText("测试连通")}</span>
                     </SettingsButton>
                     <SettingsButton
                       variant="primary"
@@ -1245,7 +1246,7 @@ export function MoriPersonalSetupWizard({
                       onClick={() => void handleSaveAndConnectPersonalFeishu()}
                     >
                       {feishuBusy ? <LoaderCircle size={14} className="spinning" /> : <Wifi size={14} />}
-                      <span>保存并启动个人飞书</span>
+                      <span>{moriOperatorUiText("保存并启动个人飞书")}</span>
                     </SettingsButton>
                     {feishuTestResult?.ok ? (
                       <span style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 12, color: "var(--op-pass, #16a34a)" }}>
@@ -1263,7 +1264,7 @@ export function MoriPersonalSetupWizard({
                       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
                         <span style={{ fontSize: 12, fontWeight: 600, display: "inline-flex", alignItems: "center", gap: 5 }}>
                           <Crown size={13} color="#eab308" />
-                          <span>绑定你的飞书账号（私聊前必做）</span>
+                          <span>{moriOperatorUiText("绑定你的飞书账号（私聊前必做）")}</span>
                         </span>
                         <SettingsButton
                           variant="ghost"
@@ -1272,14 +1273,14 @@ export function MoriPersonalSetupWizard({
                           onClick={() => void handleSyncPersonalFeishuMembers()}
                         >
                           {syncingMembers ? <LoaderCircle size={13} className="spinning" /> : <RefreshCw size={13} />}
-                          <span>同步成员</span>
+                          <span>{moriOperatorUiText("同步成员")}</span>
                         </SettingsButton>
                       </div>
                       {ownerFeishuIdentities.length > 0 ? (
                         <div className="mori-op-wizard-owner-bound">
                           <CheckCircle2 size={14} />
                           <span>
-                            已绑定本人账号：
+                            {moriOperatorUiText("已绑定本人账号：")}
                             <strong>
                               {ownerFeishuIdentities
                                 .map((i) => i.rawName.trim() || i.platformUserId)
@@ -1304,14 +1305,14 @@ export function MoriPersonalSetupWizard({
                                 }
                               >
                                 <Crown size={13} />
-                                <span>设为本人</span>
+                                <span>{moriOperatorUiText("设为本人")}</span>
                               </SettingsButton>
                             </div>
                           ))}
                         </div>
                       ) : (
                         <p className="mori-muted" style={{ margin: 0, fontSize: 12 }}>
-                          先在飞书给个人应用发一条私聊消息，再点右上角「同步成员」，即可一键绑定为本人。
+                          {moriOperatorUiText("先在飞书给个人应用发一条私聊消息，再点右上角「同步成员」，即可一键绑定为本人。")}
                         </p>
                       )}
                     </div>
@@ -1329,10 +1330,10 @@ export function MoriPersonalSetupWizard({
                   <div>
                     <div className="mori-op-wizard-card-title-row">
                       <ShieldCheck size={15} />
-                      <strong>个人能力与安全边界</strong>
+                      <strong>{moriOperatorUiText("个人能力与安全边界")}</strong>
                     </div>
                     <p className="mori-muted mori-op-wizard-card-desc">
-                      以下开关仅作用于个人助理，与所有工作助理彼此隔离、互不影响。
+                      {moriOperatorUiText("以下开关仅作用于个人助理，与所有工作助理彼此隔离、互不影响。")}
                     </p>
                   </div>
                 </div>
@@ -1343,17 +1344,17 @@ export function MoriPersonalSetupWizard({
                       label={
                         <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
                           <Monitor size={14} />
-                          <span>本机电脑操作</span>
+                          <span>{moriOperatorUiText("本机电脑操作")}</span>
                         </span>
                       }
-                      description="开启后可协助查看和操作你电脑上的桌面应用；关闭后仅进行对话和使用其他已开启能力。"
+                      description={moriOperatorUiText("开启后可协助查看和操作你电脑上的桌面应用；关闭后仅进行对话和使用其他已开启能力。")}
                       control={(controlProps) => (
                         <Switch
                           {...controlProps}
                           checked={asstForm.computerUseEnabled}
                           disabled={busy}
                           onCheckedChange={(checked) => patchAsst("computerUseEnabled", checked)}
-                          aria-label="允许个人助理使用本机电脑操作"
+                          aria-label={moriOperatorUiText("允许个人助理使用本机电脑操作")}
                         />
                       )}
                     />
@@ -1361,17 +1362,17 @@ export function MoriPersonalSetupWizard({
                       label={
                         <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
                           <Globe size={14} />
-                          <span>内置浏览器</span>
+                          <span>{moriOperatorUiText("内置浏览器")}</span>
                         </span>
                       }
-                      description="允许个人助理打开和浏览网页，登录状态与浏览记录独立保存，与工作伙伴互不干扰。"
+                      description={moriOperatorUiText("允许个人助理打开和浏览网页，登录状态与浏览记录独立保存，与工作伙伴互不干扰。")}
                       control={(controlProps) => (
                         <Switch
                           {...controlProps}
                           checked={asstForm.builtInBrowserEnabled}
                           disabled={busy}
                           onCheckedChange={(checked) => patchAsst("builtInBrowserEnabled", checked)}
-                          aria-label="允许个人助理使用内置浏览器"
+                          aria-label={moriOperatorUiText("允许个人助理使用内置浏览器")}
                         />
                       )}
                     />
@@ -1379,10 +1380,10 @@ export function MoriPersonalSetupWizard({
                       label={
                         <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
                           <KeyRound size={14} />
-                          <span>个人密码箱写入确认</span>
+                          <span>{moriOperatorUiText("个人密码箱写入确认")}</span>
                         </span>
                       }
-                      description="加密保存在个人密码箱中，工作伙伴无法访问。"
+                      description={moriOperatorUiText("加密保存在个人密码箱中，工作伙伴无法访问。")}
                       control={(controlProps) => (
                         <SettingsSelect
                           {...controlProps}
@@ -1395,14 +1396,14 @@ export function MoriPersonalSetupWizard({
                             )
                           }
                         >
-                          <option value="always_ask">每次写入需确认（推荐）</option>
-                          <option value="always_allow">允许直接保存</option>
+                          <option value="always_ask">{moriOperatorUiText("每次写入需确认（推荐）")}</option>
+                          <option value="always_allow">{moriOperatorUiText("允许直接保存")}</option>
                         </SettingsSelect>
                       )}
                     />
                     <SettingsRow
-                      label="可访问的本地项目"
-                      description="选择个人助理可以查看和协助处理的本地项目范围。"
+                      label={moriOperatorUiText("可访问的本地项目")}
+                      description={moriOperatorUiText("选择个人助理可以查看和协助处理的本地项目范围。")}
                       control={(controlProps) => (
                         <SettingsSelect
                           {...controlProps}
@@ -1417,8 +1418,8 @@ export function MoriPersonalSetupWizard({
                             )
                           }
                         >
-                          <option value="all">全部本地项目（推荐）</option>
-                          <option value="allowlist">仅允许指定的项目</option>
+                          <option value="all">{moriOperatorUiText("全部本地项目（推荐）")}</option>
+                          <option value="allowlist">{moriOperatorUiText("仅允许指定的项目")}</option>
                         </SettingsSelect>
                       )}
                     />
@@ -1431,36 +1432,36 @@ export function MoriPersonalSetupWizard({
                   <div>
                     <div className="mori-op-wizard-card-title-row">
                       <BookOpen size={15} />
-                      <strong>扩展能力与个人资料</strong>
+                      <strong>{moriOperatorUiText("扩展能力与个人资料")}</strong>
                     </div>
                     <p className="mori-muted mori-op-wizard-card-desc">
-                      个人助理的 MCP、Skills、记忆库与知识库均独立保存，与工作伙伴互不混用。
+                      {moriOperatorUiText("个人助理的 MCP、Skills、记忆库与知识库均独立保存，与工作伙伴互不混用。")}
                     </p>
                   </div>
                 </div>
 
                 <div className="mori-op-wizard-form-grid">
                   <div className="mori-op-wizard-empty-box" style={{ flexDirection: "column", alignItems: "flex-start", gap: 4 }}>
-                    <strong>MCP 与 Skills</strong>
+                    <strong>{moriOperatorUiText("MCP 与 Skills")}</strong>
                     <span className="mori-muted" style={{ fontSize: 12 }}>
-                      已启用 {asstForm?.mcpServerIds.length ?? 0} 个 MCP 服务 ·{" "}
-                      {asstForm?.skillKeys.length ?? 0} 个全局 Skills
+                      {moriOperatorUiText("已启用")} {asstForm?.mcpServerIds.length ?? 0} {moriOperatorUiText("个 MCP 服务 ·")}{" "}
+                      {asstForm?.skillKeys.length ?? 0} {moriOperatorUiText("个全局 Skills")}
                     </span>
                     {onOpenSettings ? (
                       <SettingsButton variant="ghost" type="button" onClick={onOpenSettings}>
-                        <span>在设置中配置 MCP / Skills / 密码箱</span>
+                        <span>{moriOperatorUiText("在设置中配置 MCP / Skills / 密码箱")}</span>
                         <ChevronRight size={13} />
                       </SettingsButton>
                     ) : null}
                   </div>
                   <div className="mori-op-wizard-empty-box" style={{ flexDirection: "column", alignItems: "flex-start", gap: 4 }}>
-                    <strong>个人记忆与知识库</strong>
+                    <strong>{moriOperatorUiText("个人记忆与知识库")}</strong>
                     <span className="mori-muted" style={{ fontSize: 12 }}>
-                      已保存 {memoryCount} 条个人记忆 · {knowledgeCount} 篇知识文档
+                      {moriOperatorUiText("已保存")} {memoryCount} {moriOperatorUiText("条个人记忆 ·")} {knowledgeCount} {moriOperatorUiText("篇知识文档")}
                     </span>
                     {onOpenKnowledge ? (
                       <SettingsButton variant="ghost" type="button" onClick={onOpenKnowledge}>
-                        <span>去管理个人知识库</span>
+                        <span>{moriOperatorUiText("去管理个人知识库")}</span>
                         <ChevronRight size={13} />
                       </SettingsButton>
                     ) : null}
@@ -1478,10 +1479,10 @@ export function MoriPersonalSetupWizard({
                   <div>
                     <div className="mori-op-wizard-card-title-row">
                       <CheckCircle2 size={15} />
-                      <strong>个人助理配置自检</strong>
+                      <strong>{moriOperatorUiText("个人助理配置自检")}</strong>
                     </div>
                     <p className="mori-muted mori-op-wizard-card-desc">
-                      确认个人助理模型、通道与隔离边界均已就绪；未配项可随时返回调整。
+                      {moriOperatorUiText("确认个人助理模型、通道与隔离边界均已就绪；未配项可随时返回调整。")}
                     </p>
                   </div>
                 </div>
@@ -1506,7 +1507,7 @@ export function MoriPersonalSetupWizard({
                           type="button"
                           onClick={() => goStep(item.stepId)}
                         >
-                          去配置
+                          {moriOperatorUiText("去配置")}
                         </SettingsButton>
                       ) : null}
                     </div>
@@ -1516,7 +1517,7 @@ export function MoriPersonalSetupWizard({
                 <div className="mori-op-wizard-live-hint">
                   <ShieldCheck size={14} style={{ flexShrink: 0 }} />
                   <span>
-                    隐私边界已就绪：个人记忆、密码箱与浏览数据均与工作伙伴隔离，微信仅用于你的个人对话；如需飞书群协作，可切换到「工作伙伴」单独配置。
+                    {moriOperatorUiText("隐私边界已就绪：个人记忆、密码箱与浏览数据均与工作伙伴隔离，微信仅用于你的个人对话；如需飞书群协作，可切换到「工作伙伴」单独配置。")}
                   </span>
                 </div>
               </section>
@@ -1535,11 +1536,11 @@ export function MoriPersonalSetupWizard({
                 onClick={() => goStep(STEP_ORDER[stepIndex - 1]!)}
               >
                 <ArrowLeft size={14} />
-                <span>上一步</span>
+                <span>{moriOperatorUiText("上一步")}</span>
               </SettingsButton>
             ) : (
               <SettingsButton variant="ghost" type="button" disabled={busy} onClick={onClose}>
-                先跳过引导
+                {moriOperatorUiText("先跳过引导")}
               </SettingsButton>
             )}
           </div>
@@ -1566,7 +1567,7 @@ export function MoriPersonalSetupWizard({
                 onClick={() => void handleSaveStep2AndNext()}
               >
                 {busy ? <LoaderCircle size={14} className="spinning" /> : null}
-                <span>下一步：能力与边界</span>
+                <span>{moriOperatorUiText("下一步：能力与边界")}</span>
                 <ArrowRight size={14} />
               </SettingsButton>
             ) : null}
@@ -1579,7 +1580,7 @@ export function MoriPersonalSetupWizard({
                 onClick={() => void handleSaveStep3()}
               >
                 {busy ? <LoaderCircle size={14} className="spinning" /> : null}
-                <span>保存能力配置，下一步</span>
+                <span>{moriOperatorUiText("保存能力配置，下一步")}</span>
                 <ArrowRight size={14} />
               </SettingsButton>
             ) : null}
@@ -1587,7 +1588,7 @@ export function MoriPersonalSetupWizard({
             {step === "verify" ? (
               <SettingsButton variant="primary" type="button" onClick={onClose}>
                 <Check size={14} />
-                <span>完成引导，开始使用</span>
+                <span>{moriOperatorUiText("完成引导，开始使用")}</span>
               </SettingsButton>
             ) : null}
           </div>

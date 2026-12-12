@@ -1,3 +1,4 @@
+import { moriOperatorUiText } from "./mori-ui-copy";
 import {
   Activity,
   BookOpen,
@@ -174,12 +175,11 @@ export function MoriOperatorOnboarding({
                 opacity: 0.85,
               }}
             >
-              独立工作助理 · 全链路隔离
+              {moriOperatorUiText("独立工作助理 · 全链路隔离")}
             </span>
           </div>
           <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.65, opacity: 0.86 }}>
-            为当前工作伙伴开通独立企业 IM 工作台：绑定专属飞书应用、配置角色职责与分诊路由、管理同群多工作伙伴协作防环与需求卡审批。
-            所有记忆、知识库、密码箱、浏览器登录态均与个人助理隔离，且工作审批绝不会推送到你的个人微信。
+            {moriOperatorUiText("为当前工作伙伴开通独立企业 IM 工作台：绑定专属飞书应用、配置角色职责与分诊路由、管理同群多工作伙伴协作防环与需求卡审批。\n            所有记忆、知识库、密码箱、浏览器登录态均与个人助理隔离，且工作审批绝不会推送到你的个人微信。")}
           </p>
         </div>
 
@@ -226,8 +226,8 @@ export function MoriOperatorOnboarding({
           }}
         >
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-            <strong style={{ fontSize: 14 }}>选择要开通的 IM 平台</strong>
-            <span style={{ fontSize: 12, opacity: 0.7 }}>当前开放飞书企业应用，后续逐步支持更多平台</span>
+            <strong style={{ fontSize: 14 }}>{moriOperatorUiText("选择要开通的 IM 平台")}</strong>
+            <span style={{ fontSize: 12, opacity: 0.7 }}>{moriOperatorUiText("当前开放飞书企业应用，后续逐步支持更多平台")}</span>
           </div>
 
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
@@ -325,7 +325,7 @@ export function MoriOperatorOnboarding({
           >
             <span style={{ fontSize: 12, opacity: 0.72, display: "inline-flex", alignItems: "center", gap: 6 }}>
               <ShieldCheck size={14} />
-              <span>开通后将进入 4 步快速引导，一站式完成模型、飞书应用、门禁与主人绑定；可随时停用。</span>
+              <span>{moriOperatorUiText("开通后将进入 4 步快速引导，一站式完成模型、飞书应用、门禁与主人绑定；可随时停用。")}</span>
             </span>
             <SettingsButton
               type="button"

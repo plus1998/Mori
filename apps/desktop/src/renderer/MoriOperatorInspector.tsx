@@ -1,3 +1,4 @@
+import { moriOperatorUiText } from "./mori-ui-copy";
 import type { CoreKind } from "@eco/runtime/core-runtime";
 import {
   Activity,
@@ -1095,7 +1096,7 @@ export function MoriOperatorInspector({
             onClick={() => void reloadAll()}
           >
             {loading ? <LoaderCircle size={14} className="spinning" /> : <RefreshCw size={14} />}
-            <span>刷新</span>
+            <span>{moriOperatorUiText("刷新")}</span>
           </SettingsButton>
           {isPersonal ? null : confirmDeactivate ? (
             <div style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
@@ -1106,7 +1107,7 @@ export function MoriOperatorInspector({
                 onClick={() => void handleDeactivateOperator()}
               >
                 {activationBusy ? <LoaderCircle size={13} className="spinning" /> : <Power size={13} />}
-                <span>确认停用</span>
+                <span>{moriOperatorUiText("确认停用")}</span>
               </SettingsButton>
               <SettingsButton
                 variant="ghost"
@@ -1114,18 +1115,18 @@ export function MoriOperatorInspector({
                 disabled={activationBusy}
                 onClick={() => setConfirmDeactivate(false)}
               >
-                取消
+                {moriOperatorUiText("取消")}
               </SettingsButton>
             </div>
           ) : (
             <SettingsButton
               variant="ghost"
               type="button"
-              title="停用接线员（保留配置与数据，可随时重新开通）"
+              title={moriOperatorUiText("停用接线员（保留配置与数据，可随时重新开通）")}
               onClick={() => setConfirmDeactivate(true)}
             >
               <Power size={14} />
-              <span>停用</span>
+              <span>{moriOperatorUiText("停用")}</span>
             </SettingsButton>
           )}
         </div>
@@ -1167,7 +1168,7 @@ export function MoriOperatorInspector({
             onClick={() => openPersonalWizard(personalReadiness.firstIncompleteStepId)}
           >
             <Compass size={14} />
-            <span>打开个人引导</span>
+            <span>{moriOperatorUiText("打开个人引导")}</span>
           </SettingsButton>
         </div>
       ) : null}
@@ -1208,7 +1209,7 @@ export function MoriOperatorInspector({
             onClick={() => openWizard(readiness.firstIncompleteStepId)}
           >
             <Compass size={14} />
-            <span>继续快速引导</span>
+            <span>{moriOperatorUiText("继续快速引导")}</span>
           </SettingsButton>
         </div>
       ) : null}
@@ -1228,7 +1229,7 @@ export function MoriOperatorInspector({
           <div className="mori-op-columns">
             {/* Left pane: Inbound event stream */}
             <div className="mori-op-pane">
-              <span className="mori-op-section-title">入站消息流</span>
+              <span className="mori-op-section-title">{moriOperatorUiText("入站消息流")}</span>
               {/* Same ghost/primary pill filters the memory tab uses. The counts stay: a
                   filtering pipeline's story is its drop-off. */}
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
@@ -1237,7 +1238,7 @@ export function MoriOperatorInspector({
                   variant={eventFilter === "all" ? "primary" : "ghost"}
                   onClick={() => setEventFilter("all")}
                 >
-                  全部 ({events.length})
+                  {moriOperatorUiText("全部 (")}{events.length})
                 </SettingsButton>
                 {EVENT_FILTER_ORDER.map((status) => {
                   const count = eventCounts.get(status) ?? 0;
@@ -1303,7 +1304,7 @@ export function MoriOperatorInspector({
                           <small className="mori-muted mori-op-chat-source">
                             {ev.chatType === "group" ? (
                               <>
-                                群聊 ·{" "}
+                                {moriOperatorUiText("群聊 ·")}{" "}
                                 {groupChatName ? (
                                   <span className="mori-op-chat-name">{groupChatName}</span>
                                 ) : (
@@ -1334,18 +1335,18 @@ export function MoriOperatorInspector({
 
             {/* Right pane: Trace detail & Gate 1 prompt preview slot */}
             <div className="mori-op-pane">
-              <span className="mori-op-section-title">决策轨迹与分诊白盒</span>
+              <span className="mori-op-section-title">{moriOperatorUiText("决策轨迹与分诊白盒")}</span>
               {loadingTrace ? (
-                <p className="mori-op-empty">正在加载追踪详情…</p>
+                <p className="mori-op-empty">{moriOperatorUiText("正在加载追踪详情…")}</p>
               ) : !traceDetail ? (
                 <p className="mori-op-empty">
-                  点击左侧任意「已接入」消息查看其处理轨迹；被白名单或私聊门禁拦截的消息不会进入分诊与执行链路。
+                  {moriOperatorUiText("点击左侧任意「已接入」消息查看其处理轨迹；被白名单或私聊门禁拦截的消息不会进入分诊与执行链路。")}
                 </p>
               ) : (
                 <>
                   <div className="mori-op-batch-meta" data-tone={batchStatusMeta?.tone ?? "muted"}>
                     <span>
-                      批次 <code className="mori-op-mono">{traceDetail.batch.id}</code>
+                      {moriOperatorUiText("批次")} <code className="mori-op-mono">{traceDetail.batch.id}</code>
                     </span>
                     <span
                       title={
@@ -1354,7 +1355,7 @@ export function MoriOperatorInspector({
                           : `私聊 ${traceDetail.batch.chatId}`
                       }
                     >
-                      来源{" "}
+                      {moriOperatorUiText("来源")}{" "}
                       {traceDetail.batch.chatType === "group" ? (
                         (() => {
                           const batchChatName = resolveGroupChatName(
@@ -1363,26 +1364,26 @@ export function MoriOperatorInspector({
                             traceDetail.batch.chatName,
                           );
                           return batchChatName ? (
-                            <strong>群聊 · {batchChatName}</strong>
+                            <strong>{moriOperatorUiText("群聊 ·")} {batchChatName}</strong>
                           ) : (
                             <>
-                              群聊 · <code className="mori-op-mono">{traceDetail.batch.chatId}</code>
+                              {moriOperatorUiText("群聊 ·")} <code className="mori-op-mono">{traceDetail.batch.chatId}</code>
                             </>
                           );
                         })()
                       ) : (
-                        <strong>私聊</strong>
+                        <strong>{moriOperatorUiText("私聊")}</strong>
                       )}
                     </span>
                     <span>
-                      状态{" "}
+                      {moriOperatorUiText("状态")}{" "}
                       <strong className="mori-op-batch-state">
                         {batchStatusMeta?.label ?? traceDetail.batch.status}
                       </strong>
                     </span>
-                    <span>优先级 P{traceDetail.batch.priority}</span>
+                    <span>{moriOperatorUiText("优先级 P")}{traceDetail.batch.priority}</span>
                     {traceDetail.batch.policyRevision !== undefined ? (
-                      <span>策略版本 v{traceDetail.batch.policyRevision}</span>
+                      <span>{moriOperatorUiText("策略版本 v")}{traceDetail.batch.policyRevision}</span>
                     ) : null}
                   </div>
 
@@ -1428,7 +1429,7 @@ export function MoriOperatorInspector({
                                     });
                                   }}
                                 >
-                                  打开关联工作会话
+                                  {moriOperatorUiText("打开关联工作会话")}
                                 </SettingsButton>
                               ) : null}
                               <small className="mori-muted mori-op-mono">
@@ -1448,7 +1449,7 @@ export function MoriOperatorInspector({
                                 className="mori-muted"
                                 style={{ cursor: "pointer", fontSize: 11, userSelect: "none" }}
                               >
-                                查看技术参数
+                                {moriOperatorUiText("查看技术参数")}
                               </summary>
                               <pre
                                 style={{
@@ -1470,11 +1471,10 @@ export function MoriOperatorInspector({
                   </div>
 
                   <div className="mori-op-triage">
-                    <span className="mori-op-section-title">第一关分诊</span>
+                    <span className="mori-op-section-title">{moriOperatorUiText("第一关分诊")}</span>
                     {traceDetail.triageRuns.length === 0 ? (
                       <p className="mori-op-empty">
-                        当前批次尚未执行第一关分诊调用（例如处于「仅观察模式」）。可在「策略配置」Tab
-                        中配置模型后直接用 Dry-Run 测试。
+                        {moriOperatorUiText("当前批次尚未执行第一关分诊调用（例如处于「仅观察模式」）。可在「策略配置」Tab\n                        中配置模型后直接用 Dry-Run 测试。")}
                       </p>
                     ) : (
                       traceDetail.triageRuns.map((run) => <TriageRunWhiteboxCard key={run.id} run={run} />)

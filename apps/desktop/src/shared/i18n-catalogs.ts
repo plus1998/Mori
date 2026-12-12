@@ -7,6 +7,7 @@ import type { AppLocale } from "./locale";
 import { accountUsageTranslations } from "./account-usage-i18n";
 import { usageOverviewTranslations } from "./usage-overview-i18n";
 import { worktreeTranslations } from "./worktree-i18n";
+import { moriOperatorUiTranslations } from "./mori-operator-ui-i18n";
 
 export const i18nCatalogs = {
   "zh-CN": {
@@ -4237,6 +4238,8 @@ export const i18nCatalogs = {
       "handoff.deliveryNative": "Codex 原生注入",
       "handoff.deliveryInline": "上下文前置注入",
       "handoff.detailCounts": "已转移 {{selected}} 条上下文（约 {{tokens}} tokens），省略 {{omitted}} 条可通过 mori_context 按需回查",
+      "handoff.detailCounts_one": "已转移 {{selected}} 条上下文（约 {{tokens}} tokens），省略 {{omitted}} 条可通过 mori_context 按需回查",
+      "handoff.detailCounts_other": "已转移 {{selected}} 条上下文（约 {{tokens}} tokens），省略 {{omitted}} 条可通过 mori_context 按需回查",
       "handoff.detailLimits": "不迁移思考过程、原始工具状态与历史附件原图",
       "handoff.pendingNotice": "下条消息将由 {{to}} 接管 {{from}} 的上下文",
       "handoff.switchHarness": "切换 Harness / 账号",
@@ -5809,7 +5812,7 @@ export const i18nCatalogs = {
       "settings.mcp.allowedTools": "Allowed tools (blank means mcp__name__*)",
       "settings.mcp.timeoutSec": "Timeout (seconds)",
       "settings.mcp.timeoutSecPlaceholder": "Default (10s check / 60s npx·uvx / 60s tool call)",
-      "settings.mcp.timeoutInvalid": "Timeout must be an integer between {{min}} and {{max}} seconds.",
+      "settings.mcp.timeoutInvalid": "Timeout must be an integer in the {{min}}–{{max}} second range.",
       "settings.mcp.rememberedTools": "Tools approved without asking (all conversations on this device)",
       "settings.mcp.resetToolApprovals": "Reset approvals",
       "settings.mcp.resetToolApprovalsPending": "Saving will restore approval prompts for these tools.",
@@ -5859,7 +5862,7 @@ export const i18nCatalogs = {
       "settings.mcp.json.error.invalidEnv": "env must be string pairs",
       "settings.mcp.json.error.invalidHeaders": "headers must be string pairs",
       "settings.mcp.json.error.invalidAllowedTools": "allowedTools must be a string or string array",
-      "settings.mcp.json.error.invalidTimeout": "timeout must be an integer between {{min}} and {{max}} seconds",
+      "settings.mcp.json.error.invalidTimeout": "timeout must be an integer in the {{min}}–{{max}} second range",
       "settings.mcp.json.error.invalidTransport": "Unsupported transport",
       "settings.mcp.json.error.unknown": "JSON could not be parsed",
       "settings.mcp.json.warn.unknownField": "{{field}} will be ignored",
@@ -8748,7 +8751,9 @@ export const i18nCatalogs = {
       "handoff.strategyDelta": "Delta sync",
       "handoff.deliveryNative": "Codex native inject",
       "handoff.deliveryInline": "Inline context",
-      "handoff.detailCounts": "Transferred {{selected}} items (~{{tokens}} tokens); {{omitted}} omitted items remain readable via mori_context",
+      "handoff.detailCounts": "Transferred {{selected}} context items (~{{tokens}} tokens); {{omitted}} omitted items remain readable via mori_context",
+      "handoff.detailCounts_one": "Transferred {{selected}} context item (~{{tokens}} tokens); {{omitted}} omitted items remain readable via mori_context",
+      "handoff.detailCounts_other": "Transferred {{selected}} context items (~{{tokens}} tokens); {{omitted}} omitted items remain readable via mori_context",
       "handoff.detailLimits": "Thinking traces, native tool state, and raw attachments are not copied",
       "handoff.pendingNotice": "Next message will hand off context from {{from}} to {{to}}",
       "handoff.switchHarness": "Switch Harness / Account",
@@ -8902,6 +8907,9 @@ export const i18nCatalogs = {
 } as const;
 
 export type I18nKey = keyof (typeof i18nCatalogs)["en-US"]["translation"];
+
+Object.assign(i18nCatalogs["zh-CN"].translation, moriOperatorUiTranslations["zh-CN"]);
+Object.assign(i18nCatalogs["en-US"].translation, moriOperatorUiTranslations["en-US"]);
 
 const INVALID_IPC_REQUEST_MESSAGES = new Set([
   "Invalid thread runtime configuration.",

@@ -1,3 +1,4 @@
+import { moriOperatorUiText } from "./mori-ui-copy";
 import type { CoreKind } from "@eco/runtime/core-runtime";
 import {
   AlertTriangle,
@@ -711,10 +712,10 @@ export function MoriOperatorSetupWizard({
               }}
             >
               <ArrowLeft size={14} />
-              <span>返回快速引导</span>
+              <span>{moriOperatorUiText("返回快速引导")}</span>
             </SettingsButton>
           </div>
-          <Suspense fallback={<p role="status">正在加载 ChatGPT 账号…</p>}>
+          <Suspense fallback={<p role="status">{moriOperatorUiText("正在加载 ChatGPT 账号…")}</p>}>
             <LazyOpenAIAccountsPanel onError={setError} />
           </Suspense>
           {error ? (
@@ -774,7 +775,7 @@ export function MoriOperatorSetupWizard({
                   : "工作伙伴 · 快速引导"}
               </h2>
               <p className="mori-op-wizard-subtitle">
-                按顺序完成角色定位、独立模型、专属飞书应用、群协作防环与主人绑定；工作能力与个人助理完全隔离。
+                {moriOperatorUiText("按顺序完成角色定位、独立模型、专属飞书应用、群协作防环与主人绑定；工作能力与个人助理完全隔离。")}
               </p>
             </div>
           </div>
@@ -783,17 +784,17 @@ export function MoriOperatorSetupWizard({
               className="mori-op-badge"
               data-tone={readiness.hasBlockingIssues ? "block" : "pass"}
             >
-              必配项 {readiness.requiredDoneCount}/{readiness.requiredTotalCount}
+              {moriOperatorUiText("必配项")} {readiness.requiredDoneCount}/{readiness.requiredTotalCount}
             </span>
             <SettingsButton variant="ghost" type="button" onClick={onClose}>
               <X size={14} />
-              <span>进入工作台</span>
+              <span>{moriOperatorUiText("进入工作台")}</span>
             </SettingsButton>
           </div>
         </div>
 
         {/* 4-Step Stepper */}
-        <nav className="mori-op-wizard-stepper" aria-label="快速引导步骤">
+        <nav className="mori-op-wizard-stepper" aria-label={moriOperatorUiText("快速引导步骤")}>
           {readiness.steps.map((item) => {
             const active = item.id === step;
             return (
@@ -842,7 +843,7 @@ export function MoriOperatorSetupWizard({
                   <div>
                     <div className="mori-op-wizard-card-title-row">
                       <Sparkles size={15} />
-                      <strong>工作伙伴角色与模型（必配）</strong>
+                      <strong>{moriOperatorUiText("工作伙伴角色与模型（必配）")}</strong>
                       <span
                         className="mori-op-badge"
                         data-tone={
@@ -855,7 +856,7 @@ export function MoriOperatorSetupWizard({
                       </span>
                     </div>
                     <p className="mori-muted mori-op-wizard-card-desc">
-                      为当前工作伙伴设定专属角色与模型；多工作伙伴拉入同一飞书群时，各自独立思考与分工协作。
+                      {moriOperatorUiText("为当前工作伙伴设定专属角色与模型；多工作伙伴拉入同一飞书群时，各自独立思考与分工协作。")}
                     </p>
                   </div>
                   {asstForm ? (
@@ -863,14 +864,14 @@ export function MoriOperatorSetupWizard({
                       checked={asstForm.enabled}
                       disabled={busy}
                       onCheckedChange={(checked) => patchAsst("enabled", checked)}
-                      aria-label="启用 Mori 助手"
+                      aria-label={moriOperatorUiText("启用 Mori 助手")}
                     />
                   ) : null}
                 </div>
 
                 {!asstForm || !assistantSnapshot ? (
                   <p className="mori-muted" style={{ margin: 0, fontSize: 12 }}>
-                    正在读取 Mori 助手设置…
+                    {moriOperatorUiText("正在读取 Mori 助手设置…")}
                   </p>
                 ) : (
                   (() => {
@@ -884,38 +885,38 @@ export function MoriOperatorSetupWizard({
                     return (
                       <div className="mori-op-wizard-form-grid">
                         <label className="mori-op-wizard-field">
-                          <span>工作伙伴名称</span>
+                          <span>{moriOperatorUiText("工作伙伴名称")}</span>
                           <SettingsInput
                             value={asstForm.name}
                             disabled={busy}
-                            placeholder="例如：研发助理 / 产品助理"
+                            placeholder={moriOperatorUiText("例如：研发助理 / 产品助理")}
                             onChange={(e) => patchAsst("name", e.target.value)}
                           />
                         </label>
 
                         <label className="mori-op-wizard-field">
-                          <span>角色定位（同群协作身份）</span>
+                          <span>{moriOperatorUiText("角色定位（同群协作身份）")}</span>
                           <SettingsInput
                             value={asstForm.roleTitle}
                             disabled={busy}
-                            placeholder="例如：后端架构师 / 需求评审 / 运维值守"
+                            placeholder={moriOperatorUiText("例如：后端架构师 / 需求评审 / 运维值守")}
                             onChange={(e) => patchAsst("roleTitle", e.target.value)}
                           />
                         </label>
 
                         <label className="mori-op-wizard-field mori-op-wizard-field-full">
-                          <span>职责范围与边界说明（可选）</span>
+                          <span>{moriOperatorUiText("职责范围与边界说明（可选）")}</span>
                           <SettingsTextarea
                             rows={2}
                             value={asstForm.roleDescription}
                             disabled={busy}
-                            placeholder="描述该工作伙伴负责什么、不负责什么，方便多助理在同群里明确分工。"
+                            placeholder={moriOperatorUiText("描述该工作伙伴负责什么、不负责什么，方便多助理在同群里明确分工。")}
                             onChange={(e) => patchAsst("roleDescription", e.target.value)}
                           />
                         </label>
 
                         <label className="mori-op-wizard-field">
-                          <span>模型来源</span>
+                          <span>{moriOperatorUiText("模型来源")}</span>
                           <SettingsSelect
                             value={asstForm.modelSource}
                             disabled={busy}
@@ -940,14 +941,14 @@ export function MoriOperatorSetupWizard({
                               clearFeedback();
                             }}
                           >
-                            <option value="chatgpt">ChatGPT 登录账号</option>
-                            <option value="custom">自定义模型服务商</option>
+                            <option value="chatgpt">{moriOperatorUiText("ChatGPT 登录账号")}</option>
+                            <option value="custom">{moriOperatorUiText("自定义模型服务商")}</option>
                           </SettingsSelect>
                         </label>
 
                         {isCustom ? (
                           <label className="mori-op-wizard-field">
-                            <span>自定义服务商</span>
+                            <span>{moriOperatorUiText("自定义服务商")}</span>
                             <SettingsSelect
                               value={asstForm.providerId}
                               disabled={busy}
@@ -968,7 +969,7 @@ export function MoriOperatorSetupWizard({
                                 clearFeedback();
                               }}
                             >
-                              <option value="">-- 请选择已启用的服务商 --</option>
+                              <option value="">{moriOperatorUiText("-- 请选择已启用的服务商 --")}</option>
                               {assistantSnapshot.customProviders.map((provider) => (
                                 <option key={provider.id} value={provider.id}>
                                   {provider.name}
@@ -992,25 +993,25 @@ export function MoriOperatorSetupWizard({
                         {!isCustom ? (
                           <div className="mori-op-wizard-field mori-op-wizard-field-full">
                             <div className="mori-op-wizard-inline-head">
-                              <span>选择 ChatGPT 账号</span>
+                              <span>{moriOperatorUiText("选择 ChatGPT 账号")}</span>
                               <SettingsButton
                                 variant="ghost"
                                 type="button"
                                 onClick={() => setAccountsOpen(true)}
                               >
-                                <span>管理 / 登录账号</span>
+                                <span>{moriOperatorUiText("管理 / 登录账号")}</span>
                                 <ChevronRight size={13} />
                               </SettingsButton>
                             </div>
                             {assistantSnapshot.accounts.length === 0 ? (
                               <div className="mori-op-wizard-empty-box">
-                                <span>暂无已登录的 ChatGPT 账号，可先登录账号或改选「自定义模型服务商」。</span>
+                                <span>{moriOperatorUiText("暂无已登录的 ChatGPT 账号，可先登录账号或改选「自定义模型服务商」。")}</span>
                                 <SettingsButton
                                   variant="secondary"
                                   type="button"
                                   onClick={() => setAccountsOpen(true)}
                                 >
-                                  立即添加 ChatGPT 账号
+                                  {moriOperatorUiText("立即添加 ChatGPT 账号")}
                                 </SettingsButton>
                               </div>
                             ) : (
@@ -1058,7 +1059,7 @@ export function MoriOperatorSetupWizard({
                             )}
                             {unavailableAccounts.length > 0 ? (
                               <p className="mori-field-error" style={{ margin: 0 }}>
-                                存在 {unavailableAccounts.length} 个已失效账号，请点击清除：
+                                {moriOperatorUiText("存在")} {unavailableAccounts.length} {moriOperatorUiText("个已失效账号，请点击清除：")}
                                 <button
                                   type="button"
                                   className="mori-op-wizard-link-btn"
@@ -1071,7 +1072,7 @@ export function MoriOperatorSetupWizard({
                                     )
                                   }
                                 >
-                                  移除失效账号
+                                  {moriOperatorUiText("移除失效账号")}
                                 </button>
                               </p>
                             ) : null}
@@ -1080,7 +1081,7 @@ export function MoriOperatorSetupWizard({
                           <div className="mori-op-wizard-field mori-op-wizard-field-full">
                             <div className="mori-op-wizard-empty-box">
                               <span>
-                                当前没有已启用的自定义模型服务商。请前往「模型服务商设置」添加并启用，返回后会自动刷新。
+                                {moriOperatorUiText("当前没有已启用的自定义模型服务商。请前往「模型服务商设置」添加并启用，返回后会自动刷新。")}
                               </span>
                               <div style={{ display: "flex", gap: 8 }}>
                                 {onOpenModelProviders ? (
@@ -1089,7 +1090,7 @@ export function MoriOperatorSetupWizard({
                                     type="button"
                                     onClick={onOpenModelProviders}
                                   >
-                                    打开模型服务商设置
+                                    {moriOperatorUiText("打开模型服务商设置")}
                                   </SettingsButton>
                                 ) : null}
                                 <SettingsButton
@@ -1098,7 +1099,7 @@ export function MoriOperatorSetupWizard({
                                   onClick={() => void onReloadAll()}
                                 >
                                   <RefreshCw size={13} />
-                                  <span>刷新</span>
+                                  <span>{moriOperatorUiText("刷新")}</span>
                                 </SettingsButton>
                               </div>
                             </div>
@@ -1116,13 +1117,13 @@ export function MoriOperatorSetupWizard({
                   <div>
                     <div className="mori-op-wizard-card-title-row">
                       <ShieldCheck size={15} />
-                      <strong>消息处理方式（默认直进助理）</strong>
+                      <strong>{moriOperatorUiText("消息处理方式（默认直进助理）")}</strong>
                       <span className="mori-op-badge" data-tone="pass">
-                        开箱即用
+                        {moriOperatorUiText("开箱即用")}
                       </span>
                     </div>
                     <p className="mori-muted mori-op-wizard-card-desc">
-                      主人消息直接进入工作伙伴主 Agent，每个飞书群/私聊独立维护上下文并支持跨群全局调度；非主人消息自动走隔离接待，无需额外配置分诊模型。
+                      {moriOperatorUiText("主人消息直接进入工作伙伴主 Agent，每个飞书群/私聊独立维护上下文并支持跨群全局调度；非主人消息自动走隔离接待，无需额外配置分诊模型。")}
                     </p>
                   </div>
                   <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
@@ -1132,7 +1133,7 @@ export function MoriOperatorSetupWizard({
                         type="button"
                         onClick={onOpenModelProviders}
                       >
-                        <span>模型服务商设置</span>
+                        <span>{moriOperatorUiText("模型服务商设置")}</span>
                         <ExternalLink size={12} />
                       </SettingsButton>
                     ) : null}
@@ -1154,11 +1155,11 @@ export function MoriOperatorSetupWizard({
                       onClick={() => patchAsst("routingMode", "triage" as AssistantRoutingMode)}
                     >
                       <div className="mori-op-wizard-mode-head">
-                        <strong>第一关分诊（工作伙伴推荐）</strong>
-                        <span className="mori-op-badge" data-tone="pass">智能分流 + 审批</span>
+                        <strong>{moriOperatorUiText("第一关分诊（工作伙伴推荐）")}</strong>
+                        <span className="mori-op-badge" data-tone="pass">{moriOperatorUiText("智能分流 + 审批")}</span>
                       </div>
                       <small className="mori-muted">
-                        先判断意图与项目，外部需求走需求卡审批，主人高置信任务自动派发。
+                        {moriOperatorUiText("先判断意图与项目，外部需求走需求卡审批，主人高置信任务自动派发。")}
                       </small>
                     </button>
                     <button
@@ -1167,11 +1168,11 @@ export function MoriOperatorSetupWizard({
                       onClick={() => patchAsst("routingMode", "direct" as AssistantRoutingMode)}
                     >
                       <div className="mori-op-wizard-mode-head">
-                        <strong>主人消息直通 Agent</strong>
-                        <span className="mori-op-badge" data-tone="muted">低延迟直达</span>
+                        <strong>{moriOperatorUiText("主人消息直通 Agent")}</strong>
+                        <span className="mori-op-badge" data-tone="muted">{moriOperatorUiText("低延迟直达")}</span>
                       </div>
                       <small className="mori-muted">
-                        主人的飞书消息跳过分诊直接进入工作助理 Agent；外部同事与群协作仍受安全边界保护。
+                        {moriOperatorUiText("主人的飞书消息跳过分诊直接进入工作助理 Agent；外部同事与群协作仍受安全边界保护。")}
                       </small>
                     </button>
                   </div>
@@ -1180,7 +1181,7 @@ export function MoriOperatorSetupWizard({
                 {operatorSnapshot.triageModelOptions.length === 0 ? (
                   <div className="mori-op-wizard-empty-box">
                     <span>
-                      未检测到已启用的模型服务商。请先在「模型服务商设置」中配置并启用至少一个服务商及候选模型（点击右侧刷新即可读取）。
+                      {moriOperatorUiText("未检测到已启用的模型服务商。请先在「模型服务商设置」中配置并启用至少一个服务商及候选模型（点击右侧刷新即可读取）。")}
                     </span>
                     {onOpenModelProviders ? (
                       <SettingsButton
@@ -1188,13 +1189,13 @@ export function MoriOperatorSetupWizard({
                         type="button"
                         onClick={onOpenModelProviders}
                       >
-                        去添加模型服务商
+                        {moriOperatorUiText("去添加模型服务商")}
                       </SettingsButton>
                     ) : null}
                   </div>
                 ) : (
                   <label className="mori-op-wizard-field">
-                    <span>选择分诊模型（保存下一步时自动热发布）</span>
+                    <span>{moriOperatorUiText("选择分诊模型（保存下一步时自动热发布）")}</span>
                     <SettingsSelect
                       value={selectedTriageKey}
                       disabled={busy}
@@ -1204,9 +1205,9 @@ export function MoriOperatorSetupWizard({
                         clearFeedback();
                       }}
                     >
-                      <option value="">-- 请选择分诊模型 --</option>
+                      <option value="">{moriOperatorUiText("-- 请选择分诊模型 --")}</option>
                       {systemOneOptions.length > 0 ? (
-                        <optgroup label="SystemOne / Jev 决策模型（校准概率）">
+                        <optgroup label={moriOperatorUiText("SystemOne / Jev 决策模型（校准概率）")}>
                           {systemOneOptions.map((opt) => {
                             const val = `${opt.providerId}::${opt.candidateModelId}::${opt.modelId}`;
                             return (
@@ -1218,7 +1219,7 @@ export function MoriOperatorSetupWizard({
                         </optgroup>
                       ) : null}
                       {llmTriageOptions.length > 0 ? (
-                        <optgroup label="快速 LLM（Structured JSON）">
+                        <optgroup label={moriOperatorUiText("快速 LLM（Structured JSON）")}>
                           {llmTriageOptions.map((opt) => {
                             const val = `${opt.providerId}::${opt.candidateModelId}::${opt.modelId}`;
                             return (
@@ -1238,7 +1239,7 @@ export function MoriOperatorSetupWizard({
                   <div className="mori-op-wizard-inline-warn">
                     <AlertTriangle size={14} style={{ flexShrink: 0 }} />
                     <span>
-                      你选择了 SystemOne 决策模型，但当前没有配置任何普通对话 LLM。如需自动接待非主人同事消息，建议同时启用一个对话 LLM。
+                      {moriOperatorUiText("你选择了 SystemOne 决策模型，但当前没有配置任何普通对话 LLM。如需自动接待非主人同事消息，建议同时启用一个对话 LLM。")}
                     </span>
                   </div>
                 ) : null}
@@ -1246,7 +1247,7 @@ export function MoriOperatorSetupWizard({
                 {/* Collapsible Dispatch Defaults */}
                 <details className="mori-op-wizard-details">
                   <summary>
-                    高级（可选）：任务 Agent 默认派发预设 · 当前 {dispatchForm.coreKind} /{" "}
+                    {moriOperatorUiText("高级（可选）：任务 Agent 默认派发预设 · 当前")} {dispatchForm.coreKind} /{" "}
                     {dispatchForm.bashReviewMode === "allow_all"
                       ? "完全访问"
                       : dispatchForm.bashReviewMode === "auto"
@@ -1255,7 +1256,7 @@ export function MoriOperatorSetupWizard({
                   </summary>
                   <div className="mori-op-wizard-form-grid" style={{ marginTop: 10 }}>
                     <label className="mori-op-wizard-field">
-                      <span>默认 Harness</span>
+                      <span>{moriOperatorUiText("默认 Harness")}</span>
                       <SettingsSelect
                         value={dispatchForm.coreKind}
                         onChange={(e) => {
@@ -1273,7 +1274,7 @@ export function MoriOperatorSetupWizard({
                       </SettingsSelect>
                     </label>
                     <label className="mori-op-wizard-field">
-                      <span>默认执行权限</span>
+                      <span>{moriOperatorUiText("默认执行权限")}</span>
                       <SettingsSelect
                         value={dispatchForm.bashReviewMode}
                         onChange={(e) => {
@@ -1284,14 +1285,14 @@ export function MoriOperatorSetupWizard({
                           }));
                         }}
                       >
-                        <option value="allow_all">完全访问 (allow_all)</option>
-                        <option value="auto">AI 自动审批 (auto)</option>
-                        <option value="always">每次确认 (always)</option>
+                        <option value="allow_all">{moriOperatorUiText("完全访问 (allow_all)")}</option>
+                        <option value="auto">{moriOperatorUiText("AI 自动审批 (auto)")}</option>
+                        <option value="always">{moriOperatorUiText("每次确认 (always)")}</option>
                       </SettingsSelect>
                     </label>
                     {dispatchForm.coreKind !== "acp" ? (
                       <label className="mori-op-wizard-field">
-                        <span>默认服务商 + 模型</span>
+                        <span>{moriOperatorUiText("默认服务商 + 模型")}</span>
                         <SettingsSelect
                           value={
                             dispatchForm.providerId && dispatchForm.modelId
@@ -1318,7 +1319,7 @@ export function MoriOperatorSetupWizard({
                             }));
                           }}
                         >
-                          <option value="">跟随桌面端默认模型</option>
+                          <option value="">{moriOperatorUiText("跟随桌面端默认模型")}</option>
                           {operatorSnapshot.dispatchModelOptions.map((opt) => {
                             const val = `${opt.providerId}::${opt.modelId}`;
                             return (
@@ -1345,7 +1346,7 @@ export function MoriOperatorSetupWizard({
                 open={!feishuForm.appId.trim() || !hasSavedSecret}
               >
                 <summary className="mori-op-wizard-guide-summary">
-                  <span>飞书开放平台 4 项必配清单（使用官方长连接，无需公网域名）</span>
+                  <span>{moriOperatorUiText("飞书开放平台 4 项必配清单（使用官方长连接，无需公网域名）")}</span>
                   <a
                     href={feishuPlatformUrl}
                     target="_blank"
@@ -1353,34 +1354,34 @@ export function MoriOperatorSetupWizard({
                     className="mori-op-wizard-ext-link"
                     onClick={(e) => e.stopPropagation()}
                   >
-                    <span>打开开放平台</span>
+                    <span>{moriOperatorUiText("打开开放平台")}</span>
                     <ExternalLink size={12} />
                   </a>
                 </summary>
                 <ol className="mori-op-wizard-checklist">
                   <li>
-                    <strong>创建应用并开启机器人：</strong>
-                    新建「企业自建应用」→ 在「添加应用能力」中启用 <code>机器人</code>，在「凭证与基础信息」复制{" "}
-                    <code>App ID</code> 与 <code>App Secret</code>。
+                    <strong>{moriOperatorUiText("创建应用并开启机器人：")}</strong>
+                    {moriOperatorUiText("新建「企业自建应用」→ 在「添加应用能力」中启用")} <code>{moriOperatorUiText("机器人")}</code>{moriOperatorUiText("，在「凭证与基础信息」复制")}{" "}
+                    <code>App ID</code> {moriOperatorUiText("与")} <code>App Secret</code>。
                   </li>
                   <li>
-                    <strong>开通核心权限：</strong>
-                    在「权限管理」开通 <code>im:message</code>（收发消息）、
-                    <code>im:resource</code>（读取消息中的图片与附件）、
-                    <code>im:chat:readonly</code>（读取群列表）、
-                    <code>contact:user.base:readonly</code>（读取成员姓名，推荐）；如需读写云文档可追加{" "}
+                    <strong>{moriOperatorUiText("开通核心权限：")}</strong>
+                    {moriOperatorUiText("在「权限管理」开通")} <code>im:message</code>{moriOperatorUiText("（收发消息）、")}
+                    <code>im:resource</code>{moriOperatorUiText("（读取消息中的图片与附件）、")}
+                    <code>im:chat:readonly</code>{moriOperatorUiText("（读取群列表）、")}
+                    <code>contact:user.base:readonly</code>{moriOperatorUiText("（读取成员姓名，推荐）；如需读写云文档可追加")}{" "}
                     <code>docx:document:readonly</code> / <code>wiki:wiki:readonly</code> /{" "}
                     <code>docx:document</code>。
                   </li>
                   <li>
-                    <strong>配置事件与回调（长连接）：</strong>
-                    在「事件与回调」将订阅方式选为 <strong>「使用长连接接收事件」</strong>，添加事件{" "}
-                    <code>im.message.receive_v1</code>；在回调配置中添加{" "}
-                    <code>card.action.trigger</code>（用于飞书审批卡片交互）。
+                    <strong>{moriOperatorUiText("配置事件与回调（长连接）：")}</strong>
+                    {moriOperatorUiText("在「事件与回调」将订阅方式选为")} <strong>{moriOperatorUiText("「使用长连接接收事件」")}</strong>{moriOperatorUiText("，添加事件")}{" "}
+                    <code>im.message.receive_v1</code>{moriOperatorUiText("；在回调配置中添加")}{" "}
+                    <code>card.action.trigger</code>{moriOperatorUiText("（用于飞书审批卡片交互）。")}
                   </li>
                   <li>
-                    <strong>发布版本并进群：</strong>
-                    在「版本管理与发布」创建并发布版本，然后把机器人拉入你的测试群。
+                    <strong>{moriOperatorUiText("发布版本并进群：")}</strong>
+                    {moriOperatorUiText("在「版本管理与发布」创建并发布版本，然后把机器人拉入你的测试群。")}
                   </li>
                 </ol>
               </details>
@@ -1388,23 +1389,23 @@ export function MoriOperatorSetupWizard({
               {!operatorSnapshot.secretStorageAvailable ? (
                 <div role="alert" className="mori-op-wizard-alert is-error">
                   <AlertTriangle size={15} style={{ flexShrink: 0 }} />
-                  <span>当前系统安全加密存储不可用，Mori 拒绝明文保存飞书 App Secret。</span>
+                  <span>{moriOperatorUiText("当前系统安全加密存储不可用，Mori 拒绝明文保存飞书 App Secret。")}</span>
                 </div>
               ) : null}
 
               <section className="mori-op-wizard-card">
                 <div className="mori-op-wizard-card-head">
                   <div>
-                    <strong style={{ fontSize: 14 }}>填写当前工作伙伴的专属飞书应用凭据</strong>
+                    <strong style={{ fontSize: 14 }}>{moriOperatorUiText("填写当前工作伙伴的专属飞书应用凭据")}</strong>
                     <p className="mori-muted mori-op-wizard-card-desc">
-                      App Secret 使用系统安全钥匙串加密存储。<strong>每个工作伙伴必须绑定不同的飞书 App ID</strong>（全局唯一校验），拉入同一个飞书群后即可通过各自 @机器人 独立分工协作。
+                      {moriOperatorUiText("App Secret 使用系统安全钥匙串加密存储。")}<strong>{moriOperatorUiText("每个工作伙伴必须绑定不同的飞书 App ID")}</strong>{moriOperatorUiText("（全局唯一校验），拉入同一个飞书群后即可通过各自 @机器人 独立分工协作。")}
                     </p>
                   </div>
                 </div>
 
                 <SettingsGroup>
                   <SettingsRow
-                    label="飞书站点"
+                    label={moriOperatorUiText("飞书站点")}
                     control={(controlProps) => (
                       <SettingsSelect
                         {...controlProps}
@@ -1414,8 +1415,8 @@ export function MoriOperatorSetupWizard({
                           updateFeishu("domain", e.target.value === "lark" ? "lark" : "feishu")
                         }
                       >
-                        <option value="feishu">飞书（中国大陆）</option>
-                        <option value="lark">Lark（国际）</option>
+                        <option value="feishu">{moriOperatorUiText("飞书（中国大陆）")}</option>
+                        <option value="lark">{moriOperatorUiText("Lark（国际）")}</option>
                       </SettingsSelect>
                     )}
                   />
@@ -1502,7 +1503,7 @@ export function MoriOperatorSetupWizard({
                 <div className="mori-op-wizard-inline-warn">
                   <AlertTriangle size={15} style={{ flexShrink: 0 }} />
                   <span>
-                    当前群白名单为空且已禁止私聊：启动后<strong>所有飞书消息都会被门禁拦截</strong>。请至少在下方勾选 1 个测试群，或开启「仅主人私聊」。
+                    {moriOperatorUiText("当前群白名单为空且已禁止私聊：启动后")}<strong>{moriOperatorUiText("所有飞书消息都会被门禁拦截")}</strong>{moriOperatorUiText("。请至少在下方勾选 1 个测试群，或开启「仅主人私聊」。")}
                   </span>
                 </div>
               ) : null}
@@ -1511,9 +1512,9 @@ export function MoriOperatorSetupWizard({
               <section className="mori-op-wizard-card">
                 <div className="mori-op-wizard-card-head">
                   <div>
-                    <strong style={{ fontSize: 14 }}>1. 选择消息处理模式</strong>
+                    <strong style={{ fontSize: 14 }}>{moriOperatorUiText("1. 选择消息处理模式")}</strong>
                     <p className="mori-muted mori-op-wizard-card-desc">
-                      「仅观察模式」只记录不回复；跑通日常使用请选择「自动处理模式」。
+                      {moriOperatorUiText("「仅观察模式」只记录不回复；跑通日常使用请选择「自动处理模式」。")}
                     </p>
                   </div>
                   <span className={`mori-status-pill ${feishuStatus === "connected" ? "is-ready" : ""}`}>
@@ -1531,13 +1532,13 @@ export function MoriOperatorSetupWizard({
                     onClick={() => updateFeishu("processingMode", "active")}
                   >
                     <div className="mori-op-wizard-mode-head">
-                      <strong>自动处理模式（推荐）</strong>
+                      <strong>{moriOperatorUiText("自动处理模式（推荐）")}</strong>
                       <span className="mori-op-badge" data-tone="pass">
-                        开箱即用
+                        {moriOperatorUiText("开箱即用")}
                       </span>
                     </div>
                     <small className="mori-muted">
-                      主人消息直接交由工作伙伴处理并按群独立保留上下文；非主人消息自动进入安全隔离接待。
+                      {moriOperatorUiText("主人消息直接交由工作伙伴处理并按群独立保留上下文；非主人消息自动进入安全隔离接待。")}
                     </small>
                   </button>
 
@@ -1547,11 +1548,11 @@ export function MoriOperatorSetupWizard({
                     onClick={() => updateFeishu("processingMode", "observe_only")}
                   >
                     <div className="mori-op-wizard-mode-head">
-                      <strong>仅观察模式（安全试听）</strong>
-                      <span className="mori-op-badge" data-tone="muted">不发回复</span>
+                      <strong>{moriOperatorUiText("仅观察模式（安全试听）")}</strong>
+                      <span className="mori-op-badge" data-tone="muted">{moriOperatorUiText("不发回复")}</span>
                     </div>
                     <small className="mori-muted">
-                      只建立长连接并记录入站与门禁日志，不调用模型也不往飞书发任何消息。
+                      {moriOperatorUiText("只建立长连接并记录入站与门禁日志，不调用模型也不往飞书发任何消息。")}
                     </small>
                   </button>
                 </div>
@@ -1561,17 +1562,17 @@ export function MoriOperatorSetupWizard({
               <section className="mori-op-wizard-card">
                 <div className="mori-op-wizard-card-head">
                   <div>
-                    <strong style={{ fontSize: 14 }}>2. 配置群聊与私聊接入范围</strong>
+                    <strong style={{ fontSize: 14 }}>{moriOperatorUiText("2. 配置群聊与私聊接入范围")}</strong>
                     <p className="mori-muted mori-op-wizard-card-desc">
-                      推荐先勾选 1 个测试群 + 开启「仅主人私聊」，验证无误后再按需放开。
+                      {moriOperatorUiText("推荐先勾选 1 个测试群 + 开启「仅主人私聊」，验证无误后再按需放开。")}
                     </p>
                   </div>
                 </div>
 
                 <SettingsGroup>
                   <SettingsRow
-                    label="私聊接入范围"
-                    description="选「仅主人私聊」时，请在第 4 步绑定你的飞书账号。"
+                    label={moriOperatorUiText("私聊接入范围")}
+                    description={moriOperatorUiText("选「仅主人私聊」时，请在第 4 步绑定你的飞书账号。")}
                     control={(controlProps) => (
                       <SettingsSelect
                         {...controlProps}
@@ -1581,14 +1582,14 @@ export function MoriOperatorSetupWizard({
                           updateFeishu("directMessageMode", e.target.value as FeishuDirectMessageMode)
                         }
                       >
-                        <option value="owner_only">仅主人私聊（推荐）</option>
-                        <option value="all">允许所有私聊</option>
-                        <option value="disabled">禁止所有私聊</option>
+                        <option value="owner_only">{moriOperatorUiText("仅主人私聊（推荐）")}</option>
+                        <option value="all">{moriOperatorUiText("允许所有私聊")}</option>
+                        <option value="disabled">{moriOperatorUiText("禁止所有私聊")}</option>
                       </SettingsSelect>
                     )}
                   />
                   <SettingsRow
-                    label="群聊接入范围"
+                    label={moriOperatorUiText("群聊接入范围")}
                     control={(controlProps) => (
                       <SettingsSelect
                         {...controlProps}
@@ -1598,20 +1599,20 @@ export function MoriOperatorSetupWizard({
                           updateFeishu("groupScopeMode", e.target.value as FeishuGroupScopeMode)
                         }
                       >
-                        <option value="allowlist">仅白名单指定群（推荐）</option>
-                        <option value="all">所有已加入的群</option>
+                        <option value="allowlist">{moriOperatorUiText("仅白名单指定群（推荐）")}</option>
+                        <option value="all">{moriOperatorUiText("所有已加入的群")}</option>
                       </SettingsSelect>
                     )}
                   />
                   <SettingsRow
-                    label="群聊要求 @机器人"
+                    label={moriOperatorUiText("群聊要求 @机器人")}
                     control={(controlProps) => (
                       <Switch
                         {...controlProps}
                         checked={feishuForm.groupRequireMention}
                         disabled={busy}
                         onCheckedChange={(checked) => updateFeishu("groupRequireMention", checked)}
-                        aria-label="群聊要求 @机器人"
+                        aria-label={moriOperatorUiText("群聊要求 @机器人")}
                       />
                     )}
                   />
@@ -1622,10 +1623,10 @@ export function MoriOperatorSetupWizard({
                     <div className="mori-feishu-allowlist-head">
                       <div>
                         <strong className="mori-feishu-allowlist-title">
-                          已选白名单群（{feishuForm.allowedChatIds.length}）
+                          {moriOperatorUiText("已选白名单群（")}{feishuForm.allowedChatIds.length}）
                         </strong>
                         <p className="mori-muted mori-feishu-allowlist-hint">
-                          自动只读拉取机器人已加入的群，勾选要接入的群聊。
+                          {moriOperatorUiText("自动只读拉取机器人已加入的群，勾选要接入的群聊。")}
                         </p>
                       </div>
                       <SettingsButton
@@ -1645,7 +1646,7 @@ export function MoriOperatorSetupWizard({
 
                     {chatsLoadedOnce && chats.length === 0 ? (
                       <p className="mori-muted mori-feishu-allowlist-hint">
-                        未查到群聊：请先把机器人拉入测试群，并确认已授予 <code>im:chat:readonly</code> 权限。
+                        {moriOperatorUiText("未查到群聊：请先把机器人拉入测试群，并确认已授予")} <code>im:chat:readonly</code> {moriOperatorUiText("权限。")}
                       </p>
                     ) : null}
 
@@ -1684,7 +1685,7 @@ export function MoriOperatorSetupWizard({
                                 </span>
                                 {chat.memberCount !== undefined ? (
                                   <span className="mori-feishu-chat-count">
-                                    {chat.memberCount} 人
+                                    {chat.memberCount} {moriOperatorUiText("人")}
                                   </span>
                                 ) : null}
                                 <code className="mori-feishu-chat-id" title={chat.chatId}>
@@ -1723,7 +1724,7 @@ export function MoriOperatorSetupWizard({
                     <div className="mori-feishu-chat-manual">
                       <SettingsInput
                         value={manualChatId}
-                        placeholder="或手动输入 chat_id（如 oc_xxx）"
+                        placeholder={moriOperatorUiText("或手动输入 chat_id（如 oc_xxx）")}
                         onChange={(e) => setManualChatId(e.target.value)}
                         onKeyDown={(e) => {
                           if (e.key === "Enter") {
@@ -1738,7 +1739,7 @@ export function MoriOperatorSetupWizard({
                         disabled={!manualChatId.trim()}
                         onClick={addManualChat}
                       >
-                        添加
+                        {moriOperatorUiText("添加")}
                       </SettingsButton>
                     </div>
                   </div>
@@ -1746,7 +1747,7 @@ export function MoriOperatorSetupWizard({
 
                 {readiness.feishuChannel?.lastError ? (
                   <p role="alert" className="mori-error" style={{ margin: 0 }}>
-                    最近通道错误：{readiness.feishuChannel.lastError}
+                    {moriOperatorUiText("最近通道错误：")}{readiness.feishuChannel.lastError}
                   </p>
                 ) : null}
               </section>
@@ -1758,7 +1759,7 @@ export function MoriOperatorSetupWizard({
                     <div>
                       <div className="mori-op-wizard-card-title-row">
                         <Users size={15} />
-                        <strong>3. 同群多工作伙伴协作与防环熔断（可选）</strong>
+                        <strong>{moriOperatorUiText("3. 同群多工作伙伴协作与防环熔断（可选）")}</strong>
                         <span
                           className="mori-op-badge"
                           data-tone={asstForm.groupPeerCollaboration.enabled ? "pass" : "muted"}
@@ -1767,7 +1768,7 @@ export function MoriOperatorSetupWizard({
                         </span>
                       </div>
                       <p className="mori-muted mori-op-wizard-card-desc">
-                        将多个工作伙伴拉进同一个飞书群时，仅响应本地已注册的同伴 Bot 且必须显式 @自己；未知外部 Bot 一律丢弃，超过最大跳数自动熔断防止死循环互刷。
+                        {moriOperatorUiText("将多个工作伙伴拉进同一个飞书群时，仅响应本地已注册的同伴 Bot 且必须显式 @自己；未知外部 Bot 一律丢弃，超过最大跳数自动熔断防止死循环互刷。")}
                       </p>
                     </div>
                     <Switch
@@ -1779,14 +1780,14 @@ export function MoriOperatorSetupWizard({
                           enabled: checked,
                         })
                       }
-                      aria-label="允许同群多工作助理协作"
+                      aria-label={moriOperatorUiText("允许同群多工作助理协作")}
                     />
                   </div>
 
                   {asstForm.groupPeerCollaboration.enabled ? (
                     <div className="mori-op-wizard-form-grid" style={{ marginTop: 8 }}>
                       <label className="mori-op-wizard-field">
-                        <span>单轮最大连续互呼跳数</span>
+                        <span>{moriOperatorUiText("单轮最大连续互呼跳数")}</span>
                         <SettingsInput
                           type="number"
                           min={1}
@@ -1803,7 +1804,7 @@ export function MoriOperatorSetupWizard({
                         />
                       </label>
                       <label className="mori-op-wizard-field">
-                        <span>熔断冷却秒数（人类发消息立即重置）</span>
+                        <span>{moriOperatorUiText("熔断冷却秒数（人类发消息立即重置）")}</span>
                         <SettingsInput
                           type="number"
                           min={5}
@@ -1837,7 +1838,7 @@ export function MoriOperatorSetupWizard({
                   <div>
                     <div className="mori-op-wizard-card-title-row">
                       <Crown size={15} color="#eab308" />
-                      <strong>1. 绑定你的飞书账号为主人（Owner）</strong>
+                      <strong>{moriOperatorUiText("1. 绑定你的飞书账号为主人（Owner）")}</strong>
                       <span
                         className="mori-op-badge"
                         data-tone={ownerFeishuIdentities.length > 0 ? "pass" : "block"}
@@ -1846,7 +1847,7 @@ export function MoriOperatorSetupWizard({
                       </span>
                     </div>
                     <p className="mori-muted mori-op-wizard-card-desc">
-                      绑定后 Mori 才会识别你的指令为「主人」（支持仅主人私聊、高置信直派任务与审批卡片推送）。
+                      {moriOperatorUiText("绑定后 Mori 才会识别你的指令为「主人」（支持仅主人私聊、高置信直派任务与审批卡片推送）。")}
                     </p>
                   </div>
                   <SettingsButton
@@ -1868,7 +1869,7 @@ export function MoriOperatorSetupWizard({
                   <div className="mori-op-wizard-inline-warn">
                     <AlertTriangle size={14} style={{ flexShrink: 0 }} />
                     <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-                      <strong>成员同步权限提示：</strong>
+                      <strong>{moriOperatorUiText("成员同步权限提示：")}</strong>
                       {syncWarnings.map((w, i) => (
                         <span key={i}>• {w}</span>
                       ))}
@@ -1880,7 +1881,7 @@ export function MoriOperatorSetupWizard({
                   <div className="mori-op-wizard-owner-bound">
                     <CheckCircle2 size={15} />
                     <span>
-                      已绑定主人飞书账号：
+                      {moriOperatorUiText("已绑定主人飞书账号：")}
                       <strong>
                         {ownerFeishuIdentities
                           .map((i) =>
@@ -1898,7 +1899,7 @@ export function MoriOperatorSetupWizard({
                       <div className="mori-op-wizard-inline-warn">
                         <AlertTriangle size={14} style={{ flexShrink: 0 }} />
                         <span>
-                          你开启了「仅主人私聊」，请先点击右上角「同步飞书成员」并把你自己的账号设为主人，否则你的私聊会被拦截。
+                          {moriOperatorUiText("你开启了「仅主人私聊」，请先点击右上角「同步飞书成员」并把你自己的账号设为主人，否则你的私聊会被拦截。")}
                         </span>
                       </div>
                     ) : null}
@@ -1910,7 +1911,7 @@ export function MoriOperatorSetupWizard({
                             <Search size={13} />
                             <SettingsInput
                               value={memberQuery}
-                              placeholder="按姓名或 open_id 搜索你自己…"
+                              placeholder={moriOperatorUiText("按姓名或 open_id 搜索你自己…")}
                               onChange={(e) => setMemberQuery(e.target.value)}
                             />
                           </div>
@@ -1935,7 +1936,7 @@ export function MoriOperatorSetupWizard({
                                 ) : (
                                   <Crown size={13} />
                                 )}
-                                <span>设为主人</span>
+                                <span>{moriOperatorUiText("设为主人")}</span>
                               </SettingsButton>
                             </div>
                           ))}
@@ -1943,7 +1944,7 @@ export function MoriOperatorSetupWizard({
                       </div>
                     ) : (
                       <p className="mori-muted" style={{ margin: 0, fontSize: 12 }}>
-                        暂无可绑定的飞书成员记录。请先点击「同步飞书成员」（确认机器人已加入至少 1 个包含你的群，或在飞书先给机器人发条消息后再同步）。
+                        {moriOperatorUiText("暂无可绑定的飞书成员记录。请先点击「同步飞书成员」（确认机器人已加入至少 1 个包含你的群，或在飞书先给机器人发条消息后再同步）。")}
                       </p>
                     )}
                   </>
@@ -1956,13 +1957,13 @@ export function MoriOperatorSetupWizard({
                   <div>
                     <div className="mori-op-wizard-card-title-row">
                       <FolderGit2 size={15} />
-                      <strong>2. 接入本地代码项目（可选）</strong>
+                      <strong>{moriOperatorUiText("2. 接入本地代码项目（可选）")}</strong>
                       <span className="mori-op-badge" data-tone="muted">
-                        已接入 {operatorSnapshot.projects.length} 个
+                        {moriOperatorUiText("已接入")} {operatorSnapshot.projects.length} {moriOperatorUiText("个")}
                       </span>
                     </div>
                     <p className="mori-muted mori-op-wizard-card-desc">
-                      勾选后，飞书消息可以自动路由并派发工作 Agent 到对应代码仓库；如果只做日常问答可先跳过。
+                      {moriOperatorUiText("勾选后，飞书消息可以自动路由并派发工作 Agent 到对应代码仓库；如果只做日常问答可先跳过。")}
                     </p>
                   </div>
                   <SettingsButton
@@ -1981,11 +1982,11 @@ export function MoriOperatorSetupWizard({
 
                 {loadingProjects && allProjects === null ? (
                   <p className="mori-muted" style={{ margin: 0, fontSize: 12 }}>
-                    正在读取工作区项目…
+                    {moriOperatorUiText("正在读取工作区项目…")}
                   </p>
                 ) : !allProjects || allProjects.length === 0 ? (
                   <p className="mori-muted" style={{ margin: 0, fontSize: 12 }}>
-                    当前桌面工作区暂无本地项目，稍后可随时在「项目与描述」Tab 接入。
+                    {moriOperatorUiText("当前桌面工作区暂无本地项目，稍后可随时在「项目与描述」Tab 接入。")}
                   </p>
                 ) : (
                   <div className="mori-op-wizard-project-list">
@@ -2020,10 +2021,10 @@ export function MoriOperatorSetupWizard({
                   <div>
                     <div className="mori-op-wizard-card-title-row">
                       <CheckCircle2 size={15} />
-                      <strong>3. 跑通自检与一键验证</strong>
+                      <strong>{moriOperatorUiText("3. 跑通自检与一键验证")}</strong>
                     </div>
                     <p className="mori-muted mori-op-wizard-card-desc">
-                      核对所有关键项状态，并可立即测试第一关分诊模型是否正常返回。
+                      {moriOperatorUiText("核对所有关键项状态，并可立即测试第一关分诊模型是否正常返回。")}
                     </p>
                   </div>
                 </div>
@@ -2050,7 +2051,7 @@ export function MoriOperatorSetupWizard({
                             type="button"
                             onClick={() => goStep(item.stepId)}
                           >
-                            去配置
+                            {moriOperatorUiText("去配置")}
                           </SettingsButton>
                         ) : null}
                       </div>
@@ -2063,7 +2064,7 @@ export function MoriOperatorSetupWizard({
                     <SettingsInput
                       value={dryRunText}
                       disabled={!publishedTriageReady || runningDryRun}
-                      placeholder="输入一句测试消息，验证分诊模型接口是否通畅…"
+                      placeholder={moriOperatorUiText("输入一句测试消息，验证分诊模型接口是否通畅…")}
                       onChange={(e) => setDryRunText(e.target.value)}
                     />
                     <SettingsButton
@@ -2102,14 +2103,14 @@ export function MoriOperatorSetupWizard({
                   <Users size={14} style={{ flexShrink: 0 }} />
                   {latestInboundEvent ? (
                     <span>
-                      已收到 <strong>{operatorSnapshot.recentEvents.length}</strong> 条飞书入站消息 · 最近一条（
+                      {moriOperatorUiText("已收到")} <strong>{operatorSnapshot.recentEvents.length}</strong> {moriOperatorUiText("条飞书入站消息 · 最近一条（")}
                       {new Date(latestInboundEvent.receivedAt).toLocaleTimeString("zh-CN")}）：
                       「{latestInboundEvent.textContent.slice(0, 40) || "非文本消息"}」
                     </span>
                   ) : (
                     <span>
-                      现在可以去飞书{feishuForm.directMessageMode !== "disabled" ? "私聊机器人或" : ""}
-                      在白名单群里 @机器人 发一句「你好」，收到消息后这里会实时显示。
+                      {moriOperatorUiText("现在可以去飞书")}{feishuForm.directMessageMode !== "disabled" ? "私聊机器人或" : ""}
+                      {moriOperatorUiText("在白名单群里 @机器人 发一句「你好」，收到消息后这里会实时显示。")}
                     </span>
                   )}
                 </div>
@@ -2122,10 +2123,10 @@ export function MoriOperatorSetupWizard({
                     <div>
                       <div className="mori-op-wizard-card-title-row">
                         <KeyRound size={15} />
-                        <strong>4. 独立工作隔离能力确认</strong>
+                        <strong>{moriOperatorUiText("4. 独立工作隔离能力确认")}</strong>
                       </div>
                       <p className="mori-muted mori-op-wizard-card-desc">
-                        当前工作伙伴拥有独立工作密码箱、独立工作浏览器分区（与个人浏览器 Cookie 完全隔离）、独立知识库与记忆；所有工作审批仅走桌面端与飞书，<strong>绝不推送到个人微信</strong>。
+                        {moriOperatorUiText("当前工作伙伴拥有独立工作密码箱、独立工作浏览器分区（与个人浏览器 Cookie 完全隔离）、独立知识库与记忆；所有工作审批仅走桌面端与飞书，")}<strong>{moriOperatorUiText("绝不推送到个人微信")}</strong>。
                       </p>
                     </div>
                   </div>
@@ -2133,7 +2134,7 @@ export function MoriOperatorSetupWizard({
                     <div className="mori-op-wizard-empty-box" style={{ justifyContent: "space-between" }}>
                       <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
                         <Globe size={14} />
-                        <span>独立工作浏览器（{asstForm.builtInBrowserEnabled ? "已开启" : "已关闭"}）</span>
+                        <span>{moriOperatorUiText("独立工作浏览器（")}{asstForm.builtInBrowserEnabled ? "已开启" : "已关闭"}）</span>
                       </span>
                       <Switch
                         checked={asstForm.builtInBrowserEnabled}
@@ -2149,18 +2150,18 @@ export function MoriOperatorSetupWizard({
                             })
                             .catch((err) => setError(err instanceof Error ? err.message : String(err)));
                         }}
-                        aria-label="开启独立工作浏览器"
+                        aria-label={moriOperatorUiText("开启独立工作浏览器")}
                       />
                     </div>
                     <div className="mori-op-wizard-empty-box" style={{ justifyContent: "space-between" }}>
                       <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
                         <BookOpen size={14} />
                         <span>
-                          独立知识库 {operatorSnapshot.knowledgeDocs.length} 篇 · 记忆{" "}
-                          {operatorSnapshot.memories.length} 条
+                          {moriOperatorUiText("独立知识库")} {operatorSnapshot.knowledgeDocs.length} {moriOperatorUiText("篇 · 记忆")}{" "}
+                          {operatorSnapshot.memories.length} {moriOperatorUiText("条")}
                         </span>
                       </span>
-                      <span className="mori-op-badge" data-tone="pass">物理隔离</span>
+                      <span className="mori-op-badge" data-tone="pass">{moriOperatorUiText("物理隔离")}</span>
                     </div>
                   </div>
                 </section>
@@ -2180,11 +2181,11 @@ export function MoriOperatorSetupWizard({
                 onClick={() => goStep(STEP_ORDER[stepIndex - 1]!)}
               >
                 <ArrowLeft size={14} />
-                <span>上一步</span>
+                <span>{moriOperatorUiText("上一步")}</span>
               </SettingsButton>
             ) : (
               <SettingsButton variant="ghost" type="button" disabled={busy} onClick={onClose}>
-                先跳过引导
+                {moriOperatorUiText("先跳过引导")}
               </SettingsButton>
             )}
           </div>
@@ -2213,7 +2214,7 @@ export function MoriOperatorSetupWizard({
                 onClick={() => void handleSaveStep2()}
               >
                 {busy ? <LoaderCircle size={14} className="spinning" /> : null}
-                <span>保存凭据，下一步</span>
+                <span>{moriOperatorUiText("保存凭据，下一步")}</span>
                 <ArrowRight size={14} />
               </SettingsButton>
             ) : null}
@@ -2238,7 +2239,7 @@ export function MoriOperatorSetupWizard({
             {step === "owner_verify" ? (
               <SettingsButton variant="primary" type="button" onClick={onClose}>
                 <Check size={14} />
-                <span>完成引导，进入工作台</span>
+                <span>{moriOperatorUiText("完成引导，进入工作台")}</span>
               </SettingsButton>
             ) : null}
           </div>

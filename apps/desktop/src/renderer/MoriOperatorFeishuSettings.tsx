@@ -1,3 +1,4 @@
+import { moriOperatorUiText } from "./mori-ui-copy";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -346,13 +347,13 @@ export const MoriOperatorFeishuSettings = forwardRef<
             }}
           >
             <AlertTriangle size={16} />
-            <span>系统安全存储不可用，Mori 拒绝明文保存 App Secret。</span>
+            <span>{moriOperatorUiText("系统安全存储不可用，Mori 拒绝明文保存 App Secret。")}</span>
           </div>
         ) : null}
 
         <SettingsGroup>
           <SettingsRow
-            label="连接状态与开关"
+            label={moriOperatorUiText("连接状态与开关")}
             description={
               <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
                 <span className={`mori-status-pill ${status === "connected" ? "is-ready" : ""}`}>
@@ -361,7 +362,7 @@ export const MoriOperatorFeishuSettings = forwardRef<
                 </span>
                 {feishuChannel?.lastConnectedAt ? (
                   <small className="mori-muted">
-                    最近连接：{new Date(feishuChannel.lastConnectedAt).toLocaleString("zh-CN")}
+                    {moriOperatorUiText("最近连接：")}{new Date(feishuChannel.lastConnectedAt).toLocaleString("zh-CN")}
                   </small>
                 ) : null}
               </span>
@@ -372,7 +373,7 @@ export const MoriOperatorFeishuSettings = forwardRef<
                 checked={enabled}
                 disabled={toggling || saving || (!enabled && !canQueryRemote)}
                 onCheckedChange={(checked) => void handleToggleEnabled(checked)}
-                aria-label="启用飞书长连接"
+                aria-label={moriOperatorUiText("启用飞书长连接")}
               />
             )}
           />
@@ -410,7 +411,7 @@ export const MoriOperatorFeishuSettings = forwardRef<
           />
 
           <SettingsRow
-            label="飞书站点"
+            label={moriOperatorUiText("飞书站点")}
             control={(controlProps) => (
               <SettingsSelect
                 {...controlProps}
@@ -419,15 +420,15 @@ export const MoriOperatorFeishuSettings = forwardRef<
                   updateForm("domain", event.target.value === "lark" ? "lark" : "feishu")
                 }
               >
-                <option value="feishu">飞书（中国大陆）</option>
-                <option value="lark">Lark（国际）</option>
+                <option value="feishu">{moriOperatorUiText("飞书（中国大陆）")}</option>
+                <option value="lark">{moriOperatorUiText("Lark（国际）")}</option>
               </SettingsSelect>
             )}
           />
 
           {!isPersonal ? (
             <SettingsRow
-              label="处理模式"
+              label={moriOperatorUiText("处理模式")}
               description={
                 snapshot?.activePipelineReady
                   ? undefined
@@ -444,20 +445,20 @@ export const MoriOperatorFeishuSettings = forwardRef<
                     )
                   }
                 >
-                  <option value="observe_only">仅观察模式（不发回复）</option>
-                  <option value="active">自动处理模式（消息直接交由助理处理）</option>
+                  <option value="observe_only">{moriOperatorUiText("仅观察模式（不发回复）")}</option>
+                  <option value="active">{moriOperatorUiText("自动处理模式（消息直接交由助理处理）")}</option>
                 </SettingsSelect>
               )}
             />
           ) : null}
         </SettingsGroup>
         <p className="mori-muted" style={{ margin: 0 }}>
-          图片权限提示：如需让助理查看飞书发来的图片（含引用回复图片），请在飞书开放平台开通{" "}
-          <code>im:resource</code> 与 <code>im:message</code> 权限并重新发布应用版本。
+          {moriOperatorUiText("图片权限提示：如需让助理查看飞书发来的图片（含引用回复图片），请在飞书开放平台开通")}{" "}
+          <code>im:resource</code> {moriOperatorUiText("与")} <code>im:message</code> {moriOperatorUiText("权限并重新发布应用版本。")}
         </p>
         {isPersonal ? (
           <p className="mori-muted" style={{ margin: 0 }}>
-            隐私说明：个人飞书仅响应你本人发来的私聊消息，所有群聊与陌生人私聊都会自动忽略。开启连接后，请在「成员与权限」中将你的飞书账号设为本人。
+            {moriOperatorUiText("隐私说明：个人飞书仅响应你本人发来的私聊消息，所有群聊与陌生人私聊都会自动忽略。开启连接后，请在「成员与权限」中将你的飞书账号设为本人。")}
           </p>
         ) : null}
       </SettingsSection>
@@ -465,12 +466,12 @@ export const MoriOperatorFeishuSettings = forwardRef<
       {!isPersonal ? (
       <SettingsSection
         className="mori-settings-section"
-        title="安全门禁"
-        description="非白名单群消息在入口直接拦截，不会发出任何回复。"
+        title={moriOperatorUiText("安全门禁")}
+        description={moriOperatorUiText("非白名单群消息在入口直接拦截，不会发出任何回复。")}
       >
         <SettingsGroup>
           <SettingsRow
-            label="群聊接入范围"
+            label={moriOperatorUiText("群聊接入范围")}
             control={(controlProps) => (
               <SettingsSelect
                 {...controlProps}
@@ -479,26 +480,26 @@ export const MoriOperatorFeishuSettings = forwardRef<
                   updateForm("groupScopeMode", event.target.value as FeishuGroupScopeMode)
                 }
               >
-                <option value="allowlist">仅白名单指定群</option>
-                <option value="all">所有已加入的群</option>
+                <option value="allowlist">{moriOperatorUiText("仅白名单指定群")}</option>
+                <option value="all">{moriOperatorUiText("所有已加入的群")}</option>
               </SettingsSelect>
             )}
           />
 
           <SettingsRow
-            label="群聊要求 @机器人"
+            label={moriOperatorUiText("群聊要求 @机器人")}
             control={(controlProps) => (
               <Switch
                 {...controlProps}
                 checked={form.groupRequireMention}
                 onCheckedChange={(checked) => updateForm("groupRequireMention", checked)}
-                aria-label="群聊要求 @机器人"
+                aria-label={moriOperatorUiText("群聊要求 @机器人")}
               />
             )}
           />
 
           <SettingsRow
-            label="私聊接入范围"
+            label={moriOperatorUiText("私聊接入范围")}
             control={(controlProps) => (
               <SettingsSelect
                 {...controlProps}
@@ -507,9 +508,9 @@ export const MoriOperatorFeishuSettings = forwardRef<
                   updateForm("directMessageMode", event.target.value as FeishuDirectMessageMode)
                 }
               >
-                <option value="disabled">禁止所有私聊</option>
-                <option value="owner_only">仅主人私聊</option>
-                <option value="all">允许所有私聊</option>
+                <option value="disabled">{moriOperatorUiText("禁止所有私聊")}</option>
+                <option value="owner_only">{moriOperatorUiText("仅主人私聊")}</option>
+                <option value="all">{moriOperatorUiText("允许所有私聊")}</option>
               </SettingsSelect>
             )}
           />
@@ -520,10 +521,10 @@ export const MoriOperatorFeishuSettings = forwardRef<
             <div className="mori-feishu-allowlist-head">
               <div>
                 <strong className="mori-feishu-allowlist-title">
-                  已选白名单群（{form.allowedChatIds.length}）
+                  {moriOperatorUiText("已选白名单群（")}{form.allowedChatIds.length}）
                 </strong>
                 <p className="mori-muted mori-feishu-allowlist-hint">
-                  只读拉取机器人已加入的群，勾选要测试的群后保存。
+                  {moriOperatorUiText("只读拉取机器人已加入的群，勾选要测试的群后保存。")}
                 </p>
               </div>
               <SettingsButton
@@ -539,7 +540,7 @@ export const MoriOperatorFeishuSettings = forwardRef<
 
             {chatsLoadedOnce && chats.length === 0 ? (
               <p className="mori-muted mori-feishu-allowlist-hint">
-                未查到群聊：请先把机器人拉入测试群，并授予 im:chat:readonly 权限。
+                {moriOperatorUiText("未查到群聊：请先把机器人拉入测试群，并授予 im:chat:readonly 权限。")}
               </p>
             ) : null}
 
@@ -573,7 +574,7 @@ export const MoriOperatorFeishuSettings = forwardRef<
                           {chat.isExternal ? "外部群" : "内部群"}
                         </span>
                         {chat.memberCount !== undefined ? (
-                          <span className="mori-feishu-chat-count">{chat.memberCount} 人</span>
+                          <span className="mori-feishu-chat-count">{chat.memberCount} {moriOperatorUiText("人")}</span>
                         ) : null}
                         <code className="mori-feishu-chat-id" title={chat.chatId}>
                           {chat.chatId}
@@ -608,14 +609,14 @@ export const MoriOperatorFeishuSettings = forwardRef<
               </div>
             ) : (
               <p className="mori-muted mori-feishu-allowlist-hint">
-                白名单为空时，所有群聊消息都会被拦截。
+                {moriOperatorUiText("白名单为空时，所有群聊消息都会被拦截。")}
               </p>
             )}
 
             <div className="mori-feishu-chat-manual">
               <SettingsInput
                 value={manualChatId}
-                placeholder="手动输入 chat_id（如 oc_xxx）"
+                placeholder={moriOperatorUiText("手动输入 chat_id（如 oc_xxx）")}
                 onChange={(event) => setManualChatId(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.key === "Enter") {
@@ -630,7 +631,7 @@ export const MoriOperatorFeishuSettings = forwardRef<
                 disabled={!manualChatId.trim()}
                 onClick={addManualChat}
               >
-                添加
+                {moriOperatorUiText("添加")}
               </SettingsButton>
             </div>
           </div>
@@ -666,7 +667,7 @@ export const MoriOperatorFeishuSettings = forwardRef<
 
       {feishuChannel?.lastError ? (
         <p role="alert" className="mori-error">
-          连接失败原因：{feishuChannel.lastError}
+          {moriOperatorUiText("连接失败原因：")}{feishuChannel.lastError}
         </p>
       ) : null}
       {error ? (

@@ -1,3 +1,4 @@
+import { moriOperatorUiText } from "./mori-ui-copy";
 import { X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -47,8 +48,8 @@ export function NewWorkAssistant({ onClose, onCreated }: { onClose(): void; onCr
     >
       <form onSubmit={submit}>
         <header>
-          <h2 id="work-create-title">新建工作助理</h2>
-          <button aria-label="关闭" type="button" disabled={busy} onClick={onClose}>
+          <h2 id="work-create-title">{moriOperatorUiText("新建工作助理")}</h2>
+          <button aria-label={moriOperatorUiText("关闭")} type="button" disabled={busy} onClick={onClose}>
             <X size={17} />
           </button>
         </header>
@@ -56,32 +57,32 @@ export function NewWorkAssistant({ onClose, onCreated }: { onClose(): void; onCr
           <div className="work-create-identity">
             <WorkPortrait size={54} name={name} avatar={avatar} />
             <label>
-              昵称
+              {moriOperatorUiText("昵称")}
               <SettingsInput
                 required
                 maxLength={60}
-                placeholder="例如 小舟"
+                placeholder={moriOperatorUiText("例如 小舟")}
                 value={name}
                 onChange={(e) => setName(e.target.value)}
               />
             </label>
             <label>
-              角色
+              {moriOperatorUiText("角色")}
               <SettingsInput
                 required
                 maxLength={60}
-                placeholder="例如 客户成功经理"
+                placeholder={moriOperatorUiText("例如 客户成功经理")}
                 value={role.roleTitle}
                 onChange={(e) => setRole({ ...role, roleTitle: e.target.value })}
               />
             </label>
           </div>
           <details>
-            <summary>更换头像</summary>
+            <summary>{moriOperatorUiText("更换头像")}</summary>
             <MoriAvatarSettings value={avatar} onChange={setAvatar} workName={name} />
           </details>
           <div className="work-create-presets">
-            <span>可选模板</span>
+            <span>{moriOperatorUiText("可选模板")}</span>
             {Object.entries(WORK_ASSISTANT_TEMPLATES)
               .filter(([key]) => key !== "blank")
               .map(([key, preset]) => (
@@ -102,31 +103,31 @@ export function NewWorkAssistant({ onClose, onCreated }: { onClose(): void; onCr
               ))}
           </div>
           <label>
-            主要职责
+            {moriOperatorUiText("主要职责")}
             <SettingsTextarea
               rows={2}
               maxLength={500}
               value={role.description}
-              placeholder="负责哪些事？什么情况下需要其他助理接手？"
+              placeholder={moriOperatorUiText("负责哪些事？什么情况下需要其他助理接手？")}
               onChange={(e) => setRole({ ...role, description: e.target.value })}
             />
           </label>
           <label>
-            工作指令
+            {moriOperatorUiText("工作指令")}
             <SettingsTextarea
               rows={5}
               maxLength={20000}
               value={role.instructions}
-              placeholder="例如，收到客户反馈时先确认影响范围，整理复现步骤，再请研发助理排查。未经确认，不承诺上线日期。"
+              placeholder={moriOperatorUiText("例如，收到客户反馈时先确认影响范围，整理复现步骤，再请研发助理排查。未经确认，不承诺上线日期。")}
               onChange={(e) => setRole({ ...role, instructions: e.target.value })}
             />
           </label>
-          <small>昵称和头像用于 Mori 内部展示。创建后可配置模型、飞书机器人和项目权限。</small>
+          <small>{moriOperatorUiText("昵称和头像用于 Mori 内部展示。创建后可配置模型、飞书机器人和项目权限。")}</small>
           {error && <p role="alert">{error}</p>}
         </div>
         <footer>
           <SettingsButton type="button" variant="ghost" disabled={busy} onClick={onClose}>
-            取消
+            {moriOperatorUiText("取消")}
           </SettingsButton>
           <SettingsButton
             type="submit"

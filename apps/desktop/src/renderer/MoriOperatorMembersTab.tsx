@@ -1,3 +1,4 @@
+import { moriOperatorUiText } from "./mori-ui-copy";
 import { AlertTriangle, CircleHelp, Crown, Info, LoaderCircle, RefreshCw, Users } from "lucide-react";
 import {
   type ReactNode,
@@ -352,16 +353,16 @@ export function MoriOperatorMembersTab({
         }}
       >
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <strong style={{ fontSize: 13 }}>成员（{filteredMembers.length}）</strong>
+          <strong style={{ fontSize: 13 }}>{moriOperatorUiText("成员（")}{filteredMembers.length}）</strong>
           <SettingsSelect
             value={memberFilter}
             onChange={(e) => setMemberFilter(e.target.value as MemberFilter)}
           >
-            <option value="all">全部成员</option>
-            <option value="owner">主人</option>
-            <option value="external">外部成员</option>
-            <option value="internal">内部成员</option>
-            <option value="guest">陌生人</option>
+            <option value="all">{moriOperatorUiText("全部成员")}</option>
+            <option value="owner">{moriOperatorUiText("主人")}</option>
+            <option value="external">{moriOperatorUiText("外部成员")}</option>
+            <option value="internal">{moriOperatorUiText("内部成员")}</option>
+            <option value="guest">{moriOperatorUiText("陌生人")}</option>
           </SettingsSelect>
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
@@ -374,9 +375,9 @@ export function MoriOperatorMembersTab({
             {syncingMembers ? <LoaderCircle size={14} className="spinning" /> : <RefreshCw size={14} />}
             <span>{syncingMembers ? "同步中…" : "同步飞书成员"}</span>
           </SettingsButton>
-          <OperatorHintPopup label="同步飞书成员说明" icon={CircleHelp}>
+          <OperatorHintPopup label={moriOperatorUiText("同步飞书成员说明")} icon={CircleHelp}>
             <p className="mori-op-idinfo-prose">
-              从飞书拉取群聊与通讯录，补齐成员姓名、所属租户与共同群关系。只读操作，不会向任何会话发送消息。
+              {moriOperatorUiText("从飞书拉取群聊与通讯录，补齐成员姓名、所属租户与共同群关系。只读操作，不会向任何会话发送消息。")}
             </p>
           </OperatorHintPopup>
         </div>
@@ -398,7 +399,7 @@ export function MoriOperatorMembersTab({
         >
           <div style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 600 }}>
             <AlertTriangle size={15} />
-            <span>成员同步提示（权限缺口显式告知）：</span>
+            <span>{moriOperatorUiText("成员同步提示（权限缺口显式告知）：")}</span>
           </div>
           {syncWarnings.map((warning, idx) => (
             <div key={idx}>• {warning}</div>
@@ -486,10 +487,10 @@ export function MoriOperatorMembersTab({
                         color: "#d97706",
                       }}
                     >
-                      外部
+                      {moriOperatorUiText("外部")}
                     </span>
                   ) : null}
-                  <OperatorHintPopup label="查看成员标识符">
+                  <OperatorHintPopup label={moriOperatorUiText("查看成员标识符")}>
                     {memberIdGroups.map((group) => (
                       <div key={group.id} className="mori-op-idinfo-group">
                         <div className="mori-op-idinfo-heading">{group.heading}</div>
@@ -554,7 +555,7 @@ export function MoriOperatorMembersTab({
                         )
                       }
                     >
-                      <span>取消主人</span>
+                      <span>{moriOperatorUiText("取消主人")}</span>
                     </SettingsButton>
                   ) : null}
 
@@ -571,7 +572,7 @@ export function MoriOperatorMembersTab({
                       }
                     >
                       <Crown size={13} />
-                      <span>设为主人账号</span>
+                      <span>{moriOperatorUiText("设为主人账号")}</span>
                     </SettingsButton>
                   ) : null}
                 </div>
@@ -636,7 +637,7 @@ export function MoriOperatorMembersTab({
                             )
                           }
                         >
-                          <span>取消主人</span>
+                          <span>{moriOperatorUiText("取消主人")}</span>
                         </SettingsButton>
                       ) : null}
                     </div>
@@ -644,14 +645,14 @@ export function MoriOperatorMembersTab({
                 </div>
               ) : (
                 <small className="mori-muted">
-                  尚未绑定飞书账号，可在下方成员列表点击「设为主人账号」绑定
+                  {moriOperatorUiText("尚未绑定飞书账号，可在下方成员列表点击「设为主人账号」绑定")}
                 </small>
               )}
 
               <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
                 <SettingsInput
                   value={noteValue}
-                  placeholder="备注（例如：支付系统后端负责人 / 客户方 PM）"
+                  placeholder={moriOperatorUiText("备注（例如：支付系统后端负责人 / 客户方 PM）")}
                   onChange={(e) =>
                     setEditingNoteById((prev) => ({ ...prev, [member.id]: e.target.value }))
                   }
@@ -662,7 +663,7 @@ export function MoriOperatorMembersTab({
                   disabled={memberBusyId === member.id || noteValue === member.note}
                   onClick={() => void handleUpdateMember(member.id, { note: noteValue })}
                 >
-                  保存备注
+                  {moriOperatorUiText("保存备注")}
                 </SettingsButton>
               </div>
             </div>

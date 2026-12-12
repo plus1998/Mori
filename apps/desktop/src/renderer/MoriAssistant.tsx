@@ -1,3 +1,4 @@
+import { moriOperatorUiText } from "./mori-ui-copy";
 import { FeishuRooms } from "./FeishuRooms";
 import { NewWorkAssistant } from "./WorkIdentity";
 import { WorkPortrait } from "./WorkPortrait";
@@ -313,9 +314,9 @@ function WorkHomePanel(props: Omit<React.ComponentProps<typeof MoriWorkHome>, "o
   const { operatorSnapshot, operatorError, reloadOperator } = useOperatorSnapshot(props.id);
   return (
     <>
-      {operatorError && <p role="alert">{operatorError} <button type="button" onClick={() => void reloadOperator()}>重试</button></p>}
+      {operatorError && <p role="alert">{operatorError} <button type="button" onClick={() => void reloadOperator()}>{moriOperatorUiText("重试")}</button></p>}
       {operatorSnapshot ? <MoriWorkHome {...props} operator={operatorSnapshot} reload={reloadOperator} />
-        : !operatorError && <p role="status">正在读取工作事项…</p>}
+        : !operatorError && <p role="status">{moriOperatorUiText("正在读取工作事项…")}</p>}
     </>
   );
 }
@@ -839,7 +840,7 @@ export function MoriAssistantSettingsPanel({
       }
     >
       <div className="mori-identity-bar">
-        <div className="mori-identity-tabs" role="tablist" aria-label="助理类型切换">
+        <div className="mori-identity-tabs" role="tablist" aria-label={moriOperatorUiText("助理类型切换")}>
           <button
             type="button"
             role="tab"
@@ -849,7 +850,7 @@ export function MoriAssistantSettingsPanel({
             onClick={() => handleSelectIdentityTab("personal")}
           >
             <User size={14} strokeWidth={1.75} aria-hidden />
-            <span>个人助理</span>
+            <span>{moriOperatorUiText("个人助理")}</span>
           </button>
           <button
             type="button"
@@ -860,7 +861,7 @@ export function MoriAssistantSettingsPanel({
             onClick={() => handleSelectIdentityTab("work")}
           >
             <Bot size={14} strokeWidth={1.75} aria-hidden />
-            <span>工作伙伴</span>
+            <span>{moriOperatorUiText("工作伙伴")}</span>
             {workAssistants.length > 0 ? (
               <span className="mori-identity-count">{workAssistants.length}</span>
             ) : null}
@@ -871,7 +872,7 @@ export function MoriAssistantSettingsPanel({
           <div className="mori-identity-work-controls">
             {workAssistants.length > 1 ? (
               <SettingsSelect
-                aria-label="选择工作伙伴"
+                aria-label={moriOperatorUiText("选择工作伙伴")}
                 value={effectiveAssistantId}
                 disabled={busy || feishuForm.saving}
                 onChange={(event) => switchToAssistant(event.target.value)}
@@ -892,7 +893,7 @@ export function MoriAssistantSettingsPanel({
               onClick={() => setCreatingWorkInSettings((open) => !open)}
             >
               <Plus size={14} strokeWidth={1.75} aria-hidden />
-              <span>新建工作伙伴</span>
+              <span>{moriOperatorUiText("新建工作伙伴")}</span>
             </SettingsButton>
           </div>
         ) : null}
@@ -911,9 +912,9 @@ export function MoriAssistantSettingsPanel({
       {isWorkEmpty ? (
         <div className="mori-identity-empty">
           <Bot size={28} strokeWidth={1.5} className="mori-muted" />
-          <strong>暂无工作伙伴</strong>
+          <strong>{moriOperatorUiText("暂无工作伙伴")}</strong>
           <p className="mori-muted">
-            可创建多个不同角色的工作伙伴（独立飞书应用、密码箱、浏览器与知识库），拉入同一飞书群协作。
+            {moriOperatorUiText("可创建多个不同角色的工作伙伴（独立飞书应用、密码箱、浏览器与知识库），拉入同一飞书群协作。")}
           </p>
           {!creatingWorkInSettings ? (
             <SettingsButton
@@ -922,7 +923,7 @@ export function MoriAssistantSettingsPanel({
               onClick={() => setCreatingWorkInSettings(true)}
             >
               <Plus size={14} strokeWidth={1.75} aria-hidden />
-              <span>新建第一个工作伙伴</span>
+              <span>{moriOperatorUiText("新建第一个工作伙伴")}</span>
             </SettingsButton>
           ) : null}
         </div>
@@ -945,7 +946,7 @@ export function MoriAssistantSettingsPanel({
           ) : !operatorSnapshot ? (
             <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", gap: 8, opacity: 0.8 }}>
               <LoaderCircle size={15} className="spinning" />
-              <span>正在加载工作伙伴配置…</span>
+              <span>{moriOperatorUiText("正在加载工作伙伴配置…")}</span>
             </div>
           ) : !operatorActivated ? (
             <MoriOperatorOnboarding
@@ -1224,15 +1225,15 @@ export function MoriAssistantSettingsPanel({
                   </label>
                   <div className="mori-settings-grid">
                     <label>
-                      消息处理方式
+                      {moriOperatorUiText("消息处理方式")}
                       <SettingsSelect
                         value={settings.routingMode}
                         onChange={(event) =>
                           patch("routingMode", event.target.value as MoriAssistantSettings["routingMode"])
                         }
                       >
-                        <option value="direct">直接响应（默认，速度最快）</option>
-                        <option value="triage">智能分流（自动识别并派发到对应项目）</option>
+                        <option value="direct">{moriOperatorUiText("直接响应（默认，速度最快）")}</option>
+                        <option value="triage">{moriOperatorUiText("智能分流（自动识别并派发到对应项目）")}</option>
                       </SettingsSelect>
                       <small>
                         {isPersonal
@@ -1241,7 +1242,7 @@ export function MoriAssistantSettingsPanel({
                       </small>
                     </label>
                     <label>
-                      可访问的本地项目
+                      {moriOperatorUiText("可访问的本地项目")}
                       <SettingsSelect
                         value={settings.projectScopeMode}
                         onChange={(event) =>
@@ -1254,14 +1255,14 @@ export function MoriAssistantSettingsPanel({
                         <option value="all">
                           {isPersonal ? "全部本地项目（推荐）" : "全部本地项目"}
                         </option>
-                        <option value="allowlist">仅允许指定的项目</option>
+                        <option value="allowlist">{moriOperatorUiText("仅允许指定的项目")}</option>
                       </SettingsSelect>
-                      <small>控制该助理可以查看哪些本地项目及其相关记忆和任务。</small>
+                      <small>{moriOperatorUiText("控制该助理可以查看哪些本地项目及其相关记忆和任务。")}</small>
                     </label>
                   </div>
                   <SettingsGroup>
                     <SettingsRow
-                      label="本机电脑操作"
+                      label={moriOperatorUiText("本机电脑操作")}
                       description={
                         isPersonal
                           ? "允许个人助理查看并协助操作你电脑上的桌面应用。"
@@ -1278,8 +1279,8 @@ export function MoriAssistantSettingsPanel({
                     />
                     {!isPersonal ? (
                       <SettingsRow
-                        label="同群多工作助理协作"
-                        description="允许同一台 Mori 上的其他工作助理在共享飞书群中通过 @本助理 触发协作，达到最大跳数自动熔断防死循环。"
+                        label={moriOperatorUiText("同群多工作助理协作")}
+                        description={moriOperatorUiText("允许同一台 Mori 上的其他工作助理在共享飞书群中通过 @本助理 触发协作，达到最大跳数自动熔断防死循环。")}
                         control={(controlProps) => (
                           <Switch
                             {...controlProps}
@@ -1299,7 +1300,7 @@ export function MoriAssistantSettingsPanel({
                   {!isPersonal && settings.groupPeerCollaboration.enabled ? (
                     <div className="mori-settings-grid">
                       <label>
-                        同伴协作最大连续跳数（1–5）
+                        {moriOperatorUiText("同伴协作最大连续跳数（1–5）")}
                         <SettingsInput
                           type="number"
                           min={1}
@@ -1314,7 +1315,7 @@ export function MoriAssistantSettingsPanel({
                         />
                       </label>
                       <label>
-                        同话题冷却秒数（0–300）
+                        {moriOperatorUiText("同话题冷却秒数（0–300）")}
                         <SettingsInput
                           type="number"
                           min={0}
@@ -1331,7 +1332,7 @@ export function MoriAssistantSettingsPanel({
                     </div>
                   ) : null}
                   {!isPersonal && <details className="mori-personality">
-                    <summary>助理头像<ChevronDown size={14} /></summary>
+                    <summary>{moriOperatorUiText("助理头像")}<ChevronDown size={14} /></summary>
                     <MoriAvatarSettings workName={settings.name} value={settings.avatar} onChange={value => patch("avatar", value)} />
                   </details>}
                   <details className="mori-personality" open={!isPersonal}>
@@ -2622,30 +2623,30 @@ export function MoriAssistantPanel({
                     <>
                       <span>
                         <Check strokeWidth={ICON_STROKE} aria-hidden size={ICON_SIZE.sm} />
-                        选择你的对话模型或 ChatGPT 账号，开箱即用
+                        {moriOperatorUiText("选择你的对话模型或 ChatGPT 账号，开箱即用")}
                       </span>
                       <span>
                         <Check strokeWidth={ICON_STROKE} aria-hidden size={ICON_SIZE.sm} />
-                        扫码连接个人微信随时发消息（也可按需绑定个人飞书私聊）
+                        {moriOperatorUiText("扫码连接个人微信随时发消息（也可按需绑定个人飞书私聊）")}
                       </span>
                       <span>
                         <Check strokeWidth={ICON_STROKE} aria-hidden size={ICON_SIZE.sm} />
-                        按需开启本机电脑操作、个人密码箱、内置浏览器与知识库
+                        {moriOperatorUiText("按需开启本机电脑操作、个人密码箱、内置浏览器与知识库")}
                       </span>
                     </>
                   ) : (
                     <>
                       <span>
                         <Check strokeWidth={ICON_STROKE} aria-hidden size={ICON_SIZE.sm} />
-                        设定工作角色定位、启用模型与第一关分诊策略
+                        {moriOperatorUiText("设定工作角色定位、启用模型与第一关分诊策略")}
                       </span>
                       <span>
                         <Check strokeWidth={ICON_STROKE} aria-hidden size={ICON_SIZE.sm} />
-                        绑定专属飞书应用（全局唯一 App ID）并配置群白名单/多 Bot 协作
+                        {moriOperatorUiText("绑定专属飞书应用（全局唯一 App ID）并配置群白名单/多 Bot 协作")}
                       </span>
                       <span>
                         <Check strokeWidth={ICON_STROKE} aria-hidden size={ICON_SIZE.sm} />
-                        绑定主人身份与工作项目（审批走桌面端与飞书，不经微信）
+                        {moriOperatorUiText("绑定主人身份与工作项目（审批走桌面端与飞书，不经微信）")}
                       </span>
                     </>
                   )}
@@ -3292,7 +3293,7 @@ export function MoriAssistantPanel({
                         <img
                           className="mori-session-platform-icon"
                           src="./platform-icons/feishu.png"
-                          alt="飞书"
+                          alt={moriOperatorUiText("飞书")}
                           width={14}
                           height={14}
                         />
@@ -3335,7 +3336,7 @@ export function MoriAssistantPanel({
           <section className="mori-card-sessions" aria-label={t("moriUi.moriAssistant.conversation")}>
             <WorkspacePanelSection
               id="mori-assistants-switcher"
-              title="助理身份"
+              title={moriOperatorUiText("助理身份")}
               summary={assistants.length || 1}
               defaultExpanded
               persistExpanded={false}
@@ -3394,7 +3395,7 @@ export function MoriAssistantPanel({
                             onClick={() => void handleDeleteWorkAssistant(item.id)}
                             style={{ paddingInline: 6, fontSize: 11 }}
                           >
-                            确认删
+                            {moriOperatorUiText("确认删")}
                           </SettingsButton>
                         ) : (
                           <button
@@ -3415,7 +3416,7 @@ export function MoriAssistantPanel({
                 <button type="button" className="workspace-resource-row workspace-mori-card-action"
                   onClick={() => setCreatingWorkOpen(true)}>
                   <Plus size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} aria-hidden />
-                  <span>新建工作助理</span>
+                  <span>{moriOperatorUiText("新建工作助理")}</span>
                 </button>
               </div>
             </WorkspacePanelSection>
@@ -3442,7 +3443,7 @@ export function MoriAssistantPanel({
               onClick={() => (onOpenSettingsTab ? onOpenSettingsTab("work_tracker") : openSettings())}
             >
               <ListChecks size={ICON_SIZE.md} strokeWidth={ICON_STROKE} aria-hidden />
-              <span>跟进清单</span>
+              <span>{moriOperatorUiText("跟进清单")}</span>
             </button>
             {isPersonalAssistant ? (
               <button
@@ -3451,7 +3452,7 @@ export function MoriAssistantPanel({
                 onClick={() => (onOpenSettingsTab ? onOpenSettingsTab("knowledge") : openSettings())}
               >
                 <BookOpen size={ICON_SIZE.md} strokeWidth={ICON_STROKE} aria-hidden />
-                <span>知识库与记忆</span>
+                <span>{moriOperatorUiText("知识库与记忆")}</span>
               </button>
             ) : (
               <button
@@ -3461,7 +3462,7 @@ export function MoriAssistantPanel({
                 onClick={() => setWorkPage(operatorConsoleOpen ? "chat" : "inbox")}
               >
                 <Activity size={ICON_SIZE.md} strokeWidth={ICON_STROKE} aria-hidden />
-                {operatorConsoleOpen ? "返回助理对话" : <span>消息与审批</span>}
+                {operatorConsoleOpen ? "返回助理对话" : <span>{moriOperatorUiText("消息与审批")}</span>}
               </button>
             )}
             <WorkspacePanelSection
@@ -3497,7 +3498,7 @@ export function MoriAssistantPanel({
                         <img
                           className="mori-session-platform-icon"
                           src="./platform-icons/feishu.png"
-                          alt="飞书"
+                          alt={moriOperatorUiText("飞书")}
                           width={14}
                           height={14}
                         />
@@ -3595,7 +3596,7 @@ export function MoriAssistantPanel({
             </div>
             <div className="codex-main-topbar-actions">
               {!isPersonalAssistant && (
-                <nav className="mori-work-nav" aria-label="工作助理视图">
+                <nav className="mori-work-nav" aria-label={moriOperatorUiText("工作助理视图")}>
                   {(["groups", "home", "chat", "inbox"] as const).map(page => (
                     <button key={page} type="button" aria-current={page === workPage ? "page" : undefined}
                       onClick={() => setWorkPage(page)}>

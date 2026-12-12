@@ -2607,7 +2607,7 @@ function ConversationV2ProjectionActivityLogViewImpl({
     ...(hideUserMessageFork && { hideUserMessageFork }),
     ...(forkDisabledReason && { forkDisabledReason }),
     ...(onRetryFailedRequest && { onRetryFailedRequest }),
-    ...(onSwitchCodexAccount && { onSwitchCodexAccount }),
+    ...(thread?.coreKind === "codex" && onSwitchCodexAccount && { onSwitchCodexAccount }),
     ...(onOpenChatGptSubscriptionAccounts && { onOpenChatGptSubscriptionAccounts }),
     retryTargets,
     allowUserMessageRewrite,
@@ -5943,6 +5943,7 @@ function ContextHandoffDivider(
               <div className="context-handoff-detail-line">
                 {i18n.t("handoff.detailCounts", {
                   selected: props.handoff.selectedCount,
+                  count: props.handoff.selectedCount,
                   tokens: formatTokenCount(props.handoff.estimatedTokens),
                   omitted: props.handoff.omittedCount,
                 })}

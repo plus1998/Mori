@@ -1,3 +1,4 @@
+import { moriOperatorUiText } from "./mori-ui-copy";
 import {
   AlertTriangle,
   BookOpen,
@@ -443,7 +444,7 @@ export function MoriOperatorKnowledgeTab({
           }}
         >
           <strong style={{ fontSize: 13 }}>
-            待主人确认的飞书云文档写回申请（{pendingWriteRequests.length}）
+            {moriOperatorUiText("待主人确认的飞书云文档写回申请（")}{pendingWriteRequests.length}）
           </strong>
           {pendingWriteRequests.map((req) => (
             <div
@@ -467,7 +468,7 @@ export function MoriOperatorKnowledgeTab({
                 </strong>
                 <span style={{ fontSize: 11, opacity: 0.78 }}>
                   {req.targetUrl ? `目标：${req.targetUrl} · ` : ""}
-                  正文 {req.markdownContent.length} 字 · 发起人：{req.requestedByPrincipalId}
+                  {moriOperatorUiText("正文")} {req.markdownContent.length} {moriOperatorUiText("字 · 发起人：")}{req.requestedByPrincipalId}
                 </span>
               </div>
               <div style={{ display: "flex", gap: 6 }}>
@@ -482,7 +483,7 @@ export function MoriOperatorKnowledgeTab({
                   ) : (
                     <Check size={13} />
                   )}
-                  <span>确认写回</span>
+                  <span>{moriOperatorUiText("确认写回")}</span>
                 </SettingsButton>
                 <SettingsButton
                   type="button"
@@ -491,7 +492,7 @@ export function MoriOperatorKnowledgeTab({
                   onClick={() => void handleResolveWriteRequest(req.id, "reject")}
                 >
                   <X size={13} />
-                  <span>拒绝</span>
+                  <span>{moriOperatorUiText("拒绝")}</span>
                 </SettingsButton>
               </div>
             </div>
@@ -529,7 +530,7 @@ export function MoriOperatorKnowledgeTab({
               <BookOpen size={15} />
               <strong style={{ fontSize: 13 }}>{isPersonal ? "个人知识库" : "工作知识库"}</strong>
               <span className="mori-muted" style={{ fontSize: 12 }}>
-                · 共 {knowledgeDocs.length} 篇
+                {moriOperatorUiText("· 共")} {knowledgeDocs.length} {moriOperatorUiText("篇")}
               </span>
             </div>
             <span className="mori-muted" style={{ fontSize: 12 }}>
@@ -546,7 +547,7 @@ export function MoriOperatorKnowledgeTab({
               onClick={() => setAddPanel((curr) => (curr === "local" ? null : "local"))}
             >
               <Plus size={14} />
-              <span>新建文档</span>
+              <span>{moriOperatorUiText("新建文档")}</span>
             </SettingsButton>
             <SettingsButton
               type="button"
@@ -555,7 +556,7 @@ export function MoriOperatorKnowledgeTab({
               onClick={() => fileInputRef.current?.click()}
             >
               <FileUp size={14} />
-              <span>导入本地文件</span>
+              <span>{moriOperatorUiText("导入本地文件")}</span>
             </SettingsButton>
             <SettingsButton
               type="button"
@@ -564,7 +565,7 @@ export function MoriOperatorKnowledgeTab({
               onClick={() => setAddPanel((curr) => (curr === "feishu" ? null : "feishu"))}
             >
               <Link2 size={14} />
-              <span>从飞书导入</span>
+              <span>{moriOperatorUiText("从飞书导入")}</span>
             </SettingsButton>
           </div>
         </div>
@@ -597,15 +598,15 @@ export function MoriOperatorKnowledgeTab({
                     onClick={() => void handleCreateLocal()}
                   >
                     {ingesting ? <LoaderCircle size={14} className="spinning" /> : <Save size={14} />}
-                    <span>保存文档</span>
+                    <span>{moriOperatorUiText("保存文档")}</span>
                   </SettingsButton>
                   <SettingsButton type="button" variant="ghost" onClick={() => setAddPanel(null)}>
-                    取消
+                    {moriOperatorUiText("取消")}
                   </SettingsButton>
                 </div>
                 <SettingsTextarea
                   rows={5}
-                  placeholder="输入 Markdown 正文内容…"
+                  placeholder={moriOperatorUiText("输入 Markdown 正文内容…")}
                   value={localBody}
                   onChange={(e) => setLocalBody(e.target.value)}
                 />
@@ -614,7 +615,7 @@ export function MoriOperatorKnowledgeTab({
               <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                 <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                   <SettingsInput
-                    placeholder="粘贴飞书云文档或知识库链接（如 /docx/… 或 /wiki/…）"
+                    placeholder={moriOperatorUiText("粘贴飞书云文档或知识库链接（如 /docx/… 或 /wiki/…）")}
                     value={urlInput}
                     onChange={(e) => setUrlInput(e.target.value)}
                     onKeyDown={(e) => {
@@ -630,21 +631,21 @@ export function MoriOperatorKnowledgeTab({
                     onClick={() => void handleIngest()}
                   >
                     {ingesting ? <LoaderCircle size={14} className="spinning" /> : <Download size={14} />}
-                    <span>拉取并导入</span>
+                    <span>{moriOperatorUiText("拉取并导入")}</span>
                   </SettingsButton>
                   <SettingsButton type="button" variant="ghost" onClick={() => setAddPanel(null)}>
-                    取消
+                    {moriOperatorUiText("取消")}
                   </SettingsButton>
                 </div>
                 <span className="mori-muted" style={{ fontSize: 11 }}>
-                  需先在左侧「飞书」中绑定飞书应用并开通云文档读取权限，导入后会保存到本地方便随时检索。
+                  {moriOperatorUiText("需先在左侧「飞书」中绑定飞书应用并开通云文档读取权限，导入后会保存到本地方便随时检索。")}
                 </span>
               </div>
             )}
 
             <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
               <SettingsInput
-                placeholder="用途备注（可选，参与检索）"
+                placeholder={moriOperatorUiText("用途备注（可选，参与检索）")}
                 value={purposeInput}
                 onChange={(e) => setPurposeInput(e.target.value)}
                 style={{ flex: 1, minWidth: 180 }}
@@ -668,7 +669,7 @@ export function MoriOperatorKnowledgeTab({
                   onChange={(e) => setIngestProjectPath(e.target.value)}
                   style={{ flex: "0 0 auto", width: "auto", maxWidth: 240 }}
                 >
-                  <option value="">不绑定项目（全局）</option>
+                  <option value="">{moriOperatorUiText("不绑定项目（全局）")}</option>
                   {snapshot.projects.map((proj) => (
                     <option key={proj.projectPath} value={proj.projectPath}>
                       {proj.displayName}
@@ -717,11 +718,11 @@ export function MoriOperatorKnowledgeTab({
               <SettingsSelect
                 value={searchPrincipalId}
                 onChange={(e) => setSearchPrincipalId(e.target.value)}
-                title="按选定成员身份验证 SQL 可见范围硬隔离"
+                title={moriOperatorUiText("按选定成员身份验证 SQL 可见范围硬隔离")}
               >
                 {snapshot.members.map((m) => (
                   <option key={m.id} value={m.id}>
-                    视角：{m.displayName || m.id} ({m.role})
+                    {moriOperatorUiText("视角：")}{m.displayName || m.id} ({m.role})
                   </option>
                 ))}
               </SettingsSelect>
@@ -732,7 +733,7 @@ export function MoriOperatorKnowledgeTab({
             </SettingsButton>
             {searchResults !== null ? (
               <SettingsButton type="button" variant="ghost" onClick={handleClearSearch}>
-                清除
+                {moriOperatorUiText("清除")}
               </SettingsButton>
             ) : null}
           </div>
@@ -800,10 +801,10 @@ export function MoriOperatorKnowledgeTab({
                     <div style={{ fontSize: 11, opacity: 0.75, display: "flex", flexWrap: "wrap", gap: 8 }}>
                       <span>{SOURCE_TYPE_LABELS[doc.sourceType]}</span>
                       {doc.remoteRevision !== undefined ? <span>rev.{doc.remoteRevision}</span> : null}
-                      <span>{doc.contentCharCount} 字</span>
+                      <span>{doc.contentCharCount} {moriOperatorUiText("字")}</span>
                     </div>
                     {doc.purpose ? (
-                      <div style={{ fontSize: 12, opacity: 0.85 }}>用途：{doc.purpose}</div>
+                      <div style={{ fontSize: 12, opacity: 0.85 }}>{moriOperatorUiText("用途：")}{doc.purpose}</div>
                     ) : null}
                     <div
                       style={{
@@ -819,7 +820,7 @@ export function MoriOperatorKnowledgeTab({
                     {doc.unsupportedBlockCount > 0 ? (
                       <div style={{ fontSize: 11, color: "#d97706", display: "flex", alignItems: "center", gap: 4 }}>
                         <AlertTriangle size={12} />
-                        <span>含 {doc.unsupportedBlockCount} 个未支持块（已显式标注占位）</span>
+                        <span>{moriOperatorUiText("含")} {doc.unsupportedBlockCount} {moriOperatorUiText("个未支持块（已显式标注占位）")}</span>
                       </div>
                     ) : null}
                   </button>
@@ -844,7 +845,7 @@ export function MoriOperatorKnowledgeTab({
           {loadingDetail ? (
             <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13 }}>
               <LoaderCircle size={15} className="spinning" />
-              <span>正在读取本地 Markdown...</span>
+              <span>{moriOperatorUiText("正在读取本地 Markdown...")}</span>
             </div>
           ) : !detail ? (
             <p className="mori-muted" style={{ fontSize: 12, margin: 0 }}>
@@ -858,7 +859,7 @@ export function MoriOperatorKnowledgeTab({
                 <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
                   <strong style={{ fontSize: 14 }}>{detail.title}</strong>
                   <span style={{ fontSize: 11, opacity: 0.7 }}>
-                    最近更新：{new Date(detail.syncedAt).toLocaleString()} · 本地文件：{detail.localMarkdownPath}
+                    {moriOperatorUiText("最近更新：")}{new Date(detail.syncedAt).toLocaleString()} {moriOperatorUiText("· 本地文件：")}{detail.localMarkdownPath}
                   </span>
                 </div>
                 <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
@@ -874,7 +875,7 @@ export function MoriOperatorKnowledgeTab({
                       ) : (
                         <RefreshCw size={13} />
                       )}
-                      <span>从飞书刷新</span>
+                      <span>{moriOperatorUiText("从飞书刷新")}</span>
                     </SettingsButton>
                   ) : null}
                   {detail.sourcePlatform === "feishu" && detail.writePolicy !== "read_only" ? (
@@ -889,7 +890,7 @@ export function MoriOperatorKnowledgeTab({
                       ) : (
                         <Upload size={13} />
                       )}
-                      <span>写回原飞书文档</span>
+                      <span>{moriOperatorUiText("写回原飞书文档")}</span>
                     </SettingsButton>
                   ) : null}
                   {!isPersonal ? (
@@ -904,7 +905,7 @@ export function MoriOperatorKnowledgeTab({
                       ) : (
                         <Upload size={13} />
                       )}
-                      <span>发布为新飞书文档</span>
+                      <span>{moriOperatorUiText("发布为新飞书文档")}</span>
                     </SettingsButton>
                   ) : null}
                   <SettingsButton
@@ -914,7 +915,7 @@ export function MoriOperatorKnowledgeTab({
                     onClick={() => void handleDelete(detail.id)}
                   >
                     <Trash2 size={13} />
-                    <span>删除</span>
+                    <span>{moriOperatorUiText("删除")}</span>
                   </SettingsButton>
                 </div>
               </div>
@@ -931,11 +932,11 @@ export function MoriOperatorKnowledgeTab({
                 }}
               >
                 <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                  <span>标题</span>
+                  <span>{moriOperatorUiText("标题")}</span>
                   <SettingsInput value={editTitle} onChange={(e) => setEditTitle(e.target.value)} />
                 </label>
                 <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                  <span>用途说明（参与本地检索）</span>
+                  <span>{moriOperatorUiText("用途说明（参与本地检索）")}</span>
                   <SettingsInput
                     value={editPurpose}
                     placeholder={isPersonal ? "如：常用参考 / 个人清单" : "如：接口规范 / 值班 SOP"}
@@ -944,7 +945,7 @@ export function MoriOperatorKnowledgeTab({
                 </label>
                 {!isPersonal ? (
                   <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                    <span>可见范围（SQL 硬隔离）</span>
+                    <span>{moriOperatorUiText("可见范围（SQL 硬隔离）")}</span>
                     <SettingsSelect
                       value={editVisibility}
                       onChange={(e) => setEditVisibility(e.target.value as MemoryVisibilityScope)}
@@ -964,7 +965,7 @@ export function MoriOperatorKnowledgeTab({
                       value={editProjectPath}
                       onChange={(e) => setEditProjectPath(e.target.value)}
                     >
-                      <option value="">不绑定项目（全局）</option>
+                      <option value="">{moriOperatorUiText("不绑定项目（全局）")}</option>
                       {snapshot.projects.map((proj) => (
                         <option key={proj.projectPath} value={proj.projectPath}>
                           {proj.displayName}
@@ -975,7 +976,7 @@ export function MoriOperatorKnowledgeTab({
                 ) : null}
                 {detail.sourcePlatform === "feishu" ? (
                   <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12, gridColumn: "1 / -1" }}>
-                    <span>云文档写回策略</span>
+                    <span>{moriOperatorUiText("云文档写回策略")}</span>
                     <SettingsSelect
                       value={editWritePolicy}
                       onChange={(e) => setEditWritePolicy(e.target.value as KnowledgeWritePolicy)}
@@ -991,7 +992,7 @@ export function MoriOperatorKnowledgeTab({
                 <div style={{ gridColumn: "1 / -1", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
                   <span style={{ fontSize: 11, opacity: 0.72, display: "flex", alignItems: "center", gap: 4, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                     <ExternalLink size={12} />
-                    <span>来源：{detail.sourceUrl || "本地文档"}</span>
+                    <span>{moriOperatorUiText("来源：")}{detail.sourceUrl || "本地文档"}</span>
                   </span>
                   <SettingsButton
                     type="button"
@@ -1000,7 +1001,7 @@ export function MoriOperatorKnowledgeTab({
                     onClick={() => void handleSaveMeta()}
                   >
                     {savingMeta ? <LoaderCircle size={13} className="spinning" /> : <Save size={13} />}
-                    <span>保存信息</span>
+                    <span>{moriOperatorUiText("保存信息")}</span>
                   </SettingsButton>
                 </div>
               </div>
@@ -1008,7 +1009,7 @@ export function MoriOperatorKnowledgeTab({
               {/* Local lossless Markdown content */}
               <div style={{ display: "flex", flexDirection: "column", gap: 4, flex: 1, minHeight: 0 }}>
                 <div style={{ fontSize: 12, fontWeight: 600 }}>
-                  文档内容
+                  {moriOperatorUiText("文档内容")}
                 </div>
                 <pre
                   style={{

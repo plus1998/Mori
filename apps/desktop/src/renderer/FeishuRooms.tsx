@@ -1,3 +1,4 @@
+import { moriOperatorUiText } from "./mori-ui-copy";
 import {
   ArrowLeft,
   ArrowRight,
@@ -15,7 +16,7 @@ import { WorkPortrait } from "./WorkPortrait";
 import "./work-rooms.css";
 
 function OwnerBadge() {
-  return <span className="room-owner" title="当前助理的主人" role="img" aria-label="主人">
+  return <span className="room-owner" title={moriOperatorUiText("当前助理的主人")} role="img" aria-label={moriOperatorUiText("主人")}>
     <Crown size={13} strokeWidth={2} aria-hidden />
   </span>;
 }
@@ -138,7 +139,7 @@ export function FeishuRooms({
     <div className={"feishu-rooms" + (focused ? " is-focused" : "")}>
       <aside>
         <header>
-          <strong>飞书群聊</strong>
+          <strong>{moriOperatorUiText("飞书群聊")}</strong>
           <small>{groups.length}</small>
           <button
             type="button"
@@ -148,13 +149,13 @@ export function FeishuRooms({
           >
             <RefreshCw size={14} className={syncing ? "spinning" : ""} />
           </button>
-          <button type="button" title="飞书设置" onClick={onSetup}>
+          <button type="button" title={moriOperatorUiText("飞书设置")} onClick={onSetup}>
             <Settings2 size={15} />
           </button>
         </header>
         <label>
           <Search size={14} />
-          <input value={query} onChange={(e) => search(e.target.value)} placeholder="搜索群名或最近消息" />
+          <input value={query} onChange={(e) => search(e.target.value)} placeholder={moriOperatorUiText("搜索群名或最近消息")} />
         </label>
         <div className="room-list">
           {groups.map((group) => (
@@ -189,7 +190,7 @@ export function FeishuRooms({
         {error && <p role="alert">{error}</p>}
         <footer>
           <span className={view?.connected ? "online" : ""} />
-          {view?.connected ? "飞书已连接" : "飞书未连接"} · 仅本地收发记录
+          {view?.connected ? "飞书已连接" : "飞书未连接"} {moriOperatorUiText("· 仅本地收发记录")}
         </footer>
       </aside>
       <section>
@@ -199,28 +200,28 @@ export function FeishuRooms({
               type="button"
               className="room-back"
               onClick={() => focus(false)}
-              aria-label="返回群聊列表"
+              aria-label={moriOperatorUiText("返回群聊列表")}
             >
               <ArrowLeft size={16} />
             </button>
             <strong title={room.chatId}>{room.name}</strong>
-            <small>只读</small>
+            <small>{moriOperatorUiText("只读")}</small>
             {room.sessionId && (
               <button type="button" onClick={() => room.sessionId && onChat(room.sessionId)}>
-                助理对话 <ArrowUpRight size={13} />
+                {moriOperatorUiText("助理对话")} <ArrowUpRight size={13} />
               </button>
             )}
           </header>
         )}
         {error && focused && (
           <button type="button" className="room-back" onClick={() => focus(false)}>
-            返回群聊列表
+            {moriOperatorUiText("返回群聊列表")}
           </button>
         )}
         {room && involved.size > 0 && (
-          <nav aria-label="按参与助理筛选">
+          <nav aria-label={moriOperatorUiText("按参与助理筛选")}>
             <button type="button" aria-pressed={!filter} onClick={() => filterBy("")}>
-              全部消息
+              {moriOperatorUiText("全部消息")}
             </button>
             {[...involved].map((key) => (
               <button
@@ -231,7 +232,7 @@ export function FeishuRooms({
               >
                 <WorkPortrait name={agent(key)} avatar={people.get(key)?.avatar} size={19} />
                 {agent(key)}
-                {key === id && <small>当前</small>}
+                {key === id && <small>{moriOperatorUiText("当前")}</small>}
               </button>
             ))}
           </nav>
@@ -250,16 +251,16 @@ export function FeishuRooms({
               <strong>{view ? "接入飞书群聊" : "正在读取群聊…"}</strong>
               {view && (
                 <>
-                  <p>连接飞书应用并选择接入群，收发消息后即可查看助理回复和协作记录。</p>
+                  <p>{moriOperatorUiText("连接飞书应用并选择接入群，收发消息后即可查看助理回复和协作记录。")}</p>
                   <button type="button" onClick={onSetup}>
-                    配置飞书 <ArrowRight size={14} />
+                    {moriOperatorUiText("配置飞书")} <ArrowRight size={14} />
                   </button>
                 </>
               )}
             </div>
           )}
           {room && !visible.length && <p>{filter ? "没有匹配的消息" : "尚未收到这个群的消息"}</p>}
-          {view?.more && <p>显示最近 100 条本地消息</p>}
+          {view?.more && <p>{moriOperatorUiText("显示最近 100 条本地消息")}</p>}
           {visible.map((post, i) => {
             const name = author(post);
             const profile = post.assistantId ? people.get(post.assistantId) : undefined;
@@ -279,10 +280,10 @@ export function FeishuRooms({
                       {post.assistantId ? (
                         <b>Agent{profile?.roleTitle ? " · " + profile.roleTitle : ""}</b>
                       ) : post.bot ? (
-                        <b>机器人</b>
+                        <b>{moriOperatorUiText("机器人")}</b>
                       ) : null}
                       <time dateTime={post.at}>{clock(post.at)}</time>
-                      {post.sent && !post.recalled && <small>已发送</small>}
+                      {post.sent && !post.recalled && <small>{moriOperatorUiText("已发送")}</small>}
                     </header>
                     {post.replyTo && (
                       <div className="room-quote">
@@ -305,7 +306,7 @@ export function FeishuRooms({
                           avatar={people.get(r.assistantId)?.avatar}
                         />
                         <strong>{agent(r.assistantId)}</strong>
-                        {r.hop && <span>交接 · 第 {r.hop} 跳</span>}
+                        {r.hop && <span>{moriOperatorUiText("交接 · 第")} {r.hop} {moriOperatorUiText("跳")}</span>}
                         <span data-state={r.status}>{RESPONSE_LABELS[r.status]}</span>
                       </div>
                     ))}

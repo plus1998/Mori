@@ -1,3 +1,4 @@
+import { moriOperatorUiText } from "./mori-ui-copy";
 import { BookOpen, Brain, Crown, FolderGit2, MessageSquare, Users } from "lucide-react";
 import type { ReactNode } from "react";
 import {
@@ -56,7 +57,7 @@ export function FeishuInboundMessageCard({
           <MessageSquare size={12} aria-hidden />
         )}
         <span>{originParts.join(" · ")}</span>
-        {meta.senderIsOwner && <Crown size={13} color="var(--owner-accent, #c18b22)" aria-label="主人" />}
+        {meta.senderIsOwner && <Crown size={13} color="var(--owner-accent, #c18b22)" aria-label={moriOperatorUiText("主人")} />}
       </span>
 
       <div className="run-log-user-prompt-content feishu-inbound-content">
@@ -81,13 +82,13 @@ export function FeishuInboundMessageCard({
               {(meta.recalledMemoryCount ?? 0) > 0 ? (
                 <span className="feishu-inbound-footer-item">
                   <Brain size={11} aria-hidden />
-                  <span>参考 {meta.recalledMemoryCount} 条记忆</span>
+                  <span>{moriOperatorUiText("参考")} {meta.recalledMemoryCount} {moriOperatorUiText("条记忆")}</span>
                 </span>
               ) : null}
               {(meta.recalledKnowledgeCount ?? 0) > 0 ? (
                 <span className="feishu-inbound-footer-item">
                   <BookOpen size={11} aria-hidden />
-                  <span>参考 {meta.recalledKnowledgeCount} 篇文档</span>
+                  <span>{moriOperatorUiText("参考")} {meta.recalledKnowledgeCount} {moriOperatorUiText("篇文档")}</span>
                 </span>
               ) : null}
             </div>

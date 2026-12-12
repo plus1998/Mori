@@ -1,3 +1,4 @@
+import { moriOperatorUiText } from "./mori-ui-copy";
 import { Clock3, Pencil, RefreshCw, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -146,7 +147,7 @@ export function MoriScheduledCards({
                 )}
                 {onOpenSession && definition.threadId && (
                   <SettingsButton variant="ghost" type="button" onClick={() => onOpenSession(definition.threadId!)}>
-                    来源对话
+                    {moriOperatorUiText("来源对话")}
                   </SettingsButton>
                 )}
                 {targetId && (

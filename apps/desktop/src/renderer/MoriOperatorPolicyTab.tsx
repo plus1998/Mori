@@ -1,3 +1,4 @@
+import { moriOperatorUiText } from "./mori-ui-copy";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -118,7 +119,7 @@ export function TriageRunWhiteboxCard({ run }: { run: TriageRunRecord }) {
             {outcomeMeta.label} ({run.gateOutcome})
           </span>
           <span className="mori-muted">
-            后端：{run.backend === "system_one" ? "SystemOne (校准概率)" : "LLM (JSON 推理)"} · {run.providerId}/{run.modelId}
+            {moriOperatorUiText("后端：")}{run.backend === "system_one" ? "SystemOne (校准概率)" : "LLM (JSON 推理)"} · {run.providerId}/{run.modelId}
           </span>
           {run.isDryRun ? (
             <span
@@ -140,13 +141,13 @@ export function TriageRunWhiteboxCard({ run }: { run: TriageRunRecord }) {
       </div>
 
       <div>
-        <strong>门禁判定原因：</strong>
+        <strong>{moriOperatorUiText("门禁判定原因：")}</strong>
         <span>{run.gateReason}</span>
       </div>
 
       {run.error ? (
         <p role="alert" className="mori-error" style={{ margin: 0 }}>
-          错误：{run.error}
+          {moriOperatorUiText("错误：")}{run.error}
         </p>
       ) : null}
 
@@ -162,7 +163,7 @@ export function TriageRunWhiteboxCard({ run }: { run: TriageRunRecord }) {
           }}
         >
           <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-            <strong>工作类别（{decision.workScope}）</strong>
+            <strong>{moriOperatorUiText("工作类别（")}{decision.workScope}）</strong>
             {decision.workScopeProbabilities ? (
               Object.entries(decision.workScopeProbabilities)
                 .sort((a, b) => b[1] - a[1])
@@ -175,7 +176,7 @@ export function TriageRunWhiteboxCard({ run }: { run: TriageRunRecord }) {
           </div>
 
           <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-            <strong>目标项目（{decision.targetProjectPath}）</strong>
+            <strong>{moriOperatorUiText("目标项目（")}{decision.targetProjectPath}）</strong>
             {decision.targetProjectProbabilities ? (
               Object.entries(decision.targetProjectProbabilities)
                 .sort((a, b) => b[1] - a[1])
@@ -192,7 +193,7 @@ export function TriageRunWhiteboxCard({ run }: { run: TriageRunRecord }) {
           </div>
 
           <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-            <strong>风险与充分度判别（Noul / Bool）</strong>
+            <strong>{moriOperatorUiText("风险与充分度判别（Noul / Bool）")}</strong>
             <ProbBar
               label={`本地知识足以直答 (${decision.localKnowledgeSufficient ? "是" : "否"})`}
               value={decision.localKnowledgeSufficientProb}
@@ -209,11 +210,11 @@ export function TriageRunWhiteboxCard({ run }: { run: TriageRunRecord }) {
               highlight={decision.injectionRisk}
             />
             <div className="mori-muted" style={{ marginTop: 4 }}>
-              目标会话：<code>{decision.targetThreadId}</code>（{Math.round(decision.targetThreadConfidence * 100)}%）
+              {moriOperatorUiText("目标会话：")}<code>{decision.targetThreadId}</code>（{Math.round(decision.targetThreadConfidence * 100)}%）
             </div>
             {decision.rationale ? (
               <div style={{ marginTop: 4 }}>
-                <strong>LLM 理由：</strong>
+                <strong>{moriOperatorUiText("LLM 理由：")}</strong>
                 <span>{decision.rationale}</span>
               </div>
             ) : null}
@@ -223,7 +224,7 @@ export function TriageRunWhiteboxCard({ run }: { run: TriageRunRecord }) {
 
       <details>
         <summary style={{ cursor: "pointer", fontWeight: 500 }}>
-          查看完整渲染后的第一关提示词 / SystemOne 问题定义（Rendered Prompt）
+          {moriOperatorUiText("查看完整渲染后的第一关提示词 / SystemOne 问题定义（Rendered Prompt）")}
         </summary>
         <pre
           style={{
@@ -243,7 +244,7 @@ export function TriageRunWhiteboxCard({ run }: { run: TriageRunRecord }) {
       {run.rawResponseText !== undefined ? (
         <details>
           <summary style={{ cursor: "pointer", fontWeight: 500 }}>
-            查看模型原始返回内容（Raw Response）
+            {moriOperatorUiText("查看模型原始返回内容（Raw Response）")}
           </summary>
           <pre
             style={{
@@ -500,7 +501,7 @@ export function MoriOperatorPolicyTab({
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
           <div>
             <strong style={{ fontSize: 14 }}>
-              策略热更新中心 · 当前生效 v{snapshot.policy.published.revision}
+              {moriOperatorUiText("策略热更新中心 · 当前生效 v")}{snapshot.policy.published.revision}
             </strong>
             {snapshot.policy.draft ? (
               <span
@@ -513,7 +514,7 @@ export function MoriOperatorPolicyTab({
                   color: "#b45309",
                 }}
               >
-                存在未发布草稿
+                {moriOperatorUiText("存在未发布草稿")}
               </span>
             ) : null}
           </div>
@@ -524,7 +525,7 @@ export function MoriOperatorPolicyTab({
               onClick={handleResetDefaultPrompts}
             >
               <RotateCcw size={14} />
-              <span>恢复默认提示词</span>
+              <span>{moriOperatorUiText("恢复默认提示词")}</span>
             </SettingsButton>
             <SettingsButton
               variant="secondary"
@@ -535,7 +536,7 @@ export function MoriOperatorPolicyTab({
                 setDirty(false);
               }}
             >
-              还原已发布版本
+              {moriOperatorUiText("还原已发布版本")}
             </SettingsButton>
             <SettingsButton
               variant="secondary"
@@ -544,7 +545,7 @@ export function MoriOperatorPolicyTab({
               onClick={() => void handleSaveDraft()}
             >
               {savingDraft ? <LoaderCircle size={14} className="spinning" /> : <Save size={14} />}
-              <span>保存草稿</span>
+              <span>{moriOperatorUiText("保存草稿")}</span>
             </SettingsButton>
             <SettingsButton
               variant="primary"
@@ -553,7 +554,7 @@ export function MoriOperatorPolicyTab({
               onClick={() => void handlePublish()}
             >
               {publishing ? <LoaderCircle size={14} className="spinning" /> : <Upload size={14} />}
-              <span>校验并热发布</span>
+              <span>{moriOperatorUiText("校验并热发布")}</span>
             </SettingsButton>
           </div>
         </div>
@@ -561,11 +562,11 @@ export function MoriOperatorPolicyTab({
         {/* Gate 1 Model Selector */}
         <div style={{ display: "grid", gridTemplateColumns: "1.4fr 1fr", gap: 10 }}>
           <label style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 12 }}>
-            <strong>第一关分诊模型（启用自动处理模式前必填）</strong>
+            <strong>{moriOperatorUiText("第一关分诊模型（启用自动处理模式前必填）")}</strong>
             <SettingsSelect value={selectedModelKey} onChange={(e) => handleModelSelect(e.target.value)}>
-              <option value="">-- 未选择（仅允许观察模式） --</option>
+              <option value="">{moriOperatorUiText("-- 未选择（仅允许观察模式） --")}</option>
               {systemOneOptions.length > 0 ? (
-                <optgroup label="SystemOne / Jev 决策模型（校准概率）">
+                <optgroup label={moriOperatorUiText("SystemOne / Jev 决策模型（校准概率）")}>
                   {systemOneOptions.map((opt) => {
                     const val = `${opt.providerId}::${opt.candidateModelId}::${opt.modelId}`;
                     return (
@@ -577,7 +578,7 @@ export function MoriOperatorPolicyTab({
                 </optgroup>
               ) : null}
               {llmOptions.length > 0 ? (
-                <optgroup label="快速 LLM（Structured JSON）">
+                <optgroup label={moriOperatorUiText("快速 LLM（Structured JSON）")}>
                   {llmOptions.map((opt) => {
                     const val = `${opt.providerId}::${opt.candidateModelId}::${opt.modelId}`;
                     return (
@@ -591,16 +592,16 @@ export function MoriOperatorPolicyTab({
             </SettingsSelect>
             {snapshot.triageModelOptions.length === 0 ? (
               <small style={{ color: "#d97706" }}>
-                当前未检测到已启用的模型服务商，请先在 Mori「模型设置」中添加 SystemOne (Jev) 或快速 LLM。
+                {moriOperatorUiText("当前未检测到已启用的模型服务商，请先在 Mori「模型设置」中添加 SystemOne (Jev) 或快速 LLM。")}
               </small>
             ) : null}
           </label>
 
           <label style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 12 }}>
-            <strong>本次变更备注（用于版本历史与回滚）</strong>
+            <strong>{moriOperatorUiText("本次变更备注（用于版本历史与回滚）")}</strong>
             <SettingsInput
               value={changeNote}
-              placeholder="例如：收紧外部群直发阈值至 0.92"
+              placeholder={moriOperatorUiText("例如：收紧外部群直发阈值至 0.92")}
               onChange={(e) => setChangeNote(e.target.value)}
             />
           </label>
@@ -634,10 +635,10 @@ export function MoriOperatorPolicyTab({
             >
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 6 }}>
                 <strong style={{ fontSize: 13 }}>
-                  任务 Agent 全局默认派发预设
+                  {moriOperatorUiText("任务 Agent 全局默认派发预设")}
                 </strong>
                 <span className="mori-muted" style={{ fontSize: 11 }}>
-                  单个项目可在「项目与描述」Tab 单独覆盖
+                  {moriOperatorUiText("单个项目可在「项目与描述」Tab 单独覆盖")}
                 </span>
               </div>
               <div
@@ -648,7 +649,7 @@ export function MoriOperatorPolicyTab({
                 }}
               >
                 <label style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 12 }}>
-                  <span>默认 Harness</span>
+                  <span>{moriOperatorUiText("默认 Harness")}</span>
                   <SettingsSelect
                     value={dd.coreKind}
                     onChange={(e) => {
@@ -670,7 +671,7 @@ export function MoriOperatorPolicyTab({
                 </label>
 
                 <label style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 12 }}>
-                  <span>默认执行权限</span>
+                  <span>{moriOperatorUiText("默认执行权限")}</span>
                   <SettingsSelect
                     value={dd.bashReviewMode}
                     onChange={(e) => {
@@ -681,15 +682,15 @@ export function MoriOperatorPolicyTab({
                       });
                     }}
                   >
-                    <option value="allow_all">完全访问 (allow_all)</option>
-                    <option value="auto">AI 自动审批 (auto)</option>
-                    <option value="always">每次确认 (always)</option>
+                    <option value="allow_all">{moriOperatorUiText("完全访问 (allow_all)")}</option>
+                    <option value="auto">{moriOperatorUiText("AI 自动审批 (auto)")}</option>
+                    <option value="always">{moriOperatorUiText("每次确认 (always)")}</option>
                   </SettingsSelect>
                 </label>
 
                 {dd.coreKind !== "acp" ? (
                   <label style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 12 }}>
-                    <span>默认服务商 + 模型</span>
+                    <span>{moriOperatorUiText("默认服务商 + 模型")}</span>
                     <SettingsSelect
                       value={selectedModelValue}
                       onChange={(e) => {
@@ -710,7 +711,7 @@ export function MoriOperatorPolicyTab({
                         });
                       }}
                     >
-                      <option value="">跟随桌面端工作流默认模型</option>
+                      <option value="">{moriOperatorUiText("跟随桌面端工作流默认模型")}</option>
                       {dispatchModels.map((opt) => {
                         const val = `${opt.providerId}::${opt.modelId}`;
                         return (
@@ -723,10 +724,10 @@ export function MoriOperatorPolicyTab({
                   </label>
                 ) : (
                   <label style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 12 }}>
-                    <span>ACP 模型 ID（可选，留空用账号默认）</span>
+                    <span>{moriOperatorUiText("ACP 模型 ID（可选，留空用账号默认）")}</span>
                     <SettingsInput
                       value={dd.modelId ?? ""}
-                      placeholder="例如：gemini-3-pro / claude-sonnet-4"
+                      placeholder={moriOperatorUiText("例如：gemini-3-pro / claude-sonnet-4")}
                       onChange={(e) => {
                         const nextModel = e.target.value.trim();
                         mutateBundle((d) => {
@@ -743,7 +744,7 @@ export function MoriOperatorPolicyTab({
 
                 {dd.coreKind === "codex" ? (
                   <label style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 12 }}>
-                    <span>Codex ChatGPT 账号（可选）</span>
+                    <span>{moriOperatorUiText("Codex ChatGPT 账号（可选）")}</span>
                     <SettingsSelect
                       value={dd.accountId ?? ""}
                       onChange={(e) => {
@@ -757,7 +758,7 @@ export function MoriOperatorPolicyTab({
                         });
                       }}
                     >
-                      <option value="">不指定账号（跟随全局默认）</option>
+                      <option value="">{moriOperatorUiText("不指定账号（跟随全局默认）")}</option>
                       {codexAccounts.map((acc) => (
                         <option key={acc.id} value={acc.id}>
                           {acc.label}
@@ -769,7 +770,7 @@ export function MoriOperatorPolicyTab({
 
                 {dd.coreKind === "acp" ? (
                   <label style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 12 }}>
-                    <span>ACP 账号（Antigravity / Cursor）</span>
+                    <span>{moriOperatorUiText("ACP 账号（Antigravity / Cursor）")}</span>
                     <SettingsSelect
                       value={selectedAcpAccountValue}
                       onChange={(e) => {
@@ -788,7 +789,7 @@ export function MoriOperatorPolicyTab({
                         });
                       }}
                     >
-                      <option value="">跟随桌面端 ACP 默认账号</option>
+                      <option value="">{moriOperatorUiText("跟随桌面端 ACP 默认账号")}</option>
                       {acpAccounts.map((acc) => (
                         <option key={`${acc.kind}::${acc.id}`} value={`${acc.kind}::${acc.id}`}>
                           {acc.label}
@@ -818,7 +819,7 @@ export function MoriOperatorPolicyTab({
           >
             <div style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 600 }}>
               <AlertTriangle size={14} />
-              <span>策略配置存在校验错误（修复后才可保存或发布）：</span>
+              <span>{moriOperatorUiText("策略配置存在校验错误（修复后才可保存或发布）：")}</span>
             </div>
             {validation.issues.map((issue, idx) => (
               <div key={idx}>• {issue.field}: {issue.message}</div>
@@ -849,21 +850,21 @@ export function MoriOperatorPolicyTab({
         }}
       >
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-          <strong style={{ fontSize: 13 }}>第一关判别提示词与准则编辑</strong>
+          <strong style={{ fontSize: 13 }}>{moriOperatorUiText("第一关判别提示词与准则编辑")}</strong>
           <div style={{ display: "flex", gap: 6 }}>
             <SettingsButton
               type="button"
               variant={promptSection === "llm" ? "primary" : "ghost"}
               onClick={() => setPromptSection("llm")}
             >
-              LLM 提示词模板
+              {moriOperatorUiText("LLM 提示词模板")}
             </SettingsButton>
             <SettingsButton
               type="button"
               variant={promptSection === "system_one" ? "primary" : "ghost"}
               onClick={() => setPromptSection("system_one")}
             >
-              SystemOne (Jev) 判别准则
+              {moriOperatorUiText("SystemOne (Jev) 判别准则")}
             </SettingsButton>
           </div>
         </div>
@@ -871,7 +872,7 @@ export function MoriOperatorPolicyTab({
         {promptSection === "llm" ? (
           <div style={{ display: "flex", flexDirection: "column", gap: 10, fontSize: 12 }}>
             <label style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-              <span>System Prompt 模板（必须包含 <code>{"{{rules}}"}</code> 占位符）</span>
+              <span>{moriOperatorUiText("System Prompt 模板（必须包含")} <code>{"{{rules}}"}</code> {moriOperatorUiText("占位符）")}</span>
               <SettingsTextarea
                 rows={5}
                 value={bundle.llmPrompt.systemTemplate}
@@ -883,7 +884,7 @@ export function MoriOperatorPolicyTab({
               />
             </label>
             <label style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-              <span>User Prompt 模板（必须包含 <code>{"{{state_json}}"}</code> 占位符）</span>
+              <span>{moriOperatorUiText("User Prompt 模板（必须包含")} <code>{"{{state_json}}"}</code> {moriOperatorUiText("占位符）")}</span>
               <SettingsTextarea
                 rows={3}
                 value={bundle.llmPrompt.userTemplate}
@@ -895,11 +896,11 @@ export function MoriOperatorPolicyTab({
               />
             </label>
             <label style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-              <span>额外补充规则（注入到 <code>{"{{rules}}"}</code> 位置，随时热调）</span>
+              <span>{moriOperatorUiText("额外补充规则（注入到")} <code>{"{{rules}}"}</code> {moriOperatorUiText("位置，随时热调）")}</span>
               <SettingsTextarea
                 rows={3}
                 value={bundle.llmPrompt.extraRules}
-                placeholder="例如：当客户提到账单导出异常时，优先路由到 billing-service 项目。"
+                placeholder={moriOperatorUiText("例如：当客户提到账单导出异常时，优先路由到 billing-service 项目。")}
                 onChange={(e) =>
                   mutateBundle((d) => {
                     d.llmPrompt.extraRules = e.target.value;
@@ -911,7 +912,7 @@ export function MoriOperatorPolicyTab({
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: 10, fontSize: 12 }}>
             <label style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-              <strong>1. workScope 问题指令</strong>
+              <strong>{moriOperatorUiText("1. workScope 问题指令")}</strong>
               <SettingsInput
                 value={bundle.systemOneQuestions.workScope.instructions}
                 onChange={(e) =>
@@ -940,7 +941,7 @@ export function MoriOperatorPolicyTab({
 
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
               <label style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                <strong>2. targetProject 指令</strong>
+                <strong>{moriOperatorUiText("2. targetProject 指令")}</strong>
                 <SettingsInput
                   value={bundle.systemOneQuestions.targetProject.instructions}
                   onChange={(e) =>
@@ -951,7 +952,7 @@ export function MoriOperatorPolicyTab({
                 />
               </label>
               <label style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                <strong>3. targetThread 指令</strong>
+                <strong>{moriOperatorUiText("3. targetThread 指令")}</strong>
                 <SettingsInput
                   value={bundle.systemOneQuestions.targetThread.instructions}
                   onChange={(e) =>
@@ -1018,7 +1019,7 @@ export function MoriOperatorPolicyTab({
             fontSize: 12,
           }}
         >
-          <strong style={{ fontSize: 13 }}>置信度阈值（0 ~ 1）</strong>
+          <strong style={{ fontSize: 13 }}>{moriOperatorUiText("置信度阈值（0 ~ 1）")}</strong>
           {(
             [
               ["directAnswerMinConfidence", "本地知识直答最低置信度"],
@@ -1058,7 +1059,7 @@ export function MoriOperatorPolicyTab({
             fontSize: 12,
           }}
         >
-          <strong style={{ fontSize: 13 }}>并发、防抖与限流参数</strong>
+          <strong style={{ fontSize: 13 }}>{moriOperatorUiText("并发、防抖与限流参数")}</strong>
           {(
             [
               ["debounceWindowMs", "连发防抖窗口 (ms)"],
@@ -1099,9 +1100,9 @@ export function MoriOperatorPolicyTab({
           fontSize: 12,
         }}
       >
-        <strong style={{ fontSize: 13 }}>接线员语气与出站复核默认值</strong>
+        <strong style={{ fontSize: 13 }}>{moriOperatorUiText("接线员语气与出站复核默认值")}</strong>
         <label style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-          <span>面向主人汇报风格</span>
+          <span>{moriOperatorUiText("面向主人汇报风格")}</span>
           <SettingsTextarea
             rows={2}
             value={bundle.operatorGuidance.ownerToneInstructions}
@@ -1113,7 +1114,7 @@ export function MoriOperatorPolicyTab({
           />
         </label>
         <label style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-          <span>面向外部协作者接待风格</span>
+          <span>{moriOperatorUiText("面向外部协作者接待风格")}</span>
           <SettingsTextarea
             rows={2}
             value={bundle.operatorGuidance.externalToneInstructions}
@@ -1125,7 +1126,7 @@ export function MoriOperatorPolicyTab({
           />
         </label>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <span>外部结果交付默认需主人先审草稿</span>
+          <span>{moriOperatorUiText("外部结果交付默认需主人先审草稿")}</span>
           <Switch
             checked={bundle.operatorGuidance.defaultRequireReplyReviewForDelivery}
             onCheckedChange={(checked) =>
@@ -1136,7 +1137,7 @@ export function MoriOperatorPolicyTab({
           />
         </div>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <span>外部群聊公开发言默认需主人先审草稿</span>
+          <span>{moriOperatorUiText("外部群聊公开发言默认需主人先审草稿")}</span>
           <Switch
             checked={bundle.operatorGuidance.defaultRequireReplyReviewForGroup}
             onCheckedChange={(checked) =>
@@ -1150,7 +1151,7 @@ export function MoriOperatorPolicyTab({
 
       {/* Version History & Rollback */}
       <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-        <strong style={{ fontSize: 13 }}>历史策略版本（支持一键回滚）</strong>
+        <strong style={{ fontSize: 13 }}>{moriOperatorUiText("历史策略版本（支持一键回滚）")}</strong>
         {snapshot.policy.revisions.map((rev) => (
           <div
             key={rev.revision}
@@ -1179,10 +1180,10 @@ export function MoriOperatorPolicyTab({
                 onClick={() => void handleRollback(rev.revision)}
               >
                 <RotateCcw size={13} />
-                <span>回滚到此版本</span>
+                <span>{moriOperatorUiText("回滚到此版本")}</span>
               </SettingsButton>
             ) : (
-              <small style={{ color: "#16a34a", fontWeight: 600 }}>当前生效</small>
+              <small style={{ color: "#16a34a", fontWeight: 600 }}>{moriOperatorUiText("当前生效")}</small>
             )}
           </div>
         ))}
@@ -1199,7 +1200,7 @@ export function MoriOperatorPolicyTab({
         }}
       >
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
-          <strong style={{ fontSize: 13 }}>在线 Dry-Run 调试与历史重放 Diff（零 IM 外发）</strong>
+          <strong style={{ fontSize: 13 }}>{moriOperatorUiText("在线 Dry-Run 调试与历史重放 Diff（零 IM 外发）")}</strong>
           <div style={{ display: "flex", gap: 8 }}>
             <SettingsButton
               variant="secondary"
@@ -1225,24 +1226,24 @@ export function MoriOperatorPolicyTab({
         <div style={{ display: "grid", gridTemplateColumns: "1fr 140px 120px 180px", gap: 8 }}>
           <SettingsInput
             value={dryText}
-            placeholder="输入模拟 IM 消息文本…"
+            placeholder={moriOperatorUiText("输入模拟 IM 消息文本…")}
             onChange={(e) => setDryText(e.target.value)}
           />
           <SettingsSelect value={dryRole} onChange={(e) => setDryRole(e.target.value as PrincipalRole)}>
             {PRINCIPAL_ROLES.map((r) => (
-              <option key={r} value={r}>角色：{r}</option>
+              <option key={r} value={r}>{moriOperatorUiText("角色：")}{r}</option>
             ))}
           </SettingsSelect>
           <SettingsSelect
             value={dryChatType}
             onChange={(e) => setDryChatType(e.target.value === "direct" ? "direct" : "group")}
           >
-            <option value="group">群聊</option>
-            <option value="direct">私聊</option>
+            <option value="group">{moriOperatorUiText("群聊")}</option>
+            <option value="direct">{moriOperatorUiText("私聊")}</option>
           </SettingsSelect>
           <SettingsInput
             value={dryChatId}
-            placeholder="可选模拟群 chat_id"
+            placeholder={moriOperatorUiText("可选模拟群 chat_id")}
             onChange={(e) => setDryChatId(e.target.value)}
           />
         </div>
@@ -1262,12 +1263,12 @@ export function MoriOperatorPolicyTab({
             }}
           >
             <div style={{ display: "flex", gap: 12 }}>
-              <strong>重放汇总：共 {replayResult.total} 条</strong>
+              <strong>{moriOperatorUiText("重放汇总：共")} {replayResult.total} {moriOperatorUiText("条")}</strong>
               <span style={{ color: replayResult.changedCount > 0 ? "#d97706" : "#16a34a" }}>
-                变更 {replayResult.changedCount} 条
+                {moriOperatorUiText("变更")} {replayResult.changedCount} {moriOperatorUiText("条")}
               </span>
               {replayResult.errorCount > 0 ? (
-                <span style={{ color: "#dc2626" }}>异常 {replayResult.errorCount} 条</span>
+                <span style={{ color: "#dc2626" }}>{moriOperatorUiText("异常")} {replayResult.errorCount} {moriOperatorUiText("条")}</span>
               ) : null}
             </div>
             {replayResult.items.map((item) => (
@@ -1293,8 +1294,8 @@ export function MoriOperatorPolicyTab({
                 </div>
                 <div className="mori-muted">
                   Gate：<code>{item.oldOutcome}</code> → <code>{item.newOutcome}</code>
-                  {" · "}类别：<code>{item.oldWorkScope ?? "-"}</code> → <code>{item.newWorkScope ?? "-"}</code>
-                  {" · "}项目：<code>{item.oldProject ?? "-"}</code> → <code>{item.newProject ?? "-"}</code>
+                  {" · "}{moriOperatorUiText("类别：")}<code>{item.oldWorkScope ?? "-"}</code> → <code>{item.newWorkScope ?? "-"}</code>
+                  {" · "}{moriOperatorUiText("项目：")}<code>{item.oldProject ?? "-"}</code> → <code>{item.newProject ?? "-"}</code>
                 </div>
               </div>
             ))}

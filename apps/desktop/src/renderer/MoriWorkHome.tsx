@@ -1,3 +1,4 @@
+import { moriOperatorUiText } from "./mori-ui-copy";
 import { ArrowUpRight, ChevronRight, CircleAlert, Clock3, Layers3, Workflow } from "lucide-react";
 import { useState } from "react";
 import type { OperatorSnapshot } from "../shared/im-operator";
@@ -9,6 +10,7 @@ import {
   type WorkAction,
   type WorkEvent,
 } from "../shared/work-automation";
+import { CustomSelect } from "./components/CustomSelect";
 import { MoriOperatorWorkTrackerTab } from "./MoriOperatorWorkTrackerTab";
 import { MoriScheduledCards } from "./MoriScheduledCards";
 
@@ -33,7 +35,7 @@ export function MoriWorkHome({
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const api = window.eco;
-  if (!api) return <p role="alert">桌面连接尚未就绪，无法管理工作事项。</p>;
+  if (!api) return <p role="alert">{moriOperatorUiText("桌面连接尚未就绪，无法管理工作事项。")}</p>;
   const items = operator.workItems ?? [];
   const pending =
     operator.requestCards.filter((card) => card.status === "pending_owner").length +
@@ -70,7 +72,7 @@ export function MoriWorkHome({
     return (
       <div className="mori-work-home">
         <button type="button" onClick={() => setSelection(undefined)}>
-          ← 工作主页
+          {moriOperatorUiText("← 工作主页")}
         </button>
         <MoriOperatorWorkTrackerTab
           assistantId={id}
@@ -85,23 +87,23 @@ export function MoriWorkHome({
   return (
     <div className="mori-work-home">
       <header>
-        <h2>工作主页</h2>
+        <h2>{moriOperatorUiText("工作主页")}</h2>
         <button type="button" onClick={() => setSelection("")}>
-          跟进清单 <ChevronRight size={14} />
+          {moriOperatorUiText("跟进清单")} <ChevronRight size={14} />
         </button>
         <button type="button" onClick={inbox}>
-          消息与审批{pending > 0 && ` · ${pending}`}
+          {moriOperatorUiText("消息与审批")}{pending > 0 && ` · ${pending}`}
         </button>
       </header>
       {assistant.settings.roleDescription && <p>{assistant.settings.roleDescription}</p>}
-      {!assistant.settings.enabled && <p>工作助理未启用。可在对话页完成配置。</p>}
+      {!assistant.settings.enabled && <p>{moriOperatorUiText("工作助理未启用。可在对话页完成配置。")}</p>}
       {assistant.error && <p role="alert">{assistant.error}</p>}
-      {items.length === 200 && <p>当前展示跟进清单返回的前 200 项。</p>}
+      {items.length === 200 && <p>{moriOperatorUiText("当前展示跟进清单返回的前 200 项。")}</p>}
       {groups.map(({ title, icon: Icon, items: group }, index) => (
         <section key={title}>
           <h3>
             <Icon size={16} />
-            {title}
+            {moriOperatorUiText(title)}
             <small>
               {group.length + (index === 0 ? pending + Number(Boolean(assistant.pendingInput)) : 0)}
             </small>
@@ -114,10 +116,10 @@ export function MoriWorkHome({
           )}
           {index === 0 && pending > 0 && (
             <button type="button" className="work-row" onClick={inbox}>
-              {pending} 项消息需要审核 <ChevronRight size={14} />
+              {pending} {moriOperatorUiText("项消息需要审核")} <ChevronRight size={14} />
             </button>
           )}
-          {group.length === 0 && !(index === 0 && (pending || assistant.pendingInput)) && <p>暂无事项</p>}
+          {group.length === 0 && !(index === 0 && (pending || assistant.pendingInput)) && <p>{moriOperatorUiText("暂无事项")}</p>}
           {group.map((item) => (
             <button key={item.id} type="button" className="work-row" onClick={() => setSelection(item.id)}>
               <small>{item.code}</small>
@@ -134,7 +136,7 @@ export function MoriWorkHome({
       ))}
       {otherTasks.length > 0 && (
         <section>
-          <h3>其他 Agent 会话</h3>
+          <h3>{moriOperatorUiText("其他 Agent 会话")}</h3>
           {otherTasks.map((task) => (
             <button
               type="button"
@@ -142,7 +144,7 @@ export function MoriWorkHome({
               key={task.id}
               onClick={() => void api.moriAssistantOpenTask(task.id).catch((err) => setError(String(err)))}
             >
-              {task.title} <small>{EXECUTION_LABELS[task.status]}</small> <ArrowUpRight size={14} />
+              {task.title} <small>{moriOperatorUiText(EXECUTION_LABELS[task.status])}</small> <ArrowUpRight size={14} />
             </button>
           ))}
         </section>
@@ -152,24 +154,24 @@ export function MoriWorkHome({
         <section>
           <h3>
             <Workflow size={16} />
-            事件自动化
+            {moriOperatorUiText("事件自动化")}
           </h3>
-          <p>仅作用于当前助理关联的事项。修改后从下一次事件生效，执行记录见事项时间线。不会自动关闭事项。</p>
+          <p>{moriOperatorUiText("仅作用于当前助理关联的事项。修改后从下一次事件生效，执行记录见事项时间线。不会自动关闭事项。")}</p>
           <div className="work-rules">
             {(Object.keys(WORK_EVENTS) as WorkEvent[]).map((event) => (
               <label key={event}>
-                {WORK_EVENTS[event]}
-                <select
+                {moriOperatorUiText(WORK_EVENTS[event])}
+                <CustomSelect
                   value={rules[event]}
                   disabled={saving}
                   onChange={(e) => void changeRule(event, e.target.value as WorkAction)}
                 >
                   {Object.entries(WORK_ACTIONS).map(([value, label]) => (
                     <option key={value} value={value}>
-                      {label}
+                      {moriOperatorUiText(label)}
                     </option>
                   ))}
-                </select>
+                </CustomSelect>
               </label>
             ))}
           </div>

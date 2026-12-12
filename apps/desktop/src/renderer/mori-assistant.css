@@ -3758,7 +3758,7 @@
 .mori-work-home > section > p { margin: 10px 0 0; }
 .mori-work-home > p[role="alert"] { color: var(--danger); }
 .mori-work-home > header button, .mori-work-home > button,
-.mori-work-home .work-row, .mori-work-home .work-rules select {
+.mori-work-home .work-row, .mori-work-home .work-rules .custom-select-trigger {
   border: 0;
   border-radius: 7px;
   padding: 7px 9px;
