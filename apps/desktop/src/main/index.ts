@@ -10217,6 +10217,12 @@ async function registerIpcHandlers(): Promise<void> {
     }
   };
 
+  const codexBrowserEngine = async (id: string): Promise<AccountWebBrowserEngine> => {
+    const { webAuth } = await (await getOpenAIAccountService()).getAccountDetails(id);
+    // Older Web tokens were issued before CloakBrowser support.
+    return webAuth ? webAuth.engine ?? "builtin" : cloakManager.getAccountEngine("codex", id);
+  };
+
   const openAccountWebWithEngine = async (input: {
     provider: AccountBrowserProvider;
     accountId: string;
@@ -10226,11 +10232,11 @@ async function registerIpcHandlers(): Promise<void> {
     onCloakClosed?: () => void;
     observeWebSession?: CloakWebSessionObserver;
   }): Promise<void> => {
-    const engine: AccountWebBrowserEngine = isAccountWebBrowserEngine(input.requestedEngine)
-      ? input.requestedEngine
+    const engine = input.provider === "codex"
+      ? await codexBrowserEngine(input.accountId)
       : cloakManager.getAccountEngine(input.provider, input.accountId);
-    if (isAccountWebBrowserEngine(input.requestedEngine)) {
-      await cloakManager.setAccountEngine(input.provider, input.accountId, engine);
+    if (input.requestedEngine !== undefined && input.requestedEngine !== engine) {
+      throw new Error("账号浏览器已变更，请重新打开菜单。");
     }
     if (engine === "cloakbrowser") {
       const ctx = await resolveCloakLaunchContext(input.provider, input.accountId);
@@ -10602,7 +10608,32 @@ async function registerIpcHandlers(): Promise<void> {
       ) {
         throw new Error("账号浏览器偏好参数无效。");
       }
-      return cloakManager.setAccountEngine(provider, accountId, engine);
+      if (provider !== "codex" && provider !== "cursor" && provider !== "claude") {
+        throw new Error("该账号不支持切换浏览器。");
+      }
+      const browserId = provider === "cursor" ? cursorBrowserAccountId(accountId) : accountId;
+      return accountBrowser.run(browserId, async () => {
+        const svc = provider === "codex" ? await getOpenAIAccountService() : undefined;
+        if (svc) {
+          await svc.getBrowserDataPath(accountId);
+          if (codexCloakLogins.has(accountId)) throw new Error("请先完成登录或关闭授权窗口。");
+        } else {
+          await resolveCloakLaunchContext(provider, accountId);
+        }
+        return cloakRuntime.switchAccountBrowser({
+          provider,
+          accountId,
+          current: provider === "codex"
+            ? await codexBrowserEngine(accountId)
+            : cloakManager.getAccountEngine(provider, accountId),
+          next: engine,
+          clearBuiltin: () => accountBrowser.replace(browserId),
+          onCleared: () => {
+            if (provider !== "cursor") requireAccountAssistant().closeAccount(accountId);
+            svc?.saveWebAuth(accountId, undefined);
+          },
+        });
+      });
     },
   );
   ipcMain.handle(
@@ -10755,7 +10786,7 @@ async function registerIpcHandlers(): Promise<void> {
     run: (id, action) => accountBrowser.run(id, action),
     getAccount: async id => (await getOpenAIAccountService()).getAccountDetails(id),
     readSession: async (id, email) => {
-      if (cloakManager.getAccountEngine("codex", id) === "cloakbrowser") {
+      if (await codexBrowserEngine(id) === "cloakbrowser") {
         const svc = await getOpenAIAccountService();
         const account = await svc.getAccountDetails(id);
         const liveSession = await cloakRuntime.syncRunningWebSessionFlag(
@@ -11006,7 +11037,11 @@ async function registerIpcHandlers(): Promise<void> {
 
   registerDesktopCommand(IPC_CHANNELS.openAIAccountsCreate, async (payload: OpenAIAccountCreateInput) => {
     const svc = await getOpenAIAccountService();
-    return svc.createAccount(payload);
+    const account = await svc.createAccount(payload);
+    if (payload.initialBrowser === "cloakbrowser") {
+      await cloakManager.setAccountEngine("codex", account.id, payload.initialBrowser);
+    }
+    return account;
   });
 
   registerDesktopCommand(IPC_CHANNELS.openAIAccountsDelete, async (payload: { accountId: string }) => {
@@ -11039,8 +11074,8 @@ async function registerIpcHandlers(): Promise<void> {
     if (payload.engine !== undefined && !isAccountWebBrowserEngine(payload.engine)) throw new Error("Codex 登录浏览器无效。");
     const svc = await getOpenAIAccountService();
     if (payload.mode === "web") {
-      const webEngine = payload.engine ?? cloakManager.getAccountEngine("codex", payload.accountId);
-      if (payload.engine) await cloakManager.setAccountEngine("codex", payload.accountId, webEngine);
+      const webEngine = await codexBrowserEngine(payload.accountId);
+      if (payload.engine && payload.engine !== webEngine) throw new Error("请先修改账号浏览器。");
       if (webEngine === "cloakbrowser") {
         const { accountId } = payload;
         if (codexCloakLogins.has(accountId)) {
@@ -11176,9 +11211,9 @@ async function registerIpcHandlers(): Promise<void> {
     if (codexCloakLogins.has(accountId)) {
       return { success: false, message: "该账号正在使用 CloakBrowser 授权，请完成授权或关闭浏览器窗口。" };
     }
-    const engine = payload.mode === "external" ? undefined : payload.engine ?? cloakManager.getAccountEngine("codex", accountId);
+    const engine = payload.mode === "external" ? undefined : await codexBrowserEngine(accountId);
+    if (payload.engine && payload.engine !== engine) throw new Error("请先修改账号浏览器。");
     const cloakContext = engine === "cloakbrowser" ? await resolveCloakLaunchContext("codex", accountId) : undefined;
-    if (engine && payload.engine) await cloakManager.setAccountEngine("codex", accountId, engine);
     const authInfo = await svc.startLogin(accountId);
     if (!authInfo) {
       return { success: false, message: "Failed to start login" };

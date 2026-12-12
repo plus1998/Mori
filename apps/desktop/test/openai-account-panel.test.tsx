@@ -7,6 +7,7 @@ import {
   OpenAIAccountQuotaSummary,
 } from "../src/renderer/components/OpenAIAccountsPanel";
 import type { OpenAIAccountQuota } from "../src/shared/openai-account";
+import { AccountWebEngineMenuItems } from "../src/renderer/components/AccountWebEngineMenuItems";
 import { renderLocalized } from "./i18n-test";
 
 const cachedQuota: OpenAIAccountQuota = {
@@ -256,5 +257,18 @@ test("account cards disable content-visibility clipping whenever a card menu or 
   ]) {
     const source = readFileSync(new URL(relativePath, import.meta.url), "utf8");
     expect(source).toContain("has-open-popover");
+  }
+});
+
+test("Web menu only offers the browser owning the login, with a separate change action", () => {
+  for (const sessionEngine of ["builtin", "cloakbrowser"] as const) {
+    const html = renderLocalized(createElement(AccountWebEngineMenuItems, {
+      provider: "codex", accountId: "web", sessionEngine,
+      onOpen: () => {}, onConfigureCloak: () => {},
+    }), "zh-CN");
+    expect(html).toContain("修改浏览器");
+    expect(html.includes("内置浏览器打开")).toBe(sessionEngine === "builtin");
+    expect(html.includes("CloakBrowser 打开")).toBe(sessionEngine === "cloakbrowser");
+    expect(html.includes("CloakBrowser 安装与密钥")).toBe(sessionEngine === "cloakbrowser");
   }
 });

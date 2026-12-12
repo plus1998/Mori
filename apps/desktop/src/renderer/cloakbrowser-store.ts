@@ -12,6 +12,7 @@ interface CloakBrowserUiState {
   status: CloakBrowserStatus | null;
   preferences: AccountWebBrowserPreferencesMap;
   loaded: boolean;
+  loadError?: string | undefined;
 }
 
 const initialState: CloakBrowserUiState = {
@@ -22,6 +23,7 @@ const initialState: CloakBrowserUiState = {
 
 let state: CloakBrowserUiState = initialState;
 let subscribed = false;
+let refreshId = 0;
 const listeners = new Set<() => void>();
 
 function notify() {
@@ -37,7 +39,7 @@ function ensureInitialized() {
   if (subscribed || typeof window === "undefined" || !window.eco) return;
   subscribed = true;
   window.eco.onCloakBrowserStatusChanged?.((status) => {
-    setState({ status, loaded: true });
+    setState({ status });
   });
   void refreshCloakBrowserState();
 }
@@ -45,14 +47,20 @@ function ensureInitialized() {
 export async function refreshCloakBrowserState(forceReprobe = false): Promise<void> {
   const eco = typeof window !== "undefined" ? window.eco : undefined;
   if (!eco?.getCloakBrowserStatus || !eco.getAccountWebBrowserPreferences) return;
+  const request = ++refreshId;
+  const previous = state.preferences;
   try {
     const [status, preferences] = await Promise.all([
       eco.getCloakBrowserStatus(forceReprobe),
       eco.getAccountWebBrowserPreferences(),
     ]);
-    setState({ status, preferences, loaded: true });
-  } catch {
-    setState({ loaded: true });
+    if (request !== refreshId) return;
+    // A switch or license update may have completed while the probe was running.
+    if (previous !== state.preferences) return refreshCloakBrowserState();
+    setState({ status, preferences, loaded: true, loadError: undefined });
+  } catch (error) {
+    if (request !== refreshId) return;
+    setState({ loadError: error instanceof Error ? error.message : String(error) });
   }
 }
 

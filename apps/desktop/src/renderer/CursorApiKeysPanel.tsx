@@ -183,6 +183,10 @@ export function CursorApiKeysPanel({ busy = false, revision = 0 }: CursorApiKeys
     });
   };
 
+  const clearQuota = (id: string) => {
+    setQuotas(({ [id]: _removed, ...current }) => current);
+  };
+
   const refreshQuota = async (id: string) => {
     setQuotas((current) => ({ ...current, [id]: { loading: true } }));
     let result: CursorAccountQuotaResult;
@@ -242,7 +246,7 @@ export function CursorApiKeysPanel({ busy = false, revision = 0 }: CursorApiKeys
     await mutate(async (api) => {
       await api.deleteCursorApiKey(account.id);
       setAccounts((current) => current.filter((item) => item.id !== account.id));
-      setQuotas(({ [account.id]: _removed, ...current }) => current);
+      clearQuota(account.id);
       setDialog(undefined);
     });
   };
@@ -393,7 +397,8 @@ export function CursorApiKeysPanel({ busy = false, revision = 0 }: CursorApiKeys
                               provider="cursor"
                               accountId={account.id}
                               openLabel={t("settings.cursorApiKeys.openWeb")}
-                              disabled={disabled}
+                              disabled={disabled || quotaState?.loading === true}
+                              onCleared={clearQuota}
                               onOpen={(engine) => void openWeb(account.id, engine)}
                               onConfigureCloak={(openAfter) => setCloakSetup({ account, openAfter })}
                             />
@@ -607,11 +612,7 @@ export function CursorApiKeysPanel({ busy = false, revision = 0 }: CursorApiKeys
         </div>, document.body,
       ) : null}
       {clearBrowserAccount && <ClearAccountBrowserCacheDialog provider="cursor" account={clearBrowserAccount}
-        onClose={() => setClearBrowserAccount(undefined)} onCleared={id => setQuotas(current => {
-          const next = { ...current };
-          delete next[id];
-          return next;
-        })} />}
+        onClose={() => setClearBrowserAccount(undefined)} onCleared={clearQuota} />}
       {cloakSetup && (
         <CloakBrowserSetupDialog
           provider="cursor"

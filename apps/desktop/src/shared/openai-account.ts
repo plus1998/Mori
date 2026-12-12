@@ -8,6 +8,7 @@ export interface OpenAIAccountProfile {
 export type OpenAIAccountProxyMode = "system" | "direct" | "manual";
 
 export interface OpenAIAccountCreateInput extends OpenAIAccountProfile {
+  initialBrowser?: import("./cloakbrowser").AccountWebBrowserEngine;
   name: string;
   proxyMode?: OpenAIAccountProxyMode;
   proxyUrl?: string;
@@ -133,6 +134,7 @@ export interface OpenAIAccount {
   sharedWithDeviceCount?: number;
   webAuthState?: "missing" | "configured" | "refreshable" | "reauthorization_required";
   webAuthError?: string;
+  webAuthEngine?: import("./cloakbrowser").AccountWebBrowserEngine;
   imageGenerationEnabled?: boolean;
   imageQuota?: OpenAIAccountImageQuota;
   id: string;

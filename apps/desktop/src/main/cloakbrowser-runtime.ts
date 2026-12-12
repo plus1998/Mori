@@ -7,6 +7,7 @@ import { CloakGeoResolver, type CloakGeoProfile } from "./cloakbrowser-geoip";
 import type { CloakBrowserManager } from "./cloakbrowser-manager";
 import { prepareBrowserProxyBridge, type LocalProxyBridge } from "./local-proxy-bridge";
 import {
+  type AccountWebBrowserEngine,
   type CloakBrowserActiveWindow,
   accountWebBrowserPreferenceKey,
 } from "../shared/cloakbrowser";
@@ -71,7 +72,7 @@ interface RunningHeadedInstance {
   profileDir: string;
   sessionObserver?: CloakWebSessionObserver | undefined;
   sessionPollTimer?: ReturnType<typeof setInterval> | undefined;
-  sessionPollInFlight?: boolean | undefined;
+  sessionPollInFlight?: Promise<boolean | undefined> | undefined;
 }
 
 function cookieMatchesUrl(cookie: CloakCdpCookie, rawUrl: string): boolean {
@@ -730,14 +731,19 @@ export class CloakBrowserRuntime {
       clearInterval(instance.sessionPollTimer);
       instance.sessionPollTimer = undefined;
     }
-    instance.sessionPollInFlight = false;
   }
 
-  private async pollHeadedWebSession(instance: RunningHeadedInstance): Promise<boolean | undefined> {
+  private pollHeadedWebSession(instance: RunningHeadedInstance): Promise<boolean | undefined> {
+    // Closing a profile must wait for any pending cookie and token writes.
+    return instance.sessionPollInFlight ??= this.readHeadedWebSession(instance).finally(() => {
+      instance.sessionPollInFlight = undefined;
+    });
+  }
+
+  private async readHeadedWebSession(instance: RunningHeadedInstance): Promise<boolean | undefined> {
     const observer = instance.sessionObserver;
-    if (!observer || !instance.wsEndpoint || instance.sessionPollInFlight) return undefined;
+    if (!observer || !instance.wsEndpoint) return undefined;
     if (instance.child.exitCode !== null || instance.child.signalCode !== null) return undefined;
-    instance.sessionPollInFlight = true;
     try {
       const client = await this.connectCdp(instance.wsEndpoint, 5_000);
       try {
@@ -755,8 +761,6 @@ export class CloakBrowserRuntime {
       }
     } catch {
       return undefined;
-    } finally {
-      instance.sessionPollInFlight = false;
     }
   }
 
@@ -1449,6 +1453,29 @@ export class CloakBrowserRuntime {
       await this.persistWebSessionFlag(provider, accountId, hasSession).catch(() => {});
     }
     return hasSession;
+  }
+
+  /** Caller holds the account browser lock. The saved Web session can override a stale preference. */
+  async switchAccountBrowser(input: {
+    provider: AccountBrowserProvider;
+    accountId: string;
+    current: AccountWebBrowserEngine;
+    next: AccountWebBrowserEngine;
+    clearBuiltin: () => Promise<void>;
+    onCleared: () => void;
+  }) {
+    const { provider, accountId, current, next } = input;
+    if (current !== next) {
+      if (current === "builtin") {
+        // Check the destination before discarding a working session.
+        await this.resolveBinaryAndKey(provider, accountId);
+        await input.clearBuiltin();
+      } else {
+        await this.clearProfile(provider, accountId);
+      }
+      input.onCleared();
+    }
+    return this.deps.manager.setAccountEngine(provider, accountId, next);
   }
 
   async clearProfile(provider: AccountBrowserProvider, accountId: string): Promise<void> {

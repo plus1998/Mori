@@ -109,17 +109,16 @@
   min-width: 0;
 }
 
-.account-web-engine-check {
-  margin-left: auto;
-  opacity: 0.85;
-  flex: 0 0 auto;
+.account-web-engine-notice {
+  padding: 6px 8px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
 }
 
-.account-web-engine-hint {
-  margin-left: auto;
-  font-size: 11px;
-  color: var(--status-warning, #f59e0b);
-  white-space: nowrap;
+.account-web-engine-notice[role="alert"] {
+  color: var(--status-danger);
 }
 
 .account-web-engine-gear {

@@ -288,9 +288,10 @@ const OpenAIAccountCard = memo(function OpenAIAccountCard({
                   </div>
                   <AccountWebEngineMenuItems
                     provider="codex"
+                    sessionEngine={account.webAuthEngine}
                     accountId={account.id}
                     openLabel={t("settings.openaiAccounts.openChatGPT")}
-                    disabled={busy}
+                    disabled={busy || isLoggingIn}
                     primaryOpen={false}
                     onOpen={(engine) => {
                       onCloseStatusMenu();
@@ -340,6 +341,7 @@ const OpenAIAccountCard = memo(function OpenAIAccountCard({
                   ) : null}
                   <AccountWebEngineMenuItems
                     provider="codex"
+                    sessionEngine={account.webAuthEngine}
                     accountId={account.id}
                     disabled={busy || anyLoggingIn}
                     primaryOpen={!(onOpenTerminal && canUseCreds)}
@@ -1031,6 +1033,7 @@ function OpenAIAccountsContent({ onError, data, onOpenConnection, projects = [],
         // Create mode
         const account = await eco.openAIAccountsCreate({
           name,
+          ...(!saveOnly && modalMode === "login" ? { initialBrowser: modalLoginEngine } : {}),
           proxyMode: modalProxyMode,
           ...(modalProxyMode === "manual" ? { proxyUrl: modalProxy.trim() } : {}),
           email: modalEmail,
@@ -1043,6 +1046,7 @@ function OpenAIAccountsContent({ onError, data, onOpenConnection, projects = [],
           const authResult = await eco.openAIAccountsSetAuthJson(account.id, modalAuthJson.trim());
           if (!authResult.success) throw new Error(authResult.message);
         } else if (!saveOnly && modalMode === "login") {
+          if (modalLoginEngine === "cloakbrowser") await refreshCloakBrowserState();
           if (modalLoginEngine === "cloakbrowser" &&
             !isCloakBrowserReadyForAccount(cloakStatus, cloakPreferences, "codex", account.id)) {
             setCloakSetup({ account, openAfter: true, target: "codex" });

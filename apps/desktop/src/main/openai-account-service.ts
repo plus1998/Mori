@@ -456,6 +456,7 @@ export class OpenAIAccountService {
         name: account.name,
         createdAt: account.createdAt,
         isLoggedIn: authState === "configured",
+        ...(account.webAuth ? { webAuthEngine: account.webAuth.engine ?? "builtin" as const } : {}),
         webAuthState: account.webAuth
           ? account.webAuth.expiresAt > now + 60_000 ? "configured" : "refreshable"
           : account.webAuthError ? "reauthorization_required" : "missing",

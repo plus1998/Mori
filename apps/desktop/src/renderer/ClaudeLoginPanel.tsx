@@ -264,6 +264,7 @@ export function ClaudeLoginPanel() {
                             accountId={account.id}
                             openLabel={t("settings.claudeLogin.openWeb")}
                             disabled={disabled}
+                            onCleared={() => void refresh().catch(showError)}
                             onOpen={(engine) => void run({ kind: "openWeb", id: account.id, engine })}
                             onConfigureCloak={(openAfter) => setCloakSetup({ account, openAfter })}
                           />

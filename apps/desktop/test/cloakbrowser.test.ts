@@ -222,9 +222,41 @@ describe("CloakBrowserManager", () => {
     expect(manager.getAccountEngine("codex", "acc-1")).toBe("cloakbrowser");
     expect(manager.getAccountEngine("cursor", "acc-2")).toBe("builtin");
 
+    const runtime = new CloakBrowserRuntime({ userDataDir, manager });
+    const events: string[] = [];
+    const input = {
+      provider: "codex" as const, accountId: "acc-1",
+      clearBuiltin: async () => { events.push("builtin"); },
+      onCleared: () => { events.push("auth"); },
+    };
+    const dir = runtime.profileDirFor("codex", "acc-1");
+    await fsp.mkdir(dir, { recursive: true });
+    await runtime.switchAccountBrowser({ ...input, current: "cloakbrowser", next: "cloakbrowser" });
+    expect(events).toEqual([]);
+    expect(fs.existsSync(dir)).toBe(true);
+    await runtime.switchAccountBrowser({ ...input, current: "cloakbrowser", next: "builtin" });
+    expect(events).toEqual(["auth"]);
+    expect(fs.existsSync(dir)).toBe(false);
+    expect(manager.getAccountEngine("codex", "acc-1")).toBe("builtin");
+    await expect(runtime.switchAccountBrowser({
+      ...input, current: "builtin", next: "cloakbrowser",
+      clearBuiltin: async () => { throw new Error("clear failed"); },
+    })).rejects.toThrow("clear failed");
+    expect(manager.getAccountEngine("codex", "acc-1")).toBe("builtin");
+    expect(events).toEqual(["auth"]);
+    await runtime.switchAccountBrowser({ ...input, current: "builtin", next: "cloakbrowser" });
+    expect(events).toEqual(["auth", "builtin", "auth"]);
+    expect(manager.getAccountEngine("codex", "acc-1")).toBe("cloakbrowser");
+    expect(manager.resolveAccountLicenseKey("codex", "acc-1")).toBe("cb_account_secret_99999");
+
     // Uninstall removes managed files
     const afterUninstall = await manager.uninstallManaged();
     expect(afterUninstall.phase).toBe("not_installed");
+    // A legacy preference can disagree with the browser that owns the login.
+    await expect(runtime.switchAccountBrowser({
+      ...input, current: "builtin", next: "cloakbrowser",
+    })).rejects.toThrow();
+    expect(events).toEqual(["auth", "builtin", "auth"]);
   });
 
   test("auto-detects existing ~/.cloakbrowser cache binary and prefers newest version", async () => {
