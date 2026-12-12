@@ -112,3 +112,17 @@ test("Mori skills uses a two-column card grid without altering Vault list rows",
   expect(css).toMatch(/@container mori-skills \(max-width: 460px\)/);
   expect(css).toContain(".mori-skills-list {");
 });
+
+test("inactive project conversation clears visibility and Electron drag regions behind Mori header", () => {
+  const css = source("mori-assistant.css");
+  expect(css).toMatch(
+    /\.codex-main-scroll\.is-inactive-project-conversation\s*\{[^}]*position:\s*absolute\s*!important;[^}]*visibility:\s*hidden\s*!important;[^}]*pointer-events:\s*none\s*!important;[^}]*-webkit-app-region:\s*initial\s*!important;/s,
+  );
+  expect(css).toMatch(
+    /\.codex-main-scroll\.is-inactive-project-conversation[\s\S]*?\.codex-main-topbar[\s\S]*?visibility:\s*hidden\s*!important;[^}]*pointer-events:\s*none\s*!important;[^}]*-webkit-app-region:\s*initial\s*!important;/s,
+  );
+  expect(css).toMatch(
+    /\.mori-panel-header\s+\.codex-main-topbar-actions[\s\S]*?-webkit-app-region:\s*no-drag\s*!important;/s,
+  );
+  expect(css).toMatch(/\.mori-work-nav\s*\{[^}]*-webkit-app-region:\s*no-drag\s*!important;/s);
+});

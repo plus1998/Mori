@@ -25,12 +25,39 @@
   grid-row: 1;
 }
 /* Keep the inactive work page measured: feed and terminal resize observers must
-   not interpret switching to Mori as a zero-height viewport. */
-.codex-main-scroll.is-inactive-project-conversation {
-  position: absolute;
+   not interpret switching to Mori as a zero-height viewport.
+   Hide visibility and clear app-region/pointer-events across its chrome and
+   interactive layers so the hidden project topbar cannot paint Electron drag
+   regions over Mori's own header controls. */
+.codex-main .codex-main-pane .activity-workspace-shell > .codex-main-scroll.is-inactive-project-conversation {
+  position: absolute !important;
   inset: 0;
+  z-index: -1;
   opacity: 0;
-  pointer-events: none;
+  visibility: hidden !important;
+  pointer-events: none !important;
+  -webkit-app-region: initial !important;
+}
+.codex-main .codex-main-pane .activity-workspace-shell > .codex-main-scroll.is-inactive-project-conversation
+  :is(
+    .codex-main-topbar,
+    .codex-main-topbar *,
+    .codex-main-scroll-body,
+    .codex-chat-shell,
+    .codex-feed-stack,
+    .activity-feed,
+    .activity-messages-shell,
+    .activity-messages,
+    .codex-composer-wrap,
+    .terminal-panel,
+    .activity-feed-scroll-jump,
+    .codex-landing,
+    .composer-skills-bar,
+    .floating-conversation-surface
+  ) {
+  visibility: hidden !important;
+  pointer-events: none !important;
+  -webkit-app-region: initial !important;
 }
 
 .mori-main-view {
@@ -47,8 +74,12 @@
   align-items: center;
   -webkit-app-region: drag;
 }
-.mori-panel-header :is(button, a, input, select, [role="button"]),
-.mori-panel-header :is(button, a, input, select, [role="button"]) * {
+.codex-main:not(.codex-main-landing) .mori-panel-header .codex-main-topbar-actions,
+.codex-main:not(.codex-main-landing) .mori-panel-header .codex-main-topbar-action-group,
+.mori-panel-header .codex-main-topbar-actions,
+.mori-panel-header .codex-main-topbar-action-group,
+.mori-panel-header :is(button, a, input, select, nav, [role="button"]),
+.mori-panel-header :is(button, a, input, select, nav, [role="button"]) * {
   pointer-events: auto;
   -webkit-app-region: no-drag !important;
 }
@@ -3755,7 +3786,17 @@
   margin-top: 12px;
 }
 .mori-work-home .work-rules label { display: flex; align-items: center; justify-content: space-between; }
-.mori-work-nav { display: flex; gap: 2px; -webkit-app-region: no-drag; }
+.mori-work-nav {
+  display: flex;
+  gap: 2px;
+  pointer-events: auto;
+  -webkit-app-region: no-drag !important;
+}
+.mori-work-nav button,
+.mori-work-nav button * {
+  pointer-events: auto;
+  -webkit-app-region: no-drag !important;
+}
 .mori-work-nav button {
   border: 0;
   background: transparent;
