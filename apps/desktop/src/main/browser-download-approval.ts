@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { BrowserDownload } from "../shared/browser-downloads";
 import type { BashApprovalRequest } from "../shared/ipc";
 import type { BashApprovalResolution } from "./bash-approval-bridge";
+import { reviewFields } from "./approval-model-outcome";
 import type { EcoApprovalReviewResult } from "./eco-approval-reviewer";
 
 export interface BrowserDownloadAccessInput {
@@ -49,7 +50,7 @@ export async function authorizeBrowserDownloadAccess(input: BrowserDownloadAcces
       bytes: file.receivedBytes, path: file.path,
     });
     input.signal?.throwIfAborted();
-    request = { ...request, reviewRationale: review.rationale };
+    request = { ...request, ...reviewFields(review) };
     if (review.action === "allow") {
       deps.emit(request, "approved");
       return;

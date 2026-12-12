@@ -9008,6 +9008,22 @@ button.sidebar-settings-meta {
   color: var(--status-warn-text, #c9a227);
 }
 
+.bash-approval-evidence {
+  margin-bottom: 10px;
+  font-size: 12px;
+  color: var(--codex-log-muted, #999);
+}
+
+.bash-approval-evidence summary {
+  cursor: pointer;
+}
+
+.bash-approval-evidence p {
+  max-height: 120px;
+  overflow: auto;
+  margin-top: 4px;
+}
+
 .bash-approval-review-rationale-title {
   margin: 0 0 2px;
   font-size: 13px;

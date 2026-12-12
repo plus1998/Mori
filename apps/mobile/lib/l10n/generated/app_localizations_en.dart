@@ -698,6 +698,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get approvalSubmitEnter => 'Submit ↵';
 
   @override
+  String get approvalReviewEvidence => 'Review evidence';
+
+  @override
   String get approvalAutoReviewFailedTitle => 'Automatic approval declined';
 
   @override
@@ -1250,7 +1253,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get bashReviewAutoDescription =>
-      'Use the approval model; ask you when risk is detected or review fails';
+      'Relevant workspace file contents may be sent to the approval model. You decide if a risk is flagged or review fails.';
 
   @override
   String get bashReviewAllowAll => 'Full access';
@@ -3180,7 +3183,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get composerApprovalModelHint =>
-      'Used for automatic tool reviews; supports chat models and SystemOne (Jev)';
+      'Select a chat model for automatic reviews. It can inspect workspace files on demand.';
 
   @override
   String get composerApprovalModelManualFallback =>
@@ -3192,7 +3195,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get composerApprovalModelHintAcp =>
-      'Used for automatic tool reviews; supports chat models and SystemOne (Jev)';
+      'Select a chat model for automatic reviews. It can inspect workspace files on demand.';
 
   @override
   String get schedulingContent => 'Content';

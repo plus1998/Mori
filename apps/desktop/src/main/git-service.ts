@@ -88,13 +88,11 @@ export async function handleGitListCommitModelOptions(
     gitSettingsStore: GitSettingsStore;
     pricingCache: ModelsDevPricingCache;
   },
-  purpose: "general" | "approval" = "general",
 ): Promise<GitListCommitModelOptionsResult> {
   const providers = deps.providerStore.listProvidersWithSecrets();
   const candidates = listCommitMessageCandidateModels(
     providers,
     (providerId) => deps.providerStore.listStatelessModelCandidates(providerId),
-    purpose,
   );
   const hints =
     request.includePricing === false

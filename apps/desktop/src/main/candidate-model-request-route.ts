@@ -59,7 +59,7 @@ export function resolveCandidateModelRequestRoute(
   if (!supplier.enabled) throw new Error(`供应商 ${supplier.name} 已停用。`);
   if (!candidate.baseUrl || !candidate.apiCompat)
     throw new Error(`模型 ${candidate.modelId} 缺少端点或协议，请重新选择供应商端点。`);
-  if (candidate.apiCompat === "system_one") throw new Error("SystemOne 模型仅可用于审批，不能发起模型请求。");
+  if (candidate.apiCompat === "system_one") throw new Error("SystemOne 模型不能发起聊天请求。");
   const provider = {
     ...supplier,
     baseUrl: candidate.baseUrl,

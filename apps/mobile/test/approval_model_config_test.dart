@@ -10,9 +10,9 @@ void main() {
     candidateModelId: 'fast-id',
   );
   const approval = ApprovalModelSelection(
-    providerId: 'jev',
-    modelId: 'jev-latest',
-    candidateModelId: 'jev-id',
+    providerId: 'review-provider',
+    modelId: 'review-model',
+    candidateModelId: 'review-id',
   );
   const config = ThreadRuntimeConfig(
     subagentEnabled: {},
@@ -26,11 +26,11 @@ void main() {
     'approval and auxiliary models survive runtime JSON and independent clearing',
     () {
       final restored = ThreadRuntimeConfig.fromJson(config.toJson());
-      expect(restored.approvalModel?.candidateModelId, 'jev-id');
+      expect(restored.approvalModel?.candidateModelId, 'review-id');
       expect(restored.auxiliaryModel?.candidateModelId, 'fast-id');
       expect(
         restored.copyWith(clearAuxiliaryModel: true).approvalModel?.modelId,
-        'jev-latest',
+        'review-model',
       );
       final cleared = restored.copyWith(clearApprovalModel: true);
       expect(cleared.approvalModel, isNull);
@@ -57,15 +57,15 @@ void main() {
         defaultApprovalModel: approval,
       ).toJson(),
     );
-    expect(workflow.defaultApprovalModel?.modelId, 'jev-latest');
+    expect(workflow.defaultApprovalModel?.modelId, 'review-model');
     final changed = workflowSettingsWith(
       workflow: workflow,
       showBilling: false,
     );
-    expect(changed.defaultApprovalModel?.candidateModelId, 'jev-id');
+    expect(changed.defaultApprovalModel?.candidateModelId, 'review-id');
     expect(
       buildAcpRuntimeConfig(workflow: changed).approvalModel?.modelId,
-      'jev-latest',
+      'review-model',
     );
     final cleared = workflowSettingsWith(
       workflow: changed,
@@ -87,7 +87,7 @@ void main() {
     expect(
       () => ThreadRuntimeConfig.fromJson({
         ...config.toJson(),
-        'approvalModel': {'providerId': 'jev', 'modelId': 'jev-latest'},
+        'approvalModel': {'providerId': 'review-provider', 'modelId': 'review-model'},
       }),
       throwsFormatException,
     );

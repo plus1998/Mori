@@ -54,7 +54,7 @@ export const UPSTREAM_API_COMPAT_OPTIONS: Array<{
   label: string;
   hint: string;
 }> = [
-  { value: "system_one", label: "SystemOne", hint: "POST …/v1/systemone（Jev 等决策模型，仅用于审批）" },
+  { value: "system_one", label: "SystemOne", hint: "POST …/v1/systemone（Jev 等决策模型，用于 IM 分诊）" },
   {
     value: "anthropic",
     label: "Anthropic Messages",
@@ -115,7 +115,7 @@ export function resolveUpstreamApiCompat(
 ): ChatApiCompat {
   const resolved = normalizeUpstreamApiCompat(routeCompat ?? providerCompat);
   if (providerCompat === "system_one" || resolved === "system_one") {
-    throw new Error("SystemOne 供应商仅可用于审批模型，不能用于聊天、辅助模型或视觉模型。");
+    throw new Error("SystemOne 供应商可用于 IM 分诊，不支持聊天、辅助、审批或视觉模型。");
   }
   return resolved;
 }

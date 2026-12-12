@@ -4,7 +4,7 @@ import {
   type OperatorPolicyBundle,
   type TriageState,
 } from "../src/shared/im-operator";
-import type { ApprovalModelRoute } from "../src/main/approval-model-route";
+import type { TriageModelRoute } from "../src/main/operator-triage-model-route";
 import {
   evaluateTriageGate,
   parseLlmTriageDecision,
@@ -68,7 +68,7 @@ function sampleState(overrides: Partial<TriageState> = {}): TriageState {
   };
 }
 
-function makeSystemOneRoute(): ApprovalModelRoute {
+function makeSystemOneRoute(): TriageModelRoute {
   return {
     kind: "system_one",
     modelId: "jev-latest",

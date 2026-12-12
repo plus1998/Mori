@@ -1559,6 +1559,7 @@ class BashApprovalRequest {
     required this.riskLevel,
     this.description,
     this.reviewRationale,
+    this.reviewEvidence = const [],
     this.filesystemTool,
     this.filesystemPath,
     this.agentId,
@@ -1587,6 +1588,9 @@ class BashApprovalRequest {
       riskLevel: json['riskLevel'] as String? ?? 'medium',
       description: json['description'] as String?,
       reviewRationale: json['reviewRationale'] as String?,
+      reviewEvidence:
+          (json['reviewEvidence'] as List?)?.whereType<String>().toList() ??
+          const [],
       filesystemTool: json['filesystemTool'] as String?,
       filesystemPath: json['filesystemPath'] as String?,
       agentId: json['agentId'] as String?,
@@ -1610,6 +1614,7 @@ class BashApprovalRequest {
   final String riskLevel;
   final String? description;
   final String? reviewRationale;
+  final List<String> reviewEvidence;
   final String? filesystemTool;
   final String? filesystemPath;
   final String? agentId;

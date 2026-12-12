@@ -3667,6 +3667,7 @@ export const i18nCatalogs = {
       "approval.bash.queueBadge": "待确认 1 / {{count}}",
       "approval.bash.subagentOrigin": "子代理 · {{id}}",
       "approval.bash.subagentOriginTitle": "来自子代理会话 {{id}}",
+      "approval.bash.reviewEvidence": "审查证据",
       "approval.bash.autoReviewFailedTitle": "自动审批未通过",
       "approval.bash.autoReviewFailedHint": "请先阅读审批模型给出的风险说明，再决定是否放行。",
       "approval.bash.autoReviewErrorTitle": "自动审批请求失败",
@@ -3800,7 +3801,7 @@ export const i18nCatalogs = {
       "composer.route.subagentOrchestration": "子 Agent 协作",
       "composer.route.auxiliaryModel": "辅助模型",
       "composer.route.approvalModel": "审批模型",
-      "composer.route.approvalModelHint": "用于工具自动审批，可选择普通模型或 SystemOne（Jev）决策模型",
+      "composer.route.approvalModelHint": "请选择用于自动审批的聊天模型。模型可按需查看工作区文件。",
       "composer.route.auxiliaryModelHint": "用于标题生成、Git 提交信息",
       "composer.route.auxiliaryModelHintAcp": "用于 Git 提交信息生成",
       "composer.route.visionModel": "视觉模型",
@@ -4316,7 +4317,7 @@ export const i18nCatalogs = {
       "bash.review.always": "请求批准",
       "bash.review.alwaysDesc": "编辑工作区外文件或访问互联网时始终询问",
       "bash.review.auto": "替我审批",
-      "bash.review.autoDesc": "由审批模型审批；检测到风险或审批失败时请求人工批准",
+      "bash.review.autoDesc": "可能将相关工作区文件内容发送给审批模型。发现风险或审查失败时由你确认。",
       "bash.review.allowAll": "完全访问",
       "bash.review.allowAllDesc": "可不受限制地访问互联网和您电脑上的任何文件",
       "bash.review.allowAllConfirm":
@@ -8164,6 +8165,7 @@ export const i18nCatalogs = {
       "approval.bash.queueBadge": "1 of {{count}} pending",
       "approval.bash.subagentOrigin": "Subagent · {{id}}",
       "approval.bash.subagentOriginTitle": "From subagent conversation {{id}}",
+      "approval.bash.reviewEvidence": "Review evidence",
       "approval.bash.autoReviewFailedTitle": "Automatic approval declined",
       "approval.bash.autoReviewFailedHint": "Read the reviewer’s risk explanation before approving.",
       "approval.bash.autoReviewErrorTitle": "Automatic approval request failed",
@@ -8301,7 +8303,7 @@ export const i18nCatalogs = {
       "composer.route.auxiliaryModel": "Auxiliary model",
       "composer.route.approvalModel": "Approval model",
       "composer.route.approvalModelHint":
-        "Used for automatic tool reviews; supports chat models and SystemOne (Jev) decision models",
+        "Select a chat model for automatic reviews. It can inspect workspace files on demand.",
       "composer.route.auxiliaryModelHint": "Used for title generation and Git commit messages",
       "composer.route.auxiliaryModelHintAcp": "Used to generate Git commit messages",
       "composer.route.visionModel": "Vision model",
@@ -8840,7 +8842,7 @@ export const i18nCatalogs = {
       "bash.review.alwaysDesc":
         "Always ask before editing files outside the workspace or accessing the internet",
       "bash.review.auto": "Approve for me",
-      "bash.review.autoDesc": "Use the approval model; ask you when risk is detected or review fails",
+      "bash.review.autoDesc": "Relevant workspace file contents may be sent to the approval model. You decide if a risk is flagged or review fails.",
       "bash.review.allowAll": "Full access",
       "bash.review.allowAllDesc": "Unrestricted access to the internet and any file on your computer",
       "bash.review.allowAllConfirm":

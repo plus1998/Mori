@@ -2964,6 +2964,8 @@ export interface BashApprovalRequest {
   description?: string;
   /** Auxiliary-model explanation, kept separate from the original approval request. */
   reviewRationale?: string;
+  /** Host-generated observations only. Never include file contents. */
+  reviewEvidence?: string[];
   kind?: BashApprovalKind;
   /** Codex 0.167+ marks interactive commands as human-only approvals. */
   humanCommand?: boolean;

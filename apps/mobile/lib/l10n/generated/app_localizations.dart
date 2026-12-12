@@ -1304,6 +1304,12 @@ abstract class AppLocalizations {
   /// **'Submit ↵'**
   String get approvalSubmitEnter;
 
+  /// No description provided for @approvalReviewEvidence.
+  ///
+  /// In en, this message translates to:
+  /// **'Review evidence'**
+  String get approvalReviewEvidence;
+
   /// No description provided for @approvalAutoReviewFailedTitle.
   ///
   /// In en, this message translates to:
@@ -2261,7 +2267,7 @@ abstract class AppLocalizations {
   /// No description provided for @bashReviewAutoDescription.
   ///
   /// In en, this message translates to:
-  /// **'Use the approval model; ask you when risk is detected or review fails'**
+  /// **'Relevant workspace file contents may be sent to the approval model. You decide if a risk is flagged or review fails.'**
   String get bashReviewAutoDescription;
 
   /// No description provided for @bashReviewAllowAll.
@@ -5549,7 +5555,7 @@ abstract class AppLocalizations {
   /// No description provided for @composerApprovalModelHint.
   ///
   /// In en, this message translates to:
-  /// **'Used for automatic tool reviews; supports chat models and SystemOne (Jev)'**
+  /// **'Select a chat model for automatic reviews. It can inspect workspace files on demand.'**
   String get composerApprovalModelHint;
 
   /// No description provided for @composerApprovalModelManualFallback.
@@ -5567,7 +5573,7 @@ abstract class AppLocalizations {
   /// No description provided for @composerApprovalModelHintAcp.
   ///
   /// In en, this message translates to:
-  /// **'Used for automatic tool reviews; supports chat models and SystemOne (Jev)'**
+  /// **'Select a chat model for automatic reviews. It can inspect workspace files on demand.'**
   String get composerApprovalModelHintAcp;
 
   /// No description provided for @schedulingContent.

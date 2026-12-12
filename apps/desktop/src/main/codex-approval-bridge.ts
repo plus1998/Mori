@@ -36,7 +36,7 @@ import type {
   ThreadLiveEvent,
 } from "../shared/ipc";
 import { presentMcpApproval } from "../shared/mcp-approval-presentation";
-import { modelApprovalOutcome } from "./approval-model-outcome";
+import { type ModelReview, modelApprovalOutcome, reviewFields } from "./approval-model-outcome";
 import {
   type BashApprovalResolution,
   cancelBashApprovalsForThread,
@@ -260,7 +260,7 @@ export interface CodexApprovalBridgeDeps {
     ecoThreadId: string,
     request: BashApprovalRequest,
     tool: { toolName: string; toolInput: Record<string, unknown> },
-  ) => Promise<{ action: "allow" | "human_required" | "deny"; rationale: string }>;
+  ) => Promise<ModelReview>;
   /** Injects custom rejection feedback before the approval response resumes Codex. */
   injectCodexApprovalFeedback?: (input: {
     ecoThreadId: string;
@@ -429,11 +429,11 @@ async function handleCommandExecutionRequestApproval(
         toolInput: params,
       });
   if (automatic?.action === "allow") {
-    emitAutomaticApproval(deps, { ...approvalRequest, reviewRationale: automatic.rationale }, command);
+    emitAutomaticApproval(deps, { ...approvalRequest, ...reviewFields(automatic) }, command);
     return { decision: "accept" };
   }
   if (automatic?.action === "human_required") {
-    approvalRequest = { ...approvalRequest, reviewRationale: automatic.rationale };
+    approvalRequest = { ...approvalRequest, ...reviewFields(automatic) };
   }
 
   emitBashApprovalRequested(deps, approvalRequest, command);
@@ -509,11 +509,11 @@ async function handleFileChangeRequestApproval(
     },
   });
   if (automatic?.action === "allow") {
-    emitAutomaticApproval(deps, { ...approvalRequest, reviewRationale: automatic.rationale }, command);
+    emitAutomaticApproval(deps, { ...approvalRequest, ...reviewFields(automatic) }, command);
     return { decision: "accept" };
   }
   if (automatic?.action === "human_required") {
-    approvalRequest = { ...approvalRequest, reviewRationale: automatic.rationale };
+    approvalRequest = { ...approvalRequest, ...reviewFields(automatic) };
   }
 
   emitBashApprovalRequested(deps, approvalRequest, command);
@@ -584,13 +584,13 @@ async function handlePermissionsRequestApproval(
   if (automatic?.action === "allow") {
     emitAutomaticApproval(
       deps,
-      { ...approvalRequest, reviewRationale: automatic.rationale },
+      { ...approvalRequest, ...reviewFields(automatic) },
       "additional Codex permissions",
     );
     return { permissions: requestedPermissions, scope: "turn" };
   }
   if (automatic?.action === "human_required") {
-    approvalRequest = { ...approvalRequest, reviewRationale: automatic.rationale };
+    approvalRequest = { ...approvalRequest, ...reviewFields(automatic) };
   }
 
   emitBashApprovalRequested(deps, approvalRequest, "additional Codex permissions");
@@ -725,11 +725,11 @@ async function handleMcpServerElicitationRequest(
       if (isImageGenerationTool) {
         deps.noteUpcomingImageGenerationTool?.(ecoThreadId, ECO_IMAGE_GENERATION_TOOL, toolUseId);
       }
-      emitAutomaticApproval(deps, { ...approvalRequest, reviewRationale: automatic.rationale }, toolName);
+      emitAutomaticApproval(deps, { ...approvalRequest, ...reviewFields(automatic) }, toolName);
       return { action: "accept", content: {} };
     }
     if (automatic?.action === "human_required") {
-      approvalRequest = { ...approvalRequest, reviewRationale: automatic.rationale };
+      approvalRequest = { ...approvalRequest, ...reviewFields(automatic) };
     }
 
     emitBashApprovalRequested(deps, approvalRequest, `MCP ${serverName}/${toolName}`);
@@ -2314,7 +2314,7 @@ async function reviewCodexApprovalIfEnabled(
   threadId: string,
   request: BashApprovalRequest,
   tool: { toolName: string; toolInput: Record<string, unknown> },
-): Promise<{ action: "allow" | "human_required" | "deny"; rationale: string } | undefined> {
+): Promise<ModelReview | undefined> {
   if (deps.getApprovalMode?.(threadId) !== "auto" || !deps.reviewApproval) {
     return undefined;
   }

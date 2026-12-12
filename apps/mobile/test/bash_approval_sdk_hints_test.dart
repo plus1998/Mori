@@ -10,6 +10,7 @@ void main() {
     'toolUseId': 'sdk-hint',
     'threadId': 'thread-sdk',
     'command': 'node script.js',
+    'reviewEvidence': ['script.js · Read'],
     'cwd': '/tmp',
     'reason': 'SDK permission request',
     'riskScore': 50,
@@ -78,6 +79,11 @@ void main() {
       find.widgetWithText(FilledButton, 'Submit ↵'),
     );
     expect(submit.onPressed, isNull);
+    expect(resolutions, isEmpty);
+    expect(find.text('script.js · Read'), findsNothing);
+    await tester.tap(find.text('Review evidence'));
+    await tester.pumpAndSettle();
+    expect(find.text('script.js · Read'), findsOneWidget);
     expect(resolutions, isEmpty);
     // Explicitly tapping the one-time allow row remains supported.
     await tester.tap(find.text('Yes'));

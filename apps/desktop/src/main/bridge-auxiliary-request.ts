@@ -279,6 +279,7 @@ export interface PostAuxiliaryBridgeRequestInput {
   /** Extra client headers forwarded on the Bridge request (e.g. structured-outputs beta). */
   anthropicExtraHeaders?: Record<string, string>;
   logEventPrefix: string;
+  omitLogContent?: boolean;
   fetcher?: Fetcher;
   onTextDelta?: (delta: string, text: string) => void;
 }
@@ -361,7 +362,7 @@ export async function postAuxiliaryBridgeRequest(
     via: "eco-bridge",
     url: requestUrl,
     headers: headersToLoggable(headers),
-    body,
+    ...(input.omitLogContent ? {} : { body }),
   });
 
   try {
@@ -381,7 +382,7 @@ export async function postAuxiliaryBridgeRequest(
         apiCompat,
         status: response.status,
         statusText: response.statusText,
-        body: truncateForLog(raw),
+        ...(input.omitLogContent ? {} : { body: truncateForLog(raw) }),
       });
       return { ok: false, status: response.status, error: truncateForLog(raw) };
     }
@@ -404,7 +405,7 @@ export async function postAuxiliaryBridgeRequest(
       modelId: input.route.modelId,
       apiCompat,
       via: "eco-bridge",
-      text,
+      ...(input.omitLogContent ? {} : { text }),
     });
     return { ok: true, text };
   } catch (error) {
@@ -414,7 +415,7 @@ export async function postAuxiliaryBridgeRequest(
       modelId: input.route.modelId,
       apiCompat,
       url: requestUrl,
-      error: error instanceof Error ? error.message : String(error),
+      ...(input.omitLogContent ? {} : { error: error instanceof Error ? error.message : String(error) }),
     });
     return { ok: false, error: error instanceof Error ? error.message : String(error) };
   }

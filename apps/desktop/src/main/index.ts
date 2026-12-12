@@ -634,6 +634,7 @@ import {
   hasRunningWork,
 } from "./application-shutdown-work";
 import { resolveApprovalModelRoute } from "./approval-model-route";
+import { resolveTriageModelRoute } from "./operator-triage-model-route";
 import { transcribeAsr } from "./asr-client";
 import { type AsrSecretCodec, type AsrSettingsStore, createAsrSettingsStore } from "./asr-settings-store";
 import { resolveAuxiliaryModelRoute } from "./auxiliary-model-route";
@@ -894,6 +895,7 @@ import {
   resolveClaudeBrowserPlugin,
   resolveMoriAgentBrowserSkillFile,
 } from "./mori-agent-browser-skill";
+import { reviewFields } from "./approval-model-outcome";
 import { type ApprovalHostEvidence, collectApprovalHostEvidence } from "./eco-approval-local-evidence";
 import {
   buildThreadApprovalEnvelope,
@@ -9806,7 +9808,7 @@ async function registerIpcHandlers(): Promise<void> {
         }
         return options;
       },
-      resolveTriageModelRoute: (selection) => resolveApprovalModelRoute(selection, providerStore),
+      resolveTriageModelRoute: (selection) => resolveTriageModelRoute(selection, providerStore),
       resolveAuxiliaryChatRoute: () => {
         const tryResolve = (providerId: string, modelId: string): AnthropicProxyRoute | undefined => {
           const provider = providerStore
@@ -13465,27 +13467,15 @@ async function registerIpcHandlers(): Promise<void> {
     });
   });
 
-  registerDesktopCommand(IPC_CHANNELS.gitListCommitModelOptions, async (payload: unknown) => {
-    return handleGitListCommitModelOptions(parseGitListCommitModelOptionsRequest(payload), {
+  const listChatModelOptions = async (payload: unknown) =>
+    handleGitListCommitModelOptions(parseGitListCommitModelOptionsRequest(payload), {
       providerStore,
       agentOrchestrationStore,
       gitSettingsStore,
       pricingCache,
     });
-  });
-
-  registerDesktopCommand(IPC_CHANNELS.approvalListModelOptions, async (payload: unknown) => {
-    return handleGitListCommitModelOptions(
-      parseGitListCommitModelOptionsRequest(payload),
-      {
-        providerStore,
-        agentOrchestrationStore,
-        gitSettingsStore,
-        pricingCache,
-      },
-      "approval",
-    );
-  });
+  registerDesktopCommand(IPC_CHANNELS.gitListCommitModelOptions, listChatModelOptions);
+  registerDesktopCommand(IPC_CHANNELS.approvalListModelOptions, listChatModelOptions);
 
   registerDesktopCommand(IPC_CHANNELS.gitSaveCommitModelPreference, async (payload: unknown) => {
     return handleGitSaveCommitModelPreference(parseGitSaveCommitModelPreferenceRequest(payload), {
@@ -25941,7 +25931,7 @@ async function requestSdkHintApproval(
         sdkHints: sdkApprovalEvidenceHints(request),
       }),
     onReview: (review) => {
-      approval = { ...approval, reviewRationale: review.rationale };
+      approval = { ...approval, ...reviewFields(review) };
       if (review.action === "allow") {
         const type = "bash_approval.approved";
         emitThreadEvent(
@@ -26055,7 +26045,7 @@ function createThreadBashAndFilesystemToolPermissionHandler(
         if (review.action === "allow") {
           const reviewedRequest = {
             ...approvalRequest,
-            reviewRationale: review.rationale,
+            ...reviewFields(review),
           };
           emitThreadEvent(
             threadId,
@@ -26069,7 +26059,7 @@ function createThreadBashAndFilesystemToolPermissionHandler(
         }
         approvalRequest = {
           ...approvalRequest,
-          reviewRationale: review.rationale,
+          ...reviewFields(review),
         };
       }
 
@@ -26241,7 +26231,7 @@ function createThreadBashAndFilesystemToolPermissionHandler(
       if (review.action === "allow") {
         const reviewedRequest = {
           ...approvalRequest,
-          reviewRationale: review.rationale,
+          ...reviewFields(review),
         };
         emitThreadEvent(
           threadId,
@@ -26255,7 +26245,7 @@ function createThreadBashAndFilesystemToolPermissionHandler(
       }
       approvalRequest = {
         ...approvalRequest,
-        reviewRationale: review.rationale,
+        ...reviewFields(review),
       };
     }
 
@@ -26373,13 +26363,11 @@ async function reviewThreadToolApproval(
       policyMatches: built.policyMatches,
     };
   }
-  const globalProxyUrl = resolveOutboundProxyUrl(proxyBridgeSettingsStore.get());
   const review = await reviewEcoApproval({
     route,
     envelope: built.envelope,
     serializedEnvelope: built.serialized,
     locale: currentAppLocale(),
-    ...(globalProxyUrl ? { globalProxyUrl } : {}),
   });
   logUpstream("eco-approval-review-result", {
     threadId,
@@ -26388,7 +26376,6 @@ async function reviewThreadToolApproval(
     action: review.action,
     rationale: review.rationale,
     policyMatches: review.policyMatches,
-    diagnostics: review.diagnostics,
     targetExtractionComplete: hostEvidence.targetExtractionComplete,
     evidenceLimitations: [
       ...hostEvidence.limitations,

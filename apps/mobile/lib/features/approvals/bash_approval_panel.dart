@@ -165,6 +165,26 @@ class _BashApprovalPanelState extends State<BashApprovalPanel> {
                     l10n: context.l10n,
                   ),
                 ],
+                if (widget.request.reviewEvidence.isNotEmpty)
+                  Material(
+                    type: MaterialType.transparency,
+                    child: ExpansionTile(
+                      key: ValueKey(widget.request.toolUseId),
+                      tilePadding: EdgeInsets.zero,
+                      dense: true,
+                      title: Text(context.l10n.approvalReviewEvidence),
+                      children: [
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(maxHeight: 96),
+                          child: SingleChildScrollView(
+                            child: Text(
+                              widget.request.reviewEvidence.join('\n'),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 const SizedBox(height: 12),
                 _CodePreview(
                   text: detail,

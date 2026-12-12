@@ -180,7 +180,7 @@ test("stored candidate protocol and endpoint errors remain explicit", () => {
       ...source,
       listCandidateModels: () => [{ ...candidate, apiCompat: "system_one" }],
     }),
-  ).toThrow("仅可作为审批模型");
+  ).toThrow("不能作为聊天模型");
   const { baseUrl: _baseUrl, ...withoutEndpoint } = candidate;
   expect(() =>
     resolveCandidateModelRouteDefaults([route], {

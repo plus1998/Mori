@@ -821,7 +821,7 @@ export function describeProviderCompatRouting(
       requestPath: path,
       chatUrl: buildMessagesUrl(baseUrl.trim(), path, ver).replace(/\/messages$/, "/systemone"),
       modelsListUrl,
-      compatNotes: ["SystemOne 决策协议，仅用于审批；模型列表返回 models。"],
+      compatNotes: ["SystemOne 决策协议，可用于 IM 分诊。模型列表返回 models。"],
     };
   }
   const chatUrl =

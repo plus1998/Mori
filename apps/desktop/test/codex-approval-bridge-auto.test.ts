@@ -70,7 +70,7 @@ test("Codex auto mode returns accept when the approval reviewer allows the comma
     emitThreadLive: (event) => events.push(event),
     updateThreadStatus: () => undefined,
     getApprovalMode: () => "auto",
-    reviewApproval: async () => ({ action: "allow", rationale: "Read-only inspection." }),
+    reviewApproval: async () => ({ action: "allow", rationale: "Read-only inspection.", reviewEvidence: ["README.md"] }),
   };
 
   await expect(
@@ -91,6 +91,7 @@ test("Codex auto mode returns accept when the approval reviewer allows the comma
     reason: "Sandbox requires approval",
     description: "Sandbox requires approval",
     reviewRationale: "Read-only inspection.",
+    reviewEvidence: ["README.md"],
   });
 });
 

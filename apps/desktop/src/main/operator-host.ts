@@ -110,7 +110,7 @@ import type { MoriScheduledFeishuTarget } from "../shared/mori-scheduled-action"
 import type { ProjectTodoStatus } from "../shared/project-todos";
 import { validateOperatorPolicyBundle } from "../shared/im-operator-policy-validator";
 import type { AnthropicProxyRoute } from "./anthropic-proxy";
-import type { ApprovalModelRoute } from "./approval-model-route";
+import type { TriageModelRoute } from "./operator-triage-model-route";
 import { postAuxiliaryBridgeRequest } from "./bridge-auxiliary-request";
 import {
   FEISHU_CAPABILITIES,
@@ -239,7 +239,7 @@ export interface OperatorHostDeps {
   /** List logged-in Codex ChatGPT / Antigravity / Cursor accounts selectable for dispatching work Agents. */
   listDispatchAccountOptions?: () => Promise<OperatorDispatchAccountOption[]> | OperatorDispatchAccountOption[];
   /** Resolve an ApprovalModelSelection into an executable SystemOne or LLM route. */
-  resolveTriageModelRoute?: (selection: ApprovalModelSelection) => ApprovalModelRoute;
+  resolveTriageModelRoute?: (selection: ApprovalModelSelection) => TriageModelRoute;
   /** Resolve a stateless chat LLM route (never SystemOne) for external reception & async memory reflection. */
   resolveAuxiliaryChatRoute?: () => AnthropicProxyRoute | undefined;
   getGlobalProxyUrl?: () => string | undefined;
@@ -3719,7 +3719,7 @@ export class OperatorHost {
   private resolveValidatedPolicyAndRoute(bundleOverride?: unknown): {
     policy: OperatorPolicyBundle;
     policyRevision: number;
-    route: ApprovalModelRoute;
+    route: TriageModelRoute;
     providerId: string;
     modelId: string;
   } {

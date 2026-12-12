@@ -410,7 +410,7 @@ export async function probeLocalBridgeHealth(port: number): Promise<boolean> {
 export function mapApiCompatToUpstreamKind(apiCompat: UpstreamApiCompat): GatewayUpstreamKind {
   switch (apiCompat) {
     case "system_one":
-      throw new Error("SystemOne 供应商仅可用于审批，不能注册到聊天 Gateway。");
+      throw new Error("SystemOne 供应商不能注册到聊天 Gateway。");
     case "anthropic":
       return "anthropic-messages";
     case "openai_responses":

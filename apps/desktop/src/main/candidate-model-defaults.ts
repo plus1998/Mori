@@ -62,7 +62,7 @@ export function resolveCandidateModelRouteDefaults(
       .find((entry) => entry.id === route.candidateModelId);
     if (!candidate) throw new Error(`模型 ${route.candidateModelId} 已不存在，请重新选择（角色：${route.role}）。`);
     if (candidate.apiCompat === "system_one") {
-      throw new Error(`模型 ${candidate.modelId} 使用 SystemOne 协议，仅可作为审批模型。`);
+      throw new Error(`模型 ${candidate.modelId} 使用 SystemOne 协议，不能作为聊天模型。`);
     }
     if (!candidate.baseUrl || !candidate.apiCompat) {
       throw new Error(`模型 ${candidate.modelId} 缺少端点或协议配置，请重新编辑模型。`);

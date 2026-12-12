@@ -37,7 +37,7 @@ import {
   isEcoImageGenerationToolName,
 } from "../shared/image-generation";
 import type { BashApprovalDecision, BashApprovalRequest } from "../shared/ipc";
-import { modelApprovalOutcome } from "./approval-model-outcome";
+import { modelApprovalOutcome, reviewFields } from "./approval-model-outcome";
 import type { BashApprovalResolution } from "./bash-approval-bridge";
 import type { EcoApprovalReviewResult } from "./eco-approval-reviewer";
 import type { ThreadToolConfirmationInput, ToolConfirmationDecision } from "./thread-bash-permission";
@@ -443,7 +443,7 @@ async function applyAcpAuxiliaryReview(input: {
     toolInput: input.toolInput,
   });
   const review = { ...modelReview, ...modelApprovalOutcome(modelReview) };
-  const approvalRequest = { ...input.approvalRequest, reviewRationale: review.rationale };
+  const approvalRequest = { ...input.approvalRequest, ...reviewFields(review) };
   if (review.action === "allow") {
     input.deps.emit(
       "bash_approval.approved",

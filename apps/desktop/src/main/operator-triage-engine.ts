@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { ApprovalModelRoute } from "./approval-model-route";
+import type { TriageModelRoute } from "./operator-triage-model-route";
 import type { AnthropicProxyRoute } from "./anthropic-proxy";
 import { postAuxiliaryBridgeRequest, resolveRouteApiCompat } from "./bridge-auxiliary-request";
 import {
@@ -372,7 +372,7 @@ export function evaluateTriageGate(
 }
 
 export interface RunTriageInput {
-  route: ApprovalModelRoute;
+  route: TriageModelRoute;
   providerId: string;
   modelId: string;
   state: TriageState;
@@ -405,7 +405,7 @@ export async function runTriageOnce(input: RunTriageInput): Promise<TriageRunRec
 
   try {
     if (isSystemOne) {
-      const systemOneRoute = input.route as Extract<ApprovalModelRoute, { kind: "system_one" }>;
+      const systemOneRoute = input.route as Extract<TriageModelRoute, { kind: "system_one" }>;
       const { questions, projectKeyToPath, threadKeyToId } = buildSystemOneTriageQuestions(
         input.policy,
         input.state,
@@ -624,7 +624,7 @@ export async function runTriageOnce(input: RunTriageInput): Promise<TriageRunRec
 
 export async function replayTriageRunsWithPolicy(input: {
   runs: readonly TriageRunRecord[];
-  route: ApprovalModelRoute;
+  route: TriageModelRoute;
   providerId: string;
   modelId: string;
   policy: OperatorPolicyBundle;

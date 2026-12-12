@@ -641,6 +641,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get approvalSubmitEnter => '提交 ↵';
 
   @override
+  String get approvalReviewEvidence => '审查证据';
+
+  @override
   String get approvalAutoReviewFailedTitle => '自动审批未通过';
 
   @override
@@ -1148,7 +1151,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get bashReviewAuto => '替我审批';
 
   @override
-  String get bashReviewAutoDescription => '由审批模型审批；检测到风险或审批失败时请求人工批准';
+  String get bashReviewAutoDescription => '可能将相关工作区文件内容发送给审批模型。发现风险或审查失败时由你确认。';
 
   @override
   String get bashReviewAllowAll => '完全访问';
@@ -3004,7 +3007,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get composerApprovalModel => '审批模型';
 
   @override
-  String get composerApprovalModelHint => '用于工具自动审批，支持普通模型及 SystemOne（Jev）决策模型';
+  String get composerApprovalModelHint => '请选择用于自动审批的聊天模型。模型可按需查看工作区文件。';
 
   @override
   String get composerApprovalModelManualFallback => '未配置时无法启用自动审批';
@@ -3013,8 +3016,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get composerApprovalModelNeedsMainAgent => '请先配置主 Agent，再选择审批模型';
 
   @override
-  String get composerApprovalModelHintAcp =>
-      '用于工具自动审批，支持普通模型及 SystemOne（Jev）决策模型';
+  String get composerApprovalModelHintAcp => '请选择用于自动审批的聊天模型。模型可按需查看工作区文件。';
 
   @override
   String get schedulingContent => '内容';

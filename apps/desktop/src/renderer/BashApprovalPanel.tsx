@@ -131,6 +131,7 @@ export function BashApprovalPanel({
         return;
       }
       const target = event.target as HTMLElement | null;
+      if (target?.tagName === "SUMMARY" && event.key === "Enter") return;
       const inDenyField = target === denyInputRef.current;
 
       if (event.key === "Escape") {
@@ -350,6 +351,13 @@ export function BashApprovalPanel({
             </>
           )}
         </aside>
+      ) : null}
+
+      {request.reviewEvidence?.length ? (
+        <details key={request.toolUseId} className="bash-approval-evidence">
+          <summary>{t("approval.bash.reviewEvidence")} ({request.reviewEvidence.length})</summary>
+          <p className="bash-approval-review-rationale-body">{request.reviewEvidence.join("\n")}</p>
+        </details>
       ) : null}
 
       {presentation.reason?.trim() &&
