@@ -257,8 +257,31 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
   const output=require('node:child_process').spawnSync(command[0],command.slice(1),{cwd,encoding:'utf8'});
   result={exitCode:output.status,stdout:output.stdout,stderr:output.stderr,sandboxPolicy,permissionProfile};
  }
+ if(m.method==='thread/read'){
+  const fs=require('node:fs');
+  const pFile=${JSON.stringify(path.join(root, "runtime-thread-providers.json"))};
+  const providers=fs.existsSync(pFile)?JSON.parse(fs.readFileSync(pFile,'utf8')):{};
+  result={thread:{id:m.params.threadId,status:{type:'notLoaded'},modelProvider:providers[m.params.threadId]||'openai'}};
+ }
+ if(m.method==='thread/inject_items'){
+  require('node:fs').appendFileSync(${JSON.stringify(path.join(root, "runtime-injects.jsonl"))},JSON.stringify({threadId:m.params.threadId,items:m.params.items})+'\\n');
+  result={};
+ }
  if(m.method==='thread/start'||m.method==='thread/resume'){
-  if(m.method==='thread/resume')thread=m.params.threadId;
+  const fs=require('node:fs');
+  const pFile=${JSON.stringify(path.join(root, "runtime-thread-providers.json"))};
+  const providers=fs.existsSync(pFile)?JSON.parse(fs.readFileSync(pFile,'utf8')):{};
+  if(m.method==='thread/resume'){
+   const savedProvider=providers[m.params.threadId];
+   if(savedProvider&&m.params.modelProvider&&savedProvider!==m.params.modelProvider){
+    send({id:m.id,error:{code:-32600,message:"failed to load configuration: Cannot change this thread's model provider from \`"+savedProvider+"\` to \`"+m.params.modelProvider+"\` on resume."}});
+    return;
+   }
+   thread=m.params.threadId;
+  } else {
+   providers[thread]=m.params.modelProvider||'openai';
+   fs.writeFileSync(pFile,JSON.stringify(providers));
+  }
   computer=m.params.config?.mcp_servers?.mori_computer;
   tasks=m.params.config?.mcp_servers?.mori_tasks;
   models=m.params.config?.mcp_servers?.mori_models;
@@ -1058,14 +1081,14 @@ test("custom assistant runs tools and WeChat without ChatGPT credentials or cata
   }
 });
 
-test("switching between custom models and ChatGPT resumes the isolated assistant session", async () => {
+test("switching between custom models and ChatGPT uses context handoff and preserves isolated native threads", async () => {
   const f = await fixture();
   try {
     await f.service.send("chatgpt", "desktop", "source-chatgpt");
     const threadId = f.service.store.state.currentThreadId;
     if (!threadId) throw new Error("Missing assistant conversation");
-    const nativeId = f.conversations.getThreadCoreSession(threadId)?.externalSessionId;
-    if (!nativeId) throw new Error("Missing assistant native session");
+    const loginNativeId = f.conversations.getThreadCoreSession(threadId)?.externalSessionId;
+    if (!loginNativeId) throw new Error("Missing assistant native session");
     await f.service.saveSettings({
       ...f.service.settings,
       modelSource: "custom",
@@ -1073,15 +1096,91 @@ test("switching between custom models and ChatGPT resumes the isolated assistant
       model: "custom-model",
       autoSwitchAccounts: true,
     });
-    expect((await f.service.snapshot()).accountId).toBeUndefined();
+    const pendingToCustom = await f.service.snapshot();
+    expect(pendingToCustom.accountId).toBeUndefined();
+    expect(pendingToCustom.pendingContextHandoff?.from.bindingKey).toBe("codex:login");
+    expect(pendingToCustom.pendingContextHandoff?.to.bindingKey).toBe("codex:api:custom");
+    expect(pendingToCustom.pendingContextHandoff?.strategy).toBe("full");
+    expect(f.conversations.getThreadCoreSession(threadId)).toBeUndefined();
     f.accountCalls.length = 0;
     await f.service.send("custom", "desktop", "source-custom");
     expect(f.accountCalls).toEqual([]);
+    const customNativeId = f.conversations.getThreadCoreSession(threadId)?.externalSessionId;
+    expect(customNativeId).toBeTruthy();
+    expect(customNativeId).not.toBe(loginNativeId);
+    expect((await f.service.snapshot()).pendingContextHandoff).toBeUndefined();
+
+    const injectsRaw = await fs.readFile(path.join(f.root, "runtime-injects.jsonl"), "utf8");
+    const injects = injectsRaw.trim().split("\n").map((line) => JSON.parse(line) as { threadId: string; items: Array<{ role?: string; content?: Array<{ text?: string }> }> });
+    const handoffToCustom = injects.find(
+      (entry) =>
+        entry.threadId === customNativeId &&
+        entry.items.some((item) => item.content?.some((part) => part.text?.includes("Cross-Harness context handoff (full thread selection)"))),
+    );
+    expect(handoffToCustom).toBeDefined();
+    expect(JSON.stringify(handoffToCustom?.items)).toContain("chatgpt");
+
     await f.service.saveSettings({ ...f.service.settings, modelSource: "chatgpt", model: "gpt-6-luna" });
+    const pendingBackToLogin = await f.service.snapshot();
+    expect(pendingBackToLogin.pendingContextHandoff?.from.bindingKey).toBe("codex:api:custom");
+    expect(pendingBackToLogin.pendingContextHandoff?.to.bindingKey).toBe("codex:login");
+    expect(pendingBackToLogin.pendingContextHandoff?.strategy).toBe("delta");
     await f.service.send("chatgpt again", "desktop", "source-back");
     expect((await f.service.snapshot()).accountId).toBe("a");
-    expect(f.conversations.getThreadCoreSession(threadId)?.externalSessionId).toBe(nativeId);
+    expect(f.conversations.getThreadCoreSession(threadId)?.externalSessionId).toBe(loginNativeId);
     expect((await f.service.snapshot()).messages).toHaveLength(6);
+
+    const injectsAfterReturn = (await fs.readFile(path.join(f.root, "runtime-injects.jsonl"), "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { threadId: string; items: Array<{ role?: string; content?: Array<{ text?: string }> }> });
+    const deltaBackToLogin = injectsAfterReturn.find(
+      (entry) =>
+        entry.threadId === loginNativeId &&
+        entry.items.some((item) => item.content?.some((part) => part.text?.includes("Cross-Harness context handoff (delta since target last seen)"))),
+    );
+    expect(deltaBackToLogin).toBeDefined();
+    expect(JSON.stringify(deltaBackToLogin?.items)).toContain("custom");
+  } finally {
+    await f.service.close();
+    f.db.close();
+  }
+});
+
+test("legacy Mori assistant session bound to openai transparently hands off when settings already point to custom provider", async () => {
+  const f = await fixture();
+  try {
+    await f.service.send("legacy chatgpt turn", "desktop", "legacy-1");
+    const threadId = f.service.store.state.currentThreadId;
+    if (!threadId) throw new Error("Missing assistant conversation");
+    const legacyNativeId = f.conversations.getThreadCoreSession(threadId)?.externalSessionId;
+    if (!legacyNativeId) throw new Error("Missing assistant native session");
+
+    // Simulate pre-fix persisted state: settings already saved as custom provider while
+    // thread_core_sessions still points to the legacy openai native thread with no bindingKey metadata.
+    f.service.store.state.settings = {
+      ...f.service.settings,
+      modelSource: "custom",
+      providerId: "custom",
+      model: "custom-model",
+    };
+    await f.service.store.save();
+    f.conversations.saveThreadCoreSession({
+      threadId,
+      coreKind: "codex",
+      externalSessionId: legacyNativeId,
+      cwd: f.service.workspacePath,
+    });
+    f.db.prepare(`UPDATE threads SET pending_handoff_json = NULL, last_executed_binding_json = NULL WHERE id = ?`).run(threadId);
+    await f.service.send("continue on custom provider", "desktop", "legacy-2");
+
+    const nextNativeId = f.conversations.getThreadCoreSession(threadId)?.externalSessionId;
+    expect(nextNativeId).toBeTruthy();
+    expect(nextNativeId).not.toBe(legacyNativeId);
+    expect(f.conversations.getThreadHarnessBinding(threadId, "codex:login")?.externalSessionId).toBe(legacyNativeId);
+    expect(f.conversations.getThreadHarnessBinding(threadId, "codex:api:custom")?.externalSessionId).toBe(nextNativeId);
+    expect((await f.service.snapshot()).error).toBeUndefined();
+    expect((await f.service.snapshot()).messages).toHaveLength(4);
   } finally {
     await f.service.close();
     f.db.close();

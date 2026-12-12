@@ -3706,6 +3706,7 @@ export class ConversationStore {
     externalSessionId: string;
     cwd: string;
     metadata?: Record<string, unknown>;
+    bindingKey?: string;
   }): void {
     const externalSessionId = input.externalSessionId.trim();
     const cwd = input.cwd.trim();
@@ -3982,7 +3983,8 @@ export class ConversationStore {
   switchThreadHarness(input: {
     threadId: string;
     target: ContextHandoffEndpoint;
-    runtimeConfig: ThreadRuntimeConfig;
+    runtimeConfig?: ThreadRuntimeConfig;
+    outgoingEndpoint?: ContextHandoffEndpoint;
     currentCwd: string;
     currentStreamSeq: number;
     outgoingAccountLabel?: string;
@@ -4019,12 +4021,14 @@ export class ConversationStore {
       });
       const outgoingCoreKind = upgraded.coreKind ?? "claude";
       const outgoingRuntimeConfig = parseThreadRuntimeConfigJson(row.runtime_config_json);
-      const outgoingEndpoint = buildContextHandoffEndpoint({
-        coreKind: outgoingCoreKind,
-        ...(upgraded.acpAgentId ? { acpAgentId: upgraded.acpAgentId } : {}),
-        ...(outgoingRuntimeConfig ? { runtimeConfig: outgoingRuntimeConfig } : {}),
-        ...(input.outgoingAccountLabel ? { accountLabel: input.outgoingAccountLabel } : {}),
-      });
+      const outgoingEndpoint =
+        input.outgoingEndpoint ??
+        buildContextHandoffEndpoint({
+          coreKind: outgoingCoreKind,
+          ...(upgraded.acpAgentId ? { acpAgentId: upgraded.acpAgentId } : {}),
+          ...(outgoingRuntimeConfig ? { runtimeConfig: outgoingRuntimeConfig } : {}),
+          ...(input.outgoingAccountLabel ? { accountLabel: input.outgoingAccountLabel } : {}),
+        });
 
       const activeCoreRow = this.db
         .prepare(
@@ -4187,7 +4191,7 @@ export class ConversationStore {
         .run(
           input.target.coreKind,
           input.target.coreKind === "acp" ? (input.target.acpAgentId ?? "cursor") : null,
-          serializeThreadRuntimeConfig(input.runtimeConfig),
+          input.runtimeConfig ? serializeThreadRuntimeConfig(input.runtimeConfig) : row.runtime_config_json,
           nextSdkSessionId,
           nextSdkCwd,
           JSON.stringify(lastExecuted),
@@ -5296,6 +5300,7 @@ export class ConversationStore {
       externalSessionId: string;
       cwd: string;
       metadata?: Record<string, unknown>;
+      bindingKey?: string;
     },
     updatedAt: string,
   ): void {
@@ -5353,13 +5358,16 @@ export class ConversationStore {
       acpAgentId === "antigravity" ? threadRuntimeConfig?.antigravityAccountId : undefined;
     const loginGeneration =
       acpAgentId === "antigravity" ? threadRuntimeConfig?.antigravityLoginGeneration : undefined;
-    const bindingKey = resolveHarnessBindingKey({
-      coreKind: input.coreKind,
-      ...(acpAgentId ? { acpAgentId } : {}),
-      ...(threadRuntimeConfig ? { runtimeConfig: threadRuntimeConfig } : {}),
-      ...(accountId ? { accountId } : {}),
-      ...(loginGeneration !== undefined ? { loginGeneration } : {}),
-    });
+    const explicitBindingKey = input.bindingKey?.trim();
+    const bindingKey =
+      explicitBindingKey ||
+      resolveHarnessBindingKey({
+        coreKind: input.coreKind,
+        ...(acpAgentId ? { acpAgentId } : {}),
+        ...(threadRuntimeConfig ? { runtimeConfig: threadRuntimeConfig } : {}),
+        ...(accountId ? { accountId } : {}),
+        ...(loginGeneration !== undefined ? { loginGeneration } : {}),
+      });
     this.db
       .prepare(
         `INSERT INTO thread_harness_bindings (

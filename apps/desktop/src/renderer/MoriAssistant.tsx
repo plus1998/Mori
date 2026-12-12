@@ -2751,6 +2751,9 @@ export function MoriAssistantPanel({
                 <LazyActivityLogView
                   key={sessionId}
                   conversationV2={conversationFeed}
+                  {...(snapshot?.pendingContextHandoff
+                    ? { pendingContextHandoff: snapshot.pendingContextHandoff }
+                    : {})}
                   userMessageLabels={messageLabels}
                   userMessageImMeta={snapshot?.imMessageMetaByMessage}
                   thinkingDisplayMode={thinkingDisplayMode}

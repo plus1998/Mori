@@ -553,12 +553,25 @@ describe("ConversationStore multi-Harness switching & ThreadContextHandoffServic
         subagents: { mode: "none" as const },
       },
     };
+    const apiConfigB = {
+      sessionMode: "agent" as const,
+      orchestrationSelection: {
+        mainModel: { providerId: "provider_custom_b", modelId: "gpt-5.4" },
+        mainPrompt: { mode: "builtin" as const },
+        subagents: { mode: "none" as const },
+      },
+    };
     const loginEndpoint = buildContextHandoffEndpoint({ coreKind: "codex", runtimeConfig: loginConfig });
     const apiEndpoint = buildContextHandoffEndpoint({ coreKind: "codex", runtimeConfig: apiConfig });
+    const apiEndpointB = buildContextHandoffEndpoint({ coreKind: "codex", runtimeConfig: apiConfigB });
     expect(loginEndpoint.bindingKey).toBe("codex:login");
     expect(loginEndpoint.codexAuthMode).toBe("login");
-    expect(apiEndpoint.bindingKey).toBe("codex:api");
+    expect(apiEndpoint.bindingKey).toBe("codex:api:provider_custom");
     expect(apiEndpoint.codexAuthMode).toBe("api");
+    expect(apiEndpoint.codexProviderId).toBe("provider_custom");
+    expect(apiEndpointB.bindingKey).toBe("codex:api:provider_custom_b");
+    expect(apiEndpointB.codexAuthMode).toBe("api");
+    expect(apiEndpointB.codexProviderId).toBe("provider_custom_b");
 
     const { db, store } = makeStore();
     try {
@@ -606,6 +619,36 @@ describe("ConversationStore multi-Harness switching & ThreadContextHandoffServic
       });
       expect(backToLogin.pendingContextHandoff).toBeUndefined();
       expect(store.getThreadCoreSession("thr_codex_auth")?.externalSessionId).toBe("codex_login_sess");
+
+      // Switching between two distinct custom Codex API providers also isolates native sessions
+      store.switchThreadHarness({
+        threadId: "thr_codex_auth",
+        target: apiEndpoint,
+        runtimeConfig: apiConfig,
+        currentCwd: cwd,
+        currentStreamSeq: 6,
+      });
+      store.saveThreadCoreSession({
+        threadId: "thr_codex_auth",
+        coreKind: "codex",
+        externalSessionId: "codex_api_a_sess",
+        cwd,
+      });
+      store.recordThreadLastExecutedBinding("thr_codex_auth", apiEndpoint, 8);
+      const toApiB = store.switchThreadHarness({
+        threadId: "thr_codex_auth",
+        target: apiEndpointB,
+        runtimeConfig: apiConfigB,
+        currentCwd: cwd,
+        currentStreamSeq: 8,
+      });
+      expect(toApiB.pendingContextHandoff?.from.bindingKey).toBe("codex:api:provider_custom");
+      expect(toApiB.pendingContextHandoff?.to.bindingKey).toBe("codex:api:provider_custom_b");
+      expect(toApiB.pendingContextHandoff?.strategy).toBe("full");
+      expect(store.getThreadCoreSession("thr_codex_auth")).toBeUndefined();
+      expect(store.getThreadHarnessBinding("thr_codex_auth", "codex:api:provider_custom")?.externalSessionId).toBe(
+        "codex_api_a_sess",
+      );
     } finally {
       db.close();
     }

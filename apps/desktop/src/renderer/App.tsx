@@ -537,7 +537,6 @@ import {
 import {
   type RequestFailureRetryTarget,
   readUserPromptRetryIdentity,
-  resolveInterruptedCodexTurnOpeningPrompt,
 } from "./request-failure-retry";
 import { buildRuntimeAgentDisplayNames } from "./runtime-agent-display";
 import { buildRuntimeAgentThemes } from "./runtime-agent-theme";
@@ -6923,24 +6922,6 @@ function App() {
     }
     return undefined;
   }, [lastRunInterrupted, activeThread, threadAcceptsInput, displayProjection, latestContinueAttempt]);
-  const interruptedCodexForkTarget = useMemo(() => {
-    if (!lastRunInterrupted || !activeThread || !latestContinueAttempt) return undefined;
-    return resolveInterruptedCodexTurnOpeningPrompt(
-      displayProjection?.timeline ?? [],
-      latestContinueAttempt,
-    );
-  }, [lastRunInterrupted, activeThread, displayProjection?.timeline, latestContinueAttempt]);
-  const latestCodexForkTarget = useMemo(() => {
-    const timeline = displayProjection?.timeline ?? [];
-    for (let i = timeline.length - 1; i >= 0; i -= 1) {
-      const item = timeline[i];
-      if (item?.scope !== "main" || item.role !== "assistant" || item.eventType !== "message.final") continue;
-      const messageId = item.metadata?.conversationV2MessageId;
-      if (typeof messageId === "string" && messageId.trim()) return messageId.trim();
-    }
-    return "";
-  }, [displayProjection?.timeline]);
-
   const codexAutoRetryRef = useRef(new CodexCapacityAutoRetry());
   const activeThreadIsCodexLogin = Boolean(activeThread && isCodexAuthThread(activeThread));
   const codexCapacityRetryNotice = useMemo(
@@ -11942,44 +11923,6 @@ function App() {
           }
         : {}),
     };
-    const currentMainProvider =
-      current.mainModel?.providerId ?? composerRuntimeConfig?.resolvedOrchestrationSnapshot?.mainAgent.modelRef.providerId;
-    const nextMainProvider = nextSelection.mainModel?.providerId ?? snapshot.mainAgent.modelRef.providerId;
-    const providerChanged =
-      activeThread?.coreKind === "codex" &&
-      Boolean(currentMainProvider && nextMainProvider && currentMainProvider !== nextMainProvider);
-    if (providerChanged && activeThread) {
-      const forkTarget = lastRunInterrupted
-        ? interruptedCodexForkTarget?.activityLineId
-        : latestCodexForkTarget;
-      if (!forkTarget) {
-        setError(
-          lastRunInterrupted
-            ? "当前 Codex 历史尚未加载到中断轮次的用户消息，请刷新会话后再切换供应商。"
-            : "当前 Codex 历史尚未加载到可分叉的已完成回复，请刷新会话后再切换供应商。",
-        );
-        return;
-      }
-      const targetLabel = nextSelection.mainModel?.providerId ?? nextMainProvider;
-      const confirmation = lastRunInterrupted
-        ? `将使用 ${targetLabel} 从中断轮次前创建分支，并将该轮的用户消息放入新分支的草稿。是否继续？`
-        : `将使用 ${targetLabel} 从最近一条已完成回复创建分支。是否继续？`;
-      if (!window.confirm(confirmation)) return;
-      setIsStarting(true);
-      setError(undefined);
-      try {
-        await activityForkMessage({
-          activityLineId: forkTarget,
-          expectedHistoryRevision: displayProjection?.historyRevision ?? 0,
-          runtimeConfig: next,
-        });
-      } catch (caught) {
-        setError(errorMessage(caught));
-      } finally {
-        setIsStarting(false);
-      }
-      return;
-    }
     if (!activeThread) {
       try {
         assertCodexLoginSubagentPolicy({

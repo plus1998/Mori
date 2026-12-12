@@ -3,11 +3,17 @@ import type { OperatorDispatchDefaults } from "../shared/im-operator";
 import { requiresBrowserOpenApproval, type BrowserSettingsSnapshot } from "../shared/browser";
 import { agentBrowserCoreToolsCatalog } from "./agent-browser-core-tools";
 import { isCoreKind, type CoreKind } from "@eco/runtime/core-runtime";
+import { buildCodexModelProviderSlug } from "@eco/runtime/codex-config-sync";
 import { isCodexTurnSteerFailed } from "@eco/runtime/codex-turn-steer";
 import { randomUUID } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import path from "node:path";
 import { codexAccountIdForThread, withCodexLoginAccount } from "../shared/codex-auth-thread";
+import {
+  buildContextHandoffEndpoint,
+  parseContextHandoffEndpoint,
+  type ContextHandoffEndpoint,
+} from "../shared/thread-context-handoff";
 import { resolveMainAgentModelOverrideForProvider } from "../shared/thread-runtime-config";
 import type { ConversationEventType, ConversationMessage } from "@eco/shared";
 import type { FollowUpDeliveryMode, PromptImageAttachment, ThreadFollowUpPriority, ThreadFollowUpStatus, ThreadPendingFollowUp, ThreadRuntimeConfig, ThreadSummary } from "../shared/ipc";
@@ -22,6 +28,10 @@ import type {
 import type { AccountUsageRecord } from "./account-usage-store";
 import type { SystemProxyResolver } from "./codex-proxy";
 import type { ConversationStore } from "./conversation-store";
+import {
+  ThreadContextHandoffService,
+  type PreparedContextHandoff,
+} from "./thread-context-handoff-service";
 import {
   type AssistantCustomProviderRoute,
   type AssistantRuntimeDeps,
@@ -415,6 +425,7 @@ export class MoriAssistantService {
   private readonly todos: MoriAssistantTodos;
   private readonly skills: MoriAssistantSkills;
   private readonly scheduling: MoriAssistantScheduling;
+  private readonly handoffService: ThreadContextHandoffService;
   wechatStatus: MoriAssistantSnapshot["wechat"] = { status: "disconnected" };
   onWechatReply?: (text: string, messageId: string | undefined, notificationId: string) => Promise<void>;
   onWechatNotification?: (
@@ -474,6 +485,12 @@ export class MoriAssistantService {
       deps.vaultSecretCodec,
     );
     this.workspacePath = path.resolve(deps.workspacePath);
+    this.handoffService = new ThreadContextHandoffService({
+      conversationStore: deps.conversations,
+      resolveCurrentRunAttemptId: () => this.runId,
+      scheduleProjectionUpdated: () => this.emit(),
+      emitThreadUpdated: () => this.emit(),
+    });
     this.todos = new MoriAssistantTodos(deps.invoke, (value) => this.taskProjectPath(value));
     this.skills = new MoriAssistantSkills(deps.skills, this.workspacePath, () => this.settings.skillKeys);
     this.scheduledActions = new MoriScheduledActions({
@@ -688,6 +705,7 @@ export class MoriAssistantService {
       const imPlatform = item.imPlatform ?? platformByThreadId.get(item.threadId);
       return imPlatform ? { ...item, imPlatform } : { ...item };
     });
+    const currentThread = id ? this.deps.conversations.getThread(id) : undefined;
     return {
       assistantId: this.assistantId,
       assistantKind: this.assistantKind,
@@ -700,6 +718,9 @@ export class MoriAssistantService {
       ...(id ? { currentThreadId: id } : {}),
       draft: state.draft,
       ...(feed ? { feed } : {}),
+      ...(currentThread?.pendingContextHandoff
+        ? { pendingContextHandoff: currentThread.pendingContextHandoff }
+        : {}),
       // Task wakeups carry model instructions and raw transcripts, not user input.
       // Keep them in V2/native context, but exclude them from every UI history page.
       // Cursors still refer to the unfiltered page so older messages stay reachable.
@@ -802,6 +823,7 @@ export class MoriAssistantService {
       throw error;
     }
     await this.releaseRuntime();
+    this.syncSessionsForModelProviderSwitch(previous, settings);
     this.error = undefined;
     this.status = "idle";
     this.emit();
@@ -1543,12 +1565,6 @@ export class MoriAssistantService {
           const selected = await this.resolveConnection(excluded);
           if (selected.connection.type === "chatgpt") accountId = selected.connection.accountId;
           hasAlternative = selected.hasAlternative;
-          await this.ensureRuntime(threadId, selected.connection);
-          if (this.stopped || this.closed) throw new Error("助手请求已停止。");
-          this.activity = "正在思考";
-          this.emit();
-          const runtime = this.runtime;
-          if (!runtime) throw new Error("助手运行实例已断开。");
           let modelPrompt = prompt;
           const isPreEnrichedImPrompt = prompt.startsWith("[来自 IM 机器人的主人消息]");
           if (
@@ -1588,7 +1604,24 @@ export class MoriAssistantService {
               // Do not fail turn if dynamic knowledge recall throws; user message still proceeds
             }
           }
-          await runtime.send(modelPrompt, this.settings, source, images.map((image) => image.path), userId);
+          const ensured = await this.ensureRuntime(threadId, selected.connection, {
+            rawPrompt: prompt,
+            modelPrompt,
+            userId,
+            imageCount: images.length,
+          });
+          if (this.stopped || this.closed) throw new Error("助手请求已停止。");
+          this.activity = "正在思考";
+          this.emit();
+          const runtime = this.runtime;
+          if (!runtime) throw new Error("助手运行实例已断开。");
+          await runtime.send(
+            ensured.effectivePrompt ?? modelPrompt,
+            this.settings,
+            source,
+            images.map((image) => image.path),
+            userId,
+          );
           if (this.stopped || this.closed) throw new Error("助手已停止。");
           break;
         } catch (error) {
@@ -1630,6 +1663,15 @@ export class MoriAssistantService {
       scheduled?.reply(answers.filter((message) => !message.interrupted).map((message) => message.body).join("\n\n"));
       this.append("run.completed", threadId, runId, { status: "completed" });
       this.deps.conversations.updateThread(threadId, { status: "completed", message: "" });
+      const settledThread = this.deps.conversations.getThread(threadId);
+      if (settledThread && !settledThread.pendingContextHandoff) {
+        const latestSeq = this.deps.conversations.conversationV2().latestStreamSeq(threadId);
+        this.deps.conversations.recordThreadLastExecutedBinding(
+          threadId,
+          this.resolveAssistantHandoffEndpoint(this.settings),
+          latestSeq,
+        );
+      }
       this.status = "idle";
     } catch (error) {
       runError = error instanceof Error ? error : new Error(String(error));
@@ -1802,9 +1844,88 @@ export class MoriAssistantService {
     return { connection: { type: "chatgpt", accountId, accounts }, hasAlternative: eligible.length > 1 };
   }
 
-  private async ensureRuntime(threadId: string, connection: AssistantRuntimeDeps["connection"]): Promise<void> {
+  private resolveAssistantHandoffEndpoint(settings: MoriAssistantSettings = this.settings): ContextHandoffEndpoint {
+    if (settings.modelSource === "custom") {
+      const providerId = settings.providerId.trim();
+      const providerName = providerId
+        ? this.deps.customProviders().find((provider) => provider.id === providerId)?.name?.trim() || providerId
+        : undefined;
+      return buildContextHandoffEndpoint({
+        coreKind: "codex",
+        codexAuthMode: "api",
+        ...(providerId ? { codexProviderId: providerId } : {}),
+        ...(providerName ? { accountLabel: providerName } : {}),
+      });
+    }
+    return buildContextHandoffEndpoint({
+      coreKind: "codex",
+      codexAuthMode: "login",
+    });
+  }
+
+  private targetCodexModelProvider(connection: AssistantRuntimeDeps["connection"]): string {
+    return connection.type === "custom" ? buildCodexModelProviderSlug(connection.providerId) : "openai";
+  }
+
+  private endpointFromCodexModelProvider(modelProvider: string): ContextHandoffEndpoint {
+    const trimmed = modelProvider.trim();
+    if (trimmed === "openai" || !trimmed) {
+      return buildContextHandoffEndpoint({
+        coreKind: "codex",
+        codexAuthMode: "login",
+      });
+    }
+    const providerId = trimmed.startsWith("eco_") ? trimmed.slice("eco_".length).trim() : trimmed;
+    const providerName = providerId
+      ? this.deps.customProviders().find((provider) => provider.id === providerId)?.name?.trim() || providerId
+      : undefined;
+    return buildContextHandoffEndpoint({
+      coreKind: "codex",
+      codexAuthMode: "api",
+      ...(providerId ? { codexProviderId: providerId } : {}),
+      ...(providerName ? { accountLabel: providerName } : {}),
+    });
+  }
+
+  private syncSessionsForModelProviderSwitch(
+    previous: MoriAssistantSettings,
+    next: MoriAssistantSettings,
+  ): void {
+    const prevEndpoint = this.resolveAssistantHandoffEndpoint(previous);
+    const nextEndpoint = this.resolveAssistantHandoffEndpoint(next);
+    if (prevEndpoint.bindingKey === nextEndpoint.bindingKey) return;
+    const v2 = this.deps.conversations.conversationV2();
+    for (const session of this.store.state.sessions) {
+      const thread = this.deps.conversations.getThread(session.threadId);
+      if (!thread || thread.coreKind !== "codex") continue;
+      const hasNative = Boolean(this.deps.conversations.getThreadCoreSession(session.threadId));
+      const latestSeq = v2.hasConversation(session.threadId) ? v2.latestStreamSeq(session.threadId) : 0;
+      if (!hasNative && latestSeq === 0 && !thread.pendingContextHandoff) continue;
+      this.handoffService.clearArmedHandoff(session.threadId);
+      this.deps.conversations.switchThreadHarness({
+        threadId: session.threadId,
+        target: nextEndpoint,
+        outgoingEndpoint: prevEndpoint,
+        currentCwd: this.workspacePath,
+        currentStreamSeq: latestSeq,
+      });
+    }
+  }
+
+  private async ensureRuntime(
+    threadId: string,
+    connection: AssistantRuntimeDeps["connection"],
+    handoffTurn?: {
+      rawPrompt: string;
+      modelPrompt: string;
+      userId: string;
+      imageCount: number;
+    },
+  ): Promise<{ effectivePrompt?: string }> {
     const custom = connection.type === "custom";
     const accountId = connection.type === "chatgpt" ? connection.accountId : undefined;
+    const targetEndpoint = this.resolveAssistantHandoffEndpoint(this.settings);
+    const targetModelProvider = this.targetCodexModelProvider(connection);
     const browserEnabled = this.settings.builtInBrowserEnabled && Boolean(this.deps.callBrowserTool) &&
       this.deps.browserSettings?.().agentIntegrationEnabled !== false;
     const computerEnabled = this.settings.computerUseEnabled;
@@ -1827,13 +1948,15 @@ export class MoriAssistantService {
       workTrackerEnabled,
     ]);
     this.clearIdleReleaseTimer();
+    const pendingBeforeReuse = this.deps.conversations.getThread(threadId)?.pendingContextHandoff;
     if (
+      !pendingBeforeReuse &&
       this.runtime &&
       this.runtimeAccount === accountId &&
       this.runtimeThread === threadId &&
       this.runtimeConfiguration === configuration
     )
-      return;
+      return {};
     await this.releaseRuntime();
     const executable = this.deps.executable();
     if (!executable) throw new Error("未找到 Codex CLI，请检查工作区依赖。");
@@ -1876,21 +1999,90 @@ export class MoriAssistantService {
     this.runtimeAccount = accountId;
     this.runtimeThread = threadId;
     this.runtimeConfiguration = configuration;
+    let armedHandoff: PreparedContextHandoff | undefined;
     try {
+      const currentThread = this.deps.conversations.getThread(threadId);
+      const existingNative = this.deps.conversations.getThreadCoreSession(threadId);
+      if (currentThread && !currentThread.pendingContextHandoff && existingNative?.externalSessionId) {
+        const recordedBindingKey =
+          typeof existingNative.metadata?.bindingKey === "string" && existingNative.metadata.bindingKey.trim()
+            ? existingNative.metadata.bindingKey.trim()
+            : undefined;
+        const recordedProvider =
+          typeof existingNative.metadata?.modelProvider === "string" && existingNative.metadata.modelProvider.trim()
+            ? existingNative.metadata.modelProvider.trim()
+            : undefined;
+        let outgoingEndpoint: ContextHandoffEndpoint | undefined;
+        if (recordedBindingKey && recordedBindingKey !== targetEndpoint.bindingKey) {
+          outgoingEndpoint =
+            parseContextHandoffEndpoint({ coreKind: "codex", bindingKey: recordedBindingKey }) ??
+            this.endpointFromCodexModelProvider(recordedProvider ?? "openai");
+        } else if (!recordedBindingKey) {
+          const actualProvider = await runtime.readThreadModelProvider(existingNative.externalSessionId);
+          if (actualProvider && actualProvider !== targetModelProvider) {
+            outgoingEndpoint = this.endpointFromCodexModelProvider(actualProvider);
+          }
+        }
+        if (outgoingEndpoint && outgoingEndpoint.bindingKey !== targetEndpoint.bindingKey) {
+          const v2 = this.deps.conversations.conversationV2();
+          const latestSeq = v2.hasConversation(threadId) ? v2.latestStreamSeq(threadId) : 0;
+          const anchorSeq = handoffTurn ? Math.max(0, latestSeq - 2) : latestSeq;
+          this.handoffService.clearArmedHandoff(threadId);
+          this.deps.conversations.switchThreadHarness({
+            threadId,
+            target: targetEndpoint,
+            outgoingEndpoint,
+            currentCwd: this.workspacePath,
+            currentStreamSeq: anchorSeq,
+          });
+        }
+      }
+
+      const freshThread = this.deps.conversations.getThread(threadId);
+      if (freshThread?.pendingContextHandoff && handoffTurn) {
+        const prep = await this.handoffService.prepareForTurn({
+          thread: freshThread,
+          cwd: this.workspacePath,
+          prompt: handoffTurn.rawPrompt,
+          excludeMessageIds: [handoffTurn.userId],
+          imageAttachmentCount: handoffTurn.imageCount,
+          inlineOnly: false,
+        });
+        if (prep.kind === "ready") {
+          armedHandoff = prep.prepared;
+        }
+      }
+
       const native = this.deps.conversations.getThreadCoreSession(threadId);
-      const nativeId = await runtime.openThread(this.settings, native?.externalSessionId, threadId);
+      const resumeId = armedHandoff?.forceFreshSession ? undefined : native?.externalSessionId;
+      const nativeId = await runtime.openThread(this.settings, resumeId, threadId);
       this.deps.conversations.saveThreadCoreSession({
         threadId,
         coreKind: "codex",
         externalSessionId: nativeId,
         cwd: this.workspacePath,
+        bindingKey: targetEndpoint.bindingKey,
+        metadata: {
+          bindingKey: targetEndpoint.bindingKey,
+          modelProvider: targetModelProvider,
+        },
       });
       if (!custom) {
         this.models = await runtime.listModels();
         if (!this.models.some((model) => model.id === this.settings.model))
           throw new Error(`当前账号不可使用模型 ${this.settings.model}，请修改助手模型。`);
       }
+      if (armedHandoff && handoffTurn) {
+        const injected = await runtime.injectHandoffHistory(
+          armedHandoff.codexInjectOptions(handoffTurn.modelPrompt),
+        );
+        return injected.inlineFallbackPrompt !== undefined
+          ? { effectivePrompt: injected.inlineFallbackPrompt }
+          : {};
+      }
+      return {};
     } catch (error) {
+      armedHandoff?.markFailed({ error });
       await this.releaseRuntime();
       throw error;
     }

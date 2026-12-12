@@ -12,6 +12,8 @@ export interface HarnessBindingIdentity {
   loginGeneration?: string;
   /** Codex auth mode: built-in ChatGPT Login (`openai`) vs custom API provider. */
   codexAuthMode?: CodexAuthMode;
+  /** Custom API provider id when `codexAuthMode === "api"` (Codex pins each thread to its model_provider). */
+  codexProviderId?: string;
 }
 
 export interface ContextHandoffEndpoint {
@@ -21,6 +23,7 @@ export interface ContextHandoffEndpoint {
   accountLabel?: string;
   loginGeneration?: string;
   codexAuthMode?: CodexAuthMode;
+  codexProviderId?: string;
   bindingKey: string;
 }
 
@@ -67,6 +70,22 @@ export interface ThreadHarnessSwitchResult {
   thread: import("./ipc").ThreadSummary;
 }
 
+export function resolveCodexProviderId(
+  runtimeConfig?: Pick<
+    ThreadRuntimeConfig,
+    "orchestrationSelection" | "mainAgentModelOverride" | "resolvedOrchestrationSnapshot"
+  >,
+): string | undefined {
+  if (!runtimeConfig) return undefined;
+  const providerId =
+    runtimeConfig.orchestrationSelection?.mainModel?.providerId ??
+    runtimeConfig.mainAgentModelOverride?.providerId ??
+    runtimeConfig.resolvedOrchestrationSnapshot?.mainAgent.modelRef.providerId;
+  const trimmed = typeof providerId === "string" ? providerId.trim() : "";
+  if (!trimmed || trimmed === "openai") return undefined;
+  return trimmed;
+}
+
 export function resolveCodexAuthMode(
   runtimeConfig?: Pick<
     ThreadRuntimeConfig,
@@ -95,9 +114,10 @@ export function resolveCodexAuthMode(
  * Deterministic native-session isolation key for a Harness in a thread.
  *
  * - `claude`, `pi`, and `acp:cursor` each maintain one reusable native session binding per thread.
- * - `codex` separates ChatGPT Login (`codex:login`) from custom API providers (`codex:api`), while
- *   keeping ChatGPT Login account-to-account switches on the same `codex:login` binding so native
- *   rollout handoff continues to work.
+ * - `codex` separates ChatGPT Login (`codex:login`) from custom API providers (`codex:api:<providerId>`
+ *   or legacy `codex:api`), because Codex pins each saved thread to its `model_provider` on resume,
+ *   while keeping ChatGPT Login account-to-account switches on the same `codex:login` binding so
+ *   native rollout handoff continues to work.
  * - `acp:antigravity` binds native sessions to `(accountId, loginGeneration)` on disk, so each
  *   Antigravity account/loginGeneration gets its own isolated bindingKey and triggers context
  *   handoff on switch.
@@ -116,6 +136,7 @@ export function resolveHarnessBindingKey(input: {
   accountId?: string;
   loginGeneration?: string;
   codexAuthMode?: CodexAuthMode;
+  codexProviderId?: string;
 }): string {
   if (input.coreKind === "acp") {
     const agent = input.acpAgentId ?? (input.runtimeConfig?.antigravityAccountId || input.accountId ? "antigravity" : "cursor");
@@ -127,9 +148,10 @@ export function resolveHarnessBindingKey(input: {
     return `acp:${agent}`;
   }
   if (input.coreKind === "codex") {
-    const authMode = input.codexAuthMode ?? resolveCodexAuthMode(input.runtimeConfig);
+    const codexProviderId = (input.codexProviderId ?? resolveCodexProviderId(input.runtimeConfig) ?? "").trim();
+    const authMode = input.codexAuthMode ?? (codexProviderId ? "api" : resolveCodexAuthMode(input.runtimeConfig));
     if (authMode === "login") return "codex:login";
-    if (authMode === "api") return "codex:api";
+    if (authMode === "api") return codexProviderId ? `codex:api:${codexProviderId}` : "codex:api";
     return "codex";
   }
   return input.coreKind;
@@ -150,6 +172,7 @@ export function buildContextHandoffEndpoint(input: {
   accountLabel?: string;
   loginGeneration?: string;
   codexAuthMode?: CodexAuthMode;
+  codexProviderId?: string;
 }): ContextHandoffEndpoint {
   const acpAgentId =
     input.coreKind === "acp"
@@ -161,16 +184,23 @@ export function buildContextHandoffEndpoint(input: {
   const loginGeneration =
     input.loginGeneration ??
     (acpAgentId === "antigravity" ? input.runtimeConfig?.antigravityLoginGeneration : undefined);
+  const rawCodexProviderId =
+    input.coreKind === "codex"
+      ? (input.codexProviderId ?? resolveCodexProviderId(input.runtimeConfig))?.trim()
+      : undefined;
   const codexAuthMode =
     input.coreKind === "codex"
-      ? (input.codexAuthMode ?? resolveCodexAuthMode(input.runtimeConfig))
+      ? (input.codexAuthMode ?? (rawCodexProviderId ? "api" : resolveCodexAuthMode(input.runtimeConfig)))
       : undefined;
+  const codexProviderId =
+    codexAuthMode === "api" && rawCodexProviderId ? rawCodexProviderId : undefined;
   const bindingKey = resolveHarnessBindingKey({
     coreKind: input.coreKind,
     ...(acpAgentId ? { acpAgentId } : {}),
     ...(accountId ? { accountId } : {}),
     ...(loginGeneration !== undefined ? { loginGeneration } : {}),
     ...(codexAuthMode ? { codexAuthMode } : {}),
+    ...(codexProviderId ? { codexProviderId } : {}),
   });
   return {
     coreKind: input.coreKind,
@@ -179,6 +209,7 @@ export function buildContextHandoffEndpoint(input: {
     ...(input.accountLabel ? { accountLabel: input.accountLabel } : {}),
     ...(loginGeneration !== undefined ? { loginGeneration } : {}),
     ...(codexAuthMode ? { codexAuthMode } : {}),
+    ...(codexProviderId ? { codexProviderId } : {}),
     bindingKey,
   };
 }
@@ -205,14 +236,24 @@ export function parseContextHandoffEndpoint(value: unknown): ContextHandoffEndpo
     typeof record.loginGeneration === "string" && record.loginGeneration.trim()
       ? record.loginGeneration.trim()
       : undefined;
+  const codexProviderFromKey =
+    bindingKey.startsWith("codex:api:") && bindingKey.slice("codex:api:".length).trim()
+      ? bindingKey.slice("codex:api:".length).trim()
+      : undefined;
   const codexAuthMode: CodexAuthMode | undefined =
     record.codexAuthMode === "login" || record.codexAuthMode === "api"
       ? record.codexAuthMode
       : bindingKey === "codex:login"
         ? "login"
-        : bindingKey === "codex:api"
+        : bindingKey === "codex:api" || Boolean(codexProviderFromKey)
           ? "api"
           : undefined;
+  const codexProviderId =
+    codexAuthMode === "api"
+      ? ((typeof record.codexProviderId === "string" && record.codexProviderId.trim()
+          ? record.codexProviderId.trim()
+          : codexProviderFromKey) ?? undefined)
+      : undefined;
   return {
     coreKind,
     ...(acpAgentId ? { acpAgentId } : {}),
@@ -220,6 +261,7 @@ export function parseContextHandoffEndpoint(value: unknown): ContextHandoffEndpo
     ...(accountLabel ? { accountLabel } : {}),
     ...(loginGeneration !== undefined ? { loginGeneration } : {}),
     ...(codexAuthMode ? { codexAuthMode } : {}),
+    ...(codexProviderId ? { codexProviderId } : {}),
     bindingKey,
   };
 }

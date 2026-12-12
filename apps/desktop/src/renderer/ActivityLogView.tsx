@@ -697,6 +697,7 @@ const ACTIVE_TAIL_FEED_SECTION = {
 
 export interface ActivityLogViewProps {
   thread?: ThreadSummary;
+  pendingContextHandoff?: PendingContextHandoffSummary | undefined;
   onRestorePrompt?: RestorePromptHandler;
   onLoadUserMessageEdit?: LoadUserMessageEditHandler;
   onRewriteUserMessage?: RewriteUserMessageHandler;
@@ -2104,6 +2105,7 @@ export const ActivityLogView = memo(function ActivityLogView(props: ActivityLogV
     <ConversationV2ProjectionActivityLogView
       projection={projection}
       {...(props.thread && { thread: props.thread })}
+      {...(props.pendingContextHandoff && { pendingContextHandoff: props.pendingContextHandoff })}
       {...(props.agentDisplayNames && {
         agentDisplayNames: props.agentDisplayNames,
       })}
@@ -2166,6 +2168,7 @@ export const ActivityLogView = memo(function ActivityLogView(props: ActivityLogV
 function ConversationV2ProjectionActivityLogViewImpl({
   projection,
   thread,
+  pendingContextHandoff,
   onRestorePrompt,
   onLoadUserMessageEdit,
   onRewriteUserMessage,
@@ -2189,6 +2192,7 @@ function ConversationV2ProjectionActivityLogViewImpl({
 }: {
   projection: ThreadRunProjectionSnapshot;
   thread?: ThreadSummary;
+  pendingContextHandoff?: PendingContextHandoffSummary;
   agentDisplayNames?: RuntimeAgentDisplayNames;
   agentThemes?: RuntimeAgentThemes;
   onLoadProjectionDetail?: ProjectionDetailLoader;
@@ -2245,16 +2249,17 @@ function ConversationV2ProjectionActivityLogViewImpl({
     [agentDisplayNames, projection, resolvedThinkingDisplayMode, thread?.id, thread?.prompt, reconcileFeedEntries],
   );
   const showThreadPrompt = viewModel.showThreadPrompt;
+  const effectivePendingContextHandoff = pendingContextHandoff ?? thread?.pendingContextHandoff;
   const feedSections = useMemo(
     () =>
       reconcileFeedSections(
         buildThreadRunTurnFeedSections(
           viewModel.mainFeedEntries,
           projection,
-          thread?.pendingContextHandoff,
+          effectivePendingContextHandoff,
         ),
       ),
-    [projection, viewModel.mainFeedEntries, thread?.pendingContextHandoff, reconcileFeedSections],
+    [projection, viewModel.mainFeedEntries, effectivePendingContextHandoff, reconcileFeedSections],
   );
   const [expandedTurns, setExpandedTurns] = useState<ReadonlySet<string>>(() => new Set());
   // A mid-turn attempt is rendered as several visible sections. Expansion belongs
@@ -5868,10 +5873,9 @@ function ContextHandoffDivider(
       from.acpAgentId === "antigravity" &&
       to.coreKind === "acp" &&
       to.acpAgentId === "antigravity";
-    const isCodexLoginToApi =
+    const isCodexToApiProvider =
       from.coreKind === "codex" &&
       to.coreKind === "codex" &&
-      from.codexAuthMode === "login" &&
       to.codexAuthMode === "api";
     const isCodexApiToLogin =
       from.coreKind === "codex" &&
@@ -5880,7 +5884,7 @@ function ContextHandoffDivider(
       to.codexAuthMode === "login";
     suffixText = isAntigravityAccountSwitch
       ? i18n.t("handoff.pendingSuffixNewAccount")
-      : isCodexLoginToApi
+      : isCodexToApiProvider
         ? i18n.t("handoff.pendingSuffixNewProvider")
         : isCodexApiToLogin
           ? i18n.t("handoff.pendingSuffixChatGptAccount")

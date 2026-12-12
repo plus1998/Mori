@@ -68,7 +68,8 @@ import { ComposerReferenceService } from "./composer-reference-service";
 import { ThreadContextHandoffService } from "./thread-context-handoff-service";
 import {
   buildContextHandoffEndpoint,
-  resolveCodexAuthMode,
+  resolveCodexProviderId,
+  resolveHarnessBindingKey,
   type ThreadHarnessSwitchRequest,
 } from "../shared/thread-context-handoff";
 import type { AcpAgentId } from "@eco/runtime/core-runtime";
@@ -8811,20 +8812,36 @@ async function registerIpcHandlers(): Promise<void> {
             !stored ||
             JSON.stringify(normalizeThreadRuntimeConfig(stored)) !==
               JSON.stringify(normalizeThreadRuntimeConfig(runtimeConfig));
-          const prevCodexAuthMode =
-            thread.coreKind === "codex" ? resolveCodexAuthMode(existing) : undefined;
-          const nextCodexAuthMode =
-            thread.coreKind === "codex" ? resolveCodexAuthMode(runtimeConfig) : undefined;
+          const prevCodexBindingKey =
+            thread.coreKind === "codex"
+              ? resolveHarnessBindingKey({
+                  coreKind: "codex",
+                  ...(existing ? { runtimeConfig: existing } : {}),
+                })
+              : undefined;
+          const nextCodexBindingKey =
+            thread.coreKind === "codex"
+              ? resolveHarnessBindingKey({ coreKind: "codex", runtimeConfig })
+              : undefined;
           if (
             !busyThread &&
             thread.coreKind === "codex" &&
-            prevCodexAuthMode &&
-            nextCodexAuthMode &&
-            prevCodexAuthMode !== nextCodexAuthMode
+            prevCodexBindingKey &&
+            nextCodexBindingKey &&
+            prevCodexBindingKey !== nextCodexBindingKey
           ) {
+            const nextProviderId = resolveCodexProviderId(runtimeConfig);
+            const targetProviderLabel = nextProviderId
+              ? settings.providers.find((provider) => provider.id === nextProviderId)?.name?.trim() || nextProviderId
+              : undefined;
+            const prevProviderId = resolveCodexProviderId(existing);
+            const outgoingProviderLabel = prevProviderId
+              ? settings.providers.find((provider) => provider.id === prevProviderId)?.name?.trim() || prevProviderId
+              : undefined;
             const targetEndpoint = buildContextHandoffEndpoint({
               coreKind: "codex",
               runtimeConfig,
+              ...(targetProviderLabel ? { accountLabel: targetProviderLabel } : {}),
             });
             const selectedLocation = await threadWorktrees.resolve(threadId);
             const currentStreamSeq = conversationStore.conversationV2().latestStreamSeq(threadId);
@@ -8836,6 +8853,7 @@ async function registerIpcHandlers(): Promise<void> {
                 runtimeConfig,
                 currentCwd: selectedLocation.cwd,
                 currentStreamSeq,
+                ...(outgoingProviderLabel ? { outgoingAccountLabel: outgoingProviderLabel } : {}),
               }),
             );
             if (roleRoutes.length > 0 && (!existing || !isBusyMutableOnlyRuntimeConfigUpdate(existing, runtimeConfig))) {
@@ -8844,6 +8862,7 @@ async function registerIpcHandlers(): Promise<void> {
             if (configChanged) {
               emitThreadEvent(threadId, "thread.runtime_config_updated", "", "system", false, {
                 runtimeConfig,
+                pendingContextHandoff: switchedThread.pendingContextHandoff ?? null,
               });
             }
             if (didSwitchToAllowAllBashReviewMode(existing?.bashReviewMode, runtimeConfig.bashReviewMode)) {
@@ -9025,6 +9044,20 @@ async function registerIpcHandlers(): Promise<void> {
           }
 
           const selectedLocation = await threadWorktrees.resolve(thread.id);
+          if (request.coreKind === "codex" && !targetAccountLabel) {
+            const nextProviderId = resolveCodexProviderId(nextRuntimeConfig);
+            if (nextProviderId) {
+              targetAccountLabel =
+                settings.providers.find((provider) => provider.id === nextProviderId)?.name?.trim() || nextProviderId;
+            }
+          }
+          if (thread.coreKind === "codex" && !outgoingAccountLabel) {
+            const prevProviderId = resolveCodexProviderId(thread.runtimeConfig);
+            if (prevProviderId) {
+              outgoingAccountLabel =
+                settings.providers.find((provider) => provider.id === prevProviderId)?.name?.trim() || prevProviderId;
+            }
+          }
           const targetEndpoint = buildContextHandoffEndpoint({
             coreKind: request.coreKind,
             ...(targetAcpAgentId ? { acpAgentId: targetAcpAgentId } : {}),
@@ -9052,6 +9085,7 @@ async function registerIpcHandlers(): Promise<void> {
           });
           emitThreadEvent(thread.id, "thread.runtime_config_updated", "", "system", false, {
             runtimeConfig: nextRuntimeConfig,
+            pendingContextHandoff: updatedThread.pendingContextHandoff ?? null,
           });
           return { thread: updatedThread };
         },

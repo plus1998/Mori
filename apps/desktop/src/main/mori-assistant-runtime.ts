@@ -1,8 +1,12 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
-import { parseCodexThreadTokenUsage } from "@eco/runtime";
-import { CodexAppServerClient } from "@eco/runtime/codex-app-server-client";
+import { parseCodexThreadTokenUsage, readCodexThreadStatusSnapshot } from "@eco/runtime";
+import {
+  CodexAppServerClient,
+  CodexAppServerRequestError,
+} from "@eco/runtime/codex-app-server-client";
+import type { CodexInjectHistoryOptions } from "@eco/runtime/codex-app-server-driver";
 import {
   CodexTurnSteerFailed,
   steerCodexTurn,
@@ -340,6 +344,52 @@ export class MoriAssistantRuntime {
       cursor = page.nextCursor ?? undefined;
     } while (cursor);
     return models;
+  }
+
+  async readThreadModelProvider(codexThreadId: string): Promise<string | undefined> {
+    const trimmed = codexThreadId.trim();
+    if (!trimmed) return undefined;
+    await this.start();
+    const snapshot = await readCodexThreadStatusSnapshot(this.requireClient(), trimmed);
+    return snapshot.modelProvider;
+  }
+
+  async injectHandoffHistory(
+    options: CodexInjectHistoryOptions,
+  ): Promise<{ inlineFallbackPrompt?: string }> {
+    if (!this.client || !this.threadId) throw new Error("助手会话尚未建立。");
+    if (!options.items.length) return {};
+    const codexThreadId = this.threadId;
+    await options.onBeforeInject?.(codexThreadId);
+    try {
+      await this.client.request(
+        "thread/inject_items",
+        {
+          threadId: codexThreadId,
+          items: options.items,
+        },
+        { timeoutMs: 15_000 },
+      );
+      await options.onInjected?.({
+        codexThreadId,
+        mode: "codex_inject_items",
+      });
+      return {};
+    } catch (error) {
+      if (
+        error instanceof CodexAppServerRequestError &&
+        error.code === -32601 &&
+        options.inlineFallbackPrompt !== undefined
+      ) {
+        await options.onInjected?.({
+          codexThreadId,
+          mode: "inline_prompt",
+        });
+        return { inlineFallbackPrompt: options.inlineFallbackPrompt };
+      }
+      await options.onInjectFailed?.({ codexThreadId, error });
+      throw error;
+    }
   }
 
   async openThread(

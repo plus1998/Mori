@@ -4,6 +4,7 @@ import type { ComputerUseActionApprovalMode } from "./computer-use";
 import type { MoriAvatarSettings } from "./mori-avatar";
 import type { MoriPetActionOverrides } from "./mori-pet-actions";
 import type { ThinkingEffort, ThreadPendingFollowUp, ThreadSummary } from "./ipc";
+import type { PendingContextHandoffSummary } from "./thread-context-handoff";
 import type { OpenAIAccount } from "./openai-account";
 import type { ScheduleDefinition, ScheduleOccurrence } from "./scheduling";
 import type { MoriVaultApprovalMode, MoriVaultSavePromptRequest } from "./mori-vault";
@@ -142,6 +143,7 @@ export interface MoriAssistantSnapshot {
   draft: string;
   messages: ConversationMessage[];
   feed?: ConversationFeedWindow;
+  pendingContextHandoff?: PendingContextHandoffSummary;
   hasMoreMessages: boolean;
   messageCursor?: string;
   sourceByMessage: MoriAssistantState["sourceByMessage"];
