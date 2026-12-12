@@ -1835,6 +1835,7 @@ export class MoriAssistantService {
       return true;
     });
     const runtime = new MoriAssistantRuntime({
+      assistantKind: this.assistantKind,
       executable,
       home: this.codexHomeDir,
       cwd: this.workspacePath,
