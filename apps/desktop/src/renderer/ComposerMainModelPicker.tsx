@@ -15,10 +15,10 @@ import { ComposerModelLabel, formatComposerModelName } from "./ComposerModelLabe
 import { ComposerModelPickerHeading } from "./ComposerModelPickerHeading";
 
 type Source = "login" | "oauth" | string;
-type PickerPurpose = "main" | "subagent" | "auxiliary" | "vision" | "approval";
+type PickerPurpose = "main" | "assistant" | "subagent" | "auxiliary" | "vision" | "approval";
 export function modelPickerAccountMode(source: Source, purpose: PickerPurpose): "select" | "inherit" | "none" {
   if (source === "oauth") return "select";
-  if (source === "login") return purpose === "subagent" ? "inherit" : purpose === "main" ? "select" : "none";
+  if (source === "login") return purpose === "subagent" ? "inherit" : (purpose === "main" || purpose === "assistant") ? "select" : "none";
   return "none";
 }
 type PickerDataKey = "custom" | "loginAccounts" | "oauthAccounts" | "loginModels";
@@ -193,10 +193,11 @@ export function ComposerMainModelPicker({
   const [ultrafast, setUltrafast] = useState<{ accountId: string; modelIds: string[]; error?: string }>();
   const [accountModelsLoading, setAccountModelsLoading] = useState(false);
   const switchAccountIntent = useRef(false);
-  const includeLogin = purpose === "subagent" || (purpose === "main" && coreKind === "codex");
+  const mainModel = purpose === "main" || purpose === "assistant";
+  const includeLogin = purpose === "subagent" || (mainModel && coreKind === "codex");
   const managedCatalog = providerOptions !== undefined;
-  const supportsThinking = purpose === "main" || purpose === "subagent";
-  const selectionLabel = t(purpose === "subagent" ? "composer.route.subagentModel" : purpose === "main" ? "composer.route.mainModel" : purpose === "auxiliary"
+  const supportsThinking = mainModel || purpose === "subagent";
+  const selectionLabel = t(purpose === "subagent" ? "composer.route.subagentModel" : mainModel ? "composer.route.mainModel" : purpose === "auxiliary"
     ? "composer.route.auxiliaryModel" : purpose === "vision" ? "composer.route.visionModel" : "composer.route.approvalModel");
   const [candidateCapabilities, setCandidateCapabilities] = useState<Record<string, CandidateModelView>>({});
   const [capabilitySettled, setCapabilitySettled] = useState<ReadonlySet<string>>(new Set());
@@ -249,7 +250,7 @@ export function ComposerMainModelPicker({
     setLoadingData(new Set<PickerDataKey>(["custom",
       ...(includeOAuth ? ["oauthAccounts" as const] : []),
       ...(readLoginModels ? ["loginModels" as const] : []),
-      ...(purpose === "main" && includeLogin ? ["loginAccounts" as const] : [])]));
+      ...(mainModel && includeLogin ? ["loginAccounts" as const] : [])]));
     setLoadErrors({});
     setError(undefined);
     function load<T>(key: PickerDataKey, request: Promise<T>, apply: (value: T) => void,
@@ -285,7 +286,7 @@ export function ComposerMainModelPicker({
       }, () => !cancelled && revision === loginListRevision.current);
     };
     let unsubscribe: (() => void) | undefined;
-    if (purpose === "main" && includeLogin) {
+    if (mainModel && includeLogin) {
       unsubscribe = eco.onOpenAIAccountsChanged(reloadLoginAccounts);
       reloadLoginAccounts();
     }
@@ -309,7 +310,7 @@ export function ComposerMainModelPicker({
     });
 
     return () => { cancelled = true; unsubscribe?.(); };
-  }, [open, purpose, includeLogin, includeOAuth, managedCatalog]);
+  }, [open, purpose, mainModel, includeLogin, includeOAuth, managedCatalog]);
 
   const refreshLoginModels = async () => {
     const eco = window.eco;
@@ -359,7 +360,7 @@ export function ComposerMainModelPicker({
   const ultrafastForAccount = ultrafast?.accountId === accountId ? ultrafast : undefined;
   const loginAccountIds = loginAccounts.map((account) => account.id).join("\0");
   useEffect(() => {
-    if (!open || !includeLogin || purpose !== "main" || source !== "login" || !loginAccountIds || !window.eco) return;
+    if (!open || !includeLogin || !mainModel || source !== "login" || !loginAccountIds || !window.eco) return;
     let cancelled = false;
     const eco = window.eco;
     for (const id of loginAccountIds.split("\0")) {
@@ -372,7 +373,7 @@ export function ComposerMainModelPicker({
       });
     }
     return () => { cancelled = true; };
-  }, [open, source, loginAccountIds, purpose, includeLogin]);
+  }, [open, source, loginAccountIds, mainModel, includeLogin]);
 
   useEffect(() => {
     if (managedCatalog || !open || source === "login" || source === "oauth" || !source || !window.eco) return;
@@ -427,7 +428,8 @@ export function ComposerMainModelPicker({
     : activeChoice?.providerId === "eco-coding-chatgpt" ? "oauth" : activeChoice?.providerId;
   const activeModel = activeProviderId === source && (!accountSource || activeChoice?.accountId === accountId)
     ? availableModels.find((entry) => entry.id === activeChoice?.modelId &&
-      (!entry.candidateModelId || entry.candidateModelId === activeChoice?.candidateModelId))
+      // Assistant settings persist provider + model ID, without a candidate ID.
+      (purpose === "assistant" || !entry.candidateModelId || entry.candidateModelId === activeChoice?.candidateModelId))
     : undefined;
   const supportsUltrafast = Boolean(activeModel && ultrafastForAccount?.modelIds.includes(activeModel.id));
   const speedTier = activeChoice?.serviceTier ?? "default";
@@ -507,7 +509,7 @@ export function ComposerMainModelPicker({
       ...(entry.candidateModelId ? { candidateModelId: entry.candidateModelId } : {}),
       ...(accountSource ? { accountId } : {}),
       ...(initialEffort ? { thinkingEffort: initialEffort } : {}),
-      ...(source === "login" ? { serviceTier: activeChoice?.serviceTier === "ultrafast" && ultrafastForAccount?.modelIds.includes(entry.id)
+      ...(source === "login" && purpose !== "assistant" ? { serviceTier: activeChoice?.serviceTier === "ultrafast" && ultrafastForAccount?.modelIds.includes(entry.id)
         ? "ultrafast" : entry.supportsFast && activeChoice?.serviceTier === "fast" ? "fast" : "default" } : {}),
     };
     setActiveChoice(choice);
@@ -744,10 +746,7 @@ export function ComposerMainModelPicker({
                 {t("composer.mainPicker.loading")}</p>
                 : visibleModels.length ? <div className="composer-main-model-picker-model-grid">
                   {visibleModels.map((entry) => {
-                    const selected = activeChoice?.providerId === (source === "login" ? "openai"
-                      : source === "oauth" ? "eco-coding-chatgpt" : source) &&
-                      activeChoice.modelId === entry.id && (!accountSource || activeChoice.accountId === accountId) &&
-                      (!entry.candidateModelId || activeChoice.candidateModelId === entry.candidateModelId);
+                    const selected = entry === activeModel;
                     return <button key={entry.candidateModelId ?? entry.id} type="button"
                       className={selected ? "is-selected" : ""} aria-pressed={selected}
                       title={entry.name} disabled={readOnly || (source === "oauth" && !accounts.some((account) => account.id === accountId && account.available))} onClick={() => chooseModel(entry)}>
@@ -758,7 +757,7 @@ export function ComposerMainModelPicker({
           </div>
           {supportsThinking ? <div className="composer-main-model-picker-effort">
             <ComposerThinkingEffortControl key={`${source}:${accountId}:${activeModel?.candidateModelId ?? activeModel?.id ?? "none"}`}
-              fast={source === "login" && activeModel && activeChoice ? {
+              fast={purpose !== "assistant" && source === "login" && activeModel && activeChoice ? {
                 enabled: speedTier !== "default",
                 ultrafast: speedTier === "ultrafast",
                 disabled: readOnly || nextSpeed === speedTier,

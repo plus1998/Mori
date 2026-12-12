@@ -788,6 +788,35 @@
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 20px;
 }
+.mori-model-field {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  max-width: 480px;
+  font-size: 13px;
+  font-weight: 500;
+}
+.mori-model-field .composer-model-selector {
+  display: flex;
+}
+.mori-model-field .composer-model-trigger {
+  max-width: 100%;
+  color: var(--text-primary);
+  border-color: var(--border-subtle);
+}
+.mori-model-field .composer-model-picker-chevron {
+  display: block;
+}
+.mori-model-manual summary {
+  width: fit-content;
+  cursor: pointer;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.mori-model-manual .mori-settings-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+  margin-top: 12px;
+}
 .mori-settings .mori-workspace-note {
   display: flex;
   align-items: flex-start;

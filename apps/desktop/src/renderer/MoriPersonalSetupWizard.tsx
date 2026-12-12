@@ -47,7 +47,7 @@ import {
   type OperatorSetupStatus,
   type PersonalSetupStepId,
 } from "../shared/operator-setup-readiness";
-import { CustomCombobox } from "./components/CustomCombobox";
+import { AssistantModelField } from "./AssistantModelPicker";
 import {
   SettingsButton,
   SettingsInput,
@@ -705,9 +705,6 @@ export function MoriPersonalSetupWizard({
                     const selectedProvider = assistantSnapshot.customProviders.find(
                       (p) => p.id === asstForm.providerId,
                     );
-                    const modelChoices = isCustom
-                      ? (selectedProvider?.models ?? [])
-                      : assistantSnapshot.models;
                     const unavailableAccounts = asstForm.accountIds.filter(
                       (id) => !assistantSnapshot.accounts.some((acc) => acc.id === id),
                     );
@@ -808,23 +805,16 @@ export function MoriPersonalSetupWizard({
                           </label>
                         ) : null}
 
-                        <label className="mori-op-wizard-field">
-                          <span>助手模型</span>
-                          <CustomCombobox
-                            inputClassName="settings-ui-input"
-                            value={asstForm.model}
-                            onChange={(nextValue) => patchAsst("model", nextValue)}
-                            options={[
-                              ...modelChoices.map((item) => ({
-                                value: item.id,
-                                label: item.label || item.id,
-                              })),
-                              ...(!isCustom && !modelChoices.length
-                                ? [{ value: DEFAULT_MORI_ASSISTANT_SETTINGS.model }]
-                                : []),
-                            ]}
-                          />
-                        </label>
+                        <AssistantModelField
+                          settings={asstForm}
+                          snapshot={assistantSnapshot}
+                          disabled={busy}
+                          onPatch={(changes) => {
+                            asstDirtyRef.current = true;
+                            setAsstForm((curr) => (curr ? { ...curr, ...changes } : curr));
+                            clearFeedback();
+                          }}
+                        />
 
                         {!isCustom ? (
                           <div className="mori-op-wizard-field mori-op-wizard-field-full">

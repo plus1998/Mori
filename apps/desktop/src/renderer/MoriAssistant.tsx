@@ -79,7 +79,7 @@ import { ComposerAttachmentStrip } from "./ComposerAttachmentStrip";
 import { ComposerFloatingLoading } from "./ComposerFloatingLoading";
 import { ComposerFloatingSettings } from "./ComposerFloatingSettings";
 import { useComposerIconOnlyToolbar } from "./ComposerHoverTooltip";
-import { ComposerMainModelPicker } from "./ComposerMainModelPicker";
+import { AssistantModelField, AssistantModelPicker } from "./AssistantModelPicker";
 import { formatComposerModelName } from "./ComposerModelLabel";
 import { ComposerSkillsInput, type ComposerSkillsInputHandle } from "./ComposerSkillsInput";
 import { ComposerSurface } from "./ComposerSurface";
@@ -88,7 +88,7 @@ import {
   ConversationWorkspaceLayout,
   type ConversationWorkspaceLayoutOptions,
 } from "./ConversationWorkspaceLayout";
-import { CustomCombobox } from "./components/CustomCombobox";
+import { assistantModelPatch } from "./mori-assistant-model";
 import {
   SettingsButton,
   SettingsInput,
@@ -768,7 +768,6 @@ export function MoriAssistantSettingsPanel({
     (settings.enabled && missingProvider) ||
     !settings.model.trim() ||
     !settings.name.trim();
-  const modelChoices = custom ? (selectedProvider?.models ?? []) : snapshot.models;
   const locked = busy || running;
   const isFeishuTab = tab === "feishu";
   const isIndependentTab = INDEPENDENT_SETTINGS_TABS.has(tab);
@@ -1257,48 +1256,16 @@ export function MoriAssistantSettingsPanel({
                   className="mori-settings-section"
                   title={<>{t("moriUi.moriAssistant.preferences")}</>}
                 >
-                  <div className="mori-settings-grid">
-                    <label>
-                      {t("moriUi.moriAssistant.model")}
-                      <CustomCombobox
-                        inputClassName="settings-ui-input"
-                        value={settings.model}
-                        aria-invalid={!settings.model.trim()}
-                        onChange={(nextValue) => patch("model", nextValue)}
-                        options={[
-                          ...modelChoices.map((item) => ({
-                            value: item.id,
-                            label: item.label || item.id,
-                          })),
-                          ...(!custom && !modelChoices.length
-                            ? [{ value: DEFAULT_MORI_ASSISTANT_SETTINGS.model }]
-                            : []),
-                        ]}
-                      />
-                      <small>
-                        {custom ? "可选择或填写服务商支持的模型 ID" : "可选择或填写账号支持的模型"}
-                      </small>
-                    </label>
-                    <label>
-                      {t("moriUi.moriAssistant.reasoning")}
-                      <SettingsSelect
-                        value={settings.reasoningEffort}
-                        onChange={(event) =>
-                          patch(
-                            "reasoningEffort",
-                            event.target.value as MoriAssistantSettings["reasoningEffort"],
-                          )
-                        }
-                      >
-                        <option value="off">{t("settings.models.effort.off")}</option>
-                        <option value="low">{t("moriUi.moriAssistant.reasoningLow")}</option>
-                        <option value="medium">{t("moriUi.moriAssistant.reasoningMedium")}</option>
-                        <option value="high">{t("moriUi.moriAssistant.reasoningHigh")}</option>
-                        <option value="xhigh">{t("settings.models.effort.xhigh")}</option>
-                        <option value="max">{t("settings.models.effort.max")}</option>
-                      </SettingsSelect>
-                    </label>
-                  </div>
+                  <AssistantModelField
+                    settings={settings}
+                    snapshot={snapshot}
+                    disabled={locked}
+                    onPatch={(changes) => {
+                      setSettings((current) => (current ? { ...current, ...changes } : current));
+                      setSaved(false);
+                      setError("");
+                    }}
+                  />
                   <p className="mori-workspace-note">
                     <FolderOpen size={14} />
                     <span title={snapshot.workspacePath}>{snapshot.workspacePath}</span>
@@ -2707,18 +2674,6 @@ export function MoriAssistantPanel({
   const activeAccountName = activeAccountId
     ? snapshot?.accounts.find((account) => account.id === activeAccountId)?.name
     : undefined;
-  const model = settings
-    ? {
-        providerId: settings.modelSource === "chatgpt" ? "openai" : settings.providerId,
-        modelId: settings.model,
-        ...(activeAccountId ? { accountId: activeAccountId } : {}),
-        thinkingEffort: settings.reasoningEffort,
-      }
-    : undefined;
-  const allowedCustomProviderIds = useMemo(
-    () => new Set(snapshot?.customProviders.map((provider) => provider.id) ?? []),
-    [snapshot?.customProviders],
-  );
   const conversationFeedContent = (
     <div className="activity-feed">
       <div className="activity-messages-shell">
@@ -2908,30 +2863,14 @@ export function MoriAssistantPanel({
   /* The floating window is only 360-430px wide: the model picker moves into the
    * same above-input popover the maximized task panel uses, keeping the draft wide. */
   const mainModelPicker = (
-    <ComposerMainModelPicker
+    <AssistantModelPicker
       anchorRef={composer}
-      compactLabel
-      includeOAuth={false}
-      allowedCustomProviderIds={allowedCustomProviderIds}
-      coreKind="codex"
-      panelZIndex={floating ? 10001 : undefined}
-      showTooltip={!floating}
-      model={model}
+      settings={settings}
+      providers={snapshot?.customProviders}
+      accountId={activeAccountId}
+      floating={floating}
       disabled={busy || configSaving || !settings?.enabled}
-      onSelect={(choice) => {
-        const currentAccountIds = configRef.current?.accountIds ?? [];
-        const nextAccountIds =
-          choice.providerId === "openai" && choice.accountId
-            ? [choice.accountId, ...currentAccountIds.filter((id) => id !== choice.accountId)]
-            : currentAccountIds;
-        return updateConfig({
-          model: choice.modelId,
-          modelSource: choice.providerId === "openai" ? "chatgpt" : "custom",
-          providerId: choice.providerId === "openai" ? "" : choice.providerId,
-          ...(choice.providerId === "openai" && choice.accountId ? { accountIds: nextAccountIds } : {}),
-          ...(choice.thinkingEffort ? { reasoningEffort: choice.thinkingEffort } : {}),
-        });
-      }}
+      onSelect={(choice) => updateConfig(assistantModelPatch(choice, configRef.current?.accountIds ?? []))}
     />
   );
   const hasComposerContent = Boolean(draft.trim() || attachments.length);

@@ -2,6 +2,8 @@ import { codexQuotaPeriod, codexQuotaResetAt } from "../src/renderer/codex-quota
 import { expect, test } from "bun:test";
 import { associateOAuthModelEfforts, buildMainModelProviderOptions, modelPickerAccountMode, resolvePickerThinkingEffort,
   shouldAutoFetchCodexCatalog, thinkingEffortsForModel } from "../src/renderer/ComposerMainModelPicker";
+import { assistantModelPatch, assistantModelRef } from "../src/renderer/mori-assistant-model";
+import { DEFAULT_MORI_ASSISTANT_SETTINGS } from "../src/shared/mori-assistant";
 import type { CandidateModelView, CommitModelOptionView } from "../src/shared/ipc";
 
 test("Login subagents inherit the process account while OAuth roles select their own account", () => {
@@ -14,6 +16,32 @@ test("Login subagents inherit the process account while OAuth roles select their
   for (const purpose of ["auxiliary", "vision", "approval"] as const) {
     expect(modelPickerAccountMode("login", purpose)).toBe("none");
   }
+});
+
+test("assistant uses the Login catalog and only allowed custom providers", () => {
+  expect(modelPickerAccountMode("login", "assistant")).toBe("select");
+  const candidates = ["enabled", "excluded"].map((providerId) => ({
+    providerId, providerName: providerId, candidateModelId: providerId, modelId: "custom", modelLabel: "Custom",
+  })) as CommitModelOptionView[];
+  const catalog = ["model-a", "model-b"].map((modelId) => ({ modelId, displayName: modelId }));
+  const providers = buildMainModelProviderOptions(candidates, catalog, true, false, new Set(["enabled"]));
+  expect(providers.map((provider) => provider.id)).toEqual(["enabled", "login"]);
+  expect(providers[1]?.models.map((model) => model.id)).toEqual(["model-a", "model-b"]);
+  expect(buildMainModelProviderOptions([], [], true, false)[0]?.models).toEqual([]);
+});
+
+test("assistant model changes keep rotation order and do not leak Login account into custom models", () => {
+  const accountIds = ["one", "two", "three"];
+  const login = { providerId: "openai", accountId: "two", modelId: "model-b", thinkingEffort: "medium" } as const;
+  const settings = { ...DEFAULT_MORI_ASSISTANT_SETTINGS, accountIds, ...assistantModelPatch(login, accountIds) };
+  expect(settings.accountIds).toEqual(["two", "one", "three"]);
+  expect(accountIds).toEqual(["one", "two", "three"]);
+  expect(assistantModelRef(settings, settings.accountIds[0])).toEqual(login);
+  const custom = { providerId: "local", modelId: "custom" };
+  const next = { ...settings, ...assistantModelPatch(custom, settings.accountIds) };
+  expect(next.modelSource).toBe("custom");
+  expect(next.accountIds).toEqual(settings.accountIds);
+  expect(assistantModelRef(next, next.accountIds[0])).toEqual({ ...custom, thinkingEffort: "medium" });
 });
 
 test("groups candidate models by provider while preserving each model identity", () => {
