@@ -1,4 +1,4 @@
-import { BookOpen, Brain, FolderGit2, MessageSquare, Users } from "lucide-react";
+import { BookOpen, Brain, Crown, FolderGit2, MessageSquare, Users } from "lucide-react";
 import type { ReactNode } from "react";
 import {
   formatImGateOutcomeLabel,
@@ -56,6 +56,7 @@ export function FeishuInboundMessageCard({
           <MessageSquare size={12} aria-hidden />
         )}
         <span>{originParts.join(" · ")}</span>
+        {meta.senderIsOwner && <Crown size={13} color="var(--owner-accent, #c18b22)" aria-label="主人" />}
       </span>
 
       <div className="run-log-user-prompt-content feishu-inbound-content">

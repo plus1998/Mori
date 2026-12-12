@@ -590,6 +590,7 @@ export const MORI_OPERATOR_CHANNELS = {
   searchKnowledgeDocs: "mori-operator:search-knowledge-docs",
   writeKnowledgeFeishu: "mori-operator:write-knowledge-feishu",
   resolveDocWriteRequest: "mori-operator:resolve-doc-write-request",
+  setWorkRule: "mori-operator:set-work-rule",
   listWorkItems: "mori-operator:list-work-items",
   getWorkItem: "mori-operator:get-work-item",
   saveWorkItem: "mori-operator:save-work-item",
@@ -654,6 +655,7 @@ export const WORK_ITEM_LOG_EVENT_TYPES = [
 export type WorkItemLogEventType = (typeof WORK_ITEM_LOG_EVENT_TYPES)[number];
 
 export interface AssistantWorkItemRecord {
+  executions?: import("./work-automation").WorkExecution[];
   id: string;
   /** Human-friendly short code (e.g. "W-001") for concise conversation reference. */
   code: string;
@@ -1274,6 +1276,7 @@ export interface OperatorSnapshot {
   knowledgeDocs: KnowledgeDocRecord[];
   pendingDocWriteRequests?: DocWriteRequestRecord[];
   workItems?: AssistantWorkItemRecord[];
+  workRules?: import("./work-automation").WorkRules;
   members: PrincipalRecord[];
   projects: OperatorProjectView[];
   triageModelOptions: OperatorTriageModelOption[];

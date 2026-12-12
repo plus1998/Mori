@@ -17,6 +17,7 @@ import {
   User,
   X,
 } from "lucide-react";
+import { EXECUTION_LABELS } from "../shared/work-automation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   WORK_ITEM_FOLLOW_UP_POLICIES,
@@ -183,9 +184,13 @@ function presetFollowUpLocal(kind: "2h" | "tomorrow_morning" | "3d"): string {
 export function MoriOperatorWorkTrackerTab({
   assistantId,
   assistantKind,
+  initialId,
+  onSource,
   snapshot,
   onReload,
 }: {
+  initialId?: string;
+  onSource?: (id: string) => void;
   assistantId?: string | undefined;
   assistantKind?: "personal" | "work" | undefined;
   snapshot: OperatorSnapshot;
@@ -202,7 +207,7 @@ export function MoriOperatorWorkTrackerTab({
 
   const [view, setView] = useState<ViewFilter>("open");
   const [searchQuery, setSearchQuery] = useState("");
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(initialId || null);
   const [detail, setDetail] = useState<AssistantWorkItemDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
 
@@ -1168,6 +1173,18 @@ export function MoriOperatorWorkTrackerTab({
             ) : detail ? (
               <>
                 <div style={{ fontSize: 13.5, fontWeight: 600 }}>{detail.item.title}</div>
+                {detail.item.executions?.map(run => (
+                  <div key={run.key} style={{ fontSize: 12, overflowWrap: "anywhere" }}>
+                    <div>{run.dispatchJobId ? "飞书派发" : "项目 Agent"} · {EXECUTION_LABELS[run.status]} · {run.branch || run.projectPath}</div>
+                    {run.worktreePath && <div>{run.worktreePath}</div>}
+                    {run.threadId && <SettingsButton type="button" variant="ghost"
+                      onClick={() => void desktopApi().moriAssistantOpenTask(run.threadId!).catch(err => setError(String(err)))}>
+                      打开工作会话
+                    </SettingsButton>}
+                    {run.sourceThreadId && onSource && <SettingsButton type="button" variant="ghost"
+                      onClick={() => onSource(run.sourceThreadId!)}>来源对话</SettingsButton>}
+                  </div>
+                ))}
                 {detail.parent ? (
                   <div style={{ fontSize: 12, opacity: 0.8 }}>
                     所属大目标：<strong>{detail.parent.code}</strong> {detail.parent.title}

@@ -464,18 +464,6 @@
   gap: 8px;
   flex-wrap: wrap;
 }
-.mori-identity-create-bar {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 10px 0;
-  border-bottom: 1px solid var(--border-subtle);
-  flex-wrap: wrap;
-}
-.mori-identity-create-bar > .settings-ui-input {
-  flex: 1 1 220px;
-}
 .mori-identity-empty {
   flex: 1;
   display: flex;
@@ -3708,3 +3696,74 @@
   line-height: 1.55;
   color: var(--text-muted);
 }
+
+.mori-work-home {
+  width: min(100%, 920px);
+  margin-inline: auto;
+  padding: 16px clamp(12px, 4%, 40px) 48px;
+  box-sizing: border-box;
+  overflow: auto;
+  min-height: 0;
+  flex: 1;
+  font-size: 13px;
+}
+.mori-work-home > header, .mori-work-home > section > h3,
+.mori-work-home > header button, .mori-work-home .work-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.mori-work-home > header { flex-wrap: wrap; }
+.mori-work-home h2 { margin: 0 auto 0 0; font-size: 18px; }
+.mori-work-home > section {
+  margin-top: 14px;
+  padding: 14px 16px;
+  border: 1px solid var(--mori-border);
+  border-radius: 12px;
+}
+.mori-work-home > section > h3 { margin: 0; font-size: 14px; }
+.mori-work-home > section:first-of-type > h3 > svg { color: var(--text-secondary); }
+.mori-work-home :is(small, p) { font-size: 12px; color: var(--text-muted); }
+.mori-work-home > section > p { margin: 10px 0 0; }
+.mori-work-home > p[role="alert"] { color: var(--danger); }
+.mori-work-home > header button, .mori-work-home > button,
+.mori-work-home .work-row, .mori-work-home .work-rules select {
+  border: 0;
+  border-radius: 7px;
+  padding: 7px 9px;
+  color: inherit;
+  background: var(--mori-soft);
+  cursor: pointer;
+}
+.mori-work-home .work-row {
+  text-align: left;
+  width: 100%;
+  margin-top: 5px;
+  background: transparent;
+  gap: 14px;
+  overflow-wrap: anywhere;
+}
+.mori-work-home .work-row:hover, .mori-work-home > header button:hover {
+  background: var(--surface-hover, var(--mori-soft));
+}
+.mori-work-home .work-row > svg { margin-left: auto; flex: none; }
+.mori-work-home .work-row span small { display: block; margin-top: 3px; }
+.mori-work-home .work-rules {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 245px), 1fr));
+  gap: 8px 24px;
+  margin-top: 12px;
+}
+.mori-work-home .work-rules label { display: flex; align-items: center; justify-content: space-between; }
+.mori-work-nav { display: flex; gap: 2px; -webkit-app-region: no-drag; }
+.mori-work-nav button {
+  border: 0;
+  background: transparent;
+  font-size: 12px;
+  color: var(--text-muted);
+  padding: 5px 9px;
+  border-radius: 7px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.mori-work-nav button:is(:hover, [aria-current="page"]) { background: var(--mori-soft); color: var(--text-primary); }

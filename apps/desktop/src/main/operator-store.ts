@@ -1,3 +1,4 @@
+import { EXECUTION_LABELS, WORK_ACTIONS, WORK_EVENTS, isWorkEvent, type WorkExecution, type WorkRules, type WorkAction } from "../shared/work-automation";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -456,6 +457,7 @@ export class OperatorStore {
   constructor(
     dbOrPath: string | DatabaseSync,
     private readonly secretCodec: OperatorSecretCodec,
+    private readonly trackDispatchWork = false,
   ) {
     if (typeof dbOrPath === "string") {
       if (dbOrPath !== ":memory:") {
@@ -875,6 +877,12 @@ export class OperatorStore {
         updated_at TEXT NOT NULL,
         completed_at TEXT
       );
+      CREATE TABLE IF NOT EXISTS assistant_executions (
+        execution_key TEXT PRIMARY KEY,
+        item_id TEXT REFERENCES assistant_work_items(id) ON DELETE SET NULL,
+        execution_json TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_executions_item ON assistant_executions(item_id);
       CREATE INDEX IF NOT EXISTS idx_work_items_status_due
         ON assistant_work_items(status, next_follow_up_at ASC, updated_at DESC);
       CREATE INDEX IF NOT EXISTS idx_work_items_parent
@@ -1965,6 +1973,46 @@ export class OperatorStore {
     return rows.map((row) => this.mapInboundRow(row));
   }
 
+  groupChatIds(channelId: string): string[] {
+    return this.db.prepare(`SELECT chat_id FROM im_inbound_events
+      WHERE channel_id=? AND chat_type='group' AND ingest_status!='ignored_chat_not_allowed'
+      UNION SELECT chat_id FROM im_outbound_messages WHERE channel_id=? AND chat_type='group' AND chat_id!=''`)
+      .all(channelId,channelId).map(row => String(row.chat_id));
+  }
+
+  // For the directory do one indexed seek per chat, not a scan of every message
+  // or a full snapshot of every assistant for every row in the list.
+  groupHistory(channelId: string, chatIds: string[], recent = false) {
+    const ids = JSON.stringify(chatIds);
+    const inbound = this.db.prepare(`
+      SELECT e.*, COALESCE(NULLIF(TRIM(i.raw_name), ''),
+        CASE WHEN p.role != 'owner' OR p.display_name != '主人' THEN NULLIF(TRIM(p.display_name), '') END
+      ) AS sender, p.role AS sender_role, b.status AS batch_status
+      FROM json_each(?) AS g JOIN im_inbound_events AS e ON e.rowid IN (
+        SELECT rowid FROM im_inbound_events
+        WHERE channel_id=? AND chat_id=g.value AND chat_type='group'
+          AND ingest_status!='ignored_chat_not_allowed'
+        ORDER BY received_at DESC, rowid DESC LIMIT ?
+      )
+      LEFT JOIN principal_identities i ON i.channel_id=e.channel_id AND i.platform_user_id=e.sender_platform_id
+      LEFT JOIN principals p ON p.id=COALESCE(i.principal_id,e.principal_id)
+      LEFT JOIN im_message_batches b ON b.id=e.batch_id
+    `).all(ids,channelId,recent ? 100 : 1) as unknown as (InboundEventRow & {
+      sender: string | null; sender_role: string | null; batch_status: MessageBatchRecord["status"] | null;
+    })[];
+    const outbound = this.db.prepare(`
+      SELECT o.* FROM json_each(?) AS g JOIN im_outbound_messages o ON o.rowid IN (
+        SELECT rowid FROM im_outbound_messages
+        WHERE channel_id=? AND chat_id=g.value AND chat_type='group'
+        ORDER BY created_at DESC, rowid DESC LIMIT ?
+      )
+    `).all(ids,channelId,recent ? 100 : 1) as unknown as OutboundMessageRow[];
+    return {
+      inbound: inbound.map(row => ({ ...this.mapInboundRow(row), sender: row.sender, isOwner: row.sender_role === "owner", batchStatus: row.batch_status })),
+      outbound: outbound.map(row => this.mapOutboundMessageRow(row)),
+    };
+  }
+
   listRecentInboundEventsForChat(
     channelId: string,
     chatId: string,
@@ -2252,7 +2300,99 @@ export class OperatorStore {
 
   // ---------- Dispatch Jobs ----------
 
+  workRules(): WorkRules {
+    const row = this.db.prepare("SELECT value_json FROM operator_meta WHERE key = 'work_rules'").get();
+    const saved = row ? JSON.parse(String(row.value_json)) : {};
+    return Object.fromEntries(Object.keys(WORK_EVENTS).map(event => [event, saved[event] ?? "review"])) as WorkRules;
+  }
+
+  setWorkRule(event: unknown, action: unknown): void {
+    if (typeof event !== "string" || !isWorkEvent(event) ||
+        typeof action !== "string" || !Object.hasOwn(WORK_ACTIONS, action)) {
+      throw new Error("无效的工作自动化规则。");
+    }
+    this.transaction(() => {
+      const rules = { ...this.workRules(), [event]: action };
+      this.db.prepare(`INSERT INTO operator_meta(key, value_json, updated_at) VALUES('work_rules', ?, ?)
+        ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`)
+        .run(JSON.stringify(rules), nowIso());
+    });
+  }
+
+  requireDispatchItem(id: string): AssistantWorkItemRecord {
+    const item = this.getWorkItem(id);
+    if (!item || item.kind !== "item" || WORK_ITEM_CLOSED_STATUSES.has(item.status)) {
+      throw new Error("请选择当前助理尚未关闭的跟进事项。");
+    }
+    return item;
+  }
+
+  // Enrol only on explicit dispatch. Later thread notifications (including replays
+  // after a restart) must never recreate deleted work or adopt unrelated threads.
+  syncExecution(update: WorkExecution, start?: { title: string; itemId?: string }) {
+    const row = this.db.prepare("SELECT item_id, execution_json FROM assistant_executions WHERE execution_key = ?")
+      .get(update.key);
+    if (row ? !row.item_id : !start) return;
+    const previous: WorkExecution | undefined = row ? JSON.parse(String(row.execution_json)) : undefined;
+    const execution = { ...previous, ...update };
+    const json = JSON.stringify(execution);
+    if (row?.execution_json === json) return;
+
+    return this.transaction(() => {
+      const item = row ? this.getWorkItem(String(row.item_id))!
+        : start!.itemId ? this.requireDispatchItem(start!.itemId)
+        : this.saveWorkItem({
+          title: start!.title.trim().slice(0, 200) || "Agent 工作任务",
+          status: "waiting_agent", visibilityScope: "owner_only",
+        });
+      this.db.prepare(`INSERT INTO assistant_executions(execution_key, item_id, execution_json)
+        VALUES (?, ?, ?) ON CONFLICT(execution_key) DO UPDATE SET execution_json = excluded.execution_json`)
+        .run(update.key, item.id, json);
+      const { status } = execution;
+      if (previous?.status === status) return this.getWorkItem(item.id);
+      const event = isWorkEvent(status) ? status : undefined;
+      const running = status === "queued" || status === "running" || status === "starting";
+      const rules = this.workRules();
+      const action: WorkAction | "wait" = event ? rules[event] : running ? "wait" : "log";
+      const protectedStatus = WORK_ITEM_CLOSED_STATUSES.has(item.status) ||
+        (previous && (item.status === "snoozed" || item.status === "waiting_others"));
+      // A sibling still executing must not clear an outstanding decision.
+      const keepDecision = item.status === "waiting_owner" && item.executions?.some(other =>
+        other.key !== execution.key && isWorkEvent(other.status) && rules[other.status] === "review");
+      const next = protectedStatus || keepDecision || action === "log" ? undefined
+        : action === "wait" ? "waiting_agent" : action === "review" ? "waiting_owner" : "active";
+      const label = EXECUTION_LABELS[status];
+      const outcome = next === "waiting_owner" && status === "completed" ? "等待验收"
+        : !next || action === "wait" ? "" : WORK_ACTIONS[action];
+      return this.appendWorkItemLog({
+        workItemId: item.id, actor: "agent", eventType: "status_change",
+        summary: [label, outcome].filter(Boolean).join(" · "),
+        sourceRef: { ...execution, action, applied: Boolean(next) },
+        ...(next ? { status: next, waitingOnPrincipalId: null, waitingOnLabel: "",
+          waitingOnType: next === "waiting_owner" ? "owner" : next === "waiting_agent" ? "agent" : "none" } : {}),
+      }).item;
+    });
+  }
+
   saveDispatchJob(job: DispatchJobRecord): DispatchJobRecord {
+    if (!this.trackDispatchWork) return this.writeDispatchJob(job);
+    return this.transaction(() => {
+      this.writeDispatchJob(job);
+      const reason = job.errorDiagnostics?.threadStatus;
+      const status = job.status === "waiting_owner" && (reason === "blocked" || reason === "awaiting_plan")
+        ? reason : job.status;
+      this.syncExecution({
+        key: "job:" + job.id, dispatchJobId: job.id, projectPath: job.projectPath, status,
+        ...(job.threadId ? { threadId: job.threadId } : {}),
+        ...(job.requestCardId ? { requestCardId: job.requestCardId } : {}),
+        ...(job.worktreePath ? { worktreePath: job.worktreePath } : {}),
+        ...(job.todoId ? { todoId: job.todoId } : {}),
+      }, { title: job.promptBrief.trim() || path.basename(job.projectPath) });
+      return job;
+    });
+  }
+
+  private writeDispatchJob(job: DispatchJobRecord): DispatchJobRecord {
     this.db
       .prepare(
         `INSERT INTO dispatch_jobs(
@@ -3560,8 +3700,7 @@ export class OperatorStore {
     const now = nowIso();
     const isUpdate = Boolean(input.id && input.id.trim());
 
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
+    return this.transaction(() => {
       let existing: AssistantWorkItemRecord | undefined;
       if (isUpdate) {
         existing = this.getWorkItem(input.id!);
@@ -3819,12 +3958,8 @@ export class OperatorStore {
       }
 
       this.syncWorkItemFts(targetId);
-      this.db.exec("COMMIT");
       return this.getWorkItem(targetId)!;
-    } catch (error) {
-      this.db.exec("ROLLBACK");
-      throw error;
-    }
+    });
   }
 
   appendWorkItemLog(input: OperatorAppendWorkItemLogInput): {
@@ -3848,8 +3983,7 @@ export class OperatorStore {
     }
 
     const now = nowIso();
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
+    return this.transaction(() => {
       const existing = this.getWorkItem(input.workItemId);
       if (!existing) {
         throw new Error(`未找到跟进事项：${input.workItemId}`);
@@ -3971,15 +4105,11 @@ export class OperatorStore {
       const logRow = this.db
         .prepare("SELECT * FROM assistant_work_item_logs WHERE id = ?")
         .get(logId) as unknown as WorkItemLogRow;
-      this.db.exec("COMMIT");
       return {
         item: this.getWorkItem(existing.id)!,
         log: this.mapWorkItemLogRow(logRow),
       };
-    } catch (error) {
-      this.db.exec("ROLLBACK");
-      throw error;
-    }
+    });
   }
 
   touchWorkItemFollowUpAt(idOrCode: string, timestampIso: string = nowIso()): AssistantWorkItemRecord | undefined {
@@ -4047,6 +4177,7 @@ export class OperatorStore {
     return {
       id: row.id,
       code: formatWorkItemCode(row.seq),
+      ...(row.executions !== "[]" ? { executions: JSON.parse(row.executions) as WorkExecution[] } : {}),
       seq: row.seq,
       kind: row.kind === "goal" ? "goal" : "item",
       ...(row.parent_id ? { parentId: row.parent_id } : {}),
@@ -4117,6 +4248,7 @@ const WORK_ITEM_CLOSED_STATUSES = new Set<WorkItemStatus>(["done", "cancelled"])
 const WORK_ITEM_SELECT_WITH_LOG_SUMMARY = `
   SELECT
     w.*,
+    (SELECT json_group_array(json(e.execution_json)) FROM assistant_executions e WHERE e.item_id = w.id) AS executions,
     (SELECT COUNT(*) FROM assistant_work_item_logs l WHERE l.work_item_id = w.id) AS log_count,
     (SELECT l.summary FROM assistant_work_item_logs l WHERE l.work_item_id = w.id ORDER BY l.created_at DESC, l.rowid DESC LIMIT 1) AS latest_log_summary,
     (SELECT l.created_at FROM assistant_work_item_logs l WHERE l.work_item_id = w.id ORDER BY l.created_at DESC, l.rowid DESC LIMIT 1) AS latest_log_at
@@ -4158,6 +4290,7 @@ function inferWaitingOnType(
 }
 
 interface WorkItemJoinedRow {
+  executions: string;
   id: string;
   seq: number;
   kind: string;

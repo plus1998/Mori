@@ -33,6 +33,7 @@ export interface AssistantProfileRecord {
 }
 
 export interface AssistantProfileSummary extends AssistantProfileRecord {
+  avatar?: import("./mori-avatar").MoriAvatarSettings | null;
   enabled: boolean;
   status: "idle" | "running" | "waiting" | "error";
   hasFeishuChannel: boolean;
@@ -42,6 +43,7 @@ export interface AssistantProfileSummary extends AssistantProfileRecord {
 }
 
 export interface CreateWorkAssistantInput {
+  avatar?: import("./mori-avatar").MoriAvatarSettings | null;
   name: string;
   roleTitle?: string;
   description?: string;
@@ -119,9 +121,40 @@ export function normalizeGroupPeerCollaborationSettings(
 export const MORI_ASSISTANTS_CHANNELS = {
   list: "mori-assistants:list",
   create: "mori-assistants:create",
+  groups: "mori-assistants:feishu-groups",
   updateMeta: "mori-assistants:update-meta",
   delete: "mori-assistants:delete",
   activeGet: "mori-assistants:active-get",
   activeSet: "mori-assistants:active-set",
   changed: "mori-assistants:changed",
 } as const;
+
+export const WORK_ASSISTANT_TEMPLATES: Record<
+  NonNullable<CreateWorkAssistantInput["templateId"]>,
+  { roleTitle: string; description: string; instructions: string }
+> = {
+  blank: {
+    roleTitle: "工作助理",
+    description: "",
+    instructions:
+      "使用中文，专业、清晰、简洁地协作。基于授权知识库、记忆和项目边界开展工作；涉及写代码或敏感操作严格遵守审批规范，只有工具执行成功后才能确认完成。",
+  },
+  developer: {
+    roleTitle: "研发伙伴",
+    description: "负责代码分析、故障排查、PR 审查与工程任务派发。",
+    instructions:
+      "你是团队的研发工作伙伴。回答技术问题时严谨准确，优先基于本助理的知识库、记忆和授权项目开展排查；改代码或执行工程任务优先派发项目 Agent，绝不编造未核实的代码细节。",
+  },
+  product: {
+    roleTitle: "产品与文档伙伴",
+    description: "负责需求澄清、PRD 整理、业务规则沉淀与文档维护。",
+    instructions:
+      "你是团队的产品与文档工作伙伴。擅长梳理需求背景、验收标准与业务规则，积极利用本助理知识库和记忆回答团队咨询，并协助将结论整理沉淀为清晰文档。",
+  },
+  ops: {
+    roleTitle: "运维与测试伙伴",
+    description: "负责故障定位、发布核对、测试回归与巡检追踪。",
+    instructions:
+      "你是团队的运维与测试工作伙伴。注重证据与复现步骤，遇到异常清晰报告根因与影响范围，严格遵守审批红线，不擅自执行未授权的生产变更。",
+  },
+};

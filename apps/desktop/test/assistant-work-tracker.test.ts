@@ -616,3 +616,91 @@ describe("Assistant Work Tracker (Store + MCP Tools + Proactive Follow-up)", () 
     }
   });
 });
+
+test("dispatch events preserve work tree, approval provenance and owner decisions across restarts", () => {
+  const dir = makeTempDir("mori-dispatch-work-");
+  const file = path.join(dir, "operator.sqlite");
+  let store = new OperatorStore(file, createTestSecretCodec(), true);
+  try {
+    const job: import("../src/shared/im-operator").DispatchJobRecord = {
+      id: "job-ab", requestCardId: "request-ab", principalId: "owner", approvedByPrincipalId: "owner",
+      originChannelId: "feishu:work", projectPath: "/tmp/example", mode: "execute", autoDeliverReply: false,
+      originAddress: { channelId: "feishu:work", platform: "feishu", chatId: "c", chatType: "group", threadKey: "t" },
+      status: "queued", promptBrief: "核查登录", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+    };
+    store.saveDispatchJob(job);
+    const running = { ...job, status: "running" as const, worktreePath: "/tmp/tree", threadId: "worker" };
+    store.saveDispatchJob(running);
+    store.setWorkRule("failed", "log");
+    expect(() => store.setWorkRule("__proto__", "log")).toThrow();
+    expect(() => store.setWorkRule("failed", "run")).toThrow();
+    store.close();
+    store = new OperatorStore(file, createTestSecretCodec(), true);
+    expect(store.workRules().failed).toBe("log");
+    store.saveDispatchJob(running);
+    store.saveDispatchJob({ ...running, status: "awaiting_reply_review" });
+    const item = store.listWorkItems()[0]!;
+    expect(item).toMatchObject({ status: "waiting_owner", logCount: 3, executions: [
+      { requestCardId: "request-ab", dispatchJobId: job.id, threadId: "worker", worktreePath: "/tmp/tree" },
+    ] });
+    store.saveWorkItem({ id: item.id, status: "done" });
+    store.saveDispatchJob({ ...running, status: "completed" });
+    expect(store.getWorkItem(item.id)?.status).toBe("done");
+    store.deleteWorkItem({ id: item.id });
+    store.saveDispatchJob({ ...running, status: "completed" });
+    expect(store.listWorkItems()).toEqual([]);
+  } finally {
+    store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("work home combines current and previous sessions without including another assistant's schedules", () => {
+  const store = new SchedulingStore(":memory:");
+  const now = new Date().toISOString();
+  try {
+    for (const threadId of ["first", "second", "other"]) {
+      const definition = store.insert({
+        id: "schedule-" + threadId, name: "定时提醒", kind: "assistant_action", prompt: "测试", threadId,
+        enabled: true, trigger: { type: "at", at: now }, nextRunAt: now, source: "user", maxLatenessSeconds: 60,
+        revision: 1, createdAt: now, updatedAt: now,
+      }, threadId);
+      store.saveOccurrence({
+        id: "occurrence-" + threadId, scheduleId: definition.id, definition, scheduledAt: now,
+        status: "completed", createdAt: now, updatedAt: now,
+      });
+    }
+    const home = store.assistantSnapshot(["first", "second"]);
+    expect(home.schedules.map(item => item.threadId).sort()).toEqual(["first", "second"]);
+    expect(home.occurrences.map(item => item.definition.threadId).sort()).toEqual(["first", "second"]);
+    expect(store.assistantSnapshot("second").schedules).toHaveLength(1);
+    expect(store.assistantSnapshot([])).toEqual({ schedules: [], occurrences: [] });
+  } finally {
+    store.close();
+  }
+});
+
+test("parallel runs preserve pending reviews and manual pauses; duplicate events cannot reopen a closed item", () => {
+  const store = new OperatorStore(":memory:", createTestSecretCodec(), true);
+  try {
+    const first = { key: "thread:a", projectPath: "/tmp/a", threadId: "a", status: "running" as const };
+    const second = { ...first, key: "thread:b", threadId: "b" };
+    expect(store.syncExecution(first)).toBeUndefined();
+    const item = store.syncExecution(first, { title: "回归测试" })!;
+    store.syncExecution(second, { title: "并行核对", itemId: item.id });
+    store.syncExecution({ ...first, status: "blocked" });
+    store.setWorkRule("completed", "active");
+    store.syncExecution({ ...second, status: "completed" });
+    expect(store.getWorkItem(item.id)?.status).toBe("waiting_owner");
+    store.saveWorkItem({ id: item.id, status: "snoozed" });
+    store.syncExecution({ ...first, status: "failed" });
+    expect(store.getWorkItem(item.id)?.status).toBe("snoozed");
+    store.saveWorkItem({ id: item.id, status: "done" });
+    store.syncExecution(first);
+    store.syncExecution(first);
+    expect(store.getWorkItem(item.id)?.status).toBe("done");
+    expect(store.getWorkItem(item.id)?.executions).toHaveLength(2);
+  } finally {
+    store.close();
+  }
+});

@@ -71,11 +71,14 @@ export class SchedulingStore {
   snapshot(): SchedulingSnapshot {
     return { schedules: this.list(), occurrences: this.occurrences(undefined, 200) };
   }
-  assistantSnapshot(threadId: string): SchedulingSnapshot {
-    const schedules = this.list().filter(item => item.kind === "assistant_action" && item.threadId === threadId);
+  assistantSnapshot(threadId: string | readonly string[]): SchedulingSnapshot {
+    const ids = new Set(typeof threadId === "string" ? [threadId] : threadId);
+    if (!ids.size) return { schedules: [], occurrences: [] };
+    const schedules = this.list().filter(item => item.kind === "assistant_action" && item.threadId && ids.has(item.threadId));
     const occurrences = (this.db.prepare(`SELECT data FROM schedule_occurrences
-      WHERE json_extract(data, '$.definition.kind')='assistant_action' AND json_extract(data, '$.definition.threadId')=?
-      ORDER BY scheduled_at DESC LIMIT 200`).all(threadId) as JsonRow[]).map(row => JSON.parse(row.data) as ScheduleOccurrence);
+      WHERE json_extract(data, '$.definition.kind')='assistant_action'
+        AND json_extract(data, '$.definition.threadId') IN (SELECT value FROM json_each(?))
+      ORDER BY scheduled_at DESC LIMIT 200`).all(JSON.stringify([...ids])) as JsonRow[]).map(row => JSON.parse(row.data) as ScheduleOccurrence);
     return { schedules, occurrences: occurrences.map(item => {
       if (!item.assistant) return item;
       const { result: _result, ...receipt } = item.assistant;

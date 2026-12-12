@@ -82,6 +82,7 @@ export interface MoriAssistantImMessageMeta {
   inThread?: boolean;
   senderPlatformId?: string;
   senderDisplayName?: string;
+  senderIsOwner?: boolean;
   mentionedBot?: boolean;
   gateOutcome?: string;
   workScope?: string;

@@ -416,8 +416,10 @@ export function MoriOperatorMembersTab({
           const firstFeishuIdentity = member.identities.find((id) => id.platform === "feishu");
           const primaryIdentity = firstFeishuIdentity ?? member.identities[0];
           const memberTitle = hasMultipleOwnerIdentities
-            ? `主人（已绑定 ${member.identities.length} 个账号）`
-            : principalDisplayName(member, primaryIdentity?.platformUserId || member.id);
+            ? [...new Set(member.identities.map(identity => identity.rawName.trim() || identity.platformUserId))].join("、")
+            : isOwner && primaryIdentity
+              ? primaryIdentity.rawName.trim() || primaryIdentity.platformUserId
+              : principalDisplayName(member, primaryIdentity?.platformUserId || member.id);
           const memberIdGroups: OperatorIdGroup[] = [
             { id: member.id, heading: "成员", fields: [{ label: "成员 ID", value: member.id }] },
             ...member.identities.map((ident) => ({

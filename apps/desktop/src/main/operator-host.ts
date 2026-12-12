@@ -453,7 +453,7 @@ export class OperatorHost {
     this.deps = deps;
     const { searchConversationHistory } = deps;
     const dbPath = deps.dbPath ?? path.join(deps.dataDir, "mori-operator.sqlite");
-    this.store = new OperatorStore(dbPath, deps.secretCodec);
+    this.store = new OperatorStore(dbPath, deps.secretCodec, this.assistantKind === "work");
     this.memory = new OperatorMemoryService({
       store: this.store,
       listVisibleProjects: (principal) => {
@@ -495,6 +495,7 @@ export class OperatorHost {
       onOutboundAudit: (event) => {
         if (event.action === "recall") {
           this.store.markOutboundMessageRecalled(event.channelId, event.platformMessageId);
+          this.notifyChanged();
           return;
         }
         this.store.recordOutboundMessage({
@@ -506,6 +507,7 @@ export class OperatorHost {
           ...(event.msgType ? { msgType: event.msgType } : {}),
           ...(event.contentPreview ? { contentPreview: event.contentPreview } : {}),
         });
+        this.notifyChanged();
       },
     });
     this.coordinator = new OperatorInboundCoordinator({
@@ -942,6 +944,7 @@ export class OperatorHost {
       knowledgeDocs: this.store.listKnowledgeDocs(100),
       pendingDocWriteRequests: this.store.listDocWriteRequests("pending_owner", 30),
       workItems: this.store.listWorkItems({ limit: 200 }),
+      ...(this.assistantKind === "work" ? { workRules: this.store.workRules() } : {}),
       members: this.store.listPrincipals(),
       projects: this.listEnabledProjects(),
       triageModelOptions: this.deps.listTriageModelOptions?.() ?? [],
@@ -6221,6 +6224,7 @@ export class OperatorHost {
     this.handle(C.resolveDocWriteRequest, (input) =>
       this.resolveDocWriteRequest(input as OperatorResolveDocWriteRequestInput),
     );
+    this.handle(C.setWorkRule, (id, event, action) => this.setWorkRule(id, event, action));
     this.handle(C.listWorkItems, (input) =>
       this.listWorkItems(input as OperatorListWorkItemsInput | undefined),
     );
@@ -6255,6 +6259,12 @@ export class OperatorHost {
       void this.runDueWorkFollowUpSweep("scheduled_scan").catch((error) => this.deps.reportError?.(error));
     }, 15_000);
     this.workFollowUpWarmupTimer.unref?.();
+  }
+
+  setWorkRule(id: unknown, event: unknown, action: unknown): void {
+    if (this.assistantKind !== "work" || id !== this.assistantId) throw new Error("请选择对应的工作助理。");
+    this.store.setWorkRule(event, action);
+    this.notifyChanged();
   }
 
   listWorkItems(input?: OperatorListWorkItemsInput): AssistantWorkItemRecord[] {

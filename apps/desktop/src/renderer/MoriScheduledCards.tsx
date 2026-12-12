@@ -11,7 +11,9 @@ export function MoriScheduledCards({
   schedules,
   occurrences,
   onChanged,
+  onOpenSession,
 }: {
+  onOpenSession?: (id: string) => void;
   schedules: ScheduleDefinition[];
   occurrences: ScheduleOccurrence[];
   onChanged(): Promise<void>;
@@ -50,7 +52,7 @@ export function MoriScheduledCards({
       {error && <p role="alert">{error}</p>}
       {[...records.values()]
         .sort((a, b) => b.definition.createdAt.localeCompare(a.definition.createdAt))
-        .slice(0, 8)
+        .slice(0, onOpenSession ? records.size : 8)
         .map(({ definition, occurrence }) => {
           const live = schedules.some((item) => item.id === definition.id);
           const notification = occurrence?.assistant?.notification;
@@ -140,6 +142,11 @@ export function MoriScheduledCards({
                   >
                     <Trash2 strokeWidth={ICON_STROKE} aria-hidden size={ICON_SIZE.sm} />
                     {t("moriUi.moriScheduledCards.cancel")}
+                  </SettingsButton>
+                )}
+                {onOpenSession && definition.threadId && (
+                  <SettingsButton variant="ghost" type="button" onClick={() => onOpenSession(definition.threadId!)}>
+                    来源对话
                   </SettingsButton>
                 )}
                 {targetId && (

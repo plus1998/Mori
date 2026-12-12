@@ -588,9 +588,13 @@ export class FeishuIMAdapter implements IMChannelAdapter {
           ? { text: "", attachments: [] }
           : parseFeishuMessageContent(messageType, rawContent);
         let cleanedText = parsed.text;
+        let groupDisplayText = parsed.text;
         for (const m of mentions) {
           const key = typeof m.key === "string" ? m.key : "";
           const id = m.id as Record<string, unknown> | undefined;
+          if (key && typeof m.name === "string" && m.name.trim()) {
+            groupDisplayText = groupDisplayText.split(key).join(`@${m.name.trim()}`);
+          }
           if (key && this.botOpenId && id?.open_id === this.botOpenId) {
             cleanedText = cleanedText.split(key).join("").trim();
           }
@@ -638,6 +642,7 @@ export class FeishuIMAdapter implements IMChannelAdapter {
             messageType,
             inThread,
             senderType,
+            ...(chatType === "group" && groupDisplayText !== cleanedText ? { groupDisplayText } : {}),
             ...(threadId ? { threadId } : {}),
             ...(rootId ? { rootId } : {}),
             ...(parentId ? { parentId } : {}),

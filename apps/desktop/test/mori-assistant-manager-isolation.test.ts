@@ -1,3 +1,4 @@
+import { readFeishuRooms } from "../src/main/feishu-rooms";
 import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
@@ -108,7 +109,19 @@ function createTestManager(
         }) as never,
       executable: () => undefined,
       resolveSystemProxy: async () => ({ mode: "direct" }),
-      invoke: async () => ({}),
+      invoke: async (channel, args) => {
+        if (channel !== "thread:start") return {};
+        const input = args[0] as import("../src/shared/ipc").ThreadStartRequest;
+        const thread = {
+          id: "work-test", title: "测试构建", prompt: input.prompt, workspacePath: input.workspacePath,
+          coreKind: "codex" as const, status: "running" as const, message: "",
+          createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+          workLocation: { mode: input.developmentMode ?? "direct" },
+        };
+        conversations.saveThread(thread);
+        conversations.saveThreadWorkLocation(thread.id, thread.workLocation);
+        return { thread };
+      },
       defaultRuntimeConfig: () => ({}) as never,
       modelSettings: () => ({}),
       manageModels: async () => ({}),
@@ -435,6 +448,19 @@ describe("Phase 2 & 3: MoriAssistantManager Multi-Instance Physical Isolation & 
       expect(dev.operator.store.listRecentInboundEvents(5).find((e) => e.platformEventId === "ev_g_dev")?.ingestStatus).toBe("accepted");
       expect(pm.operator.store.listRecentInboundEvents(5).find((e) => e.platformEventId === "ev_g_dev_for_pm")?.ingestStatus).toBe("ignored_no_mention");
 
+      // The same account can be the owner of just one assistant in a shared group.
+      const channel = dev.operator.defaultFeishuChannelId;
+      dev.operator.store.bindIdentityToOwner(channel, "feishu", "ou_other_owner", { rawName: "林深" });
+      dev.operator.store.bindIdentityToOwner(channel, "feishu", "ou_colleague", { rawName: "陈晨" });
+      const ownerRoom = readFeishuRooms(dev, [pm, dev], "oc_shared_group");
+      expect(ownerRoom.posts[0]).toMatchObject({ sender: "陈晨", isOwner: true });
+      expect(ownerRoom.groups[0]).toMatchObject({ preview: "陈晨 · 查一下支付接口报错", previewOwner: true });
+      expect(readFeishuRooms(pm, [pm, dev], "oc_shared_group").posts[0]?.isOwner).toBeUndefined();
+      dev.operator.store.unbindIdentityFromOwner(channel, "ou_colleague");
+      const unbound = readFeishuRooms(dev, [dev, pm], "oc_shared_group");
+      expect(unbound.posts[0]?.sender).toBe("陈晨");
+      expect(unbound.posts[0]?.isOwner).toBeUndefined();
+
       // 3. Peer bot collaboration: dev bot @pm bot works up to maxHops=2, then 3rd hop circuit-breaks as rate_limited
       const sendPeerToPm = async (eventId: string, senderOpenId: string) => {
         await pmHandle.emitMessage({
@@ -466,6 +492,32 @@ describe("Phase 2 & 3: MoriAssistantManager Multi-Instance Physical Isolation & 
       expect(pmEvents.find((e) => e.platformEventId === "ev_peer_hop_2")?.ingestStatus).toBe("accepted");
       expect(pmEvents.find((e) => e.platformEventId === "ev_peer_hop_3")?.ingestStatus).toBe("rate_limited");
 
+      const room = () => readFeishuRooms(dev, [dev, pm, personal], "oc_shared_group");
+      expect(() => readFeishuRooms(personal, [dev, personal])).toThrow(/工作助理/);
+      dev.operator.store.recordOutboundMessage({
+        channelId: dev.operator.defaultFeishuChannelId, platformMessageId: "om_ev_peer_hop_1",
+        chatId: "oc_shared_group", chatType: "group", contentPreview: "请补充产品验收口径", replyToMessageId: "om_g_dev",
+      });
+      for (const [chatId,chatType] of [["oc_shared_group","direct"],["oc_forbidden","group"]] as const) {
+        pm.operator.store.recordOutboundMessage({
+          channelId: pm.operator.defaultFeishuChannelId, platformMessageId: "private-" + chatId,
+          chatId, chatType, contentPreview: "不可见消息",
+        });
+      }
+      const view = room();
+      expect(view.groups.map(g => g.chatId)).toEqual(["oc_shared_group"]);
+      expect(view.posts.filter(m => m.id === "om_g_dev")).toHaveLength(1);
+      expect(view.posts.find(m=>m.id==="om_g_dev")?.responses.map(r=>r.assistantId)).toEqual([dev.id]);
+      expect(view.posts.find(m=>m.id==="om_ev_peer_hop_1")).toMatchObject({
+        assistantId: dev.id, sent:true, replyTo:"om_g_dev", responses:[{assistantId:pm.id,hop:1}],
+      });
+      expect(view.posts.find(m=>m.id==="om_ev_peer_hop_2")?.text).toBe("请补充产品验收口径");
+      expect(view.posts.find(m=>m.id==="om_ev_peer_hop_3")?.responses).toEqual([]);
+      expect(JSON.stringify(view)).not.toContain("不可见消息");
+      expect(JSON.stringify(view)).not.toContain("om_p_group");
+      dev.operator.store.markOutboundMessageRecalled(dev.operator.defaultFeishuChannelId,"om_ev_peer_hop_1");
+      expect(room().posts.find(m=>m.id==="om_ev_peer_hop_1")?.text).toBe("消息已撤回");
+
       // Human message in the same thread resets the hop counter so collaboration can resume
       await pmHandle.emitMessage({
         channelId: pm.operator.defaultFeishuChannelId,
@@ -489,4 +541,62 @@ describe("Phase 2 & 3: MoriAssistantManager Multi-Instance Physical Isolation & 
       fs.rmSync(dataDir, { recursive: true, force: true });
     }
   });
+});
+
+test("work task dispatch binds to the selected item, obeys project scope and receives Agent events", async () => {
+  const dataDir = makeTempDir("mori-work-events-");
+  const { manager, conversations } = createTestManager(dataDir, new Map(), {});
+  try {
+    await manager.initialize();
+    const { id } = await manager.createWorkAssistant({ name: "构建助理", roleTitle: "研发" });
+    const { operator, service } = manager.requireInstance(id);
+    const item = operator.saveWorkItem({ title: "核实构建" });
+    const start = (workItemId: string) => service["callTool"]("mori_start_task", {
+      projectPath: "/tmp/proj-dev", prompt: "检查构建", workItemId,
+    }, "call-1", new AbortController().signal);
+    await expect(start(item.code)).rejects.toThrow(/未授权/);
+    operator.saveProjectProfile({ projectPath: "/tmp/proj-dev", displayName: "Dev", enabledForOperator: true });
+    await expect(start("W-999")).rejects.toThrow(/跟进事项/);
+    expect(conversations.getThread("work-test")).toBeFalsy();
+    const result = await start(item.code);
+    expect(result).toMatchObject({ workItemCode: item.code, threadId: "work-test" });
+    expect(operator.listWorkItems()).toHaveLength(1);
+    expect(operator.listWorkItems()[0]?.status).toBe("waiting_agent");
+    expect(conversations.getThread("work-test")?.workLocation?.mode).toBe("isolated");
+    expect(() => operator.setWorkRule("personal", "failed", "active")).toThrow();
+    operator.setWorkRule(id, "failed", "active");
+    service.store.state.settings.enabled = false;
+    conversations.updateThread("work-test", { status: "failed", message: "" });
+    await manager.onThreadChanged("work-test");
+    expect(operator.listWorkItems()[0]?.status).toBe("active");
+    conversations.updateThread("work-test", { status: "completed", message: "" });
+    await manager.onThreadChanged("work-test");
+    await manager.onThreadChanged("work-test");
+    expect(operator.listWorkItems()[0]).toMatchObject({ status: "waiting_owner", logCount: 3,
+      executions: [{ threadId: "work-test", status: "completed" }] });
+    expect(manager.requireInstance("personal").operator.listWorkItems()).toHaveLength(0);
+  } finally {
+    await manager.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("custom work assistant keeps its nickname, avatar, independent role and instructions", async () => {
+  const dataDir = makeTempDir("mori-work-identity-");
+  const { manager } = createTestManager(dataDir, new Map(), {});
+  try {
+    await manager.initialize();
+    const avatar = { petKey: "builtin:mori", animation: "idle" as const, frame: 0, zoom: 1.3 };
+    const input = { name:"林舟", roleTitle:"客户成功经理", description:"负责客户回访", instructions:"先确认影响范围", avatar };
+    const created = await manager.createWorkAssistant(input);
+    expect(created.avatar).toEqual(avatar);
+    expect(manager.requireInstance(created.id).service.settings).toMatchObject({
+      name: input.name, roleTitle: input.roleTitle, roleDescription: input.description, instructions: input.instructions, avatar,
+    });
+    await expect(manager.createWorkAssistant({...input,avatar:{...avatar,zoom:100}})).rejects.toThrow(/头像/);
+    expect(manager.listSummaries().filter(a=>a.name==="林舟")).toHaveLength(1);
+  } finally {
+    await manager.close();
+    fs.rmSync(dataDir,{recursive:true,force:true});
+  }
 });

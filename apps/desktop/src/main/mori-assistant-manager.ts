@@ -1,3 +1,6 @@
+import { readFeishuRooms } from "./feishu-rooms";
+import { parseAssistantSettings } from "./mori-assistant-store";
+import { WORK_ASSISTANT_TEMPLATES } from "../shared/mori-assistants";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import type {
@@ -86,36 +89,6 @@ interface PeerHopState {
   hopCount: number;
   lastWakeAtMs: number;
 }
-
-const WORK_ASSISTANT_TEMPLATES: Record<
-  NonNullable<CreateWorkAssistantInput["templateId"]>,
-  { roleTitle: string; description: string; instructions: string }
-> = {
-  blank: {
-    roleTitle: "工作助理",
-    description: "",
-    instructions:
-      "使用中文，专业、清晰、简洁地协作。基于授权知识库、记忆和项目边界开展工作；涉及写代码或敏感操作严格遵守审批规范，只有工具执行成功后才能确认完成。",
-  },
-  developer: {
-    roleTitle: "研发伙伴",
-    description: "负责代码分析、故障排查、PR 审查与工程任务派发。",
-    instructions:
-      "你是团队的研发工作伙伴。回答技术问题时严谨准确，优先基于本助理的知识库、记忆和授权项目开展排查；改代码或执行工程任务优先派发项目 Agent，绝不编造未核实的代码细节。",
-  },
-  product: {
-    roleTitle: "产品与文档伙伴",
-    description: "负责需求澄清、PRD 整理、业务规则沉淀与文档维护。",
-    instructions:
-      "你是团队的产品与文档工作伙伴。擅长梳理需求背景、验收标准与业务规则，积极利用本助理知识库和记忆回答团队咨询，并协助将结论整理沉淀为清晰文档。",
-  },
-  ops: {
-    roleTitle: "运维与测试伙伴",
-    description: "负责故障定位、发布核对、测试回归与巡检追踪。",
-    instructions:
-      "你是团队的运维与测试工作伙伴。注重证据与复现步骤，遇到异常清晰报告根因与影响范围，严格遵守审批红线，不擅自执行未授权的生产变更。",
-  },
-};
 
 export interface MoriAssistantManagerDeps {
   dataDir: string;
@@ -381,6 +354,9 @@ export class MoriAssistantManager {
         if (!service.settings.enabled) {
           throw new Error(`助理「${service.settings.name}」尚未启用，请先在桌面端启用该助理。`);
         }
+        const senderDisplayName = principal.identities.find(identity =>
+          identity.channelId === message.channelId && identity.platformUserId === message.senderPlatformId
+        )?.rawName.trim() || (principal.displayName !== "主人" ? principal.displayName.trim() : "") || message.senderPlatformId;
         const commandId = `op-owner-${profile.id}-${batch.id}`;
         const targetProjectPath = triageRun.decision?.targetProjectPath ?? "none";
         const targetProjectName =
@@ -401,7 +377,7 @@ export class MoriAssistantManager {
           inThread: Boolean(message.address.inThread),
           platformMessageId: message.platformMessageId,
           senderPlatformId: message.senderPlatformId,
-          senderDisplayName: principal.displayName,
+          senderDisplayName,
           mentionedBot: message.mentionedBot,
           gateOutcome: triageRun.gateOutcome,
           workScope: triageRun.decision?.workScope ?? "unknown",
@@ -532,7 +508,8 @@ export class MoriAssistantManager {
           ...(message.platformMessageId ? { platformMessageId: message.platformMessageId } : {}),
           ...(message.address.inThread ? { inThread: true } : {}),
           ...(message.senderPlatformId ? { senderPlatformId: message.senderPlatformId } : {}),
-          ...(principal.displayName ? { senderDisplayName: principal.displayName } : {}),
+          senderDisplayName,
+          senderIsOwner: principal.role === "owner",
           mentionedBot: message.mentionedBot,
           gateOutcome: triageRun.gateOutcome,
           ...(triageRun.decision?.workScope ? { workScope: triageRun.decision.workScope } : {}),
@@ -544,7 +521,7 @@ export class MoriAssistantManager {
         const sessionTitle =
           message.address.chatType === "group"
             ? `飞书群 · ${chatName || message.address.chatId}`
-            : `飞书私聊 · ${principal.displayName || message.senderPlatformId}`;
+            : `飞书私聊 · ${senderDisplayName}`;
         const imPlatform =
           message.platform === "feishu" || message.platform === "wechat" ? message.platform : undefined;
         const targetThreadId = await service.resolveOrCreateImSession(chatKey, sessionTitle, imPlatform);
@@ -676,6 +653,18 @@ export class MoriAssistantManager {
     service.recallDynamicKnowledge = (query) => operator.recallDynamicKnowledgeForOwner(query);
     service.resolveTaskDispatchDefaults = (projectPath) => operator.resolveDispatchDefaultsForProject(projectPath);
 
+    if (profile.kind === "work") {
+      service.workTracking = {
+        validate: id => operator.store.requireDispatchItem(id).id,
+        isolate: project => operator.store.getProjectProfile(project)?.useWorktreeForIm ?? true,
+        sync: (execution, start) => {
+          const item = operator.store.syncExecution(execution, start);
+          if (item) operator.notifyChanged();
+          return item?.code;
+        },
+      };
+    }
+
     const managed: ManagedAssistantInstance = {
       id: profile.id,
       kind: profile.kind,
@@ -750,6 +739,7 @@ export class MoriAssistantManager {
         : 0;
       return {
         ...profile,
+        avatar: inst?.service.settings.avatar ?? null,
         enabled: inst?.service.settings.enabled ?? false,
         status: inst?.service.isRunning
           ? "running"
@@ -772,6 +762,7 @@ export class MoriAssistantManager {
     const description = input.description?.trim() ?? template.description;
     const instructions = input.instructions?.trim() || template.instructions;
 
+    const { avatar } = parseAssistantSettings({ avatar: input.avatar ?? null, instructions });
     const record = this.registry.createWorkAssistant({
       name: input.name,
       roleTitle,
@@ -783,7 +774,7 @@ export class MoriAssistantManager {
       roleDescription: record.description,
       instructions,
     });
-    const inst = await this.mountProfile(record, defaults);
+    const inst = await this.mountProfile(record, { ...defaults, avatar });
     await inst.service.store.save();
     // Auto-activate the new work assistant's operator engine so the user can configure Feishu/knowledge/memory immediately.
     await inst.operator.setActivation({ enabled: true, enabledPlatforms: ["feishu"] });
@@ -991,7 +982,9 @@ export class MoriAssistantManager {
         tasks.push(inst.service.taskChanged(threadId));
       }
     }
-    await Promise.allSettled(tasks);
+    for (const result of await Promise.allSettled(tasks)) {
+      if (result.status === "rejected") this.deps.reportError?.(result.reason);
+    }
   }
 
   async onDesktopTakeover(threadId: string, action: "message" | "cancel", text?: string): Promise<void> {
@@ -1088,6 +1081,10 @@ export class MoriAssistantManager {
     const promptImages = new PromptImageFileStore(this.deps.dataDir);
 
     // 1. Multi-assistant registry channels
+    this.handle(A.groups, (id, selected) => {
+      if (typeof id !== "string" || !id.trim()) throw new Error("缺少工作助理 ID。");
+      return readFeishuRooms(this.requireInstance(id), this.instances.values(), typeof selected === "string" ? selected : undefined);
+    });
     this.handle(A.list, () => this.listSummaries());
     this.handle(A.create, (input) => this.createWorkAssistant(input as CreateWorkAssistantInput));
     this.handle(A.updateMeta, (input) => this.updateAssistantMeta(input as UpdateAssistantProfileInput));
@@ -1376,6 +1373,9 @@ export class MoriAssistantManager {
     this.handle(O.resolveDocWriteRequest, (input: unknown, assistantId?: unknown) =>
       op(assistantId).resolveDocWriteRequest(input as OperatorResolveDocWriteRequestInput),
     );
+    this.handle(O.setWorkRule, (id: unknown, event: unknown, action: unknown) =>
+      op(id).setWorkRule(id, event, action),
+    );
     this.handle(O.listWorkItems, (input?: unknown, assistantId?: unknown) =>
       op(assistantId).listWorkItems(input as OperatorListWorkItemsInput | undefined),
     );
@@ -1437,6 +1437,8 @@ function buildWorkTrackerFollowUpPrompt(
       ...(parent ? [`- 所属大目标：${parent.code} ${parent.title}${parent.objective ? `（${parent.objective}）` : ""}`] : []),
       ...(item.objective ? [`- 目标/完成标准：${item.objective}`] : []),
       `- 当前状态：${item.status} | 优先级：${item.priority}`,
+      ...(item.executions ?? []).map(run =>
+        `- 关联 Agent：${run.threadId ?? "尚未创建会话"} · ${run.status}（执行完成后仍需核实完成标准）`),
       `- 等谁处理：${waitInfo}`,
       `- 下一步：${item.nextAction || "（未填写）"}`,
       `- 主动跟进策略：${item.followUpPolicy} | 催办计数：${item.nudgeCount}/${item.maxNudges}`,

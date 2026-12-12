@@ -7,6 +7,18 @@ import {
 import { FeishuInboundMessageCard } from "../src/renderer/FeishuInboundMessageCard";
 
 describe("Feishu inbound message display & UI card", () => {
+  test("keeps the Feishu name and marks the owner separately", () => {
+    const render = (senderIsOwner: boolean) => renderToStaticMarkup(
+      <FeishuInboundMessageCard
+        display={{ meta: { platform: "feishu", chatType: "group", senderDisplayName: "林深", senderIsOwner }, body: "你好" }}
+        renderBody={body => body}
+      />,
+    );
+    expect(render(true)).toContain("林深");
+    expect(render(true)).toContain('aria-label="主人"');
+    expect(render(false)).not.toContain('aria-label="主人"');
+  });
+
   test("parses legacy persisted Feishu prompt without exposing raw JSON or internal instructions", () => {
     const legacyPrompt = [
       "[来自 IM 机器人的主人消息]",

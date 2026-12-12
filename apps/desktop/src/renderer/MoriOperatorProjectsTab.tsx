@@ -608,7 +608,7 @@ export function MoriOperatorProjectsTab({
                       fontSize: 12,
                     }}
                   >
-                    <span>IM 写任务自动开启 Git Worktree 隔离（保留工作 Agent 全权限）</span>
+                    <span>工作助理新派发的 Agent 与 IM 写任务开启 Git Worktree 隔离（保留工作 Agent 全权限）</span>
                     <Switch
                       checked={projectDraft.useWorktreeForIm}
                       onCheckedChange={(checked) =>

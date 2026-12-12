@@ -421,6 +421,9 @@ const api = {
     ipcRenderer.on(IPC_CHANNELS.keyboardShortcutsChanged, listener);
     return () => ipcRenderer.off(IPC_CHANNELS.keyboardShortcutsChanged, listener);
   },
+  moriFeishuRooms(id: string, selected?: string): Promise<import("../shared/feishu-rooms").FeishuRoomView> {
+    return ipcRenderer.invoke(MORI_ASSISTANTS.groups, id, selected);
+  },
   moriAssistantsList(): Promise<AssistantProfileSummary[]> { return ipcRenderer.invoke(MORI_ASSISTANTS.list); },
   moriAssistantsCreate(input: CreateWorkAssistantInput): Promise<AssistantProfileSummary> { return ipcRenderer.invoke(MORI_ASSISTANTS.create, input); },
   moriAssistantsUpdateMeta(input: UpdateAssistantProfileInput): Promise<AssistantProfileSummary> { return ipcRenderer.invoke(MORI_ASSISTANTS.updateMeta, input); },
@@ -497,6 +500,9 @@ const api = {
   moriOperatorSearchKnowledgeDocs(input: OperatorSearchKnowledgeInput, assistantId?: string): Promise<KnowledgeDocRecord[]> { return ipcRenderer.invoke(MORI_OPERATOR.searchKnowledgeDocs, input, assistantId); },
   moriOperatorWriteKnowledgeFeishu(input: OperatorWriteKnowledgeFeishuInput, assistantId?: string): Promise<OperatorWriteKnowledgeFeishuResult> { return ipcRenderer.invoke(MORI_OPERATOR.writeKnowledgeFeishu, input, assistantId); },
   moriOperatorResolveDocWriteRequest(input: OperatorResolveDocWriteRequestInput, assistantId?: string): Promise<{ request: DocWriteRequestRecord; writeResult?: OperatorWriteKnowledgeFeishuResult }> { return ipcRenderer.invoke(MORI_OPERATOR.resolveDocWriteRequest, input, assistantId); },
+  moriOperatorSetWorkRule(assistantId: string, event: import("../shared/work-automation").WorkEvent, action: import("../shared/work-automation").WorkAction): Promise<void> {
+    return ipcRenderer.invoke(MORI_OPERATOR.setWorkRule, assistantId, event, action);
+  },
   moriOperatorListWorkItems(input?: OperatorListWorkItemsInput, assistantId?: string): Promise<AssistantWorkItemRecord[]> { return ipcRenderer.invoke(MORI_OPERATOR.listWorkItems, input, assistantId); },
   moriOperatorGetWorkItem(id: string, assistantId?: string): Promise<AssistantWorkItemDetail> { return ipcRenderer.invoke(MORI_OPERATOR.getWorkItem, id, assistantId); },
   moriOperatorSaveWorkItem(input: OperatorSaveWorkItemInput, assistantId?: string): Promise<AssistantWorkItemRecord> { return ipcRenderer.invoke(MORI_OPERATOR.saveWorkItem, input, assistantId); },

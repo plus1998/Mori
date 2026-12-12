@@ -201,9 +201,10 @@ export const MORI_ASSISTANT_TOOLS: AssistantTool[] = [
   ),
   tool(
     "mori_start_task",
-    "新建 Agent 工作会话并提交任务，返回 threadId 和当前状态。普通任务须提供 projectPath 和 prompt；执行待办时提供 todoId，使用原项目。未显式指定 coreKind / providerId / modelId / accountId / bashReviewMode 时，自动继承该项目或全局的派发预设（含默认 Harness、服务商、模型、账号与「完全访问」权限 allow_all）。Codex ChatGPT Login 可传 accountId；ACP Antigravity/Cursor 可传 antigravityAccountId 或 cursorAccountId；权限模式可显式传 bashReviewMode（allow_all=完全访问 / auto / always）。任务需要图片时传 wechatImageMessageId；可按用户请求设置 notifyWechat。",
+    "新建 Agent 工作会话并提交任务，返回 threadId 和当前状态。工作助理派发时，若已有对应跟进事项，请传 workItemId（如 W-001），否则自动建立事项。Agent 完成后需核实验收标准才能关闭事项。普通任务须提供 projectPath 和 prompt；执行待办时提供 todoId，使用原项目。未显式指定 coreKind / providerId / modelId / accountId / bashReviewMode 时，自动继承该项目或全局的派发预设（含默认 Harness、服务商、模型、账号与「完全访问」权限 allow_all）。Codex ChatGPT Login 可传 accountId；ACP Antigravity/Cursor 可传 antigravityAccountId 或 cursorAccountId；权限模式可显式传 bashReviewMode（allow_all=完全访问 / auto / always）。任务需要图片时传 wechatImageMessageId；可按用户请求设置 notifyWechat。",
     {
       todoId: text,
+      workItemId: text,
       projectPath: text,
       prompt: text,
       wechatImageMessageId: text,
@@ -445,6 +446,11 @@ export class MoriAssistantService {
   /** Per-turn dynamic FTS5 recall injected into the user turn (static/dynamic split). */
   recallDynamicMemories?: (query: string) => Array<{ memoryId: string; layer: string; summary: string }>;
   /** Optional project/global work Agent dispatch defaults (Harness + Provider + Model + Account + bashReviewMode). */
+  workTracking?: {
+    validate(id: string): string;
+    isolate(projectPath: string): boolean;
+    sync(execution: import("../shared/work-automation").WorkExecution, start?: { title: string; itemId?: string }): string | undefined;
+  };
   resolveTaskDispatchDefaults?: (projectPath: string) => Partial<OperatorDispatchDefaults> | undefined;
 
   get isWaitingForInput(): boolean {
@@ -542,6 +548,12 @@ export class MoriAssistantService {
   async initialize(): Promise<void> {
     await this.store.load();
     await this.vault.load();
+    if (this.workTracking) {
+      for (const id of this.store.state.taskIds) {
+        const thread = this.deps.conversations.getThread(id);
+        if (thread) this.workTracking.sync(this.executionFor(thread));
+      }
+    }
     if (this.assistantKind === "personal") {
       await migrateMoriAssistantWorkspace(legacyMoriAssistantWorkspace(this.deps.dataDir), this.workspacePath);
     }
@@ -664,7 +676,9 @@ export class MoriAssistantService {
     const accounts = await accountService.listAccounts();
     const customProviders = this.deps.customProviders();
     const threads = this.deps.conversations.listThreads();
-    const scheduled = id ? this.deps.schedules.assistantSnapshot(id) : { schedules: [], occurrences: [] };
+    const scheduled = this.assistantKind === "work"
+      ? this.deps.schedules.assistantSnapshot(state.sessions.map(session => session.threadId))
+      : id ? this.deps.schedules.assistantSnapshot(id) : { schedules: [], occurrences: [] };
     const platformByThreadId = new Map<string, "feishu" | "wechat">();
     for (const [chatKey, mappedThreadId] of Object.entries(state.imSessionByKey ?? {})) {
       const inferred = inferImPlatformFromChatKey(chatKey);
@@ -2560,7 +2574,13 @@ export class MoriAssistantService {
       if (args.notifyWechat === true && !this.canNotifyWechat?.())
         throw new Error("请先连接微信，并从微信向 Mori 发一条消息后再设置微信通知。");
       const explicitCoreKind = str("coreKind");
+      if (this.workTracking && this.settings.projectScopeMode === "allowlist" &&
+          !this.projects().some(project => path.resolve(project) === projectPath)) {
+        throw new Error("目标项目未授权给当前工作助理。");
+      }
       const dispatchDefaults = this.resolveTaskDispatchDefaults?.(projectPath);
+      if (str("workItemId") && !this.workTracking) throw new Error("当前助理不支持派发到工作事项。");
+      const itemId = str("workItemId") ? this.workTracking!.validate(str("workItemId")) : undefined;
       const coreKind = explicitCoreKind || dispatchDefaults?.coreKind || "codex";
       if (!isCoreKind(coreKind)) throw new Error(`Unsupported Harness: ${coreKind}`);
       const sameHarnessAsDefault = !explicitCoreKind || explicitCoreKind === dispatchDefaults?.coreKind;
@@ -2627,6 +2647,7 @@ export class MoriAssistantService {
       const result = (await this.deps.invoke("thread:start", [
         {
           workspacePath: projectPath,
+          ...(this.workTracking ? { developmentMode: this.workTracking.isolate(projectPath) ? "isolated" : "direct" } : {}),
           prompt: todo?.prompt ?? str("prompt"),
           ...(attachments.length ? { attachments } : {}),
           coreKind,
@@ -2647,8 +2668,14 @@ export class MoriAssistantService {
       this.emit();
       const current = this.deps.conversations.getThread(result.thread.id) ?? result.thread;
       const currentError = currentThreadError(current);
+      const workItemCode = this.workTracking?.sync({
+        ...this.executionFor(current),
+        ...(this.activeThreadId ? { sourceThreadId: this.activeThreadId } : {}),
+        ...(todo ? { todoId: todo.todoId } : {}),
+      }, { title: current.title || todo?.prompt || str("prompt"), ...(itemId ? { itemId } : {}) });
       return {
         threadId: result.thread.id,
+        ...(workItemCode ? { workItemCode } : {}),
         title: result.thread.title,
         status: current.status,
         ...(savedAccountId ? { accountId: savedAccountId } : {}),
@@ -2917,11 +2944,20 @@ export class MoriAssistantService {
     }
   }
 
+  private executionFor(thread: ThreadSummary) {
+    const tree = thread.workLocation?.worktree;
+    return {
+      key: "thread:" + thread.id, threadId: thread.id, status: thread.status, projectPath: thread.workspacePath,
+      ...(tree ? { worktreePath: tree.worktreePath, branch: tree.branchName } : {}),
+    };
+  }
+
   async taskChanged(id: string): Promise<void> {
     const trackedByMori = this.store.state.taskIds.includes(id);
     const thread = this.deps.conversations.getThread(id);
     const followedInThread = thread?.wechatFollowEnabled === true;
     if (!trackedByMori && !followedInThread) return;
+    if (trackedByMori && thread) this.workTracking?.sync(this.executionFor(thread));
     this.emit();
     if (!followedInThread && this.deps.schedules.occurrences(["dispatching", "running", "waiting_user"]).some(record =>
       record.definition.kind === "assistant_action" && record.assistant?.agents?.some(agent => agent.threadId === id))) return;

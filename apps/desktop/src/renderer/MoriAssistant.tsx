@@ -1,3 +1,6 @@
+import { FeishuRooms } from "./FeishuRooms";
+import { NewWorkAssistant } from "./WorkIdentity";
+import { WorkPortrait } from "./WorkPortrait";
 import {
   Activity,
   ArrowDown,
@@ -60,7 +63,6 @@ import type { IMPlatform } from "../shared/im-channel";
 import type { OperatorSnapshot } from "../shared/im-operator";
 import {
   type AssistantProfileSummary,
-  type CreateWorkAssistantInput,
   PERSONAL_ASSISTANT_ID,
 } from "../shared/mori-assistants";
 import { evaluateOperatorSetupReadiness } from "../shared/operator-setup-readiness";
@@ -131,6 +133,7 @@ import { MoriOperatorWorkTrackerTab } from "./MoriOperatorWorkTrackerTab";
 import { MoriPersonalSetupWizard } from "./MoriPersonalSetupWizard";
 import { MoriPetSettings } from "./MoriPetSettings";
 import { MoriPetSprite } from "./MoriPetSprite";
+import { MoriWorkHome } from "./MoriWorkHome";
 import { MoriScheduledCards } from "./MoriScheduledCards";
 import { MoriSkillsSettings } from "./MoriSkillsSettings";
 import { MoriVaultSavePromptCard, MoriVaultSettings } from "./MoriVaultSettings";
@@ -306,6 +309,17 @@ function useOperatorSnapshot(assistantId: string) {
   return { operatorSnapshot: matched, operatorLoading: loading, operatorError: error, reloadOperator: reload };
 }
 
+function WorkHomePanel(props: Omit<React.ComponentProps<typeof MoriWorkHome>, "operator" | "reload">) {
+  const { operatorSnapshot, operatorError, reloadOperator } = useOperatorSnapshot(props.id);
+  return (
+    <>
+      {operatorError && <p role="alert">{operatorError} <button type="button" onClick={() => void reloadOperator()}>重试</button></p>}
+      {operatorSnapshot ? <MoriWorkHome {...props} operator={operatorSnapshot} reload={reloadOperator} />
+        : !operatorError && <p role="status">正在读取工作事项…</p>}
+    </>
+  );
+}
+
 function MoriAppearanceSettings({
   settings,
   onPatch,
@@ -453,12 +467,6 @@ export function MoriAssistantSettingsPanel({
       : undefined,
   );
   const [creatingWorkInSettings, setCreatingWorkInSettings] = useState(false);
-  const [newWorkNameInSettings, setNewWorkNameInSettings] = useState("");
-  const [newWorkTemplateInSettings, setNewWorkTemplateInSettings] = useState<
-    NonNullable<CreateWorkAssistantInput["templateId"]>
-  >("developer");
-  const [createWorkBusy, setCreateWorkBusy] = useState(false);
-
   useEffect(() => {
     if (!requestedAssistantId) return;
     setLocalAssistantId(requestedAssistantId);
@@ -521,37 +529,6 @@ export function MoriAssistantSettingsPanel({
     }
   };
 
-  const handleCreateWorkInSettings = async (event: React.FormEvent) => {
-    event.preventDefault();
-    const trimmed = newWorkNameInSettings.trim();
-    if (!trimmed || createWorkBusy) return;
-    setCreateWorkBusy(true);
-    setError("");
-    try {
-      const defaultRole =
-        newWorkTemplateInSettings === "developer"
-          ? "研发伙伴"
-          : newWorkTemplateInSettings === "product"
-            ? "产品文档伙伴"
-            : newWorkTemplateInSettings === "ops"
-              ? "运维测试伙伴"
-              : "工作助理";
-      const created = await desktopApi().moriAssistantsCreate({
-        name: trimmed,
-        roleTitle: defaultRole,
-        templateId: newWorkTemplateInSettings,
-      });
-      setNewWorkNameInSettings("");
-      setCreatingWorkInSettings(false);
-      await refreshRegistry();
-      switchToAssistant(created.id);
-      setWizardOpen(true);
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      setCreateWorkBusy(false);
-    }
-  };
   const { snapshot, error, setError, refresh } = useAssistant(false, effectiveAssistantId);
   const { operatorSnapshot, operatorLoading, operatorError, reloadOperator } =
     useOperatorSnapshot(effectiveAssistantId);
@@ -921,49 +898,15 @@ export function MoriAssistantSettingsPanel({
         ) : null}
       </div>
 
-      {!isPersonal && creatingWorkInSettings ? (
-        <form
-          className="mori-identity-create-bar"
-          onSubmit={(event) => void handleCreateWorkInSettings(event)}
-        >
-          <SettingsInput
-            placeholder="输入工作伙伴名称（如：研发助理、产品助理）"
-            value={newWorkNameInSettings}
-            maxLength={60}
-            onChange={(event) => setNewWorkNameInSettings(event.target.value)}
-            autoFocus
-          />
-          <SettingsSelect
-            value={newWorkTemplateInSettings}
-            onChange={(event) =>
-              setNewWorkTemplateInSettings(
-                event.target.value as NonNullable<CreateWorkAssistantInput["templateId"]>,
-              )
-            }
-            style={{ width: "auto", minWidth: 150 }}
-          >
-            <option value="developer">模板：研发伙伴</option>
-            <option value="product">模板：产品文档伙伴</option>
-            <option value="ops">模板：运维测试伙伴</option>
-            <option value="blank">模板：空白工作助理</option>
-          </SettingsSelect>
-          <SettingsButton
-            type="submit"
-            variant="primary"
-            disabled={createWorkBusy || !newWorkNameInSettings.trim()}
-          >
-            {createWorkBusy ? <LoaderCircle size={14} className="spinning" /> : null}
-            <span>创建</span>
-          </SettingsButton>
-          <SettingsButton
-            type="button"
-            variant="ghost"
-            onClick={() => setCreatingWorkInSettings(false)}
-          >
-            取消
-          </SettingsButton>
-        </form>
-      ) : null}
+      {!isPersonal && creatingWorkInSettings && (
+        <NewWorkAssistant onClose={() => setCreatingWorkInSettings(false)} onCreated={id => {
+          setCreatingWorkInSettings(false);
+          void refreshRegistry().then(() => {
+            switchToAssistant(id);
+            setWizardOpen(true);
+          });
+        }} />
+      )}
 
       {isWorkEmpty ? (
         <div className="mori-identity-empty">
@@ -1387,6 +1330,10 @@ export function MoriAssistantSettingsPanel({
                       </label>
                     </div>
                   ) : null}
+                  {!isPersonal && <details className="mori-personality">
+                    <summary>助理头像<ChevronDown size={14} /></summary>
+                    <MoriAvatarSettings workName={settings.name} value={settings.avatar} onChange={value => patch("avatar", value)} />
+                  </details>}
                   <details className="mori-personality" open={!isPersonal}>
                     <summary>
                       {t("moriUi.moriAssistant.nameAndInstructions")}
@@ -1928,10 +1875,6 @@ export function MoriAssistantPanel({
   );
   const isPersonalAssistant = activeAssistantId === PERSONAL_ASSISTANT_ID;
   const [creatingWorkOpen, setCreatingWorkOpen] = useState(false);
-  const [newWorkName, setNewWorkName] = useState("");
-  const [newWorkRole, setNewWorkRole] = useState("研发伙伴");
-  const [newWorkDesc, setNewWorkDesc] = useState("");
-  const [newWorkTemplate, setNewWorkTemplate] = useState<NonNullable<CreateWorkAssistantInput["templateId"]>>("developer");
   const [assistantActionBusy, setAssistantActionBusy] = useState(false);
   const [confirmDeleteAssistantId, setConfirmDeleteAssistantId] = useState<string | null>(null);
 
@@ -1939,7 +1882,7 @@ export function MoriAssistantPanel({
     async (nextId: string) => {
       if (floating || nextId === activeAssistantId) return;
       setConfirmDeleteAssistantId(null);
-      setOperatorConsoleOpen(false);
+      setPageChoice(undefined);
       onActiveAssistantChange?.(nextId);
       try {
         await window.eco?.moriAssistantsActiveSet?.(nextId);
@@ -1949,35 +1892,6 @@ export function MoriAssistantPanel({
     },
     [floating, activeAssistantId, onActiveAssistantChange],
   );
-
-  const handleCreateWorkAssistant = async (event: React.FormEvent) => {
-    event.preventDefault();
-    const name = newWorkName.trim();
-    if (!name || assistantActionBusy) return;
-    setAssistantActionBusy(true);
-    setError("");
-    try {
-      const created = await desktopApi().moriAssistantsCreate({
-        name,
-        ...(newWorkRole.trim() ? { roleTitle: newWorkRole.trim() } : {}),
-        ...(newWorkDesc.trim() ? { description: newWorkDesc.trim() } : {}),
-        templateId: newWorkTemplate,
-      });
-      setNewWorkName("");
-      setNewWorkDesc("");
-      setCreatingWorkOpen(false);
-      await refreshRegistry();
-      onActiveAssistantChange?.(created.id);
-      if (!floating) {
-        if (onOpenWizard) onOpenWizard();
-        else onSettings?.();
-      }
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      setAssistantActionBusy(false);
-    }
-  };
 
   const handleDeleteWorkAssistant = async (id: string) => {
     if (assistantActionBusy || id === PERSONAL_ASSISTANT_ID) return;
@@ -2021,7 +1935,14 @@ export function MoriAssistantPanel({
   const savedDraftBeforeEditRef = useRef<string>("");
   const [historyQuery, setHistoryQuery] = useState("");
   const [embeddedSettingsOpen, setEmbeddedSettingsOpen] = useState(false);
-  const [operatorConsoleOpen, setOperatorConsoleOpen] = useState(false);
+  type WorkPage = "groups" | "home" | "chat" | "inbox";
+  const [pageChoice, setPageChoice] = useState<{id: string; page: WorkPage}>();
+  const setWorkPage = (page: WorkPage) => setPageChoice({id: activeAssistantId, page});
+  const workPage = pageChoice?.id === activeAssistantId ? pageChoice.page : activeAssistantProfile?.hasFeishuChannel ? "groups" : "home";
+  const groupsOpen = !isPersonalAssistant && workPage === "groups";
+  const operatorConsoleOpen = !isPersonalAssistant && workPage === "inbox";
+  const homeOpen = !isPersonalAssistant && workPage === "home";
+
   const openAssistantWizard = useCallback(() => {
     if (floating) {
       setEmbeddedSettingsOpen(true);
@@ -2138,10 +2059,10 @@ export function MoriAssistantPanel({
     if (pendingInput?.id) setAnswer("");
   }, [pendingInput?.id]);
   useEffect(() => {
-    if (operatorConsoleOpen || embeddedSettingsOpen) {
+    if (groupsOpen || homeOpen || operatorConsoleOpen || embeddedSettingsOpen) {
       setFeedDetached(false);
     }
-  }, [operatorConsoleOpen, embeddedSettingsOpen, setFeedDetached]);
+  }, [groupsOpen, homeOpen, operatorConsoleOpen, embeddedSettingsOpen, setFeedDetached]);
   useEffect(() => {
     if (latestMessageBody !== undefined && followEnd.current && !feedEndAnchored.current)
       end.current?.scrollIntoView({ block: "end" });
@@ -2557,6 +2478,7 @@ export function MoriAssistantPanel({
     setOlderLoading(false);
   };
   const switchSession = async (id?: string) => {
+    setWorkPage("chat");
     if (sessionBusy || sending) return;
     attachmentRevision.current += 1;
     setSessionBusy(true);
@@ -2683,7 +2605,7 @@ export function MoriAssistantPanel({
             {snapshot && !snapshot.settings.enabled && !hasFeedContent ? (
               <div className="mori-empty">
                 <span className="mori-mark large">
-                  <MoriAvatar avatar={snapshot.settings.avatar} size={60} animated />
+                  {isPersonalAssistant ? <MoriAvatar avatar={snapshot.settings.avatar} size={60} animated /> : <WorkPortrait name={snapshot.settings.name} avatar={snapshot.settings.avatar} size={60} />}
                 </span>
                 <h2>
                   {isPersonalAssistant
@@ -2807,8 +2729,8 @@ export function MoriAssistantPanel({
             ) : null}
             {snapshot && (
               <MoriScheduledCards
-                schedules={snapshot.schedules}
-                occurrences={snapshot.scheduledOccurrences}
+                schedules={snapshot.schedules.filter(item => item.threadId === snapshot.currentThreadId)}
+                occurrences={snapshot.scheduledOccurrences.filter(item => item.definition.threadId === snapshot.currentThreadId)}
                 onChanged={refresh}
               />
             )}
@@ -3397,6 +3319,14 @@ export function MoriAssistantPanel({
   }
   return (
     <>
+      {creatingWorkOpen && <NewWorkAssistant onClose={() => setCreatingWorkOpen(false)} onCreated={id => {
+        setCreatingWorkOpen(false);
+        void refreshRegistry().then(() => {
+          onActiveAssistantChange?.(id);
+          if (onOpenWizard) onOpenWizard();
+          else onSettings?.();
+        });
+      }} />}
       {cardsTarget &&
         createPortal(
           <section className="mori-card-sessions" aria-label={t("moriUi.moriAssistant.conversation")}>
@@ -3442,7 +3372,7 @@ export function MoriAssistantPanel({
                         {item.kind === "personal" ? (
                           <User size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} aria-hidden />
                         ) : (
-                          <Bot size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} aria-hidden />
+                          <WorkPortrait name={item.name} avatar={item.avatar} size={22} />
                         )}
                         <span className="workspace-resource-row-title" title={`${item.name} · ${item.roleTitle}`}>
                           {item.name}
@@ -3479,87 +3409,11 @@ export function MoriAssistantPanel({
                     </div>
                   );
                 })}
-                {creatingWorkOpen ? (
-                  <form
-                    onSubmit={(event) => void handleCreateWorkAssistant(event)}
-                    style={{
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: 6,
-                      padding: 8,
-                      marginTop: 4,
-                      borderRadius: 8,
-                      border: "1px solid var(--border-subtle, rgba(128,128,128,0.22))",
-                    }}
-                  >
-                    <SettingsInput
-                      placeholder="工作助理名称（如：研发助理）"
-                      value={newWorkName}
-                      maxLength={60}
-                      onChange={(event) => setNewWorkName(event.target.value)}
-                      autoFocus
-                    />
-                    <SettingsSelect
-                      value={newWorkTemplate}
-                      onChange={(event) => {
-                        const next = event.target.value as NonNullable<CreateWorkAssistantInput["templateId"]>;
-                        setNewWorkTemplate(next);
-                        const defaultRole =
-                          next === "developer"
-                            ? "研发伙伴"
-                            : next === "product"
-                              ? "产品文档伙伴"
-                              : next === "ops"
-                                ? "运维测试伙伴"
-                                : "工作助理";
-                        setNewWorkRole(defaultRole);
-                      }}
-                    >
-                      <option value="developer">模板：研发伙伴</option>
-                      <option value="product">模板：产品与文档伙伴</option>
-                      <option value="ops">模板：运维与测试伙伴</option>
-                      <option value="blank">模板：空白工作助理</option>
-                    </SettingsSelect>
-                    <SettingsInput
-                      placeholder="角色头衔（如：后端研发）"
-                      value={newWorkRole}
-                      maxLength={60}
-                      onChange={(event) => setNewWorkRole(event.target.value)}
-                    />
-                    <SettingsInput
-                      placeholder="职责简介（可选）"
-                      value={newWorkDesc}
-                      maxLength={200}
-                      onChange={(event) => setNewWorkDesc(event.target.value)}
-                    />
-                    <div style={{ display: "flex", gap: 6, justifyContent: "flex-end" }}>
-                      <SettingsButton
-                        type="button"
-                        variant="ghost"
-                        disabled={assistantActionBusy}
-                        onClick={() => setCreatingWorkOpen(false)}
-                      >
-                        取消
-                      </SettingsButton>
-                      <SettingsButton
-                        type="submit"
-                        variant="primary"
-                        disabled={assistantActionBusy || !newWorkName.trim()}
-                      >
-                        创建
-                      </SettingsButton>
-                    </div>
-                  </form>
-                ) : (
-                  <button
-                    type="button"
-                    className="workspace-resource-row workspace-mori-card-action"
-                    onClick={() => setCreatingWorkOpen(true)}
-                  >
-                    <Plus size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} aria-hidden />
-                    <span>新建工作助理</span>
-                  </button>
-                )}
+                <button type="button" className="workspace-resource-row workspace-mori-card-action"
+                  onClick={() => setCreatingWorkOpen(true)}>
+                  <Plus size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} aria-hidden />
+                  <span>新建工作助理</span>
+                </button>
               </div>
             </WorkspacePanelSection>
             <button
@@ -3601,7 +3455,7 @@ export function MoriAssistantPanel({
                 type="button"
                 className="workspace-resource-row workspace-mori-card-action"
                 aria-current={operatorConsoleOpen ? "page" : undefined}
-                onClick={() => setOperatorConsoleOpen((open) => !open)}
+                onClick={() => setWorkPage(operatorConsoleOpen ? "chat" : "inbox")}
               >
                 <Activity size={ICON_SIZE.md} strokeWidth={ICON_STROKE} aria-hidden />
                 {operatorConsoleOpen ? "返回助理对话" : <span>消息与审批</span>}
@@ -3699,6 +3553,7 @@ export function MoriAssistantPanel({
         header={
           <header className="codex-main-topbar is-solid mori-panel-header">
             <span className="mori-mark">
+              {!isPersonalAssistant ? <WorkPortrait name={snapshot?.settings.name ?? activeAssistantProfile?.name ?? ""} avatar={snapshot?.settings.avatar} size={28} /> :
               <MoriAvatar
                 avatar={snapshot?.settings.avatar}
                 size={28}
@@ -3712,7 +3567,7 @@ export function MoriAssistantPanel({
                         ? "thinking"
                         : "idle"
                 }
-              />
+              />}
             </span>
             <div className="mori-heading">
               <strong title={currentSession?.title}>
@@ -3736,6 +3591,16 @@ export function MoriAssistantPanel({
               ) : null}
             </div>
             <div className="codex-main-topbar-actions">
+              {!isPersonalAssistant && (
+                <nav className="mori-work-nav" aria-label="工作助理视图">
+                  {(["groups", "home", "chat", "inbox"] as const).map(page => (
+                    <button key={page} type="button" aria-current={page === workPage ? "page" : undefined}
+                      onClick={() => setWorkPage(page)}>
+                      {{ groups: "群聊", home: "主页", chat: "对话", inbox: "审批" }[page]}
+                    </button>
+                  ))}
+                </nav>
+              )}
               <div className="codex-main-topbar-action-group" data-group="workspace">
                 {cardsControl}
               </div>
@@ -3743,12 +3608,30 @@ export function MoriAssistantPanel({
           </header>
         }
       >
-        {operatorConsoleOpen && !isPersonalAssistant ? (
+        {groupsOpen ? (
+          <ConversationChatShell style={{maxWidth:"none"}}>
+            <div className="codex-feed-stack">
+              <FeishuRooms key={activeAssistantId} id={activeAssistantId} profiles={assistants}
+                onChat={id => void switchSession(id)} onSetup={onOpenFeishuSettings ?? openSettings} />
+            </div>
+          </ConversationChatShell>
+        ) : homeOpen ? (
+          <ConversationChatShell style={{ maxWidth: "none" }}>
+            <div className="codex-feed-stack">
+              {snapshot ? (
+                <WorkHomePanel key={activeAssistantId} id={activeAssistantId} assistant={snapshot}
+                  refresh={refresh} inbox={() => setWorkPage("inbox")}
+                  chat={id => id ? void switchSession(id) : setWorkPage("chat")} />
+              ) : <p role="status">{error || "正在加载工作助理…"}</p>}
+            </div>
+          </ConversationChatShell>
+        ) : operatorConsoleOpen ? (
           <ConversationChatShell style={{ maxWidth: "none", width: "100%", paddingInline: 0 }}>
             <div className="codex-feed-stack" style={{ height: "100%", minHeight: 0, width: "100%" }}>
               <MoriOperatorInspector
                 key={activeAssistantId}
                 mode="inbox"
+                initialTab="approvals"
                 assistantId={activeAssistantId}
                 assistantKind="work"
                 assistantSnapshot={snapshot}
