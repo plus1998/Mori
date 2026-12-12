@@ -70,7 +70,7 @@ import { currentThreadError, readThreadErrors } from "./mori-thread-errors";
 import type { OpenAIAccountService } from "./openai-account-service";
 import { MoriScheduledActions, type MoriScheduledContext } from "./mori-scheduled-actions";
 import type { SchedulingStore } from "./scheduling-store";
-import type { MoriScheduledNotification } from "../shared/mori-scheduled-action";
+import type { MoriScheduledFeishuTarget, MoriScheduledNotification } from "../shared/mori-scheduled-action";
 import type { WechatNotification } from "./mori-assistant-wechat";
 import { isPromptImageAttachmentRecord, isPromptImageContentRef, type PersistedPromptImage } from "./prompt-image-file-store";
 import { explicitlyRequestsWechat, wechatNotificationId } from "./wechat-notification-policy";
@@ -406,6 +406,7 @@ export class MoriAssistantService {
   private closed = false;
   private stopped = false;
   private activeSource: MoriAssistantMessageSource = "desktop";
+  private activeImMeta: MoriAssistantImMessageMeta | undefined;
   private activeCommand = "";
   private activePrompt = "";
   private readonly notifiedTasks = new Map<string, string>();
@@ -421,6 +422,7 @@ export class MoriAssistantService {
     notificationId: string,
   ) => Promise<void>;
   canNotifyWechat?: () => boolean;
+  canNotifyFeishu?: (channelId: string) => boolean;
   readonly assistantId: string;
   readonly assistantKind: AssistantKind;
   readonly codexHomeDir: string;
@@ -479,6 +481,7 @@ export class MoriAssistantService {
       notice: (threadId, id, text) => this.scheduledNotice(threadId, id, text),
       notify: deps.notifyScheduled,
       canNotifyWechat: () => this.canNotifyWechat?.() === true,
+      canNotifyFeishu: (channelId) => this.canNotifyFeishu?.(channelId) === true,
       projectPath: value => this.taskProjectPath(value), changed: () => this.emit(),
     });
     this.scheduling = new MoriAssistantScheduling({
@@ -488,11 +491,52 @@ export class MoriAssistantService {
       workThread: id => this.store.state.sessions.some(session => session.threadId === id) ? undefined : deps.conversations.getThread(id),
       assistantContext: () => {
         if (!this.activeThreadId) throw new Error("没有正在执行的 Mori 会话。");
-        const notification = this.activeSchedule?.occurrence.definition.notification;
-        return { threadId: this.activeThreadId, channel: notification?.channel ?? (this.activeSource === "wechat" ? "wechat" : "desktop"),
-          ...(notification?.messageId ? { messageId: notification.messageId } : this.activeSource === "wechat" ? { messageId: this.activeCommand } : {}) };
+        const origin = this.getActiveOriginContext();
+        return {
+          threadId: this.activeThreadId,
+          channel: origin.channel,
+          ...(origin.messageId ? { messageId: origin.messageId } : {}),
+          ...(origin.feishu ? { feishu: origin.feishu } : {}),
+        };
       },
     });
+  }
+
+  getActiveOriginContext(): {
+    channel: "desktop" | "wechat" | "feishu";
+    messageId?: string;
+    feishu?: MoriScheduledFeishuTarget;
+  } {
+    const notification = this.activeSchedule?.occurrence.definition.notification;
+    if (notification) {
+      return {
+        channel: notification.channel,
+        ...(notification.messageId ? { messageId: notification.messageId } : {}),
+        ...(notification.feishu ? { feishu: notification.feishu } : {}),
+      };
+    }
+    if (this.activeSource === "feishu" && this.activeImMeta?.channelId && this.activeImMeta?.chatId) {
+      return {
+        channel: "feishu",
+        feishu: {
+          channelId: this.activeImMeta.channelId,
+          chatId: this.activeImMeta.chatId,
+          chatType: this.activeImMeta.chatType === "direct" ? "direct" : "group",
+          ...(this.activeImMeta.chatName ? { chatName: this.activeImMeta.chatName } : {}),
+          ...(this.activeImMeta.platformMessageId ? { replyToMessageId: this.activeImMeta.platformMessageId } : {}),
+          ...(this.activeImMeta.inThread ? { replyInThread: true } : {}),
+          ...(this.activeImMeta.senderPlatformId ? { mentionPlatformUserId: this.activeImMeta.senderPlatformId } : {}),
+          ...(this.activeImMeta.senderDisplayName ? { mentionDisplayName: this.activeImMeta.senderDisplayName } : {}),
+        },
+      };
+    }
+    if (this.activeSource === "wechat") {
+      return {
+        channel: "wechat",
+        ...(this.activeCommand ? { messageId: this.activeCommand } : {}),
+      };
+    }
+    return { channel: "desktop" };
   }
 
   async initialize(): Promise<void> {
@@ -1443,6 +1487,7 @@ export class MoriAssistantService {
     this.activeSteeredCount = 0;
     this.toolExecuted = false;
     this.activeSource = source;
+    this.activeImMeta = this.store.state.imMessageMetaByMessage?.[userId];
     this.activeCommand = commandId;
     // Authorization parsing excludes quoted data and encoded tool-call arguments.
     this.activePrompt = prompt;
@@ -1616,6 +1661,7 @@ export class MoriAssistantService {
       this.runId = undefined;
       this.activeThreadId = undefined;
       this.activeSchedule = undefined;
+      this.activeImMeta = undefined;
       this.activePrompt = "";
       this.activity = undefined;
       this.activeTools.clear();
@@ -2171,7 +2217,7 @@ export class MoriAssistantService {
       properties: Record<
         string,
         {
-          type?: string;
+          type?: string | readonly string[];
           enum?: readonly string[];
           minimum?: number;
           maximum?: number;
@@ -2183,21 +2229,27 @@ export class MoriAssistantService {
       >;
       required: string[];
     };
+    const matchesSingleType = (expected: string | undefined, val: unknown): boolean => {
+      if (!expected) return true;
+      if (expected === "null") return val === null;
+      if (expected === "integer") return Number.isSafeInteger(val);
+      if (expected === "array") return Array.isArray(val);
+      if (expected === "object") return val !== null && typeof val === "object" && !Array.isArray(val);
+      return typeof val === expected;
+    };
     for (const key of Object.keys(args))
       if (!schema.properties[key]) throw new Error(`工具参数 ${key} 不允许。`);
     for (const [key, value] of Object.entries(args)) {
       const field = schema.properties[key];
       if (!field) throw new Error(`工具参数 ${key} 不允许。`);
       const validType =
-        field.type === "integer"
-          ? Number.isSafeInteger(value)
-          : field.type === "array"
-            ? Array.isArray(value)
-            : field.type === "object"
-              ? value !== null && typeof value === "object" && !Array.isArray(value)
-              : typeof value === field.type;
+        typeof field.type === "string" || field.type === undefined
+          ? matchesSingleType(field.type, value)
+          : field.type.some((expected) => matchesSingleType(expected, value));
+      const allowsArray =
+        field.type === "array" || (Array.isArray(field.type) && field.type.includes("array"));
       const validArrayItems =
-        field.type !== "array" ||
+        !allowsArray ||
         !Array.isArray(value) ||
         ((field.maxItems === undefined || value.length <= field.maxItems) &&
           value.every((item) => {

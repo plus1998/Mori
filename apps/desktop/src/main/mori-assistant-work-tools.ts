@@ -5,6 +5,7 @@ import {
   WORK_ITEM_KINDS,
   WORK_ITEM_LOG_ACTORS,
   WORK_ITEM_LOG_EVENT_TYPES,
+  WORK_ITEM_NOTIFY_CHANNELS,
   WORK_ITEM_PRIORITIES,
   WORK_ITEM_STATUSES,
   WORK_ITEM_WAITING_ON_TYPES,
@@ -63,8 +64,8 @@ export const MORI_WORK_TOOLS: AssistantTool[] = [
       expectedRevision: { type: "integer", minimum: 1, description: "更新时必填最新 revision（从 mori_work_get 或 mori_work_list 获取）。" },
       kind: { type: "string", enum: [...WORK_ITEM_KINDS], description: "goal（大目标）| item（具体跟进事项，默认）。" },
       parentId: {
-        type: ["string", "null"],
-        description: "可选，具体事项所属大目标的 ID 或短编号（如 W-001）；传 null 或空字符串清除归属。仅 kind=item 可设置。",
+        type: "string",
+        description: "可选，具体事项所属大目标的 ID 或短编号（如 W-001）；传空字符串 \"\" 清除归属。仅 kind=item 可设置。",
       },
       title: { type: "string", minLength: 1, maxLength: 200, description: "简短标题（一句话说清在做什么或目标是什么）。" },
       objective: { type: "string", maxLength: 2000, description: "目标背景或完成标准（做到什么程度算结束）。" },
@@ -80,18 +81,18 @@ export const MORI_WORK_TOOLS: AssistantTool[] = [
         description: "等待对象类型：none | owner | person | agent | external。",
       },
       waitingOnPrincipalId: {
-        type: ["string", "null"],
-        description: "可选，等待的成员 principalId（可从 mori_im_list_members 获取）；传 null 清除。",
+        type: "string",
+        description: "可选，等待的成员 principalId（可从 mori_im_list_members 获取）；传空字符串 \"\" 清除。",
       },
       waitingOnLabel: { type: "string", maxLength: 120, description: "等待对象显示名或外部方说明（如“张三”“苹果审核”“Agent XXX”）。" },
       nextAction: { type: "string", maxLength: 1000, description: "明确的一句话下一步动作。" },
       nextFollowUpAt: {
-        type: ["string", "null"],
-        description: "下次主动跟进时间（含时区的 ISO 时间，如 2026-12-12T10:00:00+08:00）；传 null 清空不再自动跟进。",
+        type: "string",
+        description: "下次主动跟进时间（含时区的 ISO 时间，如 2026-12-12T10:00:00+08:00）；传空字符串 \"\" 清空不再自动跟进。",
       },
       deadlineAt: {
-        type: ["string", "null"],
-        description: "可选最终截止时间（含时区 ISO 时间）；传 null 清空。",
+        type: "string",
+        description: "可选最终截止时间（含时区 ISO 时间）；传空字符串 \"\" 清空。",
       },
       followUpPolicy: {
         type: "string",
@@ -99,6 +100,11 @@ export const MORI_WORK_TOOLS: AssistantTool[] = [
         description: "主动跟进权限：remind_owner(默认，到期仅提醒主人) | check_only(到期只读查进展并汇报，不对外发消息) | auto_nudge(仅主人明确授权后才允许到期礼貌催办)。",
       },
       maxNudges: { type: "integer", minimum: 0, maximum: 20, description: "自动催办次数上限（默认 3，达上限后需升级回报主人）。" },
+      notifyChannel: {
+        type: "string",
+        enum: [...WORK_ITEM_NOTIFY_CHANNELS],
+        description: "到期提醒回传渠道：默认自动沿用当前请求来源（飞书→feishu，微信→wechat，桌面→desktop），通常无需手填。",
+      },
       visibilityScope: {
         type: "string",
         enum: [...MEMORY_VISIBILITY_SCOPES],
@@ -123,11 +129,11 @@ export const MORI_WORK_TOOLS: AssistantTool[] = [
       sourceRef: { type: "object", description: "可选证据溯源对象（如 channelId / chatId / messageId / threadId）。" },
       status: { type: "string", enum: [...WORK_ITEM_STATUSES], description: "可选，顺手更新事项状态。" },
       waitingOnType: { type: "string", enum: [...WORK_ITEM_WAITING_ON_TYPES], description: "可选，顺手更新等待对象类型。" },
-      waitingOnPrincipalId: { type: ["string", "null"], description: "可选，顺手更新等待成员 principalId。" },
+      waitingOnPrincipalId: { type: "string", description: "可选，顺手更新等待成员 principalId；传空字符串 \"\" 清除。" },
       waitingOnLabel: { type: "string", maxLength: 120, description: "可选，顺手更新等待对象名称。" },
       nextAction: { type: "string", maxLength: 1000, description: "可选，顺手更新下一步动作。" },
-      nextFollowUpAt: { type: ["string", "null"], description: "可选，顺手推进下次跟进时间（含时区 ISO 时间）或传 null 停止自动巡检。" },
-      deadlineAt: { type: ["string", "null"], description: "可选，顺手更新截止时间。" },
+      nextFollowUpAt: { type: "string", description: "可选，顺手推进下次跟进时间（含时区 ISO 时间）或传空字符串 \"\" 停止自动巡检。" },
+      deadlineAt: { type: "string", description: "可选，顺手更新截止时间；传空字符串 \"\" 清空。" },
       followUpPolicy: { type: "string", enum: [...WORK_ITEM_FOLLOW_UP_POLICIES], description: "可选，顺手更新主动跟进策略。" },
       incrementNudgeCount: { type: "boolean", description: "设为 true 将催办计数 +1（eventType=nudge_sent 时也会自动 +1）。" },
       resetNudgeCount: { type: "boolean", description: "设为 true 将催办计数清零（例如收到对方新回复进入下一阶段时）。" },
@@ -150,7 +156,8 @@ export const MORI_WORK_TOOL_NAME_SET: ReadonlySet<string> = new Set(MORI_WORK_TO
 
 export const MORI_WORK_TRACKER_INSTRUCTIONS =
   "助理专属跟进清单（mori_tasks MCP 中的 mori_work_* 工具）：\n" +
-  "1. 清晰区分三类数据：长期不变的事实/偏好/规则存长期记忆（mori_memory_*）；代码项目的具体开发待办存项目待办（mori_*_todo）；跨人、跨群、跨时间需要持续追踪「大目标、在做什么、跟进记录、当前状态、等谁处理、下一步、下次跟进时间」的事情，统一存入当前助理独立的跟进清单（mori_work_*）。\n" +
-  "2. 当主人交办需要持续跟进的事情、提到在等某人/某方回复，或询问「现在在推进哪些事 / 谁还没回 / 下一步做什么」时，主动调用 mori_work_list / mori_work_get / mori_work_upsert / mori_work_log 查询和维护，并在回执中给出短编号（如 W-001）、状态、等待对象与下次跟进时间。\n" +
-  "3. 修改已有条目或删除前，先读取最新 revision；每次核查进展或沟通跟进后，用 mori_work_log 追加真实记录并顺延或清空 nextFollowUpAt，避免重复扫描。\n" +
-  "4. 严守主动跟进权限边界（followUpPolicy）：remind_owner 仅提醒主人；check_only 仅做只读核查并汇报主人，严禁擅自对外发催办消息；只有明确设为 auto_nudge 且 nudgeCount < maxNudges 时才可对外礼貌跟进，达到 maxNudges 后停止自动催办并将状态转为 waiting_owner 升级汇报给主人。严禁编造进展或不存在的回复。";
+  "1. 清晰区分四类能力，避免重复建单：长期不变的事实/偏好/规则存长期记忆（mori_memory_*）；代码项目的具体开发待办存项目待办（mori_*_todo）；单纯的一次性/定时闹钟提醒（如“明天10点提醒我提交代码”）直接用 mori_create_assistant_schedule，不要硬建跟进清单；跨人、跨群、跨时间需要持续追踪「大目标、在做什么、跟进记录、当前状态、等谁处理、下一步、下次跟进时间」的事情，统一存入当前助理独立的跟进清单（mori_work_*），并直接由 nextFollowUpAt 驱动巡检，不要再额外重复创建定时提醒。\n" +
+  "2. 来源即提醒渠道：新建跟进事项时系统会自动绑定当前请求来源（飞书群/私聊、微信或桌面）作为到期提醒回传渠道（notifyChannel）；到期巡检时优先在原渠道提醒/汇报，不强推桌面端。\n" +
+  "3. 当主人交办需要持续跟进的事情、提到在等某人/某方回复，或询问「现在在推进哪些事 / 谁还没回 / 下一步做什么」时，主动调用 mori_work_list / mori_work_get / mori_work_upsert / mori_work_log 查询和维护，并在回执中给出短编号（如 W-001）、状态、等待对象、下次跟进时间与提醒渠道。\n" +
+  "4. 修改已有条目或删除前，先读取最新 revision；每次核查进展或沟通跟进后，用 mori_work_log 追加真实记录并顺延或清空 nextFollowUpAt，避免重复扫描。\n" +
+  "5. 严守主动跟进权限边界（followUpPolicy）：remind_owner 仅提醒主人；check_only 仅做只读核查并汇报主人，严禁擅自对外发催办消息；只有明确设为 auto_nudge 且 nudgeCount < maxNudges 时才可对外礼貌跟进，达到 maxNudges 后停止自动催办并将状态转为 waiting_owner 升级汇报给主人。严禁编造进展或不存在的回复。";

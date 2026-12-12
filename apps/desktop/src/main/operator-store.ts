@@ -19,12 +19,15 @@ import {
   WORK_ITEM_KINDS,
   WORK_ITEM_LOG_ACTORS,
   WORK_ITEM_LOG_EVENT_TYPES,
+  WORK_ITEM_NOTIFY_CHANNELS,
   WORK_ITEM_PRIORITIES,
   WORK_ITEM_STATUSES,
   WORK_ITEM_WAITING_ON_TYPES,
   type AssistantWorkItemDetail,
   type AssistantWorkItemLogRecord,
   type AssistantWorkItemRecord,
+  type WorkItemNotifyChannel,
+  type WorkItemNotifyTarget,
   type DecisionTraceStage,
   type DecisionTraceStatus,
   type DecisionTraceStepRecord,
@@ -864,6 +867,8 @@ export class OperatorStore {
         nudge_count INTEGER NOT NULL DEFAULT 0,
         max_nudges INTEGER NOT NULL DEFAULT 3,
         last_follow_up_at TEXT,
+        notify_channel TEXT NOT NULL DEFAULT 'desktop',
+        notify_target_json TEXT,
         visibility_scope TEXT NOT NULL DEFAULT 'owner_only',
         revision INTEGER NOT NULL DEFAULT 1,
         created_at TEXT NOT NULL,
@@ -922,6 +927,18 @@ export class OperatorStore {
     );
     if (!knowledgeCols.has("write_policy")) {
       this.db.exec("ALTER TABLE operator_knowledge_docs ADD COLUMN write_policy TEXT NOT NULL DEFAULT 'owner_confirm'");
+    }
+
+    const workItemCols = new Set(
+      (this.db.prepare("PRAGMA table_info(assistant_work_items)").all() as Array<{ name: string }>).map(
+        (col) => col.name,
+      ),
+    );
+    if (!workItemCols.has("notify_channel")) {
+      this.db.exec("ALTER TABLE assistant_work_items ADD COLUMN notify_channel TEXT NOT NULL DEFAULT 'desktop'");
+    }
+    if (!workItemCols.has("notify_target_json")) {
+      this.db.exec("ALTER TABLE assistant_work_items ADD COLUMN notify_target_json TEXT");
     }
 
     const dispatchCols = this.db.prepare("PRAGMA table_info(dispatch_jobs)").all() as Array<{ name: string }>;
@@ -3681,6 +3698,24 @@ export class OperatorStore {
       }
       const maxNudges = Math.round(maxNudgesRaw);
 
+      const notifyChannel: WorkItemNotifyChannel =
+        input.notifyChannel ?? existing?.notifyChannel ?? "desktop";
+      if (!WORK_ITEM_NOTIFY_CHANNELS.includes(notifyChannel)) {
+        throw new Error(`无效的提醒渠道：${notifyChannel}`);
+      }
+      let notifyTarget: WorkItemNotifyTarget | undefined;
+      if (input.notifyTarget === null) {
+        notifyTarget = undefined;
+      } else if (input.notifyTarget !== undefined) {
+        notifyTarget = input.notifyTarget;
+      } else {
+        notifyTarget = existing?.notifyTarget;
+      }
+      if (notifyChannel === "desktop") {
+        notifyTarget = undefined;
+      }
+      const notifyTargetJson = notifyTarget ? JSON.stringify(notifyTarget) : null;
+
       const visibilityScope: MemoryVisibilityScope =
         input.visibilityScope ?? existing?.visibilityScope ?? "owner_only";
       if (
@@ -3702,7 +3737,7 @@ export class OperatorStore {
              SET kind = ?, parent_id = ?, title = ?, objective = ?, status = ?, priority = ?,
                  waiting_on_type = ?, waiting_on_principal_id = ?, waiting_on_label = ?, waiting_since = ?,
                  next_action = ?, next_follow_up_at = ?, deadline_at = ?, follow_up_policy = ?,
-                 max_nudges = ?, visibility_scope = ?, revision = revision + 1,
+                 max_nudges = ?, notify_channel = ?, notify_target_json = ?, visibility_scope = ?, revision = revision + 1,
                  updated_at = ?, completed_at = ?
              WHERE id = ?`,
           )
@@ -3722,6 +3757,8 @@ export class OperatorStore {
             deadlineAt,
             followUpPolicy,
             maxNudges,
+            notifyChannel,
+            notifyTargetJson,
             visibilityScope,
             now,
             completedAt,
@@ -3740,9 +3777,9 @@ export class OperatorStore {
                id, seq, kind, parent_id, title, objective, status, priority,
                waiting_on_type, waiting_on_principal_id, waiting_on_label, waiting_since,
                next_action, next_follow_up_at, deadline_at, follow_up_policy,
-               nudge_count, max_nudges, last_follow_up_at, visibility_scope,
+               nudge_count, max_nudges, last_follow_up_at, notify_channel, notify_target_json, visibility_scope,
                revision, created_at, updated_at, completed_at
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, NULL, ?, 1, ?, ?, ?)`,
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, NULL, ?, ?, ?, 1, ?, ?, ?)`,
           )
           .run(
             targetId,
@@ -3762,6 +3799,8 @@ export class OperatorStore {
             deadlineAt,
             followUpPolicy,
             maxNudges,
+            notifyChannel,
+            notifyTargetJson,
             visibilityScope,
             now,
             now,
@@ -4034,6 +4073,10 @@ export class OperatorStore {
       nudgeCount: row.nudge_count,
       maxNudges: row.max_nudges,
       ...(row.last_follow_up_at ? { lastFollowUpAt: row.last_follow_up_at } : {}),
+      notifyChannel: WORK_ITEM_NOTIFY_CHANNELS.includes(row.notify_channel as WorkItemNotifyChannel)
+        ? (row.notify_channel as WorkItemNotifyChannel)
+        : "desktop",
+      ...(row.notify_target_json ? { notifyTarget: parseJsonRecord(row.notify_target_json) as WorkItemNotifyTarget } : {}),
       visibilityScope: row.visibility_scope,
       revision: row.revision,
       logCount: Number(row.log_count ?? 0),
@@ -4134,6 +4177,8 @@ interface WorkItemJoinedRow {
   nudge_count: number;
   max_nudges: number;
   last_follow_up_at: string | null;
+  notify_channel: string;
+  notify_target_json: string | null;
   visibility_scope: MemoryVisibilityScope;
   revision: number;
   created_at: string;

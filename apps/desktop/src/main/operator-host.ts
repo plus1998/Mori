@@ -99,10 +99,14 @@ import {
   WORK_ITEM_KINDS,
   WORK_ITEM_LOG_ACTORS,
   WORK_ITEM_LOG_EVENT_TYPES,
+  WORK_ITEM_NOTIFY_CHANNELS,
   WORK_ITEM_PRIORITIES,
   WORK_ITEM_STATUSES,
   WORK_ITEM_WAITING_ON_TYPES,
+  type WorkItemNotifyChannel,
+  type WorkItemNotifyTarget,
 } from "../shared/im-operator";
+import type { MoriScheduledFeishuTarget } from "../shared/mori-scheduled-action";
 import type { ProjectTodoStatus } from "../shared/project-todos";
 import { validateOperatorPolicyBundle } from "../shared/im-operator-policy-validator";
 import type { AnthropicProxyRoute } from "./anthropic-proxy";
@@ -3111,6 +3115,58 @@ export class OperatorHost {
       throw new Error(`IM 通道 ${channelId} 尚未启用或未连接。`);
     }
     return channel;
+  }
+
+  canSendFeishuNotification(channelId: string): boolean {
+    const channel = this.store.getChannelPublic(channelId);
+    if (!channel || channel.platform !== "feishu" || !channel.enabled || !channel.hasSecret) {
+      return false;
+    }
+    const cfg = normalizeFeishuChannelConfig(channel.config);
+    if (cfg.processingMode === "observe_only") return false;
+    return Boolean(cfg.appId);
+  }
+
+  async sendFeishuScheduledNotification(
+    target: MoriScheduledFeishuTarget,
+    text: string,
+  ): Promise<{ messageId?: string }> {
+    const channel = this.assertImChannelReadyForOutbound(target.channelId);
+    const address: ChannelAddress = {
+      channelId: target.channelId,
+      platform: channel.platform,
+      chatType: target.chatType,
+      chatId: target.chatId,
+      threadKey: target.replyToMessageId
+        ? `reply:${target.replyToMessageId}`
+        : `${target.chatType}:${target.chatId}`,
+      ...(target.replyToMessageId ? { replyToMessageId: target.replyToMessageId } : {}),
+    };
+    const mentions: OutboundMention[] =
+      target.chatType === "group" && target.mentionPlatformUserId
+        ? [
+            {
+              platformUserId: target.mentionPlatformUserId,
+              ...(target.mentionDisplayName ? { displayName: target.mentionDisplayName } : {}),
+            },
+          ]
+        : [];
+    const res = await this.registry.sendText(address, text, {
+      replyInThread: target.replyInThread === true,
+      ...(mentions.length > 0 ? { mentions } : {}),
+    });
+    if (res.messageId) {
+      this.store.recordOutboundMessage({
+        channelId: target.channelId,
+        platformMessageId: res.messageId,
+        chatType: target.chatType,
+        chatId: target.chatId,
+        ...(target.replyToMessageId ? { replyToMessageId: target.replyToMessageId } : {}),
+        msgType: "text",
+        contentPreview: text,
+      });
+    }
+    return res;
   }
 
   private parseMoriImMentions(raw: unknown, channelId: string): OutboundMention[] {
@@ -6361,7 +6417,15 @@ export class OperatorHost {
     }
   }
 
-  async executeMoriWorkTool(name: string, args: Record<string, unknown>): Promise<unknown> {
+  async executeMoriWorkTool(
+    name: string,
+    args: Record<string, unknown>,
+    originContext?: {
+      channel: WorkItemNotifyChannel;
+      messageId?: string;
+      feishu?: MoriScheduledFeishuTarget;
+    },
+  ): Promise<unknown> {
     const str = (key: string) => (typeof args[key] === "string" ? args[key].trim() : "");
     const nullableStr = (key: string): string | null | undefined => {
       if (args[key] === undefined) return undefined;
@@ -6444,6 +6508,27 @@ export class OperatorHost {
         args.visibilityScope === "external_safe"
           ? args.visibilityScope
           : undefined;
+      const requestedNotifyChannel =
+        typeof args.notifyChannel === "string" &&
+        WORK_ITEM_NOTIFY_CHANNELS.includes(args.notifyChannel as WorkItemNotifyChannel)
+          ? (args.notifyChannel as WorkItemNotifyChannel)
+          : undefined;
+      let notifyChannel: WorkItemNotifyChannel | undefined = requestedNotifyChannel;
+      let notifyTarget: WorkItemNotifyTarget | null | undefined;
+      if (!id && !notifyChannel && originContext) {
+        notifyChannel = originContext.channel;
+      }
+      if (notifyChannel === "feishu") {
+        if (originContext?.feishu) {
+          notifyTarget = { feishu: originContext.feishu };
+        } else if (!id) {
+          throw new Error("当前会话缺少飞书目标会话信息，请在对应飞书群或私聊中创建飞书提醒的跟进事项。");
+        }
+      } else if (notifyChannel === "wechat") {
+        notifyTarget = originContext?.messageId ? { wechatMessageId: originContext.messageId } : {};
+      } else if (notifyChannel === "desktop") {
+        notifyTarget = null;
+      }
       const parentId = nullableStr("parentId");
       const waitingOnPrincipalId = nullableStr("waitingOnPrincipalId");
       const nextFollowUpAt = nullableStr("nextFollowUpAt");
@@ -6465,6 +6550,8 @@ export class OperatorHost {
         ...(deadlineAt !== undefined ? { deadlineAt } : {}),
         ...(followUpPolicy ? { followUpPolicy } : {}),
         ...(intArg("maxNudges") !== undefined ? { maxNudges: intArg("maxNudges")! } : {}),
+        ...(notifyChannel ? { notifyChannel } : {}),
+        ...(notifyTarget !== undefined ? { notifyTarget } : {}),
         ...(visibilityScope ? { visibilityScope } : {}),
         ...(typeof args.initialNote === "string" ? { initialNote: args.initialNote } : {}),
       });

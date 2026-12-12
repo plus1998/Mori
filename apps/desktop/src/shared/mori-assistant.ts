@@ -78,6 +78,9 @@ export interface MoriAssistantImMessageMeta {
   chatType: "group" | "direct";
   chatId?: string;
   chatName?: string;
+  platformMessageId?: string;
+  inThread?: boolean;
+  senderPlatformId?: string;
   senderDisplayName?: string;
   mentionedBot?: boolean;
   gateOutcome?: string;

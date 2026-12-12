@@ -95,7 +95,13 @@ export function MoriScheduledCards({
               </time>
               <small>
                 {t("moriUi.moriScheduledCards.notification")}
-                {definition.notification?.channel === "wechat" ? "微信" : "桌面"}
+                {definition.notification?.channel === "feishu"
+                  ? definition.notification.feishu?.chatName
+                    ? `飞书 · ${definition.notification.feishu.chatName}`
+                    : "飞书"
+                  : definition.notification?.channel === "wechat"
+                    ? "微信"
+                    : "桌面"}
                 {notification
                   ? ` · ${{ sending: "正在发送", sent: "已发送", failed: "发送失败", unknown: "送达状态不确定" }[notification.status]}`
                   : ""}

@@ -79,6 +79,18 @@ const POLICY_LABELS: Record<WorkItemFollowUpPolicy, string> = {
   auto_nudge: "允许自动催办",
 };
 
+function notifyChannelLabel(item: AssistantWorkItemRecord): string {
+  if (item.notifyChannel === "feishu") {
+    const target = item.notifyTarget?.feishu;
+    if (target?.chatType === "group" && target.chatName) {
+      return `飞书群 · ${target.chatName}`;
+    }
+    return target?.chatType === "direct" ? "飞书私聊提醒" : "飞书提醒";
+  }
+  if (item.notifyChannel === "wechat") return "微信提醒";
+  return "桌面提醒";
+}
+
 const WAITING_TYPE_LABELS: Record<WorkItemWaitingOnType, string> = {
   none: "无特定等待对象",
   owner: "等主人",
@@ -1099,6 +1111,7 @@ export function MoriOperatorWorkTrackerTab({
                       {POLICY_LABELS[item.followUpPolicy]}
                       {item.followUpPolicy === "auto_nudge" ? ` (${item.nudgeCount}/${item.maxNudges})` : ""}
                     </span>
+                    <span className="mori-mem-pill">{notifyChannelLabel(item)}</span>
                   </div>
 
                   {item.nextAction ? (

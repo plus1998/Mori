@@ -529,6 +529,9 @@ export class MoriAssistantManager {
           chatType: message.address.chatType,
           chatId: message.address.chatId,
           ...(chatName ? { chatName } : {}),
+          ...(message.platformMessageId ? { platformMessageId: message.platformMessageId } : {}),
+          ...(message.address.inThread ? { inThread: true } : {}),
+          ...(message.senderPlatformId ? { senderPlatformId: message.senderPlatformId } : {}),
           ...(principal.displayName ? { senderDisplayName: principal.displayName } : {}),
           mentionedBot: message.mentionedBot,
           gateOutcome: triageRun.gateOutcome,
@@ -574,23 +577,87 @@ export class MoriAssistantManager {
       },
       isAssistantEnabledForFollowUp: () => service.settings.enabled,
       runWorkTrackerFollowUp: async ({ items, trigger }) => {
-        const commandId = `work-followup-${randomUUID().slice(0, 12)}`;
-        const codes = items.map((entry) => entry.item.code).join("、");
-        const displayBody =
-          trigger === "manual"
-            ? `「手动触发跟进」检查 ${codes}（共 ${items.length} 项）`
-            : `「定时主动跟进巡检」检查到期事项 ${codes}（共 ${items.length} 项）`;
-        const prompt = buildWorkTrackerFollowUpPrompt(items, trigger);
-        await service.send(prompt, "desktop", commandId, [], { displayBody });
-        const runReply = service.getRunAnswerText(commandId);
-        if (runReply) return { replyText: runReply };
-        const snap = await service.snapshot();
-        const fallbackReply = snap.messages
-          .filter((msg) => msg.role === "assistant" && msg.runId === `mori-run-${commandId}`)
-          .map((msg) => msg.body.trim())
-          .filter(Boolean)
-          .join("\n\n");
-        return { replyText: fallbackReply };
+        // Group due items by origin notification channel & chat so every reminder goes back to where it was created.
+        const groups = new Map<
+          string,
+          {
+            channel: "desktop" | "wechat" | "feishu";
+            feishu?: NonNullable<NonNullable<AssistantWorkItemRecord["notifyTarget"]>["feishu"]>;
+            entries: typeof items;
+          }
+        >();
+        for (const entry of items) {
+          const ch = entry.item.notifyChannel ?? "desktop";
+          const feishu = ch === "feishu" ? entry.item.notifyTarget?.feishu : undefined;
+          const key = feishu ? `feishu:${feishu.channelId}:${feishu.chatId}` : ch;
+          const existing = groups.get(key);
+          if (existing) {
+            existing.entries.push(entry);
+          } else {
+            groups.set(key, {
+              channel: feishu ? "feishu" : ch === "wechat" ? "wechat" : "desktop",
+              ...(feishu ? { feishu } : {}),
+              entries: [entry],
+            });
+          }
+        }
+
+        const replies: string[] = [];
+        for (const group of groups.values()) {
+          const commandId = `work-followup-${randomUUID().slice(0, 12)}`;
+          const codes = group.entries.map((entry) => entry.item.code).join("、");
+          const displayBody =
+            trigger === "manual"
+              ? `「手动触发跟进」检查 ${codes}（共 ${group.entries.length} 项）`
+              : `「定时主动跟进巡检」检查到期事项 ${codes}（共 ${group.entries.length} 项）`;
+          const prompt = buildWorkTrackerFollowUpPrompt(group.entries, trigger, {
+            channel: group.channel,
+            ...(group.feishu ? { feishu: group.feishu } : {}),
+          });
+
+          if (group.channel === "feishu" && group.feishu) {
+            const chatKey = `${group.feishu.channelId}::${group.feishu.chatId}`;
+            const sessionTitle =
+              group.feishu.chatType === "group"
+                ? `飞书群 · ${group.feishu.chatName || group.feishu.chatId}`
+                : `飞书私聊 · ${group.feishu.mentionDisplayName || group.feishu.chatId}`;
+            const targetThreadId = await service.resolveOrCreateImSession(chatKey, sessionTitle, "feishu");
+            const imMeta: MoriAssistantImMessageMeta = {
+              platform: "feishu",
+              channelId: group.feishu.channelId,
+              chatType: group.feishu.chatType,
+              chatId: group.feishu.chatId,
+              ...(group.feishu.chatName ? { chatName: group.feishu.chatName } : {}),
+              ...(group.feishu.replyToMessageId ? { platformMessageId: group.feishu.replyToMessageId } : {}),
+              ...(group.feishu.replyInThread ? { inThread: true } : {}),
+              ...(group.feishu.mentionPlatformUserId ? { senderPlatformId: group.feishu.mentionPlatformUserId } : {}),
+              ...(group.feishu.mentionDisplayName ? { senderDisplayName: group.feishu.mentionDisplayName } : {}),
+            };
+            await service.send(prompt, "feishu", commandId, [], {
+              targetThreadId,
+              displayBody,
+              imMeta,
+            });
+          } else if (group.channel === "wechat") {
+            await service.send(prompt, "wechat", commandId, [], { displayBody });
+          } else {
+            await service.send(prompt, "desktop", commandId, [], { displayBody });
+          }
+
+          const runReply = service.getRunAnswerText(commandId);
+          if (runReply) {
+            replies.push(runReply);
+          } else {
+            const snap = await service.snapshot();
+            const fallbackReply = snap.messages
+              .filter((msg) => msg.role === "assistant" && msg.runId === `mori-run-${commandId}`)
+              .map((msg) => msg.body.trim())
+              .filter(Boolean)
+              .join("\n\n");
+            if (fallbackReply) replies.push(fallbackReply);
+          }
+        }
+        return { replyText: replies.join("\n\n") };
       },
       broadcastChanged: notifyOperatorChanged,
     });
@@ -598,10 +665,12 @@ export class MoriAssistantManager {
 
     // Wire this assistant's service ONLY to its own isolated operator/memory/knowledge/work-tracker instance.
     service.isOperatorActivated = () => operator.getActivation().enabled;
+    service.canNotifyFeishu = (channelId) => operator.canSendFeishuNotification(channelId);
     service.onImToolCall = (name, args) => operator.executeMoriImTool(name, args);
     service.onMemoryToolCall = (name, args) => operator.executeMoriMemoryTool(name, args);
     service.onKnowledgeToolCall = (name, args) => operator.executeMoriKnowledgeTool(name, args);
-    service.onWorkToolCall = (name, args) => operator.executeMoriWorkTool(name, args);
+    service.onWorkToolCall = (name, args) =>
+      operator.executeMoriWorkTool(name, args, service.getActiveOriginContext());
     service.getFrozenMemorySnapshot = (sessionKey) => operator.getFrozenMemorySnapshotForOwnerSession(sessionKey);
     service.recallDynamicMemories = (query) => operator.recallDynamicMemoriesForOwner(query);
     service.recallDynamicKnowledge = (query) => operator.recallDynamicKnowledgeForOwner(query);
@@ -1335,12 +1404,22 @@ function buildWorkTrackerFollowUpPrompt(
     recentLogs: AssistantWorkItemLogRecord[];
   }>,
   trigger: "scheduled_scan" | "manual",
+  delivery: {
+    channel: "desktop" | "wechat" | "feishu";
+    feishu?: NonNullable<NonNullable<AssistantWorkItemRecord["notifyTarget"]>["feishu"]>;
+  },
 ): string {
   const now = new Date().toISOString();
   const header =
     trigger === "manual"
       ? `[助理跟进清单 · 主人手动触发跟进] 当前时间：${now}`
       : `[助理跟进清单 · 到期主动巡检] 当前时间：${now}`;
+  const deliveryRule =
+    delivery.channel === "feishu" && delivery.feishu
+      ? `4. 回传渠道（必读）：本批事项来自飞书（${JSON.stringify(delivery.feishu)}）。整理好提醒/跟进结论后，必须调用 mori_im_send_message 或 mori_im_send_card 发回原飞书会话（channelId="${delivery.feishu.channelId}"、chatId="${delivery.feishu.chatId}"、chatType="${delivery.feishu.chatType}"${delivery.feishu.chatType === "group" && delivery.feishu.mentionPlatformUserId ? `，群聊中通过 mentions=[{"platformUserId":"${delivery.feishu.mentionPlatformUserId}"}] 提醒发起人` : ""}${delivery.feishu.replyInThread && delivery.feishu.replyToMessageId ? `、replyToMessageId="${delivery.feishu.replyToMessageId}"、replyInThread=true` : "，勿新建话题"}），不要只在桌面端输出！`
+      : delivery.channel === "wechat"
+        ? "4. 回传渠道（必读）：本批事项来自微信。整理好提醒/跟进结论后，必须通过 mori_send_wechat 将结果发回微信，不要只在桌面端输出！"
+        : "4. 回传渠道：本批事项来自桌面端，在当前对话清晰汇报即可。";
   const blocks = entries.map(({ item, parent, recentLogs }) => {
     const waitInfo =
       item.waitingOnLabel || item.waitingOnPrincipalId || item.waitingOnType !== "none"
@@ -1371,11 +1450,12 @@ function buildWorkTrackerFollowUpPrompt(
     header,
     "请逐项跟进下方事项，并严格遵守以下规则：",
     "1. 遵循每项的 followUpPolicy 权限边界：",
-    "   - remind_owner：整理现状、已等待时长与建议下一步向主人提醒，绝不擅自对外发消息。",
+    "   - remind_owner：整理现状、已等待时长与建议下一步向主人提醒，绝不擅自对外发催办消息。",
     "   - check_only：优先使用可用只读工具（如 mori_im_list_recent_messages、mori_list_threads、mori_read_thread、mori_knowledge_search 等）核查真实进展并向主人汇报，绝不对外发催办消息。",
     "   - auto_nudge：先核查是否已有新回复；若仍无回复且 nudgeCount < maxNudges，可礼貌发跟进消息并在 mori_work_log 传 eventType=\"nudge_sent\"；若已达 maxNudges，禁止继续催办，改为 status=\"waiting_owner\" 升级回报主人。",
     "2. 无论核查或跟进结果如何，必须为每项调用 mori_work_log 记录真实结论，并更新 nextAction 与新的 nextFollowUpAt（或明确传 null 停止自动巡检），防止下轮重复触发。",
     "3. 只依据真实工具返回作答，严禁编造进展或不存在的回复。",
+    deliveryRule,
     "",
     ...blocks,
   ].join("\n");

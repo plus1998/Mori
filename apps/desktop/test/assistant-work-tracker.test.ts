@@ -6,6 +6,13 @@ import { OperatorHost } from "../src/main/operator-host";
 import { OperatorStore, type OperatorSecretCodec } from "../src/main/operator-store";
 import { MORI_WORK_TOOLS, MORI_WORK_TOOL_NAME_SET } from "../src/main/mori-assistant-work-tools";
 import { MORI_TOOL_ACTIVITIES } from "../src/main/mori-assistant-activity";
+import { MoriAssistantScheduling } from "../src/main/mori-assistant-scheduling";
+import { MoriAssistantService } from "../src/main/mori-assistant-service";
+import { MoriScheduledActions } from "../src/main/mori-scheduled-actions";
+import { ConversationStore } from "../src/main/conversation-store";
+import { SchedulingStore } from "../src/main/scheduling-store";
+import type { IMChannelAdapter, OutboundMention } from "../src/shared/im-channel";
+import type { MoriScheduledNotification } from "../src/shared/mori-scheduled-action";
 
 function createTestSecretCodec(): OperatorSecretCodec {
   return {
@@ -316,6 +323,295 @@ describe("Assistant Work Tracker (Store + MCP Tools + Proactive Follow-up)", () 
     } finally {
       await personalHost.close();
       await workHost.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("origin-channel reminder routing: Feishu reminders & work items stay on Feishu instead of desktop", async () => {
+    const dir = makeTempDir("mori-feishu-origin-");
+    const sentTexts: Array<{ chatId: string; text: string; mentions?: OutboundMention[]; replyInThread?: boolean }> = [];
+
+    const mockFeishuAdapter: IMChannelAdapter = {
+      id: "feishu:work_dev",
+      platform: "feishu",
+      capabilities: {
+        mentions: true,
+        interactiveCards: true,
+        cardUpdateInPlace: true,
+        recallMessage: true,
+        reactions: true,
+        threads: true,
+        inboundImages: true,
+        inboundFiles: true,
+        directMessaging: true,
+        memberSync: true,
+      },
+      async start() {},
+      async stop() {},
+      getStatus: () => ({ state: "connected", connectedAt: new Date().toISOString() }),
+      async sendText(address, text, options) {
+        sentTexts.push({
+          chatId: address.chatId,
+          text,
+          ...(options?.mentions ? { mentions: options.mentions } : {}),
+          ...(options?.replyInThread !== undefined ? { replyInThread: options.replyInThread } : {}),
+        });
+        return { messageId: `om_sent_${sentTexts.length}` };
+      },
+      async sendCard() {
+        return { messageId: "om_card_1" };
+      },
+      async updateCard() {},
+      async recallMessage() {},
+      async addReaction() {},
+      async syncMembers() {
+        return { members: [], warnings: [] };
+      },
+      async listChats() {
+        return [];
+      },
+    };
+
+    const host = new OperatorHost({
+      assistantId: "work_dev",
+      assistantKind: "work",
+      defaultFeishuChannelId: "feishu:work_dev",
+      dataDir: dir,
+      dbPath: path.join(dir, "work_dev.sqlite"),
+      secretCodec: createTestSecretCodec(),
+      desktopProjects: () => [],
+      workFollowUpScanIntervalMs: 0,
+      runOwnerOperator: async () => "ok",
+      createFeishuAdapter: () => mockFeishuAdapter,
+    });
+
+    try {
+      // Save active Feishu channel
+      host.saveFeishuChannel({
+        channelId: "feishu:work_dev",
+        displayName: "研发飞书",
+        appSecret: "secret_123",
+        config: {
+          appId: "cli_test_app",
+          domain: "feishu",
+          processingMode: "active",
+          groupScopeMode: "all",
+          allowedChatIds: [],
+          groupRequireMention: true,
+          directMessageMode: "all",
+        },
+      });
+      await host.toggleChannel({ channelId: "feishu:work_dev", enabled: true });
+      expect(host.canSendFeishuNotification("feishu:work_dev")).toBe(true);
+
+      // 1. MoriAssistantScheduling automatically inherits Feishu channel + coordinates when called from Feishu
+      const capturedCreatePayloads: Array<Record<string, unknown>> = [];
+      const feishuTarget = {
+        channelId: "feishu:work_dev",
+        chatId: "oc_group_orders",
+        chatType: "group" as const,
+        chatName: "订单图工作台",
+        replyToMessageId: "om_orig_001",
+        mentionPlatformUserId: "ou_requester_1",
+        mentionDisplayName: "黎家亮",
+      };
+      const scheduling = new MoriAssistantScheduling({
+        invoke: async (_channel, args) => {
+          const payload = args[0] as Record<string, unknown>;
+          capturedCreatePayloads.push(payload);
+          return {
+            id: "sch_feishu_1",
+            revision: 1,
+            kind: "assistant_action",
+            name: payload.name,
+            prompt: payload.prompt,
+            enabled: true,
+            trigger: payload.trigger,
+            nextRunAt: (payload.trigger as { at: string }).at,
+            maxLatenessSeconds: 300,
+            threadId: payload.threadId,
+            action: payload.action,
+            notification: payload.notification,
+            source: "user",
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          };
+        },
+        defaultProfile: () => ({ coreKind: "codex", runtimeConfig: {} as never }),
+        projectPath: (v) => v,
+        workThread: () => undefined,
+        assistantContext: () => ({
+          threadId: "thr_feishu_chat",
+          channel: "feishu",
+          feishu: feishuTarget,
+        }),
+      });
+
+      const createdSchedule = (await scheduling.call(
+        "mori_create_assistant_schedule",
+        {
+          requestId: "req-feishu-remind-1",
+          name: "提交订单图工作台代码",
+          prompt: "提醒你提交“订单图工作台”的代码",
+          action: { type: "reminder" },
+          at: new Date(Date.now() + 3600_000).toISOString(),
+        },
+        new AbortController().signal,
+      )) as { schedule: { notification: MoriScheduledNotification } };
+
+      expect(createdSchedule.schedule.notification.channel).toBe("feishu");
+      expect(createdSchedule.schedule.notification.feishu).toEqual(feishuTarget);
+      expect(capturedCreatePayloads.length).toBe(1);
+
+      // 2. MoriScheduledActions.assert validates Feishu channel readiness
+      const actions = new MoriScheduledActions({
+        store: {} as never,
+        conversations: {} as never,
+        session: (id) => (id === "thr_feishu_chat" ? ({ id } as never) : undefined),
+        enabled: () => true,
+        waiting: () => undefined,
+        pendingTaskInput: () => false,
+        enqueue: async () => ({ completion: Promise.resolve() }),
+        notice: async () => {},
+        notify: async () => {},
+        canNotifyWechat: () => false,
+        canNotifyFeishu: (cid) => host.canSendFeishuNotification(cid),
+        projectPath: (v) => v,
+        changed: () => {},
+      });
+      expect(() =>
+        actions.assert("thr_feishu_chat", { type: "reminder" }, createdSchedule.schedule.notification),
+      ).not.toThrow();
+      expect(() =>
+        actions.assert("thr_feishu_chat", { type: "reminder" }, { channel: "feishu" }),
+      ).toThrow(/缺少目标会话信息/);
+
+      // 3. Delivering scheduled reminder sends directly to Feishu group and @mentions requester
+      const deliveryRes = await host.sendFeishuScheduledNotification(
+        feishuTarget,
+        "提交订单图工作台代码\n提醒你提交“订单图工作台”的代码",
+      );
+      expect(deliveryRes.messageId).toBe("om_sent_1");
+      expect(sentTexts.length).toBe(1);
+      expect(sentTexts[0]?.chatId).toBe("oc_group_orders");
+      expect(sentTexts[0]?.replyInThread).toBe(false);
+      expect(sentTexts[0]?.mentions).toEqual([
+        { platformUserId: "ou_requester_1", displayName: "黎家亮" },
+      ]);
+
+      // 4. Work-tracker items automatically capture origin Feishu / WeChat / Desktop notify channel
+      const feishuWork = (await host.executeMoriWorkTool(
+        "mori_work_upsert",
+        {
+          title: "跟进订单图工作台联调",
+          nextFollowUpAt: new Date(Date.now() + 3600_000).toISOString(),
+        },
+        { channel: "feishu", feishu: feishuTarget },
+      )) as { item: { notifyChannel: string; notifyTarget?: { feishu?: { chatId: string } } } };
+      expect(feishuWork.item.notifyChannel).toBe("feishu");
+      expect(feishuWork.item.notifyTarget?.feishu?.chatId).toBe("oc_group_orders");
+
+      const wechatWork = (await host.executeMoriWorkTool(
+        "mori_work_upsert",
+        { title: "微信发起的跟进事项" },
+        { channel: "wechat", messageId: "wx_msg_1" },
+      )) as { item: { notifyChannel: string; notifyTarget?: { wechatMessageId?: string } } };
+      expect(wechatWork.item.notifyChannel).toBe("wechat");
+      expect(wechatWork.item.notifyTarget?.wechatMessageId).toBe("wx_msg_1");
+
+      await expect(
+        host.executeMoriWorkTool(
+          "mori_work_upsert",
+          { title: "缺少飞书坐标应报错", notifyChannel: "feishu" },
+          { channel: "desktop" },
+        ),
+      ).rejects.toThrow(/缺少飞书目标会话信息/);
+    } finally {
+      await host.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("MoriAssistantService real callTool schema validator accepts nextFollowUpAt, deadlineAt, parentId, and clearing with empty string", async () => {
+    const dir = makeTempDir("mori-work-service-validate-");
+    const conversations = new ConversationStore(path.join(dir, "conv.sqlite"));
+    const schedules = new SchedulingStore(path.join(dir, "sched.sqlite"));
+    const host = new OperatorHost({
+      assistantId: "personal",
+      assistantKind: "personal",
+      dataDir: dir,
+      dbPath: path.join(dir, "personal.sqlite"),
+      secretCodec: createTestSecretCodec(),
+      desktopProjects: () => [],
+      workFollowUpScanIntervalMs: 0,
+    });
+    const service = new MoriAssistantService({
+      assistantId: "personal",
+      assistantKind: "personal",
+      dataDir: dir,
+      workspacePath: path.join(dir, "workspace"),
+      conversations,
+      schedules,
+      vaultSecretCodec: createTestSecretCodec(),
+      accounts: () => ({ listAccounts: async () => [] }) as never,
+      executable: () => undefined,
+      resolveSystemProxy: async () => ({ mode: "direct" }),
+      currentProject: () => undefined,
+      desktopProjects: () => [],
+      invoke: async () => undefined,
+      openThread: async () => {},
+      openProject: async () => {},
+      notifyScheduled: async () => {},
+      defaultScheduleProfile: () => ({ coreKind: "codex", runtimeConfig: {} as never }),
+      computerUse: { close: () => {} } as never,
+      mcp: { close: async () => {} } as never,
+      changed: () => {},
+      settingsChanged: async () => {},
+    });
+    service.onWorkToolCall = (name, args) =>
+      host.executeMoriWorkTool(name, args, service.getActiveOriginContext());
+
+    try {
+      const invokeTool = (name: string, args: Record<string, unknown>) =>
+        (service as unknown as {
+          callTool(name: string, args: Record<string, unknown>, callId: string, signal?: AbortSignal): Promise<unknown>;
+        }).callTool(name, args, "call-1", new AbortController().signal);
+
+      // Exact payload shape that previously failed with "工具参数 nextFollowUpAt 的值无效。"
+      const created = (await invokeTool("mori_work_upsert", {
+        kind: "item",
+        title: "提交“订单图工作台”代码",
+        objective: "提醒主人于 2026-12-12 10:00（北京时间）提交代码",
+        nextAction: "提交“订单图工作台”的代码",
+        nextFollowUpAt: "2026-12-12T10:00:00+08:00",
+        deadlineAt: "2026-12-12T18:00:00+08:00",
+        followUpPolicy: "remind_owner",
+        status: "active",
+        priority: "normal",
+        initialNote: "主人通过飞书要求提醒",
+      })) as { saved: boolean; item: { id: string; code: string; revision: number; nextFollowUpAt?: string } };
+
+      expect(created.saved).toBe(true);
+      expect(created.item.code).toBe("W-001");
+      expect(created.item.nextFollowUpAt).toBe("2026-12-12T02:00:00.000Z");
+
+      // Clearing nextFollowUpAt via empty string through mori_work_log also passes schema validation
+      const cleared = (await invokeTool("mori_work_log", {
+        workItemId: "W-001",
+        expectedRevision: created.item.revision,
+        eventType: "progress",
+        summary: "已提交代码，清空后续自动巡检",
+        status: "done",
+        nextFollowUpAt: "",
+      })) as { logged: boolean; item: { status: string; nextFollowUpAt?: string } };
+
+      expect(cleared.logged).toBe(true);
+      expect(cleared.item.status).toBe("done");
+      expect(cleared.item.nextFollowUpAt).toBeUndefined();
+    } finally {
+      await service.close();
+      await host.close();
+      schedules.close();
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });

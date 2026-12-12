@@ -5863,6 +5863,13 @@ async function openThreadFromDesktopNotification(threadId: string): Promise<void
 }
 
 async function notifyMoriSchedule(threadId: string, target: import("../shared/mori-scheduled-action").MoriScheduledNotification, text: string, id: string): Promise<void> {
+  if (target.channel === "feishu") {
+    if (!target.feishu) throw new Error("飞书定时提醒缺少目标会话信息，无法发送。");
+    const owner = moriAssistantManager?.findBySessionThreadId(threadId) ?? moriAssistantManager?.personal;
+    if (!owner) throw new Error("未找到对应的 Mori 助理实例，无法发送飞书提醒。");
+    await owner.operator.sendFeishuScheduledNotification(target.feishu, text);
+    return;
+  }
   if (target.channel === "wechat") {
     const personalHost = getPersonalAssistantHost();
     if (!personalHost?.service.onWechatReply || !personalHost.service.canNotifyWechat?.()) throw new Error("微信通知不可用，请重新连接后重试通知。");

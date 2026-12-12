@@ -53,6 +53,7 @@ export class MoriScheduledActions {
         id: string,
       ): Promise<void>;
       canNotifyWechat(): boolean;
+      canNotifyFeishu?(channelId: string): boolean;
       projectPath(value: string): string;
       changed(): void;
     },
@@ -68,6 +69,12 @@ export class MoriScheduledActions {
     if (!this.deps.enabled()) throw new Error("请先启用 Mori 助手。");
     if (checkNotification && notification.channel === "wechat" && !this.deps.canNotifyWechat())
       throw new Error("微信通知不可用，请先连接微信并向 Mori 发一条消息。");
+    if (notification.channel === "feishu") {
+      if (!notification.feishu) throw new Error("飞书定时通知缺少目标会话信息。");
+      if (checkNotification && this.deps.canNotifyFeishu && !this.deps.canNotifyFeishu(notification.feishu.channelId)) {
+        throw new Error("当前助理的飞书通道未连接或未启用，无法安排飞书定时提醒。");
+      }
+    }
     const target =
       action.type === "check_task"
         ? action.taskThreadId

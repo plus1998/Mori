@@ -1,6 +1,7 @@
 import type { CoreKind } from "@eco/runtime/core-runtime";
 import type { ApprovalModelSelection } from "./approval-model";
 import type { BashReviewMode } from "./bash-review-ui";
+import type { MoriScheduledFeishuTarget } from "./mori-scheduled-action";
 import type {
   ChannelAddress,
   ChannelChatSummary,
@@ -631,6 +632,14 @@ export const WORK_ITEM_FOLLOW_UP_POLICIES = [
 ] as const;
 export type WorkItemFollowUpPolicy = (typeof WORK_ITEM_FOLLOW_UP_POLICIES)[number];
 
+export const WORK_ITEM_NOTIFY_CHANNELS = ["desktop", "wechat", "feishu"] as const;
+export type WorkItemNotifyChannel = (typeof WORK_ITEM_NOTIFY_CHANNELS)[number];
+
+export interface WorkItemNotifyTarget {
+  feishu?: MoriScheduledFeishuTarget;
+  wechatMessageId?: string;
+}
+
 export const WORK_ITEM_LOG_ACTORS = ["owner", "assistant", "agent", "external"] as const;
 export type WorkItemLogActor = (typeof WORK_ITEM_LOG_ACTORS)[number];
 
@@ -666,6 +675,8 @@ export interface AssistantWorkItemRecord {
   nudgeCount: number;
   maxNudges: number;
   lastFollowUpAt?: string;
+  notifyChannel: WorkItemNotifyChannel;
+  notifyTarget?: WorkItemNotifyTarget;
   visibilityScope: MemoryVisibilityScope;
   revision: number;
   logCount: number;
@@ -721,6 +732,8 @@ export interface OperatorSaveWorkItemInput {
   deadlineAt?: string | null;
   followUpPolicy?: WorkItemFollowUpPolicy;
   maxNudges?: number;
+  notifyChannel?: WorkItemNotifyChannel;
+  notifyTarget?: WorkItemNotifyTarget | null;
   visibilityScope?: MemoryVisibilityScope;
   /** Optional initial progress note recorded when creating the item. */
   initialNote?: string;

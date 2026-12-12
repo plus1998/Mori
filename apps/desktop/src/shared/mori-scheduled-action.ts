@@ -11,9 +11,22 @@ export const moriScheduledActionSchema = z.discriminatedUnion("type", [
   }),
 ]);
 export type MoriScheduledAction = z.infer<typeof moriScheduledActionSchema>;
+export const moriScheduledFeishuTargetSchema = z.strictObject({
+  channelId: id,
+  chatId: id,
+  chatType: z.enum(["group", "direct"]),
+  chatName: id.optional(),
+  replyToMessageId: id.optional(),
+  replyInThread: z.boolean().optional(),
+  mentionPlatformUserId: id.optional(),
+  mentionDisplayName: id.optional(),
+});
+export type MoriScheduledFeishuTarget = z.infer<typeof moriScheduledFeishuTargetSchema>;
+
 export const moriScheduledNotificationSchema = z.strictObject({
-  channel: z.enum(["desktop", "wechat"]),
+  channel: z.enum(["desktop", "wechat", "feishu"]),
   messageId: id.optional(),
+  feishu: moriScheduledFeishuTargetSchema.optional(),
 });
 export type MoriScheduledNotification = z.infer<typeof moriScheduledNotificationSchema>;
 
