@@ -8,6 +8,7 @@ import {
   AssistantSteerError,
   assistantInstructions,
 } from "./mori-assistant-session";
+import { checkAssistantTools, requiredAssistantTools, waitForAssistantTools } from "./mori-assistant-tool-readiness";
 import { MoriAssistantToolGateway } from "./mori-assistant-tool-gateway";
 
 export interface AssistantAgyBinding {
@@ -84,7 +85,9 @@ export class AssistantAcpSession implements AssistantSession {
     return this.driver.isMidTurnAccepting(this.key);
   }
 
-  async steer(text: string, _source?: MoriAssistantMessageSource, paths: string[] = []) {
+  async steer(text: string, source?: MoriAssistantMessageSource, paths: string[] = []) {
+    const required = requiredAssistantTools(this.host.tools, source);
+    if (!this.gateway.toolsListed) checkAssistantTools("ACP", required, []);
     const result = await this.driver.steer(this.key, text, { attachments: await images(paths) });
     if (!result.ok) throw new AssistantSteerError(result.reason, result.deliveryUnknown);
     // ACP acceptance has no per-message consumption echo.
@@ -101,6 +104,7 @@ export class AssistantAcpSession implements AssistantSession {
     let done = false;
     const signal = this.abort.signal;
     signal.throwIfAborted();
+    const required = requiredAssistantTools(this.host.tools, source);
     const prompt = [
       this.instructions,
       source === "feishu" ? "通过 mori_im_send_message 回复原飞书会话。" : "",
@@ -122,6 +126,7 @@ export class AssistantAcpSession implements AssistantSession {
       signal,
       attachments: await images(paths),
       mcpServers: this.servers,
+      onSessionOpening: () => this.gateway.resetToolListing(),
       onMidTurnReady: () => this.host.onTurnReady?.(id),
       onRequestPermission: async (request) => {
         const once = request.options.find((option) => option.kind === "allow_once");
@@ -143,6 +148,9 @@ export class AssistantAcpSession implements AssistantSession {
       const p = event.payload as Record<string, unknown>;
       if (event.type === "session.captured" && typeof p.sessionId === "string") {
         if (this.resumeId && this.resumeId !== p.sessionId) throw new Error("ACP 恢复的会话 ID 不匹配。");
+        // The driver yields session.captured before sending session/prompt.
+        await waitForAssistantTools(cursor ? "Cursor" : "Antigravity", required, signal, () => this.gateway.toolsListed);
+        signal.throwIfAborted();
         if (cursor) this.host.onTurnReady?.(id);
         this.resumeId = p.sessionId;
         this.captured(p.sessionId);

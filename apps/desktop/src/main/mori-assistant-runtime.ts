@@ -20,6 +20,7 @@ import {
 } from "@eco/runtime/codex-config-sync";
 import type { ChatApiCompat } from "../shared/api-compat";
 import type { MoriAssistantSettings, MoriAssistantState } from "../shared/mori-assistant";
+import { checkAssistantTools, requiredAssistantTools, waitForAssistantTools } from "./mori-assistant-tool-readiness";
 import { reviewerInstructions } from "./mori-assistant-review";
 import { assistantInstructions, assistantSubtaskInstructions, type AssistantSession, type AssistantSessionHost, type AssistantTool } from "./mori-assistant-session";
 export type { AssistantTool } from "./mori-assistant-session";
@@ -117,6 +118,8 @@ export class MoriAssistantRuntime implements AssistantSession {
   private readonly consumedSteerIds = new Set<string>();
   private startPromise: Promise<void> | undefined;
   private closing = false;
+  private readonly taskServerStatus = new Map<string, string>();
+  private waitingForTools?: AbortController | undefined;
   private readonly usage = new CodexAccountUsageTracker();
   private model = "";
   constructor(private readonly deps: AssistantRuntimeDeps) {}
@@ -439,6 +442,7 @@ export class MoriAssistantRuntime implements AssistantSession {
         },
       },
     };
+    this.taskServerStatus.clear();
     const response = existing
       ? await this.requireClient().request<{ thread: { id: string } }>("thread/resume", {
           ...params,
@@ -569,6 +573,8 @@ export class MoriAssistantRuntime implements AssistantSession {
     if (!this.client || !this.threadId || !this.turnId || !this.completion || this.closing) {
       throw new CodexTurnSteerFailed("助手当前没有可中途插入的活跃轮次。", false);
     }
+    const required = requiredAssistantTools(this.deps.tools, source);
+    if (this.taskServerStatus.get(this.threadId) !== "ready") checkAssistantTools("Codex", required, []);
     return steerCodexTurn(this.client, {
       threadId: this.threadId,
       turnId: this.turnId,
@@ -611,6 +617,18 @@ export class MoriAssistantRuntime implements AssistantSession {
       30 * 60_000,
     );
     try {
+      const required = requiredAssistantTools(this.deps.tools, source);
+      const threadId = this.threadId;
+      const controller = new AbortController();
+      this.waitingForTools = controller;
+      await waitForAssistantTools("Codex", required, controller.signal, () => {
+        const status = this.taskServerStatus.get(threadId);
+        if (!status || status === "starting") return false;
+        if (status !== "ready") throw new Error(`Codex 工具服务 mori_tasks 启动失败（${status}），消息未提交给模型。`);
+        return true;
+      });
+      controller.signal.throwIfAborted();
+      this.waitingForTools = undefined;
       const result = await this.client.request<{ turn: { id: string } }>(
         "turn/start",
         {
@@ -629,6 +647,7 @@ export class MoriAssistantRuntime implements AssistantSession {
       await completion;
     } finally {
       clearTimeout(timer);
+      this.waitingForTools = undefined;
       this.completion = undefined;
       this.turnId = undefined;
       this.notifiedTurnId = undefined;
@@ -654,6 +673,8 @@ export class MoriAssistantRuntime implements AssistantSession {
 
   private handleNotification(method: string, value: unknown): void {
     const p = value as {
+      name?: string;
+      status?: string;
       threadId?: string;
       turnId?: string;
       tokenUsage?: unknown;
@@ -674,6 +695,12 @@ export class MoriAssistantRuntime implements AssistantSession {
       };
       turn?: { id: string; status: string; error?: { message?: string; codexErrorInfo?: unknown } };
     };
+    // Startup notifications may arrive before thread/start or thread/resume returns its id.
+    if (method === "mcpServer/startupStatus/updated" && p?.name === MORI_TASK_MCP_SERVER &&
+        typeof p.threadId === "string" && typeof p.status === "string") {
+      this.taskServerStatus.set(p.threadId, p.status);
+      return;
+    }
     if (!p || typeof p.threadId !== "string" || p.threadId !== this.threadId) return;
     if (method === "item/agentMessage/delta" && p.itemId && typeof p.delta === "string") {
       if (this.interruptedItemIds.has(p.itemId)) return;
@@ -804,6 +831,7 @@ export class MoriAssistantRuntime implements AssistantSession {
   }
 
   async cancel(): Promise<void> {
+    this.waitingForTools?.abort(new Error("助手已停止。"));
     if (this.client && this.threadId && this.turnId)
       await this.client.request("turn/interrupt", { threadId: this.threadId, turnId: this.turnId });
     this.completion?.reject(new Error("助手已停止。"));
@@ -811,6 +839,7 @@ export class MoriAssistantRuntime implements AssistantSession {
 
   async close(): Promise<void> {
     this.closing = true;
+    this.waitingForTools?.abort(new Error("助手已停止。"));
     this.completion?.reject(new Error("助手已停止。"));
     this.client?.close();
     this.client = undefined;

@@ -108,6 +108,8 @@ export type AcpAgentRunInput = {
   /** Override plan→execute continue text (defaults to ACP_PLAN_CONTINUE_PROMPT). */
   planContinuePrompt?: string;
   resolvePlanContinuePrompt?: () => string | undefined;
+  /** Reset client-specific MCP handshake state only when actually creating or loading a session. */
+  onSessionOpening?: () => void;
   /** Called once Antigravity's initial `session/prompt` is in flight and accepts mid-turn steering. */
   onMidTurnReady?: () => void;
 };
@@ -1742,6 +1744,7 @@ export class AcpAgentDriver {
       return connection.sessionId;
     }
 
+    input.onSessionOpening?.();
     if (resumeId) {
       if (turn) turn.suppressSessionUpdates = true;
       try {

@@ -302,6 +302,10 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
   }
   computer=m.params.config?.mcp_servers?.mori_computer;
   tasks=m.params.config?.mcp_servers?.mori_tasks;
+  if(tasks){
+   const failed=fs.existsSync(${JSON.stringify(path.join(root, "fail-task-server"))});
+   send({method:'mcpServer/startupStatus/updated',params:{threadId:thread,name:'mori_tasks',status:failed?'failed':'ready'}});
+  }
   models=m.params.config?.mcp_servers?.mori_models;
   scheduling=m.params.config?.mcp_servers?.mori_scheduling;
   mcp=m.params.config?.mcp_servers?.mori_mcp;
@@ -615,6 +619,23 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
     },
   };
 }
+
+test("a failed task server blocks Feishu before turn/start and a fresh runtime can recover", async () => {
+  const f = await fixture();
+  try {
+    const flag = path.join(f.root, "fail-task-server");
+    await fs.writeFile(flag, "");
+    await expect(f.service.send("blocked", "feishu", "blocked")).rejects.toThrow("mori_tasks 启动失败");
+    const requests = () => fs.readFile(path.join(f.root, "runtime-requests.jsonl"), "utf8");
+    expect(await requests()).not.toContain("turn/start");
+    await fs.unlink(flag);
+    await f.service.send("new message", "feishu", "fresh");
+    expect((await requests()).match(/turn\/start/g)).toHaveLength(1);
+  } finally {
+    await f.service.close();
+    f.db.close();
+  }
+});
 
 test("global shortcut conflicts do not prevent assistant settings from being saved", async () => {
   const shortcuts = new KeyboardShortcutsStore(path.join(await temp(), "keyboard-shortcuts.json"), "win32");
@@ -3866,18 +3887,21 @@ require("node:readline").createInterface({input:process.stdin}).on("line", async
   let result = {};
   if(method==="initialize") result={protocolVersion:1, agentCapabilities:{loadSession:true, mcpCapabilities:{http:true}},authMethods:[]};
   if(method==="session/new" || method==="session/load") {
-    global.server=params.mcpServers[0];
+    const server=params.mcpServers[0];
+    const headers={"content-type":"application/json",accept:"application/json, text/event-stream",...Object.fromEntries(server.headers.map(h=>[h.name,h.value]))};
+    const init=await fetch(server.url,{method:"POST",headers,body:JSON.stringify({jsonrpc:"2.0",id:"init",method:"initialize",params:{protocolVersion:"2025-03-26",capabilities:{},clientInfo:{name:"test",version:"1"}}})});
+    headers["Mcp-Session-Id"]=init.headers.get("mcp-session-id");
+    await fetch(server.url,{method:"POST",headers,body:JSON.stringify({jsonrpc:"2.0",method:"notifications/initialized"})});
+    const listed = await fetch(server.url,{method:"POST",headers,body:JSON.stringify({jsonrpc:"2.0",id:"list",method:"tools/list"})});
+    global.mcp={server,headers,tools:(await listed.json()).result.tools};
     result={sessionId:params.sessionId || sessionId,configOptions};
   }
   if(method==="session/set_config_option") result={configOptions};
   if(method==="session/prompt"){
     const prompt = params.prompt[0].text;
     if(prompt.split("\\n").includes("start codex")) {
-      const server=global.server;
-      const headers={"content-type":"application/json",accept:"application/json, text/event-stream",...Object.fromEntries(server.headers.map(h=>[h.name,h.value]))};
-      const init=await fetch(server.url,{method:"POST",headers,body:JSON.stringify({jsonrpc:"2.0",id:"init",method:"initialize",params:{protocolVersion:"2025-03-26",capabilities:{},clientInfo:{name:"test",version:"1"}}})});
-      headers["Mcp-Session-Id"]=init.headers.get("mcp-session-id");
-      await fetch(server.url,{method:"POST",headers,body:JSON.stringify({jsonrpc:"2.0",method:"notifications/initialized"})});
+      const {server,headers,tools}=global.mcp;
+      if(!tools.some(t=>t.name==="mori_start_subtask")) throw Error("dispatch tool missing");
       const r = await fetch(server.url,{method:"POST",headers,
         body:JSON.stringify({jsonrpc:"2.0",id:1,method:"tools/call",params:{name:"mori_start_subtask",arguments:{key:"cross",title:"Codex 分身",prompt:"cross-worker"}}})});
       if(!(await r.text()).includes("taskId")) throw Error("dispatch failed");

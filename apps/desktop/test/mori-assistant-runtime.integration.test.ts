@@ -532,6 +532,7 @@ for (const agent of ["pi", "claude"] as const) {
       async () => {
         const { AssistantSdkSession } = await import("../src/main/mori-assistant-sdk");
         const root = await fs.mkdtemp(path.join(os.tmpdir(), "mori-assistant-sdk-"));
+        const toolName = worker ? "mori_test" : "mori_im_send_message";
         const calls: unknown[] = [];
         let requested = false;
         const bodies: Array<{ model: string; messages: unknown[]; tools?: Array<{ name: string }> }> = [];
@@ -541,7 +542,7 @@ for (const agent of ["pi", "claude"] as const) {
           fetch: async (request) => {
             if (new URL(request.url).pathname !== "/v1/messages") return new Response("no", { status: 404 });
             bodies.push((await request.json()) as (typeof bodies)[number]);
-            const name = bodies.at(-1)?.tools?.find((t) => t.name.includes("mori_test"))?.name;
+            const name = bodies.at(-1)?.tools?.find((t) => t.name.includes(toolName))?.name;
             const tool = requested ? undefined : name;
             if (tool) requested = true;
             return new Response(completedStream("anthropic", tool), {
@@ -566,7 +567,7 @@ for (const agent of ["pi", "claude"] as const) {
                 cwd: path.join(root, "workspace"),
                 tools: [
                   {
-                    name: "mori_test",
+                    name: toolName,
                     description: "read test",
                     inputSchema: {
                       type: "object",
@@ -599,19 +600,19 @@ for (const agent of ["pi", "claude"] as const) {
             );
             try {
               await session.openThread(settings, native, "test");
-              await session.send(prompt, settings);
+              await session.send(prompt, settings, worker ? "task" : "feishu");
               expect(answers).toEqual(["ok"]);
               expect(native).toBeTruthy();
             } finally {
               await session.close();
             }
           }
-          expect(calls).toEqual([{ name: "mori_test", args: { topic: "check" } }]);
+          expect(calls).toEqual([{ name: toolName, args: { topic: "check" } }]);
           if (worker && agent === "pi")
             expect(JSON.stringify(bodies[1]?.messages)).toContain("add domestic products");
           expect(JSON.stringify(bodies.at(-1)?.messages)).toContain("verified-tool-result");
           expect(JSON.stringify(bodies.at(-1)?.messages)).toContain("first message");
-          expect(bodies.some((body) => body.tools?.some((t) => t.name.includes("mori_test")))).toBe(true);
+          expect(bodies.some((body) => body.tools?.some((t) => t.name.includes(toolName)))).toBe(true);
           expect(bodies.some((body) => body.tools?.some((t) => /^bash$/i.test(t.name)))).toBe(false);
         } finally {
           upstream.stop(true);

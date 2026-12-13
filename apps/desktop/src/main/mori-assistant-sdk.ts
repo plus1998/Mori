@@ -12,6 +12,7 @@ import {
   AssistantSteerError,
   assistantInstructions,
 } from "./mori-assistant-session";
+import { checkAssistantTools, requiredAssistantTools, waitForAssistantTools } from "./mori-assistant-tool-readiness";
 import { MoriAssistantToolGateway } from "./mori-assistant-tool-gateway";
 
 /** SDKs see only the local bridge and session-scoped tools. No provider credentials or user CLI settings. */
@@ -123,9 +124,10 @@ export class AssistantSdkSession implements AssistantSession {
     return Boolean(this.pi?.isStreaming);
   }
 
-  async steer(text: string, _source?: MoriAssistantMessageSource, paths: string[] = []) {
+  async steer(text: string, source?: MoriAssistantMessageSource, paths: string[] = []) {
     if (paths.length) throw new AssistantSteerError("当前 SDK 助理仅接入文字消息。", false);
     if (!this.pi?.isStreaming) throw new AssistantSteerError("当前 Agent 不支持本轮中途插话。", false);
+    checkAssistantTools("Pi", requiredAssistantTools(this.host.tools, source), this.pi.getActiveToolNames());
     await this.pi.steer(text);
   }
 
@@ -137,9 +139,11 @@ export class AssistantSdkSession implements AssistantSession {
   ) {
     if (paths.length) throw new Error("当前 SDK 助理仅接入文字消息，未发送附件。");
     this.abort.signal.throwIfAborted();
+    const required = requiredAssistantTools(this.host.tools, source);
     const prompt = source === "feishu" ? "通过 mori_im_send_message 回复原飞书会话。\n" + text : text;
     const id = randomUUID();
     if (this.pi) {
+      checkAssistantTools("Pi", required, this.pi.getActiveToolNames());
       let output = "";
       let failure = "";
       const off = this.pi.subscribe((event) => {
@@ -168,8 +172,19 @@ export class AssistantSdkSession implements AssistantSession {
     }
     if (!this.claudeServer) throw new Error("Claude Code 工具服务未就绪。");
     const { query } = await import("@anthropic-ai/claude-agent-sdk");
+    // String prompts are submitted immediately. Hold the first user message
+    // until this query's own MCP connection reports its tools.
+    let release!: (send: boolean) => void;
+    const permitted = new Promise<boolean>((resolve) => { release = resolve; });
+    async function* input() {
+      if (await permitted) yield {
+        type: "user" as const,
+        message: { role: "user" as const, content: prompt },
+        parent_tool_use_id: null,
+      };
+    }
     const stream = query({
-      prompt,
+      prompt: required.length ? input() : prompt,
       options: {
         cwd: this.host.cwd,
         model: this.model,
@@ -196,6 +211,16 @@ export class AssistantSdkSession implements AssistantSession {
       },
     });
     try {
+      await waitForAssistantTools("Claude Code", required, this.abort.signal, async () => {
+        const server = (await stream.mcpServerStatus()).find(({ name }) => name === "mori");
+        if (server?.status === "pending") return false;
+        if (server?.status !== "connected")
+          throw new Error(`Claude Code 工具服务 mori 连接失败（${server?.status ?? "未注册"}），消息未提交给模型。`);
+        checkAssistantTools("Claude Code", required, server.tools?.map(({ name }) => name) ?? []);
+        return true;
+      });
+      this.abort.signal.throwIfAborted();
+      release(true);
       for await (const message of stream) {
         if (message.type === "system" && message.subtype === "init") {
           if (this.resume && this.resume !== message.session_id)
@@ -213,6 +238,7 @@ export class AssistantSdkSession implements AssistantSession {
       }
       throw new Error("Claude Code 未返回最终结果。");
     } finally {
+      release(false);
       stream.close();
     }
   }

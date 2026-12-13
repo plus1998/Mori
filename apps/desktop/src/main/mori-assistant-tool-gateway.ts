@@ -17,6 +17,16 @@ const SECRET_HEADER = "x-mori-tool-secret";
 export class MoriAssistantToolGateway {
   private readonly secret = randomBytes(24).toString("base64url");
   private server: http.Server | undefined;
+  private catalog = { listed: false };
+
+  resetToolListing() {
+    this.catalog = { listed: false };
+  }
+
+  get toolsListed() {
+    return this.catalog.listed;
+  }
+
   constructor(
     private readonly tools: AssistantTool[],
     private readonly call: (
@@ -30,12 +40,18 @@ export class MoriAssistantToolGateway {
   async start(): Promise<Record<string, unknown>> {
     if (this.server) throw new Error("Mori 工具入口已经启动。");
     const server = http.createServer(async (req, res) => {
+      const catalog = this.catalog;
       const handled = await handleMcpStreamableHttpRequest(
         req,
         res,
         {
           serverName: this.serverName,
-          listTools: async () => ({ tools: this.tools.map((tool) => ({ ...tool })) }),
+          listTools: async () => {
+            res.once("finish", () => {
+              if (res.statusCode === 200) catalog.listed = true;
+            });
+            return { tools: this.tools.map((tool) => ({ ...tool })) };
+          },
           callTool: async ({ name, arguments: args, signal }) => {
             signal.throwIfAborted();
             if (!this.tools.some((tool) => tool.name === name)) throw new Error("未知的 Mori 工具入口。");
@@ -79,6 +95,7 @@ export class MoriAssistantToolGateway {
   async close(): Promise<void> {
     const server = this.server;
     this.server = undefined;
+    this.resetToolListing();
     if (!server) return;
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
