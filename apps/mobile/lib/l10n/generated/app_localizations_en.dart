@@ -9,12 +9,26 @@ class AppLocalizationsEn extends AppLocalizations {
   AppLocalizationsEn([String locale = 'en']) : super(locale);
 
   @override
+  String get composerPersistentMode => 'Persistent mode';
+
+  @override
+  String get composerPersistentHint =>
+      'Persistent mode keeps working on the task and may use more tokens. Changes apply from the next turn.';
+
+  @override
   String get composerFastHint =>
       'Faster responses with higher account usage. Changes apply from the next turn.';
 
   @override
   String get composerFastUnavailable =>
       'Fast support is not confirmed by the catalog. Refresh models in ChatGPT Login settings.';
+
+  @override
+  String get composerStandardSpeed => 'Standard';
+
+  @override
+  String get composerUltrafastUnavailable =>
+      'Ultrafast is unavailable for this account and model. Choose another speed.';
 
   @override
   String get activityNamedShowMediaToUser => 'Show media to user';

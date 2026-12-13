@@ -2112,6 +2112,8 @@ export interface RuntimeRoleRouteConfig {
   thinkingEffort?: ThinkingEffort;
   /** ChatGPT Login speed preference; standard explicitly clears a previous Fast turn. */
   serviceTier?: "fast" | "ultrafast" | "default";
+  /** Codex Login main turns only. Keep the regular slider effort for switching back. */
+  persistentMode?: boolean;
   modelsDevMapping?: ModelsDevMapping;
   manualSpec?: RouteManualSpec;
   candidateModelId?: string;

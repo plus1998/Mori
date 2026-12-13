@@ -317,6 +317,17 @@ class DesktopRpc implements ReadAloudRemote {
   Future<List<Map<String, dynamic>>> refreshCodexAccountModels() =>
       _codexAccountModels('codex-model-catalog:refresh');
 
+  Future<Set<String>> listCodexUltrafastModels(String accountId) async {
+    final models = await _client.invoke<List<dynamic>>(
+      desktopDeviceId,
+      'openai-accounts:ultrafast-models',
+      [
+        {'accountId': accountId},
+      ],
+    );
+    return models.cast<String>().toSet();
+  }
+
   Future<List<Map<String, dynamic>>> _codexAccountModels(String channel) async {
     final result = await _client.invoke<Map<String, dynamic>>(
       desktopDeviceId,

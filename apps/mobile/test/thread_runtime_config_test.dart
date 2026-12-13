@@ -174,8 +174,11 @@ void main() {
       mainAgentConfigId: '',
       mainModel: OrchestrationModelRef(
         providerId: 'openai',
-        modelId: 'gpt-5.6-luna',
+        modelId: 'gpt-6.3-astra',
         accountId: 'account-a',
+        thinkingEffort: 'high',
+        serviceTier: 'fast',
+        persistentMode: true,
       ),
       mainPrompt: BuiltinMainAgentPromptSelection(),
       subagents: NoneSubagentSelection(),
@@ -189,12 +192,14 @@ void main() {
     );
     expect(
       runtime.resolvedOrchestrationSnapshot?.mainAgent.modelRef.modelId,
-      'gpt-5.6-luna',
+      'gpt-6.3-astra',
     );
     final serialized = runtime.toJson();
     final restored = ThreadRuntimeConfig.fromJson(serialized);
     final main = restored.resolvedOrchestrationSnapshot!.mainAgent;
     expect(main.modelRef.accountId, 'account-a');
+    expect(main.modelRef.toJson(), selection.mainModel!.toJson());
+    expect(resolveThreadMainModel(restored)?.persistentMode, isTrue);
     expect(main.tools.toJson(), containsPair('bash', {'enabled': true}));
     expect(
       main.tools.toJson(),

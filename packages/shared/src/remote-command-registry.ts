@@ -276,6 +276,7 @@ export const REMOTE_COMMAND_DEFINITIONS = [
   ),
   command("openai-accounts:get-active", "Get active Codex account", "read", RPC_INVOKE, []),
   command("openai-accounts:query-quota", "Refresh Codex account quota", "read", RPC_INVOKE, [objectArg(["accountId"])]),
+  command("openai-accounts:ultrafast-models", "List Ultrafast models for a Codex account", "read", RPC_INVOKE, [objectArg(["accountId"])]),
   command("openai-accounts:set-active", "Switch Codex account", "write_safe", RPC_INVOKE, [objectArg(["accountId"])]),
   command("openai-accounts:reset-quota", "Use a Codex quota reset credit", "execute", RPC_INVOKE, [objectArg(["accountId", "idempotencyKey"])]),
   command("settings:digest", "Get global settings content digest", "read", RPC_INVOKE, []),

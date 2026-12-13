@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:eco_mobile/core/models/codex_account_models.dart';
 import 'package:eco_mobile/core/models/git_models.dart';
 import 'package:eco_mobile/features/composer/composer_controls.dart';
@@ -6,6 +8,7 @@ import 'package:eco_mobile/core/models/thread_models.dart';
 import 'package:eco_mobile/core/network/desktop_rpc.dart';
 import 'package:eco_mobile/core/network/eco_center_client.dart';
 import 'package:eco_mobile/core/storage/credential_store.dart';
+import 'package:eco_mobile/core/theme/eco_icons.dart';
 import 'package:eco_mobile/features/composer/composer_main_model_picker.dart';
 import 'package:eco_mobile/features/threads/thread_providers.dart';
 import 'package:eco_mobile/l10n/generated/app_localizations.dart';
@@ -58,6 +61,15 @@ class _AccountsRpc extends DesktopRpc {
   }
 
   var loginCalls = 0;
+  final ultrafastRequests = <String>[];
+  Future<Set<String>> Function(String)? ultrafastQuery;
+
+  @override
+  Future<Set<String>> listCodexUltrafastModels(String accountId) async {
+    ultrafastRequests.add(accountId);
+    return ultrafastQuery?.call(accountId) ?? <String>{};
+  }
+
   var workflow = const WorkflowSettingsSnapshot(sessionMode: 'agent');
   final savedWorkflows = <WorkflowSettingsSnapshot>[];
 
@@ -125,7 +137,12 @@ class _AccountsRpc extends DesktopRpc {
         'modelId': 'gpt-test',
         'displayName': 'GPT Test',
         'supportsFast': true,
-        'reasoningEfforts': ['low', 'medium', 'high'],
+        'reasoningEfforts': ['low', 'medium', 'high', 'persistent'],
+      },
+      {
+        'modelId': 'other',
+        'displayName': 'Other',
+        'reasoningEfforts': ['low', 'high'],
       },
     ];
   }
@@ -502,7 +519,7 @@ void main() {
       expect(changes.single.toJson(), containsPair('accountId', 'B'));
       expect(changes.single.thinkingEffort, 'low');
       expect(changes.single.serviceTier, 'default');
-      await tester.tap(find.byType(Switch));
+      await tester.tap(find.byIcon(EcoIcons.fastMode));
       await tester.pumpAndSettle();
       expect(changes.last.serviceTier, 'fast');
       expect(find.text('Done'), findsNothing);
@@ -512,10 +529,164 @@ void main() {
       expect(changes.last.accountId, 'B');
       expect(changes.last.thinkingEffort, 'high');
       expect(changes.last.serviceTier, 'fast');
-      await tester.tap(find.byType(Switch));
+      await tester.tap(find.byIcon(EcoIcons.fastMode));
       await tester.pumpAndSettle();
       expect(changes.last.serviceTier, 'default');
       expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Login uses independent icons and preserves effort when leaving persistent mode',
+    (tester) async {
+      final changes = <OrchestrationModelRef>[];
+      await _open(
+        tester,
+        _AccountsRpc(),
+        changes,
+        size: const Size(320, 640),
+        textScale: 1.4,
+        selected: const OrchestrationModelRef(
+          providerId: 'openai',
+          modelId: 'gpt-test',
+          accountId: 'B',
+          thinkingEffort: 'high',
+          serviceTier: 'default',
+        ),
+      );
+      final persistent = find.byIcon(EcoIcons.persistentMode);
+      final fast = find.byIcon(EcoIcons.fastMode);
+      expect(find.text('Fast'), findsNothing);
+      expect(find.byType(Switch), findsNothing);
+      expect(tester.widget<Slider>(find.byType(Slider)).divisions, 2);
+      await tester.tap(persistent);
+      await tester.pumpAndSettle();
+      expect(tester.widget<Slider>(find.byType(Slider)).onChanged, isNull);
+      await tester.tap(fast);
+      await tester.pumpAndSettle();
+      final restored = OrchestrationModelRef.fromJson(changes.last.toJson());
+      expect(restored.persistentMode, isTrue);
+      expect(restored.thinkingEffort, 'high');
+      expect(restored.serviceTier, 'fast');
+      await tester.tap(persistent);
+      await tester.pumpAndSettle();
+      expect(changes.last.persistentMode, isFalse);
+      expect(changes.last.thinkingEffort, 'high');
+      expect(changes.last.serviceTier, 'fast');
+      expect(tester.widget<Slider>(find.byType(Slider)).onChanged, isNotNull);
+      await tester.tap(persistent);
+      await tester.pumpAndSettle();
+      await tester.drag(find.byType(CustomScrollView), const Offset(0, -250));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Other'));
+      await tester.pumpAndSettle();
+      expect(persistent, findsNothing);
+      expect(changes.last.toJson(), isNot(contains('persistentMode')));
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Ultrafast cycles on eligible Login models without changing persistent mode',
+    (tester) async {
+      final rpc = _AccountsRpc()..ultrafastQuery = (id) async => {'gpt-test'};
+      final changes = <OrchestrationModelRef>[];
+      await _open(
+        tester,
+        rpc,
+        changes,
+        selected: const OrchestrationModelRef(
+          providerId: 'openai',
+          modelId: 'gpt-test',
+          accountId: 'A',
+          thinkingEffort: 'high',
+          persistentMode: true,
+        ),
+      );
+      final speed = find.byType(ComposerSpeedIcon);
+      for (final tier in [
+        'fast',
+        'ultrafast',
+        'default',
+        'fast',
+        'ultrafast',
+      ]) {
+        await tester.tap(speed);
+        await tester.pumpAndSettle();
+        expect(changes.last.serviceTier, tier);
+        expect(changes.last.thinkingEffort, 'high');
+        expect(changes.last.persistentMode, isTrue);
+        expect(
+          find.byIcon(EcoIcons.fastMode),
+          findsNWidgets(tier == 'ultrafast' ? 2 : 1),
+        );
+      }
+      expect(rpc.ultrafastRequests, ['A']);
+      await tester.tap(find.text('Other'));
+      await tester.pumpAndSettle();
+      expect(changes.last.serviceTier, 'default');
+      expect(
+        tester
+            .widget<IconButton>(
+              find.ancestor(of: speed, matching: find.byType(IconButton)),
+            )
+            .onPressed,
+        isNull,
+      );
+    },
+  );
+
+  testWidgets('late Ultrafast eligibility cannot enable a different account', (
+    tester,
+  ) async {
+    final pending = Completer<Set<String>>();
+    final rpc = _AccountsRpc()
+      ..ultrafastQuery = (id) async => id == 'A' ? pending.future : <String>{};
+    final changes = <OrchestrationModelRef>[];
+    await _open(tester, rpc, changes);
+    await _chooseAccount(tester, 'Login A');
+    await tester.tap(find.text('Login A'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Login B'));
+    await tester.pumpAndSettle();
+    pending.complete({'gpt-test'});
+    await tester.pumpAndSettle();
+    expect(rpc.ultrafastRequests, ['A', 'B']);
+    await tester.tap(find.text('GPT Test'));
+    await tester.pumpAndSettle();
+    for (final tier in ['fast', 'default']) {
+      await tester.tap(find.byType(ComposerSpeedIcon));
+      await tester.pumpAndSettle();
+      expect(changes.last.serviceTier, tier);
+      expect(changes.last.accountId, 'B');
+    }
+  });
+
+  testWidgets(
+    'failed account lookup shows the error and allows clearing saved Ultrafast',
+    (tester) async {
+      final rpc = _AccountsRpc()
+        ..ultrafastQuery = (id) async =>
+            throw StateError('eligibility offline');
+      final changes = <OrchestrationModelRef>[];
+      await _open(
+        tester,
+        rpc,
+        changes,
+        selected: const OrchestrationModelRef(
+          providerId: 'openai',
+          modelId: 'gpt-test',
+          accountId: 'A',
+          thinkingEffort: 'high',
+          serviceTier: 'ultrafast',
+        ),
+      );
+      expect(changes, isEmpty);
+      expect(find.textContaining('eligibility offline'), findsOneWidget);
+      expect(find.byIcon(EcoIcons.fastMode), findsNWidgets(2));
+      await tester.tap(find.byType(ComposerSpeedIcon));
+      await tester.pumpAndSettle();
+      expect(changes.single.serviceTier, 'default');
     },
   );
 
@@ -534,7 +705,10 @@ void main() {
     expect(rpc.oauthRequests, ['oauth-B']);
     await tester.tap(find.text('GPT Test'));
     await tester.pumpAndSettle();
+    expect(find.byIcon(EcoIcons.fastMode), findsNothing);
+    expect(find.byIcon(EcoIcons.persistentMode), findsNothing);
     expect(changes.single.providerId, 'eco-coding-chatgpt');
+    expect(rpc.ultrafastRequests, isEmpty);
     expect(changes.single.serviceTier, isNull);
     expect(changes.single.accountId, 'oauth-B');
     expect(changes.single.thinkingEffort, 'low');

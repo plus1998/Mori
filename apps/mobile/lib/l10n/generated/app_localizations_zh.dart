@@ -9,11 +9,23 @@ class AppLocalizationsZh extends AppLocalizations {
   AppLocalizationsZh([String locale = 'zh']) : super(locale);
 
   @override
+  String get composerPersistentMode => '持久模式';
+
+  @override
+  String get composerPersistentHint => '持久模式会持续推进任务，可能消耗更多额度。切换后从下一轮请求生效。';
+
+  @override
   String get composerFastHint => '更快的响应速度，会增加账号额度消耗。切换后从下一轮请求生效。';
 
   @override
   String get composerFastUnavailable =>
       '模型目录尚未确认此模型支持 Fast，请在 ChatGPT Login 设置中刷新模型目录。';
+
+  @override
+  String get composerStandardSpeed => '标准速度';
+
+  @override
+  String get composerUltrafastUnavailable => '当前账号的此模型不支持超快模式，请切换速度。';
 
   @override
   String get activityNamedShowMediaToUser => '向用户展示媒体';

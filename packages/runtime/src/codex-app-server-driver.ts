@@ -400,7 +400,7 @@ export class CodexAppServerDriver implements AgentRuntimeDriver {
     const cwd = input.worktreePath || input.workspacePath;
     const turnOptions = overrides.turnOptions ?? this.materializeTurnOptions(this.sessionMode);
     const prompt = overrides.prompt?.trim() || input.prompt;
-    const effort = toCodexTurnReasoningEffort(route.thinkingEffort);
+    const effort = route.persistentMode ? "persistent" : toCodexTurnReasoningEffort(route.thinkingEffort);
     const collaborationMode = applyCodexTurnModel(turnOptions.collaborationMode, codexGatewayModel, effort);
     let turnInput = buildCodexTurnInput(
       prompt,
@@ -413,10 +413,18 @@ export class CodexAppServerDriver implements AgentRuntimeDriver {
       : overrides.existingCodexThreadId?.trim() || this.existingCodexThreadId?.trim();
 
     const manualCompact = isCompactCommand(input.prompt);
-    if (!manualCompact && route.serviceTier === "ultrafast") {
+    const persistent = effort === "persistent";
+    if (!manualCompact && (persistent || route.serviceTier === "ultrafast")) {
+      if (persistent && (!isBuiltInOpenAi || route.role !== "main")) {
+        throw new Error("持久模式仅支持 Codex Login 主模型。");
+      }
       if (!isBuiltInOpenAi) throw new Error("超快模式仅支持 Codex Login。");
       const models = await listCodexModelCatalog(this.client, { modelProvider: "openai" });
-      if (!models.some((entry) => entry.model === turnModel && entry.supportsUltrafast)) {
+      const model = models.find((entry) => entry.model === turnModel);
+      if (persistent && !model?.supportedReasoningEfforts.includes("persistent")) {
+        throw new Error(`当前 Codex Login 模型目录未提供 ${turnModel} 持久模式，请关闭持久模式或更换模型。`);
+      }
+      if (route.serviceTier === "ultrafast" && !model?.supportsUltrafast) {
         throw new Error(`当前 Codex Login 账号的模型目录未提供 ${turnModel} 超快模式，请选择标准或快速模式。`);
       }
       input.signal.throwIfAborted();

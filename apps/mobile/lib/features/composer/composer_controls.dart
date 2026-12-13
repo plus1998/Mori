@@ -3752,6 +3752,12 @@ class ComposerDirectMainModelControl extends ConsumerWidget {
     final selected = resolveThreadMainModel(runtimeConfig);
     final modelId = selected?.modelId ?? '';
     final effort = selected?.thinkingEffort ?? 'low';
+    final login = coreKind == 'codex' && selected?.providerId == 'openai';
+    final persistent = login && selected?.persistentMode == true;
+    final fast =
+        login &&
+        (selected?.serviceTier == 'fast' ||
+            selected?.serviceTier == 'ultrafast');
     final eco = ecoColors(context);
     final labelStyle = Theme.of(context).textTheme.labelSmall?.copyWith(
       fontSize: 14,
@@ -3765,6 +3771,14 @@ class ComposerDirectMainModelControl extends ConsumerWidget {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
+            if (fast) ...[
+              ComposerSpeedIcon(
+                ultrafast: selected?.serviceTier == 'ultrafast',
+                size: 14,
+                color: eco.accentText,
+              ),
+              const SizedBox(width: 3),
+            ],
             Flexible(
               child: Text(
                 modelId.isEmpty
@@ -3779,10 +3793,13 @@ class ComposerDirectMainModelControl extends ConsumerWidget {
             ),
             if (modelId.isNotEmpty) ...[
               const SizedBox(width: 4),
-              Text(
-                composerThinkingEffortLabel(effort, context.l10n),
-                style: labelStyle?.copyWith(color: eco.accentText),
-              ),
+              if (persistent)
+                Icon(EcoIcons.persistentMode, size: 16, color: eco.accentText)
+              else
+                Text(
+                  composerThinkingEffortLabel(effort, context.l10n),
+                  style: labelStyle?.copyWith(color: eco.accentText),
+                ),
             ],
           ],
         ),
@@ -3792,7 +3809,14 @@ class ComposerDirectMainModelControl extends ConsumerWidget {
       button: canEdit,
       label: modelId.isEmpty
           ? context.l10n.composerSelectModel
-          : '$modelId ${composerThinkingEffortLabel(effort, context.l10n)}',
+          : [
+              modelId,
+              if (fast) selected!.serviceTier!,
+              if (persistent)
+                context.l10n.composerPersistentMode
+              else
+                composerThinkingEffortLabel(effort, context.l10n),
+            ].join(' '),
       child: canEdit
           ? EcoPressable(
               borderRadius: BorderRadius.circular(8),

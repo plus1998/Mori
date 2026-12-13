@@ -865,3 +865,19 @@ test.each(["fast", "ultrafast"] as const)("Login %s survives model selection, sn
   expect(restored?.resolvedOrchestrationSnapshot?.mainAgent.modelRef.serviceTier).toBe(tier);
   expect(runtimeRoleRoutesFromOrchestrationSnapshot(restored!.resolvedOrchestrationSnapshot!)[0]?.serviceTier).toBe(tier);
 });
+
+test("Login persistent mode keeps the ordinary effort through a thread round trip", () => {
+  const mainModel = {
+    providerId: "openai", modelId: "gpt-6.3-astra", accountId: "login", thinkingEffort: "high",
+    persistentMode: true, serviceTier: "fast",
+  } as const;
+  const config = normalizeThreadRuntimeConfig({
+    orchestrationSelection: { mainModel, mainPrompt: { mode: "builtin" }, subagents: { mode: "none" } },
+    subagentEnabled: {}, sessionMode: "agent", bashReviewMode: "always",
+  });
+  const restored = parseThreadRuntimeConfigJson(serializeThreadRuntimeConfig({
+    ...config, ...materializeThreadOrchestrationSnapshot(settings, config.orchestrationSelection!),
+  }));
+  expect(restored?.orchestrationSelection?.mainModel).toMatchObject(mainModel);
+  expect(runtimeRoleRoutesFromOrchestrationSnapshot(restored!.resolvedOrchestrationSnapshot!)[0]).toMatchObject(mainModel);
+});

@@ -1,4 +1,5 @@
 import type { Ref } from "react";
+import { Infinity as InfinityIcon } from "lucide-react";
 import type { ThinkingEffort } from "../shared/ipc";
 import { formatModelDisplayName } from "../shared/model-id";
 import { i18n } from "./i18n";
@@ -18,6 +19,7 @@ export interface ComposerModelLabelProps {
   modelId: string;
   displayName?: string | undefined;
   thinkingEffort?: ThinkingEffort | undefined;
+  persistentMode?: boolean;
   size: ComposerModelLabelSize;
   effortAccent?: boolean | undefined;
   nameRef?: Ref<HTMLSpanElement> | undefined;
@@ -27,6 +29,7 @@ export function ComposerModelLabel({
   modelId,
   displayName,
   thinkingEffort,
+  persistentMode,
   size,
   effortAccent,
   nameRef,
@@ -41,7 +44,7 @@ export function ComposerModelLabel({
       <span
         className={effortAccent ? "composer-model-label-effort is-accent" : "composer-model-label-effort"}
       >
-        {effortLabel}
+        {persistentMode ? <InfinityIcon size={16} aria-hidden /> : effortLabel}
       </span>
     </span>
   );

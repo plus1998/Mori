@@ -164,6 +164,7 @@ class OrchestrationModelRef {
     required this.modelId,
     this.thinkingEffort,
     this.serviceTier,
+    this.persistentMode = false,
     this.candidateModelId,
     this.accountId,
   });
@@ -174,15 +175,31 @@ class OrchestrationModelRef {
         modelId: json['modelId'] as String? ?? '',
         thinkingEffort: json['thinkingEffort'] as String?,
         serviceTier: json['serviceTier'] as String?,
+        persistentMode: json['persistentMode'] == true,
         candidateModelId: json['candidateModelId'] as String?,
         accountId: json['accountId'] as String?,
       );
+
+  OrchestrationModelRef withOptions({
+    String? thinkingEffort,
+    String? serviceTier,
+    bool? persistentMode,
+  }) => OrchestrationModelRef(
+    providerId: providerId,
+    modelId: modelId,
+    accountId: accountId,
+    candidateModelId: candidateModelId,
+    thinkingEffort: thinkingEffort ?? this.thinkingEffort,
+    serviceTier: serviceTier ?? this.serviceTier,
+    persistentMode: persistentMode ?? this.persistentMode,
+  );
 
   Map<String, dynamic> toJson() => {
     'providerId': providerId,
     'modelId': modelId,
     if (thinkingEffort != null) 'thinkingEffort': thinkingEffort,
     if (serviceTier != null) 'serviceTier': serviceTier,
+    if (persistentMode) 'persistentMode': true,
     if (candidateModelId != null) 'candidateModelId': candidateModelId,
     if (accountId != null) 'accountId': accountId,
   };
@@ -191,6 +208,7 @@ class OrchestrationModelRef {
   final String modelId;
   final String? thinkingEffort;
   final String? serviceTier;
+  final bool persistentMode;
   final String? candidateModelId;
   final String? accountId;
 }

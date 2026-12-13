@@ -235,6 +235,7 @@ function routeFromModelRef(
     ...(modelRef.tokenCountMode && { tokenCountMode: modelRef.tokenCountMode }),
     ...(modelRef.thinkingEffort && { thinkingEffort: modelRef.thinkingEffort }),
     ...(modelRef.serviceTier ? { serviceTier: modelRef.serviceTier } : {}),
+    ...(role === "main" && modelRef.persistentMode ? { persistentMode: true } : {}),
     ...(modelRef.modelsDevMapping && { modelsDevMapping: modelRef.modelsDevMapping }),
     ...(modelRef.manualSpec && { manualSpec: modelRef.manualSpec }),
     ...(modelRef.candidateModelId && { candidateModelId: modelRef.candidateModelId }),

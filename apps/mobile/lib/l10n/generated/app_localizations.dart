@@ -98,6 +98,18 @@ abstract class AppLocalizations {
     Locale('zh'),
   ];
 
+  /// No description provided for @composerPersistentMode.
+  ///
+  /// In en, this message translates to:
+  /// **'Persistent mode'**
+  String get composerPersistentMode;
+
+  /// No description provided for @composerPersistentHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Persistent mode keeps working on the task and may use more tokens. Changes apply from the next turn.'**
+  String get composerPersistentHint;
+
   /// No description provided for @composerFastHint.
   ///
   /// In en, this message translates to:
@@ -109,6 +121,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Fast support is not confirmed by the catalog. Refresh models in ChatGPT Login settings.'**
   String get composerFastUnavailable;
+
+  /// No description provided for @composerStandardSpeed.
+  ///
+  /// In en, this message translates to:
+  /// **'Standard'**
+  String get composerStandardSpeed;
+
+  /// No description provided for @composerUltrafastUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Ultrafast is unavailable for this account and model. Choose another speed.'**
+  String get composerUltrafastUnavailable;
 
   /// No description provided for @activityNamedShowMediaToUser.
   ///

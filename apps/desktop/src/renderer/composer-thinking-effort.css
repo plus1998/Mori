@@ -27,7 +27,7 @@
 .composer-power-control[data-maximum="true"] .composer-power-value {
   color: var(--power-purple);
 }
-.composer-power-heading .composer-power-fast {
+.composer-power-heading .composer-power-mode {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -40,7 +40,7 @@
   color: var(--text-muted);
   cursor: pointer;
 }
-.composer-power-fast > span {
+.composer-power-mode > span {
   display: grid;
   place-items: center;
   width: 26px;
@@ -50,21 +50,27 @@
     background-color 150ms ease,
     color 150ms ease;
 }
-.composer-power-fast svg {
+.composer-power-mode svg {
   width: 16px;
   height: 16px;
 }
-.composer-power-fast[aria-pressed="true"] {
+.composer-power-mode[aria-pressed="true"] {
   color: var(--power-color);
 }
-.composer-power-fast:hover:not(:disabled) > span {
+.composer-power-persistent[aria-pressed="true"] > span {
+  background: color-mix(in srgb, var(--power-color) 12%, transparent);
+}
+.composer-power-control[data-persistent="true"] .composer-power-value {
+  color: var(--text-muted);
+}
+.composer-power-mode:hover:not(:disabled) > span {
   background: var(--nav-hover);
 }
-.composer-power-fast:focus-visible {
+.composer-power-mode:focus-visible {
   outline: 2px solid var(--text-primary);
   outline-offset: 1px;
 }
-.composer-power-fast:disabled {
+.composer-power-mode:disabled {
   opacity: 0.45;
   cursor: not-allowed;
 }
@@ -287,7 +293,7 @@
     animation: none;
     transition: none;
   }
-  .composer-power-fast > span {
+  .composer-power-mode > span {
     transition: none;
   }
   .composer-power-fill {

@@ -369,3 +369,13 @@ test("Login speed survives runtime resolution and both driver-route builders", (
   expect(buildDriverRoutesFromRuntime(resolved.routes)[0]?.serviceTier).toBe("fast");
   expect(buildDriverRoutes(resolved.routes.map(route => ({ ...route, aliasModelId: "alias" })))[0]?.serviceTier).toBe("fast");
 });
+
+test("Login persistent mode reaches the Codex driver independently of speed and effort", () => {
+  const options = { persistentMode: true, serviceTier: "fast", thinkingEffort: "high" } as const;
+  const resolved = resolveThreadRuntimeConfig({} as never, [], [
+    { role: "main", providerId: "openai", modelId: "gpt-6.3-astra", ...options },
+  ], { requireCompleteCodingRoutes: false });
+  if (!resolved.ok) throw new Error(resolved.reason);
+  expect(roleRoutesFromRuntime(resolved.routes)[0]).toMatchObject(options);
+  expect(buildDriverRoutesFromRuntime(resolved.routes)[0]).toMatchObject(options);
+});

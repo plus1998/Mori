@@ -24,6 +24,8 @@ export interface ModelRef extends Pick<RuntimeRoleRouteConfig, "baseUrl" | "requ
   thinkingEffort?: ThinkingEffort;
   /** ChatGPT Login speed preference; standard explicitly clears a previous Fast turn. */
   serviceTier?: "fast" | "ultrafast" | "default";
+  /** Codex Login main turns only. Keep the regular slider effort for switching back. */
+  persistentMode?: boolean;
   modelsDevMapping?: ModelsDevMapping;
   manualSpec?: RouteManualSpec;
   /** 引用供应商候选模型的稳定 ID；不存在时必须重新选择 */
@@ -480,6 +482,7 @@ function routeToModelRef(route: RoleRouteConfig): ModelRef {
     ...(route.apiCompat && { apiCompat: route.apiCompat }),
     ...(route.thinkingEffort && { thinkingEffort: route.thinkingEffort }),
     ...(route.serviceTier ? { serviceTier: route.serviceTier } : {}),
+    ...(route.persistentMode ? { persistentMode: true } : {}),
     ...(route.modelsDevMapping && { modelsDevMapping: route.modelsDevMapping }),
     ...(route.manualSpec && { manualSpec: route.manualSpec }),
   };
@@ -523,6 +526,7 @@ function isModelRef(value: unknown): value is ModelRef {
   return typeof model.providerId === "string" && Boolean(model.providerId.trim()) &&
     typeof model.modelId === "string" && Boolean(model.modelId.trim()) &&
     (model.accountId === undefined || typeof model.accountId === "string") &&
+    (model.persistentMode === undefined || model.providerId === "openai" && typeof model.persistentMode === "boolean") &&
     (model.serviceTier === undefined || model.providerId === "openai" &&
       (model.serviceTier === "fast" || model.serviceTier === "ultrafast" || model.serviceTier === "default")) &&
     (model.candidateModelId === undefined || typeof model.candidateModelId === "string");
@@ -756,6 +760,7 @@ function cloneAgentInstance(agent: AgentInstanceConfig): AgentInstanceConfig {
 export function normalizeSubagentModelRef(modelRef: ModelRef): ModelRef {
   const normalized = cloneModelRef(modelRef);
   if (normalized.providerId === "openai") delete normalized.accountId;
+  delete normalized.persistentMode;
   return normalized;
 }
 
@@ -771,6 +776,7 @@ function cloneModelRef(modelRef: ModelRef): ModelRef {
     ...(modelRef.tokenCountMode && { tokenCountMode: modelRef.tokenCountMode }),
     ...(modelRef.thinkingEffort && { thinkingEffort: modelRef.thinkingEffort }),
     ...(modelRef.serviceTier ? { serviceTier: modelRef.serviceTier } : {}),
+    ...(modelRef.persistentMode ? { persistentMode: true } : {}),
     ...(modelRef.modelsDevMapping && { modelsDevMapping: { ...modelRef.modelsDevMapping } }),
     ...(modelRef.manualSpec && { manualSpec: { ...modelRef.manualSpec } }),
     ...(modelRef.candidateModelId && { candidateModelId: modelRef.candidateModelId }),

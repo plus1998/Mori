@@ -94,6 +94,19 @@ void main() {
     },
   );
 
+  test(
+    'Ultrafast RPC queries the selected account and reads model IDs',
+    () async {
+      final client = _WireClient()..result = ['gpt-test'];
+      final rpc = DesktopRpc(client, 'desktop');
+      expect(await rpc.listCodexUltrafastModels('B'), {'gpt-test'});
+      expect(client.channel, 'openai-accounts:ultrafast-models');
+      expect(client.args, [
+        {'accountId': 'B'},
+      ]);
+    },
+  );
+
   test('Codex quota RPC carries an explicit account and reset key', () async {
     final client = _WireClient();
     final rpc = DesktopRpc(client, 'desktop');

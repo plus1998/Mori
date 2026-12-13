@@ -193,3 +193,46 @@ test("Cursor refresh updates the model list without closing the picker", async (
   await page.getByRole("button", { name: "Refresh models", exact: true }).click();
   await expect(page.getByRole("button", { name: "GPT refreshed", exact: true })).toBeVisible();
 });
+
+test("Login persistent icon locks the slider, preserves Fast and resets on an unsupported model", async ({ page }) => {
+  await page.goto(fixtureUrl("?persistent"));
+  const trigger = page.locator(".composer-model-trigger");
+  await trigger.click();
+  const persistent = page.getByRole("button", { name: "Persistent mode", exact: true });
+  const slider = page.getByRole("slider");
+  const fast = page.getByRole("button", { name: /^Speed: / });
+  const selection = () => page.evaluate(() => (window as unknown as {
+    pickerLastSelection(): { persistentMode?: boolean; thinkingEffort?: string; serviceTier?: string };
+  }).pickerLastSelection());
+  await expect(persistent).toHaveText("");
+  await expect(persistent.locator("svg")).toBeVisible();
+  await expect(persistent).toHaveAttribute("aria-pressed", "false");
+  await expect(slider).toHaveAttribute("max", "1");
+  await slider.press("End");
+  await persistent.click();
+  await expect(slider).toBeDisabled();
+  await fast.click();
+  await expect.poll(selection).toMatchObject({ persistentMode: true, thinkingEffort: "high", serviceTier: "fast" });
+  await trigger.click();
+  await expect(trigger.locator(".composer-model-label-effort svg")).toBeVisible();
+  await trigger.click();
+  await expect(persistent).toHaveAttribute("aria-pressed", "true");
+  await persistent.click();
+  await expect(slider).toBeEnabled();
+  await expect(slider).toHaveValue("1");
+  await expect(fast).toHaveAttribute("aria-pressed", "true");
+  await expect.poll(selection).not.toHaveProperty("persistentMode");
+  await persistent.click();
+  await page.getByRole("button", { name: "Other Login model" }).click();
+  await expect(persistent).toHaveCount(0);
+  await expect.poll(selection).not.toHaveProperty("persistentMode");
+});
+
+test("Persistent is read-only when browsing and absent outside Login", async ({ page }) => {
+  await page.goto(fixtureUrl("?persistent&readOnly"));
+  await page.locator(".composer-model-trigger").click();
+  const persistent = page.getByRole("button", { name: "Persistent mode", exact: true });
+  await expect(persistent).toBeDisabled();
+  await page.getByRole("button", { name: "ChatGPT OAuth", exact: true }).click();
+  await expect(persistent).toHaveCount(0);
+});

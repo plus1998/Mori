@@ -39760,6 +39760,11 @@ body,
   color: var(--accent);
 }
 
+.composer-model-label-effort > svg {
+  display: block;
+  color: var(--accent);
+}
+
 .composer-model-root-menu,
 .composer-model-submenu {
   padding: 6px;

@@ -17,11 +17,13 @@ let lastSelection: ModelRef | undefined;
 let loginModelId = "Login local model";
 let finishLoginRefresh: ((error?: Error) => void) | undefined;
 const readOnly = new URLSearchParams(location.search).has("readOnly");
+const persistent = new URLSearchParams(location.search).has("persistent");
 const never = () => new Promise<never>(() => {});
 const catalog = (modelId: string): CodexModelCatalogSnapshot => ({
   models: [{ modelId, displayName: modelId, hidden: false, origin: "remote", reasoningEfforts: new URLSearchParams(location.search).has("fullEfforts")
-    ? ["off", "low", "medium", "high", "xhigh", "max"] : ["low", "high"],
-    supportsFast: !new URLSearchParams(location.search).has("noFast") }],
+    ? ["off", "low", "medium", "high", "xhigh", "max"] : persistent ? ["low", "high", "persistent"] : ["low", "high"],
+    supportsFast: !new URLSearchParams(location.search).has("noFast") },
+    ...(persistent ? [{ modelId: "other", displayName: "Other Login model", hidden: false, origin: "remote" as const, reasoningEfforts: ["low", "high"] }] : [])],
   status: { sourceUrl: "local-test", remoteCount: 1, manualCount: 0 },
 });
 
@@ -39,6 +41,7 @@ Object.assign(window, {
       return { options: [], savedCandidateModelId: "auto" };
     },
     async listCandidateModels() { return [{ id: "custom-model", resolvedSupportsReasoning: true }]; },
+    onOpenAIAccountsChanged() { return () => {}; },
     async openAIAccountsList() {
       const extraAccounts = new URLSearchParams(location.search).has("manyLoginAccounts")
         ? Array.from({ length: 5 }, (_, index) => ({

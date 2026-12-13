@@ -25,6 +25,7 @@ type PickerDataKey = "custom" | "loginAccounts" | "oauthAccounts" | "loginModels
 type Account = { id: string; name: string; available?: boolean; statusLabel?: string; quota?: OpenAIAccountQuota | undefined; quotaError?: string | undefined };
 type PickerModel = { id: string; name: string; candidateModelId?: string;
   supportsFast?: boolean;
+  supportsPersistent?: boolean;
   reasoningEfforts?: ThinkingEffort[]; reasoningUnknown?: boolean; unsupportedCatalogEfforts?: string[] };
 export type ComposerModelProviderOption = { id: Source; name: string; color?: string; icon?: string; models: PickerModel[] };
 const THINKING_EFFORTS: readonly ThinkingEffort[] = ["off", "low", "medium", "high", "xhigh", "max"];
@@ -100,6 +101,7 @@ export function buildMainModelProviderOptions(
       models: loginModels.map((entry) => ({
       id: entry.modelId, name: entry.displayName,
       ...(entry.supportsFast !== undefined ? { supportsFast: entry.supportsFast } : {}),
+      ...(entry.reasoningEfforts?.includes("persistent") ? { supportsPersistent: true } : {}),
       ...(entry.reasoningEfforts ? { reasoningEfforts: catalogThinkingEfforts(entry.reasoningEfforts) } : {}),
     })) }] : []),
     ...(includeOAuth ? [{ id: "oauth", name: "ChatGPT OAuth", icon: "./provider-icons/openai.svg", models: [] }] : []),
@@ -440,10 +442,12 @@ export function ComposerMainModelPicker({
   const unavailableSpeed = speedTier === "ultrafast" && ultrafastForAccount && !supportsUltrafast;
 
   const supportedEfforts = thinkingEffortsForModel(activeModel, candidateCapabilities);
+  const loginMain = purpose === "main" && coreKind === "codex" && source === "login";
+  const persistent = Boolean(loginMain && activeModel && activeChoice?.persistentMode);
   const capabilitiesLoading = Boolean((source === "oauth" && (loadingData.has("loginModels") || loginModelsRefreshing)) ||
     (source !== "oauth" && activeModel?.candidateModelId &&
       !candidateCapabilities[activeModel.candidateModelId] && !capabilitySettled.has(source)));
-  const sliderDisabled = capabilitiesLoading || Boolean(activeModel && supportedEfforts.length === 0);
+  const sliderDisabled = persistent || capabilitiesLoading || Boolean(activeModel && supportedEfforts.length === 0);
   const sliderEfforts = activeModel && supportedEfforts.length > 0 ? supportedEfforts : THINKING_EFFORTS;
 
   useEffect(() => {
@@ -509,6 +513,7 @@ export function ComposerMainModelPicker({
       ...(entry.candidateModelId ? { candidateModelId: entry.candidateModelId } : {}),
       ...(accountSource ? { accountId } : {}),
       ...(initialEffort ? { thinkingEffort: initialEffort } : {}),
+      ...(loginMain && entry.supportsPersistent && activeChoice?.persistentMode ? { persistentMode: true } : {}),
       ...(source === "login" && purpose !== "assistant" ? { serviceTier: activeChoice?.serviceTier === "ultrafast" && ultrafastForAccount?.modelIds.includes(entry.id)
         ? "ultrafast" : entry.supportsFast && activeChoice?.serviceTier === "fast" ? "fast" : "default" } : {}),
     };
@@ -606,12 +611,14 @@ export function ComposerMainModelPicker({
     : undefined;
   const speedLabel = model?.providerId === "openai" && model.serviceTier === "ultrafast" ? "Ultrafast"
     : model?.providerId === "openai" && model.serviceTier === "fast" ? "Fast" : undefined;
-  const hoverDetails = [providerName, accountName, speedLabel,
+  const showPersistentBadge = model?.providerId === "openai" && model.persistentMode === true;
+  const persistentLabel = showPersistentBadge ? t("composer.mainPicker.persistent") : undefined;
+  const hoverDetails = [providerName, accountName, speedLabel, persistentLabel,
     invalid ? invalidLabel : bindingError].filter(Boolean).join(" · ");
   const trigger = (
     <button ref={triggerRef} type="button"
       className={`composer-model-trigger${open ? " is-active" : ""}${model ? "" : " is-empty"}${invalid ? " is-invalid" : ""}`}
-      aria-label={`${selectionLabel}：${model?.modelId ?? t("composer.route.notConfigured")}${invalid && invalidLabel ? ` — ${invalidLabel}` : ""}`}
+      aria-label={`${selectionLabel}：${model?.modelId ?? t("composer.route.notConfigured")}${persistentLabel ? ` · ${persistentLabel}` : ""}${invalid && invalidLabel ? ` — ${invalidLabel}` : ""}`}
       aria-invalid={invalid || Boolean(bindingError) || undefined}
       title={invalid ? invalidLabel : bindingError}
       aria-haspopup="dialog" aria-expanded={open} disabled={disabled}
@@ -620,7 +627,7 @@ export function ComposerMainModelPicker({
         {!compactLabel ? (model.providerId === "eco-coding-chatgpt" ? `ChatGPT · ${selectedAccount?.name ?? (model.accountId && oauthAccountsLoaded ? t("composer.mainPicker.accountRemoved") : model.accountId ? t("composer.mainPicker.selectedAccount") : t("composer.route.selectAccount"))} · `
           : purpose !== "main" ? `${providerName} · ` : "") : null}
         {speedLabel ? <span className="composer-model-fast-badge" role="img" aria-label={speedLabel} title={speedLabel}><FastModeIcon enabled ultrafast={model.serviceTier === "ultrafast"} width={14} height={14} /></span> : null}
-        {supportsThinking ? <ComposerModelLabel modelId={model.modelId} thinkingEffort={model.thinkingEffort} size="medium" />
+        {supportsThinking ? <ComposerModelLabel modelId={model.modelId} thinkingEffort={model.thinkingEffort} persistentMode={showPersistentBadge} size="medium" />
           : <span>{formatComposerModelName(model.modelId)}</span>}
       </span> : <span className="composer-model-empty-label">{t("composer.route.selectModel")}</span>}
       <ChevronDown size={13} className="composer-model-picker-chevron" aria-hidden />
@@ -757,6 +764,19 @@ export function ComposerMainModelPicker({
           </div>
           {supportsThinking ? <div className="composer-main-model-picker-effort">
             <ComposerThinkingEffortControl key={`${source}:${accountId}:${activeModel?.candidateModelId ?? activeModel?.id ?? "none"}`}
+              persistent={loginMain && activeChoice && (activeModel?.supportsPersistent || persistent) ? {
+                enabled: persistent,
+                disabled: readOnly || modelsLoading,
+                onChange: () => {
+                  const choice = { ...activeChoice };
+                  if (persistent) delete choice.persistentMode;
+                  else choice.persistentMode = true;
+                  setActiveChoice(choice);
+                  void saveChoice(choice).then((saved) => {
+                    if (!saved) setActiveChoice((current) => current === choice ? activeChoice : current);
+                  });
+                },
+              } : undefined}
               fast={purpose !== "assistant" && source === "login" && activeModel && activeChoice ? {
                 enabled: speedTier !== "default",
                 ultrafast: speedTier === "ultrafast",

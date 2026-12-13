@@ -23,6 +23,8 @@ export interface ResolvedModelRoute {
   fallbacks: ModelProfile[];
   thinkingEffort?: RouteThinkingEffort;
   serviceTier?: "fast" | "ultrafast" | "default";
+  /** Codex Login main turns only. Keep the regular slider effort for switching back. */
+  persistentMode?: boolean;
   /** Product-resolved model output ceiling, before per-request input subtraction. */
   maxOutputTokens?: number;
 }
