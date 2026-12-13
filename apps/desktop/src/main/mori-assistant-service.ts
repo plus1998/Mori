@@ -109,6 +109,7 @@ import {
   MORI_VAULT_REQUEST_SAVE_TOOL,
   MORI_VAULT_TOOLS,
   parseVaultSavePromptRequest,
+  prepareEgoBrowserScript,
   prepareVaultBashEnv,
   prepareVaultPlaceholderResolution,
   redactVaultText,
@@ -243,10 +244,14 @@ export const MORI_ASSISTANT_TOOLS: AssistantTool[] = [
   ),
   tool(
     "mori_run_project_bash",
-    "执行一条可联网的非交互 Bash 命令，返回退出码和输出。省略 projectPath 时在 Mori 助手自己的工作区执行，可操作文档和 Git 仓库。指定 projectPath 时，仅接受 mori_list_projects 返回的项目目录。需要密码箱敏感信息时传 vaultKeys 数组并在命令中通过 \"$MORI_VAULT_...\" 环境变量引用，勿在 command 中内联占位符。",
+    "执行一条可联网的非交互 Bash 命令，返回退出码和输出。省略 projectPath 时在 Mori 助手自己的工作区执行，可操作文档和 Git 仓库。指定 projectPath 时，仅接受 mori_list_projects 返回的项目目录。需要密码箱敏感信息时传 vaultKeys 数组，ego-browser nodejs 脚本设 egoBrowserNodejs=true，普通 Bash 通过 \"$MORI_VAULT_...\" 环境变量引用，勿在 command 中内联占位符。",
     {
       projectPath: text,
       command: { ...text, maxLength: 16_000 },
+      egoBrowserNodejs: {
+        type: "boolean",
+        description: "使用密码箱运行 ego-browser nodejs 时设为 true。必须传 vaultKeys，command 只写 JavaScript，用 moriVault['条目key'] 读取值，无需自行传递 stdin。",
+      },
       vaultKeys: {
         type: "array",
         items: { type: "string", minLength: 1, maxLength: 64 },
@@ -3517,13 +3522,20 @@ export class MoriAssistantService {
       if (!runtime) throw new Error("Mori 本轮运行实例已断开。");
       if (!(runtime instanceof MoriAssistantRuntime)) throw new Error("当前 Agent 不支持此命令工具。");
       const preparedBash = prepareVaultBashEnv(args.vaultKeys, this.vault);
+      const egoBrowser = args.egoBrowserNodejs === true;
+      if (args.egoBrowserNodejs !== undefined && typeof args.egoBrowserNodejs !== "boolean") {
+        throw new Error("egoBrowserNodejs 必须是布尔值。");
+      }
+      if (egoBrowser && !preparedBash) throw new Error("egoBrowserNodejs 模式需要非空 vaultKeys。");
       if (preparedBash?.approvalEntries.length) {
         await approveVaultEntries(
           preparedBash.approvalEntries,
           JSON.stringify(
             {
               ...(args.projectPath !== undefined ? { projectPath: args.projectPath } : {}),
-              envVars: preparedBash.envVars.map((item) => item.envVar),
+              ...(egoBrowser
+                ? { runtime: "ego-browser nodejs", vaultKeys: preparedBash.entries.map((entry) => entry.key) }
+                : { envVars: preparedBash.envVars.map((item) => item.envVar) }),
               command: args.command,
             },
             null,
@@ -3531,18 +3543,23 @@ export class MoriAssistantService {
           ),
         );
       }
+      let command = args.command as string;
       let env: Record<string, string> | undefined;
       if (preparedBash) {
         const resolved = preparedBash.resolveEnv();
         usedSecrets.push(...resolved.secrets);
-        env = resolved.env;
+        if (egoBrowser) {
+          ({ command, env } = prepareEgoBrowserScript(command, resolved.secrets));
+        } else {
+          env = resolved.env;
+        }
       }
       if (args.projectPath === undefined)
-        return runtime.runProjectBash(this.workspacePath, args.command as string, signal, env);
+        return runtime.runProjectBash(this.workspacePath, command, signal, env);
       const projectPath = this.taskProjectPath(str("projectPath"));
       if (!this.projects().includes(projectPath)) throw new Error("请使用项目列表返回的绝对路径。");
       const cwd = this.taskProjectPath(await realpath(projectPath));
-      return runtime.runProjectBash(cwd, args.command as string, signal, env);
+      return runtime.runProjectBash(cwd, command, signal, env);
     }
     if (name === "mori_list_models") return this.deps.modelSettings();
     if (name === "mori_list_threads") {

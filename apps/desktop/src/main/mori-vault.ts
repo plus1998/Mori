@@ -17,6 +17,7 @@ import {
   type MoriVaultEntryPublic,
   type MoriVaultSavePromptRequest,
 } from "../shared/mori-vault";
+import { shellQuoteArg } from "./resolve-command-executable";
 import type { AssistantTool } from "./mori-assistant-runtime";
 import type { MoriVaultResolvedSecret, MoriVaultStore } from "./mori-vault-store";
 
@@ -66,8 +67,8 @@ export const MORI_VAULT_INSTRUCTIONS =
   "当用户提到密码箱、保险箱、保存/写入/查找/使用账号密码、API Key、Token、Cookie、私钥等敏感信息时，默认指 Mori 内置密码箱：优先调用 mori_vault_list 查看已有条目，或调用 mori_vault_request_save 弹出桌面端安全录入表单；不要去打开或检查 macOS「密码」App、系统钥匙串或其他第三方密码管理器，除非用户明确指定系统密码 App。\n" +
   "条目分为两类：账号密码（kind=login，其中 username 与 site 可明文读取，加密值对应密码）与密钥/Token（kind=secret，加密值对应密钥本体）。登录网站或应用时，账号直接使用 mori_vault_list 返回的 username，密码通过 {{vault:<key>}} 或环境变量注入。\n" +
   "绝不索要或复述明文。需要把敏感信息传入浏览器、电脑操作、外部 MCP 或模型配置等结构化工具参数时，直接在参数中填写占位符 {{vault:<key>}}，主进程会在审批通过后自动替换，并对工具输出脱敏。\n" +
-  "需要在 mori_run_project_bash（含调用外部 CLI 或 Skill 脚本）中使用敏感信息时，禁止把 {{vault:<key>}} 拼进 command 字符串，必须把对应 key 放入 vaultKeys 数组，并在命令中通过双引号包裹的环境变量（如 \"$MORI_VAULT_GITHUB_TOKEN\"）引用。\n" +
-  "若目标外部 CLI 将脚本发给独立的常驻应用进程执行而不继承当前 Shell 的 process.env（例如部分外部浏览器 CLI），不要在远端脚本里直接读 process.env.MORI_VAULT_*；应在本地 Shell 侧读取该环境变量并安全转义（如通过 node 的 JSON.stringify(process.env.MORI_VAULT_...)）后经 stdin 管道传入目标 CLI，禁止写入临时文件、命令行参数或打印到输出。\n" +
+  "需要在 mori_run_project_bash（含调用外部 CLI 或 Skill 脚本）中使用敏感信息时，禁止把 {{vault:<key>}} 拼进 command 字符串，必须把对应 key 放入 vaultKeys 数组。普通 Bash 模式通过双引号包裹的环境变量（如 \"$MORI_VAULT_GITHUB_TOKEN\"）引用。\n" +
+  "使用 ego-browser nodejs 访问密码箱时，在 mori_run_project_bash 中设置 egoBrowserNodejs=true 和 vaultKeys，command 只写 JavaScript，直接用 moriVault['条目key'] 读取对应值。不要写 Shell、-e、--eval 或读取 process.stdin、process.env。Mori 会将完整脚本通过 stdin 发给一次性运行时。禁止把敏感值写入临时文件、命令行参数或输出。其他外部 CLI 不一定继承环境变量，先核实其输入方式。\n" +
   "当用户要求把账号密码/密钥存入密码箱，或密码箱中没有所需条目时，直接调用 mori_vault_request_save（保存账号密码传 kind=\"login\"，保存密钥/Token 传 kind=\"secret\"，key 可省略）：若你已持有对应的密码或密钥（如来自本地项目配置或当前上下文），通过 value 参数一并传入，主进程会按用户的密码箱写入权限设置直接加密写入或弹窗确认，且绝不回显明文；若尚未持有密码或密钥，省略 value 弹出安全录入卡片让用户填写，禁止让用户在聊天框或微信里直接发送密码或密钥。禁止复述明文，禁止将占位符或敏感值发送到微信、待办、Skill、定时任务、设置或其他工作会话。";
 
 /**
@@ -221,7 +222,7 @@ export function prepareVaultPlaceholderResolution(
 
   if (toolName === "mori_run_project_bash") {
     throw new Error(
-      "在 mori_run_project_bash 中请勿直接内联 {{vault:...}}；请改为传入 vaultKeys 参数，并在命令中通过环境变量（如 \"$MORI_VAULT_...\"）读取。",
+      "在 mori_run_project_bash 中请勿直接内联 {{vault:...}}，请传入 vaultKeys。普通 Bash 使用环境变量（如 \"$MORI_VAULT_...\"），egoBrowserNodejs 模式使用 moriVault['条目key']。",
     );
   }
   if (MORI_VAULT_BLOCKED_TOOLS.has(toolName)) {
@@ -343,6 +344,20 @@ export function prepareVaultBashEnv(
   };
 }
 
+// ego-browser consumes stdin as source only without -e. Keep the payload out of
+// argv and remove its export before starting the CLI or any of its children.
+export function prepareEgoBrowserScript(script: string, secrets: readonly MoriVaultResolvedSecret[]) {
+  const values = Object.fromEntries(secrets.map(({ entry, value }) => [entry.key, value]));
+  return {
+    command: [
+      "set -o pipefail",
+      "export -n MORI_EGO_VAULT_JSON",
+      `builtin printf 'const moriVault = %s;\\n%s\\n' "\${MORI_EGO_VAULT_JSON:?missing vault data}" ${shellQuoteArg(script)} | ego-browser nodejs`,
+    ].join("\n"),
+    env: { MORI_EGO_VAULT_JSON: JSON.stringify(values) },
+  };
+}
+
 function buildRedactionVariants(secrets: readonly MoriVaultResolvedSecret[]): Array<{ needle: string; replacement: string }> {
   const variants: Array<{ needle: string; replacement: string }> = [];
   const seen = new Set<string>();
@@ -355,6 +370,7 @@ function buildRedactionVariants(secrets: readonly MoriVaultResolvedSecret[]): Ar
   for (const { entry, value } of secrets) {
     if (!value) continue;
     add(value, entry.key);
+    add(JSON.stringify(value).slice(1, -1), entry.key);
     const trimmed = value.trim();
     if (trimmed && trimmed !== value && trimmed.length >= 4) {
       add(trimmed, entry.key);
