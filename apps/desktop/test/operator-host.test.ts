@@ -933,7 +933,7 @@ describe("OperatorHost", () => {
     }
   });
 
-  test("buildRecentChatTranscript preserves live chat inbound + outbound turns scoped to chatId and excludes current message", async () => {
+  test("buildRecentChatContext preserves live chat inbound + outbound turns scoped to chatId and excludes current message", async () => {
     const host = new OperatorHost({
       dataDir: "/tmp",
       dbPath: ":memory:",
@@ -1012,7 +1012,7 @@ describe("OperatorHost", () => {
         { principalId: "owner" },
       );
 
-      const lines = host.buildRecentChatTranscript({
+      const { lines } = host.buildRecentChatContext({
         channelId: DEFAULT_FEISHU_CHANNEL_ID,
         chatId: targetChat,
         excludeEventIds: [currentRec.record.id],

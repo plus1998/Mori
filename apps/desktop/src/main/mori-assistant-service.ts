@@ -2555,16 +2555,6 @@ export class MoriAssistantService {
     const host: AssistantSessionHost = {
       assistantKind: this.assistantKind,
       cwd: this.workspacePath,
-      approve: async (title, args, signal) =>
-        (await this.requestInput(
-          {
-            id: randomUUID(),
-            kind: "approval",
-            title,
-            detail: JSON.stringify(args ?? {}),
-          },
-          signal,
-        )) === "允许",
       tools: browserEnabled ? [...baseTools, ...MORI_BROWSER_TOOLS] : baseTools,
       callTool: (name, args, callId, signal) => this.executeTool(name, args, callId, signal),
       onText: (id, text, final) => this.persistText(id, text, final),

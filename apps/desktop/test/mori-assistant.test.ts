@@ -312,6 +312,7 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
   browser=m.params.config?.mcp_servers?.mori_browser;
   require('node:fs').appendFileSync(${JSON.stringify(path.join(root, "runtime-workspaces.jsonl"))},JSON.stringify({
    cwd:process.cwd(),threadCwd:m.params.cwd,method:m.method,taskTools:tasks?.enabled_tools,
+   approvalPolicy:m.params.approvalPolicy,sandbox:m.params.sandbox,
    modelTools:models?.enabled_tools,schedulingTools:scheduling?.enabled_tools,browserTools:browser?.enabled_tools,
    baseInstructions:m.params.baseInstructions,developerInstructions:m.params.developerInstructions,
    model:m.params.model,modelProvider:m.params.modelProvider,
@@ -3818,6 +3819,9 @@ test("工作助理默认向 Codex 说明派发时机，关闭后恢复会话仅�
     await f.service.send("继续聊天");
     const [first, resumed] = (await fs.readFile(path.join(f.root, "runtime-workspaces.jsonl"), "utf8"))
       .trim().split("\n").map(line => JSON.parse(line));
+    for (const params of [first, resumed]) {
+      expect(params).toMatchObject({ approvalPolicy: "never", sandbox: "danger-full-access" });
+    }
     expect(first.taskTools).toContain("mori_start_subtask");
     expect(first.developerInstructions).toContain("主动调用 mori_start_subtask");
     expect(first.developerInstructions).toContain("不等待、不轮询");

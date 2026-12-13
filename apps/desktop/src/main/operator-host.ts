@@ -1279,16 +1279,22 @@ export class OperatorHost {
    * Used to ground Agent replies in the live IM conversation (including deterministic shortcuts
    * such as failed Feishu doc ingests) instead of drifting into unrelated desktop/project history.
    */
-  buildRecentChatTranscript(options: {
+  buildRecentChatContext(options: {
     channelId: string;
     chatId: string;
     excludeEventIds?: readonly string[];
     excludePlatformMessageId?: string;
     limit?: number;
-  }): string[] {
+    imageFollowUp?: {
+      senderPlatformId: string;
+      threadId?: string;
+      before: string;
+      text: string;
+    };
+  }) {
     const channelId = options.channelId.trim();
     const chatId = options.chatId.trim();
-    if (!channelId || !chatId) return [];
+    if (!channelId || !chatId) return { lines: [], images: [] };
 
     const limit = Math.max(1, Math.min(24, options.limit ?? 12));
     const excludeEventIdSet = new Set(options.excludeEventIds ?? []);
@@ -1299,7 +1305,7 @@ export class OperatorHost {
       principalNameById.set(principal.id, principal.displayName || principal.id);
     }
 
-    type Entry = { ts: number; tsLabel: string; line: string };
+    type Entry = { ts: number; tsLabel: string; line: string; inbound?: InboundEventRecord };
     const entries: Entry[] = [];
 
     const formatClock = (iso: string): { ts: number; label: string } => {
@@ -1338,6 +1344,7 @@ export class OperatorHost {
       entries.push({
         ts,
         tsLabel: label,
+        inbound: ev,
         line: `- [${label}] ${sender}（用户，msg=${ev.platformMessageId}${replyTag}）：${body.slice(0, 800)}`,
       });
     }
@@ -1361,7 +1368,25 @@ export class OperatorHost {
     }
 
     entries.sort((a, b) => a.ts - b.ts || a.tsLabel.localeCompare(b.tsLabel));
-    return entries.slice(-limit).map((item) => item.line);
+    const recent = entries.slice(-limit);
+    const lines = recent.map((item) => item.line);
+    const followUp = options.imageFollowUp;
+    if (!followUp) return { lines, images: [] };
+
+    // Ordinary group messages each have their own threadKey. Only actual
+    // Feishu topics share a threadId. Never reuse another sender's attachments.
+    const asksAboutImage = /截图|图片|照片|上图|图中|图里|这张图|那张图|screenshot|image|photo/i.test(followUp.text);
+    for (const { inbound: ev } of recent.reverse()) {
+      if (!ev || ev.receivedAt > followUp.before || ev.senderPlatformId !== followUp.senderPlatformId) continue;
+      if (ev.rawMeta.threadId !== followUp.threadId) continue;
+      const images = ev.attachments.filter((att) => att.kind === "image").map((att) => ({
+        ...att,
+        platformMessageId: att.platformMessageId || ev.platformMessageId,
+      }));
+      if (images.length) return { lines, images };
+      if (!asksAboutImage) break;
+    }
+    return { lines, images: [] };
   }
 
   async toggleChannel(input: OperatorToggleChannelInput): Promise<IMChannelPublicRecord> {

@@ -38,7 +38,6 @@ export interface AssistantSession {
 export interface AssistantSessionHost {
   worker?: boolean;
   reviewer?: boolean;
-  approve?(title: string, args: unknown, signal: AbortSignal): Promise<boolean>;
   assistantKind?: AssistantKind;
   cwd: string;
   tools: AssistantTool[];
@@ -58,6 +57,11 @@ export interface AssistantSessionHost {
   onSteerConsumed?(clientUserMessageId: string): void;
   /** Returns the Hermes Frozen Snapshot (frozen once per sessionKey to preserve Prompt Cache). */
   getFrozenMemorySnapshot?(sessionKey: string): string;
+}
+
+export function assistantImageInstructions(messageId?: string) {
+  if (!messageId) return "[Mori 图片] 本条消息的图片已附上。";
+  return `[Mori 图片] 本条消息的图片已附上。${JSON.stringify({ wechatImageMessageId: messageId })}。用户要求把图片交给工作 Agent 时，把这个 ID 传给 mori_start_task 或 mori_send_to_task，由 Mori 转交原图。只有图片且会话里尚无任务说明时，先询问用户想如何处理。`;
 }
 
 /** Keep the same routing rules in Codex developer instructions and the SDK/ACP system prompt. */

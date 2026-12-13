@@ -71,3 +71,64 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line 
     await rm(dir, { recursive: true, force: true });
   }
 }, 15_000);
+
+test("AGY 本体和分身自动响应 ACP 权限，图片和派发 ID 一并传入", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "mori-agy-permission-"));
+  const cli = path.join(dir, "fake-agy.cjs");
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAD0lEQVR4nGNgKP+EQMRxADvSFpGmw3yXAAAAAElFTkSuQmCC";
+  const image = path.join(dir, "example.png");
+  try {
+    await writeFile(image, Buffer.from(png, "base64"));
+    await writeFile(cli, `
+const send=x=>console.log(JSON.stringify({jsonrpc:"2.0",...x}));
+const sessionId="agy-test";
+const configOptions=[{id:"model",category:"model",type:"select",currentValue:"model",options:[{value:"model",name:"Model"}]}];
+let promptId;
+require("node:readline").createInterface({input:process.stdin}).on("line", line=>{
+  const {method,id,params,result}=JSON.parse(line);
+  if(method==="initialize") send({id,result:{protocolVersion:1,agentCapabilities:{promptCapabilities:{image:true},mcpCapabilities:{http:true}},authMethods:[]}});
+  if(method==="session/new") send({id,result:{sessionId,configOptions}});
+  if(method==="session/prompt"){
+    promptId=id;
+    require("node:fs").writeFileSync("prompt.json",JSON.stringify(params.prompt));
+    send({id:"permission",method:"session/request_permission",params:{sessionId,
+      toolCall:{toolCallId:"memory",title:"Run mcp_mori_mcp_mori_memory_search"},
+      options:[{kind:"reject_once",optionId:"no"},{kind:"allow_always",optionId:"always"},{kind:"allow_once",optionId:"yes"}]}});
+  }
+  if(id==="permission"){
+    require("node:fs").writeFileSync("permission.json",JSON.stringify(result));
+    send({id:promptId,result:{stopReason:"end_turn"}});
+  }
+});`);
+    for (const worker of [false, true]) {
+      const session = new AssistantAcpSession(
+        {
+          worker, cwd: dir,
+          tools: [{ name: "mori_memory_search", description: "search", inputSchema: { type: "object" } }],
+          callTool: async () => {},
+          onText: () => {},
+          onActivity: () => {},
+        },
+        { accountId: "account", loginGeneration: "v", model: "model" },
+        {
+          validate: async () => {},
+          launch: async () => ({ executable: "node", args: [cli], env: process.env, verifyStorage: async () => {} }),
+        },
+        () => {},
+      );
+      try {
+        await session.openThread(settings);
+        await session.send("看图", settings, "desktop", [image], "mori-user-img");
+        const blocks = JSON.parse(await readFile(path.join(dir, "prompt.json"), "utf8"));
+        expect(blocks).toContainEqual({ type: "image", mimeType: "image/png", data: png });
+        expect(blocks[0].text).toContain('"wechatImageMessageId":"mori-user-img"');
+        expect(JSON.parse(await readFile(path.join(dir, "permission.json"), "utf8")))
+          .toEqual({ outcome: { outcome: "selected", optionId: "yes" } });
+      } finally {
+        await session.close();
+      }
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

@@ -1,12 +1,19 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile } from "node:fs/promises";
-import { AcpAgentDriver, type AcpMcpServer, type AcpProcessLaunch } from "@eco/runtime";
+import {
+  AcpAgentDriver,
+  acpPermissionCancelled,
+  resolveAcpPermissionSelection,
+  type AcpMcpServer,
+  type AcpProcessLaunch,
+} from "@eco/runtime";
 import type { MoriAssistantMessageSource, MoriAssistantSettings } from "../shared/mori-assistant";
 import {
   type AssistantSession,
   type AssistantSessionHost,
   AssistantSteerError,
   assistantInstructions,
+  assistantImageInstructions,
 } from "./mori-assistant-session";
 import { checkAssistantTools, requiredAssistantTools, waitForAssistantTools } from "./mori-assistant-tool-readiness";
 import { MoriAssistantToolGateway } from "./mori-assistant-tool-gateway";
@@ -85,10 +92,11 @@ export class AssistantAcpSession implements AssistantSession {
     return this.driver.isMidTurnAccepting(this.key);
   }
 
-  async steer(text: string, source?: MoriAssistantMessageSource, paths: string[] = []) {
+  async steer(text: string, source?: MoriAssistantMessageSource, paths: string[] = [], messageId?: string) {
     const required = requiredAssistantTools(this.host.tools, source);
     if (!this.gateway.toolsListed) checkAssistantTools("ACP", required, []);
-    const result = await this.driver.steer(this.key, text, { attachments: await images(paths) });
+    const prompt = [text, paths.length && assistantImageInstructions(messageId)].filter(Boolean).join("\n");
+    const result = await this.driver.steer(this.key, prompt, { attachments: await images(paths) });
     if (!result.ok) throw new AssistantSteerError(result.reason, result.deliveryUnknown);
     // ACP acceptance has no per-message consumption echo.
   }
@@ -98,6 +106,7 @@ export class AssistantAcpSession implements AssistantSession {
     _settings: MoriAssistantSettings,
     source?: MoriAssistantMessageSource,
     paths: string[] = [],
+    messageId?: string,
   ) {
     const id = randomUUID();
     let output = "";
@@ -108,6 +117,7 @@ export class AssistantAcpSession implements AssistantSession {
     const prompt = [
       this.instructions,
       source === "feishu" ? "通过 mori_im_send_message 回复原飞书会话。" : "",
+      ...(paths.length ? [assistantImageInstructions(messageId)] : []),
       text,
     ].join("\n");
     const access = this.access;
@@ -128,20 +138,12 @@ export class AssistantAcpSession implements AssistantSession {
       mcpServers: this.servers,
       onSessionOpening: () => this.gateway.resetToolListing(),
       onMidTurnReady: () => this.host.onTurnReady?.(id),
-      onRequestPermission: async (request) => {
-        const once = request.options.find((option) => option.kind === "allow_once");
-        if (
-          once &&
-          !this.host.worker &&
-          this.host.approve &&
-          (await this.host.approve(
-            request.toolCall.title ?? "ACP 请求操作",
-            request.toolCall.rawInput,
-            signal,
-          ))
-        )
-          return { outcome: { outcome: "selected", optionId: once.optionId } };
-        return { outcome: { outcome: "cancelled" } };
+      // Same host-side allow_all selection as project ACP sessions. The tool
+      // gateway and the individual Mori actions still enforce their own policy.
+      onRequestPermission: (request) => {
+        if (signal.aborted || (request.sessionId && request.sessionId !== this.resumeId))
+          return acpPermissionCancelled();
+        return resolveAcpPermissionSelection(request.options, "allow") ?? acpPermissionCancelled();
       },
     })) {
       signal.throwIfAborted();

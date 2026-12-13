@@ -384,9 +384,20 @@ export class MoriAssistantManager {
           workScope: triageRun.decision?.workScope ?? "unknown",
           targetProjectPath,
         };
-        const recentChatLines = operator.buildRecentChatTranscript({
+        const canAttachHistory = message.platform === "feishu" && !batch.attachments.length &&
+          !message.rawMeta.parentId && !message.rawMeta.quotedMessageId &&
+          ["antigravity", "cursor", "codex"].includes(service.settings.agent);
+        const { lines: recentChatLines, images: historyImages } = operator.buildRecentChatContext({
           channelId: message.channelId,
           chatId: message.address.chatId,
+          ...(canAttachHistory ? {
+            imageFollowUp: {
+              senderPlatformId: message.senderPlatformId,
+              ...(message.address.inThread ? { threadId: message.address.threadKey } : {}),
+              before: batch.createdAt,
+              text: batch.combinedText,
+            },
+          } : {}),
           excludeEventIds: batch.eventIds,
           excludePlatformMessageId: message.platformMessageId,
           limit: 12,
@@ -399,7 +410,9 @@ export class MoriAssistantManager {
         );
         const persistedImages: PersistedPromptImage[] = [];
         const imageErrors: string[] = [];
-        const imageAttachments = batch.attachments.filter((att) => att.kind === "image");
+        const imageAttachments = historyImages.length
+          ? historyImages
+          : batch.attachments.filter((att) => att.kind === "image");
         const maxImImages = 5;
         for (const att of imageAttachments.slice(0, maxImImages)) {
           const fileKey = att.platformFileKey?.trim();
@@ -436,6 +449,12 @@ export class MoriAssistantManager {
               : `- ${att.kind} 附件${att.fileName ? `（${att.fileName}）` : ""}（当前仅自动加载图片，非图片文件暂未自动下载）`,
           );
         const attachmentStatusLines: string[] = [];
+        if (historyImages.length) {
+          const ids = [...new Set(historyImages.map((att) => att.platformMessageId))];
+          attachmentStatusLines.push(
+            `- 以下图片来自本聊天先前的消息（msg=${ids.join("、")}），仅作追问上下文。请结合最新问题判断是否相关。`,
+          );
+        }
         const quotedMessageId =
           typeof message.rawMeta?.quotedMessageId === "string"
             ? message.rawMeta.quotedMessageId.trim()

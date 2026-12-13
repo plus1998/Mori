@@ -600,3 +600,58 @@ test("custom work assistant keeps its nickname, avatar, independent role and ins
     fs.rmSync(dataDir,{recursive:true,force:true});
   }
 });
+
+test("飞书截图和追问分批到达时，按原消息 ID 下载同一发件人、同一话题的图片", async () => {
+  const dataDir = makeTempDir("mori-feishu-picture-");
+  const { manager } = createTestManager(dataDir, new Map(), {});
+  try {
+    await manager.initialize();
+    const { service, operator } = manager.requireInstance(PERSONAL_ASSISTANT_ID);
+    Object.assign(service.settings, { enabled: true, agent: "antigravity" });
+    const channelId = operator.defaultFeishuChannelId;
+    const message: NormalizedInboundMessage = {
+      channelId, platform: "feishu", platformEventId: "ev_question", platformMessageId: "om_question",
+      address: { channelId, platform: "feishu", chatType: "group", chatId: "oc_chat", threadKey: "topic", inThread: true },
+      senderPlatformId: "owner", mentionedBot: true, text: "看下前面的截图", attachments: [],
+      occurredAt: new Date().toISOString(), rawMeta: { threadId: "topic" },
+    };
+    for (const [id, sender, thread] of [["photo", "owner", "topic"], ["other", "other", "topic"], ["another", "owner", "elsewhere"]] as const) {
+      operator.store.recordInboundEvent({
+        ...message, platformEventId: "ev_" + id, platformMessageId: "om_" + id, text: "",
+        senderPlatformId: sender, rawMeta: { threadId: thread },
+        attachments: [{ kind: "image", platformFileKey: "img_" + id }],
+      }, "accepted");
+    }
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAD0lEQVR4nGNgKP+EQMRxADvSFpGmw3yXAAAAAElFTkSuQmCC", "base64");
+    const downloads: string[][] = [];
+    operator.downloadInboundImage = async (...args) => {
+      downloads.push(args);
+      return { bytes: png };
+    };
+    const sent: string[] = [];
+    service.send = async (prompt, source, _id, images) => {
+      expect(source).toBe("feishu");
+      expect(images).toHaveLength(1);
+      expect(fs.readFileSync(images![0]!.path)).toEqual(png);
+      sent.push(String(prompt));
+    };
+    service.getRunAnswerText = () => "ok";
+    const run = operator["deps"].runOwnerOperator!;
+    const input = {
+      batch: { id: "batch", combinedText: message.text, attachments: [], eventIds: [], createdAt: new Date().toISOString() },
+      triageRun: { state: { recalledMemories: [], recalledKnowledge: [] } },
+      message,
+      principal: { role: "owner", identities: [], displayName: "主人" },
+    } as unknown as Parameters<typeof run>[0];
+    await run(input);
+    expect(downloads).toEqual([[channelId, "om_photo", "img_photo"]]);
+    expect(sent[0]).toContain("先前的消息（msg=om_photo）");
+    input.batch.attachments = [{ kind: "image", platformFileKey: "img_new" }];
+    await run(input);
+    expect(downloads.slice(1)).toEqual([[channelId, "om_question", "img_new"]]);
+    expect(sent[1]).not.toContain("先前的消息");
+  } finally {
+    await manager.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
