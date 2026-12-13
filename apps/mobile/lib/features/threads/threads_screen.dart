@@ -156,6 +156,7 @@ class _ThreadsScreenState extends ConsumerState<ThreadsScreen> {
       body: Builder(
         builder: (bodyContext) {
           final listTopPad = sessionAppBarChromeHeight(bodyContext);
+          final listBottomPad = adaptiveNavOverlayInset(bodyContext);
           return Stack(
             fit: StackFit.expand,
             children: [
@@ -168,75 +169,72 @@ class _ThreadsScreenState extends ConsumerState<ThreadsScreen> {
                     // Align pull-to-refresh with content under the frosted AppBar.
                     edgeOffset: listTopPad,
                     onRefresh: () => refreshProjectsAndThreads(ref),
-                    child: Padding(
+                    child: ListView.builder(
+                      physics: const AlwaysScrollableScrollPhysics(),
                       padding: EdgeInsets.only(
-                        bottom: adaptiveNavBarTotalHeight(bodyContext),
+                        top: listTopPad,
+                        bottom: listBottomPad,
                       ),
-                      child: ListView.builder(
-                        physics: const AlwaysScrollableScrollPhysics(),
-                        padding: EdgeInsets.only(top: listTopPad, bottom: 8),
-                        itemCount: projects.length,
-                        itemBuilder: (context, index) {
-                          final project = projects[index];
-                          final threads =
-                              threadsByProject[normalizeProjectPath(
-                                project.path,
-                              )] ??
-                              const [];
-                          final pageMetadata = threadPageMetadata.entries
-                              .where(
-                                (entry) =>
-                                    normalizeProjectPath(entry.key) ==
-                                    normalizeProjectPath(project.path),
-                              )
-                              .firstOrNull
-                              ?.value;
-                          final isCollapsed = collapsedNotifier
-                              .isProjectCollapsed(project);
+                      itemCount: projects.length,
+                      itemBuilder: (context, index) {
+                        final project = projects[index];
+                        final threads =
+                            threadsByProject[normalizeProjectPath(
+                              project.path,
+                            )] ??
+                            const [];
+                        final pageMetadata = threadPageMetadata.entries
+                            .where(
+                              (entry) =>
+                                  normalizeProjectPath(entry.key) ==
+                                  normalizeProjectPath(project.path),
+                            )
+                            .firstOrNull
+                            ?.value;
+                        final isCollapsed = collapsedNotifier
+                            .isProjectCollapsed(project);
 
-                          final isPinned =
-                              !project.isHome &&
-                              pinnedPaths.any(
-                                (path) =>
-                                    normalizeProjectPath(path) ==
-                                    normalizeProjectPath(project.path),
-                              );
+                        final isPinned =
+                            !project.isHome &&
+                            pinnedPaths.any(
+                              (path) =>
+                                  normalizeProjectPath(path) ==
+                                  normalizeProjectPath(project.path),
+                            );
 
-                          return ProjectSectionCard(
-                            project: project,
-                            threads: threads,
-                            multiAgentsSnapshot: multiAgentsSnapshot,
-                            hasMoreThreads: pageMetadata?.hasMore ?? false,
-                            totalThreadCount:
-                                pageMetadata?.totalCount ?? threads.length,
-                            onLoadMoreThreads: () => ref
-                                .read(threadListProvider.notifier)
-                                .loadMore(project.path),
-                            isCollapsed: isCollapsed,
-                            isPinned: isPinned,
-                            pinnedThreadIds: pinnedThreadIds,
-                            onHeaderTap: () =>
-                                _onProjectHeaderTap(ref, project: project),
-                            onHeaderLongPress: project.isHome
-                                ? null
-                                : () => showProjectActionSheet(
-                                    context: context,
-                                    ref: ref,
-                                    project: project,
-                                  ),
-                            onNewThread: () =>
-                                _openNewThread(context, ref, project.path),
-                            onThreadTap: (thread) =>
-                                context.push('/threads/${thread.id}'),
-                            onThreadLongPress: (thread) =>
-                                showThreadActionSheet(
+                        return ProjectSectionCard(
+                          project: project,
+                          threads: threads,
+                          multiAgentsSnapshot: multiAgentsSnapshot,
+                          hasMoreThreads: pageMetadata?.hasMore ?? false,
+                          totalThreadCount:
+                              pageMetadata?.totalCount ?? threads.length,
+                          onLoadMoreThreads: () => ref
+                              .read(threadListProvider.notifier)
+                              .loadMore(project.path),
+                          isCollapsed: isCollapsed,
+                          isPinned: isPinned,
+                          pinnedThreadIds: pinnedThreadIds,
+                          onHeaderTap: () =>
+                              _onProjectHeaderTap(ref, project: project),
+                          onHeaderLongPress: project.isHome
+                              ? null
+                              : () => showProjectActionSheet(
                                   context: context,
                                   ref: ref,
-                                  thread: thread,
+                                  project: project,
                                 ),
-                          );
-                        },
-                      ),
+                          onNewThread: () =>
+                              _openNewThread(context, ref, project.path),
+                          onThreadTap: (thread) =>
+                              context.push('/threads/${thread.id}'),
+                          onThreadLongPress: (thread) => showThreadActionSheet(
+                            context: context,
+                            ref: ref,
+                            thread: thread,
+                          ),
+                        );
+                      },
                     ),
                   );
                 },
