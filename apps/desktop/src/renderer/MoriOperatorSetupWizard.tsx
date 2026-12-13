@@ -1,3 +1,4 @@
+import { AssistantAgentSettings, useAssistantAgentSettings } from "./AssistantAgentSettings";
 import { moriOperatorUiText } from "./mori-ui-copy";
 import type { CoreKind } from "@eco/runtime/core-runtime";
 import {
@@ -241,6 +242,7 @@ export function MoriOperatorSetupWizard({
     setStep(next);
   };
 
+  const agentOptions = useAssistantAgentSettings(asstForm);
   const patchAsst = <K extends keyof MoriAssistantSettings>(
     key: K,
     value: MoriAssistantSettings[K],
@@ -413,27 +415,32 @@ export function MoriOperatorSetupWizard({
     const selectedProvider = assistantSnapshot.customProviders.find(
       (p) => p.id === effectiveAsst.providerId,
     );
-    if (!isCustom) {
-      if (effectiveAsst.accountIds.length === 0) {
-        setError("请至少勾选 1 个 ChatGPT 账号，或切换为「自定义模型服务商」。");
-        return;
-      }
-      const hasUnavailable = effectiveAsst.accountIds.some(
-        (id) => !assistantSnapshot.accounts.some((acc) => acc.id === id),
-      );
-      if (hasUnavailable) {
-        setError("所选 ChatGPT 账号中存在不可用账号，请取消勾选并重新选择。");
-        return;
-      }
-    } else if (!selectedProvider) {
-      setError("请选择一个已启用的自定义模型服务商，或前往「模型服务商设置」添加。");
+    if (agentOptions.invalid) {
+      setError("请确认所选 Agent 的账号、模型和供应商设置。");
       return;
     }
-    if (!effectiveAsst.model.trim()) {
-      setError("请为工作伙伴选择或填写模型 ID。");
-      return;
+    if (agentOptions.needsModelSettings) {
+      if (!isCustom) {
+        if (effectiveAsst.accountIds.length === 0) {
+          setError("请至少勾选 1 个 ChatGPT 账号，或切换为「自定义模型服务商」。");
+          return;
+        }
+        const hasUnavailable = effectiveAsst.accountIds.some(
+          (id) => !assistantSnapshot.accounts.some((acc) => acc.id === id),
+        );
+        if (hasUnavailable) {
+          setError("所选 ChatGPT 账号中存在不可用账号，请取消勾选并重新选择。");
+          return;
+        }
+      } else if (!selectedProvider) {
+        setError("请选择一个已启用的自定义模型服务商，或前往「模型服务商设置」添加。");
+        return;
+      }
+      if (!effectiveAsst.model.trim()) {
+        setError("请为工作伙伴选择或填写模型 ID。");
+        return;
+      }
     }
-
     setBusy(true);
     clearFeedback();
     try {
@@ -915,6 +922,10 @@ export function MoriOperatorSetupWizard({
                           />
                         </label>
 
+                        <fieldset className="mori-op-wizard-field mori-op-wizard-field-full" disabled={busy}>
+                          <AssistantAgentSettings snapshot={assistantSnapshot} settings={asstForm} options={agentOptions} patch={patchAsst} />
+                        </fieldset>
+                        {agentOptions.needsModelSettings && <>
                         <label className="mori-op-wizard-field">
                           <span>{moriOperatorUiText("模型来源")}</span>
                           <SettingsSelect
@@ -1104,7 +1115,7 @@ export function MoriOperatorSetupWizard({
                               </div>
                             </div>
                           </div>
-                        ) : null}
+                        ) : null}</>}
                       </div>
                     );
                   })()

@@ -439,6 +439,9 @@ const api = {
   moriAssistantSaveSettings(settings: MoriAssistantSettings, assistantId?: string): Promise<MoriAssistantSnapshot> { return ipcRenderer.invoke(MORI.saveSettings, settings, assistantId); },
   moriAssistantSend(text: string, commandId: string, attachments?: PromptImageAttachment[], deliveryMode?: import("../shared/ipc").FollowUpDeliveryMode, assistantId?: string): Promise<{ accepted: true; delivery?: "steered" | "queued" }> { return ipcRenderer.invoke(MORI.send, { text, commandId, attachments, deliveryMode, ...(assistantId ? { assistantId } : {}) }); },
   moriAssistantCancel(assistantId?: string): Promise<void> { return ipcRenderer.invoke(MORI.cancel, assistantId); },
+  moriAssistantSubtask(id: string, input: import("../shared/assistant-subtask").SubtaskAction): Promise<import("../shared/assistant-subtask").SubtaskView> {
+    return ipcRenderer.invoke(MORI.subtask, id, input);
+  },
   moriAssistantFollowUpCancel(followUpId: string, assistantId?: string): Promise<void> { return ipcRenderer.invoke(MORI.followUpCancel, followUpId, assistantId); },
   moriAssistantFollowUpEdit(followUpId: string, prompt: string, assistantId?: string): Promise<void> { return ipcRenderer.invoke(MORI.followUpEdit, { followUpId, prompt, ...(assistantId ? { assistantId } : {}) }); },
   moriAssistantFollowUpReorder(followUpIds: string[], assistantId?: string): Promise<void> { return ipcRenderer.invoke(MORI.followUpReorder, followUpIds, assistantId); },

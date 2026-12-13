@@ -165,14 +165,15 @@ export function evaluateOperatorSetupReadiness(
     });
   } else {
     const asst = assistantSnapshot.settings;
-    const isCustom = asst.modelSource === "custom";
+    const agy = asst.agent === "antigravity" || asst.agent === "cursor";
+    const isCustom = !agy && asst.modelSource === "custom";
     const selectedProvider = assistantSnapshot.customProviders.find((p) => p.id === asst.providerId);
-    const missingAccount = !isCustom && asst.accountIds.length === 0;
-    const unavailableAccounts = !isCustom
+    const missingAccount = !agy && !isCustom && asst.accountIds.length === 0;
+    const unavailableAccounts = !agy && !isCustom
       ? asst.accountIds.filter((id) => !assistantSnapshot.accounts.some((acc) => acc.id === id))
       : [];
     const missingProvider = isCustom && !selectedProvider;
-    const missingModel = !asst.model.trim();
+    const missingModel = asst.agent === "cursor" ? !asst.cursorAccountId || !asst.cursorModel : agy ? !asst.agyModel || !asst.agyAccountId || !asst.agyGeneration : !asst.model.trim();
 
     if (!asst.enabled) {
       checks.push({
@@ -220,7 +221,7 @@ export function evaluateOperatorSetupReadiness(
         detail: `${assistantLabel}尚未填写或选择具体模型。`,
       });
     } else {
-      const sourceLabel = isCustom
+      const sourceLabel = asst.agent === "cursor" ? "Cursor / " + asst.cursorModel : agy ? "Antigravity / " + asst.agyModel : isCustom
         ? `${selectedProvider?.name ?? asst.providerId} / ${asst.model}`
         : `ChatGPT 账号 / ${asst.model}`;
       checks.push({

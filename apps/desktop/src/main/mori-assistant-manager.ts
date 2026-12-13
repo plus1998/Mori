@@ -64,6 +64,7 @@ import { AssistantRegistry, type AssistantPaths } from "./assistant-registry";
 import { McpHubGateway } from "./mcp-hub-gateway";
 import type { MoriAssistantHost } from "./mori-assistant-host";
 import { MoriAssistantMcp } from "./mori-assistant-mcp";
+import { SubtaskReportBlocked } from "./mori-assistant-subtasks";
 import { type MoriAssistantDeps, MoriAssistantService } from "./mori-assistant-service";
 import type { McpStore } from "./mcp-store";
 import { OperatorHost, type OperatorHostDeps, type OperatorIpcMainLike } from "./operator-host";
@@ -532,6 +533,10 @@ export class MoriAssistantManager {
             : imageErrors.length > 0
               ? "[飞书图片（读取失败）]"
               : "[飞书消息]");
+        if (message.platform === "feishu" && !batch.attachments.length) {
+          const handled = await service.directFeishuSubtask(targetThreadId, imMeta, displayBody, commandId, quotedMessageId ? quotedText : undefined);
+          if (handled) return handled;
+        }
         await service.send(
           prompt,
           message.platform === "feishu" ? "feishu" : "desktop",
@@ -642,6 +647,13 @@ export class MoriAssistantManager {
 
     // Wire this assistant's service ONLY to its own isolated operator/memory/knowledge/work-tracker instance.
     service.isOperatorActivated = () => operator.getActivation().enabled;
+    service.sendSubtaskReport = async (target, body) => {
+      const owner = target.mentionPlatformUserId && operator.store.findPrincipalByIdentity(target.channelId, target.mentionPlatformUserId);
+      if (!owner || owner.role !== "owner" || !operator.canSendFeishuNotification(target.channelId))
+        throw new SubtaskReportBlocked("原飞书主人或渠道已不可用，未转发分身结果。");
+      const receipt = await operator.sendFeishuScheduledNotification(target, body);
+      if (!receipt.messageId) throw new Error("飞书未返回消息编号，请核对原聊天。");
+    };
     service.canNotifyFeishu = (channelId) => operator.canSendFeishuNotification(channelId);
     service.onImToolCall = (name, args) => operator.executeMoriImTool(name, args);
     service.onMemoryToolCall = (name, args) => operator.executeMoriMemoryTool(name, args);
@@ -681,6 +693,7 @@ export class MoriAssistantManager {
       await service.initialize();
     }
     await operator.initialize();
+    service.startBackgroundWork();
     const liveBot = operator.getConnectedBotIdentity();
     if (liveBot?.openId) {
       this.updatePeerBotRegistration({
@@ -691,6 +704,11 @@ export class MoriAssistantManager {
       });
     }
     return managed;
+  }
+
+  invalidateAgentAccount(agent: "cursor" | "antigravity", accountId: string) {
+    for (const { service } of this.instances.values())
+      void service.invalidateAgentAccount(agent, accountId).catch(error => this.deps.reportError?.(error));
   }
 
   getInstance(assistantId?: string | null): ManagedAssistantInstance | undefined {
@@ -1105,6 +1123,13 @@ export class MoriAssistantManager {
       const inst = this.requireInstance(typeof assistantId === "string" ? assistantId : undefined);
       await inst.service.saveSettings(value);
       return inst.service.snapshot();
+    });
+    this.handle(M.subtask, (id, value) => {
+      const input = value as import("../shared/assistant-subtask").SubtaskAction;
+      if (typeof id !== "string" || !id || !input || typeof input.taskId !== "string" ||
+          typeof input.runId !== "string" || typeof input.commandId !== "string" ||
+          (input.text !== undefined && typeof input.text !== "string")) throw new Error("分身操作参数无效。");
+      return this.requireInstance(id).service.controlSubtask(input);
     });
     this.handle(M.send, async (request: unknown) => {
       const req = request as {

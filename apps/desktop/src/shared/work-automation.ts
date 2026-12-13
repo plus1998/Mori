@@ -29,7 +29,8 @@ export type WorkRules = Record<WorkEvent, WorkAction>;
 export interface WorkExecution {
   key: string;
   status: DispatchJobStatus | ThreadStatus;
-  projectPath: string;
+  projectPath?: string;
+  subtaskId?: string;
   threadId?: string;
   sourceThreadId?: string;
   dispatchJobId?: string;

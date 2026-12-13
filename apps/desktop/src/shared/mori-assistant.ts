@@ -22,6 +22,18 @@ export type MoriMcpApprovalMode = "always_ask" | "always_allow";
 export const EGO_LITE_GUIDE_URL = "https://github.com/citrolabs/ego-lite#quick-start";
 
 export interface MoriAssistantSettings {
+  agent: import("./assistant-subtask").AssistantAgent;
+  subtaskAgent: import("./assistant-subtask").AssistantAgent | "inherit";
+  subtasksEnabled: boolean;
+  subtaskLimit: number;
+  subtaskProfiles: import("./assistant-subtask").WorkerProfile[];
+  defaultSubtaskProfile: string;
+  cursorAccountId: string;
+  cursorVersion: string;
+  cursorModel: string;
+  agyAccountId: string;
+  agyGeneration: string;
+  agyModel: string;
   enabled: boolean;
   builtInBrowserEnabled: boolean;
   name: string;
@@ -103,7 +115,7 @@ export interface MoriAssistantState {
   wechatCompletionReceipts?: Record<string, string>;
   sourceByMessage: Record<string, MoriAssistantMessageSource>;
   imMessageMetaByMessage?: Record<string, MoriAssistantImMessageMeta>;
-  /** Maps an IM chat key (`channelId::chatId`) to its dedicated Codex conversation threadId. */
+  /** Maps an IM chat key (`channelId::chatId`) to its dedicated assistant conversation threadId. */
   imSessionByKey?: Record<string, string>;
   ballPosition?: { x: number; y: number };
 }
@@ -131,6 +143,7 @@ export interface MoriComputerUseStatus {
 }
 
 export interface MoriAssistantSnapshot {
+  subtasks?: import("./assistant-subtask").SubtaskView[];
   assistantId?: string;
   assistantKind?: AssistantKind;
   browserScopeId?: string;
@@ -189,6 +202,7 @@ export const MORI_ASSISTANT_CHANNELS = {
   followUpEdit: "mori-assistant:follow-up-edit",
   followUpReorder: "mori-assistant:follow-up-reorder",
   followUpPause: "mori-assistant:follow-up-pause",
+  subtask: "mori-assistant:subtask",
   followUpEscalate: "mori-assistant:follow-up-escalate",
   draft: "mori-assistant:draft",
   newSession: "mori-assistant:new-session",
@@ -222,6 +236,18 @@ export const MORI_ASSISTANT_CHANNELS = {
 } as const;
 
 export const DEFAULT_MORI_ASSISTANT_SETTINGS: MoriAssistantSettings = {
+  agent: "codex",
+  subtaskAgent: "inherit",
+  subtaskLimit: 3,
+  subtaskProfiles: [],
+  defaultSubtaskProfile: "",
+  cursorAccountId: "",
+  cursorVersion: "",
+  cursorModel: "",
+  agyAccountId: "",
+  agyGeneration: "",
+  agyModel: "",
+  subtasksEnabled: false,
   enabled: false,
   builtInBrowserEnabled: true,
   name: "Mori",
@@ -266,6 +292,7 @@ export function createDefaultWorkAssistantSettings(overrides?: {
   return {
     ...DEFAULT_MORI_ASSISTANT_SETTINGS,
     enabled: false,
+    subtasksEnabled: true,
     builtInBrowserEnabled: false,
     computerUseEnabled: false,
     floatingEnabled: false,

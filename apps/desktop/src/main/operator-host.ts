@@ -511,6 +511,7 @@ export class OperatorHost {
       },
     });
     this.coordinator = new OperatorInboundCoordinator({
+      ownerSubtaskControls: this.assistantKind === "work" && Boolean(deps.runOwnerOperator),
       getFlowControl: () => extractFlowControl(this.store.getPublishedPolicy().bundle),
       getPolicyRevision: () => this.store.getPublishedPolicy().revision,
       onBatchUpdated: (batch) => {
@@ -4259,8 +4260,7 @@ export class OperatorHost {
       return;
     }
 
-    // Direct Agent-first path for Owner: all Owner messages go straight into this assistant's main Agent (Codex)
-    // without Jev/Gate 1 triage or deterministic shortcuts, while still recalling scoped memories & local knowledge.
+    // Owner dispatch routes explicit subtask controls and the main assistant without external triage.
     if (principal.role === "owner" && this.deps.runOwnerOperator) {
       try {
         assertOwnerStillBound();

@@ -241,3 +241,15 @@ test.each([
     await gateway.close();
   }
 });
+
+test("分身截图按轮次隔离，视觉模型按原会话解析，释放后不再可读", async () => {
+  const { computer, viewed } = fixture();
+  const signal = new AbortController().signal;
+  const view = (key: string) => computer.viewScreenshot(key, "/tmp/mori-owned.png", "查看", signal, "owner");
+  await computer.callTool("run1", "get_window_state", {}, signal);
+  await expect(view("run2")).rejects.toThrow("当前 Mori 会话");
+  await view("run1");
+  computer.release("run1");
+  await expect(view("run1")).rejects.toThrow("当前 Mori 会话");
+  expect(viewed).toEqual(["owner"]);
+});

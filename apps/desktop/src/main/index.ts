@@ -6809,6 +6809,7 @@ async function registerIpcHandlers(): Promise<void> {
     if (typeof id === "string") antigravityAccounts.cancel(id);
   });
   const stopAntigravityAccountRuns = (accountId: string, reason: string) => {
+    moriAssistantManager?.invalidateAgentAccount("antigravity", accountId);
     for (const thread of conversationStore.listThreads()) {
       if (thread.acpAgentId !== "antigravity" || thread.runtimeConfig?.antigravityAccountId !== accountId) continue;
       activeRunRuntimeState.abortRun(thread.id, reason);
@@ -6920,6 +6921,7 @@ async function registerIpcHandlers(): Promise<void> {
       const account = cursorApiKeyStore.save(input);
       await accountBrowser.refreshProxy(browserId);
       invalidateAcpAccountProcesses("cursor", account.id);
+      moriAssistantManager?.invalidateAgentAccount("cursor", account.id);
       return account;
     });
   });
@@ -6931,6 +6933,7 @@ async function registerIpcHandlers(): Promise<void> {
       await cloakBrowserRuntime?.removeAccount("cursor", payload);
       cursorApiKeyStore.remove(payload);
       invalidateAcpAccountProcesses("cursor", payload);
+      moriAssistantManager?.invalidateAgentAccount("cursor", payload);
     });
     return { ok: true as const };
   });
@@ -6941,6 +6944,7 @@ async function registerIpcHandlers(): Promise<void> {
     const updated = cursorApiKeyStore.setEnabled(payload.id, payload.enabled);
     if (!payload.enabled) {
       invalidateAcpAccountProcesses("cursor", payload.id);
+      moriAssistantManager?.invalidateAgentAccount("cursor", payload.id);
     }
     return updated;
   });
@@ -9539,6 +9543,32 @@ async function registerIpcHandlers(): Promise<void> {
     }
   });
   const sharedAssistantBaseDepsFactory = () => ({
+    claudeExecutable: () => {
+      if (!app.isPackaged) return undefined;
+      const cli = resolvePackagedClaudeExecutableCandidate({ resourcesPath: readElectronResourcesPath() });
+      if (!cli || !existsSync(cli)) throw new Error("未找到内置 Claude Code。");
+      return cli;
+    },
+    assistantCursor: {
+      env: async (id, version) => {
+        const current = cursorApiKeyStore.list().find(item => item.id === id && item.enabled);
+        if (!current || current.updatedAt !== version) throw new Error("Cursor 账号绑定已变更，请重新选择。");
+        const route = await cursorCredentialRoute(cursorApiKeyStore.credentialForAccount(id));
+        if (!route) throw new Error("无法建立 Cursor 账号连接。");
+        return route.env;
+      },
+    } satisfies import("./mori-assistant-acp").AssistantCursorAccess,
+    assistantAgy: {
+      validate: async ({ accountId, loginGeneration, model }) => {
+        await antigravityAccounts.assertThreadReady(accountId, loginGeneration);
+        const catalog = await antigravityAccounts.listModels(accountId);
+        if (!catalog.models.some(item => item.id === model)) throw new Error("当前 Antigravity 账号不可使用所选模型。");
+      },
+      launch: async ({ accountId, loginGeneration }) => {
+        const route = await antigravityAccounts.proxyRoute(accountId);
+        return antigravityAccounts.runtime(accountId, route.env, loginGeneration, { processPerSession: true });
+      },
+    } satisfies import("./mori-assistant-acp").AssistantAgyAccess,
     schedules: schedulingService.store,
     notifyScheduled: notifyMoriSchedule,
     dataDir: app.getPath("userData"),
@@ -10507,6 +10537,7 @@ async function registerIpcHandlers(): Promise<void> {
       const saved = await antigravityAccounts.save(input);
       await accountBrowser.refreshProxy(id);
       invalidateAcpAccountProcesses("antigravity", id);
+      moriAssistantManager?.invalidateAgentAccount("antigravity", id);
       return saved;
     });
   });

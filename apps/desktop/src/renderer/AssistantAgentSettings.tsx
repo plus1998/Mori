@@ -1,0 +1,637 @@
+import { Bot, Pencil, Plus, Trash2, Users } from "lucide-react";
+import { useEffect, useState } from "react";
+import { assistantAgents, type WorkerProfile } from "../shared/assistant-subtask";
+import type { MoriAssistantSettings, MoriAssistantSnapshot } from "../shared/mori-assistant";
+import { SettingsButton, SettingsInput, SettingsSelect } from "./components/SettingsControls";
+import { Switch } from "./components/Switch";
+import "./assistant-workers.css";
+
+function desktopApi() {
+  if (!window.eco) throw new Error("桌面连接尚未就绪，请重新打开 Mori。");
+  return window.eco;
+}
+
+export function useAssistantAgentSettings(settings?: MoriAssistantSettings) {
+  const [agyAccounts, setAgyAccounts] = useState<import("../shared/ipc").AntigravityAccountView[]>([]);
+  const [agyModels, setAgyModels] = useState<import("../shared/acp-model-vendor").AcpModelOption[]>([]);
+  const [agyError, setAgyError] = useState("");
+
+  const [cursorAccounts, setCursorAccounts] = useState<import("../shared/ipc").CursorApiKeyView[]>([]);
+  const [cursorModels, setCursorModels] = useState<import("../shared/ipc").CursorModelOption[]>([]);
+  const [cursorError, setCursorError] = useState("");
+  const needsCursor = settings?.agent === "cursor" || settings?.subtaskAgent === "cursor";
+  useEffect(() => {
+    if (!needsCursor) return;
+    let live = true;
+    setCursorError("");
+    setCursorModels([]);
+    void (async () => {
+      const accounts = await desktopApi().listCursorApiKeys();
+      if (!live) return;
+      setCursorAccounts(accounts.filter((a) => a.enabled));
+      if (!settings?.cursorAccountId) return;
+      if (
+        !accounts.some(
+          (a) => a.id === settings.cursorAccountId && a.enabled && a.updatedAt === settings.cursorVersion,
+        )
+      )
+        throw new Error("Cursor 账号已变更，请重新选择。");
+      const models = await desktopApi().listCursorModels(settings.cursorAccountId);
+      if (live) setCursorModels(models);
+    })().catch((error) => {
+      if (live) setCursorError(String(error));
+    });
+    return () => {
+      live = false;
+    };
+  }, [needsCursor, settings?.cursorAccountId, settings?.cursorVersion]);
+  const needsAgy = settings?.agent === "antigravity" || settings?.subtaskAgent === "antigravity";
+  const needsSdk = [settings?.agent, settings?.subtaskAgent].some((a) => a === "pi" || a === "claude");
+  const needsModelSettings = needsSdk || settings?.agent === "codex" || settings?.subtaskAgent === "codex";
+  useEffect(() => {
+    if (!needsAgy) return;
+    let live = true;
+    setAgyError("");
+    setAgyModels([]);
+    void (async () => {
+      const accounts = await desktopApi().listAntigravityAccounts();
+      if (!live) return;
+      setAgyAccounts(accounts.filter((a) => a.connected && a.loginGeneration));
+      if (!settings?.agyAccountId) return;
+      if (
+        !accounts.some(
+          (a) =>
+            a.id === settings.agyAccountId && a.connected && a.loginGeneration === settings.agyGeneration,
+        )
+      )
+        throw new Error("账号已退出或重新登录，请重新选择。");
+      const catalog = await desktopApi().listAntigravityModels(settings.agyAccountId);
+      if (live) setAgyModels(catalog.models);
+    })().catch((error) => {
+      if (live) setAgyError(String(error));
+    });
+    return () => {
+      live = false;
+    };
+  }, [needsAgy, settings?.agyAccountId, settings?.agyGeneration]);
+
+  return {
+    needsAgy,
+    agyAccounts,
+    agyModels,
+    agyError,
+    needsCursor,
+    cursorAccounts,
+    cursorModels,
+    cursorError,
+    needsSdk,
+    needsModelSettings,
+    invalid:
+      (needsCursor &&
+        (!settings?.cursorAccountId || !cursorModels.some((m) => m.id === settings.cursorModel))) ||
+      (needsSdk && settings?.modelSource !== "custom") ||
+      (needsAgy && (!settings?.agyAccountId || !agyModels.some((m) => m.id === settings.agyModel))),
+  };
+}
+
+export function AssistantAgentSettings({
+  settings,
+  snapshot,
+  patch,
+  options,
+}: {
+  settings: MoriAssistantSettings;
+  snapshot: MoriAssistantSnapshot;
+  patch: <K extends keyof MoriAssistantSettings>(key: K, value: MoriAssistantSettings[K]) => void;
+  options: ReturnType<typeof useAssistantAgentSettings>;
+}) {
+  const {
+    needsAgy,
+    agyAccounts,
+    agyModels,
+    agyError,
+    needsCursor,
+    cursorAccounts,
+    cursorModels,
+    cursorError,
+    needsSdk,
+  } = options;
+  const profile = settings.subtaskProfiles.find((item) => item.name === settings.defaultSubtaskProfile);
+  const worker =
+    profile?.agent ?? (settings.subtaskAgent === "inherit" ? settings.agent : settings.subtaskAgent);
+  return (
+    <div className="ma-config">
+      <section className="ma-config-section" aria-label="工作助理">
+        <div className="ma-config-heading">
+          <Bot size={17} aria-hidden />
+          <h3>本体</h3>
+          <SettingsSelect
+            aria-label="本体 Agent"
+            value={settings.agent}
+            onChange={(event) => patch("agent", event.target.value as MoriAssistantSettings["agent"])}
+          >
+            {agentChoices()}
+          </SettingsSelect>
+        </div>
+        {(needsAgy || needsCursor) && (
+          <div className="ma-fields">
+            <div className="ma-hint">ACP 接入仍在验证。请登录对应账号后选择模型。</div>
+            {needsCursor && (
+              <>
+                <label>
+                  Cursor 账号
+                  <SettingsSelect
+                    value={
+                      cursorAccounts.find(
+                        (a) => a.id === settings.cursorAccountId && a.updatedAt === settings.cursorVersion,
+                      )?.id ?? ""
+                    }
+                    onChange={(event) => {
+                      const account = cursorAccounts.find((a) => a.id === event.target.value);
+                      patch("cursorAccountId", account?.id ?? "");
+                      patch("cursorVersion", account?.updatedAt ?? "");
+                      patch("cursorModel", "");
+                    }}
+                  >
+                    <option value="">选择可用账号</option>
+                    {cursorAccounts.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.name}
+                      </option>
+                    ))}
+                  </SettingsSelect>
+                </label>
+                <label>
+                  Cursor 模型
+                  <SettingsSelect
+                    value={settings.cursorModel}
+                    onChange={(event) => patch("cursorModel", event.target.value)}
+                  >
+                    <option value="">选择模型</option>
+                    {cursorModels.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.displayName}
+                      </option>
+                    ))}
+                  </SettingsSelect>
+                </label>
+                {cursorError && <p role="alert">{cursorError}</p>}
+              </>
+            )}
+            {needsAgy && (
+              <>
+                <label>
+                  Antigravity 账号
+                  <SettingsSelect
+                    value={
+                      agyAccounts.find(
+                        (a) => a.id === settings.agyAccountId && a.loginGeneration === settings.agyGeneration,
+                      )?.id ?? ""
+                    }
+                    onChange={(event) => {
+                      const account = agyAccounts.find((a) => a.id === event.target.value);
+                      patch("agyAccountId", account?.id ?? "");
+                      patch("agyGeneration", account?.loginGeneration ?? "");
+                      patch("agyModel", "");
+                    }}
+                  >
+                    <option value="">选择已登录账号</option>
+                    {agyAccounts.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.name}
+                      </option>
+                    ))}
+                  </SettingsSelect>
+                </label>
+                <label>
+                  Antigravity 模型
+                  <SettingsSelect
+                    value={settings.agyModel}
+                    onChange={(event) => patch("agyModel", event.target.value)}
+                  >
+                    <option value="">选择模型</option>
+                    {agyModels.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.displayName}
+                      </option>
+                    ))}
+                  </SettingsSelect>
+                </label>
+                {agyError && <p role="alert">{agyError}</p>}
+              </>
+            )}
+          </div>
+        )}
+        {needsSdk && (
+          <div className="ma-hint" role={settings.modelSource !== "custom" ? "alert" : undefined}>
+            {settings.modelSource !== "custom"
+              ? "请将下方模型来源改为自定义供应商。仅分身需要时，可为它新建独立配置。"
+              : "Pi 和 Claude Code 仅支持文字，使用下方的自定义供应商。"}
+          </div>
+        )}
+      </section>
+      <section className="ma-config-section" aria-label="后台分身">
+        <div className="ma-config-heading">
+          <Users size={17} aria-hidden />
+          <h3>后台分身</h3>
+          <Switch
+            aria-label="允许自动派发后台分身"
+            checked={settings.subtasksEnabled}
+            onCheckedChange={(value) => patch("subtasksEnabled", value)}
+          />
+        </div>
+        <div className="ma-hint">
+          {settings.subtasksEnabled
+            ? "调研、整理等耗时工作可交给分身。你可以继续和本体聊天。"
+            : "已暂停派发和排队任务。正在执行的分身仍可继续工作。"}
+        </div>
+        <div className="ma-fields">
+          <label>
+            默认分身
+            <SettingsSelect
+              aria-label="默认分身"
+              value={
+                settings.defaultSubtaskProfile
+                  ? "profile:" + settings.defaultSubtaskProfile
+                  : settings.subtaskAgent
+              }
+              onChange={(event) => {
+                const next = event.target.value;
+                patch("defaultSubtaskProfile", next.startsWith("profile:") ? next.slice(8) : "");
+                patch(
+                  "subtaskAgent",
+                  next.startsWith("profile:") ? "inherit" : (next as MoriAssistantSettings["subtaskAgent"]),
+                );
+              }}
+            >
+              <option value="inherit">跟随本体 · {agentNames[settings.agent]}</option>
+              {settings.subtaskProfiles.map((item) => (
+                <option key={item.name} value={"profile:" + item.name}>
+                  {item.name} · {agentNames[item.agent]} · {item.model}
+                </option>
+              ))}
+              {agentChoices()}
+            </SettingsSelect>
+          </label>
+          <label>
+            并发上限
+            <SettingsSelect
+              aria-label="并发上限"
+              value={settings.subtaskLimit}
+              onChange={(event) => patch("subtaskLimit", Number(event.target.value))}
+            >
+              {[1, 2, 3, 4, 5, 6, 7, 8].map((n) => (
+                <option key={n} value={n}>
+                  {n} 个分身
+                </option>
+              ))}
+            </SettingsSelect>
+          </label>
+        </div>
+        {settings.subtasksEnabled && (
+          <div className="ma-hint">
+            {agentNames[worker]} · {steeringHint[worker]}
+          </div>
+        )}
+        <WorkerProfiles
+          settings={settings}
+          snapshot={snapshot}
+          onDefault={(name) => {
+            patch("defaultSubtaskProfile", name);
+            patch("subtaskAgent", "inherit");
+          }}
+          onChange={(next) => {
+            patch("subtaskProfiles", next);
+            if (!next.some((profile) => profile.name === settings.defaultSubtaskProfile))
+              patch("defaultSubtaskProfile", "");
+          }}
+        />
+      </section>
+    </div>
+  );
+}
+
+const agentNames = {
+  codex: "Codex",
+  pi: "Pi",
+  claude: "Claude Code",
+  cursor: "Cursor",
+  antigravity: "Antigravity",
+};
+const steeringHint = {
+  codex: "运行中可追加要求，可确认分身是否已读取。",
+  pi: "运行中可追加要求，仅确认送达。",
+  claude: "运行中无法插话，结束后可新建关联任务。",
+  cursor: "运行中无法插话，结束后可新建关联任务。",
+  antigravity: "支持实验性插话，暂时无法确认是否已读取。",
+};
+function agentChoices() {
+  return assistantAgents.map((agent) => (
+    <option key={agent} value={agent}>
+      {agentNames[agent]}
+    </option>
+  ));
+}
+
+function WorkerProfiles({
+  onDefault,
+  settings,
+  snapshot,
+  onChange,
+}: {
+  settings: MoriAssistantSettings;
+  snapshot: MoriAssistantSnapshot;
+  onDefault: (name: string) => void;
+  onChange: (profiles: WorkerProfile[]) => void;
+}) {
+  const blank: WorkerProfile = { name: "", agent: "codex", model: "", modelSource: "chatgpt" };
+  const [draft, set] = useState<WorkerProfile>(blank);
+  const [editing, setEditing] = useState<string>();
+  const [open, setOpen] = useState(false);
+  const [removing, setRemoving] = useState<string>();
+  function closeEditor() {
+    setEditing(undefined);
+    set(blank);
+    setOpen(false);
+  }
+  const agy = draft.agent === "antigravity";
+  const cursor = draft.agent === "cursor";
+  const acp = useAssistantAgentSettings({
+    ...settings,
+    agent: draft.agent,
+    subtaskAgent: "inherit",
+    agyAccountId: agy ? (draft.accountId ?? "") : "",
+    agyGeneration: draft.generation ?? "",
+    agyModel: draft.model,
+    cursorAccountId: cursor ? (draft.accountId ?? "") : "",
+    cursorVersion: draft.generation ?? "",
+    cursorModel: draft.model,
+  });
+  const accounts = agy ? acp.agyAccounts : cursor ? acp.cursorAccounts : snapshot.accounts;
+  const models = agy
+    ? acp.agyModels.map((m) => ({ id: m.id, label: m.displayName }))
+    : cursor
+      ? acp.cursorModels.map((m) => ({ id: m.id, label: m.displayName }))
+      : (snapshot.customProviders.find((p) => p.id === draft.providerId)?.models ?? []);
+  const name = draft.name.trim();
+  const nameError = !name
+    ? ""
+    : !/^[\p{L}\p{N} _-]{1,48}$/u.test(name)
+      ? "名称可使用字母、汉字、数字、空格、短横线和下划线。"
+      : settings.subtaskProfiles.some((p) => p.name === name && p.name !== editing)
+        ? "配置名称已存在。"
+        : "";
+  const invalid =
+    !name ||
+    Boolean(nameError) ||
+    !draft.model.trim() ||
+    (draft.modelSource !== "custom" && !accounts.some((a) => a.id === draft.accountId)) ||
+    (draft.modelSource !== "chatgpt" && !models.some((m) => m.id === draft.model));
+  return (
+    <div className="ma-profiles">
+      <div className="ma-line">
+        <strong>独立配置</strong>
+        {!open && (
+          <SettingsButton
+            onClick={() => {
+              setRemoving(undefined);
+              setOpen(true);
+            }}
+          >
+            <Plus size={14} aria-hidden />
+            新增配置
+          </SettingsButton>
+        )}
+      </div>
+      {!open && !settings.subtaskProfiles.length && (
+        <div className="ma-hint">为特定任务单独选择 Agent、账号和模型。</div>
+      )}
+      {settings.subtaskProfiles.map((item) => {
+        const current = settings.defaultSubtaskProfile === item.name;
+        const confirm = !current && removing === item.name;
+        return (
+          <div key={item.name} className="ma-line ma-profile">
+            <div className="ma-identity">
+              <strong>
+                {item.name}
+                {current && <small>默认</small>}
+              </strong>
+              <span>
+                {[
+                  agentNames[item.agent],
+                  item.modelSource === "custom"
+                    ? snapshot.customProviders.find((p) => p.id === item.providerId)?.name
+                    : item.modelSource === "chatgpt"
+                      ? snapshot.accounts.find((a) => a.id === item.accountId)?.name
+                      : undefined,
+                  item.model,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </span>
+            </div>
+            {confirm ? (
+              <div className="ma-actions">
+                <SettingsButton variant="ghost" onClick={() => setRemoving(undefined)}>
+                  取消
+                </SettingsButton>
+                <SettingsButton
+                  variant="danger"
+                  onClick={() => {
+                    onChange(settings.subtaskProfiles.filter((p) => p.name !== item.name));
+                    setRemoving(undefined);
+                  }}
+                >
+                  确认移除
+                </SettingsButton>
+              </div>
+            ) : (
+              <div className="ma-actions">
+                {!current && (
+                  <SettingsButton disabled={open} onClick={() => onDefault(item.name)}>
+                    设为默认
+                  </SettingsButton>
+                )}
+                <SettingsButton
+                  variant="ghost"
+                  aria-label={"编辑 " + item.name}
+                  title="编辑"
+                  disabled={open}
+                  onClick={() => {
+                    setEditing(item.name);
+                    set(item);
+                    setOpen(true);
+                  }}
+                >
+                  <Pencil size={14} />
+                </SettingsButton>
+                <SettingsButton
+                  variant="ghost"
+                  aria-label={"移除 " + item.name}
+                  title={current ? "请先更换默认分身" : "移除"}
+                  disabled={open || current}
+                  onClick={() => setRemoving(item.name)}
+                >
+                  <Trash2 size={14} />
+                </SettingsButton>
+              </div>
+            )}
+          </div>
+        );
+      })}
+      {open && (
+        <div className="ma-editor">
+          <strong>{editing ? "编辑独立配置" : "新增独立配置"}</strong>
+          <div className="ma-fields">
+            <label>
+              配置名称
+              <SettingsInput
+                aria-invalid={Boolean(nameError)}
+                value={draft.name}
+                disabled={!!editing}
+                maxLength={48}
+                placeholder="例如 资料调研"
+                onChange={(e) => set({ ...draft, name: e.target.value })}
+              />
+            </label>
+            <label>
+              执行 Agent
+              <SettingsSelect
+                value={draft.agent}
+                onChange={(e) => {
+                  const agent = e.target.value as WorkerProfile["agent"];
+                  set({
+                    name: draft.name,
+                    agent,
+                    model: "",
+                    modelSource:
+                      agent === "codex" ? "chatgpt" : agent === "pi" || agent === "claude" ? "custom" : "acp",
+                  });
+                }}
+              >
+                {assistantAgents.map((agent) => (
+                  <option key={agent} value={agent}>
+                    {agentNames[agent]}
+                  </option>
+                ))}
+              </SettingsSelect>
+            </label>
+            {draft.agent === "codex" && (
+              <label>
+                模型来源
+                <SettingsSelect
+                  value={draft.modelSource}
+                  onChange={(e) =>
+                    set({
+                      ...blank,
+                      name: draft.name,
+                      modelSource: e.target.value as WorkerProfile["modelSource"],
+                    })
+                  }
+                >
+                  <option value="chatgpt">ChatGPT 账号</option>
+                  <option value="custom">自定义供应商</option>
+                </SettingsSelect>
+              </label>
+            )}
+            {draft.modelSource === "custom" ? (
+              <label>
+                供应商
+                <SettingsSelect
+                  value={draft.providerId ?? ""}
+                  onChange={(e) => set({ ...draft, providerId: e.target.value, model: "" })}
+                >
+                  <option value="">选择供应商</option>
+                  {snapshot.customProviders.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </SettingsSelect>
+              </label>
+            ) : (
+              <label>
+                分身账号
+                <SettingsSelect
+                  value={draft.accountId ?? ""}
+                  onChange={(e) => {
+                    const id = e.target.value;
+                    const generation = agy
+                      ? acp.agyAccounts.find((a) => a.id === id)?.loginGeneration
+                      : cursor
+                        ? acp.cursorAccounts.find((a) => a.id === id)?.updatedAt
+                        : undefined;
+                    set({ ...draft, accountId: id, model: "", ...(generation ? { generation } : {}) });
+                  }}
+                >
+                  <option value="">选择账号</option>
+                  {accounts.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.name}
+                    </option>
+                  ))}
+                </SettingsSelect>
+              </label>
+            )}
+            {draft.modelSource === "chatgpt" ? (
+              <label>
+                分身模型 ID
+                <SettingsInput
+                  value={draft.model}
+                  placeholder="填写该账号可用的模型 ID"
+                  onChange={(e) => set({ ...draft, model: e.target.value })}
+                />
+              </label>
+            ) : (
+              <label>
+                分身模型
+                <SettingsSelect
+                  value={draft.model}
+                  onChange={(e) => set({ ...draft, model: e.target.value })}
+                >
+                  <option value="">选择模型</option>
+                  {models.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.label}
+                    </option>
+                  ))}
+                </SettingsSelect>
+              </label>
+            )}
+          </div>
+          <div className="ma-hint">{steeringHint[draft.agent]} 添加或更新配置后，请保存助理设置。</div>
+          {nameError && <div role="alert">{nameError}</div>}
+          {draft.modelSource === "custom" && snapshot.customProviders.length === 0 && (
+            <div className="ma-hint">请先在模型设置中添加自定义供应商。</div>
+          )}
+          {draft.modelSource === "chatgpt" && accounts.length === 0 && (
+            <div className="ma-hint">请先在账号设置中登录 ChatGPT。</div>
+          )}
+          {((agy && acp.agyError) || (cursor && acp.cursorError)) && (
+            <p role="alert">{agy ? acp.agyError : acp.cursorError}</p>
+          )}
+          <div className="ma-actions">
+            <SettingsButton variant="ghost" onClick={closeEditor}>
+              取消
+            </SettingsButton>
+            <SettingsButton
+              variant="primary"
+              disabled={invalid}
+              onClick={() => {
+                const next = { ...draft, name, model: draft.model.trim() };
+                onChange(
+                  editing
+                    ? settings.subtaskProfiles.map((p) => (p.name === editing ? next : p))
+                    : [...settings.subtaskProfiles, next],
+                );
+                closeEditor();
+              }}
+            >
+              {editing ? "更新配置" : "添加配置"}
+            </SettingsButton>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
