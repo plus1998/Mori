@@ -423,6 +423,14 @@ interface AssistantRunOutcome {
   unconfirmedSteerCommandIds: string[];
 }
 
+interface AssistantSendOptions {
+  targetThreadId?: string;
+  displayBody?: string;
+  imMeta?: MoriAssistantImMessageMeta;
+  /** Runtime input only. These images belong to earlier messages. */
+  contextImages?: readonly PersistedPromptImage[];
+}
+
 interface AssistantQueuedTurn {
   id: string;
   threadId: string;
@@ -1289,7 +1297,7 @@ export class MoriAssistantService {
     source: MoriAssistantMessageSource = "desktop",
     commandId: string = randomUUID(),
     images: readonly PersistedPromptImage[] = [],
-    options?: { targetThreadId?: string; displayBody?: string; imMeta?: MoriAssistantImMessageMeta },
+    options?: AssistantSendOptions,
   ): Promise<void> {
     if (
       source === "feishu" &&
@@ -1413,7 +1421,7 @@ export class MoriAssistantService {
     commandId: string,
     images: readonly PersistedPromptImage[] = [],
     existing?: { threadId: string; messageId: string },
-    im?: { targetThreadId?: string; displayBody?: string; imMeta?: MoriAssistantImMessageMeta },
+    im?: AssistantSendOptions,
   ): Promise<MoriAssistantWechatSteerResult> {
     const expectedRun = this.runId;
     const work = this.steerQueue.then(() =>
@@ -1444,7 +1452,7 @@ export class MoriAssistantService {
     commandId: string,
     images: readonly PersistedPromptImage[],
     existing?: { threadId: string; messageId: string },
-    im?: { targetThreadId?: string; displayBody?: string; imMeta?: MoriAssistantImMessageMeta },
+    im?: AssistantSendOptions,
     expectedRun?: string,
   ): Promise<MoriAssistantWechatSteerResult> {
     if (typeof value !== "string" || (!value.trim() && !images.length) || value.length > 100_000)
@@ -1525,7 +1533,7 @@ export class MoriAssistantService {
       await this.runtime.steer(
         prompt,
         source,
-        images.map((image) => image.path),
+        [...images, ...(im?.contextImages ?? [])].map((image) => image.path),
         messageId,
         messageId,
       );
@@ -1604,7 +1612,7 @@ export class MoriAssistantService {
     targetThreadId?: string,
     scheduled?: MoriScheduledContext,
     images: readonly PersistedPromptImage[] = [],
-    options?: { displayBody?: string; imMeta?: MoriAssistantImMessageMeta },
+    options?: AssistantSendOptions,
   ): Promise<{ completion: Promise<void> }> {
     if (typeof value !== "string" || (!value.trim() && !images.length) || value.length > 100_000)
       throw new Error("请输入 1–100000 个字符。");
@@ -1647,7 +1655,7 @@ export class MoriAssistantService {
       prompt,
       source,
       scheduled,
-      images,
+      images: options?.contextImages ? [...images, ...options.contextImages] : images,
       priority: "normal",
       status: "queued",
       createdAt: now,

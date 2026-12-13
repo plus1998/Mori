@@ -2393,6 +2393,23 @@ test("desktop and WeChat share one durable V2 conversation; redelivery does not 
   }
 });
 
+test("飞书追问的历史图片只传给模型，不写入追问消息附件", async () => {
+  const { service, db, root } = await fixture();
+  try {
+    const bytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAD0lEQVR4nGNgKP+EQMRxADvSFpGmw3yXAAAAAElFTkSuQmCC", "base64");
+    const image = await new PromptImageFileStore(root).persistImageBytes(bytes, "image/png");
+    await service.send("看下前面的截图", "feishu", "follow-up", [], { contextImages: [image] });
+    const message = (await service.snapshot()).messages.find((item) => item.messageId === "mori-user-follow-up");
+    expect(message?.body).toBe("看下前面的截图");
+    expect(message?.attachments).toBeUndefined();
+    const [request] = (await fs.readFile(path.join(root, "runtime-inputs.jsonl"), "utf8")).trim().split("\n");
+    expect(JSON.parse(request!).input).toContainEqual({ type: "localImage", path: image.path });
+  } finally {
+    await service.close();
+    db.close();
+  }
+});
+
 test("微信原图作为本地图片交给 Mori，后续可以将原图转交新建或已有的 Agent", async () => {
   const { service, db, root, commands } = await fixture({ realTaskMessages: true });
   const bytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAD0lEQVR4nGNgKP+EQMRxADvSFpGmw3yXAAAAAElFTkSuQmCC", "base64");

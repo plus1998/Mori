@@ -560,8 +560,9 @@ export class MoriAssistantManager {
           prompt,
           message.platform === "feishu" ? "feishu" : "desktop",
           commandId,
-          persistedImages,
+          historyImages.length ? [] : persistedImages,
           {
+            ...(historyImages.length ? { contextImages: persistedImages } : {}),
             targetThreadId,
             displayBody,
             imMeta,

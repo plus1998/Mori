@@ -1376,6 +1376,7 @@ export class OperatorHost {
     // Ordinary group messages each have their own threadKey. Only actual
     // Feishu topics share a threadId. Never reuse another sender's attachments.
     const asksAboutImage = /截图|图片|照片|上图|图中|图里|这张图|那张图|screenshot|image|photo/i.test(followUp.text);
+    if (!asksAboutImage) return { lines, images: [] };
     for (const { inbound: ev } of recent.reverse()) {
       if (!ev || ev.receivedAt > followUp.before || ev.senderPlatformId !== followUp.senderPlatformId) continue;
       if (ev.rawMeta.threadId !== followUp.threadId) continue;
@@ -1384,7 +1385,6 @@ export class OperatorHost {
         platformMessageId: att.platformMessageId || ev.platformMessageId,
       }));
       if (images.length) return { lines, images };
-      if (!asksAboutImage) break;
     }
     return { lines, images: [] };
   }

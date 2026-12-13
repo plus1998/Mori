@@ -628,12 +628,14 @@ test("飞书截图和追问分批到达时，按原消息 ID 下载同一发件�
       downloads.push(args);
       return { bytes: png };
     };
-    const sent: string[] = [];
-    service.send = async (prompt, source, _id, images) => {
+    const sent: Array<{ prompt: string; attachments: string[]; context: string[] }> = [];
+    service.send = async (prompt, source, _id, images, options) => {
       expect(source).toBe("feishu");
-      expect(images).toHaveLength(1);
-      expect(fs.readFileSync(images![0]!.path)).toEqual(png);
-      sent.push(String(prompt));
+      sent.push({
+        prompt: String(prompt),
+        attachments: (images ?? []).map(image => image.path),
+        context: (options?.contextImages ?? []).map(image => image.path),
+      });
     };
     service.getRunAnswerText = () => "ok";
     const run = operator["deps"].runOwnerOperator!;
@@ -645,11 +647,25 @@ test("飞书截图和追问分批到达时，按原消息 ID 下载同一发件�
     } as unknown as Parameters<typeof run>[0];
     await run(input);
     expect(downloads).toEqual([[channelId, "om_photo", "img_photo"]]);
-    expect(sent[0]).toContain("先前的消息（msg=om_photo）");
+    expect(sent[0]?.prompt).toContain("先前的消息（msg=om_photo）");
+    expect(sent[0]?.attachments).toEqual([]);
+    expect(fs.readFileSync(sent[0]!.context[0]!)).toEqual(png);
+
+    message.text = "我们的业务你记住了吗";
+    input.batch.combinedText = message.text;
+    await run(input);
+    expect(downloads).toHaveLength(1);
+    expect(sent[1]?.prompt).not.toContain("先前的消息");
+    expect(sent[1]?.attachments).toEqual([]);
+    expect(sent[1]?.context).toEqual([]);
+
     input.batch.attachments = [{ kind: "image", platformFileKey: "img_new" }];
     await run(input);
     expect(downloads.slice(1)).toEqual([[channelId, "om_question", "img_new"]]);
-    expect(sent[1]).not.toContain("先前的消息");
+    expect(sent[2]?.prompt).not.toContain("先前的消息");
+    expect(sent[2]?.attachments).toHaveLength(1);
+    expect(fs.readFileSync(sent[2]!.attachments[0]!)).toEqual(png);
+    expect(sent[2]?.context).toEqual([]);
   } finally {
     await manager.close();
     fs.rmSync(dataDir, { recursive: true, force: true });
