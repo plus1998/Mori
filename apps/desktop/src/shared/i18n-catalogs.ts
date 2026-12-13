@@ -1499,7 +1499,7 @@ export const i18nCatalogs = {
       "settings.gateway.arch.loginUses":
         "用于 Codex 主模型，以及该 Login 主会话下的 Login 子代理。当前辅助模型、独立视觉模型走 Mori 请求链路，尚未接入 Codex 专用调用，因此不能选择 Login。",
       "settings.gateway.arch.loginDefaults":
-        "Login 主模型未配置辅助模型时，只同步 Codex 已有标题；无标题时保留“新任务”。Mori 看图工具始终保留，调用时读取最新配置；未配置独立视觉模型时，返回未配置错误及本地图片路径，指引 Agent 使用 Codex 原生看图。已配置模型的调用错误会如实返回。",
+        "Login 会话先用辅助模型生成标题，最多尝试两次。未配置或两次都失败时，使用当前账号最新的 Luna 模型，最多再尝试两次，消耗 Login 额度。全部失败后停止。Login 会话直接使用 Codex 原生看图，不注入 Mori 看图工具，独立视觉模型设置对该会话不生效。",
       "settings.gateway.arch.oauthPath": "Mori → 本机网关 → ChatGPT Responses API",
       "settings.gateway.arch.oauthAccount":
         "OAuth 授权由 Mori 管理，Mori 自行发起请求，不依赖 Codex 的 auth.json。先选账号池中的账号，再选模型；主模型、子代理、辅助模型和视觉模型可分别绑定账号。",
@@ -3838,7 +3838,7 @@ export const i18nCatalogs = {
       "visionTest.limit": "此结果仅反映本图的基础识别表现，不代表复杂截图或实际任务的整体效果。可对照原图和原始回答判断。",
       "visionTest.errorHint": "请根据错误详情检查模型、账号或提供商配置，然后重试。",
       "visionTest.unavailable": "视觉测试接口不可用，请重启应用后重试。",
-      "composer.route.visionModelHint": "用于独立看图；未配置时，ChatGPT Login 使用 Codex 原生看图，其他模型使用主模型",
+      "composer.route.visionModelHint": "用于独立看图，未配置时使用主模型。ChatGPT Login 始终使用 Codex 原生看图。",
       "composer.route.visionModelHintAcp": "用于看图（imageView）。ACP 没有 Mori 主模型可回退，必须单独配置",
       "composer.route.defaultBuiltinPrompt": "跟随 Agent 内置提示词",
       "composer.route.notConfigured": "未配置",
@@ -5919,7 +5919,7 @@ export const i18nCatalogs = {
       "settings.gateway.arch.loginUses":
         "Available for the Codex main model and Login subagents within that Login main session. Auxiliary and independent vision models currently use Mori's request path, with no dedicated Codex invocation path, so Login cannot be selected for them.",
       "settings.gateway.arch.loginDefaults":
-        "Without an auxiliary model, a Login main model only syncs an existing Codex title; otherwise the title stays “New task”. Mori image viewing stays available and reads the latest configuration at each call. Without an independent vision model, it returns an unconfigured-model error and local image path, directing the agent to Codex's native viewer. Configured model failures are reported as received.",
+        "Login sessions try the auxiliary model up to twice for titles. If unset or both attempts fail, Mori tries the latest Luna model on the current account up to twice using Login quota, then stops. Login sessions use Codex's native image viewer. Mori does not inject its image viewer or use the independent vision model for these sessions.",
       "settings.gateway.arch.oauthPath": "Mori → Local gateway → ChatGPT Responses API",
       "settings.gateway.arch.oauthAccount":
         "Mori manages the OAuth authorization and sends requests itself, independently of Codex's auth.json. Select an account from the pool, then a model. Main models, subagents, auxiliary models and vision models can each bind their own account.",
@@ -8341,7 +8341,7 @@ export const i18nCatalogs = {
       "visionTest.errorHint": "Check the model, account or provider configuration using the error details, then retry.",
       "visionTest.unavailable": "The vision test API is unavailable. Restart the app and retry.",
       "composer.route.visionModelHint":
-        "Used for independent image analysis; when unset, ChatGPT Login uses Codex native image viewing, other providers use the main model",
+        "Used for image analysis. If unset, the main model handles images. ChatGPT Login always uses Codex's native viewer.",
       "composer.route.visionModelHintAcp":
         "Used by imageView. ACP has no Mori main model fallback, so this must be set",
       "composer.route.defaultBuiltinPrompt": "Use agent's built-in prompt",

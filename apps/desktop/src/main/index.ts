@@ -334,6 +334,7 @@ import {
 } from "../shared/image-generation";
 import {
   buildImageViewPromptAppend,
+  resolveImageInputMode,
   ECO_IMAGE_VIEW_MCP_SERVER,
   ECO_IMAGE_VIEW_TOOL,
   isEcoImageViewToolName,
@@ -512,7 +513,8 @@ import {
 } from "../shared/prompt-cache-config";
 import { PROMPT_IMAGE_PREVIEWS_METADATA_KEY, type PromptImagePreview } from "../shared/prompt-image-metadata";
 import { buildPromptWithImageReferences, resolveCodexAsyncAnswerPrompt } from "../shared/prompt-image-reference";
-import { usesChatGptLogin, usesCodexNativeTitle } from "../shared/codex-native-capabilities";
+import { CODEX_TITLE_LAST_STEP, usesChatGptLogin, usesCodexNativeTitle } from "../shared/codex-native-capabilities";
+import { generateCodexSessionTitle, runCodexTitleAttempts } from "./codex-title-generation";
 import { BUILTIN_VISION_AGENT_ROLE } from "../shared/prompt-image-vision";
 import { computeRouteFingerprint, routesMatchFingerprint } from "../shared/route-fingerprint";
 import { resolveImplicitSkillReadRoots } from "../shared/skill-paths";
@@ -775,6 +777,7 @@ import {
   stopCodexRuntimeProcess,
   getCodexRuntimeClientForThread,
   getOwnedCodexRuntimeClientForThread,
+  retainCodexRuntimeClient,
   getCodexRuntimeClients,
   setCodexRuntimeBackgroundTerminalWork,
   parseElectronProxyResolution,
@@ -1262,6 +1265,7 @@ import {
   canRegenerateThreadTitle,
   coreOwnsSessionTitle,
   normalizeAcpSessionTitle,
+  requestSingleAuxiliaryTitle,
   resolveFailedThreadTitle,
   resolvePendingThreadTitle,
   shouldReplaceAutoThreadTitle,
@@ -3257,7 +3261,7 @@ app
       () => computerUseSettingsStore.get(),
       path.join(app.getPath("userData"), "computer-use-screenshots"),
       undefined,
-      threadId => conversationStore.getThread(threadId)?.coreKind === "acp",
+      threadId => resolveImageInputMode(conversationStore.getThread(threadId)),
       {
         openCuaDragHelper: async (appBundlePath) => {
           await openCuaDragHelperWindow({
@@ -8705,6 +8709,10 @@ async function registerIpcHandlers(): Promise<void> {
       return { ok: true as const, regenerated: false };
     }
     const regenerated = scheduleThreadTitleSummary(threadId);
+    if (!regenerated && usesChatGptLogin(thread) && (thread.codexTitleStep ?? 0) < CODEX_TITLE_LAST_STEP &&
+        canRegenerateThreadTitle(thread.title, titleGeneratingThreadIds.has(threadId), thread.coreKind)) {
+      throw new Error("当前会话尚未连接到 Codex Login，请继续会话后再生成标题。");
+    }
     return { ok: true as const, regenerated };
   });
 
@@ -14845,15 +14853,61 @@ async function resolveSelectedModelOutputOptions(
   };
 }
 
+function codexTitleTask(thread: ThreadSummary) {
+  if ((thread.codexTitleStep ?? 0) >= CODEX_TITLE_LAST_STEP) return;
+  const rootId = codexThreadMap.getCodexThreadId(thread.id);
+  const client = rootId && getOwnedCodexRuntimeClientForThread(rootId);
+  const accountId = codexAccountIdForThread(thread);
+  const auxiliary = thread.runtimeConfig?.auxiliaryModel;
+  if (!rootId || !client || !accountId) return;
+  const isCurrent = () => {
+    const current = conversationStore.getThread(thread.id);
+    return !!current && usesChatGptLogin(current) && shouldReplaceAutoThreadTitle(current.title)
+      && JSON.stringify(current.runtimeConfig?.auxiliaryModel) === JSON.stringify(auxiliary)
+      && codexAccountIdForThread(current) === accountId && codexThreadMap.getCodexThreadId(thread.id) === rootId
+      && getOwnedCodexRuntimeClientForThread(rootId) === client;
+  };
+  return {
+    isCurrent,
+    run: async () => {
+      const release = retainCodexRuntimeClient(client);
+      try {
+        return await runCodexTitleAttempts({
+          previousStep: thread.codexTitleStep ?? 0,
+          reserve: (previous, next) => conversationStore.reserveCodexTitleStep(thread.id, previous, next),
+          isCurrent,
+          ...(auxiliary ? {
+            auxiliary: async (structured: boolean) => {
+              const options = await resolveSelectedModelOutputOptions(auxiliary);
+              if (!isCurrent()) return;
+              const route = resolveAuxiliaryModelRoute(auxiliary, providerStore, options);
+              return requestSingleAuxiliaryTitle(route, thread.prompt, structured);
+            },
+          } : {}),
+          luna: () => generateCodexSessionTitle({
+            client, rootId, accountId, prompt: thread.prompt, isCurrent,
+            cwd: thread.workLocation?.worktree?.worktreePath ?? thread.workspacePath,
+            onUsage: recordAccountUsage,
+          }),
+        });
+      } finally {
+        release();
+      }
+    },
+  };
+}
+
 function scheduleThreadTitleSummary(threadId: string): boolean {
   const thread = conversationStore.getThread(threadId);
   if (
     !thread ||
-    !thread.runtimeConfig?.auxiliaryModel ||
     !canRegenerateThreadTitle(thread.title, titleGeneratingThreadIds.has(threadId), thread.coreKind)
   ) {
     return false;
   }
+  const login = usesChatGptLogin(thread);
+  const loginTask = login ? codexTitleTask(thread) : undefined;
+  if (login ? !loginTask : !thread.runtimeConfig?.auxiliaryModel) return false;
 
   titleGeneratingThreadIds.add(threadId);
   const prompt = thread.prompt;
@@ -14862,6 +14916,7 @@ function scheduleThreadTitleSummary(threadId: string): boolean {
   });
   // Keep the placeholder until the generated title passes parsing and sanitization.
   void (async () => {
+    if (loginTask) return loginTask.run();
     const outputOptions = await resolveSelectedModelOutputOptions(thread.runtimeConfig?.auxiliaryModel);
     const titleRoute = resolveAuxiliaryModelRoute(
       thread.runtimeConfig?.auxiliaryModel,
@@ -14871,6 +14926,7 @@ function scheduleThreadTitleSummary(threadId: string): boolean {
     return summarizeThreadTitle([titleRoute], prompt, fetch);
   })()
     .then((title) => {
+      if (loginTask && (!title || !loginTask.isCurrent())) return;
       if (title) {
         applyThreadTitleSummary(threadId, title);
         return;
@@ -14879,12 +14935,19 @@ function scheduleThreadTitleSummary(threadId: string): boolean {
     })
     .catch((error) => {
       process.stderr.write(`[eco] title summary failed: ${errorMessage(error)}\n`);
+      if (loginTask) {
+        if (loginTask.isCurrent()) emitThreadEvent(threadId, "thread.title_failed", errorMessage(error), "system", false);
+        return;
+      }
       emitThreadTitleFailure(threadId);
     })
     .finally(() => {
       titleGeneratingThreadIds.delete(threadId);
+      const current = conversationStore.getThread(threadId);
+      if (!current) return;
       emitThreadEvent(threadId, "thread.title_generating", "", "system", false, {
         titleGenerating: false,
+        ...(current.codexTitleStep ? { codexTitleStep: current.codexTitleStep } : {}),
       });
     });
   return true;
@@ -16674,6 +16737,10 @@ async function startCodexThreadRun(
     const codexPlannerRoute = resolveRoleRoutesForThread(input.thread.id).find(
       (route) => route.role === "main",
     );
+    const imageMode = resolveImageInputMode(
+      input.thread,
+      input.roleRoutes?.find(route => route.role === "main")?.providerId ?? codexPlannerRoute?.providerId,
+    );
     const integratedWebSearchSettings = integratedWebSearchSettingsStore.get();
     const integratedWebSearchApiKey = integratedWebSearchSettings.enabled
       ? integratedWebSearchSettingsStore.getApiKey()
@@ -16716,7 +16783,7 @@ async function startCodexThreadRun(
           resolveSystemPromptAppend: () => {
             let append = requireBrowserHost().getAgentPromptAppend(sessionEcoBrowserEnabled, input.thread.id);
             if (sessionComputerUseEnabled) {
-              append = appendBrowserPrompt(append, computerUseGateway.getAgentPromptAppend(true));
+              append = appendBrowserPrompt(append, computerUseGateway.getAgentPromptAppend(true, imageMode));
             }
             if (sessionImageGenerationEnabled) {
               append = appendBrowserPrompt(
@@ -16730,7 +16797,7 @@ async function startCodexThreadRun(
             }
             append = appendBrowserPrompt(append, SCHEDULING_PROMPT);
             append = appendBrowserPrompt(append, CONTEXT_REFERENCE_PROMPT + multiAgentsService.prompt(input.thread.id));
-            append = appendBrowserPrompt(append, buildImageViewPromptAppend());
+            if (imageMode === "mori") append = appendBrowserPrompt(append, buildImageViewPromptAppend());
             append = appendBrowserPrompt(append, buildImageDisplayPromptAppend());
             if (centerServerClient.getHtmlHostingCapability().available) {
               append = appendBrowserPrompt(append, buildHtmlHostPromptAppend());
@@ -16854,8 +16921,10 @@ async function startCodexThreadRun(
               CONTEXT_MCP_SERVER,
               (await contextReferenceGateway.resolveInjection(input.thread.id)).sdkEntry,
             );
-            const imageViewInject = await imageViewGateway.resolveInjection(input.thread.id);
-            registerBuiltin(ECO_IMAGE_VIEW_MCP_SERVER, imageViewInject.sdkEntry);
+            if (imageMode === "mori") {
+              const imageViewInject = await imageViewGateway.resolveInjection(input.thread.id);
+              registerBuiltin(ECO_IMAGE_VIEW_MCP_SERVER, imageViewInject.sdkEntry);
+            }
             const imageDisplayInject = await imageDisplayGateway.resolveInjection(input.thread.id);
             registerBuiltin(ECO_IMAGE_DISPLAY_MCP_SERVER, imageDisplayInject.sdkEntry);
             if (wechatMcpGateway) {
@@ -16967,6 +17036,13 @@ async function startCodexThreadRun(
                     codexThreadId,
                     turnId,
                   });
+                  // The Login owner is known only after the main thread has been mapped.
+                  if (routes[0]?.providerId === "openai" && usesChatGptLogin(input.thread)
+                      && (input.thread.codexTitleStep ?? 0) < CODEX_TITLE_LAST_STEP
+                      && shouldReplaceAutoThreadTitle(input.thread.title)) {
+                    void Promise.resolve().then(() => scheduleThreadTitleSummary(ecoThreadId))
+                      .catch(error => console.error("[codex-title] scheduling failed", error));
+                  }
                   retryGuidedThreadFollowUp(ecoThreadId);
                 },
                 onTurnClosing: async ({ ecoThreadId, turnId }) => {
@@ -18703,7 +18779,7 @@ async function startNewThread(
     }
 
     if (resolvedRuntimeConfig.ok && !worktreeCreationFailed) {
-      if (coreKind !== "acp" && !options.scheduled) {
+      if (coreKind !== "acp" && !options.scheduled && !usesChatGptLogin(thread)) {
         scheduleThreadTitleSummary(thread.id);
       }
       void threadRuntimeCoordinator
@@ -24067,6 +24143,7 @@ interface EmitThreadEventExtras {
   followUp?: ThreadLiveEvent["followUp"];
   title?: ThreadLiveEvent["title"];
   titleGenerating?: ThreadLiveEvent["titleGenerating"];
+  codexTitleStep?: number;
   usage?: ThreadUsageSnapshot;
   modelId?: string;
   totalCostUsd?: number;
@@ -24448,6 +24525,7 @@ function emitThreadEvent(
   if (extras?.titleGenerating !== undefined) {
     payload.titleGenerating = extras.titleGenerating;
   }
+  if (extras?.codexTitleStep !== undefined) payload.codexTitleStep = extras.codexTitleStep;
   if (extras?.usage) {
     payload.usage = extras.usage;
   }
@@ -25244,21 +25322,20 @@ async function resolvePromptImagesForMainContext(input: {
     if (input.attachments?.length) throw new Error("/compact 不能附带图片，请单独发送命令。");
     return "/compact";
   }
-  imageViewGateway.noteThreadPrompt(input.threadId, input.prompt);
   const thread = conversationStore.getThread(input.threadId);
-  const loginImages = Boolean(thread && usesChatGptLogin(ensureThreadRuntimeConfig(thread)));
+  const imageMode = resolveImageInputMode(thread, input.routesOverride?.find(route => route.role === "main")?.providerId);
+  if (imageMode === "mori") imageViewGateway.noteThreadPrompt(input.threadId, input.prompt);
+  const loginImages = imageMode === "codex";
   const attachments = loginImages && input.attachments?.length
     ? await promptImageFileStore.resolveAttachmentsForRuntime(input.attachments)
     : input.attachments;
-  if (loginImages && attachments?.some((attachment) => !attachment.path?.trim())) {
-    throw new Error("Codex 原生看图需要本地图片路径，请重新添加图片。");
-  }
   const withWorkLocation = (prompt: string) => withThreadWorkLocationPrompt(thread, prompt);
   const resolveReferences = (prompt: string) => composerReferenceService.resolvePrompt(input.threadId, prompt);
-  const answerPrompt = await resolveCodexAsyncAnswerPrompt(input.prompt, resolveReferences, withWorkLocation, attachments);
+  const answerPrompt = await resolveCodexAsyncAnswerPrompt(input.prompt, resolveReferences, withWorkLocation, attachments, loginImages);
   if (answerPrompt !== undefined) return answerPrompt;
   const built = buildPromptWithImageReferences({
     prompt: await resolveReferences(withWorkLocation(input.prompt)),
+    codexNative: loginImages,
     ...(attachments ? { attachments } : {}),
   });
   const armedHandoff =

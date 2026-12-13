@@ -2393,6 +2393,8 @@ export interface ThreadSummary {
   cancelling?: boolean;
   /** Live-only: desktop is currently auto-generating the thread title. Never persisted. */
   titleGenerating?: boolean;
+  /** Last reserved step in the Codex Login title sequence, including interrupted attempts. */
+  codexTitleStep?: number;
   /** Derived from the saved composer draft; never persisted on the thread itself. */
   hasComposerDraft?: boolean;
   /** Derived from the follow-up queue; independent of the thread run status. */
@@ -3331,8 +3333,9 @@ export interface ThreadLiveEvent {
   /** Live-only overlay mirrored from the main-process cancelling set. */
   cancelling?: boolean;
   title?: string;
-  /** Whether an auxiliary model is currently generating this thread's title. */
+  /** Whether title generation is currently in progress. */
   titleGenerating?: boolean;
+  codexTitleStep?: number;
   role?: RuntimeAgentRole | "system" | "thinking" | "tool" | "user";
   stream?: boolean;
   /** Set when the main process persisted this event in the durable V2 activity source. */

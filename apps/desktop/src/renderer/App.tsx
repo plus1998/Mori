@@ -313,6 +313,7 @@ import {
 } from "../shared/thread-runtime-config";
 import { pruneThreadRuntimeConfigReferences } from "../shared/thread-runtime-config-references";
 import { canRegenerateThreadTitle } from "../shared/thread-title-pending";
+import { CODEX_TITLE_LAST_STEP, usesChatGptLogin } from "../shared/codex-native-capabilities";
 import { buildThreadUsageSummary } from "../shared/thread-usage-summary";
 import { parseMultiAgentsHostNotification } from "../shared/multi-agents-host-notification";
 import { parseMultiAgentsTaskPrompt } from "../shared/multi-agents-task-prompt";
@@ -3211,6 +3212,11 @@ function App() {
       }
 
       if (event.titleGenerating !== undefined) {
+        const step = event.codexTitleStep;
+        if (step !== undefined) {
+          setThreads(current => current.map(thread => thread.id === event.threadId
+            ? { ...thread, codexTitleStep: step } : thread));
+        }
         setTitleGeneratingThreadIds((current) => {
           const already = current.has(event.threadId);
           if (Boolean(event.titleGenerating) === already) {
@@ -15877,7 +15883,9 @@ function App() {
                           setSettingsOpen(true);
                         }}
                       />
-                      {activeThread.runtimeConfig?.auxiliaryModel && canRegenerateThreadTitle(
+                      {(usesChatGptLogin(activeThread)
+                        ? (activeThread.codexTitleStep ?? 0) < CODEX_TITLE_LAST_STEP
+                        : activeThread.runtimeConfig?.auxiliaryModel) && canRegenerateThreadTitle(
                         activeThread.title,
                         titleGeneratingThreadIds.has(activeThread.id),
                         activeThread.coreKind,

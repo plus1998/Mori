@@ -6,6 +6,7 @@ import {
   useState,
 } from "react";
 import { useTranslation } from "react-i18next";
+import { usesChatGptLogin } from "../shared/codex-native-capabilities";
 import type {
   ApprovalModelSelection,
   AuxiliaryModelSelection,
@@ -316,6 +317,7 @@ function ComposerRouteCompositionControls({
   const auxiliaryHint = showOrchestration
     ? t("composer.route.auxiliaryModelHint")
     : t("composer.route.auxiliaryModelHintAcp");
+  const codexLogin = coreKind === "codex" && runtimeConfig && usesChatGptLogin({ coreKind, runtimeConfig });
   const visionHint = showOrchestration
     ? t("composer.route.visionModelHint")
     : t("composer.route.visionModelHintAcp");
@@ -367,7 +369,7 @@ function ComposerRouteCompositionControls({
           onChange={(next) => { if (next) return onSelectApprovalModel(next); }}
         />
       </div>
-      <div className="composer-route-prompt-control">
+      {!codexLogin && <div className="composer-route-prompt-control">
         <ModelFieldLabel className="composer-route-prompt-label" label={t("composer.route.visionModel")} hint={visionHint} />
         <StatelessModelControl
           value={runtimeConfig?.visionModel} purpose="vision"
@@ -377,7 +379,7 @@ function ComposerRouteCompositionControls({
           onAddProvider={onAddProvider}
           onChange={onSelectVisionModel}
         />
-      </div>
+      </div>}
       {showOrchestration ? (
         <>
           <div className="composer-route-prompt-control">

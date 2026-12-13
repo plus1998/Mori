@@ -18,6 +18,7 @@ import {
   shouldAutoApproveEcoComputerUseTools,
 } from "../shared/computer-use";
 import type { McpSdkConfig } from "../shared/mcp";
+import type { ImageInputMode } from "../shared/image-view-tool";
 import { BrowserMcpAuthRegistry, createBrowserMcpControlSecret } from "./browser-mcp-auth";
 import { resolveCuaDriverBinary } from "./cua-driver-resolve";
 import { buildEcoHttpCodexServer, buildEcoHttpInjection } from "./mcp-http-descriptor";
@@ -1040,7 +1041,7 @@ export class ComputerUseMcpGateway {
       SharedMcpStdioUpstream,
       "pid" | "ensure" | "listTools" | "callTool" | "close"
     > = new SharedMcpStdioUpstream(),
-    private readonly useNativeImages?: (threadId: string) => boolean,
+    private readonly imageInputMode?: (threadId: string) => ImageInputMode,
     private readonly dragHelper?: {
       openCuaDragHelper?: (appBundlePath: string) => Promise<void>;
       closeCuaDragHelper?: () => void;
@@ -1274,11 +1275,11 @@ export class ComputerUseMcpGateway {
     return { ok: probe.ok, missing: probe.missing };
   }
 
-  getAgentPromptAppend(sessionEnabled: boolean): string | undefined {
+  getAgentPromptAppend(sessionEnabled: boolean, imageMode: ImageInputMode = "mori"): string | undefined {
     if (!sessionEnabled || !this.getSettings().agentIntegrationEnabled) {
       return undefined;
     }
-    return buildEcoComputerUsePromptAppend(false, this.activeEngine());
+    return buildEcoComputerUsePromptAppend(imageMode, this.activeEngine());
   }
 
   async resolveGlobalCodexServer(): Promise<CodexMcpServerForConfigSync | undefined> {
@@ -1341,7 +1342,7 @@ export class ComputerUseMcpGateway {
       codexServer: http.codexServer,
       allowedToolPattern: ECO_COMPUTER_USE_ALLOWED_TOOL,
       autoApproveTools,
-      promptAppend: buildEcoComputerUsePromptAppend(this.useNativeImages?.(input.threadId), engine),
+      promptAppend: buildEcoComputerUsePromptAppend(this.imageInputMode?.(input.threadId), engine),
     };
   }
 
@@ -1475,7 +1476,7 @@ export class ComputerUseMcpGateway {
                 ? (result as Record<string, unknown>)
                 : { content: [{ type: "text", text: String(result ?? "") }] };
             const thread = this.auth.resolve(authToken);
-            return thread && this.useNativeImages?.(thread.threadId)
+            return thread && this.imageInputMode?.(thread.threadId) === "inline"
               ? toolResult
               : saveComputerUseScreenshots(toolResult, this.screenshotDirectory);
           },

@@ -128,14 +128,14 @@ test("computerUseToolsForEngine returns engine-specific allowlists", () => {
 });
 
 test("buildEcoComputerUsePromptAppend tailors guidance per engine", () => {
-  const cuaAppend = buildEcoComputerUsePromptAppend(false, "cua");
+  const cuaAppend = buildEcoComputerUsePromptAppend("mori", "cua");
   expect(cuaAppend).toContain("mori_computer_use");
   expect(cuaAppend).toContain("shared across conversations");
   expect(cuaAppend).toContain("do not launch substitute MCP servers or CLIs");
   expect(cuaAppend).toContain("get_window_state");
   expect(cuaAppend).toContain("background delivery");
 
-  const ocuAppend = buildEcoComputerUsePromptAppend(false, "open_computer_use");
+  const ocuAppend = buildEcoComputerUsePromptAppend("mori", "open_computer_use");
   expect(ocuAppend).toContain("Prefer element indices");
 });
 

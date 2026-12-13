@@ -17,6 +17,7 @@ import {
 } from "@eco/runtime";
 import { CONVERSATION_V2_ERROR, ConversationV2Error, normalizeAgentRole, stableHash } from "@eco/shared";
 import { logSuspiciousActivityLine, repairActivityText } from "../shared/activity-text";
+import { CODEX_TITLE_LAST_STEP } from "../shared/codex-native-capabilities";
 import { normalizeBillingSnapshotRoles, normalizeContextSnapshotRoles } from "../shared/agent-role-snapshots";
 import type { ThreadRunProjectionSnapshot } from "../shared/conversation-v2-projection";
 import { parseThreadRunFileChangeMetadata } from "../shared/file-change.js";
@@ -170,6 +171,7 @@ interface ThreadRow {
   external_session_id: string | null;
   follow_up_queue_paused: number | null;
   wechat_follow_enabled: number | null;
+  codex_title_step: number;
   has_composer_draft?: number;
   has_queued_follow_ups?: number;
   work_location_json?: string | null;
@@ -1870,6 +1872,7 @@ export class ConversationStore {
       ["claude_plan_file_path", "TEXT"],
       ["follow_up_queue_paused", "INTEGER NOT NULL DEFAULT 0"],
       ["wechat_follow_enabled", "INTEGER NOT NULL DEFAULT 0"],
+      ["codex_title_step", "INTEGER NOT NULL DEFAULT 0"],
       ["work_location_json", "TEXT"],
       ["pending_handoff_json", "TEXT"],
       ["last_executed_binding_json", "TEXT"],
@@ -5212,6 +5215,14 @@ export class ConversationStore {
     this.db
       .prepare(`UPDATE threads SET prompt = ?, updated_at = ? WHERE id = ?`)
       .run(prompt, new Date().toISOString(), threadId);
+  }
+
+  /** Reserve before dispatch so a restart or concurrent scheduler cannot repeat a model call. */
+  reserveCodexTitleStep(threadId: string, previous: number, next: number): boolean {
+    if (!Number.isInteger(next) || next <= previous || next > CODEX_TITLE_LAST_STEP) return false;
+    return this.db.prepare(`UPDATE threads SET codex_title_step = ?
+      WHERE id = ? AND codex_title_step = ?`)
+      .run(next, threadId, previous).changes === 1;
   }
 
   updateThreadTitle(threadId: string, title: string): void {
@@ -12336,6 +12347,7 @@ function threadSummarySelect(followUpsTable: "thread_pending_followups" | "conve
                 threads.last_executed_binding_json AS last_executed_binding_json,
                 threads.follow_up_queue_paused AS follow_up_queue_paused,
                 threads.wechat_follow_enabled AS wechat_follow_enabled,
+                threads.codex_title_step AS codex_title_step,
                 sessions.external_session_id AS external_session_id,
                 EXISTS (
                   SELECT 1 FROM composer_drafts
@@ -12398,6 +12410,7 @@ function rowToThread(row: ThreadRow): ThreadSummary {
     ...(row.work_location_json ? { workLocation: JSON.parse(row.work_location_json) as ThreadWorkLocation } : {}),
     ...(row.follow_up_queue_paused ? { followUpQueuePaused: true } : {}),
     ...(row.wechat_follow_enabled ? { wechatFollowEnabled: true } : {}),
+    ...(row.codex_title_step ? { codexTitleStep: row.codex_title_step } : {}),
     ...(row.has_composer_draft ? { hasComposerDraft: true } : {}),
     ...(row.has_queued_follow_ups ? { hasQueuedFollowUps: true } : {}),
   };

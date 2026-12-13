@@ -1,4 +1,5 @@
 import { buildEcoMcpHubToolUsage } from "./mcp-hub-tool-usage";
+import type { ImageInputMode } from "./image-view-tool";
 
 /** Built-in Eco Computer Use MCP server name (must stay sanitizable for MCP tool prefixes). */
 export const ECO_COMPUTER_USE_MCP_SERVER = "mori_computer_use";
@@ -297,7 +298,7 @@ export function requiresComputerUseActionApproval(toolName: string): boolean {
  * Desktop automation is OS-global — not isolated per conversation.
  */
 export function buildEcoComputerUsePromptAppend(
-  nativeImages = false,
+  imageMode: ImageInputMode = "mori",
   engine: ComputerUseEngine = DEFAULT_COMPUTER_USE_ENGINE,
 ): string {
   const guidance =
@@ -309,9 +310,11 @@ export function buildEcoComputerUsePromptAppend(
     buildEcoMcpHubToolUsage({ server: ECO_COMPUTER_USE_MCP_SERVER }),
     "Desktop state is shared across conversations; actions affect the same OS UI. Action approvals follow the current Mori settings.",
     guidance,
-    nativeImages
+    imageMode === "inline"
       ? "Screenshots are included as image content in the tool result."
-      : "Screenshots are always returned as local file paths, never inline images. To analyze a screenshot, call mori_image_view:view_image with its path and a specific prompt.",
+      : imageMode === "codex"
+        ? "Screenshots are returned as local file paths. Inspect them with Codex's native view_image."
+        : "Screenshots are always returned as local file paths, never inline images. To analyze a screenshot, call mori_image_view:view_image with its path and a specific prompt.",
   ].join("\n");
 }
 

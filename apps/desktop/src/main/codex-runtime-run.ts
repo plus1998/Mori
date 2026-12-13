@@ -113,6 +113,7 @@ import {
 } from "./packaged-runtime-executables";
 import type { RequestAttemptResult } from "./request-retry";
 import { forwardCodexSessionTitle } from "./codex-session-title";
+import { isCodexTitleNotification } from "./codex-title-generation";
 import { buildDriverRoutesFromRuntime, type RuntimeConfigResolution } from "./thread-runtime-routes";
 import { appendUpstreamLogLine } from "./upstream-log";
 
@@ -2064,6 +2065,7 @@ async function startSharedCodexRuntimeLifecycle(
       onServerRequest: (method, params) => approvalBridge?.handleServerRequest(method, params),
     },
     onNotification: (method, params, notificationClient) => {
+      if (isCodexTitleNotification(notificationClient, method, params)) return;
       if (params && typeof params === "object") {
         const payload = params as { threadId?: string; thread?: { id?: string } };
         const id = payload.threadId ?? payload.thread?.id;

@@ -12,6 +12,7 @@ import {
   type ComposerReferenceSearchResult,
 } from "../shared/composer-references";
 import type { ThreadSummary } from "../shared/ipc";
+import { resolveImageInputMode } from "../shared/image-view-tool";
 import type { PlanReferenceSnapshot } from "../shared/plan-execution";
 import type { SshBookmarkPublic } from "../shared/ssh-bookmarks";
 import type { BrowserSelectionService } from "./browser-selection-service";
@@ -240,7 +241,7 @@ export class ComposerReferenceService {
     return thread;
   }
   todoTool(threadId: string, name: string, args: Record<string, unknown>) {
-    return this.deps.todos.invoke(threadId, name, args, this.deps.getThread(threadId)?.coreKind === "acp");
+    return this.deps.todos.invoke(threadId, name, args, resolveImageInputMode(this.deps.getThread(threadId)));
   }
   readPlan(args: Record<string, unknown>) {
     if (typeof args.planId !== "string" || !args.planId.trim()) throw new Error("planId 必须是非空字符串。");
@@ -375,12 +376,15 @@ export class ComposerReferenceService {
     ];
     if (args.includeScreenshot === true) {
       const data = this.requireSelections().screenshot(selection.id);
-      if (this.deps.getThread(threadId)?.coreKind === "acp") {
+      const imageMode = resolveImageInputMode(this.deps.getThread(threadId));
+      if (imageMode === "inline") {
         content.push({ type: "image", mimeType: "image/png", data });
       } else {
         content.push({
           type: "text",
-          text: `网页选区截图路径：${JSON.stringify(selection.screenshotPath)}。请使用当前会话的看图工具（mori_image_view:view_image）传入该 path 和具体 prompt 查看截图，不要将图片内联到主上下文。`,
+          text: `网页选区截图路径：${JSON.stringify(selection.screenshotPath)}。` + (imageMode === "codex"
+            ? "请使用 Codex 原生 view_image 读取该路径。"
+            : "请使用当前会话的看图工具（mori_image_view:view_image）传入该 path 和具体 prompt 查看截图，不要将图片内联到主上下文。"),
         });
       }
     }

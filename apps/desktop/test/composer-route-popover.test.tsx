@@ -25,6 +25,24 @@ const noopHandlers = {
   onOpenFullSettings: () => {},
 };
 
+test("Codex Login hides the independent vision picker even with a saved selection", () => {
+  const render = (providerId: string) => renderLocalized(
+    <ComposerRouteCardBody settings={emptySettings} canEdit coreKind="codex" runtimeConfig={{
+      ...buildAcpThreadRuntimeConfig(),
+      orchestrationSelection: {
+        mainModel: { providerId, modelId: "gpt-test" },
+        mainPrompt: { mode: "builtin" }, subagents: { mode: "none" },
+      },
+      visionModel: { providerId: "custom", candidateModelId: "v", modelId: "vision" },
+    }} {...noopHandlers} />,
+    "zh-CN",
+  );
+  expect(render("openai")).not.toContain("视觉模型");
+  expect(render("openai")).toContain("辅助模型");
+  expect(render("eco-coding-chatgpt")).toContain("视觉模型");
+  expect(render("custom")).toContain("视觉模型");
+});
+
 test("a cleared main model leaves the model picker and subagent selector editable", () => {
   const markup = renderLocalized(
     <ComposerRouteCardBody settings={emptySettings} canEdit runtimeConfig={{
