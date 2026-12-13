@@ -263,7 +263,7 @@
   }
   .codex-accounts-panel .codex-account-status-popover {
     right: auto;
-    left: 0;
+    left: anchor(left);
   }
 }
 @container login-accounts (max-width: 400px) {

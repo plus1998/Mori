@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import type { AccountWebBrowserEngine, CursorAccountQuotaResult, CursorApiKeyInput, CursorApiKeyView } from "../shared/ipc";
 import type { OpenAIAccountProxyMode } from "../shared/openai-account";
 import { AccountQuotaSummary } from "./components/AccountQuotaSummary";
+import { AccountStatusPopover } from "./components/AccountStatusPopover";
 import { AccountWebEngineMenuItems } from "./components/AccountWebEngineMenuItems";
 import { CustomSelect } from "./components/CustomSelect";
 import { ClearAccountBrowserCacheDialog } from "./components/ClearAccountBrowserCacheDialog";
@@ -384,7 +385,7 @@ export function CursorApiKeysPanel({ busy = false, revision = 0 }: CursorApiKeys
                           <ChevronDown size={11} />
                         </button>
                         {menu === "web" ? (
-                          <div className="codex-account-status-popover" role="menu" aria-label="Web">
+                          <AccountStatusPopover aria-label="Web">
                             <div className="codex-account-status-popover-header">
                               <span>Web</span>
                             </div>
@@ -402,7 +403,7 @@ export function CursorApiKeysPanel({ busy = false, revision = 0 }: CursorApiKeys
                               onOpen={(engine) => void openWeb(account.id, engine)}
                               onConfigureCloak={(openAfter) => setCloakSetup({ account, openAfter })}
                             />
-                          </div>
+                          </AccountStatusPopover>
                         ) : null}
                       </div>
                       <div className="codex-account-status-wrap">
@@ -414,7 +415,7 @@ export function CursorApiKeysPanel({ busy = false, revision = 0 }: CursorApiKeys
                           <ChevronDown size={11} />
                         </button>
                         {menu === "cli" ? (
-                          <div className="codex-account-status-popover" role="menu" aria-label={cliLabel}>
+                          <AccountStatusPopover aria-label={cliLabel}>
                             <div className="codex-account-status-popover-header">
                               <span>{cliLabel}</span>
                               <strong className={`is-${statusTone}`}><i />{cliStatus}</strong>
@@ -444,7 +445,7 @@ export function CursorApiKeysPanel({ busy = false, revision = 0 }: CursorApiKeys
                               <Power size={14} />
                               <span>{t(account.enabled ? "settings.cursorApiKeys.disable" : "settings.cursorApiKeys.enabled")}</span>
                             </button>
-                          </div>
+                          </AccountStatusPopover>
                         ) : null}
                       </div>
                     </div>

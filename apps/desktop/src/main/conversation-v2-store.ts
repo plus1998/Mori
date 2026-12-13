@@ -48,7 +48,7 @@ import {
   type ContextCompactionTimingItem,
   resolveContextCompactionTiming,
 } from "../shared/context-compaction-timing";
-import { isContextCompactionEventType } from "../shared/thread-run-events";
+import { CONTEXT_HANDOFF_EVENT_TYPES, isContextCompactionEventType } from "../shared/thread-run-events";
 import {
   type LegacyEventIdentityRow,
   legacyIdentityEventFromRow,
@@ -3009,19 +3009,20 @@ export class ConversationV2Store {
               )
               .all(conversationId, ...activeRunIds) as unknown as ToolRow[]
           ).map(rowToTool);
-    const details =
-      activeRunIds.length === 0
-        ? []
-        : (
-            this.db
-              .prepare(
-                `SELECT * FROM conversation_detail_items_v2
-                   WHERE conversation_id = ?
-                     AND run_id IN (${activeRunIds.map(() => "?").join(", ")})
-                   ORDER BY created_seq ASC, item_id ASC`,
-              )
-              .all(conversationId, ...activeRunIds) as unknown as DetailRow[]
-          ).map(rowToDetail);
+    // Handoffs separate turns and remain visible after the owning runs leave memory.
+    const activeRunClause = activeRunIds.length
+      ? ` OR run_id IN (${activeRunIds.map(() => "?").join(", ")})`
+      : "";
+    const details = (
+      this.db
+        .prepare(
+          `SELECT * FROM conversation_detail_items_v2
+             WHERE conversation_id = ?
+               AND (type IN (${CONTEXT_HANDOFF_EVENT_TYPES.map(() => "?").join(", ")})${activeRunClause})
+             ORDER BY created_seq ASC, item_id ASC`,
+        )
+        .all(conversationId, ...CONTEXT_HANDOFF_EVENT_TYPES, ...activeRunIds) as unknown as DetailRow[]
+    ).map(rowToDetail);
     const toolSummaryCounts = this.listToolSummaryCounts(conversationId, activeRunIds);
     const toolPages = Object.fromEntries(
       activeRunIds.map((runId) => [

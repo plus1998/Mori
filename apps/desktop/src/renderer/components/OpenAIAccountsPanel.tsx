@@ -3,6 +3,7 @@ import { CustomSelect } from "./CustomSelect";
 import type { SchedulingProjectOption } from "../SchedulingProjectField";
 import { AccountQuotaSummary } from "./AccountQuotaSummary";
 import { LoginAccountEditor, LoginAccountProfileFields } from "./LoginAccountEditor";
+import { AccountStatusPopover } from "./AccountStatusPopover";
 import { AccountWebEngineMenuItems } from "./AccountWebEngineMenuItems";
 import { ClearAccountBrowserCacheDialog } from "./ClearAccountBrowserCacheDialog";
 import { CloakBrowserSetupDialog } from "./CloakBrowserSetupDialog";
@@ -278,7 +279,7 @@ const OpenAIAccountCard = memo(function OpenAIAccountCard({
                 <ChevronDown size={11} />
               </button>
               {openStatusMenuKind === "web" ? (
-                <div ref={statusMenuRef} className="codex-account-status-popover" role="menu" aria-label={t("settings.openaiAccounts.webSectionTitle")}>
+                <AccountStatusPopover ref={statusMenuRef} aria-label={t("settings.openaiAccounts.webSectionTitle")}>
                   <div className="codex-account-status-popover-header">
                     <span>{t("settings.openaiAccounts.webSectionTitle")}</span>
                     <strong className={`is-${account.webAuthState === "refreshable" ? "warning" : canUseWebCreds ? "ready" : "danger"}`}>
@@ -307,7 +308,7 @@ const OpenAIAccountCard = memo(function OpenAIAccountCard({
                     <KeyRound size={14} />
                     <span>{t("settings.openaiAccounts.openLoginAssistant")}</span>
                   </button>
-                </div>
+                </AccountStatusPopover>
               ) : null}
             </div>
             <div className="codex-account-status-wrap">
@@ -327,7 +328,7 @@ const OpenAIAccountCard = memo(function OpenAIAccountCard({
                 <ChevronDown size={11} />
               </button>
               {openStatusMenuKind === "codex" ? (
-                <div ref={statusMenuRef} className="codex-account-status-popover" role="menu" aria-label={t("settings.openaiAccounts.codexSectionTitle")}>
+                <AccountStatusPopover ref={statusMenuRef} aria-label={t("settings.openaiAccounts.codexSectionTitle")}>
                   <div className="codex-account-status-popover-header">
                     <span>{t("settings.openaiAccounts.codexSectionTitle")}</span>
                     <strong className={`is-${statusTone}`}><i />{status}</strong>
@@ -363,7 +364,7 @@ const OpenAIAccountCard = memo(function OpenAIAccountCard({
                     <KeyRound size={14} />
                     <span>{t("settings.openaiAccounts.openLoginAssistant")}</span>
                   </button>
-                </div>
+                </AccountStatusPopover>
               ) : null}
             </div>
           </div>
@@ -738,15 +739,18 @@ function OpenAIAccountsContent({ onError, data, onOpenConnection, projects = [],
         statusTriggerRef.current?.focus();
       }
     };
+    const onScroll = (event: Event) => {
+      if (!statusMenuRef.current?.contains(event.target as Node)) close();
+    };
     document.addEventListener("pointerdown", onPointerDown);
     document.addEventListener("keydown", onKeyDown);
     window.addEventListener("resize", close);
-    document.addEventListener("scroll", close, true);
+    document.addEventListener("scroll", onScroll, true);
     return () => {
       document.removeEventListener("pointerdown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("resize", close);
-      document.removeEventListener("scroll", close, true);
+      document.removeEventListener("scroll", onScroll, true);
     };
   }, [statusMenu]);
 

@@ -337,6 +337,14 @@ export function resolveAntigravityPosixBrowserOpener(platform: NodeJS.Platform =
   return platform === "darwin" ? "open" : "xdg-open";
 }
 
+// Newer agy versions serve the ACP sign-in page from their own loopback server.
+export function isAntigravityAcpOnboardingUrl(url: URL): boolean {
+  return url.protocol === "http:" && url.hostname === "127.0.0.1" && Boolean(url.port) &&
+    !url.username && !url.password && url.pathname === "/onboarding" && !url.hash &&
+    url.searchParams.size === 2 && url.searchParams.get("login") === "true" &&
+    url.searchParams.get("acpOnboarding") === "1";
+}
+
 type Login = {
   id: string;
   status: AntigravityLoginStatus;
@@ -1410,12 +1418,6 @@ export class AntigravityAccounts {
             .catch(() => { throw new Error("Google browser authorization did not complete."); }),
           (async () => {
             const url = await this.waitForBrowserAuthorizationUrl(urlFile, browserSignal);
-            const redirect = URL.parse(url.searchParams.get("redirect_uri") ?? "");
-            if (!redirect || redirect.protocol !== "http:" || !redirect.port ||
-              !["localhost", "127.0.0.1", "[::1]"].includes(redirect.hostname) || redirect.username || redirect.password ||
-              !url.searchParams.get("state")) {
-              throw new Error("Antigravity did not provide a valid local authorization callback.");
-            }
             if (!this.openCloakAuthSession) {
               throw new Error("CloakBrowser 授权服务尚未就绪。");
             }
@@ -1585,8 +1587,20 @@ export class AntigravityAccounts {
         throw error;
       });
       if (args !== undefined) {
-        const candidate = args.split("\n").find(arg => arg.startsWith("https://accounts.google.com/"));
-        return new URL(this.authorizationUrl(candidate));
+        const argv = args.split("\n");
+        for (const arg of argv) {
+          const url = URL.parse(arg);
+          if (url && isAntigravityAcpOnboardingUrl(url)) return url;
+        }
+        const candidate = argv.find(arg => arg.startsWith("https://accounts.google.com/"));
+        const url = new URL(this.authorizationUrl(candidate));
+        const redirect = URL.parse(url.searchParams.get("redirect_uri") ?? "");
+        if (!redirect || redirect.protocol !== "http:" || !redirect.port ||
+          !["localhost", "127.0.0.1", "[::1]"].includes(redirect.hostname) || redirect.username || redirect.password ||
+          !url.searchParams.get("state")) {
+          throw new Error("Antigravity did not provide a valid local authorization callback.");
+        }
+        return url;
       }
       await delay(100, undefined, { signal });
     }

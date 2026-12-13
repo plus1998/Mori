@@ -1,3 +1,11 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { boundConversationFeedState } from "../src/renderer/conversation-v2-feed-window-state";
+import { ActivityLogView } from "../src/renderer/ActivityLogView";
+import {
+  applyConversationV2Effects,
+  installConversationV2Bootstrap,
+} from "../src/renderer/conversation-v2-renderer-state";
 import { describe, expect, test } from "bun:test";
 import { DatabaseSync } from "node:sqlite";
 import {
@@ -245,6 +253,19 @@ describe("ConversationStore multi-Harness switching & ThreadContextHandoffServic
       const bootstrap = v2.bootstrap("thr_switch");
       expect(bootstrap.details.some((d) => d.type === "context.handoff.completed")).toBe(true);
 
+      const request = { conversationId: "thr_switch", skeleton: true };
+      const skeleton = v2.feedWindow(request);
+      // A live handoff arrives outside the active run. Reopening loads the same boundary.
+      for (const snapshot of [bootstrap, skeleton]) {
+        const state = boundConversationFeedState({
+          ...installConversationV2Bootstrap(snapshot),
+          feedWindow: { mode: "latest", request, skeleton: true, toolPages: skeleton.toolPages },
+        });
+        const html = renderToStaticMarkup(createElement(ActivityLogView, { conversationV2: state }));
+        expect(html.match(/上下文已由/g)).toHaveLength(1);
+        expect(html).not.toContain("上下文将由");
+      }
+
       // Add a Codex-era message
       v2.sendMessage({
         principalId: "desktop",
@@ -385,6 +406,56 @@ describe("ConversationStore multi-Harness switching & ThreadContextHandoffServic
       expect(switched.pendingContextHandoff?.to.accountLabel).toBe("Work Gmail");
       expect(store.getThreadCoreSession("thr_agy_switch")).toBeUndefined();
       expect(store.getThreadHarnessBinding("thr_agy_switch", keyA)?.externalSessionId).toBe("agy_sess_a");
+
+      // Live skeleton feed shows pending takeover before markDelivered, then updates in-place via sync effects.
+      const request = { conversationId: "thr_agy_switch", skeleton: true };
+      const beforeSkeleton = v2.feedWindow(request);
+      const mountedState = {
+        ...installConversationV2Bootstrap(beforeSkeleton),
+        feedWindow: { mode: "latest" as const, request, skeleton: true, toolPages: beforeSkeleton.toolPages },
+      };
+      const pendingHtml = renderToStaticMarkup(
+        createElement(ActivityLogView, {
+          conversationV2: mountedState,
+          pendingContextHandoff: switched.pendingContextHandoff,
+        }),
+      );
+      expect(pendingHtml).toContain("上下文将由");
+      expect(pendingHtml).toContain("新账号接管");
+
+      const service = new ThreadContextHandoffService({
+        conversationStore: store,
+        resolveCurrentRunAttemptId: () => undefined,
+        scheduleProjectionUpdated: () => {},
+      });
+      const accepted = v2.sendMessage({
+        principalId: "desktop",
+        conversationId: "thr_agy_switch",
+        clientCommandId: "agy_cmd_2",
+        text: "Continue on Account B",
+      });
+      const prep = await service.prepareForTurn({
+        thread: switched,
+        cwd,
+        prompt: "Continue on Account B",
+        excludeMessageIds: [accepted.messageId],
+        inlineOnly: true,
+      });
+      expect(prep.kind).toBe("ready");
+      if (prep.kind === "ready") {
+        prep.prepared.markDelivered({ mode: "inline_prompt" });
+      }
+      const synced = v2.sync("thr_agy_switch", mountedState.storeEpoch, mountedState.appliedSeq);
+      const liveState = applyConversationV2Effects(mountedState, synced.effects);
+      const liveHtml = renderToStaticMarkup(
+        createElement(ActivityLogView, {
+          conversationV2: liveState,
+          pendingContextHandoff: store.getThread("thr_agy_switch")?.pendingContextHandoff,
+        }),
+      );
+      expect(liveHtml.match(/上下文已由/g)).toHaveLength(1);
+      expect(liveHtml).toContain("新账号接管");
+      expect(liveHtml).not.toContain("上下文将由");
     } finally {
       db.close();
     }

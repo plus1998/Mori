@@ -5866,32 +5866,37 @@ function ContextHandoffDivider(
 
   let midText: string;
   let suffixText: string;
-  if (stage === "pending") {
-    midText = i18n.t("handoff.pendingMid");
-    const isAntigravityAccountSwitch =
-      from.coreKind === "acp" &&
-      from.acpAgentId === "antigravity" &&
-      to.coreKind === "acp" &&
-      to.acpAgentId === "antigravity";
-    const isCodexToApiProvider =
-      from.coreKind === "codex" &&
-      to.coreKind === "codex" &&
-      to.codexAuthMode === "api";
-    const isCodexApiToLogin =
-      from.coreKind === "codex" &&
-      to.coreKind === "codex" &&
-      from.codexAuthMode === "api" &&
-      to.codexAuthMode === "login";
-    suffixText = isAntigravityAccountSwitch
+  const isAntigravityAccountSwitch =
+    from.coreKind === "acp" &&
+    from.acpAgentId === "antigravity" &&
+    to.coreKind === "acp" &&
+    to.acpAgentId === "antigravity";
+  const isCodexToApiProvider =
+    from.coreKind === "codex" &&
+    to.coreKind === "codex" &&
+    to.codexAuthMode === "api";
+  const isCodexApiToLogin =
+    from.coreKind === "codex" &&
+    to.coreKind === "codex" &&
+    from.codexAuthMode === "api" &&
+    to.codexAuthMode === "login";
+  const resolveTakeoverSuffix = (defaultKey: "handoff.pendingSuffix" | "handoff.takenOverSuffix") =>
+    isAntigravityAccountSwitch
       ? i18n.t("handoff.pendingSuffixNewAccount")
       : isCodexToApiProvider
         ? i18n.t("handoff.pendingSuffixNewProvider")
         : isCodexApiToLogin
           ? i18n.t("handoff.pendingSuffixChatGptAccount")
-          : i18n.t("handoff.pendingSuffix");
+          : i18n.t(defaultKey);
+  if (stage === "pending") {
+    midText = i18n.t("handoff.pendingMid");
+    suffixText = resolveTakeoverSuffix("handoff.pendingSuffix");
+  } else if (stage === "failed") {
+    midText = i18n.t("handoff.failedTo");
+    suffixText = i18n.t("handoff.failedSuffix");
   } else {
-    midText = stage === "failed" ? i18n.t("handoff.failedTo") : i18n.t("handoff.takenOver");
-    suffixText = stage === "failed" ? i18n.t("handoff.failedSuffix") : i18n.t("handoff.takenOverSuffix");
+    midText = i18n.t("handoff.takenOver");
+    suffixText = resolveTakeoverSuffix("handoff.takenOverSuffix");
   }
 
   const pillContent = (

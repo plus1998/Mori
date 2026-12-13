@@ -8,6 +8,7 @@ import {
   extractAntigravityCallbackCode,
   findAntigravityExecutable,
   findAntigravityExecutableAsync,
+  isAntigravityAcpOnboardingUrl,
   resolveAntigravityPosixBrowserOpener,
 } from "../src/main/antigravity-accounts";
 
@@ -323,5 +324,20 @@ test("encrypts email/password/2FA secrets on disk, masks list output, and suppor
     ).rejects.toThrow("加密不可用");
   } finally {
     await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("agy ACP browser handoff accepts only the local onboarding entry point", () => {
+  const entry = "http://127.0.0.1:50478/onboarding?login=true&acpOnboarding=1";
+  expect(isAntigravityAcpOnboardingUrl(new URL(entry))).toBe(true);
+  for (const invalid of [
+    entry.replace("127.0.0.1", "example.org"),
+    entry.replace("127.0.0.1", "user@127.0.0.1"),
+    entry.replace(":50478", ""),
+    entry.replace("onboarding", "other"),
+    entry.replace("login=true", "login=false"),
+    entry + "&next=https://example.org",
+  ]) {
+    expect(isAntigravityAcpOnboardingUrl(new URL(invalid))).toBe(false);
   }
 });

@@ -3,6 +3,7 @@ import type { ConversationMessage } from "@eco/shared";
 import {
   FEED_MESSAGE_LIMIT, FEED_TOOL_LIMIT, FEED_RESIDENT_BYTES, isStandaloneFeedSkeletonMessage,
 } from "../shared/conversation-feed-window";
+import { isContextHandoffEventType } from "../shared/thread-run-events";
 import type { ConversationV2RendererState } from "./conversation-v2-renderer-state";
 import { boundTimelineFeedState } from "./conversation-v2-feed-scroll-state";
 
@@ -71,7 +72,9 @@ export function boundConversationFeedState(state: ConversationV2RendererState): 
       [...state.tools].filter(([, tool]) => residentRunIds.has(tool.runId)),
     );
     const details = new Map(
-      [...state.details].filter(([, detail]) => residentRunIds.has(detail.runId)),
+      [...state.details].filter(
+        ([, detail]) => isContextHandoffEventType(detail.type) || residentRunIds.has(detail.runId),
+      ),
     );
     const toolSummaryCounts = new Map(
       [...(state.toolSummaryCounts ?? [])].filter(([runId]) => residentRunIds.has(runId)),

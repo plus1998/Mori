@@ -11128,6 +11128,7 @@ button.integrated-web-search-clear-key:disabled {
   gap: 6px;
 }
 .codex-account-status-wrap {
+  anchor-scope: --account-status;
   position: relative;
   display: inline-flex;
 }
@@ -11191,11 +11192,21 @@ button.integrated-web-search-clear-key:disabled {
 .codex-status-tag:hover {
   filter: brightness(1.16);
 }
+.codex-account-status-wrap > button {
+  anchor-name: --account-status;
+}
 .codex-account-status-popover {
-  position: absolute;
-  top: calc(100% + 7px);
-  right: 0;
-  z-index: 12001;
+  position: fixed;
+  position-anchor: --account-status;
+  inset: auto;
+  top: calc(anchor(bottom) + 7px);
+  right: anchor(right);
+  position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+  position-visibility: anchors-visible;
+  margin: 0;
+  color: inherit;
+  max-height: calc(50dvh - 24px);
+  overflow-y: auto;
   width: 208px;
   max-width: calc(100vw - 16px);
   padding: 5px;

@@ -4,6 +4,7 @@ import { ChevronDown, Copy, Eraser, Globe2, KeyRound, LifeBuoy, Link2, Loader2, 
 import "./components/CodexExternalLoginDialog.css";
 import { AccountTerminalDialog } from "./components/AccountTerminalDialog";
 import { LoginAccountEditor, LoginAccountProfileFields } from "./components/LoginAccountEditor";
+import { AccountStatusPopover } from "./components/AccountStatusPopover";
 import { AccountWebEngineMenuItems } from "./components/AccountWebEngineMenuItems";
 import { ClearAccountBrowserCacheDialog } from "./components/ClearAccountBrowserCacheDialog";
 import { CloakBrowserSetupDialog } from "./components/CloakBrowserSetupDialog";
@@ -358,7 +359,7 @@ export function AntigravityAccountsPanel({
                           <i /><span>Web</span><ChevronDown size={11} />
                         </button>
                         {openMenu === "web" && (
-                          <div className="codex-account-status-popover" role="menu" aria-label={webLabel}>
+                          <AccountStatusPopover aria-label={webLabel}>
                             <div className="codex-account-status-popover-header">
                               <span>Gemini</span><strong className={`is-${webTone}`}><i />{webStatus}</strong>
                             </div>
@@ -398,7 +399,7 @@ export function AntigravityAccountsPanel({
                                 <LogOut size={14} />{signOutLabel}
                               </button>
                             )}
-                          </div>
+                          </AccountStatusPopover>
                         )}
                       </div>
                       <div className="codex-account-status-wrap">
@@ -409,7 +410,7 @@ export function AntigravityAccountsPanel({
                           <span>{cliLabel}</span><ChevronDown size={11} />
                         </button>
                         {openMenu === "cli" && (
-                          <div className="codex-account-status-popover" role="menu" aria-label={loginLabel}>
+                          <AccountStatusPopover aria-label={loginLabel}>
                             <div className="codex-account-status-popover-header">
                               <span>Antigravity CLI</span><strong className={`is-${tone}`}><i />{status}</strong>
                             </div>
@@ -469,7 +470,7 @@ export function AntigravityAccountsPanel({
                                 </button>
                               </>
                             )}
-                          </div>
+                          </AccountStatusPopover>
                         )}
                       </div>
                     </div>

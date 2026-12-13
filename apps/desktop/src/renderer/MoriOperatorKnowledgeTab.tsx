@@ -856,7 +856,7 @@ export function MoriOperatorKnowledgeTab({
           ) : (
             <>
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
-                <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+                <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0, overflowWrap: "anywhere" }}>
                   <strong style={{ fontSize: 14 }}>{detail.title}</strong>
                   <span style={{ fontSize: 11, opacity: 0.7 }}>
                     {moriOperatorUiText("最近更新：")}{new Date(detail.syncedAt).toLocaleString()} {moriOperatorUiText("· 本地文件：")}{detail.localMarkdownPath}
