@@ -58,16 +58,16 @@ export function requestedResources(input: unknown, settings: MoriAssistantSettin
       !deps.callBrowserTool ||
       deps.browserSettings?.().agentIntegrationEnabled === false)
   )
-    throw new Error("当前工作助理未启用浏览器。");
+    throw new Error("当前助理未启用浏览器。");
   if (
     resources.includes("computer") &&
     (!settings.computerUseEnabled ||
       !deps.computerUse.status().enabled ||
       !deps.computerUse.status().available)
   )
-    throw new Error("当前工作助理未启用电脑操作或系统权限不足。");
+    throw new Error("当前助理未启用电脑操作或系统权限不足。");
   if (resources.includes("mcp") && !settings.mcpServerIds.length)
-    throw new Error("当前工作助理未勾选 MCP 服务。");
+    throw new Error("当前助理未勾选 MCP 服务。");
   return resources;
 }
 

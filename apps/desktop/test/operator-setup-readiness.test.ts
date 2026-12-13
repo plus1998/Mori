@@ -394,6 +394,24 @@ describe("operator-setup-readiness", () => {
 });
 
 describe("evaluatePersonalSetupReadiness", () => {
+  test("personal Cursor setup uses its own account and model without ChatGPT", () => {
+    const asst = makeAssistantSnapshot({
+      settings: {
+        enabled: true,
+        agent: "cursor",
+        cursorAccountId: "cursor-account",
+        cursorVersion: "v1",
+        cursorModel: "test-model",
+        accountIds: [],
+      },
+    });
+    const check = () => evaluatePersonalSetupReadiness(asst).checks.find((c) => c.id === "personal_assistant");
+    expect(check()?.status).toBe("done");
+    expect(check()?.detail).toContain("Cursor / test-model");
+    asst.settings.cursorModel = "";
+    expect(check()?.status).toBe("blocked");
+  });
+
   test("personal direct mode does not require Feishu or triage model", () => {
     const asst = makeAssistantSnapshot({
       wechat: { status: "connected" },

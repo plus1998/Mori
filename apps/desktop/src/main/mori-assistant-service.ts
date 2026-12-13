@@ -454,7 +454,7 @@ class AssistantQueueCancelledError extends Error {
 }
 
 export class MoriAssistantService {
-  private readonly subtasks?: AssistantSubtasks;
+  private readonly subtasks: AssistantSubtasks;
   sendSubtaskReport?: (target: MoriScheduledFeishuTarget, text: string) => Promise<void>;
   readonly scheduledActions: MoriScheduledActions;
   private activeThreadId: string | undefined;
@@ -567,174 +567,173 @@ export class MoriAssistantService {
       deps.vaultSecretCodec,
     );
     this.workspacePath = path.resolve(deps.workspacePath);
-    if (this.assistantKind === "work") {
-      const dir = this.store.filePath + ".subtasks";
-      this.subtasks = new AssistantSubtasks({
-        dir,
-        settings: () => this.settings,
-        busy: () => this.isRunning,
-        track: (task) => {
-          if (!this.workTracking) return;
-          const status = {
-            waiting: "queued",
-            starting: "starting",
-            running: "running",
-            question: "waiting_owner",
-            stopping: "running",
-            interrupted: "blocked",
-            completed: "completed",
-            cancelled: "cancelled",
-            failed: "failed",
-          } as const;
-          this.workTracking.sync(
-            {
-              key: "subtask:" + task.taskId,
-              subtaskId: task.taskId,
-              sourceThreadId: task.threadId,
-              status:
-                task.review === "pending" || task.review === "reviewing"
-                  ? "running"
-                  : task.review === "failed"
-                    ? "waiting_owner"
-                    : task.review === "rework"
-                      ? "blocked"
-                      : status[task.status],
-            },
-            { title: task.title, ...(task.workItemId ? { itemId: task.workItemId } : {}) },
-          );
-        },
-        changed: () => this.emit(),
-        error: (error) => {
-          this.error = error instanceof Error ? error.message : String(error);
-          this.emit();
-        },
-        release: (key) => {
-          this.deps.mcp.revoke(key);
-          this.deps.computerUse.release?.(key);
-        },
-        review: async (tasks, signal) => {
-          const settings = this.settings;
+    const dir = this.store.filePath + ".subtasks";
+    this.subtasks = new AssistantSubtasks({
+      dir,
+      settings: () => this.settings,
+      busy: () => this.isRunning,
+      track: (task) => {
+        if (!this.workTracking) return;
+        const status = {
+          waiting: "queued",
+          starting: "starting",
+          running: "running",
+          question: "waiting_owner",
+          stopping: "running",
+          interrupted: "blocked",
+          completed: "completed",
+          cancelled: "cancelled",
+          failed: "failed",
+        } as const;
+        this.workTracking.sync(
+          {
+            key: "subtask:" + task.taskId,
+            subtaskId: task.taskId,
+            sourceThreadId: task.threadId,
+            status:
+              task.review === "pending" || task.review === "reviewing"
+                ? "running"
+                : task.review === "failed"
+                  ? "waiting_owner"
+                  : task.review === "rework"
+                    ? "blocked"
+                    : status[task.status],
+          },
+          { title: task.title, ...(task.workItemId ? { itemId: task.workItemId } : {}) },
+        );
+      },
+      changed: () => this.emit(),
+      error: (error) => {
+        this.error = error instanceof Error ? error.message : String(error);
+        this.emit();
+      },
+      release: (key) => {
+        this.deps.mcp.revoke(key);
+        this.deps.computerUse.release?.(key);
+      },
+      review: async (tasks, signal) => {
+        const settings = this.settings;
 
-          const binding = this.backgroundBinding(settings.agent);
-          if (settings.agent === "codex" && settings.modelSource === "chatgpt") {
-            const { connection } = await this.resolveConnection(new Set());
-            if (connection.type !== "chatgpt") throw new Error("验收账号已变更。");
-            binding.accountId = connection.accountId;
-          }
-          const reviews = path.join(dir, "reviews");
-          await mkdir(reviews, { recursive: true, mode: 0o700 });
-          const home = await mkdtemp(path.join(reviews, "run-"));
-          try {
-            const result = await reviewWorkerResults(
-              tasks,
-              settings,
-              path.join(home, "workspace"),
-              signal,
-              (host) => this.backgroundSession(binding, host, home, () => {}),
-            );
-            if (settings !== this.settings) throw new Error("验收期间本体配置已变更，请重新验收。");
-            return result;
-          } finally {
-            await rm(home, { recursive: true, force: true });
-          }
-        },
-        create: async (task, events) => {
-          const binding = task.binding;
-          const knowledge = this.onKnowledgeToolCall;
-          const allowed = new Set(["mori_knowledge_search", "mori_knowledge_read"]);
-          const tools = knowledge ? MORI_KNOWLEDGE_TOOLS.filter((t) => allowed.has(t.name)) : [];
-          tools.push(
-            tool("mori_ask_subtask", "需要主人补充信息时提问并等待回复。", { question: text }, ["question"]),
+        const binding = this.backgroundBinding(settings.agent);
+        if (settings.agent === "codex" && settings.modelSource === "chatgpt") {
+          const { connection } = await this.resolveConnection(new Set());
+          if (connection.type !== "chatgpt") throw new Error("验收账号已变更。");
+          binding.accountId = connection.accountId;
+        }
+        const reviews = path.join(dir, "reviews");
+        await mkdir(reviews, { recursive: true, mode: 0o700 });
+        const home = await mkdtemp(path.join(reviews, "run-"));
+        try {
+          const result = await reviewWorkerResults(
+            tasks,
+            settings,
+            path.join(home, "workspace"),
+            signal,
+            (host) =>
+              this.backgroundSession(binding, { ...host, assistantKind: this.assistantKind }, home, () => {}),
           );
-          const access = workerToolAccess({
-            deps: this.deps,
-            settings: () => this.settings,
-            resources: binding.resources ?? [],
-            mcpIds: binding.mcpIds ?? [],
-            scopeId: this.browserScopeId,
-            key: task.runId,
-            outputDir: path.join(dir, "outputs"),
-            events,
-            browser: MORI_BROWSER_TOOLS,
-            tools: MORI_ASSISTANT_TOOLS,
-            viewScreenshot: (path, prompt, signal) =>
-              this.viewComputerScreenshot(path, prompt, signal, { key: task.runId, threadId: task.threadId }),
-          });
-          tools.push(...access.tools);
-          const host: AssistantSessionHost = {
-            worker: true,
-            assistantKind: "work",
-            cwd: path.join(dir, task.taskId, "workspace"),
-            tools,
-            callTool: async (name, args, _id, signal) => {
-              const combined = signal ? AbortSignal.any([signal, events.signal]) : events.signal;
-              combined.throwIfAborted();
-              if (name === "mori_ask_subtask" && typeof args.question === "string")
-                return events.ask(args.question, combined);
-              if (allowed.has(name) && knowledge) return knowledge(name, args);
-              return access.call(name, args, combined);
-            },
-            onText: events.text,
-            onActivity: events.activity,
-            onItemInterrupted: events.interrupted,
-            onTurnReady: events.ready,
-            onSteerConsumed: events.consumed,
-            ...(this.deps.onUsage ? { onUsage: this.deps.onUsage } : {}),
-          };
-          return this.backgroundSession(binding, host, path.join(dir, task.taskId, "home"), events.captured);
-        },
-        question: async (task) => {
-          const target = task.origin.feishu;
-          if (!target) return;
+          if (settings !== this.settings) throw new Error("验收期间本体配置已变更，请重新验收。");
+          return result;
+        } finally {
+          await rm(home, { recursive: true, force: true });
+        }
+      },
+      create: async (task, events) => {
+        const binding = task.binding;
+        const knowledge = this.onKnowledgeToolCall;
+        const allowed = new Set(["mori_knowledge_search", "mori_knowledge_read"]);
+        const tools = knowledge ? MORI_KNOWLEDGE_TOOLS.filter((t) => allowed.has(t.name)) : [];
+        tools.push(
+          tool("mori_ask_subtask", "需要主人补充信息时提问并等待回复。", { question: text }, ["question"]),
+        );
+        const access = workerToolAccess({
+          deps: this.deps,
+          settings: () => this.settings,
+          resources: binding.resources ?? [],
+          mcpIds: binding.mcpIds ?? [],
+          scopeId: this.browserScopeId,
+          key: task.runId,
+          outputDir: path.join(dir, "outputs"),
+          events,
+          browser: MORI_BROWSER_TOOLS,
+          tools: MORI_ASSISTANT_TOOLS,
+          viewScreenshot: (path, prompt, signal) =>
+            this.viewComputerScreenshot(path, prompt, signal, { key: task.runId, threadId: task.threadId }),
+        });
+        tools.push(...access.tools);
+        const host: AssistantSessionHost = {
+          worker: true,
+          assistantKind: this.assistantKind,
+          cwd: path.join(dir, task.taskId, "workspace"),
+          tools,
+          callTool: async (name, args, _id, signal) => {
+            const combined = signal ? AbortSignal.any([signal, events.signal]) : events.signal;
+            combined.throwIfAborted();
+            if (name === "mori_ask_subtask" && typeof args.question === "string")
+              return events.ask(args.question, combined);
+            if (allowed.has(name) && knowledge) return knowledge(name, args);
+            return access.call(name, args, combined);
+          },
+          onText: events.text,
+          onActivity: events.activity,
+          onItemInterrupted: events.interrupted,
+          onTurnReady: events.ready,
+          onSteerConsumed: events.consumed,
+          ...(this.deps.onUsage ? { onUsage: this.deps.onUsage } : {}),
+        };
+        return this.backgroundSession(binding, host, path.join(dir, task.taskId, "home"), events.captured);
+      },
+      question: async (task) => {
+        const target = task.origin.feishu;
+        if (!target) return;
+        if (
+          !this.sendSubtaskReport ||
+          this.store.state.imSessionByKey?.[target.channelId + "::" + target.chatId] !== task.threadId
+        )
+          throw new SubtaskReportBlocked("原飞书会话已解绑。");
+        if (task.approvalDetail !== undefined) {
+          await this.sendSubtaskReport(target, task.taskId + " 等待操作审批，请在桌面任务卡核对详情。");
+          return;
+        }
+        await this.sendSubtaskReport(
+          target,
+          [
+            task.title,
+            task.question,
+            "回复 " + task.taskId + " 回答 " + task.questionId + " 你的答复",
+          ].join("\n"),
+        );
+      },
+      report: async (task) => {
+        if (!this.store.state.sessions.some((s) => s.threadId === task.threadId))
+          throw new SubtaskReportBlocked("原会话已删除。");
+        const body = [
+          task.title + " · " + (task.summaryFor?.join("、") ?? task.taskId),
+          task.reviewText ??
+            task.result ??
+            (task.origin.feishu ? "执行失败，请在桌面查看详情。" : task.progress),
+        ].join("\n\n");
+        const id = "mori-answer-subtask-" + task.runId;
+        const v2 = this.deps.conversations.conversationV2();
+        if (!v2.getMessage(task.threadId, id))
+          this.append(
+            "message.created",
+            task.threadId,
+            "mori-subtask-" + task.runId,
+            { role: "assistant", body, status: "final", channel: "answer" },
+            id,
+          );
+        const target = task.origin.feishu;
+        if (target) {
           if (
             !this.sendSubtaskReport ||
             this.store.state.imSessionByKey?.[target.channelId + "::" + target.chatId] !== task.threadId
           )
             throw new SubtaskReportBlocked("原飞书会话已解绑。");
-          if (task.approvalDetail !== undefined) {
-            await this.sendSubtaskReport(target, task.taskId + " 等待操作审批，请在桌面任务卡核对详情。");
-            return;
-          }
-          await this.sendSubtaskReport(
-            target,
-            [
-              task.title,
-              task.question,
-              "回复 " + task.taskId + " 回答 " + task.questionId + " 你的答复",
-            ].join("\n"),
-          );
-        },
-        report: async (task) => {
-          if (!this.store.state.sessions.some((s) => s.threadId === task.threadId))
-            throw new SubtaskReportBlocked("原会话已删除。");
-          const body = [
-            task.title + " · " + (task.summaryFor?.join("、") ?? task.taskId),
-            task.reviewText ??
-              task.result ??
-              (task.origin.feishu ? "执行失败，请在桌面查看详情。" : task.progress),
-          ].join("\n\n");
-          const id = "mori-answer-subtask-" + task.runId;
-          const v2 = this.deps.conversations.conversationV2();
-          if (!v2.getMessage(task.threadId, id))
-            this.append(
-              "message.created",
-              task.threadId,
-              "mori-subtask-" + task.runId,
-              { role: "assistant", body, status: "final", channel: "answer" },
-              id,
-            );
-          const target = task.origin.feishu;
-          if (target) {
-            if (
-              !this.sendSubtaskReport ||
-              this.store.state.imSessionByKey?.[target.channelId + "::" + target.chatId] !== task.threadId
-            )
-              throw new SubtaskReportBlocked("原飞书会话已解绑。");
-            await this.sendSubtaskReport(target, body);
-          }
-        },
-      });
-    }
+          await this.sendSubtaskReport(target, body);
+        }
+      },
+    });
 
     this.handoffService = new ThreadContextHandoffService({
       conversationStore: deps.conversations,
@@ -856,23 +855,23 @@ export class MoriAssistantService {
     }
     await this.deps.settingsChanged(this.store.state.settings);
     this.scheduledActions.recover();
-    this.subtasks?.load();
+    this.subtasks.load();
   }
 
   async invalidateAgentAccount(agent: "antigravity" | "cursor", accountId: string) {
-    const workers = this.subtasks?.invalidate(agent, accountId);
+    const workers = this.subtasks.invalidate(agent, accountId);
     if (
       this.settings.agent === agent &&
       (agent === "antigravity" ? this.settings.agyAccountId : this.settings.cursorAccountId) === accountId
     ) {
-      this.subtasks?.invalidateReview();
+      this.subtasks.invalidateReview();
       if (this.runtime) await this.cancel();
     }
     await workers;
   }
 
   startBackgroundWork() {
-    this.subtasks?.pump();
+    this.subtasks.pump();
   }
 
   capabilitiesChanged(): void {
@@ -979,7 +978,7 @@ export class MoriAssistantService {
       assistantKind: this.assistantKind,
       browserScopeId: this.browserScopeId,
       ...(this.activeThreadId ? { activeThreadId: this.activeThreadId } : {}),
-      ...(this.subtasks ? { subtasks: this.subtasks.forThread(id) } : {}),
+      subtasks: this.subtasks.forThread(id),
       schedules: scheduled.schedules,
       scheduledOccurrences: scheduled.occurrences,
       settings: { ...state.settings },
@@ -1002,9 +1001,9 @@ export class MoriAssistantService {
       ...(state.imMessageMetaByMessage ? { imMessageMetaByMessage: state.imMessageMetaByMessage } : {}),
       status: this.status,
       hasRunningTasks:
-        Boolean(this.subtasks?.hasRunning) || threads.some((thread) => thread.status === "running"),
+        this.subtasks.hasRunning || threads.some((thread) => thread.status === "running"),
       hasPendingTasks:
-        Boolean(this.subtasks?.hasPending) ||
+        this.subtasks.hasPending ||
         threads.some(
           (thread) =>
             thread.status === "awaiting_plan" || Boolean(this.deps.hasPendingTaskInput?.(thread.id)),
@@ -1068,18 +1067,17 @@ export class MoriAssistantService {
     if (this.isRunning && JSON.stringify(settings) !== JSON.stringify(this.settings))
       throw new Error("请等待助手回复结束后修改配置。");
     if (settings.agent === "cursor" || settings.subtaskAgent === "cursor") {
-      if (!this.deps.assistantCursor || !this.subtasks) throw new Error("当前助理不支持 Cursor。");
+      if (!this.deps.assistantCursor) throw new Error("当前助理不支持 Cursor。");
       await this.deps.assistantCursor.env(settings.cursorAccountId, settings.cursorVersion);
       if (this.isRunning) throw new Error("请等待本体本轮结束后切换 Agent。");
     }
     if (settings.agent === "antigravity" || settings.subtaskAgent === "antigravity") {
-      if (!this.deps.assistantAgy || !this.subtasks) throw new Error("当前助理不支持 Antigravity。");
+      if (!this.deps.assistantAgy) throw new Error("当前助理不支持 Antigravity。");
       await this.deps.assistantAgy.validate(this.agyBinding(settings));
       if (this.isRunning) throw new Error("请等待本体本轮结束后切换 Agent。");
     }
-    if (settings.agent !== "codex" && !this.subtasks) throw new Error("个人助理暂仅支持 Codex。");
     if ([settings.agent, settings.subtaskAgent].some((a) => a === "pi" || a === "claude")) {
-      if (!this.subtasks || settings.modelSource !== "custom")
+      if (settings.modelSource !== "custom")
         throw new Error("Pi 和 Claude Code 助理需要自定义模型服务商。");
       if (settings.enabled) {
         this.validateCustomProvider(settings);
@@ -1096,7 +1094,6 @@ export class MoriAssistantService {
         throw new Error("选择的助手 ChatGPT 账号已不存在，请重新选择。");
     }
     for (const profile of settings.subtaskProfiles) {
-      if (!this.subtasks) throw new Error("仅工作助理支持分身配置。");
       if (profile.modelSource === "custom") {
         const provider = this.deps.customProviders().find((p) => p.id === profile.providerId);
         if (!provider?.models.some((m) => m.id === profile.model))
@@ -1148,7 +1145,7 @@ export class MoriAssistantService {
     }
     await this.releaseRuntime();
     this.syncSessionsForModelProviderSwitch(previous, settings);
-    this.subtasks?.pump();
+    this.subtasks.pump();
     this.error = undefined;
     this.status = "idle";
     this.emit();
@@ -1306,7 +1303,7 @@ export class MoriAssistantService {
       this.activeSource === "feishu" &&
       this.activeImMeta?.senderPlatformId === options.imMeta.senderPlatformId &&
       this.activeThreadId === options.targetThreadId &&
-      this.subtasks
+      this.assistantKind === "work"
     ) {
       if (!this.canSteerTarget(options.targetThreadId)) throw new Error("当前飞书轮次无法插话，未排队。");
       const result = await this.trySteer(value, source, commandId, images, undefined, options);
@@ -1377,6 +1374,12 @@ export class MoriAssistantService {
     return this.formatRunReply(`mori-run-${commandId}`);
   }
 
+  // WeChat retries rejected insertions with the same command ID. Personal Codex also queues them on desktop.
+  private queuesRejectedSteer(source: "desktop" | "wechat" | "feishu"): boolean {
+    return source === "wechat" ||
+      (source === "desktop" && this.assistantKind === "personal" && this.settings.agent === "codex");
+  }
+
   async sendDesktop(
     value: unknown,
     commandId: string = randomUUID(),
@@ -1385,7 +1388,7 @@ export class MoriAssistantService {
   ): Promise<{ completion: Promise<void>; delivery: "steered" | "queued" }> {
     if (
       deliveryMode === "steer" &&
-      this.subtasks &&
+      !this.queuesRejectedSteer("desktop") &&
       this.activeTurnRunning &&
       !this.canSteerTarget(this.store.state.currentThreadId)
     )
@@ -1401,7 +1404,7 @@ export class MoriAssistantService {
       if (steered.status === "delivery_unknown") {
         throw new Error(`中途发送状态未确认，为避免重复执行未自动重试：${steered.reason}`);
       }
-      if (this.subtasks) throw new Error(steered.reason + "，未排队。");
+      if (!this.queuesRejectedSteer("desktop")) throw new Error(steered.reason + "，未排队。");
     }
     const accepted = await this.enqueue(value, "desktop", commandId, undefined, undefined, images);
     return { completion: accepted.completion, delivery: "queued" };
@@ -1463,7 +1466,7 @@ export class MoriAssistantService {
     if (this.runId !== expectedRun || !this.canSteerTarget(targetThreadId)) {
       return { status: "not_steerable", reason: "当前没有可中途插入的活跃对话。" };
     }
-    if (this.subtasks && (this.activeSource === "feishu") !== (source === "feishu"))
+    if ((this.activeSource === "feishu") !== (source === "feishu"))
       return { status: "not_steerable", reason: "不能跨渠道向活跃轮次插话。" };
     if (assistantSteering[this.settings.agent] === "unsupported")
       return { status: "not_steerable", reason: "当前 Agent 未接入中途插话" };
@@ -1509,7 +1512,7 @@ export class MoriAssistantService {
       !activeRunId ||
       !activeCompletion
     ) {
-      if (!existing && this.subtasks) {
+      if (!existing && !this.queuesRejectedSteer(source)) {
         this.append(
           "message.finalized",
           acceptedThreadId,
@@ -1564,7 +1567,7 @@ export class MoriAssistantService {
       const reason = error instanceof Error ? error.message : String(error);
       if (!deliveryUnknown) {
         this.activeSteeredMessages.delete(messageId);
-        if (!existing && this.subtasks) {
+        if (!existing && !this.queuesRejectedSteer(source)) {
           this.append("message.finalized", acceptedThreadId, activeRunId, { status: "cancelled" }, messageId);
         } else if (!existing) this.steerFallbackMessageIds.add(messageId);
         return { status: "not_steerable", reason };
@@ -1702,7 +1705,7 @@ export class MoriAssistantService {
         next.reject(error instanceof Error ? error : new Error(String(error)));
       } finally {
         this.activeTurnRunning = false;
-        this.subtasks?.pump();
+        this.subtasks.pump();
         this.scheduleIdleRuntimeRelease();
         this.emit();
       }
@@ -1956,7 +1959,6 @@ export class MoriAssistantService {
           hasAlternative = selected.hasAlternative;
           let modelPrompt = prompt;
           if (
-            this.subtasks &&
             !scheduled &&
             (source === "desktop" || (source === "feishu" && this.activeImMeta?.senderIsOwner))
           ) {
@@ -2544,10 +2546,8 @@ export class MoriAssistantService {
     const baseTools = MORI_ASSISTANT_TOOLS.filter((tool) => {
       if (!connection && tool.name === "mori_run_project_bash") return false;
       if (
-        tool.name.includes("_subtask") &&
-        (!this.subtasks ||
-          (!this.settings.subtasksEnabled &&
-            (tool.name === "mori_start_subtask" || tool.name === "mori_resume_subtask")))
+        !this.settings.subtasksEnabled &&
+        (tool.name === "mori_start_subtask" || tool.name === "mori_resume_subtask")
       )
         return false;
       if (!operatorEnabled && MORI_IM_TOOL_NAME_SET.has(tool.name)) return false;
@@ -2582,7 +2582,6 @@ export class MoriAssistantService {
     };
     if (!connection) {
       const agent = this.settings.agent;
-      if (!this.subtasks) throw new Error("个人助理暂仅支持 Codex。");
       const thread = this.deps.conversations.getThread(threadId);
       if (!thread || !handoffTurn) throw new Error("助理会话缺失。");
       const native = this.deps.conversations.getThreadCoreSession(threadId);
@@ -2999,7 +2998,6 @@ export class MoriAssistantService {
     const match = matchSubtaskCommand(body, quote);
     if (
       !match ||
-      !this.subtasks ||
       !meta.senderIsOwner ||
       !meta.senderPlatformId ||
       !meta.chatId ||
@@ -3096,7 +3094,6 @@ export class MoriAssistantService {
   }
 
   controlSubtask(input: SubtaskAction) {
-    if (!this.subtasks) throw new Error("仅工作助理支持分身。");
     return this.subtasks.controlFromDesktop(input, this.store.state.currentThreadId);
   }
 
@@ -3105,7 +3102,6 @@ export class MoriAssistantService {
     if (
       !threadId ||
       !this.runId ||
-      !this.subtasks ||
       (!this.settings.subtasksEnabled && (name === "mori_start_subtask" || name === "mori_resume_subtask"))
     )
       throw new Error("当前会话未启用分身。");
@@ -4141,7 +4137,7 @@ export class MoriAssistantService {
       }
       item.reject(new Error("应用正在退出。"));
     }
-    await this.subtasks?.close();
+    await this.subtasks.close();
     await this.releaseRuntime();
     await this.prepareQueue;
     await this.steerQueue;

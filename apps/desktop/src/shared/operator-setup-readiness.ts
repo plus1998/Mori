@@ -127,6 +127,31 @@ function summarizeStep(
   };
 }
 
+function assistantModelReadiness({ settings, accounts, customProviders }: MoriAssistantSnapshot) {
+  const cursor = settings.agent === "cursor";
+  const agy = settings.agent === "antigravity";
+  const custom = settings.modelSource === "custom";
+  const chatgpt = !cursor && !agy && !custom;
+  const provider = customProviders.find((p) => p.id === settings.providerId);
+  return {
+    missingAccount: chatgpt && settings.accountIds.length === 0,
+    unavailableAccounts: chatgpt
+      ? settings.accountIds.filter((id) => !accounts.some((account) => account.id === id))
+      : [],
+    missingProvider: !cursor && !agy && custom && !provider,
+    missingModel: cursor
+      ? !settings.cursorAccountId || !settings.cursorVersion || !settings.cursorModel
+      : agy
+        ? !settings.agyAccountId || !settings.agyGeneration || !settings.agyModel
+        : !settings.model.trim(),
+    sourceLabel: cursor
+      ? `Cursor / ${settings.cursorModel}`
+      : agy
+        ? `Antigravity / ${settings.agyModel}`
+        : `${custom ? provider?.name : "ChatGPT 账号"} / ${settings.model}`,
+  };
+}
+
 /**
  * Computes honest, non-masked readiness diagnostics for Feishu Operator setup.
  * Every check mirrors the real runtime preconditions in OperatorHost & MoriAssistantService.
@@ -164,18 +189,10 @@ export function evaluateOperatorSetupReadiness(
       detail: "正在读取助理配置状态…",
     });
   } else {
-    const asst = assistantSnapshot.settings;
-    const agy = asst.agent === "antigravity" || asst.agent === "cursor";
-    const isCustom = !agy && asst.modelSource === "custom";
-    const selectedProvider = assistantSnapshot.customProviders.find((p) => p.id === asst.providerId);
-    const missingAccount = !agy && !isCustom && asst.accountIds.length === 0;
-    const unavailableAccounts = !agy && !isCustom
-      ? asst.accountIds.filter((id) => !assistantSnapshot.accounts.some((acc) => acc.id === id))
-      : [];
-    const missingProvider = isCustom && !selectedProvider;
-    const missingModel = asst.agent === "cursor" ? !asst.cursorAccountId || !asst.cursorModel : agy ? !asst.agyModel || !asst.agyAccountId || !asst.agyGeneration : !asst.model.trim();
+    const { missingAccount, unavailableAccounts, missingProvider, missingModel, sourceLabel } =
+      assistantModelReadiness(assistantSnapshot);
 
-    if (!asst.enabled) {
+    if (!assistantSnapshot.settings.enabled) {
       checks.push({
         id: "assistant",
         stepId: "models",
@@ -221,9 +238,6 @@ export function evaluateOperatorSetupReadiness(
         detail: `${assistantLabel}尚未填写或选择具体模型。`,
       });
     } else {
-      const sourceLabel = asst.agent === "cursor" ? "Cursor / " + asst.cursorModel : agy ? "Antigravity / " + asst.agyModel : isCustom
-        ? `${selectedProvider?.name ?? asst.providerId} / ${asst.model}`
-        : `ChatGPT 账号 / ${asst.model}`;
       checks.push({
         id: "assistant",
         stepId: "models",
@@ -624,17 +638,10 @@ export function evaluatePersonalSetupReadiness(
       detail: "正在读取个人助理配置…",
     });
   } else {
-    const asst = assistantSnapshot.settings;
-    const isCustom = asst.modelSource === "custom";
-    const selectedProvider = assistantSnapshot.customProviders.find((p) => p.id === asst.providerId);
-    const missingAccount = !isCustom && asst.accountIds.length === 0;
-    const unavailableAccounts = !isCustom
-      ? asst.accountIds.filter((id) => !assistantSnapshot.accounts.some((acc) => acc.id === id))
-      : [];
-    const missingProvider = isCustom && !selectedProvider;
-    const missingModel = !asst.model.trim();
+    const { missingAccount, unavailableAccounts, missingProvider, missingModel, sourceLabel } =
+      assistantModelReadiness(assistantSnapshot);
 
-    if (!asst.enabled) {
+    if (!assistantSnapshot.settings.enabled) {
       checks.push({
         id: "personal_assistant",
         stepId: "identity_model",
@@ -680,9 +687,6 @@ export function evaluatePersonalSetupReadiness(
         detail: `${label}尚未填写或选择具体模型。`,
       });
     } else {
-      const sourceLabel = isCustom
-        ? `${selectedProvider?.name ?? asst.providerId} / ${asst.model}`
-        : `ChatGPT 账号 / ${asst.model}`;
       checks.push({
         id: "personal_assistant",
         stepId: "identity_model",

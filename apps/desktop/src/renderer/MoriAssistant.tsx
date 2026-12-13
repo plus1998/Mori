@@ -1010,14 +1010,12 @@ export function MoriAssistantSettingsPanel({
             <fieldset disabled={locked}>
               {tab === "conversation" ? (
                   <>
-                    {!isPersonal && (
-                      <AssistantAgentSettings
-                        snapshot={snapshot}
-                        settings={settings}
-                        options={agentOptions}
-                        patch={patch}
-                      />
-                    )}
+                    <AssistantAgentSettings
+                      snapshot={snapshot}
+                      settings={settings}
+                      options={agentOptions}
+                      patch={patch}
+                    />
                     {needsModelSettings && (
                 <>
                   <SettingsSection

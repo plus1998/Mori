@@ -121,7 +121,7 @@ export function AssistantAgentSettings({
     profile?.agent ?? (settings.subtaskAgent === "inherit" ? settings.agent : settings.subtaskAgent);
   return (
     <div className="ma-config">
-      <section className="ma-config-section" aria-label="工作助理">
+      <section className="ma-config-section" aria-label="助理本体">
         <div className="ma-config-heading">
           <Bot size={17} aria-hidden />
           <h3>本体</h3>

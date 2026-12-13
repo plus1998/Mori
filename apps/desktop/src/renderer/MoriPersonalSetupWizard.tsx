@@ -48,6 +48,7 @@ import {
   type OperatorSetupStatus,
   type PersonalSetupStepId,
 } from "../shared/operator-setup-readiness";
+import { AssistantAgentSettings, useAssistantAgentSettings } from "./AssistantAgentSettings";
 import { AssistantModelField } from "./AssistantModelPicker";
 import {
   SettingsButton,
@@ -228,9 +229,12 @@ export function MoriPersonalSetupWizard({
     clearFeedback();
   };
 
+  const agentOptions = useAssistantAgentSettings(asstForm);
   const validateAssistantModel = useCallback(
     (candidate: MoriAssistantSettings): string | null => {
       if (!assistantSnapshot) return "个人助理配置尚未加载完成，请稍后重试。";
+      if (agentOptions.invalid) return "请确认所选 Agent 的账号、模型和供应商设置。";
+      if (!agentOptions.needsModelSettings) return null;
       const isCustom = candidate.modelSource === "custom";
       const selectedProvider = assistantSnapshot.customProviders.find(
         (p) => p.id === candidate.providerId,
@@ -253,7 +257,7 @@ export function MoriPersonalSetupWizard({
       }
       return null;
     },
-    [assistantSnapshot],
+    [assistantSnapshot, agentOptions.invalid, agentOptions.needsModelSettings],
   );
 
   // --- Step 1 Save ---
@@ -742,6 +746,15 @@ export function MoriPersonalSetupWizard({
                           />
                         </label>
 
+                        <fieldset className="mori-op-wizard-field mori-op-wizard-field-full" disabled={busy}>
+                          <AssistantAgentSettings
+                            snapshot={assistantSnapshot}
+                            settings={asstForm}
+                            options={agentOptions}
+                            patch={patchAsst}
+                          />
+                        </fieldset>
+                        {agentOptions.needsModelSettings && <>
                         <label className="mori-op-wizard-field">
                           <span>{moriOperatorUiText("模型来源")}</span>
                           <SettingsSelect
@@ -932,6 +945,7 @@ export function MoriPersonalSetupWizard({
                             </div>
                           </div>
                         ) : null}
+                        </>}
                       </div>
                     );
                   })()

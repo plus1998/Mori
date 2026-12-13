@@ -3894,7 +3894,7 @@ test("工作助理后台分身独立运行，桌面本体先答复，插话只�
   }
 });
 
-test("工作助理在 Codex 和 Antigravity 之间交接，分身独立绑定另一种 Agent", async () => {
+test.each(["personal", "work"] as const)("%s 助理在 Codex 和 Antigravity 之间交接，分身独立绑定另一种 Agent", async (assistantKind) => {
   const dir = await temp();
   const cli = path.join(dir, "fake-agy.cjs");
   await fs.writeFile(
@@ -3935,7 +3935,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line", async
 `,
   );
   const f = await fixture({
-    assistantKind: "work",
+    assistantKind,
     assistantAgy: {
       validate: async (binding) => {
         if (binding.loginGeneration !== "generation") throw new Error("账号失效");
@@ -3985,6 +3985,17 @@ require("node:readline").createInterface({input:process.stdin}).on("line", async
     await service.send("回到 Codex", "desktop", "switch-back");
     expect(f.conversations.getThreadCoreSession(thread)?.coreKind).toBe("codex");
     expect(service.store.state.currentThreadId).toBe(thread);
+
+    await service.saveSettings({
+      ...settings,
+      agent: "antigravity",
+      subtaskAgent: "inherit",
+      subtasksEnabled: false,
+      accountIds: [],
+    });
+    await service.send("仅本体回复", "desktop", "agy-only");
+    expect(service.getRunAnswerText("agy-only")).toBe("AGY 答复");
+    expect(f.conversations.getThreadCoreSession(thread)?.coreKind).toBe("acp");
   } finally {
     await f.service.close();
     f.db.close();

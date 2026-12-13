@@ -26,7 +26,7 @@ async function until(ready: () => boolean) {
   expect(ready()).toBe(true);
 }
 
-test("SDK 和 ACP 本体按实际配置获取派发指令，个人助理和分身不获取", () => {
+test("SDK 和 ACP 本体按实际配置获取派发指令，分身和验收会话不获取", () => {
   const host: AssistantSessionHost = {
     assistantKind: "work",
     cwd: tmpdir(),
@@ -44,7 +44,10 @@ test("SDK 和 ACP 本体按实际配置获取派发指令，个人助理和分�
   expect(prompt).toContain("默认分身为 codex，也可指定 pi");
   expect(prompt).toContain("主动调用 mori_start_subtask");
   expect(prompt).toContain("mori_steer_subtask");
-  for (const variant of [{ worker: true }, { assistantKind: "personal" as const }, { tools: [] }]) {
+  const personal = assistantInstructions({ ...host, assistantKind: "personal" }, config, "test");
+  expect(personal).toContain("你是个人助理");
+  expect(personal).toContain("主动调用 mori_start_subtask");
+  for (const variant of [{ worker: true }, { reviewer: true }, { tools: [] }]) {
     expect(assistantInstructions({ ...host, ...variant }, config, "test")).not.toContain(
       "mori_start_subtask",
     );
