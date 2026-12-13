@@ -101,6 +101,43 @@ test("screenshot analysis is bound to the observing Mori thread and preserves th
   );
 });
 
+test("Antigravity finishes OAuth discovery before listing authorized assistant tools", async () => {
+  const tools = ["mori_im_send_message", "mori_im_send_card", "mori_start_task", "mori_start_subtask"].map(
+    (name) => ({ name, description: name, inputSchema: { type: "object" } }),
+  );
+  const gateway = new MoriAssistantToolGateway(tools, async () => {}, "mori_mcp");
+  const config = await gateway.start();
+  try {
+    const url = String(config.url);
+    const headers: Record<string, string> = {
+      ...(config.http_headers as Record<string, string>),
+      "Content-Type": "application/json",
+    };
+    const post = (method: string, id?: number) =>
+      fetch(url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ jsonrpc: "2.0", method, id, params: {} }),
+      });
+    const init = await post("initialize", 1);
+    expect(init.status).toBe(200);
+    const sessionId = init.headers.get("mcp-session-id");
+    expect(sessionId).toBeTruthy();
+    headers["Mcp-Session-Id"] = sessionId!;
+    expect((await post("notifications/initialized")).status).toBe(202);
+
+    for (const path of ["/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-protected-resource"]) {
+      const probe = await fetch(new URL(path, url), { signal: AbortSignal.timeout(1500) });
+      expect(probe.status).toBe(404);
+    }
+    const listed = await post("tools/list", 2);
+    expect(await listed.json()).toMatchObject({ result: { tools } });
+    expect((await fetch(url)).status).toBe(401);
+  } finally {
+    await gateway.close();
+  }
+});
+
 test("Mori task gateway rejects a session it no longer knows with 404 so Codex re-initializes", async () => {
   const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
   const gateway = new MoriAssistantToolGateway(

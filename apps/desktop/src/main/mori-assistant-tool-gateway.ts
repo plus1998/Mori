@@ -29,8 +29,8 @@ export class MoriAssistantToolGateway {
   ) {}
   async start(): Promise<Record<string, unknown>> {
     if (this.server) throw new Error("Mori 工具入口已经启动。");
-    const server = http.createServer((req, res) => {
-      void handleMcpStreamableHttpRequest(
+    const server = http.createServer(async (req, res) => {
+      const handled = await handleMcpStreamableHttpRequest(
         req,
         res,
         {
@@ -56,6 +56,8 @@ export class MoriAssistantToolGateway {
         },
         { controlSecretHeader: SECRET_HEADER, controlSecret: this.secret },
       );
+      // AGY waits for OAuth discovery responses before requesting tools/list.
+      if (!handled) res.writeHead(404).end();
     });
     this.server = server;
     await new Promise<void>((resolve, reject) => {
