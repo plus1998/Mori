@@ -5839,9 +5839,22 @@ function DetailBlock({
   );
 }
 
-function formatHandoffEndpointFullLabel(endpoint: ContextHandoffEndpoint): string {
-  const base = coreDisplayName(endpoint.coreKind, endpoint.acpAgentId);
-  return endpoint.accountLabel ? `${base} (${endpoint.accountLabel})` : base;
+function HandoffEndpoint({ endpoint, source }: { endpoint: ContextHandoffEndpoint; source: boolean }) {
+  const core = coreDisplayName(endpoint.coreKind, endpoint.acpAgentId);
+  let label = endpoint.accountLabel?.trim();
+  if (!label && endpoint.coreKind === "acp" && endpoint.acpAgentId === "antigravity") {
+    label = i18n.t(source ? "handoff.previousAccount" : "handoff.newAccount");
+  }
+  if (!label && endpoint.coreKind === "codex") {
+    if (endpoint.codexAuthMode === "login") label = "ChatGPT";
+    if (endpoint.codexAuthMode === "api") label = i18n.t("handoff.apiProvider");
+  }
+  return (
+    <span className="context-handoff-endpoint" title={label ? `${core} (${label})` : core}>
+      <img className="context-handoff-icon" src={coreIconSrc(endpoint.coreKind, endpoint.acpAgentId)} alt="" />
+      <span className="context-handoff-label">{label || core}</span>
+    </span>
+  );
 }
 
 function ContextHandoffDivider(
@@ -5850,67 +5863,14 @@ function ContextHandoffDivider(
     | { stage: "completed" | "failed"; handoff: ContextHandoffDetailPayload },
 ) {
   const { stage } = props;
-  const from = stage === "pending" ? props.pending.from : props.handoff.from;
-  const to = stage === "pending" ? props.pending.to : props.handoff.to;
-  const [expanded, setExpanded] = useState(stage === "failed");
-  const fromIcon = coreIconSrc(from.coreKind, from.acpAgentId);
-  const toIcon = coreIconSrc(to.coreKind, to.acpAgentId);
-  const fromFullLabel = formatHandoffEndpointFullLabel(from);
-  const toFullLabel = formatHandoffEndpointFullLabel(to);
-  const deliveryLabel =
-    stage !== "pending"
-      ? props.handoff.deliveryMode === "codex_inject_items"
-        ? i18n.t("handoff.deliveryNative")
-        : i18n.t("handoff.deliveryInline")
-      : undefined;
-
-  let midText: string;
-  let suffixText: string;
-  const isAntigravityAccountSwitch =
-    from.coreKind === "acp" &&
-    from.acpAgentId === "antigravity" &&
-    to.coreKind === "acp" &&
-    to.acpAgentId === "antigravity";
-  const isCodexToApiProvider =
-    from.coreKind === "codex" &&
-    to.coreKind === "codex" &&
-    to.codexAuthMode === "api";
-  const isCodexApiToLogin =
-    from.coreKind === "codex" &&
-    to.coreKind === "codex" &&
-    from.codexAuthMode === "api" &&
-    to.codexAuthMode === "login";
-  const resolveTakeoverSuffix = (defaultKey: "handoff.pendingSuffix" | "handoff.takenOverSuffix") =>
-    isAntigravityAccountSwitch
-      ? i18n.t("handoff.pendingSuffixNewAccount")
-      : isCodexToApiProvider
-        ? i18n.t("handoff.pendingSuffixNewProvider")
-        : isCodexApiToLogin
-          ? i18n.t("handoff.pendingSuffixChatGptAccount")
-          : i18n.t(defaultKey);
-  if (stage === "pending") {
-    midText = i18n.t("handoff.pendingMid");
-    suffixText = resolveTakeoverSuffix("handoff.pendingSuffix");
-  } else if (stage === "failed") {
-    midText = i18n.t("handoff.failedTo");
-    suffixText = i18n.t("handoff.failedSuffix");
-  } else {
-    midText = i18n.t("handoff.takenOver");
-    suffixText = resolveTakeoverSuffix("handoff.takenOverSuffix");
-  }
-
-  const pillContent = (
-    <>
-      <span className="context-handoff-endpoint" title={fromFullLabel}>
-        <img className="context-handoff-icon" src={fromIcon} alt={fromFullLabel} />
-      </span>
-      <span className="context-handoff-verb">{midText}</span>
-      <span className="context-handoff-endpoint" title={toFullLabel}>
-        <img className="context-handoff-icon" src={toIcon} alt={toFullLabel} />
-      </span>
-      {suffixText ? <span className="context-handoff-verb">{suffixText}</span> : null}
-    </>
-  );
+  const { from, to } = stage === "pending" ? props.pending : props.handoff;
+  const midText =
+    stage === "pending"
+      ? i18n.t("handoff.pendingMid")
+      : stage === "failed"
+        ? i18n.t("handoff.failedTo")
+        : i18n.t("handoff.takenOver");
+  const suffixText = stage === "failed" ? i18n.t("handoff.failedSuffix") : i18n.t("handoff.takenOverSuffix");
 
   return (
     <div
@@ -5925,40 +5885,16 @@ function ContextHandoffDivider(
     >
       <div className="context-handoff-divider-row">
         <span className="context-handoff-divider-line" aria-hidden="true" />
-        {stage === "pending" ? (
-          <div className="context-handoff-pill context-handoff-pill--static">{pillContent}</div>
-        ) : (
-          <button
-            type="button"
-            className="context-handoff-pill"
-            aria-expanded={expanded}
-            onClick={() => setExpanded((prev) => !prev)}
-          >
-            {pillContent}
-          </button>
-        )}
+        <div className="context-handoff-pill">
+          <HandoffEndpoint endpoint={from} source />
+          <span className="context-handoff-verb">{midText}</span>
+          <HandoffEndpoint endpoint={to} source={false} />
+          {suffixText ? <span className="context-handoff-verb">{suffixText}</span> : null}
+        </div>
         <span className="context-handoff-divider-line" aria-hidden="true" />
       </div>
-      {stage !== "pending" && expanded ? (
-        <div className="context-handoff-details">
-          {stage === "failed" && props.handoff.reason ? (
-            <div className="context-handoff-detail-error">{props.handoff.reason}</div>
-          ) : (
-            <>
-              <div className="context-handoff-detail-line">
-                {i18n.t("handoff.detailCounts", {
-                  selected: props.handoff.selectedCount,
-                  count: props.handoff.selectedCount,
-                  tokens: formatTokenCount(props.handoff.estimatedTokens),
-                  omitted: props.handoff.omittedCount,
-                })}
-                {" · "}
-                {deliveryLabel}
-              </div>
-              <div className="context-handoff-detail-note">{i18n.t("handoff.detailLimits")}</div>
-            </>
-          )}
-        </div>
+      {stage === "failed" && props.handoff.reason ? (
+        <div className="context-handoff-detail-error">{props.handoff.reason}</div>
       ) : null}
     </div>
   );

@@ -45637,22 +45637,7 @@ button.markdown-file-ref.run-log-user-prompt-file-ref.composer-reference-display
   color: var(--codex-log-muted, var(--text-secondary));
   font-size: 12px;
   line-height: 1.4;
-  cursor: pointer;
-  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
-}
-
-.context-handoff-pill:hover {
-  border-color: var(--border-strong, rgba(128, 128, 128, 0.4));
-  color: var(--codex-log-text, var(--text-primary));
-}
-
-.context-handoff-pill--static {
-  cursor: default;
-}
-
-.context-handoff-pill--static:hover {
-  border-color: var(--codex-log-line-subtle, rgba(128, 128, 128, 0.24));
-  color: var(--codex-log-muted, var(--text-secondary));
+  min-width: 0;
 }
 
 .context-handoff-divider--failed .context-handoff-pill {
@@ -45663,6 +45648,7 @@ button.markdown-file-ref.run-log-user-prompt-file-ref.composer-reference-display
 
 .context-handoff-endpoint {
   display: inline-flex;
+  min-width: 0;
   align-items: center;
   gap: 4px;
   font-weight: 500;
@@ -45685,31 +45671,16 @@ button.markdown-file-ref.run-log-user-prompt-file-ref.composer-reference-display
   opacity: 0.85;
 }
 
-.context-handoff-badge {
-  font-size: 11px;
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: rgba(128, 128, 128, 0.14);
-  color: var(--codex-log-muted, var(--text-secondary));
-}
-
-.context-handoff-details {
-  max-width: 620px;
-  padding: 8px 12px;
-  border-radius: 8px;
-  border: 1px solid var(--codex-log-line-subtle, rgba(128, 128, 128, 0.2));
-  background: var(--surface-subtle, rgba(128, 128, 128, 0.06));
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--codex-log-muted, var(--text-secondary));
-  text-align: center;
-}
-
-.context-handoff-detail-note {
-  margin-top: 2px;
-  opacity: 0.78;
+.context-handoff-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .context-handoff-detail-error {
+  max-width: min(620px, 100%);
+  overflow-wrap: anywhere;
+  text-align: center;
+  font-size: 12px;
   color: var(--danger, #ef4444);
 }

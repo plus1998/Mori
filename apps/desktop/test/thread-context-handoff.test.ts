@@ -421,7 +421,7 @@ describe("ConversationStore multi-Harness switching & ThreadContextHandoffServic
         }),
       );
       expect(pendingHtml).toContain("上下文将由");
-      expect(pendingHtml).toContain("新账号接管");
+      expect(pendingHtml.replace(/<[^>]+>/g, "")).toContain("Personal Gmail的上下文将由Work Gmail接管");
 
       const service = new ThreadContextHandoffService({
         conversationStore: store,
@@ -454,8 +454,10 @@ describe("ConversationStore multi-Harness switching & ThreadContextHandoffServic
         }),
       );
       expect(liveHtml.match(/上下文已由/g)).toHaveLength(1);
-      expect(liveHtml).toContain("新账号接管");
+      expect(liveHtml.replace(/<[^>]+>/g, "")).toContain("Personal Gmail的上下文已由Work Gmail接管");
       expect(liveHtml).not.toContain("上下文将由");
+      expect(liveHtml).not.toContain('<button type="button" class="context-handoff-pill"');
+      expect(liveHtml).not.toContain("mori_context");
     } finally {
       db.close();
     }
@@ -602,6 +604,13 @@ describe("ConversationStore multi-Harness switching & ThreadContextHandoffServic
       const latestRecord = store.listContextHandoffs("thr_failed_agy").at(-1);
       expect(latestRecord?.deliveryStatus).toBe("failed");
       expect(latestRecord?.errorMessage).toContain("Simulated preflight failure");
+      const failedHtml = renderToStaticMarkup(
+        createElement(ActivityLogView, {
+          conversationV2: installConversationV2Bootstrap(v2.bootstrap("thr_failed_agy")),
+        }),
+      );
+      expect(failedHtml).toContain("Simulated preflight failure");
+      expect(failedHtml).not.toContain("mori_context");
     } finally {
       db.close();
     }
