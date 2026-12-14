@@ -50,7 +50,10 @@ export function AccountWebEngineMenuItems({
   if (allowBuiltin && !sessionEngine && !loaded) {
     return (
       <button type="button" role="menuitem" className="codex-account-status-item" disabled={!loadError}
-        title={loadError} onClick={() => void refreshCloakBrowserState()}>
+        title={loadError} onClick={event => {
+          event.stopPropagation();
+          void refreshCloakBrowserState();
+        }}>
         {loadError ? (zh ? "浏览器读取失败，重试" : "Browser unavailable. Retry") : (zh ? "正在读取浏览器…" : "Loading browser…")}
       </button>
     );
@@ -84,12 +87,20 @@ export function AccountWebEngineMenuItems({
         </div>
         {error && <div className="account-web-engine-notice" role="alert">{error}</div>}
         <button type="button" role="menuitem" className="codex-account-status-item is-primary" disabled={busy}
-          onClick={() => setup ? onConfigureCloak(false) : void confirmSwitch(target)}>
+          onClick={event => {
+            if (setup) return onConfigureCloak(false);
+            event.stopPropagation();
+            void confirmSwitch(target);
+          }}>
           {setup ? (zh ? "配置 CloakBrowser" : "Set up CloakBrowser")
             : switching ? (zh ? "正在切换…" : "Switching…") : (zh ? `确认切换至${name}` : `Switch to ${name}`)}
         </button>
         <button type="button" role="menuitem" className="codex-account-status-item" disabled={busy}
-          onClick={() => { setTarget(undefined); setError(""); }}>
+          onClick={event => {
+            event.stopPropagation();
+            setTarget(undefined);
+            setError("");
+          }}>
           {zh ? "取消" : "Cancel"}
         </button>
       </>
@@ -121,7 +132,11 @@ export function AccountWebEngineMenuItems({
       </div>
       {allowBuiltin && (
         <button type="button" role="menuitem" className="codex-account-status-item" disabled={busy}
-          onClick={() => setTarget(other)}>
+          onClick={event => {
+            // Account panels dismiss the menu on bubbling menuitem clicks.
+            event.stopPropagation();
+            setTarget(other);
+          }}>
           <ArrowLeftRight size={14} />
           <span>{zh ? "修改浏览器" : "Change browser"}</span>
         </button>
