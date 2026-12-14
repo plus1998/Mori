@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import { execFile, execFileSync } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ResolvedModelRoute } from "@eco/model-router";
@@ -67,6 +66,7 @@ import {
   withCodexSkillConfig,
 } from "@eco/runtime";
 import { resolveUpstreamApiCompat } from "../shared/api-compat";
+import { resolveCodexSkillExtraRoots } from "./codex-skills-config";
 import type { SkillsEnabledSettings } from "../shared/composer-skills-settings";
 import type { CodexModelCatalogEntryView } from "../shared/models";
 import type { ThreadRunEventInput } from "../shared/thread-run-events";
@@ -2013,11 +2013,6 @@ async function ensureCodexRuntimeRestart(
   lastPreparedMcpFingerprint = "";
 }
 
-function resolveCodexUserSkillExtraRoots(): string[] {
-  const root = path.join(os.homedir(), ".codex", "skills");
-  return fs.existsSync(root) ? [root] : [];
-}
-
 function buildDenyAllMcpThreadConfig(
   servers: readonly CodexMcpServerForConfigSync[],
 ): CodexThreadConfigOverrides {
@@ -2089,7 +2084,7 @@ async function startSharedCodexRuntimeLifecycle(
   runtimeDeps.onStderr?.(
     `[eco-codex] app-server client instance=${clientIdentity.diagnosticInstanceId ?? "unknown"} generation=${clientIdentity.diagnosticGeneration ?? "unknown"}`,
   );
-  await ensureCodexSkillsExtraRoots(client, resolveCodexUserSkillExtraRoots());
+  await ensureCodexSkillsExtraRoots(client, resolveCodexSkillExtraRoots());
   return client;
 }
 

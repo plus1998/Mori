@@ -285,7 +285,7 @@ import {
   type BrowserSetVisibleRequest,
   type BrowserViewState,
   ECO_AGENT_BROWSER_MCP_SERVER,
-  MORI_CLAUDE_BROWSER_SKILL_NAME,
+  MORI_BROWSER_PLUGIN_SKILL_NAME,
   extractUrlFromBrowserOpenToolPayload,
   isBuiltinAgentBrowserSkillName,
   isEcoAgentBrowserOpenToolName,
@@ -527,7 +527,6 @@ import {
   type SdkSessionSkillsScope,
   type SkillCatalogInstallRequest,
   type SkillCatalogSearchRequest,
-  type SkillInfo,
   type SkillUninstallRequest,
 } from "../shared/skills";
 import {
@@ -892,8 +891,8 @@ import {
   shouldClearThreadPromptAfterUnstartedDiscard,
   toSpoolStageAttachments,
 } from "./discard-unstarted-composer-restore";
+import { resolveCodexThreadSkills } from "./codex-skills-config";
 import {
-  buildMoriAgentBrowserCodexSkillInfo,
   cleanupLegacyClaudeBrowserSkills,
   resolveClaudeBrowserPlugin,
   resolveMoriAgentBrowserSkillFile,
@@ -16740,13 +16739,15 @@ async function startCodexThreadRun(
       activeRunRuntimeState.setWorktreePlan(input.thread.id, worktreePlan);
     }
 
-    const codexSkills = await resolveCodexThreadSkills(input.thread.id, cwd);
     const threadRuntimeForIntegrations = ensureThreadRuntimeConfig(
       conversationStore.getThread(input.thread.id) ?? input.thread,
     ).runtimeConfig;
-    const sessionEcoBrowserEnabled =
-      browserSettingsStore.get().agentIntegrationEnabled &&
-      integrationEnabled(threadRuntimeForIntegrations?.integrationsEnabled, "browser");
+    const sessionEcoBrowserEnabled = codexBrowserEnabled(threadRuntimeForIntegrations);
+    const codexSkills = await resolveCodexThreadSkills({
+      workspacePath: cwd,
+      skillsEnabled: threadRuntimeForIntegrations?.skillsEnabled,
+      browserEnabled: sessionEcoBrowserEnabled,
+    });
     const sessionComputerUseEnabled =
       computerUseSettingsStore.get().agentIntegrationEnabled &&
       integrationEnabled(threadRuntimeForIntegrations?.integrationsEnabled, "computerUse");
@@ -16779,12 +16780,6 @@ async function startCodexThreadRun(
       ...(integratedWebSearchApiKey ? { integratedApiKey: integratedWebSearchApiKey } : {}),
     });
     const sessionIntegratedWebSearchEnabled = codexWebSearchPlan.backend === "integrated";
-    const ecoBrowserSkillFile = sessionEcoBrowserEnabled
-      ? resolveMoriAgentBrowserSkillFile()
-      : undefined;
-    if (sessionEcoBrowserEnabled && !ecoBrowserSkillFile) {
-      throw new Error("本会话已开启内置浏览器，但未找到打包的 mori-agent-browser skill 文件。");
-    }
     const outcome = await runThreadRequestOnce(
       input.thread.id,
       runAttemptPhaseFromThreadMode(mode === "plan" ? "planning" : mode === "ask" ? "ask" : "execution"),
@@ -16805,7 +16800,11 @@ async function startCodexThreadRun(
           resolveRuntimeConfig: () => resolveRuntimeConfigForThreadId(input.thread.id, input.roleRoutes),
           resolveAgentRegistry: () => resolveAgentRuntimeConfigForThreadId(input.thread.id),
           resolveSystemPromptAppend: () => {
-            let append = requireBrowserHost().getAgentPromptAppend(sessionEcoBrowserEnabled, input.thread.id);
+            let append = requireBrowserHost().getAgentPromptAppend(
+              sessionEcoBrowserEnabled,
+              input.thread.id,
+              MORI_BROWSER_PLUGIN_SKILL_NAME,
+            );
             if (sessionComputerUseEnabled) {
               append = appendBrowserPrompt(append, computerUseGateway.getAgentPromptAppend(true, imageMode));
             }
@@ -16986,21 +16985,10 @@ async function startCodexThreadRun(
             }
             return keys.filter((key) => !isBuiltinHubServerName(key) || key === codexHubName);
           },
-          resolveSkillConfig: () => {
-            const base = codexSkills.map(({ skill, enabled }) => ({
-              path: skill.skillFilePath,
-              enabled,
-            }));
-            if (!ecoBrowserSkillFile) {
-              return base;
-            }
-            const withoutDup = base.filter(
-              (entry) =>
-                !isBuiltinAgentBrowserSkillName(path.basename(path.dirname(entry.path))) &&
-                entry.path !== ecoBrowserSkillFile,
-            );
-            return [...withoutDup, { path: ecoBrowserSkillFile, enabled: true }];
-          },
+          resolveSkillConfig: () => codexSkills.map(({ skill, enabled }) => ({
+            path: skill.skillFilePath,
+            enabled,
+          })),
           skillDiscoveryCwd: cwd,
           onPrepared: async () => {
             if (input.rewindTarget) {
@@ -17263,39 +17251,9 @@ function resolveCodexThreadMcpServerKeys(threadId: string): string[] {
   });
 }
 
-async function resolveCodexThreadSkills(
-  threadId: string,
-  workspacePath: string,
-): Promise<Array<{ skill: SkillInfo; enabled: boolean }>> {
-  const thread = conversationStore.getThread(threadId);
-  const settings = thread ? ensureThreadRuntimeConfig(thread).runtimeConfig?.skillsEnabled : undefined;
-  const discovered = await listDiscoveredSkills(workspacePath);
-  const entries = [...discovered.userSkills, ...discovered.projectSkills]
-    .filter(
-      (skill) =>
-        (skill.layout === "agents" || skill.layout === "codex") &&
-        !/[/\\]\.codex[/\\]skills[/\\]\.system[/\\]/.test(skill.skillFilePath) &&
-        !isBuiltinAgentBrowserSkillName(skill.name),
-    )
-    .map((skill) => ({
-      skill,
-      enabled: settings?.[skill.settingsKey ?? skill.skillFilePath] ?? skill.source === "project",
-    }));
-  if (browserSettingsStore.get().agentIntegrationEnabled) {
-    const skillFile = resolveMoriAgentBrowserSkillFile();
-    if (skillFile) {
-      const thread = conversationStore.getThread(threadId);
-      const sessionEnabled = integrationEnabled(
-        thread ? ensureThreadRuntimeConfig(thread).runtimeConfig?.integrationsEnabled : undefined,
-        "browser",
-      );
-      entries.push({
-        skill: buildMoriAgentBrowserCodexSkillInfo(skillFile),
-        enabled: sessionEnabled,
-      });
-    }
-  }
-  return entries;
+function codexBrowserEnabled(runtime: ThreadRuntimeConfig | undefined): boolean {
+  return browserSettingsStore.get().agentIntegrationEnabled &&
+    integrationEnabled(runtime?.integrationsEnabled, "browser");
 }
 
 async function resolvePiSkillPathsForThread(threadId: string, workspacePath: string): Promise<string[]> {
@@ -17531,7 +17489,12 @@ async function buildCodexSessionOptions(threadId: string, prompt: string, worksp
   const thread = conversationStore.getThread(threadId);
   const workspacePath = workspacePathOverride ?? thread?.workspacePath ?? currentWorkspace?.path;
   if (!workspacePath) return {};
-  const resolved = await resolveCodexThreadSkills(threadId, workspacePath);
+  const runtime = thread ? ensureThreadRuntimeConfig(thread).runtimeConfig : undefined;
+  const resolved = await resolveCodexThreadSkills({
+    workspacePath,
+    skillsEnabled: runtime?.skillsEnabled,
+    browserEnabled: codexBrowserEnabled(runtime),
+  });
   const skillInputs = resolveExplicitCodexSkillInputs(
     prompt,
     resolved.filter((entry) => entry.enabled).map((entry) => entry.skill),
@@ -21131,7 +21094,7 @@ function buildDesktopSdkRunInput(
   }
   let globalUserRules = appendBrowserPrompt(
     personalizationSettingsStore.get().globalRules,
-    requireBrowserHost().getAgentPromptAppend(sessionEco, threadId, MORI_CLAUDE_BROWSER_SKILL_NAME),
+    requireBrowserHost().getAgentPromptAppend(sessionEco, threadId, MORI_BROWSER_PLUGIN_SKILL_NAME),
   );
   if (sessionComputerUse) {
     globalUserRules = appendBrowserPrompt(globalUserRules, computerUseGateway.getAgentPromptAppend(true));

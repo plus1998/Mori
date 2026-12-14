@@ -10,6 +10,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { CodexAppServerClient } from "../packages/runtime/src/codex-app-server-client.ts";
 import { forkCodexThread } from "../packages/runtime/src/codex-fork.ts";
+import { resolveCodexSkillExtraRoots, resolveCodexThreadSkills } from "../apps/desktop/src/main/codex-skills-config.ts";
+import { MORI_BROWSER_PLUGIN_SKILL_NAME } from "../apps/desktop/src/shared/browser.ts";
+import { ensureCodexSkillsExtraRoots } from "../packages/runtime/src/codex-skills-extra-roots.ts";
 import { listCodexSkills } from "../packages/runtime/src/codex-skills-list.ts";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -72,6 +75,7 @@ const codexHome = fs.mkdtempSync(path.join(os.tmpdir(), "eco-codex-rpc-"));
 const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "eco-codex-ws-"));
 const observed = { methods: new Set(), itemTypes: new Set(), serverRequests: [] };
 
+let lastSkillList;
 const stub = Bun.serve({
   hostname: "127.0.0.1",
   port: 0,
@@ -81,6 +85,10 @@ const stub = Bun.serve({
       return new Response("not found", { status: 404 });
     }
     const body = await request.json();
+    lastSkillList = body.input
+      .filter(item => item.role === "developer")
+      .flatMap(item => item.content)
+      .findLast(part => part.text?.includes("### Available skills"))?.text;
     return new Response(buildStream(body.model ?? "unknown"), {
       headers: { "content-type": "text/event-stream" },
     });
@@ -167,16 +175,22 @@ try {
     scopes: [...new Set(skills.flatMap((e) => e.skills.map((s) => s.scope)))],
   });
 
-  await client.request("skills/extraRoots/set", { extraRoots: [] }).then(
-    () => pass("skills/extraRoots/set", "ok"),
-    (e) => fail("skills/extraRoots/set", String(e)),
-  );
-
-  const started = await client.request("thread/start", {
-    cwd: workspace,
-    modelProvider: "stub",
-    config: { model: "gpt-5.1-codex-mini" },
-  });
+  // Check the instructions sent to the model. skills/list alone omits runtime extra roots.
+  await ensureCodexSkillsExtraRoots(client, resolveCodexSkillExtraRoots(workspace));
+  pass("skills/extraRoots/set", "ok");
+  const startThread = async (browserEnabled) => {
+    const entries = await resolveCodexThreadSkills({
+      workspacePath: workspace, homedir: workspace, skillsEnabled: undefined, browserEnabled,
+    });
+    const config = entries.map(({ skill, enabled }) => ({ path: skill.skillFilePath, enabled }));
+    return client.request("thread/start", {
+      cwd: workspace,
+      modelProvider: "stub",
+      config: { model: "gpt-5.1-codex-mini", skills: { config } },
+    });
+  };
+  const withBrowser = await startThread(true);
+  const started = await startThread(false);
   pass("thread/start", started.thread.id);
 
   // Codex 0.151+ may index zero-turn threads without a rollout (#42099).
@@ -194,16 +208,31 @@ try {
     }
   }
 
-  const turnDone = waitFor(client, "turn/completed", started.thread.id);
-  const turn = await client.request("turn/start", {
-    threadId: started.thread.id,
-    input: [{ type: "text", text: "Say hi only." }],
-    model: "gpt-5.1-codex-mini",
-    approvalPolicy: "never",
-    sandboxPolicy: { type: "readOnly" },
-  });
-  pass("turn/start", turn.turn?.id);
-  await turnDone;
+  async function checkBrowserSkill(threadId, expected) {
+    lastSkillList = undefined;
+    const turnDone = waitFor(client, "turn/completed", threadId);
+    const turn = await client.request("turn/start", {
+      threadId,
+      input: [{ type: "text", text: "Say hi only." }],
+      model: "gpt-5.1-codex-mini",
+      approvalPolicy: "never",
+      sandboxPolicy: { type: "readOnly" },
+    });
+    const { turn: completed } = await turnDone;
+    if (completed.status !== "completed" || !lastSkillList?.includes("- smoke:")) {
+      throw new Error("Missing control skill in model request for " + turn.turn.id);
+    }
+    const visible = lastSkillList.includes("- " + MORI_BROWSER_PLUGIN_SKILL_NAME + ":");
+    if (visible !== expected || (!expected && lastSkillList.includes("mori-agent-browser"))) {
+      throw new Error("Browser skill visibility mismatch for " + threadId);
+    }
+    return turn.turn.id;
+  }
+  await checkBrowserSkill(withBrowser.thread.id, true);
+  const turnId = await checkBrowserSkill(started.thread.id, false);
+  await checkBrowserSkill(withBrowser.thread.id, true);
+  pass("browser skill isolation", "enabled / disabled / enabled");
+  pass("turn/start", turnId);
   pass("turn/completed", "observed");
 
   const read = await client.request("thread/read", {
