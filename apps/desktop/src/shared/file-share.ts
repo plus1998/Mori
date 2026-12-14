@@ -1,3 +1,9 @@
+export function formatShareSize(bytes: number) {
+  const unit = Math.min(4, Math.floor(Math.log(Math.max(bytes, 1)) / Math.log(1024)));
+  const suffix = ["B", "KiB", "MiB", "GiB", "TiB"][unit];
+  return `${(bytes / 1024 ** unit).toFixed(unit ? 1 : 0)} ${suffix}`;
+}
+
 export function generateSharePassword(): string {
   // Accept six complete sets of 0000–9999 so every code is equally likely.
   const buffer = new Uint16Array(1);

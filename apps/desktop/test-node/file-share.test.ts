@@ -11,7 +11,7 @@ import {
   type ShareEvent,
 } from "../src/main/file-share-server";
 import { inspectSource } from "../src/main/file-share-source";
-import { uploadFile, probeDownload, revokeFile } from "../src/main/file-share-cloud";
+import { uploadFile, probeDownload, publishFile, revokeFile } from "../src/main/file-share-cloud";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { tmpdir } from "node:os";
@@ -100,6 +100,75 @@ test("file identity, access gate, independent revocation and expiration", async 
   assert(events.some((e) => e.id === "c" && e.kind === "expired"));
   await assert.rejects(fetch(direct));
 });
+test("Supabase checks the advertised file limit before prepare and explains a TUS 413 without guessing the limit", async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), "mori-limit-"));
+  const filePath = path.join(root, "setup.exe");
+  const file = await open(filePath, "w");
+  const size = Math.round(57.3 * 1024 ** 2);
+  await file.truncate(size);
+  await file.close();
+  const source = await inspectSource({ path: filePath });
+  const calls: string[] = [];
+  let limit = String(50 * 1024 ** 2);
+  let allowInit = false;
+  const server = createServer(async (req, res) => {
+    if (req.url === "/functions/v1/file-share/probe")
+      return res.writeHead(200, { "Content-Type": "text/html" }).end("mori-share-probe:object-size");
+    if (req.url === "/functions/v1/file-share") {
+      let body = "";
+      for await (const chunk of req) body += chunk;
+      calls.push(JSON.parse(body).action);
+      return res.end("{}");
+    }
+    assert(req.method);
+    calls.push(req.method);
+    if (req.method === "OPTIONS") return res.writeHead(204, limit ? { "Tus-Max-Size": limit } : {}).end();
+    if (req.method === "POST" && allowInit)
+      return res.writeHead(201, { location: "/storage/v1/upload/resumable/test" }).end();
+    req.resume();
+    res.writeHead(413).end("Maximum size exceeded");
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(async () => {
+    server.close();
+    await rm(root, { recursive: true });
+  });
+  const address = server.address();
+  assert(address && typeof address === "object");
+  const session = { project: `http://127.0.0.1:${address.port}`, user: "u", anon: "a", access: "b" };
+  const center = { fileShareSession: async () => session } as Parameters<typeof publishFile>[0];
+  const publish = (selected = source) =>
+    publishFile(
+      center,
+      { source: selected, channel: "supabase", host: "", password: "1234", seconds: 3600 },
+      "id",
+      "token",
+      new AbortController().signal,
+      () => {},
+    );
+  await assert.rejects(publish(), /57\.3 MiB.*上限.*50\.0 MiB/);
+  assert.deepEqual(calls.splice(0), ["OPTIONS"]);
+
+  limit = String(size - 1);
+  await assert.rejects(publish(), new RegExp(`${size} B.*上限 ${size - 1} B`));
+  assert.deepEqual(calls.splice(0), ["OPTIONS"]);
+
+  limit = "";
+  await assert.rejects(publish(), /57\.3 MiB.*上限。.*局域网.*Tailscale.*file-shares/);
+  assert.deepEqual(calls.splice(0), ["OPTIONS", "prepare", "POST", "revoke"]);
+
+  const small = path.join(root, "small.txt");
+  await writeFile(small, "abc");
+  await assert.rejects(publish(await inspectSource({ path: small })), /3 B.*单文件上限/);
+  assert.deepEqual(calls.splice(0), ["prepare", "POST", "revoke"]);
+
+  limit = String(size);
+  allowInit = true;
+  await assert.rejects(publish(), /6\.0 MiB.*分片.*413/);
+  assert.deepEqual(calls, ["OPTIONS", "prepare", "POST", "PATCH", "revoke"]);
+});
+
 test("TUS recovers accepted chunk after lost acknowledgement", async (t) => {
   const root = await mkdtemp(path.join(tmpdir(), "mori-tus-"));
   const file = await open(path.join(root, "data"), "w+");

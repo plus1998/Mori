@@ -22,7 +22,14 @@ import { QRCodeSVG } from "qrcode.react";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
-import { generateSharePassword, type ShareItem, type ShareNetworks, type ShareChannel, type ShareSource } from "../shared/file-share";
+import {
+  formatShareSize,
+  generateSharePassword,
+  type ShareItem,
+  type ShareNetworks,
+  type ShareChannel,
+  type ShareSource,
+} from "../shared/file-share";
 import { formatIpcInvokeError } from "./AppMessage";
 import { copyTextToClipboard } from "./clipboard";
 import { Switch } from "./components/Switch";
@@ -100,10 +107,6 @@ export function ShareAction({
       {menu || review ? label : null}
     </button>
   );
-}
-function size(bytes: number) {
-  const unit = Math.min(4, Math.floor(Math.log(Math.max(bytes, 1)) / Math.log(1024)));
-  return (bytes / 1024 ** unit).toFixed(unit ? 1 : 0) + " " + ["B", "KiB", "MiB", "GiB", "TiB"][unit];
 }
 function Panel({ target, close }: { target: Target; close: () => void }) {
   const { t, i18n } = useTranslation();
@@ -267,7 +270,7 @@ function Panel({ target, close }: { target: Target; close: () => void }) {
             {file.name.slice(split)}
           </strong>
           <small>
-            {size(file.size)}
+            {formatShareSize(file.size)}
             <span>·</span>
             {"path" in file ? (
               <bdi title={file.path} dir="auto">
@@ -292,7 +295,7 @@ function Panel({ target, close }: { target: Target; close: () => void }) {
       <div className="share-progress">
         <small>
           {item.state === "uploading" ? tr("正在上传", "Uploading") : tr("已传输", "Transferred")}{" "}
-          {size(item.bytes ?? 0)} / {size(item.size)}
+          {formatShareSize(item.bytes ?? 0)} / {formatShareSize(item.size)}
         </small>
         <progress value={item.bytes ?? 0} max={item.size || 1} />
       </div>
@@ -317,12 +320,18 @@ function Panel({ target, close }: { target: Target; close: () => void }) {
     >
       <header>
         {(source || focused) && (
-          <button className="share-icon" onClick={back} disabled={busy} aria-label={tr("返回", "Back")}>
+          <button
+            type="button"
+            className="share-icon"
+            onClick={back}
+            disabled={busy}
+            aria-label={tr("返回", "Back")}
+          >
             <ArrowLeft size={17} />
           </button>
         )}
         <h2>{title}</h2>
-        <button className="share-icon" onClick={close} aria-label={t("common.close")}>
+        <button type="button" className="share-icon" onClick={close} aria-label={t("common.close")}>
           <X size={17} />
         </button>
       </header>
@@ -367,6 +376,7 @@ function Panel({ target, close }: { target: Target; close: () => void }) {
                     type="button"
                     aria-pressed={channel === c}
                     onClick={() => {
+                      if (c !== channel) fail("");
                       setChannel(c);
                       setHost("");
                       if (c === "supabase" && channel !== c && !password) togglePassword(true);
@@ -508,7 +518,9 @@ function Panel({ target, close }: { target: Target; close: () => void }) {
                 type="button"
                 className="share-stop"
                 onClick={() =>
-                  void api.fileShare({ action: "stop", id: upload.id }).catch((e) => fail(formatIpcInvokeError(e)))
+                  void api
+                    .fileShare({ action: "stop", id: upload.id })
+                    .catch((e) => fail(formatIpcInvokeError(e)))
                 }
               >
                 {tr("取消上传", "Cancel upload")}
@@ -535,6 +547,7 @@ function Panel({ target, close }: { target: Target; close: () => void }) {
                   <small title={new Date(detail.expires).toLocaleString()}>{remaining(detail)}</small>
                   {password && (
                     <button
+                      type="button"
                       className="share-code"
                       onClick={() => copy(password, "password")}
                       title={tr("复制密码", "Copy password")}
@@ -555,7 +568,7 @@ function Panel({ target, close }: { target: Target; close: () => void }) {
                   value={detail.url}
                   onFocus={(e) => e.target.select()}
                 />
-                <button className="share-copy" onClick={() => copy(detail.url, "link")}>
+                <button type="button" className="share-copy" onClick={() => copy(detail.url, "link")}>
                   {copied === "link" ? <Check size={14} /> : <Copy size={14} />}
                   {copied === "link" ? tr("已复制", "Copied") : tr("复制链接", "Copy link")}
                 </button>
@@ -568,13 +581,14 @@ function Panel({ target, close }: { target: Target; close: () => void }) {
           {detail.detail && <p className="share-note">{detail.detail}</p>}
           {live(detail) && (
             <footer>
-              <button className="share-stop" disabled={busy} onClick={() => stop(detail)}>
+              <button type="button" className="share-stop" disabled={busy} onClick={() => stop(detail)}>
                 {detail.state === "uploading"
                   ? tr("取消上传", "Cancel upload")
                   : tr("停止分享", "Stop sharing")}
               </button>
               {detail.state === "active" && (
                 <button
+                  type="button"
                   className="share-primary"
                   onClick={() =>
                     copy(
@@ -603,6 +617,7 @@ function Panel({ target, close }: { target: Target; close: () => void }) {
       ) : (
         <section>
           <button
+            type="button"
             disabled={busy}
             className="share-drop"
             data-dragging={dragging}
@@ -641,18 +656,18 @@ function Panel({ target, close }: { target: Target; close: () => void }) {
             </small>
           </button>
           <div className="share-tabs">
-            <button aria-pressed={!history} onClick={() => setHistory(false)}>
+            <button type="button" aria-pressed={!history} onClick={() => setHistory(false)}>
               {tr("分享中", "Active")}
               <span>{items.filter(live).length}</span>
             </button>
-            <button aria-pressed={history} onClick={() => setHistory(true)}>
+            <button type="button" aria-pressed={history} onClick={() => setHistory(true)}>
               {tr("历史记录", "History")}
             </button>
           </div>
           {visible.length ? (
             <div className="share-list">
               {visible.map((item) => (
-                <button key={item.id} className="share-item" onClick={() => focus(item.id)}>
+                <button type="button" key={item.id} className="share-item" onClick={() => focus(item.id)}>
                   {fileInfo(item)}
                   <small className={item.state === "active" ? "share-live" : undefined}>
                     {item.state === "active" ? remaining(item) : states[item.state]}
@@ -708,7 +723,7 @@ export function ThreadShares({ threadId }: { threadId: string }) {
   return rows.length ? (
     <div className="thread-shares">
       {rows.map((item) => (
-        <button key={item.id} onClick={() => showShares({ id: item.id })}>
+        <button type="button" key={item.id} onClick={() => showShares({ id: item.id })}>
           <QRCodeSVG value={item.url} size={52} marginSize={3} />
           <span>
             {t("fileShare.title")} · {item.name}

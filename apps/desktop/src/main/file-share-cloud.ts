@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { FileHandle } from "node:fs/promises";
-import type { ShareInput } from "../shared/file-share";
+import { formatShareSize, type ShareInput } from "../shared/file-share";
 import type { SupabaseCenterDesktopClient } from "./supabase-center-client";
 import { openSource, identity } from "./file-share-source";
 
@@ -24,6 +24,42 @@ async function command(session: Session, body: object, signal?: AbortSignal) {
   return await res.json();
 }
 const chunkSize = 6 * 1024 * 1024;
+const tusEndpoint = (session: Session) => `${session.project}/storage/v1/upload/resumable`;
+
+function tusLimit(response: Response) {
+  const raw = response.headers.get("Tus-Max-Size");
+  if (!raw || !/^\d+$/.test(raw)) return;
+  const limit = Number(raw);
+  return Number.isSafeInteger(limit) ? limit : undefined;
+}
+
+function sizeError(size: number, limit?: number) {
+  const known = limit !== undefined && size > limit;
+  const exact = known && formatShareSize(size) === formatShareSize(limit);
+  const display = (bytes: number) => (exact ? `${bytes} B` : formatShareSize(bytes));
+  return Error(
+    `文件大小为 ${display(size)}，超过 Supabase 单文件上限${known ? ` ${display(limit)}` : ""}。` +
+      "可改用局域网或 Tailscale，或检查 Storage 全局和 file-shares 存储桶的大小限制。",
+  );
+}
+
+async function checkUploadLimit(session: Session, size: number, signal: AbortSignal) {
+  if (size <= chunkSize) return;
+  const response = await fetch(tusEndpoint(session), {
+    method: "OPTIONS",
+    headers: headers(session),
+    redirect: "error",
+    signal,
+  });
+  await response.body?.cancel();
+  // OPTIONS is optional. Only an advertised limit can rule out the upload before POST.
+  if (!response.ok) return;
+  const limit = tusLimit(response);
+  if (limit !== undefined && size > limit) throw sizeError(size, limit);
+}
+
+class ChunkTooLargeError extends Error {}
+
 export async function uploadFile(
   session: Session,
   file: FileHandle,
@@ -32,20 +68,23 @@ export async function uploadFile(
   signal: AbortSignal,
   progress: (bytes: number) => void,
 ) {
-  const base = session.project + "/storage/v1";
   const auth = headers(session);
   const type = "application/octet-stream";
   if (size <= chunkSize) {
     const data = new Uint8Array(size);
     const { bytesRead } = await file.read(data, 0, size, 0);
     if (bytesRead !== size) throw Error("文件大小已改变");
-    const res = await fetch(base + "/object/file-shares/" + key, {
+    const res = await fetch(`${session.project}/storage/v1/object/file-shares/${key}`, {
       method: "POST",
       headers: { ...auth, "Content-Type": type },
       body: data,
       signal,
       redirect: "error",
     });
+    if (res.status === 413) {
+      await res.body?.cancel();
+      throw sizeError(size);
+    }
     if (!res.ok) throw Error("Storage 上传失败 " + res.status + " " + (await res.text()).slice(0, 240));
     progress(size);
     return;
@@ -54,13 +93,17 @@ export async function uploadFile(
   const metadata = Object.entries({ bucketName: "file-shares", objectName: key, contentType: type })
     .map(([k, v]) => k + " " + Buffer.from(v).toString("base64"))
     .join(",");
-  const url = base + "/upload/resumable";
+  const url = tusEndpoint(session);
   const init = await fetch(url, {
     method: "POST",
     headers: { ...tus, "Upload-Length": String(size), "Upload-Metadata": metadata },
     redirect: "error",
     signal,
   });
+  if (init.status === 413) {
+    await init.body?.cancel();
+    throw sizeError(size, tusLimit(init));
+  }
   const location = init.headers.get("location");
   if (!init.ok || !location)
     throw Error("TUS 初始化失败 " + init.status + " " + (await init.text()).slice(0, 240));
@@ -86,12 +129,18 @@ export async function uploadFile(
         signal,
         redirect: "error",
       });
+      if (res.status === 413) {
+        await res.body?.cancel();
+        throw new ChunkTooLargeError(
+          `Supabase 拒绝了 ${formatShareSize(bytesRead)} 的上传分片（413）。请检查 Storage 和反向代理的上传限制。`,
+        );
+      }
       if (!res.ok || Number(res.headers.get("upload-offset")) !== offset + bytesRead)
         throw Error("TUS 分片写入失败 " + res.status);
       offset += bytesRead;
       retries = 0;
     } catch (error) {
-      if (++retries > 3 || signal.aborted) throw error;
+      if (error instanceof ChunkTooLargeError || ++retries > 3 || signal.aborted) throw error;
       await new Promise((resolve) => setTimeout(resolve, retries * 1000));
       const head = await fetch(target, { method: "HEAD", headers: tus, signal, redirect: "error" });
       const received = Number(head.headers.get("upload-offset"));
@@ -159,6 +208,7 @@ export async function publishFile(
   const key = session.user + "/" + id;
   let prepared = false;
   try {
+    await checkUploadLimit(session, source.size, signal);
     await command(session, { action: "prepare", id, name: source.name, size: source.size, digest }, signal);
     prepared = true;
     await uploadFile(session, file, source.size, key, signal, progress);
