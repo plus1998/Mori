@@ -23,6 +23,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { generateSharePassword, type ShareItem, type ShareNetworks, type ShareChannel, type ShareSource } from "../shared/file-share";
+import { formatIpcInvokeError } from "./AppMessage";
 import { copyTextToClipboard } from "./clipboard";
 import { Switch } from "./components/Switch";
 import { MaterialFileIcon } from "./MaterialFileIcon";
@@ -155,7 +156,7 @@ function Panel({ target, close }: { target: Target; close: () => void }) {
       await fn();
       await refresh();
     } catch (e) {
-      fail(String(e));
+      fail(formatIpcInvokeError(e));
     } finally {
       wait(false);
     }
@@ -177,7 +178,7 @@ function Panel({ target, close }: { target: Target; close: () => void }) {
           }),
         );
     });
-    const timer = setInterval(() => void refresh().catch((e) => fail(String(e))), 1000);
+    const timer = setInterval(() => void refresh().catch((e) => fail(formatIpcInvokeError(e))), 1000);
     return () => {
       clearInterval(timer);
       window.clearTimeout(clearCopy.current);
@@ -189,7 +190,7 @@ function Panel({ target, close }: { target: Target; close: () => void }) {
       void api
         .fileShare({ action: "networks" })
         .then(setNet)
-        .catch((e) => fail(String(e)));
+        .catch((e) => fail(formatIpcInvokeError(e)));
   }, [source]);
   useEffect(() => {
     if (!focused) return;
@@ -199,7 +200,7 @@ function Panel({ target, close }: { target: Target; close: () => void }) {
       .then((secret) => {
         if (valid) setPassword(secret);
       })
-      .catch((e) => fail(String(e)));
+      .catch((e) => fail(formatIpcInvokeError(e)));
     return () => {
       valid = false;
     };
@@ -507,7 +508,7 @@ function Panel({ target, close }: { target: Target; close: () => void }) {
                 type="button"
                 className="share-stop"
                 onClick={() =>
-                  void api.fileShare({ action: "stop", id: upload.id }).catch((e) => fail(String(e)))
+                  void api.fileShare({ action: "stop", id: upload.id }).catch((e) => fail(formatIpcInvokeError(e)))
                 }
               >
                 {tr("取消上传", "Cancel upload")}

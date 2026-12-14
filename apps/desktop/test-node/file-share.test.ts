@@ -142,7 +142,7 @@ test("Supabase probes the public response and refuses a missing password challen
     if (req.url === "/probe")
       return res
         .writeHead(200, { "Content-Type": mode === "html" ? "text/html" : "text/plain" })
-        .end("mori-share-probe");
+        .end(mode === "legacy" ? "mori-share-probe" : "mori-share-probe:object-size");
     if (mode === "blocked") return res.writeHead(403).end();
     if (req.headers.authorization === "Basic " + Buffer.from("Mori:probe").toString("base64"))
       return res.end("mori-share-ok");
@@ -158,6 +158,8 @@ test("Supabase probes the public response and refuses a missing password challen
   const base = "http://127.0.0.1:" + address.port;
   const probe = () => probeDownload(base, true, new AbortController().signal);
   assert.equal(await probe(), "?page=1");
+  mode = "legacy";
+  await assert.rejects(probe(), /1\.3\.1/);
   mode = "basic";
   assert.equal(await probe(), "");
   mode = "blocked";

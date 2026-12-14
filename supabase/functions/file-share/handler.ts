@@ -52,6 +52,39 @@ export async function cleanup(admin: AdminClient) {
   for (const row of data ?? []) await remove(admin, row.owner_id, row.id);
   return json({ removed: data?.length });
 }
+export async function uploadedSize(
+  admin: AdminClient,
+  path: string,
+): Promise<number> {
+  const { data, error } = await admin.storage.from(bucket).info(path);
+  if (error) {
+    const status = "statusCode" in error ? Number(error.statusCode) : undefined;
+    if (status === 404) {
+      throw new HttpError(
+        409,
+        "Storage 中未找到上传的文件，请重新上传。",
+        "upload_missing",
+      );
+    }
+    throw new HttpError(
+      502,
+      "Storage 文件信息读取失败：" + error.message,
+      "upload_info_failed",
+    );
+  }
+  // Storage returns the verified byte count on the object itself. The optional
+  // metadata field is supplied by the uploader and must not authorize publishing.
+  const size = data?.size;
+  if (typeof size !== "number" || !Number.isSafeInteger(size) || size < 0) {
+    throw new HttpError(
+      502,
+      "Storage 未返回有效的文件大小，无法校验上传结果。",
+      "upload_size_invalid",
+    );
+  }
+  return size;
+}
+
 async function manage(req: Request, admin: AdminClient) {
   const user = await requireUser(req);
   const body = await req.json();
@@ -95,10 +128,7 @@ async function manage(req: Request, admin: AdminClient) {
     typeof password !== "string" || password.length > 128 ||
     ![600, 3600, 86400, 604800].includes(seconds)
   ) throw new HttpError(400, "Invalid options");
-  const object = await admin.storage.from(bucket).info(user.id + "/" + id);
-  if (object.error || !object.data?.metadata) {
-    throw new HttpError(409, "Upload not complete");
-  }
+  const size = await uploadedSize(admin, user.id + "/" + id);
   const schedule = await admin.rpc("schedule_file_share_cleanup", {
     api_base: Deno.env.get("SUPABASE_URL"),
   });
@@ -111,12 +141,16 @@ async function manage(req: Request, admin: AdminClient) {
     expires_at: new Date(expires).toISOString(),
     password_hash,
   })
-    .eq("id", id).eq("owner_id", user.id).eq("size", object.data.metadata.size)
+    .eq("id", id).eq("owner_id", user.id).eq("size", size)
     .is("revoked_at", null).is("published_at", null).gt("expires_at", now)
     .select("id");
   check(error);
   if (!data?.length) {
-    throw new HttpError(409, "Pending upload missing or file size mismatch");
+    throw new HttpError(
+      409,
+      "待发布记录已失效，或 Storage 文件大小与原文件不一致。",
+      "upload_conflict",
+    );
   }
   return json({ expires, scheduled: schedule.data === true });
 }
@@ -249,7 +283,7 @@ export async function handleShare(req: Request) {
     const path = new URL(req.url).pathname;
     const token = path.match(/\/file-share\/s\/([\w-]{32})$/)?.[1];
     if (req.method === "GET" && path.endsWith("/file-share/probe")) {
-      return landing("mori-share-probe");
+      return landing("mori-share-probe:object-size");
     }
     if (req.method === "GET" && path.endsWith("/file-share/challenge")) {
       return readBasic(req) === "probe"

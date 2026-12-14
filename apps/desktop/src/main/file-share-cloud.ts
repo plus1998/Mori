@@ -124,8 +124,11 @@ export async function revokeFile(
 export async function probeDownload(base: string, protectedFile: boolean, signal: AbortSignal) {
   const options = { signal, redirect: "error" as const };
   const probe = await fetch(base + "/probe", options);
-  if (!probe.ok || !(await probe.text()).includes("mori-share-probe"))
+  const marker = await probe.text();
+  if (!probe.ok || !marker.includes("mori-share-probe"))
     throw Error("未部署可用的 file-share 下载服务，请更新 Supabase 后端");
+  if (!marker.includes("mori-share-probe:object-size"))
+    throw Error("当前文件分享服务无法正确校验上传大小。请将 Supabase 后端更新到 1.3.1 或更高版本后再上传。");
   if (probe.headers.get("content-type")?.toLowerCase().startsWith("text/html")) return "?page=1";
   if (protectedFile) {
     const challenge = await fetch(base + "/challenge", options);
