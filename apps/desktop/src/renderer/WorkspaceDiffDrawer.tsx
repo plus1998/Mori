@@ -1,3 +1,4 @@
+import { ShareAction } from "./FileSharePanel";
 import { CodeXml, Diff, Eye, FolderOpen, X } from "lucide-react";
 import { Component, lazy, type ReactNode, Suspense, useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
@@ -5,7 +6,7 @@ import { useTranslation } from "react-i18next";
 import type { WorkspaceDiffResult, WorkspaceFileDiffResult } from "../shared/ipc";
 import { i18n } from "./i18n";
 import { clearVitePreloadRecovery } from "./vite-preload-recovery";
-import { WorkspaceDiffFileTree } from "./WorkspaceDiffFileTree";
+import { absoluteWorkspaceFilePath, WorkspaceDiffFileTree } from "./WorkspaceDiffFileTree";
 import {
   resolveWorkspaceDiffSelection,
   summarizeWorkspaceDiffFolder,
@@ -428,6 +429,9 @@ export function WorkspaceDiffPanel({
               />
             </div>
             <div className="workspace-diff-drawer-preview">
+              {activeFile && diff?.workspacePath && <div className="workspace-diff-drawer-mode-bar">
+                <ShareAction review root={diff.workspacePath} path={absoluteWorkspaceFilePath(diff.workspacePath,activeFile.path)} disabled={activeFile.status==="deleted"}/>
+              </div>}
               {files.length === 0 ? (
                 <div className="workspace-diff-empty-state" role="status">
                   <Diff

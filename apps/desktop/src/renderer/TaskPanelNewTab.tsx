@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { resolveBrowserNavigateTarget } from "../shared/browser";
 import { BrowserAddressInput } from "./BrowserAddressInput";
 import type { TaskPanelHomeTool } from "./task-panel-tabs";
+import { FileShareToolButton } from "./FileSharePanel";
 import "./subagent-task-drawer-home.css";
 
 /** A local start page. It has no browser guest until an address is submitted. */
@@ -64,6 +65,7 @@ export function TaskPanelNewTab({
             <FolderOpen size={17} aria-hidden />
             <span>{t("task.files")}</span>
           </button>
+          <FileShareToolButton disabled={opening} />
           <button type="button" disabled={opening} onClick={() => onOpenTool(tabId, "sshBookmarks")}>
             <KeyRound size={17} aria-hidden />
             <span>{t("app.sshBookmarks.title")}</span>

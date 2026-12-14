@@ -2693,7 +2693,7 @@ export function MoriAssistantPanel({
     <div className="activity-feed">
       <div className="activity-messages-shell">
         <div className="activity-messages mori-messages" ref={setFeedRef} tabIndex={0}>
-          <div className="activity-feed-content">
+          <div className="activity-feed-content" data-markdown-workspace={workspacePath}>
             {!snapshot && !error ? <p role="status">{t("moriUi.moriAssistant.loading")}</p> : null}
             {snapshot && !snapshot.settings.enabled && !hasFeedContent ? (
               <div className="mori-empty">

@@ -159,7 +159,12 @@ function MarkdownContentProseMirror({
   );
 
   return (
-    <div className={className} hidden={hidden}>
+    <div
+      className={className}
+      hidden={hidden}
+      data-markdown-workspace={localImageContext?.workspacePath}
+      data-markdown-file={localImageContext?.filePath}
+    >
       <ProseMirrorHost
         key={`md-images:${imageEpoch}`}
         className="pm-feed-markdown"

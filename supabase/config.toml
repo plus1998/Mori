@@ -65,3 +65,7 @@ verify_jwt = true
 
 [functions.mobile-live-activity-token]
 verify_jwt = false
+
+# Anonymous download, authenticated management inside the handler.
+[functions.file-share]
+verify_jwt = false

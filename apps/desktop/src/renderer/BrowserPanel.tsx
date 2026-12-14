@@ -41,6 +41,7 @@ import { BrowserAddressInput, browserAddressDisplayValue } from "./BrowserAddres
 import { showBrowserScreenshot } from "./browser-screenshot-events";
 import { BrowserToolbarMenu, type BrowserToolbarMenuItem } from "./BrowserToolbarMenu";
 
+import { FileShareToolButton } from "./FileSharePanel";
 import "./browser-window.css";
 import "./subagent-task-drawer-home.css";
 
@@ -447,6 +448,7 @@ export function BrowserPanel({ active, visible = active, browserId, onOpenTool, 
               <FolderOpen size={17} aria-hidden />
               <span>{t("task.files")}</span>
             </button>
+            <FileShareToolButton />
             <button type="button" onClick={() => onOpenTool(browserId, "sshBookmarks")}>
               <KeyRound size={17} aria-hidden />
               <span>{t("app.sshBookmarks.title")}</span>

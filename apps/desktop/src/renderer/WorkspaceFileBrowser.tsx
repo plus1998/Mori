@@ -1,3 +1,4 @@
+import { ShareAction } from "./FileSharePanel";
 import {
   ChevronRight,
   ExternalLink,
@@ -439,6 +440,7 @@ export function WorkspaceFileBrowser({ workspacePath, threadId, target }: Worksp
           aria-label={t("workspace.diff.fileMenuLabel")}
           style={menuBox ?? { position: "fixed", visibility: "hidden" }}
           onContextMenu={(event) => event.preventDefault()}>
+          {!contextMenu.isFolder && <ShareAction menu path={contextMenu.path} root={workspacePath} done={()=>setContextMenu(undefined)}/>}
           <button type="button" role="menuitem" className="workspace-diff-context-menu-item" onClick={() => {
             const path = contextMenu.path;
             setContextMenu(undefined);

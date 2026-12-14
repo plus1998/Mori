@@ -30,6 +30,10 @@ function tool(
   };
 }
 export const contextReferenceTools = [
+  tool("file_share", "Share a single saved workspace file only on explicit user request. create requires path and channel. Desktop asks for confirmation and displays a QR code with a random password. list and stop only access this thread's shares. Never returns passwords or bearer links.", {
+    action:{type:"string",enum:["create","list","stop"]}, path:string, channel:{type:"string",enum:["lan","tailscale","supabase"]},
+    seconds:{type:"integer",enum:[600,3600,86400,604800]}, id:string, host:string,
+  }, ["action"],false),
   tool("multi_agents_start", "Start collaboration in Agent mode using the exact saved configuration explicitly @Multi-Agents-referenced by the user. Pass configId and requestId from the reference. No approved plan is required. Returns the fixed roster and dispatch/acceptance instructions. Repeated calls for the same request are idempotent; unavailable configurations or native members fail explicitly.", { configId: string, requestId: string }, ["configId", "requestId"], false),
   tool("multi_agents_status", "Read the current Multi-Agents run, or the specified runId, including its members, tasks, results and worktree integration status. Main conversation only.", { runId: string }, []),
   tool("multi_agents_stop", "Main conversation only: stop the specified independent-session Multi-Agents run without interrupting this conversation. Use the runId from start or status. Discards queued tasks and requests cancellation of active members. Returns stopping until cancellation is confirmed; check status or retry the same stop if it reports a failure. Preserves worktrees and results. Native subagents use the Harness controls.", { runId: string }, ["runId"], false),
@@ -263,6 +267,7 @@ export class ContextReferenceMcpGateway {
   private readonly secret = createBrowserMcpControlSecret();
   private server: http.Server | undefined;
   private starting: Promise<void> | undefined;
+  fileShare?: (threadId:string,args:Record<string,unknown>,signal?:AbortSignal)=>Promise<unknown>;
   private operatorBridge: OperatorContextBridgeHandler | undefined;
   constructor(private readonly service: ComposerReferenceService, private readonly multiAgents?: MultiAgentsService) {}
   setOperatorBridge(handler: OperatorContextBridgeHandler | undefined): void {
@@ -314,6 +319,11 @@ export class ContextReferenceMcpGateway {
               const fields = definition.inputSchema!.properties as Record<string, unknown>;
               if (Object.keys(args).some((key) => !Object.hasOwn(fields, key)))
                 throw new Error("工具参数包含不允许的字段。");
+              if (name==="file_share") {
+                if (!this.fileShare) throw Error("文件分享尚未初始化");
+                const result=await this.fileShare(threadId,args,signal);
+                return {content:[{type:"text",text:JSON.stringify(result)}]};
+              }
               if (name.startsWith("multi_agents_")) {
                 if (!this.multiAgents) throw new Error("Multi-Agents 尚未初始化。");
                 const result = await this.multiAgents.tool(threadId, name, args);

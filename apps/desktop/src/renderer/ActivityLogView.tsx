@@ -231,6 +231,8 @@ import {
 import { i18n } from "./i18n";
 import { ICON_SIZE, ICON_STROKE } from "./icon-metrics";
 import { ImageLightbox } from "./image-lightbox";
+import { showShares } from "./FileSharePanel";
+import { Share2 as FileShareIcon } from "lucide-react";
 import { MediaArtifactPreview } from "./MediaArtifactPreview";
 import { PromptImageContext, PromptImageLightbox } from "./prompt-image-lightbox";
 import { createImageObjectUrlFromBase64, revokeImageObjectUrl } from "./image-object-url";
@@ -7915,6 +7917,10 @@ export function ImageDisplayBlock({
             onClick={() => setDetailsOpen((value) => !value)}
           />
           {/* 折叠层只负责展开/折叠；打开工作面板需要显式点击这个按钮。 */}
+          {loadState.status === "ready" && <button type="button" className="run-log-image-view-icon-button"
+            title={i18n.t("share.file")} aria-label={i18n.t("share.file")} onClick={()=>showShares({path:loadState.path})}>
+            <FileShareIcon size={14} aria-hidden/>
+          </button>}
           {onOpenImageDisplayArtifact ? (
             <button
               type="button"

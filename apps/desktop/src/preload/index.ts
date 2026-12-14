@@ -1670,6 +1670,14 @@ const api = {
   listHtmlHostArtifacts(threadId: string): Promise<import("../shared/html-host").HtmlHostArtifact[]> {
     return ipcRenderer.invoke(IPC_CHANNELS.htmlHostArtifactsList, { threadId });
   },
+  onFileShareChanged(callback:(id?:string)=>void) {
+    const listener=(_:Electron.IpcRendererEvent,id?:string)=>callback(id);
+    ipcRenderer.on(IPC_CHANNELS.fileShareChanged,listener);
+    return ()=>{ipcRenderer.off(IPC_CHANNELS.fileShareChanged,listener);};
+  },
+  fileShare<T extends import("../shared/file-share").FileShareRequest>(request:T): Promise<import("../shared/file-share").FileShareResponse<T>> {
+    return ipcRenderer.invoke(IPC_CHANNELS.fileShare,request);
+  },
   shareConversation(threadId: string): Promise<import("../shared/conversation-share").ConversationShareResult> {
     return ipcRenderer.invoke(IPC_CHANNELS.conversationShare, { threadId });
   },

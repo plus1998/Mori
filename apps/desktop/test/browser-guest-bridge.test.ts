@@ -88,7 +88,7 @@ test("browser guest load failures are shown above the guest with a retry action"
   expect(subagentTaskDrawerSource).toContain("browser.newTab");
   expect(subagentTaskDrawerSource).toContain("onClick={onNewBrowserTab}");
   expect(subagentTaskDrawerSource).not.toContain("task-panel-home-title");
-  expect(appSource).toContain("onNewBrowserTab={openBrowserTaskPanel}");
+  expect(appSource).toContain("!fileOnlyPanel && { onNewBrowserTab: openBrowserTaskPanel }");
   expect(appSource).toContain("openBrowserTaskPanel();");
   expect(stylesSource).toContain(".browser-page-status");
 });
@@ -196,5 +196,6 @@ test("standalone browser windows omit project tool home and tool home owns its s
   expect(browserPanelSource).toContain('import "./subagent-task-drawer-home.css";');
   expect(taskPanelNewTabSource).toContain('import "./subagent-task-drawer-home.css";');
   expect(browserPanelSource).toContain("showToolHome && !standalone && !hideProjectTools && !isMoriBrowser");
+  expect(browserPanelSource).toContain("<FileShareToolButton />");
   expect(browserWindowSource).toMatch(/<BrowserPanel\b[^>]*\bstandalone\b[^>]*\bhideProjectTools\b/);
 });

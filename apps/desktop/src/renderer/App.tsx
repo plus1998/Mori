@@ -1,3 +1,4 @@
+import { FileShareHost, ThreadShares, showShares } from "./FileSharePanel";
 import { ConversationWorkspaceLayout } from "./ConversationWorkspaceLayout";
 import type { ConversationFeedWindowRequest } from "../shared/conversation-feed-window";
 import { boundConversationFeedState } from "./conversation-v2-feed-window-state";
@@ -15122,6 +15123,7 @@ function App() {
     "open-folder": openWorkspace,
     "open-scheduling": () => setSchedulingOpen(true),
     "open-todos": openProjectTodos,
+    "open-file-shares": () => showShares(),
     "open-image-library": () => setImageLibraryOpen(true),
     "open-codex-quota-pool": () => setCodexQuotaPoolOpen(true),
   };
@@ -16010,6 +16012,7 @@ function App() {
                   </div>
                 ) : (
                   <div className="codex-feed-stack">
+                    {activeThread && <ThreadShares key={activeThread.id} threadId={activeThread.id}/>}
                     {activeThread ? <PlanExecutionLinks threadId={activeThread.id} excludePlanId={showPlanApproval ? pendingPlan?.referenceId : undefined} onNavigate={threadId => void navigatePlanConversation(threadId)} /> : null}
                     <div
                       className={["activity-feed", !activityFeedBootReady ? "is-booting" : ""]
@@ -16036,7 +16039,11 @@ function App() {
                           tabIndex={0}
                           aria-busy={!activityFeedBootReady || feedWindowLoading}
                         >
-                          <div ref={activityFeedContentRef} className="activity-feed-content">
+                          <div
+                            ref={activityFeedContentRef}
+                            className="activity-feed-content"
+                            data-markdown-workspace={activeWorkspacePath}
+                          >
                           {activityFeedBootReady ? (
                             <SuspensePanel>
                               <ReadAloudThreadContext value={activeThread?.id ?? ""}>
@@ -16365,6 +16372,7 @@ function App() {
         />
       ) : null}
 
+      <FileShareHost />
       {imageLibraryOpen && window.eco && (
         <SuspensePanel>
           <LazyImageLibraryPanel onClose={() => setImageLibraryOpen(false)} onOpenThread={async id => {

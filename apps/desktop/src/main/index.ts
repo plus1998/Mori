@@ -1127,6 +1127,7 @@ import { createSubagentSessionHooks } from "./subagent-session-hooks.js";
 import { buildSubagentSessionTimings } from "./subagent-session-snapshots.js";
 import { reconcileSubagentTerminalTranscript } from "./subagent-terminal-reconciliation.js";
 import { resolveMobileActivityHarness } from "./mobile-live-activity-publisher";
+import { FileShareManager } from "./file-share-manager";
 import { SupabaseCenterDesktopClient } from "./supabase-center-client";
 import { SupabaseCloudDeployment } from "./supabase-cloud-deployment";
 import { readSupabaseDeploymentBundle } from "./supabase-deployment-bundle";
@@ -4681,6 +4682,31 @@ app
         emitSettingsUpdated();
       },
     });
+    const shares = new FileShareManager(
+      path.join(__dirname, "file-share-worker.js"),
+      () => tailscaleControl.resolveAddress(),
+      centerServerClient,
+    );
+    const restoredShares = shares.restore();
+    contextReferenceGateway.fileShare = async (threadId, args, signal) => {
+      await restoredShares;
+      const thread = conversationStore.getThread(threadId);
+      const root = activeRunRuntimeState.worktreePlan(threadId)?.worktreePath ?? thread?.sdkCwd ?? thread?.workspacePath;
+      if (!thread || !root) throw Error("找不到当前工作区");
+      const result = await shares.tool(threadId, root, args, signal);
+      getMainWindow()?.webContents.send(IPC_CHANNELS.fileShareChanged, args.action === "create" ? result.id : undefined);
+      return result;
+    };
+    ipcMain.handle(IPC_CHANNELS.fileShare, async (event, request) => {
+      if (event.sender !== getMainWindow()?.webContents || event.senderFrame !== event.sender.mainFrame) {
+        throw Error("仅限桌面主窗口使用文件分享");
+      }
+      await restoredShares;
+      const result = await shares.handle(request);
+      if (request.action === "stop") event.sender.send(IPC_CHANNELS.fileShareChanged);
+      return result;
+    });
+    app.once("will-quit", () => shares.shutdown());
     await registerIpcHandlers();
     schedulingService.start();
     void tailscaleControl.restore();
@@ -4744,6 +4770,7 @@ app
     });
 
     powerMonitor.on("resume", () => {
+      void shares.networkChanged();
       void tailscaleControl.checkNetwork();
       syncSystemSleepBlocker({ refresh: true });
       void centerServerClient?.recoverAfterIdle("resume");

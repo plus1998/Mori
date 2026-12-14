@@ -392,6 +392,14 @@ export class SupabaseCenterDesktopClient implements DesktopEventCenterSink {
     return this.htmlHostingCapability;
   }
 
+  async fileShareSession() {
+    const settings = this.store.getSettingsWithSecrets();
+    if (!settings.enabled || !settings.supabaseUrl || !settings.anonKey) throw Error("请先在互联设置中连接 Supabase");
+    const client = this.requireClient(settings);
+    const access = await this.ensureAccessToken(settings, client);
+    return { project: settings.supabaseUrl.replace(/\/+$/, ""), anon: settings.anonKey, access, user: await this.requireUserId(client) };
+  }
+
   async publishHtmlPage(input: {
     title: string;
     html: string;

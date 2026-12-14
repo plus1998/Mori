@@ -183,23 +183,28 @@ export function parseWorkspaceFileReferenceHref(
     ) {
       return undefined;
     }
-    const hash = decoded.lastIndexOf("#L");
-    if (hash > 0 && FILE_LINE_FRAGMENT.test(decoded.slice(hash))) {
-      return parseFileLineFragment(decoded.slice(0, hash), decoded.slice(hash));
-    }
-    const suffix = decoded.match(/:(\d+)(?::(\d+))?$/);
-    const path = suffix ? decoded.slice(0, -suffix[0].length) : decoded;
-    if (!path) {
-      return undefined;
-    }
-    return {
-      path,
-      ...(suffix ? { line: Number(suffix[1]) } : {}),
-      ...(suffix?.[2] ? { column: Number(suffix[2]) } : {}),
-    };
+    return parseWorkspaceFileLocation(decoded);
   } catch {
     return undefined;
   }
+}
+
+/** A decoded local path, optionally followed by a source location. */
+export function parseWorkspaceFileLocation(decoded: string): WorkspaceFileReference | undefined {
+  const hash = decoded.lastIndexOf("#L");
+  if (hash > 0 && FILE_LINE_FRAGMENT.test(decoded.slice(hash))) {
+    return parseFileLineFragment(decoded.slice(0, hash), decoded.slice(hash));
+  }
+  const suffix = decoded.match(/:(\d+)(?::(\d+))?$/);
+  const path = suffix ? decoded.slice(0, -suffix[0].length) : decoded;
+  if (!path) {
+    return undefined;
+  }
+  return {
+    path,
+    ...(suffix ? { line: Number(suffix[1]) } : {}),
+    ...(suffix?.[2] ? { column: Number(suffix[2]) } : {}),
+  };
 }
 
 type LinkifyPart =

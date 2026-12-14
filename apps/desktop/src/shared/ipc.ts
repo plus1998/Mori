@@ -553,6 +553,8 @@ export const IPC_CHANNELS = {
   imageDisplayRead: "image-display:read",
   imageDisplayArtifactChanged: "image-display-artifact:changed",
   htmlHostArtifactsList: "html-host-artifacts:list",
+  fileShare: "file-share:local",
+  fileShareChanged: "file-share:changed",
   conversationShare: "conversation:share",
   htmlHostArtifactChanged: "html-host-artifact:changed",
   centerServerHtmlHostingRefresh: "center-server:html-hosting-refresh",
