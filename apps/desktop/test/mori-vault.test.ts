@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
+import { runProjectBash } from "../src/main/mori-assistant-bash";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -359,6 +359,7 @@ async function createServiceHarness(options: {
   });
 
   await service.initialize();
+  await fs.mkdir(service.workspacePath, { recursive: true });
   const threadId = "mori-vault-test-thread";
   const runId = "mori-vault-test-run";
   conversations.saveThread({
@@ -376,14 +377,6 @@ async function createServiceHarness(options: {
     activeThreadId: string;
     runId: string;
     runAbort: AbortController;
-    runtime: {
-      runProjectBash: (
-        cwd: string,
-        command: string,
-        signal: AbortSignal,
-        env?: Record<string, string>,
-      ) => Promise<{ exitCode: number; stdout: string; stderr: string }>;
-    };
     executeTool: (name: string, args: Record<string, unknown>, callId: string) => Promise<unknown>;
   };
   priv.activeThreadId = threadId;
@@ -456,14 +449,9 @@ test("MoriAssistantService approves placeholders without leaking plaintext, inje
 test("MoriAssistantService injects vaultKeys into mori_run_project_bash env without placing secrets in command text", async () => {
   const { service, conversations, threadId, priv } = await createServiceHarness();
   const bashInvocations: Array<{ command: string; env?: Record<string, string> }> = [];
-  priv.runtime = createVaultRuntime(service.workspacePath);
-  priv.runtime.runProjectBash = async (_cwd, command, _signal, env) => {
+  service["deps"].runProjectBash = async (cwd, command, signal, env) => {
     bashInvocations.push({ command, ...(env ? { env } : {}) });
-    return {
-      exitCode: 0,
-      stdout: `token=${env?.MORI_VAULT_EGO_API_KEY ?? ""}`,
-      stderr: "",
-    };
+    return runProjectBash(cwd, command, signal, env);
   };
 
   await service.saveVaultEntry({
@@ -477,7 +465,7 @@ test("MoriAssistantService injects vaultKeys into mori_run_project_bash env with
   const output = (await priv.executeTool(
     "mori_run_project_bash",
     {
-      command: 'ego-browser auth --token "$MORI_VAULT_EGO_API_KEY"',
+      command: 'printf "token=%s" "$MORI_VAULT_EGO_API_KEY"',
       vaultKeys: ["ego_api_key"],
     },
     "call-bash-1",
@@ -485,7 +473,7 @@ test("MoriAssistantService injects vaultKeys into mori_run_project_bash env with
 
   expect(bashInvocations).toEqual([
     {
-      command: 'ego-browser auth --token "$MORI_VAULT_EGO_API_KEY"',
+      command: 'printf "token=%s" "$MORI_VAULT_EGO_API_KEY"',
       env: { MORI_VAULT_EGO_API_KEY: "ego_live_987654321" },
     },
   ]);
@@ -498,9 +486,8 @@ test("ego-browser receives one approved script via stdin, with no vault values i
   const { service, conversations, threadId, priv } = await createServiceHarness();
   const value = "probe'\"$()\n中文%\\end";
   await service.saveVaultEntry({ key: "demo.key", name: "Demo", value, approvalMode: "always_ask" });
-  priv.runtime = createVaultRuntime(service.workspacePath);
   let calls = 0;
-  priv.runtime.runProjectBash = async (_cwd, command, _signal, env) => {
+  service["deps"].runProjectBash = async (cwd, command, signal, env) => {
     calls++;
     expect(command).not.toContain("probe");
     // Simulate the CLI contract without requiring an installed browser.
@@ -508,13 +495,10 @@ test("ego-browser receives one approved script via stdin, with no vault values i
       [[ "$#" == 1 && "$1" == nodejs ]] || return 2
       node --input-type=module
     }`;
-    const result = spawnSync("bash", ["-c", cli + "\n" + command], {
-      env: { PATH: process.env.PATH, ...env },
-      encoding: "utf8",
-    });
-    expect(result.status).toBe(0);
+    const result = await runProjectBash(cwd, cli + "\n" + command, signal, env);
+    expect(result.exitCode).toBe(0);
     expect(JSON.parse(result.stdout)).toBe(value);
-    return { exitCode: 0, stdout: result.stdout, stderr: result.stderr };
+    return result;
   };
   const args = {
     egoBrowserNodejs: true,

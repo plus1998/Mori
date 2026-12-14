@@ -98,6 +98,7 @@ import { MORI_TODO_TOOLS, MoriAssistantTodos } from "./mori-assistant-todos";
 import type { WechatNotification } from "./mori-assistant-wechat";
 import { MORI_WORK_TOOL_NAME_SET, MORI_WORK_TOOLS } from "./mori-assistant-work-tools";
 import { requestedResources, withAssistantResource, workerToolAccess } from "./mori-assistant-worker-tools";
+import { runProjectBash } from "./mori-assistant-bash";
 import { configureMoriAssistantGit, legacyMoriAssistantWorkspace, migrateMoriAssistantWorkspace } from "./mori-assistant-workspace";
 import { isMoriComputerAction, type MoriComputerUseAccess } from "./mori-computer-use";
 import { MoriScheduledActions, type MoriScheduledContext } from "./mori-scheduled-actions";
@@ -368,6 +369,7 @@ export interface MoriAssistantDeps {
   workspacePath: string;
   vaultSecretCodec: MoriVaultSecretCodec;
   runGit: GitCommandRunner;
+  runProjectBash?: typeof runProjectBash;
   conversations: ConversationStore;
   accounts(): Promise<OpenAIAccountService>;
   assistantAgy?: AssistantAgyAccess;
@@ -2549,7 +2551,6 @@ export class MoriAssistantService {
     const executable = this.deps.executable();
     if (connection && !executable) throw new Error("未找到 Codex CLI，请检查工作区依赖。");
     const baseTools = MORI_ASSISTANT_TOOLS.filter((tool) => {
-      if (!connection && tool.name === "mori_run_project_bash") return false;
       if (
         !this.settings.subtasksEnabled &&
         (tool.name === "mori_start_subtask" || tool.name === "mori_resume_subtask")
@@ -3518,9 +3519,14 @@ export class MoriAssistantService {
     }
     if (name === "mori_run_project_bash") {
       signal.throwIfAborted();
-      const runtime = this.runtime;
-      if (!runtime) throw new Error("Mori 本轮运行实例已断开。");
-      if (!(runtime instanceof MoriAssistantRuntime)) throw new Error("当前 Agent 不支持此命令工具。");
+      if (typeof args.command !== "string" || !args.command.trim() || args.command.length > 16_000)
+        throw new Error("command 须为非空字符串，最多 16000 个字符。");
+      let cwd = this.workspacePath;
+      if (args.projectPath !== undefined) {
+        const projectPath = this.taskProjectPath(str("projectPath"));
+        if (!this.projects().includes(projectPath)) throw new Error("请使用项目列表返回的绝对路径。");
+        cwd = this.taskProjectPath(await realpath(projectPath));
+      }
       const preparedBash = prepareVaultBashEnv(args.vaultKeys, this.vault);
       const egoBrowser = args.egoBrowserNodejs === true;
       if (args.egoBrowserNodejs !== undefined && typeof args.egoBrowserNodejs !== "boolean") {
@@ -3543,7 +3549,7 @@ export class MoriAssistantService {
           ),
         );
       }
-      let command = args.command as string;
+      let command = args.command;
       let env: Record<string, string> | undefined;
       if (preparedBash) {
         const resolved = preparedBash.resolveEnv();
@@ -3554,12 +3560,7 @@ export class MoriAssistantService {
           env = resolved.env;
         }
       }
-      if (args.projectPath === undefined)
-        return runtime.runProjectBash(this.workspacePath, command, signal, env);
-      const projectPath = this.taskProjectPath(str("projectPath"));
-      if (!this.projects().includes(projectPath)) throw new Error("请使用项目列表返回的绝对路径。");
-      const cwd = this.taskProjectPath(await realpath(projectPath));
-      return runtime.runProjectBash(cwd, command, signal, env);
+      return (this.deps.runProjectBash ?? runProjectBash)(cwd, command, signal, env);
     }
     if (name === "mori_list_models") return this.deps.modelSettings();
     if (name === "mori_list_threads") {

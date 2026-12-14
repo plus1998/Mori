@@ -270,11 +270,6 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
   accountId=m.params.chatgptAccountId;
  }
  if(m.method==='model/list')result={data:[{model:'gpt-6-luna'}]};
- if(m.method==='command/exec'){
-  const {command,cwd,sandboxPolicy,permissionProfile}=m.params;
-  const output=require('node:child_process').spawnSync(command[0],command.slice(1),{cwd,encoding:'utf8'});
-  result={exitCode:output.status,stdout:output.stdout,stderr:output.stderr,sandboxPolicy,permissionProfile};
- }
  if(m.method==='thread/read'){
   const fs=require('node:fs');
   const pFile=${JSON.stringify(path.join(root, "runtime-thread-providers.json"))};
@@ -924,7 +919,6 @@ test("Mori runs Bash directly in an imported project with no work session", asyn
     const result = await assistantTool(f, "mori_run_project_bash", { projectPath, command: "pwd; echo check >&2; exit 3" });
     expect(result.output).toMatchObject({
       exitCode: 3, stdout: `${projectPath}\n`, stderr: "check\n",
-      sandboxPolicy: { type: "dangerFullAccess" },
     });
     expect((await assistantTool(f, "mori_run_project_bash", {
       projectPath: path.dirname(projectPath), command: "pwd",
@@ -948,7 +942,7 @@ test("saving the assistant Git address configures the migrated workspace without
       command: `git remote get-url ${MORI_ASSISTANT_GIT_REMOTE} && git status --short`,
     });
     expect(result.output).toMatchObject({
-      exitCode: 0, stdout: `${firstUrl}\n?? .agents/\n`, sandboxPolicy: { type: "dangerFullAccess" },
+      exitCode: 0, stdout: `${firstUrl}\n?? .agents/\n`,
     });
     const git = (...args: string[]) => f.service["deps"].runGit(["git", ...args], workspace);
     expect((await git("rev-parse", "--verify", "HEAD")).exitCode).not.toBe(0);
@@ -3923,6 +3917,11 @@ require("node:readline").createInterface({input:process.stdin}).on("line", async
     if(prompt.split("\\n").includes("start codex")) {
       const {server,headers,tools}=global.mcp;
       if(!tools.some(t=>t.name==="mori_start_subtask")) throw Error("dispatch tool missing");
+      if(!tools.some(t=>t.name==="mori_run_project_bash") || !prompt.includes("egoBrowserNodejs=true")) throw Error("Bash tool or instructions missing");
+      const bash = await fetch(server.url,{method:"POST",headers,
+        body:JSON.stringify({jsonrpc:"2.0",id:2,method:"tools/call",params:{name:"mori_run_project_bash",arguments:{command:"printf agy-host-ok"}}})});
+      const output = (await bash.json()).result;
+      if(output.isError || JSON.parse(output.content[0].text).stdout!=="agy-host-ok") throw Error("host command failed");
       const r = await fetch(server.url,{method:"POST",headers,
         body:JSON.stringify({jsonrpc:"2.0",id:1,method:"tools/call",params:{name:"mori_start_subtask",arguments:{key:"cross",title:"Codex 分身",prompt:"cross-worker"}}})});
       if(!(await r.text()).includes("taskId")) throw Error("dispatch failed");
@@ -3978,6 +3977,10 @@ require("node:readline").createInterface({input:process.stdin}).on("line", async
     await service.saveSettings({ ...settings, agent: "antigravity", subtaskAgent: "codex" });
     await service.send("start codex", "desktop", "agy");
     expect(service.getRunAnswerText("agy")).toBe("AGY 答复");
+    const agyTools = f.conversations.conversationV2().toolsPage(thread, "mori-run-agy").tools;
+    expect(agyTools.find((tool) => tool.name === "mori_run_project_bash")?.output).toMatchObject({
+      exitCode: 0, stdout: "agy-host-ok", stderr: "",
+    });
     expect(f.conversations.getThreadCoreSession(thread)?.coreKind).toBe("acp");
     for (let i = 0; i < 200 && !(await task(1))?.report; i++) await Bun.sleep(10);
     expect(await task(1)).toMatchObject({ agent: "codex", status: "completed", review:"accepted",reviewText:"AGY 验收通过" });

@@ -1,5 +1,4 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import { parseCodexThreadTokenUsage, readCodexThreadStatusSnapshot } from "@eco/runtime";
 import {
@@ -489,38 +488,6 @@ export class MoriAssistantRuntime implements AssistantSession {
       });
     }
     return this.threadId;
-  }
-
-  async runProjectBash(
-    cwd: string,
-    command: string,
-    signal: AbortSignal,
-    env?: Record<string, string>,
-  ) {
-    signal.throwIfAborted();
-    const client = this.requireClient();
-    const processId = randomUUID();
-    const terminate = () => {
-      void client.request("command/exec/terminate", { processId }, { timeoutMs: 5_000 }).catch(() => {
-        // The command may already have exited. The exec request still has its own timeout.
-      });
-    };
-    signal.addEventListener("abort", terminate, { once: true });
-    try {
-      const result = await client.request<{ exitCode: number; stdout: string; stderr: string }>("command/exec", {
-        command: ["bash", "-c", command],
-        cwd,
-        processId,
-        timeoutMs: 120_000,
-        outputBytesCap: 32_768,
-        ...(env && Object.keys(env).length > 0 ? { env } : {}),
-        sandboxPolicy: { type: "dangerFullAccess" },
-      }, { timeoutMs: 130_000 });
-      signal.throwIfAborted();
-      return result;
-    } finally {
-      signal.removeEventListener("abort", terminate);
-    }
   }
 
   get canSteer(): boolean {
