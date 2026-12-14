@@ -27,6 +27,7 @@ import {
 } from "../shared/mori-assistant";
 import {
   MORI_OPERATOR_CHANNELS,
+  OWNER_PRINCIPAL_ID,
   type AssistantWorkItemLogRecord,
   type AssistantWorkItemRecord,
   type MemoryProposalStatus,
@@ -47,6 +48,7 @@ import {
   type OperatorSaveFeishuChannelInput,
   type OperatorSaveLocalKnowledgeInput,
   type OperatorSaveMemoryInput,
+  type SaveMem0SettingsInput,
   type OperatorSaveProjectProfileInput,
   type OperatorSaveWorkItemInput,
   type OperatorSearchKnowledgeInput,
@@ -404,7 +406,7 @@ export class MoriAssistantManager {
           limit: 12,
         });
         const recalledMemoryLines = triageRun.state.recalledMemories.map(
-          (m) => `- (${m.memoryId} / ${m.layer}) ${m.summary}`,
+          (m) => `- (${m.memoryId} / ${m.type}) ${m.summary}`,
         );
         const recalledKnowledgeLines = triageRun.state.recalledKnowledge.map(
           (k) => `- (${k.docId}) ${k.title}${k.purpose ? ` — ${k.purpose}` : ""}${k.snippet ? `：${k.snippet}` : ""}`,
@@ -682,11 +684,10 @@ export class MoriAssistantManager {
     };
     service.canNotifyFeishu = (channelId) => operator.canSendFeishuNotification(channelId);
     service.onImToolCall = (name, args) => operator.executeMoriImTool(name, args);
-    service.onMemoryToolCall = (name, args) => operator.executeMoriMemoryTool(name, args);
+    service.onMemoryToolCall = (caller, name, args) => operator.executeMoriMemoryTool(caller, name, args);
     service.onKnowledgeToolCall = (name, args) => operator.executeMoriKnowledgeTool(name, args);
     service.onWorkToolCall = (name, args) =>
       operator.executeMoriWorkTool(name, args, service.getActiveOriginContext());
-    service.getFrozenMemorySnapshot = (sessionKey) => operator.getFrozenMemorySnapshotForOwnerSession(sessionKey);
     service.recallDynamicMemories = (query) => operator.recallDynamicMemoriesForOwner(query);
     service.recallDynamicKnowledge = (query) => operator.recallDynamicKnowledgeForOwner(query);
     service.resolveTaskDispatchDefaults = (projectPath) => operator.resolveDispatchDefaultsForProject(projectPath);
@@ -1013,10 +1014,12 @@ export class MoriAssistantManager {
         return inst.operator.executeWorkAgentBridgeTool(input);
       }
     }
-    // 2. Fallback: assistant instance whose taskIds explicitly tracks this thread
+    // Assistant-started tasks may have no IM dispatch row. Notification targets
+    // never establish identity, even if they happen to be the owner's account.
     for (const inst of this.instances.values()) {
-      if (inst.service.store.state.taskIds.includes(input.threadId)) {
-        return inst.operator.executeWorkAgentBridgeTool(input);
+      const state = inst.service.store.state;
+      if (state.taskIds.includes(input.threadId)) {
+        return inst.operator.executeWorkAgentBridgeTool(input, state.taskRequesters?.[input.threadId]);
       }
     }
     throw new Error("当前工作会话不是由任何 Mori 助理派发的任务，无法调用助理协作桥接工具。");
@@ -1377,13 +1380,18 @@ export class MoriAssistantManager {
     this.handle(O.resolveDraftReply, (input: unknown, assistantId?: unknown) =>
       op(assistantId).resolveDraftReply(input as OperatorResolveDraftReplyInput),
     );
+    this.handle(O.saveMem0Settings, (input: unknown, assistantId?: unknown) =>
+      op(assistantId).saveMem0Settings(input as SaveMem0SettingsInput),
+    );
     this.handle(O.listMemories, (assistantId?: unknown) => op(assistantId).store.listMemories());
     this.handle(O.saveMemory, (input: unknown, assistantId?: unknown) =>
-      op(assistantId).saveMemory(input as OperatorSaveMemoryInput),
+      op(assistantId).saveMemory(OWNER_PRINCIPAL_ID, input as OperatorSaveMemoryInput),
     );
-    this.handle(O.deleteMemory, (id: unknown, assistantId?: unknown) => op(assistantId).deleteMemory(String(id)));
+    this.handle(O.deleteMemory, (id: unknown, assistantId?: unknown) =>
+      op(assistantId).deleteMemory(OWNER_PRINCIPAL_ID, String(id)),
+    );
     this.handle(O.mergeMemories, (input: unknown, assistantId?: unknown) =>
-      op(assistantId).mergeMemories(input as OperatorMergeMemoriesInput),
+      op(assistantId).mergeMemories(OWNER_PRINCIPAL_ID, input as OperatorMergeMemoriesInput),
     );
     this.handle(O.searchMemories, (input: unknown, assistantId?: unknown) =>
       op(assistantId).searchMemories(input as OperatorSearchMemoriesInput),
@@ -1392,7 +1400,7 @@ export class MoriAssistantManager {
       op(assistantId).listMemoryProposals(typeof status === "string" ? (status as MemoryProposalStatus) : undefined),
     );
     this.handle(O.resolveMemoryProposal, (input: unknown, assistantId?: unknown) =>
-      op(assistantId).resolveMemoryProposal(input as OperatorResolveMemoryProposalInput),
+      op(assistantId).resolveMemoryProposal(OWNER_PRINCIPAL_ID, input as OperatorResolveMemoryProposalInput),
     );
     this.handle(O.listKnowledgeDocs, (limit?: unknown, assistantId?: unknown) =>
       op(assistantId).listKnowledgeDocs(typeof limit === "number" ? limit : 100),

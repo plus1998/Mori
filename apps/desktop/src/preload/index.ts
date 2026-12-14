@@ -51,6 +51,7 @@ import type {
   OperatorResolveRequestCardInput,
   OperatorSaveFeishuChannelInput,
   OperatorSaveLocalKnowledgeInput,
+  SaveMem0SettingsInput,
   OperatorSaveMemoryInput,
   OperatorSaveProjectProfileInput,
   OperatorSaveWorkItemInput,
@@ -486,10 +487,13 @@ const api = {
   moriOperatorListRequestCards(limit?: number, assistantId?: string): Promise<RequestCardRecord[]> { return ipcRenderer.invoke(MORI_OPERATOR.listRequestCards, limit, assistantId); },
   moriOperatorResolveRequestCard(input: OperatorResolveRequestCardInput, assistantId?: string): Promise<RequestCardRecord> { return ipcRenderer.invoke(MORI_OPERATOR.resolveRequestCard, input, assistantId); },
   moriOperatorResolveDraftReply(input: OperatorResolveDraftReplyInput, assistantId?: string): Promise<DispatchJobRecord> { return ipcRenderer.invoke(MORI_OPERATOR.resolveDraftReply, input, assistantId); },
+  moriOperatorSaveMem0Settings(input: SaveMem0SettingsInput, assistantId?: string): Promise<void> {
+    return ipcRenderer.invoke(MORI_OPERATOR.saveMem0Settings, input, assistantId);
+  },
   moriOperatorListMemories(assistantId?: string): Promise<OperatorMemoryRecord[]> { return ipcRenderer.invoke(MORI_OPERATOR.listMemories, assistantId); },
-  moriOperatorSaveMemory(input: OperatorSaveMemoryInput, assistantId?: string): Promise<{ record: OperatorMemoryRecord; evictedCount: number }> { return ipcRenderer.invoke(MORI_OPERATOR.saveMemory, input, assistantId); },
+  moriOperatorSaveMemory(input: OperatorSaveMemoryInput, assistantId?: string): Promise<{ record: OperatorMemoryRecord }> { return ipcRenderer.invoke(MORI_OPERATOR.saveMemory, input, assistantId); },
   moriOperatorDeleteMemory(id: string, assistantId?: string): Promise<boolean> { return ipcRenderer.invoke(MORI_OPERATOR.deleteMemory, id, assistantId); },
-  moriOperatorMergeMemories(input: OperatorMergeMemoriesInput, assistantId?: string): Promise<{ record: OperatorMemoryRecord; removedIds: string[]; evictedCount: number }> { return ipcRenderer.invoke(MORI_OPERATOR.mergeMemories, input, assistantId); },
+  moriOperatorMergeMemories(input: OperatorMergeMemoriesInput, assistantId?: string): Promise<{ record: OperatorMemoryRecord; removedIds: string[] }> { return ipcRenderer.invoke(MORI_OPERATOR.mergeMemories, input, assistantId); },
   moriOperatorSearchMemories(input: OperatorSearchMemoriesInput, assistantId?: string): Promise<OperatorMemoryRecord[]> { return ipcRenderer.invoke(MORI_OPERATOR.searchMemories, input, assistantId); },
   moriOperatorListMemoryProposals(status?: MemoryProposalStatus, assistantId?: string): Promise<OperatorMemoryProposalRecord[]> { return ipcRenderer.invoke(MORI_OPERATOR.listMemoryProposals, status, assistantId); },
   moriOperatorResolveMemoryProposal(input: OperatorResolveMemoryProposalInput, assistantId?: string): Promise<{ proposal: OperatorMemoryProposalRecord; savedMemory?: OperatorMemoryRecord }> { return ipcRenderer.invoke(MORI_OPERATOR.resolveMemoryProposal, input, assistantId); },

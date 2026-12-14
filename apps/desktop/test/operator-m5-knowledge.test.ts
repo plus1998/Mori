@@ -450,7 +450,7 @@ describe("M5 External Document Ingestion & Local Knowledge Library", () => {
       expect(guestHits.map((d) => d.id)).toEqual([publicDoc.doc.id]);
 
       // Triage state assembly recalls local knowledge without touching remote API
-      const guestTriageState = host.assembleTriageState({
+      const guestTriageState = await host.assembleTriageState({
         chatType: "group",
         chatId: "oc_ext",
         principal: host.store.getPrincipal(guest.id)!,

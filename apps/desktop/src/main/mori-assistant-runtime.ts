@@ -384,7 +384,6 @@ export class MoriAssistantRuntime implements AssistantSession {
       ? "\n用户要求操作网页时优先使用 mori_browser。它与用户共用 Mori 浏览器和已有登录状态。先用 agent_browser_tab_list 查找目标标签页，或用 agent_browser_tab_new 打开网址。使用实际返回的 tabId 操作页面。需要用户登录或验证时明确说明在哪个页面等待，并等用户继续。"
       : "";
     const memoryEnabled =
-      typeof this.deps.getFrozenMemorySnapshot === "function" ||
       this.deps.tools.some((tool) => tool.name === "mori_memory_search");
     const knowledgeEnabled = this.deps.tools.some((tool) => tool.name === "mori_knowledge_search");
     const workTrackerEnabled = this.deps.tools.some((tool) => tool.name === "mori_work_list");
@@ -396,13 +395,9 @@ export class MoriAssistantRuntime implements AssistantSession {
     const roleHeader = settings.roleTitle
       ? `你的角色定位：${settings.roleTitle}${settings.roleDescription ? `（${settings.roleDescription}）` : ""}。`
       : "";
-    const frozenSnapshotText = this.deps.getFrozenMemorySnapshot?.(sessionKey || existing || "owner-default")?.trim() || "";
     const memoryBaseNote = memoryEnabled
-      ? "你已接入当前助理独立的四层长期记忆（可通过 mori_memory_search / mori_memory_add / mori_memory_replace / mori_memory_remove 与 mori_session_search 读写跨会话事实和检索历史会话）。只依据真实写入或检索返回的记忆作答，切勿编造不存在的记忆。"
+      ? "你已接入当前助理独立的长期记忆（可通过 mori_memory_search / mori_memory_add / mori_memory_replace / mori_memory_remove 与 mori_session_search 读写跨会话事实和检索历史会话）。只依据真实写入或检索返回的记忆作答，切勿编造不存在的记忆。"
       : "没有配置长期记忆，不得声称记住了跨会话信息。";
-    const frozenSnapshotSection = frozenSnapshotText
-      ? `\n[Frozen Memory Snapshot — 本会话启动时冻结的核心记忆与项目微索引，会话期间不改写以保护 Prompt Cache]\n${frozenSnapshotText}\n`
-      : "";
     const params = {
       model: this.requestModel(settings.model),
       modelProvider:
@@ -421,7 +416,7 @@ export class MoriAssistantRuntime implements AssistantSession {
         (imEnabled ? `${MORI_IM_INSTRUCTIONS}\n` : "") +
         (knowledgeEnabled ? `${MORI_KNOWLEDGE_INSTRUCTIONS}\n` : "") +
         (workTrackerEnabled ? `${MORI_WORK_TRACKER_INSTRUCTIONS}\n` : "") +
-        (memoryEnabled ? `${MORI_MEMORY_INSTRUCTIONS}\n${frozenSnapshotSection}\n` : "") +
+        (memoryEnabled ? `${MORI_MEMORY_INSTRUCTIONS}\n` : "") +
         `需要操作自己的工作区时，调用 mori_run_project_bash 且省略 projectPath。保存了值得同步的技能或文档时，按需查看 Git 状态和远端 ${MORI_ASSISTANT_GIT_REMOTE}。如果配置了远端且有内容适合同步，根据仓库实际情况询问用户是否要提交推送，或先查看远端差异。用户已明确要求时按其指示执行。推送之前核对实际目标和要上传的内容，包括将被推送的已有提交。\n` +
         "外部 MCP 能力通过 mori_mcp MCP 接入：先调用 mori_mcp_search_tools 获取工具名称与参数定义，再用 mori_mcp_call_tool 调用。只能访问用户在 Mori 设置中勾选的服务；调用审批由主进程处理。工具不可用或执行失败时明确说明，不得声称成功。\n" +
         (this.deps.assistantKind === "work"

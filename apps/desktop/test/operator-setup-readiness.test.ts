@@ -167,10 +167,7 @@ function makeOperatorSnapshot(overrides?: Partial<OperatorSnapshot>): OperatorSn
     requestCards: [],
     pendingDraftJobs: [],
     memories: [],
-    memoryStats: {
-      counts: { people: 0, projects: 0, owner_facts: 0, episodic: 0 },
-      limits: { people: 100, projects: 100, owner_facts: 100, episodic: 100 },
-    },
+    mem0: { model: "", baseURL: "", dimension: 0, indexed: 0, hasApiKey: false },
     memoryProposals: [],
     knowledgeDocs: [],
     members: [makeOwnerPrincipal(true)],

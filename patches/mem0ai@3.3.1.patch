@@ -1,0 +1,86 @@
+diff --git a/dist/oss/index.mjs b/dist/oss/index.mjs
+index a226d3a001d79403261643fb3135dfbc6ad9ee96..3f12181cab35475446f702dbbe052b47488a29f7 100644
+--- a/dist/oss/index.mjs
++++ b/dist/oss/index.mjs
+@@ -780,7 +780,7 @@ var MistralLLM = class {
+ };
+ 
+ // src/oss/src/vector_stores/memory.ts
+-import Database from "better-sqlite3";
++import { DatabaseSync as Database } from "node:sqlite";
+ import fs2 from "fs";
+ import path2 from "path";
+ 
+@@ -823,7 +823,7 @@ var _MemoryVectorStore = class _MemoryVectorStore {
+       }
+     }
+     ensureSQLiteDirectory(this.dbPath);
+-    this.db = new Database(this.dbPath);
++    this.db = config.client ?? new Database(this.dbPath);
+     this.init();
+   }
+   init() {
+@@ -960,7 +960,7 @@ var _MemoryVectorStore = class _MemoryVectorStore {
+     const stmt = this.db.prepare(
+       `INSERT OR REPLACE INTO vectors (id, vector, payload) VALUES (?, ?, ?)`
+     );
+-    const insertMany = this.db.transaction(
++    const insertMany = (
+       (vecs, vIds, vPayloads) => {
+         for (let i = 0; i < vecs.length; i++) {
+           if (vecs[i].length !== this.dimension) {
+@@ -973,7 +973,14 @@ var _MemoryVectorStore = class _MemoryVectorStore {
+         }
+       }
+     );
+-    insertMany(vectors, ids, payloads);
++    this.db.exec("SAVEPOINT mem0_insert");
++    try {
++      insertMany(vectors, ids, payloads);
++      this.db.exec("RELEASE mem0_insert");
++    } catch (error) {
++      this.db.exec("ROLLBACK TO mem0_insert; RELEASE mem0_insert");
++      throw error;
++    }
+   }
+   tokenize(text) {
+     return text.toLowerCase().split(/\s+/).filter(Boolean);
+@@ -4845,7 +4852,7 @@ See the SQL migration instructions in the code comments.`
+ };
+ 
+ // src/oss/src/storage/SQLiteManager.ts
+-import Database2 from "better-sqlite3";
++import { DatabaseSync as Database2 } from "node:sqlite";
+ import { randomUUID } from "crypto";
+ var SQLiteManager = class {
+   constructor(dbPath) {
+@@ -14717,12 +14724,7 @@ var parse_vision_messages = async (messages) => {
+ 
+ // src/oss/src/utils/telemetry.ts
+ var version = true ? "3.3.1" : "dev";
+-var MEM0_TELEMETRY = true;
+-var _a, _b;
+-try {
+-  MEM0_TELEMETRY = ((_b = (_a = process == null ? void 0 : process.env) == null ? void 0 : _a.MEM0_TELEMETRY) == null ? void 0 : _b.toLowerCase()) === "false" ? false : true;
+-} catch (error) {
+-}
++var MEM0_TELEMETRY = false;
+ var POSTHOG_API_KEY = "phc_hgJkUVJFYtmaJqrvf6CYN67TIQ8yhXAkWzUn9AMU4yX";
+ var POSTHOG_HOST = "https://us.i.posthog.com/i/v0/e/";
+ var NOTICE_EVENT_NAME = "mem0.notice_displayed";
+@@ -17078,6 +17080,7 @@ var Memory = class _Memory {
+         collectionName: entityCollectionName
+       };
+       if (entityProvider === "memory") {
++        delete entityConfig.client;
+         const basePath = entityConfig.dbPath || getDefaultVectorStoreDbPath();
+         entityConfig.dbPath = basePath.replace(/\.db$/, "_entities.db");
+       }
+@@ -17293,6 +17296,7 @@ var Memory = class _Memory {
+     }
+   }
+   async _getTelemetryId() {
++    if (!MEM0_TELEMETRY) return "anonymous";
+     try {
+       if (!this.telemetryId || this.telemetryId === "anonymous" || this.telemetryId === "anonymous-supabase") {
+         this.telemetryId = await getOrCreateMem0UserId() || await this.vectorStore.getUserId();

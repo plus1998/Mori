@@ -33,7 +33,8 @@ import {
   type InboundEventRecord,
   type KnowledgeDocDetail,
   type KnowledgeDocRecord,
-  type MemoryLayer,
+  isMemoryType,
+  type SaveMem0SettingsInput,
   type MemoryProposalStatus,
   type MemoryVisibilityScope,
   type MessageBatchRecord,
@@ -111,7 +112,6 @@ import type { ProjectTodoStatus } from "../shared/project-todos";
 import { validateOperatorPolicyBundle } from "../shared/im-operator-policy-validator";
 import type { AnthropicProxyRoute } from "./anthropic-proxy";
 import type { TriageModelRoute } from "./operator-triage-model-route";
-import { postAuxiliaryBridgeRequest } from "./bridge-auxiliary-request";
 import {
   FEISHU_CAPABILITIES,
   FeishuIMAdapter,
@@ -150,6 +150,9 @@ import {
 } from "./operator-knowledge-service";
 import {
   OperatorMemoryService,
+  PUBLIC_MEMORY_PREVIEW,
+  type MemoryCaller,
+  type MemoryReadCaller,
   type ConversationHistoryHit,
 } from "./operator-memory-service";
 import { OperatorOutboxWorker } from "./operator-outbox-worker";
@@ -240,7 +243,7 @@ export interface OperatorHostDeps {
   listDispatchAccountOptions?: () => Promise<OperatorDispatchAccountOption[]> | OperatorDispatchAccountOption[];
   /** Resolve an ApprovalModelSelection into an executable SystemOne or LLM route. */
   resolveTriageModelRoute?: (selection: ApprovalModelSelection) => TriageModelRoute;
-  /** Resolve a stateless chat LLM route (never SystemOne) for external reception & async memory reflection. */
+  /** Resolve a stateless chat LLM route (never SystemOne) for external reception. */
   resolveAuxiliaryChatRoute?: () => AnthropicProxyRoute | undefined;
   getGlobalProxyUrl?: () => string | undefined;
   /** Optional custom fetch for unit tests. */
@@ -396,10 +399,8 @@ export class OperatorHost {
   private readonly deps: OperatorHostDeps;
   private readonly ipcChannels: string[] = [];
   private cachedDispatchAccounts: OperatorDispatchAccountOption[] = [];
-  private readonly deliveredJobIds = new Set<string>();
   private readonly readingInboundCards = new Set<string>();
   private readonly readingInboundQuotes = new Set<string>();
-  private readonly pendingReflectionTasks = new Set<Promise<void>>();
   private readonly chatNameCache = new Map<string, { name: string; fetchedAt: number }>();
   private readonly chatNameChannelFetchedAt = new Map<string, number>();
   private readonly chatNameSingleFetchedAt = new Map<string, number>();
@@ -456,12 +457,8 @@ export class OperatorHost {
     this.store = new OperatorStore(dbPath, deps.secretCodec, this.assistantKind === "work");
     this.memory = new OperatorMemoryService({
       store: this.store,
-      listVisibleProjects: (principal) => {
-        const all = this.listEnabledProjects();
-        if (principal.role === "owner") return all;
-        const allowed = new Set(principal.allowedProjects);
-        return all.filter((p) => allowed.has(p.projectPath));
-      },
+      reportError: (error) => this.deps.reportError?.(error),
+      onIndexed: () => { if (!this.closed) this.notifyChanged(); },
       ...(searchConversationHistory
         ? {
             searchConversationHistory: (input) => {
@@ -582,7 +579,6 @@ export class OperatorHost {
             }
           : {}),
         notifyOwner: (payload) => this.notifyOwnerAlert(payload).then(() => undefined),
-        onJobCompleted: (payload) => this.handleCompletedDispatchMemory(payload),
         onOutboxEnqueued: () => this.outboxWorker.triggerSoon(5_000),
         onChanged: () => this.notifyChanged(),
         ...(deps.reportError ? { reportError: deps.reportError } : {}),
@@ -939,8 +935,8 @@ export class OperatorHost {
       recentTriageRuns: this.store.listRecentTriageRuns(30, { includeDryRuns: true }),
       requestCards: this.store.listRequestCards(50),
       pendingDraftJobs: this.store.listDispatchJobsByStatus(["awaiting_reply_review"]),
-      memories: this.store.listMemories({ limit: 150 }),
-      memoryStats: this.store.getMemoryQuotaStats(),
+      memories: this.store.listMemories(),
+      mem0: this.store.mem0.settings(),
       memoryProposals: this.store.listMemoryProposals({ limit: 80 }),
       knowledgeDocs: this.store.listKnowledgeDocs(100),
       pendingDocWriteRequests: this.store.listDocWriteRequests("pending_owner", 30),
@@ -1791,7 +1787,8 @@ export class OperatorHost {
     return published;
   }
 
-  assembleTriageState(input: {
+  async assembleTriageState(input: {
+    memoryCaller?: MemoryReadCaller;
     policyRevision: number;
     platform: "feishu" | "wechat";
     chatType: "direct" | "group";
@@ -1801,7 +1798,7 @@ export class OperatorHost {
     batchId: string;
     combinedText: string;
     attachmentSummary: string[];
-  }): TriageState {
+  }): Promise<TriageState> {
     const isOwner = input.principal.role === "owner";
     const allowedSet = new Set(input.principal.allowedProjects);
     const visibleProjects = this.listEnabledProjects().filter((proj) => isOwner || allowedSet.has(proj.projectPath));
@@ -1881,9 +1878,7 @@ export class OperatorHost {
       })),
       candidateThreads,
       recalledKnowledge: this.knowledge.recallForTriage(input.principal, input.combinedText, 4),
-      recalledMemories: this.memory.recallForTriage(input.principal, input.combinedText, {
-        limit: 8,
-      }),
+      recalledMemories: await this.memory.recallForTriage(input.memoryCaller ?? input.principal.id, input.combinedText),
     };
   }
 
@@ -2457,12 +2452,10 @@ export class OperatorHost {
    * - `operator_ask_owner`: escalates a structured question/confirmation to the Owner's IM channel.
    * - `doc_list_catalog` & `doc_read`: strictly local SQLite/Markdown knowledge access with hard visibility isolation.
    */
-  async executeWorkAgentBridgeTool(input: {
-    threadId: string;
-    workspacePath?: string;
-    name: string;
-    args: Record<string, unknown>;
-  }): Promise<unknown> {
+  async executeWorkAgentBridgeTool(
+    input: { threadId: string; workspacePath?: string; name: string; args: Record<string, unknown> },
+    taskRequester?: MemoryCaller,
+  ): Promise<unknown> {
     const { threadId, workspacePath, name, args } = input;
     const str = (key: string): string => (typeof args[key] === "string" ? args[key].trim() : "");
     const num = (key: string): number | undefined =>
@@ -2472,9 +2465,10 @@ export class OperatorHost {
     const activeJob = activeJobs[0];
     const effectiveProjectPath = activeJob?.projectPath || (workspacePath ? path.resolve(workspacePath) : undefined);
 
+    const resolvePrincipalJob = () => activeJobs.find((job) => job.principalId !== OWNER_PRINCIPAL_ID) ??
+      activeJob ?? this.store.listDispatchJobsByThread(threadId)[0];
     const resolveEffectivePrincipal = (): Pick<PrincipalRecord, "id" | "role" | "allowedProjects"> => {
-      const principalJob = activeJobs.find((job) => job.principalId !== OWNER_PRINCIPAL_ID) ??
-        activeJob ?? this.store.listDispatchJobsByThread(threadId)[0];
+      const principalJob = resolvePrincipalJob();
       if (principalJob && principalJob.principalId !== OWNER_PRINCIPAL_ID) {
         const requester = this.store.getPrincipal(principalJob.principalId);
         if (requester) return requester;
@@ -2744,9 +2738,11 @@ export class OperatorHost {
             .filter((item) => item.title && item.summary)
         : [];
 
-      const principal = resolveEffectivePrincipal();
+      // A dispatch approval only authorizes execution. Resolve the actual requester
+      // separately for memory proposals, including assistant-started tasks.
+      const proposalJob = resolvePrincipalJob();
       const rawMemoryProposals = Array.isArray(args.memoryProposals)
-        ? args.memoryProposals.slice(0, 10)
+        ? args.memoryProposals
         : [];
       const autoArchivedMemories: Array<{ proposalId: string; memoryId: string; title: string }> = [];
       const pendingOwnerProposals: Array<{
@@ -2759,15 +2755,12 @@ export class OperatorHost {
       for (const rawItem of rawMemoryProposals) {
         if (!rawItem || typeof rawItem !== "object" || Array.isArray(rawItem)) continue;
         const item = rawItem as Record<string, unknown>;
-        const pLayer =
-          item.layer === "people" ||
-          item.layer === "projects" ||
-          item.layer === "owner_facts" ||
-          item.layer === "episodic"
-            ? (item.layer as MemoryLayer)
-            : "episodic";
+        if (!isMemoryType(item.type)) {
+          rejectedProposals.push({ title: String(item.title ?? ""), error: "请指定 fact、preference、event 或 lesson。" });
+          continue;
+        }
         const defaultScope: MemoryVisibilityScope =
-          principal.role === "owner" ? "owner_only" : "project_shared";
+          !proposalJob || proposalJob.principalId === OWNER_PRINCIPAL_ID ? "owner_only" : "project_shared";
         const pScope: MemoryVisibilityScope =
           item.visibilityScope === "owner_only" ||
           item.visibilityScope === "project_shared" ||
@@ -2784,19 +2777,32 @@ export class OperatorHost {
         const pPinned = item.pinned === true;
 
         try {
-          const outcome = await this.submitMemoryProposalAndNotifyOwner({
-            ...(activeJob ? { sourceJobId: activeJob.id } : {}),
+          // A previous proposal may have awaited an IM owner notification.
+          const job = proposalJob && this.store.getDispatchJob(proposalJob.id);
+          if (proposalJob && (!job || job.principalId !== proposalJob.principalId))
+            throw new Error("任务发起人已变更，无法提交记忆提议。");
+          const caller = job?.principalId === OWNER_PRINCIPAL_ID && job.ownerIdentity
+            ? {
+                channelId: job.ownerIdentity.channelId,
+                senderPlatformId: job.ownerIdentity.platformUserId,
+                expectedPrincipalId: job.principalId,
+              }
+            : job?.principalId ?? taskRequester;
+          if (!caller) throw new Error("无法确认任务发起人，不能提交记忆提议。");
+          const projectPath = job?.projectPath ?? effectiveProjectPath;
+          const outcome = await this.submitMemoryProposalAndNotifyOwner(caller, {
+            ...(job ? { sourceJobId: job.id } : {}),
             sourceThreadId: threadId,
-            ...(activeJob?.batchId ? { sourceBatchId: activeJob.batchId } : {}),
-            ...(effectiveProjectPath ? { projectPath: effectiveProjectPath } : {}),
-            layer: pLayer,
+            ...(job?.batchId ? { sourceBatchId: job.batchId } : {}),
+            ...(projectPath ? { projectPath } : {}),
+            type: item.type,
             visibilityScope: pScope,
             title: pTitle,
             content: pContent,
             importance: pImportance,
             pinned: pPinned,
             ...(pReason ? { reason: pReason } : {}),
-            ...(activeJob?.originChannelId ? { originChannelId: activeJob.originChannelId } : {}),
+            ...(job?.originChannelId ? { originChannelId: job.originChannelId } : {}),
           });
           if (outcome.autoArchived && outcome.savedMemory) {
             autoArchivedMemories.push({
@@ -2821,10 +2827,10 @@ export class OperatorHost {
         }
       }
 
-      if (activeJob) {
-        this.deliveredJobIds.add(activeJob.id);
+      const currentJob = activeJob && this.store.getDispatchJob(activeJob.id);
+      if (currentJob) {
         const preferredSummary =
-          activeJob.principalId === OWNER_PRINCIPAL_ID
+          currentJob.principalId === OWNER_PRINCIPAL_ID
             ? technicalSummary
             : externalReplySuggestion || technicalSummary;
         const summaryWithArtifacts =
@@ -2832,19 +2838,19 @@ export class OperatorHost {
             ? `${preferredSummary}\n\n产物路径：\n${artifactPaths.map((p) => `- \`${p}\``).join("\n")}`
             : preferredSummary;
         this.store.saveDispatchJob({
-          ...activeJob,
+          ...currentJob,
           resultSummary: summaryWithArtifacts.slice(0, 4000),
           progressText: "工作 Agent 已提交结构化交付",
           updatedAt: nowIso(),
         });
-        if (activeJob.batchId) {
+        if (currentJob.batchId) {
           this.store.appendTraceStep({
-            batchId: activeJob.batchId,
+            batchId: currentJob.batchId,
             stage: "agent_exec",
             status: "ok",
             summary: `工作 Agent 已通过 operator_deliver 交付（自动归档记忆 ${autoArchivedMemories.length} 条，待主人确认提议 ${pendingOwnerProposals.length} 条）。`,
             detail: {
-              jobId: activeJob.id,
+              jobId: currentJob.id,
               threadId,
               artifactPaths,
               autoArchivedMemories,
@@ -2852,27 +2858,6 @@ export class OperatorHost {
               rejectedProposals,
               docWriteProposalsCount: docWriteProposals.length,
             },
-          });
-        }
-      }
-
-      // If no explicit memory proposal was archived, still record a concise episodic summary of this delivery
-      if (autoArchivedMemories.length === 0 && effectiveProjectPath) {
-        const projectName =
-          this.store.getProjectProfile(effectiveProjectPath)?.displayName ||
-          path.basename(effectiveProjectPath);
-        const episode = this.memory.recordCompletedDispatchEpisode({
-          projectPath: effectiveProjectPath,
-          title: `${projectName} 交付摘要`,
-          summary: technicalSummary,
-          principalRole: principal.role,
-          ...(activeJob?.batchId ? { batchId: activeJob.batchId } : {}),
-        });
-        if (episode) {
-          autoArchivedMemories.push({
-            proposalId: "direct_delivery_episode",
-            memoryId: episode.id,
-            title: episode.title,
           });
         }
       }
@@ -3270,22 +3255,23 @@ export class OperatorHost {
     return buttons;
   }
 
-  saveMemory(input: OperatorSaveMemoryInput): { record: OperatorMemoryRecord; evictedCount: number } {
-    const res = this.memory.saveMemory(input);
+  saveMemory(caller: MemoryCaller, input: OperatorSaveMemoryInput): { record: OperatorMemoryRecord } {
+    const res = this.memory.saveMemory(caller, input);
     this.notifyChanged();
     return res;
   }
 
-  deleteMemory(id: string): boolean {
-    const ok = this.memory.deleteMemory(id);
+  deleteMemory(caller: MemoryCaller, id: string): boolean {
+    const ok = this.memory.deleteMemory(caller, id);
     if (ok) this.notifyChanged();
     return ok;
   }
 
   mergeMemories(
+    caller: MemoryCaller,
     input: OperatorMergeMemoriesInput,
-  ): { record: OperatorMemoryRecord; removedIds: string[]; evictedCount: number } {
-    const res = this.memory.mergeMemories(input);
+  ): { record: OperatorMemoryRecord; removedIds: string[] } {
+    const res = this.memory.mergeMemories(caller, input);
     this.notifyChanged();
     return res;
   }
@@ -3295,13 +3281,14 @@ export class OperatorHost {
   }
 
   async submitMemoryProposalAndNotifyOwner(
+    caller: MemoryCaller,
     input: OperatorSubmitMemoryProposalInput & { originChannelId?: string },
   ): Promise<{
     proposal: OperatorMemoryProposalRecord;
     autoArchived: boolean;
     savedMemory?: OperatorMemoryRecord;
   }> {
-    const outcome = this.memory.submitMemoryProposal(input);
+    const outcome = this.memory.submitMemoryProposal(caller, input);
     if (!outcome.autoArchived) {
       const originChannelId =
         input.originChannelId ||
@@ -3311,10 +3298,13 @@ export class OperatorHost {
         ? this.store.getProjectProfile(input.projectPath)?.displayName ||
           path.basename(input.projectPath)
         : "全局";
+      const title = outcome.proposal.proposalKind === "sensitive_policy"
+        ? `敏感记忆提议待审批 · ${outcome.proposal.title}`
+        : `成员记忆提议待审批 · ${outcome.proposal.title}`;
       const cardBody = [
         `**提议编号**：\`${outcome.proposal.id}\``,
         `**来源**：${projectName}${input.sourceThreadId ? `（会话 \`${input.sourceThreadId}\`）` : ""}`,
-        `**层级 / 可见域**：\`${outcome.proposal.layer}\` / \`${outcome.proposal.visibilityScope}\``,
+        `**类型 / 可见域**：\`${outcome.proposal.type}\` / \`${outcome.proposal.visibilityScope}\``,
         outcome.proposal.sensitivityReason
           ? `**需确认原因**：${outcome.proposal.sensitivityReason}`
           : "",
@@ -3325,10 +3315,10 @@ export class OperatorHost {
         .join("\n");
       await this.notifyOwnerAlert({
         originChannelId,
-        title: `敏感记忆提议待审批 · ${outcome.proposal.title}`,
+        title,
         body: cardBody,
         card: {
-          title: `敏感记忆提议待审批 · ${outcome.proposal.title}`,
+          title,
           tone: "orange",
           markdownBody: cardBody,
           buttons: [
@@ -3354,41 +3344,29 @@ export class OperatorHost {
   }
 
   resolveMemoryProposal(
+    caller: MemoryCaller,
     input: OperatorResolveMemoryProposalInput,
   ): { proposal: OperatorMemoryProposalRecord; savedMemory?: OperatorMemoryRecord } {
-    const res = this.memory.resolveMemoryProposal(input);
+    const res = this.memory.resolveMemoryProposal(caller, input);
     this.notifyChanged();
     return res;
   }
 
-  /**
-   * Returns the session-scoped immutable Hermes Frozen Snapshot for Owner Mori Assistant.
-   * Mid-session memory writes persist immediately to SQLite/FTS5 WITHOUT mutating this frozen prefix.
-   */
-  getFrozenMemorySnapshotForOwnerSession(sessionKey: string): string {
-    const owner = this.store.getPrincipal(OWNER_PRINCIPAL_ID);
-    if (!owner) return "";
-    return this.memory.getOrFreezeSessionSnapshot(sessionKey, owner, {
-      includeMicroIndex: true,
-    }).text;
+  async saveMem0Settings(input: SaveMem0SettingsInput): Promise<void> {
+    try {
+      await this.store.mem0.configure(input);
+      await this.store.mem0.syncPending();
+    } finally {
+      this.notifyChanged();
+    }
   }
 
-  /**
-   * Dynamic per-turn FTS5 recall for Owner Mori Assistant (injected on the user-message side).
-   */
-  recallDynamicMemoriesForOwner(
-    query: string,
-    limit = 6,
-  ): Array<{ memoryId: string; layer: string; summary: string }> {
-    const owner = this.store.getPrincipal(OWNER_PRINCIPAL_ID);
-    if (!owner || !query.trim()) return [];
-    return this.memory.recallForTriage(owner, query, { limit });
+  async recallDynamicMemoriesForOwner(query: string): Promise<TriageState["recalledMemories"]> {
+    return this.memory.recallForTriage(OWNER_PRINCIPAL_ID, query);
   }
 
-  /**
-   * Privileged Owner Memory & Conversation V2 FTS5 tool executor for MoriAssistantService.
-   */
   async executeMoriMemoryTool(
+    caller: MemoryCaller,
     name: string,
     args: Record<string, unknown>,
   ): Promise<unknown> {
@@ -3397,43 +3375,25 @@ export class OperatorHost {
       typeof args[key] === "boolean" ? args[key] : undefined;
     const num = (key: string): number | undefined =>
       typeof args[key] === "number" && Number.isFinite(args[key]) ? args[key] : undefined;
-    const owner = this.store.getPrincipal(OWNER_PRINCIPAL_ID)!;
+    // Reject before looking up a target ID, including when it does not exist.
+    if (name === "mori_memory_add" || name === "mori_memory_replace" || name === "mori_memory_remove") {
+      this.memory.requireOwner(caller);
+    }
 
+    const type = args.type;
+    if (type !== undefined && !isMemoryType(type)) throw new Error("无效的记忆类型。");
     if (name === "mori_memory_search") {
-      const query = str("query");
-      const rawLayer = str("layer");
-      const layer =
-        rawLayer === "people" ||
-        rawLayer === "projects" ||
-        rawLayer === "owner_facts" ||
-        rawLayer === "episodic"
-          ? (rawLayer as MemoryLayer)
-          : undefined;
-      const projectPath = str("projectPath") || undefined;
-      const limit = Math.max(1, Math.min(30, Math.round(num("limit") ?? 12)));
-      const hits = this.store.recallMemoriesForPrincipal(owner, query, {
-        ...(layer ? { layer } : {}),
+      const projectPath = str("projectPath");
+      const hits = await this.memory.search(caller, str("query"), {
+        ...(type ? { type } : {}),
         ...(projectPath ? { projectPath } : {}),
-        limit,
-        includePinned: !query,
+        limit: Math.round(num("limit") ?? 12),
       });
-      return {
-        count: hits.length,
-        memories: hits,
-        quotaStats: this.store.getMemoryQuotaStats(),
-      };
+      return { count: hits.length, memories: hits };
     }
 
     if (name === "mori_memory_add") {
-      const rawLayer = str("layer");
-      if (
-        rawLayer !== "people" &&
-        rawLayer !== "projects" &&
-        rawLayer !== "owner_facts" &&
-        rawLayer !== "episodic"
-      ) {
-        throw new Error("写入记忆失败：layer 必须是 people / projects / owner_facts / episodic。");
-      }
+      if (!type) throw new Error("请指定 fact、preference、event 或 lesson。");
       const rawScope = str("visibilityScope");
       const visibilityScope: MemoryVisibilityScope =
         rawScope === "project_shared" || rawScope === "external_safe" || rawScope === "owner_only"
@@ -3445,8 +3405,8 @@ export class OperatorHost {
       const subjectPrincipalId = str("subjectPrincipalId") || undefined;
       const pinned = bool("pinned") ?? false;
       const importance = num("importance") ?? 3;
-      const result = this.saveMemory({
-        layer: rawLayer,
+      const result = this.saveMemory(caller, {
+        type,
         visibilityScope,
         ...(projectPath ? { projectPath } : {}),
         ...(subjectPrincipalId ? { subjectPrincipalId } : {}),
@@ -3458,8 +3418,7 @@ export class OperatorHost {
       return {
         saved: true,
         memory: result.record,
-        evictedCount: result.evictedCount,
-        note: "已持久化写入 SQLite 并更新 FTS5 索引（当前会话 Frozen Snapshot 保持冻结以保护 Prompt Cache）。",
+        indexing: this.store.mem0.configured ? "queued" : "unconfigured",
       };
     }
 
@@ -3468,14 +3427,6 @@ export class OperatorHost {
       if (!id) throw new Error("更新记忆失败：id 不能为空。");
       const existing = this.store.getMemory(id);
       if (!existing) throw new Error(`未找到要更新的记忆条目：${id}`);
-      const rawLayer = str("layer");
-      const layer: MemoryLayer =
-        rawLayer === "people" ||
-        rawLayer === "projects" ||
-        rawLayer === "owner_facts" ||
-        rawLayer === "episodic"
-          ? rawLayer
-          : existing.layer;
       const rawScope = str("visibilityScope");
       const visibilityScope: MemoryVisibilityScope =
         rawScope === "owner_only" || rawScope === "project_shared" || rawScope === "external_safe"
@@ -3489,9 +3440,9 @@ export class OperatorHost {
       const nextSubjectId = hasSubjectArg
         ? (args.subjectPrincipalId as string).trim() || null
         : existing.subjectPrincipalId ?? null;
-      const result = this.saveMemory({
+      const result = this.saveMemory(caller, {
         id,
-        layer,
+        type: type ?? existing.type,
         visibilityScope,
         projectPath: nextProjectPath,
         subjectPrincipalId: nextSubjectId,
@@ -3503,14 +3454,14 @@ export class OperatorHost {
       return {
         replaced: true,
         memory: result.record,
-        evictedCount: result.evictedCount,
+        indexing: this.store.mem0.configured ? "queued" : "unconfigured",
       };
     }
 
     if (name === "mori_memory_remove") {
       const id = str("id");
       if (!id) throw new Error("删除记忆失败：id 不能为空。");
-      const deleted = this.deleteMemory(id);
+      const deleted = this.deleteMemory(caller, id);
       if (!deleted) {
         throw new Error(`未找到要删除的记忆条目：${id}`);
       }
@@ -3522,7 +3473,7 @@ export class OperatorHost {
       if (!query) throw new Error("检索历史会话失败：query 不能为空。");
       const projectPath = str("projectPath") || undefined;
       const limit = Math.max(1, Math.min(20, Math.round(num("limit") ?? 8)));
-      const hits = this.memory.searchConversationHistoryForPrincipal(owner, query, {
+      const hits = this.memory.searchConversationHistoryForPrincipal(caller, query, {
         ...(projectPath ? { projectPath } : {}),
         limit,
       });
@@ -3534,46 +3485,6 @@ export class OperatorHost {
     }
 
     throw new Error(`未知的记忆工具：${name}`);
-  }
-
-  /**
-   * Post-dispatch memory capture + non-blocking async background reflection.
-   */
-  private handleCompletedDispatchMemory(payload: {
-    job: DispatchJobRecord;
-    thread: DispatchThreadSnapshot;
-    summary: string;
-  }): void {
-    const { job, thread, summary } = payload;
-    const principal = this.store.getPrincipal(job.principalId);
-    const principalRole: PrincipalRole = principal?.role ?? (job.principalId === OWNER_PRINCIPAL_ID ? "owner" : "colleague");
-    const projectName =
-      this.store.getProjectProfile(job.projectPath)?.displayName || path.basename(job.projectPath);
-
-    // 1. Always capture concise episodic memory if operator_deliver didn't already handle this job
-    if (!this.deliveredJobIds.has(job.id)) {
-      const recorded = this.memory.recordCompletedDispatchEpisode({
-        projectPath: job.projectPath,
-        title: `${projectName}：${thread.title.slice(0, 50) || "任务完成"}`,
-        summary: `需求：${job.promptBrief.slice(0, 120)}；结论：${summary.slice(0, 260)}`,
-        principalRole,
-        ...(job.batchId ? { batchId: job.batchId } : {}),
-      });
-      if (recorded) {
-        this.notifyChanged();
-      }
-    } else {
-      this.deliveredJobIds.delete(job.id);
-    }
-
-    // 2. Schedule non-blocking background reflection (never blocks foreground IM reply)
-    this.scheduleBackgroundReflection({
-      job,
-      thread,
-      summary,
-      principalRole,
-      projectName,
-    });
   }
 
   private resolveStatelessChatRoute(policy: OperatorPolicyBundle): AnthropicProxyRoute | undefined {
@@ -3595,151 +3506,8 @@ export class OperatorHost {
     }
   }
 
-  private scheduleBackgroundReflection(input: {
-    job: DispatchJobRecord;
-    thread: DispatchThreadSnapshot;
-    summary: string;
-    principalRole: PrincipalRole;
-    projectName: string;
-  }): void {
-    if (this.closed) return;
-    const llmRoute = this.resolveStatelessChatRoute(this.store.getPublishedPolicy().bundle);
-    if (!llmRoute) return;
-
-    const task = (async () => {
-      try {
-        await this.runBackgroundReflectionWithLlm(llmRoute, input);
-      } catch (error) {
-        this.deps.reportError?.(error);
-      }
-    })();
-    this.pendingReflectionTasks.add(task);
-    void task.finally(() => {
-      this.pendingReflectionTasks.delete(task);
-    });
-  }
-
-  /** Wait for all scheduled background reflection tasks (used in tests and graceful shutdown). */
-  async flushPendingReflections(): Promise<void> {
-    if (this.pendingReflectionTasks.size === 0) return;
-    await Promise.allSettled([...this.pendingReflectionTasks]);
-  }
-
-  private async runBackgroundReflectionWithLlm(
-    route: AnthropicProxyRoute,
-    input: {
-      job: DispatchJobRecord;
-      thread: DispatchThreadSnapshot;
-      summary: string;
-      principalRole: PrincipalRole;
-      projectName: string;
-    },
-  ): Promise<void> {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 20_000);
-    try {
-      const response = await postAuxiliaryBridgeRequest({
-        route,
-        prompt: {
-          temperature: 0,
-          disableThinking: true,
-          maxTokens: Math.min(route.maxOutputTokens ?? 600, 600),
-          system: [
-            "你是 Mori 后台异步复盘助手。从刚完成的项目任务中提炼 0~2 条真正值得长期记住的精炼经验（项目架构事实、踩坑排障经验或长期结论）。",
-            "规则：",
-            "1. 如果任务只是琐碎一次性操作没有长期沉淀价值，返回 {\"proposals\":[]}。",
-            "2. 严禁写入任何密钥、Token、密码或临时日志噪音。",
-            "3. 输出严格 JSON：{\"proposals\":[{\"layer\":\"projects|episodic|owner_facts|people\",\"visibilityScope\":\"owner_only|project_shared|external_safe\",\"title\":\"...\",\"content\":\"...\",\"importance\":1-5,\"reason\":\"...\"}]}。",
-          ].join("\n"),
-          messages: [
-            {
-              role: "user",
-              content: JSON.stringify(
-                {
-                  projectName: input.projectName,
-                  projectPath: input.job.projectPath,
-                  threadTitle: input.thread.title,
-                  requesterRole: input.principalRole,
-                  taskBrief: input.job.promptBrief.slice(0, 600),
-                  resultSummary: input.summary.slice(0, 1500),
-                },
-                null,
-                2,
-              ),
-            },
-          ],
-        },
-        signal: controller.signal,
-        logEventPrefix: "mori-operator-memory-reflection",
-        ...(this.deps.triageFetcher ? { fetcher: this.deps.triageFetcher } : {}),
-      });
-
-      if (!response.ok || !response.text?.trim()) return;
-      const raw = response.text.trim();
-      const fenced = raw.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
-      const parsed = JSON.parse((fenced?.[1] ?? raw).trim()) as {
-        proposals?: Array<Record<string, unknown>>;
-      };
-      if (!Array.isArray(parsed?.proposals) || parsed.proposals.length === 0) return;
-
-      for (const item of parsed.proposals.slice(0, 2)) {
-        const layer: MemoryLayer =
-          item.layer === "projects" ||
-          item.layer === "episodic" ||
-          item.layer === "owner_facts" ||
-          item.layer === "people"
-            ? (item.layer as MemoryLayer)
-            : "projects";
-        const defaultScope: MemoryVisibilityScope =
-          input.principalRole === "owner" ? "owner_only" : "project_shared";
-        const visibilityScope: MemoryVisibilityScope =
-          item.visibilityScope === "owner_only" ||
-          item.visibilityScope === "project_shared" ||
-          item.visibilityScope === "external_safe"
-            ? (item.visibilityScope as MemoryVisibilityScope)
-            : defaultScope;
-        const title = typeof item.title === "string" ? item.title.trim() : "";
-        const content = typeof item.content === "string" ? item.content.trim() : "";
-        if (!title || !content) continue;
-        try {
-          await this.submitMemoryProposalAndNotifyOwner({
-            sourceJobId: input.job.id,
-            sourceThreadId: input.thread.id,
-            ...(input.job.batchId ? { sourceBatchId: input.job.batchId } : {}),
-            projectPath: input.job.projectPath,
-            layer,
-            visibilityScope,
-            title,
-            content,
-            importance:
-              typeof item.importance === "number" && Number.isFinite(item.importance)
-                ? item.importance
-                : 3,
-            reason:
-              typeof item.reason === "string" && item.reason.trim()
-                ? `后台异步复盘：${item.reason.trim()}`
-                : "后台异步复盘自动提炼",
-            originChannelId: input.job.originChannelId,
-          });
-        } catch {
-          // Secret violation or invalid proposal — safely skipped
-        }
-      }
-    } finally {
-      clearTimeout(timeout);
-    }
-  }
-
-  searchMemories(input: OperatorSearchMemoriesInput): OperatorMemoryRecord[] {
-    const principal =
-      (input.principalId ? this.store.getPrincipal(input.principalId) : undefined) ??
-      this.store.getPrincipal(OWNER_PRINCIPAL_ID)!;
-    return this.store.recallMemoriesForPrincipal(principal, input.query, {
-      ...(input.layer ? { layer: input.layer } : {}),
-      ...(input.projectPath ? { projectPath: input.projectPath } : {}),
-      limit: input.limit ?? 20,
-      includePinned: !input.query.trim(),
-    });
+  async searchMemories(input: OperatorSearchMemoriesInput): Promise<OperatorMemoryRecord[]> {
+    return this.memory.search(input.principalId ?? OWNER_PRINCIPAL_ID, input.query, input);
   }
 
   private resolveValidatedPolicyAndRoute(bundleOverride?: unknown): {
@@ -3781,9 +3549,9 @@ export class OperatorHost {
     const { policy, policyRevision, route, providerId, modelId } =
       this.resolveValidatedPolicyAndRoute(input.bundleOverride);
 
-    let principal: PrincipalRecord | undefined = input.principalId
-      ? this.store.getPrincipal(input.principalId)
-      : undefined;
+    let principal = input.principalId !== undefined ? this.store.getPrincipal(input.principalId) : undefined;
+    if (input.principalId !== undefined && !principal) throw new Error("找不到模拟分诊的成员身份。");
+    const publicPreview = !principal && input.senderRole !== undefined && input.senderRole !== "owner";
     if (!principal) {
       const fallbackRole: PrincipalRole = input.senderRole ?? "owner";
       const owner = this.store.getPrincipal(OWNER_PRINCIPAL_ID);
@@ -3806,7 +3574,8 @@ export class OperatorHost {
       }
     }
 
-    const state = this.assembleTriageState({
+    const state = await this.assembleTriageState({
+      memoryCaller: publicPreview ? PUBLIC_MEMORY_PREVIEW : principal.id,
       policyRevision,
       platform: "feishu",
       chatType: input.chatType ?? "group",
@@ -4250,6 +4019,11 @@ export class OperatorHost {
     principal: PrincipalRecord,
   ): Promise<void> {
     if (this.closed) return;
+    const memoryCaller = {
+      channelId: message.channelId,
+      senderPlatformId: message.senderPlatformId,
+      expectedPrincipalId: principal.id,
+    };
     const assertOwnerStillBound = () => {
       if (
         principal.role === "owner" &&
@@ -4290,7 +4064,8 @@ export class OperatorHost {
       try {
         assertOwnerStillBound();
         const startedAt = nowIso();
-        const recalledMemories = this.recallDynamicMemoriesForOwner(batch.combinedText, 6);
+        const recalledMemories = await this.memory.recallForTriage(memoryCaller, batch.combinedText);
+        assertOwnerStillBound();
         const recalledKnowledge = this.recallDynamicKnowledgeForOwner(batch.combinedText, 4);
         const directTriageState: TriageState = {
           policyRevision: this.store.getPublishedPolicy().revision,
@@ -4425,7 +4200,8 @@ export class OperatorHost {
         const attachmentSummary = batch.attachments.map(
           (att) => att.fileName || att.unsupportedReason || att.kind,
         );
-        const state = this.assembleTriageState({
+        const state = await this.assembleTriageState({
+          memoryCaller,
           policyRevision: currentPolicy.revision,
           platform: message.platform,
           chatType: batch.chatType,
@@ -4514,7 +4290,8 @@ export class OperatorHost {
       const attachmentSummary = batch.attachments.map(
         (att) => att.fileName || att.unsupportedReason || att.kind,
       );
-      const state = this.assembleTriageState({
+      const state = await this.assembleTriageState({
+        memoryCaller,
         policyRevision,
         platform: message.platform,
         chatType: batch.chatType,
@@ -5917,13 +5694,13 @@ export class OperatorHost {
       const decisionAction = action.value.action === "approve" ? "approve" : action.value.action === "reject" ? "reject" : undefined;
       const operator = this.store.findPrincipalByIdentity(action.channelId, action.operatorPlatformId);
       if (!operator || operator.role !== "owner") {
-        return { toast: { type: "warning", content: "仅主人可审批敏感记忆提议。" } };
+        return { toast: { type: "warning", content: "仅主人可审批记忆提议。" } };
       }
       if (!proposalId || !decisionAction) {
         return { toast: { type: "error", content: "记忆提议审批参数不完整。" } };
       }
       try {
-        const result = this.resolveMemoryProposal({
+        const result = this.resolveMemoryProposal(operator.id, {
           proposalId,
           action: decisionAction,
           resolvedByPrincipalId: operator.id,
@@ -6202,13 +5979,14 @@ export class OperatorHost {
     this.handle(C.resolveDraftReply, (input) =>
       this.resolveDraftReply(input as OperatorResolveDraftReplyInput),
     );
-    this.handle(C.listMemories, () => this.store.listMemories({ limit: 150 }));
+    this.handle(C.saveMem0Settings, input => this.saveMem0Settings(input as SaveMem0SettingsInput));
+    this.handle(C.listMemories, () => this.store.listMemories());
     this.handle(C.saveMemory, (input) =>
-      this.saveMemory(input as OperatorSaveMemoryInput),
+      this.saveMemory(OWNER_PRINCIPAL_ID, input as OperatorSaveMemoryInput),
     );
-    this.handle(C.deleteMemory, (id) => this.deleteMemory(String(id)));
+    this.handle(C.deleteMemory, (id) => this.deleteMemory(OWNER_PRINCIPAL_ID, String(id)));
     this.handle(C.mergeMemories, (input) =>
-      this.mergeMemories(input as OperatorMergeMemoriesInput),
+      this.mergeMemories(OWNER_PRINCIPAL_ID, input as OperatorMergeMemoriesInput),
     );
     this.handle(C.searchMemories, (input) =>
       this.searchMemories(input as OperatorSearchMemoriesInput),
@@ -6219,7 +5997,7 @@ export class OperatorHost {
       ),
     );
     this.handle(C.resolveMemoryProposal, (input) =>
-      this.resolveMemoryProposal(input as OperatorResolveMemoryProposalInput),
+      this.resolveMemoryProposal(OWNER_PRINCIPAL_ID, input as OperatorResolveMemoryProposalInput),
     );
     this.handle(C.listKnowledgeDocs, (limit) =>
       this.listKnowledgeDocs(typeof limit === "number" ? limit : 100),

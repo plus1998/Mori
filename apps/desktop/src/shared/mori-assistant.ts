@@ -106,6 +106,8 @@ export interface MoriAssistantImMessageMeta {
   recalledKnowledgeCount?: number;
 }
 
+export type MoriAssistantRequester = "owner" | { channelId: string; senderPlatformId: string };
+
 export interface MoriAssistantState {
   version: 1;
   settings: MoriAssistantSettings;
@@ -113,6 +115,8 @@ export interface MoriAssistantState {
   currentThreadId?: string;
   draft: string;
   taskIds: string[];
+  /** Requesters are independent of taskOrigins, which only controls notification delivery. */
+  taskRequesters?: Record<string, MoriAssistantRequester>;
   taskOrigins?: Record<string,
     | { channel: "desktop" | "wechat"; messageId?: string }
     | { channel: "feishu"; feishu: MoriScheduledFeishuTarget; sourceThreadId: string; requestId: string }

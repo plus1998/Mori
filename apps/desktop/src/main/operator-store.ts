@@ -1,3 +1,5 @@
+import { Mem0Index } from "./mem0-index";
+import { memoryReadScope, type MemoryFilters, type MemoryReader } from "./operator-memory-service";
 import { EXECUTION_LABELS, WORK_ACTIONS, WORK_EVENTS, isWorkEvent, type WorkExecution, type WorkRules, type WorkAction } from "../shared/work-automation";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -43,7 +45,7 @@ import {
   type KnowledgeDocRecord,
   type KnowledgeSourcePlatform,
   type KnowledgeWritePolicy,
-  type MemoryLayer,
+  type MemoryType,
   type MemoryProposalKind,
   type MemoryProposalStatus,
   type MemoryVisibilityScope,
@@ -54,7 +56,8 @@ import {
   type OperatorDeleteWorkItemInput,
   type OperatorListWorkItemsInput,
   type OperatorMemoryProposalRecord,
-  type OperatorMemoryQuotaStats,
+  isMemoryType,
+  MEMORY_VISIBILITY_SCOPES,
   type OperatorMemoryRecord,
   type OperatorMergeMemoriesInput,
   type OperatorPolicyBundle,
@@ -343,7 +346,7 @@ interface RequestCardRow {
 
 interface MemoryRow {
   id: string;
-  layer: MemoryLayer;
+  layer: MemoryType;
   visibility_scope: MemoryVisibilityScope;
   project_path: string | null;
   subject_principal_id: string | null;
@@ -364,7 +367,7 @@ interface MemoryProposalRow {
   source_batch_id: string | null;
   project_path: string | null;
   subject_principal_id: string | null;
-  layer: MemoryLayer;
+  layer: MemoryType;
   visibility_scope: MemoryVisibilityScope;
   title: string;
   content: string;
@@ -427,13 +430,6 @@ interface DocWriteRequestRow {
   updated_at: string;
 }
 
-export const DEFAULT_MEMORY_LAYER_LIMITS: Record<MemoryLayer, number> = {
-  owner_facts: 40,
-  people: 80,
-  projects: 80,
-  episodic: 120,
-};
-
 function nowIso(): string {
   return new Date().toISOString();
 }
@@ -451,6 +447,7 @@ function parseJsonRecord(raw: string): Record<string, unknown> {
 }
 
 export class OperatorStore {
+  readonly mem0: Mem0Index;
   private readonly db: DatabaseSync;
   private readonly ownsDb: boolean;
 
@@ -471,6 +468,13 @@ export class OperatorStore {
     }
     this.initializeSchema();
     this.ensureDefaults();
+    // Preserve stable IDs, visibility, proposal status and project/person links.
+    for (const table of ["operator_memories", "operator_memory_proposals"]) {
+      this.db.exec(`UPDATE ${table} SET layer = CASE layer
+        WHEN 'owner_facts' THEN 'preference' WHEN 'episodic' THEN 'event' ELSE 'fact' END
+        WHERE layer IN ('people','projects','owner_facts','episodic')`);
+    }
+    this.mem0 = new Mem0Index(this.db, this.secretCodec);
   }
 
   private initializeSchema(): void {
@@ -735,12 +739,15 @@ export class OperatorStore {
       CREATE INDEX IF NOT EXISTS idx_memories_layer_vis ON operator_memories(layer, visibility_scope, pinned DESC, importance DESC, updated_at DESC);
       CREATE INDEX IF NOT EXISTS idx_memories_project ON operator_memories(project_path, visibility_scope);
 
-      CREATE VIRTUAL TABLE IF NOT EXISTS operator_memories_fts USING fts5(
-        memory_id UNINDEXED,
-        layer UNINDEXED,
-        search_tokens,
-        tokenize = 'unicode61'
+      -- Preserve the old self-profile read grant without applying it to unrelated facts.
+      CREATE TABLE IF NOT EXISTS operator_memory_self_grants (
+        memory_id TEXT PRIMARY KEY REFERENCES operator_memories(id) ON DELETE CASCADE,
+        principal_id TEXT NOT NULL
       );
+      INSERT OR IGNORE INTO operator_memory_self_grants
+        SELECT id, subject_principal_id FROM operator_memories
+        WHERE layer = 'people' AND subject_principal_id IS NOT NULL AND visibility_scope != 'owner_only';
+      DROP TABLE IF EXISTS operator_memories_fts;
 
       CREATE TABLE IF NOT EXISTS operator_memory_proposals (
         id TEXT PRIMARY KEY,
@@ -980,6 +987,7 @@ export class OperatorStore {
   }
 
   close(): void {
+    this.mem0.close();
     if (this.ownsDb) this.db.close();
   }
 
@@ -2725,12 +2733,13 @@ export class OperatorStore {
     };
   }
 
-  // ---------- 4-Layer Structured Memory & SQL-Level Visibility Filtering ----------
+  // ---------- Assistant memory and visibility ----------
 
   saveMemory(
     input: OperatorSaveMemoryInput,
-    limits: Record<MemoryLayer, number> = DEFAULT_MEMORY_LAYER_LIMITS,
-  ): { record: OperatorMemoryRecord; evictedCount: number } {
+  ): { record: OperatorMemoryRecord } {
+    if (!isMemoryType(input.type)) throw new Error("无效的记忆类型。");
+    if (!MEMORY_VISIBILITY_SCOPES.includes(input.visibilityScope)) throw new Error("无效的记忆可见范围。");
     const title = input.title.trim();
     const content = input.content.trim();
     if (!title || !content) {
@@ -2747,8 +2756,8 @@ export class OperatorStore {
 
     return this.transaction(() => {
       const existing = this.db
-        .prepare("SELECT created_at, last_accessed_at FROM operator_memories WHERE id = ?")
-        .get(id) as { created_at: string; last_accessed_at: string | null } | undefined;
+        .prepare("SELECT created_at, last_accessed_at, subject_principal_id FROM operator_memories WHERE id = ?")
+        .get(id) as Pick<MemoryRow, "created_at" | "last_accessed_at" | "subject_principal_id"> | undefined;
 
       this.db
         .prepare(
@@ -2770,10 +2779,10 @@ export class OperatorStore {
         )
         .run(
           id,
-          input.layer,
+          input.type,
           input.visibilityScope,
           projectPath,
-          input.subjectPrincipalId?.trim() || null,
+          input.subjectPrincipalId === undefined ? existing?.subject_principal_id ?? null : input.subjectPrincipalId?.trim() || null,
           title,
           content,
           Number(pinned),
@@ -2784,39 +2793,9 @@ export class OperatorStore {
           existing?.last_accessed_at ?? null,
         );
 
-      // Update FTS5 index (using CJK bigram/trigram tokenizer)
-      this.db.prepare("DELETE FROM operator_memories_fts WHERE memory_id = ?").run(id);
-      const tokens = buildFtsIndexedText([title, content, projectPath ?? "", input.layer].join(" "));
-      this.db
-        .prepare("INSERT INTO operator_memories_fts(memory_id, layer, search_tokens) VALUES (?, ?, ?)")
-        .run(id, input.layer, tokens);
-
-      // Enforce per-layer quota by evicting oldest unpinned lowest-importance entries
-      const limit = limits[input.layer] ?? 80;
-      const countRow = this.db
-        .prepare("SELECT COUNT(*) AS cnt FROM operator_memories WHERE layer = ?")
-        .get(input.layer) as { cnt: number };
-      let evictedCount = 0;
-      const overflow = Number(countRow.cnt) - limit;
-      if (overflow > 0) {
-        const victims = this.db
-          .prepare(
-            `SELECT id FROM operator_memories
-             WHERE layer = ? AND pinned = 0 AND id != ?
-             ORDER BY importance ASC, COALESCE(last_accessed_at, updated_at) ASC
-             LIMIT ?`,
-          )
-          .all(input.layer, id, overflow) as Array<{ id: string }>;
-        for (const victim of victims) {
-          this.db.prepare("DELETE FROM operator_memories WHERE id = ?").run(victim.id);
-          this.db.prepare("DELETE FROM operator_memories_fts WHERE memory_id = ?").run(victim.id);
-          evictedCount += 1;
-        }
-      }
-
       const saved = this.getMemory(id);
       if (!saved) throw new Error(`记忆保存失败：${id}`);
-      return { record: saved, evictedCount };
+      return { record: saved };
     });
   }
 
@@ -2830,22 +2809,21 @@ export class OperatorStore {
   deleteMemory(id: string): boolean {
     return this.transaction(() => {
       const info = this.db.prepare("DELETE FROM operator_memories WHERE id = ?").run(id);
-      this.db.prepare("DELETE FROM operator_memories_fts WHERE memory_id = ?").run(id);
       return info.changes > 0;
     });
   }
 
   listMemories(options?: {
-    layer?: MemoryLayer;
+    type?: MemoryType;
     visibilityScope?: MemoryVisibilityScope;
     projectPath?: string;
     limit?: number;
   }): OperatorMemoryRecord[] {
     const where: string[] = [];
     const params: Array<string | number> = [];
-    if (options?.layer) {
+    if (options?.type) {
       where.push("layer = ?");
-      params.push(options.layer);
+      params.push(options.type);
     }
     if (options?.visibilityScope) {
       where.push("visibility_scope = ?");
@@ -2855,7 +2833,7 @@ export class OperatorStore {
       where.push("project_path = ?");
       params.push(options.projectPath.trim());
     }
-    const limit = Math.max(1, Math.min(300, options?.limit ?? 150));
+    const limit = options?.limit === undefined ? -1 : Math.max(1, options.limit);
     const sql = `SELECT * FROM operator_memories ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
       ORDER BY pinned DESC, importance DESC, updated_at DESC LIMIT ?`;
     params.push(limit);
@@ -2865,8 +2843,7 @@ export class OperatorStore {
 
   mergeMemories(
     input: OperatorMergeMemoriesInput,
-    limits: Record<MemoryLayer, number> = DEFAULT_MEMORY_LAYER_LIMITS,
-  ): { record: OperatorMemoryRecord; removedIds: string[]; evictedCount: number } {
+  ): { record: OperatorMemoryRecord; removedIds: string[] } {
     const uniqueIds = [...new Set(input.sourceIds.map((id) => id.trim()).filter(Boolean))];
     if (uniqueIds.length < 2) {
       throw new Error("合并记忆至少需要选择 2 条不同的记忆条目。");
@@ -2884,28 +2861,23 @@ export class OperatorStore {
     return this.transaction(() => {
       for (const removeId of removeIds) {
         this.db.prepare("DELETE FROM operator_memories WHERE id = ?").run(removeId);
-        this.db.prepare("DELETE FROM operator_memories_fts WHERE memory_id = ?").run(removeId);
       }
       const saved = this.saveMemory(
         {
           id: targetId,
-          layer: input.layer,
+          type: input.type,
           visibilityScope: input.visibilityScope,
           ...(input.projectPath !== undefined ? { projectPath: input.projectPath } : {}),
-          ...(input.subjectPrincipalId !== undefined
-            ? { subjectPrincipalId: input.subjectPrincipalId }
-            : {}),
+          subjectPrincipalId: input.subjectPrincipalId ?? null,
           title: input.title,
           content: input.content,
           ...(input.pinned !== undefined ? { pinned: input.pinned } : {}),
           ...(input.importance !== undefined ? { importance: input.importance } : {}),
         },
-        limits,
       );
       return {
         record: saved.record,
         removedIds: removeIds,
-        evictedCount: saved.evictedCount,
       };
     });
   }
@@ -2943,7 +2915,7 @@ export class OperatorStore {
         record.sourceBatchId ?? null,
         record.projectPath ?? null,
         record.subjectPrincipalId ?? null,
-        record.layer,
+        record.type,
         record.visibilityScope,
         record.title,
         record.content,
@@ -2996,7 +2968,7 @@ export class OperatorStore {
       ...(row.source_batch_id ? { sourceBatchId: row.source_batch_id } : {}),
       ...(row.project_path ? { projectPath: row.project_path } : {}),
       ...(row.subject_principal_id ? { subjectPrincipalId: row.subject_principal_id } : {}),
-      layer: row.layer,
+      type: row.layer,
       visibilityScope: row.visibility_scope,
       title: row.title,
       content: row.content,
@@ -3015,132 +2987,44 @@ export class OperatorStore {
     };
   }
 
-  getMemoryQuotaStats(
-    limits: Record<MemoryLayer, number> = DEFAULT_MEMORY_LAYER_LIMITS,
-  ): OperatorMemoryQuotaStats {
-    const counts: Record<MemoryLayer, number> = {
-      people: 0,
-      projects: 0,
-      owner_facts: 0,
-      episodic: 0,
-    };
-    const rows = this.db
-      .prepare("SELECT layer, COUNT(*) AS cnt FROM operator_memories GROUP BY layer")
-      .all() as Array<{ layer: MemoryLayer; cnt: number }>;
-    for (const row of rows) {
-      if (row.layer in counts) counts[row.layer] = Number(row.cnt);
-    }
-    return { counts, limits: { ...limits } };
-  }
-
-  /**
-   * SQL-level hard visibility filtering:
-   * - Owner sees all scopes (owner_only + project_shared + external_safe).
-   * - Non-owner NEVER sees owner_only; sees:
-   *   1) external_safe
-   *   2) project_shared ONLY for principal.allowedProjects
-   *   3) L1 people self-profile rows (layer = 'people' AND subject_principal_id = principal.id AND visibility_scope != 'owner_only')
-   */
-  recallMemoriesForPrincipal(
-    principal: Pick<PrincipalRecord, "id" | "role" | "allowedProjects">,
-    query: string,
-    options?: { layer?: MemoryLayer; projectPath?: string; limit?: number; includePinned?: boolean },
+  visibleMemories(
+    principal: MemoryReader,
+    options: MemoryFilters = {},
+    ids?: readonly string[],
   ): OperatorMemoryRecord[] {
-    const limit = Math.max(1, Math.min(50, options?.limit ?? 12));
-    const isOwner = principal.role === "owner";
-    const allowedProjects = principal.allowedProjects;
-    const projectFilter = options?.projectPath?.trim() || undefined;
-
-    const buildVisibilityClause = (alias: string): { clause: string; params: string[] } => {
-      if (isOwner) return { clause: "1=1", params: [] };
-      const clauses: string[] = [`${alias}.visibility_scope = 'external_safe'`];
-      const params: string[] = [];
-      if (allowedProjects.length > 0) {
-        const placeholders = allowedProjects.map(() => "?").join(", ");
-        clauses.push(
-          `(${alias}.visibility_scope = 'project_shared' AND ${alias}.project_path IN (${placeholders}))`,
-        );
-        params.push(...allowedProjects);
-      }
-      if (principal.id) {
-        clauses.push(
-          `(${alias}.layer = 'people' AND ${alias}.visibility_scope != 'owner_only' AND ${alias}.subject_principal_id = ?)`,
-        );
-        params.push(principal.id);
-      }
-      return {
-        clause: `(${clauses.join(" OR ")})`,
-        params,
-      };
-    };
-
-    const collected = new Map<string, OperatorMemoryRecord>();
-
-    // 1. Pinned high-priority memories visible to this principal
-    if (options?.includePinned !== false) {
-      const vis = buildVisibilityClause("m");
-      const layerClause = options?.layer ? " AND m.layer = ?" : "";
-      const projectClause = projectFilter ? " AND m.project_path = ?" : "";
-      const params: Array<string | number> = [...vis.params];
-      if (options?.layer) params.push(options.layer);
-      if (projectFilter) params.push(projectFilter);
-      params.push(Math.min(6, limit));
-      const pinnedRows = this.db
-        .prepare(
-          `SELECT m.* FROM operator_memories m
-           WHERE m.pinned = 1 AND ${vis.clause}${layerClause}${projectClause}
-           ORDER BY m.importance DESC, m.updated_at DESC
-           LIMIT ?`,
-        )
-        .all(...params) as unknown as MemoryRow[];
-      for (const row of pinnedRows) {
-        collected.set(row.id, this.mapMemoryRow(row));
-      }
+    const where: string[] = [];
+    const params: Array<string | null> = [];
+    if (ids) {
+      if (!ids.length) return [];
+      where.push("id IN (SELECT value FROM json_each(?))");
+      params.push(JSON.stringify(ids));
     }
-
-    // 2. FTS5 search hits within strict SQL visibility boundary (OR + BM25 for natural-language recall)
-    const matchExpr = buildFtsMatchQuery(query, "or");
-    if (matchExpr && collected.size < limit) {
-      const vis = buildVisibilityClause("m");
-      const layerClause = options?.layer ? " AND m.layer = ?" : "";
-      const projectClause = projectFilter ? " AND m.project_path = ?" : "";
-      const params: Array<string | number> = [matchExpr, ...vis.params];
-      if (options?.layer) params.push(options.layer);
-      if (projectFilter) params.push(projectFilter);
-      params.push(limit);
-      const ftsRows = this.db
-        .prepare(
-          `SELECT m.* FROM operator_memories_fts f
-           JOIN operator_memories m ON m.id = f.memory_id
-           WHERE operator_memories_fts MATCH ? AND ${vis.clause}${layerClause}${projectClause}
-           ORDER BY bm25(operator_memories_fts), m.importance DESC
-           LIMIT ?`,
-        )
-        .all(...params) as unknown as MemoryRow[];
-      for (const row of ftsRows) {
-        if (collected.size >= limit) break;
-        if (!collected.has(row.id)) {
-          collected.set(row.id, this.mapMemoryRow(row));
-        }
-      }
+    const scope = memoryReadScope(principal);
+    if (!scope.all) {
+      where.push(`(visibility_scope = 'external_safe' OR
+        (visibility_scope = 'project_shared' AND project_path IN (SELECT value FROM json_each(?))) OR
+        (visibility_scope != 'owner_only' AND layer = 'fact' AND subject_principal_id = ?
+          AND id IN (SELECT memory_id FROM operator_memory_self_grants WHERE principal_id = ?)))`);
+      params.push(JSON.stringify(scope.projects), scope.self, scope.self);
     }
-
-    // Update last_accessed_at for recalled memories
-    const results = [...collected.values()].slice(0, limit);
-    if (results.length > 0) {
-      const now = nowIso();
-      const stmt = this.db.prepare("UPDATE operator_memories SET last_accessed_at = ? WHERE id = ?");
-      for (const item of results) {
-        stmt.run(now, item.id);
-      }
+    if (options.type) {
+      where.push("layer = ?");
+      params.push(options.type);
     }
-    return results;
+    if (options.projectPath) {
+      where.push("project_path = ?");
+      params.push(options.projectPath);
+    }
+    const rows = this.db.prepare(`SELECT * FROM operator_memories
+      ${where.length ? "WHERE " + where.join(" AND ") : ""}
+      ORDER BY pinned DESC, importance DESC, updated_at DESC`).all(...params) as unknown as MemoryRow[];
+    return rows.map((row) => this.mapMemoryRow(row));
   }
 
   private mapMemoryRow(row: MemoryRow): OperatorMemoryRecord {
     return {
       id: row.id,
-      layer: row.layer,
+      type: row.layer,
       visibilityScope: row.visibility_scope,
       ...(row.project_path ? { projectPath: row.project_path } : {}),
       ...(row.subject_principal_id ? { subjectPrincipalId: row.subject_principal_id } : {}),

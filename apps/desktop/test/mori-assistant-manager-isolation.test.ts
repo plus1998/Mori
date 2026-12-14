@@ -213,21 +213,21 @@ describe("Phase 2 & 3: MoriAssistantManager Multi-Instance Physical Isolation & 
       expect((await pm.service.listVaultEntries()).map((e) => e.key)).toEqual(["pm_analytics"]);
 
       // 2. Memory isolation
-      personal.operator.saveMemory({
-        layer: "owner_facts",
+      personal.operator.saveMemory("owner", {
+        type: "preference",
         visibilityScope: "owner_only",
         title: "个人作息",
         content: "晚上 11 点后不看工作消息",
       });
-      dev.operator.saveMemory({
-        layer: "projects",
+      dev.operator.saveMemory("owner", {
+        type: "fact",
         visibilityScope: "project_shared",
         projectPath: "/tmp/proj-dev",
         title: "研发发布窗口",
         content: "每周二和周四下午 3 点发版",
       });
-      pm.operator.saveMemory({
-        layer: "owner_facts",
+      pm.operator.saveMemory("owner", {
+        type: "preference",
         visibilityScope: "owner_only",
         title: "PRD 模板",
         content: "每份 PRD 必须附带验收标准表",
@@ -236,6 +236,28 @@ describe("Phase 2 & 3: MoriAssistantManager Multi-Instance Physical Isolation & 
       expect(personal.operator.store.listMemories().map((m) => m.title)).toEqual(["个人作息"]);
       expect(dev.operator.store.listMemories().map((m) => m.title)).toEqual(["研发发布窗口"]);
       expect(pm.operator.store.listMemories().map((m) => m.title)).toEqual(["PRD 模板"]);
+
+      const threadId = "task-without-dispatch-row";
+      const state = dev.service.store.state;
+      state.taskIds.push(threadId);
+      const deliver = () => manager.executeWorkAgentBridgeTool({
+        threadId, name: "operator_deliver", workspacePath: "/tmp/proj-dev",
+        args: {
+          technicalSummary: "done", taskRequester: "owner",
+          memoryProposals: [{ type: "fact", title: "任务提议", content: "按周发布" }],
+        },
+      });
+      expect(await deliver()).toMatchObject({ rejectedProposals: [{ error: expect.stringContaining("发起人") }] });
+      const sender = { channelId: "feishu:work", senderPlatformId: "ou_old_owner" };
+      state.taskRequesters = { [threadId]: sender };
+      dev.operator.store.bindIdentityToOwner(sender.channelId, "feishu", sender.senderPlatformId);
+      dev.operator.store.unbindIdentityFromOwner(sender.channelId, sender.senderPlatformId, "guest");
+      expect(await deliver()).toMatchObject({ rejectedProposals: [{ error: expect.stringContaining("访客") }] });
+      expect(dev.operator.store.listMemories()).toHaveLength(1);
+      state.taskRequesters[threadId] = "owner";
+      expect(await deliver()).toMatchObject({ autoArchivedMemories: [{ title: "任务提议" }] });
+      expect(dev.operator.store.listMemories()).toHaveLength(2);
+      expect(personal.operator.store.listMemories()).toHaveLength(1);
 
       // 3. Knowledge tool isolation (both personal and work assistants can save/search/read local knowledge docs)
       const pDoc = (await personal.operator.executeMoriKnowledgeTool("mori_knowledge_save_local", {

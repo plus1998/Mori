@@ -58,6 +58,7 @@
   "patchedDependencies": {
     "react-dom@19.2.6": "patches/react-dom@19.2.6.patch",
     "node-pty@1.1.0": "patches/node-pty@1.1.0.patch",
-    "@earendil-works/pi-coding-agent@1.10.0": "patches/@earendil-works%2Fpi-coding-agent@1.10.0.patch"
+    "@earendil-works/pi-coding-agent@1.10.0": "patches/@earendil-works%2Fpi-coding-agent@1.10.0.patch",
+    "mem0ai@3.3.1": "patches/mem0ai@3.3.1.patch"
   }
 }

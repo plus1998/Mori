@@ -176,7 +176,7 @@ export interface TriageState {
   }>;
   recalledMemories: Array<{
     memoryId: string;
-    layer: string;
+    type: MemoryType;
     summary: string;
   }>;
 }
@@ -573,6 +573,7 @@ export const MORI_OPERATOR_CHANNELS = {
   listRequestCards: "mori-operator:list-request-cards",
   resolveRequestCard: "mori-operator:resolve-request-card",
   resolveDraftReply: "mori-operator:resolve-draft-reply",
+  saveMem0Settings: "mori-operator:save-mem0-settings",
   listMemories: "mori-operator:list-memories",
   saveMemory: "mori-operator:save-memory",
   deleteMemory: "mori-operator:delete-memory",
@@ -903,8 +904,12 @@ export interface OperatorSearchKnowledgeInput {
   limit?: number;
 }
 
-export const MEMORY_LAYERS = ["people", "projects", "owner_facts", "episodic"] as const;
-export type MemoryLayer = (typeof MEMORY_LAYERS)[number];
+export const MEMORY_TYPES = ["fact", "preference", "event", "lesson"] as const;
+export type MemoryType = (typeof MEMORY_TYPES)[number];
+
+export function isMemoryType(value: unknown): value is MemoryType {
+  return MEMORY_TYPES.some((type) => type === value);
+}
 
 export const MEMORY_VISIBILITY_SCOPES = [
   "owner_only",
@@ -915,7 +920,7 @@ export type MemoryVisibilityScope = (typeof MEMORY_VISIBILITY_SCOPES)[number];
 
 export interface OperatorMemoryRecord {
   id: string;
-  layer: MemoryLayer;
+  type: MemoryType;
   visibilityScope: MemoryVisibilityScope;
   projectPath?: string;
   subjectPrincipalId?: string;
@@ -931,7 +936,7 @@ export interface OperatorMemoryRecord {
 
 export interface OperatorSaveMemoryInput {
   id?: string;
-  layer: MemoryLayer;
+  type: MemoryType;
   visibilityScope: MemoryVisibilityScope;
   projectPath?: string | null;
   subjectPrincipalId?: string | null;
@@ -942,15 +947,26 @@ export interface OperatorSaveMemoryInput {
   sourceBatchId?: string;
 }
 
-export interface OperatorMemoryQuotaStats {
-  counts: Record<MemoryLayer, number>;
-  limits: Record<MemoryLayer, number>;
+export interface Mem0Settings {
+  baseURL: string;
+  model: string;
+  hasApiKey: boolean;
+  dimension: number;
+  indexed: number;
+  error?: string;
+}
+
+export interface SaveMem0SettingsInput {
+  baseURL: string;
+  model: string;
+  /** Omit to keep the current key on the same endpoint. Empty string clears it. */
+  apiKey?: string;
 }
 
 export interface OperatorSearchMemoriesInput {
   query: string;
   principalId?: string;
-  layer?: MemoryLayer;
+  type?: MemoryType;
   projectPath?: string;
   limit?: number;
 }
@@ -960,7 +976,7 @@ export interface OperatorMergeMemoriesInput {
   sourceIds: string[];
   /** Optional ID to keep as the merged record; defaults to sourceIds[0]. */
   targetId?: string;
-  layer: MemoryLayer;
+  type: MemoryType;
   visibilityScope: MemoryVisibilityScope;
   projectPath?: string | null;
   subjectPrincipalId?: string | null;
@@ -980,7 +996,7 @@ export interface OperatorMemoryProposalRecord {
   sourceBatchId?: string;
   projectPath?: string;
   subjectPrincipalId?: string;
-  layer: MemoryLayer;
+  type: MemoryType;
   visibilityScope: MemoryVisibilityScope;
   title: string;
   content: string;
@@ -1004,7 +1020,7 @@ export interface OperatorSubmitMemoryProposalInput {
   sourceBatchId?: string;
   projectPath?: string | null;
   subjectPrincipalId?: string | null;
-  layer: MemoryLayer;
+  type: MemoryType;
   visibilityScope: MemoryVisibilityScope;
   title: string;
   content: string;
@@ -1019,7 +1035,7 @@ export interface OperatorResolveMemoryProposalInput {
   resolvedByPrincipalId?: string;
   note?: string;
   /** Optional owner overrides before committing into memory store. */
-  layer?: MemoryLayer;
+  type?: MemoryType;
   visibilityScope?: MemoryVisibilityScope;
   title?: string;
   content?: string;
@@ -1271,7 +1287,7 @@ export interface OperatorSnapshot {
   requestCards: RequestCardRecord[];
   pendingDraftJobs: DispatchJobRecord[];
   memories: OperatorMemoryRecord[];
-  memoryStats: OperatorMemoryQuotaStats;
+  mem0: Mem0Settings;
   memoryProposals: OperatorMemoryProposalRecord[];
   knowledgeDocs: KnowledgeDocRecord[];
   pendingDocWriteRequests?: DocWriteRequestRecord[];

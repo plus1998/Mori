@@ -578,6 +578,7 @@ describe("OperatorHost", () => {
         principalId: colleague!.id,
       });
 
+      await expect(host.dryRunTriage({ text: "模拟检索", principalId: "missing" })).rejects.toThrow("找不到模拟分诊的成员身份");
       // External colleague's TriageState MUST NOT contain /work/private-finance!
       expect(dryRun.state.projects.map((p) => p.projectPath)).toEqual(["/work/public-api"]);
       expect(dryRun.gateOutcome).toBe("to_operator");

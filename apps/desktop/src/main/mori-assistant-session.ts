@@ -1,3 +1,4 @@
+import { MORI_MEMORY_INSTRUCTIONS } from "./mori-assistant-memory-tools";
 import { isCodexTurnSteerFailed } from "@eco/runtime/codex-turn-steer";
 import type { MoriAssistantMessageSource, MoriAssistantSettings } from "../shared/mori-assistant";
 import type { AssistantKind } from "../shared/mori-assistants";
@@ -56,8 +57,6 @@ export interface AssistantSessionHost {
   onItemInterrupted?(itemId: string): void;
   onThinkingInterrupted?(itemId: string): void;
   onSteerConsumed?(clientUserMessageId: string): void;
-  /** Returns the Hermes Frozen Snapshot (frozen once per sessionKey to preserve Prompt Cache). */
-  getFrozenMemorySnapshot?(sessionKey: string): string;
 }
 
 export function assistantImageInstructions(messageId?: string) {
@@ -111,7 +110,7 @@ export function assistantSubtaskInstructions(host: AssistantSessionHost, setting
 export function assistantInstructions(
   host: AssistantSessionHost,
   settings: MoriAssistantSettings,
-  sessionKey: string,
+  _sessionKey: string,
 ) {
   const role = host.assistantKind === "personal" ? "个人助理" : "工作助理";
   if (host.reviewer)
@@ -136,7 +135,7 @@ export function assistantInstructions(
       : "不要在工作区自行执行命令。",
     host.tools.some((tool) => tool.name === "mori_vault_list") && MORI_VAULT_USAGE,
     "只使用当前授权的 Mori 工具。工具失败时报告原因。禁止自行读取凭据或绕过审批。",
-    host.getFrozenMemorySnapshot?.(sessionKey),
+    host.tools.some(tool => tool.name === "mori_memory_add") && MORI_MEMORY_INSTRUCTIONS,
   ]
     .filter(Boolean)
     .join("\n");

@@ -1,3 +1,4 @@
+import { MEMORY_TYPES } from "../shared/im-operator";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { BROWSER_REFERENCE_ACTION_VALUES } from "../shared/browser-reference-actions";
@@ -162,20 +163,19 @@ export const contextReferenceTools = [
   ),
   tool(
     "operator_deliver",
-    "Submit structured delivery results from a dispatched work Agent back to Mori Operator: technical summary (for Owner), optional external reply suggestion, artifact paths, memoryProposals (ordinary project lessons auto-archive; sensitive identity/permission/approval rule proposals require Owner approval), and docWriteProposals.",
+    "Submit structured delivery results from a dispatched work Agent back to Mori Operator: technical summary (for Owner), optional external reply suggestion, artifact paths, memoryProposals (only ordinary Owner-task proposals auto-archive. Members may propose project_shared memories for authorized projects with Owner approval. Guests cannot propose memories), and docWriteProposals.",
     {
       technicalSummary: { type: "string", minLength: 1, maxLength: 6000 },
       externalReplySuggestion: { type: "string", maxLength: 3000 },
       artifactPaths: { type: "array", maxItems: 20, items: string },
       memoryProposals: {
         type: "array",
-        maxItems: 10,
         items: {
           type: "object",
           additionalProperties: false,
-          required: ["layer", "title", "content"],
+          required: ["type", "title", "content"],
           properties: {
-            layer: { type: "string", enum: ["people", "projects", "owner_facts", "episodic"] },
+            type: { type: "string", enum: [...MEMORY_TYPES], description: "fact: stable fact, preference: user preference or rule, event: include when it happened, lesson: reusable learning" },
             visibilityScope: {
               type: "string",
               enum: ["owner_only", "project_shared", "external_safe"],

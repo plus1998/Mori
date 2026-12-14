@@ -122,12 +122,6 @@ export interface OperatorDispatchServiceDeps {
     body: string;
     jobId: string;
   }): Promise<void>;
-  /** Optional post-completion hook (episodic memory capture + async background reflection). */
-  onJobCompleted?(payload: {
-    job: DispatchJobRecord;
-    thread: DispatchThreadSnapshot;
-    summary: string;
-  }): void | Promise<void>;
   /** Called whenever a failed outbound send is enqueued into SQLite im_outbox. */
   onOutboxEnqueued?: () => void;
   onChanged?: () => void;
@@ -579,7 +573,6 @@ export class OperatorDispatchService {
             }
           }
 
-          let settledJob: DispatchJobRecord;
           if (fresh.autoDeliverReply) {
             const doneJob: DispatchJobRecord = {
               ...fresh,
@@ -590,7 +583,6 @@ export class OperatorDispatchService {
               completedAt: now,
               updatedAt: now,
             };
-            settledJob = doneJob;
             this.deps.store.saveDispatchJob(doneJob);
             if (doneJob.batchId) {
               this.deps.store.appendTraceStep({
@@ -635,7 +627,6 @@ export class OperatorDispatchService {
               progressText: "项目任务已完成，等待主人审核回复草稿",
               updatedAt: now,
             };
-            settledJob = reviewJob;
             this.deps.store.saveDispatchJob(reviewJob);
             if (reviewJob.batchId) {
               this.deps.store.appendTraceStep({
@@ -657,13 +648,6 @@ export class OperatorDispatchService {
               body: `任务 ${reviewJob.id}（会话 ${threadId}）已完成，草稿如下：\n\n${summary.slice(0, 1500)}`,
               jobId: reviewJob.id,
             });
-          }
-          if (this.deps.onJobCompleted) {
-            try {
-              await this.deps.onJobCompleted({ job: settledJob, thread, summary });
-            } catch (error) {
-              this.deps.reportError?.(error);
-            }
           }
         } else {
           // failed / blocked / awaiting_plan — NEVER silently drop!

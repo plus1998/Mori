@@ -622,6 +622,68 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
   };
 }
 
+test("个人和工作助理只向本轮模型输入补充召回结果，飞书不重复查询，插话也召回", async () => {
+  for (const assistantKind of ["personal", "work"] as const) {
+    const f = await fixture({ assistantKind });
+    const queries: string[] = [];
+    f.service.recallDynamicMemories = async query => {
+      queries.push(query);
+      if (query === "wait" || query === "没有相关记录") return [];
+      return [{ memoryId: "mem_1", type: "preference", summary: "喜欢简洁的答复" }];
+    };
+    try {
+      await f.service.send("答复风格如何", "desktop", "mem-question");
+      await f.service.send("没有相关记录", "desktop", "mem-empty");
+      await f.service.send("飞书已完成召回", "feishu", "mem-feishu", [], {
+        displayBody: "飞书原文",
+        imMeta: { platform: "feishu", channelId: "feishu:test", chatId: "oc_test", chatType: "direct",
+          senderIsOwner: true, senderPlatformId: "ou_test" },
+      });
+      expect(queries).toEqual(["答复风格如何", "没有相关记录"]);
+      const sent = (await fs.readFile(path.join(f.root, "runtime-inputs.jsonl"), "utf8")).trim().split("\n")
+        .map(line => JSON.parse(line).text);
+      expect(sent[0]).toContain("mem_1 / preference");
+      expect(sent[1]).not.toContain("召回记忆");
+      expect((await f.service.snapshot()).messages.find(m => m.messageId === "mori-user-mem-question")?.body).toBe("答复风格如何");
+      if (assistantKind === "personal") {
+        const first = await f.service.enqueue("wait", "desktop", "mem-wait");
+        const reply = await f.service.sendWechat("微信补充消息", "mem-steer");
+        await first.completion;
+        expect(reply.reply).toContain("喜欢简洁的答复");
+        expect(queries.slice(2)).toEqual(["wait", "微信补充消息"]);
+      }
+    } finally {
+      await f.service.close();
+      f.db.close();
+    }
+  }
+});
+
+test("记忆工具从运行时传递发送人，缺少身份的飞书轮次不能使用主人权限", async () => {
+  const f = await fixture({ assistantKind: "work" });
+  const callers: unknown[] = [];
+  const queries: string[] = [];
+  f.service.onMemoryToolCall = async caller => {
+    callers.push(caller);
+    return { count: 0, memories: [] };
+  };
+  f.service.recallDynamicMemories = async query => { queries.push(query); return []; };
+  const prompt = "mcp-tool:" + JSON.stringify({ name: "mori_memory_search", args: { query: "项目约定" } });
+  try {
+    await f.service.send(prompt, "desktop", "mem-local");
+    const sender = { channelId: "feishu:test", senderPlatformId: "ou_user" };
+    await f.service.send(prompt, "feishu", "mem-im", [], {
+      imMeta: { ...sender, platform: "feishu", chatType: "direct", senderIsOwner: true },
+    });
+    await f.service.send(prompt, "feishu", "mem-unknown");
+    expect(callers).toEqual(["owner", sender]);
+    expect(queries).toEqual([prompt]);
+  } finally {
+    await f.service.close();
+    f.db.close();
+  }
+});
+
 test("a failed task server blocks Feishu before turn/start and a fresh runtime can recover", async () => {
   const f = await fixture();
   try {
@@ -2238,6 +2300,7 @@ test("Mori starts and sends original image todos to Agents, without marking rece
     expect(thread.workspacePath).toBe(todo.projectPath);
     expect(composerReferences(thread.prompt)).toMatchObject([{ kind: "todo", id: todo.id }]);
     expect(f.service.store.state.taskIds).toContain(threadId);
+    expect(f.service.store.state.taskRequesters?.[threadId]).toBe("owner");
     expect(f.todos.get(todo.id)).toMatchObject({ revision: 1, status: "pending" });
     // Re-delivery of the same assistant command cannot start a second Agent.
     await assistantTool(f, "mori_start_task", { todoId: todo.id }, commandId);
@@ -4261,6 +4324,7 @@ test("飞书派发及追加任务只在本轮实际完成后向原话题提醒�
     await dispatch("mori_send_to_task", { threadId: id, text: "继续修改" }, "om_next");
     const next = v2.latestUserMessageId(id);
     expect(service.store.state.taskOrigins?.[id]).toMatchObject({ channel: "feishu", requestId: next });
+    expect(service.store.state.taskRequesters?.[id]).toEqual({ channelId, senderPlatformId: "ou_owner" });
     // A user message is persisted before the old completed thread switches to running.
     await service.taskChanged(id);
     expect(v2.getMessage(targetThreadId, "mori-user-task-complete-" + id + "-" + next)).toBeUndefined();
