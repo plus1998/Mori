@@ -246,7 +246,7 @@ export class FileShareManager {
     delete record.password;
     if (!record.temporary) await this.save();
   }
-  async create(input: ShareInput, threadId?: string) {
+  async create(input: ShareInput, threadId?: string, signal?: AbortSignal) {
     const temporary = input.channel !== "supabase" && !input.restore;
     if (!temporary) await this.checkStore();
     const { seconds, password, channel, host } = input;
@@ -258,6 +258,7 @@ export class FileShareManager {
       !input.source.identity
     )
       throw Error("分享参数无效");
+    signal?.throwIfAborted();
     const source = await inspectSource(input.source);
     const id = randomUUID();
     const token = randomBytes(24).toString("base64url");
@@ -276,6 +277,9 @@ export class FileShareManager {
     if (channel === "supabase") {
       item.state = "uploading";
       const controller = new AbortController();
+      const abortUpload = () => controller.abort();
+      if (signal?.aborted) controller.abort();
+      else signal?.addEventListener("abort", abortUpload, { once: true });
       this.uploads.set(id, controller);
       this.records.set(id, record);
       try {
@@ -303,6 +307,7 @@ export class FileShareManager {
         this.persist();
         throw e;
       } finally {
+        signal?.removeEventListener("abort", abortUpload);
         this.uploads.delete(id);
         delete item.bytes;
       }
@@ -360,31 +365,19 @@ export class FileShareManager {
     if (typeof seconds !== "number" || ![600, 3600, 86400, 604800].includes(seconds))
       throw Error("有效期无效");
     const networks =
-      channel === "supabase" ? [] : (await this.networks()).addresses.filter((a) => a.channel === channel);
+      channel === "supabase"
+        ? []
+        : channel === "lan"
+          ? lanAddresses()
+          : (await this.networks()).addresses.filter((a) => a.channel === channel);
     const host = channel === "supabase" ? "" : networks.find((n) => !args.host || args.host === n.host)?.host;
     if (host === undefined) throw Error("无法使用所选网络");
-    signal?.throwIfAborted();
-    const choice = await dialog.showMessageBox({
-      type: "question",
-      message: "允许 Agent 分享这个文件？",
-      detail: [
-        source.path,
-        channel === "supabase" ? "上传到 Supabase，持链接和密码者可下载" : channel + " · " + host,
-        channel === "lan" ? "局域网 HTTP 明文传输，仅适用于可信网络。" : "",
-        "有效期 " + seconds / 60 + " 分钟，4 位随机数字密码仅在桌面显示。",
-      ]
-        .filter(Boolean)
-        .join("\n"),
-      buttons: ["取消", "创建分享"],
-      defaultId: 0,
-      cancelId: 0,
-    });
-    if (choice.response !== 1) throw Error("用户取消了分享");
     signal?.throwIfAborted();
     return summary(
       await this.create(
         { source, seconds, channel, host, password: generateSharePassword() },
         threadId,
+        signal,
       ),
     );
   }

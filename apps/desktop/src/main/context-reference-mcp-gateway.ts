@@ -31,7 +31,7 @@ function tool(
   };
 }
 export const contextReferenceTools = [
-  tool("file_share", "Share a single saved workspace file only on explicit user request. create requires path and channel. Desktop asks for confirmation and displays a QR code with a random password. list and stop only access this thread's shares. Never returns passwords or bearer links.", {
+  tool("file_share", "Share a single saved workspace file only on explicit user request. create requires path and channel. Desktop creates the share directly and displays a QR code with a random password. list and stop only access this thread's shares. Never returns passwords or bearer links.", {
     action:{type:"string",enum:["create","list","stop"]}, path:string, channel:{type:"string",enum:["lan","tailscale","supabase"]},
     seconds:{type:"integer",enum:[600,3600,86400,604800]}, id:string, host:string,
   }, ["action"],false),
