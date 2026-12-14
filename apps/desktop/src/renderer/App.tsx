@@ -1373,6 +1373,7 @@ function App() {
   const [moriOpen, setMoriOpen] = useState(false);
   const [activeMoriAssistantId, setActiveMoriAssistantId] = useState<string>("personal");
   const [moriCardsTarget, setMoriCardsTarget] = useState<HTMLDivElement | null>(null);
+  const [moriWorkspace, setMoriWorkspace] = useState<{ id: string; path: string }>();
   const [moriBrowserEnabled, setMoriBrowserEnabled] = useState(false);
   useEffect(() => {
     void window.eco?.moriAssistantsActiveGet?.().then((id) => {
@@ -7120,10 +7121,8 @@ function App() {
     if (restored.fileTarget?.path) {
       fileReferenceRequestIdRef.current += 1;
       setFileTarget({
-        path: restored.fileTarget.path,
+        ...restored.fileTarget,
         requestId: fileReferenceRequestIdRef.current,
-        ...(typeof restored.fileTarget.line === "number" ? { line: restored.fileTarget.line } : {}),
-        ...(typeof restored.fileTarget.column === "number" ? { column: restored.fileTarget.column } : {}),
       });
     } else {
       setFileTarget(undefined);
@@ -7298,12 +7297,16 @@ function App() {
     [activeWorkspacePath, dismissTaskPanel, openTerminalSessionTab, showAppMessageError, t],
   );
 
+  const fileViewerWorkspace = moriOpen
+    ? (moriWorkspace?.id === activeMoriAssistantId ? moriWorkspace.path : undefined)
+    : currentProjectPath;
   useEffect(() => {
     const handleFileReference = (event: Event) => {
       const reference = (event as CustomEvent<WorkspaceFileReference>).detail;
-      if (!reference?.path || !currentProjectPath) {
+      if (!reference?.path || !fileViewerWorkspace) {
         return;
       }
+      revealTaskPanel();
       fileReferenceRequestIdRef.current += 1;
       setFileTarget({
         ...reference,
@@ -7313,11 +7316,10 @@ function App() {
       setTaskPanelActiveTab(TASK_PANEL_FILE_VIEWER_TAB_ID);
       setSelectedSubagentAgentId(undefined);
       setTaskPanelFullscreen(false);
-      revealTaskPanel();
     };
     window.addEventListener(WORKSPACE_FILE_REFERENCE_EVENT, handleFileReference);
     return () => window.removeEventListener(WORKSPACE_FILE_REFERENCE_EVENT, handleFileReference);
-  }, [currentProjectPath, revealTaskPanel]);
+  }, [fileViewerWorkspace, revealTaskPanel]);
 
   useEffect(() => {
     const handleBrowserLink = (event: Event) => {
@@ -13728,7 +13730,9 @@ function App() {
   const workspaceCardsDockedLayout = Boolean(
     workspaceCardsPanelOpen && (moriOpen || !showLanding) && workspaceCardsLayoutMode === "docked",
   );
-  const showTaskPanel = showWorkspacePanel && (!moriOpen || moriBrowserEnabled);
+  const fileOnlyPanel = moriOpen && !moriBrowserEnabled;
+  const showTaskPanel = showWorkspacePanel && (!fileOnlyPanel ||
+    (taskPanelActiveTab === TASK_PANEL_FILE_VIEWER_TAB_ID && Boolean(fileViewerWorkspace)));
   const taskPanelOpen = Boolean(showTaskPanel && taskDrawerOpen);
   const taskPanelLayoutOpen = Boolean(showTaskPanel && taskPanelLayoutPresent);
   const taskPanelFullscreenOpen = Boolean(taskPanelLayoutOpen && taskPanelFullscreen);
@@ -13966,7 +13970,7 @@ function App() {
             v2Only={Boolean(activeConversationV2)}
             {...(!moriOpen && taskPanelPlan && { plan: taskPanelPlan })}
             activeTab={taskPanelActiveTab}
-            openTabIds={openTaskPanelTabIds}
+            openTabIds={fileOnlyPanel ? [TASK_PANEL_FILE_VIEWER_TAB_ID] : openTaskPanelTabIds}
             onReorderTabs={(source, target, position) =>
               setOpenTaskPanelTabIds((current) => moveOpenTaskPanelTab(current, source, target, position))
             }
@@ -14021,8 +14025,8 @@ function App() {
               setSelectedSubagentAgentId(undefined);
               void refreshReviewDiff();
             }}
-            workspacePath={currentProjectPath ?? ""}
-            {...(activeThread ? { threadId: activeThread.id } : {})}
+            workspacePath={fileViewerWorkspace ?? ""}
+            {...(!moriOpen && activeThread ? { threadId: activeThread.id } : {})}
             {...(fileTarget && { fileTarget })}
             {...(fileBrowserTarget?.scopeId === browserScopeId && { fileBrowserTarget })}
             onSelectFiles={selectTaskPanelFiles}
@@ -14062,7 +14066,7 @@ function App() {
               setTaskPanelActiveTab(tabId);
               setSelectedSubagentAgentId(undefined);
             }}
-            onNewBrowserTab={openBrowserTaskPanel}
+            {...(!fileOnlyPanel && { onNewBrowserTab: openBrowserTaskPanel })}
             onSelectReviewItem={setReviewSelection}
             onOpenTerminalTask={(task) => void openBackgroundTerminalTask(task)}
             onStopTerminalTask={(task) => void stopBackgroundTerminalTask(task)}
@@ -15784,6 +15788,7 @@ function App() {
                 cardsTarget={moriCardsTarget}
                 browserFullscreen={taskPanelFullscreenOpen}
                 onBrowserEnabledChange={setMoriBrowserEnabled}
+                onWorkspaceChange={setMoriWorkspace}
                 cardsControl={!settingsOpen ? renderWorkspaceCardsToggle() : null}
                 settingsOpen={settingsOpen}
                 onSettings={() => {

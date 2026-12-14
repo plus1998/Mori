@@ -83,3 +83,13 @@ test("renders an audio player stage with flex-filling media container styles", (
   expect(mediaWrapRule).toContain("flex: 1 1 auto");
   expect(mediaWrapRule).toContain("width: 100%");
 });
+
+test("image previews offer a keyboard accessible zoom action", () => {
+  const html = renderToStaticMarkup(createElement(WorkspaceFilePreview, {
+    file: { path: "/tmp/media_0.png", name: "media_0.png", kind: "image", size: 128,
+      url: "eco-workspace://token/media_0.png" },
+  }));
+  expect(html).toContain('class="workspace-file-browser__zoom"');
+  expect(html).toContain('aria-label="图片预览"');
+  expect(html).toContain('alt="media_0.png"');
+});

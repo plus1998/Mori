@@ -3808,3 +3808,23 @@
   white-space: nowrap;
 }
 .mori-work-nav button:is(:hover, [aria-current="page"]) { background: var(--mori-soft); color: var(--text-primary); }
+
+.mori-harness-model {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  vertical-align: middle;
+}
+
+.mori-harness-model img {
+  flex: none;
+  object-fit: contain;
+}
+
+.mori-harness-model > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

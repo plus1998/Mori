@@ -42,6 +42,7 @@ import { QRCodeSVG } from "qrcode.react";
 import {
   type CSSProperties,
   type ReactNode,
+  lazy,
   Suspense,
   useCallback,
   useEffect,
@@ -71,13 +72,14 @@ import { type MoriPetAsset, type MoriPetHitMap, type MoriPetList, moriPetHitTest
 import { type MoriPetReaction, moriPetAction, moriPetActionState } from "../shared/mori-pet-actions";
 import { evaluateOperatorSetupReadiness } from "../shared/operator-setup-readiness";
 import { AssistantAgentSettings, useAssistantAgentSettings } from "./AssistantAgentSettings";
-import { AssistantModelField, AssistantModelPicker } from "./AssistantModelPicker";
+import { AssistantHarnessModel, AssistantModelField, AssistantModelPicker } from "./AssistantModelPicker";
 import { AssistantSubtasks, canDirect, latestDelivery } from "./AssistantSubtasks";
 import { BROWSER_SELECTION_INSERT_EVENT, MORI_BROWSER_ATTACH_EVENT } from "./browser-selection-events";
 import { ComposerAttachmentStrip } from "./ComposerAttachmentStrip";
 import { ComposerFloatingLoading } from "./ComposerFloatingLoading";
 import { ComposerFloatingSettings } from "./ComposerFloatingSettings";
 import { useComposerIconOnlyToolbar } from "./ComposerHoverTooltip";
+import { WORKSPACE_FILE_REFERENCE_EVENT, type WorkspaceFileReference } from "./workspace-file-reference";
 import { formatComposerModelName } from "./ComposerModelLabel";
 import { ComposerSkillsInput, type ComposerSkillsInputHandle } from "./ComposerSkillsInput";
 import { ComposerSurface } from "./ComposerSurface";
@@ -1836,6 +1838,10 @@ const taskStatus = {
   idle: "空闲",
 };
 
+const LazyFileViewer = lazy(() =>
+  import("./WorkspaceFileViewer").then(({ WorkspaceFileViewer }) => ({ default: WorkspaceFileViewer })),
+);
+
 const EMPTY_MORI_SKILLS = new Map();
 
 /** The standalone pet window has no workspace cards, feed panel split or main-window
@@ -1862,6 +1868,7 @@ export function MoriAssistantPanel({
   cardsControl = null,
   browserFullscreen = false,
   onBrowserEnabledChange,
+  onWorkspaceChange,
 }: {
   assistantId?: string;
   onActiveAssistantChange?: (assistantId: string) => void;
@@ -1877,6 +1884,7 @@ export function MoriAssistantPanel({
   cardsControl?: ReactNode;
   browserFullscreen?: boolean;
   onBrowserEnabledChange?: (enabled: boolean) => void;
+  onWorkspaceChange?: (workspace: { id: string; path: string }) => void;
 }) {
   const { t } = useTranslation();
   useKeyboardShortcuts();
@@ -1925,6 +1933,22 @@ export function MoriAssistantPanel({
   };
 
   const { snapshot, error, setError, refresh } = useAssistant(true, activeAssistantId);
+  const workspaceId = snapshot?.assistantId ?? PERSONAL_ASSISTANT_ID;
+  const workspacePath = snapshot?.workspacePath;
+  useLayoutEffect(() => {
+    if (workspacePath) onWorkspaceChange?.({ id: workspaceId, path: workspacePath });
+  }, [onWorkspaceChange, workspaceId, workspacePath]);
+  // The standalone window has no App task drawer to receive file links.
+  const [floatingFile, setFloatingFile] = useState<WorkspaceFileReference & { requestId: number }>();
+  useEffect(() => {
+    if (!floating) return;
+    const openFile = (event: Event) => {
+      const reference = (event as CustomEvent<WorkspaceFileReference>).detail;
+      if (reference?.path) setFloatingFile(current => ({ ...reference, requestId: (current?.requestId ?? 0) + 1 }));
+    };
+    window.addEventListener(WORKSPACE_FILE_REFERENCE_EVENT, openFile);
+    return () => window.removeEventListener(WORKSPACE_FILE_REFERENCE_EVENT, openFile);
+  }, [floating]);
   const browserEnabled = snapshot?.settings.builtInBrowserEnabled ?? false;
   useEffect(() => {
     onBrowserEnabledChange?.(browserEnabled);
@@ -2856,27 +2880,20 @@ export function MoriAssistantPanel({
   );
   /* The floating window is only 360-430px wide: the model picker moves into the
    * same above-input popover the maximized task panel uses, keeping the draft wide. */
-  const mainModelPicker =
-    settings && settings.agent !== "codex" ? (
-      <span className="mori-workspace-note">
-        {settings.agent} ·{" "}
-        {settings.agent === "cursor"
-          ? settings.cursorModel
-          : settings.agent === "antigravity"
-            ? settings.agyModel
-            : settings.model}
-      </span>
-    ) : (
-      <AssistantModelPicker
-        anchorRef={composer}
-        settings={settings}
-        providers={snapshot?.customProviders}
-        accountId={activeAccountId}
-        floating={floating}
-        disabled={busy || configSaving || !settings?.enabled}
-        onSelect={(choice) => updateConfig(assistantModelPatch(choice, configRef.current?.accountIds ?? []))}
-      />
-    );
+  const harnessModel = settings && settings.agent !== "codex" ? (
+    <AssistantHarnessModel settings={settings} />
+  ) : null;
+  const mainModelPicker = harnessModel ?? (
+    <AssistantModelPicker
+      anchorRef={composer}
+      settings={settings}
+      providers={snapshot?.customProviders}
+      accountId={activeAccountId}
+      floating={floating}
+      disabled={busy || configSaving || !settings?.enabled}
+      onSelect={(choice) => updateConfig(assistantModelPatch(choice, configRef.current?.accountIds ?? []))}
+    />
+  );
   const hasComposerContent = directed
     ? Boolean(workerDraft.trim())
     : Boolean(draft.trim() || attachments.length);
@@ -3254,21 +3271,16 @@ export function MoriAssistantPanel({
         : busy
           ? "running"
           : "ready";
-    const modelSummary =
-      settings?.agent === "cursor"
-        ? "Cursor · " + settings.cursorModel
-        : settings?.agent === "antigravity"
-          ? "Antigravity · " + settings.agyModel
-          : settings?.model
-            ? [
-                formatComposerModelName(settings.model),
-                settings.modelSource === "chatgpt"
-                  ? activeAccountName
-                  : snapshot?.customProviders.find((provider) => provider.id === settings.providerId)?.name,
-              ]
-                .filter(Boolean)
-                .join(" · ")
-            : undefined;
+    const modelSummary = harnessModel ?? (settings?.model
+      ? [
+          formatComposerModelName(settings.model),
+          settings.modelSource === "chatgpt"
+            ? activeAccountName
+            : snapshot?.customProviders.find((provider) => provider.id === settings.providerId)?.name,
+        ]
+          .filter(Boolean)
+          .join(" · ")
+      : undefined);
     const floatingStatusText = stopping
       ? "正在停止…"
       : snapshot?.status === "waiting"
@@ -3292,10 +3304,13 @@ export function MoriAssistantPanel({
       });
     return (
       <div className="codex-main mori-panel mori-floating-window">
-        {embeddedSettingsOpen ? (
+        {embeddedSettingsOpen || floatingFile ? (
           <div className="mori-embedded-settings">
             <div className="mori-embedded-settings-bar">
-              <SettingsButton variant="ghost" type="button" onClick={() => setEmbeddedSettingsOpen(false)}>
+              <SettingsButton variant="ghost" type="button" onClick={() => {
+                setFloatingFile(undefined);
+                setEmbeddedSettingsOpen(false);
+              }}>
                 <ArrowLeft strokeWidth={ICON_STROKE} aria-hidden size={ICON_SIZE.sm} />
                 {t("moriUi.moriAssistant.backToChat")}
               </SettingsButton>
@@ -3310,10 +3325,21 @@ export function MoriAssistantPanel({
               </button>
             </div>
             <div className="mori-embedded-settings-body">
-              <MoriAssistantSettingsPanel
-                assistantId={activeAssistantId}
-                onDone={() => setEmbeddedSettingsOpen(false)}
-              />
+              {floatingFile && workspacePath ? (
+                <Suspense fallback={<span>{t("fileBrowser.loadingPreview")}</span>}>
+                  <LazyFileViewer
+                    workspacePath={workspacePath}
+                    target={floatingFile}
+                    onViewedFileChange={setFloatingFile}
+                    readOnly
+                  />
+                </Suspense>
+              ) : (
+                <MoriAssistantSettingsPanel
+                  assistantId={activeAssistantId}
+                  onDone={() => setEmbeddedSettingsOpen(false)}
+                />
+              )}
             </div>
           </div>
         ) : (

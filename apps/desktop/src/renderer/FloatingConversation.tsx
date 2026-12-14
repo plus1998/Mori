@@ -35,7 +35,7 @@ export interface FloatingConversationShellProps {
   leading?: ReactNode;
   status: FloatingConversationStatus;
   statusLabel?: string;
-  statusText?: string;
+  statusText?: ReactNode;
   onMinimize: () => void;
   minimizeLabel: string;
   onToggleFeed?: () => void;

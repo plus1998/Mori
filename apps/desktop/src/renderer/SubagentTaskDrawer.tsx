@@ -738,7 +738,7 @@ export function SubagentTaskDrawer({
   onOpenHomeTool: (sourceTabId: string, tool: TaskPanelHomeTool) => void;
   onNavigateNewTab: (tabId: string, url: string) => Promise<void>;
   onSelectNewTab: (tabId: string) => void;
-  onNewBrowserTab: () => void;
+  onNewBrowserTab?: () => void;
   onSelectReviewItem: (selection: WorkspaceDiffSelection) => void;
   onOpenTerminalTask: (task: BackgroundTerminalTask) => void;
   onStopTerminalTask: (task: BackgroundTerminalTask) => void;
@@ -1390,15 +1390,17 @@ export function SubagentTaskDrawer({
             </span>
           ))}
         </TaskPanelTabOrder>
-        <button
-          type="button"
-          className="subagent-task-panel-tab-add"
-          aria-label={t("browser.newTab")}
-          title={t("browser.newTab")}
-          onClick={onNewBrowserTab}
-        >
-          <Plus size={17} aria-hidden />
-        </button>
+        {onNewBrowserTab ? (
+          <button
+            type="button"
+            className="subagent-task-panel-tab-add"
+            aria-label={t("browser.newTab")}
+            title={t("browser.newTab")}
+            onClick={onNewBrowserTab}
+          >
+            <Plus size={17} aria-hidden />
+          </button>
+        ) : null}
       </header>
 
       <div className="subagent-task-panel-body">

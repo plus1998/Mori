@@ -28,7 +28,7 @@ describe("task panel session ui state", () => {
         openTabIds: [TASK_PANEL_FILES_TAB_ID, TASK_PANEL_REVIEW_TAB_ID, TASK_PANEL_FILES_TAB_ID],
         fullscreen: true,
         selectedSubagentAgentId: "agent-1",
-        fileTarget: { path: "/tmp/a.ts", line: 12, requestId: 3 },
+        fileTarget: { path: "/tmp/a.ts", line: 12, endLine: 18, requestId: 3 },
       }),
     ).toEqual({
       open: true,
@@ -36,7 +36,7 @@ describe("task panel session ui state", () => {
       openTabIds: [TASK_PANEL_FILES_TAB_ID, TASK_PANEL_REVIEW_TAB_ID],
       fullscreen: true,
       selectedSubagentAgentId: "agent-1",
-      fileTarget: { path: "/tmp/a.ts", line: 12, requestId: 3 },
+      fileTarget: { path: "/tmp/a.ts", line: 12, endLine: 18, requestId: 3 },
     });
   });
 
