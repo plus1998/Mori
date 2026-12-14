@@ -86,23 +86,27 @@ export async function startCodexBrowserLogin(input: {
   let resolveResult!: (result: CodexBrowserLoginResult) => void;
   let timeout: ReturnType<typeof setTimeout> | undefined;
   const result = new Promise<CodexBrowserLoginResult>((resolve) => { resolveResult = resolve; });
-  const stop = () => {
+  const stop = (value: CodexBrowserLoginResult) => {
     client.close();
-    if (child.exitCode !== null || child.signalCode !== null) return;
-    child.kill("SIGTERM");
+    // The caller removes CODEX_HOME when the result settles. Wait for the
+    // app-server to stop writing plugin files before releasing it.
+    if (!child.pid || child.exitCode !== null || child.signalCode !== null) return resolveResult(value);
     const killTimer = setTimeout(() => {
       if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
     }, 2_000);
     killTimer.unref();
-    child.once("exit", () => clearTimeout(killTimer));
+    child.once("exit", () => {
+      clearTimeout(killTimer);
+      resolveResult(value);
+    });
+    child.kill("SIGTERM");
   };
   const settle = (value: CodexBrowserLoginResult) => {
     if (finished) return;
     finished = true;
     if (!value.success) authenticationAbort.abort(new Error(value.message));
     if (timeout) clearTimeout(timeout);
-    stop();
-    resolveResult(value);
+    stop(value);
   };
   const client = CodexAppServerClient.attachToProcess(child, {
     timeoutMs: 30_000,
@@ -150,6 +154,7 @@ export async function startCodexBrowserLogin(input: {
     };
   } catch (error) {
     settle({ success: false, message: `启动登录失败：${error instanceof Error ? error.message : String(error)}` });
+    await result;
     throw error;
   }
 }

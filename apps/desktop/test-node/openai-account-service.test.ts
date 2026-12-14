@@ -321,6 +321,39 @@ test("OAuth login uses an isolated CODEX_HOME and reports success only after SQL
   await service.dispose();
 });
 
+test("OAuth cleanup ENOTEMPTY cannot override persisted login or cancellation", async (t) => {
+  if (skipPosixOnlyCodexFakeOnWindows()) return;
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "eco-openai-oauth-cleanup-"));
+  const executable = path.join(root, "fake-codex");
+  const loginAuth = authJson({ accountId: "chatgpt-oauth", refreshToken: "oauth", stamp: "2026-10-05T01:00:00.000Z" });
+  await writeFakeCodexLogin(executable, loginAuth);
+  const service = new OpenAIAccountService(root, executable);
+  t.after(async () => {
+    t.mock.restoreAll();
+    await service.dispose();
+    await removeTempDirectory(root);
+  });
+  await service.initialize();
+  const account = await service.createAccount("OAuth");
+  const warn = t.mock.method(console, "warn", () => {});
+  const remove = fs.rm;
+  t.mock.method(fs, "rm", async (...args: Parameters<typeof fs.rm>) => {
+    if (!path.basename(String(args[0])).startsWith("oauth-login-")) return remove(...args);
+    throw Object.assign(new Error("directory not empty"), { code: "ENOTEMPTY" });
+  });
+
+  const login = await service.startLogin(account.id);
+  assert.ok(login);
+  assert.deepEqual(await login.result, { success: true, message: "登录成功" });
+  assert.equal(await service.getAuthJsonContent(account.id), loginAuth);
+  await writeFakeCodexLogin(executable);
+  const cancelled = await service.startLogin(account.id);
+  assert.ok(cancelled);
+  cancelled.cancel();
+  assert.deepEqual(await cancelled.result, { success: false, message: "登录已取消" });
+  assert.equal(warn.mock.callCount(), 2);
+});
+
 test("a failed account deletion rolls back conflict cleanup in the same transaction", async (t) => {
   const { root, service } = await makeService(t);
   const account = await service.createAccount("Conflict rollback");
