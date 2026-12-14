@@ -1,3 +1,13 @@
+export function generateSharePassword(): string {
+  // Accept six complete sets of 0000–9999 so every code is equally likely.
+  const buffer = new Uint16Array(1);
+  let value: number;
+  do {
+    value = crypto.getRandomValues(buffer)[0]!;
+  } while (value >= 60_000);
+  return String(value % 10_000).padStart(4, "0");
+}
+
 export type ShareChannel = "lan" | "tailscale" | "supabase";
 export type ShareSource = { path: string; root?: string; name: string; size: number; identity: string };
 export type ShareNetwork = { channel: Exclude<ShareChannel, "supabase">; host: string; label: string };

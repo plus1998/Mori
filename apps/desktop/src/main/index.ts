@@ -4698,12 +4698,14 @@ app
       return result;
     };
     ipcMain.handle(IPC_CHANNELS.fileShare, async (event, request) => {
-      if (event.sender !== getMainWindow()?.webContents || event.senderFrame !== event.sender.mainFrame) {
-        throw Error("仅限桌面主窗口使用文件分享");
+      const fromMain = event.sender === getMainWindow()?.webContents;
+      const fromPanel = getPersonalAssistantHost()?.windows.isPanelSender(event.sender.id);
+      if ((!fromMain && !fromPanel) || event.senderFrame !== event.sender.mainFrame) {
+        throw Error("仅限桌面主窗口和悬浮助手面板使用文件分享");
       }
       await restoredShares;
       const result = await shares.handle(request);
-      if (request.action === "stop") event.sender.send(IPC_CHANNELS.fileShareChanged);
+      if (request.action === "stop") getMainWindow()?.webContents.send(IPC_CHANNELS.fileShareChanged);
       return result;
     });
     app.once("will-quit", () => shares.shutdown());

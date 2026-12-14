@@ -17,7 +17,7 @@ import {
   type WorkspacePathSegment,
   workspacePathSegments,
 } from "./workspace-file-browser-logic";
-import type { WorkspaceFileReference } from "./workspace-file-reference";
+import { isWorkspacePathContained, type WorkspaceFileReference } from "./workspace-file-reference";
 import "./workspace-file-browser.css";
 
 interface WorkspaceApi {
@@ -393,6 +393,9 @@ export function WorkspaceFileViewer({
             <WorkspaceFileOpenActions
               key={activeTarget.path}
               filePath={activeTarget.path}
+              shareRoot={isWorkspacePathContained(workspacePath, activeTarget.path)
+                ? workspacePath
+                : parentDirectory(activeTarget.path)}
               requestId={activeTarget.requestId}
               workspacePath={workspacePath}
               pending={pathKind !== "file" && pathKind !== "directory"}

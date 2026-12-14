@@ -22,7 +22,7 @@ import { QRCodeSVG } from "qrcode.react";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
-import type { ShareItem, ShareNetworks, ShareChannel, ShareSource } from "../shared/file-share";
+import { generateSharePassword, type ShareItem, type ShareNetworks, type ShareChannel, type ShareSource } from "../shared/file-share";
 import { copyTextToClipboard } from "./clipboard";
 import { Switch } from "./components/Switch";
 import { MaterialFileIcon } from "./MaterialFileIcon";
@@ -104,12 +104,6 @@ function size(bytes: number) {
   const unit = Math.min(4, Math.floor(Math.log(Math.max(bytes, 1)) / Math.log(1024)));
   return (bytes / 1024 ** unit).toFixed(unit ? 1 : 0) + " " + ["B", "KiB", "MiB", "GiB", "TiB"][unit];
 }
-function randomPassword() {
-  return Array.from(
-    crypto.getRandomValues(new Uint8Array(10)),
-    (n) => "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"[n % 32],
-  ).join("");
-}
 function Panel({ target, close }: { target: Target; close: () => void }) {
   const { t, i18n } = useTranslation();
   const zh = i18n.language.startsWith("zh");
@@ -132,7 +126,7 @@ function Panel({ target, close }: { target: Target; close: () => void }) {
   const clearCopy = useRef<number | undefined>(undefined);
   function togglePassword(enabled: boolean) {
     setPasswordEnabled(enabled);
-    setPassword(enabled ? randomPassword() : "");
+    setPassword(enabled ? generateSharePassword() : "");
   }
   const [history, setHistory] = useState(false);
   const api = window.eco!;
@@ -467,7 +461,7 @@ function Panel({ target, close }: { target: Target; close: () => void }) {
                   className="share-icon"
                   title={tr("随机密码", "Generate password")}
                   aria-label={tr("随机密码", "Generate password")}
-                  onClick={() => setPassword(randomPassword())}
+                  onClick={() => setPassword(generateSharePassword())}
                 >
                   <RefreshCw size={14} />
                 </button>

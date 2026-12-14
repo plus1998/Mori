@@ -3,6 +3,7 @@ import { networkInterfaces } from "node:os";
 import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { generateSharePassword } from "../shared/file-share";
 import type {
   FileShareRequest,
   ShareItem,
@@ -370,7 +371,7 @@ export class FileShareManager {
         source.path,
         channel === "supabase" ? "上传到 Supabase，持链接和密码者可下载" : channel + " · " + host,
         channel === "lan" ? "局域网 HTTP 明文传输，仅适用于可信网络。" : "",
-        "有效期 " + seconds / 60 + " 分钟，随机密码仅在桌面显示。",
+        "有效期 " + seconds / 60 + " 分钟，4 位随机数字密码仅在桌面显示。",
       ]
         .filter(Boolean)
         .join("\n"),
@@ -382,7 +383,7 @@ export class FileShareManager {
     signal?.throwIfAborted();
     return summary(
       await this.create(
-        { source, seconds, channel, host, password: randomBytes(9).toString("base64url") },
+        { source, seconds, channel, host, password: generateSharePassword() },
         threadId,
       ),
     );

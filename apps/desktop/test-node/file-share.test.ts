@@ -1,4 +1,5 @@
 import test from "node:test";
+import { generateSharePassword } from "../src/shared/file-share";
 import assert from "node:assert/strict";
 import { mkdtemp, open, rm, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -14,6 +15,18 @@ import { uploadFile, probeDownload, revokeFile } from "../src/main/file-share-cl
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { tmpdir } from "node:os";
+
+test("share passwords use four digits, preserving leading zeroes and rejecting biased samples", (t) => {
+  assert.match(generateSharePassword(), /^[0-9]{4}$/);
+  const values = [60_000, 7, 59_999, 0];
+  t.mock.method(crypto, "getRandomValues", (buffer: Uint16Array) => {
+    buffer[0] = values.shift()!;
+    return buffer;
+  });
+  assert.equal(generateSharePassword(), "0007");
+  assert.equal(generateSharePassword(), "9999");
+  assert.equal(generateSharePassword(), "0000");
+});
 
 test("Range includes last byte and handles sparse files beyond 4 GiB", () => {
   const size = 2 ** 32 + 27;
@@ -48,7 +61,7 @@ test("file identity, access gate, independent revocation and expiration", async 
     port: 0,
     expires: Date.now() + 60000,
     tail: false,
-    hash: await hashPassword("test", "A"),
+    hash: await hashPassword("0007", "A"),
   };
   const port = await server.add(share);
   assert.equal(await server.add({ ...share, id: "b", token: "B", hash: "" }), port);
@@ -60,7 +73,8 @@ test("file identity, access gate, independent revocation and expiration", async 
   assert.doesNotMatch(await (await fetch(gated)).text(), /文件 1/);
   assert.equal((await fetch(gated + "/download")).status, 403);
   assert.equal((await unlock("wrong")).status, 403);
-  const auth = await unlock("test");
+  assert.equal((await unlock("7")).status, 403);
+  const auth = await unlock("0007");
   assert.equal(auth.status, 303);
   const cookie = auth.headers.get("set-cookie")!.split(";")[0]!;
   assert.match(await (await fetch(gated, { headers: { cookie } })).text(), /&lt;a&gt;/);

@@ -1,3 +1,4 @@
+import { FileShareHost } from "./FileSharePanel";
 import {
   Activity,
   ArrowDown,
@@ -3853,7 +3854,12 @@ function MoriAssistantPanelWindow() {
       offSystemTheme();
     };
   }, []);
-  return <MoriAssistantPanel floating />;
+  return (
+    <>
+      <MoriAssistantPanel floating />
+      <FileShareHost />
+    </>
+  );
 }
 
 export function MoriAssistantSurface({ mode }: { mode: "ball" | "panel" | "notice" }) {
