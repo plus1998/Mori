@@ -1,3 +1,4 @@
+import { FeishuReplyDelivery } from "./mori-feishu-reply";
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import path from "node:path";
@@ -510,6 +511,7 @@ export class MoriAssistantService {
   private activeCommand = "";
   private activePrompt = "";
   private readonly notifiedTasks = new Map<string, string>();
+  private feishuReply: FeishuReplyDelivery | undefined;
   private readonly notifyingTasks = new Set<string>();
   private readonly todos: MoriAssistantTodos;
   private readonly skills: MoriAssistantSkills;
@@ -1558,7 +1560,10 @@ export class MoriAssistantService {
         this.activeSteeredMessages.delete(messageId);
       }
       this.activeSteeredCount += 1;
-      if (im?.imMeta) this.activeImMeta = im.imMeta;
+      if (im?.imMeta) {
+        this.activeImMeta = im.imMeta;
+        this.feishuReply = FeishuReplyDelivery.forMessage(im.imMeta);
+      }
       this.activeSource = source;
       this.activeCommand = commandId;
       this.activePrompt = this.activePrompt ? `${this.activePrompt}\n${prompt}` : prompt;
@@ -1568,7 +1573,10 @@ export class MoriAssistantService {
         if (this.runId !== activeRunId)
           return { status: "steered", runId: activeRunId, completion: activeCompletion, beforeAnswerIds };
         this.activeSteeredCount += 1;
-        if (im?.imMeta) this.activeImMeta = im.imMeta;
+        if (im?.imMeta) {
+          this.activeImMeta = im.imMeta;
+          this.feishuReply = FeishuReplyDelivery.forMessage(im.imMeta);
+        }
         this.activeSource = source;
         this.activeCommand = commandId;
         this.activePrompt = this.activePrompt ? `${this.activePrompt}\n${prompt}` : prompt;
@@ -2018,6 +2026,7 @@ export class MoriAssistantService {
               // Do not fail turn if dynamic knowledge recall throws; user message still proceeds
             }
           }
+          this.feishuReply = FeishuReplyDelivery.forMessage(this.activeImMeta);
           const ensured = await this.ensureRuntime(threadId, selected.connection, {
             rawPrompt: prompt,
             modelPrompt,
@@ -2038,6 +2047,13 @@ export class MoriAssistantService {
           );
           if (this.stopped || this.closed) throw new Error("助手已停止。");
           ensured.handoff?.markDelivered({ mode: "inline_prompt" });
+          await this.feishuReply?.finish(async (replyPrompt) => {
+            this.activeRunSteerable = false;
+            this.activity = "正在回复原飞书消息";
+            this.emit();
+            await runtime.send(replyPrompt, this.settings, "feishu");
+            if (this.stopped || this.closed) throw new Error("助手已停止。");
+          });
           break;
         } catch (error) {
           const detail = error instanceof Error ? error.message : String(error);
@@ -2133,6 +2149,7 @@ export class MoriAssistantService {
       this.activeThreadId = undefined;
       this.activeSchedule = undefined;
       this.activeImMeta = undefined;
+      this.feishuReply = undefined;
       this.activePrompt = "";
       this.activity = undefined;
       this.activeTools.clear();
@@ -3183,6 +3200,7 @@ export class MoriAssistantService {
     usedSecrets: MoriVaultResolvedSecret[] = [],
   ): Promise<unknown> {
     signal.throwIfAborted();
+    this.feishuReply?.checkTool(name);
     if (this.assistantKind !== "personal" && isMoriModelTool(name) && !isMoriAccountTool(name)) {
       throw new Error("模型和供应商管理仅供 Mori 个人助理使用。");
     }
@@ -3785,7 +3803,8 @@ export class MoriAssistantService {
       if (!this.onImToolCall) {
         throw new Error("IM 机器人工具宿主尚未初始化，无法操作飞书/IM 通道。");
       }
-      return this.onImToolCall(name, args);
+      const invoke = this.onImToolCall;
+      return this.feishuReply ? this.feishuReply.call(name, args, (input) => invoke(name, input)) : invoke(name, args);
     }
     if (MORI_KNOWLEDGE_TOOL_NAME_SET.has(name)) {
       if (!this.onKnowledgeToolCall) {

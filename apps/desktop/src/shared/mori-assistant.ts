@@ -87,6 +87,7 @@ export interface MoriAssistantSession {
 export type MoriAssistantMessageSource = "desktop" | "wechat" | "feishu" | "task" | "schedule";
 
 export interface MoriAssistantImMessageMeta {
+  requireFeishuReply?: boolean;
   platform: "feishu" | "wechat" | string;
   channelId?: string;
   chatType: "group" | "direct";

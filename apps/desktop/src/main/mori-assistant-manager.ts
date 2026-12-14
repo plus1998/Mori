@@ -1,3 +1,4 @@
+import { requestsNoFeishuReply } from "./mori-feishu-reply";
 import { readFeishuRooms } from "./feishu-rooms";
 import { parseAssistantSettings } from "./mori-assistant-store";
 import { WORK_ASSISTANT_TEMPLATES } from "../shared/mori-assistants";
@@ -518,6 +519,10 @@ export class MoriAssistantManager {
           "",
           "主人最新消息内容：",
           ownerLatestText,
+          ...(message.platform === "feishu" && message.mentionedBot && !batch.combinedText.trim() &&
+              !batch.attachments.length && !historyImages.length && !quotedMessageId && !message.rawMeta.parentId
+            ? ["[仅收到 @ 提及] 请在原会话简短回应并询问需要什么帮助，不要自行重查历史任务或公开内部信息。"]
+            : []),
         ].join("\n");
         const imMeta: MoriAssistantImMessageMeta = {
           platform: message.platform,
@@ -530,6 +535,7 @@ export class MoriAssistantManager {
           ...(message.senderPlatformId ? { senderPlatformId: message.senderPlatformId } : {}),
           senderDisplayName,
           senderIsOwner: principal.role === "owner",
+          requireFeishuReply: message.platform === "feishu" && !requestsNoFeishuReply(batch.combinedText),
           mentionedBot: message.mentionedBot,
           gateOutcome: triageRun.gateOutcome,
           ...(triageRun.decision?.workScope ? { workScope: triageRun.decision.workScope } : {}),

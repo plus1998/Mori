@@ -601,6 +601,45 @@ test("custom work assistant keeps its nickname, avatar, independent role and ins
   }
 });
 
+test("工作助理收到单独的飞书 @ 时要求回复，引用及免回复指令分别处理", async () => {
+  const dataDir = makeTempDir("mori-feishu-mention-");
+  const { manager } = createTestManager(dataDir, new Map(), {});
+  try {
+    await manager.initialize();
+    const { id } = await manager.createWorkAssistant({ name: "工作助理", roleTitle: "研发" });
+    const { service, operator } = manager.requireInstance(id);
+    Object.assign(service.settings, { enabled: true, agent: "antigravity" });
+    const channelId = operator.defaultFeishuChannelId;
+    const run = operator["deps"].runOwnerOperator!;
+    const received: Array<{ prompt: string; required?: boolean }> = [];
+    service.send = async (prompt, source, _id, _images, options) => {
+      expect(source).toBe("feishu");
+      expect(options?.imMeta?.senderIsOwner).toBe(true);
+      received.push({ prompt: String(prompt), required: options?.imMeta?.requireFeishuReply });
+    };
+    service.getRunAnswerText = () => "ok";
+    const receive = (text: string, rawMeta = {}) => run({
+      batch: { id: "batch", combinedText: text, attachments: [], eventIds: [], createdAt: new Date().toISOString() },
+      triageRun: { state: { recalledMemories: [], recalledKnowledge: [] } },
+      message: {
+        channelId, platform: "feishu", platformMessageId: "om_ping",
+        address: { channelId, platform: "feishu", chatType: "group", chatId: "oc_chat" },
+        senderPlatformId: "owner", mentionedBot: true, text, attachments: [], rawMeta,
+      },
+      principal: { role: "owner", identities: [], displayName: "主人" },
+    } as unknown as Parameters<typeof run>[0]);
+    await receive("");
+    await receive("", { quotedMessageId: "om_previous", quotedText: "无需回复" });
+    await receive("仅记录，不用在飞书回复");
+    expect(received.map(entry => entry.required)).toEqual([true, true, false]);
+    expect(received[0]?.prompt).toContain("仅收到 @ 提及");
+    expect(received[1]?.prompt).not.toContain("仅收到 @ 提及");
+  } finally {
+    await manager.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
 test("飞书截图和追问分批到达时，按原消息 ID 下载同一发件人、同一话题的图片", async () => {
   const dataDir = makeTempDir("mori-feishu-picture-");
   const { manager } = createTestManager(dataDir, new Map(), {});

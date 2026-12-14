@@ -3920,6 +3920,12 @@ require("node:readline").createInterface({input:process.stdin}).on("line", async
   if(method==="session/set_config_option") result={configOptions};
   if(method==="session/prompt"){
     const prompt = params.prompt[0].text;
+    if(prompt.includes("[飞书回复待完成]")) {
+      const {server,headers}=global.mcp;
+      const target=JSON.parse(prompt.trim().split("\\n").at(-1));
+      await fetch(server.url,{method:"POST",headers,body:JSON.stringify({jsonrpc:"2.0",id:3,method:"tools/call",
+        params:{name:"mori_im_send_message",arguments:{...target,text:"我在，请问需要什么帮助？"}}})});
+    }
     if(prompt.split("\\n").includes("start codex")) {
       const {server,headers,tools}=global.mcp;
       if(!tools.some(t=>t.name==="mori_start_subtask")) throw Error("dispatch tool missing");
@@ -4005,6 +4011,19 @@ require("node:readline").createInterface({input:process.stdin}).on("line", async
     await service.send("仅本体回复", "desktop", "agy-only");
     expect(service.getRunAnswerText("agy-only")).toBe("AGY 答复");
     expect(f.conversations.getThreadCoreSession(thread)?.coreKind).toBe("acp");
+    const sent: unknown[] = [];
+    service.onImToolCall = async (name, args) => {
+      sent.push({ name, args });
+      return { ...args, sent: true, messageId: "om_receipt" };
+    };
+    const route = { channelId: "feishu:default", chatId: "oc_test", chatType: "group" as const };
+    await service.send("[飞书消息]", "feishu", "agy-mention", [], {
+      targetThreadId: await service.resolveOrCreateImSession("feishu:default::oc_test", "测试群", "feishu"),
+      imMeta: { ...route, platform: "feishu", platformMessageId: "om_ping", requireFeishuReply: true, senderIsOwner: true },
+    });
+    expect(sent).toEqual([{ name: "mori_im_send_message", args: {
+      ...route, replyToMessageId: "om_ping", replyInThread: false, text: "我在，请问需要什么帮助？",
+    } }]);
   } finally {
     await f.service.close();
     f.db.close();

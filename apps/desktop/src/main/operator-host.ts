@@ -4365,9 +4365,12 @@ export class OperatorHost {
         });
         const sentOutbound = this.store.listRecentOutboundMessages({
           channelId: message.channelId,
+          chatId: message.address.chatId,
           sinceIso: startedAt,
           limit: 20,
-        });
+        }).filter((outbound) => outbound.replyToMessageId
+          ? outbound.replyToMessageId === message.platformMessageId
+          : !message.address.inThread);
         this.store.saveMessageBatch({
           ...batch,
           status: sentOutbound.length > 0 ? "replied" : "ignored",
@@ -4766,9 +4769,12 @@ export class OperatorHost {
         // IM replies are actively executed by Mori via mori_im_* tools (never auto-echoed by program).
         const sentOutbound = this.store.listRecentOutboundMessages({
           channelId: message.channelId,
+          chatId: message.address.chatId,
           sinceIso: startedAt,
           limit: 20,
-        });
+        }).filter((outbound) => outbound.replyToMessageId
+          ? outbound.replyToMessageId === message.platformMessageId
+          : !message.address.inThread);
         this.store.saveMessageBatch({
           ...batch,
           status: sentOutbound.length > 0 ? "replied" : "ignored",
