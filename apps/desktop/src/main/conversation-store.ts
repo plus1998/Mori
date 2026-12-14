@@ -723,6 +723,8 @@ interface ProjectionEventCacheEntry {
 }
 
 export interface ConversationStoreOptions {
+  /** Exclude private assistant workspaces from project views, without affecting runtime or recovery. */
+  isAssistantWorkspace?: (workspace: string) => boolean;
   /**
    * Storage mode for an empty database. Existing V1 source tables always win
    * and remain in legacy_compat until an explicit maintenance cutover.
@@ -781,6 +783,12 @@ export class ConversationStore {
     this.runtimeWriter = new ConversationV2RuntimeWriter(db, this.v2);
     this.requestSpanCache = new ConversationRequestSpanCache(db);
     this.promptImageFileStore = options.promptImageFileStore;
+    const isAssistantWorkspace = options.isAssistantWorkspace;
+    if (isAssistantWorkspace) {
+      // Filter before LIMIT so recent assistant messages cannot displace project matches.
+      db.function("is_assistant_workspace", { deterministic: true }, (workspace) =>
+        Number(typeof workspace === "string" && isAssistantWorkspace(workspace)));
+    }
   }
 
   onThreadRunEventAppended(listener: (event: ThreadRunEvent) => void): () => void {
@@ -985,6 +993,7 @@ export class ConversationStore {
       "m.channel IN ('answer', 'commentary')",
     ];
     const params: Array<string | number> = [matchExpr];
+    if (this.options.isAssistantWorkspace) where.push("NOT is_assistant_workspace(t.workspace_path)");
 
     if (projectFilter) {
       where.push("t.workspace_path = ?");
@@ -10125,6 +10134,7 @@ export class ConversationStore {
     return this.db
       .prepare(`SELECT id, title, workspace_path AS workspacePath, updated_at AS updatedAt
       FROM threads WHERE instr(lower(title || ' ' || workspace_path), lower(?)) > 0
+      ${this.options.isAssistantWorkspace ? "AND NOT is_assistant_workspace(workspace_path)" : ""}
       ORDER BY updated_at DESC, id DESC LIMIT ?`).all(query, limit) as Array<Pick<ThreadSummary, "id" | "title" | "workspacePath" | "updatedAt">>;
   }
 
@@ -10186,6 +10196,15 @@ export class ConversationStore {
     return rows.map((row) => row.id);
   }
 
+  listProjectThreads(): ThreadSummary[] {
+    return this.listThreads().filter((thread) => !this.options.isAssistantWorkspace?.(thread.workspacePath));
+  }
+
+  getProjectThread(id: string): ThreadSummary | undefined {
+    const thread = this.getThread(id);
+    return thread && !this.options.isAssistantWorkspace?.(thread.workspacePath) ? thread : undefined;
+  }
+
   listInitialThreads(limitPerWorkspace = 5): ThreadListInitialResult {
     const workspaces = this.db
       .prepare(
@@ -10199,6 +10218,7 @@ export class ConversationStore {
     const threads: ThreadSummary[] = [];
     const pages: Record<string, ThreadListPageMetadata> = {};
     for (const { workspace_path: workspacePath } of workspaces) {
+      if (this.options.isAssistantWorkspace?.(workspacePath)) continue;
       const page = this.listThreadPage(workspacePath, undefined, limitPerWorkspace);
       const initialIds = new Set(page.threads.map((thread) => thread.id));
       const priorityThreads = this.db
@@ -10226,6 +10246,7 @@ export class ConversationStore {
 
   listThreadPage(workspacePath: string, cursor?: ThreadListCursor, limit = 20): ThreadListPage {
     const normalizedWorkspacePath = workspacePath.trim();
+    if (this.options.isAssistantWorkspace?.(normalizedWorkspacePath)) throw new Error("请从 Mori 助手入口查看助手对话。");
     if (!normalizedWorkspacePath) {
       return { threads: [], hasMore: false, totalCount: 0 };
     }

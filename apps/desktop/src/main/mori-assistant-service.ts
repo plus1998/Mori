@@ -1045,7 +1045,7 @@ export class MoriAssistantService {
   private projectDetails(): { path: string; name: string }[] {
     const desktop = this.deps.desktopProjects?.();
     const current = this.deps.currentProject();
-    const known = desktop ?? this.deps.conversations.listThreads().map((thread) => ({
+    const known = desktop ?? this.deps.conversations.listProjectThreads().map((thread) => ({
       path: thread.workspacePath, name: path.basename(thread.workspacePath),
     }));
     const allowlist =
@@ -3570,7 +3570,7 @@ export class MoriAssistantService {
       const rawLimit = typeof args.limit === "number" && Number.isFinite(args.limit) ? Math.floor(args.limit) : 50;
       const limit = Math.max(1, Math.min(100, rawLimit));
       return this.deps.conversations
-        .listThreads()
+        .listProjectThreads()
         .filter((item) => !this.store.state.sessions.some((s) => s.threadId === item.id))
         .filter((item) => (!projectFilter || item.workspacePath === projectFilter))
         .filter((item) => (!statusFilter || item.status === statusFilter))

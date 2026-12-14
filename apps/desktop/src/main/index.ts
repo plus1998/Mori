@@ -734,7 +734,7 @@ import { MoriAssistantManager } from "./mori-assistant-manager";
 import { MORI_ASSISTANTS_CHANNELS, PERSONAL_ASSISTANT_ID } from "../shared/mori-assistants";
 import { MORI_OPERATOR_CHANNELS } from "../shared/im-operator";
 import { createElectronSafeStorageMoriVaultCodec } from "./mori-vault-store";
-import { legacyMoriAssistantWorkspace } from "./mori-assistant-workspace";
+import { createAssistantWorkspaceMatcher } from "./mori-assistant-workspace";
 import { ECO_WECHAT_MCP_SERVER, WechatMcpGateway } from "./wechat-mcp-gateway";
 import { explicitlyRequestsWechat } from "./mori-assistant-service";
 import { isMoriAssistantWindow } from "./mori-assistant-windows";
@@ -1386,6 +1386,11 @@ const desktopUpdateService = new DesktopUpdateService({
 });
 
 configureDesktopIdentity();
+
+const assistantWorkspacePath = path.join(app.getPath("home"), app.isPackaged
+    ? "Mori Workspace"
+    : `Mori Workspace ${resolveDevUserDataSuffix(process.env.ECO_DEV_USER_DATA_SUFFIX)}`);
+const isAssistantWorkspace = createAssistantWorkspaceMatcher(app.getPath("userData"), assistantWorkspacePath);
 
 // The shared SQLite store and fixed-port gateway require a single main-process writer.
 const e2eMode = process.env.ECO_E2E === "1";
@@ -3096,6 +3101,7 @@ app
     promptImageFileStore = new PromptImageFileStore(app.getPath("userData"));
     composerFileStore = new ComposerFileStore(app.getPath("userData"));
     conversationStore = await createConversationStore(dbPath, {
+      isAssistantWorkspace,
       freshStorageMode: "v2_only",
       requiredStorageMode: null,
       promptImageFileStore,
@@ -4531,7 +4537,7 @@ app
       }),
       selections: browserSelectionService,
       listThreads: (query, limit) => conversationStore.searchThreadReferences(query, limit),
-      getThread: (id) => conversationStore.getThread(id),
+      getThread: (id) => conversationStore.getProjectThread(id),
       listPlans: (query, limit) => conversationStore.searchPlanReferences(query, limit),
       readPlan: (id) => conversationStore.getPlanReference(id),
       listSsh: () => sshBookmarkStore.list(),
@@ -8046,19 +8052,10 @@ async function registerIpcHandlers(): Promise<void> {
     IPC_CHANNELS.composerReferencesSearch,
     async (request: ComposerReferenceSearchRequest) => composerReferenceService.search(request),
   );
-  const assistantWorkspacePath = path.join(app.getPath("home"), app.isPackaged
-    ? "Mori Workspace"
-    : `Mori Workspace ${resolveDevUserDataSuffix(process.env.ECO_DEV_USER_DATA_SUFFIX)}`);
-  const legacyAssistantWorkspacePath = legacyMoriAssistantWorkspace(app.getPath("userData"));
-  const isAssistantWorkspace = (workspace: string) => {
-    const resolved = path.resolve(workspace);
-    return resolved === assistantWorkspacePath || resolved === legacyAssistantWorkspacePath;
-  };
   registerDesktopCommand(IPC_CHANNELS.threadList, async () => {
     const threads = await Promise.all(
       conversationStore
-        .listThreads()
-        .filter(thread => !isAssistantWorkspace(thread.workspacePath))
+        .listProjectThreads()
         .map((thread) => repairThreadRuntimeConfigReferencesForDisplay(thread)),
     );
     return attachThreadListCancelling(threads);
@@ -8068,13 +8065,11 @@ async function registerIpcHandlers(): Promise<void> {
     const result = conversationStore.listInitialThreads(REMOTE_THREAD_LIST_INITIAL_LIMIT_PER_WORKSPACE);
     const threads = await Promise.all(
       result.threads
-        .filter(thread => !isAssistantWorkspace(thread.workspacePath))
         .map((thread) => repairThreadRuntimeConfigReferencesForDisplay(thread)),
     );
     return {
       ...result,
       threads: attachThreadListCancelling(threads),
-      pages: Object.fromEntries(Object.entries(result.pages).filter(([workspace]) => !isAssistantWorkspace(workspace))),
     };
   });
 
@@ -8083,7 +8078,6 @@ async function registerIpcHandlers(): Promise<void> {
       throw new Error("Invalid thread list page request.");
     }
     const cursor = payload.cursor;
-    if (isAssistantWorkspace(payload.workspacePath)) throw new Error("请从 Mori 助手入口查看助手对话。");
     if (
       typeof cursor.updatedAt !== "string" ||
       typeof cursor.createdAt !== "string" ||
@@ -8110,7 +8104,7 @@ async function registerIpcHandlers(): Promise<void> {
     if (!id) {
       return undefined;
     }
-    const thread = conversationStore.getThread(id);
+    const thread = conversationStore.getProjectThread(id);
     if (!thread) {
       return undefined;
     }
@@ -9540,6 +9534,7 @@ async function registerIpcHandlers(): Promise<void> {
       if (!project || typeof project !== "object" ||
           !("path" in project) || typeof project.path !== "string" || !path.isAbsolute(project.path) ||
           !("name" in project) || typeof project.name !== "string") return [];
+      if (isAssistantWorkspace(project.path)) return [];
       return [{ path: path.resolve(project.path), name: project.name }];
     });
     const names = new Map(desktopProjects.map(({ path, name }) => [path, name]));
@@ -9744,7 +9739,7 @@ async function registerIpcHandlers(): Promise<void> {
       secretCodec: createElectronSafeStorageMoriVaultCodec(safeStorage),
       desktopProjects: () => desktopProjects ?? [],
       listThreads: () =>
-        conversationStore.listThreads().map((thread) => ({
+        conversationStore.listProjectThreads().map((thread) => ({
           id: thread.id,
           workspacePath: thread.workspacePath,
           status: thread.status,
