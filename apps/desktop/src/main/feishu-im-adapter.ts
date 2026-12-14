@@ -1,4 +1,5 @@
 import * as Lark from "@larksuiteoapi/node-sdk";
+import MarkdownIt from "markdown-it";
 import type { Readable } from "node:stream";
 import { PROMPT_IMAGE_UPLOAD_MAX_BYTES } from "./prompt-image-file-store";
 import {
@@ -62,6 +63,7 @@ export const FEISHU_DOCUMENT_CAPABILITIES: DocumentProviderCapabilities = {
 export function applyFeishuTextMentions(
   text: string,
   mentions?: readonly OutboundMention[],
+  separator = " ",
 ): string {
   if (!mentions || mentions.length === 0) return text;
   const tags: string[] = [];
@@ -81,7 +83,27 @@ export function applyFeishuTextMentions(
     }
   }
   if (tags.length === 0) return text;
-  return `${tags.join(" ")} ${text}`.trim();
+  return `${tags.join(" ")}${separator}${text}`.trim();
+}
+
+// Feishu post.md supports GFM, excluding Setext headings and indented code.
+// Inspect tokens only. Feishu receives the original source, never rendered HTML.
+const messageMarkdown = new MarkdownIt().disable(["lheading", "code"]);
+function feishuMessageBody(text: string, mentions?: readonly OutboundMention[]) {
+  const rich = messageMarkdown.parse(text, {}).some((token) =>
+    (token.nesting === 1 && token.type !== "paragraph_open") ||
+    token.type === "fence" || token.type === "hr" ||
+    token.children?.some((child) => child.nesting === 1 || child.type === "code_inline" || child.type === "image"),
+  );
+  if (!rich) {
+    return { msg_type: "text", content: JSON.stringify({ text: applyFeishuTextMentions(text, mentions) }) };
+  }
+  // Keep mentions off the first Markdown line so headings, lists and fences still parse.
+  const body = applyFeishuTextMentions(text, mentions, "\n\n");
+  return {
+    msg_type: "post",
+    content: JSON.stringify({ zh_cn: { content: [[{ tag: "md", text: body }]] } }),
+  };
 }
 
 /**
@@ -299,7 +321,7 @@ export function parseFeishuMessageContent(
       for (const node of row) {
         if (!node || typeof node !== "object") continue;
         const item = node as Record<string, unknown>;
-        if (item.tag === "text" && typeof item.text === "string") parts.push(item.text);
+        if ((item.tag === "text" || item.tag === "md") && typeof item.text === "string") parts.push(item.text);
         else if (item.tag === "a" && typeof item.href === "string") {
           const label = typeof item.text === "string" && item.text.trim() ? item.text.trim() : item.href;
           parts.push(label === item.href ? item.href : `${label} (${item.href})`);
@@ -775,8 +797,7 @@ export class FeishuIMAdapter implements IMChannelAdapter {
     text: string,
     opts?: OutboundSendOptions,
   ): Promise<{ messageId: string }> {
-    const finalText = applyFeishuTextMentions(text, opts?.mentions);
-    const content = JSON.stringify({ text: finalText });
+    const body = feishuMessageBody(text, opts?.mentions);
     try {
       if (address.replyToMessageId) {
         const replyInThread = opts?.replyInThread ?? address.inThread === true;
@@ -784,8 +805,7 @@ export class FeishuIMAdapter implements IMChannelAdapter {
           const res = await this.client.im.v1.message.reply({
             path: { message_id: address.replyToMessageId },
             data: {
-              msg_type: "text",
-              content,
+              ...body,
               reply_in_thread: replyInThread,
             },
           });
@@ -796,7 +816,7 @@ export class FeishuIMAdapter implements IMChannelAdapter {
           if (replyInThread && code === 230072) {
             const fallback = await this.client.im.v1.message.reply({
               path: { message_id: address.replyToMessageId },
-              data: { msg_type: "text", content, reply_in_thread: false },
+              data: { ...body, reply_in_thread: false },
             });
             return { messageId: fallback?.data?.message_id ?? "" };
           }
@@ -805,7 +825,7 @@ export class FeishuIMAdapter implements IMChannelAdapter {
       }
       const res = await this.client.im.v1.message.create({
         params: { receive_id_type: "chat_id" },
-        data: { receive_id: address.chatId, msg_type: "text", content },
+        data: { receive_id: address.chatId, ...body },
       });
       return { messageId: res?.data?.message_id ?? "" };
     } catch (error) {
@@ -906,13 +926,12 @@ export class FeishuIMAdapter implements IMChannelAdapter {
     payload: { text?: string; card?: OutboundCardSpec },
   ): Promise<{ messageId: string }> {
     try {
-      const msgType = payload.card ? "interactive" : "text";
-      const content = payload.card
-        ? JSON.stringify(buildFeishuCardJson(payload.card))
-        : JSON.stringify({ text: payload.text ?? "" });
+      const body = payload.card
+        ? { msg_type: "interactive", content: JSON.stringify(buildFeishuCardJson(payload.card)) }
+        : feishuMessageBody(payload.text ?? "");
       const res = await this.client.im.v1.message.create({
         params: { receive_id_type: "open_id" },
-        data: { receive_id: platformUserId, msg_type: msgType, content },
+        data: { receive_id: platformUserId, ...body },
       });
       return { messageId: res?.data?.message_id ?? "" };
     } catch (error) {

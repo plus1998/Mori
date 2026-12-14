@@ -266,3 +266,60 @@ describe("feishu-im-adapter utilities", () => {
     });
   });
 });
+
+describe("Feishu outbound message formatting", () => {
+  const address = {
+    channelId: "feishu:default", platform: "feishu", chatType: "group", chatId: "oc_test", threadKey: "group:oc_test",
+  } as const;
+
+  function fixture() {
+    const adapter = new FeishuIMAdapter({
+      channelId: address.channelId, appId: "cli_test", appSecret: "sec_test", domain: "feishu",
+    });
+    const sent: { msg_type: string; content: string; reply_in_thread?: boolean }[] = [];
+    const send = async ({ data }: { data: (typeof sent)[number] }) => {
+      sent.push(data);
+      if (data.reply_in_thread) throw { response: { data: { code: 230072 } } };
+      return { data: { message_id: "om_test" } };
+    };
+    Object.assign(adapter["client"].im.v1.message, { create: send, reply: send });
+    return { adapter, sent };
+  }
+
+  test("keeps ordinary text, identifiers and literal symbols intact", async () => {
+    const { adapter, sent } = fixture();
+    const text = "已收到，task_id_1 的进度是 2 * 3。\n明天继续。";
+    await adapter.sendText(address, text);
+    await adapter.sendDirectToUser("ou_test", { text });
+    for (const data of sent) {
+      expect(data.msg_type).toBe("text");
+      expect(JSON.parse(data.content)).toEqual({ text });
+    }
+  });
+
+  test.each([
+    "## 进展", "**已完成**", "- 第一项\n- 第二项", "提交 `abc`", "~~已取消~~", "> 说明",
+    "|任务|状态|\n|---|---|\n|开发|完成|", "```ts\nconst n = 42;\n```", "[链接](https://example.com)",
+  ])("sends formatted messages as native post.md in groups and DMs: %s", async (text) => {
+    const { adapter, sent } = fixture();
+    await adapter.sendText(address, text);
+    await adapter.sendDirectToUser("ou_test", { text });
+    expect(sent).toHaveLength(2);
+    for (const data of sent) {
+      expect(data.msg_type).toBe("post");
+      expect(JSON.parse(data.content)).toEqual({ zh_cn: { content: [[{ tag: "md", text }]] } });
+      expect(parseFeishuMessageContent("post", data.content).text).toBe(text);
+    }
+  });
+
+  test("keeps mentions separate from headings and preserves post on a 230072 reply retry", async () => {
+    const { adapter, sent } = fixture();
+    await adapter.sendText({ ...address, replyToMessageId: "om_parent", inThread: true }, "## 更新", {
+      mentions: [{ platformUserId: "ou_test", displayName: "小林" }],
+    });
+    expect(sent.map((data) => data.reply_in_thread)).toEqual([true, false]);
+    expect(sent[1]).toEqual({ ...sent[0], reply_in_thread: false });
+    expect(sent[0]?.msg_type).toBe("post");
+    expect(parseFeishuMessageContent("post", sent[0]!.content).text).toBe('<at user_id="ou_test">小林</at>\n\n## 更新');
+  });
+});

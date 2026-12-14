@@ -77,7 +77,7 @@ export const MORI_IM_TOOLS: AssistantTool[] = [
   ),
   imTool(
     "mori_im_send_message",
-    "主动通过 IM 机器人发送或回复文本消息，支持回复指定消息/话题（replyToMessageId + replyInThread）以及结构化 @提及（mentions）。只在工具返回成功后再确认已发送。",
+    "主动通过 IM 机器人发送或回复消息，飞书自动识别纯文本和富文本，支持回复指定消息/话题（replyToMessageId + replyInThread）以及结构化 @提及（mentions）。只在工具返回成功后再确认已发送。",
     {
       channelId: { type: "string", description: "通道 ID，默认 feishu:default。" },
       chatId: { type: "string", description: "目标会话 chatId（群聊或私聊）。" },
@@ -89,7 +89,7 @@ export const MORI_IM_TOOLS: AssistantTool[] = [
         description:
           "可选，是否以话题形式回复。不要主动为普通群消息创建新话题：普通群聊消息请留空或传 false 直接在群里回复；仅当原消息本身已在话题内（inThread=true）时传 true 回复到原话题。",
       },
-      text: { type: "string", maxLength: 30_000, description: "消息正文。" },
+      text: { type: "string", maxLength: 30_000, description: "直接写消息正文。日常回复优先简短纯文本。需要排版时可用标题、加粗、列表、表格和代码块，飞书按富文本发送。不要用代码围栏包裹整条回复，不要传 HTML 或飞书 JSON。@成员请用 mentions。" },
       mentions: {
         type: "array",
         items: mentionItemSchema,
@@ -184,6 +184,7 @@ export const MORI_IM_TOOL_NAME_SET: ReadonlySet<string> = new Set(MORI_IM_TOOL_N
 export const MORI_IM_INSTRUCTIONS =
   "IM 机器人（飞书等）通过 mori_tasks MCP 的 mori_im_* 工具主动操作。收到飞书/IM 通道传来的主人消息时，程序仅会在收到瞬间给原消息点一个收到表情，绝不会把你的桌面端回复文字自动转发回飞书。" +
   "因此，凡是来自飞书的消息，除非用户明确说明不用在飞书回复，否则必须主动调用 mori_im_send_message 或 mori_im_send_card 把回复发回原飞书会话（优先带上 channelId、chatId、chatType 与 replyToMessageId），不要只在桌面端输出文字就结束回合。" +
+  "飞书日常对话优先简短纯文本。报告、表格和代码通过 mori_im_send_message 的 text 发送，飞书会自动渲染富文本。需要按钮、状态更新等交互时用 mori_im_send_card。" +
   "回复位置规则：严禁主动为普通群消息创建新话题！如果用户是在群主消息流直接发消息（inThread=false），请直接在群里回复（不传 replyInThread 或传 false）；只有当用户本身在话题内发消息（inThread=true）时，才回复到该话题中。" +
   "多群独立会话与全局调度规则：每个飞书群聊/私聊拥有各自独立的短期对话上下文；当主人要求汇总多个群动态、跨群同步通知、跟进其他群消息、审批需求卡或回复工作请示时，请主动调用 mori_im_list_chats / mori_im_list_recent_messages（不传 chatId 可跨群查询）/ mori_im_list_pending_approvals / mori_im_resolve_request_card / mori_im_reply_owner_question / mori_im_send_message 完成全局调度。" +
   "如需 @提及成员、原地更新交互卡片或撤回机器人发出的消息，调用 mori_im_update_card / mori_im_recall_message；" +
