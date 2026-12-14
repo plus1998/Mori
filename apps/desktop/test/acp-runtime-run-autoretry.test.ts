@@ -1,6 +1,8 @@
 import { expect, jest, mock, test } from "bun:test";
 import type { AcpAgentDriver, AcpElicitationOutcome, AcpElicitationRequest } from "@eco/runtime";
 import type { WorktreePlan } from "@eco/workspace";
+import { buildEcoAgentBrowserPromptAppend } from "../src/shared/browser";
+import { buildEcoMcpHubDirectoryPrompt } from "../src/shared/mcp-hub-tool-usage";
 import {
   ACP_MAX_ATTEMPTS,
   acpThreadHasInFlightTurn,
@@ -266,6 +268,48 @@ test.each(["cursor", "antigravity"] as const)("%s ACP receives MCP servers and t
   expect(state.userPromptsForPlan).toEqual(["hello"]);
 });
 
+test("Cursor adds the bundled browser skill only to enabled threads and keeps one Hub protocol", async () => {
+  const driver = makeFakeDriver([{ status: "completed" }, { status: "completed" }]);
+  const calls: Calls = { runOnce: 0, retryIndices: [], notify: [], markInterrupted: [], discard: undefined, decision: undefined };
+  const deps = makeDeps(calls, driver);
+  const browserSkillPath = "/Applications/Mori App/plugins/mori/skills/mori-agent-browser/SKILL.md";
+  const directory = buildEcoMcpHubDirectoryPrompt([{ server: "database", tools: [{ name: "query" }] }])!;
+  deps.resolveAcpMcpResources = async ({ threadId }) => ({
+    mcpServers: [],
+    promptAppend: directory,
+    ...(threadId === "enabled" ? { browserSkillPath } : {}),
+  });
+  const input = makeInput();
+  for (const id of ["enabled", "disabled"]) {
+    await startAcpThreadRunWithDriver({ ...input, thread: { ...input.thread, id, acpAgentId: "cursor" } }, deps, driver);
+  }
+  const { state } = driver as unknown as { state: { prompts: string[]; userPromptsForPlan: string[] } };
+  const [enabled, disabled] = state.prompts;
+  expect(enabled).toContain(directory);
+  expect(enabled?.match(/Mori MCP Hub:/g)).toHaveLength(1);
+  expect(enabled).toContain("Hub target: `mori_agent_browser`");
+  expect(enabled).toContain("Skill `mori-agent-browser`");
+  expect(enabled).toContain(JSON.stringify(browserSkillPath));
+  expect(enabled?.endsWith("\n\nhello")).toBe(true);
+  expect(disabled).toBe(directory + "\n\nhello");
+  expect(state.userPromptsForPlan).toEqual(["hello", "hello"]);
+});
+
+test("Antigravity keeps its existing browser instructions and native Hub names", async () => {
+  const driver = makeFakeDriver([{ status: "completed" }]);
+  const calls: Calls = { runOnce: 0, retryIndices: [], notify: [], markInterrupted: [], discard: undefined, decision: undefined };
+  const deps = makeDeps(calls, driver);
+  const promptAppend = buildEcoAgentBrowserPromptAppend("t1").replaceAll("mcp__mori_mcp__", "mcp_mori_mcp_");
+  const browserSkillPath = "/tmp/mori-agent-browser/SKILL.md";
+  deps.resolveAcpMcpResources = async () => ({ mcpServers: [], promptAppend, browserSkillPath });
+  const input = makeInput();
+  await startAcpThreadRunWithDriver({ ...input, thread: { ...input.thread, acpAgentId: "antigravity" } }, deps, driver);
+  const { state } = driver as unknown as { state: { prompts: string[] } };
+  expect(state.prompts).toEqual([
+    `${promptAppend}\n\nMori's bundled browser skill is at ${JSON.stringify(browserSkillPath)}.\n\nhello`,
+  ]);
+});
+
 test.each(["cursor", "antigravity"] as const)("%s ACP sends resolved image-only attachments again on retry", async acpAgentId => {
   const driver = makeFakeDriver([
     { status: "failed", error: KEEPALIVE_ERROR, unstarted: true },
@@ -292,7 +336,7 @@ test("AGY keeps a native slash command at the start of the prompt", async () => 
   const driver = makeFakeDriver([{ status: "completed" }]);
   const calls: Calls = { runOnce: 0, retryIndices: [], notify: [], markInterrupted: [], discard: undefined, decision: undefined };
   const deps = makeDeps(calls, driver);
-  deps.resolveAcpMcpResources = async () => ({ mcpServers: [], promptAppend: "Hub tools" });
+  deps.resolveAcpMcpResources = async () => ({ mcpServers: [], promptAppend: "Hub tools", browserSkillPath: "/tmp/mori-agent-browser/SKILL.md" });
   const input = makeInput({ prompt: "/usage" });
   await startAcpThreadRunWithDriver({ ...input, thread: { ...input.thread, acpAgentId: "antigravity" } }, deps, driver);
   const state = (driver as unknown as { state: { prompts: string[] } }).state;

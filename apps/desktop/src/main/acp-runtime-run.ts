@@ -18,6 +18,8 @@ import {
 import type { AcpAgentId, CoreKind } from "@eco/runtime/core-runtime";
 import { definedProps } from "@eco/shared";
 import type { WorktreePlan } from "@eco/workspace";
+import { buildEcoAgentBrowserPromptAppend } from "../shared/browser";
+import { mergeEcoMcpHubPromptParts } from "../shared/mcp-hub-tool-usage";
 import {
   ACP_PROCESS_IDLE_TIMEOUT_MS,
   type PromptImageAttachment,
@@ -91,7 +93,7 @@ export interface AcpRuntimeOrchestrationDeps {
     threadId: string;
     workspacePath: string;
     prompt: string;
-  }) => Promise<{ mcpServers: AcpMcpServer[]; promptAppend?: string }>;
+  }) => Promise<{ mcpServers: AcpMcpServer[]; promptAppend?: string; browserSkillPath?: string }>;
   resolveAcpPlanContinuePrompt?: (input: { threadId: string }) => string | undefined;
   resolveAcpPrompt: (input: {
     threadId: string;
@@ -383,7 +385,14 @@ export async function startAcpThreadRunWithDriver(
       acpAgentId === "antigravity" ? deps.resolveAntigravityProxy?.(accountId) : Promise.resolve(undefined),
       acpAgentId === "cursor" ? deps.resolveAcpCursorProxy?.(input.thread.id, accountId) : Promise.resolve(undefined),
     ]);
-    const promptAppend = mcpResources?.promptAppend?.trim();
+    // Antigravity already receives browser guidance with its own Hub tool names.
+    // Cursor only receives the service directory and context references by default.
+    const browserSkillPath = mcpResources?.browserSkillPath;
+    const promptAppend = mergeEcoMcpHubPromptParts([
+      mcpResources?.promptAppend,
+      browserSkillPath && acpAgentId === "cursor" ? buildEcoAgentBrowserPromptAppend(input.thread.id) : undefined,
+      browserSkillPath ? `Mori's bundled browser skill is at ${JSON.stringify(browserSkillPath)}.` : undefined,
+    ]).join("\n\n");
     // agy dispatches native slash commands from the start of the user prompt.
     const antigravitySlashCommand = acpAgentId === "antigravity" && /^\/[\w-]+(?:\s|$)/u.test(resolvedPrompt.trimStart());
     const promptForAgent = promptAppend && !antigravitySlashCommand

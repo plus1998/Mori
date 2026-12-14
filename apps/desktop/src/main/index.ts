@@ -16037,15 +16037,14 @@ function acpRuntimeOrchestrationDeps(): import("./acp-runtime-run").AcpRuntimeOr
           .replaceAll(ECO_MCP_HUB_CALL_FULL_TOOL, ANTIGRAVITY_MCP_HUB_CALL_TOOL);
         return definedProps({
           mcpServers: toAcpMcpServers({ [MORI_MCP_HUB_SERVER]: hub }),
-          promptAppend: appendBrowserPrompt(
-            promptAppend,
-            prepared.browserSkillPath ? `Mori's bundled browser skill is at ${JSON.stringify(prepared.browserSkillPath)}.` : undefined,
-          ),
+          promptAppend,
+          browserSkillPath: prepared.browserSkillPath,
         });
       }
       return definedProps({
         mcpServers: toAcpMcpServers(prepared.mcpServers),
         promptAppend: appendBrowserPrompt(mcpHubGateway.getThreadPromptAppend(threadId), CONTEXT_REFERENCE_PROMPT + multiAgentsService.prompt(threadId)),
+        browserSkillPath: prepared.browserSkillPath,
       });
     },
     resolveAcpPlanContinuePrompt: ({ threadId }) => multiAgentsService.prompt(threadId),
