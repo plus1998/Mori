@@ -670,7 +670,7 @@ export class MoriAssistantManager {
     service.sendSubtaskReport = async (target, body) => {
       const owner = target.mentionPlatformUserId && operator.store.findPrincipalByIdentity(target.channelId, target.mentionPlatformUserId);
       if (!owner || owner.role !== "owner" || !operator.canSendFeishuNotification(target.channelId))
-        throw new SubtaskReportBlocked("原飞书主人或渠道已不可用，未转发分身结果。");
+        throw new SubtaskReportBlocked("原飞书主人或渠道已不可用，未发送任务通知。");
       const receipt = await operator.sendFeishuScheduledNotification(target, body);
       if (!receipt.messageId) throw new Error("飞书未返回消息编号，请核对原聊天。");
     };
@@ -688,11 +688,15 @@ export class MoriAssistantManager {
     if (profile.kind === "work") {
       service.workTracking = {
         validate: id => operator.store.requireDispatchItem(id).id,
+        recordNotification: (workItemId, summary) => {
+          operator.store.appendWorkItemLog({ workItemId, actor: "assistant", eventType: "note", summary });
+          operator.notifyChanged();
+        },
         isolate: project => operator.store.getProjectProfile(project)?.useWorktreeForIm ?? true,
         sync: (execution, start) => {
           const item = operator.store.syncExecution(execution, start);
           if (item) operator.notifyChanged();
-          return item?.code;
+          return item;
         },
       };
     }

@@ -7,6 +7,7 @@ import type { ThinkingEffort, ThreadPendingFollowUp, ThreadSummary } from "./ipc
 import type { PendingContextHandoffSummary } from "./thread-context-handoff";
 import type { OpenAIAccount } from "./openai-account";
 import type { ScheduleDefinition, ScheduleOccurrence } from "./scheduling";
+import type { MoriScheduledFeishuTarget } from "./mori-scheduled-action";
 import type { MoriVaultApprovalMode, MoriVaultSavePromptRequest } from "./mori-vault";
 import {
   type AssistantGroupPeerCollaborationSettings,
@@ -111,7 +112,10 @@ export interface MoriAssistantState {
   currentThreadId?: string;
   draft: string;
   taskIds: string[];
-  taskOrigins?: Record<string, { channel: "desktop" | "wechat"; messageId?: string }>;
+  taskOrigins?: Record<string,
+    | { channel: "desktop" | "wechat"; messageId?: string }
+    | { channel: "feishu"; feishu: MoriScheduledFeishuTarget; sourceThreadId: string; requestId: string }
+  >;
   wechatCompletionReceipts?: Record<string, string>;
   sourceByMessage: Record<string, MoriAssistantMessageSource>;
   imMessageMetaByMessage?: Record<string, MoriAssistantImMessageMeta>;

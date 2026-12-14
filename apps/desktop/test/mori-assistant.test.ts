@@ -1,3 +1,4 @@
+import { OperatorStore } from "../src/main/operator-store";
 import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
@@ -525,6 +526,11 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
           ...(input.runtimeConfig ? { runtimeConfig: input.runtimeConfig } : {}),
         };
         conversations.saveThread(thread);
+        if (options.realTaskMessages && options.assistantKind === "work") {
+          conversations.conversationV2().sendMessage({
+            principalId: "owner", conversationId: thread.id, clientCommandId: randomUUID(), text: input.prompt,
+          });
+        }
         return { thread };
       }
       if (channel === IPC_CHANNELS.threadUpdateRuntimeConfig) {
@@ -4185,5 +4191,81 @@ test("分身电脑审批只接受匹配的桌面决定，等待审批时本体�
   } finally {
     await service.close();
     f.db.close();
+  }
+});
+
+test("飞书派发及追加任务只在本轮实际完成后向原话题提醒验收", async () => {
+  const { service, conversations, db } = await fixture({ assistantKind: "work", realTaskMessages: true });
+  const store = new OperatorStore(":memory:", {
+    isAvailable: () => true, encrypt: (v) => v, decrypt: (v) => v,
+  }, true);
+  try {
+    service.workTracking = {
+      isolate: () => false,
+      validate: (id) => store.requireDispatchItem(id).id,
+      sync: (execution, start) => store.syncExecution(execution, start),
+      recordNotification: (workItemId, summary) => { store.appendWorkItemLog({ workItemId, summary }); },
+    };
+    const sent: Array<{ target: unknown; body: string }> = [];
+    service.sendSubtaskReport = async (target, body) => { sent.push({ target, body }); };
+    const channelId = "feishu:work_default";
+    const chatId = "oc_original";
+    const targetThreadId = await service.resolveOrCreateImSession(channelId + "::" + chatId, "原群", "feishu");
+    const dispatch = (name: string, args: Record<string, unknown>, platformMessageId: string) =>
+      service.send(`mcp-tool:${JSON.stringify({ name, args })}`, "feishu", platformMessageId, [], {
+        targetThreadId,
+        imMeta: { platform: "feishu", channelId, chatId, chatType: "group", platformMessageId,
+          inThread: true, senderPlatformId: "ou_owner", senderIsOwner: true },
+      });
+    await dispatch("mori_start_task", { projectPath: "/test/project", prompt: "排查问题" }, "om_first");
+    const id = service.store.state.taskIds[0]!;
+    expect(id).toBeDefined();
+    expect(store.requireDispatchItem("W-001")).toMatchObject({
+      notifyChannel: "feishu", notifyTarget: { feishu: { chatId, replyToMessageId: "om_first" } },
+    });
+    const v2 = conversations.conversationV2();
+    const run = async (runId: string) => {
+      const event = { conversationId: id, runId, turnId: runId, occurredAt: new Date().toISOString() };
+      v2.appendRuntime({ ...event, type: "run.started", eventId: randomUUID(), payload: { status: "running" } });
+      conversations.updateThread(id, { status: "running", message: "" });
+      await service.taskChanged(id);
+      v2.appendRuntime({ ...event, type: "run.completed", eventId: randomUUID(), payload: { status: "completed" } });
+      conversations.updateThread(id, { status: "completed", message: "" });
+      await Promise.all([service.taskChanged(id), service.taskChanged(id)]);
+    };
+    await run("first");
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.target).toMatchObject({ replyToMessageId: "om_first" });
+    // Older auto-created items have desktop-only due reminders. A new Feishu
+    // follow-up must reply to its own message without rewriting that setting.
+    store.saveWorkItem({ id: "W-001", notifyChannel: "desktop" });
+    await dispatch("mori_send_to_task", { threadId: id, text: "继续修改" }, "om_next");
+    const next = v2.latestUserMessageId(id);
+    expect(service.store.state.taskOrigins?.[id]).toMatchObject({ channel: "feishu", requestId: next });
+    // A user message is persisted before the old completed thread switches to running.
+    await service.taskChanged(id);
+    expect(v2.getMessage(targetThreadId, "mori-user-task-complete-" + id + "-" + next)).toBeUndefined();
+    await service.resolveOrCreateImSession(channelId + "::oc_other", "另一个群", "feishu");
+    await run("second");
+    await service.taskChanged(id);
+    expect(sent).toHaveLength(2);
+    expect(store.getWorkItem("W-001")?.notifyChannel).toBe("desktop");
+    expect(sent[1]?.body).toContain("W-001 已完成，请验收");
+    expect(sent[1]?.target).toMatchObject({
+      channelId, chatId, chatType: "group", replyToMessageId: "om_next", replyInThread: true, mentionPlatformUserId: "ou_owner",
+    });
+    expect(v2.getMessage(targetThreadId, "mori-user-task-complete-" + id + "-" + next)).toBeDefined();
+    await dispatch("mori_send_to_task", { threadId: id, text: "再核对一次" }, "om_last");
+    service.sendSubtaskReport = async () => { throw new Error("通道不可用"); };
+    await expect(run("third")).rejects.toThrow("通道不可用");
+    expect(store.getWorkItem("W-001")?.status).toBe("waiting_owner");
+    expect(store.getWorkItemDetail("W-001")?.logs.some((entry) => entry.summary.includes("通道不可用"))).toBe(true);
+    await dispatch("mori_send_to_task", { threadId: id, text: "重新检查" }, "om_unbound");
+    delete service.store.state.imSessionByKey![channelId + "::" + chatId];
+    await expect(run("unbound")).rejects.toThrow("已解绑");
+  } finally {
+    await service.close();
+    store.close();
+    db.close();
   }
 });

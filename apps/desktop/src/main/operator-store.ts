@@ -2329,7 +2329,7 @@ export class OperatorStore {
 
   // Enrol only on explicit dispatch. Later thread notifications (including replays
   // after a restart) must never recreate deleted work or adopt unrelated threads.
-  syncExecution(update: WorkExecution, start?: { title: string; itemId?: string }) {
+  syncExecution(update: WorkExecution, start?: { title: string; itemId?: string; feishu?: WorkItemNotifyTarget["feishu"] }) {
     const row = this.db.prepare("SELECT item_id, execution_json FROM assistant_executions WHERE execution_key = ?")
       .get(update.key);
     if (row ? !row.item_id : !start) return;
@@ -2344,6 +2344,7 @@ export class OperatorStore {
         : this.saveWorkItem({
           title: start!.title.trim().slice(0, 200) || "Agent 工作任务",
           status: "waiting_agent", visibilityScope: "owner_only",
+          ...(start!.feishu ? { notifyChannel: "feishu", notifyTarget: { feishu: start!.feishu } } : {}),
         });
       this.db.prepare(`INSERT INTO assistant_executions(execution_key, item_id, execution_json)
         VALUES (?, ?, ?) ON CONFLICT(execution_key) DO UPDATE SET execution_json = excluded.execution_json`)
