@@ -245,7 +245,10 @@ const callMcp=async(server,name,args,quotaAfter=false)=>{
  else await finish();
 };
 const complete=()=>{
- const answer=text.startsWith('MORI_REVIEW')?JSON.stringify({decision:"accept",text:JSON.parse(text.slice("MORI_REVIEW".length)).map(item=>item.result).join(" + ")}):text.startsWith('工作会话 ')?'任务已完成，已修复 loading 图标旋转。':'收到：'+text;
+ const report=text.startsWith('工作会话 ')&&text.includes('直接发回原飞书会话')?JSON.parse(text.split('\\n').at(-1)):null;
+ const answer=report?(report.pendingPlan?"建议先让少量用户试用，确认正常后再全部切换。可以这样做吗？":
+  report.currentError?.message||report.messages.at(-1).body.split("验证记录。").at(-1)):
+  text.startsWith('MORI_REVIEW')?JSON.stringify({decision:"accept",text:JSON.parse(text.slice("MORI_REVIEW".length)).map(item=>item.result).join(" + ")}):text.startsWith('工作会话 ')?'任务已完成，已修复 loading 图标旋转。':'收到：'+text;
  send({method:'item/agentMessage/delta',params:{threadId:thread,itemId:'answer-'+epoch+'-'+thread+'-'+turn,delta:answer}});
  send({method:'item/completed',params:{threadId:thread,item:{id:'answer-'+epoch+'-'+thread+'-'+turn,type:'agentMessage',text:answer}}});
  send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'completed'}}});
@@ -4276,7 +4279,7 @@ test("分身电脑审批只接受匹配的桌面决定，等待审批时本体�
   }
 });
 
-test("飞书派发及追加任务只在本轮实际完成后向原话题提醒验收", async () => {
+test("飞书派发及追加任务把本轮结果和失败原因直接回复到原话题", async () => {
   const { service, conversations, db } = await fixture({ assistantKind: "work", realTaskMessages: true });
   const store = new OperatorStore(":memory:", {
     isAvailable: () => true, encrypt: (v) => v, decrypt: (v) => v,
@@ -4306,16 +4309,22 @@ test("飞书派发及追加任务只在本轮实际完成后向原话题提醒�
       notifyChannel: "feishu", notifyTarget: { feishu: { chatId, replyToMessageId: "om_first" } },
     });
     const v2 = conversations.conversationV2();
-    const run = async (runId: string) => {
+    const run = async (runId: string, result = "已验证修复。", failure?: string) => {
       const event = { conversationId: id, runId, turnId: runId, occurredAt: new Date().toISOString() };
       v2.appendRuntime({ ...event, type: "run.started", eventId: randomUUID(), payload: { status: "running" } });
       conversations.updateThread(id, { status: "running", message: "" });
       await service.taskChanged(id);
-      v2.appendRuntime({ ...event, type: "run.completed", eventId: randomUUID(), payload: { status: "completed" } });
-      conversations.updateThread(id, { status: "completed", message: "" });
+      if (!failure) v2.appendRuntime({
+        ...event, type: "message.created", eventId: randomUUID(), messageId: "result-" + runId,
+        payload: { role: "assistant", channel: "answer", status: "final", body: result },
+      });
+      const status = failure ? "failed" : "completed";
+      v2.appendRuntime({ ...event, type: failure ? "run.failed" : "run.completed", eventId: randomUUID(), payload: { status } });
+      conversations.updateThread(id, { status, message: failure ?? "" });
       await Promise.all([service.taskChanged(id), service.taskChanged(id)]);
     };
-    await run("first");
+    await run("first", "旧域名已停用，尚未切换。");
+    expect(sent[0]?.body).toBe("旧域名已停用，尚未切换。");
     expect(sent).toHaveLength(1);
     expect(sent[0]?.target).toMatchObject({ replyToMessageId: "om_first" });
     // Older auto-created items have desktop-only due reminders. A new Feishu
@@ -4329,15 +4338,40 @@ test("飞书派发及追加任务只在本轮实际完成后向原话题提醒�
     await service.taskChanged(id);
     expect(v2.getMessage(targetThreadId, "mori-user-task-complete-" + id + "-" + next)).toBeUndefined();
     await service.resolveOrCreateImSession(channelId + "::oc_other", "另一个群", "feishu");
-    await run("second");
+    const secondResult = "已切换域名。" + "验证记录。".repeat(800) + "活动页访问返回 200。";
+    await run("second", secondResult);
     await service.taskChanged(id);
     expect(sent).toHaveLength(2);
     expect(store.getWorkItem("W-001")?.notifyChannel).toBe("desktop");
-    expect(sent[1]?.body).toContain("W-001 已完成，请验收");
+    expect(sent[1]?.body).toBe("活动页访问返回 200。");
     expect(sent[1]?.target).toMatchObject({
       channelId, chatId, chatType: "group", replyToMessageId: "om_next", replyInThread: true, mentionPlatformUserId: "ou_owner",
     });
-    expect(v2.getMessage(targetThreadId, "mori-user-task-complete-" + id + "-" + next)).toBeDefined();
+    const trigger = v2.getMessage(targetThreadId, "mori-user-task-complete-" + id + "-" + next);
+    expect(trigger?.body).toContain("继续修改");
+    expect(trigger?.body).not.toContain("旧域名已停用");
+    await dispatch("mori_send_to_task", { threadId: id, text: "检查配置" }, "om_failed");
+    await run("failed", "", "认证失败 token=private");
+    expect(sent[2]?.target).toMatchObject({ replyToMessageId: "om_failed" });
+    expect(sent[2]?.body).toBe("认证失败 token=[REDACTED]");
+    for (const status of ["blocked", "awaiting_plan"] as const) {
+      await dispatch("mori_send_to_task", { threadId: id, text: "确认下一步" }, "om_" + status);
+      conversations.updateThread(id, { status: "running", message: "" });
+      await service.taskChanged(id);
+      if (status === "awaiting_plan") conversations.savePendingPlan({
+        threadId: id, userPrompt: "确认下一步", analysis: "内部分析", plan: "先灰度切换，再验证活动页。",
+        workspacePath: "/test/project", worktreePath: "/test/project", routesJson: "[]",
+      });
+      conversations.updateThread(id, { status, message: status === "blocked" ? "缺少发布权限" : "" });
+      await service.taskChanged(id);
+      expect(sent.at(-1)?.target).toMatchObject({ replyToMessageId: "om_" + status });
+      expect(sent.at(-1)?.body).toBe(status === "blocked"
+        ? "缺少发布权限"
+        : "建议先让少量用户试用，确认正常后再全部切换。可以这样做吗？");
+    }
+    await dispatch("mori_send_to_task", { threadId: id, text: "核对报告" }, "om_empty");
+    await expect(run("empty", " ")).rejects.toThrow("没有生成文字回复");
+    expect(sent).toHaveLength(5);
     await dispatch("mori_send_to_task", { threadId: id, text: "再核对一次" }, "om_last");
     service.sendSubtaskReport = async () => { throw new Error("通道不可用"); };
     await expect(run("third")).rejects.toThrow("通道不可用");

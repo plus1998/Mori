@@ -650,11 +650,23 @@ test("工作助理收到单独的飞书 @ 时要求回复，引用及免回复�
       },
       principal: { role: "owner", identities: [], displayName: "主人" },
     } as unknown as Parameters<typeof run>[0]);
+    const discussion = (id: string, text: string) => ({
+      channelId, platform: "feishu" as const, platformEventId: id, platformMessageId: id,
+      address: { channelId, platform: "feishu" as const, chatType: "group" as const, chatId: "oc_chat", threadKey: id },
+      senderPlatformId: "colleague", mentionedBot: false, text, attachments: [], rawMeta: {}, occurredAt: new Date().toISOString(),
+    });
+    operator.store.recordInboundEvent(discussion("om_prev", "活动页访问超时"), "ignored_no_mention");
+    operator.store.recordInboundEvent(discussion("om_denied", "不应出现的消息"), "ignored_chat_not_allowed");
+    operator.store.recordInboundEvent(discussion("om_recent", "域名昨天刚切换"), "accepted");
     await receive("");
     await receive("", { quotedMessageId: "om_previous", quotedText: "无需回复" });
     await receive("仅记录，不用在飞书回复");
     expect(received.map(entry => entry.required)).toEqual([true, true, false]);
     expect(received[0]?.prompt).toContain("仅收到 @ 提及");
+    expect(received[0]?.prompt).toContain("活动页访问超时");
+    expect(received[0]?.prompt).toContain("域名昨天刚切换");
+    expect(received[0]?.prompt).not.toContain("不应出现的消息");
+    expect(received[0]?.prompt).toContain("能判断就直接简明回答");
     expect(received[1]?.prompt).not.toContain("仅收到 @ 提及");
   } finally {
     await manager.close();

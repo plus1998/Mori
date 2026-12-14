@@ -2031,7 +2031,7 @@ export class OperatorStore {
       .prepare(
         `SELECT * FROM im_inbound_events
          WHERE channel_id = ? AND chat_id = ?
-         ORDER BY received_at DESC
+         ORDER BY received_at DESC, rowid DESC
          LIMIT ?`,
       )
       .all(channelId, chatId, safeLimit) as unknown as InboundEventRow[];

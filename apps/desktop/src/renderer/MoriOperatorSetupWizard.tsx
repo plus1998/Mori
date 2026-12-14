@@ -1134,7 +1134,7 @@ export function MoriOperatorSetupWizard({
                       </span>
                     </div>
                     <p className="mori-muted mori-op-wizard-card-desc">
-                      {moriOperatorUiText("主人消息直接进入工作伙伴主 Agent，每个飞书群/私聊独立维护上下文并支持跨群全局调度；非主人消息自动走隔离接待，无需额外配置分诊模型。")}
+                      {moriOperatorUiText("每个飞书群和私聊独立维护上下文。主人可直接 @ 助理，其他成员始终由隔离接待处理。")}
                     </p>
                   </div>
                   <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
@@ -1170,7 +1170,7 @@ export function MoriOperatorSetupWizard({
                         <span className="mori-op-badge" data-tone="pass">{moriOperatorUiText("智能分流 + 审批")}</span>
                       </div>
                       <small className="mori-muted">
-                        {moriOperatorUiText("先判断意图与项目，外部需求走需求卡审批，主人高置信任务自动派发。")}
+                        {moriOperatorUiText("配置分诊模型并关闭「群聊要求 @机器人」后，自动判断是否需要介入。群内讨论不点表情、不回复，后续 @ 时结合上文回答。")}
                       </small>
                     </button>
                     <button

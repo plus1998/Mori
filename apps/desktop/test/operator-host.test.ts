@@ -12,6 +12,7 @@ import type {
 import {
   DEFAULT_FEISHU_CHANNEL_CONFIG,
   DEFAULT_OPERATOR_POLICY_BUNDLE,
+  TRIAGE_WORK_SCOPES,
 } from "../src/shared/im-operator";
 import { FEISHU_CAPABILITIES, type FeishuAdapterConfig } from "../src/main/feishu-im-adapter";
 import { DEFAULT_FEISHU_CHANNEL_ID, OperatorHost } from "../src/main/operator-host";
@@ -165,7 +166,109 @@ function makeInbound(overrides: Partial<NormalizedInboundMessage> = {}): Normali
   };
 }
 
+const testJevRoute = () => ({
+  kind: "system_one",
+  modelId: "jev-latest",
+  provider: {
+    id: "prov_jev",
+    name: "Jev",
+    baseUrl: "https://api.typesafe.ai",
+    requestPath: "",
+    version: "v1",
+    apiCompat: "system_one",
+    apiKey: "k",
+    enabled: true,
+    defaultModel: "jev-latest",
+    authMethod: "api_key",
+    createdAt: "2026-12-09T00:00:00.000Z",
+    updatedAt: "2026-12-09T00:00:00.000Z",
+  },
+} as const);
+
 describe("OperatorHost", () => {
+  test("群聊分诊静默保留讨论，明确 @ 时带回上文并保持主人和外部接待隔离", async () => {
+    let adapter!: FakeFeishuAdapter;
+    const owner: string[] = [];
+    const external: string[][] = [];
+    let scope = "ignore";
+    const choice = (key: string, keys: readonly string[]) => ({
+      type: "choice", choice: key, confidence: 1,
+      probabilities: Object.fromEntries(keys.map(name => [name, Number(key === name)])),
+    });
+    const host = new OperatorHost({
+      dataDir: "/tmp", dbPath: ":memory:", secretCodec: createTestSecretCodec(true),
+      desktopProjects: () => [], broadcastChanged: () => {},
+      createFeishuAdapter: cfg => (adapter = new FakeFeishuAdapter(cfg)),
+      getRoutingMode: () => "triage",
+      resolveTriageModelRoute: testJevRoute,
+      triageFetcher: (async () => Response.json({
+        model: "jev-latest",
+        answers: {
+          work_scope: choice(scope, TRIAGE_WORK_SCOPES),
+          target_project: choice("none", ["ambiguous", "none"]),
+          target_thread: choice("none", ["new_thread", "none"]),
+          local_knowledge_sufficient: { type: "noul", noul: 0.1 },
+          needs_clarification: { type: "noul", noul: 0.1 }, injection_risk: { type: "noul", noul: 0 },
+        },
+      })) as typeof fetch,
+      runOwnerOperator: async ({ batch }) => { owner.push(batch.combinedText); return "ok"; },
+      runExternalReception: async ({ triageRun }) => {
+        external.push(triageRun.state.message.groupContext!.recentMessages);
+        return "收到";
+      },
+    });
+    try {
+      await host.initialize();
+      const channelId = DEFAULT_FEISHU_CHANNEL_ID;
+      await host.saveFeishuChannel({
+        config: {
+          appId: "cli_group", processingMode: "active", groupScopeMode: "allowlist",
+          allowedChatIds: ["oc_test_group_1"], groupRequireMention: false,
+        },
+        appSecret: "test",
+      });
+      host.publishPolicy({ bundle: {
+        ...DEFAULT_OPERATOR_POLICY_BUNDLE,
+        triageModel: { providerId: "prov_jev", modelId: "jev-latest", candidateModelId: "cand_jev" },
+        flowControl: { ...DEFAULT_OPERATOR_POLICY_BUNDLE.flowControl, debounceWindowMs: 0 },
+      }, requireTriageModel: true });
+      await host.toggleChannel({ channelId, enabled: true });
+      host.bindOwnerIdentity({ channelId, platformUserId: "ou_owner_001" });
+      const receive = async (id: string, text: string, mentionedBot: boolean, senderPlatformId = "ou_owner_001") => {
+        await host.handleInboundMessage(makeInbound({ platformEventId: id, senderPlatformId, text, mentionedBot }));
+        const batchId = host.store.findInboundEventByPlatformMessageId(channelId, "om_" + id)!.batchId!;
+        for (let i = 0; i < 100; i++) {
+          const batch = host.store.getMessageBatch(batchId);
+          if (batch?.status === "failed") throw new Error(batch.error);
+          if (batch && ["ignored", "replied"].includes(batch.status)) return batch;
+          await Bun.sleep(5);
+        }
+        throw new Error("批次未完成");
+      };
+      expect((await receive("discussion", "小李，支付超时怎么处理？", false)).status).toBe("ignored");
+      expect((await receive("answer", "上游接口有点慢", false, "ou_li")).status).toBe("ignored");
+      expect(adapter.reactions).toEqual([]);
+      expect(adapter.sentTexts).toEqual([]);
+      expect(owner).toEqual([]);
+      expect(external).toEqual([]);
+      expect(host.store.listRecentTriageRuns(5).map(run => run.gateOutcome)).toEqual(["drop_ignore", "drop_ignore"]);
+      await receive("ping", "", true);
+      expect(owner).toEqual([""]);
+      expect(adapter.reactions).toEqual([{ messageId: "om_ping", emoji: "get" }]);
+      await receive("follow", "怎么看？", true, "ou_li");
+      expect(external[0]?.join(" ")).toContain("支付超时");
+      expect(external[0]?.join(" ")).toContain("上游接口有点慢");
+      expect(owner).toHaveLength(1);
+      scope = "operator_direct";
+      await receive("help", "助理，帮我分析一下", false);
+      expect(owner.at(-1)).toBe("助理，帮我分析一下");
+      expect(adapter.reactions.map(r => r.messageId)).toEqual(["om_ping", "om_follow", "om_help"]);
+    } finally {
+      await host.close();
+    }
+  });
+
+
   test("enforces group allowlist, @mention gate, and DM owner_only gate with zero outbound leakage", async () => {
     let fakeAdapter: FakeFeishuAdapter | undefined;
     const acceptedBatchIds: string[] = [];
@@ -522,24 +625,7 @@ describe("OperatorHost", () => {
         { path: "/work/private-finance", name: "Private Finance" },
       ],
       broadcastChanged: () => {},
-      resolveTriageModelRoute: () => ({
-        kind: "system_one",
-        modelId: "jev-latest",
-        provider: {
-          id: "prov_jev",
-          name: "Jev",
-          baseUrl: "https://api.typesafe.ai",
-          requestPath: "",
-          version: "v1",
-          apiCompat: "system_one",
-          apiKey: "k",
-          enabled: true,
-          defaultModel: "jev-latest",
-          authMethod: "api_key",
-          createdAt: "2026-12-09T00:00:00.000Z",
-          updatedAt: "2026-12-09T00:00:00.000Z",
-        },
-      }),
+      resolveTriageModelRoute: testJevRoute,
       triageFetcher: fakeFetch,
     });
 

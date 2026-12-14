@@ -147,6 +147,8 @@ export class OperatorInboundCoordinator {
       input.message.address.threadKey,
       input.principal.id,
       input.message.senderPlatformId,
+      // Do not merge ambient discussion with an explicit call for help.
+      input.message.address.chatType === "group" && input.message.mentionedBot ? "mention" : "ordinary",
     ].join("::");
 
     const { message, principal } = input;

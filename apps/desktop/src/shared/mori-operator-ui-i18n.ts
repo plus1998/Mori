@@ -118,8 +118,8 @@ const copyPairs: readonly (readonly [string, string])[] = [
     "Messages from the owner go directly to the work assistant, with separate context for each group. Messages from others go through isolated, secure handling.",
   ],
   [
-    "主人消息直接进入工作伙伴主 Agent，每个飞书群/私聊独立维护上下文并支持跨群全局调度；非主人消息自动走隔离接待，无需额外配置分诊模型。",
-    "Owner messages go directly to the work assistant's main Agent. Each Feishu group or direct message has separate context and can be coordinated across groups. Messages from others go through isolated handling without a triage model.",
+    "每个飞书群和私聊独立维护上下文。主人可直接 @ 助理，其他成员始终由隔离接待处理。",
+    "Each Feishu chat has its own context. Owners can mention the assistant directly. Other members are always handled separately.",
   ],
   ["主人消息直通 Agent", "Send owner messages directly to the Agent"],
   [
@@ -241,8 +241,8 @@ const copyPairs: readonly (readonly [string, string])[] = [
   ["允许所有私聊", "Allow all direct messages"],
   ["允许直接保存", "Allow saving without confirmation"],
   [
-    "先判断意图与项目，外部需求走需求卡审批，主人高置信任务自动派发。",
-    "Classify intent and project first. External requests require approval; high-confidence owner tasks are dispatched automatically.",
+    "配置分诊模型并关闭「群聊要求 @机器人」后，自动判断是否需要介入。群内讨论不点表情、不回复，后续 @ 时结合上文回答。",
+    "Choose a triage model and turn off required group mentions to filter discussions silently. Mention the bot later to ask about recent messages.",
   ],
   [
     "先在飞书给个人应用发一条私聊消息，再点右上角「同步成员」，即可一键绑定为本人。",

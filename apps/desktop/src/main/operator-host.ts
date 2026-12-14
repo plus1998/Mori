@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
+import { matchSubtaskCommand } from "../shared/assistant-subtask";
 import type { ApprovalModelSelection } from "../shared/approval-model";
 import type {
   CardActionResponse,
@@ -1278,6 +1279,9 @@ export class OperatorHost {
   buildRecentChatContext(options: {
     channelId: string;
     chatId: string;
+    groupMention?: boolean;
+    before?: string;
+    topicId?: string;
     excludeEventIds?: readonly string[];
     excludePlatformMessageId?: string;
     limit?: number;
@@ -1315,9 +1319,13 @@ export class OperatorHost {
       };
     };
 
-    const inbound = this.store.listRecentInboundEventsForChat(channelId, chatId, limit + 4);
+    const inbound = this.store.listRecentInboundEventsForChat(channelId, chatId, options.topicId ? 100 : limit + 4).reverse();
     for (const ev of inbound) {
-      if (ev.ingestStatus !== "accepted") continue;
+      const missed = options.groupMention && ev.chatType === "group" &&
+        ev.ingestStatus === "ignored_no_mention" && ev.rawMeta.senderType !== "app";
+      if (ev.ingestStatus !== "accepted" && !missed) continue;
+      if (options.before && ev.receivedAt > options.before) continue;
+      if (options.topicId && ev.threadKey !== options.topicId && ev.platformMessageId !== options.topicId) continue;
       if (excludeEventIdSet.has(ev.id)) continue;
       if (excludePlatformMsgId && ev.platformMessageId === excludePlatformMsgId) continue;
       const textPart = ev.textContent.trim();
@@ -1351,7 +1359,8 @@ export class OperatorHost {
       limit: limit + 4,
     });
     for (const out of outbound) {
-      if (out.recalledAt) continue;
+      if (out.recalledAt || (options.before && out.createdAt > options.before)) continue;
+      if (options.topicId && !entries.some(entry => entry.inbound?.platformMessageId === out.replyToMessageId)) continue;
       const body = out.contentPreview.trim();
       if (!body) continue;
       const { ts, label } = formatClock(out.createdAt);
@@ -1788,6 +1797,7 @@ export class OperatorHost {
   }
 
   async assembleTriageState(input: {
+    ambientGroup?: boolean;
     memoryCaller?: MemoryReadCaller;
     policyRevision: number;
     platform: "feishu" | "wechat";
@@ -1801,10 +1811,12 @@ export class OperatorHost {
   }): Promise<TriageState> {
     const isOwner = input.principal.role === "owner";
     const allowedSet = new Set(input.principal.allowedProjects);
-    const visibleProjects = this.listEnabledProjects().filter((proj) => isOwner || allowedSet.has(proj.projectPath));
+    // The owner only needs an intent check. External requests still need project routing for approvals.
+    const checkIntentOnly = input.ambientGroup && isOwner;
+    const visibleProjects = checkIntentOnly ? [] : this.listEnabledProjects().filter((proj) => isOwner || allowedSet.has(proj.projectPath));
     const visibleProjectPathSet = new Set(visibleProjects.map((p) => p.projectPath));
 
-    const allThreads = this.deps.listThreads?.() ?? [];
+    const allThreads = checkIntentOnly ? [] : this.deps.listThreads?.() ?? [];
     const candidateThreads = allThreads
       .filter((t) => visibleProjectPathSet.has(t.workspacePath))
       .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""))
@@ -1877,8 +1889,8 @@ export class OperatorHost {
         boundToCurrentChat: Boolean(input.chatId && p.boundChatIds.includes(input.chatId)),
       })),
       candidateThreads,
-      recalledKnowledge: this.knowledge.recallForTriage(input.principal, input.combinedText, 4),
-      recalledMemories: await this.memory.recallForTriage(input.memoryCaller ?? input.principal.id, input.combinedText),
+      recalledKnowledge: input.ambientGroup ? [] : this.knowledge.recallForTriage(input.principal, input.combinedText, 4),
+      recalledMemories: input.ambientGroup ? [] : await this.memory.recallForTriage(input.memoryCaller ?? input.principal.id, input.combinedText),
     };
   }
 
@@ -3872,7 +3884,7 @@ export class OperatorHost {
               principal,
               reason: preGuard.reason,
             });
-          } else if (preGuard.ingestStatus === "rate_limited") {
+          } else if (preGuard.ingestStatus === "rate_limited" && (message.address.chatType !== "group" || message.mentionedBot)) {
             const nowMs = Date.now();
             const lastNotice = this.rateLimitNotifiedAt.get(principal.id) ?? 0;
             if (nowMs - lastNotice >= 60_000) {
@@ -3958,21 +3970,9 @@ export class OperatorHost {
       return;
     }
 
-    // 4. Active mode: immediately acknowledge accepted message with "Get" reaction (best-effort, non-blocking)
-    void this.registry
-      .addReactionIfSupported(message.channelId, message.platformMessageId, "get")
-      .catch((error) => this.deps.reportError?.(error));
-
-    // 4.5 Non-owner shared Feishu doc links: send Owner confirmation card while letting message continue normally.
-    // Owner messages NEVER use regex shortcuts — they always go directly into the main Agent (Codex).
-    if (principal.role === "trusted" || principal.role === "colleague") {
-      const sharedUrls = extractFeishuDocUrlsFromText(message.text);
-      if (sharedUrls.length > 0) {
-        void this.notifyOwnerExternalDocLinks(sharedUrls, principal, message).catch((error) =>
-          this.deps.reportError?.(error),
-        );
-      }
-    }
+    // Ambient group traffic must pass triage before producing any visible effect.
+    if (message.address.chatType !== "group" || message.mentionedBot)
+      this.acknowledgeInbound(message, principal, message.text);
 
     // 5. Submit into debounce coalescing & P0-P3 priority queue
     const { batch, coalesced } = this.coordinator.submit({
@@ -4013,6 +4013,34 @@ export class OperatorHost {
     this.notifyChanged();
   }
 
+  private acknowledgeInbound(message: NormalizedInboundMessage, principal: PrincipalRecord, text: string) {
+    void this.registry.addReactionIfSupported(message.channelId, message.platformMessageId, "get")
+      .catch(error => this.deps.reportError?.(error));
+    if (principal.role === "trusted" || principal.role === "colleague") {
+      const urls = extractFeishuDocUrlsFromText(text);
+      if (urls.length) void this.notifyOwnerExternalDocLinks(urls, principal, message)
+        .catch(error => this.deps.reportError?.(error));
+    }
+  }
+
+  private groupContext(batch: MessageBatchRecord, message: NormalizedInboundMessage) {
+    if (batch.chatType !== "group") return;
+    const { lines } = this.buildRecentChatContext({
+      channelId: batch.channelId,
+      chatId: batch.chatId,
+      groupMention: message.mentionedBot,
+      before: batch.createdAt,
+      excludeEventIds: batch.eventIds,
+      excludePlatformMessageId: message.platformMessageId,
+      ...(message.address.inThread ? { topicId: batch.threadKey } : {}),
+    });
+    return {
+      mentionedBot: message.mentionedBot,
+      recentMessages: lines,
+      ...(typeof message.rawMeta.quotedText === "string" ? { quotedText: message.rawMeta.quotedText } : {}),
+    };
+  }
+
   private async executeReadyBatch(
     batch: MessageBatchRecord,
     message: NormalizedInboundMessage,
@@ -4033,9 +4061,14 @@ export class OperatorHost {
       }
     };
 
+    const ambient = batch.chatType === "group" && !message.mentionedBot;
+    const acknowledgeAmbient = () => {
+      if (ambient) this.acknowledgeInbound(message, principal, batch.combinedText);
+    };
     // Optional test override hook
     if (this.deps.onAcceptedBatch) {
       try {
+        acknowledgeAmbient();
         await this.deps.onAcceptedBatch(batch, message, principal);
       } catch (error) {
         const msg = error instanceof Error ? error.message : String(error);
@@ -4059,10 +4092,17 @@ export class OperatorHost {
       return;
     }
 
-    // Owner dispatch routes explicit subtask controls and the main assistant without external triage.
-    if (principal.role === "owner" && this.deps.runOwnerOperator) {
+    const currentPolicy = this.store.getPublishedPolicy();
+    // Missing configuration must not turn a quiet group into a direct-response channel.
+    const triage = this.getRoutingMode() === "triage" && (ambient || Boolean(currentPolicy.bundle.triageModel));
+    const control = principal.role === "owner" && !batch.attachments.length && matchSubtaskCommand(
+      batch.combinedText, typeof message.rawMeta.quotedText === "string" ? message.rawMeta.quotedText : undefined,
+    );
+    // Explicit owner calls and subtask controls must not get dropped by an intent classifier.
+    if (principal.role === "owner" && this.deps.runOwnerOperator && (!ambient || !triage || control)) {
       try {
         assertOwnerStillBound();
+        acknowledgeAmbient();
         const startedAt = nowIso();
         const recalledMemories = await this.memory.recallForTriage(memoryCaller, batch.combinedText);
         assertOwnerStillBound();
@@ -4190,12 +4230,9 @@ export class OperatorHost {
 
     // Non-owner direct isolated reception when no optional triage model is configured (or routingMode === "direct"):
     // strictly enforces SQL visibility isolation and never touches Owner's privileged runtime.
-    const currentPolicy = this.store.getPublishedPolicy();
-    if (
-      principal.role !== "owner" &&
-      (this.getRoutingMode() === "direct" || !currentPolicy.bundle.triageModel)
-    ) {
+    if (principal.role !== "owner" && !triage) {
       try {
+        acknowledgeAmbient();
         const startedAt = nowIso();
         const attachmentSummary = batch.attachments.map(
           (att) => att.fileName || att.unsupportedReason || att.kind,
@@ -4212,6 +4249,8 @@ export class OperatorHost {
           combinedText: batch.combinedText,
           attachmentSummary,
         });
+        const group = this.groupContext(batch, message);
+        if (group) state.message.groupContext = group;
         const syntheticRun: TriageRunRecord = {
           id: `trg_ext_direct_${batch.id}`,
           batchId: batch.id,
@@ -4292,6 +4331,7 @@ export class OperatorHost {
       );
       const state = await this.assembleTriageState({
         memoryCaller,
+        ambientGroup: ambient,
         policyRevision,
         platform: message.platform,
         chatType: batch.chatType,
@@ -4303,6 +4343,8 @@ export class OperatorHost {
         attachmentSummary,
       });
 
+      const group = this.groupContext(batch, message);
+      if (group) state.message.groupContext = group;
       this.store.appendTraceStep({
         batchId: batch.id,
         stage: "context_assemble",
@@ -4410,6 +4452,13 @@ export class OperatorHost {
 
       if (run.gateOutcome !== "error" && run.gateOutcome !== "drop_ignore" && run.gateOutcome !== "block_injection") {
         assertOwnerStillBound();
+        acknowledgeAmbient();
+        // Never run memory retrieval for ignored group discussions.
+        if (ambient) {
+          run.state.recalledMemories = await this.memory.recallForTriage(memoryCaller, batch.combinedText);
+          assertOwnerStillBound();
+          run.state.recalledKnowledge = this.knowledge.recallForTriage(principal, batch.combinedText, 4);
+        }
         if (this.deps.onGate1Decision) {
           await this.deps.onGate1Decision(updatedBatch, run, message, principal);
         } else {

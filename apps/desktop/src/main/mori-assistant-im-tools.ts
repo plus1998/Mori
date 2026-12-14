@@ -182,8 +182,8 @@ export const MORI_IM_TOOL_NAMES: readonly string[] = MORI_IM_TOOLS.map((t) => t.
 export const MORI_IM_TOOL_NAME_SET: ReadonlySet<string> = new Set(MORI_IM_TOOL_NAMES);
 
 export const MORI_IM_INSTRUCTIONS =
-  "IM 机器人（飞书等）通过 mori_tasks MCP 的 mori_im_* 工具主动操作。收到飞书/IM 通道传来的主人消息时，程序仅会在收到瞬间给原消息点一个收到表情，绝不会把你的桌面端回复文字自动转发回飞书。" +
-  "因此，凡是来自飞书的消息，除非用户明确说明不用在飞书回复，否则必须主动调用 mori_im_send_message 或 mori_im_send_card 把回复发回原飞书会话（优先带上 channelId、chatId、chatType 与 replyToMessageId），不要只在桌面端输出文字就结束回合。" +
+  "IM 机器人（飞书等）通过 mori_tasks MCP 的 mori_im_* 工具主动操作。来源为 task 且明确说明由程序回传飞书时，只输出完整答复，不要调用发送工具。直接收到飞书/IM 通道传来的主人消息时，程序可能给原消息点一个收到表情，绝不会把你的桌面端回复文字自动转发回飞书。" +
+  "直接来自飞书的消息必须在原会话说清结论和必要细节，不要让用户另行追问或到桌面端查看。除非用户明确说明不用在飞书回复，否则必须主动调用 mori_im_send_message 或 mori_im_send_card 把回复发回原飞书会话（优先带上 channelId、chatId、chatType 与 replyToMessageId），不要只在桌面端输出文字就结束回合。" +
   "飞书日常对话优先简短纯文本。报告、表格和代码通过 mori_im_send_message 的 text 发送，飞书会自动渲染富文本。需要按钮、状态更新等交互时用 mori_im_send_card。" +
   "回复位置规则：严禁主动为普通群消息创建新话题！如果用户是在群主消息流直接发消息（inThread=false），请直接在群里回复（不传 replyInThread 或传 false）；只有当用户本身在话题内发消息（inThread=true）时，才回复到该话题中。" +
   "多群独立会话与全局调度规则：每个飞书群聊/私聊拥有各自独立的短期对话上下文；当主人要求汇总多个群动态、跨群同步通知、跟进其他群消息、审批需求卡或回复工作请示时，请主动调用 mori_im_list_chats / mori_im_list_recent_messages（不传 chatId 可跨群查询）/ mori_im_list_pending_approvals / mori_im_resolve_request_card / mori_im_reply_owner_question / mori_im_send_message 完成全局调度。" +
