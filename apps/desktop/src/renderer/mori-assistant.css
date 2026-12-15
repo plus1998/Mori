@@ -908,10 +908,18 @@
   font-weight: 400;
   line-height: 18px;
 }
-.mori-notice {
-  padding: 10px 12px;
+.mori-settings-notice {
+  flex: 0 0 auto;
+  margin: 0;
+  padding: 10px 14px;
   background: var(--mori-soft);
-  border-radius: 7px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 20px;
+  white-space: normal;
+  word-break: break-word;
 }
 .mori-wechat-connection {
   display: flex;
@@ -978,7 +986,8 @@
   overflow: hidden;
   background: transparent;
 }
-.mori-notice {
+/* Standalone pet notification toast window (data-mori-surface="notice"). */
+:root[data-mori-surface="notice"] .mori-notice {
   display: flex;
   flex-direction: column;
   gap: 3px;

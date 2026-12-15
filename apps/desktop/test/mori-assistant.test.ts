@@ -4441,7 +4441,13 @@ test("飞书派发及追加任务把本轮结果和失败原因直接回复到�
     }
     await dispatch("mori_send_to_task", { threadId: id, text: "核对报告" }, "om_empty");
     await expect(run("empty", " ")).rejects.toThrow("没有生成文字回复");
-    expect(sent).toHaveLength(5);
+    expect(sent).toHaveLength(6);
+    expect(sent[5]?.target).toMatchObject({ replyToMessageId: "om_empty" });
+    expect(sent[5]?.body).toContain("异常中断");
+    expect(sent[5]?.body).toContain("没有生成文字回复");
+    // Repeated taskChanged for the same failed summary commandId must not spam Feishu.
+    await service.taskChanged(id);
+    expect(sent).toHaveLength(6);
     await dispatch("mori_send_to_task", { threadId: id, text: "再核对一次" }, "om_last");
     service.sendSubtaskReport = async () => { throw new Error("通道不可用"); };
     await expect(run("third")).rejects.toThrow("通道不可用");

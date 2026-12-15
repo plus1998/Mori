@@ -1,5 +1,14 @@
 import { expect, test } from "bun:test";
-import { FeishuReplyDelivery, requestsNoFeishuReply } from "../src/main/mori-feishu-reply";
+import {
+  FeishuReplyDelivery,
+  formatFeishuAssistantFailureNotice,
+  formatFeishuFollowUpFailureNotice,
+  formatFeishuTaskSummaryFailureNotice,
+  isFeishuReplyNotDispatchedError,
+  markFeishuReplyNotDispatched,
+  requestsNoFeishuReply,
+  sanitizeFeishuFailureReason,
+} from "../src/main/mori-feishu-reply";
 
 const meta = {
   platform: "feishu", channelId: "feishu:test", chatId: "oc_group", chatType: "group" as const,
@@ -58,4 +67,70 @@ test("a missed second turn fails visibly, uncertain sends are never replayed", a
   const failed = FeishuReplyDelivery.forMessage(meta)!;
   await expect(failed.call("mori_im_send_message", target, async () => { throw Error("timeout"); })).rejects.toThrow();
   await expect(failed.finish(async () => { throw Error("replayed"); })).rejects.toThrow("timeout");
+});
+
+test("failure notice formatters redact URLs, local paths, tokens and preserve actionable context", () => {
+  const gatewayErr = new Error(
+    'agent executor error: generating and executing: request failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse": Bad Gateway\n    at /Users/dev/secret/run.ts:42',
+  );
+  const notice = formatFeishuAssistantFailureNotice(gatewayErr);
+  expect(notice).toContain("本轮处理异常中断");
+  expect(notice).toContain("Bad Gateway");
+  expect(notice).toContain("[URL_REDACTED]");
+  expect(notice).not.toContain("daily-cloudcode-pa.googleapis.com");
+  expect(notice).not.toContain("/Users/dev/secret");
+  expect(notice).toContain("继续触发");
+
+  expect(sanitizeFeishuFailureReason("")).toBe("未知错误");
+  expect(sanitizeFeishuFailureReason("x".repeat(400)).endsWith("…")).toBe(true);
+  expect(sanitizeFeishuFailureReason("x".repeat(400)).length).toBeLessThanOrEqual(301);
+
+  const taskNotice = formatFeishuTaskSummaryFailureNotice("排查登录", "已完成", new Error("token=secret123 Bad Gateway"));
+  expect(taskNotice).toContain("排查登录");
+  expect(taskNotice).toContain("已完成");
+  expect(taskNotice).toContain("[REDACTED]");
+  expect(taskNotice).not.toContain("secret123");
+
+  const followUpNotice = formatFeishuFollowUpFailureNotice("W-001", new Error("Bad Gateway"));
+  expect(followUpNotice).toContain("W-001");
+  expect(followUpNotice).toContain("Bad Gateway");
+});
+
+test("pre-dispatch send failure (e.g. image upload missing im:resource) still allows one text-only follow-up reply", async () => {
+  const guard = FeishuReplyDelivery.forMessage(meta)!;
+  const uploadErr = markFeishuReplyNotDispatched(
+    new Error("飞书应用缺少上传图片权限（im:resource），点击链接：https://open.feishu.cn/app/cli_xxx/auth?q=im:resource"),
+  );
+  expect(isFeishuReplyNotDispatchedError(uploadErr)).toBe(true);
+  expect(isFeishuReplyNotDispatchedError(new Error("timeout"))).toBe(false);
+
+  await expect(guard.call("mori_im_send_image", target, async () => { throw uploadErr; })).rejects.toThrow("im:resource");
+
+  let followUpPrompt = "";
+  let sentCount = 0;
+  await guard.finish(async (prompt) => {
+    followUpPrompt = prompt;
+    expect(() => guard.checkTool("mori_im_send_image")).toThrow("只允许向原消息发送一次文本回复");
+    await guard.call("mori_im_send_message", { ...target, text: "图片上传失败，请开通 im:resource 权限。" }, async (args) => {
+      expect(args.replyInThread).toBe(true);
+      sentCount += 1;
+      return receipt;
+    });
+    expect(() => guard.checkTool("mori_im_send_message")).toThrow("只允许向原消息发送一次文本回复");
+  });
+  expect(sentCount).toBe(1);
+  expect(followUpPrompt).toContain("im:resource");
+  expect(followUpPrompt).toContain("[URL_REDACTED]");
+  expect(followUpPrompt).not.toContain("open.feishu.cn");
+
+  // If the text follow-up still does not send, finish fails visibly with the original pre-dispatch error.
+  const missed = FeishuReplyDelivery.forMessage(meta)!;
+  await expect(missed.call("mori_im_send_image", target, async () => { throw uploadErr; })).rejects.toThrow();
+  await expect(missed.finish(async () => {})).rejects.toThrow(/飞书发送前失败.*im:resource/);
+
+  // Once an uncertain send attempt has occurred, a subsequent pre-dispatch failure must still never replay.
+  const uncertainThenPreDispatch = FeishuReplyDelivery.forMessage(meta)!;
+  await expect(uncertainThenPreDispatch.call("mori_im_send_message", target, async () => { throw new Error("timeout"); })).rejects.toThrow("timeout");
+  await expect(uncertainThenPreDispatch.call("mori_im_send_image", target, async () => { throw uploadErr; })).rejects.toThrow("im:resource");
+  await expect(uncertainThenPreDispatch.finish(async () => { throw new Error("should not replay"); })).rejects.toThrow("有效发送回执");
 });

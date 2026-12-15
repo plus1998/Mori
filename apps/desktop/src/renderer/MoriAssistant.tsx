@@ -1012,7 +1012,7 @@ export function MoriAssistantSettingsPanel({
         <div className="mori-settings-pane">
           <div ref={settingsPaneScrollRef} className="mori-settings-pane-scroll">
             {running ? (
-              <p className="mori-notice" role="status">
+              <p className="mori-settings-notice" role="status">
                 {t("moriUi.moriAssistant.busySettings")}
               </p>
             ) : null}

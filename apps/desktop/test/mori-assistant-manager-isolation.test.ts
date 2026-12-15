@@ -751,3 +751,91 @@ test("飞书截图和追问分批到达时，按原消息 ID 下载同一发件�
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+test("跟进巡检触发助理失败时，飞书与微信渠道收到脱敏失败提醒且原错误继续抛出", async () => {
+  const dataDir = makeTempDir("mori-followup-failure-");
+  const { manager } = createTestManager(dataDir, new Map(), {});
+  try {
+    await manager.initialize();
+    const { id } = await manager.createWorkAssistant({ name: "工作助理", roleTitle: "研发" });
+    const { service, operator } = manager.requireInstance(id);
+    Object.assign(service.settings, { enabled: true });
+    const runFollowUp = operator["deps"].runWorkTrackerFollowUp!;
+    const feishuTarget = {
+      channelId: operator.defaultFeishuChannelId,
+      chatId: "oc_followup",
+      chatType: "group" as const,
+      replyToMessageId: "om_origin",
+    };
+    const feishuSent: Array<{ target: unknown; text: string }> = [];
+    operator.canSendFeishuNotification = () => true;
+    operator.sendFeishuScheduledNotification = async (target, text) => {
+      feishuSent.push({ target, text });
+      return { messageId: "om_err_notice" };
+    };
+    service.send = async () => {
+      throw new Error('Post "https://internal.example.com/sse": Bad Gateway');
+    };
+    await expect(
+      runFollowUp({
+        trigger: "manual",
+        items: [
+          {
+            item: {
+              id: "wi_1",
+              code: "W-001",
+              title: "检查线上告警",
+              kind: "task",
+              status: "active",
+              priority: "normal",
+              notifyChannel: "feishu",
+              notifyTarget: { feishu: feishuTarget },
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+            },
+            recentLogs: [],
+          },
+        ],
+      }),
+    ).rejects.toThrow("Bad Gateway");
+    expect(feishuSent).toHaveLength(1);
+    expect(feishuSent[0]?.target).toEqual(feishuTarget);
+    expect(feishuSent[0]?.text).toContain("W-001");
+    expect(feishuSent[0]?.text).toContain("Bad Gateway");
+    expect(feishuSent[0]?.text).toContain("[URL_REDACTED]");
+    expect(feishuSent[0]?.text).not.toContain("internal.example.com");
+
+    const wechatSent: string[] = [];
+    service.canNotifyWechat = () => true;
+    service.onWechatReply = async (text) => {
+      wechatSent.push(text);
+    };
+    await expect(
+      runFollowUp({
+        trigger: "scheduled_scan",
+        items: [
+          {
+            item: {
+              id: "wi_2",
+              code: "W-002",
+              title: "跟进部署",
+              kind: "task",
+              status: "active",
+              priority: "normal",
+              notifyChannel: "wechat",
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+            },
+            recentLogs: [],
+          },
+        ],
+      }),
+    ).rejects.toThrow("Bad Gateway");
+    expect(wechatSent).toHaveLength(1);
+    expect(wechatSent[0]).toContain("W-002");
+    expect(wechatSent[0]).toContain("Bad Gateway");
+  } finally {
+    await manager.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});

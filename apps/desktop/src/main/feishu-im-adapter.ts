@@ -5,6 +5,7 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { PROMPT_IMAGE_UPLOAD_MAX_BYTES } from "./prompt-image-file-store";
+import { markFeishuReplyNotDispatched } from "./mori-feishu-reply";
 import {
   parseFeishuDocumentUrl,
   prepareFeishuConvertedBlocksForInsert,
@@ -1433,7 +1434,14 @@ export class FeishuIMAdapter implements IMChannelAdapter {
   }
 
   private async uploadOutboundImage(source: OutboundImageSource): Promise<string> {
-    const prepared = await prepareFeishuOutboundImageStream(source);
+    let prepared: { stream: Readable; cleanup?: () => void };
+    try {
+      prepared = await prepareFeishuOutboundImageStream(source);
+    } catch (error) {
+      throw markFeishuReplyNotDispatched(
+        error instanceof Error ? error : new Error(String(error)),
+      );
+    }
     try {
       const res = (await this.client.im.v1.image.create({
         data: {
@@ -1458,22 +1466,28 @@ export class FeishuIMAdapter implements IMChannelAdapter {
       const code = (error as { response?: { data?: { code?: number } } })?.response?.data?.code;
       const detail = formatFeishuApiError(error, [this.config.appSecret]);
       if (code === 99991672 || code === 234009 || detail.includes("99991672") || detail.includes("im:resource")) {
-        throw new Error(
-          `飞书应用缺少上传图片权限（im:resource），请在飞书开放平台开通并重新发布版本。原始错误：${detail}`,
+        throw markFeishuReplyNotDispatched(
+          new Error(
+            `飞书应用缺少上传图片权限（im:resource），请在飞书开放平台开通并重新发布版本。原始错误：${detail}`,
+          ),
         );
       }
       if (code === 234007) {
-        throw new Error(`飞书应用未开启机器人能力，无法上传图片。原始错误：${detail}`);
+        throw markFeishuReplyNotDispatched(
+          new Error(`飞书应用未开启机器人能力，无法上传图片。原始错误：${detail}`),
+        );
       }
       if (code === 234001) {
-        throw new Error(
-          `飞书图片上传参数或格式校验失败（请确认图片不超过 10 MB，格式为 JPG/PNG/WEBP/GIF/BMP/ICO/TIFF/HEIC 且分辨率未超限）。原始错误：${detail}`,
+        throw markFeishuReplyNotDispatched(
+          new Error(
+            `飞书图片上传参数或格式校验失败（请确认图片不超过 10 MB，格式为 JPG/PNG/WEBP/GIF/BMP/ICO/TIFF/HEIC 且分辨率未超限）。原始错误：${detail}`,
+          ),
         );
       }
       if (error instanceof Error && (error.message.startsWith("发送飞书图片失败") || error.message.startsWith("上传飞书图片失败"))) {
-        throw error;
+        throw markFeishuReplyNotDispatched(error);
       }
-      throw new Error(`上传飞书图片失败：${detail}`);
+      throw markFeishuReplyNotDispatched(new Error(`上传飞书图片失败：${detail}`));
     } finally {
       prepared.cleanup?.();
     }

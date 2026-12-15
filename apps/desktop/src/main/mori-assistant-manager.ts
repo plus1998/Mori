@@ -1,5 +1,5 @@
 import { knowledgeLines } from "./operator-knowledge-service";
-import { requestsNoFeishuReply } from "./mori-feishu-reply";
+import { formatFeishuFollowUpFailureNotice, requestsNoFeishuReply } from "./mori-feishu-reply";
 import { readFeishuRooms } from "./feishu-rooms";
 import { parseAssistantSettings } from "./mori-assistant-store";
 import { WORK_ASSISTANT_TEMPLATES } from "../shared/mori-assistants";
@@ -684,13 +684,42 @@ export class MoriAssistantManager {
               ...(group.feishu.mentionPlatformUserId ? { senderPlatformId: group.feishu.mentionPlatformUserId } : {}),
               ...(group.feishu.mentionDisplayName ? { senderDisplayName: group.feishu.mentionDisplayName } : {}),
             };
-            await service.send(prompt, "feishu", commandId, [], {
-              targetThreadId,
-              displayBody,
-              imMeta,
-            });
+            try {
+              await service.send(prompt, "feishu", commandId, [], {
+                targetThreadId,
+                displayBody,
+                imMeta,
+              });
+            } catch (error) {
+              if (operator.canSendFeishuNotification(group.feishu.channelId)) {
+                try {
+                  await operator.sendFeishuScheduledNotification(
+                    group.feishu,
+                    formatFeishuFollowUpFailureNotice(codes, error),
+                  );
+                } catch (notifyError) {
+                  this.deps.reportError?.(notifyError);
+                }
+              }
+              throw error;
+            }
           } else if (group.channel === "wechat") {
-            await service.send(prompt, "wechat", commandId, [], { displayBody });
+            try {
+              await service.send(prompt, "wechat", commandId, [], { displayBody });
+            } catch (error) {
+              if (service.onWechatReply && service.canNotifyWechat?.()) {
+                try {
+                  await service.onWechatReply(
+                    formatFeishuFollowUpFailureNotice(codes, error),
+                    undefined,
+                    `${commandId}-error`,
+                  );
+                } catch (notifyError) {
+                  this.deps.reportError?.(notifyError);
+                }
+              }
+              throw error;
+            }
           } else {
             await service.send(prompt, "desktop", commandId, [], { displayBody });
           }

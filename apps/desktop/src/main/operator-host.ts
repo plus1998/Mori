@@ -124,6 +124,11 @@ import {
 import { extractFeishuDocUrlsFromText, parseFeishuDocumentUrl } from "./feishu-docx-markdown";
 import { IMChannelRegistry } from "./im-channel-registry";
 import {
+  formatFeishuAssistantFailureNotice,
+  markFeishuReplyNotDispatched,
+  requestsNoFeishuReply,
+} from "./mori-feishu-reply";
+import {
   type AssistantGroupPeerCollaborationSettings,
   type AssistantKind,
   type AssistantProjectScopeMode,
@@ -456,6 +461,7 @@ export class OperatorHost {
   private workFollowUpWarmupTimer: ReturnType<typeof setTimeout> | null = null;
   private workFollowUpInFlight = false;
   private readonly workFollowUpAttemptedAt = new Map<string, number>();
+  private readonly repliedOwnerFailureChatsByError = new WeakMap<Error, Set<string>>();
 
   constructor(deps: OperatorHostDeps) {
     this.deps = deps;
@@ -2417,7 +2423,7 @@ export class OperatorHost {
 
     if (name === "mori_im_send_message") {
       const text = str("text");
-      if (!text) throw new Error("发送 IM 消息失败：text 不能为空。");
+      if (!text) throw markFeishuReplyNotDispatched(new Error("发送 IM 消息失败：text 不能为空。"));
       const mentions = this.parseMoriImMentions(args.mentions, channelId);
       const replyToMessageId = str("replyToMessageId");
       const replyInThread = resolveReplyInThread(replyToMessageId, bool("replyInThread"));
@@ -2435,7 +2441,7 @@ export class OperatorHost {
       }
 
       if (!chatId && !replyToMessageId) {
-        throw new Error("发送 IM 消息失败：请提供 chatId、replyToMessageId 或 platformUserId。");
+        throw markFeishuReplyNotDispatched(new Error("发送 IM 消息失败：请提供 chatId、replyToMessageId 或 platformUserId。"));
       }
 
       const chatType: "direct" | "group" = args.chatType === "direct" ? "direct" : "group";
@@ -2465,7 +2471,7 @@ export class OperatorHost {
       const title = str("title");
       const markdownBody = str("markdownBody");
       if (!title || !markdownBody) {
-        throw new Error("发送卡片失败：title 和 markdownBody 均不能为空。");
+        throw markFeishuReplyNotDispatched(new Error("发送卡片失败：title 和 markdownBody 均不能为空。"));
       }
       const tone = this.parseMoriCardTone(args.tone);
       const buttons = this.parseMoriCardButtons(args.buttons);
@@ -2493,7 +2499,7 @@ export class OperatorHost {
       }
 
       if (!chatId && !replyToMessageId) {
-        throw new Error("发送卡片失败：请提供 chatId、replyToMessageId 或 platformUserId。");
+        throw markFeishuReplyNotDispatched(new Error("发送卡片失败：请提供 chatId、replyToMessageId 或 platformUserId。"));
       }
 
       const chatType: "direct" | "group" = args.chatType === "direct" ? "direct" : "group";
@@ -2524,10 +2530,10 @@ export class OperatorHost {
       const imagePath = str("imagePath");
       const imageUrl = str("imageUrl");
       if (!imagePath && !imageUrl) {
-        throw new Error("发送图片失败：请提供 imagePath（本地绝对路径）或 imageUrl（图片链接）。");
+        throw markFeishuReplyNotDispatched(new Error("发送图片失败：请提供 imagePath（本地绝对路径）或 imageUrl（图片链接）。"));
       }
       if (imagePath && imageUrl) {
-        throw new Error("发送图片失败：imagePath 和 imageUrl 只能提供其中之一。");
+        throw markFeishuReplyNotDispatched(new Error("发送图片失败：imagePath 和 imageUrl 只能提供其中之一。"));
       }
       const image = imagePath ? { path: imagePath } : { url: imageUrl };
       const replyToMessageId = str("replyToMessageId");
@@ -2547,7 +2553,7 @@ export class OperatorHost {
       }
 
       if (!chatId && !replyToMessageId) {
-        throw new Error("发送图片失败：请提供 chatId、replyToMessageId 或 platformUserId。");
+        throw markFeishuReplyNotDispatched(new Error("发送图片失败：请提供 chatId、replyToMessageId 或 platformUserId。"));
       }
 
       const chatType: "direct" | "group" = args.chatType === "direct" ? "direct" : "group";
@@ -4305,6 +4311,61 @@ export class OperatorHost {
     };
   }
 
+  private async replyOwnerFailureToIm(
+    batch: MessageBatchRecord,
+    message: NormalizedInboundMessage,
+    error: unknown,
+  ): Promise<{ sent: boolean; deduplicated?: boolean; messageId?: string; sendError?: string }> {
+    if (this.closed) return { sent: false };
+    if (!this.registry.get(message.channelId)) return { sent: false };
+    const channel = this.store.getChannelPublic(message.channelId);
+    if (channel?.platform === "feishu") {
+      const cfg = normalizeFeishuChannelConfig(channel.config);
+      if (cfg.processingMode === "observe_only") return { sent: false };
+    }
+    if (
+      this.store.findPrincipalByIdentity(message.channelId, message.senderPlatformId)?.role !== "owner"
+    ) {
+      return { sent: false };
+    }
+    if (
+      message.platform === "feishu" &&
+      batch.chatType === "group" &&
+      requestsNoFeishuReply(batch.combinedText)
+    ) {
+      return { sent: false };
+    }
+    const chatKey = `${message.channelId}::${message.address.chatId}`;
+    if (error instanceof Error) {
+      let repliedChats = this.repliedOwnerFailureChatsByError.get(error);
+      if (repliedChats?.has(chatKey)) {
+        return { sent: false, deduplicated: true };
+      }
+      if (!repliedChats) {
+        repliedChats = new Set<string>();
+        this.repliedOwnerFailureChatsByError.set(error, repliedChats);
+      }
+      repliedChats.add(chatKey);
+    }
+    try {
+      const res = await this.registry.sendText(
+        message.address,
+        formatFeishuAssistantFailureNotice(error),
+        { replyInThread: Boolean(message.address.inThread) },
+      );
+      return { sent: true, ...(res.messageId ? { messageId: res.messageId } : {}) };
+    } catch (sendErr) {
+      if (error instanceof Error) {
+        this.repliedOwnerFailureChatsByError.get(error)?.delete(chatKey);
+      }
+      this.deps.reportError?.(sendErr);
+      return {
+        sent: false,
+        sendError: sendErr instanceof Error ? sendErr.message : String(sendErr),
+      };
+    }
+  }
+
   private async executeReadyBatch(
     batch: MessageBatchRecord,
     message: NormalizedInboundMessage,
@@ -4481,12 +4542,18 @@ export class OperatorHost {
           error: msg,
           updatedAt: nowIso(),
         });
+        const errorReply = await this.replyOwnerFailureToIm(batch, message, error);
         this.store.appendTraceStep({
           batchId: batch.id,
           stage: "gate2_operator",
           status: "error",
           summary: "直进助理处理失败",
-          detail: {},
+          detail: {
+            errorReplySent: errorReply.sent,
+            ...(errorReply.deduplicated ? { errorReplyDeduplicated: true } : {}),
+            ...(errorReply.messageId ? { errorReplyMessageId: errorReply.messageId } : {}),
+            ...(errorReply.sendError ? { errorReplyError: errorReply.sendError } : {}),
+          },
           error: msg,
         });
         this.deps.reportError?.(error);
@@ -4752,12 +4819,25 @@ export class OperatorHost {
         error: msg,
         updatedAt: nowIso(),
       });
+      const errorReply =
+        principal.role === "owner" && operatorBatch
+          ? await this.replyOwnerFailureToIm(operatorBatch, message, error)
+          : undefined;
       this.store.appendTraceStep({
         batchId: batch.id,
         stage: operatorBatch ? "gate2_operator" : "gate1_triage",
         status: "error",
         summary: operatorBatch ? "助理处理或回复消息失败" : "第一关分诊执行失败",
-        detail: {},
+        detail: {
+          ...(errorReply
+            ? {
+                errorReplySent: errorReply.sent,
+                ...(errorReply.deduplicated ? { errorReplyDeduplicated: true } : {}),
+                ...(errorReply.messageId ? { errorReplyMessageId: errorReply.messageId } : {}),
+                ...(errorReply.sendError ? { errorReplyError: errorReply.sendError } : {}),
+              }
+            : {}),
+        },
         error: msg,
       });
       this.deps.reportError?.(error);

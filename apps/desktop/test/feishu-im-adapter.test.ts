@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { isFeishuReplyNotDispatchedError } from "../src/main/mori-feishu-reply";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -675,17 +676,53 @@ describe("Feishu outbound message formatting", () => {
         content: JSON.stringify({ image_key: "img_v3_uploaded_3" }),
       });
 
-      // 4. Local validation errors
-      await expect(adapter.sendImage(address, { path: "relative/preview.png" })).rejects.toThrow(/绝对路径/);
-      await expect(adapter.sendImage(address, { path: emptyPath })).rejects.toThrow(/0 字节/);
-      await expect(adapter.sendImage(address, { path: txtPath })).rejects.toThrow(/仅支持/);
-      await expect(adapter.sendImage(address, { path: pngPath, url: "https://example.com/a.png" })).rejects.toThrow(/其中之一/);
+      // 4. Local validation errors are marked as pre-dispatch (message never sent)
+      for (const bad of [
+        { path: "relative/preview.png" },
+        { path: emptyPath },
+        { path: txtPath },
+        { path: pngPath, url: "https://example.com/a.png" },
+      ]) {
+        let caught: unknown;
+        try {
+          await adapter.sendImage(address, bad);
+        } catch (err) {
+          caught = err;
+        }
+        expect(caught).toBeInstanceOf(Error);
+        expect(isFeishuReplyNotDispatchedError(caught)).toBe(true);
+      }
 
-      // 5. Missing im:resource permission error is surfaced honestly
+      // 5. Missing im:resource permission error is surfaced honestly and marked as pre-dispatch
       fakeImageApi.create = async () => {
         throw { response: { status: 400, data: { code: 99991672, msg: "Access denied: im:resource required" } } };
       };
-      await expect(adapter.sendImage(address, { path: pngPath })).rejects.toThrow(/im:resource/);
+      let permErr: unknown;
+      try {
+        await adapter.sendImage(address, { path: pngPath });
+      } catch (err) {
+        permErr = err;
+      }
+      expect(permErr).toBeInstanceOf(Error);
+      expect((permErr as Error).message).toMatch(/im:resource/);
+      expect(isFeishuReplyNotDispatchedError(permErr)).toBe(true);
+
+      // 6. Failure during message.create after upload succeeds is NOT pre-dispatch (delivery uncertain)
+      fakeImageApi.create = async () => ({ image_key: "img_v3_after_upload" });
+      const fakeMsgApi = (adapter as unknown as {
+        client: { im: { v1: { message: { create: () => Promise<unknown> } } } };
+      }).client.im.v1.message;
+      fakeMsgApi.create = async () => {
+        throw new Error("socket hang up");
+      };
+      let sendErr: unknown;
+      try {
+        await adapter.sendImage(address, { path: pngPath });
+      } catch (err) {
+        sendErr = err;
+      }
+      expect(sendErr).toBeInstanceOf(Error);
+      expect(isFeishuReplyNotDispatchedError(sendErr)).toBe(false);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
