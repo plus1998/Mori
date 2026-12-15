@@ -81,10 +81,12 @@ fieldset.mori-op-wizard-field:has(.ma-config) {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
 }
-.ma-fields > :is(div, p) {
+.ma-fields > :is(div, p, .ma-wide) {
   grid-column: 1 / -1;
 }
 .ma-fields label {
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
   display: grid;
   gap: 6px;
   min-width: 0;
@@ -120,7 +122,7 @@ fieldset.mori-op-wizard-field:has(.ma-config) {
   flex-wrap: wrap;
   gap: 5px;
 }
-@container (max-width: 380px) {
+@container (max-width: 460px) {
   .ma-fields {
     grid-template-columns: minmax(0, 1fr);
   }

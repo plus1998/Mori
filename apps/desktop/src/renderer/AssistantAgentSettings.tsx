@@ -11,7 +11,37 @@ function desktopApi() {
   return window.eco;
 }
 
+type ProfileEditor = {
+  mode: "default" | "add" | "edit";
+  draft: WorkerProfile;
+};
+
+function newProfile(agent: WorkerProfile["agent"], name = ""): WorkerProfile {
+  return {
+    name,
+    agent,
+    model: "",
+    modelSource: agent === "codex" ? "chatgpt" : agent === "pi" || agent === "claude" ? "custom" : "acp",
+  };
+}
+
+export function defaultWorkerDraft(agent: WorkerProfile["agent"], profiles: WorkerProfile[]) {
+  const base = agentNames[agent];
+  let name = base;
+  for (let n = 2; profiles.some((profile) => profile.name === name); n++) name = base + " " + n;
+  return newProfile(agent, name);
+}
+
 export function useAssistantAgentSettings(settings?: MoriAssistantSettings) {
+  const [editor, setEditor] = useState<ProfileEditor>();
+  const options = useAgentOptions(settings);
+  useEffect(() => {
+    if (!settings) setEditor(undefined);
+  }, [settings]);
+  return { ...options, editor, setEditor, invalid: !!editor || options.invalid };
+}
+
+function useAgentOptions(settings?: MoriAssistantSettings) {
   const [agyAccounts, setAgyAccounts] = useState<import("../shared/ipc").AntigravityAccountView[]>([]);
   const [agyModels, setAgyModels] = useState<import("../shared/acp-model-vendor").AcpModelOption[]>([]);
   const [agyError, setAgyError] = useState("");
@@ -56,7 +86,9 @@ export function useAssistantAgentSettings(settings?: MoriAssistantSettings) {
     void (async () => {
       const accounts = await desktopApi().listAntigravityAccounts();
       if (!live) return;
-      setAgyAccounts(accounts.filter((a) => a.connected && a.loginGeneration));
+      const connected = accounts.filter((a) => a.connected && a.loginGeneration);
+      setAgyAccounts(connected);
+      if (!connected.length) throw new Error("请先在账号设置中登录 Antigravity。");
       if (!settings?.agyAccountId) return;
       if (
         !accounts.some(
@@ -66,6 +98,7 @@ export function useAssistantAgentSettings(settings?: MoriAssistantSettings) {
       )
         throw new Error("账号已退出或重新登录，请重新选择。");
       const catalog = await desktopApi().listAntigravityModels(settings.agyAccountId);
+      if (!catalog.models.length) throw new Error("该 Antigravity 账号没有可用模型。");
       if (live) setAgyModels(catalog.models);
     })().catch((error) => {
       if (live) setAgyError(String(error));
@@ -116,6 +149,8 @@ export function AssistantAgentSettings({
     cursorError,
     needsSdk,
   } = options;
+  const { editor, setEditor } = options;
+  const pending = editor?.mode === "default" ? editor.draft : undefined;
   const profile = settings.subtaskProfiles.find((item) => item.name === settings.defaultSubtaskProfile);
   const worker =
     profile?.agent ?? (settings.subtaskAgent === "inherit" ? settings.agent : settings.subtaskAgent);
@@ -250,13 +285,22 @@ export function AssistantAgentSettings({
             默认分身
             <SettingsSelect
               aria-label="默认分身"
+              disabled={!!editor && !pending}
               value={
-                settings.defaultSubtaskProfile
-                  ? "profile:" + settings.defaultSubtaskProfile
-                  : settings.subtaskAgent
+                pending
+                  ? "new:" + pending.agent
+                  : settings.defaultSubtaskProfile
+                    ? "profile:" + settings.defaultSubtaskProfile
+                    : settings.subtaskAgent
               }
               onChange={(event) => {
                 const next = event.target.value;
+                const agent = assistantAgents.find((item) => next === "new:" + item);
+                if (agent) {
+                  setEditor({ mode: "default", draft: defaultWorkerDraft(agent, settings.subtaskProfiles) });
+                  return;
+                }
+                setEditor(undefined);
                 patch("defaultSubtaskProfile", next.startsWith("profile:") ? next.slice(8) : "");
                 patch(
                   "subtaskAgent",
@@ -270,7 +314,14 @@ export function AssistantAgentSettings({
                   {item.name} · {agentNames[item.agent]} · {item.model}
                 </option>
               ))}
-              {agentChoices()}
+              {settings.subtaskAgent !== "inherit" && (
+                <option value={settings.subtaskAgent}>{agentNames[settings.subtaskAgent]} · 共用设置</option>
+              )}
+              {assistantAgents.map((agent) => (
+                <option key={agent} value={"new:" + agent}>
+                  {agentNames[agent]} · 单独配置
+                </option>
+              ))}
             </SettingsSelect>
           </label>
           <label>
@@ -288,12 +339,14 @@ export function AssistantAgentSettings({
             </SettingsSelect>
           </label>
         </div>
-        {settings.subtasksEnabled && (
+        {settings.subtasksEnabled && !editor && (
           <div className="ma-hint">
             {agentNames[worker]} · {steeringHint[worker]}
           </div>
         )}
         <WorkerProfiles
+          editor={editor}
+          setEditor={setEditor}
           settings={settings}
           snapshot={snapshot}
           onDefault={(name) => {
@@ -334,6 +387,8 @@ function agentChoices() {
 }
 
 function WorkerProfiles({
+  editor,
+  setEditor,
   onDefault,
   settings,
   snapshot,
@@ -341,22 +396,25 @@ function WorkerProfiles({
 }: {
   settings: MoriAssistantSettings;
   snapshot: MoriAssistantSnapshot;
+  editor: ProfileEditor | undefined;
+  setEditor: (editor: ProfileEditor | undefined) => void;
   onDefault: (name: string) => void;
   onChange: (profiles: WorkerProfile[]) => void;
 }) {
-  const blank: WorkerProfile = { name: "", agent: "codex", model: "", modelSource: "chatgpt" };
-  const [draft, set] = useState<WorkerProfile>(blank);
-  const [editing, setEditing] = useState<string>();
-  const [open, setOpen] = useState(false);
+  const open = !!editor;
+  const isDefault = editor?.mode === "default";
+  const editing = editor?.mode === "edit" ? editor.draft.name : undefined;
+  const draft = editor?.draft ?? newProfile("codex");
+  function set(next: WorkerProfile) {
+    if (editor) setEditor({ ...editor, draft: next });
+  }
   const [removing, setRemoving] = useState<string>();
   function closeEditor() {
-    setEditing(undefined);
-    set(blank);
-    setOpen(false);
+    setEditor(undefined);
   }
   const agy = draft.agent === "antigravity";
   const cursor = draft.agent === "cursor";
-  const acp = useAssistantAgentSettings({
+  const acp = useAgentOptions({
     ...settings,
     agent: draft.agent,
     subtaskAgent: "inherit",
@@ -385,30 +443,198 @@ function WorkerProfiles({
     !name ||
     Boolean(nameError) ||
     !draft.model.trim() ||
+    draft.model.trim().length > 160 ||
+    (draft.modelSource === "acp" && acp.invalid) ||
     (draft.modelSource !== "custom" && !accounts.some((a) => a.id === draft.accountId)) ||
     (draft.modelSource !== "chatgpt" && !models.some((m) => m.id === draft.model));
   return (
     <div className="ma-profiles">
-      <div className="ma-line">
-        <strong>独立配置</strong>
-        {!open && (
-          <SettingsButton
-            onClick={() => {
-              setRemoving(undefined);
-              setOpen(true);
-            }}
-          >
-            <Plus size={14} aria-hidden />
-            新增配置
-          </SettingsButton>
-        )}
-      </div>
+      {open && (
+        <div className="ma-editor">
+          <strong>
+            {isDefault ? agentNames[draft.agent] + " · 默认分身" : editing ? "编辑独立配置" : "新增独立配置"}
+          </strong>
+          <div className="ma-fields">
+            <label className={isDefault ? "ma-wide" : undefined}>
+              配置名称
+              <SettingsInput
+                aria-invalid={Boolean(nameError)}
+                value={draft.name}
+                disabled={!!editing}
+                maxLength={48}
+                placeholder="例如 资料调研"
+                onChange={(e) => set({ ...draft, name: e.target.value })}
+              />
+            </label>
+            {!isDefault && (
+              <label>
+                执行 Agent
+                <SettingsSelect
+                  value={draft.agent}
+                  onChange={(e) => {
+                    const agent = e.target.value as WorkerProfile["agent"];
+                    set(newProfile(agent, draft.name));
+                  }}
+                >
+                  {assistantAgents.map((agent) => (
+                    <option key={agent} value={agent}>
+                      {agentNames[agent]}
+                    </option>
+                  ))}
+                </SettingsSelect>
+              </label>
+            )}
+            {draft.agent === "codex" && (
+              <label className="ma-wide">
+                模型来源
+                <SettingsSelect
+                  value={draft.modelSource}
+                  onChange={(e) =>
+                    set({
+                      ...newProfile("codex"),
+                      name: draft.name,
+                      modelSource: e.target.value as WorkerProfile["modelSource"],
+                    })
+                  }
+                >
+                  <option value="chatgpt">ChatGPT 账号</option>
+                  <option value="custom">自定义供应商</option>
+                </SettingsSelect>
+              </label>
+            )}
+            {draft.modelSource === "custom" ? (
+              <label>
+                供应商
+                <SettingsSelect
+                  value={draft.providerId ?? ""}
+                  onChange={(e) => set({ ...draft, providerId: e.target.value, model: "" })}
+                >
+                  <option value="">选择供应商</option>
+                  {snapshot.customProviders.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </SettingsSelect>
+              </label>
+            ) : (
+              <label>
+                分身账号
+                <SettingsSelect
+                  value={
+                    agy
+                      ? (acp.agyAccounts.find(
+                          (a) => a.id === draft.accountId && a.loginGeneration === draft.generation,
+                        )?.id ?? "")
+                      : cursor
+                        ? (acp.cursorAccounts.find(
+                            (a) => a.id === draft.accountId && a.updatedAt === draft.generation,
+                          )?.id ?? "")
+                        : (draft.accountId ?? "")
+                  }
+                  onChange={(e) => {
+                    const id = e.target.value;
+                    const generation = agy
+                      ? acp.agyAccounts.find((a) => a.id === id)?.loginGeneration
+                      : cursor
+                        ? acp.cursorAccounts.find((a) => a.id === id)?.updatedAt
+                        : undefined;
+                    set({ ...draft, accountId: id, model: "", ...(generation ? { generation } : {}) });
+                  }}
+                >
+                  <option value="">选择账号</option>
+                  {accounts.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.name}
+                    </option>
+                  ))}
+                </SettingsSelect>
+              </label>
+            )}
+            {draft.modelSource === "chatgpt" ? (
+              <label>
+                分身模型 ID
+                <SettingsInput
+                  maxLength={160}
+                  value={draft.model}
+                  placeholder="填写该账号可用的模型 ID"
+                  onChange={(e) => set({ ...draft, model: e.target.value })}
+                />
+              </label>
+            ) : (
+              <label>
+                分身模型
+                <SettingsSelect
+                  disabled={!models.length}
+                  value={draft.model}
+                  onChange={(e) => set({ ...draft, model: e.target.value })}
+                >
+                  <option value="">选择模型</option>
+                  {models.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.label}
+                    </option>
+                  ))}
+                </SettingsSelect>
+              </label>
+            )}
+          </div>
+          <div className="ma-hint">{steeringHint[draft.agent]} 添加或更新配置后，请保存助理设置。</div>
+          {nameError && <div role="alert">{nameError}</div>}
+          {draft.modelSource === "custom" && snapshot.customProviders.length === 0 && (
+            <div className="ma-hint">请先在模型设置中添加自定义供应商。</div>
+          )}
+          {draft.modelSource === "chatgpt" && accounts.length === 0 && (
+            <div className="ma-hint">请先在账号设置中登录 ChatGPT。</div>
+          )}
+          {((agy && acp.agyError) || (cursor && acp.cursorError)) && (
+            <p role="alert">{agy ? acp.agyError : acp.cursorError}</p>
+          )}
+          <div className="ma-actions">
+            <SettingsButton variant="ghost" onClick={closeEditor}>
+              取消
+            </SettingsButton>
+            <SettingsButton
+              variant="primary"
+              disabled={invalid}
+              onClick={() => {
+                const next = { ...draft, name, model: draft.model.trim() };
+                onChange(
+                  editing
+                    ? settings.subtaskProfiles.map((p) => (p.name === editing ? next : p))
+                    : [...settings.subtaskProfiles, next],
+                );
+                if (isDefault) onDefault(name);
+                closeEditor();
+              }}
+            >
+              {isDefault ? "添加并设为默认" : editing ? "更新配置" : "添加配置"}
+            </SettingsButton>
+          </div>
+        </div>
+      )}
+      {(!open || settings.subtaskProfiles.length > 0) && (
+        <div className="ma-line">
+          <strong>独立配置</strong>
+          {!open && (
+            <SettingsButton
+              onClick={() => {
+                setRemoving(undefined);
+                setEditor({ mode: "add", draft: newProfile(settings.agent) });
+              }}
+            >
+              <Plus size={14} aria-hidden />
+              新增配置
+            </SettingsButton>
+          )}
+        </div>
+      )}
       {!open && !settings.subtaskProfiles.length && (
         <div className="ma-hint">为特定任务单独选择 Agent、账号和模型。</div>
       )}
       {settings.subtaskProfiles.map((item) => {
         const current = settings.defaultSubtaskProfile === item.name;
-        const confirm = !current && removing === item.name;
+        const confirm = !open && !current && removing === item.name;
         return (
           <div key={item.name} className="ma-line ma-profile">
             <div className="ma-identity">
@@ -458,9 +684,7 @@ function WorkerProfiles({
                   title="编辑"
                   disabled={open}
                   onClick={() => {
-                    setEditing(item.name);
-                    set(item);
-                    setOpen(true);
+                    setEditor({ mode: "edit", draft: item });
                   }}
                 >
                   <Pencil size={14} />
@@ -479,159 +703,6 @@ function WorkerProfiles({
           </div>
         );
       })}
-      {open && (
-        <div className="ma-editor">
-          <strong>{editing ? "编辑独立配置" : "新增独立配置"}</strong>
-          <div className="ma-fields">
-            <label>
-              配置名称
-              <SettingsInput
-                aria-invalid={Boolean(nameError)}
-                value={draft.name}
-                disabled={!!editing}
-                maxLength={48}
-                placeholder="例如 资料调研"
-                onChange={(e) => set({ ...draft, name: e.target.value })}
-              />
-            </label>
-            <label>
-              执行 Agent
-              <SettingsSelect
-                value={draft.agent}
-                onChange={(e) => {
-                  const agent = e.target.value as WorkerProfile["agent"];
-                  set({
-                    name: draft.name,
-                    agent,
-                    model: "",
-                    modelSource:
-                      agent === "codex" ? "chatgpt" : agent === "pi" || agent === "claude" ? "custom" : "acp",
-                  });
-                }}
-              >
-                {assistantAgents.map((agent) => (
-                  <option key={agent} value={agent}>
-                    {agentNames[agent]}
-                  </option>
-                ))}
-              </SettingsSelect>
-            </label>
-            {draft.agent === "codex" && (
-              <label>
-                模型来源
-                <SettingsSelect
-                  value={draft.modelSource}
-                  onChange={(e) =>
-                    set({
-                      ...blank,
-                      name: draft.name,
-                      modelSource: e.target.value as WorkerProfile["modelSource"],
-                    })
-                  }
-                >
-                  <option value="chatgpt">ChatGPT 账号</option>
-                  <option value="custom">自定义供应商</option>
-                </SettingsSelect>
-              </label>
-            )}
-            {draft.modelSource === "custom" ? (
-              <label>
-                供应商
-                <SettingsSelect
-                  value={draft.providerId ?? ""}
-                  onChange={(e) => set({ ...draft, providerId: e.target.value, model: "" })}
-                >
-                  <option value="">选择供应商</option>
-                  {snapshot.customProviders.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
-                </SettingsSelect>
-              </label>
-            ) : (
-              <label>
-                分身账号
-                <SettingsSelect
-                  value={draft.accountId ?? ""}
-                  onChange={(e) => {
-                    const id = e.target.value;
-                    const generation = agy
-                      ? acp.agyAccounts.find((a) => a.id === id)?.loginGeneration
-                      : cursor
-                        ? acp.cursorAccounts.find((a) => a.id === id)?.updatedAt
-                        : undefined;
-                    set({ ...draft, accountId: id, model: "", ...(generation ? { generation } : {}) });
-                  }}
-                >
-                  <option value="">选择账号</option>
-                  {accounts.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.name}
-                    </option>
-                  ))}
-                </SettingsSelect>
-              </label>
-            )}
-            {draft.modelSource === "chatgpt" ? (
-              <label>
-                分身模型 ID
-                <SettingsInput
-                  value={draft.model}
-                  placeholder="填写该账号可用的模型 ID"
-                  onChange={(e) => set({ ...draft, model: e.target.value })}
-                />
-              </label>
-            ) : (
-              <label>
-                分身模型
-                <SettingsSelect
-                  value={draft.model}
-                  onChange={(e) => set({ ...draft, model: e.target.value })}
-                >
-                  <option value="">选择模型</option>
-                  {models.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.label}
-                    </option>
-                  ))}
-                </SettingsSelect>
-              </label>
-            )}
-          </div>
-          <div className="ma-hint">{steeringHint[draft.agent]} 添加或更新配置后，请保存助理设置。</div>
-          {nameError && <div role="alert">{nameError}</div>}
-          {draft.modelSource === "custom" && snapshot.customProviders.length === 0 && (
-            <div className="ma-hint">请先在模型设置中添加自定义供应商。</div>
-          )}
-          {draft.modelSource === "chatgpt" && accounts.length === 0 && (
-            <div className="ma-hint">请先在账号设置中登录 ChatGPT。</div>
-          )}
-          {((agy && acp.agyError) || (cursor && acp.cursorError)) && (
-            <p role="alert">{agy ? acp.agyError : acp.cursorError}</p>
-          )}
-          <div className="ma-actions">
-            <SettingsButton variant="ghost" onClick={closeEditor}>
-              取消
-            </SettingsButton>
-            <SettingsButton
-              variant="primary"
-              disabled={invalid}
-              onClick={() => {
-                const next = { ...draft, name, model: draft.model.trim() };
-                onChange(
-                  editing
-                    ? settings.subtaskProfiles.map((p) => (p.name === editing ? next : p))
-                    : [...settings.subtaskProfiles, next],
-                );
-                closeEditor();
-              }}
-            >
-              {editing ? "更新配置" : "添加配置"}
-            </SettingsButton>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

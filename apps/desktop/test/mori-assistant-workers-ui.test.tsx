@@ -1,6 +1,10 @@
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import { AssistantAgentSettings, useAssistantAgentSettings } from "../src/renderer/AssistantAgentSettings";
+import {
+  AssistantAgentSettings,
+  defaultWorkerDraft,
+  useAssistantAgentSettings,
+} from "../src/renderer/AssistantAgentSettings";
 import { AssistantSubtasks, canDirect, latestDelivery } from "../src/renderer/AssistantSubtasks";
 import type { SubtaskView } from "../src/shared/assistant-subtask";
 import { createDefaultWorkAssistantSettings, type MoriAssistantSnapshot } from "../src/shared/mori-assistant";
@@ -87,4 +91,44 @@ test("初次配置直接展示本体、自动派发和并发选项，独立配�
   expect(html).toContain("3 个分身");
   expect(html).toContain("新增配置");
   expect(html).not.toContain("配置名称");
+});
+
+function WorkerSettings({ agent }: { agent?: "codex" | "antigravity" }) {
+  const settings = createDefaultWorkAssistantSettings();
+  settings.agent = "antigravity";
+  if (!agent) settings.subtaskAgent = "codex";
+  const options = useAssistantAgentSettings(settings);
+  if (agent) options.editor = { mode: "default", draft: defaultWorkerDraft(agent, []) };
+  return (
+    <>
+      <AssistantAgentSettings
+        settings={settings}
+        patch={() => {}}
+        snapshot={{ accounts: [], customProviders: [] } as unknown as MoriAssistantSnapshot}
+        options={options}
+      />
+      {options.needsModelSettings && <div>共享模型设置</div>}
+    </>
+  );
+}
+
+test("同为 Antigravity 的分身可以独立选账号和模型", () => {
+  const html = renderToStaticMarkup(<WorkerSettings agent="antigravity" />);
+  expect(html).toContain("Antigravity 账号");
+  expect(html).toContain("分身账号");
+  expect(html).toContain("分身模型");
+  expect(html).toContain("添加并设为默认");
+  const first = defaultWorkerDraft("antigravity", []);
+  expect(first.modelSource).toBe("acp");
+  expect(defaultWorkerDraft("antigravity", [first]).name).toBe("Antigravity 2");
+});
+
+test("单独配置 Codex 不展开本体共享模型设置，旧版共用配置仍可展示", () => {
+  const html = renderToStaticMarkup(<WorkerSettings agent="codex" />);
+  expect(html).toContain("Antigravity 账号");
+  expect(html).toContain("分身模型 ID");
+  expect(html).not.toContain("共享模型设置");
+  const legacy = renderToStaticMarkup(<WorkerSettings />);
+  expect(legacy).toContain("共用设置");
+  expect(legacy).toContain("共享模型设置");
 });
