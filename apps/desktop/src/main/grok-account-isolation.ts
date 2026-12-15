@@ -1,8 +1,28 @@
+import { createHash } from "node:crypto";
 import { lstat, mkdir, rm, symlink } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-const SAFE_ACCOUNT_ID_RE = /^[A-Za-z0-9._-]+$/u;
+const SAFE_DIRECT_DIR_RE = /^[A-Za-z0-9._-]+$/u;
+const UNSAFE_ACCOUNT_ID_RE = /[/\\\0\x00-\x1f]/u;
+
+function toSafeGrokAccountDirName(accountId: string): string {
+  const trimmed = accountId.trim();
+  if (!trimmed || trimmed === "." || trimmed === ".." || UNSAFE_ACCOUNT_ID_RE.test(trimmed)) {
+    throw new Error(`Invalid Grok account ID for isolated home: ${JSON.stringify(accountId)}`);
+  }
+  if (SAFE_DIRECT_DIR_RE.test(trimmed)) {
+    return trimmed;
+  }
+  // Legacy / cloud-synced Cursor/Grok IDs (e.g. `cursor:key:<hex>`) contain `:` which is
+  // illegal in Windows path segments; map deterministically to a safe, collision-free folder name.
+  const stem = trimmed
+    .replace(/[^A-Za-z0-9._-]+/gu, "_")
+    .replace(/^_+|_+$/gu, "")
+    .slice(0, 40) || "acct";
+  const hash = createHash("sha256").update(trimmed).digest("hex").slice(0, 16);
+  return `id_${stem}_${hash}`;
+}
 
 export interface GrokAccountHomePaths {
   /** Per-account GROK_HOME root under Mori userData. */
@@ -17,13 +37,10 @@ export interface PrepareGrokAccountHomeOptions {
 }
 
 export function resolveGrokAccountHome(userDataDir: string, accountId: string): string {
-  const trimmed = accountId.trim();
-  if (!trimmed || trimmed === "." || trimmed === ".." || !SAFE_ACCOUNT_ID_RE.test(trimmed)) {
-    throw new Error(`Invalid Grok account ID for isolated home: ${JSON.stringify(accountId)}`);
-  }
+  const dirName = toSafeGrokAccountDirName(accountId);
   const root = path.resolve(userDataDir, "grok-accounts");
-  const target = path.resolve(root, trimmed);
-  if (path.dirname(target) !== root || path.basename(target) !== trimmed) {
+  const target = path.resolve(root, dirName);
+  if (path.dirname(target) !== root || path.basename(target) !== dirName) {
     throw new Error(`Invalid Grok account path: ${JSON.stringify(accountId)}`);
   }
   return target;

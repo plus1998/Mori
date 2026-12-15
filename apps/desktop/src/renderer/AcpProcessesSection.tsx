@@ -99,7 +99,7 @@ export function AcpProcessesSection({
         ) : null}
         <ul className="running-resources-list" aria-label={t("app.running.acpProcesses")}>
           {processes.map((process) => {
-            const label = process.acpAgentId === "antigravity" ? "agy acp" : "cursor agent acp";
+            const label = process.acpAgentId === "antigravity" ? "agy acp" : "grok acp";
             const owner = threads.find((thread) => thread.id === process.threadId)?.title || process.threadId;
             const accountLabel = process.account ? (process.account.name ?? process.account.id) : "";
             const proxyLabel =

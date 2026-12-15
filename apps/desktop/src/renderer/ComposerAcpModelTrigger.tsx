@@ -150,8 +150,7 @@ export function ComposerAcpModelTrigger({
 
   const accountQueryMatches = Boolean(
     normalizedQuery &&
-      ((!antigravity && t("settings.cursorApiKeys.autoAccount").toLocaleLowerCase().includes(normalizedQuery)) ||
-        accountEntries.some((account) => account.name.toLocaleLowerCase().includes(normalizedQuery))),
+      accountEntries.some((account) => account.name.toLocaleLowerCase().includes(normalizedQuery)),
   );
 
   const searching = normalizedQuery.length > 0;
@@ -179,10 +178,6 @@ export function ComposerAcpModelTrigger({
   const visibleAccounts = accountEntries.filter((account) =>
     !accountQueryMatches || account.name.toLocaleLowerCase().includes(normalizedQuery),
   );
-  const showAutoAccount =
-    showAccounts && !antigravity &&
-    (!accountQueryMatches ||
-      t("settings.cursorApiKeys.autoAccount").toLocaleLowerCase().includes(normalizedQuery));
 
   const selectedModel =
     models.find((model) => model.id === selectedModelId) ??
@@ -202,7 +197,7 @@ export function ComposerAcpModelTrigger({
     : undefined;
   const selectedAccountName = selectedAccountId
     ? selectedAccount?.name ?? t("settings.cursorApiKeys.unavailableAccount")
-    : t("settings.cursorApiKeys.autoAccount");
+    : t("settings.cursorApiKeys.unavailableAccount");
   const hoverDetails = [
     ...(loading ? [t("settings.acpModel.loading")] : []),
     ...selectedTags,
@@ -334,22 +329,6 @@ export function ComposerAcpModelTrigger({
                     ref={accountListRef}
                     className="composer-main-model-picker-account-list"
                   >
-                    {showAutoAccount ? (
-                      <button
-                        type="button"
-                        className={!selectedAccountId ? "is-selected" : ""}
-                        aria-pressed={!selectedAccountId}
-                        disabled={accountReadOnly}
-                        onClick={() => chooseAccount(undefined)}
-                      >
-                        <span className="composer-main-model-picker-account-details">
-                          <span className="composer-main-model-picker-account-name">
-                            {t("settings.cursorApiKeys.autoAccount")}
-                          </span>
-                        </span>
-                        {!selectedAccountId ? <Check size={14} aria-hidden /> : null}
-                      </button>
-                    ) : null}
                     {visibleAccounts.map((account) => {
                       const unavailable = !account.enabled || account.oauthExpiresAt === 0;
                       const selected = account.id === selectedAccountId;
@@ -379,7 +358,7 @@ export function ComposerAcpModelTrigger({
                         </button>
                       );
                     })}
-                    {!accountEntries.length && !showAutoAccount ? (
+                    {!accountEntries.length ? (
                       <p className="composer-main-model-picker-hint">
                         {t(antigravity ? "settings.antigravityAccounts.empty" : "settings.cursorApiKeys.empty")}
                       </p>

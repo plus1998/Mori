@@ -890,4 +890,31 @@ describe("ConversationStore multi-Harness switching & ThreadContextHandoffServic
       afterDelivered.map((s) => (s.kind === "entry" ? s.entry.key : s.kind)),
     ).toEqual(["msg-old", "msg-failed", "handoff-done", "msg-new", "turn"]);
   });
+
+  test("isolates Grok (acp:cursor) binding keys per accountId so account switches trigger context handoff", () => {
+    const endpointA = buildContextHandoffEndpoint({
+      coreKind: "acp",
+      acpAgentId: "cursor",
+      runtimeConfig: { cursorAccountId: "cursor:key:acctA" },
+      accountLabel: "Account A",
+    });
+    const endpointB = buildContextHandoffEndpoint({
+      coreKind: "acp",
+      acpAgentId: "cursor",
+      runtimeConfig: { cursorAccountId: "cursor-oauth-acctB" },
+      accountLabel: "Account B",
+    });
+    expect(endpointA.bindingKey).toBe("acp:cursor:cursor:key:acctA");
+    expect(endpointA.accountId).toBe("cursor:key:acctA");
+    expect(endpointB.bindingKey).toBe("acp:cursor:cursor-oauth-acctB");
+    expect(endpointB.accountId).toBe("cursor-oauth-acctB");
+    expect(endpointA.bindingKey).not.toBe(endpointB.bindingKey);
+    expect(
+      resolveHarnessBindingKey({
+        coreKind: "acp",
+        acpAgentId: "cursor",
+        runtimeConfig: { cursorAccountId: "cursor:key:acctA" },
+      }),
+    ).toBe("acp:cursor:cursor:key:acctA");
+  });
 });

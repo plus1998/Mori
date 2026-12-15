@@ -263,10 +263,6 @@ export function resolveQuotaPoolSwitchPolicy(input: QuotaPoolSwitchPolicyInput):
       if (!canEditComposerModel || isStarting || isSavingSettings) return { kind: "conversationBusy" };
       return undefined;
     }
-    if (provider === "cursor" && currentHarness === "cursor") {
-      if (!canEditComposerConfig || isStarting || isSavingSettings) return { kind: "conversationBusy" };
-      return undefined;
-    }
     if (!canSwitchNow) {
       return { kind: "conversationBusy" };
     }

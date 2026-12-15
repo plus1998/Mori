@@ -24,12 +24,20 @@ describe("grok-account-isolation", () => {
     }
   });
 
-  test("rejects traversal and unsafe account IDs", () => {
+  test("rejects traversal and unsafe account IDs while encoding legacy colon IDs safely", () => {
     const root = makeTemp();
     expect(() => resolveGrokAccountHome(root, "")).toThrow();
     expect(() => resolveGrokAccountHome(root, "../escape")).toThrow();
     expect(() => resolveGrokAccountHome(root, "a/b")).toThrow();
+    expect(() => resolveGrokAccountHome(root, "a\\b")).toThrow();
     expect(() => resolveGrokAccountHome(root, "..")).toThrow();
+
+    const colonA = resolveGrokAccountHome(root, "cursor:key:af80e10a5fe245bc9583");
+    const colonB = resolveGrokAccountHome(root, "cursor_key_af80e10a5fe245bc9583");
+    expect(path.dirname(colonA)).toBe(path.resolve(root, "grok-accounts"));
+    expect(path.basename(colonA)).not.toContain(":");
+    expect(colonA).toBe(resolveGrokAccountHome(root, "cursor:key:af80e10a5fe245bc9583"));
+    expect(colonA).not.toBe(colonB);
   });
 
   test("creates per-account GROK_HOME, symlinks host runtime, and deletes safely without touching host runtime", async () => {

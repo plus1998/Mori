@@ -65,7 +65,7 @@ function useAgentOptions(settings?: MoriAssistantSettings) {
           (a) => a.id === settings.cursorAccountId && a.enabled && a.updatedAt === settings.cursorVersion,
         )
       )
-        throw new Error("Cursor 账号已变更，请重新选择。");
+        throw new Error("Grok 账号已变更，请重新选择。");
       const models = await desktopApi().listCursorModels(settings.cursorAccountId);
       if (live) setCursorModels(models);
     })().catch((error) => {

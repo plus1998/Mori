@@ -8729,12 +8729,12 @@ async function registerIpcHandlers(): Promise<void> {
     if (!thread) {
       throw new Error("Thread not found.");
     }
-    if (coreOwnsSessionTitle(thread.coreKind)) {
+    if (coreOwnsSessionTitle(thread.coreKind, thread.acpAgentId)) {
       return { ok: true as const, regenerated: false };
     }
     const regenerated = scheduleThreadTitleSummary(threadId);
     if (!regenerated && usesChatGptLogin(thread) && (thread.codexTitleStep ?? 0) < CODEX_TITLE_LAST_STEP &&
-        canRegenerateThreadTitle(thread.title, titleGeneratingThreadIds.has(threadId), thread.coreKind)) {
+        canRegenerateThreadTitle(thread.title, titleGeneratingThreadIds.has(threadId), thread.coreKind, thread.acpAgentId)) {
       throw new Error("当前会话尚未连接到 Codex Login，请继续会话后再生成标题。");
     }
     return { ok: true as const, regenerated };
@@ -8783,6 +8783,8 @@ async function registerIpcHandlers(): Promise<void> {
               stored,
               listModels: (accountId) => antigravityAccounts.listModels(accountId),
             });
+          } else if (thread.coreKind === "acp" && thread.acpAgentId !== "antigravity" && stored?.cursorAccountId) {
+            incoming.cursorAccountId = stored.cursorAccountId;
           }
           const existing = stored ? clean(stored) : undefined;
           let runtimeConfig = incoming;
@@ -9051,6 +9053,24 @@ async function registerIpcHandlers(): Promise<void> {
               delete incoming.antigravityLoginGeneration;
               delete incoming.antigravityModelId;
               delete incoming.antigravityThinkingLevel;
+              const requestedCursorAccountId = incoming.cursorAccountId?.trim();
+              const cursorAccounts = cursorApiKeyStore.list();
+              if (requestedCursorAccountId) {
+                cursorApiKeyStore.credentialForAccount(requestedCursorAccountId);
+                incoming.cursorAccountId = requestedCursorAccountId;
+                targetAccountLabel = cursorAccounts.find((acc) => acc.id === requestedCursorAccountId)?.name;
+              } else if (cursorAccounts.length > 0) {
+                throw new Error("切换至 Grok 需要选择可用账号。");
+              }
+              const prevExecuted = conversationStore.getThreadLastExecutedBinding(thread.id);
+              const outgoingCursorAccountId =
+                (prevExecuted?.acpAgentId === "cursor" ? prevExecuted.accountId : undefined) ??
+                (thread.coreKind === "acp" && thread.acpAgentId !== "antigravity"
+                  ? thread.runtimeConfig?.cursorAccountId
+                  : undefined);
+              if (outgoingCursorAccountId) {
+                outgoingAccountLabel = cursorAccounts.find((acc) => acc.id === outgoingCursorAccountId)?.name;
+              }
             }
           } else {
             if (thread.acpAgentId === "antigravity" && thread.runtimeConfig?.antigravityAccountId) {
@@ -9058,6 +9078,14 @@ async function registerIpcHandlers(): Promise<void> {
               outgoingAccountLabel = accounts.find(
                 (acc) => acc.id === thread.runtimeConfig?.antigravityAccountId,
               )?.name;
+            } else if (
+              thread.coreKind === "acp" &&
+              thread.acpAgentId !== "antigravity" &&
+              thread.runtimeConfig?.cursorAccountId
+            ) {
+              outgoingAccountLabel = cursorApiKeyStore
+                .list()
+                .find((acc) => acc.id === thread.runtimeConfig?.cursorAccountId)?.name;
             }
             if (request.coreKind === "codex" && !resolveCodexExecutable()) {
               throw new Error("未检测到 Codex CLI，无法切换至 Codex。");
@@ -9107,7 +9135,13 @@ async function registerIpcHandlers(): Promise<void> {
           });
 
           // Dispose live idle runtimes of the outgoing Harness so processes do not stay pinned.
-          if (thread.coreKind === "acp" && (request.coreKind !== "acp" || thread.acpAgentId !== targetAcpAgentId || thread.runtimeConfig?.antigravityAccountId !== nextRuntimeConfig.antigravityAccountId)) {
+          if (
+            thread.coreKind === "acp" &&
+            (request.coreKind !== "acp" ||
+              thread.acpAgentId !== targetAcpAgentId ||
+              thread.runtimeConfig?.antigravityAccountId !== nextRuntimeConfig.antigravityAccountId ||
+              thread.runtimeConfig?.cursorAccountId !== nextRuntimeConfig.cursorAccountId)
+          ) {
             disposeAcpThread(thread.id);
           }
           if (thread.coreKind === "pi" && request.coreKind !== "pi") {
@@ -14943,7 +14977,7 @@ function scheduleThreadTitleSummary(threadId: string): boolean {
   const thread = conversationStore.getThread(threadId);
   if (
     !thread ||
-    !canRegenerateThreadTitle(thread.title, titleGeneratingThreadIds.has(threadId), thread.coreKind)
+    !canRegenerateThreadTitle(thread.title, titleGeneratingThreadIds.has(threadId), thread.coreKind, thread.acpAgentId)
   ) {
     return false;
   }

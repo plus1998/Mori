@@ -5849,7 +5849,17 @@ function App() {
     });
   }), []);
   const composerUsesCursor = composerCoreKind === "acp" && !composerAntigravity;
-  const cursorAccountId = composerRuntimeConfig?.cursorAccountId;
+  const defaultUsableCursorAccountId = useMemo(() => {
+    const now = Date.now();
+    const usable = cursorApiKeys.filter((account) => account.enabled && account.oauthExpiresAt !== 0);
+    return (
+      usable.find((account) => account.oauthExpiresAt == null || account.oauthExpiresAt > now)?.id ??
+      usable[0]?.id
+    );
+  }, [cursorApiKeys]);
+  const cursorAccountId = activeThread
+    ? activeThread.runtimeConfig?.cursorAccountId
+    : (composerRuntimeConfig?.cursorAccountId ?? defaultUsableCursorAccountId);
   const cursorThreadId = activeThread?.id;
   const cursorCatalog = cursorModelCatalogs.get(cursorCatalogKey(cursorAccountId, cursorThreadId));
   const cursorModels = cursorCatalog?.models ?? emptyCursorModels;
@@ -6227,7 +6237,7 @@ function App() {
             }
           : {
               ...(composerAcpSelectedModelId ? { cursorModelId: composerAcpSelectedModelId } : {}),
-              ...(base?.cursorAccountId ? { cursorAccountId: base.cursorAccountId } : {}),
+              ...(cursorAccountId ? { cursorAccountId } : {}),
             }),
         sessionMode: composerAntigravity
           ? base?.sessionMode === "plan"
@@ -6308,7 +6318,7 @@ function App() {
     } catch {
       return null;
     }
-  }, [composerAntigravity, composerAntigravityAccountId, composerAntigravityModelId, antigravityDefaultModelId, composerAntigravityThinkingLevel, composerAcpSelectedModelId, cursorModelSendIssue,
+  }, [composerAntigravity, composerAntigravityAccountId, composerAntigravityModelId, antigravityDefaultModelId, composerAntigravityThinkingLevel, composerAcpSelectedModelId, cursorAccountId, cursorModelSendIssue,
     composerRuntimeConfig,
     composerCoreKind,
     composerGlobalOrchestrationSelection,
@@ -11758,6 +11768,7 @@ function App() {
     const preservedBashReviewMode =
       existing?.bashReviewMode ?? normalizeBashReviewMode(workflowSettings.defaultBashReviewMode);
     if (targetCoreKind === "acp") {
+      const defaultCursorAccount = composerRuntimeConfig?.cursorAccountId ?? defaultUsableCursorAccountId;
       const baseAcp = buildAcpThreadRuntimeConfig({
         sessionMode: preservedSessionMode,
         bashReviewMode: preservedBashReviewMode,
@@ -11767,6 +11778,7 @@ function App() {
         ...(existing?.approvalModel ? { approvalModel: existing.approvalModel } : {}),
         ...(existing?.visionModel ? { visionModel: existing.visionModel } : {}),
         ...(targetAcpAgentId === "cursor" && draftCursorModelId ? { cursorModelId: draftCursorModelId } : {}),
+        ...(targetAcpAgentId === "cursor" && defaultCursorAccount ? { cursorAccountId: defaultCursorAccount } : {}),
       });
       return { ...baseAcp, ...overrides };
     }
@@ -12074,9 +12086,10 @@ function App() {
   }
 
   async function selectComposerCursorAccount(accountId: string | undefined) {
-    if (!canEditComposerConfig) return;
+    if (!canEditComposerConfig || !accountId) return;
     const { cursorAccountId: _previous, ...base } = composerRuntimeConfig ?? buildAcpThreadRuntimeConfig();
-    await persistComposerRuntimeConfig({ ...base, ...(accountId ? { cursorAccountId: accountId } : {}) });
+    await persistComposerRuntimeConfig({ ...base, cursorAccountId: accountId });
+    refreshCursorModels(accountId, activeThread?.id);
   }
 
   async function selectComposerAcpModel(modelId: string | undefined) {
@@ -14537,9 +14550,26 @@ function App() {
         {...(cursorModelsError ? { error: cursorModelsError } : {})}
         openRequest={modelPickerOpenRequest}
         accounts={cursorApiKeys}
-        accountReadOnly={!canEditComposerConfig}
+        accountReadOnly={Boolean(activeThread) ? !canSwitchActiveThreadHarness : isStarting}
         selectedAccountId={cursorAccountId}
-        onAccountChange={(id) => void selectComposerCursorAccount(id)}
+        onAccountChange={(nextAccountId) => {
+          if (!nextAccountId || nextAccountId === cursorAccountId) return;
+          if (activeThread) {
+            void switchActiveThreadHarness({
+              coreKind: "acp",
+              acpAgentId: "cursor",
+              runtimeConfig: buildTargetHarnessRuntimeConfig("acp", "cursor", {
+                cursorAccountId: nextAccountId,
+              }),
+            }).then((saved) => {
+              if (saved && typeof saved !== "boolean") {
+                refreshCursorModels(nextAccountId, activeThread.id);
+              }
+            });
+            return;
+          }
+          void selectComposerCursorAccount(nextAccountId);
+        }}
         onRefreshModels={() => refreshCursorModels(cursorAccountId, cursorThreadId, true)}
         onOpen={() => {
           refreshCursorModels(cursorAccountId, cursorThreadId);
@@ -15433,27 +15463,15 @@ function App() {
         setCursorApiKeys(keys);
       }
       if (thread) {
-        if (thread.coreKind !== "acp" || thread.acpAgentId === "antigravity") {
-          const saved = await switchActiveThreadHarness({
-            coreKind: "acp",
-            acpAgentId: "cursor",
-            runtimeConfig: buildTargetHarnessRuntimeConfig("acp", "cursor", {
-              cursorAccountId: accountId,
-            }),
-            throwOnError: true,
-          });
-          if (typeof saved === "boolean" || saved.coreKind !== "acp" || saved.acpAgentId === "antigravity") {
-            throw new Error(t("codexSwitch.failed"));
-          }
-          refreshCursorModels(accountId, thread.id);
-          return;
-        }
-        const { cursorAccountId: _previous, ...base } = thread.runtimeConfig ?? buildAcpThreadRuntimeConfig();
-        const saved = await persistComposerRuntimeConfig(
-          { ...base, cursorAccountId: accountId },
-          { throwOnError: true },
-        );
-        if (typeof saved === "boolean" || saved.runtimeConfig?.cursorAccountId !== accountId) {
+        const saved = await switchActiveThreadHarness({
+          coreKind: "acp",
+          acpAgentId: "cursor",
+          runtimeConfig: buildTargetHarnessRuntimeConfig("acp", "cursor", {
+            cursorAccountId: accountId,
+          }),
+          throwOnError: true,
+        });
+        if (typeof saved === "boolean" || saved.coreKind !== "acp" || saved.acpAgentId === "antigravity") {
           throw new Error(t("codexSwitch.failed"));
         }
         refreshCursorModels(accountId, thread.id);
@@ -15896,6 +15914,7 @@ function App() {
                         activeThread.title,
                         titleGeneratingThreadIds.has(activeThread.id),
                         activeThread.coreKind,
+                        activeThread.acpAgentId,
                       ) ? (
                         <button
                           type="button"
