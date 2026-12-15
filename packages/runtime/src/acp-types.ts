@@ -202,6 +202,7 @@ export const ACP_PROTOCOL = {
     sessionNew: "session/new",
     sessionLoad: "session/load",
     sessionFork: "session/fork",
+    sessionClose: "session/close",
     sessionDelete: "session/delete",
     sessionPrompt: "session/prompt",
     sessionSetMode: "session/set_mode",

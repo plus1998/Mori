@@ -2598,10 +2598,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get composerModel => 'Model';
 
   @override
-  String get composerAcpModelHint => 'Models come from Cursor Agent CLI';
+  String get composerAcpModelHint => 'Models come from Grok CLI';
 
   @override
-  String get composerAcpModelDefault => 'Cursor default';
+  String get composerAcpModelDefault => 'Grok default';
 
   @override
   String get composerAntigravityModelDefault => 'Antigravity default';
@@ -2621,14 +2621,14 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get composerAcpModelDefaultHint =>
-      'Same as Cursor CLI\'s current configuration';
+      'Same as Grok CLI\'s current configuration';
 
   @override
   String get composerAcpModelCurrent => 'Current';
 
   @override
   String get composerAcpModelLoadFailed =>
-      'Could not load models from Cursor Agent CLI';
+      'Could not load models from Grok CLI';
 
   @override
   String get composerAuxiliaryModel => 'Auxiliary model';
@@ -2666,7 +2666,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get composerVisionModelHintAcp =>
-      'Used by the image_view tool; falls back to the Cursor model when unset';
+      'Used by the image_view tool; falls back to the Grok model when unset';
 
   @override
   String get composerCoreKind => 'Harness';

@@ -178,10 +178,9 @@ function buildAntigravityMeterWindows(
           ? t("settings.openaiAccounts.windowHours", { count: 5 })
           : bucket.name
     }`,
-    remaining: bucket.remainingFraction * 100,
+    remaining: Math.round(bucket.remainingFraction * 100),
     resetAt: bucket.resetAt,
     fetchedAt: quota.fetchedAt,
-    maximumFractionDigits: 2,
     showUnknownReset: true,
   }));
 }

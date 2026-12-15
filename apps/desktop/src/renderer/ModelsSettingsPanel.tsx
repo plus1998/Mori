@@ -346,8 +346,8 @@ export const ModelsSettingsPanel = memo(function ModelsSettingsPanel({
     },
     {
       id: "cursorApiKeys",
-      label: "Cursor",
-      icon: "./agent-icons/cursor.ico",
+      label: "Grok",
+      icon: "./agent-icons/grok.ico",
     },
     { id: "antigravityAccounts", label: "Antigravity", icon: "./agent-icons/gemini.png" },
   ];

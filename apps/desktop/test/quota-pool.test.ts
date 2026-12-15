@@ -425,7 +425,7 @@ describe("account usability, reset detection and cache helpers", () => {
     expect(QUOTA_POOL_PROVIDER_ICONS).toEqual({
       codex: "./agent-icons/codex.ico",
       antigravity: "./agent-icons/gemini.png",
-      cursor: "./agent-icons/cursor.ico",
+      cursor: "./agent-icons/grok.ico",
     });
     for (const key of keys) {
       expect(i18nCatalogs["zh-CN"].translation[key]).toBeTruthy();

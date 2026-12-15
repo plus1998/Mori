@@ -470,7 +470,7 @@ export function MoriOperatorProjectsTab({
                           <option value="codex">Codex (codex)</option>
                           <option value="claude">Claude Code (claude)</option>
                           <option value="pi">Pi (pi)</option>
-                          <option value="acp">ACP (Antigravity / Cursor)</option>
+                          <option value="acp">ACP (Antigravity / Grok)</option>
                         </SettingsSelect>
                       </label>
 
@@ -560,7 +560,7 @@ export function MoriOperatorProjectsTab({
 
                       {effectiveCore === "acp" ? (
                         <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                          <span>{moriOperatorUiText("专属 ACP 账号（Antigravity / Cursor）")}</span>
+                          <span>{moriOperatorUiText("专属 ACP 账号（Antigravity / Grok）")}</span>
                           <SettingsSelect
                             value={selectedAcpAccountVal}
                             onChange={(e) => {

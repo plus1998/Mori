@@ -2471,10 +2471,10 @@ class AppLocalizationsZh extends AppLocalizations {
   String get composerModel => '模型';
 
   @override
-  String get composerAcpModelHint => '模型来自 Cursor Agent CLI';
+  String get composerAcpModelHint => '模型来自 Grok CLI';
 
   @override
-  String get composerAcpModelDefault => 'Cursor 默认';
+  String get composerAcpModelDefault => 'Grok 默认';
 
   @override
   String get composerAntigravityModelDefault => 'Antigravity 默认';
@@ -2492,13 +2492,13 @@ class AppLocalizationsZh extends AppLocalizations {
   String get composerRefreshModels => '刷新模型';
 
   @override
-  String get composerAcpModelDefaultHint => '与 Cursor CLI 当前配置保持一致';
+  String get composerAcpModelDefaultHint => '与 Grok CLI 当前配置保持一致';
 
   @override
   String get composerAcpModelCurrent => '当前';
 
   @override
-  String get composerAcpModelLoadFailed => '无法从 Cursor Agent CLI 加载模型';
+  String get composerAcpModelLoadFailed => '无法从 Grok CLI 加载模型';
 
   @override
   String get composerAuxiliaryModel => '辅助模型';
@@ -2528,7 +2528,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get composerAuxiliaryModelHintAcp => '用于标题生成、命令自动审批';
 
   @override
-  String get composerVisionModelHintAcp => '用于看图；未配置时使用 Cursor 模型';
+  String get composerVisionModelHintAcp => '用于看图；未配置时使用 Grok 模型';
 
   @override
   String get composerCoreKind => 'Harness';

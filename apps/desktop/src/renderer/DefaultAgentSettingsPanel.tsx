@@ -83,7 +83,7 @@ export function DefaultAgentSettingsPanel({
       ? cursorUnavailableReason
       : t("settings.defaultAgent.cursorDescription");
   const acpOptions = [
-    { id: "cursor" as const, label: "Cursor", description: cursorDescription, selected: cursorSelected, iconSrc: "./agent-icons/cursor.ico" },
+    { id: "cursor" as const, label: "Grok", description: cursorDescription, selected: cursorSelected, iconSrc: "./agent-icons/grok.ico" },
     {
       id: "antigravity" as const,
       label: "Antigravity",

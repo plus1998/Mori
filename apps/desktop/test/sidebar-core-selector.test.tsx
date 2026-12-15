@@ -28,13 +28,13 @@ function renderSelector(locale: AppLocale, locked: boolean): string {
   );
 }
 
-test("Cursor ACP display name is Cursor; ACP is a separate tag", async () => {
+test("Grok ACP display name is Grok; ACP is a separate tag", async () => {
   const previousLanguage = i18n.resolvedLanguage ?? i18n.language;
   try {
     await i18n.changeLanguage("zh-CN");
-    expect(coreDisplayName("acp")).toBe("Cursor");
+    expect(coreDisplayName("acp")).toBe("Grok");
     await i18n.changeLanguage("en-US");
-    expect(coreDisplayName("acp")).toBe("Cursor");
+    expect(coreDisplayName("acp")).toBe("Grok");
   } finally {
     await i18n.changeLanguage(previousLanguage);
   }
@@ -69,18 +69,19 @@ test("open menu partitions Harnesses and ACP as matching lists", () => {
   expect(markup).toContain(">ACP<");
   expect(markup).toContain("sidebar-core-menu-region-label");
   expect(markup).toContain("sidebar-core-acp-tag");
-  expect(markup).toContain("Cursor");
-  expect(markup).not.toContain("启用 Cursor");
+  expect(markup).toContain("Grok");
+  expect(markup).toContain("./agent-icons/grok.ico");
+  expect(markup).not.toContain("启用 Grok");
   expect(markup).not.toContain("重新检测");
   expect(markup).not.toContain('type="checkbox"');
   expect(markup).not.toContain("sidebar-core-acp-enable");
   expect(markup).not.toContain("运行核心");
-  expect(markup).not.toContain("Cursor · ACP");
+  expect(markup).not.toContain("Grok · ACP");
   expect(markup).toMatch(
     /sidebar-core-menu-region-label[\s\S]*Harness[\s\S]*sidebar-core-menu-region-label[\s\S]*>ACP</,
   );
   expect(markup).toContain("sidebar-core-menu-name");
-  expect(markup).not.toMatch(/menuitemradio[\s\S]*Cursor[\s\S]*disabled/);
+  expect(markup).not.toMatch(/menuitemradio[\s\S]*Grok[\s\S]*disabled/);
 });
 
 test("ACP Cursor row stays selectable when last probe failed", () => {
@@ -147,9 +148,9 @@ test("Core display names match the product labels in both locales", async () => 
   try {
     expect(coreDisplayName("codex")).toBe("Codex");
     expect(coreDisplayName("claude")).toBe("Claude Code");
-    expect(coreDisplayName("acp", "cursor")).toBe("Cursor");
+    expect(coreDisplayName("acp", "cursor")).toBe("Grok");
     expect(coreDisplayName("acp", "antigravity")).toBe("Antigravity");
-    expect(coreIconSrc("acp", "cursor")).toBe("./agent-icons/cursor.ico");
+    expect(coreIconSrc("acp", "cursor")).toBe("./agent-icons/grok.ico");
     expect(coreIconSrc("acp", "antigravity")).toBe("./agent-icons/gemini.png");
 
     await i18n.changeLanguage("zh-CN");

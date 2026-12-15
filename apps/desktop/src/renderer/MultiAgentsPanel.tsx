@@ -98,8 +98,8 @@ function memberConfig(base: ThreadRuntimeConfig, model?: ModelRef): ThreadRuntim
   return next;
 }
 
-const harnessLabels = { codex: "Codex", claude: "Claude Code", pi: "π", acp: "Cursor · ACP" };
-const harnessIcons = { codex: "codex.ico", claude: "claude-code.ico", pi: "pi.svg", acp: "cursor.ico" };
+const harnessLabels = { codex: "Codex", claude: "Claude Code", pi: "π", acp: "Grok · ACP" };
+const harnessIcons = { codex: "codex.ico", claude: "claude-code.ico", pi: "pi.svg", acp: "grok.ico" };
 
 function providerLabel(id: string, settings?: ModelSettingsSnapshot) {
   if (id === "openai") return "ChatGPT Login";

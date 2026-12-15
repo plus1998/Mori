@@ -17,7 +17,7 @@ export type CursorOAuthCredential = {
 };
 
 export type CursorCredential = CursorOAuthCredential
-  | { kind: "apiKey"; value: string; proxy?: OpenAIAccountProxyConfig };
+  | { kind: "apiKey"; accountId: string; value: string; proxy?: OpenAIAccountProxyConfig };
 
 interface CursorApiKeyRow {
   id: string;
@@ -100,8 +100,8 @@ export class CursorApiKeyStore {
 
   credentialForAccount(id: string): CursorCredential {
     const row = this.getRow(id);
-    if (!row || row.enabled !== 1) throw new Error("指定的 Cursor 账号不存在或已停用。");
-    if (!row.api_key) throw new Error("指定的 Cursor 账号尚未完成 CLI 授权。");
+    if (!row || row.enabled !== 1) throw new Error("指定的 Grok 账号不存在或已停用。");
+    if (!row.api_key) throw new Error("指定的 Grok 账号尚未完成 CLI 授权。");
     return this.toCredential(row);
   }
 
@@ -153,13 +153,13 @@ export class CursorApiKeyStore {
       ...(row.proxy_url ? { proxyUrl: row.proxy_url } : {}),
     };
     return row.oauth_expires_at === null
-      ? { kind: "apiKey", value: row.api_key, ...(proxy ? { proxy } : {}) }
+      ? { kind: "apiKey", accountId: row.id, value: row.api_key, ...(proxy ? { proxy } : {}) }
       : { kind: "oauth", accountId: row.id, value: row.api_key, expiresAt: row.oauth_expires_at, ...(proxy ? { proxy } : {}) };
   }
 
   saveOAuth(id: string, name: string, encryptedToken: string, expiresAt: number, proxy?: OpenAIAccountProxyConfig): CursorApiKeyView {
     const prior = this.getRow(id);
-    if (prior?.oauth_expires_at === null) throw new Error("该 Cursor 账号使用 API Key。");
+    if (prior?.oauth_expires_at === null) throw new Error("该 Grok 账号使用 API Key。");
     const now = new Date().toISOString();
     this.db.prepare(
       `INSERT INTO cursor_api_keys
@@ -181,9 +181,9 @@ export class CursorApiKeyStore {
 
   save(input: CursorApiKeyInput): CursorApiKeyView {
     const name = input.name.trim();
-    if (!name) throw new Error("Cursor API Key 名称不能为空。");
+    if (!name) throw new Error("Grok API Key 名称不能为空。");
     const prior = input.id ? this.getRow(input.id) : undefined;
-    if (input.id !== undefined && !prior) throw new Error("找不到 Cursor API Key。");
+    if (input.id !== undefined && !prior) throw new Error("找不到 Grok API Key。");
     const proxyMode = input.proxyMode ?? prior?.proxy_mode ?? "system";
     const proxyUrl = proxyMode === "manual"
       ? (input.proxyUrl ?? prior?.proxy_url ?? "").trim().replace(/^socks:/u, "socks5:")
@@ -193,7 +193,7 @@ export class CursorApiKeyStore {
       webChatProxyConfig(proxyUrl);
     }
     if (input.authKind === "oauth") {
-      if (prior?.oauth_expires_at === null) throw new Error("该 Cursor 账号使用 API Key。");
+      if (prior?.oauth_expires_at === null) throw new Error("该 Grok 账号使用 API Key。");
       if (prior) {
         this.db.prepare("UPDATE cursor_api_keys SET name = ?, updated_at = ?, proxy_mode = ?, proxy_url = ? WHERE id = ?")
           .run(name, new Date().toISOString(), proxyMode, proxyUrl, prior.id);
@@ -201,9 +201,9 @@ export class CursorApiKeyStore {
       }
       return this.saveOAuth(`cursor-oauth-${randomUUID()}`, name, "", 0, { mode: proxyMode, ...(proxyUrl ? { proxyUrl } : {}) });
     }
-    if (prior && prior.oauth_expires_at !== null) throw new Error("该 Cursor 账号使用 CLI 授权。");
+    if (prior && prior.oauth_expires_at !== null) throw new Error("该 Grok 账号使用 CLI 授权。");
     const apiKey = input.apiKey?.trim() || prior?.api_key || "";
-    if (!apiKey) throw new Error("Cursor API Key 不能为空。");
+    if (!apiKey) throw new Error("Grok API Key 不能为空。");
     const id = input.id?.trim() || `cursor-key-${randomUUID()}`;
     const now = new Date().toISOString();
     const sortOrder = prior ? this.sortOrder(input.id as string) : this.nextSortOrder();
@@ -227,7 +227,7 @@ export class CursorApiKeyStore {
 
   remove(id: string): void {
     const result = this.db.prepare("DELETE FROM cursor_api_keys WHERE id = ?").run(id);
-    if (result.changes === 0) throw new Error("找不到 Cursor API Key。");
+    if (result.changes === 0) throw new Error("找不到 Grok API Key。");
     this.db.prepare("DELETE FROM cursor_api_key_assignments WHERE api_key_id = ?").run(id);
     this.rotationIndex = 0;
   }
@@ -236,7 +236,7 @@ export class CursorApiKeyStore {
     const result = this.db
       .prepare("UPDATE cursor_api_keys SET enabled = ?, updated_at = ? WHERE id = ?")
       .run(enabled ? 1 : 0, new Date().toISOString(), id);
-    if (result.changes === 0) throw new Error("找不到 Cursor API Key。");
+    if (result.changes === 0) throw new Error("找不到 Grok API Key。");
     return this.get(id);
   }
 
@@ -245,7 +245,7 @@ export class CursorApiKeyStore {
       const value = line.trim();
       return value && !value.startsWith("#") ? [parseImportLine(value, index + 1)] : [];
     });
-    if (rows.length === 0) throw new Error("请输入要导入的 Cursor API Key。");
+    if (rows.length === 0) throw new Error("请输入要导入的 Grok API Key。");
     const existingKeys = new Map(this.listWithSecrets().map((key) => [key.apiKey, key]));
     const seen = new Set<string>();
     let added = 0;
@@ -279,7 +279,7 @@ export class CursorApiKeyStore {
 
   applySyncedKeys(value: string): void {
     const parsed: unknown = JSON.parse(value);
-    if (!Array.isArray(parsed)) throw new Error("云端 Cursor 密钥列表格式无效。");
+    if (!Array.isArray(parsed)) throw new Error("云端 Grok 密钥列表格式无效。");
     const ids = new Set<string>();
     const keys = parsed.map((entry: unknown) => {
       if (!entry || typeof entry !== "object"
@@ -287,8 +287,8 @@ export class CursorApiKeyStore {
         || !("name" in entry) || typeof entry.name !== "string" || !entry.name.trim()
         || !("apiKey" in entry) || typeof entry.apiKey !== "string" || !entry.apiKey.trim()
         || !("enabled" in entry) || typeof entry.enabled !== "boolean"
-        || ids.has(entry.id)) throw new Error("云端 Cursor 密钥列表格式无效。");
-      if (this.getRow(entry.id)?.oauth_expires_at != null) throw new Error("云端 Cursor 密钥与本地 OAuth 账号冲突。");
+        || ids.has(entry.id)) throw new Error("云端 Grok 密钥列表格式无效。");
+      if (this.getRow(entry.id)?.oauth_expires_at != null) throw new Error("云端 Grok 密钥与本地 OAuth 账号冲突。");
       ids.add(entry.id);
       return { id: entry.id, name: entry.name.trim(), apiKey: entry.apiKey.trim(), enabled: entry.enabled };
     });
@@ -382,7 +382,7 @@ export class CursorApiKeyStore {
 
   private get(id: string): CursorApiKeyView {
     const row = this.getRow(id);
-    if (!row) throw new Error("找不到 Cursor API Key。");
+    if (!row) throw new Error("找不到 Grok API Key。");
     return this.toView(row);
   }
 
@@ -420,10 +420,10 @@ function parseImportLine(line: string, index: number): { name: string; apiKey: s
   if (separator !== undefined) {
     const name = line.slice(0, separator).trim();
     const apiKey = line.slice(separator + 1).trim();
-    if (!apiKey) throw new Error(`第 ${index} 行缺少 Cursor API Key。`);
-    return { name: name || `Cursor API Key ${index}`, apiKey };
+    if (!apiKey) throw new Error(`第 ${index} 行缺少 Grok API Key。`);
+    return { name: name || `Grok API Key ${index}`, apiKey };
   }
-  return { name: `Cursor API Key ${index}`, apiKey: line };
+  return { name: `Grok API Key ${index}`, apiKey: line };
 }
 
 function previewSecret(secret: string): string {

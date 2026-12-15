@@ -12,9 +12,7 @@ import '../../core/widgets/eco_grouped_list.dart';
 import '../../l10n/generated/app_localizations.dart';
 import 'antigravity_quota_provider.dart';
 
-String _formatQuotaPercent(num value) => (value * 10).round() % 10 == 0
-    ? value.toStringAsFixed(0)
-    : value.toStringAsFixed(1);
+String _formatQuotaPercent(num value) => value.round().toString();
 
 String _antigravityWindowShortLabel(AntigravityQuotaWindow window) {
   if (window.window == '5h') return '5h';

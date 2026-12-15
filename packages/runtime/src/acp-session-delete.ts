@@ -1,4 +1,4 @@
-import { lstat, rm } from "node:fs/promises";
+import { lstat, readdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { AcpClient } from "./acp-client.js";
@@ -57,11 +57,51 @@ export function resolveCursorAcpSessionDir(sessionId: string, env: NodeJS.Proces
   return dir;
 }
 
+export function resolveGrokSessionsDir(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const grokHome = env.GROK_HOME?.trim();
+  if (grokHome) return path.join(grokHome, "sessions");
+  const home = env.USERPROFILE?.trim() || env.HOME?.trim();
+  return home ? path.join(home, ".grok", "sessions") : undefined;
+}
+
+async function removeGrokSessionDirs(sessionId: string, env: NodeJS.ProcessEnv): Promise<void> {
+  const sessionsRoot = resolveGrokSessionsDir(env);
+  if (!sessionsRoot) return;
+  let cwdGroups: import("node:fs").Dirent[];
+  try {
+    cwdGroups = await readdir(sessionsRoot, { withFileTypes: true });
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return;
+    return;
+  }
+  for (const group of cwdGroups) {
+    if (!group.isDirectory() || group.isSymbolicLink()) continue;
+    const candidate = path.join(sessionsRoot, String(group.name), sessionId);
+    if (path.basename(candidate) !== sessionId) continue;
+    let st;
+    try {
+      st = await lstat(candidate);
+    } catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "ENOENT") continue;
+      throw error;
+    }
+    if (st.isSymbolicLink()) {
+      throw new Error(ACP_SESSION_DIR_SYMLINK);
+    }
+    if (!st.isDirectory()) {
+      throw new Error(ACP_SESSION_PATH_NOT_DIR);
+    }
+    await rm(candidate, { recursive: true, force: true });
+  }
+}
+
 export async function removeCursorAcpSessionDir(
   sessionId: string,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<void> {
   const dir = resolveCursorAcpSessionDir(sessionId, env);
+  const id = sessionId.trim();
+  await removeGrokSessionDirs(id, env);
   let st;
   try {
     st = await lstat(dir);
@@ -81,7 +121,7 @@ export async function removeCursorAcpSessionDir(
 }
 
 export const ACP_SESSION_DELETE_FAILED_PREFIX = "ACP session/delete 失败：";
-export const ACP_SESSION_DELETE_FALLBACK_LOG = "Cursor ACP 未声明 session/delete，改删本地会话目录。";
+export const ACP_SESSION_DELETE_FALLBACK_LOG = "Grok ACP 未声明 session/delete，改删本地会话目录。";
 
 export function isAcpSessionDeleteMethodNotFound(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);

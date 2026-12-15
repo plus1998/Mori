@@ -51,10 +51,25 @@ function whichAsync(name: string, env: NodeJS.ProcessEnv): Promise<string | unde
   });
 }
 
+/**
+ * Normalizes verbose unified Grok CLI version lines such as
+ * `grok 2.0.21 (87734434fd21, public 1.0.112) [unified]` to `grok 2.0.21`
+ * while preserving other version strings (e.g. legacy `agent` CLI versions).
+ */
+export function formatCursorCliVersion(raw: string | undefined): string | undefined {
+  const trimmed = raw?.trim();
+  if (!trimmed) return undefined;
+  const grokMatch = /^(grok\s+v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(?:\s+\(.*)?$/iu.exec(trimmed);
+  if (grokMatch?.[1]) {
+    return grokMatch[1].replace(/\s+/gu, " ");
+  }
+  return trimmed;
+}
+
 export function getCursorVersion(): string | undefined {
   try {
     const executable = resolveCursorAgentExecutable();
-    return readCliVersionOutput(executable);
+    return formatCursorCliVersion(readCliVersionOutput(executable));
   } catch {
     return undefined;
   }
@@ -63,11 +78,11 @@ export function getCursorVersion(): string | undefined {
 export async function getCursorVersionAsync(): Promise<string | undefined> {
   try {
     let executable = resolveCursorAgentExecutable(undefined, { which: () => undefined });
-    if (executable === "agent") {
-      executable = (await whichAsync("agent", process.env)) ?? "agent";
+    if (executable === "grok" || executable === "agent") {
+      executable = (await whichAsync("grok", process.env)) ?? (await whichAsync("agent", process.env)) ?? executable;
     }
     const result = await readCliVersionOutputAsync(executable);
-    return result.ok ? result.version : undefined;
+    return result.ok ? formatCursorCliVersion(result.version) : undefined;
   } catch {
     return undefined;
   }

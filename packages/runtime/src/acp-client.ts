@@ -67,6 +67,14 @@ export function agentSupportsSessionFork(initializeResult: {
   return isRecord(caps) && isRecord(caps.fork);
 }
 
+/** True when `initialize` advertised standard ACP `sessionCapabilities.close`. */
+export function agentSupportsSessionClose(initializeResult: {
+  agentCapabilities?: { sessionCapabilities?: unknown };
+}): boolean {
+  const caps = initializeResult.agentCapabilities?.sessionCapabilities;
+  return isRecord(caps) && isRecord(caps.close);
+}
+
 /**
  * Antigravity CLI 1.5.28+ honors `_meta.jetbrains.air.fork.messageId` in `session/fork`.
  * Older CLIs (1.5.23–1.5.27) ignore `_meta` and silently fork the entire session tail,
@@ -104,6 +112,21 @@ export function buildAntigravityPerTurnForkMeta(messageId: string): Record<strin
       },
     },
   };
+}
+
+/** True when `initialize` advertised Antigravity CLI >= 1.5.31, which handles `/usage` in `agy acp`. */
+export function agentSupportsAntigravityAcpUsage(initializeResult: {
+  agentInfo?: unknown;
+  [key: string]: unknown;
+}): boolean {
+  const agentInfo = isRecord(initializeResult.agentInfo) ? initializeResult.agentInfo : undefined;
+  const raw = typeof agentInfo?.version === "string" ? agentInfo.version.trim() : "";
+  const match = /^v?(\d+)\.(\d+)\.(\d+)/.exec(raw);
+  if (!match) return false;
+  const [major, minor, patch] = [Number(match[1]), Number(match[2]), Number(match[3])];
+  if (major !== 1) return major > 1;
+  if (minor !== 5) return minor > 5;
+  return patch >= 31;
 }
 
 /** True when `initialize` advertised Antigravity `_meta.antigravity.autoReview`. */
@@ -288,14 +311,14 @@ export class AcpClient {
     return this.peer.request(ACP_PROTOCOL.methods.sessionSetConfigOption, input);
   }
 
-  async prompt(input: { sessionId: string; prompt: unknown }): Promise<unknown> {
+  async prompt(input: { sessionId: string; prompt: unknown; timeoutMs?: number }): Promise<unknown> {
     return this.peer.request(
       ACP_PROTOCOL.methods.sessionPrompt,
       {
         sessionId: input.sessionId,
         prompt: input.prompt,
       },
-      { idleTimeoutMs: ACP_IDLE_TIMEOUT_MS },
+      input.timeoutMs !== undefined ? input.timeoutMs : { idleTimeoutMs: ACP_IDLE_TIMEOUT_MS },
     );
   }
 
@@ -305,6 +328,15 @@ export class AcpClient {
    */
   async cancel(input: { sessionId: string }): Promise<void> {
     this.peer.notify(ACP_PROTOCOL.notifications.sessionCancel, {
+      sessionId: input.sessionId,
+    });
+  }
+
+  async closeSession(input: { sessionId: string }): Promise<void> {
+    if (!agentSupportsSessionClose(this.initializeResult ?? {})) {
+      return;
+    }
+    await this.peer.request(ACP_PROTOCOL.methods.sessionClose, {
       sessionId: input.sessionId,
     });
   }

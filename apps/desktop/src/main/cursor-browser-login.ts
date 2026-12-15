@@ -38,6 +38,9 @@ export async function runCursorBrowserLogin(
       USERPROFILE: dir,
       APPDATA: dir,
       XDG_CONFIG_HOME: dir,
+      GROK_HOME: path.join(dir, ".grok"),
+      GROK_SHARED_DAEMON: "0",
+      XAI_API_KEY: undefined,
       CURSOR_API_KEY: undefined,
       CURSOR_AUTH_TOKEN: undefined,
       GROK_BUILD_API_KEY: undefined,
@@ -46,7 +49,7 @@ export async function runCursorBrowserLogin(
     };
     await new Promise<void>((resolve, reject) => {
       if (signal.aborted) {
-        reject(new Error("Cursor 登录已取消。"));
+        reject(new Error("Grok 登录已取消。"));
         return;
       }
       const { child } = spawnManagedProcess({
@@ -62,8 +65,8 @@ export async function runCursorBrowserLogin(
         failure = new Error(message);
         killChildProcessTree(child);
       };
-      const timeout = setTimeout(() => cancel("Cursor 登录超时，请重试。"), 10 * 60_000);
-      const abort = () => cancel("Cursor 登录已取消。");
+      const timeout = setTimeout(() => cancel("Grok 登录超时，请重试。"), 10 * 60_000);
+      const abort = () => cancel("Grok 登录已取消。");
       signal.addEventListener("abort", abort, { once: true });
       let opened = false;
       const listen = (stream: NodeJS.ReadableStream) => {
@@ -71,41 +74,88 @@ export async function runCursorBrowserLogin(
         stream.on("data", (chunk: Buffer) => {
           if (opened || failure) return;
           output = (output + chunk.toString()).slice(-16_384);
-          const link = output.match(/https:\/\/cursor\.com\/loginDeepControl\?[^\s\x1b]+(?=[\s\x1b])/u)?.[0];
+          const link =
+            output.match(/https:\/\/(?:cursor\.com\/loginDeepControl|auth\.x\.ai\/|accounts\.spacexsi\.com\/|grok\.com\/)[^\s\x1b]+(?=[\s\x1b])/u)?.[0];
           if (!link) return;
           opened = true;
-          void Promise.resolve().then(() => onUrl(link)).catch(() => {
-            cancel("无法打开 Cursor 授权页面。");
+          void Promise.resolve().then(() => onUrl(link)).catch((error) => {
+            const detail = error instanceof Error && error.message ? error.message : String(error ?? "");
+            cancel(detail ? `无法打开 Grok 授权页面：${detail}` : "无法打开 Grok 授权页面。");
           });
         });
       };
       if (child.stdout) listen(child.stdout);
       if (child.stderr) listen(child.stderr);
-      child.once("error", () => { failure ??= new Error("无法启动 Cursor CLI 登录。"); });
+      child.once("error", () => { failure ??= new Error("无法启动 Grok CLI 登录。"); });
       child.once("close", (code) => {
         clearTimeout(timeout);
         signal.removeEventListener("abort", abort);
         if (failure) reject(failure);
-        else if (code !== 0 || !opened) reject(new Error("Cursor CLI 未完成浏览器授权，请重试。"));
+        else if (code !== 0 || !opened) reject(new Error("Grok CLI 未完成浏览器授权，请重试。"));
         else resolve();
       });
     });
 
     signal.throwIfAborted();
-    const configDir = process.platform === "darwin" ? ".cursor" : process.platform === "win32" ? "Cursor" : "cursor";
-    const raw = await fs.readFile(path.join(dir, configDir, "auth.json"), "utf8");
-    const credentials = readJsonObject(raw, "Cursor CLI 保存的登录凭证格式无效。");
-    const token = credentials?.accessToken;
-    if (typeof token !== "string" || !token) throw new Error("Cursor CLI 未保存访问令牌。");
-    const expiresAt = cursorTokenExpiry(token);
-    if (expiresAt <= Date.now()) throw new Error("Cursor CLI 返回了已过期的访问令牌。");
-    const refreshToken = credentials.refreshToken;
+    const legacyConfigDir = process.platform === "darwin" ? ".cursor" : process.platform === "win32" ? "Cursor" : "cursor";
+    const raw = await readFirstExistingFile([
+      path.join(dir, ".grok", "auth.json"),
+      path.join(dir, legacyConfigDir, "auth.json"),
+    ]);
+    const credentials = readJsonObject(raw, "Grok CLI 保存的登录凭证格式无效。");
+    const token =
+      typeof credentials.accessToken === "string" && credentials.accessToken
+        ? credentials.accessToken
+        : typeof credentials.access_token === "string" && credentials.access_token
+          ? credentials.access_token
+          : undefined;
+    if (!token) throw new Error("Grok CLI 未保存访问令牌。");
+    const expiresAt = resolveLoginTokenExpiry(token, credentials);
+    if (expiresAt <= Date.now()) throw new Error("Grok CLI 返回了已过期的访问令牌。");
+    const refreshToken =
+      typeof credentials.refreshToken === "string" && credentials.refreshToken
+        ? credentials.refreshToken
+        : typeof credentials.refresh_token === "string" && credentials.refresh_token
+          ? credentials.refresh_token
+          : undefined;
     return {
-      tokens: { accessToken: token, ...(typeof refreshToken === "string" && refreshToken ? { refreshToken } : {}) },
+      tokens: { accessToken: token, ...(refreshToken ? { refreshToken } : {}) },
       expiresAt,
     };
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
+  }
+}
+
+async function readFirstExistingFile(paths: readonly string[]): Promise<string> {
+  let lastError: unknown;
+  for (const filePath of paths) {
+    try {
+      return await fs.readFile(filePath, "utf8");
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error("Grok CLI 未写入登录凭证文件。");
+}
+
+function resolveLoginTokenExpiry(token: string, credentials: Record<string, unknown>): number {
+  try {
+    return cursorTokenExpiry(token);
+  } catch (jwtError) {
+    const rawExpiresAt = credentials.expiresAt ?? credentials.expires_at;
+    if (typeof rawExpiresAt === "number" && Number.isFinite(rawExpiresAt) && rawExpiresAt > 0) {
+      return rawExpiresAt < 1e12 ? rawExpiresAt * 1000 : rawExpiresAt;
+    }
+    if (typeof rawExpiresAt === "string") {
+      const parsed = Date.parse(rawExpiresAt);
+      if (Number.isFinite(parsed) && parsed > 0) return parsed;
+    }
+    const rawExpiresIn = credentials.expiresIn ?? credentials.expires_in;
+    if (typeof rawExpiresIn === "number" && Number.isFinite(rawExpiresIn) && rawExpiresIn > 0) {
+      return Date.now() + rawExpiresIn * 1000;
+    }
+    throw jwtError;
   }
 }
 

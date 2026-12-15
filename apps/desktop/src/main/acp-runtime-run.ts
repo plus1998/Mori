@@ -152,6 +152,8 @@ export interface AcpRuntimeOrchestrationDeps {
   threadHasPriorAgentOutput: (threadId: string) => boolean;
   /** Called once Antigravity's in-flight `session/prompt` opens mid-turn steering. */
   onMidTurnReady?: (threadId: string) => void;
+  /** Called once an Antigravity turn finishes after emitting billed `usage.recorded` and releasing its ACP connection. */
+  onAntigravityUsageTurnFinished?: (input: { accountId: string; loginGeneration?: string }) => void;
 }
 
 function createDefaultAcpDriver(): AcpAgentDriver {
@@ -453,6 +455,9 @@ export async function startAcpThreadRunWithDriver(
         signal: controller.signal,
         acpAgentId,
         ...(accountId ? { accountId } : {}),
+        ...(acpAgentId === "antigravity" && input.thread.runtimeConfig?.antigravityLoginGeneration
+          ? { loginGeneration: input.thread.runtimeConfig.antigravityLoginGeneration }
+          : {}),
         sessionMode: mode,
         userPromptForPlan: input.prompt,
         resolvePlanContinuePrompt: () => deps.resolveAcpPlanContinuePrompt?.({ threadId: input.thread.id }),
@@ -480,20 +485,32 @@ export async function startAcpThreadRunWithDriver(
         ...(onRequestPermission ? { onRequestPermission } : {}),
         ...(deps.onMidTurnReady ? { onMidTurnReady: () => deps.onMidTurnReady?.(input.thread.id) } : {}),
       } as Parameters<AcpAgentDriver["run"]>[0]);
+      let observedAntigravityUsage = false;
       const trackedEvents = (async function* () {
         for await (const event of rawEvents) {
           if (ACP_TURN_PROGRESS_EVENT_TYPES.has(event.type)) {
             observedTurnProgress = true;
           }
+          if (acpAgentId === "antigravity" && event.type === "usage.recorded") {
+            observedAntigravityUsage = true;
+          }
           yield event;
         }
       })();
-      return deps.consumeEvents({
+      const attemptResult = await deps.consumeEvents({
         events: trackedEvents,
         threadId: input.thread.id,
         worktreePath: cwd,
         signal: controller.signal,
       });
+      if (observedAntigravityUsage && accountId) {
+        const loginGeneration = input.thread.runtimeConfig?.antigravityLoginGeneration;
+        deps.onAntigravityUsageTurnFinished?.({
+          accountId,
+          ...(loginGeneration ? { loginGeneration } : {}),
+        });
+      }
+      return attemptResult;
     };
 
     let result: RequestAttemptResult;
@@ -710,6 +727,22 @@ export function stopAcpRuntimeProcess(pid: number): void {
 /** Dispose idle ACP processes bound to an account and mark busy ones to retire once idle. */
 export function invalidateAcpAccountProcesses(acpAgentId: AcpAgentId, accountId: string): number {
   return activeDriver.invalidateAccount(acpAgentId, accountId);
+}
+
+/**
+ * Query Antigravity `/usage` on an already-warm idle ACP >= 1.5.31 session for the given
+ * account + login generation. Returns `undefined` when no eligible idle connection exists.
+ */
+export function queryAntigravityUsageViaActiveAcp(
+  accountId: string,
+  loginGeneration?: string,
+  timeoutMs?: number,
+): Promise<string | undefined> {
+  return activeDriver.queryAntigravityUsage({
+    accountId,
+    ...(loginGeneration ? { loginGeneration } : {}),
+    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+  });
 }
 
 /** Reap ACP connections that have been idle longer than the configured idle timeout. */

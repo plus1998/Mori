@@ -515,7 +515,6 @@ export function AntigravityAccountsPanel({
                       fetchedAt={quota?.fetchedAt}
                       loading={quotaState.loading}
                       error={quotaState.loading === false ? quotaState.error : undefined}
-                      maximumFractionDigits={2}
                       showUnknownReset
                       showIdle={false}
                     />

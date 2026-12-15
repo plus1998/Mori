@@ -39,6 +39,14 @@ describe("resolveCursorAgentExecutable", () => {
     ).toBe("/explicit/agent");
   });
 
+  test("uses GROK_EXECUTABLE over CURSOR_AGENT_EXECUTABLE when set", () => {
+    expect(
+      resolveCursorAgentExecutable(undefined, {
+        env: { GROK_EXECUTABLE: "/from/env/grok", CURSOR_AGENT_EXECUTABLE: "/from/env/agent" },
+      }),
+    ).toBe("/from/env/grok");
+  });
+
   test("uses CURSOR_AGENT_EXECUTABLE when set", () => {
     expect(
       resolveCursorAgentExecutable(undefined, {
@@ -47,10 +55,26 @@ describe("resolveCursorAgentExecutable", () => {
     ).toBe("/from/env/agent");
   });
 
-  test("resolves ~/.local/bin/agent then ~/.cursor/bin/agent before bare agent", () => {
+  test("resolves ~/.grok/bin/grok then ~/.local/bin/grok then legacy agent before bare grok", () => {
     mkdirSync(TEST_TMP, { recursive: true });
     tempRoot = mkdtempSync(path.join(TEST_TMP, "home-"));
     const env = { HOME: tempRoot } as NodeJS.ProcessEnv;
+
+    const grokBin = path.join(tempRoot, ".grok", "bin", "grok");
+    expect(
+      resolveCursorAgentExecutable(undefined, {
+        env,
+        existsSync: (p) => p === grokBin,
+      }),
+    ).toBe(grokBin);
+
+    const localGrok = path.join(tempRoot, ".local", "bin", "grok");
+    expect(
+      resolveCursorAgentExecutable(undefined, {
+        env,
+        existsSync: (p) => p === localGrok,
+      }),
+    ).toBe(localGrok);
 
     const localAgent = path.join(tempRoot, ".local", "bin", "agent");
     mkdirSync(path.dirname(localAgent), { recursive: true });
@@ -72,7 +96,7 @@ describe("resolveCursorAgentExecutable", () => {
         existsSync: () => false,
         which: () => undefined,
       }),
-    ).toBe("agent");
+    ).toBe("grok");
   });
 
   test("falls back to PATH lookup (where/which) before bare agent", () => {

@@ -368,7 +368,7 @@ const agentNames = {
   codex: "Codex",
   pi: "Pi",
   claude: "Claude Code",
-  cursor: "Cursor",
+  cursor: "Grok",
   antigravity: "Antigravity",
 };
 const steeringHint = {

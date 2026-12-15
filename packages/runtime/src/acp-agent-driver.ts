@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createInterface, type Interface as ReadlineInterface } from "node:readline";
 import { type AgentEvent, createAgentEvent } from "../../shared/src";
-import { AcpClient } from "./acp-client.js";
+import { AcpClient, agentSupportsAntigravityAcpUsage } from "./acp-client.js";
 import {
   cursorAcpSpawnError,
   getCursorAcpDiagnostics,
@@ -79,6 +79,8 @@ export type AcpAgentRunInput = {
   acpAgentId: AcpAgentId;
   /** Bound account ID for Antigravity or Cursor, used for process display and invalidation. */
   accountId?: string;
+  /** Bound Antigravity login generation, used to guard fast ACP probes against stale sign-ins. */
+  loginGeneration?: string;
   resumeSessionId?: string;
   prepareAntigravity?: () => Promise<AcpProcessLaunch>;
   model?: string;
@@ -189,6 +191,7 @@ type AcpConnection = {
   acpAgentId: AcpAgentId;
   executable: string;
   accountId?: string;
+  loginGeneration?: string;
   proxyEndpoint?: string;
   child: ChildProcess;
   peer: AcpJsonRpcPeer;
@@ -209,6 +212,9 @@ type AcpConnection = {
   retireWhenIdle: boolean;
   lastActivityAt: number;
   turn: AcpLiveTurn | null;
+  /** Short-lived internal read-only probe (e.g. AGY `/usage`) serialized ahead of user turns. */
+  internalProbe?: Promise<void>;
+  internalProbeCapture?: { sessionId: string; chunks: string[] };
   disposing: boolean;
 };
 
@@ -537,6 +543,18 @@ export class AcpAgentDriver {
       });
 
       connection = await this.ensureConnection(input, executable);
+      if (connection.internalProbe) {
+        await connection.internalProbe;
+        input.signal?.throwIfAborted();
+        if (
+          connection.disposing ||
+          connection.retireWhenIdle ||
+          !childIsAlive(connection.child) ||
+          this.connections.get(input.threadId) !== connection
+        ) {
+          connection = await this.ensureConnection(input, executable);
+        }
+      }
       if (connection.busy) {
         throw new Error("ACP connection already has an in-flight prompt for this thread");
       }
@@ -954,6 +972,83 @@ export class AcpAgentDriver {
   }
 
   /**
+   * Run a fast, zero-history-pollution `/usage` query on an existing idle Antigravity
+   * ACP >= 1.5.31 session bound to the same account (and login generation, when provided).
+   * Returns `undefined` when no eligible warm idle connection exists so callers can fall back.
+   */
+  async queryAntigravityUsage(input: {
+    accountId: string;
+    loginGeneration?: string;
+    timeoutMs?: number;
+  }): Promise<string | undefined> {
+    const accountId = input.accountId.trim();
+    if (!accountId) return undefined;
+    const expectedGeneration = input.loginGeneration?.trim() || undefined;
+
+    let candidate: AcpConnection | undefined;
+    for (const connection of this.connections.values()) {
+      if (
+        connection.disposing ||
+        connection.retireWhenIdle ||
+        connection.acpAgentId !== "antigravity" ||
+        connection.accountId !== accountId ||
+        (expectedGeneration !== undefined && connection.loginGeneration !== expectedGeneration) ||
+        connectionIsBusy(connection) ||
+        connection.turn !== null ||
+        connection.internalProbe !== undefined ||
+        !connection.sessionId ||
+        !childIsAlive(connection.child) ||
+        !connection.initializeResult ||
+        !agentSupportsAntigravityAcpUsage(connection.initializeResult)
+      ) {
+        continue;
+      }
+      if (!candidate || connection.lastActivityAt > candidate.lastActivityAt) {
+        candidate = connection;
+      }
+    }
+    if (!candidate || !candidate.sessionId) return undefined;
+
+    const sessionId = candidate.sessionId;
+    const timeoutMs = input.timeoutMs ?? 10_000;
+    const capture = { sessionId, chunks: [] as string[] };
+    let resolveProbe!: () => void;
+    const probeDone = new Promise<void>((resolve) => {
+      resolveProbe = resolve;
+    });
+    candidate.busy = true;
+    candidate.internalProbe = probeDone;
+    candidate.internalProbeCapture = capture;
+    candidate.lastActivityAt = Date.now();
+    let timedOut = false;
+    try {
+      await candidate.client.prompt({
+        sessionId,
+        prompt: [{ type: "text", text: "/usage" }],
+        timeoutMs,
+      });
+      const text = capture.chunks.join("").trim();
+      return text || undefined;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (/timed out/i.test(message)) {
+        timedOut = true;
+        void candidate.client.cancel({ sessionId }).catch(() => {});
+      }
+      throw error;
+    } finally {
+      delete candidate.internalProbeCapture;
+      delete candidate.internalProbe;
+      candidate.busy = false;
+      candidate.lastActivityAt = Date.now();
+      if (candidate.retireWhenIdle || timedOut) {
+        this.dispose(candidate.threadId);
+      }
+      resolveProbe();
+    }
+  }
+
+  /**
    * Dispose idle processes bound to an account (e.g. after proxy config changes).
    * Busy processes finish their active turn and are disposed immediately afterward.
    */
@@ -1344,6 +1439,7 @@ export class AcpAgentDriver {
     const processKey = `${input.acpAgentId}:${executable}`;
     const mcpFingerprint = fingerprintMcp(input.mcpServers);
     const elicitationEnabled = input.acpAgentId === "antigravity" && input.onElicitation !== undefined;
+    const loginGeneration = input.loginGeneration?.trim() || undefined;
     const existing = this.connections.get(input.threadId);
     if (
       existing &&
@@ -1354,7 +1450,8 @@ export class AcpAgentDriver {
       existing.processKey === processKey &&
       existing.envFingerprint === envFingerprint &&
       existing.mcpFingerprint === mcpFingerprint &&
-      existing.elicitationEnabled === elicitationEnabled
+      existing.elicitationEnabled === elicitationEnabled &&
+      (loginGeneration === undefined || existing.loginGeneration === loginGeneration)
     ) {
       if (input.accountId?.trim()) {
         existing.accountId = input.accountId.trim();
@@ -1583,6 +1680,23 @@ export class AcpAgentDriver {
       if (connection) {
         connection.lastActivityAt = Date.now();
       }
+      const probe = connection?.internalProbeCapture;
+      if (probe && params && typeof params === "object") {
+        const { sessionId, update } = params as {
+          sessionId?: unknown;
+          update?: { sessionUpdate?: unknown; content?: { type?: unknown; text?: unknown } };
+        };
+        if (sessionId === probe.sessionId) {
+          if (
+            update?.sessionUpdate === "agent_message_chunk" &&
+            update.content?.type === "text" &&
+            typeof update.content.text === "string"
+          ) {
+            probe.chunks.push(update.content.text);
+          }
+          return;
+        }
+      }
       if (connection && input.acpAgentId === "antigravity" && params && typeof params === "object") {
         const { sessionId, update } = params as { sessionId?: unknown; update?: { sessionUpdate?: unknown } };
         if (sessionId === connection.sessionId && update?.sessionUpdate === "config_option_update") {
@@ -1632,6 +1746,7 @@ export class AcpAgentDriver {
       acpAgentId: input.acpAgentId,
       executable: launch ? launch.executable : executable,
       ...(accountId ? { accountId } : {}),
+      ...(loginGeneration ? { loginGeneration } : {}),
       ...(proxyEndpoint ? { proxyEndpoint } : {}),
       child,
       peer,

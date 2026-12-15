@@ -2787,6 +2787,118 @@ describe("AcpAgentDriver", () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  test("queryAntigravityUsage: reuses idle AGY >= 1.5.31 session, serializes ahead of run(), and skips older/mismatched sessions", async () => {
+    const fs = await import("node:fs");
+    const os = await import("node:os");
+    const path = await import("node:path");
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-agy-usage-"));
+    const fake = createFakeAcpChild();
+    const { AcpAgentDriver } = await import("../src/acp-agent-driver.js");
+    const driver = new AcpAgentDriver({ spawnFn: () => fake.child });
+    const prepareAntigravity = async () => ({
+      executable: "agy",
+      args: ["acp"],
+      env: {},
+      verifyStorage: async () => {},
+    });
+
+    try {
+      // Warm up a session bound to agy_acct_1 / gen-1 on agy 1.5.31.
+      const warmupRun = Array.fromAsync(
+        driver.run({
+          threadId: "thr_agy_usage",
+          prompt: "hi",
+          workspacePath: tmpDir,
+          acpAgentId: "antigravity",
+          accountId: "agy_acct_1",
+          loginGeneration: "gen-1",
+          prepareAntigravity,
+        }),
+      );
+      await waitFor(() => fake.parseWritten().some((m) => m.method === "initialize"));
+      const initReq = fake.parseWritten().find((m) => m.method === "initialize")!;
+      fake.emitLine({
+        jsonrpc: "2.0",
+        id: initReq.id,
+        result: { ...INIT_RESULT, agentInfo: { name: "Antigravity ACP Server", version: "1.5.31" } },
+      });
+      await waitFor(() => fake.parseWritten().some((m) => m.method === "session/new"));
+      const newReq = fake.parseWritten().find((m) => m.method === "session/new")!;
+      fake.emitLine({ jsonrpc: "2.0", id: newReq.id, result: { sessionId: "agy-usage-sess" } });
+      await waitFor(() => fake.parseWritten().some((m) => m.method === "session/prompt"));
+      const firstPrompt = fake.parseWritten().find((m) => m.method === "session/prompt")!;
+      fake.emitLine({ jsonrpc: "2.0", id: firstPrompt.id, result: { stopReason: "end_turn" } });
+      await warmupRun;
+
+      // Mismatched account or loginGeneration returns undefined without sending RPC.
+      expect(await driver.queryAntigravityUsage({ accountId: "agy_other", loginGeneration: "gen-1" })).toBeUndefined();
+      expect(await driver.queryAntigravityUsage({ accountId: "agy_acct_1", loginGeneration: "gen-2" })).toBeUndefined();
+
+      // Start a /usage probe and immediately queue a user turn on the same thread to verify serialization.
+      const usagePromise = driver.queryAntigravityUsage({ accountId: "agy_acct_1", loginGeneration: "gen-1" });
+      await waitFor(() => fake.parseWritten().filter((m) => m.method === "session/prompt").length === 2);
+      const usageReq = fake.parseWritten().filter((m) => m.method === "session/prompt")[1]!;
+      expect(usageReq.params).toEqual({
+        sessionId: "agy-usage-sess",
+        prompt: [{ type: "text", text: "/usage" }],
+      });
+
+      const nextUserRun = Array.fromAsync(
+        driver.run({
+          threadId: "thr_agy_usage",
+          prompt: "real follow up",
+          workspacePath: tmpDir,
+          acpAgentId: "antigravity",
+          accountId: "agy_acct_1",
+          loginGeneration: "gen-1",
+          prepareAntigravity,
+        }),
+      );
+      // User prompt must wait while /usage is in flight.
+      await new Promise((r) => setTimeout(r, 25));
+      expect(fake.parseWritten().filter((m) => m.method === "session/prompt")).toHaveLength(2);
+
+      // Emit /usage chunks and finish /usage; they must be captured by usagePromise and NOT leak into nextUserRun.
+      fake.emitLine({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId: "agy-usage-sess",
+          update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "### Quota\n- **Gemini Models**\n  - Weekly Limit Remaining: 88%" } },
+        },
+      });
+      fake.emitLine({ jsonrpc: "2.0", id: usageReq.id, result: { stopReason: "end_turn" } });
+      expect(await usagePromise).toContain("Weekly Limit Remaining: 88%");
+
+      // Now the queued user turn runs cleanly.
+      await waitFor(() => fake.parseWritten().filter((m) => m.method === "session/prompt").length === 3);
+      const userReq = fake.parseWritten().filter((m) => m.method === "session/prompt")[2]!;
+      expect(userReq.params).toEqual({
+        sessionId: "agy-usage-sess",
+        prompt: [{ type: "text", text: "real follow up" }],
+      });
+      fake.emitLine({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId: "agy-usage-sess",
+          update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "user reply" } },
+        },
+      });
+      fake.emitLine({ jsonrpc: "2.0", id: userReq.id, result: { stopReason: "end_turn" } });
+      const userEvents = await nextUserRun;
+      const deltas = userEvents
+        .filter((e) => e.type === "message.delta")
+        .map((e) => (e.payload as { text?: string }).text)
+        .join("");
+      expect(deltas).toBe("user reply");
+      expect(deltas).not.toContain("Weekly Limit Remaining");
+    } finally {
+      driver.disposeAll();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
 
 async function waitFor(predicate: () => boolean, timeoutMs = 2000): Promise<void> {

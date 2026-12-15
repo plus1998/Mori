@@ -2004,7 +2004,7 @@ const composerCoreKindOptions = [
   (value: 'claude', label: 'Claude Code', badge: null, icon: EcoIcons.agent),
   (value: 'codex', label: 'Codex', badge: null, icon: EcoIcons.terminalSquare),
   (value: 'pi', label: 'π', badge: null, icon: EcoIcons.pi),
-  (value: 'acp', label: 'Cursor', badge: 'ACP', icon: EcoIcons.agent),
+  (value: 'acp', label: 'Grok', badge: 'ACP', icon: EcoIcons.agent),
 ];
 
 Map<String, bool> _deriveComposerSkillsEnabled(
@@ -2763,7 +2763,7 @@ class _HarnessSelector extends StatelessWidget {
     (harness: (coreKind: 'pi', acpAgentId: null), label: 'π', asset: 'pi'),
     (
       harness: (coreKind: 'acp', acpAgentId: 'cursor'),
-      label: 'Cursor',
+      label: 'Grok',
       asset: 'cursor',
     ),
     (
@@ -2930,7 +2930,7 @@ class _ComposerAcpModelControlState
         : resolveAcpModelDisplayName(
             models,
             selectedModelId,
-            defaultName: isAntigravity ? 'Antigravity' : 'Cursor',
+            defaultName: isAntigravity ? 'Antigravity' : 'Grok',
           );
     final fullModelName = selectedModelId?.trim().isNotEmpty == true
         ? selectedModelId!.trim()

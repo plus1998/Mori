@@ -48,7 +48,7 @@ const coreOptions: Array<{ kind: CoreKind; label: string; iconSrc: string }> = [
   { kind: "codex", label: "Codex", iconSrc: "./agent-icons/codex.ico" },
   { kind: "claude", label: "Claude Code", iconSrc: "./agent-icons/claude-code.ico" },
   { kind: "pi", label: "π", iconSrc: "./agent-icons/pi.svg" },
-  { kind: "acp", label: "Cursor", iconSrc: "./agent-icons/cursor.ico" },
+  { kind: "acp", label: "Grok", iconSrc: "./agent-icons/grok.ico" },
 ];
 
 /** Built-in Eco cores only. ACP/Cursor lives in its own menu region. */
@@ -136,7 +136,7 @@ export function coreDisplayName(coreKind: CoreKind | undefined, acpAgentId?: Acp
   if (coreKind === "codex") return "Codex";
   if (coreKind === "claude") return "Claude Code";
   if (coreKind === "pi") return "π";
-  if (coreKind === "acp") return acpAgentId === "antigravity" ? "Antigravity" : "Cursor";
+  if (coreKind === "acp") return acpAgentId === "antigravity" ? "Antigravity" : "Grok";
   return i18n.t("sidebar.unknownCore");
 }
 
@@ -222,7 +222,7 @@ export function SidebarCoreSelector({
           type="button"
           className="sidebar-core-heading is-editable"
           aria-label={t("sidebar.currentCore", {
-            core: coreKind === "acp" ? `${antigravitySelected ? "Antigravity" : "Cursor"} ${t("sidebar.acpLabel")}` : coreDisplayName(coreKind),
+            core: coreKind === "acp" ? `${antigravitySelected ? "Antigravity" : "Grok"} ${t("sidebar.acpLabel")}` : coreDisplayName(coreKind),
           })}
           aria-haspopup="menu"
           aria-expanded={open}
@@ -337,9 +337,9 @@ export function SidebarCoreSelector({
               }}
             >
               <span className="sidebar-core-menu-label">
-                <img className="sidebar-core-icon" src="./agent-icons/cursor.ico" alt="" aria-hidden="true" />
+                <img className="sidebar-core-icon" src="./agent-icons/grok.ico" alt="" aria-hidden="true" />
                 <span className="sidebar-core-menu-name">
-                  <span>Cursor</span>
+                  <span>Grok</span>
                   <AcpCoreTag />
                 </span>
               </span>

@@ -173,22 +173,47 @@ export function resolveCursorAgentExecutable(
 ): string {
   const env = options.env ?? process.env;
   const exists = options.existsSync ?? defaultExistsSync;
-  const configured = explicit?.trim() || env.CURSOR_AGENT_EXECUTABLE?.trim();
+  const configured =
+    explicit?.trim() || env.GROK_EXECUTABLE?.trim() || env.CURSOR_AGENT_EXECUTABLE?.trim();
   if (configured) return configured;
   const home = env.HOME?.trim();
-  // Cursor Agent 官方安装位置（Windows: %LOCALAPPDATA%\cursor-agent\agent.cmd；
-  // POSIX: ~/.local/bin/agent、~/.cursor/bin/agent）。
+  const userProfile = env.USERPROFILE?.trim();
+  const grokHome = env.GROK_HOME?.trim();
+  const isWin = process.platform === "win32" || Boolean(env.LOCALAPPDATA && !home);
+  // Grok Build 官方统一安装位置：
+  // POSIX: $GROK_HOME/bin/grok、~/.grok/bin/grok、~/.local/bin/grok（以及兼容路径 agent）
+  // Windows: %GROK_HOME%\bin\grok.exe、%USERPROFILE%\.grok\bin\grok.exe、%USERPROFILE%\.grok\bin\agent.exe
+  // 兼容旧 Cursor CLI 路径: %LOCALAPPDATA%\cursor-agent\agent.cmd、~/.local/bin/agent、~/.cursor/bin/agent
   const candidates = [
-    env.LOCALAPPDATA ? path.join(env.LOCALAPPDATA, "cursor-agent", "agent.cmd") : "",
-    home ? path.join(home, ".local", "bin", "agent") : "",
-    home ? path.join(home, ".cursor", "bin", "agent") : "",
+    ...(grokHome
+      ? isWin
+        ? [path.join(grokHome, "bin", "grok.exe"), path.join(grokHome, "bin", "agent.exe")]
+        : [path.join(grokHome, "bin", "grok"), path.join(grokHome, "bin", "agent")]
+      : []),
+    ...(userProfile
+      ? [
+          path.join(userProfile, ".grok", "bin", "grok.exe"),
+          path.join(userProfile, ".grok", "bin", "agent.exe"),
+        ]
+      : []),
+    ...(home
+      ? [
+          path.join(home, ".grok", "bin", "grok"),
+          path.join(home, ".local", "bin", "grok"),
+          path.join(home, ".grok", "bin", "agent"),
+          path.join(home, ".local", "bin", "agent"),
+          path.join(home, ".cursor", "bin", "agent"),
+        ]
+      : []),
+    ...(env.LOCALAPPDATA ? [path.join(env.LOCALAPPDATA, "cursor-agent", "agent.cmd")] : []),
   ];
   for (const candidate of candidates) {
     if (candidate && exists(candidate)) return candidate;
   }
-  const fromPath = (options.which ?? defaultWhich)("agent", env);
+  const which = options.which ?? defaultWhich;
+  const fromPath = which("grok", env) ?? which("agent", env);
   if (fromPath) return fromPath;
-  return "agent";
+  return "grok";
 }
 
 export type KillProcessTreeOptions = {

@@ -143,7 +143,7 @@ test.skipIf(!sqliteAvailable)("rotates OAuth accounts with API keys and preserve
     expect(store.credentialForThread("oauth-thread")).toEqual({
       kind: "oauth", accountId: "oauth", value: "encrypted-token", expiresAt: expiry,
     });
-    expect(store.credentialForThread("api-thread")).toEqual({ kind: "apiKey", value: "api-secret" });
+    expect(store.credentialForThread("api-thread")).toEqual({ kind: "apiKey", accountId: key.id, value: "api-secret" });
     expect(store.listWithSecrets().map((account) => account.id)).toEqual([key.id]);
     expect(JSON.stringify(store.list())).not.toContain("encrypted-token");
 
@@ -154,8 +154,8 @@ test.skipIf(!sqliteAvailable)("rotates OAuth accounts with API keys and preserve
     const expiredAt = Date.now() - 60_000;
     store.saveOAuth("oauth", "Browser login", "expired-token", expiredAt);
     const replacement = store.save({ name: "New API key", apiKey: "new-api-secret" });
-    expect(store.firstCredential()).toEqual({ kind: "apiKey", value: "new-api-secret" });
-    expect(store.credentialForThread("new-thread")).toEqual({ kind: "apiKey", value: "new-api-secret" });
+    expect(store.firstCredential()).toEqual({ kind: "apiKey", accountId: replacement.id, value: "new-api-secret" });
+    expect(store.credentialForThread("new-thread")).toEqual({ kind: "apiKey", accountId: replacement.id, value: "new-api-secret" });
     expect(store.credentialForThread("oauth-thread")).toEqual({
       kind: "oauth", accountId: "oauth", value: "expired-token", expiresAt: expiredAt,
     });
@@ -215,7 +215,7 @@ test.skipIf(!sqliteAvailable)("preserves each account's local proxy through upda
     expect(store.credentialForThread("key")).toMatchObject({ kind: "apiKey", proxy: { mode: "direct" } });
     const updated = store.save({ id: key.id, name: key.name, proxyMode: "system" });
     expect(updated.proxyMode).toBeUndefined();
-    expect(store.credentialForThread("key")).toEqual({ kind: "apiKey", value: "key" });
+    expect(store.credentialForThread("key")).toEqual({ kind: "apiKey", accountId: key.id, value: "key" });
   } finally {
     db.close();
   }

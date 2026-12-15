@@ -603,6 +603,7 @@ import {
   startAcpThreadRun,
   steerAntigravityAcpMidTurn,
   stopAcpRuntimeProcess,
+  queryAntigravityUsageViaActiveAcp,
   stopAllAcpRuntimes,
   toAcpThreadStartRunInput,
 } from "./acp-runtime-run";
@@ -1256,6 +1257,12 @@ import {
 import { CodexTerminalSessions } from "./codex-terminal";
 import { assertValidWorkspaceDirectory, isExternalTerminalId, launchMacExternalTerminal, listInstalledExternalTerminals } from "./external-terminal";
 import { loginCursorInBrowser, runCursorBrowserLogin } from "./cursor-browser-login";
+import {
+  buildGrokIsolatedAccountEnv,
+  prepareGrokAccountHome,
+  removeGrokAccountHome,
+  resolveGrokAccountHome,
+} from "./grok-account-isolation";
 import { CursorOAuthCredentials, renewCursorOAuthToken } from "./cursor-oauth-credentials";
 import { type AccountProxyRoute, CursorAccountProxy } from "./cursor-account-proxy";
 import { parseCursorUsageSummary, queryCursorAccountQuota } from "./cursor-account-quota";
@@ -1976,6 +1983,7 @@ const antigravityAccounts: AntigravityAccounts = new AntigravityAccounts(
     );
   },
   antigravitySecretCodec,
+  (accountId, loginGeneration) => queryAntigravityUsageViaActiveAcp(accountId, loginGeneration),
 );
 app.on("will-quit", () => antigravityAccounts.cancel());
 
@@ -5845,27 +5853,18 @@ const cursorOAuthCredentials = new CursorOAuthCredentials({
 async function cursorCredentialRoute(credential: CursorCredential | undefined): Promise<AccountProxyRoute | undefined> {
   if (!credential) return undefined;
   const route = await cursorProxyRoute(credential.proxy);
-  if (credential.kind === "apiKey") {
-    return {
-      ...route,
-      env: {
-        ...route.env,
-        CURSOR_API_KEY: credential.value,
-        CURSOR_AUTH_TOKEN: undefined,
-        GROK_BUILD_API_KEY: undefined,
-        AGENT_CLI_CREDENTIAL_STORE: "memory",
-      },
-    };
-  }
+  const paths = await prepareGrokAccountHome(app.getPath("userData"), credential.accountId);
+  const isolatedCredential =
+    credential.kind === "apiKey"
+      ? { kind: "apiKey" as const, value: credential.value }
+      : { kind: "oauth" as const, accessToken: await cursorOAuthCredentials.accessToken(credential.accountId) };
   return {
     ...route,
-    env: {
-      ...route.env,
-      CURSOR_API_KEY: undefined,
-      CURSOR_AUTH_TOKEN: await cursorOAuthCredentials.accessToken(credential.accountId),
-      GROK_BUILD_API_KEY: undefined,
-      AGENT_CLI_CREDENTIAL_STORE: "memory",
-    },
+    env: buildGrokIsolatedAccountEnv({
+      proxyEnv: route.env,
+      paths,
+      credential: isolatedCredential,
+    }),
   };
 }
 
@@ -6972,6 +6971,9 @@ async function registerIpcHandlers(): Promise<void> {
       cursorApiKeyStore.remove(payload);
       invalidateAcpAccountProcesses("cursor", payload);
       moriAssistantManager?.invalidateAgentAccount("cursor", payload);
+      await removeGrokAccountHome(app.getPath("userData"), payload).catch((error) => {
+        logEcoDiag("grok-account.home-cleanup.failed", { accountId: payload, error: errorMessage(error) });
+      });
     });
     return { ok: true as const };
   });
@@ -10838,6 +10840,23 @@ async function registerIpcHandlers(): Promise<void> {
     cursorExternalLogins.get(id)?.controller.abort();
     return accountBrowser.run(id, async () => {
       const proxyEnv = await resolveCursorOAuthProxy(id);
+      if (cloakManager.getAccountEngine("cursor", id) === "cloakbrowser") {
+        const cloakContext = await resolveCloakLaunchContext("cursor", id);
+        const controller = new AbortController();
+        let cloakBrowser: { close: () => Promise<void> } | undefined;
+        try {
+          const result = await runCursorBrowserLogin(proxyEnv, controller.signal, async (url) => {
+            cloakBrowser = await cloakRuntime.openAuthorizationSession(cloakContext, url, {
+              onClosed: () => controller.abort(),
+            });
+          });
+          return saveCursorOAuthLogin(id, result);
+        } finally {
+          await cloakBrowser?.close().catch((error) => {
+            logEcoDiag("grok-oauth.cloak-close.failed", { accountId: id, error: errorMessage(error) });
+          });
+        }
+      }
       const page = await accountBrowser.createPage(id, true);
       try {
         await prepareAccountLoginBrowser(page);
@@ -16021,6 +16040,9 @@ function acpRuntimeOrchestrationDeps(): import("./acp-runtime-run").AcpRuntimeOr
     resolveAntigravityProxy: id => antigravityAccounts.proxyRoute(id),
     prepareAntigravity: (id, proxyEnv, generation) =>
       antigravityAccounts.runtime(id, proxyEnv, generation, { processPerSession: true }),
+    onAntigravityUsageTurnFinished: ({ accountId, loginGeneration }) => {
+      void antigravityAccounts.refreshQuotaAfterUsage(accountId, loginGeneration).catch(() => {});
+    },
     resolveAcpCursorProxy: (threadId, accountId) =>
       cursorCredentialRoute(accountId ? cursorApiKeyStore.credentialForAccount(accountId) : cursorApiKeyStore.credentialForThread(threadId)),
     resolveAcpMcpResources: async ({ acpAgentId, threadId, workspacePath, prompt }) => {
@@ -21441,7 +21463,10 @@ async function cleanupThreadExternalState(
     const credential = cursorApiKeyStore.credentialForThread(threadId, false);
     for (const sessionId of cursorSessionIds) {
       if (credential?.kind === "oauth" && credential.expiresAt <= Date.now()) {
-        await removeCursorAcpSessionDir(sessionId);
+        await removeCursorAcpSessionDir(sessionId, {
+          ...process.env,
+          GROK_HOME: resolveGrokAccountHome(app.getPath("userData"), credential.accountId),
+        });
       } else {
         await deleteCursorAcpSession({
           sessionId,
