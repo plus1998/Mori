@@ -52,9 +52,10 @@ function inbound(
       : peer
         ? event.textContent.replace(/^\[同群同伴助理协作[^\n]*\]\n/, "")
         : event.textContent;
+  const isMergeForward = meta.messageType === "merge_forward";
   const attachments = event.attachments
     .filter((a) => !a.platformMessageId || a.platformMessageId === event.platformMessageId)
-    .filter((a) => !(text && a.kind === "unsupported"))
+    .filter((a) => !(text && (a.kind === "unsupported" || (isMergeForward && a.kind === "image"))))
     .map((a) =>
       a.kind === "image"
         ? "[图片]"

@@ -273,7 +273,7 @@ describe("feishu-im-adapter utilities", () => {
     });
   });
 
-  test("expands merge_forward messages chronologically with sender names, mentions, cards, nested forwards, and honest 234043 image notes", async () => {
+  test("expands merge_forward messages chronologically with sender names, mentions, cards, nested forwards, and outer-container image attachments", async () => {
     const adapter = new FeishuIMAdapter({
       channelId: "feishu:default",
       appId: "cli_test",
@@ -420,6 +420,14 @@ describe("feishu-im-adapter utilities", () => {
                 sender: { id: "ou_ops", sender_type: "user", sender_name: "运维" },
                 body: { content: JSON.stringify({ file_key: "audio_1" }) },
               },
+              {
+                message_id: "om_remote_img",
+                upper_message_id: "om_sub_nested_remote",
+                msg_type: "image",
+                create_time: "1734227960000",
+                sender: { id: "ou_ops", sender_type: "user", sender_name: "运维" },
+                body: { content: JSON.stringify({ image_key: "img_v3_nested_deep" }) },
+              },
             ],
           },
         };
@@ -467,15 +475,27 @@ describe("feishu-im-adapter utilities", () => {
     expect(detail.text).toContain("  [合并转发消息（共 1 条）]");
     expect(detail.text).toContain("客户A：导出页面一直转圈");
     expect(detail.text).toContain("运维：[语音]");
+    expect(detail.text).toContain("运维：[图片]");
 
-    // Must NOT emit kind:"image" attachments for merge_forward children (234043); emit 1 honest unsupported note
-    expect(detail.attachments).toHaveLength(1);
-    expect(detail.attachments[0]).toEqual({
-      kind: "unsupported",
-      platformMessageId: "om_merge_root",
-      unsupportedReason:
-        "合并转发消息内包含 2 张图片，受飞书消息资源接口限制（234043）暂无法直接下载合并转发子消息内的图片，如需查看请单独转发原图",
-    });
+    // All forwarded images (post img, standalone image, and nested merge_forward image)
+    // must attach to the outermost merge_forward container ID so messageResource.get succeeds.
+    expect(detail.attachments).toEqual([
+      {
+        kind: "image",
+        platformMessageId: "om_merge_root",
+        platformFileKey: "img_v3_nested_post",
+      },
+      {
+        kind: "image",
+        platformMessageId: "om_merge_root",
+        platformFileKey: "img_v3_direct",
+      },
+      {
+        kind: "image",
+        platformMessageId: "om_merge_root",
+        platformFileKey: "img_v3_nested_deep",
+      },
+    ]);
   });
 
   test("handles empty merge_forward, nested fetch failure, and max nesting depth honestly", async () => {

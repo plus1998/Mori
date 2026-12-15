@@ -484,8 +484,9 @@ export class MoriAssistantManager {
             : "";
         if (quotedMessageId && (quotedText || quotedImageCount > 0)) {
           if (quotedMessageType === "merge_forward" && quotedText) {
+            const imgSuffix = quotedImageCount > 0 ? `（另附带 ${quotedImageCount} 张转发图片）` : "";
             attachmentStatusLines.push(
-              `- 本条消息引用了一条飞书合并转发消息（msg=${quotedMessageId}），展开内容如下：\n${quotedText}`,
+              `- 本条消息引用了一条飞书合并转发消息（msg=${quotedMessageId}）${imgSuffix}，展开内容如下：\n${quotedText}`,
             );
           } else {
             const parts = [

@@ -1381,30 +1381,39 @@ describe("OperatorHost", () => {
         "[合并转发消息（共 2 条）]\n" +
         "[12-15 10:00:00] 张三：" + "详细排查记录".repeat(160) + "\n" +
         "[12-15 10:01:00] 李四：[图片]";
-      const imageLimitAttachment = {
-        kind: "unsupported" as const,
+      const forwardedImageDm = {
+        kind: "image" as const,
         platformMessageId: "om_mf_dm",
-        unsupportedReason:
-          "合并转发消息内包含 1 张图片，受飞书消息资源接口限制（234043）暂无法直接下载合并转发子消息内的图片，如需查看请单独转发原图",
+        platformFileKey: "img_v3_mf_1",
+      };
+      const forwardedImageGroup = {
+        kind: "image" as const,
+        platformMessageId: "om_mf_group_ambient",
+        platformFileKey: "img_v3_mf_group_1",
+      };
+      const forwardedImageQuoted = {
+        kind: "image" as const,
+        platformMessageId: "om_mf_quoted",
+        platformFileKey: "img_v3_mf_quoted_1",
       };
 
       fakeAdapter!.inboundMessagesToReturn.set("om_mf_dm", {
         messageId: "om_mf_dm",
         messageType: "merge_forward",
         text: longForwardText,
-        attachments: [imageLimitAttachment],
+        attachments: [forwardedImageDm],
       });
       fakeAdapter!.inboundMessagesToReturn.set("om_mf_group_ambient", {
         messageId: "om_mf_group_ambient",
         messageType: "merge_forward",
         text: longForwardText,
-        attachments: [],
+        attachments: [forwardedImageGroup],
       });
       fakeAdapter!.inboundMessagesToReturn.set("om_mf_quoted", {
         messageId: "om_mf_quoted",
         messageType: "merge_forward",
         text: longForwardText,
-        attachments: [{ ...imageLimitAttachment, platformMessageId: "om_mf_quoted" }],
+        attachments: [forwardedImageQuoted],
       });
       fakeAdapter!.inboundMessagesToReturn.set(
         "om_mf_fail",
@@ -1451,10 +1460,11 @@ describe("OperatorHost", () => {
         fakeAdapter!.handlers!.onMessage(dmMerge),
       ]);
       expect(dispatched[0]?.text).toBe(longForwardText);
-      expect(dispatched[0]?.attachments).toEqual([imageLimitAttachment]);
+      expect(dispatched[0]?.attachments).toEqual([forwardedImageDm]);
 
       // 3. Allowlisted group merge_forward without @mention (Feishu cannot @ inside merge_forward)
-      //    is expanded and stored so subsequent @mention can see the full forwarded transcript (> 800 chars).
+      //    is expanded and stored so subsequent @mention can see the full forwarded transcript (> 800 chars)
+      //    and follow-up image queries can download the forwarded images via the outer container ID.
       await fakeAdapter!.handlers!.onMessage(
         makeInbound({
           platformEventId: "ev_mf_group_ambient",
@@ -1468,10 +1478,16 @@ describe("OperatorHost", () => {
         channelId: DEFAULT_FEISHU_CHANNEL_ID,
         chatId: "oc_test_group_1",
         groupMention: true,
+        imageFollowUp: {
+          senderPlatformId: "ou_owner_001",
+          before: new Date(Date.now() + 10_000).toISOString(),
+          text: "帮我看看上面转发里的图片",
+        },
       });
       expect(recentCtx.lines.some((line) => line.includes("om_mf_group_ambient") && line.includes("李四：[图片]"))).toBe(true);
+      expect(recentCtx.images).toEqual([forwardedImageGroup]);
 
-      // 4. Quoting a merge_forward message preserves full text beyond 600 chars and inherits unsupported image note
+      // 4. Quoting a merge_forward message preserves full text beyond 600 chars and inherits forwarded image attachments
       await fakeAdapter!.handlers!.onMessage(
         makeInbound({
           platformEventId: "ev_mf_quote",
@@ -1482,9 +1498,10 @@ describe("OperatorHost", () => {
         }),
       );
       expect(dispatched[1]?.rawMeta.quotedMessageType).toBe("merge_forward");
+      expect(dispatched[1]?.rawMeta.quotedImageCount).toBe(1);
       expect(String(dispatched[1]?.rawMeta.quotedText).length).toBeGreaterThan(900);
       expect(String(dispatched[1]?.rawMeta.quotedText)).toContain("李四：[图片]");
-      expect(dispatched[1]?.attachments).toEqual([{ ...imageLimitAttachment, platformMessageId: "om_mf_quoted" }]);
+      expect(dispatched[1]?.attachments).toEqual([forwardedImageQuoted]);
 
       // 5. Read failure is recorded honestly as unsupported attachment
       await fakeAdapter!.handlers!.onMessage(

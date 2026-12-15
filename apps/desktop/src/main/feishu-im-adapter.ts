@@ -612,7 +612,20 @@ export async function formatFeishuMergeForwardMessages(input: {
   indexMergeForwardChildren(input.rootMessageId, input.items, childrenByParent);
 
   const visitedIds = new Set<string>([input.rootMessageId]);
-  let inaccessibleImageCount = 0;
+  const attachments: NormalizedInboundAttachment[] = [];
+  const seenImageKeys = new Set<string>();
+  const pushForwardedImage = (imageKey: string) => {
+    const trimmedKey = imageKey.trim();
+    if (!trimmedKey || seenImageKeys.has(trimmedKey)) return;
+    seenImageKeys.add(trimmedKey);
+    // Feishu requires the outermost merge_forward container message_id for
+    // messageResource.get downloads (passing a child message_id fails with 234003).
+    attachments.push({
+      kind: "image",
+      platformMessageId: input.rootMessageId,
+      platformFileKey: trimmedKey,
+    });
+  };
   let nestedFetchCount = 0;
   let totalChildCount = 0;
 
@@ -692,14 +705,27 @@ export async function formatFeishuMergeForwardMessages(input: {
       } else if (subType === "post") {
         const parsed = parseFeishuMessageContent("post", rawContent);
         const textWithMentions = applyFeishuApiMentions(parsed.text, child.mentions);
-        const imageCount = parsed.attachments.filter((att) => att.kind === "image").length;
-        inaccessibleImageCount += imageCount;
+        const postImages = parsed.attachments.filter((att) => att.kind === "image");
+        for (const img of postImages) {
+          if (img.platformFileKey) pushForwardedImage(img.platformFileKey);
+        }
+        const imageCount = postImages.length;
         const imageMarker = imageCount > 1 ? `[图片×${imageCount}]` : imageCount === 1 ? "[图片]" : "";
         bodyText = [textWithMentions, imageMarker]
           .filter(Boolean)
           .join(textWithMentions.includes("\n") ? "\n" : " ");
       } else if (subType === "image") {
-        inaccessibleImageCount += 1;
+        const obj = parseFeishuJsonObject(rawContent);
+        const imageKey = typeof obj?.image_key === "string" ? obj.image_key.trim() : "";
+        if (imageKey) {
+          pushForwardedImage(imageKey);
+        } else {
+          attachments.push({
+            kind: "unsupported",
+            platformMessageId: child.message_id?.trim() || input.rootMessageId,
+            unsupportedReason: "合并转发中的图片子消息缺少 image_key",
+          });
+        }
         bodyText = "[图片]";
       } else if (subType === "file") {
         const obj = parseFeishuJsonObject(rawContent);
@@ -763,15 +789,6 @@ export async function formatFeishuMergeForwardMessages(input: {
   const rendered = await renderContainer(input.rootMessageId, 0);
   if (!rendered) {
     throw new Error("飞书未返回该合并转发消息的子消息内容。");
-  }
-
-  const attachments: NormalizedInboundAttachment[] = [];
-  if (inaccessibleImageCount > 0) {
-    attachments.push({
-      kind: "unsupported",
-      platformMessageId: input.rootMessageId,
-      unsupportedReason: `合并转发消息内包含 ${inaccessibleImageCount} 张图片，受飞书消息资源接口限制（234043）暂无法直接下载合并转发子消息内的图片，如需查看请单独转发原图`,
-    });
   }
 
   return {
