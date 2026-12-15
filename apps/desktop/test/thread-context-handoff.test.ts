@@ -1,3 +1,5 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { PromptImageFileStore } from "../src/main/prompt-image-file-store";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { boundConversationFeedState } from "../src/renderer/conversation-v2-feed-window-state";
@@ -331,7 +333,10 @@ describe("ConversationStore multi-Harness switching & ThreadContextHandoffServic
     expect(keyA).not.toBe(keyB);
 
     const { db, store } = makeStore();
+    const imageDir = mkdtempSync("/tmp/mori-handoff-images-");
     try {
+      const imageStore = new PromptImageFileStore(imageDir);
+      const original = await imageStore.persistImageBytes(Buffer.from("original"), "image/png");
       const now = new Date().toISOString();
       const cwd = "/tmp/mori-agy-handoff";
       store.saveThread({
@@ -359,11 +364,15 @@ describe("ConversationStore multi-Harness switching & ThreadContextHandoffServic
         cwd,
       });
       const v2 = store.conversationV2();
-      v2.sendMessage({
+      const previous = v2.sendMessage({
         principalId: "desktop",
         conversationId: "thr_agy_switch",
         clientCommandId: "agy_cmd_1",
-        text: "Task on Account A",
+        text: "",
+        attachments: [
+          { ...original, data: "preview-only" },
+          { mediaType: "image/png", contentRef: "sha256:" + "b".repeat(64) },
+        ],
       });
       const seqA = v2.latestStreamSeq("thr_agy_switch");
       // Simulate Account A finishing a turn without accountLabel cached on last_executed_binding
@@ -425,6 +434,7 @@ describe("ConversationStore multi-Harness switching & ThreadContextHandoffServic
 
       const service = new ThreadContextHandoffService({
         conversationStore: store,
+        imageStore,
         resolveCurrentRunAttemptId: () => undefined,
         scheduleProjectionUpdated: () => {},
       });
@@ -433,6 +443,7 @@ describe("ConversationStore multi-Harness switching & ThreadContextHandoffServic
         conversationId: "thr_agy_switch",
         clientCommandId: "agy_cmd_2",
         text: "Continue on Account B",
+        attachments: [{ mediaType: "image/png", contentRef: "sha256:" + "d".repeat(64) }],
       });
       const prep = await service.prepareForTurn({
         thread: switched,
@@ -443,6 +454,12 @@ describe("ConversationStore multi-Harness switching & ThreadContextHandoffServic
       });
       expect(prep.kind).toBe("ready");
       if (prep.kind === "ready") {
+        expect(prep.prepared.inlinePrompt("continue")).toContain(original.path);
+        expect(prep.prepared.built.inlineText).toContain(previous.messageId);
+        expect(JSON.stringify(prep.prepared.built.codexInjectItems)).toContain(original.path);
+        expect(prep.prepared.built.inlineText).toContain("image 2 original unavailable");
+        expect(prep.prepared.built.inlineText).not.toContain(accepted.messageId);
+        expect(JSON.stringify(prep.prepared.built)).not.toContain("preview-only");
         prep.prepared.markDelivered({ mode: "inline_prompt" });
       }
       const synced = v2.sync("thr_agy_switch", mountedState.storeEpoch, mountedState.appliedSeq);
@@ -459,6 +476,7 @@ describe("ConversationStore multi-Harness switching & ThreadContextHandoffServic
       expect(liveHtml).not.toContain('<button type="button" class="context-handoff-pill"');
       expect(liveHtml).not.toContain("mori_context");
     } finally {
+      rmSync(imageDir, { recursive: true, force: true });
       db.close();
     }
   });

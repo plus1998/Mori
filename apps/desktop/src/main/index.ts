@@ -4655,6 +4655,7 @@ app
     app.once("will-quit", () => multiAgentsService.close());
     contextReferenceGateway = new ContextReferenceMcpGateway(composerReferenceService, multiAgentsService);
     threadContextHandoffService = new ThreadContextHandoffService({
+      imageStore: promptImageFileStore,
       conversationStore,
       resolveCurrentRunAttemptId,
       scheduleProjectionUpdated: scheduleThreadRunProjectionUpdated,
@@ -9720,6 +9721,7 @@ async function registerIpcHandlers(): Promise<void> {
     schedules: schedulingService.store,
     notifyScheduled: notifyMoriSchedule,
     dataDir: app.getPath("userData"),
+    imageStore: promptImageFileStore,
     conversations: conversationStore,
     vaultSecretCodec: createElectronSafeStorageMoriVaultCodec(safeStorage),
     runGit: runGitCommand,

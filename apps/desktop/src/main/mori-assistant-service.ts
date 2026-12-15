@@ -124,7 +124,7 @@ import {
 } from "./mori-vault";
 import { type MoriVaultResolvedSecret, type MoriVaultSecretCodec, MoriVaultStore } from "./mori-vault-store";
 import type { OpenAIAccountService } from "./openai-account-service";
-import { isPromptImageAttachmentRecord, isPromptImageContentRef, type PersistedPromptImage } from "./prompt-image-file-store";
+import { isPromptImageAttachmentRecord, isPromptImageContentRef, type PersistedPromptImage, type PromptImageFileStore } from "./prompt-image-file-store";
 import type { SchedulingStore } from "./scheduling-store";
 import { type PreparedContextHandoff, ThreadContextHandoffService } from "./thread-context-handoff-service";
 import { explicitlyRequestsWechat, wechatNotificationId } from "./wechat-notification-policy";
@@ -376,6 +376,7 @@ export interface MoriAssistantDeps {
   runGit: GitCommandRunner;
   runProjectBash?: typeof runProjectBash;
   conversations: ConversationStore;
+  imageStore?: PromptImageFileStore;
   accounts(): Promise<OpenAIAccountService>;
   assistantAgy?: AssistantAgyAccess;
   assistantCursor?: AssistantCursorAccess;
@@ -768,6 +769,7 @@ export class MoriAssistantService {
 
     this.handoffService = new ThreadContextHandoffService({
       conversationStore: deps.conversations,
+      ...(deps.imageStore ? { imageStore: deps.imageStore } : {}),
       resolveCurrentRunAttemptId: () => this.runId,
       scheduleProjectionUpdated: () => this.emit(),
       emitThreadUpdated: () => this.emit(),

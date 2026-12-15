@@ -3157,6 +3157,7 @@ export class ConversationV2Store {
       role: "user" | "assistant" | "system";
       channel: string;
       body: string;
+      images: unknown[];
       status: string;
       createdSeq: number;
       occurredAt?: string;
@@ -3180,7 +3181,13 @@ export class ConversationV2Store {
       const stream = this.requireExistingStream(conversationId);
       const messageRows = this.db
         .prepare(
-          `SELECT message_id, run_id, role, channel, body, status, created_seq, occurred_at
+          `SELECT message_id, run_id, role, channel, body, status, created_seq, occurred_at,
+                  CASE WHEN role = 'user' AND attachments_json IS NOT NULL THEN (
+                    SELECT json_group_array(json_object(
+                      'mediaType', json_extract(value, '$.mediaType'),
+                      'contentRef', json_extract(value, '$.contentRef')
+                    )) FROM json_each(attachments_json) WHERE type = 'object'
+                  ) END AS images_json
            FROM conversation_messages_v2
            WHERE conversation_id = ?
              AND is_deleted = 0
@@ -3197,6 +3204,7 @@ export class ConversationV2Store {
         role: "user" | "assistant" | "system";
         channel: string;
         body: string;
+        images_json: string | null;
         status: string;
         created_seq: number;
         occurred_at: string | null;
@@ -3227,6 +3235,7 @@ export class ConversationV2Store {
           role: row.role,
           channel: row.channel,
           body: row.body,
+          images: row.images_json ? requiredArray(parseJson(row.images_json), "handoff.images") : [],
           status: row.status,
           createdSeq: row.created_seq,
           ...(row.occurred_at ? { occurredAt: row.occurred_at } : {}),
