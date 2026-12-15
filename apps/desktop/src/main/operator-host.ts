@@ -146,7 +146,7 @@ import {
   type DispatchStartThreadResult,
   type DispatchThreadSnapshot,
 } from "./operator-dispatch-service";
-import { runIsolatedExternalReception } from "./operator-external-reception";
+import { runIsolatedExternalReception, type ReceptionResult } from "./operator-external-reception";
 import {
   OperatorKnowledgeService,
   type KnowledgeCaller,
@@ -248,7 +248,7 @@ export interface OperatorHostDeps {
   /** Resolve an ApprovalModelSelection into an executable SystemOne or LLM route. */
   resolveTriageModelRoute?: (selection: ApprovalModelSelection) => TriageModelRoute;
   /** Resolve a stateless chat LLM route (never SystemOne) for external reception. */
-  resolveAuxiliaryChatRoute?: () => AnthropicProxyRoute | undefined;
+  resolveAuxiliaryChatRoute?: (policy: OperatorPolicyBundle) => AnthropicProxyRoute | undefined;
   getGlobalProxyUrl?: () => string | undefined;
   /** Optional custom fetch for unit tests. */
   triageFetcher?: typeof fetch;
@@ -934,11 +934,13 @@ export class OperatorHost {
       void this.backfillMissingGroupChatNames(missingGroupChats);
     }
 
+    const policy = this.getPolicyState();
     return {
       activation: this.store.getActivationState(),
       channels,
       chatNames,
-      policy: this.getPolicyState(),
+      policy,
+      externalChatModel: this.describeExternalChatModel(policy.published.bundle),
       recentEvents,
       recentBatches,
       recentTriageRuns: this.store.listRecentTriageRuns(30, { includeDryRuns: true }),
@@ -3639,22 +3641,21 @@ export class OperatorHost {
     throw new Error(`未知的记忆工具：${name}`);
   }
 
-  private resolveStatelessChatRoute(policy: OperatorPolicyBundle): AnthropicProxyRoute | undefined {
-    const selection = policy.triageModel;
-    if (selection && this.deps.resolveTriageModelRoute) {
-      try {
-        const route = this.deps.resolveTriageModelRoute(selection);
-        if (!("kind" in route && route.kind === "system_one")) {
-          return route as AnthropicProxyRoute;
-        }
-      } catch {
-        // Fall through to auxiliary chat route
-      }
+  private resolveStatelessChatRoute(policy: OperatorPolicyBundle): AnthropicProxyRoute {
+    if (this.getRoutingMode() === "triage" && policy.triageModel && this.deps.resolveTriageModelRoute) {
+      const route = this.deps.resolveTriageModelRoute(policy.triageModel);
+      if (!("kind" in route && route.kind === "system_one")) return route as AnthropicProxyRoute;
     }
+    const chat = this.deps.resolveAuxiliaryChatRoute?.(policy);
+    if (!chat) throw new Error("未配置同事接待模型，请在工作流设置中选择默认辅助模型。");
+    return chat;
+  }
+
+  private describeExternalChatModel(policy: OperatorPolicyBundle) {
     try {
-      return this.deps.resolveAuxiliaryChatRoute?.();
-    } catch {
-      return undefined;
+      return { modelId: this.resolveStatelessChatRoute(policy).modelId };
+    } catch (error) {
+      return { error: error instanceof Error ? error.message : String(error) };
     }
   }
 
@@ -4586,6 +4587,7 @@ export class OperatorHost {
       updatedAt: nowIso(),
     };
     this.store.saveMessageBatch(triagingBatch);
+    let operatorBatch: MessageBatchRecord | undefined;
     this.notifyChanged();
 
     try {
@@ -4734,6 +4736,7 @@ export class OperatorHost {
           );
           assertOwnerStillBound();
         }
+        operatorBatch = updatedBatch;
         if (this.deps.onGate1Decision) {
           await this.deps.onGate1Decision(updatedBatch, run, message, principal);
         } else {
@@ -4744,16 +4747,16 @@ export class OperatorHost {
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       this.store.saveMessageBatch({
-        ...triagingBatch,
+        ...(operatorBatch ?? triagingBatch),
         status: "failed",
         error: msg,
         updatedAt: nowIso(),
       });
       this.store.appendTraceStep({
         batchId: batch.id,
-        stage: "gate1_triage",
+        stage: operatorBatch ? "gate2_operator" : "gate1_triage",
         status: "error",
-        summary: "第一关分诊执行失败",
+        summary: operatorBatch ? "助理处理或回复消息失败" : "第一关分诊执行失败",
         detail: {},
         error: msg,
       });
@@ -5057,16 +5060,9 @@ export class OperatorHost {
         });
       }
 
-      const ackText = await this.invokeIsolatedExternalReception({
-        batch,
-        triageRun: run,
-        message,
-        principal,
-        policy,
-        createdRequestCardId: cardRecord.id,
-      });
-      if (ackText.trim() && this.registry.get(message.channelId)) {
-        await this.registry.sendText(message.address, ackText.trim(), {
+      const ackText = `已登记需求 ${cardRecord.id}，等待负责人确认。`;
+      if (this.registry.get(message.channelId)) {
+        await this.registry.sendText(message.address, ackText, {
           replyInThread: Boolean(message.address.inThread),
         });
       }
@@ -5079,7 +5075,7 @@ export class OperatorHost {
         batchId: batch.id,
         stage: "gate2_operator",
         status: "waiting",
-        summary: `已创建外部需求审批卡 ${cardRecord.id}${todoId ? `（联动待办 ${todoId}）` : ""} 并通知主人确认。`,
+        summary: `已创建外部需求审批卡 ${cardRecord.id}${todoId ? `（联动待办 ${todoId}）` : ""}，${sentOwner ? "已通知主人确认" : "未能私信主人，请在桌面端审核"}。`,
         detail: {
           runtime: "external_isolated",
           requestCardId: cardRecord.id,
@@ -5092,29 +5088,59 @@ export class OperatorHost {
     }
 
     // External non-engineering message (clarify / direct_answer / general): physically isolated zero-privilege pool
-    const reply = await this.invokeIsolatedExternalReception({
-      batch,
-      triageRun: run,
-      message,
-      principal,
-      policy,
-    });
-    if (reply.trim() && this.registry.get(message.channelId)) {
-      await this.registry.sendText(message.address, reply.trim(), {
-        replyInThread: Boolean(message.address.inThread),
+    let result: ReceptionResult;
+    try {
+      result = await this.invokeIsolatedExternalReception({ batch, triageRun: run, message, principal, policy });
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      this.store.saveMessageBatch({ ...batch, status: "failed", error: reason, updatedAt: nowIso() });
+      this.store.appendTraceStep({
+        batchId: batch.id, stage: "gate2_operator", status: "error", summary: "同事消息处理失败",
+        detail: { runtime: "external_isolated" }, error: reason,
       });
+      this.deps.reportError?.(error);
+      if (this.registry.get(message.channelId)) {
+        await this.registry.sendText(message.address, "抱歉，这次处理消息时出错了，请稍后重试。", {
+          replyInThread: Boolean(message.address.inThread),
+        });
+      }
+      return;
     }
+    let reply: string;
+    let notified = false;
+    if ("ownerRequest" in result) {
+      const source = batch.chatType === "group"
+        ? await this.resolveChatName(message.channelId, batch.chatId) || batch.chatId : "私聊";
+      const sent = await this.notifyOwnerAlert({
+        originChannelId: message.channelId,
+        jobId: batch.id,
+        title: "同事请求需要你确认",
+        body: [
+          `来源：${source} · ${principal.displayName || principal.id}`,
+          `对方原话：${batch.combinedText.slice(0, 300)}`,
+          `待核实事项：${result.ownerRequest.slice(0, 300)}`,
+          "尚未执行。请核实原消息。如同意，请在原群或私聊中向助理明确说明允许的操作和范围。",
+        ].join("\n"),
+        plainText: true,
+      });
+      notified = Boolean(sent);
+      reply = notified ? "这一步需要负责人确认，我已私下通知负责人，暂未执行。"
+        : "这一步需要负责人确认，但我没能联系上负责人，请联系负责人确认。";
+    } else {
+      reply = result.reply;
+    }
+    await this.registry.sendText(message.address, reply, {
+      replyInThread: Boolean(message.address.inThread),
+    });
+    const failed = "ownerRequest" in result && !notified;
+    const summary = failed ? "未能通知主人确认同事请求" : notified ? "已私信主人，等待确认" : "已回复同事消息";
     this.store.saveMessageBatch({
-      ...batch,
-      status: "replied",
-      updatedAt: nowIso(),
+      ...batch, status: failed ? "failed" : notified ? "awaiting_owner" : "replied",
+      ...(failed ? { error: summary } : {}), updatedAt: nowIso(),
     });
     this.store.appendTraceStep({
-      batchId: batch.id,
-      stage: "gate2_operator",
-      status: "ok",
-      summary: "已由物理隔离的无特权外部接待池回复。",
-      detail: { runtime: "external_isolated", replyLength: reply.length },
+      batchId: batch.id, stage: "gate2_operator", status: failed ? "error" : notified ? "waiting" : "ok",
+      summary, detail: { runtime: "external_isolated", replyLength: reply.length },
     });
   }
 
@@ -5124,8 +5150,7 @@ export class OperatorHost {
     message: NormalizedInboundMessage;
     principal: PrincipalRecord;
     policy: OperatorPolicyBundle;
-    createdRequestCardId?: string;
-  }): Promise<string> {
+  }): Promise<ReceptionResult> {
     const verify = () => {
       const caller = {
         channelId: input.message.channelId,
@@ -5139,17 +5164,15 @@ export class OperatorHost {
     if (this.deps.runExternalReception) {
       const reply = await this.deps.runExternalReception(input);
       verify();
-      return reply;
+      return { reply };
     }
-    // Use triage chat LLM if available, otherwise fall back to configured auxiliary chat LLM (so SystemOne-first setups still get natural LLM replies)
     const llmRoute = this.resolveStatelessChatRoute(input.policy);
     const reply = await runIsolatedExternalReception({
       messageText: input.batch.combinedText,
       principal: input.principal,
       triageRun: input.triageRun,
       policy: input.policy,
-      ...(input.createdRequestCardId ? { createdRequestCardId: input.createdRequestCardId } : {}),
-      ...(llmRoute ? { llmRoute } : {}),
+      llmRoute,
       ...(this.deps.triageFetcher ? { fetcher: this.deps.triageFetcher } : {}),
     });
     verify();
@@ -5588,6 +5611,7 @@ export class OperatorHost {
     title: string;
     body: string;
     card?: OutboundCardSpec;
+    plainText?: boolean;
     jobId: string;
   }): Promise<{ channelId: string; messageId?: string } | undefined> {
     const owner = this.store.getPrincipal(OWNER_PRINCIPAL_ID);
@@ -5604,7 +5628,7 @@ export class OperatorHost {
         const ownerIdentity = owner?.identities.find((i) => i.channelId === channelId);
         if (!ownerIdentity) continue;
         try {
-          if (adapter.capabilities.interactiveCards) {
+          if (!payload.plainText && adapter.capabilities.interactiveCards) {
             const sent = await this.registry.sendDirectToUser(channelId, ownerIdentity.platformUserId, {
               card: payload.card ?? {
                 title: payload.title,

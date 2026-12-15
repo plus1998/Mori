@@ -639,6 +639,7 @@ import { resolveApprovalModelRoute } from "./approval-model-route";
 import { resolveTriageModelRoute } from "./operator-triage-model-route";
 import { transcribeAsr } from "./asr-client";
 import { type AsrSecretCodec, type AsrSettingsStore, createAsrSettingsStore } from "./asr-settings-store";
+import { resolveReceptionRoute } from "./operator-reception-route";
 import { resolveAuxiliaryModelRoute } from "./auxiliary-model-route";
 import { BackgroundTerminalTaskRegistry } from "./background-terminal-tasks";
 import { createStartupScriptStore, type StartupScriptStore } from "./startup-script-store";
@@ -9986,62 +9987,9 @@ async function registerIpcHandlers(): Promise<void> {
         return options;
       },
       resolveTriageModelRoute: (selection) => resolveTriageModelRoute(selection, providerStore),
-      resolveAuxiliaryChatRoute: () => {
-        const tryResolve = (providerId: string, modelId: string): AnthropicProxyRoute | undefined => {
-          const provider = providerStore
-            .listProvidersWithSecrets()
-            .find((p) => p.id === providerId && p.enabled && p.apiCompat !== "system_one");
-          if (!provider) return undefined;
-          const candidates = providerStore
-            .listCandidateModels(provider.id)
-            .filter((c) => c.apiCompat !== "system_one");
-          const matched =
-            candidates.find((c) => c.modelId === modelId || c.id === modelId) ?? candidates[0];
-          if (!matched) return undefined;
-          try {
-            return resolveAuxiliaryModelRoute(
-              {
-                providerId: provider.id,
-                modelId: matched.modelId,
-                candidateModelId: matched.id,
-              },
-              providerStore,
-            );
-          } catch {
-            return undefined;
-          }
-        };
-
-        // 1. This assistant's own configured custom chat model (never borrow another assistant's model)
-        const assistantSettings = getAssistantSettings();
-        if (
-          assistantSettings.modelSource === "custom" &&
-          assistantSettings.providerId &&
-          assistantSettings.model
-        ) {
-          const route = tryResolve(assistantSettings.providerId, assistantSettings.model);
-          if (route) return route;
-        }
-
-        // 2. This assistant's own operator policy dispatchDefaults chat model
-        const dispatchDefaults = moriAssistantManager
-          ?.getInstance(assistantId)
-          ?.operator.store.getPublishedPolicy().bundle.dispatchDefaults;
-        if (dispatchDefaults?.providerId && dispatchDefaults.modelId) {
-          const route = tryResolve(dispatchDefaults.providerId, dispatchDefaults.modelId);
-          if (route) return route;
-        }
-
-        // 3. First enabled non-system_one provider with a valid chat candidate model
-        const providers = providerStore
-          .listProvidersWithSecrets()
-          .filter((p) => p.enabled && p.apiCompat !== "system_one");
-        for (const provider of providers) {
-          const route = tryResolve(provider.id, provider.defaultModel || "");
-          if (route) return route;
-        }
-        return undefined;
-      },
+      resolveAuxiliaryChatRoute: policy => resolveReceptionRoute(
+        providerStore, getAssistantSettings(), policy.dispatchDefaults, workflowSettingsStore.get().defaultAuxiliaryModel,
+      ),
       getGlobalProxyUrl: () => resolveOutboundProxyUrl(proxyBridgeSettingsStore.get()),
       projectDispatch: {
         startProjectThread: async (request) => {

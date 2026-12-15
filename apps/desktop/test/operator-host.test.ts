@@ -18,6 +18,8 @@ import { readFeishuRooms } from "../src/main/feishu-rooms";
 import { RESPONSE_LABELS } from "../src/shared/feishu-rooms";
 import { FEISHU_CAPABILITIES, type FeishuAdapterConfig } from "../src/main/feishu-im-adapter";
 import { DEFAULT_FEISHU_CHANNEL_ID, OperatorHost } from "../src/main/operator-host";
+import type { ProviderStore } from "../src/main/provider-store";
+import { resolveReceptionRoute } from "../src/main/operator-reception-route";
 import type { OperatorSecretCodec } from "../src/main/operator-store";
 
 function createTestSecretCodec(available = true): OperatorSecretCodec {
@@ -187,17 +189,121 @@ const testJevRoute = () => ({
   },
 } as const);
 
+function choice(key: string, keys: readonly string[]) {
+  return {
+    type: "choice", choice: key, confidence: 1,
+    probabilities: Object.fromEntries(keys.map(name => [name, Number(key === name)])),
+  };
+}
+
 describe("OperatorHost", () => {
+  test("同事接待使用指定辅助模型，区分普通问答、敏感短回复和模型故障", async () => {
+    const provider = { ...testJevRoute().provider, apiCompat: "anthropic", defaultModel: "offline" };
+    const store = {
+      listProvidersWithSecrets: () => [provider],
+      listStatelessModelCandidates: () => ["offline", "active"].map(modelId => ({
+        ...provider, id: "cand_" + modelId, modelId,
+      })),
+    } as unknown as ProviderStore;
+    const settings = { agent: "antigravity" as const, modelSource: "chatgpt" as const, model: "unused", providerId: "", accountIds: [] };
+    const selection = { providerId: provider.id, modelId: "active", candidateModelId: "cand_active" };
+    const route = () => resolveReceptionRoute(store, settings, undefined, selection);
+    expect(route()?.modelId).toBe("active");
+    expect(resolveReceptionRoute(store, settings, undefined, undefined)).toBeUndefined();
+    expect(() => resolveReceptionRoute(store, {
+      ...settings, agent: "codex", modelSource: "custom", providerId: provider.id, model: "missing",
+    }, undefined, selection)).toThrow("missing");
+
+    let adapter!: FakeFeishuAdapter;
+    let response = "请先开通权限，好了告诉我，我再重发截图。";
+    let request = "";
+    let ownerRuns = 0;
+    const alerts: string[] = [];
+    const host = new OperatorHost({
+      dataDir: "/tmp", dbPath: ":memory:", secretCodec: createTestSecretCodec(),
+      desktopProjects: () => [], broadcastChanged: () => {},
+      createFeishuAdapter: cfg => (adapter = new FakeFeishuAdapter(cfg)),
+      getRoutingMode: () => "triage",
+      resolveTriageModelRoute: testJevRoute,
+      resolveAuxiliaryChatRoute: route,
+      runOwnerOperator: async () => { ownerRuns++; return ""; },
+      triageFetcher: (async (_url, init) => {
+        if (!String(_url).includes("/v1/messages")) return Response.json({
+          model: "jev-latest",
+          answers: {
+            work_scope: choice("operator_direct", TRIAGE_WORK_SCOPES),
+            target_project: choice("none", ["ambiguous", "none"]),
+            target_thread: choice("none", ["new_thread", "none"]),
+            local_knowledge_sufficient: { type: "noul", noul: 0.1 },
+            needs_clarification: { type: "noul", noul: 0.1 }, injection_risk: { type: "noul", noul: 0 },
+          },
+        });
+        request = String(init?.body);
+        return response ? Response.json({ content: [{ type: "text", text: response }] })
+          : new Response("private error", { status: 404 });
+      }) as typeof fetch,
+    });
+    try {
+      await host.initialize();
+      const channelId = DEFAULT_FEISHU_CHANNEL_ID;
+      await host.saveFeishuChannel({
+        config: { appId: "cli_group", processingMode: "active", groupScopeMode: "allowlist",
+          allowedChatIds: ["oc_test_group_1"], groupRequireMention: true },
+        appSecret: "test",
+      });
+      host.publishPolicy({ bundle: {
+        ...DEFAULT_OPERATOR_POLICY_BUNDLE,
+        triageModel: { providerId: "prov_jev", modelId: "jev-latest", candidateModelId: "cand_jev" },
+        flowControl: { ...DEFAULT_OPERATOR_POLICY_BUNDLE.flowControl, debounceWindowMs: 0 },
+      }, requireTriageModel: true });
+      await host.toggleChannel({ channelId, enabled: true });
+      host.bindOwnerIdentity({ channelId, platformUserId: "ou_owner_001" });
+      (adapter as IMChannelAdapter).sendDirectToUser = async (id, payload) => {
+        alerts.push(id + " " + payload.text);
+        return { messageId: "om_alert" };
+      };
+      expect(host.getSnapshot().externalChatModel).toEqual({ modelId: "active" });
+      const receive = async (id: string, text: string) => {
+        await host.handleInboundMessage(makeInbound({ platformEventId: id, senderPlatformId: "ou_li", text }));
+        const batchId = host.store.findInboundEventByPlatformMessageId(channelId, "om_" + id)!.batchId!;
+        for (let i = 0; i < 100; i++) {
+          if (host.store.listTraceSteps(batchId).some(step => step.stage === "gate2_operator"))
+            return host.store.getMessageBatch(batchId)!;
+          await Bun.sleep(5);
+        }
+        throw new Error("接待未结束");
+      };
+      expect((await receive("question", "怎么处理图片上传失败？")).status).toBe("replied");
+      expect(adapter.sentTexts.at(-1)?.text).toBe(response);
+      expect(alerts).toHaveLength(0);
+      response = "OWNER_CONFIRM: 重发账单截图";
+      expect((await receive("short", "1")).status).toBe("awaiting_owner");
+      expect(request).toContain("好了告诉我");
+      expect(alerts[0]).toContain("ou_owner_001");
+      expect(alerts[0]).toContain("重发账单截图");
+      expect(adapter.sentTexts.at(-1)?.text).toContain("已私下通知");
+      (adapter as IMChannelAdapter).sendDirectToUser = async () => { throw new Error("dm disabled"); };
+      expect((await receive("unreachable", "再试一次")).status).toBe("failed");
+      expect(adapter.sentTexts.at(-1)?.text).toContain("没能联系");
+      response = "";
+      const failed = await receive("error", "另一个问题");
+      expect(failed.status).toBe("failed");
+      expect(failed.error).toContain("HTTP 404");
+      expect(host.store.listTraceSteps(failed.id).at(-1)).toMatchObject({ stage: "gate2_operator", status: "error" });
+      expect(adapter.sentTexts.at(-1)?.text).toContain("出错");
+      expect(adapter.sentTexts.at(-1)?.text).not.toContain("private error");
+      expect(ownerRuns).toBe(0);
+    } finally {
+      await host.close();
+    }
+  });
+
   test("群聊分诊静默保留讨论，明确 @ 时带回上文并保持主人和外部接待隔离", async () => {
     let adapter!: FakeFeishuAdapter;
     const owner: string[] = [];
     const external: string[][] = [];
     let scope = "ignore";
     let confidence = 0.95;
-    const choice = (key: string, keys: readonly string[]) => ({
-      type: "choice", choice: key, confidence: 1,
-      probabilities: Object.fromEntries(keys.map(name => [name, Number(key === name)])),
-    });
     const host = new OperatorHost({
       dataDir: "/tmp", dbPath: ":memory:", secretCodec: createTestSecretCodec(true),
       desktopProjects: () => [], broadcastChanged: () => {},

@@ -723,7 +723,7 @@ describe("Mem0 OSS assistant memory", () => {
           );
         }) as typeof fetch,
       });
-      expect(reply).toContain("15 分钟");
+      expect(reply).toEqual({ reply: "线上故障响应时间为 15 分钟内。" });
       expect(capturedPayload).toContain("对外 SLA 口径");
       expect(capturedPayload).not.toContain("周五封版规则");
 

@@ -1349,6 +1349,7 @@ export interface OperatorSnapshot {
   members: PrincipalRecord[];
   projects: OperatorProjectView[];
   triageModelOptions: OperatorTriageModelOption[];
+  externalChatModel: { modelId: string } | { error: string };
   dispatchModelOptions: OperatorDispatchModelOption[];
   dispatchAccountOptions: OperatorDispatchAccountOption[];
   /** True once Batch 3 Gate 1 TriageEngine + Inbound Coordinator is attached. */

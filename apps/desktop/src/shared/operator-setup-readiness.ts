@@ -289,30 +289,17 @@ export function evaluateOperatorSetupReadiness(
     });
   }
 
-  // 3. Auxiliary chat model check (non-system_one model needed for external reception & memory reflection)
-  const hasAnyChatLlm =
-    operatorSnapshot.dispatchModelOptions.length > 0 ||
-    (assistantSnapshot?.settings.modelSource === "custom" &&
-      assistantSnapshot.customProviders.some((p) => p.id === assistantSnapshot.settings.providerId));
-  if (matchedTriageOption?.backend === "system_one" && !hasAnyChatLlm) {
-    checks.push({
-      id: "external_chat_model",
-      stepId: "models",
-      severity: "recommended",
-      status: "warn",
-      title: "外部接待聊天模型",
-      detail: "当前仅配置了 SystemOne 判别模型，未检测到可用的对话 LLM；外部同事消息将无法生成自然语言接待回复。",
-    });
-  } else {
-    checks.push({
-      id: "external_chat_model",
-      stepId: "models",
-      severity: "optional",
-      status: "done",
-      title: "外部接待聊天模型",
-      detail: hasAnyChatLlm ? "已检测到可用对话 LLM" : "未配置外部对话 LLM（仅影响非主人接待）",
-    });
-  }
+  // Candidate lists alone cannot tell us which chat model will actually be used.
+  const chat = operatorSnapshot.externalChatModel;
+  const missingChat = "error" in chat;
+  checks.push({
+    id: "external_chat_model",
+    stepId: "models",
+    severity: missingChat ? "recommended" : "optional",
+    status: missingChat ? "warn" : "done",
+    title: "外部接待聊天模型",
+    detail: missingChat ? chat.error : `同事消息使用 ${chat.modelId}`,
+  });
 
   // 4. Feishu credentials
   if (!operatorSnapshot.secretStorageAvailable) {

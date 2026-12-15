@@ -182,6 +182,7 @@ function makeOperatorSnapshot(overrides?: Partial<OperatorSnapshot>): OperatorSn
         backend: "llm",
       },
     ],
+    externalChatModel: { modelId: "chat-model" },
     dispatchModelOptions: [
       {
         providerId: "prov-1",
@@ -258,6 +259,7 @@ describe("operator-setup-readiness", () => {
           backend: "system_one",
         },
       ],
+      externalChatModel: { error: "未配置默认辅助模型" },
       dispatchModelOptions: [],
       policy: {
         published: {
