@@ -25,6 +25,7 @@ import {
   canSwitchCodexAccount,
   canSwitchCursorAccount,
   cursorQuotaResetIsDue,
+  fetchCachedCursorQuota,
   getCachedCursorQuota,
   quotaPoolProviderLabel,
   readAllQuotaPools,
@@ -382,11 +383,11 @@ export function CodexQuotaPoolDialog({
     setCursorQuotas((current) => ({ ...current, [id]: { ...current[id], loading: true } }));
     let result: CursorAccountQuotaResult;
     try {
-      result = await eco.queryCursorAccountQuota(id);
+      result = await fetchCachedCursorQuota(id, (accountId) => eco.queryCursorAccountQuota(accountId));
     } catch {
       result = { ok: false, code: "quotaRequestFailed" };
+      setCachedCursorQuota(id, result);
     }
-    setCachedCursorQuota(id, result);
     setCursorQuotas((current) => ({ ...current, [id]: { loading: false, result } }));
     cursorInFlight.current.delete(id);
   }, []);

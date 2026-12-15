@@ -30,7 +30,20 @@ export async function runCursorBrowserLogin(
   const executable = resolveCursorAgentExecutable();
   const target = wrapForWindowsShellScript(executable, ["login"]);
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "mori-cursor-login-"));
+  const grokHome = path.join(dir, ".grok");
   try {
+    await fs.mkdir(grokHome, { recursive: true, mode: 0o700 });
+    const hostGrokHome = process.env.GROK_HOME?.trim()
+      ? path.resolve(process.env.GROK_HOME.trim())
+      : path.join(process.env.HOME?.trim() || process.env.USERPROFILE?.trim() || os.homedir(), ".grok");
+    const hostRuntime = path.join(hostGrokHome, "runtime");
+    const hostHasRuntime = await fs.lstat(hostRuntime)
+      .then((stat) => stat.isDirectory() && !stat.isSymbolicLink())
+      .catch(() => false);
+    if (hostHasRuntime) {
+      await fs.symlink(hostRuntime, path.join(grokHome, "runtime"), process.platform === "win32" ? "junction" : "dir")
+        .catch(() => {});
+    }
     const env = {
       ...process.env,
       ...proxyEnv,
@@ -38,7 +51,7 @@ export async function runCursorBrowserLogin(
       USERPROFILE: dir,
       APPDATA: dir,
       XDG_CONFIG_HOME: dir,
-      GROK_HOME: path.join(dir, ".grok"),
+      GROK_HOME: grokHome,
       GROK_SHARED_DAEMON: "0",
       XAI_API_KEY: undefined,
       CURSOR_API_KEY: undefined,
@@ -75,7 +88,7 @@ export async function runCursorBrowserLogin(
           if (opened || failure) return;
           output = (output + chunk.toString()).slice(-16_384);
           const link =
-            output.match(/https:\/\/(?:cursor\.com\/loginDeepControl|auth\.x\.ai\/|accounts\.spacexsi\.com\/|grok\.com\/)[^\s\x1b]+(?=[\s\x1b])/u)?.[0];
+            output.match(/https:\/\/(?:cursor\.com\/(?:loginDeepControl|api\/auth\/login)|auth\.x\.ai\/|accounts\.spacexsi\.com\/|grok\.com\/)[^\s\x1b]+(?=[\s\x1b])/u)?.[0];
           if (!link) return;
           opened = true;
           void Promise.resolve().then(() => onUrl(link)).catch((error) => {
@@ -102,29 +115,54 @@ export async function runCursorBrowserLogin(
       path.join(dir, ".grok", "auth.json"),
       path.join(dir, legacyConfigDir, "auth.json"),
     ]);
-    const credentials = readJsonObject(raw, "Grok CLI 保存的登录凭证格式无效。");
-    const token =
-      typeof credentials.accessToken === "string" && credentials.accessToken
-        ? credentials.accessToken
-        : typeof credentials.access_token === "string" && credentials.access_token
-          ? credentials.access_token
-          : undefined;
-    if (!token) throw new Error("Grok CLI 未保存访问令牌。");
-    const expiresAt = resolveLoginTokenExpiry(token, credentials);
-    if (expiresAt <= Date.now()) throw new Error("Grok CLI 返回了已过期的访问令牌。");
-    const refreshToken =
-      typeof credentials.refreshToken === "string" && credentials.refreshToken
-        ? credentials.refreshToken
-        : typeof credentials.refresh_token === "string" && credentials.refresh_token
-          ? credentials.refresh_token
-          : undefined;
-    return {
-      tokens: { accessToken: token, ...(refreshToken ? { refreshToken } : {}) },
-      expiresAt,
-    };
+    return parseGrokAuthFileCredentials(raw);
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }
+}
+
+function readNonEmptyString(record: Record<string, unknown>, keys: readonly string[]): string | undefined {
+  for (const key of keys) {
+    const value = record[key];
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  return undefined;
+}
+
+function extractGrokAuthEntry(root: Record<string, unknown>): Record<string, unknown> {
+  if (readNonEmptyString(root, ["accessToken", "access_token", "key"])) {
+    return root;
+  }
+  const cursorSession = root["cursor::session"];
+  if (cursorSession && typeof cursorSession === "object" && !Array.isArray(cursorSession)) {
+    return cursorSession as Record<string, unknown>;
+  }
+  for (const [entryKey, entryValue] of Object.entries(root)) {
+    if (!entryValue || typeof entryValue !== "object" || Array.isArray(entryValue)) continue;
+    const candidate = entryValue as Record<string, unknown>;
+    if (entryKey.endsWith("::session") || readNonEmptyString(candidate, ["key", "accessToken", "access_token"])) {
+      return candidate;
+    }
+  }
+  return root;
+}
+
+/**
+ * Parses `auth.json` written by Grok 2.0.21 (`{ "cursor::session": { key, refresh_token, expires_at } }`)
+ * as well as legacy flat `{ accessToken, refreshToken }` files.
+ */
+export function parseGrokAuthFileCredentials(raw: string): { tokens: CursorOAuthTokens; expiresAt: number } {
+  const root = readJsonObject(raw, "Grok CLI 保存的登录凭证格式无效。");
+  const credentials = extractGrokAuthEntry(root);
+  const token = readNonEmptyString(credentials, ["key", "accessToken", "access_token"]);
+  if (!token) throw new Error("Grok CLI 未保存访问令牌。");
+  const expiresAt = resolveLoginTokenExpiry(token, credentials);
+  if (expiresAt <= Date.now()) throw new Error("Grok CLI 返回了已过期的访问令牌。");
+  const refreshToken = readNonEmptyString(credentials, ["refresh_token", "refreshToken"]);
+  return {
+    tokens: { accessToken: token, ...(refreshToken ? { refreshToken } : {}) },
+    expiresAt,
+  };
 }
 
 async function readFirstExistingFile(paths: readonly string[]): Promise<string> {

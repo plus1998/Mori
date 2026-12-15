@@ -91,6 +91,19 @@ export class CursorOAuthCredentials {
     return pending;
   }
 
+  async tokens(accountId: string): Promise<{ tokens: CursorOAuthTokens; expiresAt: number }> {
+    const freshAccessToken = await this.accessToken(accountId);
+    const latest = this.deps.read(accountId);
+    const parsed = readCursorOAuthTokens(this.deps.decode(latest.value));
+    return {
+      tokens: {
+        accessToken: freshAccessToken,
+        ...(parsed.refreshToken ? { refreshToken: parsed.refreshToken } : {}),
+      },
+      expiresAt: latest.expiresAt,
+    };
+  }
+
   private async getOrRenew(accountId: string): Promise<string> {
     const current = this.deps.read(accountId);
     const tokens = readCursorOAuthTokens(this.deps.decode(current.value));

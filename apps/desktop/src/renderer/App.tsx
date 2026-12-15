@@ -39,6 +39,7 @@ import { startTaskPanelResizeSession } from "./task-panel-resize-session";
 import { BROWSER_SELECTION_INSERT_EVENT, BROWSER_SELECTION_REVEAL_EVENT, MORI_BROWSER_ATTACH_EVENT } from "./browser-selection-events";
 import { CodexQuotaReminder } from "./CodexQuotaReminder";
 import { AntigravityQuotaControl } from "./AntigravityQuotaControl";
+import { GrokQuotaControl } from "./GrokQuotaControl";
 import { isCodexAuthThread, codexAccountIdForThread, withCodexLoginAccount } from "../shared/codex-auth-thread";
 import {
   type QuotaPoolBlockReason,
@@ -14944,7 +14945,20 @@ function App() {
                                 return account.quota;
                               })()}
                             />
-                          ) : null
+                          ) : composerUsesCursor && cursorAccountId ? (() => {
+                            const account = cursorApiKeys.find(item => item.id === cursorAccountId);
+                            const canAutoQuery = Boolean(
+                              account?.enabled && account.oauthExpiresAt !== undefined && account.oauthExpiresAt > 0,
+                            );
+                            return (
+                              <GrokQuotaControl
+                                key={cursorAccountId}
+                                accountId={cursorAccountId}
+                                accountName={account?.name}
+                                canAutoQuery={canAutoQuery}
+                              />
+                            );
+                          })() : null
                         }
                         {...(activeThread && {
                           threadId: activeThread.id,

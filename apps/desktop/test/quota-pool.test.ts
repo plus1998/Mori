@@ -11,14 +11,18 @@ import {
   canSwitchCursorAccount,
   clearCachedCursorQuotas,
   cursorQuotaResetIsDue,
+  deleteCachedCursorQuota,
+  fetchCachedCursorQuota,
   getCachedCursorQuota,
   readAllQuotaPools,
   readQuotaPoolForProvider,
   resolveQuotaPoolSwitchPolicy,
   setCachedCursorQuota,
+  subscribeCachedCursorQuota,
   writeQuotaPoolForProvider,
   type QuotaPoolSwitchPolicyInput,
 } from "../src/renderer/quota-pool";
+import { summarizeGrokQuota } from "../src/renderer/GrokQuotaControl";
 
 class MemoryStorage implements Storage {
   private readonly store = new Map<string, string>();
@@ -421,6 +425,7 @@ describe("account usability, reset detection and cache helpers", () => {
       "codexQuotaPool.harnessUnavailable",
       "codexQuotaPool.harnessUnavailableDetail",
       "codexQuotaPool.noCodexModels",
+      "grokQuota.accountQuota",
     ] as const;
     expect(QUOTA_POOL_PROVIDER_ICONS).toEqual({
       codex: "./agent-icons/codex.ico",
@@ -430,6 +435,64 @@ describe("account usability, reset detection and cache helpers", () => {
     for (const key of keys) {
       expect(i18nCatalogs["zh-CN"].translation[key]).toBeTruthy();
       expect(i18nCatalogs["en-US"].translation[key]).toBeTruthy();
+    }
+  });
+
+  test("deduplicates concurrent Grok quota fetches, notifies subscribers, and summarizes remaining percent", async () => {
+    let calls = 0;
+    let notifications = 0;
+    const unsubscribe = subscribeCachedCursorQuota(() => {
+      notifications += 1;
+    });
+    const gate = Promise.withResolvers<void>();
+    try {
+      const fetcher = async () => {
+        calls += 1;
+        await gate.promise;
+        return {
+          ok: true as const,
+          quota: {
+            planType: "Free",
+            fetchedAt: 5_000,
+            resetAt: 10_000,
+            buckets: [{ kind: "total" as const, usedPercent: 52 }],
+          },
+        };
+      };
+      const first = fetchCachedCursorQuota("cur-dedupe", fetcher);
+      const second = fetchCachedCursorQuota("cur-dedupe", fetcher);
+      gate.resolve();
+      const [r1, r2] = await Promise.all([first, second]);
+      expect(calls).toBe(1);
+      expect(r1).toEqual(r2);
+      expect(notifications).toBe(1);
+      expect(getCachedCursorQuota("cur-dedupe")).toEqual(r1);
+
+      expect(summarizeGrokQuota(r1.ok ? r1.quota : undefined)).toEqual({
+        remaining: 48,
+        percent: 48,
+        miniWindows: [{ usedPercent: 52 }],
+      });
+      expect(
+        summarizeGrokQuota({
+          planType: "pro",
+          fetchedAt: 1,
+          buckets: [
+            { kind: "total", usedPercent: 20.4 },
+            { kind: "auto", usedPercent: 87.6 },
+          ],
+        }),
+      ).toEqual({
+        remaining: 12.4,
+        percent: 12,
+        miniWindows: [{ usedPercent: 20.4 }, { usedPercent: 87.6 }],
+      });
+
+      deleteCachedCursorQuota("cur-dedupe");
+      expect(getCachedCursorQuota("cur-dedupe")).toBeUndefined();
+      expect(notifications).toBe(2);
+    } finally {
+      unsubscribe();
     }
   });
 });

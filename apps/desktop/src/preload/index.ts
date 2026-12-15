@@ -737,6 +737,17 @@ const api = {
   buildCodexTerminalCommand(accountId: string, workspacePath: string): Promise<string> {
     return ipcRenderer.invoke(IPC_CHANNELS.codexBuildTerminalCommand, accountId, workspacePath);
   },
+  openCursorTerminal(
+    request: import("../shared/ipc").AccountTerminalLaunchRequest,
+  ): Promise<import("../shared/ipc").CursorTerminalLaunchResult> {
+    return ipcRenderer.invoke(IPC_CHANNELS.cursorOpenTerminal, request);
+  },
+  buildCursorTerminalCommand(
+    accountId: string,
+    workspacePath: string,
+  ): Promise<import("../shared/ipc").CursorTerminalCommandResult> {
+    return ipcRenderer.invoke(IPC_CHANNELS.cursorBuildTerminalCommand, accountId, workspacePath);
+  },
   listCursorModels(accountId?: string, threadId?: string): Promise<CursorModelOption[]> {
     return ipcRenderer.invoke(IPC_CHANNELS.cursorModelsList, accountId, threadId);
   },

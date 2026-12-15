@@ -998,7 +998,14 @@ export const ModelsSettingsPanel = memo(function ModelsSettingsPanel({
           currentProjectPath={currentProjectPath}
         />
       )}
-      {activeTab === "cursorApiKeys" && <CursorApiKeysPanel busy={busy} revision={cursorKeysRevision} />}
+      {activeTab === "cursorApiKeys" && (
+        <CursorApiKeysPanel
+          busy={busy}
+          revision={cursorKeysRevision}
+          projects={projects}
+          currentProjectPath={currentProjectPath}
+        />
+      )}
 
 
       {activeTab === "compositionParts" && (

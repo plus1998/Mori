@@ -328,6 +328,19 @@ export function cursorQuotaResetIsDue(quota: CursorAccountQuota | undefined, now
 
 // Session-scoped cache for Cursor account quota results (Cursor does not persist quota on CursorApiKeyView).
 const cursorQuotaSessionCache = new Map<string, CursorAccountQuotaResult>();
+const cursorQuotaListeners = new Set<() => void>();
+const cursorQuotaInFlight = new Map<string, Promise<CursorAccountQuotaResult>>();
+
+function notifyCursorQuotaListeners(): void {
+  for (const listener of cursorQuotaListeners) listener();
+}
+
+export function subscribeCachedCursorQuota(listener: () => void): () => void {
+  cursorQuotaListeners.add(listener);
+  return () => {
+    cursorQuotaListeners.delete(listener);
+  };
+}
 
 export function getCachedCursorQuota(accountId: string): CursorAccountQuotaResult | undefined {
   return cursorQuotaSessionCache.get(accountId);
@@ -335,8 +348,37 @@ export function getCachedCursorQuota(accountId: string): CursorAccountQuotaResul
 
 export function setCachedCursorQuota(accountId: string, result: CursorAccountQuotaResult): void {
   cursorQuotaSessionCache.set(accountId, result);
+  notifyCursorQuotaListeners();
+}
+
+export function deleteCachedCursorQuota(accountId: string): void {
+  if (!cursorQuotaSessionCache.delete(accountId)) return;
+  notifyCursorQuotaListeners();
 }
 
 export function clearCachedCursorQuotas(): void {
+  if (!cursorQuotaSessionCache.size) return;
   cursorQuotaSessionCache.clear();
+  notifyCursorQuotaListeners();
+}
+
+export function fetchCachedCursorQuota(
+  accountId: string,
+  query: (id: string) => Promise<CursorAccountQuotaResult>,
+): Promise<CursorAccountQuotaResult> {
+  const existing = cursorQuotaInFlight.get(accountId);
+  if (existing) return existing;
+  const pending = Promise.resolve()
+    .then(() => query(accountId))
+    .then((result) => {
+      setCachedCursorQuota(accountId, result);
+      return result;
+    })
+    .finally(() => {
+      if (cursorQuotaInFlight.get(accountId) === pending) {
+        cursorQuotaInFlight.delete(accountId);
+      }
+    });
+  cursorQuotaInFlight.set(accountId, pending);
+  return pending;
 }

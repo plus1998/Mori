@@ -6,6 +6,7 @@ import type {
   ExternalTerminalId,
   ExternalTerminalApp,
 } from "../../shared/ipc";
+import type { OpenAIAccountProxyMode } from "../../shared/openai-account";
 import type { SchedulingProjectOption } from "../SchedulingProjectField";
 import { pathToName } from "../../shared/home-project";
 import "./account-terminal-dialog.css";
@@ -39,7 +40,7 @@ function savePreferredTerminalId(id: ExternalTerminalId): void {
   }
 }
 
-function isSocksManualProxy(account: Pick<AntigravityAccountView, "proxyMode" | "proxyUrl">): boolean {
+function isSocksManualProxy(account: { proxyMode?: OpenAIAccountProxyMode | undefined; proxyUrl?: string | undefined }): boolean {
   return account.proxyMode === "manual" && /^socks/iu.test((account.proxyUrl ?? "").trim());
 }
 
@@ -50,8 +51,11 @@ export function AccountTerminalDialog({
   currentProjectPath,
   onClose,
 }: {
-  provider: "antigravity" | "codex";
-  account: Pick<AntigravityAccountView, "id" | "name" | "proxyMode" | "proxyUrl">;
+  provider: "antigravity" | "codex" | "cursor";
+  account: Pick<AntigravityAccountView, "id" | "name"> & {
+    proxyMode?: OpenAIAccountProxyMode | undefined;
+    proxyUrl?: string | undefined;
+  };
   projects: readonly SchedulingProjectOption[];
   currentProjectPath?: string | undefined;
   onClose: () => void;
@@ -74,7 +78,9 @@ export function AccountTerminalDialog({
   const [busy, setBusy] = useState(false);
   const [copying, setCopying] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [usesMoriProxyBridge, setUsesMoriProxyBridge] = useState(() => provider === "antigravity" && isSocksManualProxy(account));
+  const [usesMoriProxyBridge, setUsesMoriProxyBridge] = useState(
+    () => (provider === "antigravity" || provider === "cursor") && isSocksManualProxy(account),
+  );
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -151,6 +157,10 @@ export function AccountTerminalDialog({
       let command: string;
       if (provider === "codex") {
         command = await api.buildCodexTerminalCommand(account.id, directory);
+      } else if (provider === "cursor") {
+        const result = await api.buildCursorTerminalCommand(account.id, directory);
+        setUsesMoriProxyBridge(result.usesMoriProxyBridge);
+        command = result.command;
       } else {
         const result = await api.buildAntigravityTerminalCommand(account.id, directory);
         setUsesMoriProxyBridge(result.usesMoriProxyBridge);
@@ -174,6 +184,7 @@ export function AccountTerminalDialog({
       savePreferredTerminalId(terminalId);
       const request = { accountId: account.id, workspacePath: workspacePath.trim(), terminalId };
       if (provider === "codex") await api.openCodexTerminal(request);
+      else if (provider === "cursor") await api.openCursorTerminal(request);
       else await api.openAntigravityTerminal(request);
       onClose();
     } catch (failure) {
@@ -349,9 +360,13 @@ export function AccountTerminalDialog({
               <span>
                 {provider === "codex"
                   ? t("settings.openaiAccounts.terminalProxy", { proxy: proxySummary })
-                  : zh
-                    ? `将使用该账号的独立凭证与代理（${proxySummary}）启动 agy，不影响本机 HOME 目录。`
-                    : `Launches agy with this account’s isolated credentials and proxy (${proxySummary}) without modifying HOME.`}
+                  : provider === "cursor"
+                    ? zh
+                      ? `将使用该账号的独立凭证与代理（${proxySummary}）启动 grok，不影响本机 HOME 目录。`
+                      : `Launches grok with this account’s isolated credentials and proxy (${proxySummary}) without modifying HOME.`
+                    : zh
+                      ? `将使用该账号的独立凭证与代理（${proxySummary}）启动 agy，不影响本机 HOME 目录。`
+                      : `Launches agy with this account’s isolated credentials and proxy (${proxySummary}) without modifying HOME.`}
               </span>
             </div>
             {provider === "codex" ? (

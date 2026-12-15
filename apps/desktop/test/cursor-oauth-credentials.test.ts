@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import type { CursorOAuthCredential } from "../src/main/cursor-api-key-store";
+import { parseGrokAuthFileCredentials } from "../src/main/cursor-browser-login";
 import { CursorOAuthCredentials, renewCursorOAuthToken } from "../src/main/cursor-oauth-credentials";
 
 const tokenWithExpiry = (expiresAt: number) =>
@@ -64,4 +65,67 @@ test("rejects ended Cursor sessions without disclosing response bodies", async (
     return Response.json({ shouldLogout: true });
   }) as typeof fetch;
   await expect(renewCursorOAuthToken(fetcher, "refresh")).rejects.toThrow("请重新授权");
+});
+
+test("CursorOAuthCredentials.tokens returns both refreshed accessToken and rotated refreshToken with expiresAt", async () => {
+  const initial: CursorOAuthCredential = {
+    kind: "oauth",
+    accountId: "account",
+    value: JSON.stringify({ accessToken: "old", refreshToken: "refresh-old" }),
+    expiresAt: Date.now() + 30_000,
+  };
+  let current = initial;
+  const futureExpiry = Math.floor((Date.now() + 3_600_000) / 1000) * 1000;
+  const newAccess = tokenWithExpiry(futureExpiry);
+  const broker = new CursorOAuthCredentials({
+    read: () => current,
+    decode: (value) => value,
+    encode: (value) => value,
+    renew: async () => ({ accessToken: newAccess, refreshToken: "refresh-new" }),
+    replace: (_previous, encrypted, expiresAt) => {
+      current = { ...current, value: encrypted, expiresAt };
+      return true;
+    },
+  });
+
+  const result = await broker.tokens("account");
+  expect(result).toEqual({
+    tokens: { accessToken: newAccess, refreshToken: "refresh-new" },
+    expiresAt: futureExpiry,
+  });
+});
+
+test("parseGrokAuthFileCredentials supports grok 2.0.21 nested cursor::session and legacy flat auth.json", () => {
+  const futureExpiry = Math.floor((Date.now() + 86_400_000) / 1000) * 1000;
+  const jwt = tokenWithExpiry(futureExpiry);
+
+  const nested = parseGrokAuthFileCredentials(JSON.stringify({
+    "cursor::session": {
+      key: jwt,
+      auth_mode: "oidc",
+      refresh_token: "nested-refresh",
+      expires_at: new Date(futureExpiry).toISOString(),
+    },
+  }));
+  expect(nested).toEqual({
+    tokens: { accessToken: jwt, refreshToken: "nested-refresh" },
+    expiresAt: futureExpiry,
+  });
+
+  const legacy = parseGrokAuthFileCredentials(JSON.stringify({
+    accessToken: jwt,
+    refreshToken: "legacy-refresh",
+  }));
+  expect(legacy).toEqual({
+    tokens: { accessToken: jwt, refreshToken: "legacy-refresh" },
+    expiresAt: futureExpiry,
+  });
+
+  const expiredJwt = tokenWithExpiry(Date.now() - 60_000);
+  expect(() => parseGrokAuthFileCredentials(JSON.stringify({
+    "cursor::session": {
+      key: expiredJwt,
+      refresh_token: "expired-refresh",
+    },
+  }))).toThrow("已过期");
 });

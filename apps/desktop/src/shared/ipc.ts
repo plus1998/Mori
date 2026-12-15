@@ -162,6 +162,8 @@ export const IPC_CHANNELS = {
   antigravityBuildTerminalCommand: "antigravity:build-terminal-command",
   codexOpenTerminal: "codex:open-terminal",
   codexBuildTerminalCommand: "codex:build-terminal-command",
+  cursorOpenTerminal: "cursor-account:open-terminal",
+  cursorBuildTerminalCommand: "cursor-account:build-terminal-command",
   cursorOAuthLogin: "cursor-oauth:login",
   cursorExternalLoginStart: "cursor-oauth:external-start",
   cursorExternalLoginStatus: "cursor-oauth:external-status",
@@ -680,6 +682,9 @@ export interface AntigravityTerminalCommandResult {
   command: string;
   usesMoriProxyBridge: boolean;
 }
+
+export type CursorTerminalLaunchResult = AntigravityTerminalLaunchResult;
+export type CursorTerminalCommandResult = AntigravityTerminalCommandResult;
 
 export interface CoreAvailabilitySnapshot {
   antigravity?: { available: boolean; version?: string };

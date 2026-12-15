@@ -1243,7 +1243,12 @@ import {
   roleRoutesFromRuntime,
 } from "./thread-runtime-routes";
 import { createThreadSdkTaskRuntime } from "./thread-sdk-task-runtime";
-import { createCursorApiKeyStore, type CursorApiKeyStore, type CursorCredential } from "./cursor-api-key-store";
+import {
+  createCursorApiKeyStore,
+  type CursorApiKeyStore,
+  type CursorCredential,
+  type CursorOAuthCredential,
+} from "./cursor-api-key-store";
 import {
   AntigravityAccounts,
   findAntigravityExecutableAsync,
@@ -1254,9 +1259,16 @@ import {
   launchAntigravityExternalTerminal,
   prepareAntigravityTerminalCommand,
 } from "./antigravity-terminal";
+import { resolveCursorAgentExecutable } from "@eco/runtime/acp-cursor-agent";
+import {
+  launchGrokExternalTerminal,
+  prepareGrokTerminalCommand,
+  writeGrokTerminalOAuthHome,
+  type GrokTerminalAuth,
+} from "./grok-terminal";
 import { CodexTerminalSessions } from "./codex-terminal";
 import { assertValidWorkspaceDirectory, isExternalTerminalId, launchMacExternalTerminal, listInstalledExternalTerminals } from "./external-terminal";
-import { loginCursorInBrowser, runCursorBrowserLogin } from "./cursor-browser-login";
+import { runCursorBrowserLogin } from "./cursor-browser-login";
 import {
   buildGrokIsolatedAccountEnv,
   prepareGrokAccountHome,
@@ -1265,7 +1277,10 @@ import {
 } from "./grok-account-isolation";
 import { CursorOAuthCredentials, renewCursorOAuthToken } from "./cursor-oauth-credentials";
 import { type AccountProxyRoute, CursorAccountProxy } from "./cursor-account-proxy";
-import { parseCursorUsageSummary, queryCursorAccountQuota } from "./cursor-account-quota";
+import {
+  parseCursorUsageSummary,
+  queryGrokCliAccountQuota,
+} from "./cursor-account-quota";
 import type { OpenAIAccountProxyConfig } from "../shared/openai-account";
 import { buildThreadSessionBootstrap } from "./thread-session-bootstrap";
 import {
@@ -6915,6 +6930,74 @@ async function registerIpcHandlers(): Promise<void> {
     },
   );
 
+  const resolveGrokTerminalLaunchContext = async (accountId: unknown) => {
+    if (typeof accountId !== "string" || !accountId.trim()) {
+      throw new Error("Grok 账号 ID 无效。");
+    }
+    const credential = cursorApiKeyStore.credentialForAccount(accountId);
+    const resolvedExecutable = resolveCommandExecutable(resolveCursorAgentExecutable());
+    const executableExists = path.isAbsolute(resolvedExecutable)
+      && await fs.access(resolvedExecutable).then(() => true, () => false);
+    if (!executableExists) {
+      throw new Error("请先安装 Grok CLI（grok）。");
+    }
+    const executable = resolvedExecutable;
+    const paths = await prepareGrokAccountHome(app.getPath("userData"), accountId);
+    const proxyRoute = await cursorProxyRoute(credential.proxy);
+    if (credential.proxy?.mode === "manual" && !proxyRoute.env.HTTPS_PROXY) {
+      throw new Error("无法配置该 Grok 账号的手动代理。");
+    }
+    let auth: GrokTerminalAuth;
+    if (credential.kind === "oauth") {
+      const { tokens, expiresAt } = await cursorOAuthCredentials.tokens(accountId);
+      await writeGrokTerminalOAuthHome(paths.grokHome, tokens, expiresAt);
+      auth = { kind: "oauth", grokHome: paths.grokHome };
+    } else {
+      auth = {
+        kind: "apiKey",
+        grokHome: paths.grokHome,
+        isolatedNoAuthPath: paths.isolatedNoAuthPath,
+        apiKey: credential.value,
+      };
+    }
+    return {
+      executable,
+      auth,
+      proxyEnv: proxyRoute.env,
+      usesMoriProxyBridge: proxyRoute.bridgeEndpoint !== undefined,
+    };
+  };
+  ipcMain.handle(IPC_CHANNELS.cursorOpenTerminal, async (_event, payload: unknown) => {
+    if (!isRecord(payload)) {
+      throw new Error("Invalid Grok terminal launch request.");
+    }
+    if (!isExternalTerminalId(payload.terminalId)) {
+      throw new Error("Select a supported terminal app.");
+    }
+    const ctx = await resolveGrokTerminalLaunchContext(payload.accountId);
+    return launchGrokExternalTerminal({
+      terminalId: payload.terminalId,
+      executable: ctx.executable,
+      auth: ctx.auth,
+      workspacePath: typeof payload.workspacePath === "string" ? payload.workspacePath : "",
+      proxyEnv: ctx.proxyEnv,
+      usesMoriProxyBridge: ctx.usesMoriProxyBridge,
+    });
+  });
+  ipcMain.handle(
+    IPC_CHANNELS.cursorBuildTerminalCommand,
+    async (_event, accountId: unknown, workspacePath: unknown) => {
+      const ctx = await resolveGrokTerminalLaunchContext(accountId);
+      return prepareGrokTerminalCommand({
+        executable: ctx.executable,
+        auth: ctx.auth,
+        workspacePath: typeof workspacePath === "string" ? workspacePath : "",
+        proxyEnv: ctx.proxyEnv,
+        usesMoriProxyBridge: ctx.usesMoriProxyBridge,
+      });
+    },
+  );
+
   registerDesktopCommand(IPC_CHANNELS.cursorModelsList, async (accountId?: unknown, threadId?: unknown) => {
     if (accountId !== undefined && (typeof accountId !== "string" || !accountId.trim())) {
       throw new Error("Cursor 账号 ID 无效。");
@@ -10680,37 +10763,67 @@ async function registerIpcHandlers(): Promise<void> {
   });
   registerDesktopCommand(IPC_CHANNELS.cursorAccountQueryQuota, async (id: unknown) => {
     if (typeof id !== "string" || !id.trim()) throw new Error("Cursor 账号 ID 无效。");
-    if (cloakManager.getAccountEngine("cursor", id) === "cloakbrowser") {
-      const ctx = await resolveCloakLaunchContext("cursor", id);
+    let cliResult: import("../shared/ipc").CursorAccountQuotaResult | undefined;
+    let oauthCredential: CursorOAuthCredential | undefined;
+    try {
+      const credential = cursorApiKeyStore.credentialForAccount(id);
+      if (credential.kind === "oauth") oauthCredential = credential;
+    } catch {
+      // Account may be disabled or not CLI-authorized yet; fall through to Web session check.
+    }
+    if (oauthCredential) {
       try {
-        const response = await cloakRuntime.fetchJsonInOrigin(ctx, {
-          originUrl: "https://cursor.com/dashboard",
-          apiUrl: "https://cursor.com/api/usage-summary",
+        const [{ tokens, expiresAt }, proxyEnv] = await Promise.all([
+          cursorOAuthCredentials.tokens(id),
+          cursorProxyEnv(oauthCredential.proxy),
+        ]);
+        cliResult = await queryGrokCliAccountQuota({ tokens, expiresAt, proxyEnv });
+        if (cliResult.ok) return cliResult;
+        logEcoDiag("cursor-account.cli-quota.non-ok", {
+          accountId: id,
+          code: cliResult.code,
         });
-        if (response.status === 401) return { ok: false as const, code: "quotaLoginRequired" as const };
-        if (response.status !== 200) return { ok: false as const, code: "quotaHttpError" as const, status: response.status };
-        if (!response.json || response.body === null) return { ok: false as const, code: "quotaInvalidResponse" as const };
-        return parseCursorUsageSummary(JSON.stringify(response.body));
       } catch (error) {
-        logEcoDiag("cursor-account.cloak-quota.failed", { error: errorMessage(error) });
-        throw error;
+        const message = errorMessage(error);
+        logEcoDiag("cursor-account.cli-quota.failed", { accountId: id, error: message });
+        cliResult = /过期|拒绝续期|已终止|凭证格式无效|缺少有效/u.test(message)
+          ? { ok: false, code: "quotaLoginRequired" }
+          : { ok: false, code: "quotaRequestFailed" };
       }
     }
-    const browserId = cursorBrowserAccountId(id);
-    return accountBrowser.run(browserId, async () => {
-      const ses = await accountBrowser.getSession(browserId);
-      return queryCursorAccountQuota(options => net.request(options), ses, info => webChatProxyControllers.get(ses)?.credentials(info));
-    });
+
+    const preferCliFailure = (
+      webResult: import("../shared/ipc").CursorAccountQuotaResult,
+    ): import("../shared/ipc").CursorAccountQuotaResult => {
+      if (webResult.ok) return webResult;
+      if (cliResult && webResult.code === "quotaLoginRequired") return cliResult;
+      return webResult;
+    };
+
+    const ctx = await resolveCloakLaunchContext("cursor", id);
+    try {
+      const response = await cloakRuntime.fetchJsonInOrigin(ctx, {
+        originUrl: "https://cursor.com/dashboard",
+        apiUrl: "https://cursor.com/api/usage-summary",
+      });
+      if (response.status === 401) return preferCliFailure({ ok: false, code: "quotaLoginRequired" });
+      if (response.status !== 200) return { ok: false as const, code: "quotaHttpError" as const, status: response.status };
+      if (!response.json || response.body === null) return { ok: false as const, code: "quotaInvalidResponse" as const };
+      return parseCursorUsageSummary(JSON.stringify(response.body));
+    } catch (error) {
+      logEcoDiag("cursor-account.cloak-quota.failed", { error: errorMessage(error) });
+      if (cliResult) return cliResult;
+      throw error;
+    }
   });
   registerDesktopCommand(IPC_CHANNELS.cursorAccountOpenWeb, async (id: unknown, engine?: unknown) => {
     if (typeof id !== "string" || !id.trim()) throw new Error("Cursor 账号 ID 无效。");
-    await openAccountWebWithEngine({
-      provider: "cursor",
-      accountId: id,
-      targetUrl: "https://cursor.com/dashboard",
-      requestedEngine: engine,
-      openBuiltin: () => accountBrowser.open(cursorBrowserAccountId(id), "https://cursor.com/dashboard", prepareAccountLoginBrowser),
-    });
+    if (engine === "builtin") {
+      throw new Error("Grok 不支持内置浏览器，请使用 CloakBrowser。");
+    }
+    await cloakManager.setAccountEngine("cursor", id, "cloakbrowser");
+    const ctx = await resolveCloakLaunchContext("cursor", id);
+    await cloakRuntime.openHeaded(ctx, "https://cursor.com/dashboard");
   });
 
   ipcMain.handle(IPC_CHANNELS.cloakBrowserGetStatus, async (_event, forceReprobe?: unknown) => {
@@ -10758,11 +10871,10 @@ async function registerIpcHandlers(): Promise<void> {
       ) {
         throw new Error("账号浏览器偏好参数无效。");
       }
-      if (provider !== "codex" && provider !== "cursor" && provider !== "claude") {
+      if (provider !== "codex" && provider !== "claude") {
         throw new Error("该账号不支持切换浏览器。");
       }
-      const browserId = provider === "cursor" ? cursorBrowserAccountId(accountId) : accountId;
-      return accountBrowser.run(browserId, async () => {
+      return accountBrowser.run(accountId, async () => {
         const svc = provider === "codex" ? await getOpenAIAccountService() : undefined;
         if (svc) {
           await svc.getBrowserDataPath(accountId);
@@ -10777,9 +10889,9 @@ async function registerIpcHandlers(): Promise<void> {
             ? await codexBrowserEngine(accountId)
             : cloakManager.getAccountEngine(provider, accountId),
           next: engine,
-          clearBuiltin: () => accountBrowser.replace(browserId),
+          clearBuiltin: () => accountBrowser.replace(accountId),
           onCleared: () => {
-            if (provider !== "cursor") requireAccountAssistant().closeAccount(accountId);
+            requireAccountAssistant().closeAccount(accountId);
             svc?.saveWebAuth(accountId, undefined);
           },
         });
@@ -10874,29 +10986,21 @@ async function registerIpcHandlers(): Promise<void> {
     cursorExternalLogins.get(id)?.controller.abort();
     return accountBrowser.run(id, async () => {
       const proxyEnv = await resolveCursorOAuthProxy(id);
-      if (cloakManager.getAccountEngine("cursor", id) === "cloakbrowser") {
-        const cloakContext = await resolveCloakLaunchContext("cursor", id);
-        const controller = new AbortController();
-        let cloakBrowser: { close: () => Promise<void> } | undefined;
-        try {
-          const result = await runCursorBrowserLogin(proxyEnv, controller.signal, async (url) => {
-            cloakBrowser = await cloakRuntime.openAuthorizationSession(cloakContext, url, {
-              onClosed: () => controller.abort(),
-            });
-          });
-          return saveCursorOAuthLogin(id, result);
-        } finally {
-          await cloakBrowser?.close().catch((error) => {
-            logEcoDiag("grok-oauth.cloak-close.failed", { accountId: id, error: errorMessage(error) });
-          });
-        }
-      }
-      const page = await accountBrowser.createPage(id, true);
+      await cloakManager.setAccountEngine("cursor", id, "cloakbrowser");
+      const cloakContext = await resolveCloakLaunchContext("cursor", id);
+      const controller = new AbortController();
+      let cloakBrowser: { close: () => Promise<void> } | undefined;
       try {
-        await prepareAccountLoginBrowser(page);
-        return saveCursorOAuthLogin(id, await loginCursorInBrowser(page, proxyEnv));
+        const result = await runCursorBrowserLogin(proxyEnv, controller.signal, async (url) => {
+          cloakBrowser = await cloakRuntime.openAuthorizationSession(cloakContext, url, {
+            onClosed: () => controller.abort(),
+          });
+        });
+        return saveCursorOAuthLogin(id, result);
       } finally {
-        await page.close();
+        await cloakBrowser?.close().catch((error) => {
+          logEcoDiag("grok-oauth.cloak-close.failed", { accountId: id, error: errorMessage(error) });
+        });
       }
     });
   });
