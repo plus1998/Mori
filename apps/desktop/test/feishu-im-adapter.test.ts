@@ -5,6 +5,7 @@ import {
   createRedactedFeishuLogger,
   detectFeishuBotMention,
   FeishuIMAdapter,
+  formatFeishuMergeForwardMessages,
   parseFeishuCardText,
   parseFeishuMessageContent,
   redactFeishuLogValue,
@@ -109,6 +110,12 @@ describe("feishu-im-adapter utilities", () => {
     const unsupported = parseFeishuMessageContent("sticker", JSON.stringify({ file_key: "stk_1" }));
     expect(unsupported.attachments).toEqual([
       { kind: "unsupported", unsupportedReason: "暂不支持的飞书消息类型：sticker" },
+    ]);
+
+    const mergeForward = parseFeishuMessageContent("merge_forward", "Merged and Forwarded Message");
+    expect(mergeForward.text).toBe("");
+    expect(mergeForward.attachments).toEqual([
+      { kind: "unsupported", unsupportedReason: "合并转发消息需通过飞书消息接口展开子消息内容" },
     ]);
   });
 
@@ -264,6 +271,260 @@ describe("feishu-im-adapter utilities", () => {
         },
       ],
     });
+  });
+
+  test("expands merge_forward messages chronologically with sender names, mentions, cards, nested forwards, and honest 234043 image notes", async () => {
+    const adapter = new FeishuIMAdapter({
+      channelId: "feishu:default",
+      appId: "cli_test",
+      appSecret: "sec_test_123456",
+      domain: "feishu",
+    });
+    const fakeClient = (adapter as unknown as {
+      client: {
+        im: {
+          v1: {
+            message: { get: (req: unknown) => Promise<unknown> };
+          };
+        };
+      };
+    }).client;
+
+    const getCalls: unknown[] = [];
+    fakeClient.im.v1.message.get = async (req: unknown) => {
+      getCalls.push(req);
+      const id = (req as { path?: { message_id?: string } }).path?.message_id;
+      if (id === "om_merge_root") {
+        return {
+          code: 0,
+          data: {
+            items: [
+              {
+                message_id: "om_merge_root",
+                msg_type: "merge_forward",
+                body: { content: "Merged and Forwarded Message" },
+              },
+              // Deliberately out of chronological order to verify sorting
+              {
+                message_id: "om_sub_2",
+                upper_message_id: "om_merge_root",
+                msg_type: "post",
+                create_time: "1734228060000",
+                sender: { id: "ou_local_user", sender_type: "user" },
+                body: {
+                  content: JSON.stringify({
+                    zh_cn: {
+                      title: "排查进展",
+                      content: [
+                        [{ tag: "text", text: "@_user_1 已定位到连接池超时" }],
+                        [{ tag: "img", image_key: "img_v3_nested_post" }],
+                      ],
+                    },
+                  }),
+                },
+                mentions: [{ key: "@_user_1", id: "ou_zhang", name: "张三" }],
+              },
+              {
+                message_id: "om_sub_1",
+                upper_message_id: "om_merge_root",
+                msg_type: "text",
+                create_time: "1734228000000",
+                sender: { id: "ou_zhang", sender_type: "user", sender_name: "张三" },
+                body: { content: JSON.stringify({ text: "@_user_1 帮看下报错" }) },
+                mentions: [{ key: "@_user_1", id: "ou_local_user", name: "李四" }],
+              },
+              {
+                message_id: "om_sub_3",
+                upper_message_id: "om_merge_root",
+                msg_type: "image",
+                create_time: "1734228120000",
+                sender: { id: "ou_wang", sender_type: "user", sender_i18n_names: { zh_cn: "王五" } },
+                body: { content: JSON.stringify({ image_key: "img_v3_direct" }) },
+              },
+              {
+                message_id: "om_sub_4",
+                upper_message_id: "om_merge_root",
+                msg_type: "interactive",
+                create_time: "1734228180000",
+                sender: { id: "cli_alert_bot", sender_type: "app" },
+                body: {
+                  content: JSON.stringify({
+                    schema: "2.0",
+                    header: { title: { tag: "plain_text", content: "告警通知" } },
+                    body: { elements: [{ tag: "markdown", content: "数据库延迟 520ms" }] },
+                  }),
+                },
+              },
+              {
+                message_id: "om_sub_5",
+                upper_message_id: "om_merge_root",
+                msg_type: "file",
+                create_time: "1734228240000",
+                sender: { id: "ou_zhang", sender_type: "user", sender_name: "张三" },
+                body: { content: JSON.stringify({ file_key: "file_1", file_name: "trace.log" }) },
+              },
+              {
+                message_id: "om_sub_6",
+                upper_message_id: "om_merge_root",
+                msg_type: "text",
+                deleted: true,
+                create_time: "1734228300000",
+                sender: { id: "ou_zhang", sender_type: "user", sender_name: "张三" },
+                body: { content: JSON.stringify({ text: "secret" }) },
+              },
+              // Nested merge_forward already flattened in items (no extra API call needed)
+              {
+                message_id: "om_sub_nested_flat",
+                upper_message_id: "om_merge_root",
+                msg_type: "merge_forward",
+                create_time: "1734228360000",
+                sender: { id: "ou_zhang", sender_type: "user", sender_name: "张三" },
+                body: { content: "Merged and Forwarded Message" },
+              },
+              {
+                message_id: "om_flat_leaf",
+                upper_message_id: "om_sub_nested_flat",
+                msg_type: "text",
+                create_time: "1734227900000",
+                sender: { id: "ou_customer", sender_type: "user", sender_name: "客户A" },
+                body: { content: JSON.stringify({ text: "导出页面一直转圈" }) },
+              },
+              // Nested merge_forward NOT flattened -> triggers recursive message.get
+              {
+                message_id: "om_sub_nested_remote",
+                upper_message_id: "om_merge_root",
+                msg_type: "merge_forward",
+                create_time: "1734228420000",
+                sender: { id: "ou_local_user", sender_type: "user" },
+                body: { content: "Merged and Forwarded Message" },
+              },
+            ],
+          },
+        };
+      }
+      if (id === "om_sub_nested_remote") {
+        return {
+          code: 0,
+          data: {
+            items: [
+              {
+                message_id: "om_sub_nested_remote",
+                msg_type: "merge_forward",
+                body: { content: "Merged and Forwarded Message" },
+              },
+              {
+                message_id: "om_remote_leaf",
+                upper_message_id: "om_sub_nested_remote",
+                msg_type: "audio",
+                create_time: "1734227950000",
+                sender: { id: "ou_ops", sender_type: "user", sender_name: "运维" },
+                body: { content: JSON.stringify({ file_key: "audio_1" }) },
+              },
+            ],
+          },
+        };
+      }
+      return { code: 0, data: { items: [] } };
+    };
+
+    const detail = await adapter.readInboundMessage("om_merge_root", {
+      resolveSenderName: (uid) => (uid === "ou_local_user" ? "李四" : undefined),
+    });
+
+    expect(getCalls).toEqual([
+      {
+        path: { message_id: "om_merge_root" },
+        params: {
+          user_id_type: "open_id",
+          card_msg_content_type: "user_card_content",
+          with_sender_name: true,
+        },
+      },
+      {
+        path: { message_id: "om_sub_nested_remote" },
+        params: {
+          user_id_type: "open_id",
+          card_msg_content_type: "user_card_content",
+          with_sender_name: true,
+        },
+      },
+    ]);
+
+    expect(detail.messageType).toBe("merge_forward");
+    expect(detail.text).toContain("[合并转发消息（共 8 条）]");
+    const idx1 = detail.text.indexOf("张三：@李四 帮看下报错");
+    const idx2 = detail.text.indexOf("李四：");
+    expect(idx1).toBeGreaterThan(0);
+    expect(idx2).toBeGreaterThan(idx1);
+    expect(detail.text).toContain("排查进展");
+    expect(detail.text).toContain("@张三 已定位到连接池超时");
+    expect(detail.text).toContain("王五：[图片]");
+    expect(detail.text).toContain("应用(cli_alert_bot)：");
+    expect(detail.text).toContain("告警通知");
+    expect(detail.text).toContain("数据库延迟 520ms");
+    expect(detail.text).toContain("张三：[文件: trace.log]");
+    expect(detail.text).toContain("张三：[该消息已撤回]");
+    expect(detail.text).toContain("  [合并转发消息（共 1 条）]");
+    expect(detail.text).toContain("客户A：导出页面一直转圈");
+    expect(detail.text).toContain("运维：[语音]");
+
+    // Must NOT emit kind:"image" attachments for merge_forward children (234043); emit 1 honest unsupported note
+    expect(detail.attachments).toHaveLength(1);
+    expect(detail.attachments[0]).toEqual({
+      kind: "unsupported",
+      platformMessageId: "om_merge_root",
+      unsupportedReason:
+        "合并转发消息内包含 2 张图片，受飞书消息资源接口限制（234043）暂无法直接下载合并转发子消息内的图片，如需查看请单独转发原图",
+    });
+  });
+
+  test("handles empty merge_forward, nested fetch failure, and max nesting depth honestly", async () => {
+    await expect(
+      formatFeishuMergeForwardMessages({
+        rootMessageId: "om_empty",
+        items: [{ message_id: "om_empty", msg_type: "merge_forward", body: { content: "Merged and Forwarded Message" } }],
+      }),
+    ).rejects.toThrow("未返回该合并转发消息的子消息内容");
+
+    const failedNested = await formatFeishuMergeForwardMessages({
+      rootMessageId: "om_outer",
+      items: [
+        { message_id: "om_outer", msg_type: "merge_forward", body: { content: "Merged and Forwarded Message" } },
+        {
+          message_id: "om_child_ok",
+          upper_message_id: "om_outer",
+          msg_type: "text",
+          sender: { id: "ou_1", sender_name: "甲" },
+          body: { content: JSON.stringify({ text: "正常消息" }) },
+        },
+        {
+          message_id: "om_child_nested_err",
+          upper_message_id: "om_outer",
+          msg_type: "merge_forward",
+          sender: { id: "ou_2", sender_name: "乙" },
+          body: { content: "Merged and Forwarded Message" },
+        },
+      ],
+      loadNestedItems: async () => {
+        throw new Error("无权限读取嵌套转发");
+      },
+    });
+    expect(failedNested.text).toContain("甲：正常消息");
+    expect(failedNested.text).toContain("乙：[嵌套合并转发读取失败：无权限读取嵌套转发]");
+
+    // Depth > 5 must be surfaced honestly instead of silently omitted
+    const deepItems = [
+      { message_id: "m0", msg_type: "merge_forward", body: { content: "Merged and Forwarded Message" } },
+      { message_id: "m1", upper_message_id: "m0", msg_type: "merge_forward", sender: { sender_name: "U1" } },
+      { message_id: "m2", upper_message_id: "m1", msg_type: "merge_forward", sender: { sender_name: "U2" } },
+      { message_id: "m3", upper_message_id: "m2", msg_type: "merge_forward", sender: { sender_name: "U3" } },
+      { message_id: "m4", upper_message_id: "m3", msg_type: "merge_forward", sender: { sender_name: "U4" } },
+      { message_id: "m5", upper_message_id: "m4", msg_type: "merge_forward", sender: { sender_name: "U5" } },
+      { message_id: "m6", upper_message_id: "m5", msg_type: "merge_forward", sender: { sender_name: "U6" } },
+      { message_id: "m7", upper_message_id: "m6", msg_type: "text", sender: { sender_name: "U7" }, body: { content: JSON.stringify({ text: "too deep" }) } },
+    ];
+    const deep = await formatFeishuMergeForwardMessages({ rootMessageId: "m0", items: deepItems });
+    expect(deep.text).toContain("嵌套合并转发超过 5 层，未继续展开");
   });
 });
 

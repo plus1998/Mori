@@ -30,6 +30,7 @@ import type {
   OutboundMention,
   OutboundSendOptions,
   ReactionEmoji,
+  ReadInboundMessageOptions,
   SyncedChannelMember,
 } from "../shared/im-channel";
 
@@ -287,6 +288,18 @@ export function parseFeishuMessageContent(
   messageType: string,
   rawContent: string,
 ): { text: string; attachments: NormalizedInboundAttachment[] } {
+  if (messageType === "merge_forward") {
+    return {
+      text: "",
+      attachments: [
+        {
+          kind: "unsupported",
+          unsupportedReason: "合并转发消息需通过飞书消息接口展开子消息内容",
+        },
+      ],
+    };
+  }
+
   let parsed: Record<string, unknown> = {};
   try {
     const val = JSON.parse(rawContent) as unknown;
@@ -321,14 +334,17 @@ export function parseFeishuMessageContent(
       for (const node of row) {
         if (!node || typeof node !== "object") continue;
         const item = node as Record<string, unknown>;
-        if ((item.tag === "text" || item.tag === "md") && typeof item.text === "string") parts.push(item.text);
-        else if (item.tag === "a" && typeof item.href === "string") {
+        if ((item.tag === "text" || item.tag === "md" || item.tag === "code_block") && typeof item.text === "string") {
+          parts.push(item.text);
+        } else if (item.tag === "a" && typeof item.href === "string") {
           const label = typeof item.text === "string" && item.text.trim() ? item.text.trim() : item.href;
           parts.push(label === item.href ? item.href : `${label} (${item.href})`);
         } else if (item.tag === "at" && typeof item.user_name === "string") {
           parts.push(`@${item.user_name}`);
         } else if (item.tag === "img" && typeof item.image_key === "string") {
           attachments.push({ kind: "image", platformFileKey: item.image_key });
+        } else if (item.tag === "media") {
+          parts.push("[视频]");
         }
       }
       const line = parts.join("").trim();
@@ -431,6 +447,338 @@ export function parseFeishuCardText(rawContent: string): string {
 
   if (lines.length === 0) throw new Error("飞书卡片没有可解析的文本内容");
   return lines.join("\n\n");
+}
+
+export interface FeishuApiMessageItem {
+  message_id?: string | undefined;
+  msg_type?: string | undefined;
+  create_time?: string | undefined;
+  deleted?: boolean | undefined;
+  upper_message_id?: string | undefined;
+  sender?: {
+    id?: string | undefined;
+    id_type?: string | undefined;
+    sender_type?: string | undefined;
+    sender_name?: string | undefined;
+    sender_i18n_names?: {
+      zh_cn?: string | undefined;
+      en_us?: string | undefined;
+      ja_jp?: string | undefined;
+    } | undefined;
+  } | undefined;
+  body?: {
+    content?: string | undefined;
+  } | undefined;
+  mentions?: ReadonlyArray<{
+    key?: string | undefined;
+    id?: string | undefined;
+    name?: string | undefined;
+  }> | undefined;
+}
+
+const MAX_MERGE_FORWARD_DEPTH = 5;
+const MAX_MERGE_FORWARD_NESTED_FETCHES = 10;
+
+export function applyFeishuApiMentions(
+  text: string,
+  mentions?: FeishuApiMessageItem["mentions"],
+): string {
+  if (!text || !mentions || mentions.length === 0) return text;
+  let result = text;
+  for (const mention of mentions) {
+    const key = typeof mention.key === "string" ? mention.key : "";
+    const name = typeof mention.name === "string" ? mention.name.trim() : "";
+    if (key && name) {
+      result = result.split(key).join(`@${name}`);
+    }
+  }
+  return result;
+}
+
+function parseFeishuJsonObject(rawContent: string): Record<string, unknown> | undefined {
+  if (!rawContent) return undefined;
+  try {
+    const value = JSON.parse(rawContent) as unknown;
+    if (value && typeof value === "object" && !Array.isArray(value)) {
+      return value as Record<string, unknown>;
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+function parseFeishuCreateTimeMs(raw: string | undefined): number | undefined {
+  if (!raw) return undefined;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed <= 0) return undefined;
+  // Feishu create_time is normally milliseconds (13 digits), guard against seconds (10 digits).
+  return parsed < 1e12 ? parsed * 1000 : parsed;
+}
+
+function formatFeishuItemClock(createTime: string | undefined): string | undefined {
+  const ms = parseFeishuCreateTimeMs(createTime);
+  if (ms === undefined) return undefined;
+  const d = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+function resolveFeishuApiSenderLabel(
+  sender: FeishuApiMessageItem["sender"],
+  context: {
+    botOpenId?: string;
+    botName?: string;
+    resolveSenderName?: (platformUserId: string) => string | undefined;
+  },
+): string {
+  const directName =
+    sender?.sender_name?.trim() ||
+    sender?.sender_i18n_names?.zh_cn?.trim() ||
+    sender?.sender_i18n_names?.en_us?.trim() ||
+    sender?.sender_i18n_names?.ja_jp?.trim();
+  if (directName) return directName;
+
+  const senderId = sender?.id?.trim() || "";
+  if (senderId && context.botOpenId && senderId === context.botOpenId && context.botName?.trim()) {
+    return context.botName.trim();
+  }
+  if (senderId) {
+    const resolved = context.resolveSenderName?.(senderId)?.trim();
+    if (resolved) return resolved;
+    return sender?.sender_type === "app" ? `应用(${senderId})` : senderId;
+  }
+  return sender?.sender_type === "app" ? "应用" : "未知发送者";
+}
+
+function sortFeishuMergeForwardChildren(
+  items: readonly FeishuApiMessageItem[],
+): FeishuApiMessageItem[] {
+  return items
+    .map((item, index) => ({
+      item,
+      index,
+      ts: parseFeishuCreateTimeMs(item.create_time),
+    }))
+    .sort((a, b) => {
+      if (a.ts !== undefined && b.ts !== undefined && a.ts !== b.ts) {
+        return a.ts - b.ts;
+      }
+      return a.index - b.index;
+    })
+    .map((entry) => entry.item);
+}
+
+function indexMergeForwardChildren(
+  containerId: string,
+  items: readonly FeishuApiMessageItem[],
+  target: Map<string, FeishuApiMessageItem[]>,
+): void {
+  const seenInParent = new Map<string, Set<string>>();
+  for (const [parentId, existing] of target.entries()) {
+    const ids = new Set<string>();
+    for (const entry of existing) {
+      if (entry.message_id) ids.add(entry.message_id);
+    }
+    seenInParent.set(parentId, ids);
+  }
+
+  for (const entry of items) {
+    if (entry.message_id === containerId && entry.msg_type === "merge_forward") {
+      continue;
+    }
+    const parentId = entry.upper_message_id?.trim() || containerId;
+    const existingList = target.get(parentId) ?? [];
+    const seenIds = seenInParent.get(parentId) ?? new Set<string>();
+    if (entry.message_id && seenIds.has(entry.message_id)) {
+      continue;
+    }
+    if (entry.message_id) seenIds.add(entry.message_id);
+    existingList.push(entry);
+    target.set(parentId, existingList);
+    seenInParent.set(parentId, seenIds);
+  }
+}
+
+export async function formatFeishuMergeForwardMessages(input: {
+  rootMessageId: string;
+  items: readonly FeishuApiMessageItem[];
+  botOpenId?: string;
+  botName?: string;
+  resolveSenderName?: (platformUserId: string) => string | undefined;
+  loadNestedItems?: (messageId: string) => Promise<readonly FeishuApiMessageItem[]>;
+}): Promise<{ text: string; attachments: NormalizedInboundAttachment[]; childCount: number }> {
+  const childrenByParent = new Map<string, FeishuApiMessageItem[]>();
+  indexMergeForwardChildren(input.rootMessageId, input.items, childrenByParent);
+
+  const visitedIds = new Set<string>([input.rootMessageId]);
+  let inaccessibleImageCount = 0;
+  let nestedFetchCount = 0;
+  let totalChildCount = 0;
+
+  const renderContainer = async (containerId: string, depth: number): Promise<string | undefined> => {
+    const rawChildren = childrenByParent.get(containerId) ?? [];
+    if (rawChildren.length === 0) return undefined;
+
+    const children = sortFeishuMergeForwardChildren(rawChildren);
+    const indent = "  ".repeat(depth);
+    const lines: string[] = [`${indent}[合并转发消息（共 ${children.length} 条）]`];
+
+    for (const child of children) {
+      totalChildCount += 1;
+      const senderLabel = resolveFeishuApiSenderLabel(child.sender, input);
+      const clock = formatFeishuItemClock(child.create_time);
+      const prefix = `${indent}${clock ? `[${clock}] ` : ""}${senderLabel}：`;
+
+      if (child.deleted) {
+        lines.push(`${prefix}[该消息已撤回]`);
+        continue;
+      }
+
+      const subType = typeof child.msg_type === "string" && child.msg_type ? child.msg_type : "unknown";
+      const rawContent = typeof child.body?.content === "string" ? child.body.content : "";
+
+      if (subType === "merge_forward") {
+        const subId = child.message_id?.trim() || "";
+        if (!subId) {
+          lines.push(`${prefix}[嵌套合并转发缺少 message_id，无法展开]`);
+          continue;
+        }
+        if (visitedIds.has(subId)) {
+          lines.push(`${prefix}[嵌套合并转发存在循环引用，已跳过]`);
+          continue;
+        }
+        if (depth + 1 > MAX_MERGE_FORWARD_DEPTH) {
+          lines.push(`${prefix}[嵌套合并转发超过 ${MAX_MERGE_FORWARD_DEPTH} 层，未继续展开]`);
+          continue;
+        }
+        visitedIds.add(subId);
+
+        let nestedChildren = childrenByParent.get(subId);
+        if (!nestedChildren || nestedChildren.length === 0) {
+          if (!input.loadNestedItems) {
+            lines.push(`${prefix}[嵌套合并转发（msg=${subId}），未拉取子消息]`);
+            continue;
+          }
+          if (nestedFetchCount >= MAX_MERGE_FORWARD_NESTED_FETCHES) {
+            lines.push(`${prefix}[嵌套合并转发请求次数超过上限（${MAX_MERGE_FORWARD_NESTED_FETCHES}），未继续展开]`);
+            continue;
+          }
+          nestedFetchCount += 1;
+          try {
+            const loaded = await input.loadNestedItems(subId);
+            indexMergeForwardChildren(subId, loaded, childrenByParent);
+            nestedChildren = childrenByParent.get(subId);
+          } catch (error) {
+            const reason = error instanceof Error ? error.message : String(error);
+            lines.push(`${prefix}[嵌套合并转发读取失败：${reason}]`);
+            continue;
+          }
+        }
+
+        const nestedRendered = await renderContainer(subId, depth + 1);
+        if (nestedRendered) {
+          lines.push(`${prefix}\n${nestedRendered}`);
+        } else {
+          lines.push(`${prefix}[嵌套合并转发未返回子消息内容]`);
+        }
+        continue;
+      }
+
+      let bodyText = "";
+      if (subType === "text") {
+        const parsed = parseFeishuMessageContent("text", rawContent);
+        bodyText = applyFeishuApiMentions(parsed.text, child.mentions);
+      } else if (subType === "post") {
+        const parsed = parseFeishuMessageContent("post", rawContent);
+        const textWithMentions = applyFeishuApiMentions(parsed.text, child.mentions);
+        const imageCount = parsed.attachments.filter((att) => att.kind === "image").length;
+        inaccessibleImageCount += imageCount;
+        const imageMarker = imageCount > 1 ? `[图片×${imageCount}]` : imageCount === 1 ? "[图片]" : "";
+        bodyText = [textWithMentions, imageMarker]
+          .filter(Boolean)
+          .join(textWithMentions.includes("\n") ? "\n" : " ");
+      } else if (subType === "image") {
+        inaccessibleImageCount += 1;
+        bodyText = "[图片]";
+      } else if (subType === "file") {
+        const obj = parseFeishuJsonObject(rawContent);
+        const fileName = typeof obj?.file_name === "string" ? obj.file_name.trim() : "";
+        bodyText = fileName ? `[文件: ${fileName}]` : "[文件]";
+      } else if (subType === "audio") {
+        bodyText = "[语音]";
+      } else if (subType === "media") {
+        const obj = parseFeishuJsonObject(rawContent);
+        const fileName = typeof obj?.file_name === "string" ? obj.file_name.trim() : "";
+        bodyText = fileName ? `[视频: ${fileName}]` : "[视频]";
+      } else if (subType === "interactive") {
+        if (!rawContent) {
+          bodyText = "[卡片消息（飞书未返回正文内容）]";
+        } else {
+          try {
+            bodyText = parseFeishuCardText(rawContent);
+          } catch (error) {
+            const reason = error instanceof Error ? error.message : String(error);
+            bodyText = `[卡片消息（无法解析：${reason}）]`;
+          }
+        }
+      } else if (subType === "sticker") {
+        bodyText = "[表情包]";
+      } else if (subType === "share_chat") {
+        const obj = parseFeishuJsonObject(rawContent);
+        const chatId = typeof obj?.chat_id === "string" ? obj.chat_id.trim() : "";
+        bodyText = chatId ? `[分享群名片: ${chatId}]` : "[分享群名片]";
+      } else if (subType === "share_user") {
+        const obj = parseFeishuJsonObject(rawContent);
+        const userId = typeof obj?.user_id === "string" ? obj.user_id.trim() : "";
+        bodyText = userId ? `[分享个人名片: ${userId}]` : "[分享个人名片]";
+      } else if (subType === "system") {
+        const obj = parseFeishuJsonObject(rawContent);
+        const template =
+          typeof obj?.template === "string" && obj.template.trim()
+            ? obj.template.trim()
+            : typeof obj?.text === "string" && obj.text.trim()
+              ? obj.text.trim()
+              : "";
+        bodyText = template ? `[系统消息] ${template}` : "[系统消息]";
+      } else {
+        bodyText = `[暂不支持的子消息类型：${subType}]`;
+      }
+
+      const normalizedBody = bodyText.trim() || "[空消息]";
+      if (normalizedBody.includes("\n")) {
+        const indentedBody = normalizedBody
+          .split("\n")
+          .map((line) => `${indent}  ${line}`)
+          .join("\n");
+        lines.push(`${prefix}\n${indentedBody}`);
+      } else {
+        lines.push(`${prefix}${normalizedBody}`);
+      }
+    }
+
+    return lines.join("\n");
+  };
+
+  const rendered = await renderContainer(input.rootMessageId, 0);
+  if (!rendered) {
+    throw new Error("飞书未返回该合并转发消息的子消息内容。");
+  }
+
+  const attachments: NormalizedInboundAttachment[] = [];
+  if (inaccessibleImageCount > 0) {
+    attachments.push({
+      kind: "unsupported",
+      platformMessageId: input.rootMessageId,
+      unsupportedReason: `合并转发消息内包含 ${inaccessibleImageCount} 张图片，受飞书消息资源接口限制（234043）暂无法直接下载合并转发子消息内的图片，如需查看请单独转发原图`,
+    });
+  }
+
+  return {
+    text: rendered,
+    attachments,
+    childCount: totalChildCount,
+  };
 }
 
 export function buildFeishuCardJson(spec: OutboundCardSpec): Record<string, unknown> {
@@ -605,8 +953,9 @@ export class FeishuIMAdapter implements IMChannelAdapter {
           messageType,
           rawContent,
         });
-        // The receive event may only contain a client upgrade notice for a card.
-        const parsed = messageType === "interactive"
+        // The receive event may only contain a client upgrade notice for a card,
+        // and merge_forward only carries the literal placeholder until expanded via im.v1.message.get.
+        const parsed = messageType === "interactive" || messageType === "merge_forward"
           ? { text: "", attachments: [] }
           : parseFeishuMessageContent(messageType, rawContent);
         let cleanedText = parsed.text;
@@ -983,27 +1332,55 @@ export class FeishuIMAdapter implements IMChannelAdapter {
     }
   }
 
-  async readInboundMessage(messageId: string): Promise<InboundMessageDetail> {
+  private async fetchMessageItems(messageId: string): Promise<FeishuApiMessageItem[]> {
+    const result = await this.client.im.v1.message.get({
+      path: { message_id: messageId },
+      params: {
+        user_id_type: "open_id",
+        card_msg_content_type: "user_card_content",
+        with_sender_name: true,
+      },
+    });
+    if (result.code !== undefined && result.code !== 0) {
+      throw new Error(`飞书接口错误 (${result.code})：${result.msg ?? "请求失败"}`);
+    }
+    return (result.data?.items ?? []) as FeishuApiMessageItem[];
+  }
+
+  async readInboundMessage(
+    messageId: string,
+    options?: ReadInboundMessageOptions,
+  ): Promise<InboundMessageDetail> {
     const trimmed = messageId.trim();
     if (!trimmed) {
       throw new Error("读取飞书消息失败：缺少 message_id。");
     }
     try {
-      const result = await this.client.im.v1.message.get({
-        path: { message_id: trimmed },
-        params: { card_msg_content_type: "user_card_content" },
-      });
-      if (result.code !== undefined && result.code !== 0) {
-        throw new Error(`飞书接口错误 (${result.code})：${result.msg ?? "请求失败"}`);
-      }
+      const items = await this.fetchMessageItems(trimmed);
       const item =
-        result.data?.items?.find((entry) => entry.message_id === trimmed) ??
-        result.data?.items?.[0];
+        items.find((entry) => entry.message_id === trimmed) ??
+        items[0];
       if (!item) {
         throw new Error("飞书未返回该消息内容。");
       }
       const messageType = typeof item.msg_type === "string" ? item.msg_type : "unknown";
       const rawContent = typeof item.body?.content === "string" ? item.body.content : "";
+      if (messageType === "merge_forward") {
+        const expanded = await formatFeishuMergeForwardMessages({
+          rootMessageId: trimmed,
+          items,
+          ...(this.botOpenId ? { botOpenId: this.botOpenId } : {}),
+          ...(this.botName ? { botName: this.botName } : {}),
+          ...(options?.resolveSenderName ? { resolveSenderName: options.resolveSenderName } : {}),
+          loadNestedItems: (nestedId) => this.fetchMessageItems(nestedId),
+        });
+        return {
+          messageId: trimmed,
+          messageType,
+          text: expanded.text,
+          attachments: expanded.attachments,
+        };
+      }
       if (messageType === "interactive") {
         if (!rawContent) {
           return {
@@ -1024,7 +1401,7 @@ export class FeishuIMAdapter implements IMChannelAdapter {
       return {
         messageId: trimmed,
         messageType,
-        text: parsed.text,
+        text: applyFeishuApiMentions(parsed.text, item.mentions),
         attachments: parsed.attachments.map((att) => ({
           ...att,
           platformMessageId: trimmed,

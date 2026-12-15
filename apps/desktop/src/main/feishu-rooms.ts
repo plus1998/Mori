@@ -54,7 +54,16 @@ function inbound(
         : event.textContent;
   const attachments = event.attachments
     .filter((a) => !a.platformMessageId || a.platformMessageId === event.platformMessageId)
-    .map((a) => (a.kind === "image" ? "[图片]" : a.fileName ? "[" + a.fileName + "]" : "[附件]"));
+    .filter((a) => !(text && a.kind === "unsupported"))
+    .map((a) =>
+      a.kind === "image"
+        ? "[图片]"
+        : a.fileName
+          ? "[" + a.fileName + "]"
+          : a.kind === "unsupported" && a.unsupportedReason
+            ? "[" + a.unsupportedReason + "]"
+            : "[附件]",
+    );
   const parent = meta.parentId ?? meta.rootId;
   const sender =
     typeof meta.peerBotName === "string" ? meta.peerBotName : event.sender || event.senderPlatformId;

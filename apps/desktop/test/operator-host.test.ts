@@ -1319,4 +1319,204 @@ describe("OperatorHost", () => {
       await host.close();
     }
   });
+
+  test("expands Feishu merge_forward messages directly, in allowlisted group history, and when quoted, while honoring allowlist and surfacing errors", async () => {
+    let fakeAdapter: FakeFeishuAdapter | undefined;
+    const dispatched: Array<{ text: string; attachments: NormalizedInboundMessage["attachments"]; rawMeta: Record<string, unknown> }> = [];
+
+    const host = new OperatorHost({
+      dataDir: "/tmp",
+      dbPath: ":memory:",
+      secretCodec: createTestSecretCodec(true),
+      desktopProjects: () => [],
+      createFeishuAdapter: (cfg) => {
+        fakeAdapter = new FakeFeishuAdapter(cfg);
+        return fakeAdapter;
+      },
+      onAcceptedBatch: async (batch, message) => {
+        dispatched.push({
+          text: batch.combinedText,
+          attachments: batch.attachments,
+          rawMeta: message.rawMeta,
+        });
+      },
+      broadcastChanged: () => {},
+    });
+
+    try {
+      await host.initialize();
+      await host.setActivation({ enabled: true, enabledPlatforms: ["feishu"] });
+      await host.saveFeishuChannel({
+        channelId: DEFAULT_FEISHU_CHANNEL_ID,
+        config: {
+          ...DEFAULT_FEISHU_CHANNEL_CONFIG,
+          appId: "cli_merge_forward",
+          processingMode: "active",
+          groupScopeMode: "allowlist",
+          allowedChatIds: ["oc_test_group_1"],
+          groupRequireMention: true,
+          directMessageMode: "owner_only",
+        },
+        appSecret: "secret_merge_1",
+      });
+      host.savePolicyDraft(
+        {
+          ...DEFAULT_OPERATOR_POLICY_BUNDLE,
+          triageModel: null,
+          flowControl: {
+            ...DEFAULT_OPERATOR_POLICY_BUNDLE.flowControl,
+            debounceWindowMs: 0,
+          },
+        },
+        "zero debounce for merge_forward test",
+      );
+      host.publishPolicy({ requireTriageModel: false });
+      await host.toggleChannel({ channelId: DEFAULT_FEISHU_CHANNEL_ID, enabled: true });
+      host.bindOwnerIdentity({
+        channelId: DEFAULT_FEISHU_CHANNEL_ID,
+        platformUserId: "ou_owner_001",
+      });
+
+      const longForwardText =
+        "[合并转发消息（共 2 条）]\n" +
+        "[12-15 10:00:00] 张三：" + "详细排查记录".repeat(160) + "\n" +
+        "[12-15 10:01:00] 李四：[图片]";
+      const imageLimitAttachment = {
+        kind: "unsupported" as const,
+        platformMessageId: "om_mf_dm",
+        unsupportedReason:
+          "合并转发消息内包含 1 张图片，受飞书消息资源接口限制（234043）暂无法直接下载合并转发子消息内的图片，如需查看请单独转发原图",
+      };
+
+      fakeAdapter!.inboundMessagesToReturn.set("om_mf_dm", {
+        messageId: "om_mf_dm",
+        messageType: "merge_forward",
+        text: longForwardText,
+        attachments: [imageLimitAttachment],
+      });
+      fakeAdapter!.inboundMessagesToReturn.set("om_mf_group_ambient", {
+        messageId: "om_mf_group_ambient",
+        messageType: "merge_forward",
+        text: longForwardText,
+        attachments: [],
+      });
+      fakeAdapter!.inboundMessagesToReturn.set("om_mf_quoted", {
+        messageId: "om_mf_quoted",
+        messageType: "merge_forward",
+        text: longForwardText,
+        attachments: [{ ...imageLimitAttachment, platformMessageId: "om_mf_quoted" }],
+      });
+      fakeAdapter!.inboundMessagesToReturn.set(
+        "om_mf_fail",
+        new Error("飞书接口错误 (230027)：无消息读取权限"),
+      );
+
+      // 1. Disallowed group merge_forward MUST NOT trigger readInboundMessage
+      await fakeAdapter!.handlers!.onMessage(
+        makeInbound({
+          platformEventId: "ev_mf_disallowed",
+          platformMessageId: "om_mf_disallowed",
+          address: {
+            channelId: DEFAULT_FEISHU_CHANNEL_ID,
+            platform: "feishu",
+            chatType: "group",
+            chatId: "oc_prod_group_999",
+            threadKey: "om_mf_disallowed",
+          },
+          mentionedBot: false,
+          text: "",
+          rawMeta: { messageType: "merge_forward" },
+        }),
+      );
+      expect(fakeAdapter!.messageReads).toEqual([]);
+
+      // 2. Owner DM merge_forward expands once even under concurrent duplicate delivery
+      const dmMerge = makeInbound({
+        platformEventId: "ev_mf_dm",
+        platformMessageId: "om_mf_dm",
+        senderPlatformId: "ou_owner_001",
+        address: {
+          channelId: DEFAULT_FEISHU_CHANNEL_ID,
+          platform: "feishu",
+          chatType: "direct",
+          chatId: "oc_dm_owner",
+          threadKey: "om_mf_dm",
+        },
+        mentionedBot: false,
+        text: "",
+        rawMeta: { messageType: "merge_forward" },
+      });
+      await Promise.all([
+        fakeAdapter!.handlers!.onMessage(dmMerge),
+        fakeAdapter!.handlers!.onMessage(dmMerge),
+      ]);
+      expect(dispatched[0]?.text).toBe(longForwardText);
+      expect(dispatched[0]?.attachments).toEqual([imageLimitAttachment]);
+
+      // 3. Allowlisted group merge_forward without @mention (Feishu cannot @ inside merge_forward)
+      //    is expanded and stored so subsequent @mention can see the full forwarded transcript (> 800 chars).
+      await fakeAdapter!.handlers!.onMessage(
+        makeInbound({
+          platformEventId: "ev_mf_group_ambient",
+          platformMessageId: "om_mf_group_ambient",
+          mentionedBot: false,
+          text: "",
+          rawMeta: { messageType: "merge_forward" },
+        }),
+      );
+      const recentCtx = host.buildRecentChatContext({
+        channelId: DEFAULT_FEISHU_CHANNEL_ID,
+        chatId: "oc_test_group_1",
+        groupMention: true,
+      });
+      expect(recentCtx.lines.some((line) => line.includes("om_mf_group_ambient") && line.includes("李四：[图片]"))).toBe(true);
+
+      // 4. Quoting a merge_forward message preserves full text beyond 600 chars and inherits unsupported image note
+      await fakeAdapter!.handlers!.onMessage(
+        makeInbound({
+          platformEventId: "ev_mf_quote",
+          platformMessageId: "om_reply_to_mf",
+          text: "帮我总结这条转发",
+          mentionedBot: true,
+          rawMeta: { messageType: "text", parentId: "om_mf_quoted" },
+        }),
+      );
+      expect(dispatched[1]?.rawMeta.quotedMessageType).toBe("merge_forward");
+      expect(String(dispatched[1]?.rawMeta.quotedText).length).toBeGreaterThan(900);
+      expect(String(dispatched[1]?.rawMeta.quotedText)).toContain("李四：[图片]");
+      expect(dispatched[1]?.attachments).toEqual([{ ...imageLimitAttachment, platformMessageId: "om_mf_quoted" }]);
+
+      // 5. Read failure is recorded honestly as unsupported attachment
+      await fakeAdapter!.handlers!.onMessage(
+        makeInbound({
+          platformEventId: "ev_mf_fail",
+          platformMessageId: "om_mf_fail",
+          senderPlatformId: "ou_owner_001",
+          address: {
+            channelId: DEFAULT_FEISHU_CHANNEL_ID,
+            platform: "feishu",
+            chatType: "direct",
+            chatId: "oc_dm_owner",
+            threadKey: "om_mf_fail",
+          },
+          mentionedBot: false,
+          text: "",
+          rawMeta: { messageType: "merge_forward" },
+        }),
+      );
+      expect(dispatched[2]?.text).toBe("");
+      expect(dispatched[2]?.attachments[0]?.kind).toBe("unsupported");
+      expect(dispatched[2]?.attachments[0]?.unsupportedReason).toContain("读取飞书合并转发消息失败");
+      expect(dispatched[2]?.attachments[0]?.unsupportedReason).toContain("230027");
+
+      expect(fakeAdapter!.messageReads).toEqual([
+        "om_mf_dm",
+        "om_mf_group_ambient",
+        "om_mf_quoted",
+        "om_mf_fail",
+      ]);
+    } finally {
+      await host.close();
+    }
+  });
 });

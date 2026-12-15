@@ -466,6 +466,10 @@ export class MoriAssistantManager {
           typeof message.rawMeta?.quotedMessageId === "string"
             ? message.rawMeta.quotedMessageId.trim()
             : "";
+        const quotedMessageType =
+          typeof message.rawMeta?.quotedMessageType === "string"
+            ? message.rawMeta.quotedMessageType.trim()
+            : "";
         const quotedText =
           typeof message.rawMeta?.quotedText === "string"
             ? message.rawMeta.quotedText.trim()
@@ -479,13 +483,19 @@ export class MoriAssistantManager {
             ? message.rawMeta.quotedReadError.trim()
             : "";
         if (quotedMessageId && (quotedText || quotedImageCount > 0)) {
-          const parts = [
-            quotedImageCount > 0 ? `包含 ${quotedImageCount} 张图片` : "",
-            quotedText ? `正文：「${quotedText}」` : "",
-          ].filter(Boolean);
-          attachmentStatusLines.push(
-            `- 本条消息引用了历史飞书消息（msg=${quotedMessageId}，${parts.join("，")}）。`,
-          );
+          if (quotedMessageType === "merge_forward" && quotedText) {
+            attachmentStatusLines.push(
+              `- 本条消息引用了一条飞书合并转发消息（msg=${quotedMessageId}），展开内容如下：\n${quotedText}`,
+            );
+          } else {
+            const parts = [
+              quotedImageCount > 0 ? `包含 ${quotedImageCount} 张图片` : "",
+              quotedText ? `正文：「${quotedText}」` : "",
+            ].filter(Boolean);
+            attachmentStatusLines.push(
+              `- 本条消息引用了历史飞书消息（msg=${quotedMessageId}，${parts.join("，")}）。`,
+            );
+          }
         }
         if (quotedReadError) {
           attachmentStatusLines.push(
@@ -501,13 +511,17 @@ export class MoriAssistantManager {
           attachmentStatusLines.push(`- 飞书图片下载/读取失败（请如实告知主人，切勿假装看到了图片）：${err}`);
         }
         attachmentStatusLines.push(...otherAttachmentNotes);
+        const isPureMergeForward =
+          message.rawMeta?.messageType === "merge_forward" && batch.eventIds.length === 1;
         const ownerLatestText =
           batch.combinedText.trim() ||
           (persistedImages.length > 0
             ? `[主人发送了 ${persistedImages.length} 张图片，未附带文字]`
             : imageErrors.length > 0
               ? "[主人发送了图片，但图片下载失败，请按上方错误原因如实说明]"
-              : "[无文字内容]");
+              : isPureMergeForward
+                ? "[主人发送了飞书合并转发消息，但读取失败，请按上方错误原因如实说明]"
+                : "[无文字内容]");
         const prompt = [
           "[来自 IM 机器人的主人消息]",
           `通道上下文：${JSON.stringify(imContext)}`,
@@ -556,7 +570,9 @@ export class MoriAssistantManager {
           senderDisplayName,
           senderIsOwner: principal.role === "owner",
           ...(mentionCandidateIds.length ? { mentionCandidateIds } : {}),
-          requireFeishuReply: message.platform === "feishu" && !requestsNoFeishuReply(batch.combinedText),
+          requireFeishuReply:
+            message.platform === "feishu" &&
+            (isPureMergeForward || !requestsNoFeishuReply(batch.combinedText)),
           mentionedBot: message.mentionedBot,
           gateOutcome: triageRun.gateOutcome,
           ...(triageRun.decision?.workScope ? { workScope: triageRun.decision.workScope } : {}),
@@ -578,7 +594,9 @@ export class MoriAssistantManager {
             ? "[飞书图片]"
             : imageErrors.length > 0
               ? "[飞书图片（读取失败）]"
-              : "[飞书消息]");
+              : isPureMergeForward
+                ? "[飞书合并转发消息（读取失败）]"
+                : "[飞书消息]");
         if (message.platform === "feishu" && !batch.attachments.length) {
           const handled = await service.directFeishuSubtask(targetThreadId, imMeta, displayBody, commandId, quotedMessageId ? quotedText : undefined);
           if (handled) return handled;

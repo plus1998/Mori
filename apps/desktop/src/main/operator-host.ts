@@ -404,6 +404,7 @@ export class OperatorHost {
   private readonly ipcChannels: string[] = [];
   private cachedDispatchAccounts: OperatorDispatchAccountOption[] = [];
   private readonly readingInboundCards = new Set<string>();
+  private readonly readingInboundMergeForwards = new Set<string>();
   private readonly readingInboundQuotes = new Set<string>();
   private readonly pendingMentionGets = new Map<string, Set<string>>();
   private readonly mentionGets = new Set<string>();
@@ -1341,7 +1342,13 @@ export class OperatorHost {
       const imageCount = ev.attachments.filter((att) => att.kind === "image").length;
       const otherLabels = ev.attachments
         .filter((att) => att.kind !== "image")
-        .map((att) => (att.fileName ? `[${att.kind}: ${att.fileName}]` : `[${att.kind}]`));
+        .map((att) =>
+          att.kind === "unsupported" && att.unsupportedReason
+            ? `[${att.unsupportedReason}]`
+            : att.fileName
+              ? `[${att.kind}: ${att.fileName}]`
+              : `[${att.kind}]`,
+        );
       const attPart = [
         ...(imageCount > 0 ? [imageCount > 1 ? `[图片×${imageCount}]` : "[图片]"] : []),
         ...otherLabels,
@@ -1354,11 +1361,19 @@ export class OperatorHost {
         ev.senderPlatformId ||
         "用户";
       const replyTag = ev.replyToMessageId ? `，引用 msg=${ev.replyToMessageId}` : "";
+      const isMergeForward = ev.rawMeta?.messageType === "merge_forward";
+      const maxBodyChars = isMergeForward ? 6_000 : 800;
+      const clippedBody =
+        body.length > maxBodyChars
+          ? isMergeForward
+            ? `${body.slice(0, maxBodyChars)}\n…（合并转发历史内容已截断，原长 ${body.length} 字符）`
+            : body.slice(0, maxBodyChars)
+          : body;
       entries.push({
         ts,
         tsLabel: label,
         inbound: ev,
-        line: `- [${label}] ${sender}（用户，msg=${ev.platformMessageId}${replyTag}）：${body.slice(0, 800)}`,
+        line: `- [${label}] ${sender}（用户，msg=${ev.platformMessageId}${replyTag}）：${clippedBody}`,
       });
     }
 
@@ -3739,6 +3754,14 @@ export class OperatorHost {
     return result;
   }
 
+  private resolveFeishuSenderName(channelId: string, platformUserId: string): string | undefined {
+    const trimmedId = platformUserId.trim();
+    if (!trimmedId) return undefined;
+    const principal = this.store.findPrincipalByIdentity(channelId, trimmedId);
+    const name = principal?.displayName?.trim();
+    return name && name !== trimmedId ? name : undefined;
+  }
+
   /**
    * Core Stage 0 inbound pipeline:
    * - Enforces group allowlist, @mention gate, and DM scope gate BEFORE any model call or outbound action.
@@ -3831,6 +3854,50 @@ export class OperatorHost {
       this.deps.peerCollaboration?.resetHops(message.address.chatId, message.address.threadKey);
     }
 
+    const canExpandMergeForward =
+      isFeishu &&
+      message.rawMeta?.messageType === "merge_forward" &&
+      (!rejectedStatus || (rejectedStatus === "ignored_no_mention" && message.senderType !== "app"));
+    if (canExpandMergeForward) {
+      const eventKey = JSON.stringify([message.channelId, message.platformEventId]);
+      if (
+        this.readingInboundMergeForwards.has(eventKey) ||
+        this.store.hasInboundEvent(message.channelId, message.platformEventId)
+      ) return;
+
+      this.readingInboundMergeForwards.add(eventKey);
+      try {
+        const adapter = this.registry.get(message.channelId);
+        if (!adapter?.readInboundMessage) throw new Error("飞书通道无法读取合并转发消息内容");
+        const expanded = await adapter.readInboundMessage(message.platformMessageId, {
+          resolveSenderName: (uid) => this.resolveFeishuSenderName(message.channelId, uid),
+        });
+        message = {
+          ...message,
+          text: expanded.text,
+          ...(expanded.attachments.length > 0
+            ? { attachments: [...message.attachments, ...expanded.attachments] }
+            : {}),
+        };
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        message = {
+          ...message,
+          attachments: [
+            ...message.attachments,
+            {
+              kind: "unsupported",
+              platformMessageId: message.platformMessageId,
+              unsupportedReason: `读取飞书合并转发消息失败：${reason}`,
+            },
+          ],
+        };
+      } finally {
+        this.readingInboundMergeForwards.delete(eventKey);
+      }
+      if (this.closed) return;
+    }
+
     if (rejectedStatus) {
       this.store.recordInboundEvent(message, rejectedStatus, {
         principalId: principal.id,
@@ -3896,7 +3963,9 @@ export class OperatorHost {
       if (adapter?.readInboundMessage) {
         this.readingInboundQuotes.add(eventKey);
         try {
-          const quoted = await adapter.readInboundMessage(quotedParentId);
+          const quoted = await adapter.readInboundMessage(quotedParentId, {
+            resolveSenderName: (uid) => this.resolveFeishuSenderName(message.channelId, uid),
+          });
           const existingKeys = new Set(
             message.attachments
               .filter((att) => att.kind === "image" && att.platformFileKey)
@@ -3909,17 +3978,41 @@ export class OperatorHost {
               platformMessageId: att.platformMessageId || quoted.messageId || quotedParentId,
             }))
             .filter((att) => !existingKeys.has(`${att.platformMessageId}:${att.platformFileKey}`));
+          const existingUnsupportedReasons = new Set(
+            message.attachments
+              .filter((att) => att.kind === "unsupported" && att.unsupportedReason)
+              .map((att) => att.unsupportedReason!),
+          );
+          const quotedUnsupported = quoted.attachments
+            .filter(
+              (att) =>
+                att.kind === "unsupported" &&
+                att.unsupportedReason &&
+                !existingUnsupportedReasons.has(att.unsupportedReason),
+            )
+            .map((att) => ({
+              ...att,
+              platformMessageId: att.platformMessageId || quoted.messageId || quotedParentId,
+            }));
           const quotedText = quoted.text.trim();
+          const maxQuotedChars = quoted.messageType === "merge_forward" ? 16_000 : 600;
+          const clippedQuotedText =
+            quotedText.length > maxQuotedChars
+              ? quoted.messageType === "merge_forward"
+                ? `${quotedText.slice(0, maxQuotedChars)}\n…（被引用合并转发内容已截断，共 ${quotedText.length} 字符）`
+                : quotedText.slice(0, maxQuotedChars)
+              : quotedText;
+          const inheritedAttachments = [...quotedImages, ...quotedUnsupported];
           message = {
             ...message,
-            ...(quotedImages.length > 0
-              ? { attachments: [...message.attachments, ...quotedImages] }
+            ...(inheritedAttachments.length > 0
+              ? { attachments: [...message.attachments, ...inheritedAttachments] }
               : {}),
             rawMeta: {
               ...message.rawMeta,
               quotedMessageId: quotedParentId,
               quotedMessageType: quoted.messageType,
-              ...(quotedText ? { quotedText: quotedText.slice(0, 600) } : {}),
+              ...(clippedQuotedText ? { quotedText: clippedQuotedText } : {}),
               ...(quotedImages.length > 0 ? { quotedImageCount: quotedImages.length } : {}),
             },
           };
