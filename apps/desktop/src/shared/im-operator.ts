@@ -102,6 +102,8 @@ export interface ProjectProfileRecord {
   updatedAt: string;
 }
 
+export const GROUP_IGNORE_MIN_CONFIDENCE = 0.65;
+
 export const TRIAGE_WORK_SCOPES = [
   "operator_direct",
   "project_agent_readonly",

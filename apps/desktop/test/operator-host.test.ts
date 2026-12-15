@@ -14,6 +14,8 @@ import {
   DEFAULT_OPERATOR_POLICY_BUNDLE,
   TRIAGE_WORK_SCOPES,
 } from "../src/shared/im-operator";
+import { readFeishuRooms } from "../src/main/feishu-rooms";
+import { RESPONSE_LABELS } from "../src/shared/feishu-rooms";
 import { FEISHU_CAPABILITIES, type FeishuAdapterConfig } from "../src/main/feishu-im-adapter";
 import { DEFAULT_FEISHU_CHANNEL_ID, OperatorHost } from "../src/main/operator-host";
 import type { OperatorSecretCodec } from "../src/main/operator-store";
@@ -191,6 +193,7 @@ describe("OperatorHost", () => {
     const owner: string[] = [];
     const external: string[][] = [];
     let scope = "ignore";
+    let confidence = 0.95;
     const choice = (key: string, keys: readonly string[]) => ({
       type: "choice", choice: key, confidence: 1,
       probabilities: Object.fromEntries(keys.map(name => [name, Number(key === name)])),
@@ -204,7 +207,7 @@ describe("OperatorHost", () => {
       triageFetcher: (async () => Response.json({
         model: "jev-latest",
         answers: {
-          work_scope: choice(scope, TRIAGE_WORK_SCOPES),
+          work_scope: { ...choice(scope, TRIAGE_WORK_SCOPES), confidence },
           target_project: choice("none", ["ambiguous", "none"]),
           target_thread: choice("none", ["new_thread", "none"]),
           local_knowledge_sufficient: { type: "noul", noul: 0.1 },
@@ -271,6 +274,37 @@ describe("OperatorHost", () => {
       expect(owner.at(-1)).toBe("助理，帮我分析一下");
       expect(searches.filter((text) => text === "助理，帮我分析一下")).toHaveLength(1);
       expect(adapter.reactions.map((r) => r.messageId)).toEqual(["om_ping", "om_follow", "om_help"]);
+
+      const instance = {
+        kind: "work", id: host.assistantId, operator: host,
+        service: { settings: { name: "Kai" }, store: { state: {} } },
+      } as Parameters<typeof readFeishuRooms>[0];
+      const label = (id: string) => {
+        const room = readFeishuRooms(instance, [instance], "oc_test_group_1");
+        const response = room.posts.find(post => post.id === "om_" + id)!.responses[0]!;
+        return RESPONSE_LABELS[response.status];
+      };
+      expect(label("discussion")).toBe("无需处理");
+      expect(label("help")).toBe("未回复");
+
+      scope = "ignore";
+      confidence = 0.64;
+      const proposal = "巡检服务超时时只记日志，建议连续三次查不到也发告警。";
+      const batch = await receive("proposal", proposal, false);
+      expect(owner.at(-1)).toBe(proposal);
+      expect(adapter.reactions.at(-1)?.messageId).toBe("om_proposal");
+      const run = host.store.getTriageRun(batch.triageRunId!)!;
+      expect(run.gateOutcome).toBe("to_operator");
+      expect(run.gateReason).toContain("64%");
+      expect(label("proposal")).toBe("未回复");
+      // A historical skip must not be presented as a confident decision.
+      host.store.saveTriageRun({ ...run, id: "old_skip", gateOutcome: "drop_ignore" });
+      host.store.saveMessageBatch({ ...batch, triageRunId: "old_skip" });
+      expect(label("proposal")).toBe("低置信度忽略");
+      confidence = 0.65;
+      await receive("chatter", "早上好", false);
+      expect(label("chatter")).toBe("无需处理");
+      expect(adapter.reactions.at(-1)?.messageId).toBe("om_proposal");
     } finally {
       await host.close();
     }

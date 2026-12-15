@@ -1,3 +1,4 @@
+import { GROUP_IGNORE_MIN_CONFIDENCE } from "../shared/im-operator";
 import type { FeishuGroup, FeishuRoomView, GroupPost } from "../shared/feishu-rooms";
 import type { ManagedAssistantInstance } from "./mori-assistant-manager";
 import { normalizeFeishuChannelConfig } from "./operator-host";
@@ -25,10 +26,23 @@ function groupSource(inst: ManagedAssistantInstance) {
 }
 type Source = NonNullable<ReturnType<typeof groupSource>>;
 
+type GroupEvent = ReturnType<Source["store"]["groupHistory"]>["inbound"][number];
+
+function responseStatus(event: GroupEvent) {
+  if (event.gateOutcome === "block_injection") return "block_injection";
+  if (event.gateOutcome === "drop_ignore") {
+    // Older builds dropped messages even below the group threshold.
+    if (event.scopeConfidence !== null && event.scopeConfidence < GROUP_IGNORE_MIN_CONFIDENCE)
+      return "low_confidence_ignore";
+    return "drop_ignore";
+  }
+  return event.batchStatus ?? "accepted";
+}
+
 function inbound(
   source: Source,
   current: boolean,
-  event: ReturnType<Source["store"]["groupHistory"]>["inbound"][number],
+  event: GroupEvent,
 ): GroupPost {
   const meta = event.rawMeta;
   const peer = typeof meta.peerBotAssistantId === "string" ? meta.peerBotAssistantId : "";
@@ -59,7 +73,7 @@ function inbound(
         ? [
             {
               assistantId: source.inst.id,
-              status: event.batchStatus ?? "accepted",
+              status: responseStatus(event),
               ...(peer && typeof meta.peerBotHopCount === "number" ? { hop: meta.peerBotHopCount } : {}),
             },
           ]

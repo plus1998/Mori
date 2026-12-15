@@ -2003,7 +2003,8 @@ export class OperatorStore {
     const inbound = this.db.prepare(`
       SELECT e.*, COALESCE(NULLIF(TRIM(i.raw_name), ''),
         CASE WHEN p.role != 'owner' OR p.display_name != '主人' THEN NULLIF(TRIM(p.display_name), '') END
-      ) AS sender, p.role AS sender_role, b.status AS batch_status
+      ) AS sender, p.role AS sender_role, b.status AS batch_status,
+        t.gate_outcome, json_extract(t.decision_json, '$.workScopeConfidence') AS scope_confidence
       FROM json_each(?) AS g JOIN im_inbound_events AS e ON e.rowid IN (
         SELECT rowid FROM im_inbound_events
         WHERE channel_id=? AND chat_id=g.value AND chat_type='group'
@@ -2013,8 +2014,10 @@ export class OperatorStore {
       LEFT JOIN principal_identities i ON i.channel_id=e.channel_id AND i.platform_user_id=e.sender_platform_id
       LEFT JOIN principals p ON p.id=COALESCE(i.principal_id,e.principal_id)
       LEFT JOIN im_message_batches b ON b.id=e.batch_id
+      LEFT JOIN triage_runs t ON t.id=b.triage_run_id AND b.status='ignored'
     `).all(ids,channelId,recent ? 100 : 1) as unknown as (InboundEventRow & {
       sender: string | null; sender_role: string | null; batch_status: MessageBatchRecord["status"] | null;
+      gate_outcome: TriageRunRecord["gateOutcome"] | null; scope_confidence: number | null;
     })[];
     const outbound = this.db.prepare(`
       SELECT o.* FROM json_each(?) AS g JOIN im_outbound_messages o ON o.rowid IN (
@@ -2024,7 +2027,9 @@ export class OperatorStore {
       )
     `).all(ids,channelId,recent ? 100 : 1) as unknown as OutboundMessageRow[];
     return {
-      inbound: inbound.map(row => ({ ...this.mapInboundRow(row), sender: row.sender, isOwner: row.sender_role === "owner", batchStatus: row.batch_status })),
+      inbound: inbound.map(row => ({ ...this.mapInboundRow(row), sender: row.sender, isOwner: row.sender_role === "owner",
+        batchStatus: row.batch_status, gateOutcome: row.gate_outcome, scopeConfidence: row.scope_confidence,
+      })),
       outbound: outbound.map(row => this.mapOutboundMessageRow(row)),
     };
   }
