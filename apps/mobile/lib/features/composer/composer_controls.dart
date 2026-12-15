@@ -2500,11 +2500,14 @@ class ComposerRouteSummary extends ConsumerWidget {
       coreKind,
       resolvedSnapshot: snapshot,
     );
+    final showGrokQuota =
+        isAcp && (acpAgentId == 'cursor' || acpAgentId == null);
     final showAntigravityQuota =
         antigravityAccountId != null && antigravityAccountId.isNotEmpty;
     final showRing =
         showCodexQuota ||
         showAntigravityQuota ||
+        showGrokQuota ||
         ((showContextUsage || showBilling) &&
             (showContextUsage ? contextSnapshot != null : billing != null));
 
@@ -2556,6 +2559,7 @@ class ComposerRouteSummary extends ConsumerWidget {
               showContextUsage: showContextUsage,
               showBilling: showBilling,
               showCodexQuota: showCodexQuota,
+              grokThreadId: showGrokQuota ? threadId : null,
               showAntigravityQuota: showAntigravityQuota,
               antigravityAccountId: antigravityAccountId,
               antigravityLoginGeneration:
@@ -2570,6 +2574,8 @@ class ComposerRouteSummary extends ConsumerWidget {
                 contextSnapshot?.error ??
                 (showCodexQuota
                     ? context.l10n.codexQuotaTitle
+                    : showGrokQuota
+                    ? context.l10n.grokQuotaTitle
                     : showAntigravityQuota
                     ? context.l10n.antigravityQuotaTitle
                     : [
@@ -2584,6 +2590,8 @@ class ComposerRouteSummary extends ConsumerWidget {
                   )
                 : showCodexQuota
                 ? const ComposerQuotaBars()
+                : showGrokQuota
+                ? ComposerGrokQuotaBars(threadId: threadId)
                 : showAntigravityQuota
                 ? ComposerAntigravityQuotaBars(
                     accountId: antigravityAccountId,

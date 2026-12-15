@@ -3992,6 +3992,33 @@ class AppLocalizationsZh extends AppLocalizations {
   String get multiAgentsLoadFailed => '无法加载 Multi-Agents 状态';
 
   @override
+  String get grokQuotaTitle => 'Grok 账号额度';
+
+  @override
+  String get grokQuotaTotal => '月度总额度';
+
+  @override
+  String get grokQuotaAuto => 'Grok 模型';
+
+  @override
+  String get grokQuotaApi => '其他模型';
+
+  @override
+  String get grokQuotaNoAccount => '尚未分配 Grok 账号';
+
+  @override
+  String get grokQuotaLogin => '请在电脑端授权并启用 Grok 账号后再刷新额度。';
+
+  @override
+  String get grokQuotaUnavailable => 'Grok 暂无可用额度数据';
+
+  @override
+  String get grokQuotaTimeout => '查询 Grok 额度超时';
+
+  @override
+  String get grokQuotaFailed => '查询 Grok 额度失败';
+
+  @override
   String get antigravityQuotaTitle => 'Antigravity 账号额度';
 
   @override

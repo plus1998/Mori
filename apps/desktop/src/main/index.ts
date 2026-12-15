@@ -10708,6 +10708,16 @@ async function registerIpcHandlers(): Promise<void> {
         throw new Error("无效的账号浏览器类型。");
     }
   });
+  registerDesktopCommand(IPC_CHANNELS.grokQuotaSnapshot, (threadId?: unknown) => {
+    if (threadId !== undefined && (typeof threadId !== "string" || !threadId.trim())) {
+      throw new Error("Grok 会话 ID 无效。");
+    }
+    return {
+      account: typeof threadId === "string"
+        ? cursorApiKeyStore.quotaSnapshot(threadId, conversationStore.getThread(threadId)?.runtimeConfig?.cursorAccountId)
+        : cursorApiKeyStore.quotaSnapshot(),
+    };
+  });
   registerDesktopCommand(IPC_CHANNELS.cursorAccountQueryQuota, async (id: unknown) => {
     if (typeof id !== "string" || !id.trim()) throw new Error("Grok 账号 ID 无效。");
     const account = cursorApiKeyStore.list().find((item) => item.id === id);
@@ -10733,6 +10743,11 @@ async function registerIpcHandlers(): Promise<void> {
       const cliResult = await queryGrokCliAccountQuota({ tokens, expiresAt, proxyEnv });
       if (cliResult.ok) {
         cursorApiKeyStore.saveQuota(id, cliResult.quota);
+        desktopEventCenter.publish({
+          kind: "grok-quota.changed",
+          payload: { accountId: id },
+          aggregateKey: "grok-accounts",
+        });
         return cliResult;
       }
       logEcoDiag("cursor-account.cli-quota.non-ok", {

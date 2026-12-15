@@ -132,6 +132,7 @@ export const IPC_CHANNELS = {
   visionModelTest: "vision-model:test",
   visionModelTestCancel: "vision-model:test-cancel",
   cursorApiKeysList: "cursor-api-keys:list",
+  grokQuotaSnapshot: "grok:quota-snapshot",
   cursorAccountQueryQuota: "cursor-account:query-quota",
   cursorAccountOpenWeb: "cursor-account:open-web",
   accountBrowserClearCache: "account-browser:clear-cache",

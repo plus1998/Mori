@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
@@ -17,29 +15,9 @@ class CodexQuotaPage extends ConsumerStatefulWidget {
   ConsumerState<CodexQuotaPage> createState() => _CodexQuotaPageState();
 }
 
-class _CodexQuotaPageState extends ConsumerState<CodexQuotaPage>
-    with WidgetsBindingObserver {
+class _CodexQuotaPageState extends ConsumerState<CodexQuotaPage> {
   var _busy = false;
   String? _message;
-
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addObserver(this);
-  }
-
-  @override
-  void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
-    super.dispose();
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
-      unawaited(ref.read(codexQuotaProvider.notifier).refresh());
-    }
-  }
 
   String _error(Object error) {
     final l = context.l10n;
@@ -116,7 +94,7 @@ class _CodexQuotaPageState extends ConsumerState<CodexQuotaPage>
               onPressed: _busy || usage.isLoading
                   ? null
                   : () => _run((c) async {
-                      await c.refresh();
+                      await c.refreshManually();
                     }),
               icon: _busy || usage.isLoading
                   ? const SizedBox.square(

@@ -83,6 +83,21 @@ export class CursorApiKeyStore {
     return this.rows().map((row) => this.toView(row));
   }
 
+  /** Never assign an account during a read or expose credentials, previews or proxies to mobile. */
+  quotaSnapshot(threadId?: string, selectedId?: string) {
+    const id = selectedId ?? (threadId
+      ? this.credentialForThread(threadId, false)?.accountId
+      : this.firstCredential()?.accountId);
+    const row = id && this.getRow(id);
+    if (!row) return null;
+    return {
+      id: row.id,
+      name: row.name,
+      canRefresh: row.enabled === 1 && (row.oauth_expires_at ?? 0) > 0,
+      quota: parseStoredCursorQuota(row.quota_json),
+    };
+  }
+
   listWithSecrets(): Array<CursorApiKeyView & { apiKey: string }> {
     return this.rows().filter((row) => row.oauth_expires_at === null).map((row) => ({ ...this.toView(row, false), apiKey: row.api_key }));
   }

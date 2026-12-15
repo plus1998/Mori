@@ -7412,6 +7412,60 @@ abstract class AppLocalizations {
   /// **'Unable to load Multi-Agents status'**
   String get multiAgentsLoadFailed;
 
+  /// No description provided for @grokQuotaTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Grok account usage'**
+  String get grokQuotaTitle;
+
+  /// No description provided for @grokQuotaTotal.
+  ///
+  /// In en, this message translates to:
+  /// **'Monthly total'**
+  String get grokQuotaTotal;
+
+  /// No description provided for @grokQuotaAuto.
+  ///
+  /// In en, this message translates to:
+  /// **'Grok models'**
+  String get grokQuotaAuto;
+
+  /// No description provided for @grokQuotaApi.
+  ///
+  /// In en, this message translates to:
+  /// **'Other models'**
+  String get grokQuotaApi;
+
+  /// No description provided for @grokQuotaNoAccount.
+  ///
+  /// In en, this message translates to:
+  /// **'No Grok account assigned'**
+  String get grokQuotaNoAccount;
+
+  /// No description provided for @grokQuotaLogin.
+  ///
+  /// In en, this message translates to:
+  /// **'Authorize and enable the Grok account on your desktop to refresh usage.'**
+  String get grokQuotaLogin;
+
+  /// No description provided for @grokQuotaUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Grok usage unavailable'**
+  String get grokQuotaUnavailable;
+
+  /// No description provided for @grokQuotaTimeout.
+  ///
+  /// In en, this message translates to:
+  /// **'Grok usage request timed out'**
+  String get grokQuotaTimeout;
+
+  /// No description provided for @grokQuotaFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Grok usage request failed'**
+  String get grokQuotaFailed;
+
   /// No description provided for @antigravityQuotaTitle.
   ///
   /// In en, this message translates to:

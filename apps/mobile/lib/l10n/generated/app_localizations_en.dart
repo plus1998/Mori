@@ -4240,6 +4240,34 @@ class AppLocalizationsEn extends AppLocalizations {
   String get multiAgentsLoadFailed => 'Unable to load Multi-Agents status';
 
   @override
+  String get grokQuotaTitle => 'Grok account usage';
+
+  @override
+  String get grokQuotaTotal => 'Monthly total';
+
+  @override
+  String get grokQuotaAuto => 'Grok models';
+
+  @override
+  String get grokQuotaApi => 'Other models';
+
+  @override
+  String get grokQuotaNoAccount => 'No Grok account assigned';
+
+  @override
+  String get grokQuotaLogin =>
+      'Authorize and enable the Grok account on your desktop to refresh usage.';
+
+  @override
+  String get grokQuotaUnavailable => 'Grok usage unavailable';
+
+  @override
+  String get grokQuotaTimeout => 'Grok usage request timed out';
+
+  @override
+  String get grokQuotaFailed => 'Grok usage request failed';
+
+  @override
   String get antigravityQuotaTitle => 'Antigravity account quota';
 
   @override

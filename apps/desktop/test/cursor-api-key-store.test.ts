@@ -238,6 +238,12 @@ test.skipIf(!sqliteAvailable)("persists account quota across restarts and resets
     };
     const saved = store.saveQuota(account.id, quota);
     expect(saved?.quota).toEqual(quota);
+    const snapshot = { id: account.id, name: account.name, canRefresh: true, quota };
+    expect(store.quotaSnapshot()).toEqual(snapshot);
+    expect(store.quotaSnapshot("unassigned")).toBeNull();
+    expect(store.credentialForThread("unassigned", false)).toBeUndefined();
+    expect(store.quotaSnapshot("thread", account.id)).toEqual(snapshot);
+    expect(store.quotaSnapshot("thread", "deleted")).toBeNull();
 
     const reopened = await createCursorApiKeyStore(dbPath);
     expect(reopened.list().find((item) => item.id === account.id)?.quota).toEqual(quota);

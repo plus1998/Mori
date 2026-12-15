@@ -14,6 +14,7 @@ import '../../core/utils/thread_usage_display.dart';
 import '../../l10n/generated/app_localizations.dart';
 import 'antigravity_quota_page.dart';
 import 'codex_quota_page.dart';
+import 'grok_quota_page.dart';
 
 Future<void> showThreadContextSheet({
   required BuildContext context,
@@ -26,6 +27,7 @@ Future<void> showThreadContextSheet({
   bool showContextUsage = true,
   bool showBilling = true,
   bool showCodexQuota = false,
+  String? grokThreadId,
   bool showAntigravityQuota = false,
   String? antigravityAccountId,
   String? antigravityLoginGeneration,
@@ -47,6 +49,7 @@ Future<void> showThreadContextSheet({
           showContextUsage: showContextUsage,
           showBilling: showBilling,
           showCodexQuota: showCodexQuota,
+          grokThreadId: grokThreadId,
           showAntigravityQuota: showAntigravityQuota,
           antigravityAccountId: antigravityAccountId,
           antigravityLoginGeneration: antigravityLoginGeneration,
@@ -68,6 +71,7 @@ class _ContextBillingTabs extends StatefulWidget {
     this.showContextUsage = true,
     this.showBilling = true,
     this.showCodexQuota = false,
+    this.grokThreadId,
     this.showAntigravityQuota = false,
     this.antigravityAccountId,
     this.antigravityLoginGeneration,
@@ -83,6 +87,7 @@ class _ContextBillingTabs extends StatefulWidget {
   final bool showContextUsage;
   final bool showBilling;
   final bool showCodexQuota;
+  final String? grokThreadId;
   final bool showAntigravityQuota;
   final String? antigravityAccountId;
   final String? antigravityLoginGeneration;
@@ -103,7 +108,10 @@ class _ContextBillingTabsState extends State<_ContextBillingTabs> {
   @override
   void initState() {
     super.initState();
-    _page = widget.showCodexQuota || _hasAntigravityQuota
+    _page =
+        widget.showCodexQuota ||
+            _hasAntigravityQuota ||
+            widget.grokThreadId != null
         ? (widget.showContextUsage ? 1 : 0) + (widget.showBilling ? 1 : 0)
         : 0;
     _pageController = PageController(initialPage: _page);
@@ -154,6 +162,9 @@ class _ContextBillingTabsState extends State<_ContextBillingTabs> {
     if (widget.showCodexQuota) {
       labels.add(context.l10n.codexQuotaTab);
       pages.add(const CodexQuotaPage());
+    } else if (widget.grokThreadId != null) {
+      labels.add(context.l10n.codexQuotaTab);
+      pages.add(GrokQuotaPage(threadId: widget.grokThreadId!));
     } else if (_hasAntigravityQuota) {
       labels.add(context.l10n.codexQuotaTab);
       pages.add(

@@ -2439,6 +2439,32 @@ class DesktopRpc implements ReadAloudRemote {
   Future<List<CursorModelOption>> listCursorModels() =>
       _listAcpModels('cursor:models-list', const []);
 
+  Future<GrokQuotaSnapshot?> grokQuotaSnapshot(String threadId) async {
+    final result = await _client.invoke<Map<String, dynamic>>(
+      desktopDeviceId,
+      'grok:quota-snapshot',
+      [if (threadId.isNotEmpty) threadId],
+    );
+    final account = result['account'];
+    return account == null
+        ? null
+        : GrokQuotaSnapshot.fromJson(account as Map<String, dynamic>);
+  }
+
+  Future<String?> refreshGrokQuota(String accountId) async {
+    final result = await _client.invoke<Map<String, dynamic>>(
+      desktopDeviceId,
+      'cursor-account:query-quota',
+      [accountId],
+      deadlineMs: 60000,
+    );
+    if (result['ok'] == true) return null;
+    if (result['code'] == 'quotaHttpError') {
+      return 'Grok HTTP ${result["status"]}';
+    }
+    return result['code'] as String;
+  }
+
   Future<List<AntigravityAccountSummary>> listAntigravityAccounts() async {
     final result = await _client.invoke<List<dynamic>>(
       desktopDeviceId,

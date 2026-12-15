@@ -71,7 +71,7 @@ struct MoriLiveActivityWidget: Widget {
       case .claude: return "Claude Code"
       case .codex: return "Codex"
       case .pi: return "π"
-      case .cursor: return "Cursor"
+      case .cursor: return "Grok"
       case .antigravity: return "Antigravity"
       }
     }

@@ -5,6 +5,7 @@ import '../../core/locale/app_localizations_ext.dart';
 import '../../core/theme/eco_theme.dart';
 import '../threads/antigravity_quota_provider.dart';
 import '../threads/codex_quota_provider.dart';
+import '../threads/grok_quota_page.dart';
 
 /// Same compact, stacked remaining-quota tracks as the desktop composer.
 class ComposerQuotaBars extends ConsumerWidget {
@@ -91,8 +92,40 @@ class ComposerAntigravityQuotaBars extends ConsumerWidget {
           displayName: modelDisplayName,
         ) ??
         const <double>[];
+    return _QuotaTracks(tracks: tracks, loading: usage.isLoading);
+  }
+}
+
+class ComposerGrokQuotaBars extends ConsumerWidget {
+  const ComposerGrokQuotaBars({super.key, required this.threadId});
+  final String threadId;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final usage = ref.watch(grokQuotaProvider(threadId));
+    if (usage.hasError) {
+      return Icon(
+        Icons.error_outline,
+        size: 20,
+        color: ecoColors(context).danger,
+      );
+    }
+    return _QuotaTracks(
+      tracks: usage.valueOrNull?.quota?.remaining.values.toList() ?? const [],
+      loading: usage.isLoading,
+    );
+  }
+}
+
+class _QuotaTracks extends StatelessWidget {
+  const _QuotaTracks({required this.tracks, required this.loading});
+  final List<double> tracks;
+  final bool loading;
+
+  @override
+  Widget build(BuildContext context) {
     return Semantics(
-      label: usage.isLoading && tracks.isEmpty
+      label: loading && tracks.isEmpty
           ? context.l10n.codexQuotaLoading
           : tracks.isEmpty
           ? context.l10n.codexQuotaIdle

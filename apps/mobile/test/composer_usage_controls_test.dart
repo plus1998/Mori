@@ -2141,6 +2141,56 @@ void main() {
     );
 
     testWidgets(
+      'Grok reads cached usage on open and resume, queries only on tap',
+      (tester) async {
+        final thread = ThreadSummary.fromJson({
+          'id': 'grok-thread',
+          'coreKind': 'acp',
+          'acpAgentId': 'cursor',
+          'runtimeConfig': {'cursorModelId': 'grok'},
+        });
+        final rpc = _GrokRpc();
+        await tester.pumpWidget(
+          _TestApp(
+            overrides: [
+              desktopRpcProvider.overrideWithValue(rpc),
+              desktopBindReadyOverrideProvider.overrideWithValue(true),
+              workflowSettingsProvider.overrideWith((ref) async => null),
+            ],
+            child: ComposerRouteSummary(
+              runtimeConfig: thread.runtimeConfig!,
+              threadId: thread.id,
+              coreKind: 'acp',
+              acpAgentId: 'cursor',
+              canEdit: false,
+              onChanged: (_) {},
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byType(ComposerGrokQuotaBars), findsOneWidget);
+        await tester.tap(find.byTooltip('Grok account usage'));
+        await tester.pumpAndSettle();
+        expect(find.text('Monthly total'), findsOneWidget);
+        expect(find.text('80% remaining'), findsOneWidget);
+        expect(rpc.reads, ['grok-thread']);
+        rpc.used = 35;
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        await tester.pump();
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('65% remaining'), findsOneWidget);
+        expect(rpc.refreshes, isEmpty);
+        await tester.tap(find.byTooltip('Refresh usage'));
+        await tester.pumpAndSettle();
+        expect(rpc.refreshes, ['work']);
+        expect(find.text('50% remaining'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
       'Antigravity displays quota bars in composer, detail sheet, and account picker',
       (tester) async {
         tester.view.devicePixelRatio = 1;
@@ -2195,6 +2245,7 @@ void main() {
         expect(find.text('Other model groups'), findsNothing);
         expect(find.text('40% remaining'), findsNothing);
 
+        expect(rpc.quotaQueries, isEmpty);
         // Manual refresh calls queryAntigravityAccountQuota(force: true) and updates UI.
         await tester.tap(
           find.byKey(const ValueKey('antigravity-quota-refresh')),
@@ -2444,6 +2495,38 @@ class _FailingConfigRpc extends DesktopRpc {
     required String threadId,
     required ThreadRuntimeConfigInput runtimeConfig,
   }) async => throw StateError('Save rejected');
+}
+
+class _GrokRpc extends DesktopRpc {
+  _GrokRpc() : super(EcoCenterClient(store: CredentialStore()), 'desktop');
+  final reads = <String>[];
+  final refreshes = <String>[];
+  int used = 20;
+
+  @override
+  Future<GrokQuotaSnapshot?> grokQuotaSnapshot(String threadId) async {
+    reads.add(threadId);
+    return GrokQuotaSnapshot.fromJson({
+      'id': 'work',
+      'name': 'Work',
+      'canRefresh': true,
+      'quota': {
+        'planType': 'Pro',
+        'fetchedAt': 1760000000000,
+        'resetAt': 1760100000000,
+        'buckets': [
+          {'kind': 'total', 'usedPercent': used},
+        ],
+      },
+    });
+  }
+
+  @override
+  Future<String?> refreshGrokQuota(String accountId) async {
+    refreshes.add(accountId);
+    used = 50;
+    return null;
+  }
 }
 
 class _AntigravityModelRpc extends DesktopRpc {
