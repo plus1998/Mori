@@ -8,6 +8,7 @@ import {
   cursorQuotaResetIsDue,
   fetchCachedCursorQuota,
   getCachedCursorQuota,
+  resolveEffectiveCursorQuotaResult,
   subscribeCachedCursorQuota,
 } from "./quota-pool";
 
@@ -94,14 +95,18 @@ export function GrokQuotaPopoverBody({
 export function GrokQuotaControl({
   accountId,
   accountName,
+  initialQuota,
   canAutoQuery = false,
 }: {
   accountId: string;
   accountName?: string | undefined;
+  initialQuota?: CursorAccountQuota | undefined;
   canAutoQuery?: boolean;
 }) {
   const { t } = useTranslation();
-  const [result, setResult] = useState<CursorAccountQuotaResult | undefined>(() => getCachedCursorQuota(accountId));
+  const [result, setResult] = useState<CursorAccountQuotaResult | undefined>(() =>
+    resolveEffectiveCursorQuotaResult(getCachedCursorQuota(accountId), initialQuota),
+  );
   const [throwError, setThrowError] = useState<string>();
   const [loading, setLoading] = useState(false);
   const mountedRef = useRef(true);
@@ -114,13 +119,13 @@ export function GrokQuotaControl({
   }, []);
 
   useEffect(() => {
-    setResult(getCachedCursorQuota(accountId));
+    setResult(resolveEffectiveCursorQuotaResult(getCachedCursorQuota(accountId), initialQuota));
     setThrowError(undefined);
     return subscribeCachedCursorQuota(() => {
-      setResult(getCachedCursorQuota(accountId));
+      setResult(resolveEffectiveCursorQuotaResult(getCachedCursorQuota(accountId), initialQuota));
       setThrowError(undefined);
     });
-  }, [accountId]);
+  }, [accountId, initialQuota]);
 
   const refresh = useCallback(async () => {
     const query = window.eco?.queryCursorAccountQuota;
@@ -141,11 +146,11 @@ export function GrokQuotaControl({
 
   useEffect(() => {
     if (!canAutoQuery) return;
-    const cached = getCachedCursorQuota(accountId);
-    if (!cached || (cached.ok && cursorQuotaResetIsDue(cached.quota, Date.now()))) {
+    const effective = resolveEffectiveCursorQuotaResult(getCachedCursorQuota(accountId), initialQuota);
+    if (!effective || (effective.ok && cursorQuotaResetIsDue(effective.quota, Date.now()))) {
       void refresh();
     }
-  }, [accountId, canAutoQuery, refresh]);
+  }, [accountId, canAutoQuery, initialQuota, refresh]);
 
   const quota = result?.ok ? result.quota : undefined;
   const error = throwError ?? (

@@ -14955,6 +14955,7 @@ function App() {
                                 key={cursorAccountId}
                                 accountId={cursorAccountId}
                                 accountName={account?.name}
+                                initialQuota={account?.quota}
                                 canAutoQuery={canAutoQuery}
                               />
                             );

@@ -1277,10 +1277,7 @@ import {
 } from "./grok-account-isolation";
 import { CursorOAuthCredentials, renewCursorOAuthToken } from "./cursor-oauth-credentials";
 import { type AccountProxyRoute, CursorAccountProxy } from "./cursor-account-proxy";
-import {
-  parseCursorUsageSummary,
-  queryGrokCliAccountQuota,
-} from "./cursor-account-quota";
+import { queryGrokCliAccountQuota } from "./cursor-account-quota";
 import type { OpenAIAccountProxyConfig } from "../shared/openai-account";
 import { buildThreadSessionBootstrap } from "./thread-session-bootstrap";
 import {
@@ -10762,68 +10759,53 @@ async function registerIpcHandlers(): Promise<void> {
     }
   });
   registerDesktopCommand(IPC_CHANNELS.cursorAccountQueryQuota, async (id: unknown) => {
-    if (typeof id !== "string" || !id.trim()) throw new Error("Cursor 账号 ID 无效。");
-    let cliResult: import("../shared/ipc").CursorAccountQuotaResult | undefined;
-    let oauthCredential: CursorOAuthCredential | undefined;
-    try {
-      const credential = cursorApiKeyStore.credentialForAccount(id);
-      if (credential.kind === "oauth") oauthCredential = credential;
-    } catch {
-      // Account may be disabled or not CLI-authorized yet; fall through to Web session check.
+    if (typeof id !== "string" || !id.trim()) throw new Error("Grok 账号 ID 无效。");
+    const account = cursorApiKeyStore.list().find((item) => item.id === id);
+    if (!account) throw new Error("找不到 Grok 账号。");
+    if (account.oauthExpiresAt === undefined) {
+      return { ok: false as const, code: "quotaUnavailable" as const };
     }
-    if (oauthCredential) {
-      try {
-        const [{ tokens, expiresAt }, proxyEnv] = await Promise.all([
-          cursorOAuthCredentials.tokens(id),
-          cursorProxyEnv(oauthCredential.proxy),
-        ]);
-        cliResult = await queryGrokCliAccountQuota({ tokens, expiresAt, proxyEnv });
-        if (cliResult.ok) return cliResult;
-        logEcoDiag("cursor-account.cli-quota.non-ok", {
-          accountId: id,
-          code: cliResult.code,
-        });
-      } catch (error) {
-        const message = errorMessage(error);
-        logEcoDiag("cursor-account.cli-quota.failed", { accountId: id, error: message });
-        cliResult = /过期|拒绝续期|已终止|凭证格式无效|缺少有效/u.test(message)
-          ? { ok: false, code: "quotaLoginRequired" }
-          : { ok: false, code: "quotaRequestFailed" };
+    if (account.oauthExpiresAt === 0) {
+      return { ok: false as const, code: "quotaLoginRequired" as const };
+    }
+    if (!account.enabled) {
+      throw new Error("请先启用该 Grok 账号，再刷新额度。");
+    }
+    const credential = cursorApiKeyStore.credentialForAccount(id);
+    if (credential.kind !== "oauth") {
+      return { ok: false as const, code: "quotaUnavailable" as const };
+    }
+    try {
+      const [{ tokens, expiresAt }, proxyEnv] = await Promise.all([
+        cursorOAuthCredentials.tokens(id),
+        cursorProxyEnv(credential.proxy),
+      ]);
+      const cliResult = await queryGrokCliAccountQuota({ tokens, expiresAt, proxyEnv });
+      if (cliResult.ok) {
+        cursorApiKeyStore.saveQuota(id, cliResult.quota);
+        return cliResult;
       }
-    }
-
-    const preferCliFailure = (
-      webResult: import("../shared/ipc").CursorAccountQuotaResult,
-    ): import("../shared/ipc").CursorAccountQuotaResult => {
-      if (webResult.ok) return webResult;
-      if (cliResult && webResult.code === "quotaLoginRequired") return cliResult;
-      return webResult;
-    };
-
-    const ctx = await resolveCloakLaunchContext("cursor", id);
-    try {
-      const response = await cloakRuntime.fetchJsonInOrigin(ctx, {
-        originUrl: "https://cursor.com/dashboard",
-        apiUrl: "https://cursor.com/api/usage-summary",
+      logEcoDiag("cursor-account.cli-quota.non-ok", {
+        accountId: id,
+        code: cliResult.code,
       });
-      if (response.status === 401) return preferCliFailure({ ok: false, code: "quotaLoginRequired" });
-      if (response.status !== 200) return { ok: false as const, code: "quotaHttpError" as const, status: response.status };
-      if (!response.json || response.body === null) return { ok: false as const, code: "quotaInvalidResponse" as const };
-      return parseCursorUsageSummary(JSON.stringify(response.body));
+      return cliResult;
     } catch (error) {
-      logEcoDiag("cursor-account.cloak-quota.failed", { error: errorMessage(error) });
-      if (cliResult) return cliResult;
-      throw error;
+      const message = errorMessage(error);
+      logEcoDiag("cursor-account.cli-quota.failed", { accountId: id, error: message });
+      return /过期|拒绝续期|已终止|凭证格式无效|缺少有效/u.test(message)
+        ? { ok: false as const, code: "quotaLoginRequired" as const }
+        : { ok: false as const, code: "quotaRequestFailed" as const };
     }
   });
   registerDesktopCommand(IPC_CHANNELS.cursorAccountOpenWeb, async (id: unknown, engine?: unknown) => {
-    if (typeof id !== "string" || !id.trim()) throw new Error("Cursor 账号 ID 无效。");
+    if (typeof id !== "string" || !id.trim()) throw new Error("Grok 账号 ID 无效。");
     if (engine === "builtin") {
       throw new Error("Grok 不支持内置浏览器，请使用 CloakBrowser。");
     }
     await cloakManager.setAccountEngine("cursor", id, "cloakbrowser");
     const ctx = await resolveCloakLaunchContext("cursor", id);
-    await cloakRuntime.openHeaded(ctx, "https://cursor.com/dashboard");
+    await cloakRuntime.openHeaded(ctx, "https://grok.com/dashboard");
   });
 
   ipcMain.handle(IPC_CHANNELS.cloakBrowserGetStatus, async (_event, forceReprobe?: unknown) => {

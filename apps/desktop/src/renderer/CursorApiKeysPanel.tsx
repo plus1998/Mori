@@ -15,7 +15,13 @@ import { CloakBrowserSetupDialog } from "./components/CloakBrowserSetupDialog";
 import { CursorExternalLoginDialog } from "./components/CursorExternalLoginDialog";
 import { LoginAccountProxyFields } from "./components/LoginAccountEditor";
 import type { SchedulingProjectOption } from "./SchedulingProjectField";
-import { deleteCachedCursorQuota, fetchCachedCursorQuota } from "./quota-pool";
+import {
+  deleteCachedCursorQuota,
+  fetchCachedCursorQuota,
+  getCachedCursorQuota,
+  resolveEffectiveCursorQuotaResult,
+  subscribeCachedCursorQuota,
+} from "./quota-pool";
 import "./components/openai-account-cards.css";
 import "./cursor-api-keys.css";
 
@@ -56,13 +62,11 @@ export function CursorApiKeysPanel({
   const [loading, setLoading] = useState(true);
   const [mutating, setMutating] = useState(false);
   const [externalAccount, setExternalAccount] = useState<CursorApiKeyView>();
-  const onExternalConnected = useCallback((account: CursorApiKeyView) => {
-    setAccounts(current => current.map(item => item.id === account.id ? account : item));
-  }, []);
   const [authorizingId, setAuthorizingId] = useState<string>();
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<"all" | "enabled" | "disabled">("all");
   const [quotas, setQuotas] = useState<Record<string, QuotaState>>({});
+  const [, setQuotaCacheVersion] = useState(0);
   const [accountMenu, setAccountMenu] = useState<AccountMenu>();
   const [clearBrowserAccount, setClearBrowserAccount] = useState<CursorApiKeyView>();
   const [terminalAccount, setTerminalAccount] = useState<CursorApiKeyView>();
@@ -70,6 +74,9 @@ export function CursorApiKeysPanel({
   const { status: cloakStatus, preferences: cloakPreferences } = useCloakBrowserState();
   const disabled = busy || loading || mutating;
   const refreshingQuota = Object.values(quotas).some((quota) => quota.loading);
+  const refreshableAccounts = accounts.filter(
+    (account) => account.enabled && account.oauthExpiresAt !== undefined && account.oauthExpiresAt !== 0,
+  );
   const enabledCount = accounts.filter((account) => account.enabled).length;
   const query = searchQuery.trim().toLocaleLowerCase();
   const filteredAccounts = accounts.filter((account) =>
@@ -93,6 +100,12 @@ export function CursorApiKeysPanel({
     void load();
     return () => { cancelled = true; };
   }, [t, revision]);
+
+  useEffect(() => {
+    return subscribeCachedCursorQuota(() => {
+      setQuotaCacheVersion((version) => version + 1);
+    });
+  }, []);
 
   const menuOpen = accountMenu !== undefined;
   useEffect(() => {
@@ -197,10 +210,15 @@ export function CursorApiKeysPanel({
     });
   };
 
-  const clearQuota = (id: string) => {
+  const clearQuota = useCallback((id: string) => {
     deleteCachedCursorQuota(id);
     setQuotas(({ [id]: _removed, ...current }) => current);
-  };
+  }, []);
+
+  const onExternalConnected = useCallback((account: CursorApiKeyView) => {
+    setAccounts(current => current.map(item => item.id === account.id ? account : item));
+    clearQuota(account.id);
+  }, [clearQuota]);
 
   const refreshQuota = async (id: string) => {
     setQuotas((current) => ({ ...current, [id]: { loading: true } }));
@@ -215,6 +233,12 @@ export function CursorApiKeysPanel({
       }
       result = { ok: false, code: "quotaRequestFailed" };
     }
+    if (result.ok) {
+      const savedQuota = result.quota;
+      setAccounts((current) =>
+        current.map((item) => (item.id === id ? { ...item, quota: savedQuota } : item)),
+      );
+    }
     setQuotas((current) => current[id]?.loading ? { ...current, [id]: { loading: false, result } } : current);
   };
 
@@ -228,6 +252,7 @@ export function CursorApiKeysPanel({
       try {
         const updated = await api.loginCursorOAuth(id);
         setAccounts((current) => current.map((item) => item.id === id ? updated : item));
+        clearQuota(id);
       } finally {
         setAuthorizingId(undefined);
       }
@@ -274,8 +299,8 @@ export function CursorApiKeysPanel({
         </div>
         <div className="codex-account-header-actions">
           <button type="button" className="codex-action-secondary"
-            disabled={disabled || refreshingQuota || accounts.length === 0}
-            onClick={() => { void Promise.all(accounts.map((account) => refreshQuota(account.id))); }}>
+            disabled={disabled || refreshingQuota || refreshableAccounts.length === 0}
+            onClick={() => { void Promise.all(refreshableAccounts.map((account) => refreshQuota(account.id))); }}>
             <RefreshCw size={14} className={refreshingQuota ? "mcp-spin" : undefined} />
             {t(refreshingQuota ? "settings.openaiAccounts.quotaLoading" : "settings.openaiAccounts.refreshQuota")}
           </button>
@@ -331,14 +356,19 @@ export function CursorApiKeysPanel({
         <div className="codex-account-list">
           {filteredAccounts.map((account) => {
             const quotaState = quotas[account.id];
-            const quotaResult = quotaState?.loading === false ? quotaState.result : undefined;
+            const quotaLoading = quotaState?.loading === true;
+            const quotaResult = resolveEffectiveCursorQuotaResult(
+              quotaState?.loading === false ? quotaState.result : getCachedCursorQuota(account.id),
+              account.quota,
+            );
             const quota = quotaResult?.ok ? quotaResult.quota : undefined;
-            const quotaError = quotaResult?.ok === false
+            const quotaError = !quotaLoading && quotaResult?.ok === false
               ? quotaResult.code === "quotaHttpError"
                 ? t("settings.cursorApiKeys.quotaHttpError", { status: quotaResult.status })
                 : t(`settings.cursorApiKeys.${quotaResult.code}`)
               : undefined;
             const usesOAuth = account.oauthExpiresAt !== undefined;
+            const canRefreshQuota = usesOAuth && account.enabled && account.oauthExpiresAt !== 0;
             const expired = account.oauthExpiresAt !== undefined && account.oauthExpiresAt <= Date.now();
             const statusTone = !account.enabled ? "danger" : expired ? "warning" : "ready";
             const cliLabel = usesOAuth ? "CLI" : "API Key";
@@ -403,18 +433,12 @@ export function CursorApiKeysPanel({
                             <div className="codex-account-status-popover-header">
                               <span>Web</span>
                             </div>
-                            <button type="button" role="menuitem" className="codex-account-status-item"
-                              disabled={disabled || quotaState?.loading} onClick={() => void refreshQuota(account.id)}>
-                              <RefreshCw size={14} />
-                              <span>{t("settings.openaiAccounts.refreshQuota")}</span>
-                            </button>
                             <AccountWebEngineMenuItems
                               provider="cursor"
                               accountId={account.id}
                               allowBuiltin={false}
                               openLabel={t("settings.cursorApiKeys.openWeb")}
-                              disabled={disabled || quotaState?.loading === true}
-                              onCleared={clearQuota}
+                              disabled={disabled}
                               onOpen={(engine) => void openWeb(account.id, engine)}
                               onConfigureCloak={(openAfter) => setCloakSetup({ account, openAfter: openAfter ? "web" : false })}
                             />
@@ -511,6 +535,18 @@ export function CursorApiKeysPanel({
                         </button>
                         {menu === "more" ? (
                           <div className="codex-account-actions-menu" role="menu" aria-label={moreLabel}>
+                            {usesOAuth ? (
+                              <button
+                                type="button"
+                                role="menuitem"
+                                className="codex-account-actions-menu-item"
+                                disabled={disabled || quotaLoading || !canRefreshQuota}
+                                onClick={() => void refreshQuota(account.id)}
+                              >
+                                <RefreshCw size={14} />
+                                {t("settings.openaiAccounts.refreshQuota")}
+                              </button>
+                            ) : null}
                             <button
                               type="button"
                               role="menuitem"
@@ -522,7 +558,7 @@ export function CursorApiKeysPanel({
                               {t("settings.cursorApiKeys.edit")}
                             </button>
                             <button type="button" role="menuitem" className="codex-account-actions-menu-item"
-                              disabled={disabled || quotaState?.loading} onClick={() => setClearBrowserAccount(account)}>
+                              disabled={disabled} onClick={() => setClearBrowserAccount(account)}>
                               <Eraser size={14} />{t("settings.openaiAccounts.clearBrowserCache")}
                             </button>
                             <button
@@ -544,14 +580,14 @@ export function CursorApiKeysPanel({
                     </div>
                   </div>
                 </div>
-                {quotaState ? (
+                {quotaLoading || quotaResult ? (
                   <div className="codex-account-quotas">
                     <AccountQuotaSummary windows={quota?.buckets.map(({ kind, usedPercent }) => ({
                       id: kind,
                       label: t(`settings.cursorApiKeys.quotaBucket.${kind}`),
                       usedPercent,
                       resetAt: quota.resetAt,
-                    }))} fetchedAt={quota?.fetchedAt} loading={quotaState.loading} error={quotaError} showIdle={false} />
+                    }))} fetchedAt={quota?.fetchedAt} loading={quotaLoading} error={quotaError} showIdle={false} />
                   </div>
                 ) : null}
                 <details className="codex-account-details">
@@ -659,7 +695,7 @@ export function CursorApiKeysPanel({
         </div>, document.body,
       ) : null}
       {clearBrowserAccount && <ClearAccountBrowserCacheDialog provider="cursor" account={clearBrowserAccount}
-        onClose={() => setClearBrowserAccount(undefined)} onCleared={clearQuota} />}
+        onClose={() => setClearBrowserAccount(undefined)} />}
       {terminalAccount && (
         <AccountTerminalDialog
           provider="cursor"

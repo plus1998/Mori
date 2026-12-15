@@ -16,6 +16,7 @@ import {
   getCachedCursorQuota,
   readAllQuotaPools,
   readQuotaPoolForProvider,
+  resolveEffectiveCursorQuotaResult,
   resolveQuotaPoolSwitchPolicy,
   setCachedCursorQuota,
   subscribeCachedCursorQuota,
@@ -494,5 +495,27 @@ describe("account usability, reset detection and cache helpers", () => {
     } finally {
       unsubscribe();
     }
+  });
+
+  test("resolves effective Grok quota between persisted snapshots and live session cache", () => {
+    const older = {
+      planType: "Free",
+      fetchedAt: 1_000,
+      buckets: [{ kind: "total" as const, usedPercent: 20 }],
+    };
+    const newer = {
+      planType: "Free",
+      fetchedAt: 2_000,
+      buckets: [{ kind: "total" as const, usedPercent: 55 }],
+    };
+
+    expect(resolveEffectiveCursorQuotaResult(undefined, undefined)).toBeUndefined();
+    expect(resolveEffectiveCursorQuotaResult(undefined, older)).toEqual({ ok: true, quota: older });
+    expect(resolveEffectiveCursorQuotaResult({ ok: true, quota: newer }, older)).toEqual({ ok: true, quota: newer });
+    expect(resolveEffectiveCursorQuotaResult({ ok: true, quota: older }, newer)).toEqual({ ok: true, quota: newer });
+    expect(resolveEffectiveCursorQuotaResult({ ok: false, code: "quotaRequestFailed" }, newer)).toEqual({
+      ok: false,
+      code: "quotaRequestFailed",
+    });
   });
 });

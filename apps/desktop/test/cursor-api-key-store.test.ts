@@ -220,3 +220,32 @@ test.skipIf(!sqliteAvailable)("preserves each account's local proxy through upda
     db.close();
   }
 });
+
+test.skipIf(!sqliteAvailable)("persists account quota across restarts and resets it on OAuth reauthorization", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-cursor-quota-persist-"));
+  try {
+    const dbPath = path.join(dir, "eco.sqlite");
+    const store = await createCursorApiKeyStore(dbPath);
+    const expiresAt = Date.now() + 60_000;
+    const account = store.saveOAuth("oauth-quota", "OAuth Account", "encrypted-token", expiresAt);
+    expect(account.quota).toBeUndefined();
+
+    const quota = {
+      planType: "Free",
+      fetchedAt: 1_700_000_000_000,
+      resetAt: 1_700_100_000_000,
+      buckets: [{ kind: "total" as const, usedPercent: 42 }],
+    };
+    const saved = store.saveQuota(account.id, quota);
+    expect(saved?.quota).toEqual(quota);
+
+    const reopened = await createCursorApiKeyStore(dbPath);
+    expect(reopened.list().find((item) => item.id === account.id)?.quota).toEqual(quota);
+
+    const reauthed = reopened.saveOAuth(account.id, "OAuth Account", "new-encrypted-token", expiresAt + 60_000);
+    expect(reauthed.quota).toBeUndefined();
+    expect(reopened.saveQuota("missing-account", quota)).toBeUndefined();
+  } finally {
+    await removeTempDirectory(dir);
+  }
+});

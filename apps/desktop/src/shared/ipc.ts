@@ -1913,6 +1913,7 @@ export interface CursorApiKeyView {
   enabled: boolean;
   apiKeyPreview: string;
   oauthExpiresAt?: number;
+  quota?: CursorAccountQuota;
   proxyMode?: import("./openai-account").OpenAIAccountProxyMode;
   proxyUrl?: string;
   createdAt: string;

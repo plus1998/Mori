@@ -326,7 +326,20 @@ export function cursorQuotaResetIsDue(quota: CursorAccountQuota | undefined, now
   return quota.resetAt <= now && quota.fetchedAt < quota.resetAt;
 }
 
-// Session-scoped cache for Cursor account quota results (Cursor does not persist quota on CursorApiKeyView).
+export function resolveEffectiveCursorQuotaResult(
+  cached: CursorAccountQuotaResult | undefined,
+  persisted: CursorAccountQuota | undefined,
+): CursorAccountQuotaResult | undefined {
+  if (cached && persisted) {
+    if (cached.ok && cached.quota.fetchedAt >= persisted.fetchedAt) return cached;
+    if (!cached.ok) return cached;
+    return { ok: true, quota: persisted };
+  }
+  return cached ?? (persisted ? { ok: true, quota: persisted } : undefined);
+}
+
+// Session-scoped cache for real-time sync and in-flight dedupe across Composer, Quota Pool, and Settings
+// (persisted snapshots are loaded from CursorApiKeyView.quota).
 const cursorQuotaSessionCache = new Map<string, CursorAccountQuotaResult>();
 const cursorQuotaListeners = new Set<() => void>();
 const cursorQuotaInFlight = new Map<string, Promise<CursorAccountQuotaResult>>();

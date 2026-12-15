@@ -3,6 +3,7 @@ import type { OpenAIAccountProxyConfig, OpenAIAccountProxyMode } from "../shared
 import { webChatProxyConfig } from "../shared/web-chat-list";
 import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
 import type {
+  CursorAccountQuota,
   CursorApiKeyImportResult,
   CursorApiKeyInput,
   CursorApiKeyView,
@@ -24,6 +25,7 @@ interface CursorApiKeyRow {
   name: string;
   api_key: string;
   oauth_expires_at: number | null;
+  quota_json: string | null;
   proxy_mode: OpenAIAccountProxyMode;
   proxy_url: string | null;
   enabled: number;
@@ -70,6 +72,9 @@ export class CursorApiKeyStore {
     }
     if (!columns.some((column) => column.name === "proxy_url")) {
       this.db.exec("ALTER TABLE cursor_api_keys ADD COLUMN proxy_url TEXT");
+    }
+    if (!columns.some((column) => column.name === "quota_json")) {
+      this.db.exec("ALTER TABLE cursor_api_keys ADD COLUMN quota_json TEXT");
     }
     this.migrateProviderApiKeys();
   }
@@ -166,9 +171,17 @@ export class CursorApiKeyStore {
         (id, name, api_key, oauth_expires_at, enabled, sort_order, created_at, updated_at, proxy_mode, proxy_url)
        VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET api_key = excluded.api_key,
-         oauth_expires_at = excluded.oauth_expires_at, updated_at = excluded.updated_at`,
+         oauth_expires_at = excluded.oauth_expires_at, quota_json = NULL, updated_at = excluded.updated_at`,
     ).run(id, name, encryptedToken, expiresAt, this.sortOrder(id), now, now, proxy?.mode ?? "system", proxy?.proxyUrl ?? null);
     return this.get(id);
+  }
+
+  saveQuota(id: string, quota: CursorAccountQuota | undefined): CursorApiKeyView | undefined {
+    const serialized = quota ? JSON.stringify(quota) : null;
+    const result = this.db
+      .prepare("UPDATE cursor_api_keys SET quota_json = ? WHERE id = ?")
+      .run(serialized, id);
+    return result.changes === 1 ? this.get(id) : undefined;
   }
 
   replaceOAuthCredential(current: CursorOAuthCredential, encrypted: string, expiresAt: number): boolean {
@@ -327,7 +340,7 @@ export class CursorApiKeyStore {
   private rows(): CursorApiKeyRow[] {
     return this.db
       .prepare(
-        `SELECT id, name, api_key, oauth_expires_at, proxy_mode, proxy_url, enabled, created_at, updated_at
+        `SELECT id, name, api_key, oauth_expires_at, quota_json, proxy_mode, proxy_url, enabled, created_at, updated_at
          FROM cursor_api_keys ORDER BY sort_order ASC, created_at ASC`,
       )
       .all() as unknown as CursorApiKeyRow[];
@@ -374,7 +387,7 @@ export class CursorApiKeyStore {
   private getRow(id: string): CursorApiKeyRow | undefined {
     return this.db
       .prepare(
-        `SELECT id, name, api_key, oauth_expires_at, proxy_mode, proxy_url, enabled, created_at, updated_at
+        `SELECT id, name, api_key, oauth_expires_at, quota_json, proxy_mode, proxy_url, enabled, created_at, updated_at
          FROM cursor_api_keys WHERE id = ?`,
       )
       .get(id) as unknown as CursorApiKeyRow | undefined;
@@ -387,6 +400,7 @@ export class CursorApiKeyStore {
   }
 
   private toView(row: CursorApiKeyRow, includeProxy = true): CursorApiKeyView {
+    const quota = parseStoredCursorQuota(row.quota_json);
     return {
       id: row.id,
       name: row.name,
@@ -395,6 +409,7 @@ export class CursorApiKeyStore {
       ...(includeProxy && row.proxy_url ? { proxyUrl: row.proxy_url } : {}),
       apiKeyPreview: row.oauth_expires_at === null ? previewSecret(row.api_key) : "",
       ...(row.oauth_expires_at === null ? {} : { oauthExpiresAt: row.oauth_expires_at }),
+      ...(quota ? { quota } : {}),
       createdAt: row.created_at,
       updatedAt: row.updated_at,
     };
@@ -431,4 +446,37 @@ function previewSecret(secret: string): string {
   if (!value) return "";
   if (value.length <= 8) return `${value.slice(0, 2)}••••`;
   return `${value.slice(0, 4)}••••${value.slice(-4)}`;
+}
+
+function parseStoredCursorQuota(raw: string | null): CursorAccountQuota | undefined {
+  if (!raw) return undefined;
+  try {
+    const value: unknown = JSON.parse(raw);
+    if (!value || typeof value !== "object") return undefined;
+    const record = value as Record<string, unknown>;
+    if (typeof record.planType !== "string" || !record.planType.trim()) return undefined;
+    if (typeof record.fetchedAt !== "number" || !Number.isFinite(record.fetchedAt)) return undefined;
+    if (record.resetAt !== undefined && (typeof record.resetAt !== "number" || !Number.isFinite(record.resetAt))) {
+      return undefined;
+    }
+    if (!Array.isArray(record.buckets) || record.buckets.length === 0) return undefined;
+    const buckets: CursorAccountQuota["buckets"] = [];
+    for (const bucket of record.buckets) {
+      if (!bucket || typeof bucket !== "object") return undefined;
+      const item = bucket as Record<string, unknown>;
+      if (item.kind !== "total" && item.kind !== "auto" && item.kind !== "api") return undefined;
+      if (typeof item.usedPercent !== "number" || !Number.isFinite(item.usedPercent) || item.usedPercent < 0) {
+        return undefined;
+      }
+      buckets.push({ kind: item.kind, usedPercent: item.usedPercent });
+    }
+    return {
+      planType: record.planType,
+      fetchedAt: record.fetchedAt,
+      ...(typeof record.resetAt === "number" ? { resetAt: record.resetAt } : {}),
+      buckets,
+    };
+  } catch {
+    return undefined;
+  }
 }
