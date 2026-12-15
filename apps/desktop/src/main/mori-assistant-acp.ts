@@ -49,6 +49,30 @@ async function images(paths: string[]) {
   );
 }
 
+/**
+ * Core Mori Assistant tools kept eagerly loaded in Antigravity (`agy acp` 1.5.26+).
+ *
+ * Assistant sessions mount 100+ tools on `mori_mcp`. Passing `eagerMcpServers: ["mori_mcp"]`
+ * forces every schema into AGY's 20k-token customization budget, where `truncateItemsToFit`
+ * evicts and drops the largest schemas (such as `mori_im_send_card` and `mori_im_send_message`)
+ * instead of falling back to lazy loading. Keep `eagerMcpServers: []` so the full catalog loads
+ * via AGY's native lazy MCP (`call_mcp_tool`), and mark only high-frequency reply/dispatch tools
+ * with `_meta["antigravity/alwaysLoad"]: true`.
+ */
+export const ANTIGRAVITY_ASSISTANT_ALWAYS_LOAD_TOOLS: ReadonlySet<string> = new Set([
+  "mori_im_send_message",
+  "mori_im_send_card",
+  "mori_im_send_image",
+  "mori_im_acknowledge_messages",
+  "mori_send_wechat",
+  "mori_start_task",
+  "mori_send_to_task",
+  "mori_start_subtask",
+  "mori_ask_user",
+  "mori_ask_subtask",
+  "mori_write_subtask_file",
+]);
+
 /** Native IDs arrive via session.captured, never substitute the Mori thread ID when resuming. */
 export class AssistantAcpSession implements AssistantSession {
   private readonly gateway: MoriAssistantToolGateway;
@@ -65,7 +89,13 @@ export class AssistantAcpSession implements AssistantSession {
     private access: AssistantAgyAccess | AssistantCursorAccess,
     private captured: (id: string) => void,
   ) {
-    this.gateway = new MoriAssistantToolGateway(host.tools, host.callTool, "mori_mcp");
+    const isAntigravity = !("env" in access);
+    this.gateway = new MoriAssistantToolGateway(
+      host.tools,
+      host.callTool,
+      "mori_mcp",
+      isAntigravity ? { alwaysLoadTools: ANTIGRAVITY_ASSISTANT_ALWAYS_LOAD_TOOLS } : undefined,
+    );
   }
 
   async openThread(settings: MoriAssistantSettings, existing?: string, sessionKey?: string) {
@@ -116,7 +146,9 @@ export class AssistantAcpSession implements AssistantSession {
     const required = requiredAssistantTools(this.host.tools, source);
     const prompt = [
       this.instructions,
-      source === "feishu" ? "通过 mori_im_send_message 回复原飞书会话。" : "",
+      source === "feishu"
+        ? "通过 mori_im_send_message、mori_im_send_card 或 mori_im_send_image 回复原飞书会话。"
+        : "",
       ...(paths.length ? [assistantImageInstructions(messageId)] : []),
       text,
     ].join("\n");
@@ -136,6 +168,7 @@ export class AssistantAcpSession implements AssistantSession {
       signal,
       attachments: await images(paths),
       mcpServers: this.servers,
+      ...(cursor ? {} : { eagerMcpServers: [] }),
       onSessionOpening: () => this.gateway.resetToolListing(),
       onMidTurnReady: () => this.host.onTurnReady?.(id),
       // Same host-side allow_all selection as project ACP sessions. The tool

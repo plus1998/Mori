@@ -98,6 +98,15 @@ export type AcpAgentRunInput = {
   attachments?: readonly AcpPromptImageAttachment[];
   /** Eco MCP servers mapped to ACP `session/new` / `session/load` `mcpServers`. */
   mcpServers?: readonly AcpMcpServer[];
+  /**
+   * Antigravity-only: explicit list of MCP server names to load eagerly via
+   * `_meta.antigravity.eagerMcpServers`. When omitted, defaults to `[ECO_MCP_HUB_MCP_SERVER]`
+   * if present (for the 2-tool Mori MCP Hub). Large gateways (such as Mori Assistant's
+   * 100+ tool server) should pass `[]` and mark only essential tools with
+   * `_meta["antigravity/alwaysLoad"]: true` so AGY's 20k-token eager budget never
+   * evicts and drops tools.
+   */
+  eagerMcpServers?: readonly string[];
   /** Plan mode: park cursor/create_plan until Eco plan approval resolves. */
   onCreatePlan?: AcpCreatePlanHandler;
   onAskQuestion?: AcpAskQuestionHandler;
@@ -274,8 +283,27 @@ function fingerprintEnv(env: NodeJS.ProcessEnv | undefined): string {
   return JSON.stringify(normalized);
 }
 
-function fingerprintMcp(servers: readonly AcpMcpServer[] | undefined): string {
-  return JSON.stringify(servers ?? []);
+function resolveAntigravityEagerMcpServers(
+  acpAgentId: AcpAgentId,
+  mcpServers: readonly AcpMcpServer[] | undefined,
+  eagerOverride: readonly string[] | undefined,
+): string[] {
+  if (acpAgentId !== "antigravity" || !mcpServers?.length) return [];
+  const allowed =
+    eagerOverride !== undefined
+      ? new Set(eagerOverride)
+      : new Set([ECO_MCP_HUB_MCP_SERVER]);
+  return mcpServers.map((server) => server.name).filter((name) => allowed.has(name));
+}
+
+function fingerprintMcp(
+  servers: readonly AcpMcpServer[] | undefined,
+  eagerMcpServers?: readonly string[],
+): string {
+  return JSON.stringify({
+    servers: servers ?? [],
+    ...(eagerMcpServers && eagerMcpServers.length > 0 ? { eagerMcpServers } : {}),
+  });
 }
 
 function childIsAlive(child: ChildProcess): boolean {
@@ -1437,7 +1465,12 @@ export class AcpAgentDriver {
     const env = { ...this.options.env, ...input.env };
     const envFingerprint = fingerprintEnv(env);
     const processKey = `${input.acpAgentId}:${executable}`;
-    const mcpFingerprint = fingerprintMcp(input.mcpServers);
+    const eagerMcpServers = resolveAntigravityEagerMcpServers(
+      input.acpAgentId,
+      input.mcpServers,
+      input.eagerMcpServers,
+    );
+    const mcpFingerprint = fingerprintMcp(input.mcpServers, eagerMcpServers);
     const elicitationEnabled = input.acpAgentId === "antigravity" && input.onElicitation !== undefined;
     const loginGeneration = input.loginGeneration?.trim() || undefined;
     const existing = this.connections.get(input.threadId);
@@ -1844,12 +1877,11 @@ export class AcpAgentDriver {
     const resumeId = input.resumeSessionId?.trim();
     const mcpServers = input.mcpServers ?? [];
     const turn = connection.turn;
-    const eagerMcpServers =
-      input.acpAgentId === "antigravity"
-        ? mcpServers
-            .map((server) => server.name)
-            .filter((name) => name === ECO_MCP_HUB_MCP_SERVER)
-        : [];
+    const eagerMcpServers = resolveAntigravityEagerMcpServers(
+      input.acpAgentId,
+      mcpServers,
+      input.eagerMcpServers,
+    );
     const sessionMeta =
       eagerMcpServers.length > 0
         ? { antigravity: { eagerMcpServers } }

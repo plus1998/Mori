@@ -2899,6 +2899,64 @@ describe("AcpAgentDriver", () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  test("honors explicit eagerMcpServers override on Antigravity while keeping default mori_mcp eager", async () => {
+    const fs = await import("node:fs");
+    const os = await import("node:os");
+    const path = await import("node:path");
+    const { AcpAgentDriver } = await import("../src/acp-agent-driver.js");
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "eco-acp-eager-override-"));
+    const mcpServers = [{ name: "mori_mcp", type: "http" as const, url: "http://127.0.0.1:4321/mcp", headers: [] }];
+    const runWith = async (threadId: string, eagerMcpServers?: readonly string[]) => {
+      const fake = createFakeAcpChild();
+      const driver = new AcpAgentDriver({ spawnFn: () => fake.child });
+      try {
+        const run = Array.fromAsync(
+          driver.run({
+            threadId,
+            prompt: "hi",
+            workspacePath: tmpDir,
+            acpAgentId: "antigravity",
+            accountId: "agy_acct_1",
+            prepareAntigravity: async () => ({
+              executable: "/usr/local/bin/agy",
+              args: ["acp"],
+              env: {},
+              verifyStorage: async () => {},
+            }),
+            mcpServers,
+            ...(eagerMcpServers !== undefined ? { eagerMcpServers } : {}),
+          }),
+        );
+        await waitFor(() => fake.parseWritten().some((m) => m.method === "initialize"));
+        const initReq = fake.parseWritten().find((m) => m.method === "initialize")!;
+        fake.emitLine({
+          jsonrpc: "2.0",
+          id: initReq.id,
+          result: { ...INIT_RESULT, agentCapabilities: { loadSession: true, mcpCapabilities: { http: true } } },
+        });
+        await waitFor(() => fake.parseWritten().some((m) => m.method === "session/new"));
+        const newReq = fake.parseWritten().find((m) => m.method === "session/new")!;
+        fake.emitLine({ jsonrpc: "2.0", id: newReq.id, result: { sessionId: `sess-${threadId}` } });
+        await waitFor(() => fake.parseWritten().some((m) => m.method === "session/prompt"));
+        const promptReq = fake.parseWritten().find((m) => m.method === "session/prompt")!;
+        fake.emitLine({ jsonrpc: "2.0", id: promptReq.id, result: { stopReason: "end_turn" } });
+        await run;
+        return newReq.params as Record<string, unknown>;
+      } finally {
+        driver.disposeAll();
+      }
+    };
+    try {
+      const defaultParams = await runWith("thr_default_eager");
+      expect(defaultParams._meta).toEqual({ antigravity: { eagerMcpServers: ["mori_mcp"] } });
+
+      const lazyParams = await runWith("thr_explicit_lazy", []);
+      expect(lazyParams._meta).toBeUndefined();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
 
 async function waitFor(predicate: () => boolean, timeoutMs = 2000): Promise<void> {

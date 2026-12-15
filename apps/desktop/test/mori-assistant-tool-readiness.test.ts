@@ -132,3 +132,97 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line=
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("AGY 助理跳过全量 eagerMcpServers，仅为核心回复与派发工具标注 antigravity/alwaysLoad", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "mori-agy-lazy-mcp-"));
+  const cli = path.join(dir, "fake-agy-mcp.cjs");
+  const assistantTools = [
+    "mori_im_send_message",
+    "mori_im_send_card",
+    "mori_im_send_image",
+    "mori_start_task",
+    "mori_memory_search",
+    "agent_browser_open",
+  ].map((name) => ({ name, description: name, inputSchema: { type: "object" } }));
+  try {
+    await writeFile(cli, `
+const fs = require("node:fs");
+const send = (x) => console.log(JSON.stringify({ jsonrpc: "2.0", ...x }));
+const sessionId = "agy-lazy-test";
+const configOptions = [{ id: "model", category: "model", type: "select", currentValue: "model", options: [{ value: "model", name: "Model" }] }];
+require("node:readline").createInterface({ input: process.stdin }).on("line", async (line) => {
+  const { method, id, params } = JSON.parse(line);
+  if (method === "initialize") {
+    send({ id, result: { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true } }, authMethods: [] } });
+    return;
+  }
+  if (method === "session/new") {
+    fs.writeFileSync("session-new.json", JSON.stringify(params));
+    const mcp = params.mcpServers[0];
+    const headers = Object.fromEntries((mcp.headers || []).map((h) => [h.name, h.value]));
+    headers["Content-Type"] = "application/json";
+    const init = await fetch(mcp.url, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }),
+    });
+    const sid = init.headers.get("mcp-session-id");
+    headers["Mcp-Session-Id"] = sid;
+    await fetch(mcp.url, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized", params: {} }),
+    });
+    const listed = await fetch(mcp.url, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }),
+    });
+    fs.writeFileSync("tools-list.json", await listed.text());
+    send({ id, result: { sessionId, configOptions } });
+    return;
+  }
+  if (method === "session/prompt") {
+    send({ id, result: { stopReason: "end_turn" } });
+  }
+});`);
+    const session = new AssistantAcpSession(
+      {
+        cwd: dir,
+        tools: assistantTools,
+        callTool: async () => {},
+        onText: () => {},
+        onActivity: () => {},
+      },
+      { accountId: "account", loginGeneration: "v", model: "model" },
+      {
+        validate: async () => {},
+        launch: async () => ({ executable: "node", args: [cli], env: process.env, verifyStorage: async () => {} }),
+      },
+      () => {},
+    );
+    try {
+      await session.openThread(settings);
+      await session.send("发图并同步文字", settings, "feishu");
+      const sessionNew = JSON.parse(await readFile(path.join(dir, "session-new.json"), "utf8"));
+      expect(sessionNew._meta).toBeUndefined();
+      expect(sessionNew.mcpServers).toHaveLength(1);
+      expect(sessionNew.mcpServers[0].name).toBe("mori_mcp");
+
+      const listed = JSON.parse(await readFile(path.join(dir, "tools-list.json"), "utf8"));
+      const byName = new Map<string, Record<string, unknown>>(
+        listed.result.tools.map((t: Record<string, unknown>) => [String(t.name), t]),
+      );
+      expect(byName.get("mori_im_send_message")?._meta).toEqual({ "antigravity/alwaysLoad": true });
+      expect(byName.get("mori_im_send_card")?._meta).toEqual({ "antigravity/alwaysLoad": true });
+      expect(byName.get("mori_im_send_image")?._meta).toEqual({ "antigravity/alwaysLoad": true });
+      expect(byName.get("mori_start_task")?._meta).toEqual({ "antigravity/alwaysLoad": true });
+      expect(byName.get("mori_memory_search")?._meta).toBeUndefined();
+      expect(byName.get("agent_browser_open")?._meta).toBeUndefined();
+    } finally {
+      await session.close();
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 15_000);

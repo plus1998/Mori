@@ -13,6 +13,15 @@ export const MORI_EXTERNAL_MCP_SERVER = "mori_mcp";
 export const MORI_BROWSER_MCP_SERVER = "mori_browser";
 const SECRET_HEADER = "x-mori-tool-secret";
 
+export interface MoriAssistantToolGatewayOptions {
+  /**
+   * Optional per-tool names to annotate with `_meta: { "antigravity/alwaysLoad": true }`
+   * in `tools/list`, allowing Antigravity 1.5.26+ to keep only core tools eager while
+   * lazy-loading the rest of the catalog via `call_mcp_tool`.
+   */
+  alwaysLoadTools?: ReadonlySet<string>;
+}
+
 /** Runtime-local capability endpoint. Existing native threads gain these tools on resume. */
 export class MoriAssistantToolGateway {
   private readonly secret = randomBytes(24).toString("base64url");
@@ -36,6 +45,7 @@ export class MoriAssistantToolGateway {
       signal: AbortSignal,
     ) => Promise<unknown>,
     private readonly serverName: string = MORI_COMPUTER_MCP_SERVER,
+    private readonly options?: MoriAssistantToolGatewayOptions,
   ) {}
   async start(): Promise<Record<string, unknown>> {
     if (this.server) throw new Error("Mori 工具入口已经启动。");
@@ -50,7 +60,14 @@ export class MoriAssistantToolGateway {
             res.once("finish", () => {
               if (res.statusCode === 200) catalog.listed = true;
             });
-            return { tools: this.tools.map((tool) => ({ ...tool })) };
+            const alwaysLoad = this.options?.alwaysLoadTools;
+            return {
+              tools: this.tools.map((tool) =>
+                alwaysLoad?.has(tool.name)
+                  ? { ...tool, _meta: { "antigravity/alwaysLoad": true } }
+                  : { ...tool },
+              ),
+            };
           },
           callTool: async ({ name, arguments: args, signal }) => {
             signal.throwIfAborted();
