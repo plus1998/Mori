@@ -58,7 +58,7 @@ test("project info panel shows project name, session count, path, and thread id"
   expect(markup).toContain("/Users/plus/Desktop/workspace/ai/eco-coding");
   expect(markup).toContain("对话 ID");
   expect(markup).toContain("thr_1234567890");
-  expect(markup).not.toContain("Cursor 会话 ID");
+  expect(markup).not.toContain("Grok 会话 ID");
   expect(markup).toContain("在文件管理器中打开");
 });
 
@@ -77,11 +77,11 @@ test("english project info panel uses thread terminology", () => {
   expect(markup).toContain("3 threads");
   expect(markup).toContain("Project path");
   expect(markup).toContain("Thread ID");
-  expect(markup).not.toContain("Cursor session ID");
+  expect(markup).not.toContain("Grok session ID");
   expect(markup).toContain("Open in file manager");
 });
 
-test("project info panel shows Cursor ACP session id next to the eco thread id", () => {
+test("project info panel shows Grok ACP session id next to the eco thread id", () => {
   const markup = renderLocalized(
     createElement(ActivityHeaderProjectInfoPanel, {
       projectName: "eco-coding",
@@ -95,11 +95,11 @@ test("project info panel shows Cursor ACP session id next to the eco thread id",
   );
   expect(markup).toContain("对话 ID");
   expect(markup).toContain("thr_1234567890");
-  expect(markup).toContain("Cursor 会话 ID");
+  expect(markup).toContain("Grok 会话 ID");
   expect(markup).toContain("cursor-acp-session-abc");
 });
 
-test("project info panel labels Antigravity ACP session id as Antigravity instead of Cursor", () => {
+test("project info panel labels Antigravity ACP session id as Antigravity instead of Grok", () => {
   const zhMarkup = renderLocalized(
     createElement(ActivityHeaderProjectInfoPanel, {
       projectName: "eco-coding",
@@ -113,7 +113,7 @@ test("project info panel labels Antigravity ACP session id as Antigravity instea
     "zh-CN",
   );
   expect(zhMarkup).toContain("Antigravity 会话 ID");
-  expect(zhMarkup).not.toContain("Cursor 会话 ID");
+  expect(zhMarkup).not.toContain("Grok 会话 ID");
   expect(zhMarkup).toContain("agy-session-xyz");
 
   const enMarkup = renderLocalized(
@@ -129,5 +129,5 @@ test("project info panel labels Antigravity ACP session id as Antigravity instea
     "en-US",
   );
   expect(enMarkup).toContain("Antigravity session ID");
-  expect(enMarkup).not.toContain("Cursor session ID");
+  expect(enMarkup).not.toContain("Grok session ID");
 });
