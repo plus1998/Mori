@@ -3336,7 +3336,7 @@ export class OperatorStore {
     chatType?: "direct" | "group";
     chatId?: string;
     replyToMessageId?: string;
-    msgType?: "text" | "card";
+    msgType?: "text" | "card" | "image";
     contentPreview?: string;
   }): OutboundMessageRecord {
     const now = nowIso();
@@ -3417,7 +3417,7 @@ export class OperatorStore {
       chatType: row.chat_type === "direct" ? "direct" : "group",
       chatId: row.chat_id,
       ...(row.reply_to_message_id ? { replyToMessageId: row.reply_to_message_id } : {}),
-      msgType: row.msg_type === "card" ? "card" : "text",
+      msgType: row.msg_type === "card" ? "card" : row.msg_type === "image" ? "image" : "text",
       contentPreview: row.content_preview,
       ...(row.recalled_at ? { recalledAt: row.recalled_at } : {}),
       createdAt: row.created_at,
@@ -4237,7 +4237,7 @@ export interface OutboundMessageRecord {
   chatType: "direct" | "group";
   chatId: string;
   replyToMessageId?: string;
-  msgType: "text" | "card";
+  msgType: "text" | "card" | "image";
   contentPreview: string;
   recalledAt?: string;
   createdAt: string;

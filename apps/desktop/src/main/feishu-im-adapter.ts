@@ -1,6 +1,9 @@
 import * as Lark from "@larksuiteoapi/node-sdk";
 import MarkdownIt from "markdown-it";
-import type { Readable } from "node:stream";
+import fs from "node:fs";
+import fsp from "node:fs/promises";
+import path from "node:path";
+import { Readable } from "node:stream";
 import { PROMPT_IMAGE_UPLOAD_MAX_BYTES } from "./prompt-image-file-store";
 import {
   parseFeishuDocumentUrl,
@@ -27,6 +30,7 @@ import type {
   NormalizedInboundAttachment,
   NormalizedInboundMessage,
   OutboundCardSpec,
+  OutboundImageSource,
   OutboundMention,
   OutboundSendOptions,
   ReactionEmoji,
@@ -798,6 +802,190 @@ export async function formatFeishuMergeForwardMessages(input: {
   };
 }
 
+export const FEISHU_IMAGE_UPLOAD_MAX_BYTES = 10 * 1024 * 1024;
+
+const FEISHU_SUPPORTED_IMAGE_EXTENSIONS = new Set([
+  ".jpg",
+  ".jpeg",
+  ".png",
+  ".webp",
+  ".gif",
+  ".bmp",
+  ".ico",
+  ".tif",
+  ".tiff",
+  ".heic",
+]);
+
+function isSupportedFeishuImageMagic(bytes: Buffer): boolean {
+  if (bytes.length < 4) return false;
+  // PNG
+  if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return true;
+  // JPEG
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return true;
+  // GIF87a / GIF89a
+  if (bytes.subarray(0, 6).toString("ascii") === "GIF87a" || bytes.subarray(0, 6).toString("ascii") === "GIF89a") {
+    return true;
+  }
+  // WEBP: RIFF....WEBP
+  if (
+    bytes.length >= 12 &&
+    bytes.subarray(0, 4).toString("ascii") === "RIFF" &&
+    bytes.subarray(8, 12).toString("ascii") === "WEBP"
+  ) {
+    return true;
+  }
+  // BMP
+  if (bytes[0] === 0x42 && bytes[1] === 0x4d) return true;
+  // ICO
+  if (bytes[0] === 0x00 && bytes[1] === 0x00 && bytes[2] === 0x01 && bytes[3] === 0x00) return true;
+  // TIFF (little-endian II*\0 or big-endian MM\0*)
+  if (
+    (bytes[0] === 0x49 && bytes[1] === 0x49 && bytes[2] === 0x2a && bytes[3] === 0x00) ||
+    (bytes[0] === 0x4d && bytes[1] === 0x4d && bytes[2] === 0x00 && bytes[3] === 0x2a)
+  ) {
+    return true;
+  }
+  // HEIC / HEIF ISO BMFF ftyp box
+  if (bytes.length >= 12 && bytes.subarray(4, 8).toString("ascii") === "ftyp") {
+    const brand = bytes.subarray(8, 12).toString("ascii").toLowerCase();
+    if (["heic", "heix", "hevc", "hevx", "mif1", "msf1"].includes(brand)) return true;
+  }
+  return false;
+}
+
+function isSupportedFeishuImageContentType(contentType: string | undefined): boolean {
+  if (!contentType) return false;
+  return /^image\/(?:png|jpe?g|webp|gif|bmp|x-icon|vnd\.microsoft\.icon|tiff|heic|heif)$/.test(
+    contentType.split(";")[0]?.trim().toLowerCase() ?? "",
+  );
+}
+
+async function readLocalFileHeaderBytes(filePath: string, maxBytes = 32): Promise<Buffer> {
+  const handle = await fsp.open(filePath, "r");
+  try {
+    const buf = Buffer.alloc(maxBytes);
+    const { bytesRead } = await handle.read(buf, 0, maxBytes, 0);
+    return buf.subarray(0, bytesRead);
+  } finally {
+    await handle.close();
+  }
+}
+
+async function prepareFeishuOutboundImageStream(
+  source: OutboundImageSource,
+): Promise<{ stream: Readable; cleanup?: () => void }> {
+  const localPath = source.path?.trim() || "";
+  const remoteUrl = source.url?.trim() || "";
+  if ((localPath ? 1 : 0) + (remoteUrl ? 1 : 0) !== 1) {
+    throw new Error("发送飞书图片失败：请提供本地绝对路径（imagePath）或 HTTP(S) 图片链接（imageUrl）其中之一。");
+  }
+
+  if (localPath) {
+    if (!path.isAbsolute(localPath)) {
+      throw new Error("发送飞书图片失败：imagePath 必须是绝对路径。");
+    }
+    let stat: fs.Stats;
+    try {
+      stat = await fsp.stat(localPath);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code === "ENOENT") {
+        throw new Error(`发送飞书图片失败：找不到图片文件（${localPath}）。`);
+      }
+      throw new Error(`发送飞书图片失败：无法读取图片文件（${error instanceof Error ? error.message : String(error)}）。`);
+    }
+    if (!stat.isFile()) {
+      throw new Error(`发送飞书图片失败：指定路径不是文件（${localPath}）。`);
+    }
+    if (stat.size <= 0) {
+      throw new Error("发送飞书图片失败：图片文件为空（0 字节）。");
+    }
+    if (stat.size > FEISHU_IMAGE_UPLOAD_MAX_BYTES) {
+      throw new Error("发送飞书图片失败：图片大小超过飞书 10 MB 限制。");
+    }
+    const ext = path.extname(localPath).toLowerCase();
+    const headerBytes = await readLocalFileHeaderBytes(localPath);
+    if (!isSupportedFeishuImageMagic(headerBytes) && !FEISHU_SUPPORTED_IMAGE_EXTENSIONS.has(ext)) {
+      throw new Error("发送飞书图片失败：仅支持 JPG、JPEG、PNG、WEBP、GIF、BMP、ICO、TIFF 或 HEIC 格式的图片。");
+    }
+    const stream = fs.createReadStream(localPath);
+    return {
+      stream,
+      cleanup: () => {
+        if (stream.listenerCount("error") === 0) {
+          stream.on("error", () => {});
+        }
+        if (!stream.destroyed) {
+          stream.destroy();
+        }
+      },
+    };
+  }
+
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(remoteUrl);
+  } catch {
+    throw new Error("发送飞书图片失败：imageUrl 不是有效的 URL。");
+  }
+  if (parsedUrl.protocol !== "https:" && parsedUrl.protocol !== "http:") {
+    throw new Error("发送飞书图片失败：imageUrl 仅支持 HTTP 或 HTTPS 协议。");
+  }
+
+  const response = await fetch(parsedUrl, { signal: AbortSignal.timeout(30_000) });
+  if (!response.ok) {
+    throw new Error(`发送飞书图片失败：下载远程图片失败（HTTP ${response.status}）。`);
+  }
+  const declaredLen = Number(response.headers.get("content-length"));
+  if (Number.isFinite(declaredLen) && declaredLen > FEISHU_IMAGE_UPLOAD_MAX_BYTES) {
+    throw new Error("发送飞书图片失败：远程图片大小超过飞书 10 MB 限制。");
+  }
+  const body = response.body;
+  let bytes: Buffer;
+  if (body) {
+    const reader = body.getReader();
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const chunk = Buffer.from(value);
+        totalBytes += chunk.byteLength;
+        if (totalBytes > FEISHU_IMAGE_UPLOAD_MAX_BYTES) {
+          await reader.cancel();
+          throw new Error("发送飞书图片失败：远程图片大小超过飞书 10 MB 限制。");
+        }
+        chunks.push(chunk);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    bytes = Buffer.concat(chunks, totalBytes);
+  } else {
+    bytes = Buffer.from(await response.arrayBuffer());
+  }
+
+  if (bytes.length <= 0) {
+    throw new Error("发送飞书图片失败：远程图片内容为空（0 字节）。");
+  }
+  if (bytes.length > FEISHU_IMAGE_UPLOAD_MAX_BYTES) {
+    throw new Error("发送飞书图片失败：远程图片大小超过飞书 10 MB 限制。");
+  }
+  const headerContentType = response.headers.get("content-type") ?? undefined;
+  const urlExt = path.extname(parsedUrl.pathname).toLowerCase();
+  if (
+    !isSupportedFeishuImageMagic(bytes) &&
+    !isSupportedFeishuImageContentType(headerContentType) &&
+    !FEISHU_SUPPORTED_IMAGE_EXTENSIONS.has(urlExt)
+  ) {
+    throw new Error("发送飞书图片失败：远程资源不是飞书支持的图片格式（仅支持 JPG、JPEG、PNG、WEBP、GIF、BMP、ICO、TIFF 或 HEIC）。");
+  }
+
+  return { stream: Readable.from(bytes) };
+}
+
 export function buildFeishuCardJson(spec: OutboundCardSpec): Record<string, unknown> {
   const elements: Array<Record<string, unknown>> = [
     { tag: "markdown", content: spec.markdownBody },
@@ -1244,6 +1432,95 @@ export class FeishuIMAdapter implements IMChannelAdapter {
     }
   }
 
+  private async uploadOutboundImage(source: OutboundImageSource): Promise<string> {
+    const prepared = await prepareFeishuOutboundImageStream(source);
+    try {
+      const res = (await this.client.im.v1.image.create({
+        data: {
+          image_type: "message",
+          image: prepared.stream as unknown as Buffer,
+        },
+      })) as {
+        code?: number;
+        msg?: string;
+        image_key?: string;
+        data?: { image_key?: string };
+      } | null;
+      if (res && typeof res.code === "number" && res.code !== 0) {
+        throw new Error(`飞书接口错误 (${res.code})：${res.msg ?? "上传图片失败"}`);
+      }
+      const imageKey = res?.image_key?.trim() || res?.data?.image_key?.trim() || "";
+      if (!imageKey) {
+        throw new Error("上传飞书图片失败：飞书接口未返回 image_key。");
+      }
+      return imageKey;
+    } catch (error) {
+      const code = (error as { response?: { data?: { code?: number } } })?.response?.data?.code;
+      const detail = formatFeishuApiError(error, [this.config.appSecret]);
+      if (code === 99991672 || code === 234009 || detail.includes("99991672") || detail.includes("im:resource")) {
+        throw new Error(
+          `飞书应用缺少上传图片权限（im:resource），请在飞书开放平台开通并重新发布版本。原始错误：${detail}`,
+        );
+      }
+      if (code === 234007) {
+        throw new Error(`飞书应用未开启机器人能力，无法上传图片。原始错误：${detail}`);
+      }
+      if (code === 234001) {
+        throw new Error(
+          `飞书图片上传参数或格式校验失败（请确认图片不超过 10 MB，格式为 JPG/PNG/WEBP/GIF/BMP/ICO/TIFF/HEIC 且分辨率未超限）。原始错误：${detail}`,
+        );
+      }
+      if (error instanceof Error && (error.message.startsWith("发送飞书图片失败") || error.message.startsWith("上传飞书图片失败"))) {
+        throw error;
+      }
+      throw new Error(`上传飞书图片失败：${detail}`);
+    } finally {
+      prepared.cleanup?.();
+    }
+  }
+
+  async sendImage(
+    address: ChannelAddress,
+    image: OutboundImageSource,
+    opts?: OutboundSendOptions,
+  ): Promise<{ messageId: string; imageKey: string }> {
+    const imageKey = await this.uploadOutboundImage(image);
+    const content = JSON.stringify({ image_key: imageKey });
+    try {
+      if (address.replyToMessageId) {
+        const replyInThread = opts?.replyInThread ?? address.inThread === true;
+        try {
+          const res = await this.client.im.v1.message.reply({
+            path: { message_id: address.replyToMessageId },
+            data: {
+              msg_type: "image",
+              content,
+              reply_in_thread: replyInThread,
+            },
+          });
+          return { messageId: res?.data?.message_id ?? "", imageKey };
+        } catch (err) {
+          const code = (err as { response?: { data?: { code?: number } } })?.response?.data?.code;
+          if (replyInThread && code === 230072) {
+            const fallback = await this.client.im.v1.message.reply({
+              path: { message_id: address.replyToMessageId },
+              data: { msg_type: "image", content, reply_in_thread: false },
+            });
+            return { messageId: fallback?.data?.message_id ?? "", imageKey };
+          }
+          throw err;
+        }
+      }
+      const res = await this.client.im.v1.message.create({
+        params: { receive_id_type: "chat_id" },
+        data: { receive_id: address.chatId, msg_type: "image", content },
+      });
+      return { messageId: res?.data?.message_id ?? "", imageKey };
+    } catch (error) {
+      throw new Error(formatFeishuApiError(error, [this.config.appSecret]));
+    }
+  }
+
   async patchCard(cardMessageId: string, card: OutboundCardSpec): Promise<void> {
     try {
       await this.client.im.v1.message.patch({
@@ -1289,17 +1566,26 @@ export class FeishuIMAdapter implements IMChannelAdapter {
 
   async sendDirectToUser(
     platformUserId: string,
-    payload: { text?: string; card?: OutboundCardSpec },
-  ): Promise<{ messageId: string }> {
+    payload: { text?: string; card?: OutboundCardSpec; image?: OutboundImageSource },
+  ): Promise<{ messageId: string; imageKey?: string }> {
+    let uploadedImageKey: string | undefined;
+    if (payload.image) {
+      uploadedImageKey = await this.uploadOutboundImage(payload.image);
+    }
     try {
       const body = payload.card
         ? { msg_type: "interactive", content: JSON.stringify(buildFeishuCardJson(payload.card)) }
-        : feishuMessageBody(payload.text ?? "");
+        : uploadedImageKey
+          ? { msg_type: "image", content: JSON.stringify({ image_key: uploadedImageKey }) }
+          : feishuMessageBody(payload.text ?? "");
       const res = await this.client.im.v1.message.create({
         params: { receive_id_type: "open_id" },
         data: { receive_id: platformUserId, ...body },
       });
-      return { messageId: res?.data?.message_id ?? "" };
+      return {
+        messageId: res?.data?.message_id ?? "",
+        ...(uploadedImageKey ? { imageKey: uploadedImageKey } : {}),
+      };
     } catch (error) {
       throw new Error(formatFeishuApiError(error, [this.config.appSecret]));
     }

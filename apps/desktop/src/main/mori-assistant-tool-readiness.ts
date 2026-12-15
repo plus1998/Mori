@@ -12,6 +12,7 @@ export function requiredAssistantTools(tools: AssistantTool[], source?: MoriAssi
       throw new AssistantSteerError("飞书回复工具 mori_im_send_message 未授权，消息未提交给模型。", false);
     required.unshift("mori_im_send_message");
     if (tools.some(({ name }) => name === "mori_im_send_card")) required.push("mori_im_send_card");
+    if (tools.some(({ name }) => name === "mori_im_send_image")) required.push("mori_im_send_image");
   }
   return required;
 }

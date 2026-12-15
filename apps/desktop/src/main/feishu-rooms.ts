@@ -100,7 +100,7 @@ function outbound(source: Source, event: OutboundMessageRecord): GroupPost {
       ? "消息已撤回"
       : event.contentPreview.length === 1200
         ? event.contentPreview + "…"
-        : event.contentPreview || (event.msgType === "card" ? "[卡片]" : "[非文本消息]"),
+        : event.contentPreview || (event.msgType === "card" ? "[卡片]" : event.msgType === "image" ? "[图片]" : "[非文本消息]"),
     assistantId: source.inst.id,
     bot: true,
     sent: true,

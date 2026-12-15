@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { Readable } from "node:stream";
 import {
   buildFeishuCardJson,
@@ -602,5 +605,89 @@ describe("Feishu outbound message formatting", () => {
     expect(sent[1]).toEqual({ ...sent[0], reply_in_thread: false });
     expect(sent[0]?.msg_type).toBe("post");
     expect(parseFeishuMessageContent("post", sent[0]!.content).text).toBe('<at user_id="ou_test">小林</at>\n\n## 更新');
+  });
+
+  test("uploads local images and sends image messages (chat, reply with 230072 retry, DM) while surfacing validation and permission errors", async () => {
+    const { adapter, sent } = fixture();
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "feishu-img-send-"));
+    const pngPath = path.join(tmpDir, "preview.png");
+    const emptyPath = path.join(tmpDir, "empty.png");
+    const txtPath = path.join(tmpDir, "note.txt");
+    const pngBytes = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAD0lEQVR4nGNgKP+EQMRxADvSFpGmw3yXAAAAAElFTkSuQmCC",
+      "base64",
+    );
+    fs.writeFileSync(pngPath, pngBytes);
+    fs.writeFileSync(emptyPath, Buffer.alloc(0));
+    fs.writeFileSync(txtPath, "not an image");
+
+    try {
+      const uploaded: Array<{ image_type: string; bytes: Buffer }> = [];
+      const fakeImageApi = (adapter as unknown as {
+        client: {
+          im: {
+            v1: {
+              image: { create: (req: { data: { image_type: string; image: Readable } }) => Promise<unknown> };
+            };
+          };
+        };
+      }).client.im.v1.image;
+
+      fakeImageApi.create = async ({ data }) => {
+        const chunks: Buffer[] = [];
+        for await (const chunk of data.image) {
+          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array));
+        }
+        uploaded.push({ image_type: data.image_type, bytes: Buffer.concat(chunks) });
+        return { image_key: `img_v3_uploaded_${uploaded.length}` };
+      };
+
+      // 1. Send image to group chat
+      const chatRes = await adapter.sendImage(address, { path: pngPath });
+      expect(chatRes).toEqual({ messageId: "om_test", imageKey: "img_v3_uploaded_1" });
+      expect(uploaded[0]?.image_type).toBe("message");
+      expect(uploaded[0]?.bytes.equals(pngBytes)).toBe(true);
+      expect(sent[0]).toEqual({
+        receive_id: "oc_test",
+        msg_type: "image",
+        content: JSON.stringify({ image_key: "img_v3_uploaded_1" }),
+      });
+
+      // 2. Reply with image in thread -> retries reply_in_thread=false on 230072
+      const replyRes = await adapter.sendImage(
+        { ...address, replyToMessageId: "om_parent", inThread: true },
+        { path: pngPath },
+      );
+      expect(replyRes).toEqual({ messageId: "om_test", imageKey: "img_v3_uploaded_2" });
+      expect(sent.slice(1).map((item) => item.reply_in_thread)).toEqual([true, false]);
+      expect(sent[2]).toEqual({
+        msg_type: "image",
+        content: JSON.stringify({ image_key: "img_v3_uploaded_2" }),
+        reply_in_thread: false,
+      });
+
+      // 3. Direct message image to user
+      const dmRes = await adapter.sendDirectToUser("ou_target", { image: { path: pngPath } });
+      expect(dmRes).toEqual({ messageId: "om_test", imageKey: "img_v3_uploaded_3" });
+      expect(sent[3]).toEqual({
+        receive_id: "ou_target",
+        msg_type: "image",
+        content: JSON.stringify({ image_key: "img_v3_uploaded_3" }),
+      });
+
+      // 4. Local validation errors
+      await expect(adapter.sendImage(address, { path: "relative/preview.png" })).rejects.toThrow(/绝对路径/);
+      await expect(adapter.sendImage(address, { path: emptyPath })).rejects.toThrow(/0 字节/);
+      await expect(adapter.sendImage(address, { path: txtPath })).rejects.toThrow(/仅支持/);
+      await expect(adapter.sendImage(address, { path: pngPath, url: "https://example.com/a.png" })).rejects.toThrow(/其中之一/);
+
+      // 5. Missing im:resource permission error is surfaced honestly
+      fakeImageApi.create = async () => {
+        throw { response: { status: 400, data: { code: 99991672, msg: "Access denied: im:resource required" } } };
+      };
+      await expect(adapter.sendImage(address, { path: pngPath })).rejects.toThrow(/im:resource/);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

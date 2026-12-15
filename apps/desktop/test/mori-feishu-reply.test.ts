@@ -20,7 +20,7 @@ test("explicit silence, non-owner traffic and unrelated turns do not trigger del
   expect(FeishuReplyDelivery.forMessage()).toBeUndefined();
 });
 
-test.each(["mori_im_send_card", "mori_im_send_message"])("%s receipt completes without a second send", async (name) => {
+test.each(["mori_im_send_card", "mori_im_send_message", "mori_im_send_image"])("%s receipt completes without a second send", async (name) => {
   const guard = FeishuReplyDelivery.forMessage(meta)!;
   await guard.call(name, { replyToMessageId: meta.platformMessageId }, async (args) => {
     expect(args.chatId).toBe(meta.chatId);

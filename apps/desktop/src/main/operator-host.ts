@@ -1392,7 +1392,7 @@ export class OperatorHost {
       entries.push({
         ts,
         tsLabel: label,
-        line: `- [${label}] 本助理（${out.msgType === "card" ? "卡片" : "消息"}，msg=${out.platformMessageId}${replyTag}）：${body.slice(0, 800)}`,
+        line: `- [${label}] 本助理（${out.msgType === "card" ? "卡片" : out.msgType === "image" ? "图片" : "消息"}，msg=${out.platformMessageId}${replyTag}）：${body.slice(0, 800)}`,
       });
     }
 
@@ -2515,6 +2515,56 @@ export class OperatorHost {
         chatId,
         ...(replyToMessageId ? { replyToMessageId } : {}),
         mentionCount: mentions.length,
+      };
+    }
+
+    if (name === "mori_im_send_image") {
+      const imagePath = str("imagePath");
+      const imageUrl = str("imageUrl");
+      if (!imagePath && !imageUrl) {
+        throw new Error("发送图片失败：请提供 imagePath（本地绝对路径）或 imageUrl（图片链接）。");
+      }
+      if (imagePath && imageUrl) {
+        throw new Error("发送图片失败：imagePath 和 imageUrl 只能提供其中之一。");
+      }
+      const image = imagePath ? { path: imagePath } : { url: imageUrl };
+      const replyToMessageId = str("replyToMessageId");
+      const replyInThread = resolveReplyInThread(replyToMessageId, bool("replyInThread"));
+      const platformUserId = str("platformUserId");
+      const chatId = str("chatId");
+
+      if (platformUserId && !chatId && !replyToMessageId) {
+        const res = await this.registry.sendDirectToUser(channelId, platformUserId, { image });
+        return {
+          sent: true,
+          channelId,
+          messageId: res.messageId,
+          ...(res.imageKey ? { imageKey: res.imageKey } : {}),
+          target: { platformUserId },
+        };
+      }
+
+      if (!chatId && !replyToMessageId) {
+        throw new Error("发送图片失败：请提供 chatId、replyToMessageId 或 platformUserId。");
+      }
+
+      const chatType: "direct" | "group" = args.chatType === "direct" ? "direct" : "group";
+      const address: ChannelAddress = {
+        channelId,
+        platform: channel.platform,
+        chatType,
+        chatId,
+        threadKey: replyToMessageId ? `reply:${replyToMessageId}` : `${chatType}:${chatId}`,
+        ...(replyToMessageId ? { replyToMessageId } : {}),
+      };
+      const res = await this.registry.sendImage(address, image, { replyInThread });
+      return {
+        sent: true,
+        channelId,
+        messageId: res.messageId,
+        ...(res.imageKey ? { imageKey: res.imageKey } : {}),
+        chatId,
+        ...(replyToMessageId ? { replyToMessageId } : {}),
       };
     }
 

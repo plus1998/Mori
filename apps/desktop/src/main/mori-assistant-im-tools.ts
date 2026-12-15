@@ -83,7 +83,7 @@ export const MORI_IM_TOOLS: AssistantTool[] = [
   ),
   imTool(
     "mori_im_send_message",
-    "主动通过 IM 机器人发送或回复消息，飞书自动识别纯文本和富文本，支持回复指定消息/话题（replyToMessageId + replyInThread）以及结构化 @提及（mentions）。只在工具返回成功后再确认已发送。",
+    "主动通过 IM 机器人发送或回复消息，飞书自动识别纯文本和富文本，支持回复指定消息/话题（replyToMessageId + replyInThread）以及结构化 @提及（mentions）。发送图片请使用 mori_im_send_image。只在工具返回成功后再确认已发送。",
     {
       channelId: { type: "string", description: "通道 ID，默认 feishu:default。" },
       chatId: { type: "string", description: "目标会话 chatId（群聊或私聊）。" },
@@ -129,6 +129,24 @@ export const MORI_IM_TOOLS: AssistantTool[] = [
       },
     },
     ["title", "markdownBody"],
+  ),
+  imTool(
+    "mori_im_send_image",
+    "主动通过 IM 机器人上传并发送图片到飞书群聊、私聊或回复指定消息/话题（支持本地绝对路径 imagePath 或 HTTP(S) 图片链接 imageUrl，二选一；飞书单图限制 10 MB，支持 JPG/JPEG/PNG/WEBP/GIF/BMP/ICO/TIFF/HEIC）。只在工具返回成功后再确认已发送。",
+    {
+      channelId: { type: "string", description: "通道 ID，默认 feishu:default。" },
+      chatId: { type: "string", description: "目标会话 chatId（群聊或私聊）。" },
+      chatType: { type: "string", enum: ["group", "direct"], description: "会话类型，默认 group。" },
+      platformUserId: { type: "string", description: "主动私聊发图片给指定用户时可传其平台用户 ID（如飞书 open_id），无需 chatId。" },
+      replyToMessageId: { type: "string", description: "可选，要回复的原消息 platformMessageId。" },
+      replyInThread: {
+        type: "boolean",
+        description:
+          "可选，是否以话题形式回复。不要主动为普通群消息创建新话题：普通群聊消息请留空或传 false 直接在群里回复；仅当原消息本身已在话题内（inThread=true）时传 true 回复到原话题。",
+      },
+      imagePath: { type: "string", description: "本地图片绝对路径（与 imageUrl 二选一）。" },
+      imageUrl: { type: "string", description: "可访问的 HTTP(S) 图片 URL（与 imagePath 二选一）。" },
+    },
   ),
   imTool(
     "mori_im_update_card",
@@ -189,8 +207,8 @@ export const MORI_IM_TOOL_NAME_SET: ReadonlySet<string> = new Set(MORI_IM_TOOL_N
 
 export const MORI_IM_INSTRUCTIONS =
   "IM 机器人（飞书等）通过 mori_tasks MCP 的 mori_im_* 工具主动操作。来源为 task 且明确说明由程序回传飞书时，只输出完整答复，不要调用发送工具。直接收到飞书/IM 通道传来的主人消息时，程序可能给原消息点一个收到表情，绝不会把你的桌面端回复文字自动转发回飞书。" +
-  "直接来自飞书的消息必须在原会话说清结论和必要细节，不要让用户另行追问或到桌面端查看。除非用户明确说明不用在飞书回复，否则必须主动调用 mori_im_send_message 或 mori_im_send_card 把回复发回原飞书会话（优先带上 channelId、chatId、chatType 与 replyToMessageId），不要只在桌面端输出文字就结束回合。" +
-  "飞书日常对话优先简短纯文本。报告、表格和代码通过 mori_im_send_message 的 text 发送，飞书会自动渲染富文本。需要按钮、状态更新等交互时用 mori_im_send_card。" +
+  "直接来自飞书的消息必须在原会话说清结论和必要细节，不要让用户另行追问或到桌面端查看。除非用户明确说明不用在飞书回复，否则必须主动调用 mori_im_send_message、mori_im_send_card 或 mori_im_send_image 把回复发回原飞书会话（优先带上 channelId、chatId、chatType 与 replyToMessageId），不要只在桌面端输出文字就结束回合。" +
+  "飞书日常对话优先简短纯文本。报告、表格和代码通过 mori_im_send_message 的 text 发送，飞书会自动渲染富文本。需要发送本地截图、生成图或网络图片时调用 mori_im_send_image（传 imagePath 绝对路径或 imageUrl 链接）。需要按钮、状态更新等交互时用 mori_im_send_card。" +
   "回复位置规则：严禁主动为普通群消息创建新话题！如果用户是在群主消息流直接发消息（inThread=false），请直接在群里回复（不传 replyInThread 或传 false）；只有当用户本身在话题内发消息（inThread=true）时，才回复到该话题中。" +
   "多群独立会话与全局调度规则：每个飞书群聊/私聊拥有各自独立的短期对话上下文；当主人要求汇总多个群动态、跨群同步通知、跟进其他群消息、审批需求卡或回复工作请示时，请主动调用 mori_im_list_chats / mori_im_list_recent_messages（不传 chatId 可跨群查询）/ mori_im_list_pending_approvals / mori_im_resolve_request_card / mori_im_reply_owner_question / mori_im_send_message 完成全局调度。" +
   "如需 @提及成员、原地更新交互卡片或撤回机器人发出的消息，调用 mori_im_update_card / mori_im_recall_message；" +

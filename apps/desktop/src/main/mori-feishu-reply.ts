@@ -48,7 +48,7 @@ export class FeishuReplyDelivery {
 
   async call(name: string, args: Record<string, unknown>, invoke: (args: Record<string, unknown>) => Promise<unknown>) {
     this.checkTool(name);
-    if (name !== "mori_im_send_message" && name !== "mori_im_send_card") return invoke(args);
+    if (name !== "mori_im_send_message" && name !== "mori_im_send_card" && name !== "mori_im_send_image") return invoke(args);
     if (this.completing) {
       if (!this.matches(args) || (args.chatId && args.chatId !== this.destination.chatId) || args.platformUserId)
         throw new Error("飞书回复目标与原消息不一致。");

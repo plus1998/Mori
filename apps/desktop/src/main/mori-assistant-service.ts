@@ -3894,7 +3894,7 @@ export class MoriAssistantService {
       const invoke = (toolName: string, input: Record<string, unknown>) => {
         if (
           this.knowledgeRefs.size &&
-          (toolName === "mori_im_send_message" || toolName === "mori_im_send_card")
+          (toolName === "mori_im_send_message" || toolName === "mori_im_send_card" || toolName === "mori_im_send_image")
         ) {
           const meta = this.activeImMeta;
           const samePrivateChat =
@@ -3908,6 +3908,7 @@ export class MoriAssistantService {
           this.verifyKnowledge?.(requester, [...this.knowledgeRefs]);
           if (!samePrivateChat) this.verifyKnowledge?.(PUBLIC_MEMORY_PREVIEW, [...this.knowledgeRefs]);
           if (
+            toolName !== "mori_im_send_image" &&
             /【知识[:：]|kdoc_[0-9a-f-]+|[a-zA-Z]:\\Users\\|\/Users\//u.test(
               String(input.text ?? input.markdownBody ?? ""),
             )

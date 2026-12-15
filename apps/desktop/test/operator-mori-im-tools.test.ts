@@ -11,6 +11,7 @@ import type {
   IMChannelHandlers,
   NormalizedInboundMessage,
   OutboundCardSpec,
+  OutboundImageSource,
   OutboundSendOptions,
   ReactionEmoji,
 } from "../src/shared/im-channel";
@@ -52,6 +53,8 @@ class MockActiveFeishuAdapter implements IMChannelAdapter {
   readonly reactions: Array<{ messageId: string; emoji: ReactionEmoji }> = [];
   readonly sentTexts: Array<{ address: ChannelAddress; text: string; opts?: OutboundSendOptions }> = [];
   readonly sentCards: Array<{ address: ChannelAddress; card: OutboundCardSpec; opts?: OutboundSendOptions }> = [];
+  readonly sentImages: Array<{ address: ChannelAddress; image: OutboundImageSource; opts?: OutboundSendOptions }> = [];
+  readonly sentDirects: Array<{ platformUserId: string; payload: { text?: string; card?: OutboundCardSpec; image?: OutboundImageSource } }> = [];
   readonly patchedCards: Array<{ cardMessageId: string; card: OutboundCardSpec }> = [];
   readonly recalledMessageIds: string[] = [];
   private handlers?: IMChannelHandlers;
@@ -91,6 +94,26 @@ class MockActiveFeishuAdapter implements IMChannelAdapter {
         : card;
     this.sentCards.push({ address, card: effective, ...(opts ? { opts } : {}) });
     return { messageId: `om_bot_card_${this.seq}` };
+  }
+  async sendImage(
+    address: ChannelAddress,
+    image: OutboundImageSource,
+    opts?: OutboundSendOptions,
+  ): Promise<{ messageId: string; imageKey: string }> {
+    this.seq += 1;
+    this.sentImages.push({ address, image, ...(opts ? { opts } : {}) });
+    return { messageId: `om_bot_img_${this.seq}`, imageKey: `img_v3_${this.seq}` };
+  }
+  async sendDirectToUser(
+    platformUserId: string,
+    payload: { text?: string; card?: OutboundCardSpec; image?: OutboundImageSource },
+  ): Promise<{ messageId: string; imageKey?: string }> {
+    this.seq += 1;
+    this.sentDirects.push({ platformUserId, payload });
+    return {
+      messageId: `om_bot_dm_${this.seq}`,
+      ...(payload.image ? { imageKey: `img_v3_dm_${this.seq}` } : {}),
+    };
   }
   async patchCard(cardMessageId: string, card: OutboundCardSpec): Promise<void> {
     this.patchedCards.push({ cardMessageId, card });
@@ -367,6 +390,44 @@ describe("Mori active IM bot tools (reply, @mentions, cards, recall, no program 
       expect(mockAdapter.patchedCards.length).toBe(1);
       expect(mockAdapter.patchedCards[0]!.card.tone).toBe("green");
 
+      // Send image to group reply (inherits topic flag from inbound message) and direct DM
+      const imgRes = (await host.executeMoriImTool("mori_im_send_image", {
+        channelId: DEFAULT_FEISHU_CHANNEL_ID,
+        chatId: "oc_dev_group",
+        chatType: "group",
+        replyToMessageId: "om_topic_msg_1",
+        imagePath: "/tmp/release-chart.png",
+      })) as { sent: boolean; messageId: string; imageKey?: string };
+      expect(imgRes.sent).toBe(true);
+      expect(imgRes.messageId).toBe("om_bot_img_4");
+      expect(imgRes.imageKey).toBe("img_v3_4");
+      expect(mockAdapter.sentImages[0]).toMatchObject({
+        address: { chatId: "oc_dev_group", replyToMessageId: "om_topic_msg_1" },
+        image: { path: "/tmp/release-chart.png" },
+        opts: { replyInThread: true },
+      });
+
+      const dmImgRes = (await host.executeMoriImTool("mori_im_send_image", {
+        channelId: DEFAULT_FEISHU_CHANNEL_ID,
+        platformUserId: "ou_alice",
+        imageUrl: "https://example.com/report.png",
+      })) as { sent: boolean; messageId: string; imageKey?: string };
+      expect(dmImgRes.sent).toBe(true);
+      expect(dmImgRes.imageKey).toBe("img_v3_dm_5");
+      expect(mockAdapter.sentDirects[0]).toEqual({
+        platformUserId: "ou_alice",
+        payload: { image: { url: "https://example.com/report.png" } },
+      });
+
+      await expect(
+        host.executeMoriImTool("mori_im_send_image", {
+          channelId: DEFAULT_FEISHU_CHANNEL_ID,
+          chatId: "oc_dev_group",
+          imagePath: "/tmp/a.png",
+          imageUrl: "https://example.com/a.png",
+        }),
+      ).rejects.toThrow(/只能提供其中之一/);
+
       // Recall the first text message
       const recallRes = (await host.executeMoriImTool("mori_im_recall_message", {
         channelId: DEFAULT_FEISHU_CHANNEL_ID,
@@ -381,11 +442,14 @@ describe("Mori active IM bot tools (reply, @mentions, cards, recall, no program 
         chatId: "oc_dev_group",
       })) as {
         inbound: Array<{ platformMessageId: string }>;
-        outbound: Array<{ platformMessageId: string; recalledAt?: string }>;
+        outbound: Array<{ platformMessageId: string; msgType?: string; contentPreview?: string; recalledAt?: string }>;
       };
       expect(recent.inbound.some((m) => m.platformMessageId === "om_owner_1")).toBe(true);
       const recalledItem = recent.outbound.find((m) => m.platformMessageId === "om_bot_txt_1");
       expect(recalledItem?.recalledAt).toBeTruthy();
+      const sentImageItem = recent.outbound.find((m) => m.platformMessageId === "om_bot_img_4");
+      expect(sentImageItem?.msgType).toBe("image");
+      expect(sentImageItem?.contentPreview).toBe("[图片] release-chart.png");
     } finally {
       await host.close();
     }
