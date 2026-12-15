@@ -2034,6 +2034,23 @@ export class OperatorStore {
     };
   }
 
+  mentionCandidates(channelId: string, chatId: string, ids: readonly string[]) {
+    if (!ids.length) return [];
+    return this.db.prepare(`
+      SELECT DISTINCT e.platform_message_id AS messageId,
+        CASE WHEN b.status IN ('debouncing','queued','triaging') THEN b.id END AS pendingBatchId
+      FROM im_inbound_events e
+      LEFT JOIN im_message_batches b ON b.id=e.batch_id
+      LEFT JOIN triage_runs t ON t.id=b.triage_run_id
+      WHERE e.channel_id=? AND e.chat_id=? AND e.chat_type='group'
+        AND e.platform_message_id IN (SELECT value FROM json_each(?))
+        AND e.mentioned_bot=0 AND json_extract(e.raw_meta_json, '$.senderType') IS NOT 'app'
+        AND (e.ingest_status='ignored_no_mention' OR (e.ingest_status='accepted' AND
+          (b.status IN ('debouncing','queued','triaging') OR (b.status='ignored' AND t.gate_outcome='drop_ignore'))))
+      ORDER BY e.received_at ASC
+    `).all(channelId, chatId, JSON.stringify(ids)) as unknown as { messageId: string; pendingBatchId: string | null }[];
+  }
+
   listRecentInboundEventsForChat(
     channelId: string,
     chatId: string,

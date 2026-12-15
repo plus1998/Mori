@@ -45,6 +45,12 @@ const cardButtonSchema = {
 
 export const MORI_IM_TOOLS: AssistantTool[] = [
   imTool(
+    "mori_im_acknowledge_messages",
+    "主人在飞书群 @ 你时，先判断本次实际要处理的历史请求，再一次给选中的原消息补点 Get。仅可选本轮候选消息，不能代替飞书回复。无相关请求时不要调用。",
+    { messageIds: { type: "array", items: str, minItems: 1, uniqueItems: true, description: "选中的原消息 msg 编号，可多选。" } },
+    ["messageIds"],
+  ),
+  imTool(
     "mori_im_list_channels",
     "列出已配置的 IM 机器人通道（如飞书、微信）、连接状态、当前模式（仅观察 / 自动处理）及通道支持的能力（mentions / interactiveCards / cardUpdateInPlace / recallMessage）。",
     {},

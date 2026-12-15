@@ -539,7 +539,7 @@ export class MoriAssistantService {
   private idleReleaseTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly idleReleaseMs: number;
   /** Privileged Owner IM Bot tool executor (wired to this assistant's OperatorHost). */
-  onImToolCall?: (name: string, args: Record<string, unknown>) => Promise<unknown>;
+  onImToolCall?: (name: string, args: Record<string, unknown>, meta?: MoriAssistantImMessageMeta) => Promise<unknown>;
   /** Whether IM tools are currently exposed for this assistant instance. */
   isOperatorActivated?: () => boolean;
   /** Scoped Knowledge library tool executor for this assistant instance. */
@@ -3914,7 +3914,7 @@ export class MoriAssistantService {
           )
             throw new Error("对外回复请移除知识库内部编号和本机路径。");
         }
-        return call(toolName, input);
+        return call(toolName, input, this.activeSource === "feishu" ? this.activeImMeta : undefined);
       };
       return this.feishuReply ? this.feishuReply.call(name, args, (input) => invoke(name, input)) : invoke(name, args);
     }

@@ -237,8 +237,8 @@ describe("OperatorHost", () => {
       }, requireTriageModel: true });
       await host.toggleChannel({ channelId, enabled: true });
       host.bindOwnerIdentity({ channelId, platformUserId: "ou_owner_001" });
-      const receive = async (id: string, text: string, mentionedBot: boolean, senderPlatformId = "ou_owner_001") => {
-        await host.handleInboundMessage(makeInbound({ platformEventId: id, senderPlatformId, text, mentionedBot }));
+      const receive = async (id: string, text: string, mentionedBot: boolean, senderPlatformId = "ou_owner_001", rawMeta = {}) => {
+        await host.handleInboundMessage(makeInbound({ platformEventId: id, senderPlatformId, text, mentionedBot, rawMeta }));
         const batchId = host.store.findInboundEventByPlatformMessageId(channelId, "om_" + id)!.batchId!;
         for (let i = 0; i < 100; i++) {
           const batch = host.store.getMessageBatch(batchId);
@@ -305,6 +305,53 @@ describe("OperatorHost", () => {
       await receive("chatter", "早上好", false);
       expect(label("chatter")).toBe("无需处理");
       expect(adapter.reactions.at(-1)?.messageId).toBe("om_proposal");
+
+      // Only the Agent's selection should receive historical Get reactions, even on a bare mention.
+      await host.setActivation({ enabled: true, enabledPlatforms: ["feishu"] });
+      await receive("missed", "也需要单独统计超时次数。", false);
+      await receive("nudge", "", true);
+      expect(adapter.reactions.at(-1)?.messageId).toBe("om_nudge");
+      const chatId = "oc_test_group_1";
+      const { mentionCandidateIds } = host.buildRecentChatContext({ channelId, chatId, groupMention: true });
+      expect(mentionCandidateIds).toContain("om_missed");
+      expect(mentionCandidateIds).toContain("om_chatter");
+      expect(mentionCandidateIds).not.toContain("om_help");
+      const meta = {
+        platform: "feishu", channelId, chatId, chatType: "group" as const, mentionedBot: true,
+        platformMessageId: "om_nudge", senderIsOwner: true, senderPlatformId: "ou_owner_001", mentionCandidateIds,
+      };
+      const tool = "mori_im_acknowledge_messages";
+      const args = { messageIds: ["om_proposal", "om_missed"] };
+      await expect(host.executeMoriImTool(tool, args)).rejects.toThrow("主人");
+      await expect(host.executeMoriImTool(tool, args, { ...meta, chatId: "other" })).rejects.toThrow("不符合");
+      await expect(host.executeMoriImTool(tool, { messageIds: ["om_missed", "om_help"] }, meta)).rejects.toThrow("候选");
+      expect(adapter.reactions.at(-1)?.messageId).toBe("om_nudge");
+      await host.executeMoriImTool(tool, args, meta);
+      expect(adapter.reactions.slice(-2)).toEqual([
+        { messageId: "om_proposal", emoji: "get" },
+        { messageId: "om_missed", emoji: "get" },
+      ]);
+      expect(adapter.reactions.some(r => r.messageId === "om_chatter")).toBe(false);
+      await host.executeMoriImTool(tool, args, meta);
+      expect(adapter.reactions.filter(r => r.messageId === "om_missed")).toHaveLength(1);
+      await receive("quote", "看这条", true, "ou_owner_001", { parentId: "om_discussion" });
+      expect(adapter.reactions.at(-1)?.messageId).toBe("om_quote");
+      expect(adapter.reactions.some(r => r.messageId === "om_discussion")).toBe(false);
+
+      // The user can @ before the original batch finishes triage.
+      for (scope of ["ignore", "operator_direct"]) {
+        const id = "quick_" + scope;
+        const messageId = "om_" + id;
+        const pending = receive(id, "补充检查服务可用性", false);
+        const quick = host.buildRecentChatContext({ channelId, chatId, groupMention: true });
+        expect(quick.mentionCandidateIds).toContain(messageId);
+        const result = await host.executeMoriImTool(tool, { messageIds: [messageId] }, {
+          ...meta, mentionCandidateIds: quick.mentionCandidateIds,
+        });
+        expect(result).toEqual({ results: [{ messageId, status: "pending_triage" }] });
+        await pending;
+        expect(adapter.reactions.filter(r => r.messageId === messageId)).toHaveLength(1);
+      }
     } finally {
       await host.close();
     }
@@ -1224,6 +1271,12 @@ describe("OperatorHost", () => {
         new Error("飞书应用缺少消息权限（im:message）"),
       );
 
+      await fakeAdapter!.handlers!.onMessage(makeInbound({
+        platformEventId: "ev_photo", platformMessageId: "om_parent_photo", mentionedBot: false,
+        text: "", attachments: [{ kind: "image", platformFileKey: "img_v3_quoted_1" }],
+      }));
+      expect(fakeAdapter!.reactions).toEqual([]);
+
       // 1. Quoted reply to an image message inherits the parent's image attachment with parent's messageId
       await fakeAdapter!.handlers!.onMessage(
         makeInbound({
@@ -1246,6 +1299,9 @@ describe("OperatorHost", () => {
         }),
       );
 
+      expect(fakeAdapter!.reactions.map(r => r.messageId)).toEqual([
+        "om_reply_with_mention", "om_reply_quote_fail",
+      ]);
       expect(fakeAdapter!.messageReads).toEqual(["om_parent_photo", "om_parent_denied"]);
       expect(dispatched.length).toBe(2);
       expect(dispatched[0]?.attachments).toEqual([

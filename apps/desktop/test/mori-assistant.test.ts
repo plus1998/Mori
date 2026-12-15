@@ -696,6 +696,31 @@ test("只允许本轮实际命中的知识引用，用户伪造的提示标记�
   }
 });
 
+test("飞书补点 Get 工具只携带当前 @ 轮次的候选范围", async () => {
+  const f = await fixture({ assistantKind: "work" });
+  const calls: unknown[] = [];
+  f.service.isOperatorActivated = () => true;
+  f.service.onImToolCall = async (name, args, meta) => {
+    calls.push({ name, args, meta });
+    return { results: [] };
+  };
+  const request = { name: "mori_im_acknowledge_messages", args: { messageIds: ["om_a", "om_c"] } };
+  const prompt = "mcp-tool:" + JSON.stringify(request);
+  const imMeta = {
+    platform: "feishu", chatType: "group" as const, channelId: "feishu:test", chatId: "oc_group",
+    senderIsOwner: true, senderPlatformId: "ou_owner", mentionedBot: true, platformMessageId: "om_ping",
+    mentionCandidateIds: ["om_a", "om_b", "om_c"],
+  };
+  try {
+    await f.service.send(prompt, "feishu", "ack-mention", [], { imMeta });
+    await f.service.send(prompt, "desktop", "ack-desktop");
+    expect(calls).toEqual([{ ...request, meta: imMeta }, { ...request, meta: undefined }]);
+  } finally {
+    await f.service.close();
+    f.db.close();
+  }
+});
+
 test("记忆工具从运行时传递发送人，缺少身份的飞书轮次不能使用主人权限", async () => {
   const f = await fixture({ assistantKind: "work" });
   const callers: unknown[] = [];

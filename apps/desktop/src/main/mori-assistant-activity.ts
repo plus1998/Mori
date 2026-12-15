@@ -28,6 +28,7 @@ export const MORI_TOOL_ACTIVITIES: Record<string, string> = {
   mori_ask_user: "正在等待回答",
   mori_update_settings: "正在修改助手设置",
   mori_send_wechat: "正在发送微信消息",
+  mori_im_acknowledge_messages: "正在给选中的飞书消息补点 Get",
   mori_im_list_channels: "正在查询 IM 机器人通道",
   mori_im_list_chats: "正在查询 IM 群聊列表",
   mori_im_list_members: "正在查询 IM 成员信息",

@@ -637,11 +637,11 @@ test("工作助理收到单独的飞书 @ 时要求回复，引用及免回复�
     Object.assign(service.settings, { enabled: true, agent: "antigravity" });
     const channelId = operator.defaultFeishuChannelId;
     const run = operator["deps"].runOwnerOperator!;
-    const received: Array<{ prompt: string; required?: boolean }> = [];
+    const received: Array<{ prompt: string; required?: boolean; candidates?: string[] }> = [];
     service.send = async (prompt, source, _id, _images, options) => {
       expect(source).toBe("feishu");
       expect(options?.imMeta?.senderIsOwner).toBe(true);
-      received.push({ prompt: String(prompt), required: options?.imMeta?.requireFeishuReply });
+      received.push({ prompt: String(prompt), required: options?.imMeta?.requireFeishuReply, candidates: options?.imMeta?.mentionCandidateIds });
     };
     service.getRunAnswerText = () => "ok";
     const receive = (text: string, rawMeta = {}) => run({
@@ -660,6 +660,7 @@ test("工作助理收到单独的飞书 @ 时要求回复，引用及免回复�
       senderPlatformId: "colleague", mentionedBot: false, text, attachments: [], rawMeta: {}, occurredAt: new Date().toISOString(),
     });
     operator.store.recordInboundEvent(discussion("om_prev", "活动页访问超时"), "ignored_no_mention");
+    operator.store.recordInboundEvent(discussion("om_more", "付款页也访问超时"), "ignored_no_mention");
     operator.store.recordInboundEvent(discussion("om_denied", "不应出现的消息"), "ignored_chat_not_allowed");
     operator.store.recordInboundEvent(discussion("om_recent", "域名昨天刚切换"), "accepted");
     await receive("");
@@ -667,6 +668,8 @@ test("工作助理收到单独的飞书 @ 时要求回复，引用及免回复�
     await receive("仅记录，不用在飞书回复");
     expect(received.map(entry => entry.required)).toEqual([true, true, false]);
     expect(received[0]?.prompt).toContain("仅收到 @ 提及");
+    expect(received[0]?.prompt).toContain("mori_im_acknowledge_messages");
+    expect(received[0]?.candidates?.sort()).toEqual(["om_more", "om_prev"]);
     expect(received[0]?.prompt).toContain("活动页访问超时");
     expect(received[0]?.prompt).toContain("域名昨天刚切换");
     expect(received[0]?.prompt).not.toContain("不应出现的消息");

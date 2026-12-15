@@ -99,6 +99,7 @@ export interface MoriAssistantImMessageMeta {
   senderDisplayName?: string;
   senderIsOwner?: boolean;
   mentionedBot?: boolean;
+  mentionCandidateIds?: string[];
   gateOutcome?: string;
   workScope?: string;
   targetProjectName?: string;

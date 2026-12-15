@@ -1,3 +1,4 @@
+import type { MoriAssistantImMessageMeta } from "../shared/mori-assistant";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { matchSubtaskCommand } from "../shared/assistant-subtask";
@@ -404,6 +405,8 @@ export class OperatorHost {
   private cachedDispatchAccounts: OperatorDispatchAccountOption[] = [];
   private readonly readingInboundCards = new Set<string>();
   private readonly readingInboundQuotes = new Set<string>();
+  private readonly pendingMentionGets = new Map<string, Set<string>>();
+  private readonly mentionGets = new Set<string>();
   private readonly chatNameCache = new Map<string, { name: string; fetchedAt: number }>();
   private readonly chatNameChannelFetchedAt = new Map<string, number>();
   private readonly chatNameSingleFetchedAt = new Map<string, number>();
@@ -519,7 +522,9 @@ export class OperatorHost {
         this.notifyChanged();
       },
       onDispatchBatch: (batch, message, principal) =>
-        this.executeReadyBatch(batch, message, principal),
+        this.executeReadyBatch(batch, message, principal).finally(() => {
+          this.pendingMentionGets.delete(batch.id);
+        }),
     });
     this.outboxWorker = new OperatorOutboxWorker({
       store: this.store,
@@ -1283,6 +1288,7 @@ export class OperatorHost {
     channelId: string;
     chatId: string;
     groupMention?: boolean;
+    quotedMessageId?: string;
     before?: string;
     topicId?: string;
     excludeEventIds?: readonly string[];
@@ -1297,7 +1303,7 @@ export class OperatorHost {
   }) {
     const channelId = options.channelId.trim();
     const chatId = options.chatId.trim();
-    if (!channelId || !chatId) return { lines: [], images: [] };
+    if (!channelId || !chatId) return { lines: [], images: [], mentionCandidateIds: [] };
 
     const limit = Math.max(1, Math.min(24, options.limit ?? 12));
     const excludeEventIdSet = new Set(options.excludeEventIds ?? []);
@@ -1378,13 +1384,23 @@ export class OperatorHost {
     entries.sort((a, b) => a.ts - b.ts || a.tsLabel.localeCompare(b.tsLabel));
     const recent = entries.slice(-limit);
     const lines = recent.map((item) => item.line);
+    const visibleIds = recent.flatMap(({ inbound }) => {
+      if (!inbound || (!options.topicId && inbound.rawMeta.threadId)) return [];
+      return [inbound.platformMessageId];
+    });
+    if (options.quotedMessageId) visibleIds.push(options.quotedMessageId);
+    const mentionCandidateIds = options.groupMention
+      ? this.store.mentionCandidates(channelId, chatId, visibleIds)
+          .map(item => item.messageId)
+          .filter(id => !this.mentionGets.has(JSON.stringify([channelId, id])))
+      : [];
     const followUp = options.imageFollowUp;
-    if (!followUp) return { lines, images: [] };
+    if (!followUp) return { lines, images: [], mentionCandidateIds };
 
     // Ordinary group messages each have their own threadKey. Only actual
     // Feishu topics share a threadId. Never reuse another sender's attachments.
     const asksAboutImage = /截图|图片|照片|上图|图中|图里|这张图|那张图|screenshot|image|photo/i.test(followUp.text);
-    if (!asksAboutImage) return { lines, images: [] };
+    if (!asksAboutImage) return { lines, images: [], mentionCandidateIds };
     for (const { inbound: ev } of recent.reverse()) {
       if (!ev || ev.receivedAt > followUp.before || ev.senderPlatformId !== followUp.senderPlatformId) continue;
       if (ev.rawMeta.threadId !== followUp.threadId) continue;
@@ -1392,9 +1408,9 @@ export class OperatorHost {
         ...att,
         platformMessageId: att.platformMessageId || ev.platformMessageId,
       }));
-      if (images.length) return { lines, images };
+      if (images.length) return { lines, images, mentionCandidateIds };
     }
-    return { lines, images: [] };
+    return { lines, images: [], mentionCandidateIds };
   }
 
   async toggleChannel(input: OperatorToggleChannelInput): Promise<IMChannelPublicRecord> {
@@ -2128,7 +2144,7 @@ export class OperatorHost {
    * Allows Mori to actively list chats/members/messages, reply with @mentions,
    * create/update interactive cards, and recall messages sent by the bot.
    */
-  async executeMoriImTool(name: string, args: Record<string, unknown>): Promise<unknown> {
+  async executeMoriImTool(name: string, args: Record<string, unknown>, meta?: MoriAssistantImMessageMeta): Promise<unknown> {
     if (!this.store.getActivationState().enabled) {
       throw new Error("接线员功能尚未开通，请先在 Mori 界面点击「接线员」开通后再使用 IM 机器人工具。");
     }
@@ -2139,6 +2155,9 @@ export class OperatorHost {
       typeof args[key] === "number" && Number.isFinite(args[key]) ? args[key] : undefined;
 
     const resolveChannelId = (): string => str("channelId") || this.defaultFeishuChannelId;
+
+    if (name === "mori_im_acknowledge_messages")
+      return this.acknowledgeSelectedMessages(meta, args.messageIds);
 
     if (name === "mori_im_list_channels") {
       return this.listChannelsWithLiveStatus().map((ch) => {
@@ -4069,6 +4088,51 @@ export class OperatorHost {
     this.notifyChanged();
   }
 
+  private async addMentionGet(channelId: string, messageId: string) {
+    const key = JSON.stringify([channelId, messageId]);
+    if (this.mentionGets.has(key)) return "duplicate";
+    this.mentionGets.add(key);
+    if (this.mentionGets.size > 256) this.mentionGets.delete(this.mentionGets.values().next().value!);
+    try {
+      if (!(await this.registry.addReactionIfSupported(channelId, messageId, "get")))
+        throw new Error("当前通道不支持表情回应。");
+      return "added";
+    } catch (error) {
+      this.mentionGets.delete(key);
+      throw error;
+    }
+  }
+
+  private async acknowledgeSelectedMessages(meta: MoriAssistantImMessageMeta | undefined, ids: unknown) {
+    if (meta?.platform !== "feishu" || !meta.mentionedBot || meta.chatType !== "group" ||
+        !meta.senderIsOwner || !meta.channelId || !meta.chatId || !meta.senderPlatformId ||
+        this.store.findPrincipalByIdentity(meta.channelId, meta.senderPlatformId)?.role !== "owner")
+      throw new Error("仅支持主人在当前飞书群 @ 助理后补点 Get。");
+    const { channelId, chatId } = meta;
+    if (!Array.isArray(ids) || !ids.length ||
+        !ids.every(id => typeof id === "string" && meta.mentionCandidateIds?.includes(id)))
+      throw new Error("只能选择本轮 @ 提供的候选消息编号。");
+    this.assertImChannelReadyForOutbound(channelId);
+    const selected = [...new Set<string>(ids)];
+    const candidates = this.store.mentionCandidates(channelId, chatId, selected);
+    if (candidates.length !== selected.length) throw new Error("部分消息已不符合补点条件，未发送。");
+    const results = await Promise.all(candidates.map(async ({ messageId, pendingBatchId }) => {
+      if (pendingBatchId) {
+        // A quick mention can arrive before triage. Accepted work gets its own normal reaction.
+        const pending = this.pendingMentionGets.get(pendingBatchId) ?? new Set<string>();
+        pending.add(messageId);
+        this.pendingMentionGets.set(pendingBatchId, pending);
+        return { messageId, status: "pending_triage" };
+      }
+      try {
+        return { messageId, status: await this.addMentionGet(channelId, messageId) };
+      } catch (error) {
+        return { messageId, status: "failed", error: error instanceof Error ? error.message : String(error) };
+      }
+    }));
+    return { results };
+  }
+
   private acknowledgeInbound(message: NormalizedInboundMessage, principal: PrincipalRecord, text: string) {
     void this.registry.addReactionIfSupported(message.channelId, message.platformMessageId, "get")
       .catch(error => this.deps.reportError?.(error));
@@ -4510,6 +4574,10 @@ export class OperatorHost {
       };
       this.store.saveMessageBatch(updatedBatch);
 
+      if (run.gateOutcome === "drop_ignore") {
+        for (const id of this.pendingMentionGets.get(batch.id) ?? [])
+          void this.addMentionGet(message.channelId, id).catch(error => this.deps.reportError?.(error));
+      }
       if (run.gateOutcome !== "error" && run.gateOutcome !== "drop_ignore" && run.gateOutcome !== "block_injection") {
         assertOwnerStillBound();
         acknowledgeAmbient();
