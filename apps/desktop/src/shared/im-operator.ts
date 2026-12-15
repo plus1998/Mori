@@ -174,6 +174,8 @@ export interface TriageState {
     title: string;
     purpose: string;
     snippet: string;
+    reference?: string;
+    heading?: string;
   }>;
   recalledMemories: Array<{
     memoryId: string;
@@ -589,6 +591,9 @@ export const MORI_OPERATOR_CHANNELS = {
   refreshKnowledgeDoc: "mori-operator:refresh-knowledge-doc",
   updateKnowledgeDocMeta: "mori-operator:update-knowledge-doc-meta",
   deleteKnowledgeDoc: "mori-operator:delete-knowledge-doc",
+  knowledgePage: "mori-operator:knowledge-page",
+  knowledgeCitation: "mori-operator:knowledge-citation",
+  configureKnowledge: "mori-operator:configure-knowledge",
   searchKnowledgeDocs: "mori-operator:search-knowledge-docs",
   writeKnowledgeFeishu: "mori-operator:write-knowledge-feishu",
   resolveDocWriteRequest: "mori-operator:resolve-doc-write-request",
@@ -785,7 +790,45 @@ export type KnowledgeSourcePlatform = "feishu" | "manual";
 export const KNOWLEDGE_WRITE_POLICIES = ["read_only", "owner_confirm", "auto_draft"] as const;
 export type KnowledgeWritePolicy = (typeof KNOWLEDGE_WRITE_POLICIES)[number];
 
+export interface KnowledgeMatch {
+  reference: string;
+  heading: string;
+  snippet: string;
+  start: number;
+  end: number;
+}
+
+export interface KnowledgeIndexStatus {
+  total: number;
+  indexed: number;
+  failed: string[];
+  enabled: boolean;
+  pending: number;
+  chunks: number;
+  error?: string;
+  endpoint?: string;
+  model?: string;
+}
+
+export type KnowledgeConfig = { action: "enable" | "disable" | "retry"; endpoint?: string; model?: string };
+export type KnowledgeCitation = {
+  title: string;
+  heading?: string;
+  content: string;
+  start?: number;
+  end?: number;
+  offset: number;
+};
+export interface KnowledgePage {
+  docs: KnowledgeDocRecord[];
+  total: number;
+  nextCursor?: number;
+  mode: "fulltext" | "hybrid" | "partial";
+}
+
 export interface KnowledgeDocRecord {
+  match?: KnowledgeMatch;
+  localOnly?: boolean;
   id: string;
   sourcePlatform: KnowledgeSourcePlatform;
   sourceType: "docx" | "wiki_docx" | "markdown";
@@ -811,6 +854,7 @@ export interface KnowledgeDocDetail extends KnowledgeDocRecord {
 }
 
 export interface OperatorIngestKnowledgeUrlInput {
+  localOnly?: boolean;
   url: string;
   channelId?: string;
   purpose?: string;
@@ -820,6 +864,7 @@ export interface OperatorIngestKnowledgeUrlInput {
 }
 
 export interface OperatorSaveLocalKnowledgeInput {
+  localOnly?: boolean;
   id?: string;
   title: string;
   markdownContent: string;
@@ -829,6 +874,7 @@ export interface OperatorSaveLocalKnowledgeInput {
 }
 
 export interface OperatorUpdateKnowledgeMetaInput {
+  localOnly?: boolean;
   id: string;
   title?: string;
   purpose?: string;
@@ -900,6 +946,9 @@ export interface OperatorResolveDocWriteRequestInput {
 }
 
 export interface OperatorSearchKnowledgeInput {
+  projectPath?: string;
+  docId?: string;
+  cursor?: number;
   query: string;
   principalId?: string;
   limit?: number;
@@ -1291,6 +1340,7 @@ export interface OperatorSnapshot {
   mem0: Mem0Settings;
   memoryProposals: OperatorMemoryProposalRecord[];
   knowledgeDocs: KnowledgeDocRecord[];
+  knowledgeIndex?: KnowledgeIndexStatus;
   pendingDocWriteRequests?: DocWriteRequestRecord[];
   workItems?: AssistantWorkItemRecord[];
   workRules?: import("./work-automation").WorkRules;

@@ -1,0 +1,482 @@
+.mori-settings-pane-scroll > fieldset:empty:has(+ .mori-kb) {
+  display: none;
+}
+
+.mori-kb {
+  container: knowledge / inline-size;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 16px;
+  color: var(--text-primary);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+
+  & h2 {
+    font-size: 16px;
+    line-height: 1.4;
+    font-weight: 600;
+    margin: 0;
+    color: var(--text-primary);
+  }
+
+  & svg {
+    flex: none;
+  }
+  & button:focus-visible,
+  & summary:focus-visible {
+    outline: 2px solid var(--text-secondary);
+    outline-offset: 1px;
+  }
+  & button:disabled {
+    cursor: default;
+  }
+  & pre {
+    background: var(--nav-hover);
+    border-radius: 8px;
+    padding: 14px;
+    margin: 0;
+    font: 12px / 1.7 var(--font-mono);
+    white-space: pre-wrap;
+    max-height: 48vh;
+    overflow: auto;
+    user-select: text;
+  }
+}
+
+.mori-kb-title,
+.mori-kb-bar,
+.mori-kb-actions,
+.mori-kb-status,
+.mori-kb-task {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 8px;
+}
+
+.mori-kb-bar {
+  justify-content: space-between;
+}
+.mori-kb-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.mori-kb-back {
+  margin-inline-start: -8px;
+}
+.mori-kb-count {
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+}
+.mori-kb-muted,
+.mori-kb-status {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-secondary);
+}
+.mori-kb-task {
+  width: 100%;
+  border: 0;
+  padding: 9px 12px;
+  background: var(--nav-hover);
+  border-radius: 8px;
+  font: inherit;
+  color: inherit;
+  text-align: start;
+  cursor: pointer;
+
+  &:hover {
+    background: var(--nav-active);
+  }
+  & svg:last-child {
+    margin-inline-start: auto;
+  }
+}
+.mori-kb-error {
+  color: var(--danger);
+  user-select: text;
+}
+.mori-kb-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  padding: 72px 12px 42px;
+  gap: 8px;
+  color: var(--text-secondary);
+  & > svg {
+    margin-bottom: 8px;
+    color: var(--text-muted);
+  }
+  & button {
+    margin-top: 10px;
+  }
+}
+
+.mori-kb-search {
+  display: flex;
+  align-items: center;
+  min-height: 38px;
+  padding: 0 4px;
+  border-radius: 10px;
+  background: var(--nav-hover);
+  color: var(--text-secondary);
+
+  &:focus-within {
+    box-shadow: inset 0 0 0 1px var(--border-strong);
+  }
+  & input {
+    padding: 0;
+    min-width: 0;
+    flex: 1;
+    height: 32px;
+    border: 0;
+    outline: none;
+    background: transparent;
+    color: var(--text-primary);
+    font: inherit;
+    &::placeholder {
+      color: var(--text-muted);
+    }
+  }
+  & > button {
+    display: grid;
+    place-items: center;
+    padding: 0;
+    width: 30px;
+    height: 28px;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+    &:hover {
+      color: var(--text-primary);
+    }
+    &.mori-kb-submit {
+      width: 23px;
+      height: 23px;
+      color: var(--bg-main);
+      background: var(--text-primary);
+      margin-inline: 2px 6px;
+    }
+  }
+}
+
+.mori-kb-perspective {
+  max-width: 36%;
+  margin-inline-start: 6px;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  &::before {
+    content: "";
+    height: 16px;
+    width: 1px;
+    background: var(--border-strong);
+  }
+  & .settings-ui-select[data-variant="inline"] {
+    font-size: 12px;
+    color: var(--text-secondary);
+    min-width: 0;
+    gap: 6px;
+  }
+  & .custom-select-trigger-label > span {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    & > span {
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+    }
+  }
+}
+
+.mori-kb-list {
+  margin-top: -8px;
+}
+.mori-kb-doc {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) 106px 90px 14px;
+  gap: 6px 10px;
+  align-items: center;
+  text-align: start;
+  width: 100%;
+  padding: 12px 6px;
+  font: inherit;
+  font-size: 12px;
+  color: var(--text-secondary);
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--border-subtle);
+  cursor: pointer;
+
+  &:last-child {
+    border-bottom-color: transparent;
+  }
+  &:hover,
+  &:focus-visible {
+    background: var(--nav-hover);
+    border-radius: 8px;
+    border-bottom-color: transparent;
+  }
+  &:not(:has(.mori-kb-visibility)) {
+    grid-template-columns: 22px minmax(0, 1fr) 90px 14px;
+  }
+  & time {
+    text-align: end;
+    font-variant-numeric: tabular-nums;
+  }
+  & time,
+  & > svg:last-of-type {
+    color: var(--text-muted);
+  }
+}
+.mori-kb-description {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  & > * {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  & strong {
+    font-weight: 550;
+    font-size: 14px;
+    color: var(--text-primary);
+  }
+}
+.mori-kb-visibility {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.mori-kb-snippet {
+  grid-column: 2 / -2;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  line-height: 1.6;
+}
+.mori-kb-compact {
+  display: none;
+}
+.mori-kb-more {
+  align-self: center;
+}
+
+.mori-kb-form,
+.mori-kb-section,
+.mori-kb-heading,
+.mori-kb-confirm {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+.mori-kb-section,
+.mori-kb-content {
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 16px;
+}
+.mori-kb-heading {
+  gap: 5px;
+  user-select: text;
+  & h2 {
+    font-size: 20px;
+  }
+}
+.mori-kb-form {
+  gap: 16px;
+  & label {
+    display: grid;
+    gap: 6px;
+    min-width: 0;
+  }
+  & input[hidden] {
+    display: none;
+  }
+}
+.mori-kb-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr));
+  gap: 14px;
+}
+.mori-kb-options {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-primary);
+  padding: 4px 0;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  font: inherit;
+  font-weight: 500;
+  text-align: start;
+  & > span {
+    margin-inline-start: auto;
+  }
+  &[aria-expanded="true"] svg {
+    transform: rotate(90deg);
+  }
+}
+.mori-kb-form .mori-kb-methods {
+  min-width: 0;
+  margin: 0;
+  border: 0;
+  gap: 2px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--nav-hover);
+  & button {
+    cursor: pointer;
+    color: var(--text-secondary);
+    border: 0;
+    border-radius: 7px;
+    padding: 6px 3px;
+    font: inherit;
+    background: transparent;
+    &:hover {
+      color: var(--text-primary);
+    }
+    &[aria-pressed="true"] {
+      background: color-mix(in srgb, var(--bg-elevated) 90%, white);
+      color: var(--text-primary);
+      box-shadow: 0 1px 4px #0001;
+      font-weight: 500;
+    }
+  }
+}
+.mori-kb-picker {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  background: transparent;
+  border: 1px dashed var(--border-strong);
+  border-radius: 10px;
+  color: var(--text-primary);
+  padding: 24px 8px;
+  font: inherit;
+  cursor: pointer;
+  &:hover {
+    background: var(--nav-hover);
+  }
+}
+.mori-kb-confirm {
+  background: var(--nav-hover);
+  border-radius: 10px;
+  padding: 14px;
+}
+.mori-kb-manage {
+  & summary {
+    cursor: pointer;
+    font-size: 12px;
+    color: var(--text-secondary);
+    width: fit-content;
+  }
+  & .mori-kb-section {
+    border: 0;
+    user-select: text;
+  }
+  & .mori-kb-section > .mori-kb-actions {
+    justify-content: flex-start;
+  }
+}
+.mori-kb-content {
+  & > button {
+    margin-top: 20px;
+  }
+  & > pre {
+    max-height: none;
+  }
+  & article {
+    user-select: text;
+    line-height: 1.8;
+    font-size: 14px;
+    font-weight: 400;
+    & :is(h1, h2, h3, h4, h5, h6) {
+      font-weight: 600;
+      line-height: 1.5;
+      margin: 1.4em 0 0.55em;
+      font-size: 1.12em;
+    }
+    & h1 {
+      font-size: 1.3em;
+    }
+    & :is(p, ul, ol, blockquote) {
+      margin: 0.7em 0;
+      color: inherit;
+      font: inherit;
+    }
+    & :is(ul, ol) {
+      padding-inline-start: 1.6em;
+    }
+    & blockquote {
+      border-inline-start: 3px solid var(--border-strong);
+      padding-inline-start: 12px;
+      color: var(--text-secondary);
+    }
+    & > :first-child {
+      margin-top: 0;
+    }
+    & table {
+      display: block;
+      overflow: auto;
+      border-collapse: collapse;
+    }
+    & td,
+    & th {
+      border: 1px solid var(--border-strong);
+      padding: 5px 12px;
+    }
+    & th {
+      background: var(--nav-hover);
+    }
+    & :not(pre) > code {
+      background: var(--nav-hover);
+      padding: 2px 4px;
+      border-radius: 4px;
+    }
+  }
+}
+
+@container knowledge (max-width: 520px) {
+  .mori-kb-doc,
+  .mori-kb-doc:not(:has(.mori-kb-visibility)) {
+    grid-template-columns: 19px minmax(0, 1fr) auto 14px;
+    gap: 5px 8px;
+  }
+  .mori-kb-visibility,
+  .mori-kb-wide {
+    display: none;
+  }
+  .mori-kb-compact {
+    display: inline;
+  }
+}
+@container knowledge (max-width: 365px) {
+  .mori-kb-doc,
+  .mori-kb-doc:not(:has(.mori-kb-visibility)) {
+    grid-template-columns: 19px minmax(0, 1fr) 14px;
+    padding-inline: 2px;
+    & time {
+      display: none;
+    }
+  }
+  .mori-kb-bar {
+    flex-wrap: wrap;
+  }
+  .mori-kb-fields {
+    grid-template-columns: 1fr;
+  }
+}

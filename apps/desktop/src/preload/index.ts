@@ -25,6 +25,9 @@ import type {
   AssistantWorkItemRecord,
   IMChannelPublicRecord,
   KnowledgeDocDetail,
+  KnowledgePage,
+  KnowledgeCitation,
+  KnowledgeConfig,
   KnowledgeDocRecord,
   MemoryProposalStatus,
   MessageBatchRecord,
@@ -504,6 +507,15 @@ const api = {
   moriOperatorRefreshKnowledgeDoc(id: string, channelId?: string, assistantId?: string): Promise<{ doc: KnowledgeDocDetail; alreadyExisted: boolean; fetchedRemote: boolean }> { return ipcRenderer.invoke(MORI_OPERATOR.refreshKnowledgeDoc, { id, ...(channelId ? { channelId } : {}) }, assistantId); },
   moriOperatorUpdateKnowledgeDocMeta(input: OperatorUpdateKnowledgeMetaInput, assistantId?: string): Promise<KnowledgeDocDetail> { return ipcRenderer.invoke(MORI_OPERATOR.updateKnowledgeDocMeta, input, assistantId); },
   moriOperatorDeleteKnowledgeDoc(docId: string, assistantId?: string): Promise<{ deleted: boolean }> { return ipcRenderer.invoke(MORI_OPERATOR.deleteKnowledgeDoc, docId, assistantId); },
+  moriKnowledgePage(input: OperatorSearchKnowledgeInput, id?: string): Promise<KnowledgePage> {
+    return ipcRenderer.invoke(MORI_OPERATOR.knowledgePage, input, id);
+  },
+  moriKnowledgeCitation(messageId: string, reference: string, id: string): Promise<KnowledgeCitation> {
+    return ipcRenderer.invoke(MORI_OPERATOR.knowledgeCitation, messageId, reference, id);
+  },
+  moriConfigureKnowledge(input: KnowledgeConfig, id?: string): Promise<void> {
+    return ipcRenderer.invoke(MORI_OPERATOR.configureKnowledge, input, id);
+  },
   moriOperatorSearchKnowledgeDocs(input: OperatorSearchKnowledgeInput, assistantId?: string): Promise<KnowledgeDocRecord[]> { return ipcRenderer.invoke(MORI_OPERATOR.searchKnowledgeDocs, input, assistantId); },
   moriOperatorWriteKnowledgeFeishu(input: OperatorWriteKnowledgeFeishuInput, assistantId?: string): Promise<OperatorWriteKnowledgeFeishuResult> { return ipcRenderer.invoke(MORI_OPERATOR.writeKnowledgeFeishu, input, assistantId); },
   moriOperatorResolveDocWriteRequest(input: OperatorResolveDocWriteRequestInput, assistantId?: string): Promise<{ request: DocWriteRequestRecord; writeResult?: OperatorWriteKnowledgeFeishuResult }> { return ipcRenderer.invoke(MORI_OPERATOR.resolveDocWriteRequest, input, assistantId); },

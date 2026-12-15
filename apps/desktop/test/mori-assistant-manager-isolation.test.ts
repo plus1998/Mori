@@ -260,26 +260,30 @@ describe("Phase 2 & 3: MoriAssistantManager Multi-Instance Physical Isolation & 
       expect(personal.operator.store.listMemories()).toHaveLength(1);
 
       // 3. Knowledge tool isolation (both personal and work assistants can save/search/read local knowledge docs)
-      const pDoc = (await personal.operator.executeMoriKnowledgeTool("mori_knowledge_save_local", {
+      const pDoc = (await personal.operator.executeMoriKnowledgeTool("owner", "mori_knowledge_save_local", {
         title: "个人体检记录",
         markdownContent: "# 2026 体检\n各项指标正常。",
       })) as { id: string };
-      const dDoc = (await dev.operator.executeMoriKnowledgeTool("mori_knowledge_save_local", {
+      const dDoc = (await dev.operator.executeMoriKnowledgeTool("owner", "mori_knowledge_save_local", {
         title: "网关排障手册",
         markdownContent: "# 网关 502\n检查上游连接池超时配置。",
       })) as { id: string };
 
-      const personalSearch = (await personal.operator.executeMoriKnowledgeTool("mori_knowledge_search", {
-        query: "网关",
-      })) as { docs: Array<{ id: string }> };
+      const personalSearch = (await personal.operator.executeMoriKnowledgeTool(
+        "owner",
+        "mori_knowledge_search",
+        {
+          query: "网关",
+        },
+      )) as { docs: Array<{ id: string }> };
       expect(personalSearch.docs).toEqual([]);
 
-      const devSearch = (await dev.operator.executeMoriKnowledgeTool("mori_knowledge_search", {
+      const devSearch = (await dev.operator.executeMoriKnowledgeTool("owner", "mori_knowledge_search", {
         query: "体检",
       })) as { docs: Array<{ id: string }> };
       expect(devSearch.docs).toEqual([]);
 
-      const devOwnHit = (await dev.operator.executeMoriKnowledgeTool("mori_knowledge_search", {
+      const devOwnHit = (await dev.operator.executeMoriKnowledgeTool("owner", "mori_knowledge_search", {
         query: "连接池",
       })) as { docs: Array<{ id: string }> };
       expect(devOwnHit.docs.map((d) => d.id)).toEqual([dDoc.id]);

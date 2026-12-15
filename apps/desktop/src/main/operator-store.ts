@@ -1,3 +1,5 @@
+import { KnowledgeIndex, knowledgeScope } from "./knowledge-index";
+import { prepareKnowledge } from "./knowledge-chunks";
 import { Mem0Index } from "./mem0-index";
 import { memoryReadScope, type MemoryFilters, type MemoryReader } from "./operator-memory-service";
 import { EXECUTION_LABELS, WORK_ACTIONS, WORK_EVENTS, isWorkEvent, type WorkExecution, type WorkRules, type WorkAction } from "../shared/work-automation";
@@ -448,6 +450,9 @@ function parseJsonRecord(raw: string): Record<string, unknown> {
 
 export class OperatorStore {
   readonly mem0: Mem0Index;
+  readonly knowledgeIndex: KnowledgeIndex;
+  readonly knowledgeDbPath: string | undefined;
+  readonly onClosing = new AbortController();
   private readonly db: DatabaseSync;
   private readonly ownsDb: boolean;
 
@@ -474,6 +479,8 @@ export class OperatorStore {
         WHEN 'owner_facts' THEN 'preference' WHEN 'episodic' THEN 'event' ELSE 'fact' END
         WHERE layer IN ('people','projects','owner_facts','episodic')`);
     }
+    this.knowledgeDbPath = typeof dbOrPath === "string" && dbOrPath !== ":memory:" ? dbOrPath : undefined;
+    this.knowledgeIndex = new KnowledgeIndex(this.db, (id) => this.getKnowledgeDoc(id));
     this.mem0 = new Mem0Index(this.db, this.secretCodec);
   }
 
@@ -987,6 +994,7 @@ export class OperatorStore {
   }
 
   close(): void {
+    this.onClosing.abort();
     this.mem0.close();
     if (this.ownsDb) this.db.close();
   }
@@ -3045,6 +3053,11 @@ export class OperatorStore {
     doc: KnowledgeDocRecord,
     fullBodyForIndex: string,
   ): KnowledgeDocRecord {
+    const body = fullBodyForIndex.trim();
+    const parts = prepareKnowledge(doc.title, doc.purpose, body);
+    const indexed = buildFtsIndexedText(
+      [doc.title, doc.purpose, doc.summary, doc.projectPath ?? "", body.slice(0, 60_000)].join(" "),
+    );
     return this.transaction(() => {
       const existing = this.db
         .prepare("SELECT id, created_at FROM operator_knowledge_docs WHERE source_platform = ? AND remote_token = ?")
@@ -3098,9 +3111,7 @@ export class OperatorStore {
         );
 
       this.db.prepare("DELETE FROM operator_knowledge_fts WHERE doc_id = ?").run(effectiveId);
-      const indexed = buildFtsIndexedText(
-        [doc.title, doc.purpose, doc.summary, doc.projectPath ?? "", fullBodyForIndex.slice(0, 60_000)].join(" "),
-      );
+      this.knowledgeIndex.replace({ ...doc, id: effectiveId }, parts);
       this.db
         .prepare("INSERT INTO operator_knowledge_fts(doc_id, search_tokens) VALUES (?, ?)")
         .run(effectiveId, indexed);
@@ -3111,7 +3122,9 @@ export class OperatorStore {
 
   getKnowledgeDoc(id: string): KnowledgeDocRecord | undefined {
     const row = this.db
-      .prepare("SELECT * FROM operator_knowledge_docs WHERE id = ?")
+      .prepare(
+        "SELECT d.*,v.local_only FROM operator_knowledge_docs d LEFT JOIN operator_knowledge_versions v ON v.doc_id=d.id WHERE id = ?",
+      )
       .get(id) as unknown as KnowledgeDocRow | undefined;
     return row ? this.mapKnowledgeDocRow(row) : undefined;
   }
@@ -3121,14 +3134,18 @@ export class OperatorStore {
     remoteToken: string,
   ): KnowledgeDocRecord | undefined {
     const row = this.db
-      .prepare("SELECT * FROM operator_knowledge_docs WHERE source_platform = ? AND remote_token = ?")
+      .prepare(
+        "SELECT d.*,v.local_only FROM operator_knowledge_docs d LEFT JOIN operator_knowledge_versions v ON v.doc_id=d.id WHERE source_platform = ? AND remote_token = ?",
+      )
       .get(sourcePlatform, remoteToken) as unknown as KnowledgeDocRow | undefined;
     return row ? this.mapKnowledgeDocRow(row) : undefined;
   }
 
   listKnowledgeDocs(limit = 100): KnowledgeDocRecord[] {
     const rows = this.db
-      .prepare("SELECT * FROM operator_knowledge_docs ORDER BY updated_at DESC LIMIT ?")
+      .prepare(
+        "SELECT d.*,v.local_only FROM operator_knowledge_docs d LEFT JOIN operator_knowledge_versions v ON v.doc_id=d.id ORDER BY updated_at DESC LIMIT ?",
+      )
       .all(limit) as unknown as KnowledgeDocRow[];
     return rows.map((row) => this.mapKnowledgeDocRow(row));
   }
@@ -3152,34 +3169,7 @@ export class OperatorStore {
     query: string,
     limit = 5,
   ): KnowledgeDocRecord[] {
-    const matchExpr = buildFtsMatchQuery(query, "or");
-    if (!matchExpr) return [];
-
-    const isOwner = principal.role === "owner";
-    const allowedProjects = principal.allowedProjects;
-
-    let visClause = "1=1";
-    const visParams: string[] = [];
-    if (!isOwner) {
-      if (allowedProjects.length === 0) {
-        visClause = "d.visibility_scope = 'external_safe'";
-      } else {
-        const placeholders = allowedProjects.map(() => "?").join(", ");
-        visClause = `(d.visibility_scope = 'external_safe' OR (d.visibility_scope = 'project_shared' AND d.project_path IN (${placeholders})))`;
-        visParams.push(...allowedProjects);
-      }
-    }
-
-    const rows = this.db
-      .prepare(
-        `SELECT d.* FROM operator_knowledge_fts f
-         JOIN operator_knowledge_docs d ON d.id = f.doc_id
-         WHERE operator_knowledge_fts MATCH ? AND ${visClause}
-         ORDER BY bm25(operator_knowledge_fts), d.updated_at DESC
-         LIMIT ?`,
-      )
-      .all(matchExpr, ...visParams, Math.max(1, Math.min(20, limit))) as unknown as KnowledgeDocRow[];
-    return rows.map((row) => this.mapKnowledgeDocRow(row));
+    return this.knowledgeIndex.page(knowledgeScope(principal, {}), { query, limit }, [], true).docs;
   }
 
   private mapKnowledgeDocRow(row: KnowledgeDocRow): KnowledgeDocRecord {
@@ -3191,6 +3181,7 @@ export class OperatorStore {
         : "owner_confirm";
     return {
       id: row.id,
+      localOnly: Boolean((row as KnowledgeDocRow & { local_only?: number }).local_only),
       sourcePlatform: row.source_platform,
       sourceType: row.source_type,
       sourceUrl: row.source_url,

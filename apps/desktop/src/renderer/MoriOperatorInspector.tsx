@@ -915,7 +915,12 @@ export function MoriOperatorInspector({
           { id: "approvals", label: "审批与草稿", icon: ClipboardCheck, badge: pendingApprovalCount },
           { id: "work_tracker", label: "跟进清单", icon: ListChecks, badge: openWorkItemCount },
           { id: "memory", label: "记忆库", icon: Brain, badge: snapshot?.memories?.length },
-          { id: "knowledge", label: "知识库", icon: BookOpen, badge: snapshot?.knowledgeDocs?.length },
+          {
+            id: "knowledge",
+            label: "知识库",
+            icon: BookOpen,
+            badge: snapshot?.knowledgeIndex?.total ?? snapshot?.knowledgeDocs?.length,
+          },
           { id: "policy", label: "策略配置", icon: Sliders },
           { id: "projects", label: "项目与描述", icon: FolderGit2, badge: snapshot?.projects?.length },
           { id: "members", label: "成员", icon: Users, badge: snapshot?.members?.length },
@@ -1510,6 +1515,7 @@ export function MoriOperatorInspector({
 
         {tab === "knowledge" && snapshot ? (
           <MoriOperatorKnowledgeTab
+            onOpenMemory={() => setTab("memory")}
             assistantId={assistantId}
             assistantKind={isPersonal ? "personal" : "work"}
             snapshot={snapshot}

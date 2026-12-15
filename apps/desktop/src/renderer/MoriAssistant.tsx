@@ -1,3 +1,4 @@
+import { KnowledgeAssistant } from "./MoriKnowledgeCitations";
 import { FileShareHost } from "./FileSharePanel";
 import {
   Activity,
@@ -793,7 +794,12 @@ export function MoriAssistantSettingsPanel({
           ).length,
         },
         { id: "memory", label: "记忆库", icon: Brain, badge: operatorSnapshot?.memories.length },
-        { id: "knowledge", label: "知识库", icon: BookOpen, badge: operatorSnapshot?.knowledgeDocs.length },
+        {
+          id: "knowledge",
+          label: "知识库",
+          icon: BookOpen,
+          badge: operatorSnapshot?.knowledgeIndex?.total ?? operatorSnapshot?.knowledgeDocs.length,
+        },
       ],
     },
     {
@@ -1722,6 +1728,7 @@ export function MoriAssistantSettingsPanel({
                 />
               ) : tab === "knowledge" ? (
                 <MoriOperatorKnowledgeTab
+                  onOpenMemory={() => setTab("memory")}
                   assistantId={effectiveAssistantId}
                   assistantKind={isPersonal ? "personal" : "work"}
                   snapshot={operatorSnapshot}
@@ -2842,6 +2849,7 @@ export function MoriAssistantPanel({
             )}
             {conversationFeed && hasFeedContent ? (
               <Suspense fallback={null}>
+                <KnowledgeAssistant.Provider value={activeAssistantId}>
                 <LazyActivityLogView
                   key={sessionId}
                   conversationV2={conversationFeed}
@@ -2855,6 +2863,7 @@ export function MoriAssistantPanel({
                   onComposerAgentSilenceChange={setComposerAgentSilenceVisible}
                   onFeedEndAnchorChange={handleFeedEndAnchorChange}
                 />
+                </KnowledgeAssistant.Provider>
               </Suspense>
             ) : null}
             {error || snapshot?.error ? (

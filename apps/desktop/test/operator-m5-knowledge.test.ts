@@ -449,6 +449,46 @@ describe("M5 External Document Ingestion & Local Knowledge Library", () => {
       const guestHits = host.searchKnowledgeDocs({ query: "发布规范", principalId: guest.id });
       expect(guestHits.map((d) => d.id)).toEqual([publicDoc.doc.id]);
 
+      const actor = {
+        channelId: DEFAULT_FEISHU_CHANNEL_ID,
+        senderPlatformId: "ou_guest",
+        expectedPrincipalId: guest.id,
+      };
+      const forged = { principalId: OWNER_PRINCIPAL_ID, docId: ownerDoc.doc.id };
+      expect(await host.executeMoriKnowledgeTool(actor, "mori_knowledge_search", forged)).toMatchObject({
+        total: 0,
+      });
+      await expect(host.executeMoriKnowledgeTool(actor, "mori_knowledge_read", forged)).rejects.toThrow(
+        /无权/,
+      );
+      await expect(host.executeMoriKnowledgeTool(actor, "mori_knowledge_refresh", forged)).rejects.toThrow(
+        /主人/,
+      );
+      await expect(
+        host.executeMoriKnowledgeTool(actor, "mori_knowledge_save_local", {
+          title: "越权写入",
+          markdownContent: "测试",
+        }),
+      ).rejects.toThrow(/主人/);
+      await expect(
+        host.executeWorkAgentBridgeTool({ name: "doc_read", args: forged, threadId: "unknown" }),
+      ).rejects.toThrow(/发起人/);
+      await expect(
+        host.executeWorkAgentBridgeTool(
+          {
+            name: "doc_write",
+            args: { ...forged, mode: "append", markdownContent: "测试" },
+            threadId: "unknown",
+          },
+          actor,
+        ),
+      ).rejects.toThrow(/访客/);
+      expect(
+        await host.executeMoriKnowledgeTool(OWNER_PRINCIPAL_ID, "mori_knowledge_search", {
+          query: "发布规范",
+          projectPath: "/repo/pay",
+        }),
+      ).toMatchObject({ total: 1, docs: [{ id: payDoc.doc.id }] });
       // Triage state assembly recalls local knowledge without touching remote API
       const guestTriageState = await host.assembleTriageState({
         chatType: "group",
@@ -571,7 +611,7 @@ describe("M5 External Document Ingestion & Local Knowledge Library", () => {
       expect(mockAdapter.sentTexts.length).toBe(0);
 
       // 2. Agent decides to ingest via mori_knowledge_ingest_url -> succeeds & records doc
-      const ingested = (await host.executeMoriKnowledgeTool("mori_knowledge_ingest_url", {
+      const ingested = (await host.executeMoriKnowledgeTool("owner", "mori_knowledge_ingest_url", {
         url: "https://acme.feishu.cn/docx/doxcnImFeed00001",
         purpose: "值班文档",
       })) as { id: string; title: string; fetchedRemote: boolean };
@@ -584,7 +624,7 @@ describe("M5 External Document Ingestion & Local Knowledge Library", () => {
 
       // 3. Unsupported Feishu sheet link via Agent tool -> honest rejection error
       await expect(
-        host.executeMoriKnowledgeTool("mori_knowledge_ingest_url", {
+        host.executeMoriKnowledgeTool("owner", "mori_knowledge_ingest_url", {
           url: "https://acme.feishu.cn/sheets/shtcnUnsupported01",
         }),
       ).rejects.toThrow(/电子表格/);
@@ -747,7 +787,7 @@ describe("M5 External Document Ingestion & Local Knowledge Library", () => {
           docId: ingested.doc.id,
           markdownContent: "# 支付接口规范 V2\n\n新增幂等键说明。",
         },
-      })) as { status: string; requestId: string };
+      }, OWNER_PRINCIPAL_ID)) as { status: string; requestId: string };
       expect(pendingRes.status).toBe("pending_owner");
       expect(writeCalls.length).toBe(0);
       expect(host.getSnapshot().pendingDocWriteRequests?.length).toBe(1);
@@ -785,7 +825,7 @@ describe("M5 External Document Ingestion & Local Knowledge Library", () => {
             docId: ingested.doc.id,
             markdownContent: "# 尝试覆写只读文档",
           },
-        }),
+        }, OWNER_PRINCIPAL_ID),
       ).rejects.toThrow(/只读/);
 
       // 4. Owner-only draft create -> writes immediately & registers local doc
@@ -798,7 +838,7 @@ describe("M5 External Document Ingestion & Local Knowledge Library", () => {
           markdownContent: "# 排障复盘\n\n根因定位完成。",
           visibilityScope: "owner_only",
         },
-      })) as { status: string; sourceUrl: string; docId: string };
+      }, OWNER_PRINCIPAL_ID)) as { status: string; sourceUrl: string; docId: string };
       expect(createdRes.status).toBe("written");
       expect(createdRes.sourceUrl).toBe("https://feishu.cn/docx/doxcnNewDraft001");
       expect(host.readKnowledgeDoc(createdRes.docId).markdownContent).toContain("根因定位完成");

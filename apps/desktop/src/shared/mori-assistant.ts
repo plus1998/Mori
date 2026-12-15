@@ -106,7 +106,9 @@ export interface MoriAssistantImMessageMeta {
   recalledKnowledgeCount?: number;
 }
 
-export type MoriAssistantRequester = "owner" | { channelId: string; senderPlatformId: string };
+export type MoriAssistantRequester =
+  | "owner"
+  | { channelId: string; senderPlatformId: string; expectedPrincipalId?: string; group?: true };
 
 export interface MoriAssistantState {
   version: 1;

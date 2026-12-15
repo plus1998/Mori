@@ -1,3 +1,4 @@
+import { knowledgeAnswerBody, MoriKnowledgeCitations } from "./MoriKnowledgeCitations";
 import { createFeedEntryIdentityReconciler, createFeedSectionIdentityReconciler, feedEntryEntityKeys } from "./feed-reading-identity";
 import { useTurnDurationMs } from "./use-turn-duration";
 import { RetryCountdownLabel } from "./RetryCountdownLabel";
@@ -8725,6 +8726,11 @@ function RunLogNarrative({
   const showBody = hasBody || !streaming;
   const showFinalMessageMeta = showMessageMeta && hasBody && !streaming;
   const messageId = item?.metadata?.conversationV2MessageId;
+  const knowledgeId =
+    typeof messageId === "string" && messageId.startsWith("mori-answer-") && text.includes("【知识")
+      ? messageId
+      : undefined;
+  const answerBody = knowledgeId ? knowledgeAnswerBody(text) : text;
   const forkAction: MessageForkAction | undefined =
     onForkMessage &&
     typeof messageId === "string" &&
@@ -8778,18 +8784,19 @@ function RunLogNarrative({
       {showBody ? (
         <div className="run-log-narrative-body">
           <StreamingMarkdownContent
-            text={text}
+            text={answerBody}
             {...(streaming !== undefined && {
               streaming: Boolean(streaming) && pacing,
             })}
           />
+          {knowledgeId && !streaming && <MoriKnowledgeCitations text={text} messageId={knowledgeId} />}
         </div>
       ) : null}
       {showFinalMessageMeta ? (
         <RunLogMessageMeta
           align="start"
-          copyText={text}
-          {...(item && { readAloud: { entryId: item.id, sourceText: text } })}
+          copyText={answerBody}
+          {...(item && { readAloud: { entryId: item.id, sourceText: answerBody } })}
           {...(forkAction && { forkAction })}
           sticky={showStickyMessageMeta}
           {...(createdAt && { createdAt })}

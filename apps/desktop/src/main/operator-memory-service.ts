@@ -132,19 +132,32 @@ export function memoryReadScope(principal: MemoryReader) {
   return { all: false, projects: principal.allowedProjects, self: principal.id } as const;
 }
 
+export function resolveAssistantPrincipal(
+  store: OperatorStore,
+  caller: MemoryCaller,
+  resource: string,
+): PrincipalRecord {
+  const principal =
+    typeof caller === "string"
+      ? store.getPrincipal(caller)
+      : caller?.channelId && caller.senderPlatformId
+        ? store.findPrincipalByIdentity(caller.channelId, caller.senderPlatformId)
+        : undefined;
+  if (!principal) throw new Error(`无法确认${resource}访问身份。`);
+  if (
+    typeof caller !== "string" &&
+    caller.expectedPrincipalId !== undefined &&
+    caller.expectedPrincipalId !== principal.id
+  )
+    throw new Error(`${resource}访问身份已变更。`);
+  return principal;
+}
+
 export class OperatorMemoryService {
   constructor(private readonly deps: OperatorMemoryServiceDeps) {}
 
   private requirePrincipal(caller: MemoryCaller): PrincipalRecord {
-    const principal = typeof caller === "string"
-      ? this.deps.store.getPrincipal(caller)
-      : caller?.channelId && caller.senderPlatformId
-        ? this.deps.store.findPrincipalByIdentity(caller.channelId, caller.senderPlatformId)
-        : undefined;
-    if (!principal) throw new Error("无法确认记忆访问身份。");
-    if (typeof caller !== "string" && caller.expectedPrincipalId !== undefined && caller.expectedPrincipalId !== principal.id)
-      throw new Error("记忆访问身份已变更。");
-    return principal;
+    return resolveAssistantPrincipal(this.deps.store, caller, "记忆");
   }
 
   requireOwner(caller: MemoryCaller): PrincipalRecord {

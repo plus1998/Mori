@@ -209,9 +209,12 @@ export const contextReferenceTools = [
   ),
   tool(
     "doc_list_catalog",
-    "Search or list locally organized knowledge documents (ingested from Feishu/docs into local Markdown + SQLite FTS5). Strictly local-only with zero remote API calls, filtered by the thread's visibility permissions.",
+    "Search or list locally organized knowledge documents (ingested from Feishu/docs into local Markdown + SQLite FTS5). Uses authorized search within this task.",
     {
       query: { type: "string", maxLength: 500 },
+      cursor: { type: "integer", minimum: 0 },
+      projectPath: string,
+      docId: string,
       limit: { type: "integer", minimum: 1, maximum: 30 },
     },
     [],
@@ -219,13 +222,14 @@ export const contextReferenceTools = [
   ),
   tool(
     "doc_read",
-    "Read a locally organized knowledge document's lossless Markdown content by docId with pagination. Strictly local-only (never calls remote Feishu APIs) and enforces visibilityScope permission boundaries.",
+    "Read a locally organized knowledge document's lossless Markdown content by docId or reference with pagination. Strictly local-only (never calls remote Feishu APIs) and enforces visibilityScope permission boundaries.",
     {
       docId: string,
+      reference: string,
       offset: { type: "integer", minimum: 0 },
       limit: { type: "integer", minimum: 1, maximum: 16000 },
     },
-    ["docId"],
+    [],
     true,
   ),
   tool(

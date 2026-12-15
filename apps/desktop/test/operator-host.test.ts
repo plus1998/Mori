@@ -245,6 +245,12 @@ describe("OperatorHost", () => {
         }
         throw new Error("批次未完成");
       };
+      const searches: string[] = [];
+      const recall = host.knowledge.recallForTriage.bind(host.knowledge);
+      host.knowledge.recallForTriage = (actor, query) => {
+        searches.push(query);
+        return recall(actor, query);
+      };
       expect((await receive("discussion", "小李，支付超时怎么处理？", false)).status).toBe("ignored");
       expect((await receive("answer", "上游接口有点慢", false, "ou_li")).status).toBe("ignored");
       expect(adapter.reactions).toEqual([]);
@@ -252,6 +258,7 @@ describe("OperatorHost", () => {
       expect(owner).toEqual([]);
       expect(external).toEqual([]);
       expect(host.store.listRecentTriageRuns(5).map(run => run.gateOutcome)).toEqual(["drop_ignore", "drop_ignore"]);
+      expect(searches).toEqual([]);
       await receive("ping", "", true);
       expect(owner).toEqual([""]);
       expect(adapter.reactions).toEqual([{ messageId: "om_ping", emoji: "get" }]);
@@ -262,7 +269,8 @@ describe("OperatorHost", () => {
       scope = "operator_direct";
       await receive("help", "助理，帮我分析一下", false);
       expect(owner.at(-1)).toBe("助理，帮我分析一下");
-      expect(adapter.reactions.map(r => r.messageId)).toEqual(["om_ping", "om_follow", "om_help"]);
+      expect(searches.filter((text) => text === "助理，帮我分析一下")).toHaveLength(1);
+      expect(adapter.reactions.map((r) => r.messageId)).toEqual(["om_ping", "om_follow", "om_help"]);
     } finally {
       await host.close();
     }

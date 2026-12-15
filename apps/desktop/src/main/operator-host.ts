@@ -33,6 +33,7 @@ import {
   type InboundEventIngestStatus,
   type InboundEventRecord,
   type KnowledgeDocDetail,
+  type KnowledgeConfig,
   type KnowledgeDocRecord,
   isMemoryType,
   type SaveMem0SettingsInput,
@@ -147,6 +148,7 @@ import {
 import { runIsolatedExternalReception } from "./operator-external-reception";
 import {
   OperatorKnowledgeService,
+  type KnowledgeCaller,
   type OperatorKnowledgeIngestResult,
 } from "./operator-knowledge-service";
 import {
@@ -940,6 +942,7 @@ export class OperatorHost {
       mem0: this.store.mem0.settings(),
       memoryProposals: this.store.listMemoryProposals({ limit: 80 }),
       knowledgeDocs: this.store.listKnowledgeDocs(100),
+      knowledgeIndex: this.knowledge.status(),
       pendingDocWriteRequests: this.store.listDocWriteRequests("pending_owner", 30),
       workItems: this.store.listWorkItems({ limit: 200 }),
       ...(this.assistantKind === "work" ? { workRules: this.store.workRules() } : {}),
@@ -1621,58 +1624,76 @@ export class OperatorHost {
     return this.deps.getGroupPeerCollaboration?.() ?? DEFAULT_GROUP_PEER_COLLABORATION;
   }
 
-  recallDynamicKnowledgeForOwner(query: string, limit = 4): TriageState["recalledKnowledge"] {
-    const owner = this.store.getPrincipal(OWNER_PRINCIPAL_ID);
-    if (!owner) return [];
-    return this.knowledge.recallForTriage(owner, query, limit);
+  recallDynamicKnowledgeForOwner(query: string) {
+    return this.knowledge.recallForTriage(OWNER_PRINCIPAL_ID, query);
   }
 
-  async executeMoriKnowledgeTool(name: string, args: Record<string, unknown>): Promise<unknown> {
-    const owner = this.store.getPrincipal(OWNER_PRINCIPAL_ID);
-    if (!owner) {
-      throw new Error("未找到主人身份记录，知识库服务暂不可用。");
-    }
+  private async knowledgeToolRead(
+    caller: KnowledgeCaller,
+    name: string,
+    args: Record<string, unknown>,
+    project?: string,
+  ) {
     const str = (key: string) => (typeof args[key] === "string" ? args[key].trim() : "");
-    if (name === "mori_knowledge_search") {
-      const query = str("query");
-      const projectPath = str("projectPath");
-      const limit = typeof args.limit === "number" && Number.isFinite(args.limit)
-        ? Math.max(1, Math.min(30, Math.round(args.limit)))
-        : 10;
-      const docs = this.knowledge.searchLocal({
-        query,
-        ...(projectPath ? { projectPath } : {}),
-        limit,
-      });
-      return {
-        docs: docs.map((d) => ({
-          id: d.id,
-          title: d.title,
-          purpose: d.purpose,
-          summary: d.summary,
-          sourcePlatform: d.sourcePlatform,
-          visibilityScope: d.visibilityScope,
-          ...(d.projectPath ? { projectPath: d.projectPath } : {}),
-          updatedAt: d.updatedAt,
-        })),
-      };
+    const num = (key: string, def: number) =>
+      typeof args[key] === "number" && Number.isFinite(args[key]) ? Math.max(0, Math.floor(args[key])) : def;
+    const docId = str("docId");
+    if (name === "mori_knowledge_read" || name === "doc_read") {
+      const { content, ...detail } = this.knowledge.read(
+        caller,
+        {
+          ...(docId ? { docId } : {}),
+          reference: str("reference"),
+          ...(typeof args.offset === "number" ? { offset: num("offset", 0) } : {}),
+          ...(typeof args.limit === "number" ? { limit: num("limit", 8000) } : {}),
+        },
+        project,
+      );
+      return name === "doc_read" ? { ...detail, content } : { ...detail, markdownContent: content };
     }
-    if (name === "mori_knowledge_read") {
-      const docId = str("docId");
-      if (!docId) throw new Error("缺少 docId 参数。");
-      const detail = this.knowledge.readDocDetail(docId);
-      return {
-        id: detail.id,
-        title: detail.title,
-        purpose: detail.purpose,
-        sourcePlatform: detail.sourcePlatform,
-        sourceUrl: detail.sourceUrl,
-        visibilityScope: detail.visibilityScope,
-        ...(detail.projectPath ? { projectPath: detail.projectPath } : {}),
-        markdownContent: detail.markdownContent,
-        updatedAt: detail.updatedAt,
-      };
-    }
+    const { docs, ...page } = await this.knowledge.search(
+      caller,
+      {
+        query: str("query"),
+        projectPath: str("projectPath"),
+        cursor: num("cursor", 0),
+        limit: Math.min(30, num("limit", 10)),
+        ...(docId ? { docId } : {}),
+      },
+      project,
+    );
+    const principalRole = this.knowledge.principal(caller).role;
+    return {
+      ...page,
+      principalRole,
+      count: docs.length,
+      docs: docs.map((d) => ({
+        id: d.id,
+        docId: d.id,
+        title: d.title,
+        purpose: d.purpose,
+        summary: d.match?.snippet ?? d.summary,
+        ...(d.match ? { heading: d.match.heading, reference: d.match.reference } : {}),
+        sourcePlatform: d.sourcePlatform,
+        visibilityScope: d.visibilityScope,
+        updatedAt: d.updatedAt,
+        sourceType: d.sourceType,
+        contentCharCount: d.contentCharCount,
+        syncedAt: d.syncedAt,
+        ...(principalRole === "owner" && d.projectPath ? { projectPath: d.projectPath } : {}),
+      })),
+    };
+  }
+
+  async executeMoriKnowledgeTool(
+    caller: KnowledgeCaller,
+    name: string,
+    args: Record<string, unknown>,
+  ): Promise<unknown> {
+    if (name === "mori_knowledge_search" || name === "mori_knowledge_read")
+      return this.knowledgeToolRead(caller, name, args);
+    this.knowledge.requireOwner(caller);
+    const str = (key: string) => (typeof args[key] === "string" ? args[key].trim() : "");
     if (name === "mori_knowledge_save_local") {
       const title = str("title");
       const markdownContent = typeof args.markdownContent === "string" ? args.markdownContent : "";
@@ -1686,6 +1707,7 @@ export class OperatorHost {
           : undefined;
       const projectPath = str("projectPath");
       const saved = this.saveLocalKnowledgeDoc({
+        ...(args.localOnly === true ? { localOnly: true } : {}),
         ...(id ? { id } : {}),
         title,
         markdownContent,
@@ -1698,7 +1720,6 @@ export class OperatorHost {
         id: saved.id,
         title: saved.title,
         visibilityScope: saved.visibilityScope,
-        localMarkdownPath: saved.localMarkdownPath,
       };
     }
     if (name === "mori_knowledge_ingest_url") {
@@ -1712,14 +1733,18 @@ export class OperatorHost {
           ? args.visibilityScope
           : undefined;
       const projectPath = str("projectPath");
-      const result = await this.ingestKnowledgeUrl({
-        url,
-        channelId: this.defaultFeishuChannelId,
-        ...(purpose !== undefined ? { purpose } : {}),
-        ...(visibilityScope ? { visibilityScope } : {}),
-        ...(projectPath ? { projectPath } : {}),
-        forceRefresh: args.forceRefresh === true,
-      });
+      const result = await this.knowledge.ingestUrl(
+        {
+          ...(args.localOnly === true ? { localOnly: true } : {}),
+          url,
+          channelId: this.defaultFeishuChannelId,
+          ...(purpose !== undefined ? { purpose } : {}),
+          ...(visibilityScope ? { visibilityScope } : {}),
+          ...(projectPath ? { projectPath } : {}),
+          forceRefresh: args.forceRefresh === true,
+        },
+        caller,
+      );
       return {
         id: result.doc.id,
         title: result.doc.title,
@@ -1731,7 +1756,7 @@ export class OperatorHost {
     if (name === "mori_knowledge_refresh") {
       const docId = str("docId");
       if (!docId) throw new Error("缺少 docId 参数。");
-      const result = await this.refreshKnowledgeDoc(docId, this.defaultFeishuChannelId);
+      const result = await this.knowledge.refreshDoc(docId, this.defaultFeishuChannelId, caller);
       return {
         id: result.doc.id,
         title: result.doc.title,
@@ -1794,6 +1819,12 @@ export class OperatorHost {
     const published = this.store.rollbackPolicy(targetRevision);
     this.notifyChanged();
     return published;
+  }
+
+  private groupKnowledgeCaller(caller: MemoryReadCaller): KnowledgeCaller {
+    if (typeof caller === "object") return { ...caller, group: true };
+    if (caller !== PUBLIC_MEMORY_PREVIEW) this.knowledge.principal(caller);
+    return PUBLIC_MEMORY_PREVIEW;
   }
 
   async assembleTriageState(input: {
@@ -1889,8 +1920,17 @@ export class OperatorHost {
         boundToCurrentChat: Boolean(input.chatId && p.boundChatIds.includes(input.chatId)),
       })),
       candidateThreads,
-      recalledKnowledge: input.ambientGroup ? [] : this.knowledge.recallForTriage(input.principal, input.combinedText, 4),
-      recalledMemories: input.ambientGroup ? [] : await this.memory.recallForTriage(input.memoryCaller ?? input.principal.id, input.combinedText),
+      recalledKnowledge: input.ambientGroup
+        ? []
+        : await this.knowledge.recallForTriage(
+            input.chatType === "group"
+              ? this.groupKnowledgeCaller(input.memoryCaller ?? input.principal.id)
+              : (input.memoryCaller ?? input.principal.id),
+            input.combinedText,
+          ),
+      recalledMemories: input.ambientGroup
+        ? []
+        : await this.memory.recallForTriage(input.memoryCaller ?? input.principal.id, input.combinedText),
     };
   }
 
@@ -1921,6 +1961,23 @@ export class OperatorHost {
 
   deleteKnowledgeDoc(docId: string): { deleted: boolean } {
     return this.knowledge.deleteDoc(docId);
+  }
+
+  knowledgePage(input: OperatorSearchKnowledgeInput) {
+    return this.knowledge.search(input.principalId ?? OWNER_PRINCIPAL_ID, input);
+  }
+
+  configureKnowledge(input: KnowledgeConfig) {
+    if (input.action === "retry") {
+      this.knowledge.migrate();
+      this.knowledge.vectors.schedule(this.knowledge.status().enabled || !!this.knowledge.status().error);
+    } else {
+      this.knowledge.vectors.configure(input.action === "enable", {
+        endpoint: input.endpoint ?? "",
+        model: input.model ?? "",
+      });
+    }
+    this.notifyChanged();
   }
 
   searchKnowledgeDocs(input: OperatorSearchKnowledgeInput): KnowledgeDocRecord[] {
@@ -1968,6 +2025,14 @@ export class OperatorHost {
     }
 
     try {
+      const requester = this.knowledge.principal(existing.requestedByPrincipalId);
+      if (
+        requester.role === "guest" ||
+        (requester.role !== "owner" &&
+          (!existing.projectPath || !requester.allowedProjects.includes(existing.projectPath)))
+      )
+        throw new Error("申请人已无写回权限。");
+      if (existing.docId) this.knowledge.visibleDoc(requester.id, existing.docId, existing.projectPath);
       const writeResult = await this.knowledge.writeToFeishu({
         mode: existing.mode,
         ...(existing.docId ? { docId: existing.docId } : {}),
@@ -2479,21 +2544,31 @@ export class OperatorHost {
 
     const resolvePrincipalJob = () => activeJobs.find((job) => job.principalId !== OWNER_PRINCIPAL_ID) ??
       activeJob ?? this.store.listDispatchJobsByThread(threadId)[0];
-    const resolveEffectivePrincipal = (): Pick<PrincipalRecord, "id" | "role" | "allowedProjects"> => {
-      const principalJob = resolvePrincipalJob();
-      if (principalJob && principalJob.principalId !== OWNER_PRINCIPAL_ID) {
-        const requester = this.store.getPrincipal(principalJob.principalId);
-        if (requester) return requester;
-        return {
-          id: principalJob.principalId,
-          role: "colleague",
-          allowedProjects: [],
-        };
-      }
+    const knowledgeRequester = () => {
+      const current = this.store.listDispatchJobsByThread(threadId, true);
+      const job =
+        current.find((j) => j.principalId !== OWNER_PRINCIPAL_ID) ??
+        current[0] ??
+        this.store.listDispatchJobsByThread(threadId)[0];
+      const caller =
+        job?.ownerIdentity && job.principalId === OWNER_PRINCIPAL_ID
+          ? {
+              channelId: job.ownerIdentity.channelId,
+              senderPlatformId: job.ownerIdentity.platformUserId,
+              expectedPrincipalId: job.principalId,
+            }
+          : (job?.principalId ?? taskRequester);
+      if (!caller) throw new Error("无法确认知识库任务发起人。");
+      const group = Boolean(
+        job?.originAddress.chatType === "group" ||
+          (typeof caller === "object" && "group" in caller && caller.group),
+      );
       return {
-        id: OWNER_PRINCIPAL_ID,
-        role: "owner",
-        allowedProjects: effectiveProjectPath ? [effectiveProjectPath] : [],
+        caller,
+        group,
+        project: job?.projectPath ?? effectiveProjectPath,
+        jobId: job?.id,
+        review: job?.autoDeliverReply === false,
       };
     };
 
@@ -2546,14 +2621,19 @@ export class OperatorHost {
           const progressCard: OutboundCardSpec = {
             title: `任务执行中 · ${projectName}`,
             tone: "blue",
-            markdownBody: [
-              `**会话**：\`${threadId}\``,
-              stage ? `**当前阶段**：${stage}` : "",
-              percent !== undefined ? `**进度**：${percent}%` : "",
-              `**最新进展**：${summary}`,
-            ]
-              .filter(Boolean)
-              .join("\n"),
+            markdownBody:
+              activeJob.originAddress.chatType === "group" && !activeJob.autoDeliverReply
+                ? percent === undefined
+                  ? "任务处理中"
+                  : `任务进度 ${percent}%`
+                : [
+                    `**会话**：\`${threadId}\``,
+                    stage ? `**当前阶段**：${stage}` : "",
+                    percent !== undefined ? `**进度**：${percent}%` : "",
+                    `**最新进展**：${summary}`,
+                  ]
+                    .filter(Boolean)
+                    .join("\n"),
             buttons: [
               {
                 label: "取消任务",
@@ -2885,70 +2965,25 @@ export class OperatorHost {
       };
     }
 
-    if (name === "doc_list_catalog") {
-      const principal = resolveEffectivePrincipal();
-      const query = str("query");
-      const limit = Math.max(1, Math.min(30, num("limit") ?? 15));
-      const docs = this.knowledge.searchLocal({
-        query,
-        principalId: principal.id,
-        limit,
-      });
-      return {
-        source: "local_only",
-        principalRole: principal.role,
-        count: docs.length,
-        docs: docs.map((d) => ({
-          docId: d.id,
-          title: d.title,
-          purpose: d.purpose,
-          summary: d.summary,
-          visibilityScope: d.visibilityScope,
-          ...(d.projectPath ? { projectPath: d.projectPath } : {}),
-          sourceType: d.sourceType,
-          contentCharCount: d.contentCharCount,
-          syncedAt: d.syncedAt,
-        })),
-      };
-    }
-
-    if (name === "doc_read") {
-      const docId = str("docId");
-      if (!docId) throw new Error("读取知识库文档失败：docId 不能为空。");
-      const principal = resolveEffectivePrincipal();
-      const detail = this.knowledge.readDocDetail(docId);
-
-      // Enforce hard visibility isolation for non-owner dispatched threads
-      if (principal.role !== "owner") {
-        const allowed =
-          detail.visibilityScope === "external_safe" ||
-          (detail.visibilityScope === "project_shared" &&
-            detail.projectPath !== undefined &&
-            principal.allowedProjects.includes(detail.projectPath));
-        if (!allowed) {
-          throw new Error(`无权读取知识库文档 ${docId}（可见范围：${detail.visibilityScope}）。`);
-        }
-      }
-
-      const offset = Math.max(0, Math.floor(num("offset") ?? 0));
-      const limit = Math.max(1, Math.min(16_000, Math.floor(num("limit") ?? 8_000)));
-      const full = detail.markdownContent;
-      const chunk = full.slice(offset, offset + limit);
-      const nextOffset = offset + chunk.length;
-      return {
-        source: "local_only",
-        docId: detail.id,
-        title: detail.title,
-        purpose: detail.purpose,
-        sourceUrl: detail.sourceUrl,
-        visibilityScope: detail.visibilityScope,
-        syncedAt: detail.syncedAt,
-        offset,
-        nextOffset,
-        hasMore: nextOffset < full.length,
-        totalLength: full.length,
-        content: chunk,
-      };
+    if (name === "doc_list_catalog" || name === "doc_read") {
+      const context = knowledgeRequester();
+      const { caller, group, project } = context;
+      const principal = this.knowledge.principal(caller);
+      // Only reviewed drafts may use non-public project evidence in a group.
+      const publicOnly = group && (!context.review || principal.role === "owner");
+      const result = await this.knowledgeToolRead(
+        publicOnly ? PUBLIC_MEMORY_PREVIEW : caller,
+        name,
+        args,
+        project,
+      );
+      const current = knowledgeRequester();
+      if (
+        JSON.stringify(current) !== JSON.stringify(context) ||
+        principal.role !== this.knowledge.principal(current.caller).role
+      )
+        throw new Error("任务权限已变更。");
+      return { ...result, principalRole: principal.role };
     }
 
     if (name === "doc_write") {
@@ -2965,12 +3000,27 @@ export class OperatorHost {
       const folderToken = str("folderToken") || undefined;
       const expectedRevisionId = num("expectedRevisionId");
       const purpose = str("purpose") || undefined;
-      const principal = resolveEffectivePrincipal();
-
-      const existingDoc = docId ? this.store.getKnowledgeDoc(docId) : undefined;
-      if (docId && !existingDoc) {
-        throw new Error(`未找到本地知识库文档：${docId}`);
-      }
+      const { caller, group, project } = knowledgeRequester();
+      const principal = this.knowledge.principal(caller);
+      if (principal.role === "guest" || (group && principal.role === "owner"))
+        throw new Error("访客或群聊主人任务无权自动写回知识库。");
+      const existingDoc = docId ? this.knowledge.visibleDoc(caller, docId, project) : undefined;
+      if (existingDoc && targetUrl && targetUrl !== existingDoc.sourceUrl)
+        throw new Error("写回目标与知识文档不符。");
+      if (
+        principal.role !== "owner" &&
+        (!project ||
+          !principal.allowedProjects.includes(project) ||
+          (modeRaw !== "create" && (!existingDoc || existingDoc.projectPath !== project)))
+      )
+        throw new Error("无权申请写回该项目的文档。");
+      if (
+        modeRaw !== "create" &&
+        !existingDoc &&
+        targetUrl &&
+        this.store.findKnowledgeDocByRemote("feishu", parseFeishuDocumentUrl(targetUrl).token)
+      )
+        throw new Error("请使用已收录文档的 docId 写回。");
       if (existingDoc && existingDoc.writePolicy === "read_only") {
         throw new Error(
           `文档《${existingDoc.title}》写回策略为只读（read_only），禁止写回飞书。`,
@@ -2984,7 +3034,12 @@ export class OperatorHost {
       const visibilityScope: MemoryVisibilityScope =
         rawVis === "owner_only" || rawVis === "project_shared" || rawVis === "external_safe"
           ? rawVis
-          : existingDoc?.visibilityScope ?? (effectiveProjectPath ? "project_shared" : "owner_only");
+          : (existingDoc?.visibilityScope ?? (effectiveProjectPath ? "project_shared" : "owner_only"));
+      if (
+        principal.role !== "owner" &&
+        visibilityScope !== (existingDoc?.visibilityScope ?? "project_shared")
+      )
+        throw new Error("仅主人可变更知识库可见范围。");
       const effectiveTitle = str("title") || existingDoc?.title || "Mori 整理文档";
 
       // Policy gate:
@@ -3367,6 +3422,7 @@ export class OperatorHost {
   async saveMem0Settings(input: SaveMem0SettingsInput): Promise<void> {
     try {
       await this.store.mem0.configure(input);
+      this.knowledge.vectors.settingsChanged();
       await this.store.mem0.syncPending();
     } finally {
       this.notifyChanged();
@@ -4106,7 +4162,11 @@ export class OperatorHost {
         const startedAt = nowIso();
         const recalledMemories = await this.memory.recallForTriage(memoryCaller, batch.combinedText);
         assertOwnerStillBound();
-        const recalledKnowledge = this.recallDynamicKnowledgeForOwner(batch.combinedText, 4);
+        const recalledKnowledge = await this.knowledge.recallForTriage(
+          batch.chatType === "group" ? this.groupKnowledgeCaller(memoryCaller) : memoryCaller,
+          batch.combinedText,
+        );
+        assertOwnerStillBound();
         const directTriageState: TriageState = {
           policyRevision: this.store.getPublishedPolicy().revision,
           channel: {
@@ -4152,8 +4212,8 @@ export class OperatorHost {
             targetProjectConfidence: 1,
             targetThreadId: "none",
             targetThreadConfidence: 1,
-            localKnowledgeSufficient: recalledKnowledge.length > 0,
-            localKnowledgeSufficientProb: recalledKnowledge.length > 0 ? 1 : 0,
+            localKnowledgeSufficient: false,
+            localKnowledgeSufficientProb: 0,
             needsClarification: false,
             needsClarificationProb: 0,
             injectionRisk: false,
@@ -4269,8 +4329,8 @@ export class OperatorHost {
             targetProjectConfidence: 1,
             targetThreadId: "none",
             targetThreadConfidence: 1,
-            localKnowledgeSufficient: state.recalledKnowledge.length > 0,
-            localKnowledgeSufficientProb: state.recalledKnowledge.length > 0 ? 1 : 0,
+            localKnowledgeSufficient: false,
+            localKnowledgeSufficientProb: 0,
             needsClarification: false,
             needsClarificationProb: 0,
             injectionRisk: false,
@@ -4457,7 +4517,11 @@ export class OperatorHost {
         if (ambient) {
           run.state.recalledMemories = await this.memory.recallForTriage(memoryCaller, batch.combinedText);
           assertOwnerStillBound();
-          run.state.recalledKnowledge = this.knowledge.recallForTriage(principal, batch.combinedText, 4);
+          run.state.recalledKnowledge = await this.knowledge.recallForTriage(
+            this.groupKnowledgeCaller(memoryCaller),
+            batch.combinedText,
+          );
+          assertOwnerStillBound();
         }
         if (this.deps.onGate1Decision) {
           await this.deps.onGate1Decision(updatedBatch, run, message, principal);
@@ -4851,12 +4915,24 @@ export class OperatorHost {
     policy: OperatorPolicyBundle;
     createdRequestCardId?: string;
   }): Promise<string> {
+    const verify = () => {
+      const caller = {
+        channelId: input.message.channelId,
+        senderPlatformId: input.message.senderPlatformId,
+        expectedPrincipalId: input.principal.id,
+        ...(input.batch.chatType === "group" ? { group: true as const } : {}),
+      };
+      this.knowledge.verify(caller, input.triageRun.state.recalledKnowledge);
+    };
+    verify();
     if (this.deps.runExternalReception) {
-      return this.deps.runExternalReception(input);
+      const reply = await this.deps.runExternalReception(input);
+      verify();
+      return reply;
     }
     // Use triage chat LLM if available, otherwise fall back to configured auxiliary chat LLM (so SystemOne-first setups still get natural LLM replies)
     const llmRoute = this.resolveStatelessChatRoute(input.policy);
-    return runIsolatedExternalReception({
+    const reply = await runIsolatedExternalReception({
       messageText: input.batch.combinedText,
       principal: input.principal,
       triageRun: input.triageRun,
@@ -4865,6 +4941,8 @@ export class OperatorHost {
       ...(llmRoute ? { llmRoute } : {}),
       ...(this.deps.triageFetcher ? { fetcher: this.deps.triageFetcher } : {}),
     });
+    verify();
+    return reply;
   }
 
   async resolveRequestCard(input: OperatorResolveRequestCardInput): Promise<RequestCardRecord> {
@@ -6070,9 +6148,10 @@ export class OperatorHost {
     this.handle(C.updateKnowledgeDocMeta, (input) =>
       this.updateKnowledgeDocMeta(input as OperatorUpdateKnowledgeMetaInput),
     );
-    this.handle(C.deleteKnowledgeDoc, (docId) =>
-      this.deleteKnowledgeDoc(String(docId)),
-    );
+    this.handle(C.deleteKnowledgeDoc, (docId) => this.deleteKnowledgeDoc(String(docId)));
+    this.handle(C.knowledgePage, (input) => this.knowledgePage(input as OperatorSearchKnowledgeInput));
+    this.handle(C.knowledgeCitation, (msg, ref) => this.knowledge.openCitation(String(msg), String(ref)));
+    this.handle(C.configureKnowledge, (input) => this.configureKnowledge(input as KnowledgeConfig));
     this.handle(C.searchKnowledgeDocs, (input) =>
       this.searchKnowledgeDocs(input as OperatorSearchKnowledgeInput),
     );

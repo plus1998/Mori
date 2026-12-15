@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { SubtaskAction, SubtaskView, WorkerResource } from "../shared/assistant-subtask";
-import type { MoriAssistantSettings } from "../shared/mori-assistant";
+import type { MoriAssistantSettings, MoriAssistantRequester } from "../shared/mori-assistant";
 import type { MoriScheduledFeishuTarget } from "../shared/mori-scheduled-action";
 import type { AssistantSession } from "./mori-assistant-session";
 import { steerDeliveryUnknown } from "./mori-assistant-session";
@@ -11,6 +11,7 @@ import { steerDeliveryUnknown } from "./mori-assistant-session";
 export class SubtaskReportBlocked extends Error {}
 
 export interface SubtaskOrigin {
+  requester?: MoriAssistantRequester;
   threadId: string;
   feishu?: MoriScheduledFeishuTarget;
 }

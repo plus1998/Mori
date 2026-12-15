@@ -1,1039 +1,841 @@
-import { moriOperatorUiText } from "./mori-ui-copy";
 import {
   AlertTriangle,
+  ArrowUp,
   BookOpen,
   Check,
-  Download,
-  ExternalLink,
-  FileUp,
-  Link2,
+  ChevronLeft,
+  ChevronRight,
+  Cloud,
+  CodeXml,
+  Eye,
+  FileText,
+  Globe2,
+  ListChecks,
   LoaderCircle,
+  LockKeyhole,
+  Pencil,
   Plus,
   RefreshCw,
-  Save,
   Search,
+  Settings2,
   Trash2,
-  Upload,
+  Users,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  KNOWLEDGE_WRITE_POLICIES,
-  MEMORY_VISIBILITY_SCOPES,
-  type KnowledgeDocDetail,
-  type KnowledgeDocRecord,
-  type KnowledgeWritePolicy,
-  type MemoryVisibilityScope,
-  type OperatorSnapshot,
+import MarkdownIt from "markdown-it";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type {
+  KnowledgeConfig,
+  KnowledgeDocDetail,
+  KnowledgeDocRecord,
+  KnowledgeIndexStatus,
+  KnowledgePage,
+  OperatorSnapshot,
 } from "../shared/im-operator";
-import {
-  SettingsButton,
-  SettingsInput,
-  SettingsSelect,
-  SettingsTextarea,
-} from "./components/SettingsControls";
+import { SettingsButton, SettingsSelect } from "./components/SettingsControls";
+import { MoriKnowledgeForm, visibilityNames } from "./MoriKnowledgeForm";
+import { moriOperatorUiText as t } from "./mori-ui-copy";
+import "./mori-knowledge.css";
+
+interface Props {
+  assistantId?: string | undefined;
+  assistantKind?: "personal" | "work" | undefined;
+  snapshot: Pick<
+    OperatorSnapshot,
+    "knowledgeDocs" | "knowledgeIndex" | "pendingDocWriteRequests" | "members" | "projects"
+  >;
+  onReload: () => Promise<void>;
+  onOpenMemory: () => void;
+}
 
 function desktopApi() {
-  if (!window.eco) throw new Error("桌面连接尚未就绪，请重新打开 Mori。");
-  if (typeof window.eco.moriOperatorIngestKnowledgeUrl !== "function") {
-    throw new Error("知识库功能尚未就绪，请重启 Mori 后再试。");
-  }
+  if (!window.eco) throw new Error(t("桌面连接尚未就绪，请重新打开 Mori。"));
   return window.eco;
 }
 
-const VISIBILITY_META: Record<MemoryVisibilityScope, { label: string; color: string; bg: string }> = {
-  owner_only: { label: "仅主人可见", color: "#b91c1c", bg: "rgba(239, 68, 68, 0.14)" },
-  project_shared: { label: "授权项目共享", color: "#0369a1", bg: "rgba(14, 165, 233, 0.14)" },
-  external_safe: { label: "对外安全口径", color: "#15803d", bg: "rgba(34, 197, 94, 0.14)" },
-};
+const sourceNames = { markdown: "本地文档", docx: "飞书文档", wiki_docx: "飞书知识库" };
+const icons = { owner_only: LockKeyhole, project_shared: Users, external_safe: Globe2 };
 
-const SOURCE_TYPE_LABELS: Record<KnowledgeDocRecord["sourceType"], string> = {
-  docx: "飞书云文档 (docx)",
-  wiki_docx: "知识库云文档 (wiki→docx)",
-  markdown: "本地 Markdown",
-};
+function documentDate(timestamp: string) {
+  const date = new Date(timestamp);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleDateString(undefined, {
+    ...(date.getFullYear() !== new Date().getFullYear() ? { year: "numeric" } : {}),
+    month: "short",
+    day: "numeric",
+  });
+}
 
-const WRITE_POLICY_LABELS: Record<KnowledgeWritePolicy, string> = {
-  read_only: "只读（禁止写回远端）",
-  owner_confirm: "覆写前需主人确认",
-  auto_draft: "草稿区允许自动写回",
-};
+function errorText(error: unknown) {
+  return error instanceof Error ? error.message : String(error);
+}
 
-export function MoriOperatorKnowledgeTab({
-  assistantId,
-  assistantKind,
-  snapshot,
-  onReload,
-}: {
-  assistantId?: string | undefined;
-  assistantKind?: "personal" | "work" | undefined;
-  snapshot: OperatorSnapshot;
-  onReload: () => Promise<void>;
-}) {
-  const isPersonal = assistantKind === "personal" || assistantId === "personal";
-  // Collapsible add/import panel: null = browsing/reading; "local" = new Markdown; "feishu" = import Feishu URL
-  const [addPanel, setAddPanel] = useState<"local" | "feishu" | null>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const [urlInput, setUrlInput] = useState("");
-  const [localTitle, setLocalTitle] = useState("");
-  const [localBody, setLocalBody] = useState("");
-  const [purposeInput, setPurposeInput] = useState("");
-  const [ingestVisibility, setIngestVisibility] = useState<MemoryVisibilityScope>("owner_only");
-  const [ingestProjectPath, setIngestProjectPath] = useState("");
-  const [ingesting, setIngesting] = useState(false);
+type Filters = { query: string; principalId: string };
+const allDocs: Filters = { query: "", principalId: "owner" };
 
-  // Local FTS5 search (with principal visibility verification)
-  const [searchQuery, setSearchQuery] = useState("");
-  const [searchPrincipalId, setSearchPrincipalId] = useState("owner");
-  const [searchResults, setSearchResults] = useState<KnowledgeDocRecord[] | null>(null);
+function useDocumentSearch({ snapshot, assistantId }: Props) {
+  const [input, setInput] = useState("");
+  const [filters, setFilters] = useState(allDocs);
+  const [page, setPage] = useState<KnowledgePage>();
   const [searching, setSearching] = useState(false);
-
-  // Selected document detail & metadata editor
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [detail, setDetail] = useState<KnowledgeDocDetail | null>(null);
-  const [loadingDetail, setLoadingDetail] = useState(false);
-  const [editTitle, setEditTitle] = useState("");
-  const [editPurpose, setEditPurpose] = useState("");
-  const [editVisibility, setEditVisibility] = useState<MemoryVisibilityScope>("owner_only");
-  const [editWritePolicy, setEditWritePolicy] = useState<KnowledgeWritePolicy>("owner_confirm");
-  const [editProjectPath, setEditProjectPath] = useState("");
-  const [savingMeta, setSavingMeta] = useState(false);
-  const [refreshingId, setRefreshingId] = useState<string | null>(null);
-  const [writingBackMode, setWritingBackMode] = useState<"replace" | "create" | null>(null);
-  const [resolvingWriteReqId, setResolvingWriteReqId] = useState<string | null>(null);
-  const [deletingId, setDeletingId] = useState<string | null>(null);
-
   const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
+  const request = useRef(0);
+  const filtered = filters.query !== "" || filters.principalId !== "owner";
+  const docs = page?.docs ?? (filtered ? [] : snapshot.knowledgeDocs);
+  const total = page?.total ?? (filtered ? 0 : (snapshot.knowledgeIndex?.total ?? docs.length));
+  const next = page ? page.nextCursor : total > docs.length ? docs.length : undefined;
 
-  const knowledgeDocs = snapshot.knowledgeDocs ?? [];
-  const pendingWriteRequests = snapshot.pendingDocWriteRequests ?? [];
-
-  const displayedDocs = useMemo(
-    () => searchResults ?? knowledgeDocs,
-    [searchResults, knowledgeDocs],
-  );
-
-  const loadDetail = useCallback(async (docId: string) => {
-    setSelectedId(docId);
-    setLoadingDetail(true);
+  async function search(criteria: Filters, cursor?: number) {
+    const id = ++request.current;
     setError("");
-    try {
-      const next = await desktopApi().moriOperatorReadKnowledgeDoc(docId, assistantId);
-      setDetail(next);
-      setEditTitle(next.title);
-      setEditPurpose(next.purpose);
-      setEditVisibility(next.visibilityScope);
-      setEditWritePolicy(next.writePolicy ?? "owner_confirm");
-      setEditProjectPath(next.projectPath ?? "");
-    } catch (err) {
-      setDetail(null);
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoadingDetail(false);
+    if (cursor === undefined) {
+      setFilters(criteria);
+      setPage(undefined);
+      if (!criteria.query && criteria.principalId === "owner") {
+        setSearching(false);
+        return;
+      }
     }
-  }, [assistantId]);
-
-  const handleCreateLocal = async () => {
-    const title = localTitle.trim();
-    const markdownContent = localBody.trim();
-    if (!title || !markdownContent) {
-      setError("请填写本地知识文档的标题与 Markdown 正文。");
-      return;
-    }
-    setIngesting(true);
-    setError("");
-    setNotice("");
+    setSearching(true);
     try {
-      const saved = await desktopApi().moriOperatorSaveLocalKnowledgeDoc(
+      const result = await desktopApi().moriKnowledgePage(
         {
-          title,
-          markdownContent,
-          ...(purposeInput.trim() ? { purpose: purposeInput.trim() } : {}),
-          visibilityScope: isPersonal ? "owner_only" : ingestVisibility,
-          projectPath: ingestProjectPath || null,
+          ...criteria,
+          cursor: cursor ?? 0,
+          limit: 30,
         },
         assistantId,
       );
-      setLocalTitle("");
-      setLocalBody("");
-      setPurposeInput("");
-      setAddPanel(null);
-      setSearchResults(null);
-      setDetail(saved);
-      setSelectedId(saved.id);
-      setEditTitle(saved.title);
-      setEditPurpose(saved.purpose);
-      setEditVisibility(saved.visibilityScope);
-      setEditWritePolicy(saved.writePolicy ?? "read_only");
-      setEditProjectPath(saved.projectPath ?? "");
-      setNotice(`已保存知识文档《${saved.title}》（${saved.contentCharCount} 字）。`);
-      await onReload();
+      if (id === request.current) {
+        setPage(cursor ? { ...result, docs: [...docs, ...result.docs] } : result);
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (id === request.current) setError(errorText(err));
     } finally {
-      setIngesting(false);
+      if (id === request.current) setSearching(false);
     }
+  }
+  function clear(principalId = "owner") {
+    setInput("");
+    void search({ query: "", principalId });
+  }
+  return {
+    input,
+    setInput,
+    filters,
+    docs,
+    total,
+    next,
+    error,
+    searching,
+    search,
+    clear,
+    partial: page?.mode === "partial",
   };
+}
 
-  const handleImportLocalFiles = async (files: FileList | null) => {
-    if (!files || files.length === 0) return;
-    setIngesting(true);
-    setError("");
-    setNotice("");
-    let importedCount = 0;
-    let lastSaved: KnowledgeDocDetail | null = null;
-    try {
-      for (const file of Array.from(files)) {
-        const text = (await file.text()).trim();
-        if (!text) continue;
-        const baseName = file.name.replace(/\.(md|markdown|txt)$/i, "").trim() || file.name;
-        const saved = await desktopApi().moriOperatorSaveLocalKnowledgeDoc(
-          {
-            title: baseName,
-            markdownContent: text,
-            visibilityScope: isPersonal ? "owner_only" : ingestVisibility,
-            projectPath: ingestProjectPath || null,
-          },
-          assistantId,
-        );
-        lastSaved = saved;
-        importedCount += 1;
-      }
-      if (importedCount === 0) {
-        setError("所选文件内容为空，未导入任何文档。");
-      } else {
-        setSearchResults(null);
-        if (lastSaved) {
-          setDetail(lastSaved);
-          setSelectedId(lastSaved.id);
-          setEditTitle(lastSaved.title);
-          setEditPurpose(lastSaved.purpose);
-          setEditVisibility(lastSaved.visibilityScope);
-          setEditWritePolicy(lastSaved.writePolicy ?? "read_only");
-          setEditProjectPath(lastSaved.projectPath ?? "");
-        }
-        setNotice(
-          importedCount === 1 && lastSaved
-            ? `已导入本地文档《${lastSaved.title}》（${lastSaved.contentCharCount} 字）。`
-            : `已批量导入 ${importedCount} 篇本地文档。`,
-        );
-        await onReload();
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setIngesting(false);
-      if (fileInputRef.current) fileInputRef.current.value = "";
-    }
-  };
+type Screen =
+  | { kind: "list" | "settings" | "requests" | "add" }
+  | { kind: "read"; doc: KnowledgeDocRecord; detail?: KnowledgeDocDetail; loading?: boolean }
+  | { kind: "edit"; doc: KnowledgeDocDetail };
+
+export function MoriOperatorKnowledgeTab(props: Props) {
+  return <KnowledgeLibrary key={props.assistantId} {...props} />;
+}
+
+function KnowledgeLibrary(props: Props) {
+  const { assistantId, assistantKind, snapshot, onReload, onOpenMemory } = props;
+  const personal = assistantKind === "personal" || assistantId === "personal";
+  const library = useDocumentSearch(props);
+  const [screen, setScreen] = useState<Screen>({ kind: "list" });
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
+  const reading = useRef(0);
+  const root = useRef<HTMLDivElement>(null);
+  const scroll = useRef(0);
+  const index = snapshot.knowledgeIndex;
+  const requests = snapshot.pendingDocWriteRequests ?? [];
 
   useEffect(() => {
-    if (!selectedId && knowledgeDocs.length > 0) {
-      void loadDetail(knowledgeDocs[0]!.id);
-    } else if (
-      selectedId &&
-      !knowledgeDocs.some((doc) => doc.id === selectedId)
-    ) {
-      setSelectedId(null);
-      setDetail(null);
-    }
-  }, [selectedId, knowledgeDocs, loadDetail]);
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(""), 3500);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
 
-  const handleIngest = async () => {
-    const trimmedUrl = urlInput.trim();
-    if (!trimmedUrl) {
-      setError("请粘贴飞书新版文档（/docx/...）或知识库文档（/wiki/...）链接。");
-      return;
+  useLayoutEffect(() => {
+    const pane = root.current?.parentElement;
+    if (pane) pane.scrollTop = screen.kind === "list" ? scroll.current : 0;
+  }, [screen.kind]);
+
+  function navigate(next: Screen) {
+    if (screen.kind === "list") scroll.current = root.current?.parentElement?.scrollTop ?? 0;
+    reading.current++;
+    setError("");
+    setNotice("");
+    setScreen(next);
+  }
+
+  function back() {
+    navigate(
+      screen.kind === "edit" ? { kind: "read", doc: screen.doc, detail: screen.doc } : { kind: "list" },
+    );
+  }
+
+  async function openDoc(doc: KnowledgeDocRecord) {
+    navigate({ kind: "read", doc, loading: true });
+    const id = reading.current;
+    try {
+      const detail = await desktopApi().moriOperatorReadKnowledgeDoc(doc.id, assistantId);
+      if (id === reading.current) setScreen({ kind: "read", doc: detail, detail });
+    } catch (err) {
+      if (id !== reading.current) return;
+      setScreen({ kind: "read", doc });
+      setError(errorText(err));
     }
-    setIngesting(true);
+  }
+
+  async function run(operation: () => Promise<void>) {
+    setBusy(true);
     setError("");
     setNotice("");
     try {
-      const res = await desktopApi().moriOperatorIngestKnowledgeUrl({
-        url: trimmedUrl,
-        ...(purposeInput.trim() ? { purpose: purposeInput.trim() } : {}),
-        visibilityScope: isPersonal ? "owner_only" : ingestVisibility,
-        projectPath: ingestProjectPath || null,
-      }, assistantId);
-      setUrlInput("");
-      setPurposeInput("");
-      setAddPanel(null);
-      setSearchResults(null);
-      setDetail(res.doc);
-      setSelectedId(res.doc.id);
-      setEditTitle(res.doc.title);
-      setEditPurpose(res.doc.purpose);
-      setEditVisibility(res.doc.visibilityScope);
-      setEditProjectPath(res.doc.projectPath ?? "");
-      setNotice(
-        res.fetchedRemote
-          ? `已导入《${res.doc.title}》（${res.doc.contentCharCount} 字${res.doc.unsupportedBlockCount > 0 ? `，含 ${res.doc.unsupportedBlockCount} 处暂不支持的排版块` : ""}）。`
-          : `知识库中已有《${res.doc.title}》；如需同步最新版本，请在详情中点击刷新。`,
-      );
-      await onReload();
+      await operation();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(errorText(err));
+      root.current?.querySelector(".mori-kb-bar")?.scrollIntoView({ block: "nearest" });
     } finally {
-      setIngesting(false);
+      setBusy(false);
     }
-  };
+  }
 
-  const handleSearch = async () => {
-    setSearching(true);
-    setError("");
-    try {
-      const hits = await desktopApi().moriOperatorSearchKnowledgeDocs({
-        query: searchQuery,
-        principalId: isPersonal ? "owner" : searchPrincipalId,
-        limit: 30,
-      }, assistantId);
-      setSearchResults(hits);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSearching(false);
+  async function saved(message: string, detail?: KnowledgeDocDetail) {
+    navigate(detail ? { kind: "read", doc: detail, detail } : { kind: "list" });
+    setNotice(message);
+    if (screen.kind === "add") {
+      library.clear();
+      scroll.current = 0;
+    } else {
+      void library.search(library.filters);
     }
-  };
+    await onReload();
+  }
 
-  const handleClearSearch = () => {
-    setSearchQuery("");
-    setSearchResults(null);
-  };
+  async function configure(action: KnowledgeConfig["action"]) {
+    await desktopApi().moriConfigureKnowledge(
+      {
+        action,
+        ...(index?.endpoint && index.model ? { endpoint: index.endpoint, model: index.model } : {}),
+      },
+      assistantId,
+    );
+    await onReload();
+  }
 
-  const handleSaveMeta = async () => {
-    if (!detail) return;
-    setSavingMeta(true);
-    setError("");
-    setNotice("");
-    try {
-      const updated = await desktopApi().moriOperatorUpdateKnowledgeDocMeta({
-        id: detail.id,
-        title: editTitle.trim() || detail.title,
-        purpose: editPurpose.trim(),
-        visibilityScope: editVisibility,
-        writePolicy: editWritePolicy,
-        projectPath: editProjectPath || null,
-      }, assistantId);
-      setDetail(updated);
-      setNotice("已保存文档信息并更新搜索索引。");
-      await onReload();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSavingMeta(false);
-    }
-  };
-
-  const handleRefreshRemote = async (docId: string) => {
-    setRefreshingId(docId);
-    setError("");
-    setNotice("");
-    try {
-      const res = await desktopApi().moriOperatorRefreshKnowledgeDoc(docId, undefined, assistantId);
-      setDetail(res.doc);
-      setEditTitle(res.doc.title);
-      setEditPurpose(res.doc.purpose);
-      setEditVisibility(res.doc.visibilityScope);
-      setEditProjectPath(res.doc.projectPath ?? "");
-      setNotice(
-        `已从飞书同步《${res.doc.title}》的最新内容。`,
-      );
-      await onReload();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setRefreshingId(null);
-    }
-  };
-
-  const handleWriteBackFeishu = async (mode: "replace" | "create") => {
-    if (!detail) return;
-    if (typeof desktopApi().moriOperatorWriteKnowledgeFeishu !== "function") {
-      setError("云文档同步功能尚未就绪，请重启 Mori 后重试。");
-      return;
-    }
-    setWritingBackMode(mode);
-    setError("");
-    setNotice("");
-    try {
-      const res = await desktopApi().moriOperatorWriteKnowledgeFeishu({
-        mode,
-        ...(mode === "replace" ? { docId: detail.id } : {}),
-        title: editTitle.trim() || detail.title,
-        ...(mode === "create"
-          ? {
-              markdownContent: detail.markdownContent.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n*/, ""),
-              purpose: editPurpose.trim(),
-              visibilityScope: editVisibility,
-              projectPath: editProjectPath || null,
-            }
-          : {}),
-      }, assistantId);
-      setDetail(res.doc);
-      setSelectedId(res.doc.id);
-      setNotice(
-        mode === "create"
-          ? `已发布为新飞书云文档《${res.doc.title}》（rev.${res.revisionId}，写入 ${res.blocksWritten} 块）：${res.sourceUrl}`
-          : `已按乐观锁校验并写回飞书《${res.doc.title}》（最新 rev.${res.revisionId}，写入 ${res.blocksWritten} 块）。`,
-      );
-      await onReload();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setWritingBackMode(null);
-    }
-  };
-
-  const handleResolveWriteRequest = async (requestId: string, decision: "approve" | "reject") => {
-    if (typeof desktopApi().moriOperatorResolveDocWriteRequest !== "function") {
-      setError("云文档同步确认功能尚未就绪，请重启 Mori 后重试。");
-      return;
-    }
-    setResolvingWriteReqId(requestId);
-    setError("");
-    setNotice("");
-    try {
-      const res = await desktopApi().moriOperatorResolveDocWriteRequest({ requestId, decision }, assistantId);
-      setNotice(
-        decision === "reject"
-          ? `已拒绝云文档写回申请《${res.request.title}》。`
-          : `已确认并写回飞书《${res.writeResult?.doc.title ?? res.request.title}》（rev.${res.writeResult?.revisionId ?? "?"}）。`,
-      );
-      await onReload();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setResolvingWriteReqId(null);
-    }
-  };
-
-  const handleDelete = async (docId: string) => {
-    setDeletingId(docId);
-    setError("");
-    setNotice("");
-    try {
-      await desktopApi().moriOperatorDeleteKnowledgeDoc(docId, assistantId);
-      if (selectedId === docId) {
-        setSelectedId(null);
-        setDetail(null);
-      }
-      setSearchResults((prev) => (prev ? prev.filter((item) => item.id !== docId) : null));
-      setNotice("已从本地知识库与磁盘删除该文档。");
-      await onReload();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setDeletingId(null);
-    }
-  };
+  const list = screen.kind === "list";
+  const empty = (index?.total ?? snapshot.knowledgeDocs.length) === 0;
+  const preview = library.filters.principalId !== "owner";
+  const addButton = (
+    <SettingsButton variant="primary" onClick={() => navigate({ kind: "add" })}>
+      <Plus size={15} />
+      {t("添加文档")}
+    </SettingsButton>
+  );
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-      {/* Pending Agent doc_write confirmation queue */}
-      {pendingWriteRequests.length > 0 ? (
-        <div
-          style={{
-            border: "1px solid rgba(245, 158, 11, 0.45)",
-            background: "rgba(245, 158, 11, 0.08)",
-            borderRadius: 10,
-            padding: 12,
-            display: "flex",
-            flexDirection: "column",
-            gap: 8,
-          }}
-        >
-          <strong style={{ fontSize: 13 }}>
-            {moriOperatorUiText("待主人确认的飞书云文档写回申请（")}{pendingWriteRequests.length}）
-          </strong>
-          {pendingWriteRequests.map((req) => (
-            <div
-              key={req.id}
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: 10,
-                padding: "8px 10px",
-                borderRadius: 8,
-                background: "rgba(128, 128, 128, 0.08)",
-                flexWrap: "wrap",
-              }}
-            >
-              <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 200, flex: 1 }}>
-                <strong style={{ fontSize: 12 }}>
-                  《{req.title}》 ·{" "}
-                  {req.mode === "create" ? "新建飞书文档" : req.mode === "replace" ? "覆写已有文档" : "追加内容"}
-                  {req.expectedRevisionId !== undefined ? `（乐观锁 rev.${req.expectedRevisionId}）` : ""}
-                </strong>
-                <span style={{ fontSize: 11, opacity: 0.78 }}>
-                  {req.targetUrl ? `目标：${req.targetUrl} · ` : ""}
-                  {moriOperatorUiText("正文")} {req.markdownContent.length} {moriOperatorUiText("字 · 发起人：")}{req.requestedByPrincipalId}
-                </span>
-              </div>
-              <div style={{ display: "flex", gap: 6 }}>
+    <div className="mori-kb" ref={root}>
+      <div className="mori-kb-bar">
+        {list ? (
+          <>
+            <div className="mori-kb-title">
+              <h2>{library.filters.query ? t("搜索结果") : preview ? t("可见文档") : t("全部文档")}</h2>
+              {!empty && !library.searching && !library.error && (
+                <span className="mori-kb-count">{library.total}</span>
+              )}
+            </div>
+            <div className="mori-kb-actions">
+              {index && (
                 <SettingsButton
-                  type="button"
-                  variant="primary"
-                  disabled={resolvingWriteReqId === req.id}
-                  onClick={() => void handleResolveWriteRequest(req.id, "approve")}
-                >
-                  {resolvingWriteReqId === req.id ? (
-                    <LoaderCircle size={13} className="spinning" />
-                  ) : (
-                    <Check size={13} />
-                  )}
-                  <span>{moriOperatorUiText("确认写回")}</span>
-                </SettingsButton>
-                <SettingsButton
-                  type="button"
                   variant="ghost"
-                  disabled={resolvingWriteReqId === req.id}
-                  onClick={() => void handleResolveWriteRequest(req.id, "reject")}
+                  title={t("检索设置")}
+                  aria-label={t("检索设置")}
+                  onClick={() => navigate({ kind: "settings" })}
                 >
-                  <X size={13} />
-                  <span>{moriOperatorUiText("拒绝")}</span>
+                  <Settings2 size={16} />
+                  <span className="mori-kb-wide">{t("检索设置")}</span>
                 </SettingsButton>
-              </div>
+              )}
+              {!empty && addButton}
             </div>
-          ))}
-        </div>
-      ) : null}
-
-      {/* Top action bar */}
-      <div
-        style={{
-          display: "flex",
-          flexDirection: "column",
-          gap: 10,
-        }}
-      >
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept=".md,.markdown,.txt,text/markdown,text/plain"
-          multiple
-          style={{ display: "none" }}
-          onChange={(e) => void handleImportLocalFiles(e.target.files)}
-        />
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 10,
-            flexWrap: "wrap",
-          }}
-        >
-          <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-              <BookOpen size={15} />
-              <strong style={{ fontSize: 13 }}>{isPersonal ? "个人知识库" : "工作知识库"}</strong>
-              <span className="mori-muted" style={{ fontSize: 12 }}>
-                {moriOperatorUiText("· 共")} {knowledgeDocs.length} {moriOperatorUiText("篇")}
-              </span>
-            </div>
-            <span className="mori-muted" style={{ fontSize: 12 }}>
-              {isPersonal
-                ? "你的专属资料库，仅个人助理可检索，与工作伙伴完全隔离。"
-                : "当前工作伙伴独立知识库，支持本地文档与飞书导入，并按可见范围隔离群内检索。"}
-            </span>
-          </div>
-          <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-            <SettingsButton
-              type="button"
-              variant={addPanel === "local" ? "primary" : "secondary"}
-              disabled={ingesting}
-              onClick={() => setAddPanel((curr) => (curr === "local" ? null : "local"))}
-            >
-              <Plus size={14} />
-              <span>{moriOperatorUiText("新建文档")}</span>
+          </>
+        ) : (
+          <>
+            <SettingsButton className="mori-kb-back" variant="ghost" disabled={busy} onClick={back}>
+              <ChevronLeft size={16} />
+              {screen.kind === "edit" ? t("返回文档") : t("知识库")}
             </SettingsButton>
-            <SettingsButton
-              type="button"
-              variant="secondary"
-              disabled={ingesting}
-              onClick={() => fileInputRef.current?.click()}
-            >
-              <FileUp size={14} />
-              <span>{moriOperatorUiText("导入本地文件")}</span>
-            </SettingsButton>
-            <SettingsButton
-              type="button"
-              variant={addPanel === "feishu" ? "primary" : "ghost"}
-              disabled={ingesting}
-              onClick={() => setAddPanel((curr) => (curr === "feishu" ? null : "feishu"))}
-            >
-              <Link2 size={14} />
-              <span>{moriOperatorUiText("从飞书导入")}</span>
-            </SettingsButton>
-          </div>
-        </div>
-
-        {addPanel !== null ? (
-          <div
-            style={{
-              border: "1px solid var(--border-subtle, rgba(128,128,128,0.22))",
-              borderRadius: 10,
-              padding: 12,
-              display: "flex",
-              flexDirection: "column",
-              gap: 10,
-            }}
-          >
-            {addPanel === "local" ? (
-              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  <SettingsInput
-                    placeholder={isPersonal ? "文档标题（如：个人常用资料 / 读书笔记）" : "文档标题（如：项目部署规范 / 值班 SOP）"}
-                    value={localTitle}
-                    onChange={(e) => setLocalTitle(e.target.value)}
-                    style={{ flex: 1, minWidth: 0 }}
-                    autoFocus
-                  />
-                  <SettingsButton
-                    type="button"
-                    variant="primary"
-                    disabled={ingesting || !localTitle.trim() || !localBody.trim()}
-                    onClick={() => void handleCreateLocal()}
-                  >
-                    {ingesting ? <LoaderCircle size={14} className="spinning" /> : <Save size={14} />}
-                    <span>{moriOperatorUiText("保存文档")}</span>
-                  </SettingsButton>
-                  <SettingsButton type="button" variant="ghost" onClick={() => setAddPanel(null)}>
-                    {moriOperatorUiText("取消")}
-                  </SettingsButton>
-                </div>
-                <SettingsTextarea
-                  rows={5}
-                  placeholder={moriOperatorUiText("输入 Markdown 正文内容…")}
-                  value={localBody}
-                  onChange={(e) => setLocalBody(e.target.value)}
-                />
-              </div>
-            ) : (
-              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  <SettingsInput
-                    placeholder={moriOperatorUiText("粘贴飞书云文档或知识库链接（如 /docx/… 或 /wiki/…）")}
-                    value={urlInput}
-                    onChange={(e) => setUrlInput(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") void handleIngest();
-                    }}
-                    style={{ flex: 1, minWidth: 0 }}
-                    autoFocus
-                  />
-                  <SettingsButton
-                    type="button"
-                    variant="primary"
-                    disabled={ingesting || !urlInput.trim()}
-                    onClick={() => void handleIngest()}
-                  >
-                    {ingesting ? <LoaderCircle size={14} className="spinning" /> : <Download size={14} />}
-                    <span>{moriOperatorUiText("拉取并导入")}</span>
-                  </SettingsButton>
-                  <SettingsButton type="button" variant="ghost" onClick={() => setAddPanel(null)}>
-                    {moriOperatorUiText("取消")}
-                  </SettingsButton>
-                </div>
-                <span className="mori-muted" style={{ fontSize: 11 }}>
-                  {moriOperatorUiText("需先在左侧「飞书」中绑定飞书应用并开通云文档读取权限，导入后会保存到本地方便随时检索。")}
-                </span>
-              </div>
+            {screen.kind === "read" && screen.detail && !preview && (
+              <SettingsButton
+                disabled={busy}
+                onClick={() => screen.detail && navigate({ kind: "edit", doc: screen.detail })}
+              >
+                <Pencil size={13} />
+                {t("编辑信息")}
+              </SettingsButton>
             )}
-
-            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-              <SettingsInput
-                placeholder={moriOperatorUiText("用途备注（可选，参与检索）")}
-                value={purposeInput}
-                onChange={(e) => setPurposeInput(e.target.value)}
-                style={{ flex: 1, minWidth: 180 }}
-              />
-              {!isPersonal ? (
-                <SettingsSelect
-                  value={ingestVisibility}
-                  onChange={(e) => setIngestVisibility(e.target.value as MemoryVisibilityScope)}
-                  style={{ flex: "0 0 auto", width: "auto" }}
-                >
-                  {MEMORY_VISIBILITY_SCOPES.map((scope) => (
-                    <option key={scope} value={scope}>
-                      {VISIBILITY_META[scope].label}
-                    </option>
-                  ))}
-                </SettingsSelect>
-              ) : null}
-              {snapshot.projects.length > 0 ? (
-                <SettingsSelect
-                  value={ingestProjectPath}
-                  onChange={(e) => setIngestProjectPath(e.target.value)}
-                  style={{ flex: "0 0 auto", width: "auto", maxWidth: 240 }}
-                >
-                  <option value="">{moriOperatorUiText("不绑定项目（全局）")}</option>
-                  {snapshot.projects.map((proj) => (
-                    <option key={proj.projectPath} value={proj.projectPath}>
-                      {proj.displayName}
-                    </option>
-                  ))}
-                </SettingsSelect>
-              ) : null}
-            </div>
-          </div>
-        ) : null}
-
-        {error ? (
-          <p role="alert" className="mori-error" style={{ margin: 0, fontSize: 12 }}>
-            {error}
-          </p>
-        ) : null}
-        {notice ? (
-          <p role="status" style={{ margin: 0, color: "#16a34a", fontSize: 12 }}>
-            {notice}
-          </p>
-        ) : null}
+          </>
+        )}
       </div>
 
-      {/* Main split pane: Left list + Right preview/meta editor */}
-      <div
-        style={{
-          display: "grid",
-          gridTemplateColumns: "minmax(260px, 0.95fr) minmax(340px, 1.45fr)",
-          gap: 14,
-          minHeight: 420,
-        }}
-      >
-        {/* Left: Local search & doc list */}
-        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-          <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
-            <SettingsInput
-              style={{ flex: "1 1 140px" }}
-              placeholder={isPersonal ? "搜索知识文档…" : "本地 FTS5 关键词召回测试…"}
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") void handleSearch();
-              }}
-            />
-            {!isPersonal ? (
-              <SettingsSelect
-                value={searchPrincipalId}
-                onChange={(e) => setSearchPrincipalId(e.target.value)}
-                title={moriOperatorUiText("按选定成员身份验证 SQL 可见范围硬隔离")}
-              >
-                {snapshot.members.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {moriOperatorUiText("视角：")}{m.displayName || m.id} ({m.role})
-                  </option>
-                ))}
-              </SettingsSelect>
-            ) : null}
-            <SettingsButton type="button" variant="secondary" disabled={searching} onClick={() => void handleSearch()}>
-              {searching ? <LoaderCircle size={13} className="spinning" /> : <Search size={13} />}
-              <span>{isPersonal ? "搜索" : "召回"}</span>
-            </SettingsButton>
-            {searchResults !== null ? (
-              <SettingsButton type="button" variant="ghost" onClick={handleClearSearch}>
-                {moriOperatorUiText("清除")}
-              </SettingsButton>
-            ) : null}
-          </div>
-
-          <div style={{ fontSize: 12, opacity: 0.72 }}>
-            {searchResults !== null
-              ? isPersonal
-                ? `搜索命中 ${displayedDocs.length} 篇`
-                : `本地召回命中 ${displayedDocs.length} 篇（按所选身份 SQL 隔离）`
-              : `已收录文档共 ${displayedDocs.length} 篇`}
-          </div>
-
-          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-            {displayedDocs.length === 0 ? (
-              <p className="mori-muted" style={{ fontSize: 12 }}>
-                {searchResults !== null
-                  ? isPersonal
-                    ? "未找到匹配的知识文档。"
-                    : "在当前身份权限范围内未命中本地文档。"
-                  : isPersonal
-                    ? "暂无知识文档。点击上方「新建文档」「导入本地文件」或「从飞书导入」即可添加。"
-                    : "暂无已收录文档。点击上方「新建文档」「导入本地文件」或「从飞书导入」即可添加。"}
-              </p>
-            ) : (
-              displayedDocs.map((doc) => {
-                const selected = doc.id === selectedId;
-                const vis = VISIBILITY_META[doc.visibilityScope];
-                return (
-                  <button
-                    key={doc.id}
-                    type="button"
-                    onClick={() => void loadDetail(doc.id)}
-                    style={{
-                      textAlign: "left",
-                      padding: "10px 12px",
-                      borderRadius: 8,
-                      cursor: "pointer",
-                      background: selected ? "rgba(59, 130, 246, 0.1)" : "transparent",
-                      border: selected
-                        ? "1px solid rgba(59, 130, 246, 0.55)"
-                        : "1px solid var(--border-subtle, rgba(128,128,128,0.22))",
-                      color: "inherit",
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: 5,
-                    }}
-                  >
-                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
-                      <strong style={{ fontSize: 13 }}>{doc.title}</strong>
-                      {!isPersonal ? (
-                        <span
-                          style={{
-                            fontSize: 11,
-                            padding: "1px 6px",
-                            borderRadius: 999,
-                            color: vis.color,
-                            background: vis.bg,
-                            whiteSpace: "nowrap",
-                          }}
-                        >
-                          {vis.label}
-                        </span>
-                      ) : null}
-                    </div>
-                    <div style={{ fontSize: 11, opacity: 0.75, display: "flex", flexWrap: "wrap", gap: 8 }}>
-                      <span>{SOURCE_TYPE_LABELS[doc.sourceType]}</span>
-                      {doc.remoteRevision !== undefined ? <span>rev.{doc.remoteRevision}</span> : null}
-                      <span>{doc.contentCharCount} {moriOperatorUiText("字")}</span>
-                    </div>
-                    {doc.purpose ? (
-                      <div style={{ fontSize: 12, opacity: 0.85 }}>{moriOperatorUiText("用途：")}{doc.purpose}</div>
-                    ) : null}
-                    <div
-                      style={{
-                        fontSize: 11,
-                        opacity: 0.68,
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                        whiteSpace: "nowrap",
-                      }}
-                    >
-                      {doc.summary}
-                    </div>
-                    {doc.unsupportedBlockCount > 0 ? (
-                      <div style={{ fontSize: 11, color: "#d97706", display: "flex", alignItems: "center", gap: 4 }}>
-                        <AlertTriangle size={12} />
-                        <span>{moriOperatorUiText("含")} {doc.unsupportedBlockCount} {moriOperatorUiText("个未支持块（已显式标注占位）")}</span>
-                      </div>
-                    ) : null}
-                  </button>
-                );
-              })
-            )}
-          </div>
+      {error && (
+        <div role="alert" className="mori-kb-error">
+          {error}
         </div>
+      )}
+      {notice && (
+        <div role="status" className="mori-kb-status">
+          <Check size={14} />
+          {notice}
+        </div>
+      )}
 
-        {/* Right: Metadata editor & local Markdown preview */}
-        <div
-          style={{
-            border: "1px solid var(--border-subtle, rgba(128,128,128,0.22))",
-            borderRadius: 10,
-            padding: 12,
-            display: "flex",
-            flexDirection: "column",
-            gap: 10,
-            minHeight: 380,
-          }}
-        >
-          {loadingDetail ? (
-            <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13 }}>
-              <LoaderCircle size={15} className="spinning" />
-              <span>{moriOperatorUiText("正在读取本地 Markdown...")}</span>
+      {list && (
+        <>
+          {requests.length > 0 && (
+            <button type="button" className="mori-kb-task" onClick={() => navigate({ kind: "requests" })}>
+              <ListChecks size={16} />
+              {t("待确认的飞书写入")} · {requests.length}
+              <ChevronRight size={14} />
+            </button>
+          )}
+          {index && (index.error || index.failed.length > 0) && (
+            <button type="button" className="mori-kb-task" onClick={() => navigate({ kind: "settings" })}>
+              <AlertTriangle size={15} />
+              {t("索引异常，查看详情")}
+              <ChevronRight size={14} />
+            </button>
+          )}
+          {empty ? (
+            <div className="mori-kb-empty">
+              <BookOpen size={30} strokeWidth={1.4} />
+              <h2>{t("还没有文档")}</h2>
+              <span>{t("可以新建文档，或从本地和飞书导入。")}</span>
+              {addButton}
             </div>
-          ) : !detail ? (
-            <p className="mori-muted" style={{ fontSize: 12, margin: 0 }}>
-              {isPersonal
-                ? "选择左侧文档查看内容、编辑备注或管理文档。"
-                : "点击左侧文档查看 Markdown 内容、修改可见范围或同步飞书文档。"}
-            </p>
           ) : (
-            <>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
-                <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0, overflowWrap: "anywhere" }}>
-                  <strong style={{ fontSize: 14 }}>{detail.title}</strong>
-                  <span style={{ fontSize: 11, opacity: 0.7 }}>
-                    {moriOperatorUiText("最近更新：")}{new Date(detail.syncedAt).toLocaleString()} {moriOperatorUiText("· 本地文件：")}{detail.localMarkdownPath}
-                  </span>
+            <DocumentList library={library} personal={personal} snapshot={snapshot} openDoc={openDoc} />
+          )}
+        </>
+      )}
+
+      {screen.kind === "settings" && index && (
+        <RetrievalSettings
+          key={JSON.stringify([index.endpoint, index.model, index.enabled])}
+          index={index}
+          busy={busy}
+          onOpenMemory={onOpenMemory}
+          configure={(action) => run(() => configure(action))}
+        />
+      )}
+
+      {(screen.kind === "add" || screen.kind === "edit") && (
+        <>
+          <h2>{screen.kind === "add" ? t("添加文档") : t("编辑信息")}</h2>
+          <MoriKnowledgeForm
+            doc={screen.kind === "edit" ? screen.doc : undefined}
+            assistantId={assistantId}
+            projects={snapshot.projects}
+            personal={personal}
+            busy={busy}
+            run={run}
+            onSaved={saved}
+            onReload={onReload}
+          />
+        </>
+      )}
+
+      {screen.kind === "read" &&
+        (screen.loading ? (
+          <div className="mori-kb-empty">
+            <LoaderCircle className="spinning" size={18} />
+            {t("正在读取文档")}
+          </div>
+        ) : (
+          <KnowledgeDocumentView
+            key={screen.doc.id}
+            doc={screen.doc}
+            detail={screen.detail}
+            assistantId={assistantId}
+            personal={personal}
+            preview={preview}
+            busy={busy}
+            run={run}
+            onSaved={saved}
+            projects={snapshot.projects}
+          />
+        ))}
+
+      {screen.kind === "requests" && (
+        <>
+          <h2>{t("待确认的飞书写入")}</h2>
+          {!requests.length && <div className="mori-kb-muted">{t("暂无待确认的申请")}</div>}
+          {requests.map((req) => {
+            const resolve = (decision: "approve" | "reject") =>
+              run(async () => {
+                const { request } = await desktopApi().moriOperatorResolveDocWriteRequest(
+                  { requestId: req.id, decision },
+                  assistantId,
+                );
+                await onReload();
+                if (request.status === "failed") throw new Error(request.errorMessage || t("写入失败"));
+                if (decision === "approve") void library.search(library.filters);
+                setNotice(decision === "approve" ? t("已写入飞书") : t("已拒绝申请"));
+              });
+            return (
+              <section className="mori-kb-section" key={req.id}>
+                <strong>{req.title}</strong>
+                <div className="mori-kb-muted">
+                  {snapshot.members.find((m) => m.id === req.requestedByPrincipalId)?.displayName ||
+                    req.requestedByPrincipalId}
+                  {" · "}
+                  {t({ create: "新建文档", replace: "覆盖文档", append: "追加内容" }[req.mode])}
+                  {" · "}
+                  {t(visibilityNames[req.visibilityScope])}
+                  {req.expectedRevisionId !== undefined && ` · rev. ${req.expectedRevisionId}`}
                 </div>
-                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                  {detail.sourcePlatform === "feishu" ? (
-                    <SettingsButton
-                      type="button"
-                      variant="secondary"
-                      disabled={refreshingId === detail.id}
-                      onClick={() => void handleRefreshRemote(detail.id)}
-                    >
-                      {refreshingId === detail.id ? (
-                        <LoaderCircle size={13} className="spinning" />
-                      ) : (
-                        <RefreshCw size={13} />
-                      )}
-                      <span>{moriOperatorUiText("从飞书刷新")}</span>
-                    </SettingsButton>
-                  ) : null}
-                  {detail.sourcePlatform === "feishu" && detail.writePolicy !== "read_only" ? (
-                    <SettingsButton
-                      type="button"
-                      variant="secondary"
-                      disabled={writingBackMode !== null}
-                      onClick={() => void handleWriteBackFeishu("replace")}
-                    >
-                      {writingBackMode === "replace" ? (
-                        <LoaderCircle size={13} className="spinning" />
-                      ) : (
-                        <Upload size={13} />
-                      )}
-                      <span>{moriOperatorUiText("写回原飞书文档")}</span>
-                    </SettingsButton>
-                  ) : null}
-                  {!isPersonal ? (
-                    <SettingsButton
-                      type="button"
-                      variant="secondary"
-                      disabled={writingBackMode !== null}
-                      onClick={() => void handleWriteBackFeishu("create")}
-                    >
-                      {writingBackMode === "create" ? (
-                        <LoaderCircle size={13} className="spinning" />
-                      ) : (
-                        <Upload size={13} />
-                      )}
-                      <span>{moriOperatorUiText("发布为新飞书文档")}</span>
-                    </SettingsButton>
-                  ) : null}
-                  <SettingsButton
-                    type="button"
-                    variant="ghost"
-                    disabled={deletingId === detail.id}
-                    onClick={() => void handleDelete(detail.id)}
-                  >
-                    <Trash2 size={13} />
-                    <span>{moriOperatorUiText("删除")}</span>
+                {req.targetUrl && <div className="mori-kb-muted">{req.targetUrl}</div>}
+                <pre>{req.markdownContent}</pre>
+                <div className="mori-kb-actions">
+                  <SettingsButton disabled={busy} onClick={() => resolve("reject")}>
+                    {t("拒绝")}
+                  </SettingsButton>
+                  <SettingsButton disabled={busy} variant="primary" onClick={() => resolve("approve")}>
+                    {t("确认写入")}
                   </SettingsButton>
                 </div>
-              </div>
+              </section>
+            );
+          })}
+        </>
+      )}
+    </div>
+  );
+}
 
-              {/* Metadata form */}
-              <div
-                style={{
-                  display: "grid",
-                  gridTemplateColumns: "1fr 1fr",
-                  gap: 8,
-                  padding: 10,
-                  borderRadius: 8,
-                  background: "rgba(128, 128, 128, 0.06)",
-                }}
-              >
-                <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                  <span>{moriOperatorUiText("标题")}</span>
-                  <SettingsInput value={editTitle} onChange={(e) => setEditTitle(e.target.value)} />
-                </label>
-                <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                  <span>{moriOperatorUiText("用途说明（参与本地检索）")}</span>
-                  <SettingsInput
-                    value={editPurpose}
-                    placeholder={isPersonal ? "如：常用参考 / 个人清单" : "如：接口规范 / 值班 SOP"}
-                    onChange={(e) => setEditPurpose(e.target.value)}
-                  />
-                </label>
-                {!isPersonal ? (
-                  <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                    <span>{moriOperatorUiText("可见范围（SQL 硬隔离）")}</span>
-                    <SettingsSelect
-                      value={editVisibility}
-                      onChange={(e) => setEditVisibility(e.target.value as MemoryVisibilityScope)}
-                    >
-                      {MEMORY_VISIBILITY_SCOPES.map((scope) => (
-                        <option key={scope} value={scope}>
-                          {VISIBILITY_META[scope].label}
-                        </option>
-                      ))}
-                    </SettingsSelect>
-                  </label>
-                ) : null}
-                {snapshot.projects.length > 0 ? (
-                  <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                    <span>{isPersonal ? "关联项目（可选）" : "所属项目（项目共享时必选）"}</span>
-                    <SettingsSelect
-                      value={editProjectPath}
-                      onChange={(e) => setEditProjectPath(e.target.value)}
-                    >
-                      <option value="">{moriOperatorUiText("不绑定项目（全局）")}</option>
-                      {snapshot.projects.map((proj) => (
-                        <option key={proj.projectPath} value={proj.projectPath}>
-                          {proj.displayName}
-                        </option>
-                      ))}
-                    </SettingsSelect>
-                  </label>
-                ) : null}
-                {detail.sourcePlatform === "feishu" ? (
-                  <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12, gridColumn: "1 / -1" }}>
-                    <span>{moriOperatorUiText("云文档写回策略")}</span>
-                    <SettingsSelect
-                      value={editWritePolicy}
-                      onChange={(e) => setEditWritePolicy(e.target.value as KnowledgeWritePolicy)}
-                    >
-                      {KNOWLEDGE_WRITE_POLICIES.map((policy) => (
-                        <option key={policy} value={policy}>
-                          {WRITE_POLICY_LABELS[policy]}
-                        </option>
-                      ))}
-                    </SettingsSelect>
-                  </label>
-                ) : null}
-                <div style={{ gridColumn: "1 / -1", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                  <span style={{ fontSize: 11, opacity: 0.72, display: "flex", alignItems: "center", gap: 4, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                    <ExternalLink size={12} />
-                    <span>{moriOperatorUiText("来源：")}{detail.sourceUrl || "本地文档"}</span>
+function projectName(projects: OperatorSnapshot["projects"], path?: string) {
+  if (!path) return "";
+  return projects.find((p) => p.projectPath === path)?.displayName || path.split(/[\\/]/).pop();
+}
+
+function DocumentList({
+  library,
+  personal,
+  snapshot,
+  openDoc,
+}: {
+  library: ReturnType<typeof useDocumentSearch>;
+  personal: boolean;
+  snapshot: Props["snapshot"];
+  openDoc: (doc: KnowledgeDocRecord) => void;
+}) {
+  const { input, setInput, docs, filters, search, clear, searching, next, error } = library;
+  const { principalId } = filters;
+  const members = snapshot.members.filter((m) => m.id !== "owner");
+  const submit = (id = principalId) => search({ query: input.trim(), principalId: id });
+  return (
+    <>
+      <div className="mori-kb-search">
+        <button type="button" aria-label={t("搜索")} disabled={searching} onClick={() => submit()}>
+          {searching ? <LoaderCircle size={15} className="spinning" /> : <Search size={15} />}
+        </button>
+        <input
+          value={input}
+          placeholder={t("搜索文档或正文")}
+          aria-label={t("搜索文档或正文")}
+          onChange={(e) => {
+            setInput(e.target.value);
+            if (!e.target.value && filters.query) clear(principalId);
+          }}
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return;
+            if (e.key === "Enter") {
+              e.preventDefault();
+              void submit();
+            }
+            if (e.key === "Escape" && (input || filters.query)) {
+              e.stopPropagation();
+              clear(principalId);
+            }
+          }}
+        />
+        {(input || filters.query) && (
+          <button type="button" aria-label={t("清除搜索")} onClick={() => clear(principalId)}>
+            <X size={14} />
+          </button>
+        )}
+        {input.trim() !== filters.query && (
+          <button type="button" className="mori-kb-submit" title={t("搜索")} onClick={() => submit()}>
+            <ArrowUp size={14} />
+          </button>
+        )}
+        {!personal && (members.length > 0 || principalId !== "owner") && (
+          <div className="mori-kb-perspective">
+            <SettingsSelect
+              variant="inline"
+              value={principalId}
+              aria-label={t("预览成员可见的文档")}
+              title={t("预览成员可见的文档")}
+              onChange={(e) => void submit(e.target.value)}
+              displayLabel={
+                <span>
+                  <Eye size={14} />
+                  <span>
+                    {principalId === "owner"
+                      ? t("主人视角")
+                      : members.find((m) => m.id === principalId)?.displayName || principalId}
                   </span>
-                  <SettingsButton
-                    type="button"
-                    variant="primary"
-                    disabled={savingMeta}
-                    onClick={() => void handleSaveMeta()}
-                  >
-                    {savingMeta ? <LoaderCircle size={13} className="spinning" /> : <Save size={13} />}
-                    <span>{moriOperatorUiText("保存信息")}</span>
-                  </SettingsButton>
-                </div>
-              </div>
+                </span>
+              }
+            >
+              <option value="owner">{t("主人视角")}</option>
+              {members.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.displayName || m.id}
+                </option>
+              ))}
+            </SettingsSelect>
+          </div>
+        )}
+      </div>
+      {error && (
+        <div role="alert" className="mori-kb-error">
+          {error}
+        </div>
+      )}
+      {library.partial && (
+        <div role="status" className="mori-kb-muted">
+          {t("语义检索未完整覆盖，结果可能不全。")}
+        </div>
+      )}
+      {!searching && !error && !docs.length && (
+        <div className="mori-kb-empty">
+          <Search size={24} />
+          {filters.query ? t("没有匹配的文档") : t("该成员暂无可见文档")}
+          <SettingsButton onClick={() => (filters.query ? clear(principalId) : clear())}>
+            {filters.query ? t("清除搜索") : t("返回主人视角")}
+          </SettingsButton>
+        </div>
+      )}
+      <div className="mori-kb-list" aria-busy={searching}>
+        {docs.map((doc) => {
+          const Icon = doc.sourcePlatform === "feishu" ? Cloud : FileText;
+          const Visibility = icons[doc.visibilityScope];
+          const source = [t(sourceNames[doc.sourceType]), projectName(snapshot.projects, doc.projectPath)]
+            .filter(Boolean)
+            .join(" · ");
+          const snippet = doc.match && [doc.match.heading, doc.match.snippet].filter(Boolean).join(" · ");
+          return (
+            <button key={doc.id} type="button" className="mori-kb-doc" onClick={() => openDoc(doc)}>
+              <Icon size={18} strokeWidth={1.65} />
+              <span className="mori-kb-description">
+                <strong title={doc.title}>{doc.title}</strong>
+                <span title={source}>
+                  {source}
+                  {!personal && (
+                    <span className="mori-kb-compact"> · {t(visibilityNames[doc.visibilityScope])}</span>
+                  )}
+                </span>
+              </span>
+              {!personal && (
+                <span className="mori-kb-visibility">
+                  <Visibility size={13} />
+                  {t(visibilityNames[doc.visibilityScope])}
+                </span>
+              )}
+              <time dateTime={doc.updatedAt} title={new Date(doc.updatedAt).toLocaleString()}>
+                {documentDate(doc.updatedAt)}
+              </time>
+              <ChevronRight size={14} />
+              {snippet && <span className="mori-kb-snippet">{snippet}</span>}
+            </button>
+          );
+        })}
+      </div>
+      {next !== undefined && (
+        <SettingsButton
+          className="mori-kb-more"
+          disabled={searching}
+          onClick={() => void search(filters, next)}
+        >
+          {t("加载更多")}
+        </SettingsButton>
+      )}
+    </>
+  );
+}
 
-              {/* Local lossless Markdown content */}
-              <div style={{ display: "flex", flexDirection: "column", gap: 4, flex: 1, minHeight: 0 }}>
-                <div style={{ fontSize: 12, fontWeight: 600 }}>
-                  {moriOperatorUiText("文档内容")}
-                </div>
-                <pre
-                  style={{
-                    margin: 0,
-                    padding: 12,
-                    borderRadius: 8,
-                    border: "1px solid var(--border-subtle, rgba(128,128,128,0.2))",
-                    background: "rgba(128, 128, 128, 0.05)",
-                    fontSize: 12,
-                    lineHeight: 1.55,
-                    whiteSpace: "pre-wrap",
-                    wordBreak: "break-word",
-                    maxHeight: 420,
-                    overflow: "auto",
-                    fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",
-                  }}
-                >
-                  {detail.markdownContent}
-                </pre>
-              </div>
-            </>
+function RetrievalSettings({
+  index,
+  busy,
+  configure,
+  onOpenMemory,
+}: {
+  index: KnowledgeIndexStatus;
+  busy: boolean;
+  configure: (action: KnowledgeConfig["action"]) => void;
+  onOpenMemory: () => void;
+}) {
+  const [confirm, setConfirm] = useState(false);
+  return (
+    <>
+      <h2>{t("检索设置")}</h2>
+      <div className="mori-kb-section">
+        <div className="mori-kb-bar">
+          <strong>{t("本机全文检索")}</strong>
+          <span className="mori-kb-muted">
+            {t("已索引文档")} · {index.indexed} / {index.total}
+          </span>
+        </div>
+      </div>
+      <div className="mori-kb-section">
+        <div className="mori-kb-bar">
+          <strong>{t("语义检索")}</strong>
+          {index.enabled ? (
+            <SettingsButton disabled={busy} onClick={() => configure("disable")}>
+              {t("停用语义检索")}
+            </SettingsButton>
+          ) : index.endpoint && index.model ? (
+            !confirm && (
+              <SettingsButton disabled={busy} onClick={() => setConfirm(true)}>
+                {t("启用语义检索")}
+              </SettingsButton>
+            )
+          ) : (
+            <SettingsButton disabled={busy} onClick={onOpenMemory}>
+              {t("前往记忆设置")}
+              <ChevronRight size={12} />
+            </SettingsButton>
           )}
         </div>
+        {index.endpoint && index.model ? (
+          <>
+            <div className="mori-kb-muted">
+              {index.model} · {index.endpoint}
+            </div>
+            {index.enabled && (
+              <span className="mori-kb-muted">
+                {t("已索引段落")} · {index.chunks - index.pending} / {index.chunks}
+              </span>
+            )}
+          </>
+        ) : (
+          <div className="mori-kb-muted">{t("需先在记忆设置中配置 Embedding 服务。")}</div>
+        )}
+        {!index.enabled && confirm && (
+          <div className="mori-kb-confirm">
+            {t(
+              "启用后，查询内容和本助理已有及新增文档的标题、章节与正文将发送到上述服务。仅本机检索的文档除外。",
+            )}
+            <div className="mori-kb-actions">
+              <SettingsButton disabled={busy} variant="ghost" onClick={() => setConfirm(false)}>
+                {t("取消")}
+              </SettingsButton>
+              <SettingsButton disabled={busy} variant="primary" onClick={() => configure("enable")}>
+                {t("同意并建立索引")}
+              </SettingsButton>
+            </div>
+          </div>
+        )}
       </div>
-    </div>
+      {(index.error || index.failed.length > 0) && (
+        <div className="mori-kb-section">
+          <div className="mori-kb-error" role="alert">
+            {index.error}
+            {index.failed.length > 0 && (
+              <div>
+                {t("全文索引失败，请检查原文")} · {index.failed.join("、")}
+              </div>
+            )}
+          </div>
+          <div>
+            <SettingsButton disabled={busy} onClick={() => configure("retry")}>
+              <RefreshCw size={13} />
+              {t("重试")}
+            </SettingsButton>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+// Render untrusted local and Feishu text without loading images or navigating from the settings window.
+const previewMarkdown = new MarkdownIt({ html: false, linkify: false });
+previewMarkdown.renderer.rules.image = (tokens, i) =>
+  previewMarkdown.utils.escapeHtml(tokens[i]?.content ?? "");
+previewMarkdown.renderer.rules.link_open = () => "";
+previewMarkdown.renderer.rules.link_close = () => "";
+
+export function KnowledgeDocumentView({
+  doc,
+  detail,
+  assistantId,
+  personal,
+  preview,
+  busy,
+  run,
+  onSaved,
+  projects,
+}: {
+  doc: KnowledgeDocRecord;
+  detail: KnowledgeDocDetail | undefined;
+  assistantId: string | undefined;
+  personal: boolean;
+  preview: boolean;
+  busy: boolean;
+  run: (operation: () => Promise<void>) => void;
+  onSaved: (message: string, detail?: KnowledgeDocDetail) => Promise<void>;
+  projects: OperatorSnapshot["projects"];
+}) {
+  const [raw, setRaw] = useState(false);
+  const [confirm, setConfirm] = useState<"delete" | "replace" | "create">();
+  const feishu = doc.sourcePlatform === "feishu";
+  const body = detail?.markdownContent.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "").trimEnd() ?? "";
+  const html = useMemo(() => {
+    const firstLine = body.split("\n", 1)[0] ?? "";
+    const duplicateTitle = firstLine.trimEnd() === `# ${doc.title}`;
+    return previewMarkdown.render(duplicateTitle ? body.slice(firstLine.length) : body);
+  }, [body, doc.title]);
+  const meta = [
+    t(sourceNames[doc.sourceType]),
+    projectName(projects, doc.projectPath),
+    !personal && t(visibilityNames[doc.visibilityScope]),
+    doc.localOnly && t("仅本机检索"),
+    documentDate(doc.updatedAt),
+  ].filter(Boolean);
+  async function refresh() {
+    const result = await desktopApi().moriOperatorRefreshKnowledgeDoc(doc.id, undefined, assistantId);
+    await onSaved(t("已从飞书刷新"), result.doc);
+  }
+  async function perform() {
+    if (!confirm) return;
+    if (confirm === "delete") {
+      const result = await desktopApi().moriOperatorDeleteKnowledgeDoc(doc.id, assistantId);
+      if (!result.deleted) throw new Error(t("删除失败，文档不存在"));
+      return onSaved(t("已从本机删除文档"));
+    }
+    const result = await desktopApi().moriOperatorWriteKnowledgeFeishu(
+      {
+        mode: confirm,
+        title: doc.title,
+        ...(confirm === "create"
+          ? {
+              markdownContent: body,
+              purpose: doc.purpose,
+              visibilityScope: doc.visibilityScope,
+              projectPath: doc.projectPath ?? null,
+            }
+          : {
+              docId: doc.id,
+              ...(doc.remoteRevision !== undefined ? { expectedRevisionId: doc.remoteRevision } : {}),
+            }),
+      },
+      assistantId,
+    );
+    setConfirm(undefined);
+    await onSaved([t("已写入飞书"), ...result.warnings].join(" · "), result.doc);
+  }
+  return (
+    <>
+      <div className="mori-kb-heading">
+        <h2>{doc.title}</h2>
+        <div className="mori-kb-muted">{meta.join(" · ")}</div>
+        {doc.purpose && <span className="mori-kb-muted">{doc.purpose}</span>}
+      </div>
+      {!preview && (
+        <details
+          className="mori-kb-manage"
+          onToggle={(e) => {
+            if (!e.currentTarget.open) setConfirm(undefined);
+          }}
+        >
+          <summary>{t("文档管理")}</summary>
+          <div className="mori-kb-section">
+            {feishu && (
+              <div className="mori-kb-muted">
+                {doc.sourceUrl} · {new Date(doc.syncedAt).toLocaleString()}
+              </div>
+            )}
+            <div className="mori-kb-muted">{doc.localMarkdownPath}</div>
+            <div className="mori-kb-actions">
+              {feishu && (
+                <SettingsButton disabled={busy} onClick={() => run(refresh)}>
+                  <RefreshCw size={13} />
+                  {t("从飞书刷新")}
+                </SettingsButton>
+              )}
+              {detail && feishu && doc.writePolicy !== "read_only" && (
+                <SettingsButton disabled={busy} onClick={() => setConfirm("replace")}>
+                  {t("写回飞书")}
+                </SettingsButton>
+              )}
+              {detail && !personal && (
+                <SettingsButton disabled={busy} onClick={() => setConfirm("create")}>
+                  {t("发布为新飞书文档")}
+                </SettingsButton>
+              )}
+              <SettingsButton disabled={busy} variant="danger" onClick={() => setConfirm("delete")}>
+                <Trash2 size={13} />
+                {t("删除文档")}
+              </SettingsButton>
+            </div>
+            {confirm && (
+              <div className="mori-kb-confirm">
+                {confirm === "delete"
+                  ? t("将删除本机副本和索引，无法撤销。")
+                  : confirm === "replace"
+                    ? t("将用本机内容覆盖飞书原文档。")
+                    : t("将把本机正文发布为新的飞书文档。")}
+                <div className="mori-kb-actions">
+                  <SettingsButton disabled={busy} variant="ghost" onClick={() => setConfirm(undefined)}>
+                    {t("取消")}
+                  </SettingsButton>
+                  <SettingsButton
+                    disabled={busy}
+                    variant={confirm === "create" ? "primary" : "danger"}
+                    onClick={() => run(perform)}
+                  >
+                    {confirm === "delete"
+                      ? t("确认删除")
+                      : confirm === "replace"
+                        ? t("确认覆盖")
+                        : t("确认发布")}
+                  </SettingsButton>
+                </div>
+              </div>
+            )}
+          </div>
+        </details>
+      )}
+      {doc.unsupportedBlockCount > 0 && (
+        <div className="mori-kb-muted">
+          {t("未能转换的排版块")} · {doc.unsupportedBlockCount}
+        </div>
+      )}
+      {detail && (
+        <div className="mori-kb-content">
+          {raw ? (
+            <pre>{body}</pre>
+          ) : (
+            // biome-ignore lint/security/noDangerouslySetInnerHtml: markdown-it escapes HTML and only emits passive markup here.
+            <article dangerouslySetInnerHTML={{ __html: html }} />
+          )}
+          <SettingsButton variant="ghost" onClick={() => setRaw(!raw)}>
+            <CodeXml size={14} />
+            {raw ? t("预览正文") : t("Markdown 原文")}
+          </SettingsButton>
+        </div>
+      )}
+    </>
   );
 }
