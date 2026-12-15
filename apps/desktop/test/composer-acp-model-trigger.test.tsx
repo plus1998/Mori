@@ -44,7 +44,7 @@ test("ACP composer trigger shows default label when no model is selected", () =>
   );
 
   expect(markup).toContain("跟随当前默认模型");
-  expect(markup).toContain("自动分配");
+  expect(markup).toContain("账号不可用");
 });
 
 test("ACP composer trigger aria-label includes the selected Cursor account", () => {

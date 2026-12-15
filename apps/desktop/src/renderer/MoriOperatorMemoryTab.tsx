@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import { moriOperatorUiText } from "./mori-ui-copy";
 import {
   Brain,
@@ -70,6 +71,7 @@ export function MoriOperatorMemoryTab({
   snapshot: OperatorSnapshot;
   onReload: () => Promise<void>;
 }) {
+  const { t } = useTranslation();
   const isPersonal = assistantKind === "personal" || assistantId === "personal";
 
   const [typeFilter, setTypeFilter] = useState<MemoryType | "all">("all");
@@ -510,7 +512,7 @@ export function MoriOperatorMemoryTab({
 
           <div className="mori-mem-editor-fields">
             <div className="mori-mem-field">
-              <span className="mori-mem-field-label">记忆类型</span>
+              <span className="mori-mem-field-label">{t("moriUi.assistant.memoryType")}</span>
               <SettingsSelect value={memoryType} onChange={(e) => setMemoryType(e.target.value as MemoryType)}>
                 {MEMORY_TYPES.map((l) => (
                   <option key={l} value={l}>{typeLabels[l]}</option>
@@ -584,7 +586,7 @@ export function MoriOperatorMemoryTab({
                 </div>
               </div>
               <div className="mori-mem-pin-toggle">
-                <span>在列表中置顶</span>
+                <span>{t("moriUi.assistant.pin")}</span>
                 <Switch checked={pinned} onCheckedChange={setPinned} />
               </div>
             </div>
@@ -861,6 +863,7 @@ function Mem0Panel({ assistantId, snapshot, onReload }: {
   snapshot: OperatorSnapshot;
   onReload(): Promise<void>;
 }) {
+  const { t } = useTranslation();
   const { mem0 } = snapshot;
   const [editing, setEditing] = useState(false);
   const [baseURL, setBaseURL] = useState(mem0.baseURL);
@@ -902,20 +905,20 @@ function Mem0Panel({ assistantId, snapshot, onReload }: {
       </div>
       {editing && <>
         <span className="mori-mem-desc">
-          记忆和消息会发送至下方服务，向量仅保存在本机。
+          {t("moriUi.assistant.privacy")}
           {mem0.model && (baseURL.trim() !== mem0.baseURL || model.trim() !== mem0.model) && "保存后将重建索引。"}
         </span>
         <div className="mori-mem-editor-fields">
           <label className="mori-mem-field">
-            <span className="mori-mem-field-label" title="支持 OpenAI 兼容接口和阿里云百炼">Base URL</span>
+            <span className="mori-mem-field-label" title={t("moriUi.assistant.endpoints")}>Base URL</span>
             <SettingsInput value={baseURL} placeholder="http://localhost:11434/v1" onChange={e => setBaseURL(e.target.value)} />
           </label>
           <label className="mori-mem-field">
-            <span className="mori-mem-field-label">Embedding 模型</span>
-            <SettingsInput value={model} placeholder="例如 bge-m3" onChange={e => setModel(e.target.value)} />
+            <span className="mori-mem-field-label">{t("moriUi.assistant.embedding")}</span>
+            <SettingsInput value={model} placeholder={t("moriUi.assistant.example")} onChange={e => setModel(e.target.value)} />
           </label>
           <label className="mori-mem-field">
-            <span className="mori-mem-field-label">API Key（可选）</span>
+            <span className="mori-mem-field-label">{t("moriUi.assistant.apiKey")}</span>
             <SettingsInput type="password" autoComplete="new-password" disabled={clearKey} value={apiKey}
               placeholder={mem0.hasApiKey && baseURL === mem0.baseURL ? "留空保留现有密钥" : "无鉴权时留空"}
               onChange={e => setApiKey(e.target.value)} />
@@ -923,9 +926,9 @@ function Mem0Panel({ assistantId, snapshot, onReload }: {
         </div>
         <div className="mori-mem-editor-foot">
           {mem0.hasApiKey && <label className="mori-mem-field-label">
-            <input type="checkbox" checked={clearKey} onChange={e => setClearKey(e.target.checked)} />清除已存密钥
+            <input type="checkbox" checked={clearKey} onChange={e => setClearKey(e.target.checked)} />{t("moriUi.assistant.clearKey")}
           </label>}
-          {mem0.model && <SettingsButton type="button" variant="ghost" disabled={saving} onClick={() => void save(true)}>停用并清除向量</SettingsButton>}
+          {mem0.model && <SettingsButton type="button" variant="ghost" disabled={saving} onClick={() => void save(true)}>{t("moriUi.assistant.disable")}</SettingsButton>}
           <SettingsButton type="button" variant="primary" disabled={saving || !model.trim() || !baseURL.trim()} onClick={() => void save()}>
             {saving ? "正在验证并建立索引…" : "验证并保存"}
           </SettingsButton>

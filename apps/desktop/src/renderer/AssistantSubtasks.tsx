@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import {
   AlertCircle,
   ArrowUpRight,
@@ -97,6 +98,7 @@ function Task({
   targetRunId,
   hidden,
 }: Omit<Props, "tasks"> & { task: SubtaskView; hidden: boolean }) {
+  const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
   const [dismissedQuestion, setDismissedQuestion] = useState<string>();
   const shown = expanded || (task.status === "question" && task.questionId !== dismissedQuestion);
@@ -167,14 +169,14 @@ function Task({
         {canDirect(task) && !active && (
           <SettingsButton
             aria-label={"向" + task.title + "追加要求"}
-            title="在主输入框中持续追加"
+            title={t("moriUi.assistant.appendHint")}
             onClick={() => onTarget(task)}
           >
-            追加
+            {t("moriUi.assistant.append")}
             <ArrowUpRight size={13} />
           </SettingsButton>
         )}
-        {active && <span className="ma-meta">当前目标</span>}
+        {active && <span className="ma-meta">{t("moriUi.assistant.goal")}</span>}
       </div>
       <div id={detailsId} hidden={!shown} className="ma-task-body">
         {shown && (
@@ -183,10 +185,10 @@ function Task({
               <span>{[task.profile, task.agent, task.model].filter(Boolean).join(" · ")}</span>
               <code>{task.taskId}</code>
               {task.startedAt && task.createdAt ? (
-                <span>等待 {duration(task.startedAt - task.createdAt)}</span>
+                <span>{t("moriUi.assistant.waiting")} {duration(task.startedAt - task.createdAt)}</span>
               ) : null}
               {task.finishedAt && task.startedAt ? (
-                <span>用时 {duration(task.finishedAt - task.startedAt)}</span>
+                <span>{t("moriUi.assistant.elapsed")} {duration(task.finishedAt - task.startedAt)}</span>
               ) : null}
             </div>
             {task.progress && task.progress !== label && !task.question && (
@@ -198,10 +200,10 @@ function Task({
                 <pre className="ma-approval">{task.approvalDetail}</pre>
                 <div className="ma-actions">
                   <SettingsButton disabled={busy} onClick={() => void action("reject")}>
-                    拒绝
+                    {t("moriUi.assistant.deny")}
                   </SettingsButton>
                   <SettingsButton variant="primary" disabled={busy} onClick={() => void action("approve")}>
-                    仅允许这次操作
+                    {t("moriUi.assistant.allowOnce")}
                   </SettingsButton>
                 </div>
               </>
@@ -219,14 +221,14 @@ function Task({
                 {task.reviewText}
               </div>
             )}
-            {task.report === "failed" && <div role="alert">未能汇报。{task.reportError}</div>}
+            {task.report === "failed" && <div role="alert">{t("moriUi.assistant.reportFailed")}{task.reportError}</div>}
             {task.report === "unknown" && (
-              <div role="alert">请核对原会话是否收到汇报，系统未自动重发。{task.reportError}</div>
+              <div role="alert">{t("moriUi.assistant.verifyReport")}{task.reportError}</div>
             )}
             {task.review === "failed" && (
               <div className="ma-actions">
                 <SettingsButton disabled={busy} onClick={() => void action("review")}>
-                  重新验收
+                  {t("moriUi.assistant.reviewAgain")}
                 </SettingsButton>
               </div>
             )}
@@ -238,14 +240,14 @@ function Task({
             ))}
             {task.result && (
               <details>
-                <summary>查看分身原文</summary>
+                <summary>{t("moriUi.assistant.original")}</summary>
                 <div className="ma-text">{task.result}</div>
               </details>
             )}
             {task.inputs.length > 0 && (
               <details>
                 <summary>
-                  补充记录 · {task.inputs.length} 条 · {latestDelivery(task)}
+                  {t("moriUi.assistant.updates")} {task.inputs.length} {t("moriUi.assistant.entries")} {latestDelivery(task)}
                 </summary>
                 {task.inputs.map((input) => (
                   <div key={input.id} className="ma-text">
@@ -255,13 +257,13 @@ function Task({
               </details>
             )}
             {task.status === "running" && !canDirect(task) && (
-              <div className="ma-hint">该 Agent 运行中无法插话，结束后可以新建关联任务。</div>
+              <div className="ma-hint">{t("moriUi.assistant.noInterrupt")}</div>
             )}
             {(canContinue || canDirect(task) || answer) && !approval && (
               <>
                 {task.canRecover && (
                   <div className="ma-hint">
-                    恢复会沿用原会话。请先核对已执行的操作，只填写接下来要做的事。
+                    {t("moriUi.assistant.resumeHint")}
                   </div>
                 )}
                 <SettingsTextarea
@@ -281,10 +283,10 @@ function Task({
                 (confirm ? (
                   <>
                     <SettingsButton variant="ghost" disabled={busy} onClick={() => setConfirm(false)}>
-                      暂不停止
+                      {t("moriUi.assistant.keepRunning")}
                     </SettingsButton>
                     <SettingsButton variant="danger" disabled={busy} onClick={() => void action("cancel")}>
-                      确认停止
+                      {t("moriUi.assistant.confirmStop")}
                     </SettingsButton>
                   </>
                 ) : (
@@ -294,7 +296,7 @@ function Task({
                     disabled={busy}
                     onClick={() => setConfirm(true)}
                   >
-                    停止任务
+                    {t("moriUi.assistant.stop")}
                   </SettingsButton>
                 ))}
               {canContinue && (
@@ -303,7 +305,7 @@ function Task({
                   disabled={busy || !draft.trim()}
                   onClick={() => void action("resume")}
                 >
-                  新建关联任务
+                  {t("moriUi.assistant.linkedTask")}
                 </SettingsButton>
               )}
               {canContinue && task.canRecover && (
@@ -312,7 +314,7 @@ function Task({
                   disabled={busy || !draft.trim()}
                   onClick={() => void action("recover")}
                 >
-                  恢复原会话
+                  {t("moriUi.assistant.resume")}
                 </SettingsButton>
               )}
               {(canDirect(task) || answer) && (
@@ -334,6 +336,7 @@ function Task({
 }
 
 export function AssistantSubtasks({ tasks, onTarget, ...rest }: Props) {
+  const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const [history, setHistory] = useState(false);
   const [historyLimit, setHistoryLimit] = useState(10);
@@ -356,7 +359,7 @@ export function AssistantSubtasks({ tasks, onTarget, ...rest }: Props) {
     .join(" · ");
   const showPast = history || !current;
   return (
-    <section className="ma-panel" aria-label="后台分身">
+    <section className="ma-panel" aria-label={t("moriUi.assistant.background")}>
       <div className="ma-overview">
         <button
           className="ma-panel-toggle"
@@ -369,11 +372,11 @@ export function AssistantSubtasks({ tasks, onTarget, ...rest }: Props) {
           }}
         >
           <Users size={15} />
-          <strong>后台分身</strong>
+          <strong>{t("moriUi.assistant.background")}</strong>
           <span aria-live="polite">
             {attention.length > 0 && <span className="ma-urgent">{attentionLabel}</span>}
-            {active.length > 0 && <span>{active.length} 进行中</span>}
-            {!current && <span>{past.length} 条记录</span>}
+            {active.length > 0 && <span>{active.length} {t("moriUi.assistant.running")}</span>}
+            {!current && <span>{past.length} {t("moriUi.assistant.records")}</span>}
           </span>
           {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
         </button>
@@ -398,7 +401,7 @@ export function AssistantSubtasks({ tasks, onTarget, ...rest }: Props) {
         ))}
         {showPast && past.length > historyLimit && (
           <SettingsButton variant="ghost" onClick={() => setHistoryLimit((n) => n + 10)}>
-            查看更多记录
+            {t("moriUi.assistant.more")}
           </SettingsButton>
         )}
       </div>

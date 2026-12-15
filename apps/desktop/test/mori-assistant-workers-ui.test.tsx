@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { renderToStaticMarkup } from "react-dom/server";
+import { renderLocalized } from "./i18n-test";
 import {
   AssistantAgentSettings,
   defaultWorkerDraft,
@@ -23,7 +23,7 @@ function task(id: string, properties: Partial<SubtaskView> = {}): SubtaskView {
   };
 }
 function panel(tasks: SubtaskView[]) {
-  return renderToStaticMarkup(
+  return renderLocalized(
     <AssistantSubtasks
       tasks={tasks}
       targetRunId={undefined}
@@ -31,6 +31,7 @@ function panel(tasks: SubtaskView[]) {
       control={async () => {}}
       enabled
     />,
+    "zh-CN",
   );
 }
 
@@ -85,7 +86,7 @@ function Settings() {
   );
 }
 test("初次配置直接展示本体、自动派发和并发选项，独立配置编辑器默认收起", () => {
-  const html = renderToStaticMarkup(<Settings />);
+  const html = renderLocalized(<Settings />, "zh-CN");
   expect(html).toContain("本体 Agent");
   expect(html).toContain("允许自动派发后台分身");
   expect(html).toContain("3 个分身");
@@ -113,7 +114,7 @@ function WorkerSettings({ agent }: { agent?: "codex" | "antigravity" }) {
 }
 
 test("同为 Antigravity 的分身可以独立选账号和模型", () => {
-  const html = renderToStaticMarkup(<WorkerSettings agent="antigravity" />);
+  const html = renderLocalized(<WorkerSettings agent="antigravity" />, "zh-CN");
   expect(html).toContain("Antigravity 账号");
   expect(html).toContain("分身账号");
   expect(html).toContain("分身模型");
@@ -124,11 +125,11 @@ test("同为 Antigravity 的分身可以独立选账号和模型", () => {
 });
 
 test("单独配置 Codex 不展开本体共享模型设置，旧版共用配置仍可展示", () => {
-  const html = renderToStaticMarkup(<WorkerSettings agent="codex" />);
+  const html = renderLocalized(<WorkerSettings agent="codex" />, "zh-CN");
   expect(html).toContain("Antigravity 账号");
   expect(html).toContain("分身模型 ID");
   expect(html).not.toContain("共享模型设置");
-  const legacy = renderToStaticMarkup(<WorkerSettings />);
+  const legacy = renderLocalized(<WorkerSettings />, "zh-CN");
   expect(legacy).toContain("共用设置");
   expect(legacy).toContain("共享模型设置");
 });

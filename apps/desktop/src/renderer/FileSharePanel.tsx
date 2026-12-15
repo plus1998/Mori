@@ -33,6 +33,7 @@ import {
 import { formatIpcInvokeError } from "./AppMessage";
 import { copyTextToClipboard } from "./clipboard";
 import { Switch } from "./components/Switch";
+import { CustomSelect } from "./components/CustomSelect";
 import { MaterialFileIcon } from "./MaterialFileIcon";
 import "./file-share.css";
 
@@ -411,13 +412,13 @@ function Panel({ target, close }: { target: Target; close: () => void }) {
                     <Network size={15} />
                     {tr("网络接口", "Interface")}
                   </span>
-                  <select value={selected} onChange={(e) => setHost(e.target.value)}>
+                  <CustomSelect placement="auto" menuAlign="end" value={selected} onChange={(e) => setHost(e.target.value)}>
                     {addresses.map((a) => (
                       <option key={a.host} value={a.host}>
                         {a.label}
                       </option>
                     ))}
-                  </select>
+                  </CustomSelect>
                 </label>
               ) : (
                 <div className="share-missing" role="status">
@@ -433,7 +434,7 @@ function Panel({ target, close }: { target: Target; close: () => void }) {
                 <Clock3 size={15} />
                 {tr("有效期", "Expires in")}
               </span>
-              <select value={seconds} onChange={(e) => setSeconds(Number(e.target.value))}>
+              <CustomSelect placement="auto" menuAlign="end" value={seconds} onChange={(e) => setSeconds(Number(e.target.value))}>
                 {[600, 3600, 86400, 604800].map((n, i) => (
                   <option key={n} value={n}>
                     {
@@ -443,7 +444,7 @@ function Panel({ target, close }: { target: Target; close: () => void }) {
                     }
                   </option>
                 ))}
-              </select>
+              </CustomSelect>
             </label>
             <div className="share-setting">
               <span>

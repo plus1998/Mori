@@ -2181,7 +2181,11 @@ export class MoriAssistantService {
       }
       this.status = "idle";
     } catch (error) {
-      runError = error instanceof Error ? error : new Error(String(error));
+      // Interrupting a pending RPC can close the transport before it acknowledges cancellation.
+      const reason = this.runAbort?.signal.reason;
+      runError = this.stopped && reason instanceof Error
+        ? new Error(reason.message, { cause: error })
+        : error instanceof Error ? error : new Error(String(error));
       const detail = runError.message;
       for (const entry of this.activeSteeredMessages.values()) {
         if (!entry.consumed) {
@@ -2199,7 +2203,7 @@ export class MoriAssistantService {
         message: detail,
       });
       await this.releaseRuntime();
-      throw error;
+      throw runError;
     } finally {
       for (const message of this.liveMessages.values()) {
         if (message.status !== "streaming") continue;

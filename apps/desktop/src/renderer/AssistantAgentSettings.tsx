@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import { Bot, Pencil, Plus, Trash2, Users } from "lucide-react";
 import { useEffect, useState } from "react";
 import { assistantAgents, type WorkerProfile } from "../shared/assistant-subtask";
@@ -138,6 +139,7 @@ export function AssistantAgentSettings({
   patch: <K extends keyof MoriAssistantSettings>(key: K, value: MoriAssistantSettings[K]) => void;
   options: ReturnType<typeof useAssistantAgentSettings>;
 }) {
+  const { t } = useTranslation();
   const {
     needsAgy,
     agyAccounts,
@@ -156,12 +158,12 @@ export function AssistantAgentSettings({
     profile?.agent ?? (settings.subtaskAgent === "inherit" ? settings.agent : settings.subtaskAgent);
   return (
     <div className="ma-config">
-      <section className="ma-config-section" aria-label="助理本体">
+      <section className="ma-config-section" aria-label={t("moriUi.assistant.mainLabel")}>
         <div className="ma-config-heading">
           <Bot size={17} aria-hidden />
-          <h3>本体</h3>
+          <h3>{t("moriUi.assistant.main")}</h3>
           <SettingsSelect
-            aria-label="本体 Agent"
+            aria-label={t("moriUi.assistant.mainAgent")}
             value={settings.agent}
             onChange={(event) => patch("agent", event.target.value as MoriAssistantSettings["agent"])}
           >
@@ -170,11 +172,11 @@ export function AssistantAgentSettings({
         </div>
         {(needsAgy || needsCursor) && (
           <div className="ma-fields">
-            <div className="ma-hint">ACP 接入仍在验证。请登录对应账号后选择模型。</div>
+            <div className="ma-hint">{t("moriUi.assistant.acpHint")}</div>
             {needsCursor && (
               <>
                 <label>
-                  Cursor 账号
+                  {t("moriUi.assistant.grokAccount")}
                   <SettingsSelect
                     value={
                       cursorAccounts.find(
@@ -188,7 +190,7 @@ export function AssistantAgentSettings({
                       patch("cursorModel", "");
                     }}
                   >
-                    <option value="">选择可用账号</option>
+                    <option value="">{t("moriUi.assistant.availableAccount")}</option>
                     {cursorAccounts.map((a) => (
                       <option key={a.id} value={a.id}>
                         {a.name}
@@ -197,12 +199,12 @@ export function AssistantAgentSettings({
                   </SettingsSelect>
                 </label>
                 <label>
-                  Cursor 模型
+                  {t("moriUi.assistant.grokModel")}
                   <SettingsSelect
                     value={settings.cursorModel}
                     onChange={(event) => patch("cursorModel", event.target.value)}
                   >
-                    <option value="">选择模型</option>
+                    <option value="">{t("moriUi.assistant.selectModel")}</option>
                     {cursorModels.map((m) => (
                       <option key={m.id} value={m.id}>
                         {m.displayName}
@@ -216,7 +218,7 @@ export function AssistantAgentSettings({
             {needsAgy && (
               <>
                 <label>
-                  Antigravity 账号
+                  {t("moriUi.assistant.agyAccount")}
                   <SettingsSelect
                     value={
                       agyAccounts.find(
@@ -230,7 +232,7 @@ export function AssistantAgentSettings({
                       patch("agyModel", "");
                     }}
                   >
-                    <option value="">选择已登录账号</option>
+                    <option value="">{t("moriUi.assistant.signedInAccount")}</option>
                     {agyAccounts.map((a) => (
                       <option key={a.id} value={a.id}>
                         {a.name}
@@ -239,12 +241,12 @@ export function AssistantAgentSettings({
                   </SettingsSelect>
                 </label>
                 <label>
-                  Antigravity 模型
+                  {t("moriUi.assistant.agyModel")}
                   <SettingsSelect
                     value={settings.agyModel}
                     onChange={(event) => patch("agyModel", event.target.value)}
                   >
-                    <option value="">选择模型</option>
+                    <option value="">{t("moriUi.assistant.selectModel")}</option>
                     {agyModels.map((m) => (
                       <option key={m.id} value={m.id}>
                         {m.displayName}
@@ -265,12 +267,12 @@ export function AssistantAgentSettings({
           </div>
         )}
       </section>
-      <section className="ma-config-section" aria-label="后台分身">
+      <section className="ma-config-section" aria-label={t("moriUi.assistant.background")}>
         <div className="ma-config-heading">
           <Users size={17} aria-hidden />
-          <h3>后台分身</h3>
+          <h3>{t("moriUi.assistant.background")}</h3>
           <Switch
-            aria-label="允许自动派发后台分身"
+            aria-label={t("moriUi.assistant.autoAssign")}
             checked={settings.subtasksEnabled}
             onCheckedChange={(value) => patch("subtasksEnabled", value)}
           />
@@ -282,9 +284,9 @@ export function AssistantAgentSettings({
         </div>
         <div className="ma-fields">
           <label>
-            默认分身
+            {t("moriUi.assistant.defaultAgent")}
             <SettingsSelect
-              aria-label="默认分身"
+              aria-label={t("moriUi.assistant.defaultAgent")}
               disabled={!!editor && !pending}
               value={
                 pending
@@ -308,32 +310,32 @@ export function AssistantAgentSettings({
                 );
               }}
             >
-              <option value="inherit">跟随本体 · {agentNames[settings.agent]}</option>
+              <option value="inherit">{t("moriUi.assistant.inherit")} {agentNames[settings.agent]}</option>
               {settings.subtaskProfiles.map((item) => (
                 <option key={item.name} value={"profile:" + item.name}>
                   {item.name} · {agentNames[item.agent]} · {item.model}
                 </option>
               ))}
               {settings.subtaskAgent !== "inherit" && (
-                <option value={settings.subtaskAgent}>{agentNames[settings.subtaskAgent]} · 共用设置</option>
+                <option value={settings.subtaskAgent}>{agentNames[settings.subtaskAgent]} {t("moriUi.assistant.shared")}</option>
               )}
               {assistantAgents.map((agent) => (
                 <option key={agent} value={"new:" + agent}>
-                  {agentNames[agent]} · 单独配置
+                  {agentNames[agent]} {t("moriUi.assistant.separate")}
                 </option>
               ))}
             </SettingsSelect>
           </label>
           <label>
-            并发上限
+            {t("moriUi.assistant.concurrency")}
             <SettingsSelect
-              aria-label="并发上限"
+              aria-label={t("moriUi.assistant.concurrency")}
               value={settings.subtaskLimit}
               onChange={(event) => patch("subtaskLimit", Number(event.target.value))}
             >
               {[1, 2, 3, 4, 5, 6, 7, 8].map((n) => (
                 <option key={n} value={n}>
-                  {n} 个分身
+                  {n} {t("moriUi.assistant.agents")}
                 </option>
               ))}
             </SettingsSelect>
@@ -401,6 +403,7 @@ function WorkerProfiles({
   onDefault: (name: string) => void;
   onChange: (profiles: WorkerProfile[]) => void;
 }) {
+  const { t } = useTranslation();
   const open = !!editor;
   const isDefault = editor?.mode === "default";
   const editing = editor?.mode === "edit" ? editor.draft.name : undefined;
@@ -456,19 +459,19 @@ function WorkerProfiles({
           </strong>
           <div className="ma-fields">
             <label className={isDefault ? "ma-wide" : undefined}>
-              配置名称
+              {t("moriUi.assistant.profileName")}
               <SettingsInput
                 aria-invalid={Boolean(nameError)}
                 value={draft.name}
                 disabled={!!editing}
                 maxLength={48}
-                placeholder="例如 资料调研"
+                placeholder={t("moriUi.assistant.profileExample")}
                 onChange={(e) => set({ ...draft, name: e.target.value })}
               />
             </label>
             {!isDefault && (
               <label>
-                执行 Agent
+                {t("moriUi.assistant.executionAgent")}
                 <SettingsSelect
                   value={draft.agent}
                   onChange={(e) => {
@@ -486,7 +489,7 @@ function WorkerProfiles({
             )}
             {draft.agent === "codex" && (
               <label className="ma-wide">
-                模型来源
+                {t("moriUi.assistant.source")}
                 <SettingsSelect
                   value={draft.modelSource}
                   onChange={(e) =>
@@ -497,19 +500,19 @@ function WorkerProfiles({
                     })
                   }
                 >
-                  <option value="chatgpt">ChatGPT 账号</option>
-                  <option value="custom">自定义供应商</option>
+                  <option value="chatgpt">{t("moriUi.assistant.chatgpt")}</option>
+                  <option value="custom">{t("moriUi.assistant.custom")}</option>
                 </SettingsSelect>
               </label>
             )}
             {draft.modelSource === "custom" ? (
               <label>
-                供应商
+                {t("moriUi.assistant.provider")}
                 <SettingsSelect
                   value={draft.providerId ?? ""}
                   onChange={(e) => set({ ...draft, providerId: e.target.value, model: "" })}
                 >
-                  <option value="">选择供应商</option>
+                  <option value="">{t("moriUi.assistant.selectProvider")}</option>
                   {snapshot.customProviders.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.name}
@@ -519,7 +522,7 @@ function WorkerProfiles({
               </label>
             ) : (
               <label>
-                分身账号
+                {t("moriUi.assistant.agentAccount")}
                 <SettingsSelect
                   value={
                     agy
@@ -542,7 +545,7 @@ function WorkerProfiles({
                     set({ ...draft, accountId: id, model: "", ...(generation ? { generation } : {}) });
                   }}
                 >
-                  <option value="">选择账号</option>
+                  <option value="">{t("moriUi.assistant.selectAccount")}</option>
                   {accounts.map((a) => (
                     <option key={a.id} value={a.id}>
                       {a.name}
@@ -553,23 +556,23 @@ function WorkerProfiles({
             )}
             {draft.modelSource === "chatgpt" ? (
               <label>
-                分身模型 ID
+                {t("moriUi.assistant.modelId")}
                 <SettingsInput
                   maxLength={160}
                   value={draft.model}
-                  placeholder="填写该账号可用的模型 ID"
+                  placeholder={t("moriUi.assistant.modelHint")}
                   onChange={(e) => set({ ...draft, model: e.target.value })}
                 />
               </label>
             ) : (
               <label>
-                分身模型
+                {t("moriUi.assistant.agentModel")}
                 <SettingsSelect
                   disabled={!models.length}
                   value={draft.model}
                   onChange={(e) => set({ ...draft, model: e.target.value })}
                 >
-                  <option value="">选择模型</option>
+                  <option value="">{t("moriUi.assistant.selectModel")}</option>
                   {models.map((m) => (
                     <option key={m.id} value={m.id}>
                       {m.label}
@@ -579,20 +582,20 @@ function WorkerProfiles({
               </label>
             )}
           </div>
-          <div className="ma-hint">{steeringHint[draft.agent]} 添加或更新配置后，请保存助理设置。</div>
+          <div className="ma-hint">{steeringHint[draft.agent]} {t("moriUi.assistant.saveHint")}</div>
           {nameError && <div role="alert">{nameError}</div>}
           {draft.modelSource === "custom" && snapshot.customProviders.length === 0 && (
-            <div className="ma-hint">请先在模型设置中添加自定义供应商。</div>
+            <div className="ma-hint">{t("moriUi.assistant.providerHint")}</div>
           )}
           {draft.modelSource === "chatgpt" && accounts.length === 0 && (
-            <div className="ma-hint">请先在账号设置中登录 ChatGPT。</div>
+            <div className="ma-hint">{t("moriUi.assistant.loginHint")}</div>
           )}
           {((agy && acp.agyError) || (cursor && acp.cursorError)) && (
             <p role="alert">{agy ? acp.agyError : acp.cursorError}</p>
           )}
           <div className="ma-actions">
             <SettingsButton variant="ghost" onClick={closeEditor}>
-              取消
+              {t("moriUi.assistant.cancel")}
             </SettingsButton>
             <SettingsButton
               variant="primary"
@@ -615,7 +618,7 @@ function WorkerProfiles({
       )}
       {(!open || settings.subtaskProfiles.length > 0) && (
         <div className="ma-line">
-          <strong>独立配置</strong>
+          <strong>{t("moriUi.assistant.profiles")}</strong>
           {!open && (
             <SettingsButton
               onClick={() => {
@@ -624,13 +627,13 @@ function WorkerProfiles({
               }}
             >
               <Plus size={14} aria-hidden />
-              新增配置
+              {t("moriUi.assistant.addProfile")}
             </SettingsButton>
           )}
         </div>
       )}
       {!open && !settings.subtaskProfiles.length && (
-        <div className="ma-hint">为特定任务单独选择 Agent、账号和模型。</div>
+        <div className="ma-hint">{t("moriUi.assistant.profileHint")}</div>
       )}
       {settings.subtaskProfiles.map((item) => {
         const current = settings.defaultSubtaskProfile === item.name;
@@ -640,7 +643,7 @@ function WorkerProfiles({
             <div className="ma-identity">
               <strong>
                 {item.name}
-                {current && <small>默认</small>}
+                {current && <small>{t("moriUi.assistant.default")}</small>}
               </strong>
               <span>
                 {[
@@ -659,7 +662,7 @@ function WorkerProfiles({
             {confirm ? (
               <div className="ma-actions">
                 <SettingsButton variant="ghost" onClick={() => setRemoving(undefined)}>
-                  取消
+                  {t("moriUi.assistant.cancel")}
                 </SettingsButton>
                 <SettingsButton
                   variant="danger"
@@ -668,20 +671,20 @@ function WorkerProfiles({
                     setRemoving(undefined);
                   }}
                 >
-                  确认移除
+                  {t("moriUi.assistant.remove")}
                 </SettingsButton>
               </div>
             ) : (
               <div className="ma-actions">
                 {!current && (
                   <SettingsButton disabled={open} onClick={() => onDefault(item.name)}>
-                    设为默认
+                    {t("moriUi.assistant.makeDefault")}
                   </SettingsButton>
                 )}
                 <SettingsButton
                   variant="ghost"
                   aria-label={"编辑 " + item.name}
-                  title="编辑"
+                  title={t("moriUi.assistant.edit")}
                   disabled={open}
                   onClick={() => {
                     setEditor({ mode: "edit", draft: item });

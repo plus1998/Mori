@@ -48,7 +48,7 @@ dialog.file-share {
   background: var(--bg-overlay);
   backdrop-filter: blur(4px);
 }
-.file-share :where(button:not(.mori-switch), select, input) {
+.file-share :where(button:not(.mori-switch), input) {
   padding: 0;
   margin: 0;
   background: transparent;
@@ -72,7 +72,7 @@ dialog.file-share {
   opacity: 0.5;
   cursor: default;
 }
-.file-share :is(button, select):focus-visible {
+.file-share button:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
@@ -365,7 +365,7 @@ dialog.file-share {
 .share-setting svg {
   color: var(--text-muted);
 }
-.file-share select {
+.file-share .share-setting .custom-select-trigger {
   cursor: pointer;
   max-width: 60%;
   text-overflow: ellipsis;
@@ -373,11 +373,8 @@ dialog.file-share {
   color: var(--text-secondary);
   border-radius: 7px;
 }
-.file-share select:hover {
+.file-share .share-setting .custom-select-trigger:hover {
   background: var(--nav-hover);
-}
-.file-share option {
-  background: var(--bg-menu);
 }
 .share-field {
   display: flex;

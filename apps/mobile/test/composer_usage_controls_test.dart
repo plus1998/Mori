@@ -34,13 +34,13 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
-  test('composer core options include the Cursor ACP runtime', () {
+  test('composer core options include the Grok ACP runtime', () {
     final acp = composerCoreKindOptions.where(
       (option) => option.value == 'acp',
     );
 
     expect(acp, hasLength(1));
-    expect(acp.single.label, 'Cursor');
+    expect(acp.single.label, 'Grok');
     expect(acp.single.badge, 'ACP');
   });
 
@@ -1839,7 +1839,7 @@ void main() {
         expect(find.text('ChatGPT Login'), findsOneWidget);
         expect(find.text('Reasoning'), findsOneWidget);
 
-        await changeHarness('Cursor');
+        await changeHarness('Grok');
         expect(picked.last, ('acp', 'cursor'));
         expect(find.text('Sonnet 4.5'), findsWidgets);
         expect(find.text('ChatGPT Login'), findsNothing);
@@ -1854,7 +1854,7 @@ void main() {
         expect(find.text('Reasoning'), findsOneWidget);
         expect(tester.takeException(), isNull);
 
-        await changeHarness('Cursor');
+        await changeHarness('Grok');
         await tester.tap(find.text('Haiku 4.5'));
         await tester.pumpAndSettle();
         expect(savedConfig?.cursorModelId, 'cursor-haiku');
@@ -1905,7 +1905,7 @@ void main() {
 
         expect(tester.takeException(), isNull);
         expect(find.byType(EcoModelCascadeList), findsOneWidget);
-        expect(find.text('Cursor default'), findsOneWidget);
+        expect(find.text('Grok default'), findsOneWidget);
         expect(find.byType(TextField), findsOneWidget);
         final bodies = bodyRects(tester);
         expect(bodies, isNotEmpty);
@@ -1985,7 +1985,7 @@ void main() {
       expect(find.text('Personal AGY'), findsNothing);
 
       expect(find.text('Antigravity default'), findsNothing);
-      expect(find.text('Cursor default'), findsNothing);
+      expect(find.text('Grok default'), findsNothing);
       expect(cursorCatalogRequests, 0);
       expect(rpc.catalogThreadId, thread.id);
       await tester.tap(find.text('Gemini Flash'));

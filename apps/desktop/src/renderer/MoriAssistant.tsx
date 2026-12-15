@@ -3082,7 +3082,7 @@ export function MoriAssistantPanel({
               <SettingsButton onClick={() => {
                 setWorkerTarget(undefined);
                 requestAnimationFrame(() => editor.current?.focus());
-              }}>返回本体</SettingsButton>
+              }}>{t("moriUi.assistant.back")}</SettingsButton>
             </div>
           )}
           <div className="composer-input-stack">

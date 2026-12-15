@@ -91,8 +91,11 @@ test("main process configures dev identity before single-instance lock", () => {
   expect(identityImports).toContain("applyDesktopDisplayName");
   expect(identityImports).toContain("configureDesktopIdentity");
   expect(indexSource).toMatch(/\.whenReady\(\)\s*\.then\(async \(\) => \{\s*applyDesktopDisplayName\(\);/);
-  expect(indexSource).toMatch(
-    /configureDesktopIdentity\(\);\s*\n\s*\/\/ The shared SQLite store and fixed-port gateway require a single main-process writer\.\s*\nconst e2eMode = process\.env\.ECO_E2E === "1";\s*\nconst hasSingleInstanceLock = e2eMode \? true : app\.requestSingleInstanceLock\(\);/,
-  );
+  const identityIndex = indexSource.indexOf("configureDesktopIdentity();");
+  const lockIndex = indexSource.indexOf("app.requestSingleInstanceLock()");
+  expect(identityIndex).toBeGreaterThanOrEqual(0);
+  expect(lockIndex).toBeGreaterThan(identityIndex);
+  expect(indexSource).toContain('const e2eMode = process.env.ECO_E2E === "1";');
+  expect(indexSource).toContain("const hasSingleInstanceLock = e2eMode ? true : app.requestSingleInstanceLock();");
   expect(devScriptSource).toContain("ECO_DEV_USER_DATA_SUFFIX");
 });

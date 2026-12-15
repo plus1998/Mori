@@ -4535,13 +4535,13 @@ abstract class AppLocalizations {
   /// No description provided for @composerAcpModelHint.
   ///
   /// In en, this message translates to:
-  /// **'Models come from Cursor Agent CLI'**
+  /// **'Models come from Grok CLI'**
   String get composerAcpModelHint;
 
   /// No description provided for @composerAcpModelDefault.
   ///
   /// In en, this message translates to:
-  /// **'Cursor default'**
+  /// **'Grok default'**
   String get composerAcpModelDefault;
 
   /// No description provided for @composerAntigravityModelDefault.
@@ -4577,7 +4577,7 @@ abstract class AppLocalizations {
   /// No description provided for @composerAcpModelDefaultHint.
   ///
   /// In en, this message translates to:
-  /// **'Same as Cursor CLI\'s current configuration'**
+  /// **'Same as Grok CLI\'s current configuration'**
   String get composerAcpModelDefaultHint;
 
   /// No description provided for @composerAcpModelCurrent.
@@ -4589,7 +4589,7 @@ abstract class AppLocalizations {
   /// No description provided for @composerAcpModelLoadFailed.
   ///
   /// In en, this message translates to:
-  /// **'Could not load models from Cursor Agent CLI'**
+  /// **'Could not load models from Grok CLI'**
   String get composerAcpModelLoadFailed;
 
   /// No description provided for @composerAuxiliaryModel.
@@ -4649,7 +4649,7 @@ abstract class AppLocalizations {
   /// No description provided for @composerVisionModelHintAcp.
   ///
   /// In en, this message translates to:
-  /// **'Used by the image_view tool; falls back to the Cursor model when unset'**
+  /// **'Used by the image_view tool; falls back to the Grok model when unset'**
   String get composerVisionModelHintAcp;
 
   /// No description provided for @composerCoreKind.
