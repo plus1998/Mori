@@ -137,6 +137,7 @@ class _ThreadSessionConversationLayoutState
             ),
           ),
         Positioned(
+          key: const ValueKey('composer-dock'),
           left: 0,
           right: 0,
           bottom: 0,
@@ -149,7 +150,9 @@ class _ThreadSessionConversationLayoutState
                   onChange: _handleFloatingComposerSize,
                   child: widget.floatingComposer!,
                 ),
+              // Keep the editable subtree mounted as sync notices appear and disappear.
               _MeasureSize(
+                key: const ValueKey('composer-input'),
                 onChange: _handleComposerSize,
                 child: widget.composer,
               ),
@@ -166,7 +169,7 @@ class _ThreadSessionConversationLayoutState
 }
 
 class _MeasureSize extends SingleChildRenderObjectWidget {
-  const _MeasureSize({required this.onChange, required super.child});
+  const _MeasureSize({super.key, required this.onChange, required super.child});
 
   final ValueChanged<Size> onChange;
 

@@ -1434,8 +1434,22 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
     }
   }
 
+  // Sending already dismisses the keyboard on tap. A late acknowledgement
+  // must not unfocus the next edit or clear text typed while awaiting the PC.
+  void _finishSubmittedDraft(
+    String submittedPrompt,
+    List<PromptImageAttachment>? submittedImages,
+  ) {
+    if (!mounted) return;
+    if (_promptController.prompt == submittedPrompt) _promptController.clear();
+    if (submittedImages != null) {
+      setState(() => _attachments.removeWhere(submittedImages.contains));
+    }
+  }
+
   Future<void> _startNewThread() async {
-    final prompt = _promptController.prompt.trim();
+    final submittedPrompt = _promptController.prompt;
+    final prompt = submittedPrompt.trim();
     if (prompt.isEmpty && _attachments.isEmpty) return;
     if (_starting) return;
 
@@ -1538,8 +1552,7 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
       ref.read(threadSessionSeedProvider.notifier).state = thread;
       ref.read(threadListProvider.notifier).upsertThread(thread);
       ref.invalidate(projectWorkspaceContextProvider);
-      _promptController.clear();
-      _attachments.clear();
+      _finishSubmittedDraft(submittedPrompt, stagedAttachments);
       if (mounted) {
         context.go(
           '/threads/${thread.id}',
@@ -1936,7 +1949,8 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
     ThreadRuntimeConfigInput runtimeConfig, {
     FollowUpDeliveryMode? deliveryMode,
   }) async {
-    final prompt = _promptController.prompt.trim();
+    final submittedPrompt = _promptController.prompt;
+    final prompt = submittedPrompt.trim();
     if (prompt.isEmpty && _attachments.isEmpty) return;
     if (_sendBusy || _followUpBusy) return;
     final rpc = ref.read(desktopRpcProvider);
@@ -1981,11 +1995,7 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
             attachments: stagedAttachments,
             deliveryMode: deliveryMode,
           );
-          FocusManager.instance.primaryFocus?.unfocus();
-          _promptController.clear();
-          if (mounted) {
-            setState(() => _attachments.clear());
-          }
+          _finishSubmittedDraft(submittedPrompt, stagedAttachments);
         }
         await _refreshFollowUps();
       } else {
@@ -2069,11 +2079,7 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
                 ?.map((attachment) => attachment.toWireJson())
                 .toList(),
           );
-          FocusManager.instance.primaryFocus?.unfocus();
-          _promptController.clear();
-          if (mounted) {
-            setState(() => _attachments.clear());
-          }
+          _finishSubmittedDraft(submittedPrompt, stagedAttachments);
         } finally {
           if (mounted) {
             setState(() => _sendBusy = false);

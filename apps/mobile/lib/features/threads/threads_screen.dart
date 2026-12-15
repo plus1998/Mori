@@ -52,6 +52,26 @@ class _ThreadsScreenState extends ConsumerState<ThreadsScreen> {
     ref.watch(collapsedProjectPathsProvider);
     final collapsedNotifier = ref.read(collapsedProjectPathsProvider.notifier);
 
+    // A failed background sync should leave the existing list usable.
+    void reportSyncError(
+      AsyncValue<Object?>? previous,
+      AsyncValue<Object?> next,
+    ) {
+      if (!next.hasValue ||
+          !next.hasError ||
+          next.isLoading ||
+          previous?.error == next.error ||
+          !projectsAsync.hasValue ||
+          ModalRoute.of(context)?.isCurrent != true) {
+        return;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(localizedAppError(next.error!, context.l10n))),
+      );
+    }
+
+    ref.listen(threadListProvider, reportSyncError);
+    ref.listen(projectWorkspaceContextProvider, reportSyncError);
     ref.listen(displayProjectsProvider, (previous, next) {
       next.whenData(collapsedNotifier.applyProjectDefaults);
     });
@@ -176,6 +196,12 @@ class _ThreadsScreenState extends ConsumerState<ThreadsScreen> {
                         bottom: listBottomPad,
                       ),
                       itemCount: projects.length,
+                      findChildIndexCallback: (key) {
+                        final index = projects.indexWhere(
+                          (project) => ValueKey(project.path) == key,
+                        );
+                        return index < 0 ? null : index;
+                      },
                       itemBuilder: (context, index) {
                         final project = projects[index];
                         final threads =
@@ -203,6 +229,7 @@ class _ThreadsScreenState extends ConsumerState<ThreadsScreen> {
                             );
 
                         return ProjectSectionCard(
+                          key: ValueKey(project.path),
                           project: project,
                           threads: threads,
                           multiAgentsSnapshot: multiAgentsSnapshot,
