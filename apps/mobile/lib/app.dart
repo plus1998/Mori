@@ -23,6 +23,7 @@ import 'core/widgets/tts_lifecycle_binder.dart';
 import 'features/home/home_screen.dart';
 import 'features/home/setup_status.dart';
 import 'features/projects/project_providers.dart';
+import 'features/settings/mobile_update_binder.dart';
 import 'features/settings/settings_context_window_page.dart';
 import 'features/settings/settings_desktop_display_page.dart';
 import 'features/settings/settings_default_bash_review_page.dart';
@@ -371,8 +372,11 @@ class EcoApp extends ConsumerWidget {
           child: LaunchSplashHandoff(
             child: ThreadLiveActivityBinder(
               router: router,
-              child: _ConnectionStatusNotice(
-                child: child ?? const SizedBox.shrink(),
+              child: MobileUpdateBinder(
+                navigatorKey: _rootNavigatorKey,
+                child: _ConnectionStatusNotice(
+                  child: child ?? const SizedBox.shrink(),
+                ),
               ),
             ),
           ),

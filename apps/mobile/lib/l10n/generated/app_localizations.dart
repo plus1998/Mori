@@ -7603,6 +7603,258 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Stop live notification'**
   String get liveActivityAndroidStop;
+
+  /// No description provided for @settingsAboutAndUpdates.
+  ///
+  /// In en, this message translates to:
+  /// **'About & Updates'**
+  String get settingsAboutAndUpdates;
+
+  /// No description provided for @settingsCheckForUpdates.
+  ///
+  /// In en, this message translates to:
+  /// **'Check for updates'**
+  String get settingsCheckForUpdates;
+
+  /// No description provided for @settingsCurrentVersion.
+  ///
+  /// In en, this message translates to:
+  /// **'Current version'**
+  String get settingsCurrentVersion;
+
+  /// No description provided for @updateBadgeFound.
+  ///
+  /// In en, this message translates to:
+  /// **'v{version} available'**
+  String updateBadgeFound(String version);
+
+  /// No description provided for @updateStatusChecking.
+  ///
+  /// In en, this message translates to:
+  /// **'Checking…'**
+  String get updateStatusChecking;
+
+  /// No description provided for @updateStatusUpToDate.
+  ///
+  /// In en, this message translates to:
+  /// **'Up to date'**
+  String get updateStatusUpToDate;
+
+  /// No description provided for @updateStatusDownloading.
+  ///
+  /// In en, this message translates to:
+  /// **'Downloading {percent}%'**
+  String updateStatusDownloading(int percent);
+
+  /// No description provided for @updateStatusPatching.
+  ///
+  /// In en, this message translates to:
+  /// **'Applying patch…'**
+  String get updateStatusPatching;
+
+  /// No description provided for @updateStatusReady.
+  ///
+  /// In en, this message translates to:
+  /// **'Ready'**
+  String get updateStatusReady;
+
+  /// No description provided for @updateSheetTitleAvailable.
+  ///
+  /// In en, this message translates to:
+  /// **'New Mori update available'**
+  String get updateSheetTitleAvailable;
+
+  /// No description provided for @updateSheetTitlePreparing.
+  ///
+  /// In en, this message translates to:
+  /// **'Preparing update'**
+  String get updateSheetTitlePreparing;
+
+  /// No description provided for @updateSheetTitleReady.
+  ///
+  /// In en, this message translates to:
+  /// **'Update ready'**
+  String get updateSheetTitleReady;
+
+  /// No description provided for @updateSheetTitlePermission.
+  ///
+  /// In en, this message translates to:
+  /// **'Install permission needed'**
+  String get updateSheetTitlePermission;
+
+  /// No description provided for @updateChipPatch.
+  ///
+  /// In en, this message translates to:
+  /// **'Delta patch · {size}'**
+  String updateChipPatch(String size);
+
+  /// No description provided for @updateChipPatchAbi.
+  ///
+  /// In en, this message translates to:
+  /// **'{abi} delta patch'**
+  String updateChipPatchAbi(String abi);
+
+  /// No description provided for @updateChipFullApk.
+  ///
+  /// In en, this message translates to:
+  /// **'{abi} APK · {size}'**
+  String updateChipFullApk(String abi, String size);
+
+  /// No description provided for @updateNotesTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'What\'s new'**
+  String get updateNotesTitle;
+
+  /// No description provided for @updateNotesEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'Includes stability and experience improvements.'**
+  String get updateNotesEmpty;
+
+  /// No description provided for @updateActionLater.
+  ///
+  /// In en, this message translates to:
+  /// **'Later'**
+  String get updateActionLater;
+
+  /// No description provided for @updateActionUpdateNow.
+  ///
+  /// In en, this message translates to:
+  /// **'Update now ({size})'**
+  String updateActionUpdateNow(String size);
+
+  /// No description provided for @updateActionRetry.
+  ///
+  /// In en, this message translates to:
+  /// **'Retry ({size})'**
+  String updateActionRetry(String size);
+
+  /// No description provided for @updateActionBackground.
+  ///
+  /// In en, this message translates to:
+  /// **'Background'**
+  String get updateActionBackground;
+
+  /// No description provided for @updateActionCancel.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancel'**
+  String get updateActionCancel;
+
+  /// No description provided for @updateActionInstallNow.
+  ///
+  /// In en, this message translates to:
+  /// **'Install now'**
+  String get updateActionInstallNow;
+
+  /// No description provided for @updateActionOpenSettings.
+  ///
+  /// In en, this message translates to:
+  /// **'Open settings'**
+  String get updateActionOpenSettings;
+
+  /// No description provided for @updateStageDownloadingPatch.
+  ///
+  /// In en, this message translates to:
+  /// **'Downloading delta patch…'**
+  String get updateStageDownloadingPatch;
+
+  /// No description provided for @updateStagePatching.
+  ///
+  /// In en, this message translates to:
+  /// **'Building updated APK…'**
+  String get updateStagePatching;
+
+  /// No description provided for @updateStageFallbackFull.
+  ///
+  /// In en, this message translates to:
+  /// **'Patch failed, switching to full APK…'**
+  String get updateStageFallbackFull;
+
+  /// No description provided for @updateStageDownloadingFull.
+  ///
+  /// In en, this message translates to:
+  /// **'Downloading full APK…'**
+  String get updateStageDownloadingFull;
+
+  /// No description provided for @updateStageVerifying.
+  ///
+  /// In en, this message translates to:
+  /// **'Verifying package integrity…'**
+  String get updateStageVerifying;
+
+  /// No description provided for @updateProgressFooter.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto-verifies and installs when done'**
+  String get updateProgressFooter;
+
+  /// No description provided for @updateReadyBanner.
+  ///
+  /// In en, this message translates to:
+  /// **'Package verified with SHA-256. Tap Install now to continue.'**
+  String get updateReadyBanner;
+
+  /// No description provided for @updatePermissionBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Android requires \"Install unknown apps\" permission for Mori to install updates. Enable it in settings and return here to continue.'**
+  String get updatePermissionBody;
+
+  /// No description provided for @updateSnackUpToDate.
+  ///
+  /// In en, this message translates to:
+  /// **'Mori is already up to date.'**
+  String get updateSnackUpToDate;
+
+  /// No description provided for @updateErrorTimeout.
+  ///
+  /// In en, this message translates to:
+  /// **'Update request timed out. Please try again.'**
+  String get updateErrorTimeout;
+
+  /// No description provided for @updateErrorNetwork.
+  ///
+  /// In en, this message translates to:
+  /// **'Unable to reach GitHub update feed. Check your network connection.'**
+  String get updateErrorNetwork;
+
+  /// No description provided for @updateErrorInvalidFeed.
+  ///
+  /// In en, this message translates to:
+  /// **'Update feed metadata is invalid. Please try again later.'**
+  String get updateErrorInvalidFeed;
+
+  /// No description provided for @updateErrorUnsupportedAbi.
+  ///
+  /// In en, this message translates to:
+  /// **'No compatible APK is available for this device architecture.'**
+  String get updateErrorUnsupportedAbi;
+
+  /// No description provided for @updateErrorDownloadFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Failed to download the update package. Please try again.'**
+  String get updateErrorDownloadFailed;
+
+  /// No description provided for @updateErrorVerificationFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Update integrity check failed. Please try again.'**
+  String get updateErrorVerificationFailed;
+
+  /// No description provided for @updateErrorInstallFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Unable to open the Android installer. Please try again.'**
+  String get updateErrorInstallFailed;
+
+  /// No description provided for @updateErrorGeneric.
+  ///
+  /// In en, this message translates to:
+  /// **'Update failed. Please try again.'**
+  String get updateErrorGeneric;
 }
 
 class _AppLocalizationsDelegate

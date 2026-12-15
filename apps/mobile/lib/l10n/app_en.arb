@@ -1539,5 +1539,99 @@
   "liveActivityAndroidPromotion": "Status bar Live Updates",
   "liveActivityAndroidPromotionAction": "Enable",
   "liveActivityAndroidReplyPreviewSubtitle": "Show a preview of the final reply in the completion notification.",
-  "liveActivityAndroidStop": "Stop live notification"
+  "liveActivityAndroidStop": "Stop live notification",
+  "settingsAboutAndUpdates": "About & Updates",
+  "settingsCheckForUpdates": "Check for updates",
+  "settingsCurrentVersion": "Current version",
+  "updateBadgeFound": "v{version} available",
+  "@updateBadgeFound": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "updateStatusChecking": "Checking…",
+  "updateStatusUpToDate": "Up to date",
+  "updateStatusDownloading": "Downloading {percent}%",
+  "@updateStatusDownloading": {
+    "placeholders": {
+      "percent": {
+        "type": "int"
+      }
+    }
+  },
+  "updateStatusPatching": "Applying patch…",
+  "updateStatusReady": "Ready",
+  "updateSheetTitleAvailable": "New Mori update available",
+  "updateSheetTitlePreparing": "Preparing update",
+  "updateSheetTitleReady": "Update ready",
+  "updateSheetTitlePermission": "Install permission needed",
+  "updateChipPatch": "Delta patch · {size}",
+  "@updateChipPatch": {
+    "placeholders": {
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "updateChipPatchAbi": "{abi} delta patch",
+  "@updateChipPatchAbi": {
+    "placeholders": {
+      "abi": {
+        "type": "String"
+      }
+    }
+  },
+  "updateChipFullApk": "{abi} APK · {size}",
+  "@updateChipFullApk": {
+    "placeholders": {
+      "abi": {
+        "type": "String"
+      },
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "updateNotesTitle": "What's new",
+  "updateNotesEmpty": "Includes stability and experience improvements.",
+  "updateActionLater": "Later",
+  "updateActionUpdateNow": "Update now ({size})",
+  "@updateActionUpdateNow": {
+    "placeholders": {
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "updateActionRetry": "Retry ({size})",
+  "@updateActionRetry": {
+    "placeholders": {
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "updateActionBackground": "Background",
+  "updateActionCancel": "Cancel",
+  "updateActionInstallNow": "Install now",
+  "updateActionOpenSettings": "Open settings",
+  "updateStageDownloadingPatch": "Downloading delta patch…",
+  "updateStagePatching": "Building updated APK…",
+  "updateStageFallbackFull": "Patch failed, switching to full APK…",
+  "updateStageDownloadingFull": "Downloading full APK…",
+  "updateStageVerifying": "Verifying package integrity…",
+  "updateProgressFooter": "Auto-verifies and installs when done",
+  "updateReadyBanner": "Package verified with SHA-256. Tap Install now to continue.",
+  "updatePermissionBody": "Android requires \"Install unknown apps\" permission for Mori to install updates. Enable it in settings and return here to continue.",
+  "updateSnackUpToDate": "Mori is already up to date.",
+  "updateErrorTimeout": "Update request timed out. Please try again.",
+  "updateErrorNetwork": "Unable to reach GitHub update feed. Check your network connection.",
+  "updateErrorInvalidFeed": "Update feed metadata is invalid. Please try again later.",
+  "updateErrorUnsupportedAbi": "No compatible APK is available for this device architecture.",
+  "updateErrorDownloadFailed": "Failed to download the update package. Please try again.",
+  "updateErrorVerificationFailed": "Update integrity check failed. Please try again.",
+  "updateErrorInstallFailed": "Unable to open the Android installer. Please try again.",
+  "updateErrorGeneric": "Update failed. Please try again."
 }

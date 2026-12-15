@@ -11,22 +11,29 @@ class SettingsDisclosureRow extends StatelessWidget {
     this.value,
     this.subtitle,
     this.icon,
+    this.leading,
+    this.trailing,
+    this.showChevron = true,
     this.destructive = false,
-    required this.onTap,
+    this.onTap,
   });
 
   final String title;
   final String? value;
   final String? subtitle;
   final IconData? icon;
+  final Widget? leading;
+  final Widget? trailing;
+  final bool showChevron;
   final bool destructive;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
     final eco = ecoColors(context);
     final color = destructive ? eco.danger : eco.textPrimary;
     final hasValue = value != null && value!.isNotEmpty;
+    final displayChevron = showChevron && !destructive && onTap != null;
 
     final titleColumn = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -66,11 +73,19 @@ class SettingsDisclosureRow extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(16, 12, 12, 12),
       child: Row(
         children: [
-          if (icon != null) ...[
+          if (leading != null) ...[
+            leading!,
+            const SizedBox(width: 12),
+          ] else if (icon != null) ...[
             Icon(icon, size: 22, color: destructive ? eco.danger : eco.accent),
             const SizedBox(width: 14),
           ],
-          if (hasValue) ...[
+          if (trailing != null) ...[
+            Expanded(child: titleColumn),
+            const SizedBox(width: 12),
+            trailing!,
+            if (displayChevron) ...[const SizedBox(width: 4), chevron],
+          ] else if (hasValue) ...[
             Expanded(flex: 5, child: titleColumn),
             const SizedBox(width: 12),
             Expanded(
@@ -92,13 +107,13 @@ class SettingsDisclosureRow extends StatelessWidget {
                       ),
                     ),
                   ),
-                  if (!destructive) ...[const SizedBox(width: 4), chevron],
+                  if (displayChevron) ...[const SizedBox(width: 4), chevron],
                 ],
               ),
             ),
           ] else ...[
             Expanded(child: titleColumn),
-            if (!destructive) ...[const SizedBox(width: 4), chevron],
+            if (displayChevron) ...[const SizedBox(width: 4), chevron],
           ],
         ],
       ),

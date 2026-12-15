@@ -19,6 +19,8 @@ abstract final class EcoIcons {
   static const IconData check = LucideIcons.check;
   static const IconData checkCircle = LucideIcons.circleCheck;
   static const IconData refresh = LucideIcons.refreshCw;
+  static const IconData appUpdate = LucideIcons.arrowUp;
+  static const IconData info = LucideIcons.info;
   static const IconData more = LucideIcons.ellipsis;
   static const IconData notifications = LucideIcons.bell;
   static const IconData schedule = LucideIcons.clock;

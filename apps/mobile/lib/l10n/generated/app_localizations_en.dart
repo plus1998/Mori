@@ -4345,4 +4345,154 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get liveActivityAndroidStop => 'Stop live notification';
+
+  @override
+  String get settingsAboutAndUpdates => 'About & Updates';
+
+  @override
+  String get settingsCheckForUpdates => 'Check for updates';
+
+  @override
+  String get settingsCurrentVersion => 'Current version';
+
+  @override
+  String updateBadgeFound(String version) {
+    return 'v$version available';
+  }
+
+  @override
+  String get updateStatusChecking => 'Checking…';
+
+  @override
+  String get updateStatusUpToDate => 'Up to date';
+
+  @override
+  String updateStatusDownloading(int percent) {
+    return 'Downloading $percent%';
+  }
+
+  @override
+  String get updateStatusPatching => 'Applying patch…';
+
+  @override
+  String get updateStatusReady => 'Ready';
+
+  @override
+  String get updateSheetTitleAvailable => 'New Mori update available';
+
+  @override
+  String get updateSheetTitlePreparing => 'Preparing update';
+
+  @override
+  String get updateSheetTitleReady => 'Update ready';
+
+  @override
+  String get updateSheetTitlePermission => 'Install permission needed';
+
+  @override
+  String updateChipPatch(String size) {
+    return 'Delta patch · $size';
+  }
+
+  @override
+  String updateChipPatchAbi(String abi) {
+    return '$abi delta patch';
+  }
+
+  @override
+  String updateChipFullApk(String abi, String size) {
+    return '$abi APK · $size';
+  }
+
+  @override
+  String get updateNotesTitle => 'What\'s new';
+
+  @override
+  String get updateNotesEmpty =>
+      'Includes stability and experience improvements.';
+
+  @override
+  String get updateActionLater => 'Later';
+
+  @override
+  String updateActionUpdateNow(String size) {
+    return 'Update now ($size)';
+  }
+
+  @override
+  String updateActionRetry(String size) {
+    return 'Retry ($size)';
+  }
+
+  @override
+  String get updateActionBackground => 'Background';
+
+  @override
+  String get updateActionCancel => 'Cancel';
+
+  @override
+  String get updateActionInstallNow => 'Install now';
+
+  @override
+  String get updateActionOpenSettings => 'Open settings';
+
+  @override
+  String get updateStageDownloadingPatch => 'Downloading delta patch…';
+
+  @override
+  String get updateStagePatching => 'Building updated APK…';
+
+  @override
+  String get updateStageFallbackFull => 'Patch failed, switching to full APK…';
+
+  @override
+  String get updateStageDownloadingFull => 'Downloading full APK…';
+
+  @override
+  String get updateStageVerifying => 'Verifying package integrity…';
+
+  @override
+  String get updateProgressFooter => 'Auto-verifies and installs when done';
+
+  @override
+  String get updateReadyBanner =>
+      'Package verified with SHA-256. Tap Install now to continue.';
+
+  @override
+  String get updatePermissionBody =>
+      'Android requires \"Install unknown apps\" permission for Mori to install updates. Enable it in settings and return here to continue.';
+
+  @override
+  String get updateSnackUpToDate => 'Mori is already up to date.';
+
+  @override
+  String get updateErrorTimeout =>
+      'Update request timed out. Please try again.';
+
+  @override
+  String get updateErrorNetwork =>
+      'Unable to reach GitHub update feed. Check your network connection.';
+
+  @override
+  String get updateErrorInvalidFeed =>
+      'Update feed metadata is invalid. Please try again later.';
+
+  @override
+  String get updateErrorUnsupportedAbi =>
+      'No compatible APK is available for this device architecture.';
+
+  @override
+  String get updateErrorDownloadFailed =>
+      'Failed to download the update package. Please try again.';
+
+  @override
+  String get updateErrorVerificationFailed =>
+      'Update integrity check failed. Please try again.';
+
+  @override
+  String get updateErrorInstallFailed =>
+      'Unable to open the Android installer. Please try again.';
+
+  @override
+  String get updateErrorGeneric => 'Update failed. Please try again.';
 }

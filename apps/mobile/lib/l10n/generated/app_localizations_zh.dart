@@ -4087,4 +4087,145 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get liveActivityAndroidStop => '停止实时通知';
+
+  @override
+  String get settingsAboutAndUpdates => '关于与更新';
+
+  @override
+  String get settingsCheckForUpdates => '检查更新';
+
+  @override
+  String get settingsCurrentVersion => '当前版本';
+
+  @override
+  String updateBadgeFound(String version) {
+    return '发现 v$version';
+  }
+
+  @override
+  String get updateStatusChecking => '检查中…';
+
+  @override
+  String get updateStatusUpToDate => '已是最新';
+
+  @override
+  String updateStatusDownloading(int percent) {
+    return '下载中 $percent%';
+  }
+
+  @override
+  String get updateStatusPatching => '合成中…';
+
+  @override
+  String get updateStatusReady => '待安装';
+
+  @override
+  String get updateSheetTitleAvailable => '发现 Mori 新版本';
+
+  @override
+  String get updateSheetTitlePreparing => '正在准备更新';
+
+  @override
+  String get updateSheetTitleReady => '更新已就绪';
+
+  @override
+  String get updateSheetTitlePermission => '需要安装权限';
+
+  @override
+  String updateChipPatch(String size) {
+    return '增量补丁 · $size';
+  }
+
+  @override
+  String updateChipPatchAbi(String abi) {
+    return '$abi 差量包';
+  }
+
+  @override
+  String updateChipFullApk(String abi, String size) {
+    return '$abi 安装包 · $size';
+  }
+
+  @override
+  String get updateNotesTitle => '更新内容';
+
+  @override
+  String get updateNotesEmpty => '包含稳定性与体验优化。';
+
+  @override
+  String get updateActionLater => '稍后';
+
+  @override
+  String updateActionUpdateNow(String size) {
+    return '立即更新（$size）';
+  }
+
+  @override
+  String updateActionRetry(String size) {
+    return '重试（$size）';
+  }
+
+  @override
+  String get updateActionBackground => '后台下载';
+
+  @override
+  String get updateActionCancel => '取消';
+
+  @override
+  String get updateActionInstallNow => '立即安装';
+
+  @override
+  String get updateActionOpenSettings => '去开启权限';
+
+  @override
+  String get updateStageDownloadingPatch => '正在下载增量补丁…';
+
+  @override
+  String get updateStagePatching => '正在合成新版安装包…';
+
+  @override
+  String get updateStageFallbackFull => '差量失败，正在切换完整安装包…';
+
+  @override
+  String get updateStageDownloadingFull => '正在下载完整安装包…';
+
+  @override
+  String get updateStageVerifying => '正在校验安装包完整性…';
+
+  @override
+  String get updateProgressFooter => '完成后自动校验并安装';
+
+  @override
+  String get updateReadyBanner => '安装包已通过 SHA-256 安全校验，点击即可安装。';
+
+  @override
+  String get updatePermissionBody =>
+      'Android 需要开启「安装未知应用」权限才能安装 Mori 更新包。授权后返回此页面即可继续安装。';
+
+  @override
+  String get updateSnackUpToDate => '当前已是最新版本';
+
+  @override
+  String get updateErrorTimeout => '检查或下载更新超时，请稍后重试。';
+
+  @override
+  String get updateErrorNetwork => '无法连接到 GitHub 更新源，请检查网络。';
+
+  @override
+  String get updateErrorInvalidFeed => '更新信息格式异常，请稍后重试。';
+
+  @override
+  String get updateErrorUnsupportedAbi => '当前设备架构暂未提供适配安装包。';
+
+  @override
+  String get updateErrorDownloadFailed => '更新包下载失败，请稍后重试。';
+
+  @override
+  String get updateErrorVerificationFailed => '更新包完整性校验未通过，请重试。';
+
+  @override
+  String get updateErrorInstallFailed => '无法拉起系统安装器，请稍后重试。';
+
+  @override
+  String get updateErrorGeneric => '更新失败，请稍后重试。';
 }

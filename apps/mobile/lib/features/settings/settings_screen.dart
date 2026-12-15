@@ -25,6 +25,7 @@ import '../../core/widgets/shell_toolbar_actions.dart';
 import '../threads/thread_providers.dart';
 import '../threads/thread_live_activity.dart';
 import '../threads/thread_session_app_bar.dart';
+import 'mobile_update_section.dart';
 import 'settings_disclosure_row.dart';
 import 'settings_labels.dart';
 import 'settings_workflow_persistence.dart';
@@ -369,6 +370,7 @@ class SettingsScreen extends ConsumerWidget {
                             ],
                           ),
                         ),
+                      const MobileUpdateSettingsSection(),
                     ],
                   );
                 },
