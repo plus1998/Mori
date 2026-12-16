@@ -12,6 +12,8 @@ import type { ThreadDevelopmentMode, ThreadWorkLocation, ThreadWorktreeRecord } 
 import { formatAccelerator } from "../shared/keyboard-shortcuts";
 import { useKeyboardShortcuts, shortcutMatches } from "./keyboard-shortcuts";
 import { MoriAssistantAvatar } from "./MoriAvatar";
+import { SettingsSidebarNavigation, type SettingsNavGroup } from "./SettingsSidebarNavigation";
+import { aboutMoriLocationForHash, aboutMoriLocationForSearch, aboutMoriNavSection, type AboutMoriLocation } from "./settings-about-mori";
 import { MoriAssistantPanel, MoriAssistantSettingsPanel, type MoriAssistantSettingsTab, MoriAssistantSurface } from "./MoriAssistant";
 import {
   loadSidebarTools,
@@ -81,7 +83,6 @@ import {
   ArrowUp,
   BookOpen,
   ChevronDown,
-  ChevronLeft,
   ChevronRight,
   ChevronUp,
   Cloud,
@@ -97,7 +98,6 @@ import {
   Keyboard,
   KeyRound,
   LoaderCircle,
-  type LucideIcon,
   Maximize2,
   MessageCirclePlus,
   MessageSquare,
@@ -490,6 +490,7 @@ import {
   LazyOpenAIAccountsPanel,
   LazyPersonalizationSettingsPanel,
   LazyProxySettingsPanel,
+  LazyAboutMoriSettingsPanel,
   LazyScheduledMessageDialog,
   LazySchedulingPanel,
   LazyImageLibraryPanel,
@@ -805,6 +806,7 @@ function readStoredProjectSearchTerms(): ProjectSearchTermIndex {
 
 type SettingsSectionId =
   | "moriAssistant"
+  | "aboutMori"
   | "preferences"
   | "general"
   | "keyboardShortcuts"
@@ -829,18 +831,6 @@ type SettingsSectionId =
   | "multiAgents"
   | "skills"
   | "git";
-
-interface SettingsSection {
-  id: SettingsSectionId;
-  label: string;
-  icon: LucideIcon;
-  keywords?: string[];
-}
-
-interface SettingsNavGroup {
-  label: string;
-  sections: SettingsSection[];
-}
 
 const emptyCenterServerSettings: CenterServerSettingsSnapshot = {
   settings: {
@@ -1457,6 +1447,21 @@ function App() {
   const [voiceSettingsTab, setVoiceSettingsTab] = useState<VoiceSettingsTab>("input");
   const multiAgents = useMultiAgentsSnapshot();
   const [settingsSearch, setSettingsSearch] = useState("");
+  const [aboutMoriLocation, setAboutMoriLocation] = useState<AboutMoriLocation>();
+  const openAboutMori = useCallback((location?: AboutMoriLocation) => {
+    setAboutMoriLocation(location ? { ...location } : undefined);
+    setSettingsSection("aboutMori");
+    setSettingsOpen(true);
+  }, []);
+  useEffect(() => {
+    const openLinkedSection = () => {
+      const location = aboutMoriLocationForHash(window.location.hash);
+      if (location) openAboutMori(location);
+    };
+    openLinkedSection();
+    window.addEventListener("hashchange", openLinkedSection);
+    return () => window.removeEventListener("hashchange", openLinkedSection);
+  }, [openAboutMori]);
   const [appTheme, setAppTheme] = useState<AppTheme>(() => readStoredAppTheme());
   const [localePreference, setLocalePreference] = useState<AppLocalePreference>(initialLocalePreference);
   const [typographyPreferences, setTypographyPreferences] = useState<TypographyPreferences>(() =>
@@ -1552,7 +1557,7 @@ function App() {
     return () => window.removeEventListener("languagechange", handleLanguageChange);
   }, [localePreference]);
 
-  const settingsNavGroups = useMemo<SettingsNavGroup[]>(
+  const settingsNavGroups = useMemo<SettingsNavGroup<SettingsSectionId>[]>(
     () => [
       {
         label: t("settings.group.general"),
@@ -1738,6 +1743,7 @@ function App() {
           },
         ],
       },
+      { sections: [aboutMoriNavSection(t)] },
     ],
     [t],
   );
@@ -16673,74 +16679,22 @@ function App() {
         )}
       {settingsOpen && (
         <div className="settings-page" role="dialog" aria-modal="true" aria-label={t("settings.dialog")}>
-          <aside className="settings-nav">
-            <button
-              type="button"
-              className="settings-nav-back"
-              onClick={() => {
-                setSettingsOpen(false);
-                setSettingsSearch("");
-              }}
-            >
-              <ChevronLeft size={18} />
-              {t("settings.back")}
-            </button>
-
-            <div className="settings-nav-search">
-              <Search size={15} className="settings-nav-search-icon" aria-hidden />
-              <input
-                type="search"
-                className="settings-nav-search-input"
-                placeholder={t("settings.searchPlaceholder")}
-                value={settingsSearch}
-                onChange={(event) => setSettingsSearch(event.target.value)}
-                aria-label={t("settings.search")}
-              />
-            </div>
-
-            <nav className="settings-nav-groups" aria-label={t("settings.categories")}>
-              {settingsNavGroups
-                .map((group) => ({
-                  ...group,
-                  sections: group.sections.filter((section) => {
-                    const query = settingsSearch.trim().toLowerCase();
-                    if (!query) {
-                      return true;
-                    }
-                    return (
-                      section.label.toLowerCase().includes(query) ||
-                      group.label.toLowerCase().includes(query) ||
-                      section.keywords?.some((keyword) => keyword.toLowerCase().includes(query))
-                    );
-                  }),
-                }))
-                .filter((group) => group.sections.length > 0)
-                .map((group) => (
-                  <div key={group.label} className="settings-nav-group">
-                    <span className="settings-nav-group-label">{group.label}</span>
-                    {group.sections.map((section) => {
-                      const Icon = section.icon;
-                      return (
-                        <button
-                          key={section.id}
-                          type="button"
-                          className={
-                            settingsSection === section.id ? "settings-nav-item active" : "settings-nav-item"
-                          }
-                          onClick={() => {
-                            if (section.id === "voice") openVoiceSettings(voiceSettingsTabForSearch(settingsSearch, t) ?? voiceSettingsTab);
-                            else setSettingsSection(section.id);
-                          }}
-                        >
-                            {section.id === "moriAssistant" ? <MoriAssistantAvatar size={18} /> : <Icon size={16} />}
-                          {section.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                ))}
-            </nav>
-          </aside>
+          <SettingsSidebarNavigation
+            groups={settingsNavGroups}
+            active={settingsSection}
+            search={settingsSearch}
+            onSearch={setSettingsSearch}
+            onClose={() => {
+              setSettingsOpen(false);
+              setSettingsSearch("");
+            }}
+            onSelect={(id, query) => {
+              if (id === "voice") openVoiceSettings(voiceSettingsTabForSearch(query, t) ?? voiceSettingsTab);
+              else if (id === "aboutMori") openAboutMori(aboutMoriLocationForSearch(query));
+              else setSettingsSection(id);
+            }}
+            renderIcon={(section) => section.id === "moriAssistant" ? <MoriAssistantAvatar size={18} /> : null}
+          />
 
           <div className={settingsSection === "moriAssistant" ? "settings-main is-fixed-shell" : "settings-main"}>
             <div
@@ -17072,6 +17026,8 @@ function App() {
                     />
                   </div>
                 )}
+
+                {settingsSection === "aboutMori" && <LazyAboutMoriSettingsPanel location={aboutMoriLocation} />}
 
                 {settingsSection === "proxy" &&
                   (proxyBridgeSettings ? (

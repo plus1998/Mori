@@ -1,0 +1,257 @@
+.about-mori-settings {
+  container-type: inline-size;
+}
+
+.about-mori-settings .settings-ui-page-header {
+  margin-bottom: 16px;
+}
+
+.about-mori-settings .settings-ui-section {
+  margin-bottom: 29px;
+}
+
+.about-mori-settings :is(h3, p) {
+  margin: 0;
+}
+
+.about-mori-settings h3 {
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 550;
+}
+
+.about-mori-settings p {
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.about-mori-contents {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 21px;
+}
+
+.about-mori-contents a {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 3px 9px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  color: var(--text-primary);
+  font-size: 12px;
+  text-decoration: none;
+}
+
+.about-mori-contents a:hover,
+.about-mori-disclosure > summary:hover {
+  background: var(--popover-hover);
+}
+
+.about-mori-settings :is(a, summary, .about-mori-section-anchor):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.about-mori-section-anchor {
+  scroll-margin-top: 22px;
+}
+
+.about-mori-capabilities,
+.about-mori-acp-steps {
+  margin: 0;
+  padding: 0;
+}
+
+.about-mori-capabilities {
+  overflow: hidden;
+  border: 1px solid var(--border-subtle);
+  border-radius: 14px;
+  background: var(--card-surface-bg, var(--bg-elevated));
+  list-style: none;
+}
+
+.about-mori-capabilities > li {
+  display: grid;
+  grid-template-columns: 19px minmax(0, 1fr);
+  align-items: start;
+  gap: 12px;
+  margin: 0 12px;
+  padding: 10px 2px;
+}
+
+.about-mori-capabilities > li + li {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.about-mori-capabilities > li > svg {
+  color: var(--text-secondary);
+}
+
+.about-mori-architecture {
+  overflow: hidden;
+  padding: 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 14px;
+  background: var(--card-surface-bg, var(--bg-elevated));
+}
+
+.about-mori-architecture-layer > h3 {
+  margin-bottom: 8px;
+}
+
+.about-mori-architecture-flow {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 18px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.about-mori-architecture-flow > li {
+  position: relative;
+  padding: 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+
+.about-mori-architecture-flow strong,
+.about-mori-architecture-flow span {
+  display: block;
+}
+
+.about-mori-architecture-flow span {
+  margin-top: 3px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.about-mori-flow-arrow {
+  position: absolute;
+  top: 12px;
+  inset-inline-start: -17px;
+  color: var(--text-secondary);
+}
+
+.about-mori-architecture-outside {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border-subtle);
+}
+
+.about-mori-architecture-outside > h3 {
+  margin-bottom: 4px;
+}
+
+.about-mori-disclosure {
+  margin-top: 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+}
+
+.about-mori-disclosure > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 36px;
+  padding: 7px 11px;
+  border-radius: 9px;
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  list-style: none;
+}
+
+.about-mori-disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+
+.about-mori-disclosure > summary > svg {
+  flex: none;
+  color: var(--text-secondary);
+}
+
+.about-mori-disclosure[open] > summary > svg {
+  transform: rotate(180deg);
+}
+
+.about-mori-disclosure .gateway-arch {
+  margin: 0;
+}
+
+.about-mori-acp-steps {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 28px;
+  margin: 11px 0 11px 18px;
+}
+
+.about-mori-acp-steps > li {
+  min-width: 0;
+  padding-inline-start: 2px;
+}
+
+.about-mori-acp-steps code {
+  display: inline-block;
+  margin: 2px 0 4px;
+  color: var(--text-secondary);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.about-mori-acp-boundary {
+  display: grid;
+  gap: 4px;
+  padding-top: 9px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.about-mori-acp-boundary a {
+  justify-self: start;
+  color: var(--accent);
+  text-underline-offset: 2px;
+}
+
+@container (max-width: 450px) {
+  .about-mori-architecture-flow,
+  .about-mori-acp-steps {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .about-mori-flow-arrow {
+    top: -17px;
+    inset-inline-start: 9px;
+    transform: rotate(90deg);
+  }
+}
+
+.about-mori-disclosure .gateway-arch {
+  padding: 7px 10px 12px;
+}
+
+@container (max-width: 390px) {
+  .about-mori-disclosure .gateway-arch-agents {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .about-mori-disclosure .gateway-arch-agent {
+    display: grid;
+    grid-template-columns: 20px minmax(0, 1fr);
+    text-align: start;
+  }
+
+  .about-mori-disclosure .gateway-arch-agent-protocol {
+    grid-column: 2;
+  }
+
+  .about-mori-disclosure .gateway-arch-converge {
+    width: 18px;
+    height: 22px;
+  }
+}

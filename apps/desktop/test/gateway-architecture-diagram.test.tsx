@@ -1,87 +1,126 @@
 import { expect, test } from "bun:test";
 import { createElement } from "react";
 import { GatewayArchitectureDiagram } from "../src/renderer/GatewayArchitectureDiagram";
+import { AboutMoriSettingsPanel } from "../src/renderer/AboutMoriSettingsPanel";
 import { ProxySettingsPanel } from "../src/renderer/ProxySettingsPanel";
+import {
+  ABOUT_MORI_ANCHORS,
+  aboutMoriLocationForHash,
+  aboutMoriLocationForSearch,
+  aboutMoriNavSection,
+} from "../src/renderer/settings-about-mori";
+import { i18nCatalogs } from "../src/shared/i18n-catalogs";
 import { renderLocalized } from "./i18n-test";
 
-test("diagram shows the three Harnesses pointing at the local gateway", () => {
+test("the diagram keeps the three branded Harnesses with accurate protocol labels", () => {
   const markup = renderLocalized(createElement(GatewayArchitectureDiagram), "zh-CN");
   expect(markup).toContain('src="./agent-icons/pi.svg"');
   expect(markup).toContain('src="./agent-icons/codex.ico"');
   expect(markup).toContain('src="./agent-icons/claude-code.ico"');
-  // Codex speaks Responses, Claude Code and PI speak Messages.
-  expect(markup).toContain("/v1/messages");
+  expect(markup).toContain("随模型协议");
   expect(markup).toContain("/v1/responses");
+  expect(markup).toContain("/v1/messages");
 });
 
-test("diagram carries the three inbound protocol endpoints", () => {
+test("the diagram shows protocol endpoints without exposing a live address", () => {
   const markup = renderLocalized(createElement(GatewayArchitectureDiagram), "en-US");
-  expect(markup).toContain("127.0.0.1:18765");
+  expect(markup).toContain("Loopback only");
   expect(markup).toContain("/v1/responses");
   expect(markup).toContain("/v1/messages");
   expect(markup).toContain("/v1/chat/completions");
+  expect(markup).not.toMatch(/127\.0\.0\.1|localhost|:\d{4,5}/u);
 });
 
-test("diagram places the outbound proxy, headers and credentials on the gateway leg", () => {
+test("the gateway diagram puts credentials, proxy, and headers on the outbound leg", () => {
   const markup = renderLocalized(createElement(GatewayArchitectureDiagram), "zh-CN");
   expect(markup).toContain("出站代理（可选）");
-  expect(markup).toContain("请求头也在这里注入");
+  expect(markup).toContain("网关出站时也可应用请求头设置");
   expect(markup).toContain("提供商凭据（如 API Key）· ChatGPT OAuth");
   expect(markup).toContain("上游 API");
-  // The loopback hop must be described as proxy-free, that is the whole point of the diagram.
   expect(markup).toContain("不经过代理");
+  expect(markup).toContain("不经过 Mori 网关");
+  expect(markup).toContain("ChatGPT Responses");
 });
 
-test("gateway panel splits into architecture / proxy / headers tabs", () => {
+test("gateway opens the proxy by default and contains only editable proxy / header tabs", () => {
   const markup = renderLocalized(
     createElement(ProxySettingsPanel, { settings: {}, onSave: () => {} }),
     "zh-CN",
   );
-  const tabs = markup.match(/role="tab"/g) ?? [];
-  expect(tabs.length).toBe(3);
-  expect(markup).toContain("架构");
+  expect(markup.match(/role="tab"/g)?.length).toBe(2);
   expect(markup).toContain("出站代理");
   expect(markup).toContain("请求头");
-  // The diagram tab is the landing tab, so the long page never opens half-scrolled.
   const activeTab = markup.match(/<button[^>]*aria-selected="true"[^>]*>/)?.[0] ?? "";
-  expect(activeTab).toContain('id="gateway-tab-architecture"');
-  // The diagram itself renders inside that tab.
-  expect(markup).toContain("gateway-arch");
+  expect(activeTab).toContain('id="gateway-tab-proxy"');
+  expect(markup).not.toContain("gateway-arch");
 });
 
-test("headers tab exposes one User-Agent field per Harness", () => {
+test("gateway headers preserve one field per Harness plus the fallback, and only one save action", () => {
   const markup = renderLocalized(
     createElement(ProxySettingsPanel, {
-      settings: { upstreamUserAgents: { codex: "codex-ua/1" } },
+      settings: { upstreamUserAgents: { codex: "fixture-ua/1" } },
       onSave: () => {},
       initialTab: "headers",
     }),
     "zh-CN",
   );
-
-  // Codex / Claude Code / PI, each with its own icon and textarea.
   expect(markup).toContain('src="./agent-icons/codex.ico"');
   expect(markup).toContain('src="./agent-icons/claude-code.ico"');
   expect(markup).toContain('src="./agent-icons/pi.svg"');
-  expect(markup.match(/gateway-ua-input/g)?.length).toBe(4); // 3 cores + fallback
+  expect(markup.match(/gateway-ua-input/g)?.length).toBe(4);
   expect(markup).toContain('aria-label="Codex User-Agent"');
   expect(markup).toContain('aria-label="Claude Code User-Agent"');
   expect(markup).toContain('aria-label="PI User-Agent"');
-  // The stored Codex UA is pre-filled; cleared fields mean "use the SDK UA".
-  expect(markup).toContain("codex-ua/1");
+  expect(markup).toContain("fixture-ua/1");
   expect(markup).toContain("留空则透传 SDK 自己的 User-Agent");
-});
-
-test("headers tab has no other tab's fields and a single save action", () => {
-  const markup = renderLocalized(
-    createElement(ProxySettingsPanel, {
-      settings: {},
-      onSave: () => {},
-      initialTab: "headers",
-    }),
-    "zh-CN",
-  );
   expect(markup).not.toContain("启用出站代理");
   expect(markup).not.toContain("gateway-arch");
   expect(markup.match(/mcp-save-button/g)?.length).toBe(1);
+});
+
+test("About Mori is bilingual and explains ACP client, agent, transport, permissions and limits", () => {
+  const zh = renderLocalized(createElement(AboutMoriSettingsPanel), "zh-CN");
+  const en = renderLocalized(createElement(AboutMoriSettingsPanel), "en-US");
+  expect(zh).toContain("关于 Mori");
+  expect(zh).toContain("Mori 能做什么");
+  expect(zh).toContain("本机网关不等于本地推理");
+  expect(en).toContain("About Mori");
+  expect(en).toContain("How ACP works");
+  expect(en).toContain("It is not a model API");
+  expect(en).toContain("Mori is the client");
+  expect(en).toContain("Grok or Antigravity runs as the agent");
+  expect(en).toContain("JSON-RPC over standard input and output");
+  expect(en).toContain("session/new");
+  expect(en).toContain("session/load");
+  expect(en).toContain("session/update");
+  expect(en).toContain("session/request_permission");
+  expect(en).toContain("not an operating-system sandbox");
+  expect(en).not.toMatch(/[\u3400-\u9fff]|settings\.aboutMori\./u);
+  expect(en).toContain('href="https://agentclientprotocol.com/protocol/v1/overview"');
+  expect(en).toMatch(/<details[^>]*id="gateway-tabpanel-architecture"/);
+  expect(en).not.toMatch(/<details[^>]+\bopen\b/);
+  expect(en.match(/class="gateway-arch"/g)).toHaveLength(1);
+});
+
+test("About Mori can be found by its title, ACP terms, architecture and legacy gateway anchors", () => {
+  const t = (key: keyof (typeof i18nCatalogs)["zh-CN"]["translation"]) =>
+    i18nCatalogs["zh-CN"].translation[key];
+  const navigation = aboutMoriNavSection(t);
+  expect(navigation.id).toBe("aboutMori");
+  expect(navigation.label).toBe("关于 Mori");
+  for (const key of ["ACP", "Agent Client Protocol", "架构", "关于Mori"]) {
+    expect(navigation.keywords.some((keyword) => keyword.toLowerCase() === key.toLowerCase())).toBe(true);
+  }
+  expect(aboutMoriLocationForSearch("Agent Client Protocol")).toEqual({ chapter: "acp" });
+  expect(aboutMoriLocationForSearch("网关架构")).toEqual({ chapter: "architecture", expandGateway: true });
+  expect(aboutMoriLocationForHash("#gateway-tab-architecture")).toEqual({
+    chapter: "architecture",
+    expandGateway: true,
+  });
+  expect(aboutMoriLocationForHash("#gateway-tabpanel-architecture")).toEqual({
+    chapter: "architecture",
+    expandGateway: true,
+  });
+  expect(aboutMoriLocationForHash(`#${ABOUT_MORI_ANCHORS.acp}`)).toEqual({ chapter: "acp" });
+  expect(aboutMoriLocationForHash("#unrelated")).toBeUndefined();
 });

@@ -1673,46 +1673,64 @@ export const i18nCatalogs = {
       "settings.models.providers": "模型服务商",
       "settings.gateway": "网关",
       "settings.gateway.loading": "正在加载网关配置…",
-      "settings.gateway.tab.architecture": "架构",
       "settings.gateway.tab.proxy": "出站代理",
       "settings.gateway.tab.headers": "请求头",
       "settings.gateway.headers.other": "其他（未识别来源）",
-      "settings.gateway.arch.subtitle":
-        "ChatGPT Login 由 Codex 登录并直接请求；ChatGPT OAuth 与自定义提供商由 Mori 通过本机网关请求，两者的账号范围与可用场景不同。",
-      "settings.gateway.arch.accountsTitle": "ChatGPT 的两种接入方式",
-      "settings.gateway.arch.loginPath": "Codex → ChatGPT（不经过 Mori 模型网关）",
-      "settings.gateway.arch.accountScope": "账号范围",
-      "settings.gateway.arch.supportedUses": "可用场景",
-      "settings.gateway.arch.loginAccount":
-        "依赖 Codex 的登录机制。每个 Codex 进程使用一份 auth.json；主模型选择进程账号，Login 子代理共享该账号，不能单独选择账号。",
-      "settings.gateway.arch.loginUses":
-        "用于 Codex 主模型，以及该 Login 主会话下的 Login 子代理。当前辅助模型、独立视觉模型走 Mori 请求链路，尚未接入 Codex 专用调用，因此不能选择 Login。",
-      "settings.gateway.arch.loginDefaults":
-        "Login 会话先用辅助模型生成标题，最多尝试两次。未配置或两次都失败时，使用当前账号最新的 Luna 模型，最多再尝试两次，消耗 Login 额度。全部失败后停止。Login 会话直接使用 Codex 原生看图，不注入 Mori 看图工具，独立视觉模型设置对该会话不生效。",
-      "settings.gateway.arch.oauthPath": "Mori → 本机网关 → ChatGPT Responses API",
-      "settings.gateway.arch.oauthAccount":
-        "OAuth 授权由 Mori 管理，Mori 自行发起请求，不依赖 Codex 的 auth.json。先选账号池中的账号，再选模型；主模型、子代理、辅助模型和视觉模型可分别绑定账号。",
-      "settings.gateway.arch.oauthUses":
-        "可用于 Codex、Claude Code、PI 的主模型与子代理，也可用于独立辅助模型和视觉模型。上游固定使用 Responses 协议。",
-      "settings.gateway.arch.customAccounts":
-        "自定义提供商没有账号池选择，直接选择提供商及其模型，使用该提供商配置的凭据。",
-      "settings.gateway.arch.independentProtocol":
-        "辅助模型、独立视觉模型按自身提供商与模型配置选择协议，不随主 Harness 改变，也不做 Harness 协议转换；例如使用 Claude Code 时，ChatGPT OAuth 视觉模型仍使用 Responses。",
-      "settings.gateway.arch.diagramTitle": "经本机网关的请求",
-      "settings.gateway.arch.core": "本机网关",
-      "settings.gateway.arch.protocols": "协议入口",
-      "settings.gateway.arch.credentials": "凭据",
-      "settings.gateway.arch.credentialsValue": "提供商凭据（如 API Key）· ChatGPT OAuth",
-      "settings.gateway.arch.outbound": "出站代理（可选）",
-      "settings.gateway.arch.outboundHint": "请求头也在这里注入",
-      "settings.gateway.arch.upstream": "上游 API",
-      "settings.gateway.arch.upstreamHint": "按 Provider 的 upstreamKind 选择",
-      "settings.gateway.arch.noteLoopback":
-        "Agent ↔ 网关是本机同进程直连（Bridge 面 = 127.0.0.1:18765），不经过代理，也不出网。",
-      "settings.gateway.arch.noteProtocol":
-        "使用自定义提供商或 ChatGPT OAuth 时，网关将 Harness 的入口协议转换成提供商的上游协议；例如 Claude Code 的 Messages 可转换为 ChatGPT OAuth 的 Responses。",
-      "settings.gateway.arch.noteCredentials":
-        "Mori 管理网关请求的提供商凭据与 OAuth 令牌刷新。Codex Login 的 auth.json 由 Codex 使用，不属于这条网关链路；此处出站代理与请求头设置作用于网关请求。Claude Code 与 PI 不使用 Claude 订阅登录。",
+      "settings.aboutMori": "关于 Mori",
+      "settings.aboutMori.intro": "在项目中与智能体协作，从对话、规划到执行和核验，留在同一个工作区。",
+      "settings.aboutMori.contents": "关于 Mori 的章节",
+      "settings.aboutMori.capabilities": "Mori 能做什么",
+      "settings.aboutMori.architecture": "架构与数据流",
+      "settings.aboutMori.acp": "ACP 的工作原理",
+      "settings.aboutMori.feature.projects": "项目与会话",
+      "settings.aboutMori.feature.projectsDesc": "管理项目、Git 工作树与终端，查看改动。每个会话可以独立选用 Harness。",
+      "settings.aboutMori.feature.tools": "工具与协作",
+      "settings.aboutMori.feature.toolsDesc": "为会话启用 Skills、MCP 或浏览器。按 Harness 支持的能力协作、委派子代理和处理审批。",
+      "settings.aboutMori.feature.media": "语音、图像与知识",
+      "settings.aboutMori.feature.mediaDesc": "配置相应服务后，可使用语音输入、朗读、创意绘画，以及记忆与知识库。",
+      "settings.aboutMori.local": "在本机",
+      "settings.aboutMori.outside": "出站边界",
+      "settings.aboutMori.flow.ui": "桌面界面",
+      "settings.aboutMori.flow.uiDesc": "输入指令，查看进度，处理审批。",
+      "settings.aboutMori.flow.host": "Mori 主进程",
+      "settings.aboutMori.flow.hostDesc": "通过受控 IPC 接收请求，保存本机会话、管理凭据和权限。",
+      "settings.aboutMori.flow.runtime": "Harness / ACP Agent",
+      "settings.aboutMori.flow.runtimeDesc": "运行回合、调用模型与工具，回传执行事件。",
+      "settings.aboutMori.outsideDesc": "使用外部模型、工具或已配置的远程服务时，相应请求可能携带任务输入或上下文出站。本机网关不等于本地推理。",
+      "settings.aboutMori.gatewayDetails": "展开模型网关与账号路径",
+      "settings.aboutMori.acpIntro":
+        "ACP（Agent Client Protocol）是 Mori 与智能体进程之间的通信协议，不是模型 API。Mori 作客户端，配置好的 Grok 或 Antigravity 作 Agent。",
+      "settings.aboutMori.acp.connect": "启动与协商",
+      "settings.aboutMori.acp.connectDesc": "Mori 启动本机 Agent 子进程，通过标准输入和输出交换 JSON-RPC 消息，先交换协议版本和支持的能力。",
+      "settings.aboutMori.acp.session": "建立或恢复会话",
+      "settings.aboutMori.acp.sessionDesc": "Mori 指定工作目录和启用的 MCP；Agent 返回会话 ID。只有 Agent 声明支持加载时，才恢复已有会话。",
+      "settings.aboutMori.acp.stream": "执行与流式反馈",
+      "settings.aboutMori.acp.streamDesc": "发送消息后，Agent 调用它所用的模型与工具；回复和工具状态分段回到 Mori，显示在对话里。",
+      "settings.aboutMori.acp.permissions": "权限请求",
+      "settings.aboutMori.acp.permissionsDesc": "Agent 发起权限请求时，Mori 按会话策略处理，必要时让你批准或拒绝，再把决定交还给 Agent。",
+      "settings.aboutMori.acpLimit": "会话加载、模式和扩展能力因 Agent 而异。ACP 本身不提供操作系统沙箱；MCP 则负责接入工具和资源。",
+      "settings.aboutMori.acpSpec": "阅读 ACP v1 官方协议",
+      "settings.aboutMori.gateway.title": "经本机网关的模型请求",
+      "settings.aboutMori.gateway.modelProtocol": "随模型协议",
+      "settings.aboutMori.gateway.core": "本机模型网关",
+      "settings.aboutMori.gateway.loopback": "仅本机回环",
+      "settings.aboutMori.gateway.protocols": "协议入口",
+      "settings.aboutMori.gateway.credentials": "凭据类型",
+      "settings.aboutMori.gateway.credentialsValue": "提供商凭据（如 API Key）· ChatGPT OAuth",
+      "settings.aboutMori.gateway.outbound": "出站代理（可选）",
+      "settings.aboutMori.gateway.outboundHint": "网关出站时也可应用请求头设置",
+      "settings.aboutMori.gateway.upstream": "上游 API",
+      "settings.aboutMori.gateway.upstreamHint": "由所选服务商与模型的协议决定",
+      "settings.aboutMori.gateway.noteLoopback": "Harness 到网关只走本机回环，不经过代理；网关到上游才使用出站配置。",
+      "settings.aboutMori.gateway.noteProtocol":
+        "网关按已配置的上游协议转发或转换。ACP Agent 的模型连接由它自己的运行时负责，不走这张图所示的 Harness 网关路径。",
+      "settings.aboutMori.gateway.independentProtocol": "独立辅助模型与视觉模型按各自的提供商和协议请求，不随主 Harness 改变。",
+      "settings.aboutMori.gateway.accountsTitle": "账号与服务商如何接入",
+      "settings.aboutMori.gateway.login": "Codex 使用自己的登录流程直接请求 ChatGPT，不经过 Mori 网关。Login 子代理沿用主会话账号。",
+      "settings.aboutMori.gateway.loginLimits": "Login 仅用于 Codex，不是独立辅助或视觉模型的选项；Codex Login 会话使用原生看图。",
+      "settings.aboutMori.gateway.oauth": "Mori 管理授权并经本机网关调用 ChatGPT Responses。受支持的主模型、子代理和独立模型可绑定各自的账号。",
+      "settings.aboutMori.gateway.customTitle": "自定义服务商",
+      "settings.aboutMori.gateway.custom": "按配置的服务商、模型与端点使用对应凭据；没有 ChatGPT 账号池选择。",
       "settings.proxy.enabled": "启用出站代理",
       "settings.proxy.url": "代理地址",
       "settings.proxy.urlPlaceholder": "例如 socks5://127.0.0.1:7890 或 http://127.0.0.1:8080",
@@ -6380,46 +6398,81 @@ export const i18nCatalogs = {
       "settings.models.providers": "Model providers",
       "settings.gateway": "Gateway",
       "settings.gateway.loading": "Loading gateway settings…",
-      "settings.gateway.tab.architecture": "Architecture",
       "settings.gateway.tab.proxy": "Proxy",
       "settings.gateway.tab.headers": "Headers",
       "settings.gateway.headers.other": "Other (unidentified)",
-      "settings.gateway.arch.subtitle":
-        "ChatGPT Login signs in and sends requests through Codex. Mori sends ChatGPT OAuth and custom-provider requests through the local gateway. Their account scope and supported uses differ.",
-      "settings.gateway.arch.accountsTitle": "Two ways to connect to ChatGPT",
-      "settings.gateway.arch.loginPath": "Codex → ChatGPT (bypasses the Mori model gateway)",
-      "settings.gateway.arch.accountScope": "Account scope",
-      "settings.gateway.arch.supportedUses": "Supported uses",
-      "settings.gateway.arch.loginAccount":
-        "Uses Codex sign-in. Each Codex process uses one auth.json; the main model selects the process account. Login subagents share that account and cannot select a separate one.",
-      "settings.gateway.arch.loginUses":
-        "Available for the Codex main model and Login subagents within that Login main session. Auxiliary and independent vision models currently use Mori's request path, with no dedicated Codex invocation path, so Login cannot be selected for them.",
-      "settings.gateway.arch.loginDefaults":
-        "Login sessions try the auxiliary model up to twice for titles. If unset or both attempts fail, Mori tries the latest Luna model on the current account up to twice using Login quota, then stops. Login sessions use Codex's native image viewer. Mori does not inject its image viewer or use the independent vision model for these sessions.",
-      "settings.gateway.arch.oauthPath": "Mori → Local gateway → ChatGPT Responses API",
-      "settings.gateway.arch.oauthAccount":
-        "Mori manages the OAuth authorization and sends requests itself, independently of Codex's auth.json. Select an account from the pool, then a model. Main models, subagents, auxiliary models and vision models can each bind their own account.",
-      "settings.gateway.arch.oauthUses":
-        "Available for main models and subagents in Codex, Claude Code and PI, as well as independent auxiliary and vision models. The upstream always uses the Responses protocol.",
-      "settings.gateway.arch.customAccounts":
-        "Custom providers have no account-pool selector. Select the provider and model directly; requests use the credentials configured for that provider.",
-      "settings.gateway.arch.independentProtocol":
-        "Auxiliary and independent vision models use their own provider and model protocol settings, without Harness protocol conversion. Changing the main Harness does not change their protocol: a ChatGPT OAuth vision model still uses Responses with Claude Code.",
-      "settings.gateway.arch.diagramTitle": "Requests through the local gateway",
-      "settings.gateway.arch.core": "Local gateway",
-      "settings.gateway.arch.protocols": "Protocol endpoints",
-      "settings.gateway.arch.credentials": "Credentials",
-      "settings.gateway.arch.credentialsValue": "Provider credentials (e.g. API key) · ChatGPT OAuth",
-      "settings.gateway.arch.outbound": "Outbound proxy (optional)",
-      "settings.gateway.arch.outboundHint": "Request headers are injected here too",
-      "settings.gateway.arch.upstream": "Upstream API",
-      "settings.gateway.arch.upstreamHint": "Chosen by the provider upstreamKind",
-      "settings.gateway.arch.noteLoopback":
-        "Agent ↔ gateway is an in-process loopback (the bridge face on 127.0.0.1:18765): it never goes through the proxy and never leaves the machine.",
-      "settings.gateway.arch.noteProtocol":
-        "For custom providers and ChatGPT OAuth, the gateway converts the Harness input protocol into the provider's upstream protocol. For example, Claude Code Messages can be converted to ChatGPT OAuth Responses.",
-      "settings.gateway.arch.noteCredentials":
-        "Mori manages provider credentials and OAuth token refresh for gateway requests. Codex uses Login's auth.json outside this gateway path. The proxy and header settings here apply to gateway requests. Claude Code and PI do not use Claude subscription login.",
+      "settings.aboutMori": "About Mori",
+      "settings.aboutMori.intro":
+        "Work with agents in your projects, from conversation and planning to execution and review.",
+      "settings.aboutMori.contents": "About Mori sections",
+      "settings.aboutMori.capabilities": "What Mori can do",
+      "settings.aboutMori.architecture": "Architecture and data flow",
+      "settings.aboutMori.acp": "How ACP works",
+      "settings.aboutMori.feature.projects": "Projects and conversations",
+      "settings.aboutMori.feature.projectsDesc":
+        "Manage projects, Git worktrees, terminals, and diffs. Choose a harness for each conversation.",
+      "settings.aboutMori.feature.tools": "Tools and collaboration",
+      "settings.aboutMori.feature.toolsDesc":
+        "Enable skills, MCP, or browsing for a conversation. Collaborate, delegate, and review actions where supported by the harness.",
+      "settings.aboutMori.feature.media": "Voice, images, and knowledge",
+      "settings.aboutMori.feature.mediaDesc":
+        "With the relevant services configured, use voice input, read-aloud, image generation, memory, and knowledge bases.",
+      "settings.aboutMori.local": "On this device",
+      "settings.aboutMori.outside": "Outbound boundary",
+      "settings.aboutMori.flow.ui": "Desktop interface",
+      "settings.aboutMori.flow.uiDesc": "Send prompts, follow progress, and review actions.",
+      "settings.aboutMori.flow.host": "Mori Desktop Host",
+      "settings.aboutMori.flow.hostDesc":
+        "Receives requests over controlled IPC, stores local conversations, and manages credentials and permissions.",
+      "settings.aboutMori.flow.runtime": "Harness / ACP agent",
+      "settings.aboutMori.flow.runtimeDesc": "Runs turns, uses models and tools, and returns execution events.",
+      "settings.aboutMori.outsideDesc":
+        "External models, tools, or configured remote services may receive task input or context when used. A local gateway does not make inference local.",
+      "settings.aboutMori.gatewayDetails": "Model gateway and sign-in paths",
+      "settings.aboutMori.acpIntro":
+        "ACP (Agent Client Protocol) connects Mori to an agent process. It is not a model API. Mori is the client; configured Grok or Antigravity runs as the agent.",
+      "settings.aboutMori.acp.connect": "Start and negotiate",
+      "settings.aboutMori.acp.connectDesc":
+        "Mori launches the local agent subprocess and exchanges JSON-RPC over standard input and output. They first exchange protocol versions and capabilities.",
+      "settings.aboutMori.acp.session": "Create or restore a session",
+      "settings.aboutMori.acp.sessionDesc":
+        "Mori supplies the working directory and enabled MCP servers. The agent returns a session ID. Mori loads existing sessions only when the agent advertises support.",
+      "settings.aboutMori.acp.stream": "Run and stream updates",
+      "settings.aboutMori.acp.streamDesc":
+        "After you send a message, the agent uses its models and tools. It streams reply chunks and tool updates back to Mori’s conversation view.",
+      "settings.aboutMori.acp.permissions": "Handle permission requests",
+      "settings.aboutMori.acp.permissionsDesc":
+        "When the agent requests permission, Mori applies the conversation’s policy, asks you if needed, and returns the decision.",
+      "settings.aboutMori.acpLimit":
+        "Session loading, modes, and extensions vary by agent. ACP is not an operating-system sandbox. MCP connects tools and resources.",
+      "settings.aboutMori.acpSpec": "Read the ACP v1 specification",
+      "settings.aboutMori.gateway.title": "Model requests through the local gateway",
+      "settings.aboutMori.gateway.modelProtocol": "Model’s protocol",
+      "settings.aboutMori.gateway.core": "Local model gateway",
+      "settings.aboutMori.gateway.loopback": "Loopback only",
+      "settings.aboutMori.gateway.protocols": "Protocol endpoints",
+      "settings.aboutMori.gateway.credentials": "Credential types",
+      "settings.aboutMori.gateway.credentialsValue": "Provider credentials (such as API keys) · ChatGPT OAuth",
+      "settings.aboutMori.gateway.outbound": "Outbound proxy (optional)",
+      "settings.aboutMori.gateway.outboundHint": "Gateway header settings apply on this leg",
+      "settings.aboutMori.gateway.upstream": "Upstream API",
+      "settings.aboutMori.gateway.upstreamHint": "Determined by the selected provider and model protocol",
+      "settings.aboutMori.gateway.noteLoopback":
+        "The harness reaches the gateway over loopback without a proxy. Outbound settings apply between the gateway and upstream.",
+      "settings.aboutMori.gateway.noteProtocol":
+        "The gateway forwards or translates requests to the configured upstream protocol. ACP agents manage their own model connections outside the harness gateway path shown here.",
+      "settings.aboutMori.gateway.independentProtocol":
+        "Independent auxiliary and vision models use their own provider and protocol regardless of the main harness.",
+      "settings.aboutMori.gateway.accountsTitle": "How accounts and providers connect",
+      "settings.aboutMori.gateway.login":
+        "Codex uses its native sign-in to reach ChatGPT directly, bypassing Mori’s gateway. Login subagents share the main session’s account.",
+      "settings.aboutMori.gateway.loginLimits":
+        "Login is Codex-only and cannot be selected for independent auxiliary or vision models. Codex Login sessions use native image input.",
+      "settings.aboutMori.gateway.oauth":
+        "Mori manages authorization and calls ChatGPT Responses through the local gateway. Supported main, subagent, and independent models can bind separate accounts.",
+      "settings.aboutMori.gateway.customTitle": "Custom providers",
+      "settings.aboutMori.gateway.custom":
+        "Uses the configured provider, model, endpoint, and credentials, without choosing a ChatGPT account pool.",
       "settings.proxy.enabled": "Enable outbound proxy",
       "settings.proxy.url": "Proxy URL",
       "settings.proxy.urlPlaceholder": "e.g. socks5://127.0.0.1:7890 or http://127.0.0.1:8080",

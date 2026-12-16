@@ -13943,14 +13943,6 @@ button.default-agent-option:focus-visible {
   padding: 6px 0 0;
 }
 
-.gateway-tab-lead {
-  margin: 0 0 16px;
-  color: var(--text-muted);
-  font-size: 12px;
-  letter-spacing: 0.01em;
-  line-height: 1.5;
-}
-
 .gateway-arch-agents {
   display: grid;
   grid-template-columns: repeat(3, 1fr);

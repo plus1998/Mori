@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next";
 import type { CenterServerSyncDomain, CenterServerSyncDomainResult } from "../shared/center-server";
 import type { ProxyBridgeSettingsSnapshot, UpstreamAgentCore } from "../shared/ipc";
 import { UPSTREAM_AGENT_CORES } from "../shared/ipc";
-import { AGENT_CORE_META, GatewayArchitectureDiagram } from "./GatewayArchitectureDiagram";
+import { AGENT_CORE_META } from "./gateway-core-meta";
 import { SettingsSyncControl } from "./SettingsSyncControl";
 import "./runtime-settings.css";
 
@@ -14,7 +14,7 @@ interface ProxySettingsPanelProps {
   busy?: boolean;
   onSave: (settings: ProxyBridgeSettingsSnapshot) => void;
   centerServerSyncVisible?: boolean;
-  /** Landing tab; defaults to the architecture diagram. */
+  /** Landing tab; defaults to the proxy configuration. */
   initialTab?: GatewayTab;
   onSyncDomain?: (
     domain: CenterServerSyncDomain,
@@ -22,7 +22,7 @@ interface ProxySettingsPanelProps {
   ) => Promise<CenterServerSyncDomainResult>;
 }
 
-const GATEWAY_TABS = ["architecture", "proxy", "headers"] as const;
+const GATEWAY_TABS = ["proxy", "headers"] as const;
 
 type GatewayTab = (typeof GATEWAY_TABS)[number];
 
@@ -43,7 +43,7 @@ export function ProxySettingsPanel({
   busy,
   onSave,
   centerServerSyncVisible = false,
-  initialTab = "architecture",
+  initialTab = "proxy",
   onSyncDomain,
 }: ProxySettingsPanelProps) {
   const { t } = useTranslation();
@@ -149,18 +149,6 @@ export function ProxySettingsPanel({
           </button>
         ))}
       </div>
-
-      {tab === "architecture" && (
-        <section
-          className="settings-section"
-          role="tabpanel"
-          id="gateway-tabpanel-architecture"
-          aria-labelledby="gateway-tab-architecture"
-        >
-          <p className="gateway-tab-lead">{t("settings.gateway.arch.subtitle")}</p>
-          <GatewayArchitectureDiagram />
-        </section>
-      )}
 
       {tab === "proxy" && (
         <section
